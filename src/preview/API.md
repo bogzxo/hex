@@ -58,26 +58,23 @@ MarkdownPreview::new() -> Self
 Host loop: `for (id, action) in ui.drain_actions() { if md.owns(id) { if let Some(e) = md.handle_action(&mut ui, id, &action, &theme) { ... } } }`.
 Folding a `<details>` section is handled inside `handle_action` (it re-lays out itself, returns `None`).
 
-## PicturePreview (a picture tab) and PictureView (the widget)
+## PicturePreview (a tab with an image)
 
 ```rust
 PicturePreview::new() -> Self
-.mount(&mut Ui, Option<WidgetId>, &Theme) -> WidgetId   .unmount(&mut Ui)   .root()   .has_widget(id)
+.mount(&mut Ui, Option<WidgetId>) -> WidgetId   .unmount(&mut Ui)   .root()   .has_widget(id)
 .open(&mut Ui, &Path) -> Result<PictureSummary, PictureError>   // reads + decodes; explicit user open
 .show(&mut Ui, LoadedPicture)   .clear(&mut Ui)   .picture() -> Option<&LoadedPicture>
-.set_visible(&mut Ui, bool)   .apply_theme(&mut Ui, &Theme)   .layout(&mut Ui, Rect)
+.set_visible(&mut Ui, bool)   .layout(&mut Ui, Rect)
 .info_line(&Ui) -> Option<String>        // "{w} × {h}   {zoom}%"
 .fit(&mut Ui)  .actual_size(&mut Ui)  .zoom_steps(&mut Ui, i32)
-.handle_action(WidgetId, &Action) -> Option<PreviewEvent>
 PictureSummary { name, width, height, bytes }.status() -> String     // "{name}, {w} by {h}"
 LoadedPicture::open(&Path, max_edge: Option<u32>) / open_in_scope(&Path, &PreviewScope, Option<u32>)
 PictureError::{NotAPicture, Outside, TooLarge, Unreadable}
-PictureView::view() -> &ImageView        // zoom, pan and turns are horizon_ui::image_view
 ```
 
-Controls: wheel zooms round the pointer, `+`/`-`, `0` fit, `1` actual size, arrows pan 40 px, drag pans,
-double click / smart zoom toggles fit and 1:1, zoom 5 %..3200 %. The corner says the color under the pointer. `PictureView::close_on_escape` (default false)
-makes Escape send `Action::Custom(PICTURE_CLOSE)`.
+What is shown is an `ImageInspector` of `horizon_ui::image_tools`, which says its keys in its documentation. Two versions of an
+image are an `ImagePairView` from there, and `Version::read` reads one of them.
 
 ## PreviewScope (path confinement)
 

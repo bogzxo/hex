@@ -6,8 +6,8 @@
 //! preview only: not the palette's QuickLook and not the layout designer's template previews.
 //!
 //! * [`MarkdownPreview`]: the page, link handling, local pictures, collapsible sections.
-//! * [`PicturePreview`] / [`PictureView`]: a picture tab with pan, zoom, fit and its dimensions.
-//! * [`PairView`]: two versions of a picture, to see what changed.
+//! * [`PicturePreview`]: a tab with an image, which Horizon's `ImageInspector` shows.
+//! * [`Version`]: one of the two versions of an image that Horizon's `ImagePairView` compares.
 //! * [`PreviewLayout`] / [`PreviewMode`]: source, preview or side by side, and where each pane goes.
 //! * [`PreviewScope`]: what local paths a preview may read (the document's folder and the
 //!   authorised roots). Nothing here fetches from the network, runs a script or opens an
@@ -17,7 +17,6 @@
 //! added by `mount`. The host owns [`Ui`](horizon_ui::Ui) draining, tab bookkeeping and the editor.
 
 mod blocks;
-mod hdr;
 mod links;
 mod markdown;
 mod pair;
@@ -29,13 +28,12 @@ use std::path::{Path, PathBuf};
 use crate::bridge::AppAction;
 
 pub use blocks::{Block, ColumnAlign, ImageRef, TableBlock, line_of_heading, split_blocks};
-pub use hdr::{HdrBuffer, HdrProbe, Look, Tonemap, exposure_gain, false_color};
 pub use links::{BlockedReason, ImageSource, LinkTarget, PreviewScope, percent_decode};
 pub use markdown::MarkdownPreview;
-pub use pair::{PairMode, PairView, PicturePair, Version};
+pub use pair::Version;
 pub use picture::{
-    LoadedPicture, MARKDOWN_IMAGE_MAX_EDGE, MAX_PICTURE_BYTES, PICTURE_CLOSE, PICTURE_EXTENSIONS, PictureError,
-    PicturePreview, PictureSummary, PictureView, SMOOTH_FROM, file_size_text, format_name, info_line, is_picture_path,
+    LoadedPicture, MARKDOWN_IMAGE_MAX_EDGE, MAX_PICTURE_BYTES, PICTURE_EXTENSIONS, PictureError, PicturePreview,
+    PictureSummary, SMOOTH_FROM, file_size_text, format_name, is_picture_path,
 };
 pub use split::{
     MAX_RATIO, MIN_RATIO, MIN_SIDE_BY_SIDE_WIDTH, PreviewLayout, PreviewMode, PreviewRects,
@@ -87,8 +85,6 @@ pub enum PreviewEvent {
     OpenExternal(String),
     /// Say something in the status bar.
     Status { text: String, is_error: bool },
-    /// The user asked for the picture view to close (Escape).
-    Close,
     /// Put this text on the clipboard (a code block's Copy button). The host owns the clipboard.
     CopyText(String),
 }
@@ -107,7 +103,6 @@ impl PreviewEvent {
             }),
             Self::OpenExternal(_) => None,
             Self::Status { text, is_error } => Some(AppAction::StatusMessage { text, is_error }),
-            Self::Close => Some(AppAction::CloseActiveTab),
             Self::CopyText(_) => None,
         }
     }

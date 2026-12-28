@@ -7,7 +7,7 @@
 //! The mounted editor stays authoritative: nothing here swaps, owns or copies an editor widget.
 //! The Markdown page only reads the document held by the mounted editor slot, and a picture tab is
 //! an ordinary read-only, empty `Editor` tab (never written to, never saved, never dirty) whose
-//! center is covered by a `PictureView`. Diff, split, merge, extension and welcome views win over
+//! center is covered by an `ImageInspector`. Diff, split, merge, extension and welcome views win over
 //! previews: nothing is shown while any of them owns the center.
 //!
 //! Markdown opens as the page, as C# Hex's does (`DawnScene.Code.cs`: "Markdown comes up as it
@@ -45,6 +45,7 @@ use super::ask::Question;
 use horizon::ui::{Action, Ui, Widget, WidgetId};
 use horizon_ui::containers::Splitter;
 use horizon_ui::controls::Toolbar;
+use horizon_ui::image_tools::Overlay;
 use horizon_ui::look::{Icon, space};
 
 use crate::bridge::{AppAction, CommandDescriptor};
@@ -205,7 +206,7 @@ impl Tool {
             Self::Grid => "Grid between image pixels when zoomed in far (G)",
             Self::ExposureDown => "HDR: a quarter stop darker, Shift a whole stop ([)",
             Self::ExposureUp => "HDR: a quarter stop brighter, Shift a whole stop (])",
-            Self::Tone => "HDR: Reinhard, ACES or Linear tone map (T)",
+            Self::Tone => "HDR: Reinhard, ACES, AgX or Linear tone map (T)",
             Self::Beside => "Both versions beside each other (S)",
             Self::Swipe => "The new version over the old one, with a line to drag (W)",
             Self::Difference => "Mark the pixels that differ (D)",
@@ -761,10 +762,6 @@ impl super::HexApp {
         if p.state.markdown_mounted {
             p.state.markdown.apply_theme(p.ui, p.theme);
         }
-        for pane in p.state.pictures.values_mut() {
-            pane.preview.apply_theme(p.ui, p.theme);
-        }
-        p.state.style_pairs(p.ui, p.theme);
     }
 
     /// Lets go of state and widgets of tabs that are gone (every close path: close, close others,
@@ -869,7 +866,7 @@ impl super::HexApp {
     ) -> Option<Result<(PicturePreview, PictureSummary), PictureError>> {
         let p = self.previews_parts()?;
         let mut preview = PicturePreview::new();
-        preview.mount(p.ui, None, p.theme);
+        preview.mount(p.ui, None);
         if let Some(root) = preview.root() {
             p.ui.set_visible(root, false);
         }
@@ -973,18 +970,6 @@ impl super::HexApp {
         };
         let say = match self.previews_parts() {
             Some(mut p) => {
-                // Advance animated 45° out-of-gamut HDR zebras automatically each frame.
-                if let View::Picture(id) = view
-                    && let Some(root) = p
-                        .state
-                        .pictures
-                        .get(&id)
-                        .and_then(|pane| pane.preview.root())
-                    && let Some(pic_view) = p.ui.get_mut::<crate::preview::PictureView>(root)
-                    && pic_view.tick_hdr(dt)
-                {
-                    p.ui.request_redraw();
-                }
                 p.apply(&view, slot, split, zoom, dt, crumb_top, roots)
             }
             None => None,
@@ -1034,11 +1019,8 @@ impl super::HexApp {
                         .handle_action(p.ui, widget, action),
                 )
             } else {
-                p.state
-                    .pictures
-                    .values_mut()
-                    .find(|pane| pane.preview.has_widget(widget))
-                    .map(|pane| pane.preview.handle_action(widget, action))
+                // An image changes by itself.
+                p.state.pictures.values().any(|pane| pane.preview.has_widget(widget)).then_some(None)
             }
         };
         let Some(event) = event else {
@@ -1194,13 +1176,13 @@ impl super::HexApp {
             "preview.picture_exposure_up" => self.previews_run_tool(Tool::ExposureUp),
             "preview.picture_tonemap" => self.previews_run_tool(Tool::Tone),
             "preview.picture_false_color" => {
-                self.previews_picture_op(|pane, ui| pane.preview.toggle_overlay(ui, 0));
+                self.previews_picture_op(|pane, ui| pane.preview.toggle_overlay(ui, Overlay::FalseColor));
             }
             "preview.picture_zebras" => {
-                self.previews_picture_op(|pane, ui| pane.preview.toggle_overlay(ui, 1));
+                self.previews_picture_op(|pane, ui| pane.preview.toggle_overlay(ui, Overlay::Zebras));
             }
             "preview.picture_split" => {
-                self.previews_picture_op(|pane, ui| pane.preview.toggle_overlay(ui, 2));
+                self.previews_picture_op(|pane, ui| pane.preview.toggle_overlay(ui, Overlay::Split));
             }
             "preview.picture_cover" => {
                 self.previews_picture_op(|pane, ui| {

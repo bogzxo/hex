@@ -1,51 +1,35 @@
 //! An image in a tab of its own, and reading the file it's in.
 //!
-//! How it is looked at is Horizon's [`ImageView`]: fitted at first, zoomed with the wheel, moved by dragging, turned with `R`.
-//! Added here are the facts in the corner, that is the format, the size of the file, the size of the image, the zoom and
-//! the color under the pointer, and how an HDR image is shown.
-//!
-//! Those (`.hdr`, `.exr`, `.pfm`) keep their floating point pixels (see [`super::hdr`]). `[` and `]` step the exposure a
-//! quarter stop, with Shift a whole stop, and `\` puts it back to 0. `T` goes through the tone maps, `F` shows false colors,
-//! `Z` marks what is out of gamut, and `S` compares with a clipped screen.
-//!
-//! An image of 512 px or less each way is drawn with hard edges, so that pixel art stays sharp, a larger one smoothly until
-//! it is seen from close by.
+//! How it is looked at is Horizon's [`ImageInspector`]: the zoom, the facts in the corners and the light of an HDR image. An
+//! image of 512 px or less each way is drawn with hard edges, so that pixel art stays sharp, a larger one smoothly until it is
+//! seen from close by.
 
-use horizon_ui::look::text;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use glam::Vec2;
-use horizon_core::{Color, Origin, Rect};
-use horizon_graphics::{Canvas, Filter, Font, Image};
-use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
+use horizon_core::{Origin, Rect};
+use horizon_graphics::{Filter, Image};
 use horizon_layout::Style;
+use horizon_ui::image_tools::hdr::{HdrBuffer, HdrLook};
+use horizon_ui::image_tools::{ImageInspector, Overlay};
 use horizon_ui::image_view::{ImageView, STEP, Zoom};
-use horizon_ui::{Action, Cursor, EventCtx, Paint, Theme, Ui, Widget, WidgetId};
+use horizon_ui::{Ui, WidgetId};
 
-use super::PreviewEvent;
-use super::hdr::{EV_STEP, EV_STOP, HdrBuffer, HdrProbe, Look, MAX_EV, MIN_EV, Tonemap};
 use super::links::PreviewScope;
 
-/// Bigger than this either way and a picture is drawn smoothed (`DawnScene.SMOOTH_FROM`).
+/// Bigger than this either way and an image is drawn smoothly.
 pub const SMOOTH_FROM: u32 = 512;
-/// The longest side a picture shown inside a Markdown page keeps (`MARKDOWN_IMAGE_MAX_EDGE`).
+/// The longest side a picture shown inside a Markdown page keeps.
 pub const MARKDOWN_IMAGE_MAX_EDGE: u32 = 2048;
 /// Largest file that is read for a picture.
 pub const MAX_PICTURE_BYTES: u64 = 256 * 1024 * 1024;
-/// The action a [`PictureView`] sends when Escape is pressed and [`PictureView::close_on_escape`] is on.
-pub const PICTURE_CLOSE: &str = "hex.preview.picture.close";
-
-/// Space between a HUD card or pill and the corner of the viewport.
-pub(super) const HUD_MARGIN: f32 = 12.0;
-
-/// The kinds of picture that open as a picture rather than as text (`DawnScene.PictureKinds` and
-/// the HDR formats).
+/// The kinds of files that open as an image rather than as text.
 pub const PICTURE_EXTENSIONS: [&str; 10] = [
     "png", "jpg", "jpeg", "bmp", "tga", "gif", "webp", "hdr", "exr", "pfm",
 ];
 
-/// Whether a path names a picture the viewer shows (`DawnScene.IsPicture`).
+/// Whether a path names a picture the viewer shows.
 #[must_use]
 pub fn is_picture_path(path: &Path) -> bool {
     path.extension()
@@ -142,7 +126,7 @@ impl LoadedPicture {
             } else {
                 Filter::Nearest
             };
-            buffer.image(0.0, Tonemap::default(), filter)
+            buffer.image(&HdrLook::default(), filter)
         } else {
             Image::decode(data, Filter::Linear)
         }
@@ -184,16 +168,12 @@ impl LoadedPicture {
         Self::open(path, max_edge)
     }
 
-    /// `{width} × {height}   {zoom}%` (C# `images.info`).
+    /// The format and the size of the file: `PNG · 3.4 KB`.
     #[must_use]
-    pub fn info_line(&self, zoom_percent: u32) -> String {
-        info_line(self.width, self.height, zoom_percent)
-    }
-
-    /// The file format from the extension in capitals (`PNG`), empty without one.
-    #[must_use]
-    pub fn format(&self) -> String {
-        format_name(&self.path)
+    pub fn facts(&self) -> String {
+        let size = file_size_text(self.bytes);
+        let format = format_name(&self.path);
+        if format.is_empty() { size } else { format!("{format} · {size}") }
     }
 }
 
@@ -220,12 +200,6 @@ pub fn file_size_text(bytes: u64) -> String {
         unit += 1;
     }
     format!("{value:.1} {}", UNITS[unit])
-}
-
-/// `{width} × {height}   {zoom}%`.
-#[must_use]
-pub fn info_line(width: u32, height: u32, zoom_percent: u32) -> String {
-    format!("{width} × {height}   {zoom_percent}%")
 }
 
 fn file_name(path: &Path) -> String {
@@ -285,475 +259,13 @@ fn downscale(
     Image::from_rgba(dw as u32, dh as u32, out, filter)
 }
 
-// ---------------------------------------------------------------------------------------------
-// The viewer widget
-// ---------------------------------------------------------------------------------------------
-
-/// An image to look at closely: see the module documentation for the controls.
-pub struct PictureView {
-    view: ImageView,
-    /// The size of the corner text in pixels.
-    pub info_px: f32,
-    /// Whether the corner text is shown.
-    pub show_info: bool,
-    /// Whether Escape sends [`PICTURE_CLOSE`].
-    pub close_on_escape: bool,
-    /// The format and size of the file, said before the image's size in the corner.
-    format: String,
-    bytes: u64,
-    /// The floating point pixels of an HDR picture, with how they are shown.
-    hdr: Option<Arc<HdrBuffer>>,
-    exposure: f32,
-    tonemap: Tonemap,
-    false_color: bool,
-    zebras: bool,
-    split: bool,
-    split_ratio: f32,
-    dragging_split: bool,
-    zebra_phase: f32,
-}
-
-impl Default for PictureView {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl PictureView {
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            view: ImageView::new(None).with_zoom(),
-            info_px: 12.0,
-            show_info: true,
-            close_on_escape: false,
-            format: String::new(),
-            bytes: 0,
-            hdr: None,
-            exposure: 0.0,
-            tonemap: Tonemap::default(),
-            false_color: false,
-            zebras: false,
-            split: false,
-            split_ratio: 0.5,
-            dragging_split: false,
-            zebra_phase: 0.0,
-        }
-    }
-
-    /// Shows `picture` fitted and unturned (another picture starts fresh, nothing of how the last
-    /// was looked at is kept). `None` shows nothing. The squares behind it and the grid stay as set.
-    pub fn set_picture(&mut self, picture: Option<&LoadedPicture>) {
-        self.view.set_image(picture.map(|p| p.image.clone()));
-        self.view.reset();
-        *self = Self {
-            format: picture.map(LoadedPicture::format).unwrap_or_default(),
-            bytes: picture.map_or(0, |p| p.bytes),
-            hdr: picture.and_then(|p| p.hdr.clone()),
-            info_px: self.info_px,
-            show_info: self.show_info,
-            close_on_escape: self.close_on_escape,
-            view: std::mem::take(&mut self.view),
-            ..Self::new()
-        };
-    }
-
-    /// Whether the picture is an HDR one, with an exposure and a tone map.
-    #[must_use]
-    pub fn is_hdr(&self) -> bool {
-        self.hdr.is_some()
-    }
-
-    /// The exposure in stops, `0` for a picture that is not HDR.
-    #[must_use]
-    pub const fn exposure(&self) -> f32 {
-        self.exposure
-    }
-
-    /// The tone map of an HDR picture.
-    #[must_use]
-    pub const fn tonemap(&self) -> Tonemap {
-        self.tonemap
-    }
-
-    /// Sets the exposure in stops, kept between [`MIN_EV`] and [`MAX_EV`], and draws the picture
-    /// again. Nothing for a picture that is not HDR.
-    pub fn set_exposure(&mut self, ev: f32) {
-        if self.hdr.is_none() {
-            return;
-        }
-        let ev = if ev.is_finite() {
-            ev.clamp(MIN_EV, MAX_EV)
-        } else {
-            0.0
-        };
-        if (ev - self.exposure).abs() > 1e-4 {
-            self.exposure = ev;
-            self.reshade();
-        }
-    }
-
-    /// Steps the exposure by `steps` quarter stops (`stops` whole ones when `whole`).
-    pub fn step_exposure(&mut self, steps: i32, whole: bool) {
-        let step = if whole { EV_STOP } else { EV_STEP };
-        self.set_exposure(self.exposure + step * steps as f32);
-    }
-
-    /// Chooses the tone map of an HDR picture.
-    pub fn set_tonemap(&mut self, tonemap: Tonemap) {
-        if self.hdr.is_some() && tonemap != self.tonemap {
-            self.tonemap = tonemap;
-            self.reshade();
-        }
-    }
-
-    /// The next tone map: Reinhard, ACES, Linear.
-    pub fn cycle_tonemap(&mut self) {
-        self.set_tonemap(self.tonemap.next());
-    }
-
-    /// How the picture is shown now.
-    #[must_use]
-    pub const fn look(&self) -> Look {
-        Look {
-            ev: self.exposure,
-            tonemap: self.tonemap,
-            false_color: self.false_color,
-            zebras: self.zebras,
-            split: self.split,
-            split_ratio: self.split_ratio,
-            zebra_phase: self.zebra_phase,
-        }
-    }
-
-    /// Advances the 45° out-of-gamut zebra animation (`phase = (phase + dt * 16.0) % 64.0`).
-    #[allow(dead_code)]
-    pub fn tick_hdr(&mut self, dt: f32) -> bool {
-        if self.hdr.is_none() || !self.zebras || !(dt > 0.0 && dt.is_finite()) {
-            return false;
-        }
-        self.zebra_phase = (self.zebra_phase + dt * 16.0) % 64.0;
-        self.reshade();
-        true
-    }
-
-    /// Switches false colour (`0`), the out-of-gamut zebras (`1`) or the split with a clipped screen (`2`).
-    /// Gives whether it is on now, `None` for a picture that is not HDR.
-    pub fn toggle_overlay(&mut self, which: u8) -> Option<bool> {
-        self.hdr.as_ref()?;
-        let flag = match which {
-            0 => &mut self.false_color,
-            1 => &mut self.zebras,
-            _ => &mut self.split,
-        };
-        *flag = !*flag;
-        let on = *flag;
-        self.reshade();
-        Some(on)
-    }
-
-    /// Makes the shown picture again from the floating point pixels, with the turn it has.
-    fn reshade(&mut self) {
-        let Some(buffer) = self.hdr.clone() else {
-            return;
-        };
-        let is_large = buffer.width().max(buffer.height()) > SMOOTH_FROM;
-        let filter = if is_large { Filter::Linear } else { Filter::Nearest };
-        if let Ok(image) = buffer.image_look(&self.look(), filter) {
-            self.view.set_image(Some(image));
-        }
-    }
-
-    /// The pixel under the pointer of an HDR image, with the exposure and tone map as shown.
-    #[must_use]
-    pub fn probe(&self) -> Option<HdrProbe> {
-        let (x, y) = self.view.pixel()?;
-        self.hdr.as_ref()?.probe(x, y, self.exposure, self.tonemap)
-    }
-
-    /// Where the pointer is on the image and what color is there: `x 12, y 30   #1E90FF`, with the alpha in percent when one
-    /// can see through.
-    #[must_use]
-    pub fn color_line(&self) -> Option<String> {
-        let ((x, y), [red, green, blue, alpha]) = (self.view.pixel()?, self.view.color()?);
-        let line = format!("x {x}, y {y}   #{red:02X}{green:02X}{blue:02X}");
-        Some(if alpha == u8::MAX { line } else { format!("{line}   {:.0} %", f32::from(alpha) / 2.55) })
-    }
-
-    /// The HDR line of the corner: format, storage, peak, exposure and tone map.
-    #[must_use]
-    pub fn hdr_status(&self) -> Option<String> {
-        let buffer = self.hdr.as_ref()?;
-        Some(format!(
-            "{} · {:+.2} EV · {}",
-            buffer.status(),
-            self.exposure,
-            self.tonemap.label()
-        ))
-    }
-
-    /// The image and how it is looked at.
-    #[must_use]
-    pub const fn view(&self) -> &ImageView {
-        &self.view
-    }
-
-    /// See [`Self::view`].
-    pub const fn view_mut(&mut self) -> &mut ImageView {
-        &mut self.view
-    }
-
-    /// The picture's size and zoom, `None` without a picture.
-    #[must_use]
-    pub fn info(&self, bounds: Rect) -> Option<String> {
-        self.view.image()?;
-        let size = self.view.content_size().as_uvec2();
-        Some(info_line(size.x, size.y, self.view.percent(bounds)))
-    }
-
-    /// The corner text: format, file size, then [`info`](Self::info) (`PNG · 3.4 KB · 64 × 64   400%`).
-    #[must_use]
-    pub fn readout(&self, bounds: Rect) -> Option<String> {
-        let line = self.info(bounds)?;
-        let mut parts: Vec<String> = Vec::with_capacity(3);
-        if !self.format.is_empty() {
-            parts.push(self.format.clone());
-        }
-        if self.bytes > 0 {
-            parts.push(file_size_text(self.bytes));
-        }
-        parts.push(line);
-        Some(parts.join(" · "))
-    }
-
-    /// What an HDR image does with an event of its own: the line of the comparison and the keys for its light.
-    fn event_hdr(&mut self, ctx: &mut EventCtx, event: &Event) -> bool {
-        let image = self.view.target_rect(ctx.bounds);
-        match &event.event {
-            InputEvent::Pointer(p) => match p.phase {
-                Phase::Down if self.split && matches!(p.button, MouseButton::Left | MouseButton::Middle) => {
-                    let split_x = image.x + image.width * self.split_ratio;
-                    let is_near = (p.position.x - split_x).abs() <= 14.0;
-                    if !is_near || !image.contains(p.position) || !ctx.bounds.contains(p.position) {
-                        return false;
-                    }
-                    self.dragging_split = true;
-                    ctx.focus();
-                    ctx.capture();
-                }
-                Phase::Move if self.dragging_split => {
-                    self.split_ratio = ((p.position.x - image.x) / image.width.max(1.0)).clamp(0.05, 0.95);
-                    self.reshade();
-                }
-                Phase::Up | Phase::Cancel if self.dragging_split => {
-                    self.dragging_split = false;
-                    ctx.release();
-                }
-                _ => return false,
-            },
-            InputEvent::Key { key, down: true, .. }
-                if ctx.focused && !event.modifiers.primary() && !event.modifiers.alt =>
-            {
-                match key {
-                    Key::LeftBracket => self.step_exposure(-1, event.modifiers.shift),
-                    Key::RightBracket => self.step_exposure(1, event.modifiers.shift),
-                    Key::BackSlash => self.set_exposure(0.0),
-                    Key::T => self.cycle_tonemap(),
-                    Key::F => _ = self.toggle_overlay(0),
-                    Key::Z => _ = self.toggle_overlay(1),
-                    Key::S => _ = self.toggle_overlay(2),
-                    _ => return false,
-                }
-                ctx.emit(Action::Changed);
-            }
-            _ => return false,
-        }
-        ctx.redraw();
-        ctx.consume();
-        true
-    }
-}
-
-/// The line with a handle between two pictures that are wiped over each other.
-pub(super) fn paint_wipe(canvas: &mut Canvas, theme: &Theme, picture: Rect, x: f32) {
-    canvas.line(
-        Vec2::new(x, picture.y),
-        Vec2::new(x, picture.bottom()),
-        2.0,
-        theme.text.with_alpha(0.9),
-    );
-    let handle = Rect::new(x - 10.0, picture.center().y - 16.0, 20.0, 32.0);
-    canvas.rounded_rect(handle, 6.0, theme.elevated.with_alpha(0.92));
-    canvas.stroke_rect(handle, 6.0, 1.0, theme.border);
-}
-
-impl Widget for PictureView {
-    fn measure(&self, font: &Font, available: Vec2) -> Vec2 {
-        self.view.measure(font, available)
-    }
-
-    fn focusable(&self) -> bool {
-        self.view.focusable()
-    }
-
-    fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
-        self.view.cursor(bounds, point)
-    }
-
-    fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
-        self.view.tick(ctx, dt);
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let (theme, bounds) = (ctx.theme, ctx.bounds);
-        if bounds.is_empty() {
-            return;
-        }
-        let ui_font = Font::ui();
-        let mono_font = Font::mono();
-        ctx.canvas.fill_rect(bounds, theme.background);
-        if self.view.image().is_none() {
-            return;
-        }
-        self.view.paint(ctx);
-        // The line between a clipped screen and the HDR image.
-        if self.hdr.is_some() && self.split {
-            let rect = self.view.target_rect(bounds);
-            ctx.canvas.clipped(bounds, |canvas| {
-                let split_x = rect.x + rect.width * self.split_ratio;
-                paint_wipe(canvas, theme, rect, split_x);
-                let sdr_pos = Vec2::new(rect.x + 8.0, rect.y + 8.0);
-                let hdr_pos = Vec2::new((split_x + 8.0).min(rect.right() - 40.0), rect.y + 8.0);
-                let _ = canvas.text(&ui_font, "SDR", sdr_pos, self.info_px, theme.text);
-                let _ = canvas.text(&ui_font, "HDR", hdr_pos, self.info_px, theme.text);
-            });
-        }
-        // Floating HDR HUD pills along the top-right corner when viewing an HDR picture: 12px off
-        // the corner, 10px of padding either side of the label, 6px between pills.
-        if self.hdr.is_some() {
-            let pills = [
-                (
-                    format!("{:+.2} EV", self.exposure),
-                    self.exposure.abs() > 0.01,
-                ),
-                (self.tonemap.label().to_owned(), true),
-                ("False Color".to_owned(), self.false_color),
-                ("Zebras".to_owned(), self.zebras),
-                ("Split".to_owned(), self.split),
-            ];
-            let mut px_right = ctx.bounds.right() - HUD_MARGIN;
-            let py = ctx.bounds.y + HUD_MARGIN;
-            let pill_h = 24.0;
-            let label_px = self.info_px - 1.0;
-            for (label, active) in pills.iter().rev() {
-                let is_ev = label.ends_with("EV");
-                let pf = if is_ev { &mono_font } else { &ui_font };
-                let size = pf.measure(label, label_px);
-                let pw = size.x + 20.0;
-                px_right -= pw;
-                if px_right < ctx.bounds.x + HUD_MARGIN {
-                    break;
-                }
-                let pr = Rect::new(px_right, py, pw, pill_h);
-                ctx.canvas.rounded_rect(
-                    pr,
-                    6.0,
-                    if *active {
-                        theme.accent.with_alpha(0.18)
-                    } else {
-                        theme.elevated.with_alpha(0.88)
-                    },
-                );
-                ctx.canvas.stroke_rect(
-                    pr,
-                    6.0,
-                    1.0,
-                    if *active {
-                        theme.accent.with_alpha(0.55)
-                    } else {
-                        theme.border
-                    },
-                );
-                let _ = ctx.canvas.text(
-                    pf,
-                    label,
-                    Vec2::new(
-                        pr.x + 10.0,
-                        pr.y + (pill_h - pf.line_height(label_px)) * 0.5,
-                    ),
-                    label_px,
-                    if *active { theme.text } else { theme.muted },
-                );
-                px_right -= 6.0;
-            }
-        }
-        if self.show_info
-            && let Some(text) = self.readout(ctx.bounds)
-        {
-            // One glass card in the bottom-left corner, 12px off it, 10px of padding inside:
-            // the pixel under the pointer, then the storage and exposure, then the size.
-            let pixel = self.probe().map(|p| p.line()).or_else(|| self.color_line());
-            let mut lines: Vec<String> = [pixel, self.hdr_status()].into_iter().flatten().collect();
-            lines.push(text);
-            let line = mono_font.line_height(self.info_px);
-            let widest = lines
-                .iter()
-                .map(|text| mono_font.measure(text, self.info_px).x)
-                .fold(0.0_f32, f32::max);
-            let width = (widest + 20.0).min((ctx.bounds.width - 2.0 * HUD_MARGIN).max(0.0));
-            let height = lines.len() as f32 * line + (lines.len() as f32 - 1.0) * 2.0 + 20.0;
-            let card = Rect::new(
-                ctx.bounds.x + HUD_MARGIN,
-                ctx.bounds.bottom() - HUD_MARGIN - height,
-                width,
-                height,
-            );
-            ctx.canvas
-                .rounded_rect(card, 6.0, theme.elevated.with_alpha(0.92));
-            ctx.canvas.stroke_rect(card, 6.0, 1.0, theme.border);
-            ctx.canvas.clipped(card, |canvas| {
-                for (index, text) in lines.iter().enumerate() {
-                    let _ = canvas.text(
-                        &mono_font,
-                        text,
-                        Vec2::new(card.x + 10.0, card.y + 10.0 + index as f32 * (line + 2.0)),
-                        self.info_px,
-                        theme.text,
-                    );
-                }
-            });
-        }
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        if self.view.image().is_none() || !ctx.enabled || self.hdr.is_some() && self.event_hdr(ctx, event) {
-            return;
-        }
-        if self.close_on_escape
-            && ctx.focused
-            && matches!(event.event, InputEvent::Key { key: Key::Escape, down: true, .. })
-        {
-            ctx.emit(Action::Custom(PICTURE_CLOSE.to_owned()));
-            ctx.consume();
-            return;
-        }
-        self.view.event(ctx, event);
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// The picture tab
-// ---------------------------------------------------------------------------------------------
-
-/// A picture opened from the explorer, shown as the picture it is in a tab of its own (C#
-/// `DawnScene.Images`). The tab is the picture's to look at and is never saved.
+/// An image in a tab of its own. The tab is there to look at it and is never saved.
 ///
 /// ```ignore
 /// let mut tab = PicturePreview::new();                       // cheap, no widgets
-/// let root = tab.mount(&mut ui, Some(editor_slot), &theme);
+/// let root = tab.mount(&mut ui, Some(editor_slot));
 /// tab.open(&mut ui, path)?;                                  // decodes the file
 /// tab.layout(&mut ui, editor_rect);
-/// if let Some(event) = tab.handle_action(widget_id, &action) { ... }
 /// ```
 pub struct PicturePreview {
     view: Option<WidgetId>,
@@ -793,26 +305,20 @@ impl PicturePreview {
     }
 
     /// Adds the viewer under `parent` (or at the top of the `Ui`).
-    pub fn mount(
-        &mut self,
-        ui: &mut Ui,
-        parent: Option<WidgetId>,
-        theme: &crate::theme::Theme,
-    ) -> WidgetId {
+    pub fn mount(&mut self, ui: &mut Ui, parent: Option<WidgetId>) -> WidgetId {
         if let Some(existing) = self.view {
             return existing;
         }
         let id = match parent {
-            Some(p) => ui.add_child(p, PictureView::new()),
-            None => ui.add(PictureView::new()),
+            Some(p) => ui.add_child(p, ImageInspector::new()),
+            None => ui.add(ImageInspector::new()),
         };
         self.anchored = parent.is_some();
         self.view = Some(id);
-        self.apply_theme(ui, theme);
         if let Some(picture) = &self.picture
-            && let Some(view) = ui.get_mut::<PictureView>(id)
+            && let Some(view) = ui.get_mut::<ImageInspector>(id)
         {
-            view.set_picture(Some(picture));
+            show_in(view, picture);
         }
         id
     }
@@ -821,17 +327,6 @@ impl PicturePreview {
     pub fn unmount(&mut self, ui: &mut Ui) {
         if let Some(id) = self.view.take() {
             ui.remove(id);
-        }
-    }
-
-    /// Gives the corner text its size from the workbench theme.
-    pub fn apply_theme(&mut self, ui: &mut Ui, theme: &crate::theme::Theme) {
-        let Some(id) = self.view else {
-            return;
-        };
-        let px = text::SMALL;
-        if let Some(view) = ui.get_mut::<PictureView>(id) {
-            view.info_px = px;
         }
     }
 
@@ -846,9 +341,9 @@ impl PicturePreview {
     /// Shows a picture that was loaded already.
     pub fn show(&mut self, ui: &mut Ui, picture: LoadedPicture) {
         if let Some(id) = self.view
-            && let Some(view) = ui.get_mut::<PictureView>(id)
+            && let Some(view) = ui.get_mut::<ImageInspector>(id)
         {
-            view.set_picture(Some(&picture));
+            show_in(view, &picture);
         }
         self.picture = Some(picture);
     }
@@ -857,9 +352,9 @@ impl PicturePreview {
     pub fn clear(&mut self, ui: &mut Ui) {
         self.picture = None;
         if let Some(id) = self.view
-            && let Some(view) = ui.get_mut::<PictureView>(id)
+            && let Some(view) = ui.get_mut::<ImageInspector>(id)
         {
-            view.set_picture(None);
+            view.show_nothing();
         }
     }
 
@@ -902,12 +397,15 @@ impl PicturePreview {
     /// The size and zoom line, `None` without a picture.
     #[must_use]
     pub fn info_line(&self, ui: &Ui) -> Option<String> {
-        let view = ui.get::<PictureView>(self.view?)?;
-        view.info(self.bounds)
+        self.shown(ui)?.size_line(self.bounds)
+    }
+
+    fn shown<'a>(&self, ui: &'a Ui) -> Option<&'a ImageInspector> {
+        ui.get::<ImageInspector>(self.view?)
     }
 
     fn with_view<T>(&self, ui: &mut Ui, change: impl FnOnce(&mut ImageView) -> T) -> Option<T> {
-        ui.get_mut::<PictureView>(self.view?).map(|view| change(view.view_mut()))
+        ui.get_mut::<ImageInspector>(self.view?).map(|view| view.change_view(change))
     }
 
     /// Changes the zoom, which gets the size of the image and that of its room as well.
@@ -958,84 +456,73 @@ impl PicturePreview {
         self.with_view(ui, toggle).unwrap_or(false)
     }
 
-    /// Whether the shown picture is an HDR one (`.hdr`, `.exr`, `.pfm`).
-    #[must_use]
-    pub fn is_hdr(&self, ui: &Ui) -> bool {
-        self.view
-            .and_then(|id| ui.get::<PictureView>(id))
-            .is_some_and(PictureView::is_hdr)
+    /// Changes the light of an HDR image. Gives what `change` says, and nothing for any other image.
+    fn with_light(&self, ui: &mut Ui, change: impl FnOnce(&mut ImageInspector) -> String) -> Option<String> {
+        ui.get_mut::<ImageInspector>(self.view?).filter(|view| view.is_hdr()).map(change)
     }
 
-    /// Steps the exposure of an HDR picture by quarter stops (whole stops when `whole`). Gives
-    /// the exposure and tone map now, `None` when the picture is not HDR.
+    /// Whether the shown image is an HDR one (`.hdr`, `.exr`, `.pfm`).
+    #[must_use]
+    pub fn is_hdr(&self, ui: &Ui) -> bool {
+        self.shown(ui).is_some_and(ImageInspector::is_hdr)
+    }
+
+    /// Changes the exposure of an HDR image by quarters of a stop, or by whole ones. Says the exposure and the tone map now.
     pub fn step_exposure(&mut self, ui: &mut Ui, steps: i32, whole: bool) -> Option<String> {
-        let view = self.view.and_then(|id| ui.get_mut::<PictureView>(id))?;
-        view.is_hdr().then(|| {
+        self.with_light(ui, |view| {
             view.step_exposure(steps, whole);
-            format!(
-                "Exposure {:+.2} EV, {}",
-                view.exposure(),
-                view.tonemap().label()
-            )
+            format!("Exposure {:+.2} EV, {}", view.look().ev, view.look().tone_map_name())
         })
     }
 
-    /// Switches an overlay of an HDR picture (`0` false colour, `1` zebras, `2` split). Says what it did.
-    pub fn toggle_overlay(&mut self, ui: &mut Ui, which: u8) -> Option<String> {
-        let view = self.view.and_then(|id| ui.get_mut::<PictureView>(id))?;
-        let on = view.toggle_overlay(which)?;
-        let name = [
-            "False color",
-            "Out-of-gamut zebras",
-            "Split with clipped screen",
-        ][usize::from(which.min(2))];
-        Some(format!("{name} {}", if on { "on" } else { "off" }))
+    /// Switches an overlay of an HDR image. Says what it did.
+    pub fn toggle_overlay(&mut self, ui: &mut Ui, overlay: Overlay) -> Option<String> {
+        self.with_light(ui, |view| {
+            let name = match overlay {
+                Overlay::FalseColor => "False color",
+                Overlay::Zebras => "Out-of-gamut zebras",
+                Overlay::Split => "Split with clipped screen",
+            };
+            format!("{name} {}", if view.toggle(overlay) == Some(true) { "on" } else { "off" })
+        })
     }
 
-    /// Goes to the next tone map of an HDR picture. Gives it, `None` when the picture is not HDR.
+    /// Goes on to the next tone map of an HDR image, and says which one that is.
     pub fn cycle_tonemap(&mut self, ui: &mut Ui) -> Option<String> {
-        let view = self.view.and_then(|id| ui.get_mut::<PictureView>(id))?;
-        view.is_hdr().then(|| {
-            view.cycle_tonemap();
-            format!("Tone map {}", view.tonemap().label())
+        self.with_light(ui, |view| {
+            view.change_look(HdrLook::next_tone_map);
+            format!("Tone map {}", view.look().tone_map_name())
         })
     }
 
     /// Whether the checkerboard is on.
     #[must_use]
     pub fn checkerboard(&self, ui: &Ui) -> bool {
-        self.view
-            .and_then(|id| ui.get::<PictureView>(id))
-            .is_some_and(|v| v.view().has_checks)
+        self.shown(ui).is_some_and(|shown| shown.view().has_checks)
     }
 
     /// Whether the pixel grid is on (it shows only when zoomed in far enough).
     #[must_use]
     pub fn pixel_grid(&self, ui: &Ui) -> bool {
-        self.view
-            .and_then(|id| ui.get::<PictureView>(id))
-            .is_some_and(|v| v.view().has_grid)
+        self.shown(ui).is_some_and(|shown| shown.view().has_grid)
     }
 
-    /// The corner text with format and file size, `None` without a picture.
+    /// The text of the corner with format and file size, `None` without an image.
     #[must_use]
     pub fn readout(&self, ui: &Ui) -> Option<String> {
-        ui.get::<PictureView>(self.view?)?.readout(self.bounds)
-    }
-
-    /// Reads what the viewer asked for. Gives the event for the host to carry out.
-    pub fn handle_action(&mut self, id: WidgetId, action: &Action) -> Option<PreviewEvent> {
-        if self.view != Some(id) {
-            return None;
-        }
-        match action {
-            Action::Custom(name) if name == PICTURE_CLOSE => Some(PreviewEvent::Close),
-            _ => None,
-        }
+        self.shown(ui)?.facts_line(self.bounds)
     }
 }
 
-/// What is said when a picture was opened (C# `images.opened`).
+fn show_in(view: &mut ImageInspector, picture: &LoadedPicture) {
+    let (image, facts) = (picture.image.clone(), picture.facts());
+    match &picture.hdr {
+        Some(light) => view.show_hdr(light.clone(), image, facts),
+        None => view.show(image, facts),
+    }
+}
+
+/// What is said when a picture was opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PictureSummary {
     pub name: String,
@@ -1054,7 +541,7 @@ impl PictureSummary {
         }
     }
 
-    /// A status-bar line (C# `images.opened`).
+    /// A status-bar line.
     #[must_use]
     pub fn status(&self) -> String {
         format!("{}, {} by {}", self.name, self.width, self.height)

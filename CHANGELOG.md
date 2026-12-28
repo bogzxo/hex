@@ -129,6 +129,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - The panels at the sides keep their width when the window gets another size, and also at the next start. The side bar is a little wider at first, but never takes more than about a quarter of the window.
 - **Hair keeps its color in the sun.** Hair, brows and lashes made of flat strands with holes were taken for leaves, and the light that came through made them grey. Now a material with hair, lash, brow, beard or fur in its name lets none through. What the file itself or `translucency` of a `Material3D` says still counts first.
 - **An image says the color under the pointer** and which pixel that is. From 400 % on the pixels of a large image have hard edges too, where they were blurred under the lines of the grid. A double click shows the place that was clicked at its real size, and no longer the middle. The image can't be moved out of sight any more, and the arrow keys for up and down go the way they say.
+- **The light of an HDR image is changed with the mouse too.** The exposure, the tone map, false colors, zebras and the split are buttons in the corner of the image. The tone maps are those of the engine, with AgX among them, so a sky looks as it does in a scene, and the split stays upright when the image is turned.
 
 ### Known faults
 
