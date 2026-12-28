@@ -1021,6 +1021,11 @@ impl Viewport3D {
     }
 
     /// Whether a button is held in it.
+    /// Whether something is moved, turned or resized with its handles now.
+    pub(super) const fn is_pulled(&self) -> bool {
+        self.dragged.is_some()
+    }
+
     pub(super) const fn is_held(&self) -> bool {
         self.stage.is_held()
     }
@@ -1665,7 +1670,7 @@ impl EngineWorkspaceView {
     /// Goes on with what the cards among the assets say and show: which models hold only animations, and how the others look.
     pub(super) fn tick_cards(&mut self, ctx: &mut EventCtx) {
         let (is_sorted, more_clips) = self.dock.poll_clips();
-        let (is_drawn, more_models) = self.dock.poll_models(&mut self.thumbs);
+        let (is_drawn, more_models) = self.dock.poll_models(&self.thumbs);
         if is_sorted || is_drawn {
             ctx.redraw();
         }

@@ -205,8 +205,6 @@ impl Editor {
     /// What the field says while nothing is in it, or above it when something is there from the beginning.
     pub fn asks(&self) -> &str {
         match &self.kind {
-            Edit::Name(_) => "Entity name",
-            Edit::Tree => "Name, t:Component or tag:value",
             Edit::Assets => "Search assets",
             Edit::Values => "Search properties",
             Edit::Component => "Find a component",
@@ -234,7 +232,7 @@ impl Editor {
 
     /// Whether something is looked for, and not written.
     pub fn searches(&self) -> bool {
-        matches!(self.kind, Edit::Tree | Edit::Assets | Edit::Values | Edit::Component | Edit::New | Edit::File | Edit::Tag | Edit::Find)
+        matches!(self.kind, Edit::Assets | Edit::Values | Edit::Component | Edit::New | Edit::File | Edit::Tag | Edit::Find)
     }
 }
 
@@ -250,11 +248,6 @@ impl EngineWorkspaceView {
     pub(super) fn edit_spot(&self, editor: &Editor, hits: &[Region]) -> Option<Rect> {
         let find = |hit: &Hit| hits.iter().rfind(|region| region.hit == *hit).map(|region| region.area);
         match &editor.kind {
-            Edit::Name(id) => {
-                let row = find(&Hit::Entity(*id))?;
-                Some(Rect::new(row.x + 21.0, row.y + 1.0, (row.width - 63.0).max(40.0), row.height - 2.0))
-            }
-            Edit::Tree => find(&Hit::FilterTree),
             Edit::Assets => find(&Hit::AssetSearch),
             Edit::Values => find(&Hit::FindValues),
             Edit::Component | Edit::New | Edit::File | Edit::State(_) | Edit::Tag | Edit::DeclareTag | Edit::Preset => None,
@@ -339,10 +332,6 @@ impl EngineWorkspaceView {
         editor.fault = None;
         let text = editor.field.text();
         match editor.kind {
-            Edit::Tree => {
-                text.clone_into(&mut self.tree.filter);
-                self.tree.offset = 0.0;
-            }
             Edit::Assets => {
                 text.clone_into(&mut self.dock.search);
                 self.dock.offset = 0.0;

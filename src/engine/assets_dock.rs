@@ -432,7 +432,7 @@ impl AssetsDock {
 
     /// Gives `thumbs` those of models that are new, and writes on the cards what there is to say about them. Whether anything is new, and
     /// whether more is on its way.
-    pub fn poll_models(&mut self, thumbs: &mut ThumbCache) -> (bool, bool) {
+    pub fn poll_models(&mut self, thumbs: &ThumbCache) -> (bool, bool) {
         let Some((_, models)) = &mut self.models else { return (false, false) };
         let mut news = Vec::new();
         let more = models.show(self.bare.get_mut(), &mut news);

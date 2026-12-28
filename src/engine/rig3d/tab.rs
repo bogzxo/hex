@@ -20,7 +20,7 @@ use horizon_ui::{Action, EventCtx, Paint};
 use horizon::scene_view::ViewCamera;
 use super::super::file_editor::FileEditor;
 use super::super::library3d::Library3D;
-use super::super::scene_tree::ROW;
+use super::super::ROW;
 use super::super::EngineWorkspaceView;
 use super::panel::layout;
 use super::preview::Preview;

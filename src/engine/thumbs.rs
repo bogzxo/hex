@@ -3,7 +3,7 @@
 //! finished image each; painting then is a single image draw. A hit allocates nothing and reads
 //! no disk: whether a file changed is asked of the worker too.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -163,21 +163,29 @@ impl Inner {
 pub(crate) struct ThumbCache {
     inner: RefCell<Inner>,
     /// Pictures that were made elsewhere.
-    given: HashMap<PathBuf, Shot>,
+    given: RefCell<HashMap<PathBuf, Shot>>,
     /// Those of them that have a large one, the oldest first.
-    large: VecDeque<PathBuf>,
+    large: RefCell<VecDeque<PathBuf>>,
+    /// Goes up when any of them is another one.
+    turn: Cell<u64>,
 }
 
 impl ThumbCache {
     /// The directory prefab and texture references start from.
-    pub(crate) fn set_root(&mut self, root: Option<&Path>) {
-        let inner = self.inner.get_mut();
+    pub(crate) fn set_root(&self, root: Option<&Path>) {
+        let mut inner = self.inner.borrow_mut();
         if inner.root.as_deref() != root {
             inner.root = root.map(Arc::from);
             inner.entries.clear();
-            self.given.clear();
-            self.large.clear();
+            self.given.borrow_mut().clear();
+            self.large.borrow_mut().clear();
+            self.turn.set(self.turn.get() + 1);
         }
+    }
+
+    /// How often any of them changed, for who keeps what it drew with them.
+    pub(super) fn turn(&self) -> u64 {
+        self.turn.get()
     }
 
     /// The thumbnail of the picture or prefab at `path`. Allocation-free on a hit. Queues work
@@ -241,21 +249,23 @@ impl ThumbCache {
     }
 
     /// Takes a picture that was made elsewhere, as those of models are, which come from their cooked mesh.
-    pub(super) fn give(&mut self, path: PathBuf, picture: Image) {
-        self.large.retain(|other| *other != path);
-        self.large.push_back(path.clone());
-        self.given.insert(path, Shot::new(picture));
+    pub(super) fn give(&self, path: PathBuf, picture: Image) {
+        let (mut given, mut large) = (self.given.borrow_mut(), self.large.borrow_mut());
+        large.retain(|other| *other != path);
+        large.push_back(path.clone());
+        given.insert(path, Shot::new(picture));
         // The model isn't drawn again, so its small one stays.
-        if self.large.len() > MOST_LARGE
-            && let Some(shot) = self.large.pop_front().and_then(|oldest| self.given.get_mut(&oldest))
+        if large.len() > MOST_LARGE
+            && let Some(shot) = large.pop_front().and_then(|oldest| given.get_mut(&oldest))
         {
             shot.large = None;
         }
+        self.turn.set(self.turn.get() + 1);
     }
 
     /// The thumbnail of a file of any kind; one with no picture to make shows its type.
     pub(crate) fn of(&self, path: &Path) -> Thumb {
-        if let Some(picture) = self.given.get(path) {
+        if let Some(picture) = self.given.borrow().get(path) {
             Thumb::Ready(picture.clone())
         } else if drawable(path) {
             self.get(path)
@@ -264,8 +274,8 @@ impl ThumbCache {
         }
     }
 
-    /// Takes the finished work. True when a shown thumbnail changed.
-    pub(crate) fn poll(&self) -> bool {
+    /// Takes the finished work, see [`Self::turn`].
+    pub(crate) fn poll(&self) {
         let mut inner = self.inner.borrow_mut();
         let mut changed = false;
         while let Some(Ok(done)) = inner.results.as_ref().map(Receiver::try_recv) {
@@ -282,8 +292,8 @@ impl ThumbCache {
         }
         if changed {
             inner.drop_large();
+            self.turn.set(self.turn.get() + 1);
         }
-        changed
     }
 
     /// Whether the worker still owes an answer, so that another frame is wanted.
@@ -292,8 +302,9 @@ impl ThumbCache {
     }
 
     /// Makes every thumbnail again when it is next shown.
-    pub(super) fn clear(&mut self) {
-        self.inner.get_mut().entries.clear();
+    pub(super) fn clear(&self) {
+        self.inner.borrow_mut().entries.clear();
+        self.turn.set(self.turn.get() + 1);
     }
 }
 
