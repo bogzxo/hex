@@ -238,7 +238,8 @@ fn parse_typed(text: &str, existing: Option<&WireValue>, key: &str, depth: usize
             return Ok(WireValue::Color { rgba, literal: text.to_owned() });
         }
     }
-    if let Some(rest) = text.strip_prefix('$') {
+    // With a quote behind it, it is a text with values in it, which is code.
+    if let Some(rest) = text.strip_prefix('$').filter(|rest| !rest.starts_with('"')) {
         let relative = rest.starts_with('.');
         let key = rest.trim_start_matches('.');
         if key.is_empty() {
@@ -500,6 +501,8 @@ mod tests {
         assert!(matches!(wire_from_typed("0xff8800", None, "color"), Ok(WireValue::Color { .. })));
         assert_eq!(wire_from_typed("0x10", None, "count"), Ok(WireValue::Int(16)));
         assert_eq!(wire_from_typed("$menu.start", None, "text"), Ok(WireValue::Locale { key: "menu.start".to_owned(), relative: false, arguments: false }));
+        let counted = "$\"COINS {state.coins}\"";
+        assert_eq!(wire_from_typed(counted, None, "text"), Ok(WireValue::Expression(counted.to_owned())));
         assert!(wire_from_typed("", None, "text").is_err());
     }
 }
