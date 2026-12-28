@@ -19,7 +19,7 @@
           "hidl": "scene_3d",
           "opens": "scenes/Main.scene.hor",
           "options": ["namespace", "typing"],
-          "shows": "yard",
+          "shows": "3D",
           "proven": "Created, checked, run with F5, 2 tests passed. Windows 11, 28 Dec 2026."
         },
         {
@@ -33,7 +33,7 @@
           "hidl": "scene_2d",
           "opens": "scenes/Main.scene.hor",
           "options": ["namespace", "typing"],
-          "shows": "coins",
+          "shows": "2D",
           "proven": "Created, checked, run with F5, 1 test passed. Windows 11, 28 Dec 2026."
         },
         {
@@ -46,7 +46,7 @@
           "hidl": "desktop_app",
           "opens": "scripts/Main.hor",
           "options": ["namespace", "typing"],
-          "shows": "window",
+          "shows": "UI",
           "proven": "Created, checked, run with F5. Windows 11, 28 Dec 2026."
         },
         {
