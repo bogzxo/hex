@@ -36,6 +36,7 @@ mod designs;
 mod network;
 mod new_projects;
 mod rights;
+mod scripts;
 mod two_windows;
 
 const SANDBOX: &str = "HEX_TEST_SESSION";

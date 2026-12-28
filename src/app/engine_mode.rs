@@ -39,7 +39,7 @@ use crate::engine::publish::{self, run::Publishing};
 use crate::engine::runtime::Picked;
 use crate::engine::side_preview::{self, SidePreview};
 use crate::engine::states::BEFORE_LOADING;
-use crate::engine::{EngineWorkspaceView, SaveNews, Shelf, StillScene, movement_override, runtime::{Runtime, Trouble}};
+use crate::engine::{EngineWorkspaceView, SaveNews, Shelf, StillScene, movement_override, runtime::{Runtime, Script, Trouble}};
 
 /// The most often a dragged number is replayed.
 const OVERRIDE_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
@@ -1686,21 +1686,35 @@ impl super::HexApp {
         script_name(&self.engine_root()?, path)
     }
 
-    /// A script was written, perhaps by another program. The running game goes on with it, unless the editor has one
-    /// that isn't saved yet: the game has that already.
+    /// A script was written, perhaps by another program.
     pub(super) fn engine_follow_script(&mut self, path: &Path, text: &str) {
-        let Some(name) = self.engine_script_name(path) else {
-            return;
-        };
-        let held = (0..self.editor.tabs().len())
-            .filter_map(|at| self.editor.tab(at))
-            .any(|tab| {
-                tab.path().and_then(|open| self.engine_script_name(open)).as_ref() == Some(&name)
-                    && self.documents_is_unsaved(tab)
-            });
-        if !held && self.engine_state.sent_scripts.get(&name).is_none_or(|sent| sent != text) {
-            self.engine_reload_script(&name, text, false);
+        self.engine_follow_scripts(vec![(path.to_path_buf(), Some(text.to_owned()))]);
+    }
+
+    /// Scripts were written, perhaps by another program, or are gone, which are those without a text. The running game goes on with
+    /// them, unless the editor has one that isn't saved yet, since the game has that already. One with a new name is gone and written
+    /// at the same time, and the game hears of both at once, or it would have everything in it twice.
+    pub(super) fn engine_follow_scripts(&mut self, files: Vec<(PathBuf, Option<String>)>) {
+        let has_gone = files.iter().any(|(_, text)| text.is_none());
+        let mut scripts = Vec::new();
+        for (path, text) in files {
+            let Some(name) = self.engine_script_name(&path) else { continue };
+            // Some programs write a file by putting another one in its place.
+            if text.is_none() && path.exists() {
+                continue;
+            }
+            // Under a new name the game doesn't have it yet, not even as it was saved.
+            let may_be_new = has_gone && text.is_some() && !self.engine_state.sent_scripts.contains_key(&name);
+            let is_held = !may_be_new
+                && (0..self.editor.tabs().len()).filter_map(|at| self.editor.tab(at)).any(|tab| {
+                    tab.path().and_then(|open| self.engine_script_name(open)).as_ref() == Some(&name) && self.documents_is_unsaved(tab)
+                });
+            let text = text.unwrap_or_default();
+            if !is_held && self.engine_state.sent_scripts.get(&name) != Some(&text) {
+                scripts.push((name, text));
+            }
         }
+        self.engine_reload_scripts(scripts);
     }
 
     /// The text the running game has of the script it calls `name`, which is at `path`. `None` while it has not taken
@@ -1749,12 +1763,17 @@ impl super::HexApp {
                     .and_then(EngineWorkspaceView::followed_place)
             })
             .flatten();
-        if let Some(runtime) = &mut self.engine_state.runtime {
-            if let Some(place) = place {
-                runtime.preview_replay(&place, Some((name, text)), &[]);
-            }
-            runtime.reload_script(name, text);
-            self.engine_state.sent_scripts.insert(name.to_owned(), text.to_owned());
+        if let Some((runtime, place)) = self.engine_state.runtime.as_mut().zip(place) {
+            runtime.preview_replay(&place, Some((name, text)), &[]);
+        }
+        self.engine_reload_scripts(vec![(name.to_owned(), text.to_owned())]);
+    }
+
+    /// The running game takes all of these at the same time.
+    fn engine_reload_scripts(&mut self, scripts: Vec<Script>) {
+        if let Some(runtime) = self.engine_state.runtime.as_mut().filter(|_| !scripts.is_empty()) {
+            self.engine_state.sent_scripts.extend(scripts.iter().cloned());
+            runtime.reload_scripts(scripts);
         }
     }
 
@@ -2246,13 +2265,13 @@ impl super::HexApp {
                 let files: Vec<_> = changes.iter().map(|(path, _)| path.clone()).collect();
                 view.files_changed(&files);
             }
-            for (path, _) in changes.iter().filter(|(_, change)| matches!(change, FileChange::Changed)) {
-                if self.engine_script_name(path).is_some()
-                    && let Ok(text) = std::fs::read_to_string(path)
-                {
-                    self.engine_follow_script(path, &text);
-                }
-            }
+            let scripts = changes.into_iter().filter(|(path, _)| self.engine_script_name(path).is_some());
+            let scripts = scripts.filter_map(|(path, change)| match change {
+                FileChange::Deleted => Some((path, None)),
+                _ => std::fs::read_to_string(&path).ok().map(|text| (path, Some(text))),
+            });
+            let scripts = scripts.collect();
+            self.engine_follow_scripts(scripts);
         }
         let renamed = std::mem::take(&mut self.engine_state.project_files.renamed);
         self.engine_follow_names(&renamed);
@@ -2365,8 +2384,8 @@ impl super::HexApp {
         self.ui.request_redraw();
     }
 
-    /// The game waits for a new text of each script that it refused. None comes for one whose file is gone. If a change
-    /// was thrown away that only the editor had, the file has the right text, and nobody else sends it.
+    /// The game waits for a new text of each script that it refused, or to hear that it is gone. If a change was thrown away that
+    /// only the editor had, the file has the right text, and nobody else sends it.
     fn engine_look_at_refused(&mut self) {
         let runtime = self.engine_state.runtime.as_ref();
         let Some(refused) = runtime.and_then(|runtime| runtime.trouble().refused.as_ref()) else { return };
@@ -2376,18 +2395,12 @@ impl super::HexApp {
         let scripts = refused.scripts.clone();
         self.engine_state.refused_seen = Some(Instant::now());
         let Some(root) = self.engine_root() else { return };
-        let mut gone = Vec::new();
-        for script in scripts {
-            let path = root.join(&script);
-            match std::fs::read_to_string(&path) {
-                Ok(text) => self.engine_follow_script(&path, &text),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => gone.push(script),
-                Err(_) => {}
-            }
-        }
-        if let Some(runtime) = self.engine_state.runtime.as_mut().filter(|_| !gone.is_empty()) {
-            runtime.forget_scripts(gone);
-        }
+        let read = |path: PathBuf| match std::fs::read_to_string(&path) {
+            Ok(text) => Some((path, Some(text))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some((path, None)),
+            Err(_) => None,
+        };
+        self.engine_follow_scripts(scripts.iter().filter_map(|script| read(root.join(script))).collect());
     }
 
     /// Every frame: what the game wrote goes to the Tasks output and the Engine console,
@@ -2598,9 +2611,7 @@ impl super::HexApp {
                 engine_ui!(self).request_redraw();
             }
         }
-        for (path, text) in rewritten {
-            self.engine_follow_script(&path, &text);
-        }
+        self.engine_follow_scripts(rewritten);
         self.engine_follow_names(&renamed);
         // A drag of the Time Ribbon takes the running game with it.
         if self.engine_state.child.is_some()

@@ -677,8 +677,8 @@ enum Drag {
 pub(crate) struct FolderNews {
     /// Whether something is to be drawn again.
     pub redraw: bool,
-    /// The scripts that were written.
-    pub scripts: Vec<(PathBuf, String)>,
+    /// The scripts that were written with their texts, and those that are gone without one.
+    pub scripts: Vec<(PathBuf, Option<String>)>,
     pub moved: Vec<moved::Moved>,
     /// Models, pictures, sounds, tile maps and prefabs that were written, came or went, as the game names them.
     pub assets: Vec<String>,
@@ -1024,10 +1024,13 @@ impl EngineWorkspaceView {
             match std::fs::read_to_string(&path) {
                 Ok(text) => {
                     self.script_saved(&path, &text);
-                    scripts.push((path, text));
+                    scripts.push((path, Some(text)));
                 }
                 // An empty one declares nothing.
-                Err(_) if changes.gone.contains(&path) => self.script_saved(&path, ""),
+                Err(_) if changes.gone.contains(&path) => {
+                    self.script_saved(&path, "");
+                    scripts.push((path, None));
+                }
                 Err(_) => {}
             }
         }
@@ -4864,7 +4867,7 @@ mod script_saved_tests {
         let FolderNews { redraw, scripts, assets, .. } = look(&mut view);
         assert!(redraw);
         assert_eq!(assets, ["models/chair.glb"], "a game that runs hears of the model");
-        assert_eq!(scripts, [(root.join("scripts").join("Hop.hor"), hop(4500))]);
+        assert_eq!(scripts, [(root.join("scripts").join("Hop.hor"), Some(hop(4500)))]);
         assert_eq!(shown(&view), ["chair.glb", "project.hor", "Main.scene.hor", "Hop.hor"]);
         assert_eq!(view.dock.selected, Some(3), "the script is still the one that is chosen");
         assert_eq!(view.scripts.len(), 1);
@@ -4872,7 +4875,9 @@ mod script_saved_tests {
 
         std::fs::remove_file(root.join("models/chair.glb")).unwrap();
         std::fs::remove_file(root.join("scripts/Hop.hor")).unwrap();
-        assert!(look(&mut view).redraw);
+        let news = look(&mut view);
+        assert!(news.redraw);
+        assert_eq!(news.scripts, [(root.join("scripts").join("Hop.hor"), None)], "and of a script that is gone");
         assert_eq!(shown(&view), ["project.hor", "Main.scene.hor"]);
         assert!(view.scripts.is_empty() && view.behaviours.is_empty());
         std::fs::remove_dir_all(&root).unwrap();
