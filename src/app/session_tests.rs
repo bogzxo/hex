@@ -78,6 +78,11 @@ fn alone(test: &str, programs: &[&str], body: fn(&Path)) {
     }
     let home = folder.join("home");
     fs::create_dir_all(&home).expect("a home");
+    // What the engine compiles and cooks once is kept by what it was made from. In a new home every 3D game would begin with
+    // nothing, which takes it 50 of the 69 seconds to its first frame on a busy computer.
+    let kept = std::env::temp_dir().join("hex-tests-kept");
+    let kept = [("HORIZON_SHADERS", "shaders"), ("HORIZON_COOK_CACHE", "cooked")]
+        .map(|(name, folder)| (name, std::env::var_os(name).unwrap_or_else(|| kept.join(folder).into_os_string())));
     let homes = ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"].map(|name| (name, &home));
     let status = horizon_tooling::process::hidden(&exe)
         .args(["--exact", &format!("app::session_tests::{test}")])
@@ -92,6 +97,7 @@ fn alone(test: &str, programs: &[&str], body: fn(&Path)) {
         .env("BROWSER", std::env::var_os("HEX_TEST_BROWSER").map_or_else(|| stand_in_browser(&folder), PathBuf::from))
         .env("HEX_TEST_OPENED", folder.join(OPENED))
         .envs(homes)
+        .envs(kept)
         .status()
         .expect("a process of its own");
     if !status.success() {
