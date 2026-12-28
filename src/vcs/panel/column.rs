@@ -62,6 +62,8 @@ impl Offer {
 pub(super) struct Commit {
     pub(super) text: String,
     pub(super) is_off: bool,
+    /// Why it is off, empty as long as it isn't.
+    pub(super) why_not: &'static str,
     pub(super) tip: String,
     /// What it goes on with, where that isn't a commit with the message.
     pub(super) goes_on: Option<GitOperation>,
@@ -110,7 +112,7 @@ impl Column {
         let operation = repository.operation;
         let is_at_it = operation != GitOperation::None;
         if repository.has_remote && status.branch.is_some() && !is_at_it {
-            let sync = Tool::new(SYNC, "").with_icon(Some(Icon::CLOUD)).with_tip(sync_tip(status)).off(busy.is_some());
+            let sync = Tool::new(SYNC, "").with_icon(Some(Icon::CLOUD)).with_tip(sync_tip(status)).off_because(busy.unwrap_or_default());
             column.tools.push(sync);
         }
         column.tools.extend([refresh, more]);
@@ -153,7 +155,7 @@ impl Column {
         let Some(commit) = &self.commit else { return Vec::new() };
         let keys = if commit.is_off { String::new() } else { keys_shown(COMMIT_KEYS) };
         let mut buttons = vec![
-            Tool::new(COMMIT, &commit.text).with_variant(Variant::Primary).with_tip(&commit.tip).with_keys(keys).off(commit.is_off),
+            Tool::new(COMMIT, &commit.text).with_variant(Variant::Primary).with_tip(&commit.tip).with_keys(keys).off_because(commit.why_not),
         ];
         if commit.has_ways {
             // With nothing to commit there still are ways to mend the last one, but none of them is the main thing here.
@@ -222,14 +224,18 @@ impl Column {
         }
         let without = [(commit.no_verify, "without hooks"), (commit.sign_off, "with a sign-off")];
         let ways: Vec<&str> = without.into_iter().filter(|(is_so, _)| *is_so).map(|(_, said)| said).collect();
-        let tip = match (commit.conflict_count, ways.is_empty()) {
-            (1.., _) => "Resolve the conflicts first".to_owned(),
-            (0, true) => String::new(),
-            (0, false) => format!("Commits {}", ways.join(" and ")),
+        let tip = if ways.is_empty() { String::new() } else { format!("Commits {}", ways.join(" and ")) };
+        let is_off = if has_message { !commit.ready } else { commit.conflict_count > 0 };
+        let why_not = match (commit.conflict_count, commit.change_count) {
+            _ if !is_off => "",
+            (1.., _) => "Resolve the conflicts first",
+            (0, 0) => "Nothing has changed since the last commit",
+            _ => "Stage the files first that belong into it",
         };
         self.commit = Some(Commit {
             text: if has_message { commit.button_label } else { operation.continue_label().to_owned() },
-            is_off: if has_message { !commit.ready } else { commit.conflict_count > 0 },
+            is_off,
+            why_not,
             tip,
             goes_on: (!has_message).then_some(operation),
             has_ways: is_plain,

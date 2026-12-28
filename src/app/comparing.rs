@@ -53,7 +53,7 @@ const OPTIONS: &str = "diff.options";
 fn compare_tools(diff: &SideBySideDiff, is_narrow: bool, keys: &dyn Fn(&str, &str) -> String) -> Vec<Tool> {
     let step = |id: &str, usual: &str, icon, tip: &str| {
         let tool = Tool::new(id, "").with_icon(Some(icon)).with_tip(format!("{tip} ({})", keys(id, usual)));
-        tool.off(diff.hunks().is_empty())
+        tool.off_because(if diff.hunks().is_empty() { "Both sides are the same" } else { "" })
     };
     let options = Tool::new(OPTIONS, "").with_icon(Some(Icon::MORE)).with_tip("How files are compared");
     let mut tools = vec![

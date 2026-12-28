@@ -8,7 +8,7 @@ use horizon::GameEngine;
 use horizon_input::Key;
 use horizon_text::TextPosition;
 use horizon_ui::Action;
-use horizon_ui::commands::parse_chord;
+use horizon_ui::commands::{KeyStroke, parse_chord};
 use horizon_ui::panels::StatusBar;
 use horizon_ui::recalled::Recalled;
 
@@ -525,6 +525,7 @@ fn the_panes_of_a_split_are_reached_with_the_keys_of_vs_code() {
     assert_eq!(window.text(), text, "the keys write nothing");
     // The same with another file beside it.
     run(&mut window, "editor.split");
+        ("view.show_tip", "Ctrl+K Ctrl+I"),
     let other = folder.join("project").join("other.rs");
     fs::write(&other, "fn other() {}\n").expect("a file");
     app(&mut window).open_file_at(other, None, None);
@@ -535,6 +536,30 @@ fn the_panes_of_a_split_are_reached_with_the_keys_of_vs_code() {
     chord(&mut window, "Ctrl+K Ctrl+Left");
     let on_the_left = shown(&mut window);
     chord(&mut window, "Ctrl+K Ctrl+Right");
+/// Without a pointer on an icon nothing said what it is.
+#[test]
+fn the_tooltip_of_what_has_the_keyboard_is_shown_with_the_keys() {
+    let (mut window, folder) = with_a_file("tip-keys");
+    // From the text to the next control that says something of itself.
+    window.click(800.0, 300.0);
+    app(&mut window).ui.focus_first();
+    let mut said = None;
+    for _ in 0..40 {
+        chord(&mut window, "Ctrl+K Ctrl+I");
+        said = app(&mut window).ui.tip_shown().map(str::to_owned);
+        if said.is_some() {
+            break;
+        }
+        app(&mut window).ui.focus_next();
+    }
+    assert!(said.is_some_and(|said| !said.trim().is_empty()), "no control says what it is");
+    press(&mut window, KeyStroke::new(Key::Escape, false, false, false));
+    window.frame();
+    assert_eq!(app(&mut window).ui.tip_shown(), None, "it goes with the next key");
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
     assert!(on_the_left.is_some() && shown(&mut window) != on_the_left);
     drop(window);
     let _ = fs::remove_dir_all(folder);

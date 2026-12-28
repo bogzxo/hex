@@ -695,7 +695,7 @@ pub struct DebugManager {
 
 /// What to do instead of going back by a line where it isn't possible.
 const NOT_IN_A_GAME: &str = "A game goes back by whole ticks and not by lines, with Step Back or along the timeline, while it is held. \
-                             How far back it can go is set in Script Execution Settings.";
+                             How far back it can go is set in Project Settings, under While You Work.";
 
 /// After how long without an answer from the game Hex says that it waits.
 const GAME_ANSWERS: Duration = Duration::from_secs(5);
@@ -3173,7 +3173,7 @@ mod tests {
         let mut debug = DebugManager::new();
         let _connection = debug.attach_silent_game();
         assert!(!debug.step_back(), "it says nothing of a history");
-        assert!(debug.reverse_unavailable_reason().is_some_and(|why| why.contains("Script Execution Settings")));
+        assert!(debug.reverse_unavailable_reason().is_some_and(|why| why.contains("Project Settings")));
 
         let mut game = GameTime { oldest: 40, tick: 41, is_held: false };
         debug.ribbon_mut().set_game(Some(game));

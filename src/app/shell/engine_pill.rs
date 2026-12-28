@@ -73,11 +73,11 @@ impl HexApp {
                 ..Style::default()
             },
         );
-        let keys = shortcut_for_command_id(OUT, &self.keybindings.borrow()).map(keys_shown).unwrap_or_default();
+        let keys = shortcut_for_command_id(OUT, &self.keybindings.borrow()).map(|keys| format!("({})", keys_shown(keys))).unwrap_or_default();
         let (of_engine, of_button) = if is_out {
-            ("The engine workspace is in its own window. Click to bring it to the front".to_owned(), "Bring its window to the front".to_owned())
+            ("The Engine Workspace Is in Its Own Window\nA click brings it to the front".to_owned(), "Bring Its Window to the Front".to_owned())
         } else {
-            (WorkspaceMode::Engine.tooltip().to_owned(), format!("Open in its own window {keys}"))
+            (WorkspaceMode::Engine.tooltip().to_owned(), format!("Open in Its Own Window {keys}"))
         };
         self.ui.set_tooltip(engine, Some(&of_engine));
         self.ui.set_tooltip(button, Some(of_button.trim_end()));

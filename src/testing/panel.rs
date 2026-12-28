@@ -364,7 +364,7 @@ impl TestExplorer {
         if frames.len() > 1 {
             texts.extend(frames.iter().take(MOST_FRAMES).map(|frame| leads(frame.text.clone(), of_frame(frame))));
         }
-        let is_off = self.status.running;
+        let why_not = if self.status.running { "The tests are running" } else { "" };
         let mut tools = Vec::new();
         if let Some(action) = self.debug_of(row) {
             let is_watched = matches!(action, TestPanelAction::WatchItFail { .. });
@@ -372,7 +372,7 @@ impl TestExplorer {
             tools.push(Tool::new(DEBUG, "Debug").with_tip(tip));
         }
         tools.push(Tool::new(AGAIN, "Run Again"));
-        let tools = tools.into_iter().map(|tool| tool.with_variant(Variant::Secondary).off(is_off)).collect();
+        let tools = tools.into_iter().map(|tool| tool.with_variant(Variant::Secondary).off_because(why_not)).collect();
         let (texts, leads) = texts.into_iter().unzip();
         Some((LineBelow { texts, rest: "in the output".to_owned(), tools }, leads))
     }
@@ -414,8 +414,12 @@ impl TestExplorer {
         let keys = &self.status.keys;
         let tip = if keys.is_empty() { "Run all tests".to_owned() } else { format!("Run all tests ({keys})") };
         // Without any test there is nothing to run, once they were looked for.
-        let is_off = self.tally.total == 0 && (self.status.discovered || self.status.discovering);
-        let mut tools = vec![Tool::new(ALL, "All").with_icon(Some(Icon::PLAY)).with_variant(Variant::Go).with_tip(tip).off(is_off)];
+        let why_not = match (self.tally.total, self.status.discovering, self.status.discovered) {
+            (0, true, _) => "Hex is looking for the tests",
+            (0, _, true) => "This project has no tests",
+            _ => "",
+        };
+        let mut tools = vec![Tool::new(ALL, "All").with_icon(Some(Icon::PLAY)).with_variant(Variant::Go).with_tip(tip).off_because(why_not)];
         if self.tally.failed > 0 {
             tools.push(Tool::new(FAILED, "Failed").with_variant(Variant::Secondary).with_tip("Run those that failed"));
         }
