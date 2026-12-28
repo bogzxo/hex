@@ -1838,8 +1838,12 @@ impl HexApp {
     }
 
     fn resolve_dirty_prompt_now(&mut self, prompt: &PendingClosePrompt) -> bool {
-        let answer = if self.auto_save_to_close(&prompt.tab_ids) {
+        let is_auto_saved = self.auto_save_to_close(&prompt.tab_ids);
+        let answer = if is_auto_saved {
             Some(ask::SAVE)
+        } else if self.whole_file_closes(&prompt.tab_ids) {
+            // Somebody has said so already, and the files are getting ready for it.
+            None
         } else {
             let question = self.documents_ask_to_save(prompt);
             self.answer_to(question)
@@ -1851,6 +1855,7 @@ impl HexApp {
             {
                 ClosePromptChoice::Cancel
             }
+            Some(ask::SAVE) if !is_auto_saved && self.whole_file_before_close(&prompt.tab_ids) => ClosePromptChoice::Cancel,
             Some(ask::SAVE) => ClosePromptChoice::Save,
             Some(ask::DONT_SAVE) => ClosePromptChoice::DontSave,
             _ => ClosePromptChoice::Cancel,
@@ -2239,6 +2244,7 @@ impl HexApp {
         } else {
             self.with_editor(|ed| ed.save_active_aside(tidy))
         };
+        let has_new_file = needs_dialog && tidy && matches!(outcome, Ok(SaveOutcome::Saved(_)));
 
         match outcome {
             Ok(SaveOutcome::Saved(p)) => {
@@ -2274,6 +2280,9 @@ impl HexApp {
             }
         }
         self.mount_active_editor();
+        if has_new_file {
+            self.whole_file_after_save_as();
+        }
     }
 
     /// Saves everything for something that needs the files themselves, as a build or a run does.
@@ -2414,7 +2423,11 @@ impl HexApp {
                     self.save_active(true);
                 }
             }
-            AppAction::SaveAll => self.save_all(),
+            AppAction::SaveAll => {
+                if !self.whole_file_before_save_all() {
+                    self.save_all();
+                }
+            }
             AppAction::RevertActive => self.revert_active(),
             AppAction::CloseActiveTab => self.close_active_tab(),
             AppAction::CloseTab(idx) => self.close_tab(idx),
