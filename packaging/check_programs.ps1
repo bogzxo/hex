@@ -4,7 +4,7 @@
 param([Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][string]$Version)
 $ErrorActionPreference = 'Stop'
 
-$programs = 'hex-ide.exe', 'hidl.exe', 'horizon-player.exe', 'hexrs-setup-window.exe', 'hexrs-start.exe', 'hexrs-start-window.exe'
+$programs = 'hex-ide.exe', 'hidl.exe', 'horizon-app.exe', 'horizon-player.exe', 'hexrs-setup-window.exe', 'hexrs-start.exe', 'hexrs-start-window.exe'
 $faults = @()
 foreach ($name in $programs) {
     $path = Join-Path $Folder $name

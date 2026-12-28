@@ -46,6 +46,10 @@ jobs:
             folder: horizon/rust
             build: --package horizon --bin horizon-player --features scripting,nanite,assets,tools
             programs: horizon-player.exe
+          - what: windows
+            folder: horizon/rust
+            build: --package horizon-app --bin horizon-app
+            programs: horizon-app.exe
           - what: installer
             folder: hex/setup/window
             build: --bin hexrs-setup-window

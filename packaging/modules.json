@@ -32,6 +32,7 @@
       "about": "Completion, diagnostics, formatting and tests for .hor files, and the hidl command",
       "files": [
         { "from": "hidl.exe" },
+        { "from": "horizon-app.exe" },
         { "from": "hexrs-start.exe", "to": "bin/hidl.exe", "top": true }
       ]
     },

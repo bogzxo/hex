@@ -120,7 +120,7 @@ impl fmt::Display for Fault {
             Self::Link(path) => write!(out, "{} is a link to another folder and wasn't changed.", path.display()),
             Self::NotOurFolder(path) => write!(out, "{} isn't empty and doesn't contain Hex. Choose an empty folder.", path.display()),
             Self::BadFolder(path, why) => write!(out, "{} {why}.", path.display()),
-            Self::OtherInstaller => write!(out, "Another installer is using this folder."),
+            Self::OtherInstaller => write!(out, "Another installer is using this folder. Close it, then try again."),
             Self::Running => write!(out, "Hex is running. Close it, then try again."),
             Self::PortableData(path) => write!(out, "{} contains settings inside a version folder. Move it next to the folder \"versions\" first, or an update would lose them.", path.display()),
             Self::NotInstalled(path) => write!(out, "Hex isn't installed in {}.", path.display()),

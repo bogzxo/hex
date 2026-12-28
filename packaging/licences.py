@@ -61,6 +61,7 @@ def main():
         (given.hex / "setup/Cargo.toml", "hexrs-setup"),
         (given.hex / "setup/window/Cargo.toml", "hexrs-setup-window"),
         (given.horizon / "rust/Cargo.toml", "horizon", "--features", "nanite"),
+        (given.horizon / "rust/Cargo.toml", "horizon-app"),
         (given.hidl / "rust/Cargo.toml", "hidl-cli"),
     ):
         for crate in crates_of(manifest, package, *more):

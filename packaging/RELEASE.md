@@ -3,7 +3,7 @@
 Everything up to the last step can be done again, and nothing before it can be seen by anybody.
 
 1. Set the version in `Cargo.toml` and `setup/Cargo.toml` to the same three numbers, and write the change log under `## HexRS <version>`. The window for updates shows that part.
-2. Push Horizon and HIDL, run `packaging/pin.sh`, commit, and push the tag `v<version>`. GitHub builds the six programs and `check_programs.ps1` looks at them. Load them into a folder, here `programs`.
+2. Push Horizon and HIDL, run `packaging/pin.sh`, commit, and push the tag `v<version>`. GitHub builds the seven programs and `check_programs.ps1` looks at them. Load them into a folder, here `programs`.
 3. Collect the licences: `python packaging/licences.py --hex . --horizon ../horizon --hidl ../hidl --out build/licences`.
 4. If the programs get a signature for Windows, they get it now, because it changes them.
 5. Pack everything:
@@ -17,6 +17,9 @@ Everything up to the last step can be done again, and nothing before it can be s
 7. Make the installers: `hexrs-pack finish --to publish --installer programs/hexrs-setup-window.exe --starter programs/hexrs-start-window.exe`. This checks the signature and every download as the installer does.
 8. Install from `publish` into a new folder and start it: `HexRS-Setup --quiet --into <new folder> --from publish/hexrs-windows-x64.json`.
 9. Make the release on GitHub with the tag, without the mark "Latest", and put every file of `publish` into it. The mark is set by hand when the installer has been seen and the change from Hex 4 was tried. Taking it off again stops that offer at once.
+10. Pack HIDL alone: `python packaging/hidl_alone.py --programs programs --licences build/licences --version 5.0.0 --out alone`. The package goes into a release in the repository of HIDL. In that of Hex earlier versions would take a `.zip` for their update.
+
+`horizon-app.exe` runs programs in HIDL that have a window. `hidl` looks for it beside itself, so it comes with every package that has `hidl.exe`.
 
 `dxcompiler.dll` with its two texts `LICENSE.rtf` and `ThirdPartyNotices.rtf` comes from `rust/crates/horizon-graphics/vendor/dxc/x64` of Horizon. `hexrs-pack` refuses a release in which one of them isn't beside every program that draws in 3D. Hex takes them from there for a 3D game that it publishes.
 

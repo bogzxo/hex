@@ -254,8 +254,8 @@ impl Setup {
             (What::Repair, Done::Nothing) => ("No damaged files".to_owned(), "All files match the signed list.".to_owned()),
             (What::Repair, _) => ("Files repaired".into(), "Hex uses the repaired files at the next start.".into()),
             (What::GoBack, _) => (format!("Hex {} is selected", end.version), "Hex uses it at the next start.".into()),
-            (What::Change, Done::NextStart) => ("Modules changed".into(), "Restart Hex to use the new modules.".into()),
-            (What::Change, _) => ("Modules changed".into(), "The new modules can be used now.".into()),
+            (What::Change, Done::NextStart) => ("Modules changed".into(), "Restart Hex to apply the change.".into()),
+            (What::Change, _) => ("Modules changed".into(), "No restart required.".into()),
             (_, Done::Nothing) => (format!("Hex {} is up to date", end.version), String::new()),
             _ => (format!("Hex {} is ready", end.version), "Hex uses it at the next start.".into()),
         };
@@ -428,6 +428,8 @@ impl Setup {
             (Help::Room, _) => "Not enough disk space",
             (Help::Connection, _) => "No connection",
             (Help::Folder, _) => "Can't use this folder",
+            // The exit code of `Fault::OtherInstaller`.
+            (Help::Close, _) if trouble.code == 25 => "Another installer is open",
             (Help::Close, _) => "Hex is in use",
             (_, Some(What::Uninstall)) => "Can't uninstall Hex",
             (_, Some(What::Update)) => "Can't update Hex",
@@ -438,6 +440,7 @@ impl Setup {
         match (&trouble.file, run.zip(failed)) {
             // The name of a download says nothing, that of its module does.
             (Some(_), Some((run, at))) => page.head(title, &format!("The download for {} doesn't match the signed list. It was deleted and not unpacked.", run.steps[at].name)),
+            (Some(_), None) => page.head(title, "The download doesn't match the signed list. It was deleted and not unpacked."),
             _ => page.head(title, &trouble.says),
         }
         page.space(16.0);
