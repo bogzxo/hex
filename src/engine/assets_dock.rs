@@ -661,16 +661,16 @@ impl AssetsDock {
 
     /// The kinds of files that the project has, each with how many, and whether the folders below count.
     pub fn kinds_menu(&self) -> Vec<(String, Hit)> {
-        let count = |category: Category| self.rows.iter().filter(|row| row.category == Some(category)).count();
-        let kinds = Category::ALL.into_iter().filter_map(|(category, name)| {
-            let named = match category {
-                Category::All => name.to_owned(),
-                _ if count(category) == 0 && category != self.category => return None,
-                _ => format!("{name} ({})", count(category)),
-            };
-            Some((named, Hit::AssetCategory(category)))
-        });
-        kinds.chain([("Files of all folders below".to_owned(), Hit::AssetDeep)]).collect()
+        let offered = |category| category == Category::All || category == self.category || self.count_of(category) > 0;
+        let kinds = Category::ALL.into_iter().filter(|(category, _)| offered(*category));
+        let kinds = kinds.map(|(category, name)| (name.to_owned(), Hit::AssetCategory(category)));
+        kinds.chain([("Files of All Folders Below".to_owned(), Hit::AssetDeep)]).collect()
+    }
+
+    /// How many files there are of a type, or of all.
+    pub fn count_of(&self, category: Category) -> usize {
+        let counts = |row: &&Row| row.category.is_some_and(|own| category == Category::All || own == category);
+        self.rows.iter().filter(counts).count()
     }
 
     pub fn push(&mut self, text: String, stderr: bool) {
@@ -854,7 +854,8 @@ mod tests {
         let mut dock = AssetsDock::default();
         dock.set_files(Some(Path::new("game")), ["game/a.wav", "game/b.wav", "game/C.hor"].map(PathBuf::from).to_vec());
         let menu: Vec<_> = dock.kinds_menu().into_iter().map(|(name, _)| name).collect();
-        assert_eq!(menu, ["All types", "Scripts (1)", "Audio (2)", "Files of all folders below"]);
+        assert_eq!(menu, ["All types", "Scripts", "Audio", "Files of All Folders Below"]);
+        assert_eq!([Category::All, Category::Scripts, Category::Audio].map(|kind| dock.count_of(kind)), [3, 1, 2]);
     }
 
     #[test]

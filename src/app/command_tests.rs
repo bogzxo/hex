@@ -281,7 +281,7 @@ fn a_snippet_knows_the_file_the_day_and_the_clipboard() {
 fn what_the_editor_shows_is_switched_and_marked_in_the_menu() {
     let (mut window, folder) = with_a_file("view-switches");
     let shows = |window: &mut Window| {
-        let shows = app(window).shell_menu_state().editor_shows;
+        let shows = app(window).shell_menu_state().shows;
         app(window).mount_active_editor();
         let text = [shows.word_wrap, shows.minimap, shows.whitespace, shows.sticky_scroll];
         (text, shows.breadcrumbs, shows.column_selection)

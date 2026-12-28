@@ -1,0 +1,620 @@
+//! New Project in the File menu. Horizon UI has the form and `crate::new_project` the table of languages and types, and here the
+//! two come together. The programs of the languages, the folder and the files of the project are looked after on threads, so the
+//! window opens at once and never waits for a slow disk or a program that thinks about its version.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant};
+
+use glam::Vec2;
+use horizon::graphics::{Filter, Image};
+use horizon::ui::FloatingWindow;
+use horizon::ui::file_browser::FileDialogRequest;
+use horizon::ui::platform::PlatformDialogs;
+use horizon_ui::look::files::kind_of;
+use horizon_ui::new_project::{
+    MissingTool, NewProject, OptionValue, PlaceSays, ProjectFact, ProjectForm, ProjectFormEvent, ProjectLanguage, ProjectOption,
+    ProjectProgress, ProjectType, Thumbnail,
+};
+use horizon_ui::theme::Tone;
+use include_dir::{Dir, include_dir};
+use serde::{Deserialize, Serialize};
+
+use super::HexApp;
+use super::windows::{Mounted, mount_window};
+use crate::bridge::{AppAction, CommandDescriptor};
+use crate::editor::write_atomic;
+use crate::hidl_project::TypingMode;
+use crate::modules::ModuleId;
+use crate::new_project::{self as projects, Choice, Found, Goes, Group, Made, Order, Place, Table, Tool};
+use crate::tools::ProjectKind;
+
+const LEAST: Vec2 = Vec2::new(720.0, 420.0);
+const SIZE: Vec2 = Vec2::new(1140.0, 600.0);
+/// What a project is called until somebody writes a name.
+const NAME: &str = "my_project";
+const USED_LAST: usize = 3;
+/// What is made within this time isn't worth a word about how far it is.
+const SLOW: Duration = Duration::from_millis(300);
+/// In the folder of the settings.
+const REMEMBERED: &str = "new_project.json";
+const GIT: &str = "git";
+const NAMESPACE: &str = "namespace";
+const TYPING: &str = "typing";
+/// The thumbnails that types name in the table.
+static THUMBNAILS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/src/new_project/thumbnails");
+
+/// What the next project begins with.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+struct Remembered {
+    /// The languages of the last projects, the last one first.
+    languages: Vec<String>,
+    /// The folder that the last one went into.
+    parent: String,
+}
+
+/// How it is with a folder.
+struct Seen {
+    folder: PathBuf,
+    place: Place,
+    /// One beside it that is free, if this one isn't.
+    instead: Option<PathBuf>,
+    /// The repository of Git around it.
+    repository: Option<PathBuf>,
+}
+
+enum News {
+    Tool(String, Found),
+    Thumbnail(String, Image),
+}
+
+struct Making {
+    wanted: NewProject,
+    since: Instant,
+    result: Receiver<Result<Made, String>>,
+    is_stopped: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+pub(in crate::app) struct NewProjectState {
+    window: Option<Mounted>,
+    remembered: Remembered,
+    /// The folder that the next project goes into, unless its type belongs into another one.
+    usual: String,
+    /// By the command that starts the tool.
+    tools: HashMap<String, Found>,
+    thumbnails: HashMap<String, Image>,
+    news: Option<Receiver<News>>,
+    /// Nobody has written a name yet, so it may be another one if that folder is taken.
+    has_own_name: bool,
+    looking: Option<Receiver<Seen>>,
+    seen: Option<Seen>,
+    making: Option<Making>,
+    /// Another window is in front of it, such as the one that sets up tools.
+    is_covered: bool,
+    /// Also the types that nobody has tried yet.
+    #[cfg(test)]
+    pub(in crate::app) shows_all: bool,
+}
+
+/// The language of the folder that is open, by what its projects are.
+const fn language_of(kind: ProjectKind) -> &'static str {
+    match kind {
+        ProjectKind::Cargo => "rust",
+        ProjectKind::DotNet => "csharp",
+        ProjectKind::Python => "python",
+        ProjectKind::NodeTypeScript => "typescript",
+        ProjectKind::CMake => "cpp",
+        ProjectKind::Go => "go",
+        ProjectKind::Dub => "d",
+        ProjectKind::Hidl => "hidl",
+    }
+}
+
+fn facts_of(one: &projects::ProjectType) -> Vec<ProjectFact> {
+    let named = [("Starts", &one.starts), ("Debugs", &one.debugs), ("Tests", &one.tests)];
+    let said = named.into_iter().filter(|(_, says)| !says.is_empty());
+    said.map(|(name, says)| {
+        let (keys, says) = says.strip_prefix("F5 ").map_or(("", says.as_str()), |rest| ("F5", rest));
+        ProjectFact { name: name.to_owned(), keys: keys.to_owned(), says: says.to_owned() }
+    })
+    .collect()
+}
+
+impl HexApp {
+    pub(super) fn new_project_commands() -> Vec<CommandDescriptor> {
+        vec![CommandDescriptor {
+            id: "project.new",
+            label: "New Project...",
+            category: "File",
+            shortcut: "",
+            action: AppAction::RunCommand("project.new".to_owned()),
+        }]
+    }
+
+    pub(super) fn new_project_run_command(&mut self, id: &str) -> bool {
+        if id == "project.new" {
+            self.new_project_open(None);
+        }
+        id == "project.new"
+    }
+
+    /// Opens the window, with a language and one of its types chosen if somebody knows them already.
+    pub(in crate::app) fn new_project_open(&mut self, at: Option<(&str, &str)>) {
+        let window = match self.new_project_state.window {
+            Some(window) => window,
+            None => {
+                let frame = FloatingWindow::new("New Project").with_resizable(LEAST).with_own_head().with_dismiss_outside(false);
+                let window = mount_window(&mut self.ui, frame, ProjectForm::new(Vec::new(), 0));
+                let place = self.subwindows_place(SIZE);
+                if let Some(frame) = self.ui.get_mut::<FloatingWindow>(window.frame) {
+                    frame.place(place);
+                }
+                self.new_project_state.window = Some(window);
+                window
+            }
+        };
+        if !self.window_is_open(window) && self.new_project_state.making.is_none() {
+            self.new_project_begin();
+        }
+        if let (Some((language, one)), Some(form)) = (at, self.new_project_form()) {
+            form.open_at(language, Some(one));
+        }
+        self.window_show(window);
+        self.new_project_follow();
+    }
+
+    pub(in crate::app) fn new_project_form(&mut self) -> Option<&mut ProjectForm> {
+        self.ui.get_mut::<ProjectForm>(self.new_project_state.window?.body)
+    }
+
+    /// What was typed for the project before is gone, where it went is not.
+    fn new_project_begin(&mut self) {
+        let remembered = self.new_project_file().and_then(|file| std::fs::read(file).ok());
+        let remembered: Remembered = remembered.and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+        let parent = if remembered.parent.is_empty() {
+            let beside = self.primary_root().and_then(|root| root.parent().map(Path::to_path_buf));
+            beside.or_else(super::dawn_extras::onboarding::starter_folder).map(|folder| folder.to_string_lossy().into_owned())
+        } else {
+            Some(remembered.parent.clone())
+        };
+        self.new_project_state.remembered = remembered;
+        let parent = parent.unwrap_or_default();
+        self.new_project_state.usual.clone_from(&parent);
+        (self.new_project_state.has_own_name, self.new_project_state.seen) = (false, None);
+        self.new_project_ask_for_news();
+        let (languages, used) = self.new_project_languages();
+        if let Some(form) = self.new_project_form() {
+            form.set_languages(languages, used);
+            form.begin(NAME, &parent);
+        }
+    }
+
+    fn new_project_file(&self) -> Option<PathBuf> {
+        Some(self.session_state.controller.paths()?.settings_file.parent()?.join(REMEMBERED))
+    }
+
+    /// What is offered: the types that were tried, without those of modules that are off.
+    fn new_project_table(&self) -> Table {
+        #[cfg(test)]
+        let shows_all = self.new_project_state.shows_all;
+        #[cfg(not(test))]
+        let shows_all = false;
+        let mut table = if shows_all { projects::table().clone() } else { projects::table().shown() };
+        if !self.module_enabled(ModuleId::Hidl) {
+            table.languages.retain(|language| language.id != "hidl");
+        }
+        table
+    }
+
+    fn new_project_languages(&self) -> (Vec<ProjectLanguage>, usize) {
+        let state = &self.new_project_state;
+        let table = self.new_project_table();
+        let of_folder = self.tools_state.project_summary.iter().flat_map(|summary| &summary.project_kinds).map(|kind| language_of(*kind).to_owned());
+        let mut last: Vec<String> = state.remembered.languages.iter().cloned().chain(of_folder.take(1)).collect();
+        let mut seen = HashSet::new();
+        last.retain(|id| seen.insert(id.clone()));
+        last.truncate(USED_LAST);
+        let (order, used) = table.in_order(&last);
+        (order.into_iter().map(|language| self.new_project_language(language)).collect(), used)
+    }
+
+    fn new_project_language(&self, language: &projects::Language) -> ProjectLanguage {
+        let found = language.tool.as_ref().and_then(|tool| Some((tool, self.new_project_state.tools.get(&tool.command)?)));
+        let (state, tone) = match found {
+            Some((_, Found::Missing)) => ("not installed".to_owned(), Tone::Warning),
+            Some((tool, Found::Here(Some(version)))) => {
+                // Beside its own name a language doesn't say it twice.
+                let version = tool.short(version);
+                (if tool.name == language.name { version } else { format!("{} {version}", tool.name) }, Tone::Neutral)
+            }
+            Some((_, Found::Here(None))) => ("installed".to_owned(), Tone::Neutral),
+            None => (language.needs.clone(), Tone::Neutral),
+        };
+        let missing = found.filter(|(_, found)| **found == Found::Missing).map(|(tool, _)| MissingTool {
+            title: format!("{} isn't installed", tool.name),
+            says: format!("The project can be made all the same. It runs as soon as {} is there.", tool.name),
+            button: format!("Set Up {}...", tool.name),
+        });
+        let has_groups = language.types.iter().any(|one| one.group != Group::Plain);
+        let group = |group: Group| match group {
+            _ if !has_groups => "",
+            Group::Plain => "Plain",
+            Group::Stacks => "Popular stacks",
+            Group::Games => "Take a finished game apart",
+        };
+        let types = language.types.iter().map(|one| {
+            let options = one.options.iter().map(|option| match option {
+                Choice::Namespace => NAMESPACE.to_owned(),
+                Choice::Typing => TYPING.to_owned(),
+            });
+            let thumbnail = self.new_project_state.thumbnails.get(&one.shows).cloned().map(Thumbnail::Image);
+            let letters = || Thumbnail::Letters(if THUMBNAILS.get_file(format!("{}.jpg", one.shows)).is_some() { String::new() } else { one.shows.clone() });
+            ProjectType {
+                id: one.id.clone(),
+                name: one.name.clone(),
+                about: one.about.clone(),
+                says: one.says.clone(),
+                words: one.words.clone(),
+                group: group(one.group).to_owned(),
+                thumbnail: thumbnail.or_else(|| (!one.shows.is_empty()).then(letters)),
+                facts: facts_of(one),
+                download: None,
+                later: one.later.clone(),
+                options: options.chain([GIT.to_owned()]).collect(),
+            }
+        });
+        let kind = (!language.file.is_empty()).then(|| kind_of(Path::new(&language.file)).0);
+        ProjectLanguage {
+            id: language.id.clone(),
+            name: language.name.clone(),
+            letters: Path::new(&language.file).extension().map(|ending| ending.to_string_lossy().into_owned()).unwrap_or_default(),
+            ink: kind.map(|kind| kind.color(&self.ui.theme)),
+            about: language.known_for(),
+            words: language.words.clone(),
+            state,
+            tone,
+            missing,
+            types: types.collect(),
+        }
+    }
+
+    /// Looks for the tools of all languages, each on a thread of its own since one of them can take its time, and for the
+    /// thumbnails that weren't there before.
+    fn new_project_ask_for_news(&mut self) {
+        if self.new_project_state.news.is_some() {
+            return;
+        }
+        let table = self.new_project_table();
+        let (send, news) = channel();
+        let wake = self.tools.debug.waker();
+        let mut commands = HashSet::new();
+        for tool in table.languages.iter().filter_map(|language| language.tool.clone()) {
+            if commands.insert(tool.command.clone()) {
+                let (send, wake) = (send.clone(), wake.clone());
+                std::thread::spawn(move || {
+                    let _ = send.send(News::Tool(tool.command.clone(), projects::look_for(&tool)));
+                    wake.inspect(|wake| wake());
+                });
+            }
+        }
+        let shown: HashSet<String> = table.languages.iter().flat_map(|language| &language.types).map(|one| one.shows.clone()).collect();
+        let missing: Vec<_> = shown.into_iter().filter(|name| !self.new_project_state.thumbnails.contains_key(name)).collect();
+        std::thread::spawn(move || {
+            for name in missing {
+                let file = THUMBNAILS.get_file(format!("{name}.jpg"));
+                if let Some(image) = file.and_then(|file| Image::decode(file.contents(), Filter::Linear).ok()) {
+                    let _ = send.send(News::Thumbnail(name, image));
+                    wake.iter().for_each(|wake| wake());
+                }
+            }
+        });
+        self.new_project_state.news = Some(news);
+    }
+
+    /// Per frame while the window is open or something is being made.
+    pub(super) fn new_project_tick(&mut self) {
+        self.new_project_take_made();
+        let Some(window) = self.new_project_state.window.filter(|window| self.window_is_open(*window)) else { return };
+        // Whoever comes back from the setup has perhaps installed something.
+        let is_covered = self.floating_front() != Some(window.frame);
+        if std::mem::replace(&mut self.new_project_state.is_covered, is_covered) && !is_covered {
+            self.new_project_ask_for_news();
+        }
+        self.new_project_take_news();
+        for event in self.new_project_form().map(ProjectForm::take_events).unwrap_or_default() {
+            match event {
+                ProjectFormEvent::Close => self.window_hide(window),
+                ProjectFormEvent::Changed => self.new_project_follow(),
+                ProjectFormEvent::Browse => self.new_project_browse(),
+                ProjectFormEvent::GetTool(language) => {
+                    let file = projects::table().language(&language).map(|language| PathBuf::from(&language.file));
+                    self.tools_open_setup_of(file.as_deref());
+                }
+                ProjectFormEvent::CopyCommands(commands) => {
+                    self.tools_state.pending_clipboard = Some(commands);
+                    self.set_status("The commands are on the clipboard.", false);
+                }
+                ProjectFormEvent::Create(wanted) => self.new_project_make(wanted),
+                ProjectFormEvent::Stop => {
+                    if let Some(making) = &self.new_project_state.making {
+                        making.is_stopped.store(true, Ordering::Relaxed);
+                    }
+                }
+                ProjectFormEvent::ShowOutput => {}
+            }
+        }
+        self.new_project_look_at_folder();
+    }
+
+    fn new_project_take_news(&mut self) {
+        let mut has_news = false;
+        while let Some(news) = &self.new_project_state.news {
+            match news.try_recv() {
+                Ok(News::Tool(command, found)) => {
+                    has_news |= self.new_project_state.tools.insert(command, found.clone()) != Some(found);
+                }
+                Ok(News::Thumbnail(name, image)) => {
+                    self.new_project_state.thumbnails.insert(name, image);
+                    has_news = true;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => self.new_project_state.news = None,
+            }
+        }
+        if has_news {
+            let (languages, used) = self.new_project_languages();
+            if let Some(form) = self.new_project_form() {
+                form.set_languages(languages, used);
+            }
+            self.ui.request_redraw();
+        }
+    }
+
+    /// What goes along with the name, the folder and the type.
+    fn new_project_follow(&mut self) {
+        self.new_project_follow_type();
+        let repository = self.new_project_state.seen.as_ref().and_then(|seen| seen.repository.clone());
+        let Some(form) = self.new_project_form() else { return };
+        let name = form.name().to_owned();
+        let chosen = form.chosen_language().zip(form.chosen_type()).map(|(language, one)| (language.id.clone(), one.id.clone()));
+        let git = match form.own_value(GIT) {
+            Some(OptionValue::Switch(on)) => *on,
+            _ => true,
+        };
+        let namespace = match form.own_value(NAMESPACE) {
+            Some(OptionValue::Text(text)) => text.clone(),
+            _ => projects::namespace_of(&name),
+        };
+        let typing = match form.own_value(TYPING) {
+            Some(OptionValue::Choice(_, at)) => *at,
+            _ => TypingMode::ALL.iter().position(|mode| *mode == TypingMode::default()).unwrap_or_default(),
+        };
+        let git = match repository.as_deref().and_then(Path::file_name) {
+            Some(around) => {
+                let says = format!("in the repository {}", around.to_string_lossy());
+                (OptionValue::Says(says.clone()), says)
+            }
+            None => (OptionValue::Switch(git), if git { "Git on" } else { "Git off" }.to_owned()),
+        };
+        let modes = TypingMode::ALL.iter().map(|mode| mode.label().to_owned()).collect();
+        let types = format!("types {}", TypingMode::ALL[typing].label().to_lowercase());
+        for (id, name, (value, short)) in [
+            (GIT, "Git", git),
+            (NAMESPACE, "Namespace", (OptionValue::Text(namespace.clone()), format!("namespace {namespace}"))),
+            (TYPING, "Types", (OptionValue::Choice(modes, typing), types)),
+        ] {
+            form.set_option(ProjectOption { id: id.to_owned(), name: name.to_owned(), value, short, is_own: false });
+        }
+        let one = chosen.and_then(|(language, one)| projects::table().find(&language, &one));
+        form.set_files(one.map(|one| projects::files_of(one, &name)).unwrap_or_default());
+        self.new_project_say_place();
+        self.ui.request_redraw();
+    }
+
+    /// An extension goes where Hex starts extensions from, and anything else beside the last project, until somebody writes
+    /// another folder.
+    fn new_project_follow_type(&mut self) {
+        let Some(extensions) = self.extensions_own_root().map(|root| root.to_string_lossy().into_owned()) else { return };
+        let usual = self.new_project_state.usual.clone();
+        let Some(form) = self.new_project_form() else { return };
+        let Some((language, one)) = form.chosen_language().zip(form.chosen_type()) else { return };
+        let goes = projects::table().find(&language.id, &one.id).map_or(Goes::Anywhere, |one| one.goes);
+        let (from, to) = if goes == Goes::Extensions { (usual, extensions) } else { (extensions, usual) };
+        if from != to && Path::new(form.folder()).parent() == Some(Path::new(&from)) {
+            form.set_parent(&to);
+        }
+    }
+
+    /// The folder as it is written now, whole.
+    fn new_project_folder(&mut self) -> Option<PathBuf> {
+        Some(PathBuf::from(self.new_project_form()?.folder().trim()))
+    }
+
+    /// Looks at the folder of the form if it is another one than the last time. One look at a time: a drive in the network can
+    /// take seconds for its answer.
+    fn new_project_look_at_folder(&mut self) {
+        let Some(folder) = self.new_project_folder() else { return };
+        if let Some(looking) = &self.new_project_state.looking {
+            match looking.try_recv() {
+                Ok(seen) => {
+                    self.new_project_state.looking = None;
+                    let is_it = seen.folder == folder;
+                    self.new_project_state.seen = Some(seen);
+                    if is_it {
+                        self.new_project_take_free_name();
+                        self.new_project_follow();
+                    }
+                }
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => self.new_project_state.looking = None,
+            }
+        }
+        let Some(folder) = self.new_project_folder() else { return };
+        if self.new_project_state.making.is_some() || self.new_project_state.seen.as_ref().is_some_and(|seen| seen.folder == folder) {
+            return;
+        }
+        let (send, looking) = channel();
+        let wake = self.tools.debug.waker();
+        std::thread::spawn(move || {
+            let place = Place::of(&folder);
+            let instead = matches!(place, Place::Taken(..) | Place::AFile).then(|| projects::free_beside(&folder)).flatten();
+            let repository = projects::repository_around(&folder);
+            let _ = send.send(Seen { folder, place, instead, repository });
+            wake.inspect(|wake| wake());
+        });
+        self.new_project_state.looking = Some(looking);
+    }
+
+    /// The name that nobody has written is the first one that is free.
+    fn new_project_take_free_name(&mut self) {
+        let free = self.new_project_state.seen.as_ref().and_then(|seen| seen.instead.as_ref()?.file_name()).map(|name| name.to_string_lossy().into_owned());
+        let begins = |name: &str| name.strip_prefix(NAME).is_some_and(|rest| rest.is_empty() || rest.starts_with('_'));
+        if let (Some(free), Some(form)) = (free, self.new_project_form())
+            && form.name() == NAME
+            && begins(&free)
+        {
+            form.set_name(&free);
+        }
+    }
+
+    fn new_project_say_place(&mut self) {
+        let Some(folder) = self.new_project_folder() else { return };
+        let seen = self.new_project_state.seen.as_ref().filter(|seen| seen.folder == folder);
+        let seen = seen.map(|seen| (seen.place.refusal(), seen.instead.as_ref().map(|other| other.to_string_lossy().into_owned())));
+        let Some(form) = self.new_project_form() else { return };
+        let place = match (projects::wrong_with(form.name()), seen) {
+            (Some(says), _) => PlaceSays { says, tone: Tone::Danger, refuses: true, instead: None },
+            (None, Some((Some(says), instead))) => PlaceSays { says, tone: Tone::Danger, refuses: true, instead },
+            (None, Some((None, _))) => PlaceSays { says: "is free".to_owned(), tone: Tone::Success, ..PlaceSays::default() },
+            // Until it is known what is there, "is free" stays from the folder before, or it would blink with each letter.
+            (None, None) if form.place().refuses => PlaceSays::default(),
+            (None, None) => return,
+        };
+        form.set_place(place);
+    }
+
+    fn new_project_browse(&mut self) {
+        let start = self.new_project_folder().and_then(|folder| folder.parent().map(Path::to_path_buf)).unwrap_or_default();
+        let request = FileDialogRequest::folder("Folder for the New Project", start.to_string_lossy().into_owned());
+        if let Some(folder) = PlatformDialogs::open_folder(&request)
+            && let Some(form) = self.new_project_form()
+        {
+            form.set_parent(&folder);
+            self.ui.request_redraw();
+        }
+    }
+
+    fn new_project_make(&mut self, wanted: NewProject) {
+        if self.new_project_state.making.is_some() {
+            return;
+        }
+        let table = projects::table();
+        let (Some(language), Some(one)) = (table.language(&wanted.language), table.find(&wanted.language, &wanted.project_type)) else { return };
+        let tool: Option<&'static Tool> = language.tool.as_ref();
+        let version = tool.and_then(|tool| self.new_project_state.tools.get(&tool.command)?.version().map(str::to_owned));
+        let Some(form) = self.new_project_form() else { return };
+        let order = Order {
+            name: wanted.name.clone(),
+            folder: PathBuf::from(&wanted.folder),
+            tool_version: version,
+            git: matches!(form.option(GIT), Some(OptionValue::Switch(true))),
+            namespace: if let Some(OptionValue::Text(text)) = form.option(NAMESPACE) { text.clone() } else { String::new() },
+            typing: match form.option(TYPING) {
+                Some(OptionValue::Choice(_, at)) => TypingMode::ALL.get(*at).copied().unwrap_or_default(),
+                _ => TypingMode::default(),
+            },
+        };
+        let is_stopped = Arc::new(AtomicBool::new(false));
+        let (send, result) = channel();
+        let (wake, stopped) = (self.tools.debug.waker(), Arc::clone(&is_stopped));
+        std::thread::spawn(move || {
+            let _ = send.send(projects::make(one, tool, &order, &|| stopped.load(Ordering::Relaxed)));
+            wake.inspect(|wake| wake());
+        });
+        self.new_project_state.making = Some(Making { wanted, since: Instant::now(), result, is_stopped });
+        self.ui.request_redraw();
+    }
+
+    fn new_project_take_made(&mut self) {
+        let Some(making) = &self.new_project_state.making else { return };
+        let result = match making.result.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Disconnected) => Err("Hex failed while it was made.".to_owned()),
+            Err(TryRecvError::Empty) => {
+                if making.since.elapsed() > SLOW {
+                    let title = format!("Making {}", making.wanted.name);
+                    let says = making.wanted.folder.clone();
+                    if let Some(form) = self.new_project_form() {
+                        form.set_progress(Some(ProjectProgress { title, says, share: None }));
+                    }
+                }
+                self.ui.request_redraw();
+                return;
+            }
+        };
+        let Some(making) = self.new_project_state.making.take() else { return };
+        // The folder is another one now, whatever became of it.
+        self.new_project_state.seen = None;
+        let Some(form) = self.new_project_form() else { return };
+        form.set_progress(None);
+        match result {
+            Ok(made) => {
+                self.new_project_remember(&making.wanted);
+                if let Some(window) = self.new_project_state.window {
+                    self.window_hide(window);
+                }
+                self.new_project_show(made);
+            }
+            Err(why) if why == projects::STOPPED => {}
+            Err(why) => form.fail(why, "Nothing of it was left behind. Name and folder are still filled in."),
+        }
+        self.ui.request_redraw();
+    }
+
+    fn new_project_remember(&mut self, wanted: &NewProject) {
+        let remembered = &mut self.new_project_state.remembered;
+        remembered.languages.retain(|id| *id != wanted.language);
+        remembered.languages.insert(0, wanted.language.clone());
+        remembered.languages.truncate(USED_LAST);
+        let goes = projects::table().find(&wanted.language, &wanted.project_type).map_or(Goes::Anywhere, |one| one.goes);
+        if let Some(parent) = Path::new(&wanted.folder).parent().filter(|_| goes == Goes::Anywhere) {
+            remembered.parent = parent.to_string_lossy().into_owned();
+        }
+        let text = serde_json::to_vec_pretty(&self.new_project_state.remembered);
+        // Without it the next project begins with what is usual.
+        if let (Some(file), Ok(text)) = (self.new_project_file(), text) {
+            let _ = write_atomic(&file, &text);
+        }
+    }
+
+    /// Opens the project and the file to begin with. A game begins with its scene, which the Engine shows.
+    fn new_project_show(&mut self, made: Made) {
+        let again = made.clone();
+        let is_open = self.from_the_beginning(move |app| app.new_project_show(again.clone()), |app| {
+            // Hex wrote every file in it.
+            app.tools.policy.set_trust(&made.folder, true);
+            app.open_folder(made.folder.clone())
+        });
+        if !is_open {
+            return;
+        }
+        let is_scene = made.opens.as_ref().is_some_and(|file| file.to_string_lossy().ends_with(".scene.hor"));
+        self.queue.extend(made.opens.map(AppAction::OpenFile));
+        // It has just done so if it was open.
+        if is_scene && !self.engine_on_show() && self.module_enabled(ModuleId::Engine) {
+            self.queue.push(AppAction::RunCommand("engine.open_in_engine".to_owned()));
+        }
+        match made.but {
+            Some(but) => self.set_status(but, true),
+            None => self.set_status(format!("Made {}", made.folder.display()), false),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

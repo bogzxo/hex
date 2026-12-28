@@ -183,6 +183,21 @@ behaviour Coin(@range(8, 64) reach: f32 = 22) for prefabs.coin {{
     )
 }
 
+const TESTS: &str = "\
+namespace {{namespace}};
+
+// Run All Tests in the Run menu starts the scene without a window and plays it.
+@scene(scenes.Main)
+func test_the_hero_takes_a_coin(): bool {
+    let before = world.query(pickup).length;
+    input.press(move_x);
+    await 1s;
+    let taken = before - world.query(pickup).length;
+    if (taken != 1) throw $\"{taken} coins are gone, not 1\";
+    return true;
+}
+";
+
 /// `project.hor` in the form the HIDL package reader accepts: a quoted `name`, a bare namespace
 /// path, a bare version and a bare `entry` function. Comments avoid colons because the Hex
 /// manifest form reads the file line by line.
@@ -273,6 +288,7 @@ pub(super) fn scaffold(
     put(root, "project.hor", project_source(name, namespace, typing))?;
     put(root, "prefabs/player.prefab.hor", PLAYER_PREFAB)?;
     put(root, "prefabs/coin.prefab.hor", COIN_PREFAB)?;
+    put(root, "scripts/Tests.hor", TESTS.replace("{{namespace}}", namespace))?;
     put(root, ENTRY_SCENE, MAIN_SCENE)?;
     put(root, ENTRY_SCRIPT, player_script(namespace))?;
     put(root, COIN_FILE, coin_script(namespace))?;

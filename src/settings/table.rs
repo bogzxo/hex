@@ -10,7 +10,9 @@ use horizon_ui::look::Density;
 use std::{collections::BTreeMap, path::Path, sync::OnceLock};
 
 /// Legacy keys recognized so saving doesn't treat them as unknown user keys.
-const ONCE_KEYS: &[&str] = &["extension_settings"];
+const ONCE_KEYS: &[&str] = &["extension_settings", OLD_MOTION_SPEED];
+/// Motions had a speed before they had a time.
+const OLD_MOTION_SPEED: &str = "ui_animation";
 
 /// Describes one editor setting row.
 pub struct SettingRow {
@@ -334,7 +336,7 @@ fn build_rows() -> Vec<SettingRow> {
         // ---- Appearance ----
         text_row!("theme", theme),
         choice_row!("theme_mode", theme_mode, ["system", "light", "dark"]),
-        choice_row!("material", material, ["solid", "glass", "acrylic"]),
+        choice_row!("material", material, ["solid", "glass", "acrylic", "mica"]),
         SettingRow {
             key: AERO_COLOR_KEY,
             least: None,
@@ -355,7 +357,7 @@ fn build_rows() -> Vec<SettingRow> {
             AERO_MOST_INTENSITY as f32
         ),
         flag_row!(AERO_TRANSPARENCY_KEY, aero_transparency),
-        choice_row!("motion", motion, ["system", "reduced"]),
+        choice_row!("motion", motion, ["system", "full", "reduced"]),
         flag_row!("decorative_effects", decorative_effects),
         flag_row!("effect_typing_sparks", effect_typing_sparks),
         choice_row!("hdr", hdr, ["auto", "off"]),
@@ -595,7 +597,20 @@ fn build_rows() -> Vec<SettingRow> {
         number_row!("glass_blur", glass_blur, 0.0, 64.0),
         number_row!("glass_clarity", glass_clarity, 0.0, 1.0),
         number_row!("glass_bend", glass_bend, 0.0, 24.0),
-        number_row!("ui_animation", animation_speed, 0.25, 3.0),
+        SettingRow {
+            key: "motion_time",
+            least: Some(LEAST_MOTION_TIME),
+            most: Some(MOST_MOTION_TIME),
+            read: |s, values| {
+                let time = match (values.get("motion_time"), values.get(OLD_MOTION_SPEED)) {
+                    (Some(Value::Number(time)), _) => *time as f32,
+                    (_, Some(Value::Number(speed))) if *speed > 0.0 => (USUAL_MOTION_TIME / *speed as f32).round(),
+                    _ => s.motion_time,
+                };
+                s.motion_time = time.clamp(LEAST_MOTION_TIME, MOST_MOTION_TIME);
+            },
+            write: |s| Value::Number(f64::from(s.motion_time)),
+        },
         number_row!("caret_glide", caret_glide, 0.0, 0.3),
         flag_row!("low_latency", low_latency),
         // ---- Editor text ----
@@ -1013,6 +1028,8 @@ fn build_rows() -> Vec<SettingRow> {
             write: |s| write_string_map(&s.server_skipped, false),
         },
         text_row!("code_font", code_font),
+        text_trim_row!("interface_font", interface_font),
+        number_row!("line_height", line_height, LINE_HEIGHTS[0], LINE_HEIGHTS[1]),
         on_disk_row!("backdrop_image", backdrop_image),
         number_row!("backdrop_scale", backdrop_scale, 0.05, 1.5),
         number_row!("backdrop_across", backdrop_across, -0.5, 1.0),

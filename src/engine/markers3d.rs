@@ -579,7 +579,7 @@ impl EngineWorkspaceView {
     /// The lines of the list that M opens.
     pub(super) fn kind_menu(&self) -> Vec<(String, Hit)> {
         let kinds = self.names.index.kinds.iter().map(|kind| (kind.kind.name.clone(), Hit::PlaceKind(kind.kind.name.clone())));
-        kinds.chain([("New kind\u{2026}".into(), Hit::NewKind)]).collect()
+        kinds.chain([("New Kind...".into(), Hit::NewKind)]).collect()
     }
 
     /// Begins to put one down where the pointer is. `asked` is what the view was asked about that place.

@@ -22,8 +22,8 @@ use horizon_ui::look::{Density, Icon, OFF, State, height, icon, line, space, tex
 static NO_ENTITIES: LazyLock<EmptyState> = LazyLock::new(|| {
     EmptyState::new(
         "symbol-class",
-        "No entities",
-        "Drag an asset into the view to add one.",
+        "Nothing is in this scene yet",
+        "Drag an asset into the viewport, or add something with the plus above.",
     )
 });
 

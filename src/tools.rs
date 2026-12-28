@@ -130,7 +130,7 @@ pub use tasks::{
 };
 pub use timeline::{MarkerKind, PlacedMarker, TimelineView};
 pub use debug_panel::{DebugPanel, DebugViewAction, Start, apply_debug_actions};
-pub use checked::Checked;
+pub use checked::{Checked, Help, Look};
 pub use problems_panel::{Problems, ProblemsPanel};
 
 /// Result returned by [`Tools::poll`] so the app host can route UI updates without tight coupling.
@@ -168,7 +168,7 @@ pub struct Tools {
     missing_said: HashSet<String>,
     missing_notices: Vec<MissingServerNotice>,
     /// The open files that no server has, and why.
-    unserved: HashMap<String, Checked>,
+    unserved: HashMap<String, checked::Unserved>,
     /// The documents whose server waits for what rustup says about it.
     asked: Vec<Asked>,
 }

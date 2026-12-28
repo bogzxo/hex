@@ -26,7 +26,7 @@ use horizon_syntax::{CodeLanguage, PLAIN_TEXT};
 use horizon_text::{LineEnding, TextDocument, TextEdit, TextPosition};
 use horizon_tooling::Diagnostic;
 use horizon_ui::compare::{ChangeStep, CompareLook};
-use horizon_ui::editor::{CodeEditor, WhitespaceMode};
+use horizon_ui::editor::{CodeEditor, LINE_SPACING, WhitespaceMode};
 use web_time::Instant;
 
 use self::file_io::{read_again, read_as};
@@ -202,6 +202,8 @@ impl SaveTransforms {
 #[derive(Debug, Clone, PartialEq)]
 pub struct EditorViewConfig {
     pub base_font_px: f32,
+    /// How high a line is, taken times the size of its text.
+    pub line_spacing: f32,
     pub tab_size: usize,
     pub word_wrap: bool,
     pub minimap: bool,
@@ -231,6 +233,7 @@ impl Default for EditorViewConfig {
     fn default() -> Self {
         Self {
             base_font_px: 14.0,
+            line_spacing: LINE_SPACING,
             tab_size: 4,
             word_wrap: false,
             minimap: true,
@@ -3399,6 +3402,7 @@ fn shared_texts(saved: &str, disk: &str) -> (Arc<str>, Arc<str>) {
 
 fn apply_view_config(widget: &mut CodeEditor, cfg: &EditorViewConfig, zoom: f32) {
     widget.set_font_size((cfg.base_font_px * zoom).clamp(6.0, 96.0));
+    widget.set_line_spacing(cfg.line_spacing);
     widget.set_tab_size(cfg.tab_size);
     widget.set_word_wrap(cfg.word_wrap);
     widget.set_minimap(cfg.minimap);

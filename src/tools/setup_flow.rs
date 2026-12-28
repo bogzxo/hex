@@ -775,7 +775,7 @@ fn probe_version(exe: &Path, args: &[String], path_env: &std::ffi::OsStr) -> Opt
     find_version(&format!("{}\n{}", said.out, said.err))
 }
 
-fn shell_command_for_exe(exe: &Path, args: &[String]) -> Command {
+pub(crate) fn shell_command_for_exe(exe: &Path, args: &[String]) -> Command {
     #[cfg(windows)]
     {
         let is_script = exe

@@ -13,9 +13,9 @@ use horizon::ui::platform::PlatformDialogs;
 use super::dawn_extras::DawnPick;
 use super::{AppAction, HexApp};
 use crate::editor::{EditorTab, SideBySideDiff, TabId, read_document_file};
+use crate::menus::{ComparisonOptions, of_comparison_options};
 use crate::preview::is_picture_path;
 use crate::settings::keys_shown;
-use crate::theme::{ComparisonOptions, build_comparison_options};
 
 /// A text that is compared, and what it's called.
 struct Side {
@@ -114,9 +114,9 @@ impl HexApp {
             can_save: diff.is_editable().then(|| diff.is_right_dirty()),
         });
         let Some(options) = options else { return };
-        let (model, actions) = build_comparison_options(&options);
+        let menu = of_comparison_options(&options, &self.shell_menu_keys());
         let tools = self.chrome_compare_tools_place();
-        self.shell_open_menu_at(vec2(tools.right() - height::BUTTON, tools.bottom() + space::TIGHT), model, actions);
+        self.shell_open_menu_at(vec2(tools.right() - height::BUTTON, tools.bottom() + space::TIGHT), menu);
     }
 
     /// Lists what the file on screen can be compared with: the other open files, and any file of the disk.

@@ -1,4 +1,5 @@
-//! A `.csv` or `.tsv` file shown as a table in place of its text (`table.toggle`).
+//! A `.csv` or `.tsv` file shown as a table in place of its text (`table.toggle`). Text and Table are the views of the file at the
+//! right end of the tabs (`file_views.rs`).
 //!
 //! The text of the tab is the file. What is typed in a cell, and a row or a column that comes or goes, is an edit of that text, so
 //! Undo, Save and the recovery of unsaved work know nothing of a table. When the text changes otherwise, the table is read again.
@@ -96,7 +97,6 @@ fn tools() -> Vec<Tool> {
     vec![
         Tool::new(ROW_BELOW, "Row").with_icon(Some(Icon::ADD)).with_tip("Insert a row below the chosen cell"),
         Tool::new(COLUMN_AFTER, "Column").with_icon(Some(Icon::ADD)).with_tip("Insert a column after the chosen cell"),
-        Tool::new(TOGGLE, "Source").with_icon(Some(Icon::CODE)).with_tip("Show the text of the file").apart(),
     ]
 }
 
@@ -114,7 +114,12 @@ impl HexApp {
 
     /// Whether `id` can run now.
     pub(super) fn table_command_available(&self, id: &str) -> bool {
-        id == TOGGLE && self.table_delimiter().is_some()
+        id == TOGGLE && self.table_is_possible()
+    }
+
+    /// Whether the active tab has a file with cells.
+    pub(super) fn table_is_possible(&self) -> bool {
+        self.table_delimiter().is_some()
     }
 
     /// Runs `table.toggle`. Answers whether `id` was that.
@@ -146,7 +151,7 @@ impl HexApp {
     }
 
     /// Shows the active table file as a table, or goes back to its text.
-    fn table_toggle(&mut self) {
+    pub(super) fn table_toggle(&mut self) {
         if self.table_covers_editor() {
             self.table_close();
             return;
@@ -161,26 +166,42 @@ impl HexApp {
             return;
         };
         let read = TableText::read(text, delimiter);
-        let mut view = TableView::new(Table::new(columns(&read), rows(&read))).with_row_numbers(true).with_editable(true);
+        let mut view = TableView::new(Table::new(columns(&read), rows(&read))).with_row_numbers(true).with_editable(true).as_page(true);
         view.set_read_only(is_locked);
         view.set_menu(if is_locked { Vec::new() } else { menu(false) });
         view.fit_columns(COLUMN[0], COLUMN[1]);
         let mut bar = Toolbar::new(tools());
         if is_locked {
-            bar.set_tools(tools().split_off(2));
+            bar.set_tools(Vec::new());
         }
         let Some(ui) = self.table_ui() else { return };
-        let mut ground = Panel::new();
-        ground.color = Some(ui.theme.panel());
-        let panel = ui.add(ground);
+        let panel = ui.add(Panel::new());
         let mut count = Label::new("");
         count.size = text::SMALL;
-        count.color = Some(ui.theme.quiet());
         let (count, bar, grid) = (ui.add_child(panel, count), ui.add_child(panel, bar), ui.add_child(panel, view));
+        // The words around the table are in the font of the interface, only its cells are in that of the code.
+        for words in [count, bar] {
+            ui.set_font(words, Some(Font::ui()));
+        }
         ui.set_focus(Some(grid));
         self.table_tab = Some(TableTab { tab, panel, count, bar, grid, read, seen, place: None, offers_order: false });
         self.table_say_size();
+        self.table_apply_theme();
+        self.layout_dirty = true;
         self.table_tick();
+    }
+
+    /// Gives what is around the table the colors of the theme.
+    pub(super) fn table_apply_theme(&mut self) {
+        let Some((panel, count)) = self.table_tab.as_ref().map(|table| (table.panel, table.count)) else { return };
+        let Some(ui) = self.table_ui() else { return };
+        let (ground, quiet) = (ui.theme.window(), ui.theme.quiet());
+        if let Some(panel) = ui.get_mut::<Panel>(panel) {
+            panel.color = Some(ground);
+        }
+        if let Some(count) = ui.get_mut::<Label>(count) {
+            count.color = Some(quiet);
+        }
     }
 
     fn table_ui(&mut self) -> Option<&mut Ui> {
@@ -320,8 +341,8 @@ impl HexApp {
             ui.set_visible(panel, place.is_some());
             if let Some(place) = place {
                 let wide = place.width - space::EDGE - space::INNER;
-                let size = ui.get::<Toolbar>(bar).map_or(Vec2::ZERO, |bar| bar.measure(&ui.font, vec2(wide, height::BAR)));
-                let line = ui.font.line_height(text::SMALL);
+                let size = ui.get::<Toolbar>(bar).map_or(Vec2::ZERO, |bar| bar.measure(&Font::ui(), vec2(wide, height::BAR)));
+                let line = Font::ui().line_height(text::SMALL);
                 ui.set_style(panel, placed(place));
                 ui.set_style(bar, placed(Rect::new(place.width - size.x - space::INNER, (height::HEAD - size.y) * 0.5, size.x, size.y)));
                 let left = (wide - size.x).max(0.0);
@@ -367,10 +388,6 @@ impl HexApp {
     }
 
     fn table_do(&mut self, id: &str) {
-        if id == TOGGLE {
-            self.table_toggle();
-            return;
-        }
         self.table_keep_typing();
         self.table_read_again();
         let Some((chosen, rows, order)) =
@@ -508,5 +525,23 @@ mod tests {
             window.frame();
         }
         assert!(!app(&mut window).ui.needs_redraw());
+    }
+
+    #[test]
+    fn what_is_around_the_table_has_the_colors_of_the_theme() {
+        let (mut window, _) = opened("table-theme", "name,points\nAda,3\n");
+        let colors = |window: &mut Window| {
+            let app = app(window);
+            let table = app.table_tab.as_ref().map(|table| (table.panel, table.count)).expect("the table");
+            let ui = app.table_ui().expect("the middle of the window");
+            let wanted = (ui.theme.window(), ui.theme.quiet());
+            let has = (ui.get_mut::<Panel>(table.0).unwrap().color.unwrap(), ui.get_mut::<Label>(table.1).unwrap().color.unwrap());
+            assert_eq!(has, wanted);
+            has
+        };
+        let before = colors(&mut window);
+        app(&mut window).preferences_select_theme("light");
+        window.comes_to_rest();
+        assert_ne!(colors(&mut window), before);
     }
 }

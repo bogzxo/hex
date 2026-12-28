@@ -200,7 +200,13 @@ impl super::HexApp {
                     .is_some_and(|panel| panel.is_current(&path))
             })
             .unwrap_or(false);
-        if current || !self.confirm_merge_choices_loss(false) {
+        let place = path.clone();
+        let again = move |app: &mut Self| {
+            if app.workspace_open_if_changed(place.clone()) {
+                app.reveal_explorer_sidebar();
+            }
+        };
+        if current || !self.from_the_beginning(again, |app| app.confirm_merge_choices_loss(false)) {
             return false;
         }
         let open_res = self.with_sidebar_ui(|pane_ui| {
@@ -237,7 +243,11 @@ impl super::HexApp {
     pub(super) fn workspace_open_path(&mut self, path: PathBuf) -> bool {
         // One way to write it, or the files in it seem to lie outside of it.
         let path = crate::workspace::full_path(&path);
-        if !self.confirm_merge_choices_loss(false) {
+        let place = path.clone();
+        let again = move |app: &mut Self| {
+            app.open_folder(place.clone());
+        };
+        if !self.from_the_beginning(again, |app| app.confirm_merge_choices_loss(false)) {
             return false;
         }
         // The panels of the side bar are built when first shown, and it may never have been.
@@ -526,7 +536,10 @@ impl super::HexApp {
     /// The files of the folders go with them, and those that aren't saved stay.
     pub(super) fn workspace_close(&mut self) -> bool {
         let before = self.workspace_folders();
-        if before.is_empty() || !self.confirm_merge_choices_loss(false) {
+        let again = |app: &mut Self| {
+            app.workspace_close();
+        };
+        if before.is_empty() || !self.from_the_beginning(again, |app| app.confirm_merge_choices_loss(false)) {
             return false;
         }
         self.start_keep_note();
@@ -578,7 +591,7 @@ impl super::HexApp {
 
     /// "Reveal in File Explorer" (Finder on macOS, the file manager elsewhere): the item selected
     /// in a window of the system's own file manager. Only ever started by that menu item.
-    fn workspace_reveal_in_system(&mut self, paths: &[PathBuf]) {
+    pub(super) fn workspace_reveal_in_system(&mut self, paths: &[PathBuf]) {
         let Some(first) = paths.first() else {
             return;
         };
@@ -631,7 +644,11 @@ impl super::HexApp {
     /// Workspace" request; Tools, VCS, Terminal and the title follow through the
     /// `WorkspaceSwitched` event it raises.
     pub(super) fn workspace_remove_folder(&mut self, path: &Path) -> bool {
-        if !self.confirm_merge_choices_loss(false) {
+        let folder = path.to_path_buf();
+        let again = move |app: &mut Self| {
+            app.workspace_remove_folder(&folder);
+        };
+        if !self.from_the_beginning(again, |app| app.confirm_merge_choices_loss(false)) {
             return false;
         }
         let exp_id = self.explorer_panel;

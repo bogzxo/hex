@@ -24,6 +24,8 @@ use std::rc::Rc;
 const HEAD: &str = "head";
 const QUERY: &str = "query";
 const REPLACE: &str = "replace";
+/// The field for what comes in place of the hits is at least this wide, however many hits its button names.
+const REPLACE_LEAST: f32 = 140.0;
 const INCLUDE: &str = "include";
 const EXCLUDE: &str = "exclude";
 const SAYS: &str = "says";
@@ -325,6 +327,7 @@ impl ViewModel for Search {
             hint: "Replace with",
             is_code: true,
             tools,
+            least: REPLACE_LEAST,
             recalls: Some(Recalled::Replacements),
             ..Field::new(state.replace_text())
         });
@@ -568,6 +571,23 @@ pub(super) mod tests {
         shown.click(REPLACE, REPLACE_ALL);
         shown.click(ASKS, YES);
         assert!(shown.panel().take_confirmed_replace_all());
+    }
+
+    /// A few letters were left of the field in a narrow side bar once there were many hits.
+    #[test]
+    fn what_comes_in_place_of_many_hits_can_be_read_while_it_is_typed() {
+        let mut shown = Shown::new();
+        shown.types("hit");
+        shown.found((0..20_000).map(|at| hit("a.rs", at + 1)).collect());
+        shown.key(Key::Tab);
+        shown.types("Paddel");
+        let narrow = Rect::new(0.0, 0.0, 240.0, 600.0);
+        let panel = shown.panel();
+        let field = panel.place_of(narrow, Spot::Field(REPLACE)).expect("the field");
+        let buttons: Vec<_> = (0..2).filter_map(|at| panel.button_place(narrow, REPLACE, at)).collect();
+        assert!(field.width >= REPLACE_LEAST, "{field:?}");
+        assert_eq!(buttons.len(), 2, "the switch for the case and the button");
+        assert!(buttons.iter().all(|button| button.y >= field.bottom() && button.right() <= narrow.right()), "{buttons:?}");
     }
 
     /// Whoever replaces everything knows that a list which was cut isn't everything.

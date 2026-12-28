@@ -13,7 +13,7 @@ use horizon::ui::merge::MergeStanding;
 
 use crate::app::HexApp;
 use crate::editor::TabId;
-use crate::theme::{MergeOptions, build_merge_options};
+use crate::menus::{MergeOptions, of_merge_options};
 use crate::vcs::MergeConflictView;
 use crate::words::counted;
 
@@ -182,9 +182,9 @@ impl HexApp {
             })
         });
         if let Some(options) = options.flatten() {
-            let (model, actions) = build_merge_options(&options);
+            let menu = of_merge_options(&options, &self.shell_menu_keys());
             let place = self.chrome_compare_tools_place();
-            self.shell_open_menu_at(vec2(place.right() - height::BUTTON, place.bottom() + space::TIGHT), model, actions);
+            self.shell_open_menu_at(vec2(place.right() - height::BUTTON, place.bottom() + space::TIGHT), menu);
         }
         true
     }

@@ -61,7 +61,7 @@ fn somebody_new_gets_something_to_begin_with() {
     let cards = first_cards(true);
     let Art::Code(lesson) = &cards[0].art else { panic!("it shows code") };
     let marked = lesson.line.expect("a line") - lesson.first;
-    assert!(lesson.lines[marked].0.contains("jump_speed"), "{:?}", lesson.lines[marked]);
+    assert!(lesson.lines[marked].0.contains("jump_velocity: f32 = 420"), "{:?}", lesson.lines[marked]);
 }
 
 /// The names on the cards of the start screen.

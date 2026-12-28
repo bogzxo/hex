@@ -438,7 +438,7 @@ impl super::HexApp {
 
     /// The root of the repository commands act on: the active one, else the one the active file
     /// is in, else the first.
-    fn vcs_active_repo_root(&self) -> Option<PathBuf> {
+    pub(super) fn vcs_active_repo_root(&self) -> Option<PathBuf> {
         let vcs = self.vcs.borrow();
         if let Some(root) = vcs.active_repository() {
             return Some(root.to_path_buf());

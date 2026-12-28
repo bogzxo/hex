@@ -26,6 +26,7 @@ mod models;
 pub(crate) mod incoming;
 mod inspector;
 mod library3d;
+pub(crate) use library3d::Shelf;
 mod loading3d;
 pub(crate) mod listing;
 mod marker_checks;
@@ -37,6 +38,7 @@ mod masks;
 mod menus;
 pub(crate) mod morph;
 pub(crate) mod moved;
+mod nothing;
 mod particles3d;
 mod pipeline;
 mod plates;
@@ -55,6 +57,7 @@ mod schema3d;
 mod scene_tree;
 mod sculpt3d;
 mod selection;
+mod side3d;
 pub(crate) mod side_preview;
 mod snap3d;
 mod stage3d;
@@ -81,6 +84,7 @@ use glam::Vec2;
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
+use horizon_ui::accessibility::{AccessNode, Role};
 use horizon_ui::{Action, ContextMenuEntry, Cursor, EventCtx, Paint, Widget};
 
 use horizon_ui::look::parts;
@@ -696,7 +700,7 @@ pub(crate) struct EngineWorkspaceView {
     /// Those of files that are no scenes. One of them may be in front of the document.
     editors: file_editor::FileEditors,
     /// The models of the project, for everything that shows them. Empty until something does.
-    library3d: RefCell<Option<Rc<library3d::Library3D>>>,
+    library3d: Shelf,
     inspector: Inspector,
     dock: AssetsDock,
     widths: [f32; 3],
@@ -711,8 +715,8 @@ pub(crate) struct EngineWorkspaceView {
     popup_area: Cell<Option<Rect>>,
     /// The entry of the open list that the keys are at.
     menu_at: Cell<Option<usize>>,
-    /// How many entries of it there was room for.
-    menu_shown: Cell<usize>,
+    /// The list itself.
+    menu_list: RefCell<Option<horizon_ui::menus::PickList>>,
     /// Where the text that is typed was drawn.
     typed: Cell<Option<Typed>>,
     click: Option<(Hit, f64)>,
@@ -790,6 +794,12 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 impl EngineWorkspaceView {
+    /// Shows the models that others in its window show too, so that none of them is cooked twice.
+    pub(crate) fn with_models(mut self, shelf: Shelf) -> Self {
+        self.library3d = shelf;
+        self
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             own_window: None,
@@ -818,7 +828,7 @@ impl EngineWorkspaceView {
             hover: None,
             popup_area: Cell::default(),
             menu_at: Cell::default(),
-            menu_shown: Cell::default(),
+            menu_list: RefCell::default(),
             typed: Cell::default(),
             click: None,
             space: false,
@@ -1048,6 +1058,12 @@ impl EngineWorkspaceView {
 
     fn read_first_scene(&mut self) {
         self.first_scene = self.root.as_deref().and_then(|root| Some(root.join(publish::entry_scene(root)?)));
+    }
+
+    /// The scene the game starts with and its place in the list of scenes, while it is there.
+    fn first_scene_listed(&self) -> Option<(usize, &Path)> {
+        let first = self.first_scene.as_deref()?;
+        Some((self.scenes.iter().position(|scene| scene == first)?, first))
     }
 
     /// The scene that is open, as the game knows it: its path below the project's folder. `None` for a prefab.
@@ -1803,7 +1819,7 @@ impl EngineWorkspaceView {
                         .enumerate()
                         .map(|(i, p)| (self.short_path(p), Hit::Scene(i))),
                 );
-                items.push(heading("Sample games"));
+                items.push(heading("Sample Games"));
                 let samples = crate::hidl_project::samples::BUNDLED_SAMPLES.iter();
                 items.extend(samples.map(|sample| (sample.title.to_owned(), Hit::OpenSample(sample.slug))));
                 items
@@ -1819,9 +1835,9 @@ impl EngineWorkspaceView {
                     Some(edit) if matches!(edit.kind, Edit::New) => edit.text().to_lowercase(),
                     _ => String::new(),
                 };
-                let all = std::iter::once(("Empty entity".into(), Hit::Create(None)))
+                let all = std::iter::once(("Empty Entity".into(), Hit::Create(None)))
                     .chain(self.block_menu())
-                    .chain([heading("With a component")])
+                    .chain([heading("With a Component")])
                     .chain(self.component_kinds().into_iter().map(|kind| (kind.clone(), Hit::Create(Some(kind)))));
                 // The headings say nothing over the few that are left.
                 best_first(all.filter(|(_, hit)| filter.is_empty() || *hit != Hit::Note), &filter)
@@ -3301,7 +3317,8 @@ impl EngineWorkspaceView {
                 layout.view,
                 doc,
                 self.project.as_deref(),
-                self.unread.as_ref(),
+                (self.unread.as_ref(), self.first_scene_listed()),
+                self.hover,
                 selected,
                 &self.also(),
                 self.eject,
@@ -3341,6 +3358,10 @@ impl EngineWorkspaceView {
 }
 
 impl Widget for EngineWorkspaceView {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        Some(AccessNode::new(Role::Group, "Engine", bounds).with_children(self.menu_node()))
+    }
+
     fn measure(&self, _: &Font, available: Vec2) -> Vec2 {
         available
     }
@@ -4355,7 +4376,7 @@ mod script_saved_tests {
         let names: Vec<_> = shown.view().options(&Popup::Create).into_iter().map(|(name, _)| name).collect();
         let at = |name: &str| names.iter().position(|other| other == name).unwrap_or_else(|| panic!("{name} in {names:?}"));
         assert!(at("One block") < at("Room") && at("Room") < at("Several blocks to start with"));
-        assert!(at("Several blocks to start with") < at("Room of single walls") && at("Room of single walls") < at("With a component"));
+        assert!(at("Several blocks to start with") < at("Room of single walls") && at("Room of single walls") < at("With a Component"));
         let count = names.len();
         let mut once = names.clone();
         once.sort();

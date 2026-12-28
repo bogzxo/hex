@@ -42,7 +42,7 @@ pub use self::manifest::{
 };
 pub use self::own_files::OwnFiles;
 pub use self::prepared::Prepared;
-pub use self::project::PROJECT_FILE;
+pub use self::project::{PROJECT_FILE, read_manifest};
 pub use self::running::Asked;
 pub use self::runtime::{
     EditorContextSnapshot, ExtensionEditRequest, ExtensionMenuItem, ExtensionNotice,
@@ -263,11 +263,23 @@ impl Extensions {
 
     /// Somebody said yes to these files, so they run now and at each start until one of them changes.
     pub fn trust(&mut self, look: Look) -> Result<(), ExtensionError> {
-        let id = look.manifest.id;
-        let index = self.find_index(&id).ok_or_else(|| ExtensionError::NotFound(id.clone()))?;
-        if let Err(why) = self.trusted.give(&look.files) {
+        let given = self.trusted.give(&look.files);
+        if let (Err(why), Some(index)) = (given, self.find_index(&look.manifest.id)) {
             self.note(index, format!("It runs now, but Hex will ask again at its next start. {why}"));
         }
+        self.start_looked_at(look)
+    }
+
+    /// Somebody who writes an extension starts it as it is now. Hex doesn't start it by itself the next time, unless it was
+    /// trusted before with the same files.
+    pub fn start_for_now(&mut self, look: Look) -> Result<(), ExtensionError> {
+        self.trusted.give_for_now(&look.files);
+        self.start_looked_at(look)
+    }
+
+    fn start_looked_at(&mut self, look: Look) -> Result<(), ExtensionError> {
+        let id = look.manifest.id;
+        let index = self.find_index(&id).ok_or_else(|| ExtensionError::NotFound(id.clone()))?;
         self.disabled_ids.remove(&id.to_ascii_lowercase());
         self.entries[index].enabled = true;
         self.activate_index(index, Some(Prepared::of_files(id, look.files)))

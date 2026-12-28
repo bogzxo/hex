@@ -13,10 +13,11 @@ use horizon_ui::Paint;
 
 use super::document::{Document, Entity, Parts, field_value, vector};
 use super::gizmos::{self, Tool};
+use super::nothing::Nothing;
 use super::prefabs::{self, Collider, Light, Look, find_image};
 use super::thumbs;
 use super::trails::{ARC, KEYFRAME, Trails};
-use super::{Hit, Region, Unread, label};
+use super::{Region, Unread, label};
 
 /// The most pictures kept, the least recently drawn leaving first.
 const MAX_IMAGES: usize = 160;
@@ -834,7 +835,8 @@ impl Viewport {
         area: Rect,
         doc: Option<&Document>,
         root: Option<&Path>,
-        unread: Option<&Unread>,
+        (unread, first): (Option<&Unread>, Option<(usize, &Path)>),
+        pointer: Option<Vec2>,
         selected: Option<usize>,
         also: &[usize],
         eject: bool,
@@ -865,7 +867,7 @@ impl Viewport {
         let origin = Self::to_screen_with(area, Vec2::ZERO, view_pan, view_zoom);
         ctx.canvas.fill_rect(area, t.field());
         ctx.canvas.clipped(area, |canvas| {
-            if self.grid {
+            if self.grid && doc.is_some() {
                 let step = (self.snap.unwrap_or(16.0).max(16.0) * view_zoom).max(12.0);
                 // Light themes get faint ink lines, every fourth one stronger.
                 let (minor, major) = if t.is_dark() {
@@ -915,133 +917,7 @@ impl Viewport {
                 );
             }
             let Some(doc) = doc else {
-                let card_w = 368.0_f32.min((area.width - 32.0).max(180.0));
-                let card_h = 166.0_f32.min((area.height - 96.0).max(110.0));
-                let min_y = area.y + 74.0;
-                let cy = (area.y + (area.height - card_h) * 0.5).max(min_y);
-                let card = Rect::new(
-                    (area.x + (area.width - card_w) * 0.5).round(),
-                    cy.round(),
-                    card_w.round(),
-                    card_h.round(),
-                );
-                canvas.rounded_rect(card, 10.0, t.surface.with_alpha(0.94));
-                canvas.stroke_rect(card, 10.0, 1.0, t.line());
-
-                let fit = |text: &str, size: f32| {
-                    let mut text = text.to_owned();
-                    while text.chars().count() > 4 && ctx.font.measure(&text, size).x > card.width - 24.0 {
-                        text.truncate(text.trim_end_matches('…').char_indices().next_back().map_or(0, |(at, _)| at));
-                        text.push('…');
-                    }
-                    text
-                };
-                let heading = match unread {
-                    Some(unread) => {
-                        let name = unread.path.file_name().unwrap_or_default().to_string_lossy();
-                        fit(&format!("{name} can't be opened"), 14.0)
-                    }
-                    None if root.is_some() => "No scene open".to_owned(),
-                    None => "No game open".to_owned(),
-                };
-                let heading = heading.as_str();
-                let heading_w = ctx.font.semibold().measure(heading, 14.0).x;
-                canvas.text(
-                    &ctx.font.semibold(),
-                    heading,
-                    Vec2::new(
-                        (card.x + (card.width - heading_w) * 0.5).round(),
-                        card.y + 18.0,
-                    ),
-                    14.0,
-                    t.text,
-                );
-                let why = unread.map(|unread| fit(&unread.why, 12.0));
-                let hint = match (&why, root) {
-                    (Some(why), _) => why.as_str(),
-                    (None, Some(_)) => "Create a scene or launch a bundled sample:",
-                    (None, None) => "Create a game or launch a bundled sample:",
-                };
-                let hint_w = ctx.font.measure(hint, 12.0).x;
-                canvas.text(
-                    ctx.font,
-                    hint,
-                    Vec2::new(
-                        (card.x + (card.width - hint_w) * 0.5).round(),
-                        card.y + 42.0,
-                    ),
-                    12.0,
-                    t.quiet(),
-                );
-                // A scene needs a folder to be in, so without one a whole game is what can be made.
-                let new_scene = |solid| Hit::NewFile { prefab: false, solid };
-                let buttons = match root {
-                    _ if let Some(unread) = unread => {
-                        let open = Hit::OpenAsText(unread.path.clone());
-                        vec![("Open as Text", open, "Shows the file as it is, to repair it")]
-                    }
-                    Some(_) => vec![
-                        ("+ New 3D Scene", new_scene(true), "Create a new 3D scene"),
-                        ("+ New 2D Scene", new_scene(false), "Create a new 2D scene"),
-                    ],
-                    None => vec![("+ New Game...", Hit::Toolbar("engine:new_game"), "Create a 2D or 3D game")],
-                };
-                let width_of = |label: &str| ctx.font.measure(label, 12.5).x + 28.0;
-                let wanted = buttons.iter().map(|(label, ..)| width_of(label) + 8.0).sum::<f32>() - 8.0;
-                let fits = ((card.width - 32.0) / wanted).min(1.0);
-                let mut x = card.x + (card.width - wanted * fits) * 0.5;
-                for (label, hit, tip) in buttons {
-                    let btn_w = width_of(label) * fits;
-                    let btn = Rect::new(x.round(), (card.y + 70.0).round(), btn_w.round(), 28.0);
-                    x += btn_w + 8.0 * fits;
-                    canvas.rounded_rect(btn, 6.0, t.accent.with_alpha(if t.is_dark() { 0.22 } else { 0.15 }));
-                    canvas.stroke_rect(btn, 6.0, 1.0, t.accent.with_alpha(0.45));
-                    let lw = ctx.font.measure(label, 12.5).x;
-                    canvas.clipped(btn, |c| {
-                        let y = btn.y + (btn.height - ctx.font.line_height(12.5)) * 0.5;
-                        let at = Vec2::new((btn.x + (btn.width - lw) * 0.5).round(), y.round());
-                        c.text(ctx.font, label, at, 12.5, t.text);
-                    });
-                    if let Some(visible) = btn.intersection(area) {
-                        hits.push(Region::new(visible, hit, tip));
-                    }
-                }
-
-                let gap = 6.0;
-                let samples = &crate::hidl_project::samples::BUNDLED_SAMPLES;
-                let sw = ((card.width - 28.0 - gap * 2.0) / 3.0).max(52.0);
-                let sy = (card.bottom() - 44.0).round();
-                for (i, sample) in samples.iter().enumerate() {
-                    let srect = Rect::new(
-                        (card.x + 14.0 + i as f32 * (sw + gap)).round(),
-                        sy,
-                        sw.round(),
-                        26.0,
-                    );
-                    canvas.rounded_rect(srect, 5.0, t.filled());
-                    canvas.stroke_rect(srect, 5.0, 1.0, t.line());
-                    let text_w = ctx.font.measure(sample.short_title, 11.5).x;
-                    canvas.clipped(srect, |c| {
-                        c.text(
-                            ctx.font,
-                            sample.short_title,
-                            Vec2::new(
-                                (srect.x + (srect.width - text_w) * 0.5).round(),
-                                (srect.y + (srect.height - ctx.font.line_height(11.5)) * 0.5)
-                                    .round(),
-                            ),
-                            11.5,
-                            t.text,
-                        );
-                    });
-                    if let Some(visible) = srect.intersection(area) {
-                        hits.push(Region::new(
-                            visible,
-                            Hit::OpenSample(sample.slug),
-                            sample.title,
-                        ));
-                    }
-                }
+                Nothing::new(root, unread, first).paint(canvas, (ctx.font, t), area, pointer, hits);
                 return;
             };
 

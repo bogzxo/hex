@@ -37,7 +37,7 @@ use super::grass3d::{self, Brush, Mode, Paints, Tab};
 use super::play::LivePoses;
 use super::path3d::{self, Bend};
 use super::presets3d::Presets;
-use super::publish::dialog::wrap;
+use horizon_ui::dialogs::wrap_lines as wrap;
 use super::sculpt3d;
 use super::selection::{self, Along};
 use super::snap3d::{self, NEAR_CORNER, NEAR_SIDE, Neighbours, Span};
@@ -68,12 +68,12 @@ const VIEWS: &[(DebugView, &str)] = &[
     (DebugView::Lod, "LOD"),
     (DebugView::Overdraw, "Overdraw"),
     (DebugView::Normals, "Normals"),
-    (DebugView::RoughnessMetallic, "Roughness and metallic"),
-    (DebugView::Lighting, "Lighting only"),
+    (DebugView::RoughnessMetallic, "Roughness and Metallic"),
+    (DebugView::Lighting, "Lighting Only"),
 ];
 
 /// The ways of culling that can be turned off, in the order of `Stage3D::culls`.
-const CULLS: [&str; 2] = ["Frustum culling", "Occlusion culling"];
+const CULLS: [&str; 2] = ["Frustum Culling", "Occlusion Culling"];
 
 /// The buttons over the picture.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1653,11 +1653,7 @@ impl EngineWorkspaceView {
     /// The models of the project in this folder, which all 3D viewports share. They are made when the first one asks, and
     /// those of another project go.
     pub(super) fn library_3d(&self, root: &Path) -> Rc<Library3D> {
-        let mut held = self.library3d.borrow_mut();
-        if let Some(library) = held.as_ref().filter(|library| library.root == root) {
-            return library.clone();
-        }
-        held.insert(Library3D::new(root)).clone()
+        self.library3d.library(root)
     }
 
     /// Goes on with what the cards among the assets say and show: which models hold only animations, and how the others look.
@@ -1676,7 +1672,7 @@ impl EngineWorkspaceView {
     /// Whichever editor is in front calls it in its tick.
     pub(super) fn tick_models(&mut self, ctx: &mut EventCtx) -> Vec<String> {
         let mut problems = Vec::new();
-        let Some(library) = self.library3d.get_mut() else { return problems };
+        let Some(library) = self.library3d.there() else { return problems };
         let mut news = Vec::new();
         let mut models = library.models.borrow_mut();
         if models.poll(&mut news) {
@@ -1903,7 +1899,7 @@ impl EngineWorkspaceView {
             self.dock.look_for_clips();
         }
         self.dock.models_changed(files);
-        if let Some(library) = self.library3d.get_mut() {
+        if let Some(library) = self.library3d.there() {
             library.models.borrow_mut().changed(files);
         }
     }
@@ -1948,7 +1944,7 @@ impl EngineWorkspaceView {
         let slots = own.map(|own| document::field_value(&own.fields, &document.source, &["slot"]).map(document::unquote));
         let taken: Vec<_> = slots.map(Option::unwrap_or_default).collect();
         let asset = document::unquote(document::field_value(&mesh.fields, &document.source, &["asset"])?);
-        self.library3d.borrow().as_ref()?.models.borrow().material(&asset, &taken)
+        self.library3d.there()?.models.borrow().material(&asset, &taken)
     }
 
     /// Whether the sliders of the detail are open.
@@ -1957,13 +1953,21 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn view_menu(&self) -> Vec<(String, Hit)> {
-        let (frozen, culls) = self.view3d.borrow().as_ref().map_or((false, [true; 2]), |view| (view.stage.frozen, view.stage.culls));
-        let freeze = if frozen { "Unfreeze culling" } else { "Freeze culling" };
-        let culls = CULLS.iter().zip(culls).enumerate().map(|(which, (name, on))| {
-            (format!("{name} {}", if on { "off" } else { "on" }), Hit::View3D(Chip::Culls(which)))
-        });
+        let culls = CULLS.iter().enumerate().map(|(which, name)| ((*name).to_owned(), Hit::View3D(Chip::Culls(which))));
         let views = VIEWS.iter().map(|(shown, name)| ((*name).to_owned(), Hit::View3D(Chip::View(*shown))));
-        views.chain([super::heading("Culling"), (freeze.to_owned(), Hit::View3D(Chip::Freeze))]).chain(culls).collect()
+        views.chain([super::heading("Culling"), ("Freeze Culling".to_owned(), Hit::View3D(Chip::Freeze))]).chain(culls).collect()
+    }
+
+    /// Whether an entry of that menu has a check, and room for one if it can have it.
+    pub(super) fn is_ticked_3d(&self, chip: Chip) -> Option<bool> {
+        let view = self.view3d.borrow();
+        let stage = &view.as_ref()?.stage;
+        match chip {
+            Chip::View(shown) => Some(stage.debug == shown),
+            Chip::Freeze => Some(stage.frozen),
+            Chip::Culls(which) => Some(stage.culls[which]),
+            _ => None,
+        }
     }
 
     /// Whether a handle is held, or a brush is painting.
@@ -2507,7 +2511,7 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn rig_of(&self, asset: &str) -> Option<Arc<horizon::render3d::nanite::mesh3d::rig::Rig>> {
-        self.library3d.borrow().as_ref()?.models.borrow().rig(asset)
+        self.library3d.there()?.models.borrow().rig(asset)
     }
 
     /// The part of an event that is for the 3D view. `true` when nothing else may have it.
@@ -2807,14 +2811,15 @@ mod tests {
     fn culling_is_turned_off_and_on_in_the_menu() {
         let mut view = view();
         for (which, name) in CULLS.into_iter().enumerate() {
-            let has = |view: &EngineWorkspaceView, word: &str| view.view_menu().iter().any(|(entry, _)| *entry == format!("{name} {word}"));
-            assert!(has(&view, "off"));
-            view.press_3d(Chip::Culls(which));
-            assert!(has(&view, "on") && !has(&view, "off"));
-            assert!(!view.view3d.get_mut().as_ref().unwrap().stage.culls[which]);
-            view.press_3d(Chip::Culls(which));
-            assert!(has(&view, "off"));
+            let chip = Chip::Culls(which);
+            assert!(view.view_menu().contains(&(name.to_owned(), Hit::View3D(chip))));
+            assert_eq!(view.is_ticked_3d(chip), Some(true));
+            view.press_3d(chip);
+            assert_eq!(view.is_ticked_3d(chip), Some(false));
+            view.press_3d(chip);
+            assert_eq!(view.is_ticked_3d(chip), Some(true));
         }
+        assert_eq!(view.is_ticked_3d(Chip::View(DebugView::Lit)), Some(true), "it says which view is on");
     }
 
     #[test]

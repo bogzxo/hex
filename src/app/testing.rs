@@ -555,6 +555,11 @@ impl super::HexApp {
         self.testing_state.ran.1
     }
 
+    /// A run is there that can be repeated.
+    pub(super) fn testing_has_run(&self) -> bool {
+        self.testing_state.controller.has_last_run()
+    }
+
     /// The panel says how long ago the last run was over, which changes once a minute.
     fn testing_refresh_ago(&mut self) {
         if !self.testing_explorer_visible() {

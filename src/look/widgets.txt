@@ -17,11 +17,9 @@ LightnessCard, what the program itself takes in memory and time
 LocalAiWindow, the models on this computer that Hex can write with
 Mark, the mark of Hex
 MorphPicture, a picture that travels from the assets to the scene
-NewHidlProjectWindow, a new HIDL project
 PairView, two versions of an image
 PictureView, an image with zoom
 PromptWidget, a question with a field or a list
-PublishDialog, a game made ready to be passed on
 ScriptRunsWindow, the scripts of the Command Palette and what they did
 SettingsPanel, the settings of Hex
 SetupF5Window, how a program is started

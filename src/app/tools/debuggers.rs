@@ -122,7 +122,13 @@ impl crate::app::HexApp {
         let name = format!("Build {}", config.name);
         let run = ProgramRun { call, environment: Vec::new() };
         let consented = self.tools.runs_without_trust(config);
-        if self.terminal_run_program(name.clone(), run, config.working_directory.clone(), BUILD_TAB, consented) {
+        // Debugging goes on after the build also if somebody had to say first that it may run.
+        let (asked_for, before) = (config.clone(), built.map(str::to_owned));
+        let again = move |app: &mut Self| {
+            app.debug_waits(&asked_for, before.as_deref());
+        };
+        let folder = config.working_directory.clone();
+        if self.from_the_beginning(again, |app| app.terminal_run_program(name.clone(), run, folder, BUILD_TAB, consented)) {
             self.tools_state.debuggers.building = Some(config.id.clone());
             self.set_status(format!("{name}: debugging starts when it is done."), false);
         }
@@ -323,7 +329,7 @@ impl crate::app::HexApp {
                 format!("Install {title}"),
                 AppAction::RunCommand(format!("{INSTALL}{adapter}")),
             );
-            self.shell_notify(NoticeSeverity::Info, text, vec![install]);
+            self.shell_notify(NoticeSeverity::Warning, text, vec![install]);
             self.tools_state.debuggers.offered_for = None;
             return;
         }

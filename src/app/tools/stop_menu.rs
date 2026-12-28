@@ -1,12 +1,11 @@
 //! The menu of a line's breakpoint, on a right click where the breakpoints are drawn, and the box that takes the
 //! condition, the message or the count of one.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use horizon::prelude::*;
-use horizon::ui::commands::{MenuItemModel, MenuModel};
 use horizon::ui::editor::CodeEditor;
+use horizon::ui::menus::MenuEntries;
 use horizon::ui::{Action, WidgetId};
 use horizon_text::TextPosition;
 
@@ -80,27 +79,25 @@ fn entries(stop: Option<&BreakpointSpec>, stopped: bool) -> Vec<Option<(&'static
 
 impl HexApp {
     /// The menu for the breakpoint strip under `at`, `None` where the code or something else is.
-    pub(in crate::app) fn stop_menu_at(&mut self, at: Vec2) -> Option<(MenuModel, HashMap<u64, AppAction>)> {
+    pub(in crate::app) fn stop_menu_at(&mut self, at: Vec2) -> Option<MenuEntries<AppAction>> {
         let slot = self.editor_slot?;
         let line = self.read_center_ui(|ui| ui.get::<CodeEditor>(slot)?.breakpoint_line_at(at)).flatten()?;
         let path = self.editor.active_path()?.to_path_buf();
         let debug = &self.tools.debug;
         let stop = debug.breakpoint_at(&path, line as u32);
-        let mut model = MenuModel::new("Breakpoint");
-        let mut actions = HashMap::new();
-        for (id, entry) in (1..).zip(entries(stop, debug.is_stopped())) {
+        let keys = self.shell_menu_keys()(&AppAction::RunCommand("debug.toggle_breakpoint".to_owned()));
+        let mut menu = MenuEntries::new();
+        for entry in entries(stop, debug.is_stopped()) {
             let Some((label, does)) = entry else {
-                model.add_separator();
+                menu.add_separator();
                 continue;
             };
-            let mut item = MenuItemModel::action(id, label);
+            let row = menu.add(label, AppAction::RunCommand(format!("{STOP}{does}:{line}")));
             if does == "toggle" {
-                item.shortcut = "F9".to_owned();
+                row.shortcut = keys.clone().unwrap_or_default();
             }
-            model.add_item(item);
-            actions.insert(id, AppAction::RunCommand(format!("{STOP}{does}:{line}")));
         }
-        Some((model, actions))
+        Some(menu)
     }
 
     pub(super) fn stop_run_command(&mut self, cmd: &str) -> bool {

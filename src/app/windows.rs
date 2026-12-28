@@ -26,7 +26,9 @@ pub(crate) struct Mounted {
 }
 
 /// Puts `body` into `frame` on the root of `ui`, hidden until it is opened.
-pub(crate) fn mount_window(ui: &mut Ui, frame: FloatingWindow, body: impl Widget) -> Mounted {
+pub(crate) fn mount_window(ui: &mut Ui, mut frame: FloatingWindow, body: impl Widget) -> Mounted {
+    // It is only there. Until it is shown it doesn't count as open.
+    frame.close();
     let frame = ui.add(frame);
     let fill = || Style {
         anchor: Origin::TopLeft,

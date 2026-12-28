@@ -70,13 +70,13 @@ use std::path::{Path, PathBuf};
 
 use glam::Vec2;
 use horizon::prelude::*;
-use horizon::ui::commands::{MenuItemModel, MenuModel};
 use horizon::ui::editor::{CodeEditor, SymbolMark};
 use horizon::ui::editor_services::{
     CompletionItem as EditorCompletion, HoverInfo, SemanticToken, SemanticTokenKind,
     SignatureHelp as EditorSignature, TextRange, lsp_position_to_text_position,
     lsp_range_to_text_range,
 };
+use horizon::ui::menus::MenuEntries;
 use horizon::ui::{Action, WidgetId};
 use horizon_syntax::{Unusual, UnusualCharacter};
 use horizon_text::TextPosition;
@@ -1212,27 +1212,23 @@ impl super::HexApp {
             let action = &session.actions[index];
             (group(action), !action.preferred)
         });
-        let mut menu = MenuModel::new("Quick Fix");
-        let mut picks = HashMap::new();
+        let mut menu = MenuEntries::new();
         let mut before = None;
         for index in order {
             let action = &session.actions[index];
             let group = group(action);
             if before.replace(group).is_some_and(|last| last != group) {
-                menu.items.push(MenuItemModel::separator());
+                menu.add_separator();
             }
-            let id = index as u64 + 1;
-            let mut item = MenuItemModel::action(id, action_title(&action.title));
+            let row = menu.add(action_title(&action.title), AppAction::RunCommand(format!("{RUN_ACTION}{index}")));
             let files = action.edit.edits.len();
             if files > 1 {
-                item.shortcut = format!("{files} files");
+                row.end = format!("{files} files");
             }
-            menu.items.push(item);
-            picks.insert(id, AppAction::RunCommand(format!("{RUN_ACTION}{index}")));
         }
         self.intelligence_state.offered = Some(session);
         self.shell_close_command_palette();
-        self.shell_open_menu_at_caret(menu, picks);
+        self.shell_open_menu_at_caret(menu);
     }
 
     /// Carries out the action `index` of those offered last.

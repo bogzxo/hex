@@ -19,14 +19,14 @@
 //! - `Ctrl+S` on the multibuffer's tab: `if self.multibuffer_is_active() { self.multibuffer_save_all(); return; }`
 //! - the menu rule for `multibuffer.*`: `self.multibuffer_command_available(id)`.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use horizon::ui::platform::{PlatformDialogs, SaveChoice};
-
 use super::HexApp;
+use super::ask::{self, Question};
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::editor::TabId;
-use crate::multibuffer::{Disk, Multibuffer, SaveOutcome};
+use crate::multibuffer::{Disk, HEADER_MARK, Multibuffer, SaveOutcome};
 
 /// How often the tab's text is compared with what the model was last given (seconds).
 const POLL_SECONDS: f32 = 0.25;
@@ -43,6 +43,8 @@ struct Open {
     tab: TabId,
     /// The text of the tab the model has taken in (or put there).
     taken: String,
+    /// Which text that was, so that it is only read when it is another one.
+    seen: Option<(u64, u64)>,
     /// The problem the last edit had, said once.
     complaint: Option<String>,
 }
@@ -60,14 +62,14 @@ impl HexApp {
         vec![
             command(
                 "multibuffer.open_search",
-                "Edit: Open Search Results in Multibuffer",
+                "Edit: Open Search Results as Excerpts",
             ),
-            command("multibuffer.save_all", "Multibuffer: Save All"),
+            command("multibuffer.save_all", "Excerpts: Save All Files"),
             command(
                 "multibuffer.open_source",
-                "Multibuffer: Open the Source of This Line",
+                "Excerpts: Open the File of This Line",
             ),
-            command("multibuffer.close", "Multibuffer: Close"),
+            command("multibuffer.close", "Excerpts: Close"),
         ]
     }
 
@@ -96,7 +98,10 @@ impl HexApp {
             }
             "multibuffer.open_source" => self.multibuffer_open_source(),
             "multibuffer.close" => {
-                if self.multibuffer_may_leave() {
+                let again = |app: &mut Self| {
+                    app.multibuffer_run_command("multibuffer.close");
+                };
+                if self.from_the_beginning(again, Self::multibuffer_may_leave) {
                     self.multibuffer_close();
                 }
             }
@@ -118,7 +123,8 @@ impl HexApp {
     /// Opens `matches` (a file and a 0-based line each), titled `title`, as one editable
     /// document; the text of a file open in the editor is the buffer's and not the disk's.
     pub(super) fn multibuffer_open_search(&mut self, title: &str, matches: &[(PathBuf, usize)]) {
-        if !self.multibuffer_may_leave() {
+        let (named, found) = (title.to_owned(), matches.to_vec());
+        if !self.from_the_beginning(move |app| app.multibuffer_open_search(&named, &found), Self::multibuffer_may_leave) {
             return;
         }
         self.multibuffer_close();
@@ -150,13 +156,21 @@ impl HexApp {
         }
         let text = buffer.render().text;
         let heading = buffer.heading();
+        let files: Vec<PathBuf> = buffer.excerpts().iter().map(|excerpt| buffer.files()[excerpt.file].path.clone()).collect();
+        let heads = buffer.heads();
         let tab = self.with_editor(|ed| {
             let id = ed.new_file();
+            let mut language = None;
             if let Some(tab) = ed.tab_by_id_mut(id) {
                 tab.document_mut().set_text(text.clone());
-                tab.set_display_name(format!("Multibuffer: {title}"));
+                tab.set_display_name(format!("Excerpts: {title}"));
                 tab.text_is_saved();
+                let code = tab.editor_mut();
+                code.set_line_heads(HEADER_MARK, heads);
+                let known = files.iter().filter_map(|file| code.registry().language_for_file(&file.to_string_lossy(), None));
+                language = most_frequent(known.map(|language| language.id));
             }
+            ed.set_active_language_id(language.as_deref());
             id
         });
         self.sync_editor_visibility();
@@ -168,6 +182,7 @@ impl HexApp {
             buffer,
             tab,
             taken: text,
+            seen: None,
             complaint: None,
         });
         self.set_status(heading, false);
@@ -177,6 +192,11 @@ impl HexApp {
     /// was closed. Call once per frame; it looks only every [`POLL_SECONDS`].
     pub(super) fn multibuffer_poll(&mut self, dt: f32) {
         if self.multibuffer_state.open.is_none() {
+            return;
+        }
+        if self.multibuffer_is_active() && self.read_active_editor(|_, code| code.has_head_press()) == Some(true) {
+            let pressed = self.with_mounted_editor(horizon_ui::editor::CodeEditor::take_head_press).flatten();
+            self.multibuffer_open_file(pressed);
             return;
         }
         self.multibuffer_state.clock += dt;
@@ -191,16 +211,21 @@ impl HexApp {
         let Some(tab) = self.multibuffer_state.open.as_ref().map(|open| open.tab) else {
             return;
         };
-        let text = self.with_editor(|ed| ed.tab_by_id(tab).map(|(_, t)| t.document().text()));
-        let Some(text) = text else {
+        if self.editor.tab_by_id(tab).is_none() {
             // The tab was closed: the multibuffer is over, unsaved excerpt edits with it (the
             // tab's own close prompt asked about them).
             self.multibuffer_state.open = None;
             return;
-        };
-        let Some(open) = self.multibuffer_state.open.as_mut() else {
+        }
+        let seen = self.multibuffer_state.open.as_ref().and_then(|open| open.seen);
+        let read = self.documents_read_text(tab, |document| {
+            let key = Some(document.text_key());
+            (key != seen).then(|| (document.text(), key))
+        });
+        let (Some(Some((text, key))), Some(open)) = (read, self.multibuffer_state.open.as_mut()) else {
             return;
         };
+        open.seen = key;
         if open.taken == text {
             return;
         }
@@ -208,6 +233,14 @@ impl HexApp {
             Ok(_) => {
                 open.taken = text;
                 open.complaint = None;
+                // Lines that came or went in one excerpt move those after it in the same file.
+                let heads = open.buffer.heads();
+                self.with_editor(|ed| {
+                    if let Some(tab) = ed.tab_by_id_mut(tab) {
+                        tab.editor_mut().set_line_heads(HEADER_MARK, heads);
+                    }
+                });
+                self.mount_active_editor();
             }
             Err(error) => {
                 let words = error.to_string();
@@ -229,10 +262,9 @@ impl HexApp {
         if !open.buffer.is_dirty() && open.complaint.is_none() {
             return true;
         }
-        match PlatformDialogs::ask_save_changes("Close Unsaved Excerpts", "Save the changes to the excerpts before they close?") {
-            SaveChoice::Save => self.multibuffer_save_all().is_some(),
-            SaveChoice::Discard => true,
-            SaveChoice::Cancel => false,
+        match self.answer_to(Question::save("excerpts", "Save the changes of the excerpts before they close?", "", "Save")) {
+            Some(ask::SAVE) => self.multibuffer_save_all().is_some(),
+            answer => answer == Some(ask::DONT_SAVE),
         }
     }
 
@@ -325,7 +357,7 @@ impl HexApp {
             self.set_status(
                 format!(
                     "Not saved, changed since the excerpts were made: {}. \
-                     Close the multibuffer and search again to see the new contents.",
+                     Close the excerpts and search again to see what is in them now.",
                     names.join(", ")
                 ),
                 true,
@@ -337,7 +369,7 @@ impl HexApp {
             self.tabs_dirty = true;
         }
         if saved_files + buffers == 0 {
-            self.set_status("The multibuffer has no changes to save.", false);
+            self.set_status("The excerpts have no changes to save.", false);
         } else {
             self.set_status(
                 format!(
@@ -350,6 +382,18 @@ impl HexApp {
             );
         }
         Some(changed)
+    }
+
+    /// Opens the file whose head was pressed, at the first line of its excerpt.
+    fn multibuffer_open_file(&mut self, head: Option<usize>) {
+        self.multibuffer_sync();
+        let place = self.multibuffer_state.open.as_ref().zip(head).and_then(|(open, head)| {
+            let excerpt = open.buffer.excerpts().get(head)?;
+            Some((open.buffer.files()[excerpt.file].path.clone(), excerpt.start))
+        });
+        if let Some((path, line)) = place {
+            self.queue.push(AppAction::OpenFileAt { path, line, column: 0 });
+        }
     }
 
     /// Opens the file and line of the caret's line in the multibuffer (C# `OnOpenSource`).
@@ -392,6 +436,15 @@ impl HexApp {
     }
 }
 
+/// What comes most often, the first of those that do.
+fn most_frequent(all: impl Iterator<Item = String>) -> Option<String> {
+    let mut counts = HashMap::new();
+    for (at, one) in all.enumerate() {
+        counts.entry(one).or_insert((0_usize, std::cmp::Reverse(at))).0 += 1;
+    }
+    counts.into_iter().max_by_key(|&(_, count)| count).map(|(one, _)| one)
+}
+
 /// `path` relative to the workspace root when it is under it, else as it is.
 fn relative_display(path: &Path, root: Option<&Path>) -> String {
     root.and_then(|root| path.strip_prefix(root).ok())
@@ -427,6 +480,37 @@ mod tests {
             "/other/a.rs"
         );
         assert_eq!(relative_display(Path::new("a.rs"), None), "a.rs");
+    }
+
+    #[test]
+    fn the_colors_are_those_of_the_language_that_most_excerpts_have() {
+        let most = |said: &str| most_frequent(said.split_whitespace().map(str::to_owned));
+        assert_eq!(most("rust toml rust python python rust").as_deref(), Some("rust"));
+        assert_eq!(most("toml rust rust toml").as_deref(), Some("toml"));
+        assert_eq!(most(""), None);
+    }
+
+    #[test]
+    fn the_name_over_an_excerpt_opens_its_file() {
+        use crate::app::shortcut_tests::{app, with_a_file};
+        let (mut window, folder) = with_a_file("excerpt-head");
+        let file = folder.join("project/numbers.py");
+        let text: String = (1..=40).map(|line| format!("line_{line} = {line}\n")).collect();
+        std::fs::write(&file, text).expect("a file");
+        app(&mut window).multibuffer_open_search("line_20", &[(file.clone(), 19)]);
+        window.comes_to_rest();
+        let hex = app(&mut window);
+        let (heads, language) = hex
+            .read_active_editor(|tab, code| (code.line_heads().to_vec(), tab.language_id()))
+            .expect("the excerpts");
+        assert_eq!((heads.len(), heads[0].name.as_str(), heads[0].first), (1, "numbers.py", 17));
+        assert_eq!(language, "python");
+        assert!(hex.editor.active_tab().is_some_and(|tab| !tab.is_dirty()), "nothing was written yet");
+        hex.multibuffer_open_file(Some(0));
+        window.comes_to_rest();
+        let hex = app(&mut window);
+        assert_eq!(hex.editor.active_tab().and_then(|tab| tab.path().map(Path::to_path_buf)), Some(file));
+        assert_eq!(hex.read_active_editor(|_, code| code.caret_position().line), Some(16));
     }
 
     #[test]
