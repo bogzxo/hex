@@ -344,6 +344,38 @@ fn a_model_in_the_explorer_opens_no_box() {
     assert_eq!(app.status.message, "theme.mp3 is an audio file. Horizon plays Ogg and WAV files.");
 }
 
+/// macOS hands over a name with its dots apart from the letters, and finds the file under both spellings. Windows and macOS don't look at
+/// the case either. Elsewhere these are other files, and nothing of it is there.
+#[test]
+fn a_file_has_one_tab_however_its_name_is_written() {
+    const NAME: &str = "gr\u{f6}\u{df}e.rs";
+    for (stands, asked) in [(NAME, "gro\u{308}\u{df}e.rs"), ("gro\u{308}\u{df}e.rs", NAME), ("small.rs", "Small.rs")] {
+        for is_explorer_first in [true, false] {
+            let (mut window, folder) = super::shortcut_tests::with_a_file("one-tab");
+            let project = folder.join("project");
+            fs::write(project.join(stands), "one\n").expect("a file");
+            let other = project.join(asked);
+            if other.exists() {
+                let before = super::shortcut_tests::app(&mut window).editor.tabs().len();
+                for is_explorer in [is_explorer_first, !is_explorer_first] {
+                    if is_explorer {
+                        super::shortcut_tests::app(&mut window).dispatch(AppAction::OpenFile(project.join(stands)));
+                    } else {
+                        window.0.files_opened(vec![other.clone()]);
+                    }
+                    window.frame();
+                    window.frame();
+                }
+                let app = super::shortcut_tests::app(&mut window);
+                let names: Vec<_> = app.editor.tabs().iter().map(|tab| tab.name().to_owned()).collect();
+                assert_eq!(names.len(), before + 1, "{names:?}, the Explorer first: {is_explorer_first}");
+            }
+            drop(window);
+            let _ = fs::remove_dir_all(&folder);
+        }
+    }
+}
+
 /// The names of the tabs, and of the one in front its path, text and whether it counts as changed.
 fn front_tab(app: &mut HexApp) -> (Vec<String>, Option<PathBuf>, String, bool) {
     app.with_editor(|editor| {
