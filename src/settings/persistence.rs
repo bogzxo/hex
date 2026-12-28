@@ -800,4 +800,23 @@ mod tests {
         }
         std::fs::remove_dir_all(folder).expect("removed");
     }
+
+    #[test]
+    fn mica_stays_and_an_earlier_speed_of_motions_becomes_a_time() {
+        let folder = std::env::temp_dir().join(format!("hex-looks-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let file = folder.join("settings.hor");
+        let text = |says: &str| format!("let settings = {{\n\teditor: {{\n\t\tappearance_version: {APPEARANCE_VERSION},\n{says}\t}},\n}};\n");
+        std::fs::write(&file, text("\t\tmaterial: \"mica\",\n\t\tui_animation: 2,\n")).expect("written");
+        let read = load_from(&DiskStorage, &file).settings;
+        assert_eq!((read.material.as_str(), read.motion_time, read.motion_speed()), ("mica", 75.0, 2.0));
+        save_to(&DiskStorage, &file, &read).expect("saved");
+        let again = load_from(&DiskStorage, &file).settings;
+        assert_eq!((again.material.as_str(), again.motion_time), ("mica", 75.0), "{}", std::fs::read_to_string(&file).unwrap_or_default());
+        // The new one goes first.
+        std::fs::write(&file, text("\t\tmotion_time: 300,\n\t\tui_animation: 2,\n")).expect("written");
+        assert_eq!(load_from(&DiskStorage, &file).settings.motion_time, 300.0);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 }

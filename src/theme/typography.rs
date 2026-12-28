@@ -1,70 +1,82 @@
 //! The font and the size of code and of the terminal, which the settings choose. The sizes of everything else are those of
 //! [`horizon_ui::look::text`].
 
+use std::sync::Arc;
+
 use horizon_graphics::Font;
 use horizon_ui::theme::authored_height_to_em;
 
-/// Code/terminal font choice matching C# Hex (`flat/skin.hor:7-8`, `HexLooks.VisualStudio.cs:39`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+use crate::settings::installed_font;
+
+/// The font that code and the terminal are written in.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub enum CodeFont {
     #[default]
     Hack,
     CascadiaMono,
     Inter,
-    SystemDefault,
+    /// One that is installed, by the name of its family.
+    Installed(Arc<str>),
 }
 
 impl CodeFont {
     #[must_use]
-    pub const fn key(self) -> &'static str {
+    pub fn key(&self) -> &str {
         match self {
             Self::Hack => "hack",
             Self::CascadiaMono => "cascadia_mono",
             Self::Inter => "inter",
-            Self::SystemDefault => "default",
+            Self::Installed(family) => family,
         }
     }
 
     #[must_use]
-    pub const fn display_name(self) -> &'static str {
+    pub fn display_name(&self) -> &str {
         match self {
             Self::Hack => "Hack",
             Self::CascadiaMono => "Cascadia Mono",
             Self::Inter => "Inter",
-            Self::SystemDefault => "Default",
+            Self::Installed(family) => family,
         }
     }
 
+    /// The font that a settings file means with this name.
     #[must_use]
-    pub fn from_name(name: &str) -> Option<Self> {
+    pub fn from_name(name: &str) -> Self {
+        let name = name.trim();
+        if name.is_empty() { Self::default() } else { Self::shipped(name).unwrap_or_else(|| Self::Installed(name.into())) }
+    }
+
+    /// One of those that come with Hex, however its name is written.
+    #[must_use]
+    pub fn shipped(name: &str) -> Option<Self> {
         let key: String = name
             .chars()
             .filter(|c| !matches!(c, ' ' | '_' | '-'))
             .flat_map(char::to_lowercase)
             .collect();
         match key.as_str() {
-            "hack" | "mono" | "monospace" => Some(Self::Hack),
+            "hack" | "mono" | "monospace" | "default" => Some(Self::Hack),
             "cascadiamono" | "cascadia" => Some(Self::CascadiaMono),
             "inter" => Some(Self::Inter),
-            "default" | "system" | "systemdefault" => Some(Self::SystemDefault),
             _ => None,
         }
     }
 
-    /// Resolve the real Horizon [`Font`] face lazily (no disk I/O).
+    /// One that isn't installed any more is the usual one. Only the first time that an installed one is asked for reads its file.
     #[must_use]
-    pub fn load(self) -> Font {
+    pub fn load(&self) -> Font {
         match self {
             Self::Hack => Font::mono(),
             Self::CascadiaMono => Font::cascadia_mono(),
             Self::Inter => Font::inter(),
-            Self::SystemDefault => Font::default(),
+            Self::Installed(family) => installed_font(family).map_or_else(Font::mono, |font| font.for_code),
         }
     }
 }
 
 /// The usual sizes, before the zoom.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Typography {
     /// Base code font height before `code_zoom` (matches C# Hex default comfortable reading size).
     pub code_height_px: f32,
@@ -97,13 +109,13 @@ impl Typography {
         self.code_font.load()
     }
 
-    /// Load the terminal font face (matches C# Hex using the active monospace code font).
+    /// The font of the terminal: the one for code, unless its letters aren't all as wide as each other. In cells they would lie
+    /// over each other or far apart.
     #[must_use]
     pub fn terminal_font_face(&self) -> Font {
-        match self.code_font {
-            CodeFont::Inter => Font::mono(),
-            other => other.load(),
-        }
+        let face = self.code_font.load();
+        let [narrow, wide] = ["i", "W"].map(|letter| face.measure(letter, 100.0).x);
+        if (narrow - wide).abs() < 1.0 { face } else { Font::mono() }
     }
 
     /// Load the Codicon icon font face.

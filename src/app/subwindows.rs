@@ -407,6 +407,8 @@ impl HexApp {
                 }
             }
             "keybindings.open_file" => self.subwindows_open_keys_file(),
+            "settings.export" => self.profile_export(),
+            "settings.import" => self.profile_import(),
             "help.about" => self.subwindows_open_about(),
             // `help.hidl` is what the Help menu and the Welcome footer send.
             "help.hidl" | "help.hidl_reference" | "help.language_reference" => {

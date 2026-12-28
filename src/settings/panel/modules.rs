@@ -40,7 +40,7 @@ fn row(id: ModuleId, modules: &ModuleRegistry) -> UiSetting {
         _ => id.description().to_owned(),
     };
     let button = button(state).filter(|_| id.binary_name().is_some()).map(|(_, says)| says);
-    let mut row = UiSetting::new(id.setting_key(), id.title(), SettingKind::Flag, help).group(MODULES).buttons(button);
+    let mut row = UiSetting::new(id.setting_key(), id.title(), SettingKind::Flag, help).group(MODULES).buttons(button).stays_here();
     row.keywords = format!("module {}", id.id());
     row
 }

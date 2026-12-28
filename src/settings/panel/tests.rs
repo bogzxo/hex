@@ -1,7 +1,8 @@
 use super::*;
+use crate::settings::Profile;
 use crate::settings::keybindings::parse_keys_hor;
 use horizon_input::{InputState, Modifiers};
-use horizon_ui::settings::DiskStorage;
+use horizon_ui::settings::{DiskStorage, SettingKind};
 use horizon_ui::{Ui, WidgetId};
 use std::fs;
 
@@ -333,4 +334,110 @@ fn ctrl_s_saves_the_settings_and_not_the_file_behind_them() {
     shown.input(&input);
     assert_eq!(shown.panel().page().search_text(), "");
     assert_eq!(shown.foot(), "settings.hor, saved");
+}
+
+fn press(shown: &mut Shown, row: &str, button: &str) {
+    let page = shown.panel().access_node(PLACE).expect("the settings");
+    let row = page.find(horizon_ui::accessibility::Role::Group, row).unwrap_or_else(|| panic!("no row {row}"));
+    let place = row.children.iter().find(|child| child.name == button).unwrap_or_else(|| panic!("no {button}")).bounds;
+    shown.click(place);
+}
+
+#[test]
+fn a_search_finds_what_is_set_on_other_pages() {
+    let mut shown = Shown::new("links");
+    for (typed, key) in [
+        ("keyboard shortcuts", links::SHORTCUTS),
+        ("keybindings", links::SHORTCUTS),
+        ("plugins", "link.extensions"),
+        ("settings.hor", "link.settings_file"),
+        ("export", "link.profile"),
+    ] {
+        shown.panel().page_mut().set_search(typed);
+        assert!(shown.panel().page().keys_shown().iter().any(|shown| shown == key), "{typed}");
+    }
+    shown.panel().page_mut().set_search("keyboard shortcuts");
+    assert_eq!(shown.panel().page().keys_shown().first().map(String::as_str), Some(links::SHORTCUTS), "a name before a word in a sentence");
+    shown.frame();
+    press(&mut shown, "Keyboard Shortcuts", "Open");
+    assert_eq!(shown.panel().tab(), SettingsPanelTab::KeyboardShortcuts);
+    shown.panel().set_tab(SettingsPanelTab::Preferences);
+    shown.panel().take_events();
+    shown.panel().page_mut().set_search("export");
+    shown.frame();
+    press(&mut shown, "Move Settings", "Import...");
+    assert_eq!(shown.panel().take_events(), [SettingsPanelEvent::Run("settings.import".to_owned())]);
+}
+
+#[test]
+fn a_profile_is_looked_at_before_it_changes_anything_and_can_be_taken_back() {
+    let mut from = Shown::new("profile-from");
+    from.enter("theme_mode", word("light"));
+    from.enter("tab_size", Value::Number(2.0));
+    from.enter("bell", word("none"));
+    from.enter(crate::settings::AGENT_DATA_FOLDER, word("D:/mine/agents"));
+    from.enter("link_name", word("my tower"));
+    from.enter("mcp_server", Value::Bool(!HexSettings::default().mcp_server));
+    from.panel().settings.borrow_mut().set_edit_predictions_api_key("sk-very-secret");
+    from.panel().page_mut().refresh();
+    assert!(from.panel().keybindings.borrow_mut().rebind("file.save", "Ctrl+Alt+S", true));
+    let text = from.panel().profile().write().expect("a text");
+    for gone in ["very-secret", "D:/mine", "my tower", "mcp_server", "api_key", "link"] {
+        assert!(!text.contains(gone), "{gone} is in\n{text}");
+    }
+
+    let mut to = Shown::new("profile-to");
+    to.enter("tab_size", Value::Number(8.0));
+    to.enter("wrap_code", Value::Bool(true));
+    to.panel().take_events();
+    let profile = Profile::read(&text).expect("a profile");
+    let changes = to.panel().changes_by(&profile);
+    let says: Vec<_> = changes.says.iter().map(|(name, says)| format!("{name}: {says}")).collect();
+    let system = if cfg!(windows) { "Windows" } else { "macOS" };
+    assert!(says.contains(&format!("Looks \u{b7} Theme Mode: {system} \u{2192} Light")) || !cfg!(any(windows, target_os = "macos")), "{says:?}");
+    assert!(says.contains(&"Editor \u{b7} Tab Size: 8 columns \u{2192} 2 columns".to_owned()), "{says:?}");
+    assert!(says.contains(&"Terminal \u{b7} Bell: Flash \u{2192} Nothing".to_owned()), "{says:?}");
+    assert!(says.iter().any(|says| says.contains("Ctrl+S \u{2192} Ctrl+Alt+S")), "{says:?}");
+    assert_eq!((changes.settings.len(), changes.keys.len(), says.len()), (3, 1, 4));
+    assert_eq!(to.value("tab_size"), Value::Number(8.0), "looking changes nothing");
+    assert!(!to.panel().has_events());
+
+    to.panel().take_in(&changes, "hex-profile.hor");
+    to.frame();
+    assert_eq!((to.value("tab_size"), to.value("bell"), to.value("wrap_code")), (Value::Number(2.0), word("none"), Value::Bool(true)));
+    assert!(to.file("settings.hor").contains("tab_size: 2"), "it is saved at once");
+    assert_eq!(parse_keys_hor(&to.file("keys.hor")).expect("the keys"), [("file.save".to_owned(), "Ctrl+Alt+S".to_owned())]);
+    let said = to.panel().take_events().into_iter().find_map(|event| match event {
+        SettingsPanelEvent::CanTakeBack { message } => Some(message),
+        _ => None,
+    });
+    assert_eq!(said.as_deref(), Some("3 settings and 1 shortcut come from hex-profile.hor now"));
+    assert!(to.panel().changes_by(&profile).is_empty(), "a second time there is nothing left to do");
+
+    to.panel().take_back();
+    to.frame();
+    assert_eq!((to.value("tab_size"), to.value("bell")), (Value::Number(8.0), word("flash")));
+    assert!(to.panel().keybindings.borrow().hand_keys().is_empty());
+}
+
+/// Somebody reads these who doesn't build Hex.
+#[test]
+fn every_row_says_what_it_does_and_every_number_what_it_counts() {
+    let mut shown = Shown::new("words");
+    let mut wrong = Vec::new();
+    for setting in shown.panel().page().settings() {
+        let (key, says) = (&setting.key, &setting.help);
+        if says.is_empty() || !says.ends_with('.') || says.chars().count() > 170 {
+            wrong.push(format!("{key} says {says:?}"));
+        }
+        if matches!(setting.kind, SettingKind::Number | SettingKind::Whole) && setting.unit.is_empty() {
+            wrong.push(format!("{key} counts nothing"));
+        }
+        for word in ["authored", "multiplier", "(0", "clamp", "boolean", "e.g.", "i.e.", "px/s", "seconds"] {
+            if says.contains(word) {
+                wrong.push(format!("{key} says {word}: {says}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

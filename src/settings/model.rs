@@ -188,6 +188,13 @@ pub const AERO_COLOR_KEY: &str = "aero_color";
 pub const AERO_INTENSITY_KEY: &str = "aero_intensity";
 pub const AERO_TRANSPARENCY_KEY: &str = "aero_transparency";
 pub const AERO_DEFAULT_INTENSITY: i32 = 42;
+/// How long something takes to open or to move, in ms, and the ends of what it can be.
+pub const USUAL_MOTION_TIME: f32 = 150.0;
+pub const LEAST_MOTION_TIME: f32 = 50.0;
+pub const MOST_MOTION_TIME: f32 = 600.0;
+/// The ends of how high a line of code is, taken times the size of its text.
+pub const LINE_HEIGHTS: [f32; 2] = [1.0, 3.0];
+
 pub const AERO_LEAST_INTENSITY: i32 = 10;
 pub const AERO_MOST_INTENSITY: i32 = 85;
 
@@ -673,7 +680,8 @@ pub struct HexSettings {
     pub reduce_on_battery: bool,
     pub preset: String,
     pub presets: Vec<SavedPreset>,
-    pub animation_speed: f32,
+    /// How long something takes to open or to move, in ms.
+    pub motion_time: f32,
     pub(crate) appearance_version: Option<i32>,
     pub(crate) legacy_theme_variant: Option<String>,
 
@@ -801,6 +809,10 @@ pub struct HexSettings {
     pub word_suggestions: bool,
     pub semantic_highlighting: bool,
     pub code_font: String,
+    /// The family for everything else, empty for the one that comes with Hex.
+    pub interface_font: String,
+    /// How high a line of code is, taken times the size of its text.
+    pub line_height: f32,
     pub csharp_colors: String,
 
     // ---- Keyboard & onboarding ----
@@ -989,7 +1001,7 @@ impl Default for HexSettings {
             reduce_on_battery: true,
             preset: USUAL_LOOK.to_string(),
             presets: Vec::new(),
-            animation_speed: 1.0,
+            motion_time: USUAL_MOTION_TIME,
             appearance_version: None,
             legacy_theme_variant: None,
 
@@ -1104,6 +1116,8 @@ impl Default for HexSettings {
             word_suggestions: true,
             semantic_highlighting: true,
             code_font: "hack".to_string(),
+            interface_font: String::new(),
+            line_height: horizon_ui::editor::LINE_SPACING,
             csharp_colors: "resharper".to_string(),
 
             visual_studio_keys: false,
@@ -1351,22 +1365,9 @@ impl HexSettings {
         }
     }
 
-    pub fn ui_animation(&self) -> f32 {
-        if self.motion == "reduced" {
-            0.0
-        } else {
-            self.animation_speed
-        }
-    }
-
-    pub fn set_ui_animation(&mut self, value: f32) {
-        if value == 0.0 {
-            self.motion = "reduced".to_string();
-            self.animation_speed = 1.0;
-        } else {
-            self.motion = "system".to_string();
-            self.animation_speed = value.clamp(0.25, 3.0);
-        }
+    /// How fast motions go, 1 for as long as they usually take and 0 for none at all.
+    pub fn motion_speed(&self) -> f32 {
+        if self.motion == "reduced" { 0.0 } else { USUAL_MOTION_TIME / self.motion_time }
     }
 
     pub fn haptic_policy(&self) -> HapticPolicy {

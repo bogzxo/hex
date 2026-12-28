@@ -39,10 +39,12 @@ pub fn row(settings: &HexSettings) -> UiSetting {
             Some("Save as My Own")
         }
     };
-    UiSetting::new(PRESET, "Preset", SettingKind::Choice, "Theme, density, fonts and motion in one step.")
+    UiSetting::new(PRESET, "Preset", SettingKind::Choice, "A theme with its material, its fonts and its motion in one step.")
         .group(THEME)
         .choices(names)
         .buttons(button)
+        // What it consists of goes along by itself.
+        .stays_here()
 }
 
 /// The command for a preset that was chosen.

@@ -59,6 +59,7 @@ mod rooms;
 pub(crate) mod session;
 mod settings_files;
 #[cfg(test)]
+mod settings_profile;
 pub(crate) mod session_tests;
 mod shell;
 #[cfg(test)]
@@ -122,7 +123,6 @@ use horizon::ui::lists::TabStripView;
 use horizon::ui::panels::{StatusBar, TitleBar, window_action};
 use horizon::ui::platform::{PlatformAppearance, PlatformDialogs};
 use horizon::ui::{Action, Ui, WidgetId};
-use horizon_graphics::Font;
 use horizon_input::{InputEvent, InputState, Phase};
 use horizon_text::TextPosition;
 use web_time::Instant;
@@ -154,7 +154,6 @@ use crate::workspace::ExplorerPanel;
 pub use args::LaunchOptions;
 pub use engine_mode::window::{CodeWindow, EngineWindow};
 pub(crate) use session::data_root_dir;
-pub(crate) use previews::open_external_url;
 
 /// As tall as the system's own bar on macOS, whose three buttons stand in its middle.
 const TITLE_BAR_H: f32 = if cfg!(target_os = "macos") {
@@ -379,7 +378,6 @@ pub struct HexApp {
     selected_chars: Option<SelectedChars>,
     /// What is still ending while Hex closes; waited for when the app is dropped.
     farewell: farewell::Farewell,
-    ui_font: Font,
 
     /// Window chrome the C# Hex 3 top bar, rail, panel strip, toast and work indicator keep.
     chrome: chrome::ChromeState,
@@ -589,7 +587,6 @@ impl HexApp {
             status_cache: None,
             selected_chars: None,
             farewell: farewell::Farewell::default(),
-            ui_font: Font::inter(),
 
             chrome: chrome::ChromeState::default(),
             guidance: guidance::GuidanceState::default(),

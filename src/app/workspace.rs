@@ -578,7 +578,7 @@ impl super::HexApp {
 
     /// "Reveal in File Explorer" (Finder on macOS, the file manager elsewhere): the item selected
     /// in a window of the system's own file manager. Only ever started by that menu item.
-    fn workspace_reveal_in_system(&mut self, paths: &[PathBuf]) {
+    pub(super) fn workspace_reveal_in_system(&mut self, paths: &[PathBuf]) {
         let Some(first) = paths.first() else {
             return;
         };

@@ -30,13 +30,14 @@ pub(super) struct Question {
     heading: String,
     message: String,
     code: String,
+    facts: Vec<(String, String)>,
     answers: Vec<DialogChoice>,
     can_be_left: bool,
 }
 
 impl Question {
     pub(super) fn of(key: impl Into<String>, heading: impl Into<String>, message: impl Into<String>, answers: Vec<DialogChoice>) -> Self {
-        Self { key: key.into(), heading: heading.into(), message: message.into(), code: String::new(), answers, can_be_left: false }
+        Self { key: key.into(), heading: heading.into(), message: message.into(), code: String::new(), facts: Vec::new(), answers, can_be_left: false }
     }
 
     /// `yes` is what most want, and Enter gives it. `no` changes nothing.
@@ -58,6 +59,12 @@ impl Question {
     /// A command, a path or an address below the text, all of it.
     pub(super) fn with_code(mut self, code: impl Into<String>) -> Self {
         self.code = code.into();
+        self
+    }
+
+    /// Names with what belongs to each, one below the other.
+    pub(super) fn with_facts(mut self, facts: Vec<(String, String)>) -> Self {
+        self.facts = facts;
         self
     }
 
@@ -174,8 +181,8 @@ impl HexApp {
         let at_work = self.engine_state.windows.at_work;
         let has_own_window = self.engine_state.out.is_some();
         let Some(next) = self.ask_state.waiting.pop_front_if(|next| (next.beside && has_own_window) == at_work) else { return };
-        let Question { key, heading, message, code, answers, can_be_left } = next.question;
-        let mut dialog = Dialog::new(heading, message, answers).with_code(code);
+        let Question { key, heading, message, code, facts, answers, can_be_left } = next.question;
+        let mut dialog = Dialog::new(heading, message, answers).with_code(code).with_facts(facts);
         if can_be_left {
             dialog = dialog.that_can_be_left();
         }
@@ -222,7 +229,8 @@ impl HexApp {
         let shown = self.ask_state.shown.as_ref()?;
         let (widget, beside) = (shown.widget, shown.beside);
         let dialog = self.ask_ui(beside).get::<Dialog>(widget)?;
-        Some(format!("{}\n{}\n{}", dialog.heading(), dialog.message(), dialog.code()))
+        let facts = dialog.facts().iter().map(|(name, says)| format!("\n{name}: {says}")).collect::<String>();
+        Some(format!("{}\n{}\n{}{facts}", dialog.heading(), dialog.message(), dialog.code()))
     }
 
     /// Presses the button of the question that says `label`.
