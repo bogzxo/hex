@@ -11,11 +11,12 @@ use glam::{Affine3A, Vec3};
 use horizon::components3d::{AssetPath, Mesh3D, PrototypeBlock3D, Terrain3D, TerrainHeights3D};
 use horizon::scene::EntityId;
 use horizon::scene_view::join;
+use horizon_ui::overlay::{Span, corners_of};
 
 use super::super::document::Document;
 use super::super::library3d::Library3D;
 use super::super::sculpt3d::Lies;
-use super::super::snap3d::{self, Span};
+use super::super::snap3d;
 use super::Viewport3D;
 use super::ground::{LEVEL, enters, meets, normal_of};
 
@@ -282,7 +283,7 @@ impl Viewport3D {
             known.insert(asset.to_owned(), mesh.and_then(|mesh| box_around(mesh.positions.iter().map(|at| Vec3::from(*at)))));
         }
         let place = Affine3A::from(world.world_matrix(id)?);
-        box_around(snap3d::corners_of((*known.get(asset)?)?).into_iter().map(|corner| place.transform_point3(corner)))
+        box_around(corners_of((*known.get(asset)?)?).into_iter().map(|corner| place.transform_point3(corner)))
     }
 }
 

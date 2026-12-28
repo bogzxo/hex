@@ -720,8 +720,10 @@ pub(crate) struct EngineWorkspaceView {
     view_area: Cell<Rect>,
     /// How much of its lower edge is taken by what stands there, so that a word over the scene goes above it.
     foot: Cell<f32>,
-    /// What is over the viewport, for a screen reader.
+    /// The plates with buttons over the viewport, for a screen reader.
     toolbars: RefCell<Vec<AccessNode>>,
+    /// All else that lies over a 3D scene. It is empty while none is on show.
+    over_scene: RefCell<viewport3d::OverScene>,
     /// Whether `Shift` was held for the click being handled.
     shift: bool,
     /// The same of `Ctrl`, or `Cmd` on a Mac.
@@ -822,6 +824,7 @@ impl EngineWorkspaceView {
             view_area: Cell::new(Rect::ZERO),
             foot: Cell::new(TIME_LINE),
             toolbars: RefCell::default(),
+            over_scene: RefCell::default(),
             shift: false,
             primary: false,
             names: Default::default(),
@@ -1715,12 +1718,9 @@ impl EngineWorkspaceView {
     }
 
     fn hit(&self, point: Vec2) -> Option<Hit> {
-        self.hits
-            .borrow()
-            .iter()
-            .rev()
-            .find(|region| region.area.contains(point))
-            .map(|region| region.hit.clone())
+        let hits = self.hits.borrow();
+        let on = hits.iter().rfind(|region| region.area.contains(point)).map(|region| region.hit.clone());
+        on.or_else(|| self.on_scene(point))
     }
 
     /// Whether a point is on the scene itself, with nothing over it.
@@ -2495,7 +2495,9 @@ impl Widget for EngineWorkspaceView {
         let tree = self.children.tree.is_shown().then_some(tree);
         let dock = AccessNode::new(Role::Group, "Dock", self.children.dock.area()).with_children(self.children.dock.access_nodes());
         let toolbars = self.toolbars.borrow();
-        Some(AccessNode::new(Role::Group, "Engine", bounds).with_children(tree.into_iter().chain([dock])).with_children(toolbars.iter().cloned().chain(self.menu_node())))
+        let over = self.over_scene.borrow().access();
+        let own = toolbars.iter().cloned().chain(over).chain(self.menu_node());
+        Some(AccessNode::new(Role::Group, "Engine", bounds).with_children(tree.into_iter().chain([dock])).with_children(own))
     }
 
     fn measure(&self, _: &Font, available: Vec2) -> Vec2 {
@@ -2523,6 +2525,7 @@ impl Widget for EngineWorkspaceView {
         let mut hits = self.hits.take();
         hits.clear();
         self.toolbars.borrow_mut().clear();
+        self.over_scene.borrow_mut().clear();
         let selected = self.selected();
         let doc = self.document.as_ref();
         let dragged = self.hover.filter(|_| self.ghost.is_some());
@@ -2646,8 +2649,8 @@ impl Widget for EngineWorkspaceView {
                 Some(Hit::PopoverText) => Some(Cursor::Text),
                 Some(Hit::Popover(_)) => Some(Cursor::Crosshair),
                 Some(Hit::PopoverBody) => Some(Cursor::Default),
+                Some(Hit::Mark(_)) | None => self.over_scene.borrow().cursor(point),
                 Some(_) => Some(Cursor::Pointer),
-                None => None,
             },
         }
     }
@@ -2662,7 +2665,7 @@ impl Widget for EngineWorkspaceView {
         }
         let hits = self.hits.borrow();
         let Some(region) = hits.iter().rfind(|region| region.area.contains(point)) else {
-            return self.tooltip_in_front(bounds, point);
+            return self.hint_on_scene(point).or_else(|| self.tooltip_in_front(bounds, point));
         };
         // The help of what opened a list or a picker would lie over it.
         let popover = self.popover.as_ref().map(|popover| Hit::Property(popover.property.clone()));

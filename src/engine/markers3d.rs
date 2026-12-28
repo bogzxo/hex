@@ -4,25 +4,27 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use glam::{Affine3A, Quat, Vec2, Vec3};
 use horizon::components3d::{Collider3D, EnvironmentVolume3D};
 use horizon::render3d::{PickAnswer, PickTicket};
 use horizon::scene::EntityId;
 use horizon::scene3d::Extractor3D;
-use horizon_core::{Color, Rect};
-use horizon_graphics::Canvas;
+use horizon::scene_view::{CameraSight, ViewCamera};
+use horizon_core::Color;
 use horizon_input::Key;
-use horizon_ui::look::parts;
-use horizon_ui::{EventCtx, Paint};
+use horizon_ui::EventCtx;
+use horizon_ui::look::Icon;
+use horizon_ui::overlay::{self, Form, Plate, PlateCorner, PlateSign, Sign, SignPlace, plane_meets};
 use hidl_compiler::markers::{self, Shape};
 
-use horizon::scene_view::ViewCamera;
 use super::document::{Document, Place3, instance_name};
 use super::environment3d::VOLUME;
 use super::project_names::{Index, ProjectNames, Rule};
+use super::viewport3d::OverScene;
 use super::world3d::DocumentWorld3D;
-use super::{EngineWorkspaceView, Hit, Popup, Region, gizmos3d, icon, label, plates};
+use super::{EngineWorkspaceView, Hit, Popup};
 
 /// What each of [`markers::ICONS`] is called in the font of icons, in their order.
 const IN_THE_FONT: [&str; markers::ICONS.len()] = [
@@ -59,12 +61,11 @@ const OF_ENGINE: &[(&str, &str, u32)] = &[
 /// The icon of a place with fog and colors of its own. No kind of marker can have it.
 const CLOUD: &str = "cloud";
 
-/// How tall the figure is that stands at a place, in metres.
+/// How tall the figure is that stands at a place, and how far above it its icon is, in metres.
 const TALL: f32 = 1.8;
-/// Half of an icon, in pixels.
-const HALF: f32 = 11.0;
-/// One icon for each square of so many pixels, the nearest one, so that ten thousand cost no more than a few hundred.
-const CELL: f32 = 28.0;
+const ABOVE: f32 = 0.25;
+/// The arrow on the ground that says which way something looks: how long, and half of how wide its head is.
+const WAY: [f32; 2] = [0.9, 0.14];
 /// How many places are asked at a time whether something is before them. The renderer keeps sixteen questions, and a
 /// click and a drag need some of them.
 const QUESTIONS: usize = 4;
@@ -74,6 +75,8 @@ const ASKED: usize = 64;
 const MOST_CHOSEN: usize = 200;
 /// Closer than this, in metres, an icon has its name beside it.
 const NAMED: f32 = 14.0;
+/// How strong the figure and the box are of what something stands in front of.
+const HIDDEN: f32 = 0.38;
 
 pub(super) fn icon_of(name: &str) -> &'static str {
     let of_the_engine = if name == CLOUD { CLOUD } else { "question" };
@@ -90,13 +93,31 @@ pub(super) struct Mark {
     pub id: EntityId,
     /// Its number in the document, or that of the copy of a prefab that it comes with.
     pub index: usize,
-    pub name: String,
+    pub name: Rc<str>,
     /// The kind of marker it is, if it is one.
     pub kind: Option<String>,
     /// `None` for an entity that only has a name, which gets a grey cross.
     pub icon: Option<&'static str>,
+    pub sign: Option<Icon>,
     pub color: Color,
     pub shape: Shape,
+}
+
+impl Mark {
+    /// What the pointer hears of it.
+    pub fn hint(&self) -> String {
+        format!("{}  ·  {}", self.name, self.kind.as_deref().or(self.icon).unwrap_or("Only a name"))
+    }
+
+    fn is_of(&self, kinds: &HashSet<String>) -> bool {
+        self.kind.as_ref().is_some_and(|kind| kinds.contains(kind))
+    }
+
+    /// Where its icon is, which stands over the head of a figure.
+    fn sign_at(&self, place: &Affine3A) -> Vec3 {
+        let up = if self.shape == Shape::Figure { TALL + ABOVE } else { 0.0 };
+        Vec3::from(place.translation) + Vec3::Y * up
+    }
 }
 
 /// What the view lends for a moment.
@@ -184,7 +205,8 @@ fn collect(scene: &DocumentWorld3D, document: &Document, index: &Index) -> Vec<M
         } else {
             return;
         };
-        out.push(Mark { id: node.id, index: at, name: node.name.to_owned(), kind, icon, color: color_of(color), shape });
+        let sign = icon.and_then(|icon| Icon::named(icon_of(icon)));
+        out.push(Mark { id: node.id, index: at, name: (&*node.name).into(), kind, icon, sign, color: color_of(color), shape });
     });
     out
 }
@@ -192,7 +214,7 @@ fn collect(scene: &DocumentWorld3D, document: &Document, index: &Index) -> Vec<M
 impl Placing {
     /// The place on the level of its foot that it looks toward.
     fn toward(&self) -> Option<Vec3> {
-        gizmos3d::meets(self.pulled?, self.spot?, Vec3::Y)
+        plane_meets(self.pulled?, self.spot?, Vec3::Y)
     }
 }
 
@@ -258,216 +280,96 @@ impl Marks {
         self.marks.iter().zip(&self.places)
     }
 
-    /// Puts what the scene has into the view: at most one icon in each square, the nearest one, and all that are chosen.
-    #[allow(clippy::too_many_arguments)]
-    pub fn paint(
-        &mut self,
-        ctx: &mut Paint<'_>,
-        area: Rect,
-        sight: &Sight<'_>,
-        chosen: &[usize],
-        hover: Option<Vec2>,
-        hits: &mut Vec<Region>,
-    ) {
-        let (eye, size) = (sight.eye, area.size());
-        let (ahead, cells) = (eye.ahead(), (size / CELL).ceil().as_uvec2());
-        let mut nearest: Vec<Option<(f32, usize)>> = vec![None; (cells.x * cells.y) as usize];
-        let mut shown: Vec<(usize, Vec2, f32)> = vec![];
+    /// The one behind a sign of the overlay.
+    pub fn of_sign(&self, id: u32) -> Option<&Mark> {
+        self.marks.get(id as usize)
+    }
+
+    /// Puts what is in sight over the scene: the icons, and what the kinds of the shown ones look like. `pointer` is where it is while
+    /// it is over the scene.
+    pub fn lay(&mut self, over: &mut OverScene, sight: &CameraSight, scene: &DocumentWorld3D, chosen: &[usize], pointer: Option<Vec2>) {
+        let Self { marks, places, keeps, behind, near, .. } = self;
         // Thousands that are chosen at once are as many as any others.
         let chosen: HashSet<usize> = chosen.iter().copied().take(MOST_CHOSEN).collect();
-        for (number, (mark, place)) in self.marks.iter().zip(&self.places).enumerate() {
-            let at = Vec3::from(place.translation) + Vec3::Y * if mark.shape == Shape::Figure { TALL + 0.25 } else { 0.0 };
-            let away = (at - eye.position).dot(ahead);
-            if away <= 0.05 && !eye.is_orthographic {
-                continue;
-            }
-            if mark.kind.as_ref().is_some_and(|kind| self.keeps.hidden.contains(kind)) {
-                continue;
-            }
-            let Some(point) = eye.on_screen(at, size) else { continue };
-            if point.x < -HALF || point.y < -HALF || point.x > size.x + HALF || point.y > size.y + HALF {
-                continue;
-            }
-            if !sight.scene.world.hierarchy_enabled(mark.id) {
-                continue;
-            }
-            if chosen.contains(&mark.index) {
-                shown.push((number, point, away));
-                continue;
-            }
-            let cell = (point / CELL).max(Vec2::ZERO).as_uvec2().min(cells - 1);
-            let held = &mut nearest[(cell.y * cells.x + cell.x) as usize];
-            if held.is_none_or(|(other, _)| away < other) {
-                *held = Some((away, number));
-            }
-        }
-        for (away, number) in nearest.into_iter().flatten() {
-            let up = if self.marks[number].shape == Shape::Figure { TALL + 0.25 } else { 0.0 };
-            let at = Vec3::from(self.places[number].translation) + Vec3::Y * up;
-            if let Some(point) = eye.on_screen(at, size) {
-                shown.push((number, point, away));
-            }
-        }
-        // The nearest ones last, so that they are on top and are what a click finds.
-        shown.sort_by(|a, b| b.2.total_cmp(&a.2));
-        self.near.clear();
-        for (number, point, _) in shown.iter().rev().take(ASKED) {
-            let place = Vec3::from(self.places[*number].translation);
-            self.near.push((self.marks[*number].id, *point, place.distance(eye.position)));
-        }
-        ctx.canvas.clipped(area, |canvas| {
-            for (number, point, away) in shown {
-                let (mark, place) = (&self.marks[number], &self.places[number]);
-                let is_chosen = chosen.contains(&mark.index);
-                let is_behind = self.behind.get(&mark.id).copied().unwrap_or(false) && !is_chosen;
-                let disc = Rect::from_min_size(area.min() + point - Vec2::splat(HALF), Vec2::splat(HALF * 2.0));
-                let is_over = hover.is_some_and(|hover| disc.contains(hover));
-                let strength = if is_behind { 0.38 } else { 1.0 };
-                let color = mark.color.with_alpha(strength);
-                if mark.shape == Shape::Volume {
-                    paint_volume(canvas, eye, area, sight, mark, *place, color, is_chosen || is_over);
-                }
-                let near = away < NAMED;
-                if mark.shape == Shape::Figure {
-                    paint_figure(canvas, eye, area, *place, color);
-                }
-                if mark.shape == Shape::Figure || is_chosen || is_over {
-                    paint_way(canvas, eye, area, *place, color);
-                }
-                paint_disc(canvas, ctx.font, disc, mark.icon, color, is_chosen || is_over);
-                if near || is_chosen || is_over {
-                    let at = Vec2::new(disc.right() + 5.0, disc.center().y - 8.0);
-                    // Readable over a bright floor as well as over a dark one.
-                    label(canvas, ctx.font, &mark.name, at.x + 1.0, at.y + 1.0, Color::BLACK.with_alpha(0.7 * strength));
-                    label(canvas, ctx.font, &mark.name, at.x, at.y, Color::WHITE.with_alpha(strength));
-                }
-                let is_locked = mark.kind.as_ref().is_some_and(|kind| self.keeps.locked.contains(kind));
-                // The handles of what is chosen are where its icon is.
-                if !is_chosen && !is_locked
-                    && let Some(rect) = disc.intersection(area)
-                {
-                    let kind = mark.kind.as_deref().or(mark.icon).unwrap_or("Only a name");
-                    hits.push(Region::new(rect, Hit::Mark(mark.index), format!("{}  ·  {kind}", mark.name)));
-                }
+        let there = marks.iter().zip(&*places).enumerate();
+        let there = there.filter(|(_, (mark, _))| !mark.is_of(&keeps.hidden) && scene.world.hierarchy_enabled(mark.id));
+        let there = there.map(|(number, (mark, place))| SignPlace {
+            id: number as u32,
+            at: mark.sign_at(place),
+            is_chosen: chosen.contains(&mark.index),
+        });
+        let is_behind = |mark: &Mark| behind.get(&mark.id).copied().unwrap_or(false);
+        over.signs.fill(sight, sight.area(), there, |id, away| {
+            let mark = &marks[id as usize];
+            Sign {
+                name: mark.name.clone(),
+                icon: mark.sign,
+                color: mark.color,
+                is_named: away < NAMED,
+                is_hidden: is_behind(mark),
+                is_locked: mark.is_of(&keeps.locked),
             }
         });
+        near.clear();
+        for (id, point) in over.signs.nearest().take(ASKED) {
+            let place = Vec3::from(places[id as usize].translation);
+            near.push((marks[id as usize].id, point - sight.area().min(), place.distance(sight.camera().position)));
+        }
+        let under = pointer.and_then(|point| over.signs.at(point));
+        for (id, _) in over.signs.nearest().rev() {
+            let (mark, place) = (&marks[id as usize], places[id as usize]);
+            let is_chosen = chosen.contains(&mark.index);
+            let is_marked = is_chosen || under == Some(id);
+            let color = if is_behind(mark) && !is_chosen { mark.color.with_alpha(HIDDEN) } else { mark.color };
+            match mark.shape {
+                Shape::Volume => volume(scene, mark, place, color, is_marked).for_each(|shape| over.shapes.push(shape)),
+                Shape::Figure => over.shapes.push(figure(place, color)),
+                Shape::Point => {}
+            }
+            if mark.shape == Shape::Figure || is_marked {
+                over.shapes.push(way(place, color));
+            }
+        }
     }
-}
-
-/// An icon in its disc, also for lists and menus.
-pub(super) fn paint_disc(
-    canvas: &mut Canvas,
-    font: &horizon_graphics::Font,
-    disc: Rect,
-    name: Option<&str>,
-    color: Color,
-    is_marked: bool,
-) {
-    let (middle, half) = (disc.center(), disc.width * 0.5);
-    canvas.circle(middle, half + 1.0, Color::BLACK.with_alpha(0.55 * color.a));
-    if is_marked {
-        canvas.circle(middle, half + 2.5, Color::WHITE.with_alpha(0.9));
-    }
-    let Some(name) = name else {
-        canvas.circle(middle, half, Color::rgb8(47, 45, 62).with_alpha(color.a));
-        let arm = half * 0.42;
-        canvas.line(middle - Vec2::new(arm, 0.0), middle + Vec2::new(arm, 0.0), 1.6, color);
-        canvas.line(middle - Vec2::new(0.0, arm), middle + Vec2::new(0.0, arm), 1.6, color);
-        return;
-    };
-    canvas.circle(middle, half, color);
-    let ink = Color::rgb8(24, 22, 34).with_alpha(color.a);
-    paint_glyph(canvas, font, disc, name, ink);
-}
-
-/// The icon of a kind without its disc.
-pub(super) fn paint_glyph(canvas: &mut Canvas, font: &horizon_graphics::Font, area: Rect, name: &str, ink: Color) {
-    icon(canvas, font, area, icon_of(name), "?", ink);
 }
 
 /// Somebody of [`TALL`] metres who stands there, for whether there is room for one.
-fn paint_figure(canvas: &mut Canvas, eye: &ViewCamera, area: Rect, place: Affine3A, color: Color) {
-    let foot = Vec3::from(place.translation);
-    let (Some(low), Some(high)) = (eye.on_screen(foot, area.size()), eye.on_screen(foot + Vec3::Y * TALL, area.size())) else {
-        return;
-    };
-    let tall = low.distance(high);
-    // Seen from right above, or from far away, it is only a dot.
-    if !(9.0..4000.0).contains(&tall) {
-        return;
-    }
-    let up = (high - low) / tall;
-    let side = Vec2::new(-up.y, up.x);
-    let at = |along: f32, beside: f32| area.min() + low + up * tall * along + side * tall * beside;
-    let soft = color.with_alpha(color.a * 0.42);
-    let body = [
-        (0.0, 0.05), (0.46, 0.085), (0.60, 0.145), (0.79, 0.125), (0.83, 0.05),
-        (0.83, -0.05), (0.79, -0.125), (0.60, -0.145), (0.46, -0.085), (0.0, -0.05),
-    ];
-    let body = body.map(|(along, beside)| at(along, beside));
-    canvas.fill_polygon(&body, soft);
-    canvas.circle(at(0.925, 0.0), tall * 0.07, soft);
-    canvas.stroke_polyline(&body, 1.0, color, true);
+fn figure(place: Affine3A, color: Color) -> overlay::Shape {
+    let form = Form::Figure { foot: place.translation.into(), tall: TALL };
+    overlay::Shape::new(form).filled(color.with_alpha(color.a * 0.42)).lined(1.0, color)
 }
 
-/// Which way it looks: a line on the ground with a tip.
-fn paint_way(canvas: &mut Canvas, eye: &ViewCamera, area: Rect, place: Affine3A, color: Color) {
-    let foot = Vec3::from(place.translation);
-    let ahead = place.transform_vector3(Vec3::NEG_Z).normalize_or_zero();
-    let side = place.transform_vector3(Vec3::X).normalize_or_zero();
-    let on = |at: Vec3| eye.on_screen(at, area.size()).map(|at| area.min() + at);
-    let tip = foot + ahead * 0.9;
-    let corners = [foot, tip, tip - ahead * 0.25 + side * 0.14, tip - ahead * 0.25 - side * 0.14].map(on);
-    if let [Some(foot), Some(tip), Some(left), Some(right)] = corners {
-        canvas.line(foot, tip, 2.0, color);
-        canvas.fill_convex_polygon(&[tip, left, right], color);
-    }
+/// Which way it looks.
+fn way(place: Affine3A, color: Color) -> overlay::Shape {
+    let from = Vec3::from(place.translation);
+    let to = from + place.transform_vector3(Vec3::NEG_Z).normalize_or_zero() * WAY[0];
+    let side = place.transform_vector3(Vec3::X).normalize_or_zero() * WAY[1];
+    overlay::Shape::new(Form::Arrow { from, to, side }).lined(2.0, color)
 }
 
 /// The colliders of a volume, see-through in the color of its kind.
-#[allow(clippy::too_many_arguments)]
-fn paint_volume(
-    canvas: &mut Canvas,
-    eye: &ViewCamera,
-    area: Rect,
-    sight: &Sight<'_>,
-    mark: &Mark,
-    place: Affine3A,
-    color: Color,
-    is_marked: bool,
-) {
-    let world = &sight.scene.world;
+fn volume<'a>(scene: &'a DocumentWorld3D, mark: &'a Mark, place: Affine3A, color: Color, is_marked: bool) -> impl Iterator<Item = overlay::Shape> + 'a {
+    let world = &scene.world;
     let own = [mark.id].into_iter().chain(world.children_of(mark.id).unwrap_or_default().iter().copied());
-    for id in own {
-        let Some(collider) = world.get::<Collider3D>(id) else { continue };
-        let place = if id == mark.id { place } else { world.world_matrix(id).map_or(place, Affine3A::from) };
-        let block = (place * Affine3A::from_translation(collider.offset), half_of(collider));
-        let corner = |i: usize| {
-            let sign = |bit: usize| if i >> bit & 1 == 1 { 1.0 } else { -1.0 };
-            let at = block.0.transform_point3(Vec3::new(sign(0), sign(1), sign(2)) * block.1);
-            eye.on_screen(at, area.size()).map(|at| area.min() + at)
-        };
-        let corners: [Option<Vec2>; 8] = std::array::from_fn(corner);
-        let fill = color.with_alpha(color.a * if is_marked { 0.14 } else { 0.07 });
-        for face in [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]] {
-            if let [Some(a), Some(b), Some(c), Some(d)] = face.map(|at| corners[at]) {
-                canvas.fill_convex_polygon(&[a, b, c, d], fill);
-            }
-        }
-        for (a, b) in gizmos3d::edges(eye, area.size(), block) {
-            canvas.line(area.min() + a, area.min() + b, if is_marked { 1.8 } else { 1.0 }, color);
-        }
-        // So far around it its fog and its colors fade in.
-        let blend = world.get::<EnvironmentVolume3D>(mark.id).map_or(0.0, |volume| volume.blend);
-        if is_marked && blend > 0.0 {
+    // So far around it its fog and its colors fade in.
+    let blend = world.get::<EnvironmentVolume3D>(mark.id).map_or(0.0, |volume| volume.blend);
+    let (fill, line) = if is_marked { (0.14, 1.8) } else { (0.07, 1.0) };
+    own.flat_map(move |id| {
+        let own = world.get::<Collider3D>(id).map(|collider| {
+            let place = if id == mark.id { place } else { world.world_matrix(id).map_or(place, Affine3A::from) };
+            (place * Affine3A::from_translation(collider.offset), half_of(collider))
+        });
+        let around = own.filter(|_| is_marked && blend > 0.0).map(|(place, half)| {
             // In metres, however large the entity is.
-            let (scale, ..) = block.0.to_scale_rotation_translation();
-            let around = block.1 + Vec3::splat(blend) / scale.abs().max(Vec3::splat(1e-3));
-            for (a, b) in gizmos3d::edges(eye, area.size(), (block.0, around)) {
-                canvas.line(area.min() + a, area.min() + b, 1.0, color.with_alpha(color.a * 0.4));
-            }
-        }
-    }
+            let (scale, ..) = place.to_scale_rotation_translation();
+            let half = half + Vec3::splat(blend) / scale.abs().max(Vec3::splat(1e-3));
+            overlay::Shape::new(Form::Box { place, half }).lined(1.0, color.with_alpha(color.a * 0.4))
+        });
+        let own = own.map(|(place, half)| {
+            overlay::Shape::new(Form::Box { place, half }).filled(color.with_alpha(color.a * fill)).lined(line, color)
+        });
+        own.into_iter().chain(around)
+    })
 }
 
 /// Half of the box around a collider.
@@ -481,33 +383,28 @@ pub(super) fn half_of(collider: &Collider3D) -> Vec3 {
 }
 
 impl EngineWorkspaceView {
-    /// The marks of the view, painted before its handles.
-    pub(super) fn paint_marks(&self, ctx: &mut Paint<'_>, area: Rect, sight: &Sight<'_>, hits: &mut Vec<Region>) {
+    /// Puts the marks over the scene, and what one sees while one of them is put down.
+    pub(super) fn lay_marks(&self, over: &mut OverScene, camera: &CameraSight, sight: &Sight<'_>, pointer: Option<Vec2>) {
         let Some(document) = &self.document else { return };
         let mut marks = self.marks.borrow_mut();
         marks.follow(sight, document, &self.names);
-        marks.paint(ctx, area, sight, &self.chosen(), self.hover, hits);
+        marks.lay(over, camera, sight.scene, &self.chosen(), pointer);
         let placing = marks.placing.as_ref().and_then(|kind| self.names.index.kind(kind));
         let Some(kind) = placing else { return };
         let marker = &kind.kind.marker;
+        let color = color_of(marker.color);
         if let Some(held) = &marks.held
             && let Some(spot) = held.spot
         {
             let place = Affine3A::from_rotation_translation(facing(spot, held.toward()).unwrap_or(Quat::IDENTITY), spot);
-            ctx.canvas.clipped(area, |canvas| {
-                if marker.shape == Shape::Figure {
-                    paint_figure(canvas, sight.eye, area, place, color_of(marker.color));
-                }
-                paint_way(canvas, sight.eye, area, place, color_of(marker.color));
-            });
+            if marker.shape == Shape::Figure {
+                over.shapes.push(figure(place, color));
+            }
+            over.shapes.push(way(place, color));
         }
         let says = format!("Click to put down {}, pull to turn it. Esc ends it, M shows the other kinds.", kind.kind.name);
-        let width = ctx.font.measure(&says, 13.0).x + 48.0;
-        let rect = Rect::new(area.x + plates::AWAY, area.bottom() - self.foot.get() - 28.0, width, 28.0);
-        parts::plate(ctx.canvas, ctx.theme, rect);
-        let disc = Rect::new(rect.x + 7.0, rect.y + 4.0, 20.0, 20.0);
-        paint_disc(ctx.canvas, ctx.font, disc, Some(marker.icon), color_of(marker.color), false);
-        label(ctx.canvas, ctx.font, &says, rect.x + 36.0, rect.y + 6.0, ctx.theme.text);
+        let sign = Icon::named(icon_of(marker.icon)).map_or(PlateSign::Nothing, |icon| PlateSign::Icon(icon, color));
+        over.plates.push(Plate::new(PlateCorner::BottomLeft).with(sign, says));
     }
 
     /// M: the last kind is put down, and once more it opens the list of all of them.
@@ -690,7 +587,9 @@ pub(super) type Held = RefCell<Marks>;
 mod tests {
     use std::time::Instant;
 
-    use horizon_graphics::Font;
+    use horizon_core::Rect;
+    use horizon_graphics::{Canvas, Font};
+    use horizon_ui::Paint;
 
     use super::*;
 
@@ -754,11 +653,12 @@ mod tests {
         let (eye, extractor) = (ViewCamera::default(), Extractor3D::default());
         let sight = sight(&eye, &world, &extractor);
         let (mut marks, area) = (Marks::default(), Rect::new(0.0, 0.0, 1000.0, 700.0));
+        let (camera, mut over) = (eye.sight(area), OverScene::default());
         let (font, theme) = (Font::default(), horizon_ui::Theme::default());
         let mut took = f64::MAX;
         let mut count = 0;
         for _ in 0..8 {
-            let (mut canvas, mut hits) = (Canvas::new(), vec![]);
+            let mut canvas = Canvas::new();
             let mut ctx = Paint {
                 canvas: &mut canvas,
                 font: &font,
@@ -773,13 +673,16 @@ mod tests {
             };
             let from = Instant::now();
             marks.follow(&sight, &document, &names);
-            marks.paint(&mut ctx, area, &sight, &[], None, &mut hits);
+            over.clear();
+            marks.lay(&mut over, &camera, &world, &[], None);
+            over.lay(&font, area);
+            over.paint(&mut ctx, &camera, None);
             took = took.min(from.elapsed().as_secs_f64());
-            count = hits.len();
+            count = over.signs.nearest().count();
         }
         assert_eq!(marks.marks.len(), 10_000);
-        let squares = (1000.0 / CELL).ceil() * (700.0 / CELL).ceil();
-        assert!(count > 0 && count as f32 <= squares, "{count}");
+        // One in each square of 28 logical pixels at most.
+        assert!((1..=36 * 25).contains(&count), "{count}");
         println!("10,000 marks, {count} shown, {:.2} ms a frame", took * 1000.0);
         // A build without optimising is far slower than what anybody uses.
         let most = if cfg!(debug_assertions) { 0.12 } else { 0.004 };

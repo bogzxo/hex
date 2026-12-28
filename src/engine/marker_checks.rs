@@ -239,7 +239,7 @@ fn twice<'a>(marks: impl Iterator<Item = (&'a Mark, Vec3)>) -> Vec<(EntityId, St
         let (x, z) = cell(at);
         let around = (x - 1..=x + 1).flat_map(|x| (z - 1..=z + 1).map(move |z| (x, z)));
         let near = around.filter_map(|square| squares.get(&(kind, square))).flatten();
-        let other = near.into_iter().find(|(_, other)| other.distance(at) < TOGETHER).map(|(mark, _)| mark.name.clone());
+        let other = near.into_iter().find(|(_, other)| other.distance(at) < TOGETHER).map(|(mark, _)| mark.name.to_string());
         out.extend(other.map(|other| (mark.id, other)));
         squares.entry((kind, (x, z))).or_default().push((mark, at));
     }
@@ -445,9 +445,10 @@ mod tests {
         let mut mark = |number: usize, kind: &str| Mark {
             id: world.spawn(format!("P{number}")),
             index: number,
-            name: format!("P{number}"),
+            name: format!("P{number}").into(),
             kind: Some(kind.into()),
             icon: None,
+            sign: None,
             color: horizon_core::Color::WHITE,
             shape: Shape::Point,
         };
