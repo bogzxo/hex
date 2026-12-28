@@ -26,9 +26,14 @@ const RESTART: &str = "HEXRS_RESTART";
 /// Where releases are published when no installer manages updates.
 const RELEASES_URL: &str = "https://github.com/bogzxo/hex/releases";
 
-fn linux_update_message(page: &str) -> String {
+/// Only Windows has the installer. Elsewhere a new version is a new download.
+const HAS_INSTALLER: bool = cfg!(windows);
+
+fn release_message(page: &str) -> String {
     if page == "modules" {
-        format!("The Linux archive includes all modules. New versions are at {RELEASES_URL}")
+        format!("This package includes all modules. New versions are at {RELEASES_URL}")
+    } else if cfg!(target_os = "macos") {
+        format!("This is Hex {}. A new version is a new .dmg at {RELEASES_URL}", crate::VERSION)
     } else {
         format!("This is Hex {}. New versions are at {RELEASES_URL}", crate::VERSION)
     }
@@ -153,11 +158,7 @@ impl Updates {
     fn programs(&mut self) -> Option<&Programs> {
         self.programs
             .get_or_insert_with(|| {
-                if cfg!(target_os = "linux") {
-                    None
-                } else {
-                    Programs::around(&std::env::current_exe().ok()?)
-                }
+                if HAS_INSTALLER { Programs::around(&std::env::current_exe().ok()?) } else { None }
             })
             .as_ref()
     }
@@ -306,8 +307,8 @@ impl HexApp {
     }
 
     fn updates_open_installer(&mut self, page: &str) {
-        if cfg!(target_os = "linux") {
-            self.set_status(linux_update_message(page), false);
+        if !HAS_INSTALLER {
+            self.set_status(release_message(page), false);
             return;
         }
         let Some(programs) = self.updates.programs() else {
@@ -511,23 +512,23 @@ mod tests {
 }
 
 #[cfg(test)]
-mod linux_tests {
+mod release_tests {
     use super::*;
 
     #[test]
-    fn linux_update_messages_point_to_releases() {
-        let update = linux_update_message("update");
+    fn update_messages_point_to_releases() {
+        let update = release_message("update");
         assert!(update.contains(crate::VERSION) && update.contains(RELEASES_URL), "{update}");
-        let modules = linux_update_message("modules");
-        assert!(modules.contains("Linux archive") && modules.contains(RELEASES_URL), "{modules}");
+        let modules = release_message("modules");
+        assert!(modules.contains("all modules") && modules.contains(RELEASES_URL), "{modules}");
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(windows))]
     #[test]
-    fn linux_never_claims_an_installer_or_fails_update_commands() {
+    fn there_is_no_installer_and_the_update_commands_say_where_versions_are() {
         let mut updates = Updates::default();
         assert!(!updates.has_installer());
-        let (mut window, folder) = crate::app::shortcut_tests::with_a_file("updates-linux");
+        let (mut window, folder) = crate::app::shortcut_tests::with_a_file("updates-elsewhere");
         for command in ["help.check_updates", "help.modules"] {
             crate::app::shortcut_tests::app(&mut window).status.message.clear();
             crate::app::shortcut_tests::app(&mut window).dispatch(AppAction::RunCommand(command.to_owned()));

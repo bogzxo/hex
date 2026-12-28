@@ -5,6 +5,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use horizon::desktop::PlatformPaths;
+
 /// The text that a skill begins with.
 const FIRST: &str = "SKILL.md";
 /// The folder in it with the others.
@@ -19,9 +21,9 @@ pub(crate) fn shipped() -> &'static Skills {
     &SHIPPED
 }
 
-/// They stand beside the program. Hex as it is built from its sources takes those of its repository.
+/// They stand beside the program, on macOS in `Contents/Resources`. Hex as it is built from its sources takes those of its repository.
 fn folder() -> PathBuf {
-    let beside = std::env::current_exe().ok().and_then(|program| Some(program.parent()?.join("skills")));
+    let beside = PlatformPaths::program().ok().map(|program| program.join("skills"));
     let sources = || cfg!(debug_assertions).then(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("skills"));
     beside.filter(|folder| folder.is_dir()).or_else(sources).unwrap_or_default()
 }

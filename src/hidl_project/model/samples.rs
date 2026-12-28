@@ -5,6 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use horizon::desktop::PlatformPaths;
 use sha2::{Digest, Sha256};
 
 /// What somebody reads who opens one without the module.
@@ -77,7 +78,7 @@ pub fn find_sample_by_command(command_id: &str) -> Option<&'static SampleProject
     SAMPLES.iter().find(|s| s.command_id == command_id)
 }
 
-/// Where the games are: `samples` beside the program, unless `HEX_SAMPLES` names another folder.
+/// Where the games are: `samples` beside the program, on macOS in `Contents/Resources`, unless `HEX_SAMPLES` names another folder.
 #[must_use]
 pub fn folder() -> PathBuf {
     std::env::var_os("HEX_SAMPLES").filter(|path| !path.is_empty()).map_or_else(beside, PathBuf::from)
@@ -85,7 +86,7 @@ pub fn folder() -> PathBuf {
 
 fn beside() -> PathBuf {
     let source = source();
-    let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("samples")));
+    let beside = PlatformPaths::program().ok().map(|program| program.join("samples"));
     beside.filter(|folder| source.is_none() || folder.is_dir()).or(source).unwrap_or_else(|| "samples".into())
 }
 

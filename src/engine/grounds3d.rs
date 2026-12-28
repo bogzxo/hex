@@ -17,13 +17,13 @@ const GROUNDS: [Ground; 4] = [
     ("forest", "forest_floor", &["paint: blue", "tile_size: 3", "variation: 0.5", "height: 1.5"]),
 ];
 
-/// `HEX_GROUNDS` says where the textures are, and otherwise they are in `grounds` beside the program.
+/// `HEX_GROUNDS` says where the textures are, and otherwise they are in `grounds` beside the program, on macOS in `Contents/Resources`.
 pub(super) fn folder() -> PathBuf {
     std::env::var_os("HEX_GROUNDS").filter(|path| !path.is_empty()).map_or_else(beside, PathBuf::from)
 }
 #[cfg(not(test))]
 fn beside() -> PathBuf {
-    std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("grounds"))).unwrap_or_else(|| "grounds".into())
+    horizon::desktop::PlatformPaths::program().map_or_else(|_| "grounds".into(), |program| program.join("grounds"))
 }
 /// Nobody who runs the tests needs the real ones, so each is a small gray square there.
 #[cfg(test)]
