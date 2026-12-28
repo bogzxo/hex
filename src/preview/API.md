@@ -1,8 +1,6 @@
 # `hex_ide::preview` host API
 
-Registration (crate owner): `pub mod preview;` in `src/lib.rs`. No new dependencies
-(`horizon-ui`, `horizon-graphics`, `horizon-input`, `horizon-layout`, `horizon-core`, `glam`, `thiserror`).
-Nothing in this module reads files at construction; `new()` is cheap everywhere. No cargo or tests were run.
+In-process Markdown and image preview module registered via `pub mod preview;` in `src/lib.rs`, using existing workspace crates (`horizon-ui`, `horizon-graphics`, `horizon-input`, `horizon-layout`, `horizon-core`, `glam`, `thiserror`) with no new dependencies. Constructors perform no file I/O.
 
 ## Events the host carries out
 
@@ -33,7 +31,9 @@ PreviewLayout::new(PreviewMode) / default()   // mode Source, ratio 0.5
 PreviewMode::{Source, Preview, SideBySide}: .shows_editor() .shows_preview() .label() .cycle() .toggle()
 ```
 
-## MarkdownPreview (the page; one instance serves every Markdown tab)
+## MarkdownPreview
+
+One instance serves all Markdown tabs:
 
 ```rust
 MarkdownPreview::new() -> Self
@@ -55,10 +55,12 @@ MarkdownPreview::new() -> Self
 .scope() -> &PreviewScope;  .source() -> &str
 ```
 
-Host loop: `for (id, action) in ui.drain_actions() { if md.owns(id) { if let Some(e) = md.handle_action(&mut ui, id, &action, &theme) { ... } } }`.
-Folding a `<details>` section is handled inside `handle_action` (it re-lays out itself, returns `None`).
+- Host loop dispatches actions with `for (id, action) in ui.drain_actions() { if md.owns(id) { if let Some(e) = md.handle_action(&mut ui, id, &action, &theme) { ... } } }`.
+- Toggling `<details>` sections is handled internally inside `handle_action`, which re-lays out the page and returns `None`.
 
-## PicturePreview (a tab with an image)
+## PicturePreview
+
+One instance per image tab:
 
 ```rust
 PicturePreview::new() -> Self
@@ -73,10 +75,12 @@ LoadedPicture::open(&Path, max_edge: Option<u32>) / open_in_scope(&Path, &Previe
 PictureError::{NotAPicture, Outside, TooLarge, NoReader, Unreadable}
 ```
 
-What is shown is an `ImageInspector` of `horizon_ui::image_tools`, which says its keys in its documentation. Two versions of an
-image are an `ImagePairView` from there, and `Version::read` reads one of them.
+- Single images render via `horizon_ui::image_tools::ImageInspector` (shortcuts documented on that type).
+- Two image versions compare via `ImagePairView`, loaded with `Version::read`.
 
-## PreviewScope (path confinement)
+## PreviewScope
+
+Canonical path confinement for links and images:
 
 ```rust
 PreviewScope::new() / for_document(path) / .with_roots(iter)
@@ -86,6 +90,6 @@ PreviewScope::new() / for_document(path) / .with_roots(iter)
 .resolve_image(&str) -> ImageSource { Local, Remote, Data, Missing, Blocked }
 ```
 
-A local link or picture resolves only inside the document's own folder or an authorised root (canonical
-paths, so `..` and symlinks cannot leave). Remote and `data:` pictures are never fetched or decoded (alt-text
-card). Schemes other than http, https, mailto and file are refused.
+- Local links and images resolve only inside the document's directory or an authorized root after path canonicalization, preventing `..` and symlink escapes.
+- Remote and `data:` images are never fetched or decoded and render as alt-text cards.
+- All URI schemes other than `http`, `https`, `mailto`, and `file` are rejected.
