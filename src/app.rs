@@ -2803,7 +2803,7 @@ impl HexApp {
                 return true;
             }
             "hex.lightness" => {
-                self.guidance_open_card();
+                self.guidance_toggle_card();
                 return true;
             }
             "errors.fix_it" => {
@@ -3656,7 +3656,6 @@ impl HexApp {
                 taken
             } else if self.tools_close_cards_escape()
                 || self.ai_edit_escape()
-                || self.guidance_close_card()
             {
                 true
             } else if self.workspace_quicklook_visible() {
@@ -3881,7 +3880,7 @@ impl HexApp {
         // Split-view / diff shortcuts (Ctrl+\, Alt+Left/Right, Ctrl+Shift+T) last, on settled state.
         timed("the groups of tabs", "follow", || self.documents_tick(c.input));
         drop(slow);
-        timed("the first steps", "follow", || self.guidance_tick(c.input, dt));
+        timed("the first steps", "follow", || self.guidance_tick(dt));
         if after_first_frame && !dusk_only && self.module_enabled(crate::modules::ModuleId::Photos)
         {
             timed("the previews", "follow", || self.previews_tick(dt));
