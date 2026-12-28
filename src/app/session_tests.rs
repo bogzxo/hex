@@ -32,6 +32,7 @@ use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::tools::output::OutputChannelId;
 
 mod designs;
+mod network;
 mod new_projects;
 mod rights;
 mod two_windows;

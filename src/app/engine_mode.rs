@@ -1,5 +1,6 @@
 //! Host integration for the Engine workspace and the external game preview runner.
 
+mod may_play;
 mod morph;
 mod publishing;
 pub(super) mod window;
@@ -26,6 +27,7 @@ use super::ask::{self, Question};
 use super::documents::{Changed, ChangedAnswer};
 use super::shell::WorkspaceMode;
 use super::windows::Mounted;
+use self::may_play::Reach;
 use self::window::{engine_ui, workspace, workspace_mut};
 use crate::bridge::{AppAction, CommandDescriptor, DiagnosticItem};
 use crate::editor::TabId;
@@ -1751,6 +1753,14 @@ impl super::HexApp {
             );
             return;
         };
+        let runtime = Runtime::listen().ok();
+        let endpoint = runtime.as_ref().and_then(|runtime| runtime.endpoint().ok());
+        // With a bridge the runtime player runs the scripts.
+        let is_in_the_player = bridge_flag && endpoint.is_some();
+        let reach = if is_in_the_player { Reach::in_the_player(&root) } else { Reach::Everything };
+        if !self.engine_may_play(&root, reach) {
+            return;
+        }
         if let Some(view) = workspace_mut!(self)
             && !view.save()
         {
@@ -1763,13 +1773,6 @@ impl super::HexApp {
         }
         if let Some(place) = self.engine_state.from_place.clone().filter(|_| bridge_flag) {
             args.extend(["--from".to_owned(), place]);
-        }
-        let runtime = Runtime::listen().ok();
-        let endpoint = runtime.as_ref().and_then(|runtime| runtime.endpoint().ok());
-        // With a bridge the runtime player interprets the scripts, and they reach nothing outside of the game.
-        let stays_in_the_game = bridge_flag && endpoint.is_some();
-        if !stays_in_the_game && !self.tools_may_run("The game", &root, Self::engine_run_again) {
-            return;
         }
         let mut cmd = Command::new(&program);
         if let Some(endpoint) = endpoint {
@@ -2543,13 +2546,18 @@ mod tests {
         let hex = app(&mut window);
         hex.engine_enter();
         hex.engine_run_game();
-        assert!(hex.tools_state.after_trust.is_some(), "{:?}", hex.status_info().message);
+        // It is asked in the window where Play was pressed, so not on a card, which only the first window has.
+        let asked = hex.asked().expect("a question");
+        assert!(asked.starts_with("This game runs as a program of its own") && asked.contains(&project.display().to_string()), "{asked}");
         assert!(hex.engine_state.child.is_none());
+        hex.leave_question();
+        assert!(!hex.tools.policy.trusts(&project));
+        hex.engine_run_game();
 
         // It goes on after the yes, and finds nothing to run any more.
         std::fs::remove_file(manifest).unwrap();
-        assert!(hex.tools_handle_command("debug.trust_workspace_and_run"));
-        assert!(hex.tools.policy.trusts(&project) && hex.tools_state.after_trust.is_none());
+        hex.answer("Trust and Play");
+        assert!(hex.tools.policy.trusts(&project) && hex.asked().is_none());
         assert!(hex.engine_state.child.is_none());
         let said = hex.status_info().message.clone();
         assert!(said.contains("No Cargo.toml"), "{said}");
