@@ -423,7 +423,8 @@ impl super::HexApp {
         let (without, reason, label) = match &left.last_workspace {
             Some(folder) => {
                 let name = folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy().into_owned();
-                (name, format!("something in {}", folder.display()), "Open the Folder")
+                // The session keeps its paths with the slashes of every system.
+                (name, format!("something in {}", crate::workspace::full_path(folder).display()), "Open the Folder")
             }
             None => ("the files that were open".to_owned(), "one of them".to_owned(), "Open the Files"),
         };
