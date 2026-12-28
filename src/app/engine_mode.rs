@@ -2159,7 +2159,7 @@ impl super::HexApp {
     /// `F8` in the Engine workspace.
     fn engine_pause_resume(&mut self) {
         if self.engine_state.child.is_none() {
-            self.set_status("No game running. Start one with \"Engine: Run Game Preview\".", false);
+            self.set_status("No game running. Start one with \"Engine: Play Current Scene\".", false);
             return;
         }
         // A script that stands at a breakpoint goes on through the debugger.
