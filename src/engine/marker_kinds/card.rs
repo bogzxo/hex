@@ -112,7 +112,7 @@ fn choice<'a>(names: impl IntoIterator<Item = &'a str>, chosen: usize) -> Holds 
 
 fn color(color: Color, has_opacity: bool) -> Holds {
     let offers = COLORS.iter().map(|(_, rgb)| color_of(*rgb)).collect();
-    Holds::Color { color, has_opacity, offers, title: "Colors of markers".to_owned() }
+    Holds::Color { color, usual: String::new(), has_opacity, offers, title: "Colors of markers".to_owned() }
 }
 
 impl KindCard {
@@ -307,7 +307,7 @@ impl KindCard {
         match event {
             DetailsEvent::Pressed(id) => return self.pressed(&id),
             DetailsEvent::Entered(_) => return self.wants.push(Wants::Write),
-            DetailsEvent::Picked(_) | DetailsEvent::Number(..) => return,
+            DetailsEvent::Picked(_) | DetailsEvent::Left(_) | DetailsEvent::Number(..) => return,
             DetailsEvent::Chose(id, at) => self.chose(&id, at),
             DetailsEvent::Switched(id, is_on) if id == RULE => {
                 self.draft.ready = self.draft.ready.map(|(which, _)| (which, is_on));

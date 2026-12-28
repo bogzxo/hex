@@ -960,7 +960,7 @@ impl ViewModel for Explorer {
             (LIST, Said::Wrote(_, name)) => self.name_it(&name),
             (LIST, Said::GaveUp) => self.edit = None,
             (LIST, Said::Lifted(line)) => self.lift(line),
-            (LIST, Said::Dropped { over, copies }) => {
+            (LIST, Said::Dropped { over, copies, .. }) => {
                 if let Some(folder) = self.drop_folder(over) {
                     let paths = std::mem::take(&mut self.dragged);
                     self.drop_paths(&paths, &folder, copies);
