@@ -1,6 +1,8 @@
 //! Host integration for the Engine workspace and the external game preview runner.
 
+mod may_play;
 mod morph;
+mod publishing;
 pub(super) mod window;
 
 use std::collections::{HashMap, VecDeque};
@@ -17,26 +19,27 @@ use horizon::ui::editor_services::apply_lsp_edits;
 use horizon_core::{Origin, Rect};
 use horizon_text::TextPosition;
 use horizon_tooling::{FileChange, LspPosition, LspRange, PositionEncodingKind, TextEdit};
-use horizon_ui::floating_window::WINDOW_CLOSING;
-use horizon_ui::{Action, FloatingWindow, WidgetId, WindowSize};
+use horizon_layout::{Fill, Style};
+use horizon_ui::{Action, FloatingCard, WidgetId};
 use serde_json::json;
 
 use super::agent_tools::fallen::{Fallen, inputs_of};
 use super::agentic::repair::{Stopped, in_short};
-use super::documents::{Changed, SheetOutcome};
-use super::navigation::NavPicker;
+use super::ask::{self, Question};
+use super::documents::{Changed, ChangedAnswer};
 use super::shell::WorkspaceMode;
-use super::windows::{Mounted, mount_window};
+use super::windows::Mounted;
+use self::may_play::Reach;
 use self::window::{engine_ui, workspace, workspace_mut};
 use crate::bridge::{AppAction, CommandDescriptor, DiagnosticItem};
 use crate::editor::TabId;
 use crate::engine::asked::Lent;
 use crate::engine::moved::{Moved, Names};
-use crate::engine::publish::{self, PublishDialog};
+use crate::engine::publish::{self, run::Publishing};
 use crate::engine::runtime::Picked;
 use crate::engine::side_preview::{self, SidePreview};
 use crate::engine::states::BEFORE_LOADING;
-use crate::engine::{EngineWorkspaceView, SaveNews, StillScene, movement_override, runtime::{Runtime, Trouble}};
+use crate::engine::{EngineWorkspaceView, SaveNews, Shelf, StillScene, movement_override, runtime::{Runtime, Script, Trouble}};
 
 /// The most often a dragged number is replayed.
 const OVERRIDE_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
@@ -68,12 +71,31 @@ use crate::tools::problems::refused_scripts;
 use crate::tools::ribbon::MarkKind;
 use horizon::bridge::{BridgeControlAction, BridgeMessage, debug};
 use horizon::ui::file_browser::FileDialogRequest;
-use horizon::ui::platform::{ConfirmAlertRequest, PlatformDialogs, SaveChoice};
+use horizon::ui::platform::PlatformDialogs;
 
 /// How long after files were let go the pointer is asked for its place.
 const DROP_SETTLES: std::time::Duration = std::time::Duration::from_millis(120);
-/// The largest the live picture beside a scene's text gets.
-const SIDE_PREVIEW_SIZE: (f32, f32) = (360.0, 280.0);
+/// The smallest size of the preview beside the text of a scene.
+const SIDE_LEAST: Vec2 = vec2(200.0, 150.0);
+/// What the preview shows is as wide to its height as a display.
+const SIDE_SHAPE: f32 = 16.0 / 9.0;
+/// The largest share of the editor that it takes by itself, and the largest that somebody can give it.
+const SIDE_SHARE: Vec2 = vec2(0.42, 0.6);
+const SIDE_MOST: Vec2 = vec2(0.7, 0.85);
+
+/// How large the preview is over an editor of this size, `None` where it would hide the text. `wanted` is what somebody made it.
+fn side_size(editor: Vec2, wanted: Option<Vec2>) -> Option<Vec2> {
+    let around = FloatingCard::AROUND;
+    let size = wanted.map_or_else(
+        || {
+            let most = editor * SIDE_SHARE;
+            let wide = (most.x.min(horizon_ui::look::width::PREVIEW) - around.x).min((most.y - around.y) * SIDE_SHAPE);
+            vec2(wide, wide / SIDE_SHAPE) + around
+        },
+        |wanted| wanted.min(editor * SIDE_MOST),
+    );
+    (size.x >= SIDE_LEAST.x && size.y >= SIDE_LEAST.y).then(|| size.round())
+}
 const MOST_ASSETS: usize = 20_000;
 
 /// A piece of a line that the game wrote.
@@ -142,8 +164,9 @@ pub(super) struct EngineState {
     frame_ms: f32,
     runtime: Option<Runtime>,
     pending_shortcut: Option<&'static str>,
-    /// The Publish Game dialog, once it has been opened.
+    /// The window that publishes the game, once it has been opened, and what it is about.
     publish: Option<Mounted>,
+    publishing: Option<Publishing>,
     /// When a replay with a dragged number was last asked for.
     override_asked: Option<Instant>,
     /// The scene or prefab Dawn has on show and the 0-based line its caret is on: the Engine
@@ -152,9 +175,14 @@ pub(super) struct EngineState {
     /// The document the Engine showed once it had taken over Dawn's. If the author opens
     /// another one there, Dawn shows that one on the way back.
     carried: Option<PathBuf>,
-    /// The live picture beside a scene or prefab's text, once it has been shown.
+    /// The models that everything in this window shows.
+    shelf: Shelf,
+    /// The preview beside the text of a scene or prefab, once there was one, and the card that it is in.
     side: Option<WidgetId>,
+    side_card: Option<WidgetId>,
     side_on: bool,
+    /// The project that `side_on` is for.
+    side_root: Option<PathBuf>,
     /// The tab and text version the picture was made from, and the caret line it shows.
     side_seen: Option<(TabId, u64)>,
     side_line: usize,
@@ -247,7 +275,7 @@ fn runner_for(root: &Path, scene: Option<String>) -> Option<Runner> {
     }
     // A HIDL game: the lean player runs the scene from the project folder.
     if let Some(scene) = scene.or_else(|| publish::entry_scene(root))
-        && let Some(player) = publish::locate_player(publish::Target::Standalone)
+        && let Some(player) = publish::locate_player(publish::Target::host())
             .ok()
             .or_else(|| {
                 crate::modules::resolve_module_binary(
@@ -443,7 +471,7 @@ impl super::HexApp {
             command("engine.pop_out", "Engine: Open in Its Own Window", "Ctrl+F11"),
             command(
                 "engine.side_preview",
-                "Engine: Toggle Live Scene Preview",
+                "Engine: Show or Hide the Preview beside a Scene",
                 "",
             ),
             command("engine.edit_curve", "Engine: Edit Curve (F9)", ""),
@@ -536,6 +564,11 @@ impl super::HexApp {
             view.draw_3d(card, frame);
             return view.shows_counts_3d();
         }
+        if self.engine_state.side_area.is_some()
+            && let Some(view) = self.engine_state.side.and_then(|id| self.ui.get::<SidePreview>(id))
+        {
+            view.draw_3d(card, frame);
+        }
         false
     }
 
@@ -550,7 +583,7 @@ impl super::HexApp {
             self.engine_refresh_workspace_data();
             return id;
         }
-        let mut view = EngineWorkspaceView::new();
+        let mut view = EngineWorkspaceView::new().with_models(self.engine_state.shelf.clone());
         view.write_with(self.editor.disk());
         let id = self.ui.add(view);
         self.ui.set_visible(id, false);
@@ -582,38 +615,21 @@ impl super::HexApp {
                     || self.engine_state.widget == Some(widget) && self.engine_workspace_action(action))
     }
 
-    /// The same for the dialog that publishes the game, which is over the workspace.
-    pub(super) fn engine_publish_action(&mut self, widget: WidgetId, action: &Action) -> bool {
-        if let Some(window) = self.engine_state.publish
-            && (widget == window.frame || widget == window.body)
-        {
-            let Action::Custom(name) = action else {
-                return false;
-            };
-            if name == publish::CLOSE {
-                self.engine_dialog_hide(window);
-            } else if name != WINDOW_CLOSING {
-                return false;
-            }
-            if let Some(dialog) = engine_ui!(self).get_mut::<PublishDialog>(window.body) {
-                dialog.closed();
+    /// The same for the live picture beside the text of a scene.
+    fn engine_side_action(&mut self, widget: WidgetId, action: &Action) -> bool {
+        if self.engine_state.side_card == Some(widget) {
+            match action {
+                Action::Custom(name) if name == FloatingCard::CLOSED => self.engine_side_toggle(),
+                Action::Custom(name) if name == FloatingCard::SIZED => self.engine_side_keep(),
+                _ => return false,
             }
             return true;
         }
-        false
-    }
-
-    /// The same for the live picture beside the text of a scene.
-    fn engine_side_action(&mut self, widget: WidgetId, action: &Action) -> bool {
         if self.engine_state.side == Some(widget) {
             let Action::Custom(name) = action else {
                 return false;
             };
             match name.as_str() {
-                side_preview::CLOSE => {
-                    self.engine_state.side_on = false;
-                    self.engine_side_hide();
-                }
                 side_preview::SELECT => self.engine_side_select(widget),
                 side_preview::EDIT => self.engine_side_edit(widget),
                 _ => return false,
@@ -631,9 +647,10 @@ impl super::HexApp {
         match name.as_str() {
             "engine:publish_game" => self.engine_publish_open(),
             "engine:new_game" => {
-                self.hidl_project_open_game_wizard();
+                self.new_project_open(Some(("hidl", "game_3d")));
                 self.engine_code_to_front();
             }
+            "engine:open_folder" => self.queue.push(AppAction::OpenFolderDialog),
             "engine:continue" => self.tools.debug.continue_execution(),
             "engine:show_stop" => {
                 if let Some(place) = self.tools.debug.active_location() {
@@ -694,8 +711,6 @@ impl super::HexApp {
             "engine:pause" => self.engine_pause_resume(),
             "engine:step" => self.engine_step(),
             "engine:hot_reload" => self.engine_hot_reload(),
-            "engine:dock" => self.engine_dock(),
-            "engine:search" => self.nav_open_picker(NavPicker::Files),
             other if other.starts_with("engine:open_sample:") => {
                 let slug = &other["engine:open_sample:".len()..];
                 self.engine_open_sample(slug);
@@ -808,12 +823,15 @@ impl super::HexApp {
         if names.is_empty() {
             return true;
         }
-        let question = format!("Save changes to {} before closing?", names.join(", "));
-        match PlatformDialogs::ask_save_changes("Unsaved Changes", &question) {
-            SaveChoice::Save => {}
-            SaveChoice::Discard => return true,
-            SaveChoice::Cancel => return false,
+        let question = match names.as_slice() {
+            [name] => Question::save("scenes", format!("Save {name} before Hex closes?"), "", "Save"),
+            names => Question::save("scenes", format!("Save {} files of the Engine before Hex closes?", names.len()), names.join("\n"), "Save All"),
+        };
+        match self.answer_to(question) {
+            Some(ask::SAVE) => {}
+            answer => return answer == Some(ask::DONT_SAVE),
         }
+        let Some(view) = workspace_mut!(self) else { return true };
         let saved = view.save_unsaved_documents();
         if let Err(error) = &saved {
             self.set_status(format!("Could not save before closing: {error}"), true);
@@ -889,15 +907,15 @@ impl super::HexApp {
     }
 
     /// Does with a scene that another program changed as well what was answered.
-    pub(super) fn engine_answer_changed(&mut self, path: &Path, outcome: SheetOutcome) {
-        if outcome == SheetOutcome::SaveAs {
+    pub(super) fn engine_answer_changed(&mut self, path: &Path, answer: ChangedAnswer) {
+        if answer == ChangedAnswer::SaveAs {
             return self.engine_save_as(path);
         }
         let Some(view) = workspace_mut!(self) else {
             return;
         };
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if outcome == SheetOutcome::Save {
+        if answer == ChangedAnswer::KeepMine {
             if view.keep_mine(path) {
                 self.set_status(format!("Saved {}", path.display()), false);
             }
@@ -964,13 +982,14 @@ impl super::HexApp {
             self.set_status(why, true);
             return;
         }
-        let text = format!("{why}\n\nLoad it without keeping the game as it is now? What is going on in it is lost then.");
-        let request = ConfirmAlertRequest::new(format!("\u{201c}{name}\u{201d} was not loaded"), text)
-            .with_labels("Load Anyway", "Cancel")
-            .critical(true);
-        if PlatformDialogs::confirm_alert(&request) {
-            self.engine_load_state(name, None);
-        }
+        let question = Question::careful(
+            format!("load {name}"),
+            format!("\u{201c}{name}\u{201d} was not loaded"),
+            format!("{why}\n\nIt can be loaded without keeping the game as it is now. What is going on in it is lost then."),
+            ["Load It Anyway", "Cancel"],
+        );
+        let name = name.to_owned();
+        self.ask_if(question, move |app| app.engine_load_state(&name, None));
     }
 
     fn engine_ask_state(&mut self, op: &str, args: serde_json::Value) {
@@ -1038,12 +1057,38 @@ impl super::HexApp {
         if !self.engine_state.side_on {
             self.engine_side_hide_view();
         } else if self.engine_side_tab().is_none() {
-            self.set_status(
-                "The live preview shows beside a .scene.hor or .prefab.hor file",
-                false,
-            );
+            self.set_status("The preview is beside the text of a scene or prefab, so it shows once one is open", false);
         }
+        self.engine_side_keep();
         self.ui.request_redraw();
+    }
+
+    /// Whether scenes have their preview beside them.
+    pub(super) const fn engine_side_is_on(&self) -> bool {
+        self.engine_state.side_on
+    }
+
+    /// The preview comes back like this the next time the project is open.
+    fn engine_side_keep(&mut self) {
+        let card = self.engine_state.side_card.and_then(|id| self.ui.get::<FloatingCard>(id));
+        let size = card.and_then(FloatingCard::wanted).map(|size| size.to_array());
+        self.session_keep_scene_preview(self.engine_state.side_on, size);
+    }
+
+    /// Another project has the preview as it was left there.
+    fn engine_side_follow_project(&mut self) {
+        let known = self.engine_state.side_root.as_deref();
+        let is_known = self.read_workspace_folders(|folders| folders.first().map(PathBuf::as_path) == known);
+        if is_known.unwrap_or(known.is_none()) && self.engine_state.side_card.is_some() {
+            return;
+        }
+        self.engine_state.side_root = self.primary_root();
+        let kept = self.session_scene_preview();
+        let (is_open, size) = kept.map_or((false, None), |kept| (kept.is_open, kept.size.map(Vec2::from)));
+        self.engine_state.side_on = is_open;
+        if let Some(card) = self.engine_state.side_card.and_then(|id| self.ui.get_mut::<FloatingCard>(id)) {
+            card.set_wanted(size);
+        }
     }
 
     /// The tab of the scene or prefab text on show, which has margin pictures and can have the
@@ -1070,7 +1115,7 @@ impl super::HexApp {
 
     fn engine_side_hide_view(&mut self) {
         if self.engine_state.side_area.take().is_some()
-            && let Some(id) = self.engine_state.side
+            && let Some(id) = self.engine_state.side_card
         {
             self.ui.set_visible(id, false);
             self.ui.request_redraw();
@@ -1098,20 +1143,22 @@ impl super::HexApp {
         let id = match self.engine_state.side {
             Some(id) => id,
             None => {
-                let id = self.ui.add(SidePreview::new());
-                self.ui.set_visible(id, false);
-                self.engine_state.side = Some(id);
+                let card = self.ui.add(FloatingCard::new(""));
+                self.ui.set_visible(card, false);
+                let id = self.ui.add_child(card, SidePreview::new(self.engine_state.shelf.clone()));
+                let all = Style { anchor: Origin::TopLeft, pivot: Some(Origin::TopLeft), fill: Fill::Both, ..Style::default() };
+                self.ui.set_style(id, all);
+                (self.engine_state.side, self.engine_state.side_card) = (Some(id), Some(card));
+                self.engine_state.side_root = None;
                 id
             }
         };
-        let size = vec2(
-            (editor.width * 0.42).min(SIDE_PREVIEW_SIZE.0),
-            (editor.height * 0.6).min(SIDE_PREVIEW_SIZE.1),
-        );
-        if self.engine_state.side_on && size.x >= 160.0 && size.y >= 120.0 {
-            self.engine_side_place(id, editor, size);
-        } else {
-            self.engine_side_hide_view();
+        self.engine_side_follow_project();
+        let card = self.engine_state.side_card.and_then(|id| self.ui.get::<FloatingCard>(id));
+        let size = side_size(editor.size(), card.and_then(FloatingCard::wanted));
+        match size.filter(|_| self.engine_state.side_on) {
+            Some(size) => self.engine_side_place(editor, size),
+            None => self.engine_side_hide_view(),
         }
         if self.engine_state.side_seen != Some((tab, version)) {
             let Some(slot) = self.editor_slot else {
@@ -1153,7 +1200,35 @@ impl super::HexApp {
             }
             self.ui.request_redraw();
         }
+        self.engine_side_says(id);
         self.engine_side_pictures(id, tab);
+    }
+
+    /// The title of the card, and what is to be known about what it shows.
+    fn engine_side_says(&mut self, id: WidgetId) {
+        let Some(card) = self.engine_state.side_card.filter(|_| self.engine_state.side_area.is_some()) else {
+            return;
+        };
+        let is_behind = self.ui.get::<SidePreview>(id).is_some_and(SidePreview::is_behind);
+        let note = if is_behind {
+            "The text can't be read right now. This is how it was before."
+        } else if !self.tools.is_workspace_trusted() {
+            "Drawn from the text alone. No script of it runs."
+        } else {
+            ""
+        };
+        let name = self.editor.active_path().and_then(Path::file_name).and_then(|name| name.to_str()).unwrap_or_default();
+        let title = name.split('.').next().unwrap_or_default();
+        let is_said = |card: &FloatingCard| card.title == title && card.note == note;
+        if self.ui.get::<FloatingCard>(card).is_none_or(is_said) {
+            return;
+        }
+        let title = title.to_owned();
+        if let Some(card) = self.ui.get_mut::<FloatingCard>(card) {
+            card.title = title;
+            note.clone_into(&mut card.note);
+        }
+        self.ui.request_redraw();
     }
 
     /// An entity was picked in the live picture: the caret goes to it.
@@ -1207,7 +1282,10 @@ impl super::HexApp {
         self.ui.request_redraw();
     }
 
-    fn engine_side_place(&mut self, id: WidgetId, editor: Rect, size: Vec2) {
+    fn engine_side_place(&mut self, editor: Rect, size: Vec2) {
+        let Some(id) = self.engine_state.side_card else {
+            return;
+        };
         // Clear of the editor's scrollbar.
         let area = Rect::new(
             editor.right() - size.x - 16.0,
@@ -1218,6 +1296,9 @@ impl super::HexApp {
         if self.engine_state.side_area != Some(area) {
             let appearing = self.engine_state.side_area.is_none();
             self.engine_state.side_area = Some(area);
+            if let Some(card) = self.ui.get_mut::<FloatingCard>(id) {
+                card.between = [SIDE_LEAST, editor.size() * SIDE_MOST];
+            }
             if let Some(style) = self.ui.style_mut(id) {
                 style.anchor = Origin::TopLeft;
                 style.pivot = Some(Origin::TopLeft);
@@ -1371,7 +1452,8 @@ impl super::HexApp {
             }
         };
         let scene = dir.join(sample.entry_scene);
-        if !self.workspace_open_path(dir.clone()) {
+        let asked_for = slug.to_owned();
+        if !self.from_the_beginning(move |app| app.engine_open_sample(&asked_for), |app| app.workspace_open_path(dir.clone())) {
             return;
         }
         self.engine_state.scanned_root = None;
@@ -1419,18 +1501,12 @@ impl super::HexApp {
             self.engine_morph_start(true);
         }
         let hint = if self.engine_state.child.is_some() {
-            "Engine workspace: the game is running (Ctrl+Alt+R reloads assets, F8 pauses)"
+            let text = self.with_keys("Engine workspace: the game is running ({keys} reloads assets)", "engine.hot_reload");
+            self.with_keys(&format!("{text}, {{keys}} pauses it"), "engine.pause_resume")
         } else {
-            "Engine workspace: Play (F5) launches the game"
+            self.with_keys("Engine workspace: Play ({keys}) launches the game", "engine.run")
         };
         self.set_status(hint, false);
-    }
-
-    /// Where the dialog for publishing has its buttons for the browser.
-    #[cfg(test)]
-    pub(super) fn publish_buttons(&self) -> [Option<Vec2>; 2] {
-        let dialog = self.engine_state.publish.and_then(|window| engine_ui!(ref self).get::<PublishDialog>(window.body));
-        dialog.map_or([None; 2], PublishDialog::browser_buttons)
     }
 
     /// The files whose unsaved changes the workspace has.
@@ -1604,59 +1680,6 @@ impl super::HexApp {
         self.engine_apply_dawn_focus();
     }
 
-    /// Opens the Publish Game dialog over the workbench.
-    fn engine_publish_open(&mut self) {
-        let Some(root) = self.engine_root() else {
-            self.set_status("Open the game's folder first", true);
-            return;
-        };
-        if let Some(view) = workspace_mut!(self)
-            && !view.save()
-        {
-            self.set_status("Save the Engine document before publishing", true);
-            return;
-        }
-        if self.script_runs_refuse() {
-            return;
-        }
-        let scene = publish::entry_scene(&root);
-        let window = match self.engine_state.publish {
-            Some(window) => {
-                let ui = engine_ui!(self);
-                if !ui.get::<FloatingWindow>(window.frame).is_some_and(FloatingWindow::is_open)
-                    && let Some(dialog) = ui.get_mut::<PublishDialog>(window.body)
-                {
-                    dialog.reopen(&root, scene);
-                }
-                window
-            }
-            None => {
-                let mut dialog = PublishDialog::new(&root, scene);
-                dialog.set_icon_font(self.theme.icon_font());
-                let window = mount_window(engine_ui!(self), Self::engine_publish_frame(), dialog);
-                self.engine_state.publish = Some(window);
-                window
-            }
-        };
-        let ui = engine_ui!(self);
-        if let Some(project) = ui.get::<PublishDialog>(window.body).map(PublishDialog::project)
-            && let Some(frame) = ui.get_mut::<FloatingWindow>(window.frame)
-        {
-            frame.set_subtitle(project);
-        }
-        self.engine_dialog_show(window);
-    }
-
-    fn engine_publish_frame() -> FloatingWindow {
-        // A click outside must not throw away a run or the chosen options.
-        FloatingWindow::new("Publish Game")
-            .with_icon("package")
-            .with_size(WindowSize::Medium)
-            .with_fixed_height(700.0)
-            .with_body_padding(0.0)
-            .with_dismiss_outside(false)
-    }
-
     /// What the running game calls the script at `path`: its path below the game's folder.
     /// `None` when no game runs or starts, or the file is not one of its scripts.
     pub(super) fn engine_script_name(&self, path: &Path) -> Option<String> {
@@ -1664,21 +1687,35 @@ impl super::HexApp {
         script_name(&self.engine_root()?, path)
     }
 
-    /// A script was written, perhaps by another program. The running game goes on with it, unless the editor has one
-    /// that isn't saved yet: the game has that already.
+    /// A script was written, perhaps by another program.
     pub(super) fn engine_follow_script(&mut self, path: &Path, text: &str) {
-        let Some(name) = self.engine_script_name(path) else {
-            return;
-        };
-        let held = (0..self.editor.tabs().len())
-            .filter_map(|at| self.editor.tab(at))
-            .any(|tab| {
-                tab.path().and_then(|open| self.engine_script_name(open)).as_ref() == Some(&name)
-                    && self.documents_is_unsaved(tab)
-            });
-        if !held && self.engine_state.sent_scripts.get(&name).is_none_or(|sent| sent != text) {
-            self.engine_reload_script(&name, text, false);
+        self.engine_follow_scripts(vec![(path.to_path_buf(), Some(text.to_owned()))]);
+    }
+
+    /// Scripts were written, perhaps by another program, or are gone, which are those without a text. The running game goes on with
+    /// them, unless the editor has one that isn't saved yet, since the game has that already. One with a new name is gone and written
+    /// at the same time, and the game hears of both at once, or it would have everything in it twice.
+    pub(super) fn engine_follow_scripts(&mut self, files: Vec<(PathBuf, Option<String>)>) {
+        let has_gone = files.iter().any(|(_, text)| text.is_none());
+        let mut scripts = Vec::new();
+        for (path, text) in files {
+            let Some(name) = self.engine_script_name(&path) else { continue };
+            // Some programs write a file by putting another one in its place.
+            if text.is_none() && path.exists() {
+                continue;
+            }
+            // Under a new name the game doesn't have it yet, not even as it was saved.
+            let may_be_new = has_gone && text.is_some() && !self.engine_state.sent_scripts.contains_key(&name);
+            let is_held = !may_be_new
+                && (0..self.editor.tabs().len()).filter_map(|at| self.editor.tab(at)).any(|tab| {
+                    tab.path().and_then(|open| self.engine_script_name(open)).as_ref() == Some(&name) && self.documents_is_unsaved(tab)
+                });
+            let text = text.unwrap_or_default();
+            if !is_held && self.engine_state.sent_scripts.get(&name) != Some(&text) {
+                scripts.push((name, text));
+            }
         }
+        self.engine_reload_scripts(scripts);
     }
 
     /// The text the running game has of the script it calls `name`, which is at `path`. `None` while it has not taken
@@ -1727,12 +1764,17 @@ impl super::HexApp {
                     .and_then(EngineWorkspaceView::followed_place)
             })
             .flatten();
-        if let Some(runtime) = &mut self.engine_state.runtime {
-            if let Some(place) = place {
-                runtime.preview_replay(&place, Some((name, text)), &[]);
-            }
-            runtime.reload_script(name, text);
-            self.engine_state.sent_scripts.insert(name.to_owned(), text.to_owned());
+        if let Some((runtime, place)) = self.engine_state.runtime.as_mut().zip(place) {
+            runtime.preview_replay(&place, Some((name, text)), &[]);
+        }
+        self.engine_reload_scripts(vec![(name.to_owned(), text.to_owned())]);
+    }
+
+    /// The running game takes all of these at the same time.
+    fn engine_reload_scripts(&mut self, scripts: Vec<Script>) {
+        if let Some(runtime) = self.engine_state.runtime.as_mut().filter(|_| !scripts.is_empty()) {
+            self.engine_state.sent_scripts.extend(scripts.iter().cloned());
+            runtime.reload_scripts(scripts);
         }
     }
 
@@ -1757,7 +1799,7 @@ impl super::HexApp {
 
     fn engine_step(&mut self) {
         if self.engine_state.child.is_none() {
-            self.set_status("Start the game first (F5) to step frames.", false);
+            self.set_status(self.with_keys("Start the game first ({keys}) to step frames.", "engine.run"), false);
             return;
         }
         if self
@@ -1862,6 +1904,14 @@ impl super::HexApp {
             );
             return;
         };
+        let runtime = Runtime::listen().ok();
+        let endpoint = runtime.as_ref().and_then(|runtime| runtime.endpoint().ok());
+        // With a bridge the runtime player runs the scripts.
+        let is_in_the_player = bridge_flag && endpoint.is_some();
+        let reach = if is_in_the_player { Reach::in_the_player(&root) } else { Reach::Everything };
+        if !self.engine_may_play(&root, reach) {
+            return;
+        }
         if let Some(view) = workspace_mut!(self)
             && !view.save()
         {
@@ -1874,13 +1924,6 @@ impl super::HexApp {
         }
         if let Some(place) = self.engine_state.from_place.clone().filter(|_| bridge_flag) {
             args.extend(["--from".to_owned(), place]);
-        }
-        let runtime = Runtime::listen().ok();
-        let endpoint = runtime.as_ref().and_then(|runtime| runtime.endpoint().ok());
-        // With a bridge the runtime player interprets the scripts, and they reach nothing outside of the game.
-        let stays_in_the_game = bridge_flag && endpoint.is_some();
-        if !stays_in_the_game && !self.tools_may_run("The game", &root, Self::engine_run_again) {
-            return;
         }
         let mut cmd = Command::new(&program);
         if let Some(endpoint) = endpoint {
@@ -2219,13 +2262,17 @@ impl super::HexApp {
         if !changes.is_empty() {
             let now = self.now_ms();
             self.tools.on_files_changed(&changes, now);
-            for (path, _) in changes.iter().filter(|(_, change)| matches!(change, FileChange::Changed)) {
-                if self.engine_script_name(path).is_some()
-                    && let Ok(text) = std::fs::read_to_string(path)
-                {
-                    self.engine_follow_script(path, &text);
-                }
+            if let Some(view) = self.engine_state.side.and_then(|id| self.ui.get_mut::<SidePreview>(id)) {
+                let files: Vec<_> = changes.iter().map(|(path, _)| path.clone()).collect();
+                view.files_changed(&files);
             }
+            let scripts = changes.into_iter().filter(|(path, _)| self.engine_script_name(path).is_some());
+            let scripts = scripts.filter_map(|(path, change)| match change {
+                FileChange::Deleted => Some((path, None)),
+                _ => std::fs::read_to_string(&path).ok().map(|text| (path, Some(text))),
+            });
+            let scripts = scripts.collect();
+            self.engine_follow_scripts(scripts);
         }
         let renamed = std::mem::take(&mut self.engine_state.project_files.renamed);
         self.engine_follow_names(&renamed);
@@ -2338,8 +2385,8 @@ impl super::HexApp {
         self.ui.request_redraw();
     }
 
-    /// The game waits for a new text of each script that it refused. None comes for one whose file is gone. If a change
-    /// was thrown away that only the editor had, the file has the right text, and nobody else sends it.
+    /// The game waits for a new text of each script that it refused, or to hear that it is gone. If a change was thrown away that
+    /// only the editor had, the file has the right text, and nobody else sends it.
     fn engine_look_at_refused(&mut self) {
         let runtime = self.engine_state.runtime.as_ref();
         let Some(refused) = runtime.and_then(|runtime| runtime.trouble().refused.as_ref()) else { return };
@@ -2349,18 +2396,12 @@ impl super::HexApp {
         let scripts = refused.scripts.clone();
         self.engine_state.refused_seen = Some(Instant::now());
         let Some(root) = self.engine_root() else { return };
-        let mut gone = Vec::new();
-        for script in scripts {
-            let path = root.join(&script);
-            match std::fs::read_to_string(&path) {
-                Ok(text) => self.engine_follow_script(&path, &text),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => gone.push(script),
-                Err(_) => {}
-            }
-        }
-        if let Some(runtime) = self.engine_state.runtime.as_mut().filter(|_| !gone.is_empty()) {
-            runtime.forget_scripts(gone);
-        }
+        let read = |path: PathBuf| match std::fs::read_to_string(&path) {
+            Ok(text) => Some((path, Some(text))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some((path, None)),
+            Err(_) => None,
+        };
+        self.engine_follow_scripts(scripts.iter().filter_map(|script| read(root.join(script))).collect());
     }
 
     /// Every frame: what the game wrote goes to the Tasks output and the Engine console,
@@ -2371,6 +2412,7 @@ impl super::HexApp {
         }
         self.engine_follow_project();
         self.engine_side_sync();
+        self.engine_publish_tick();
         // A window of its own looks after the workspace itself, for as long as it draws.
         if !self.engine_window_draws() {
             if self.engine_on_show() {
@@ -2570,9 +2612,7 @@ impl super::HexApp {
                 engine_ui!(self).request_redraw();
             }
         }
-        for (path, text) in rewritten {
-            self.engine_follow_script(&path, &text);
-        }
+        self.engine_follow_scripts(rewritten);
         self.engine_follow_names(&renamed);
         // A drag of the Time Ribbon takes the running game with it.
         if self.engine_state.child.is_some()
@@ -2687,13 +2727,18 @@ mod tests {
         let hex = app(&mut window);
         hex.engine_enter();
         hex.engine_run_game();
-        assert!(hex.tools_state.after_trust.is_some(), "{:?}", hex.status_info().message);
+        // It is asked in the window where Play was pressed, so not on a card, which only the first window has.
+        let asked = hex.asked().expect("a question");
+        assert!(asked.starts_with("This game runs as a program of its own") && asked.contains(&project.display().to_string()), "{asked}");
         assert!(hex.engine_state.child.is_none());
+        hex.leave_question();
+        assert!(!hex.tools.policy.trusts(&project));
+        hex.engine_run_game();
 
         // It goes on after the yes, and finds nothing to run any more.
         std::fs::remove_file(manifest).unwrap();
-        assert!(hex.tools_handle_command("debug.trust_workspace_and_run"));
-        assert!(hex.tools.policy.trusts(&project) && hex.tools_state.after_trust.is_none());
+        hex.answer("Trust and Play");
+        assert!(hex.tools.policy.trusts(&project) && hex.asked().is_none());
         assert!(hex.engine_state.child.is_none());
         let said = hex.status_info().message.clone();
         assert!(said.contains("No Cargo.toml"), "{said}");
@@ -2718,10 +2763,13 @@ mod tests {
 
 #[cfg(test)]
 mod margin_tests {
+    use glam::vec2;
     use horizon::ui::editor::CodeEditor;
     use horizon_core::Rect;
     use horizon_input::InputState;
+    use horizon_ui::{Action, FloatingCard};
 
+    use super::{SIDE_SHAPE, side_size};
     use crate::HexApp;
     use crate::app::args::LaunchOptions;
 
@@ -2773,6 +2821,13 @@ mod margin_tests {
         app.engine_side_toggle();
         app.engine_side_sync();
         assert!(app.engine_state.side_area.is_some(), "the live view shows");
+        let card = app.engine_state.side_card.expect("its card");
+        assert_eq!(app.ui.get::<FloatingCard>(card).expect("its card").title, "level");
+        assert!(app.session_scene_preview().is_some_and(|kept| kept.is_open), "the project has it like this from now on");
+
+        assert!(app.engine_side_action(card, &Action::Custom(FloatingCard::CLOSED.into())));
+        app.engine_side_sync();
+        assert!(app.engine_state.side_area.is_none() && !app.engine_side_is_on(), "the switch at the tabs goes out with it");
 
         let _ = std::fs::remove_file(picture);
         let _ = std::fs::remove_file(scene);
@@ -2781,8 +2836,21 @@ mod margin_tests {
     }
 
     #[test]
+    fn the_preview_keeps_its_shape_and_leaves_room_for_the_text() {
+        for editor in [vec2(1600.0, 900.0), vec2(900.0, 700.0), vec2(1400.0, 460.0)] {
+            let size = side_size(editor, None).expect("there is room");
+            let content = size - FloatingCard::AROUND;
+            assert!((content.x / content.y - SIDE_SHAPE).abs() < 0.03, "{editor} gets {size}");
+            assert!(size.x <= editor.x * 0.42 + 1.0 && size.y <= editor.y * 0.6 + 1.0, "{editor} gets {size}");
+        }
+        assert_eq!(side_size(vec2(420.0, 700.0), None), None, "it would hide the text");
+        assert_eq!(side_size(vec2(1600.0, 900.0), Some(vec2(700.0, 500.0))), Some(vec2(700.0, 500.0)));
+        let shrunk = side_size(vec2(800.0, 500.0), Some(vec2(700.0, 500.0)));
+        assert_eq!(shrunk, Some(vec2(560.0, 425.0)), "a size that somebody chose gives way in a small window");
+    }
+
+    #[test]
     fn a_game_is_paused_after_a_step_back() {
-        use super::Action;
         use crate::engine::runtime::{Runtime, tests::fake_game};
         let mut runtime = Runtime::listen().expect("a local port");
         let game = fake_game(runtime.endpoint().expect("an address"));

@@ -405,6 +405,13 @@ impl ServerCatalog {
         }
     }
 
+    /// Adds a tool, in place of the one with the same id.
+    #[cfg(test)]
+    pub fn register_tool(&mut self, tool: ToolRequirement) {
+        self.tools.retain(|known| known.id != tool.id);
+        self.tools.push(tool);
+    }
+
     /// Adds or replaces a server entry (preserving order when replacing).
     pub fn register_server(&mut self, spec: LanguageServerSpec) {
         if let Some(existing) = self
@@ -512,7 +519,7 @@ impl ServerCatalog {
         summary.selected_solution = pick_solution(root, &summary.solutions);
 
         // Build server availability report (PATH existence check only — no execution).
-        let mut listed = ListedDirs::default();
+        let (round, mut listed) = (super::places::begin(), ListedDirs::default());
         for spec in &self.servers {
             let cmd = self.command_for(spec);
             let located_path = listed.locate(cmd);
@@ -527,6 +534,9 @@ impl ServerCatalog {
                 install_hint: spec.install.clone().or_else(|| spec.releases_page()),
             });
         }
+        // The files that open next don't look for them again.
+        let found = summary.available_servers.iter().filter(|server| Path::new(&server.command).components().count() == 1);
+        super::places::remember(round, found.map(|server| (server.command.clone(), server.located_path.clone())));
 
         // Build debug target candidates.
         for csproj in &summary.dotnet_projects {
@@ -956,7 +966,7 @@ pub fn locate_in_dirs(command: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
 /// The files of the folders commands are looked for in, listed when first asked about. Asking the
 /// system for each command with each ending in each folder of `PATH` is ten thousands of files.
 #[derive(Default)]
-struct ListedDirs(HashMap<PathBuf, Listed>);
+pub(super) struct ListedDirs(HashMap<PathBuf, Listed>);
 
 enum Listed {
     Names(HashSet<String>),
@@ -966,7 +976,7 @@ enum Listed {
 
 impl ListedDirs {
     /// [`locate_on_path`] out of the lists.
-    fn locate(&mut self, command: &str) -> Option<PathBuf> {
+    pub(super) fn locate(&mut self, command: &str) -> Option<PathBuf> {
         let mut is_file = |dir: &Path, name: &str| {
             let listed = match self.0.get(dir) {
                 Some(listed) => listed,
@@ -1393,6 +1403,32 @@ pub fn default_tool_requirements() -> Vec<ToolRequirement> {
                 None,
             ),
             download_url: Some("https://dlang.org/download.html".into()),
+        },
+        ToolRequirement {
+            id: "clang".into(),
+            name: "Clang".into(),
+            command: "clang".into(),
+            args: s(&["--version"]),
+            min_version: None,
+            needs: vec![],
+            about: "The compiler of LLVM for C and C++, with clangd beside it.".into(),
+            install_command: platform_choice(
+                Some("winget install --id LLVM.LLVM -e --accept-source-agreements --accept-package-agreements"),
+                Some("xcode-select --install"),
+                None,
+            ),
+            download_url: Some("https://releases.llvm.org/download.html".into()),
+        },
+        ToolRequirement {
+            id: "gcc".into(),
+            name: "GCC".into(),
+            command: "gcc".into(),
+            args: s(&["--version"]),
+            min_version: None,
+            needs: vec![],
+            about: "The compiler of GNU for C and C++.".into(),
+            install_command: None,
+            download_url: Some("https://gcc.gnu.org/install/binaries.html".into()),
         },
         ToolRequirement {
             id: "cmake".into(),

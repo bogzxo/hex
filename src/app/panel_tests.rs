@@ -40,7 +40,6 @@ fn the_panels_at_the_bottom_end_at_the_status_bar() {
             ("Output", hex.output_panel),
             ("Debug Console", ids.console),
             ("the values", ids.values),
-            ("the tasks", ids.picker),
             ("the terminal", hex.terminal_panel),
         ]
         .map(|(name, id)| (name, id.expect(name)));
@@ -67,7 +66,8 @@ fn the_panels_at_the_bottom_end_at_the_status_bar() {
             .expect("the terminal");
         let rows = app(&mut window).terminal_with(|terminal| terminal.active_pane().expect("a pane").source().rows());
         assert_eq!(Some(last + 1), rows, "what is typed is in the last row");
-        let top = place.y + crate::terminal::TAB_BAR_HEIGHT;
+        let row = app(&mut window).terminal_with(|terminal| terminal.strip_height()).expect("the terminal");
+        let top = place.y + row;
         assert!(top + height <= edge + 0.5, "the last row ends at {}, the edge is at {edge}, scale {scale}", top + height);
         drop(window);
         let _ = std::fs::remove_dir_all(folder);
@@ -87,9 +87,9 @@ fn the_gear_stays_in_its_corner_when_the_panel_opens() {
         window.comes_to_rest();
         let hex = app(&mut window);
         assert_eq!(hex.bottom_visible, open);
-        let gear = hex.activity_buttons.iter().find(|(view, _)| *view == crate::bridge::SidebarView::Settings);
-        let gear = hex.ui.bounds(gear.expect("the gear").1).expect("a place");
-        let rail = hex.activity_panel.and_then(|id| hex.ui.bounds(id)).expect("the activity bar");
+        let bar = hex.activity_bar.expect("the activity bar");
+        let rail = hex.ui.bounds(bar).expect("a place");
+        let gear = hex.ui.get::<horizon_ui::controls::Rail>(bar).expect("its entries").place_of(rail, 5);
         assert!((rail.bottom() - edge).abs() < 0.5, "the bar ends at {}, the status bar begins at {edge}", rail.bottom());
         places.push(gear);
     }
@@ -147,6 +147,35 @@ fn the_channels_of_the_output_begin_at_its_left() {
     let [log, channels] = hex.with_bottom_ui(|ui| [log, channels].map(|id| ui.bounds(id).expect("a place"))).expect("the panel");
     assert!(channels.x >= log.x && channels.x - log.x < 20.0, "{channels:?} in {log:?}");
     assert!(channels.bottom() <= log.y + 0.5, "{channels:?} is above {log:?}");
+    drop(window);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// The view under the tests counted as shown, so its icon closed the side bar in place of showing it.
+#[test]
+fn an_icon_of_the_activity_bar_shows_its_view_and_closes_it_the_second_time() {
+    let (mut window, folder, _) = with_an_edge("activity-bar", 1.0);
+    let press = |window: &mut Window, entry: usize| {
+        let hex = app(window);
+        let bar = hex.activity_bar.expect("the activity bar");
+        let place = hex.ui.bounds(bar).expect("a place");
+        let place = hex.ui.get::<horizon_ui::controls::Rail>(bar).expect("its entries").place_of(place, entry);
+        window.click(place.center().x, place.center().y);
+        window.comes_to_rest();
+        let hex = app(window);
+        let chosen = hex.ui.get::<horizon_ui::controls::Rail>(bar).expect("its entries").chosen();
+        assert_eq!(chosen.is_some(), hex.sidebar_visible);
+        chosen
+    };
+    if app(&mut window).sidebar_visible {
+        app(&mut window).dispatch(crate::bridge::AppAction::ToggleSidebar);
+        window.comes_to_rest();
+    }
+    let [explorer, search, tests] = [0, 1, 4];
+    let steps = [(explorer, true), (tests, true), (explorer, true), (search, true), (tests, true), (tests, false), (search, true), (search, false)];
+    for (at, (entry, is_open)) in steps.into_iter().enumerate() {
+        assert_eq!(press(&mut window, entry), is_open.then_some(entry), "step {at}");
+    }
     drop(window);
     let _ = std::fs::remove_dir_all(&folder);
 }

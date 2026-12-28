@@ -12,7 +12,7 @@ use super::HexApp;
 use super::shortcut_tests::{app, with_a_file};
 use super::terminal::may_look_for;
 use super::typing_tests::Window;
-use crate::terminal::Terminal;
+use horizon_ui::terminal_tabs::TerminalTabs;
 use crate::test_parts::{Part, in_parts};
 
 /// The panel at the bottom is built when it is first shown, long after the settings were read.
@@ -49,7 +49,7 @@ fn the_first_terminal_has_the_settings_that_were_read_before() {
     let _ = fs::remove_dir_all(folder);
 }
 
-fn terminal<R>(window: &mut Window, ask: impl FnOnce(&mut Terminal) -> R) -> R {
+fn terminal<R>(window: &mut Window, ask: impl FnOnce(&mut TerminalTabs) -> R) -> R {
     app(window).terminal_with(ask).expect("the terminal")
 }
 
@@ -70,8 +70,8 @@ fn until(window: &mut Window, what: &str, mut is_so: impl FnMut(&mut HexApp) -> 
 
 /// Runs a line and gives what it wrote and the code it ended with, both as the shell said them.
 ///
-/// Git Bash can lose the first key after its terminal got another size, which is among the known faults, and here the minimap
-/// changes the size. A line that has lost its first letter there is typed once more, up to three times. Nothing else may differ,
+/// Git Bash can lose the first key after its terminal got another size, which is among the known faults, and here the panel
+/// has only just opened. A line that has lost its first letter there is typed once more, up to three times. Nothing else may differ,
 /// and the other shells lose nothing.
 fn run(window: &mut Window, line: &str) -> (String, Option<i32>) {
     for _ in 0..3 {
@@ -89,16 +89,9 @@ fn run(window: &mut Window, line: &str) -> (String, Option<i32>) {
 
 /// The command as the shell has it, what it wrote and the code it ended with.
 fn run_once(window: &mut Window, line: &str) -> (String, String, Option<i32>) {
-    let runs = |app: &mut HexApp| {
-        app.terminal_with(|terminal| {
-            let pane = terminal.active_pane()?;
-            pane.emulator()?.tracker().at_prompt().then(|| pane.blocks().len())
-        })
-        .flatten()
-    };
-    let before = runs(app(window)).expect("a shell at its prompt");
+    let before = app(window).terminal_waits().expect("a shell at its prompt");
     terminal(window, |terminal| terminal.type_text(&format!("{line}\r")));
-    until(window, line, |app| runs(app).is_some_and(|now| now > before));
+    until(window, line, |app| app.terminal_waits().is_some_and(|now| now > before));
     terminal(window, |terminal| {
         let pane = terminal.active_pane().expect("a pane");
         let block = pane.last_run().expect("a command that ran");
@@ -198,8 +191,8 @@ fn a_shell_starts_as_it_is_when_nobody_wants_the_integration() {
 #[cfg(windows)]
 #[test]
 fn a_terminal_keeps_its_shell() {
-    let shell = |terminal: &Terminal| terminal.active_pane().and_then(|pane| pane.profile_id()).map(str::to_owned);
-    let mut terminal = Terminal::new();
+    let shell = |terminal: &TerminalTabs| terminal.active_pane().and_then(|pane| pane.profile_id()).map(str::to_owned);
+    let mut terminal = TerminalTabs::new();
     terminal.discover_machine_profiles(false);
     let cmd = terminal.profile_called("cmd").cloned().expect("every Windows has it");
     assert_ne!(terminal.usual_profile().map(|usual| usual.id.as_str()), Some("cmd"), "or this test says nothing");
@@ -210,7 +203,7 @@ fn a_terminal_keeps_its_shell() {
 
     // The next start of Hex knows no shell yet when it reads this.
     let saved = terminal.capture_session();
-    let mut next = Terminal::new();
+    let mut next = TerminalTabs::new();
     assert!(next.restore_session(&saved, &|_| true, false));
     assert_eq!(shell(&next).as_deref(), Some("cmd"));
     assert!(next.wants_profiles(), "nobody has asked for the WSL distributions yet");

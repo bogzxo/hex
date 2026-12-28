@@ -51,7 +51,7 @@ impl HexApp {
             .read_sidebar_ui(|ui| {
                 let panel = ui.get::<DebugPanel>(id);
                 let is = |what: &dyn Fn(&DebugPanel) -> bool| panel.is_some_and(what);
-                (ui.is_visible(id), is(&DebugPanel::has_actions), is(&|panel| panel.is_behind_game(&self.tools)))
+                (ui.is_visible(id), is(&|panel| panel.has_actions()), is(&|panel| panel.is_behind_game(&self.tools)))
             })
             .unwrap_or_default();
         let starts = if is_shown && self.sidebar_visible { self.debug_starts(is_dirty) } else { None };

@@ -13,6 +13,7 @@ use horizon::scene3d::Extractor3D;
 use horizon_core::{Color, Rect};
 use horizon_graphics::Canvas;
 use horizon_input::Key;
+use horizon_ui::look::parts;
 use horizon_ui::{EventCtx, Paint};
 use hidl_compiler::markers::{self, Shape};
 
@@ -21,7 +22,7 @@ use super::document::{Document, Place3, instance_name};
 use super::environment3d::VOLUME;
 use super::project_names::{Index, ProjectNames, Rule};
 use super::world3d::DocumentWorld3D;
-use super::{Button, EngineWorkspaceView, Hit, Popup, Region, gizmos3d, icon, label};
+use super::{EngineWorkspaceView, Hit, Popup, Region, gizmos3d, icon, label, plates};
 
 /// What each of [`markers::ICONS`] is called in the font of icons, in their order.
 const IN_THE_FONT: [&str; markers::ICONS.len()] = [
@@ -502,20 +503,11 @@ impl EngineWorkspaceView {
         }
         let says = format!("Click to put down {}, pull to turn it. Esc ends it, M shows the other kinds.", kind.kind.name);
         let width = ctx.font.measure(&says, 13.0).x + 48.0;
-        let rect = Rect::new(area.x + 8.0, area.bottom() - 66.0, width, 28.0);
-        ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.popup());
+        let rect = Rect::new(area.x + plates::AWAY, area.bottom() - self.foot.get() - 28.0, width, 28.0);
+        parts::plate(ctx.canvas, ctx.theme, rect);
         let disc = Rect::new(rect.x + 7.0, rect.y + 4.0, 20.0, 20.0);
         paint_disc(ctx.canvas, ctx.font, disc, Some(marker.icon), color_of(marker.color), false);
         label(ctx.canvas, ctx.font, &says, rect.x + 36.0, rect.y + 6.0, ctx.theme.text);
-    }
-
-    /// The button beside the tools.
-    pub(super) fn paint_mark_button(&self, ctx: &mut Paint<'_>, rect: Rect, hits: &mut Vec<Region>) {
-        let is_on = self.marks.borrow().placing.is_some();
-        let over = self.hover.is_some_and(|point| rect.contains(point));
-        let look = if is_on { Button::On } else { Button::Plain };
-        super::icon_button(ctx, rect, Some(("location", "M")), "", look, over);
-        hits.push(Region::new(rect, Hit::PlaceMarks, "Put down markers (M). M again chooses the kind"));
     }
 
     /// M: the last kind is put down, and once more it opens the list of all of them.
@@ -579,7 +571,7 @@ impl EngineWorkspaceView {
     /// The lines of the list that M opens.
     pub(super) fn kind_menu(&self) -> Vec<(String, Hit)> {
         let kinds = self.names.index.kinds.iter().map(|kind| (kind.kind.name.clone(), Hit::PlaceKind(kind.kind.name.clone())));
-        kinds.chain([("New kind\u{2026}".into(), Hit::NewKind)]).collect()
+        kinds.chain([("New Kind...".into(), Hit::NewKind)]).collect()
     }
 
     /// Begins to put one down where the pointer is. `asked` is what the view was asked about that place.

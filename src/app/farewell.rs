@@ -1,5 +1,5 @@
 //! What takes a moment to end when Hex closes: language servers, the debug adapter, agent
-//! programs, the Hex Link listener. Each ends on a thread of its own, all at the same time, so
+//! programs. Each ends on a thread of its own, all at the same time, so
 //! closing waits for the slowest one and not for the sum. The threads are waited for when this is
 //! dropped, with the app, which is after the window has left the screen.
 //!

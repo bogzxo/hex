@@ -19,12 +19,13 @@ use horizon_tooling::FileChange;
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::editor::ExternalChangeKind;
 use crate::search::{OpenText, SearchPanel, normalize_path_key};
-use crate::terminal::Terminal;
+use horizon_ui::terminal_tabs::TerminalTabs;
 use crate::workspace::{
     ExplorerFolderRequest, ExplorerPanel, QUICKLOOK_HEIGHT, QUICKLOOK_WIDTH, QuickLookView,
     WORKSPACE_EXTENSION, WorkspaceEvent,
 };
 use crate::words::counted;
+use crate::workspace::quicklook::{ABOVE, BELOW, CLOSE, OPEN};
 
 /// Per-instance host state for workspace integration.
 /// Add `workspace_state: WorkspaceState` to `HexApp` and initialize with `WorkspaceState::default()`.
@@ -51,6 +52,8 @@ pub(super) struct WorkspaceState {
     pub(super) last_git_serial: Option<(PathBuf, u64)>,
     /// Floating QuickLook preview modal widget (`Space` in Explorer).
     pub(super) quicklook_widget: Option<horizon::ui::WidgetId>,
+    /// What had the keyboard when it opened.
+    before_quicklook: Option<horizon::ui::WidgetId>,
     pub(super) quicklook_open: bool,
 }
 
@@ -67,7 +70,7 @@ impl super::HexApp {
             .with_sidebar_ui(|pane_ui| {
                 exp_id
                     .and_then(|id| pane_ui.get::<ExplorerPanel>(id))
-                    .and_then(ExplorerPanel::selected_file_path)
+                    .and_then(|panel| panel.selected_file_path())
             })
             .flatten();
         let Some(path) = path else {
@@ -76,18 +79,24 @@ impl super::HexApp {
         let widget = match self.workspace_state.quicklook_widget {
             Some(id) => id,
             None => {
-                let id = self.ui.add(QuickLookView::new());
+                let id = self.ui.add(QuickLookView::default());
                 self.workspace_state.quicklook_widget = Some(id);
                 id
             }
         };
+        let code = self.theme.code_font_face();
         if let Some(view) = self.ui.get_mut::<QuickLookView>(widget) {
+            view.set_code_font(&code);
             view.show_path(path);
         }
         let z = self.popup_next_z();
         self.ui.set_z(widget, z);
         self.ui.set_visible(widget, true);
         self.workspace_state.quicklook_open = true;
+        // The keys are for it until it closes.
+        self.workspace_state.before_quicklook = self.ui.focused();
+        self.ui.set_modal(widget, true);
+        self.ui.set_keyboard_focus(Some(widget));
         self.layout_dirty = true;
         self.ui.request_redraw();
     }
@@ -121,6 +130,10 @@ impl super::HexApp {
         self.workspace_state.quicklook_open = false;
         if let Some(id) = self.workspace_state.quicklook_widget {
             self.ui.set_visible(id, false);
+            self.ui.set_modal(id, false);
+        }
+        if let Some(before) = self.workspace_state.before_quicklook.take() {
+            self.ui.set_keyboard_focus(Some(before));
         }
         self.ui.request_redraw();
     }
@@ -138,8 +151,8 @@ impl super::HexApp {
             return false;
         };
         match cmd.as_str() {
-            "quicklook:close" => self.workspace_quicklook_close(),
-            "quicklook:open" => {
+            CLOSE => self.workspace_quicklook_close(),
+            OPEN => {
                 let target = self
                     .ui
                     .get::<QuickLookView>(widget)
@@ -149,8 +162,8 @@ impl super::HexApp {
                     self.queue.push(AppAction::OpenFile(path));
                 }
             }
-            "quicklook:prev" | "quicklook:next" => {
-                let delta = if cmd == "quicklook:prev" { -1 } else { 1 };
+            ABOVE | BELOW => {
+                let delta = if cmd == ABOVE { -1 } else { 1 };
                 let exp_id = self.explorer_panel;
                 let next = self
                     .with_sidebar_ui(|pane_ui| {
@@ -187,7 +200,13 @@ impl super::HexApp {
                     .is_some_and(|panel| panel.is_current(&path))
             })
             .unwrap_or(false);
-        if current || !self.confirm_merge_choices_loss(false) {
+        let place = path.clone();
+        let again = move |app: &mut Self| {
+            if app.workspace_open_if_changed(place.clone()) {
+                app.reveal_explorer_sidebar();
+            }
+        };
+        if current || !self.from_the_beginning(again, |app| app.confirm_merge_choices_loss(false)) {
             return false;
         }
         let open_res = self.with_sidebar_ui(|pane_ui| {
@@ -224,7 +243,11 @@ impl super::HexApp {
     pub(super) fn workspace_open_path(&mut self, path: PathBuf) -> bool {
         // One way to write it, or the files in it seem to lie outside of it.
         let path = crate::workspace::full_path(&path);
-        if !self.confirm_merge_choices_loss(false) {
+        let place = path.clone();
+        let again = move |app: &mut Self| {
+            app.open_folder(place.clone());
+        };
+        if !self.from_the_beginning(again, |app| app.confirm_merge_choices_loss(false)) {
             return false;
         }
         // The panels of the side bar are built when first shown, and it may never have been.
@@ -513,7 +536,10 @@ impl super::HexApp {
     /// The files of the folders go with them, and those that aren't saved stay.
     pub(super) fn workspace_close(&mut self) -> bool {
         let before = self.workspace_folders();
-        if before.is_empty() || !self.confirm_merge_choices_loss(false) {
+        let again = |app: &mut Self| {
+            app.workspace_close();
+        };
+        if before.is_empty() || !self.from_the_beginning(again, |app| app.confirm_merge_choices_loss(false)) {
             return false;
         }
         self.start_keep_note();
@@ -565,7 +591,7 @@ impl super::HexApp {
 
     /// "Reveal in File Explorer" (Finder on macOS, the file manager elsewhere): the item selected
     /// in a window of the system's own file manager. Only ever started by that menu item.
-    fn workspace_reveal_in_system(&mut self, paths: &[PathBuf]) {
+    pub(super) fn workspace_reveal_in_system(&mut self, paths: &[PathBuf]) {
         let Some(first) = paths.first() else {
             return;
         };
@@ -618,7 +644,11 @@ impl super::HexApp {
     /// Workspace" request; Tools, VCS, Terminal and the title follow through the
     /// `WorkspaceSwitched` event it raises.
     pub(super) fn workspace_remove_folder(&mut self, path: &Path) -> bool {
-        if !self.confirm_merge_choices_loss(false) {
+        let folder = path.to_path_buf();
+        let again = move |app: &mut Self| {
+            app.workspace_remove_folder(&folder);
+        };
+        if !self.from_the_beginning(again, |app| app.confirm_merge_choices_loss(false)) {
             return false;
         }
         let exp_id = self.explorer_panel;
@@ -1351,7 +1381,7 @@ fn strip_path_prefix(path: &Path, root: &Path) -> Option<PathBuf> {
 /// Starts a tab in `cwd` with the usual shell. A first terminal action discovers the machine's
 /// shells (no shell starts until one is asked for, as `terminal_show` does).
 #[cfg(not(target_arch = "wasm32"))]
-fn open_terminal_tab_in(term: &mut Terminal, cwd: &str) -> Result<(), String> {
+fn open_terminal_tab_in(term: &mut TerminalTabs, cwd: &str) -> Result<(), String> {
     if term.wants_profiles() {
         term.discover_machine_profiles(true);
     }
@@ -1364,7 +1394,7 @@ fn open_terminal_tab_in(term: &mut Terminal, cwd: &str) -> Result<(), String> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn open_terminal_tab_in(_term: &mut Terminal, _cwd: &str) -> Result<(), String> {
+fn open_terminal_tab_in(_term: &mut TerminalTabs, _cwd: &str) -> Result<(), String> {
     Err("A native shell is not available in the browser".to_owned())
 }
 

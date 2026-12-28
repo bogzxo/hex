@@ -1,5 +1,6 @@
 //! The address of a file on the web pages of its repository's remote, at the commit that is checked out, so that it
-//! shows the same lines for good. For GitHub, GitLab, Bitbucket, SourceHut, and Gitea and Forgejo as on Codeberg.
+//! shows the same lines for good, and the address of a branch. For GitHub, GitLab, Bitbucket, SourceHut, and Gitea and
+//! Forgejo as on Codeberg.
 
 use std::path::Path;
 
@@ -23,6 +24,23 @@ pub struct LinkedPlace {
     pub unsaved: bool,
 }
 
+/// The branch that is checked out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkedBranch {
+    pub name: String,
+    /// The branch that it follows, such as `origin/main`.
+    pub upstream: Option<String>,
+    /// How many commits that one lacks.
+    pub ahead: u32,
+}
+
+/// What there is to be a page of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkedPage {
+    Lines(LinkedPlace),
+    Branch(LinkedBranch),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Permalink {
     pub address: String,
@@ -32,10 +50,42 @@ pub struct Permalink {
 
 const NOT_PUSHED: &str = "The page is there once the commit is pushed.";
 const CHANGED: &str = "The file has changes that aren't committed, so the lines can be others there.";
+const NOT_ALL_PUSHED: &str = "It has your newest commits once they are pushed.";
 
-/// Asks git for the commit, the remote and whether the commit was pushed. It starts two or three programs, so it isn't
-/// for the thread of the window.
-pub fn permalink(root: &Path, place: &LinkedPlace) -> Result<Permalink, String> {
+/// The address of a page. It starts programs, so it isn't for the thread of the window.
+pub fn page_of(root: &Path, page: &LinkedPage) -> Result<Permalink, String> {
+    match page {
+        LinkedPage::Lines(place) => permalink(root, place),
+        LinkedPage::Branch(branch) => branch_page(root, branch),
+    }
+}
+
+fn remotes_of(root: &Path) -> Result<String, String> {
+    let said = process::run(root, &["remote", "-v"], None, DEFAULT_TIMEOUT);
+    if said.ok() { Ok(said.output) } else { Err(said.said()) }
+}
+
+/// The remote of a branch and its pages, of what `git remote -v` says.
+fn pages_of<'a>(remotes: &'a str, upstream: Option<&str>) -> Result<(&'a str, Site), String> {
+    let Some((name, url)) = remote_of(remotes, upstream) else {
+        return Err("This repository has no remote, so there is no page to link to.".to_owned());
+    };
+    let site = Site::of(url).ok_or_else(|| format!("Hex doesn't know what the web pages of the remote '{name}' are called."))?;
+    Ok((name, site))
+}
+
+fn branch_page(root: &Path, branch: &LinkedBranch) -> Result<Permalink, String> {
+    let remotes = remotes_of(root)?;
+    let upstream = branch.upstream.as_deref();
+    let (name, site) = pages_of(&remotes, upstream)?;
+    // It can have another name there.
+    let there = upstream.and_then(|upstream| upstream.strip_prefix(name)?.strip_prefix('/'));
+    let there = there.ok_or_else(|| format!("The branch '{}' isn't on '{name}' yet. Publish Branch puts it there.", branch.name))?;
+    Ok(Permalink { address: site.branch(there), note: (branch.ahead > 0).then_some(NOT_ALL_PUSHED) })
+}
+
+/// Asks git for the commit, the remote and whether the commit was pushed.
+fn permalink(root: &Path, place: &LinkedPlace) -> Result<Permalink, String> {
     let ask = |arguments: &[&str]| {
         let said = process::run(root, arguments, None, DEFAULT_TIMEOUT);
         if said.ok() { Ok(said.output) } else { Err(said.said()) }
@@ -44,13 +94,8 @@ pub fn permalink(root: &Path, place: &LinkedPlace) -> Result<Permalink, String> 
     let only = format!(":(literal){}", place.file);
     let status = ask(&["status", "--porcelain=v2", "-z", "--branch", "--ignored", "--", &only])?;
     let status = read_status(&status)?;
-    let remotes = ask(&["remote", "-v"])?;
-    let Some((name, url)) = remote_of(&remotes, status.upstream) else {
-        return Err("This repository has no remote, so there is no page to link to.".to_owned());
-    };
-    let Some(site) = Site::of(url) else {
-        return Err(format!("Hex doesn't know what the web pages of the remote '{name}' are called."));
-    };
+    let remotes = remotes_of(root)?;
+    let (name, site) = pages_of(&remotes, status.upstream)?;
     let pushed = match status.ahead {
         Some(commits) => commits == 0,
         None => {
@@ -176,6 +221,17 @@ impl Site {
         Some(Self { host, front: format!("{scheme}://{name}{port}/{}", escaped(path)) })
     }
 
+    /// The page of a branch by its name there.
+    fn branch(&self, name: &str) -> String {
+        let between = match self.host {
+            Host::GitHub | Host::SourceHut => "tree",
+            Host::GitLab => "-/tree",
+            Host::Bitbucket => "branch",
+            Host::Gitea => "src/branch",
+        };
+        format!("{}/{between}/{}", self.front, escaped(name))
+    }
+
     fn address(&self, commit: &str, file: &str, (first, last): (usize, usize)) -> String {
         let front = &self.front;
         let shown = escaped(file);
@@ -280,6 +336,38 @@ mod tests {
         }
         let github = Site::of("https://github.com/a/b").expect("a known one");
         assert_eq!(github.address("c0", "README.md", (3, 3)), "https://github.com/a/b/blob/c0/README.md?plain=1#L3");
+    }
+
+    #[test]
+    fn a_branch_has_its_page_where_it_was_pushed_to() {
+        let cases = [
+            ("https://github.com/a/b", "https://github.com/a/b/tree/feat/%23one"),
+            ("https://gitlab.com/a/b", "https://gitlab.com/a/b/-/tree/feat/%23one"),
+            ("https://bitbucket.org/a/b", "https://bitbucket.org/a/b/branch/feat/%23one"),
+            ("https://codeberg.org/a/b", "https://codeberg.org/a/b/src/branch/feat/%23one"),
+            ("https://git.sr.ht/~a/b", "https://git.sr.ht/~a/b/tree/feat/%23one"),
+        ];
+        for (remote, wanted) in cases {
+            assert_eq!(Site::of(remote).expect("a known one").branch("feat/#one"), wanted);
+        }
+
+        let root = std::env::temp_dir().join(format!("hex-branch-page-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("a folder");
+        make(&root, &[("main", "first", &[("a.rs", "one\n")])]);
+        let branch = |upstream: Option<&str>, ahead| LinkedBranch { name: "mine".to_owned(), upstream: upstream.map(str::to_owned), ahead };
+        let without = branch_page(&root, &branch(None, 0)).expect_err("no remote");
+        assert!(without.contains("no remote"), "{without}");
+        let config = root.join(".git/config");
+        let known = fs::read_to_string(&config).expect("the settings");
+        let remote = "[remote \"origin\"]\n\turl = git@github.com:a/b.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n";
+        fs::write(&config, known + remote).expect("the settings");
+        let not_there = branch_page(&root, &branch(None, 0)).expect_err("nobody pushed it");
+        assert!(not_there.contains("'mine' isn't on 'origin' yet"), "{not_there}");
+        let page = |ahead| branch_page(&root, &branch(Some("origin/theirs"), ahead)).expect("a page");
+        assert_eq!(page(0), Permalink { address: "https://github.com/a/b/tree/theirs".to_owned(), note: None });
+        assert_eq!(page(2).note, Some(NOT_ALL_PUSHED));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

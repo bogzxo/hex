@@ -1,7 +1,7 @@
 //! The view Run and Debug of the side panel, after sheet 7 of the look: how the program is, what changed since the last stop,
 //! the values, the call stack and the breakpoints, all in one list of Horizon UI.
 //!
-//! It owns no session. The host copies what the debugger knows with [`DebugPanel::sync_from_tools`], and what is pressed comes
+//! It owns no session. The host copies what the debugger knows with [`Debugger::sync_from_tools`], and what is pressed comes
 //! back as [`DebugViewAction`]s, which [`apply_debug_actions`] carries out.
 
 mod actions;
@@ -10,19 +10,15 @@ mod seen;
 #[cfg(test)]
 mod tests;
 
-use std::cell::RefCell;
-use std::path::PathBuf;
-use std::sync::LazyLock;
+use std::rc::Rc;
 
-use glam::Vec2;
-use horizon_core::Rect;
-use horizon_graphics::Font;
-use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
-use horizon_ui::lists::{LineList, LinePart};
-use horizon_ui::look::parts::{self, Face, Variant};
-use horizon_ui::look::{State, height, space, text};
-use horizon_ui::theme::Tone;
-use horizon_ui::{Action, ContextMenuEntry, Cursor, EventCtx, Paint, Theme, Widget};
+use horizon_input::{Key, Modifiers};
+use horizon_ui::EventCtx;
+use horizon_ui::controls::Tool as Button;
+use horizon_ui::lists::LinePart;
+use horizon_ui::look::Variant;
+use horizon_ui::menus::MenuEntries;
+use horizon_ui::view::{Asks, Parts, Rows, Said, Spot, View, ViewModel};
 
 pub use actions::{DebugViewAction, apply_debug_actions};
 pub use seen::Start;
@@ -31,22 +27,17 @@ use crate::bridge::AppAction;
 use crate::settings::keys_shown;
 use crate::tools::Tools;
 use crate::tools::debug::{StopField, is_unset};
-use rows::{Folds, Row, Tool};
+use rows::{Folds, Lines, Row, Tool};
 use seen::Seen;
-
-static WORDS: LazyLock<Font> = LazyLock::new(Font::ui);
 
 /// So many lines of a fault are shown, the tooltip has all of it.
 const MOST_LINES: usize = 8;
 
-/// What is typed into a line of the panel.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Target {
-    NewWatch,
-    Watch(usize),
-    Value { holder: i32, name: String },
-    Stop { path: PathBuf, line: u32, field: StopField },
-}
+// The parts of the view.
+const HEAD: &str = "head";
+const FAULT: &str = "fault";
+const OFFERS: &str = "offers";
+const LIST: &str = "list";
 
 /// The buttons between the head and the list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,94 +50,66 @@ enum Offer {
 }
 
 impl Offer {
-    fn face(self) -> (Face<'static>, Variant) {
+    const ALL: [Self; 5] = [Self::Start, Self::Run, Self::Fix, Self::Patch, Self::Abandon];
+
+    const fn id(self) -> &'static str {
         match self {
-            Self::Start => (Face::text("Start Debugging"), Variant::Go),
-            Self::Run => (Face::text("Run Without Debugging"), Variant::Secondary),
-            Self::Fix => (Face::text("Fix and Resume"), Variant::Go),
-            Self::Patch => (Face::text("Go On With a Value..."), Variant::Secondary),
-            Self::Abandon => (Face::text("Abandon"), Variant::Secondary),
+            Self::Start => "start",
+            Self::Run => "run",
+            Self::Fix => "fix",
+            Self::Patch => "patch",
+            Self::Abandon => "abandon",
         }
     }
 
-    const fn tip(self) -> &'static str {
-        match self {
-            Self::Start => "Start the program and stop at the breakpoints (F5)",
-            Self::Run => "Start the program without the debugger (Ctrl+F5)",
-            Self::Fix => "Take the text of the editor into the program and run it again (Ctrl+S)",
-            Self::Patch => "Give the failed expression a value and go on from there",
-            Self::Abandon => "Leave what was running when it failed and go on after it",
-        }
-    }
-
-    fn does(self) -> Does {
-        let command = |id: &str| Does::App(AppAction::RunCommand(id.to_owned()));
-        match self {
-            Self::Start => command("debug.continue"),
-            Self::Run => command("run.without_debugging"),
-            Self::Fix => Does::Debug(DebugViewAction::FixAndResume),
-            // The console takes the expression.
-            Self::Patch => command("debug.patch_fault"),
-            Self::Abandon => Does::Debug(DebugViewAction::AbandonEntry),
-        }
+    fn button(self) -> Button {
+        let (text, variant, tip) = match self {
+            Self::Start => ("Start Debugging", Variant::Go, "Start the program and stop at the breakpoints (F5)"),
+            Self::Run => ("Run Without Debugging", Variant::Secondary, "Start the program without the debugger (Ctrl+F5)"),
+            Self::Fix => ("Fix and Resume", Variant::Go, "Take the text of the editor into the program and run it again (Ctrl+S)"),
+            Self::Patch => ("Go On With a Value...", Variant::Secondary, "Give the failed expression a value and go on from there"),
+            Self::Abandon => ("Abandon", Variant::Secondary, "Leave what was running when it failed and go on after it"),
+        };
+        Button::new(self.id(), text).with_variant(variant).with_tip(keys_shown(tip))
     }
 }
 
-enum Does {
-    App(AppAction),
-    Debug(DebugViewAction),
-}
+/// How a program is and what it holds, as a view.
+pub type DebugPanel = View<Debugger>;
 
-/// Where everything is.
-struct Places {
-    head: Rect,
-    /// The lines of a fault.
-    fault: Vec<(Rect, String)>,
-    offers: Vec<(Offer, Rect)>,
-    list: Rect,
-}
-
-pub struct DebugPanel {
+/// What the panel shows and does.
+pub struct Debugger {
     seen: Seen,
     starts: Vec<Start>,
     folds: Folds,
-    list: LineList,
-    /// What the lines stand for, and what their icons do.
-    rows: Vec<Row>,
-    tools: Vec<Vec<Tool>>,
-    typed: Option<Target>,
-    pointer: Option<Vec2>,
-    /// The line whose menu is open.
-    asked: RefCell<Option<Row>>,
+    lines: Rc<Lines>,
+    chosen: Option<usize>,
+    /// Which text of a breakpoint is typed.
+    field: StopField,
     view_actions: Vec<DebugViewAction>,
     app_actions: Vec<AppAction>,
+    asks: Asks,
 }
 
-impl Default for DebugPanel {
+impl Default for Debugger {
     fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl DebugPanel {
-    pub fn new() -> Self {
         let mut panel = Self {
             seen: Seen::default(),
             starts: Vec::new(),
             folds: Folds::default(),
-            list: LineList::new("").with_heads_apart(),
-            rows: Vec::new(),
-            tools: Vec::new(),
-            typed: None,
-            pointer: None,
-            asked: RefCell::new(None),
+            lines: Rc::default(),
+            chosen: None,
+            field: StopField::Condition,
             view_actions: Vec::new(),
             app_actions: Vec::new(),
+            asks: Asks::default(),
         };
         panel.make_lines();
         panel
     }
+}
 
+impl Debugger {
     /// Copies what the debugger knows. True when that is something else than before.
     pub fn sync_from_tools(&mut self, tools: &Tools) -> bool {
         self.take(Seen::of(tools))
@@ -175,10 +138,6 @@ impl DebugPanel {
         }
     }
 
-    pub fn set_code_font(&mut self, font: Font) {
-        self.list.set_code_font(font);
-    }
-
     pub fn drain_actions(&mut self) -> Vec<DebugViewAction> {
         std::mem::take(&mut self.view_actions)
     }
@@ -199,140 +158,121 @@ impl DebugPanel {
         !self.view_actions.is_empty() || !self.app_actions.is_empty()
     }
 
+    fn row(&self, at: usize) -> Option<&Row> {
+        self.lines.rows.get(at)
+    }
+
+    /// What is chosen goes along with its line, as the debugger has other numbers for its values at each stop.
     fn make_lines(&mut self) {
-        let before = std::mem::take(&mut self.rows);
-        let mut lines = Vec::new();
-        self.tools.clear();
-        for made in rows::made(&self.seen, &self.starts, &self.folds) {
-            self.rows.push(made.row);
-            self.tools.push(made.tools);
-            lines.push(made.line);
-        }
-        let rows = &self.rows;
-        self.list.change_lines(lines, |at| before.get(at).and_then(|old| rows.iter().position(|row| row.is(old))));
-        // The debugger has other numbers for its values at each stop.
-        if let Some(Target::Value { holder, .. }) = &mut self.typed
-            && let Some(Row::Variable { holder: now, .. }) = self.list.edited().and_then(|at| self.rows.get(at))
-        {
-            *holder = *now;
-        }
+        let chosen = self.chosen.and_then(|at| self.row(at)?.id());
+        let lines = Lines::of(&self.seen, &self.starts, &self.folds);
+        self.chosen = chosen.and_then(|id| lines.place_of(id));
         // The function that is looked at is chosen as long as somebody chooses nothing else.
-        if self.list.chosen().is_none_or(|at| matches!(self.rows[at], Row::Frame(_))) {
+        if self.chosen.is_none_or(|at| matches!(lines.rows[at], Row::Frame(_))) {
             let frame = self.seen.frame;
-            self.list.mark(self.rows.iter().position(|row| matches!(row, Row::Frame(at) if *at == frame)));
+            self.chosen = lines.rows.iter().position(|row| matches!(row, Row::Frame(at) if *at == frame));
         }
+        self.lines = Rc::new(lines);
     }
 
-    /// Forgets what was typed into, once the list has no field any more.
-    fn typing_ended(&mut self) {
-        if !self.list.is_editing() {
-            self.typed = None;
-            if std::mem::take(&mut self.folds.adds_watch) {
-                self.make_lines();
-            }
-        }
-    }
-
-    fn places(&self, bounds: Rect) -> Places {
-        let head = Rect::new(bounds.x, bounds.y, bounds.width, height::HEAD);
-        let room = Rect::new(bounds.x + space::EDGE, head.bottom(), (bounds.width - space::EDGE * 2.0).max(0.0), 0.0);
-        let mut y = room.y;
-        let mut fault = Vec::new();
-        if let Some(said) = self.seen.fault() {
-            let high = WORDS.line_height(text::NAME).round();
-            let lines = WORDS.wrap(said, text::NAME, room.width);
-            let many = lines.len();
-            for (at, line) in lines.into_iter().take(MOST_LINES).enumerate() {
-                let is_last = at + 1 == MOST_LINES && many > MOST_LINES;
-                // The last one has the rest, which ends with dots.
-                let shown = if is_last { &said[line.start..] } else { &said[line] };
-                fault.push((Rect::new(room.x, y, room.width, high), shown.trim().replace('\n', " ")));
-                y += high;
-            }
-            y += space::INNER;
-        }
-        let offered: &[Offer] = match (self.seen.fault().is_some(), self.seen.is_debugging()) {
+    fn offers(&self) -> &'static [Offer] {
+        match (self.seen.fault().is_some(), self.seen.is_debugging()) {
             // A running game takes a script when it is saved, so there is nothing to fix from here.
             (true, _) if self.seen.is_game => &[Offer::Patch, Offer::Abandon],
             (true, _) if self.seen.is_hidl => &[Offer::Fix, Offer::Patch, Offer::Abandon],
             (_, true) => &[],
             (_, false) => &[Offer::Start, Offer::Run],
-        };
-        let mut offers = Vec::new();
-        let mut x = room.x;
-        for &offer in offered {
-            let (face, variant) = offer.face();
-            let wide = parts::button_width(&WORDS, face, variant).min(room.width);
-            if x > room.x && x + wide > room.right() {
-                x = room.x;
-                y += height::BUTTON + space::NEAR;
-            }
-            offers.push((offer, Rect::new(x, y, wide, height::BUTTON)));
-            x += wide + space::NEAR;
         }
-        if !offers.is_empty() {
-            y += height::BUTTON + space::GAP;
-        }
-        Places { head, fault, offers, list: Rect::new(bounds.x, y, bounds.width, (bounds.bottom() - y).max(0.0)) }
     }
 
-    fn asks(&mut self, action: DebugViewAction) {
+    fn asks_for(&mut self, action: DebugViewAction) {
         self.view_actions.push(action);
     }
 
+    fn runs(&mut self, command: &str) {
+        self.app_actions.push(AppAction::RunCommand(command.to_owned()));
+    }
+
+    fn offer(&mut self, offer: Offer) {
+        match offer {
+            Offer::Start => self.runs("debug.continue"),
+            Offer::Run => self.runs("run.without_debugging"),
+            Offer::Fix => self.asks_for(DebugViewAction::FixAndResume),
+            // The console takes the expression.
+            Offer::Patch => self.runs("debug.patch_fault"),
+            Offer::Abandon => self.asks_for(DebugViewAction::AbandonEntry),
+        }
+    }
+
+    // --- What is typed into a line ---
+
     /// Lets somebody type into a line, if there is something to type in it.
     fn type_into(&mut self, row: &Row, field: StopField) {
-        let (target, part, said, hint) = match row {
+        let (part, said, hint) = match row {
             Row::NewWatch | Row::Head(_) => {
                 self.folds.adds_watch = true;
                 self.folds.parts.remove(&rows::Part::Watch);
                 self.make_lines();
-                (Target::NewWatch, LinePart::Name, String::new(), "me.body.position.y")
+                (LinePart::Name, String::new(), "me.body.position.y")
             }
-            Row::Watch { index, expression, .. } => (Target::Watch(*index), LinePart::Name, expression.clone(), ""),
-            Row::Variable { holder, value, .. } => {
+            Row::Watch { expression, .. } => (LinePart::Name, expression.clone(), ""),
+            Row::Variable { value, .. } => {
                 let said = if is_unset(&value.value, value.type_name.as_deref()) { String::new() } else { value.value.clone() };
-                (Target::Value { holder: *holder, name: value.name.clone() }, LinePart::Value, said, "")
+                (LinePart::Value, said, "")
             }
             Row::Stop { path, line, .. } => {
                 let stop = self.seen.stops.iter().find(|stop| stop.path == *path && stop.line == *line);
-                let said = stop.map(|stop| field.text_in(stop)).unwrap_or_default();
-                (Target::Stop { path: path.clone(), line: *line, field }, LinePart::Value, said, field.hint())
+                (LinePart::Value, stop.map(|stop| field.text_in(stop)).unwrap_or_default(), field.hint())
             }
             _ => return,
         };
-        let is_new = target == Target::NewWatch;
-        let is_it = |other: &Row| if is_new { matches!(other, Row::NewWatch) } else { other.is(row) };
-        if let Some(at) = self.rows.iter().position(is_it) {
-            self.typed = Some(target);
-            self.list.edit(at, part, &said, hint);
+        self.field = field;
+        let id = if matches!(row, Row::Head(_)) { Row::NewWatch.id() } else { row.id() };
+        if let Some(at) = id.and_then(|id| self.lines.place_of(id)) {
+            self.chosen = Some(at);
+            self.asks.write(LIST, at, part, said, hint);
         }
     }
 
-    fn typed(&mut self, said: String) {
-        let action = match self.typed.take() {
-            Some(Target::NewWatch) => DebugViewAction::AddWatch(said),
-            Some(Target::Watch(index)) => DebugViewAction::EditWatch { index, expression: said },
-            Some(Target::Value { holder, name }) => DebugViewAction::SetVariable { reference: holder, name, value: said },
-            Some(Target::Stop { path, line, field }) => DebugViewAction::SetStopField { path, line, field, text: said },
-            None => return,
+    /// Something else was typed over a line. It is told where the value is now, not where it was when somebody began.
+    fn wrote(&mut self, at: usize, said: String) {
+        let action = match self.row(at) {
+            Some(Row::NewWatch) => DebugViewAction::AddWatch(said),
+            Some(Row::Watch { index, .. }) => DebugViewAction::EditWatch { index: *index, expression: said },
+            Some(Row::Variable { holder, value, .. }) => {
+                DebugViewAction::SetVariable { reference: *holder, name: value.name.clone(), value: said }
+            }
+            Some(Row::Stop { path, line, .. }) => {
+                DebugViewAction::SetStopField { path: path.clone(), line: *line, field: self.field, text: said }
+            }
+            _ => return,
         };
-        self.asks(action);
+        self.asks_for(action);
+        self.typing_ended();
     }
+
+    /// The line for a new expression is only there while somebody types it, once there is another one.
+    fn typing_ended(&mut self) {
+        if std::mem::take(&mut self.folds.adds_watch) {
+            self.make_lines();
+        }
+    }
+
+    // --- What is done with a line ---
 
     /// Takes a line away, if it is one that somebody put there.
     fn remove(&mut self, row: &Row) {
         match row {
-            Row::Watch { index, .. } => self.asks(DebugViewAction::RemoveWatch(*index)),
-            Row::Stop { path, line, .. } => self.asks(DebugViewAction::RemoveBreakpoint { path: path.clone(), line: *line }),
-            Row::Watched { id } => self.asks(DebugViewAction::IgnoreChanges(id.clone())),
+            Row::Watch { index, .. } => self.asks_for(DebugViewAction::RemoveWatch(*index)),
+            Row::Stop { path, line, .. } => self.asks_for(DebugViewAction::RemoveBreakpoint { path: path.clone(), line: *line }),
+            Row::Watched { id } => self.asks_for(DebugViewAction::IgnoreChanges(id.clone())),
             _ => {}
         }
     }
 
     /// A line was pressed, or its arrow or its point.
     fn pressed(&mut self, at: usize, is_switch: bool) {
-        let Some(row) = self.rows.get(at).cloned() else { return };
+        let Some(row) = self.row(at).cloned() else { return };
         match &row {
             Row::Head(part) => {
                 toggle(&mut self.folds.parts, *part);
@@ -342,61 +282,42 @@ impl DebugPanel {
                 toggle(&mut self.folds.outside, *first);
                 self.make_lines();
             }
-            Row::Start(at) => self.app_actions.push(AppAction::RunCommand(format!("run.select_target:{}", at + 1))),
-            Row::Scope { reference, .. } => self.asks(DebugViewAction::ToggleValue(*reference)),
-            Row::Variable { value, .. } if value.reference > 0 => self.asks(DebugViewAction::ToggleValue(value.reference)),
+            Row::Start(at) => self.runs(&format!("run.select_target:{}", at + 1)),
+            Row::Scope { reference, .. } => self.asks_for(DebugViewAction::ToggleValue(*reference)),
+            Row::Variable { value, .. } if value.reference > 0 => self.asks_for(DebugViewAction::ToggleValue(value.reference)),
             Row::NewWatch => self.type_into(&row, StopField::Condition),
-            Row::Thread(id) => self.asks(DebugViewAction::SelectThread(*id)),
-            Row::Frame(at) => self.asks(DebugViewAction::SelectFrame(*at)),
+            Row::Thread(id) => self.asks_for(DebugViewAction::SelectThread(*id)),
+            Row::Frame(at) => self.asks_for(DebugViewAction::SelectFrame(*at)),
             Row::Stop { path, line, .. } if is_switch => {
-                self.asks(DebugViewAction::ToggleBreakpointEnabled { path: path.clone(), line: *line });
+                self.asks_for(DebugViewAction::ToggleBreakpointEnabled { path: path.clone(), line: *line });
             }
             Row::Stop { path, shown, .. } => {
-                self.asks(DebugViewAction::OpenLocation { path: path.clone(), line: *shown as usize, column: 0 });
+                self.asks_for(DebugViewAction::OpenLocation { path: path.clone(), line: *shown as usize, column: 0 });
             }
-            Row::Watched { id } if is_switch => self.asks(DebugViewAction::IgnoreChanges(id.clone())),
-            Row::Filter { id, is_on } => self.asks(DebugViewAction::SetExceptionFilter { id: id.clone(), on: !is_on }),
+            Row::Watched { id } if is_switch => self.asks_for(DebugViewAction::IgnoreChanges(id.clone())),
+            Row::Filter { id, is_on } => self.asks_for(DebugViewAction::SetExceptionFilter { id: id.clone(), on: !is_on }),
             _ => {}
         }
     }
 
     fn tool_pressed(&mut self, at: usize, which: usize) {
-        let (Some(row), Some(&tool)) = (self.rows.get(at).cloned(), self.tools.get(at).and_then(|tools| tools.get(which))) else {
+        let (Some(row), Some(&tool)) = (self.row(at).cloned(), self.lines.tools.get(at).and_then(|tools| tools.get(which))) else {
             return;
         };
         match (tool, &row) {
             (Tool::AddWatch | Tool::Edit, _) => self.type_into(&row, StopField::Condition),
             (Tool::Remove, _) => self.remove(&row),
-            (Tool::StopAtChanges, Row::Variable { holder, value, .. }) => {
-                self.asks(DebugViewAction::StopAtChanges { reference: *holder, name: value.name.clone() });
-            }
-            (Tool::StopAtChanges, _) => {}
-            (Tool::AllOn, _) => self.asks(DebugViewAction::EnableAllBreakpoints),
-            (Tool::AllOff, _) => self.asks(DebugViewAction::DisableAllBreakpoints),
-            (Tool::RemoveAll, _) => self.asks(DebugViewAction::RemoveAllBreakpoints),
+            (Tool::StopAtChanges, _) => self.stop_at_changes(&row),
+            (Tool::AllOn, _) => self.asks_for(DebugViewAction::EnableAllBreakpoints),
+            (Tool::AllOff, _) => self.asks_for(DebugViewAction::DisableAllBreakpoints),
+            (Tool::RemoveAll, _) => self.asks_for(DebugViewAction::RemoveAllBreakpoints),
         }
     }
 
-    /// Runs the list with a context of its own and answers to what it says.
-    fn with_list(&mut self, ctx: &mut EventCtx, bounds: Rect, run: impl FnOnce(&mut LineList, &mut EventCtx)) -> bool {
-        let mut child = ctx.nested(bounds);
-        run(&mut self.list, &mut child);
-        let actions = child.take_actions();
-        let is_taken = ctx.absorb(child);
-        for action in actions {
-            if let Some((at, which)) = LineList::tool(&action) {
-                self.tool_pressed(at, which);
-                continue;
-            }
-            match action {
-                Action::Selected(at) => self.pressed(at, false),
-                Action::Command(at) => self.pressed(at as usize, true),
-                Action::Submitted(said) => self.typed(said),
-                _ => {}
-            }
+    fn stop_at_changes(&mut self, row: &Row) {
+        if let Row::Variable { holder, value, .. } = row {
+            self.asks_for(DebugViewAction::StopAtChanges { reference: *holder, name: value.name.clone() });
         }
-        self.typing_ended();
-        is_taken
     }
 
     /// What can be copied of a line.
@@ -408,74 +329,60 @@ impl DebugPanel {
         }
     }
 
-    /// The keys for the chosen line.
-    fn key(&mut self, ctx: &mut EventCtx, event: &Event) -> bool {
-        let InputEvent::Key { key, down: true, .. } = event.event else {
-            return false;
-        };
-        let Some(row) = self.list.chosen().and_then(|at| self.rows.get(at).cloned()) else {
-            return false;
-        };
-        match key {
-            Key::F2 => self.type_into(&row, StopField::Condition),
-            Key::Delete => self.remove(&row),
-            Key::C if event.modifiers.primary() => match Self::said(&row) {
-                Some(said) => ctx.copy_text(said),
-                None => return false,
-            },
-            _ => return false,
+    /// The name of a value whose history can be asked for.
+    fn traced(row: &Row) -> Option<String> {
+        match row {
+            Row::Variable { value, .. } => Some(value.name.clone()),
+            Row::Change { name } => Some(name.clone()),
+            _ => None,
         }
-        true
     }
 
-    fn menu(&self, row: Option<&Row>) -> Vec<ContextMenuEntry> {
-        let entry = |id: &str, label: &str| ContextMenuEntry::new(id, label);
-        let mut menu = match row {
-            Some(Row::Variable { value, .. }) => {
-                let mut menu = vec![
-                    entry("edit", "Set Value...").with_icon("edit").with_shortcut("F2"),
-                    entry("copy", "Copy Value").with_icon("copy").with_shortcut(keys_shown("Ctrl+C")),
-                    entry("watch", "Watch").with_icon("add"),
-                ];
-                if self.seen.is_hidl {
-                    menu.extend([
-                        entry("changes", "Stop When It Changes").with_icon("debug-breakpoint-data"),
-                        entry("why", &format!("Why Is {} This?", value.name)).with_icon("question").with_separator_before(true),
-                        entry("pin", "Pin Graph").with_icon("pinned"),
-                    ]);
-                }
-                menu
-            }
-            Some(Row::Change { .. }) if self.seen.is_hidl => vec![
-                entry("why", "Why Did It Change?").with_icon("question"),
-                entry("pin", "Pin Graph").with_icon("pinned"),
-            ],
-            Some(Row::Watch { .. }) => vec![
-                entry("edit", "Change...").with_icon("edit").with_shortcut("F2"),
-                entry("copy", "Copy Value").with_icon("copy").with_shortcut(keys_shown("Ctrl+C")),
-                entry("remove", "Remove").with_icon("close").with_shortcut("Delete"),
-                entry("remove-watches", "Remove All"),
-            ],
-            Some(Row::Frame(_)) => vec![entry("copy-stack", "Copy Call Stack").with_icon("copy")],
-            Some(Row::Stop { is_on, .. }) => {
-                let mut menu = vec![entry("switch", if *is_on { "Disable" } else { "Enable" })];
-                menu.extend(StopField::ALL.map(|field| entry(field.name(), field.entry())));
-                menu.extend([
-                    entry("remove", "Remove").with_icon("close").with_shortcut("Delete"),
-                    entry("all-on", "Enable All").with_separator_before(true),
-                    entry("all-off", "Disable All"),
-                    entry("remove-stops", "Remove All"),
-                ]);
-                menu
-            }
-            Some(Row::Watched { .. }) => vec![entry("remove", "Remove").with_icon("close").with_shortcut("Delete")],
-            _ => Vec::new(),
-        };
-        if self.seen.is_stopped() {
-            let label = if self.seen.is_hex { "Show Numbers in Decimal" } else { "Show Numbers in Hexadecimal" };
-            menu.push(entry("hex", label).with_separator_before(!menu.is_empty()));
+    /// The path and the line of a breakpoint, to switch it on or off.
+    fn switch(&mut self, row: &Row) {
+        if let Row::Stop { path, line, .. } = row {
+            self.asks_for(DebugViewAction::ToggleBreakpointEnabled { path: path.clone(), line: *line });
         }
-        menu
+    }
+
+    fn entries_of(&self, row: &Row, menu: &mut Menu) {
+        match row {
+            Row::Variable { value, .. } => {
+                menu.add("Set Value...", "edit", "F2", Does::Edit);
+                menu.add("Copy Value", "copy", "Ctrl+C", Does::Copy);
+                menu.add("Watch", "add", "", Does::Watch);
+                if self.seen.is_hidl {
+                    menu.add("Stop When It Changes", "debug-breakpoint-data", "", Does::StopAtChanges);
+                    menu.entries.add_separator();
+                    menu.add(&format!("Why Is {} This?", value.name), "question", "", Does::Why);
+                    menu.add("Pin Graph", "pinned", "", Does::Pin);
+                }
+            }
+            Row::Change { .. } if self.seen.is_hidl => {
+                menu.add("Why Did It Change?", "question", "", Does::Why);
+                menu.add("Pin Graph", "pinned", "", Does::Pin);
+            }
+            Row::Watch { .. } => {
+                menu.add("Change...", "edit", "F2", Does::Edit);
+                menu.add("Copy Value", "copy", "Ctrl+C", Does::Copy);
+                menu.add("Remove", "close", "Delete", Does::Remove);
+                menu.add("Remove All", "", "", Does::RemoveWatches);
+            }
+            Row::Frame(_) => menu.add("Copy Call Stack", "copy", "", Does::CopyStack),
+            Row::Stop { is_on, .. } => {
+                menu.add(if *is_on { "Disable" } else { "Enable" }, "", "", Does::Switch);
+                for field in StopField::ALL {
+                    menu.add(field.entry(), "", "", Does::Type(field));
+                }
+                menu.add("Remove", "close", "Delete", Does::Remove);
+                menu.entries.add_separator();
+                menu.add("Enable All", "", "", Does::AllOn);
+                menu.add("Disable All", "", "", Does::AllOff);
+                menu.add("Remove All", "", "", Does::RemoveStops);
+            }
+            Row::Watched { .. } => menu.add("Remove", "close", "Delete", Does::Remove),
+            _ => {}
+        }
     }
 }
 
@@ -485,169 +392,136 @@ fn toggle<T: std::hash::Hash + Eq>(set: &mut std::collections::HashSet<T>, what:
     }
 }
 
-impl Widget for DebugPanel {
-    fn theme_changed(&mut self, theme: &Theme) {
-        self.list.theme_changed(theme);
-    }
+/// What an entry of a menu does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Does {
+    Edit,
+    Copy,
+    Watch,
+    StopAtChanges,
+    Why,
+    Pin,
+    Remove,
+    RemoveWatches,
+    CopyStack,
+    Switch,
+    /// Lets somebody type one of the texts of a breakpoint.
+    Type(StopField),
+    AllOn,
+    AllOff,
+    RemoveStops,
+    Hex,
+}
 
-    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
-        available
-    }
+/// The entries for a line. They know it by its id, as the program may stop somewhere else while the menu is open.
+struct Menu {
+    entries: MenuEntries<(Does, Option<u64>)>,
+    of: Option<u64>,
+}
 
-    fn focusable(&self) -> bool {
-        true
+impl Menu {
+    fn add(&mut self, label: &str, icon: &str, keys: &str, does: Does) {
+        let entry = self.entries.add(label, (does, self.of));
+        (entry.icon, entry.shortcut) = (icon.to_owned(), keys_shown(keys));
     }
+}
 
-    fn accepts_text(&self) -> bool {
-        self.list.accepts_text()
-    }
+impl ViewModel for Debugger {
+    type Pick = (Does, Option<u64>);
 
-    fn accepts_scroll(&self) -> bool {
-        true
-    }
-
-    fn can_autoscroll_at(&self, bounds: Rect, point: Vec2) -> (bool, bool) {
-        self.list.can_autoscroll_at(self.places(bounds).list, point)
-    }
-
-    fn autoscroll_at(&mut self, bounds: Rect, anchor: Vec2, delta_px: Vec2) -> bool {
-        let list = self.places(bounds).list;
-        self.list.autoscroll_at(list, anchor, delta_px)
-    }
-
-    fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
-        let places = self.places(bounds);
-        if places.offers.iter().any(|(_, area)| area.contains(point)) {
-            return Some(Cursor::Pointer);
+    fn build(&self, parts: &mut Parts) {
+        let (says, tone) = self.seen.says().map_or(("Run and Debug", None), |(says, tone)| (says, Some(tone)));
+        let position = self.seen.position.iter().map(Button::words).collect();
+        parts.head_in(HEAD, says, tone, position);
+        if let Some(said) = self.seen.fault() {
+            parts.message(FAULT, said, MOST_LINES);
         }
-        self.list.cursor(places.list, point)
-    }
-
-    fn tooltip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
-        let places = self.places(bounds);
-        if let Some((offer, _)) = places.offers.iter().find(|(_, area)| area.contains(point)) {
-            return Some(keys_shown(offer.tip()));
+        let offers = self.offers();
+        if !offers.is_empty() {
+            parts.buttons(OFFERS, offers.iter().map(|offer| offer.button()).collect());
         }
-        if places.fault.len() == MOST_LINES && places.fault.iter().any(|(area, _)| area.contains(point)) {
-            return self.seen.fault.clone();
-        }
-        self.list.tooltip_at(places.list, point)
+        parts.list(LIST, Rows::new(Rc::clone(&self.lines) as Rc<_>).chosen(self.chosen).heads_apart());
     }
 
-    fn context_menu_at(&self, bounds: Rect, point: Vec2) -> Vec<ContextMenuEntry> {
-        let row = self.list.at(self.places(bounds).list, point).and_then(|at| self.rows.get(at));
-        *self.asked.borrow_mut() = row.cloned();
-        self.menu(row)
-    }
-
-    fn on_context_menu_action(&mut self, id: &str, ctx: &mut EventCtx) -> bool {
-        let row = self.asked.take();
-        match (id, &row) {
-            ("copy-stack", _) => self.asks(DebugViewAction::CopyCallStack),
-            ("hex", _) => self.asks(DebugViewAction::ToggleHexLocals),
-            ("all-on", _) => self.asks(DebugViewAction::EnableAllBreakpoints),
-            ("all-off", _) => self.asks(DebugViewAction::DisableAllBreakpoints),
-            ("remove-stops", _) => self.asks(DebugViewAction::RemoveAllBreakpoints),
-            ("remove-watches", _) => self.asks(DebugViewAction::ClearWatches),
-            ("remove", Some(row)) => self.remove(row),
-            ("edit", Some(row)) => {
-                self.type_into(row, StopField::Condition);
-                ctx.focus();
+    fn heard(&mut self, part: &'static str, said: Said, _ctx: &mut EventCtx) {
+        match (part, said) {
+            (OFFERS, Said::Pressed(id)) => {
+                if let Some(offer) = Offer::ALL.into_iter().find(|offer| offer.id() == id) {
+                    self.offer(offer);
+                }
             }
-            ("copy", Some(row)) => {
-                if let Some(said) = Self::said(row) {
+            (LIST, Said::Chose(at)) => self.chosen = at,
+            (LIST, Said::Took(at, _)) => self.pressed(at, false),
+            (LIST, Said::Switched(at)) => self.pressed(at, true),
+            (LIST, Said::Tool(at, which)) => self.tool_pressed(at, which),
+            (LIST, Said::Wrote(at, said)) => self.wrote(at, said),
+            (LIST, Said::GaveUp) => self.typing_ended(),
+            _ => {}
+        }
+    }
+
+    fn asks(&mut self) -> &mut Asks {
+        &mut self.asks
+    }
+
+    /// The keys for the chosen line.
+    fn key(&mut self, spot: Spot, key: Key, mods: Modifiers, ctx: &mut EventCtx) -> bool {
+        let Some(row) = self.chosen.and_then(|at| self.row(at)).filter(|_| matches!(spot, Spot::List(_))).cloned() else {
+            return false;
+        };
+        match key {
+            Key::F2 => self.type_into(&row, StopField::Condition),
+            Key::Delete => self.remove(&row),
+            Key::C if mods.primary() => match Self::said(&row) {
+                Some(said) => ctx.copy_text(said),
+                None => return false,
+            },
+            _ => return false,
+        }
+        true
+    }
+
+    fn menu(&self, part: &'static str, at: Option<usize>) -> MenuEntries<Self::Pick> {
+        let row = at.filter(|_| part == LIST).and_then(|at| self.row(at));
+        let mut menu = Menu { entries: MenuEntries::new(), of: row.and_then(Row::id) };
+        if let Some(row) = row {
+            self.entries_of(row, &mut menu);
+        }
+        if self.seen.is_stopped() {
+            menu.entries.add_separator();
+            menu.add(if self.seen.is_hex { "Show Numbers in Decimal" } else { "Show Numbers in Hexadecimal" }, "", "", Does::Hex);
+        }
+        menu.entries
+    }
+
+    fn picked(&mut self, (does, of): Self::Pick, ctx: &mut EventCtx) {
+        match does {
+            Does::CopyStack => return self.asks_for(DebugViewAction::CopyCallStack),
+            Does::Hex => return self.asks_for(DebugViewAction::ToggleHexLocals),
+            Does::AllOn => return self.asks_for(DebugViewAction::EnableAllBreakpoints),
+            Does::AllOff => return self.asks_for(DebugViewAction::DisableAllBreakpoints),
+            Does::RemoveStops => return self.asks_for(DebugViewAction::RemoveAllBreakpoints),
+            Does::RemoveWatches => return self.asks_for(DebugViewAction::ClearWatches),
+            _ => {}
+        }
+        let Some(row) = of.and_then(|id| self.row(self.lines.place_of(id)?)).cloned() else {
+            return;
+        };
+        match does {
+            Does::Edit => self.type_into(&row, StopField::Condition),
+            Does::Type(field) => self.type_into(&row, field),
+            Does::Copy => {
+                if let Some(said) = Self::said(&row) {
                     ctx.copy_text(said);
                 }
             }
-            ("watch", Some(Row::Variable { value, .. })) => self.asks(DebugViewAction::AddWatch(value.name.clone())),
-            ("changes", Some(Row::Variable { holder, value, .. })) => {
-                self.asks(DebugViewAction::StopAtChanges { reference: *holder, name: value.name.clone() });
-            }
-            ("why", Some(Row::Variable { value, .. })) => self.asks(DebugViewAction::AskWhy(value.name.clone())),
-            ("why", Some(Row::Change { name })) => self.asks(DebugViewAction::AskWhy(name.clone())),
-            ("pin", Some(Row::Variable { value, .. })) => self.asks(DebugViewAction::PinValue(value.name.clone())),
-            ("pin", Some(Row::Change { name })) => self.asks(DebugViewAction::PinValue(name.clone())),
-            ("switch", Some(Row::Stop { path, line, .. })) => {
-                self.asks(DebugViewAction::ToggleBreakpointEnabled { path: path.clone(), line: *line });
-            }
-            (field, Some(row)) if StopField::of(field).is_some() => {
-                self.type_into(row, StopField::of(field).unwrap_or(StopField::Condition));
-                ctx.focus();
-            }
-            _ => return false,
-        }
-        ctx.redraw();
-        true
-    }
-
-    fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
-        let list = self.places(ctx.bounds).list;
-        self.with_list(ctx, list, |list, child| list.tick(child, dt));
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let t = ctx.theme;
-        let places = self.places(ctx.bounds);
-        let mut room = Rect::new(
-            places.head.x + space::EDGE,
-            places.head.y,
-            (places.head.width - space::EDGE * 2.0).max(0.0),
-            places.head.height,
-        );
-        if let Some(position) = &self.seen.position {
-            let from = parts::word_at_end(ctx.canvas, &WORDS, room, position, text::SIDE, t.quiet());
-            room.width = (from - space::GAP - room.x).max(0.0);
-        }
-        let (says, ink) = match self.seen.says() {
-            Some((says, Tone::Neutral)) => (says, t.quiet()),
-            Some((says, tone)) => (says, t.ink_of(tone)),
-            None => ("Run and Debug", t.ink()),
-        };
-        parts::word(ctx.canvas, parts::bold(), room, says, text::NAME, ink);
-        for (area, line) in &places.fault {
-            parts::word(ctx.canvas, &WORDS, *area, line, text::NAME, t.ink());
-        }
-        let pointer = self.pointer.filter(|_| ctx.hovered);
-        for &(offer, area) in &places.offers {
-            let (face, variant) = offer.face();
-            let state = State::over(pointer.is_some_and(|point| area.contains(point)));
-            parts::button(ctx.canvas, &WORDS, t, area, face, variant, state);
-        }
-        self.list.paint(&mut Paint { canvas: &mut *ctx.canvas, font: &WORDS, bounds: places.list, ..*ctx });
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        let places = self.places(ctx.bounds);
-        let offer = |point: Vec2| places.offers.iter().find(|(_, area)| area.contains(point)).map(|(offer, _)| *offer);
-        match &event.event {
-            InputEvent::MouseMotion(point) => {
-                if self.pointer.and_then(offer) != offer(*point) {
-                    ctx.redraw();
-                }
-                self.pointer = Some(*point);
-            }
-            InputEvent::Pointer(pointer) if pointer.phase == Phase::Down && pointer.button == MouseButton::Left => {
-                if let Some(offer) = offer(pointer.position) {
-                    match offer.does() {
-                        Does::App(action) => self.app_actions.push(action),
-                        Does::Debug(action) => self.asks(action),
-                    }
-                    ctx.consume();
-                    ctx.redraw();
-                    return;
-                }
-            }
-            InputEvent::Key { .. } if ctx.focused && !self.list.is_editing() => {
-                if self.key(ctx, event) {
-                    ctx.consume();
-                    ctx.redraw();
-                    return;
-                }
-            }
+            Does::Watch => self.view_actions.extend(Self::traced(&row).map(DebugViewAction::AddWatch)),
+            Does::Why => self.view_actions.extend(Self::traced(&row).map(DebugViewAction::AskWhy)),
+            Does::Pin => self.view_actions.extend(Self::traced(&row).map(DebugViewAction::PinValue)),
+            Does::StopAtChanges => self.stop_at_changes(&row),
+            Does::Remove => self.remove(&row),
+            Does::Switch => self.switch(&row),
             _ => {}
-        }
-        if self.with_list(ctx, places.list, |list, child| list.event(child, event)) {
-            ctx.redraw();
         }
     }
 }

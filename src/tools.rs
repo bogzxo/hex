@@ -31,16 +31,19 @@ pub mod explain;
 pub mod hidl;
 pub mod hidl_ext;
 pub mod hidl_values;
+pub mod languages;
 pub mod launch;
 pub mod lifecycle;
 pub mod lsp;
 pub mod lsp_results;
 pub mod node;
 pub mod output;
+pub mod places;
 pub mod problems;
 pub mod checked;
 pub mod problems_panel;
 pub mod programs;
+pub mod python;
 pub mod ribbon;
 pub mod setup_flow;
 pub(crate) mod shell_help;
@@ -123,8 +126,7 @@ pub use problems::{
     code_after, code_of, dedupe as dedupe_problems, extra_problems, read_build_problems, said_live,
 };
 pub use task_picker::{
-    PickerGroup, RUN_COMMAND_PREFIX, TaskEntry, TaskPicker, TaskPickerPanel, is_watch,
-    task_for_run_command,
+    PickerGroup, RUN_COMMAND_PREFIX, TaskEntry, is_watch, task_for_run_command,
 };
 pub use tasks::{
     HexTask, TASKS_FILE, TaskGroup, TaskManager, TaskPlan, TaskRunState, TaskTerminal,
@@ -132,7 +134,7 @@ pub use tasks::{
 };
 pub use timeline::{MarkerKind, PlacedMarker, TimelineView};
 pub use debug_panel::{DebugPanel, DebugViewAction, Start, apply_debug_actions};
-pub use checked::Checked;
+pub use checked::{Checked, Help, Look};
 pub use problems_panel::{Problems, ProblemsPanel};
 
 /// Result returned by [`Tools::poll`] so the app host can route UI updates without tight coupling.
@@ -170,7 +172,7 @@ pub struct Tools {
     missing_said: HashSet<String>,
     missing_notices: Vec<MissingServerNotice>,
     /// The open files that no server has, and why.
-    unserved: HashMap<String, Checked>,
+    unserved: HashMap<String, checked::Unserved>,
     /// The documents whose server waits for what rustup says about it.
     asked: Vec<Asked>,
 }
@@ -1525,7 +1527,7 @@ impl Tools {
             "tools.document_symbols" | "code_server.document_symbols" => "lsp.document_symbols",
             "debug.back" | "debug.stepback" => "debug.step_back",
             "debug.rewind" | "debug.reverse" => "debug.reverse_continue",
-            "debug.fix" | "hidl.fix_and_resume" => "debug.fix_and_resume",
+            "debug.fix" => "debug.fix_and_resume",
             "tools.document_colors" | "code_server.document_colors" => "lsp.document_colors",
             "tools.document_links" | "code_server.document_links" => "lsp.document_links",
             other => other,
@@ -1946,6 +1948,9 @@ impl Tools {
                 session.dispose();
             }));
         }
+        for leaving in self.debug.take_leaving() {
+            endings.push(Box::new(move || drop(leaving.join())));
+        }
         for server in self.lsp.take_servers() {
             endings.push(Box::new(move || server.dispose()));
         }
@@ -2053,7 +2058,7 @@ fn debug_extra_commands() -> Vec<CommandDescriptor> {
             "Language",
             "",
         ),
-        cmd("lsp.set_up", "Set Up Language Server...", "Language", ""),
+        cmd("lsp.set_up", "Languages and Tools...", "Language", ""),
         cmd("lsp.inline_values", "Show Inline Values", "Language", ""),
         cmd("tasks.run_test_task", "Run Test Task", "Tasks", ""),
         cmd("tasks.run_watch_task", "Run Watch Task", "Tasks", ""),

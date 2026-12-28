@@ -25,22 +25,24 @@ use std::path::PathBuf;
 
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
+use horizon::ui::dialogs::DialogChoice;
 use horizon::ui::editor::CodeEditor;
-use horizon::ui::{Action, Ui, WidgetId};
+use horizon::ui::{Ui, WidgetId};
 use horizon_input::{InputState, MouseButton};
 use horizon_syntax::FoldKind;
+use horizon_ui::compare::ChangeStep;
 use horizon_ui::containers::{SplitAxis, Splitter};
 use horizon_text::{LetterCase, TextDocument, TextPosition};
 
+use super::ask::Question;
 use super::saving_words;
-use super::windows::SHEET_Z;
 use crate::bridge::{AppAction, CommandDescriptor};
-use crate::dock::{DockWorkbenchHost, SecondRow};
+use crate::dock::{DockWorkbenchHost, SecondRow, TabDone};
 use crate::editor::{
-    ChangeStep, DiffKind, DiffViewAction, Editor, EditorError, EditorTab, ExternalChangeKind, PendingClosePrompt, SaveOutcome,
-    SideBySideDiff, TabId, TabPlace,
+    DiffKind, DiffViewAction, Editor, EditorError, EditorTab, ExternalChangeKind, PendingClosePrompt, SaveOutcome, SideBySideDiff,
+    TabId, TabPlace, no_comparison,
 };
-use crate::theme::ComparisonMenu;
+use crate::menus::ComparisonMenu;
 
 /// Smallest width either split pane may be dragged to, and the smallest height when they are above each other.
 const MIN_PANE_W: f32 = 120.0;
@@ -145,9 +147,9 @@ pub(super) struct DocumentsState {
     /// The share of the room that the line was given last. Another one is where somebody dragged it.
     line_ratio: f32,
     applied: Option<AppliedLayout>,
-    /// Active in-compositor top-anchored confirmation sheet (`ShowSheet`).
-    sheet: Option<DocumentsSheet>,
-    /// What else another program changed, to be asked about when the sheet is gone.
+    /// What another program changed as well and somebody is asked about now.
+    asks_about: Option<Changed>,
+    /// What else there is to ask about after it.
     changed: VecDeque<Changed>,
 }
 
@@ -158,14 +160,6 @@ impl DocumentsState {
     }
 }
 
-/// Top-anchored in-compositor confirmation sheet (C# `ShowSheet`: `460px` card unfurling over
-/// `0.26s` beneath the titlebar with `UIScrim * 0.75` dim).
-struct DocumentsSheet {
-    widget: WidgetId,
-    previous_focus: Option<WidgetId>,
-    kind: SheetKind,
-}
-
 /// Something with unsaved changes whose file another program wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Changed {
@@ -174,222 +168,31 @@ pub(super) enum Changed {
     Scene(PathBuf),
 }
 
-#[derive(Debug, Clone)]
-enum SheetKind {
-    ChangedOutside {
-        changed: Changed,
-        name: String,
-    },
-    DirtyClose {
-        title: String,
-    },
-}
-
+/// What becomes of something that was changed here and by another program too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SheetOutcome {
-    Save,
-    DontSave,
+pub(super) enum ChangedAnswer {
+    KeepMine,
+    TakeTheirs,
     SaveAs,
-    Cancel,
+    /// Nothing yet. First somebody wants to see both.
+    Compare,
 }
 
-const SHEET_WIDTH: f32 = 460.0;
-const SHEET_HEIGHT: f32 = 168.0;
-const SHEET_UNFURL_SECS: f32 = 0.26;
+/// How many files a question names. It says how many more there are.
+const MOST_NAMED: usize = 8;
 
-struct DirtyCloseSheetWidget {
-    title: String,
-    body: String,
-    primary_label: String,
-    danger_label: String,
-    cancel_label: String,
-    /// What the button in the middle means.
-    middle: SheetOutcome,
-    progress: f32,
-    closing: bool,
-    outcome: Option<SheetOutcome>,
-    hover: Option<glam::Vec2>,
+/// How many lines differ. Nothing for texts that are so long that somebody would wait for it.
+fn lines_changed(before: &str, now: &str) -> Option<usize> {
+    const MOST: usize = 4_000_000;
+    if before.len() + now.len() > MOST {
+        return None;
+    }
+    let hunks = crate::vcs::diff::diff_lines(&crate::vcs::diff::split_diff_lines(before), &crate::vcs::diff::split_diff_lines(now));
+    Some(hunks.iter().map(|hunk| hunk.old_count.max(hunk.new_count)).sum())
 }
 
-impl DirtyCloseSheetWidget {
-    fn new(
-        title: impl Into<String>,
-        body: impl Into<String>,
-        primary_label: impl Into<String>,
-        danger_label: impl Into<String>,
-        cancel_label: impl Into<String>,
-    ) -> Self {
-        Self {
-            title: title.into(),
-            body: body.into(),
-            primary_label: primary_label.into(),
-            danger_label: danger_label.into(),
-            cancel_label: cancel_label.into(),
-            middle: SheetOutcome::Cancel,
-            progress: 0.0,
-            closing: false,
-            outcome: None,
-            hover: None,
-        }
-    }
-
-    fn card_rect(&self, bounds: horizon_core::Rect) -> horizon_core::Rect {
-        let t = self.progress.clamp(0.0, 1.0);
-        let inv = 1.0 - t;
-        let ease = 1.0 - inv * inv * inv;
-        let x = bounds.x + ((bounds.width - SHEET_WIDTH) * 0.5).max(16.0);
-        let w = SHEET_WIDTH.min((bounds.width - 32.0).max(240.0));
-        let start_y = bounds.y - SHEET_HEIGHT + 8.0;
-        let target_y = bounds.y + 36.0;
-        horizon_core::Rect::new(x, start_y + (target_y - start_y) * ease, w, SHEET_HEIGHT)
-    }
-
-    fn button_rects(
-        &self,
-        card: horizon_core::Rect,
-    ) -> (horizon_core::Rect, horizon_core::Rect, horizon_core::Rect) {
-        let bh = 30.0;
-        let by = card.bottom() - bh - 16.0;
-        // A letter of 12 pixels is hardly ever wider than 6.8.
-        let wide = |label: &str, least: f32| (label.chars().count() as f32 * 6.8 + 20.0).max(least);
-        let (save, cancel, danger) =
-            (wide(&self.primary_label, 88.0), wide(&self.cancel_label, 84.0), wide(&self.danger_label, 108.0));
-        let save = horizon_core::Rect::new(card.right() - 16.0 - save, by, save, bh);
-        let cancel = horizon_core::Rect::new(save.x - 8.0 - cancel, by, cancel, bh);
-        let danger = horizon_core::Rect::new(card.x + 16.0, by, danger, bh);
-        (danger, cancel, save)
-    }
-}
-
-impl horizon_ui::Widget for DirtyCloseSheetWidget {
-    fn measure(&self, _font: &horizon_graphics::Font, available: glam::Vec2) -> glam::Vec2 {
-        available
-    }
-
-    fn paint(&self, ctx: &mut horizon_ui::Paint<'_>) {
-        let b = ctx.bounds;
-        let t = ctx.theme;
-        let c = &mut *ctx.canvas;
-        let a = self.progress.clamp(0.0, 1.0);
-        // UIScrim * 0.75 backdrop dim.
-        c.fill_rect(b, horizon_core::Color::rgba(0.0, 0.0, 0.0, 0.55 * a));
-        let card = self.card_rect(b);
-        c.rounded_rect(
-            horizon_core::Rect::new(
-                card.x - 6.0,
-                card.y + 6.0,
-                card.width + 12.0,
-                card.height + 12.0,
-            ),
-            14.0,
-            horizon_core::Color::rgba(0.0, 0.0, 0.0, 0.42 * a),
-        );
-        c.rounded_rect(card, 10.0, t.surface.with_alpha(0.99 * a));
-        c.stroke_rect(
-            card,
-            10.0,
-            1.0,
-            t.border.with_alpha(t.border.a.max(0.2) * a),
-        );
-
-        c.text(
-            ctx.font,
-            &self.title,
-            glam::Vec2::new(card.x + 18.0, card.y + 18.0),
-            14.5,
-            t.text.with_alpha(a),
-        );
-        let mut by = card.y + 46.0;
-        for line in self.body.lines() {
-            c.text(
-                ctx.font,
-                line,
-                glam::Vec2::new(card.x + 18.0, by),
-                12.0,
-                t.muted.with_alpha(a),
-            );
-            by += ctx.font.line_height(12.0) + 2.0;
-        }
-        let draw_btn = |c: &mut horizon_graphics::Canvas,
-                        rect: horizon_core::Rect,
-                        label: &str,
-                        fill: horizon_core::Color,
-                        ink: horizon_core::Color| {
-            let hovered = self.hover.is_some_and(|p| rect.contains(p));
-            let f = if hovered {
-                fill.with_alpha((fill.a + 0.14).min(1.0) * a)
-            } else {
-                fill.with_alpha(fill.a * a)
-            };
-            c.rounded_rect(rect, 6.0, f);
-            let lw = ctx.font.measure(label, 12.0).x;
-            c.text(
-                ctx.font,
-                label,
-                glam::Vec2::new(
-                    rect.x + (rect.width - lw) * 0.5,
-                    rect.y + (rect.height - ctx.font.line_height(12.0)) * 0.5,
-                ),
-                12.0,
-                ink.with_alpha(a),
-            );
-        };
-
-        let (danger, cancel, save) = self.button_rects(card);
-        draw_btn(
-            c,
-            danger,
-            &self.danger_label,
-            t.danger,
-            horizon_core::Color::WHITE,
-        );
-        draw_btn(c, cancel, &self.cancel_label, t.elevated, t.text);
-        draw_btn(c, save, &self.primary_label, t.accent, t.on_accent);
-    }
-
-    fn event(&mut self, ctx: &mut horizon_ui::EventCtx, event: &horizon_input::Event) {
-        match &event.event {
-            horizon_input::InputEvent::Pointer(p) if p.phase == horizon_input::Phase::Move => {
-                self.hover = Some(p.position);
-                ctx.redraw();
-            }
-            horizon_input::InputEvent::Scroll(_) => ctx.consume(),
-            horizon_input::InputEvent::Pointer(p)
-                if p.button == horizon_input::MouseButton::Left
-                    && p.phase == horizon_input::Phase::Down =>
-            {
-                let position = p.position;
-                let card = self.card_rect(ctx.bounds);
-                let (danger, cancel, save) = self.button_rects(card);
-                if danger.contains(position) {
-                    self.outcome = Some(SheetOutcome::DontSave);
-                    self.closing = true;
-                } else if cancel.contains(position) {
-                    self.outcome = Some(self.middle);
-                    self.closing = true;
-                } else if !card.contains(position) {
-                    self.outcome = Some(SheetOutcome::Cancel);
-                    self.closing = true;
-                } else if save.contains(position) {
-                    self.outcome = Some(SheetOutcome::Save);
-                    self.closing = true;
-                }
-                ctx.consume();
-                ctx.redraw();
-            }
-            horizon_input::InputEvent::Key {
-                key: horizon_input::Key::Escape,
-                down: true,
-                ..
-            } => {
-                self.outcome = Some(SheetOutcome::Cancel);
-                self.closing = true;
-                ctx.consume();
-                ctx.redraw();
-            }
-            _ => {}
-        }
-    }
+fn counted_lines(count: usize) -> String {
+    if count == 1 { "1 line changed".to_owned() } else { format!("{count} lines changed") }
 }
 
 fn fill_both() -> Style {
@@ -399,12 +202,6 @@ fn fill_both() -> Style {
         fill: Fill::Both,
         ..Default::default()
     }
-}
-
-/// The place in an action of a dragged tab.
-fn point_of(text: &str) -> Option<Vec2> {
-    let (x, y) = text.split_once(':')?;
-    Some(vec2(x.parse().ok()?, y.parse().ok()?))
 }
 
 fn pane(at: Rect) -> Style {
@@ -443,11 +240,11 @@ impl super::HexApp {
         };
         let center = wb.ensure_center_ui();
 
-        let diff = center.add(SideBySideDiff::placeholder());
+        let diff = center.add(no_comparison());
         center.set_style(diff, fill_both());
         center.set_visible(diff, false);
 
-        let second_diff = center.add(SideBySideDiff::placeholder());
+        let second_diff = center.add(no_comparison());
         center.set_style(second_diff, pane(Rect::ZERO));
         center.set_visible(second_diff, false);
 
@@ -483,7 +280,25 @@ impl super::HexApp {
         let want_diffs = [front.filter(is_diff), beside.filter(is_diff)];
         let want_secondary = beside.filter(|id| !is_diff(id));
         self.documents_sync_mounts(want_diffs, want_secondary, self.editor.is_twin());
+        self.documents_name_the_texts();
         self.documents_layout();
+    }
+
+    /// Each editor is called like the file in it, for who hears it and doesn't see its tab.
+    fn documents_name_the_texts(&mut self) {
+        let state = &self.documents_state;
+        let shown = [(self.editor_slot, self.mounted_tab), (state.secondary_slot, state.mounted_secondary)];
+        let name_of = |tab: Option<TabId>| Some(self.editor.tab_by_id(tab?)?.1.name().to_owned());
+        let named = shown.map(|(slot, tab)| (slot, name_of(tab)));
+        let host = self.workbench_host.and_then(|id| self.ui.get_mut::<DockWorkbenchHost>(id));
+        let Some(center) = host.and_then(DockWorkbenchHost::center_ui_mut) else {
+            return;
+        };
+        for (slot, name) in named {
+            if let Some(slot) = slot {
+                center.set_access_name(slot, name.as_deref());
+            }
+        }
     }
 
     /// The tab that the group without the keyboard shows, unless it is the one of the other group too.
@@ -586,7 +401,7 @@ impl super::HexApp {
                 && !editor.swap_tab_diff(old, slot)
             {
                 // The tab went away while mounted: do not hand its diff to the next tab.
-                *slot = SideBySideDiff::placeholder();
+                *slot = no_comparison();
             }
         }
         for (slot, mounted, want) in diffs {
@@ -966,52 +781,53 @@ impl super::HexApp {
     }
 
     /// What was done with the tabs of a group.
-    pub(super) fn documents_route_tab_action(&mut self, group: usize, action: &Action) {
+    pub(super) fn documents_hear_tabs(&mut self, group: usize, done: TabDone) {
         let row = &self.documents_state.rows[group];
-        let at = |place: &str| row.get(place.parse::<usize>().ok()?).copied();
-        let raw = match action {
-            Action::Selected(place) => {
-                if let Some(tab) = row.get(*place).copied() {
+        let at = |place: usize| row.get(place).copied();
+        match done {
+            TabDone::Chosen(place) => {
+                if let Some(tab) = at(place) {
                     self.documents_show_in(group, tab);
                 }
-                return;
             }
-            Action::Custom(raw) => raw.as_str(),
-            _ => return,
-        };
-        if let Some(tab) = raw.strip_prefix("close:").and_then(at) {
-            self.documents_close_in(group, tab);
-        } else if let Some(tab) = raw.strip_prefix("hex.tab_keep:").and_then(at) {
-            self.keep_tab(Some(tab));
-        } else if let Some((from, to)) = raw.strip_prefix("tab-moved:").and_then(|places| places.split_once("->")) {
-            let place = |tab: Option<TabId>| self.editor.tab_by_id(tab?).map(|(place, _)| place);
-            let (moved, goes) = (at(from), at(to));
-            if let (Some(moved), Some(from), Some(to), Ok(row_to)) = (moved, place(moved), place(goes), to.parse()) {
-                self.move_tab(from, to);
-                // The row stays as the pointer left it until the button is up, and so does what is known of it.
-                let row = &mut self.documents_state.rows[group];
-                row.retain(|tab| *tab != moved);
-                row.insert(row.len().min(row_to), moved);
+            TabDone::Closed(place) => {
+                if let Some(tab) = at(place) {
+                    self.documents_close_in(group, tab);
+                }
             }
-            self.tabs_dirty = true;
-        } else if let Some(tab) = raw.strip_prefix("hex.tab_drag_start:").and_then(at) {
-            self.documents_state.dragged = Some(tab);
-        } else if let Some(point) = raw.strip_prefix("hex.tab_drag_move:").and_then(point_of) {
-            let mark = self.documents_state.dragged.and_then(|tab| self.documents_drop_place(group, tab, point));
-            self.documents_mark_drop(mark.map(|(_, mark)| mark));
-        } else if let Some(point) = raw.strip_prefix("hex.tab_drag_drop:").and_then(point_of) {
-            let dragged = self.documents_state.dragged.take();
-            let place = dragged.and_then(|tab| Some((tab, self.documents_drop_place(group, tab, point)?.0)));
-            self.documents_mark_drop(None);
-            if let Some((tab, place)) = place {
-                let before = self.documents_tab_at(point).filter(|(row, _)| place == TabPlace::Group(*row));
-                self.documents_move_to_group(tab, place, before.map(|(_, tab)| tab));
+            TabDone::Kept(place) => self.keep_tab(at(place)),
+            TabDone::Moved { from: row_from, to: row_to } => {
+                let place = |tab: Option<TabId>| self.editor.tab_by_id(tab?).map(|(place, _)| place);
+                let (moved, goes) = (at(row_from), at(row_to));
+                if let (Some(moved), Some(from), Some(to)) = (moved, place(moved), place(goes)) {
+                    self.move_tab(from, to);
+                    // The row stays as the pointer left it until the button is up, and so does what is known of it.
+                    let row = &mut self.documents_state.rows[group];
+                    row.retain(|tab| *tab != moved);
+                    row.insert(row.len().min(row_to), moved);
+                }
+                self.tabs_dirty = true;
             }
-            self.tabs_dirty = true;
-        } else if raw == "hex.tab_drag_cancel" {
-            self.documents_state.dragged = None;
-            self.documents_mark_drop(None);
-            self.tabs_dirty = true;
+            TabDone::Pulled(place) => self.documents_state.dragged = at(place),
+            TabDone::PulledTo(point) => {
+                let mark = self.documents_state.dragged.and_then(|tab| self.documents_drop_place(group, tab, point));
+                self.documents_mark_drop(mark.map(|(_, mark)| mark));
+            }
+            TabDone::Dropped(point) => {
+                let dragged = self.documents_state.dragged.take();
+                let place = dragged.and_then(|tab| Some((tab, self.documents_drop_place(group, tab, point)?.0)));
+                self.documents_mark_drop(None);
+                if let Some((tab, place)) = place {
+                    let before = self.documents_tab_at(point).filter(|(row, _)| place == TabPlace::Group(*row));
+                    self.documents_move_to_group(tab, place, before.map(|(_, tab)| tab));
+                }
+                self.tabs_dirty = true;
+            }
+            TabDone::PutBack => {
+                self.documents_state.dragged = None;
+                self.documents_mark_drop(None);
+                self.tabs_dirty = true;
+            }
         }
     }
 
@@ -1193,10 +1009,10 @@ impl super::HexApp {
     }
 
     fn documents_poll_diff_actions(&mut self) {
-        if self.documents_look_at_diff(false, SideBySideDiff::wants_something) != Some(true) {
+        if self.documents_look_at_diff(false, |diff| diff.wants_something()) != Some(true) {
             return;
         }
-        let actions = self.documents_with_shown_diff(SideBySideDiff::take_actions).unwrap_or_default();
+        let actions = self.documents_with_shown_diff(|diff| diff.take_actions()).unwrap_or_default();
         for action in actions {
             match action {
                 DiffViewAction::Look(look) => {
@@ -1235,7 +1051,7 @@ impl super::HexApp {
             diff.right_click(bounds, at)?;
             let code = diff.focused_editor();
             Some(ComparisonMenu {
-                actions: diff.change_actions().collect(),
+                actions: diff.buttons().into_iter().map(|(action, _)| action).collect(),
                 on_change: diff.change_at_caret().is_some(),
                 has_selection: code.document().has_selection(),
                 can_type: !code.read_only,
@@ -1534,6 +1350,7 @@ impl super::HexApp {
             command("diff.toggle_whitespace", "Git: Toggle Ignore Whitespace in Diffs", "Source Control", ""),
             command("diff.toggle_unchanged", "Git: Toggle Collapse Unchanged Lines in Diffs", "Source Control", ""),
             command("diff.open_file", "Git: Open File from Diff", "Source Control", ""),
+            command("diff.other_side", "Compare: Go to the Other Side", "Go", "Alt+F6"),
             command("diff.next_change", "Go: Next Change", "Go", "Alt+F5"),
             command(
                 "diff.prev_change",
@@ -1783,9 +1600,9 @@ impl super::HexApp {
             "diff.compare_with" => self.compare_active_with(),
             "file.save_without_formatting" => self.save_without_formatting(),
             "diff.toggle_mode" => {
-                let mode = self.with_editor(|ed| ed.toggle_active_diff_mode());
+                let is_diff = self.with_editor(|ed| ed.toggle_active_diff_mode());
                 self.mount_active_editor();
-                if mode.is_none() {
+                if !is_diff {
                     self.set_status("The active tab is not a diff.", true);
                 }
             }
@@ -1796,6 +1613,11 @@ impl super::HexApp {
                 self.dawn_switch("Collapsing unchanged lines in diffs", |settings| &mut settings.diff_hide_unchanged);
             }
             "diff.open_file" => self.documents_open_compared_file(),
+            "diff.other_side" => {
+                if self.documents_with_shown_diff(|diff| diff.focus_other_side()).is_none() {
+                    self.set_status("The active tab is not a diff.", true);
+                }
+            }
             "diff.next_change" | "diff.prev_change" => {
                 let next = cmd == "diff.next_change";
                 let step = self.with_editor(|ed| ed.step_diff_change(next));
@@ -1965,7 +1787,7 @@ impl super::HexApp {
         let before = self.editor.open_paths();
         let prompt = self.with_editor(|ed| which(ed, true));
         if let Some(prompt) = prompt {
-            self.resolve_dirty_prompt(prompt);
+            self.resolve_dirty_prompt(prompt, move |app| app.documents_close_many(which));
         }
         let after = self.editor.open_paths();
         for path in before.iter().filter(|p| !after.contains(p)) {
@@ -2146,40 +1968,52 @@ impl super::HexApp {
     }
 
     // ------------------------------------------------------------------
-    // In-compositor top-anchored confirmation sheet (`ShowSheet`)
+    // Questions about files
     // ------------------------------------------------------------------
+
+    /// Whether the files of `prompt` are saved before they close, with how much is changed in each.
+    pub(super) fn documents_ask_to_save(&mut self, prompt: &PendingClosePrompt) -> Question {
+        let changes: Vec<(String, String)> = prompt.tab_ids.iter().zip(&prompt.names).map(|(id, name)| {
+            let changed = self.with_editor(|ed| {
+                let (_, tab) = ed.tab_by_id(*id)?;
+                match tab.path() {
+                    Some(_) => lines_changed(tab.saved_text(), &tab.document().text()).filter(|count| *count > 0).map(counted_lines),
+                    // The tab of a notebook has none either, but it is no new file.
+                    None if tab.saved_text().is_empty() => Some("in no file yet".to_owned()),
+                    None => None,
+                }
+            });
+            (name.clone(), changed.unwrap_or_default())
+        }).collect();
+        let leaves = if self.session_state.shutting_down { "Hex closes" } else if changes.len() == 1 { "it closes" } else { "they close" };
+        let key = format!("save {:?}", prompt.tab_ids);
+        if let [(name, changed)] = changes.as_slice() {
+            return Question::save(key, format!("Save {name} before {leaves}?"), changed.clone(), "Save");
+        }
+        let mut lines: Vec<String> = changes.iter().take(MOST_NAMED).map(|(name, changed)| match changed.as_str() {
+            "" => name.clone(),
+            changed => format!("{name}, {changed}"),
+        }).collect();
+        if changes.len() > MOST_NAMED {
+            lines.push(format!("and {} more", changes.len() - MOST_NAMED));
+        }
+        let save = if changes.len() == 2 { "Save Both" } else { "Save All" };
+        Question::save(key, format!("Save {} files before {leaves}?", changes.len()), lines.join("\n"), save)
+    }
 
     /// Asks which text of a file counts that another program wrote while it has unsaved changes here. Until somebody
     /// answers nothing is written and nothing thrown away.
     pub(super) fn documents_ask_changed(&mut self, changed: Changed) {
-        let asked = self.documents_state.sheet.as_ref().is_some_and(
-            |sheet| matches!(&sheet.kind, SheetKind::ChangedOutside { changed: asked, .. } if *asked == changed),
-        );
-        if !asked && !self.documents_state.changed.contains(&changed) {
+        let is_asked = self.documents_state.asks_about.as_ref() == Some(&changed);
+        if !is_asked && !self.documents_state.changed.contains(&changed) {
             self.documents_state.changed.push_back(changed);
         }
         self.documents_next_changed();
     }
 
-    /// What the sheet asks, if one is open.
-    #[cfg(test)]
-    pub(super) fn documents_question(&self) -> Option<String> {
-        let sheet = self.documents_state.sheet.as_ref()?;
-        self.ui.get::<DirtyCloseSheetWidget>(sheet.widget).map(|sheet| sheet.body.clone())
-    }
-
-    /// Presses a button of the sheet.
-    #[cfg(test)]
-    pub(super) fn documents_answer(&mut self, outcome: SheetOutcome) {
-        let Some(widget) = self.documents_state.sheet.as_ref().map(|sheet| sheet.widget) else { return };
-        if let Some(sheet) = self.ui.get_mut::<DirtyCloseSheetWidget>(widget) {
-            (sheet.outcome, sheet.closing) = (Some(outcome), true);
-        }
-    }
-
-    /// Shows the next question if no sheet is open.
+    /// Asks about the next one once the last one is answered.
     fn documents_next_changed(&mut self) {
-        if self.documents_state.sheet.is_some() || self.documents_state.changed.is_empty() {
+        if self.documents_state.asks_about.is_some() || self.documents_state.changed.is_empty() {
             return;
         }
         // Whether a tab has unsaved text is read from its editor, which has to be back in it.
@@ -2200,77 +2034,77 @@ impl super::HexApp {
     }
 
     fn documents_show_changed(&mut self, changed: Changed, name: String) {
-        if matches!(changed, Changed::Scene(_)) {
-            self.engine_asks_beside_the_code();
-        }
+        let key = format!("changed {changed:?}");
         let gone = matches!(&changed, Changed::Scene(path) if !path.exists());
         let path = match &changed {
             Changed::Tab(id) => self.editor.tab_by_id(*id).and_then(|(_, tab)| tab.path().map(std::path::Path::to_path_buf)),
             Changed::Scene(path) => Some(path.clone()),
         };
-        let who = path.and_then(|path| self.agentic_who_changes(&path)).unwrap_or_else(|| "Another program".to_owned());
-        let mut sheet = if gone {
-            DirtyCloseSheetWidget::new(
-                "File Deleted",
-                format!("{name} was deleted,\nand it has unsaved changes here. Nothing is written yet."),
-                "Save Again",
-                "Not Now",
-                "Save As...",
-            )
+        let who = path.and_then(|path| self.agentic_who_changes(&path));
+        let (question, meant) = if gone {
+            let text = "It has changes here that aren't saved. Nothing is written yet.";
+            let answers = ["Save Again", "Save As...", "Not Now"].map(DialogChoice::new).to_vec();
+            (Question::of(key, format!("{name} was deleted"), text, answers), vec![ChangedAnswer::KeepMine, ChangedAnswer::SaveAs])
         } else {
-            DirtyCloseSheetWidget::new(
-                "File Changed on Disk",
-                format!(
-                    "{who} changed {name},\nand it has unsaved changes here. Nothing is written yet.\n\
-                     Ctrl+Z brings your changes back if you take the other."
-                ),
-                "Keep My Version",
-                "Reload from Disk",
-                "Save As...",
-            )
+            let mut text = self.documents_say_changes(&changed);
+            text += "Ctrl+Z brings your text back if you take the file. If you keep yours, the file is written over.";
+            // Each of them changes something, so none is the one that Escape means.
+            let mut answers = vec![(DialogChoice::new("Take the File").risky(true), ChangedAnswer::TakeTheirs)];
+            if matches!(changed, Changed::Tab(_)) {
+                answers.push((DialogChoice::new("Compare").aside(), ChangedAnswer::Compare));
+            }
+            answers.push((DialogChoice::new("Save As...").aside(), ChangedAnswer::SaveAs));
+            answers.push((DialogChoice::new("Keep Mine"), ChangedAnswer::KeepMine));
+            let (answers, meant) = answers.into_iter().unzip();
+            let title = who.map_or_else(|| format!("{name} changed outside of Hex"), |who| format!("{who} changed {name}"));
+            (Question::of(key, title, text, answers).that_can_be_left(), meant)
         };
-        sheet.middle = SheetOutcome::SaveAs;
-        let previous_focus = self.ui.focused();
-        let widget = self.ui.add(sheet);
-        self.ui.set_z(widget, SHEET_Z);
-        self.ui.set_modal(widget, true);
-        self.ui.set_style(
-            widget,
-            Style {
-                anchor: Origin::TopLeft,
-                pivot: Some(Origin::TopLeft),
-                fill: Fill::Both,
-                ..Style::default()
-            },
-        );
-        self.ui.set_keyboard_focus(Some(widget));
-        self.documents_state.sheet = Some(DocumentsSheet {
-            widget,
-            previous_focus,
-            kind: SheetKind::ChangedOutside { changed, name },
+        self.documents_state.asks_about = Some(changed.clone());
+        self.ask(question, move |app, answer| {
+            app.documents_state.asks_about = None;
+            let answer = answer.and_then(|at| meant.get(at).copied());
+            app.documents_answer_changed(changed, name, answer);
+            app.documents_next_changed();
         });
-        self.ui.request_redraw();
+    }
+
+    /// How much is changed on both sides, if that is known.
+    fn documents_say_changes(&mut self, changed: &Changed) -> String {
+        let Changed::Tab(id) = changed else { return String::new() };
+        let counts = self.with_editor(|ed| {
+            let (_, tab) = ed.tab_by_id(*id)?;
+            let on_disk = std::fs::read_to_string(tab.path()?).ok()?;
+            Some((lines_changed(tab.saved_text(), &tab.document().text())?, lines_changed(tab.saved_text(), &on_disk)?))
+        });
+        match counts {
+            Some((mine, theirs)) if mine > 0 && theirs > 0 => {
+                format!("Your text has {}, the file on the disk {theirs}. ", counted_lines(mine).replace(" changed", "").replacen("line", "changed line", 1))
+            }
+            _ => String::new(),
+        }
     }
 
     /// Does what was answered to [`Self::documents_ask_changed`].
-    fn documents_answer_changed(&mut self, changed: Changed, name: String, outcome: SheetOutcome) {
-        // Of a file that was deleted there is no other text to take.
-        let gone = matches!(&changed, Changed::Scene(path) if !path.exists());
-        if outcome == SheetOutcome::Cancel || gone && outcome == SheetOutcome::DontSave {
+    fn documents_answer_changed(&mut self, changed: Changed, name: String, answer: Option<ChangedAnswer>) {
+        let Some(answer) = answer else {
             self.set_status(format!("{name} is not saved. Saving it asks again."), true);
             return;
-        }
+        };
         let id = match changed {
             Changed::Tab(id) => id,
-            Changed::Scene(path) => return self.engine_answer_changed(&path, outcome),
+            Changed::Scene(path) => return self.engine_answer_changed(&path, answer),
         };
         let Some(index) = self.editor.tab_by_id(id).map(|(index, _)| index) else { return };
-        match outcome {
-            SheetOutcome::SaveAs => {
+        match answer {
+            ChangedAnswer::SaveAs => {
                 self.select_tab(index);
                 self.save_active(true);
             }
-            SheetOutcome::Save => match self.with_editor(|ed| ed.save_tab_force(index)) {
+            ChangedAnswer::Compare => {
+                self.select_tab(index);
+                return self.documents_compare_with_saved();
+            }
+            ChangedAnswer::KeepMine => match self.with_editor(|ed| ed.save_tab_force(index)) {
                 Ok(SaveOutcome::Saved(path)) => {
                     self.after_path_saved(&path);
                     self.set_status(format!("Saved {}", path.display()), false);
@@ -2278,7 +2112,7 @@ impl super::HexApp {
                 Ok(_) => {}
                 Err(err) => self.set_status(format!("Save failed: {err}"), true),
             },
-            _ => match self.with_editor(|ed| ed.accept_external_change(index)) {
+            ChangedAnswer::TakeTheirs => match self.with_editor(|ed| ed.accept_external_change(index)) {
                 Ok(()) => {
                     let tab = self.editor.tab(index);
                     if let Some(path) = tab.and_then(|tab| tab.path().map(std::path::Path::to_path_buf)) {
@@ -2296,96 +2130,6 @@ impl super::HexApp {
         self.tabs_dirty = true;
     }
 
-    /// Shows the in-compositor dirty-close sheet (`Don't Save` / `Cancel` / `Save`).
-    #[allow(dead_code)] // ready for `resolve_dirty_prompt` hook in `app.rs`
-    pub(super) fn documents_show_dirty_sheet(
-        &mut self,
-        title: impl Into<String>,
-        body: impl Into<String>,
-    ) {
-        if self.documents_state.sheet.is_some() {
-            return;
-        }
-        let title = title.into();
-        let sheet = DirtyCloseSheetWidget::new(title.clone(), body, "Save", "Don't Save", "Cancel");
-        let previous_focus = self.ui.focused();
-        let widget = self.ui.add(sheet);
-        self.ui.set_z(widget, SHEET_Z);
-        self.ui.set_modal(widget, true);
-        self.ui.set_style(
-            widget,
-            Style {
-                anchor: Origin::TopLeft,
-                pivot: Some(Origin::TopLeft),
-                fill: Fill::Both,
-                ..Style::default()
-            },
-        );
-        self.ui.set_keyboard_focus(Some(widget));
-        self.documents_state.sheet = Some(DocumentsSheet {
-            widget,
-            previous_focus,
-            kind: SheetKind::DirtyClose { title },
-        });
-        self.ui.request_redraw();
-    }
-
-    /// Per-frame animation and completion handler for the in-compositor confirmation sheet.
-    pub(super) fn documents_tick_sheet(&mut self, dt: f32) {
-        let Some((widget, closing)) = self.documents_state.sheet.as_ref().map(|s| {
-            let closing = self
-                .ui
-                .get::<DirtyCloseSheetWidget>(s.widget)
-                .is_some_and(|w| w.closing);
-            (s.widget, closing)
-        }) else {
-            return;
-        };
-        let step = (dt.max(0.0) / SHEET_UNFURL_SECS).clamp(0.0, 1.0);
-        let mut done = false;
-        let mut outcome = None;
-        if let Some(sheet) = self.ui.get_mut::<DirtyCloseSheetWidget>(widget) {
-            let before = sheet.progress;
-            if closing {
-                sheet.progress = (sheet.progress - step).max(0.0);
-                if sheet.progress <= 0.001 {
-                    done = true;
-                    outcome = sheet.outcome;
-                }
-            } else {
-                sheet.progress = (sheet.progress + step).min(1.0);
-            }
-            // Open and still, the sheet needs no frames
-            if done || sheet.progress != before {
-                self.ui.request_redraw();
-            }
-        }
-        if !done {
-            return;
-        }
-        let Some(sheet) = self.documents_state.sheet.take() else {
-            return;
-        };
-        self.ui.remove(sheet.widget);
-        self.ui.set_keyboard_focus(sheet.previous_focus);
-        match (sheet.kind, outcome.unwrap_or(SheetOutcome::Cancel)) {
-            (SheetKind::ChangedOutside { changed, name }, outcome) => {
-                self.documents_answer_changed(changed, name, outcome);
-                self.documents_next_changed();
-            }
-            (SheetKind::DirtyClose { title }, SheetOutcome::Save) => {
-                self.set_status(format!("Saving {title}..."), false);
-                self.queue
-                    .push(crate::bridge::AppAction::RunCommand("file.save".to_owned()));
-            }
-            (SheetKind::DirtyClose { title }, SheetOutcome::DontSave) => {
-                self.set_status(format!("Closed {title} without saving."), false);
-            }
-            (SheetKind::DirtyClose { .. }, _) => {
-                self.focus_editor_slot();
-            }
-        }
-    }
 }
 
 #[cfg(test)]

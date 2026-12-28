@@ -70,13 +70,13 @@ use std::path::{Path, PathBuf};
 
 use glam::Vec2;
 use horizon::prelude::*;
-use horizon::ui::commands::{MenuItemModel, MenuModel};
 use horizon::ui::editor::{CodeEditor, SymbolMark};
 use horizon::ui::editor_services::{
     CompletionItem as EditorCompletion, HoverInfo, SemanticToken, SemanticTokenKind,
     SignatureHelp as EditorSignature, TextRange, lsp_position_to_text_position,
     lsp_range_to_text_range,
 };
+use horizon::ui::menus::MenuEntries;
 use horizon::ui::{Action, WidgetId};
 use horizon_syntax::{Unusual, UnusualCharacter};
 use horizon_text::TextPosition;
@@ -86,8 +86,8 @@ use horizon_tooling::{
 };
 
 use super::commands::shortcut_for_command_id;
-use super::hover_card::CardFix;
-use super::rename::RenamePrompt;
+use super::hover_card::{CardFix, CardPlaces};
+use super::rename::{DISMISS, RenamePrompt};
 use super::tools::data_tip::TipState;
 use super::tools::sessions::character_of;
 use super::tools::{CodeActionsSession, CompletionSession, HoverSession, RequestMark};
@@ -189,6 +189,7 @@ pub(super) struct IntelligenceState {
     /// The problem the button on the hover that is up would fix.
     pub(super) hover_fix: Option<DiagnosticItem>,
     pub(super) card_fix: CardFix,
+    pub(super) card_places: CardPlaces,
     /// The marked characters that the hover's button replaces, before it would fix a problem.
     hover_unusual: Option<TextRange>,
     signature_due: Option<Due>,
@@ -1045,21 +1046,21 @@ impl super::HexApp {
                 let left = window.x + window.width * 0.3;
                 Rect::new(left, window.y + window.height * 0.2, 1.0, 1.0)
             });
-        let mut prompt = self.rename_open(original, name_at);
+        let prompt = self.rename_open(original, name_at);
         let mark = &session.mark;
         let (line, character) = (mark.lsp.line, mark.lsp.character);
         let asked = self
             .tools
             .request_references(&mark.path, line, character, true);
         if asked.is_none() {
-            self.rename_take_places(&mut prompt, &[], encoding, &snap.path);
+            self.rename_take_places(&prompt, &[], encoding, &snap.path);
         }
         self.intelligence_state.rename_places = asked;
         self.intelligence_state.prompt = Some(prompt);
     }
 
     fn intelligence_take_places(&mut self, done: &LspCompleted) {
-        let Some(mut prompt) = self.intelligence_state.prompt.take() else {
+        let Some(prompt) = self.intelligence_state.prompt.take() else {
             return;
         };
         let places = match &done.answer {
@@ -1068,19 +1069,19 @@ impl super::HexApp {
         };
         if let Some(from) = self.editor.active_path().map(Path::to_path_buf) {
             let encoding = self.tools.lsp.position_encoding_of(&from);
-            self.rename_take_places(&mut prompt, places, encoding, &from);
+            self.rename_take_places(&prompt, places, encoding, &from);
         }
         self.intelligence_state.prompt = Some(prompt);
     }
 
-    /// Keeps the card at the name and the keyboard in its text box.
+    /// Keeps the card at the name, with the keyboard.
     fn intelligence_place_prompt(&mut self) {
         let Some(prompt) = self.intelligence_state.prompt.take() else {
             return;
         };
         self.rename_place(&prompt);
-        if self.ui.focused() != Some(prompt.input) {
-            self.ui.set_keyboard_focus(Some(prompt.input));
+        if self.ui.focused() != Some(prompt.card) {
+            self.ui.set_keyboard_focus(Some(prompt.card));
         }
         self.intelligence_state.prompt = Some(prompt);
     }
@@ -1091,7 +1092,6 @@ impl super::HexApp {
         self.intelligence_state.rename_places = None;
         self.ui.remove(prompt.card);
         self.intelligence_state.closed.push(prompt.card);
-        self.intelligence_state.closed.push(prompt.input);
         if restore_focus {
             self.intelligence_restore_focus(prompt.previous_focus);
         }
@@ -1213,27 +1213,23 @@ impl super::HexApp {
             let action = &session.actions[index];
             (group(action), !action.preferred)
         });
-        let mut menu = MenuModel::new("Quick Fix");
-        let mut picks = HashMap::new();
+        let mut menu = MenuEntries::new();
         let mut before = None;
         for index in order {
             let action = &session.actions[index];
             let group = group(action);
             if before.replace(group).is_some_and(|last| last != group) {
-                menu.items.push(MenuItemModel::separator());
+                menu.add_separator();
             }
-            let id = index as u64 + 1;
-            let mut item = MenuItemModel::action(id, action_title(&action.title));
+            let row = menu.add(action_title(&action.title), AppAction::RunCommand(format!("{RUN_ACTION}{index}")));
             let files = action.edit.edits.len();
             if files > 1 {
-                item.shortcut = format!("{files} files");
+                row.end = format!("{files} files");
             }
-            menu.items.push(item);
-            picks.insert(id, AppAction::RunCommand(format!("{RUN_ACTION}{index}")));
         }
         self.intelligence_state.offered = Some(session);
         self.nav_close_picker();
-        self.shell_open_menu_at_caret(menu, picks);
+        self.shell_open_menu_at_caret(menu);
     }
 
     /// Carries out the action `index` of those offered last.
@@ -1600,6 +1596,8 @@ impl super::HexApp {
             self.intelligence_take_symbol(done, tab, version);
         } else if st.card_fix.waits_for(id) {
             self.card_take_fixes(done);
+        } else if st.card_places.waits_for(id) {
+            self.card_take_places(done);
         } else if st.dwell.pending == Some(id) {
             self.intelligence_state.dwell.pending = None;
             if let Answer::Hover(Some(text)) = &done.answer
@@ -1804,32 +1802,12 @@ impl super::HexApp {
         if self.intelligence_state.closed.contains(&widget) {
             return true;
         }
-        let Some((card, input)) = self
-            .intelligence_state
-            .prompt
-            .as_ref()
-            .map(|p| (p.card, p.input))
-        else {
-            return false;
-        };
-        if widget != card && widget != input {
+        if self.intelligence_state.prompt.as_ref().is_none_or(|prompt| prompt.card != widget) {
             return false;
         }
         match action {
-            Action::Submitted(text) if widget == input => self.intelligence_submit_rename(text),
-            Action::Changed if widget == input => {
-                if let Some(prompt) = self.intelligence_state.prompt.take() {
-                    self.rename_show_name(&prompt);
-                    self.intelligence_state.prompt = Some(prompt);
-                }
-            }
-            Action::Custom(name) if name == "dismiss" => self.intelligence_cancel_rename(),
-            Action::Custom(name) if name == "up" || name == "down" => {
-                if let Some(prompt) = self.intelligence_state.prompt.take() {
-                    self.rename_scroll(&prompt, name == "down");
-                    self.intelligence_state.prompt = Some(prompt);
-                }
-            }
+            Action::Submitted(text) => self.intelligence_submit_rename(text),
+            Action::Custom(name) if name == DISMISS => self.intelligence_cancel_rename(),
             _ => {}
         }
         true
@@ -3044,7 +3022,7 @@ fn typed_char(line: &str, before: TextPosition, now: TextPosition) -> Option<cha
 }
 
 /// The length of a line in the units the server counts columns in.
-fn lsp_len(line: &str, encoding: PositionEncodingKind) -> u32 {
+pub(super) fn lsp_len(line: &str, encoding: PositionEncodingKind) -> u32 {
     match encoding {
         PositionEncodingKind::Utf8 => line.len() as u32,
         PositionEncodingKind::Utf16 => line.encode_utf16().count() as u32,

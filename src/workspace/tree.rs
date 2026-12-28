@@ -81,7 +81,6 @@ pub struct TreeRow {
     pub depth: usize,
     pub kind: NodeKind,
     pub is_expanded: bool,
-    pub is_selected: bool,
     pub is_root: bool,
     pub is_cut: bool,
     pub is_leftover: bool,
@@ -249,7 +248,6 @@ pub(crate) struct TreeBuildContext<'a> {
     pub view_mode: ExplorerViewMode,
     pub expanded_paths: &'a BTreeMap<String, PathBuf>,
     pub expanded_virtual: &'a BTreeSet<String>,
-    pub selected: &'a BTreeSet<String>,
     pub file_tags: &'a BTreeMap<String, (PathBuf, FinderTags)>,
     pub entries: Visibility<'a>,
     pub compact_folders: bool,
@@ -289,7 +287,6 @@ fn build_folder_rows(ctx: &TreeBuildContext<'_>, filter_lower: &str, out: &mut V
         let key = path_key(root);
         let is_expanded = !filter_lower.is_empty() || ctx.expanded_paths.contains_key(&key);
         let tags = tags_for(ctx, &key);
-        let is_selected = ctx.selected.contains(&key);
         let label = folder_name(root);
 
         let mut children = Vec::new();
@@ -309,7 +306,6 @@ fn build_folder_rows(ctx: &TreeBuildContext<'_>, filter_lower: &str, out: &mut V
             depth: 0,
             kind: NodeKind::WorkspaceRoot,
             is_expanded,
-            is_selected,
             is_root: true,
             is_cut: false,
             is_leftover: false,
@@ -381,7 +377,6 @@ fn collect_dir_children(
             depth,
             kind: NodeKind::Directory,
             is_expanded: expanded && has_children,
-            is_selected: ctx.selected.contains(&key),
             is_root: false,
             is_cut: (ctx.is_cut)(&target_dir),
             is_leftover: false,
@@ -411,7 +406,6 @@ fn collect_dir_children(
             depth,
             kind: NodeKind::File,
             is_expanded: expanded,
-            is_selected: ctx.selected.contains(&parent_key),
             is_root: false,
             is_cut: (ctx.is_cut)(&group.parent),
             is_leftover: is_leftover(&group.parent),
@@ -431,7 +425,6 @@ fn collect_dir_children(
                     depth: depth + 1,
                     kind: NodeKind::NestedFile,
                     is_expanded: false,
-                    is_selected: ctx.selected.contains(&child_key),
                     is_root: false,
                     is_cut: (ctx.is_cut)(&child),
                     is_leftover: is_leftover(&child),
@@ -544,7 +537,6 @@ fn build_solution_rows(
         depth: 0,
         kind: NodeKind::SolutionRoot,
         is_expanded: expanded,
-        is_selected: ctx.selected.contains(&root_key),
         is_root: true,
         is_cut: false,
         is_leftover: false,
@@ -589,7 +581,6 @@ fn collect_solution_folder_rows(
             depth,
             kind: NodeKind::SolutionFolder,
             is_expanded: expanded && has_children,
-            is_selected: ctx.selected.contains(&key),
             is_root: false,
             is_cut: false,
             is_leftover: false,
@@ -618,7 +609,6 @@ fn collect_solution_folder_rows(
             depth,
             kind: NodeKind::SolutionItem,
             is_expanded: false,
-            is_selected: ctx.selected.contains(&key),
             is_root: false,
             is_cut: (ctx.is_cut)(file),
             is_leftover: is_leftover(file),
@@ -675,7 +665,6 @@ fn collect_solution_project_rows(
                                 depth: depth + 3,
                                 kind: NodeKind::ProjectReference,
                                 is_expanded: false,
-                                is_selected: ctx.selected.contains(&rk),
                                 is_root: false,
                                 is_cut: false,
                                 is_leftover: false,
@@ -694,7 +683,6 @@ fn collect_solution_project_rows(
                             depth: depth + 2,
                             kind: NodeKind::ProjectReferencesGroup,
                             is_expanded: refs_expanded,
-                            is_selected: ctx.selected.contains(&refs_key),
                             is_root: false,
                             is_cut: false,
                             is_leftover: false,
@@ -727,7 +715,6 @@ fn collect_solution_project_rows(
                                 depth: depth + 3,
                                 kind: NodeKind::PackageReference,
                                 is_expanded: false,
-                                is_selected: ctx.selected.contains(&pk),
                                 is_root: false,
                                 is_cut: false,
                                 is_leftover: false,
@@ -746,7 +733,6 @@ fn collect_solution_project_rows(
                             depth: depth + 2,
                             kind: NodeKind::ProjectPackagesGroup,
                             is_expanded: pkgs_expanded,
-                            is_selected: ctx.selected.contains(&pkgs_key),
                             is_root: false,
                             is_cut: false,
                             is_leftover: false,
@@ -768,7 +754,6 @@ fn collect_solution_project_rows(
                     depth: depth + 1,
                     kind: NodeKind::ProjectDependencies,
                     is_expanded: deps_expanded,
-                    is_selected: ctx.selected.contains(&deps_key),
                     is_root: false,
                     is_cut: false,
                     is_leftover: false,
@@ -810,7 +795,6 @@ fn collect_solution_project_rows(
         depth,
         kind: NodeKind::SolutionProject,
         is_expanded: expanded,
-        is_selected: ctx.selected.contains(&key),
         is_root: false,
         is_cut: (ctx.is_cut)(&project.path),
         is_leftover: false,
@@ -854,7 +838,6 @@ mod tests {
         let roots = vec![root.clone()];
         let expanded = BTreeMap::new();
         let expanded_v = BTreeSet::new();
-        let selected = BTreeSet::new();
         let tags = BTreeMap::new();
         let ctx = TreeBuildContext {
             folders: &roots,
@@ -862,7 +845,6 @@ mod tests {
             view_mode: ExplorerViewMode::Folders,
             expanded_paths: &expanded,
             expanded_virtual: &expanded_v,
-            selected: &selected,
             file_tags: &tags,
             entries: Visibility {
                 filter: &filter,

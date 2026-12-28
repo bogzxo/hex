@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use horizon::GameEngine;
 use horizon::secondary::SecondaryWindowRequest;
 use horizon_input::Key;
+use horizon_ui::accessibility::Role;
 use horizon_ui::commands::KeyStroke;
+use horizon_ui::menus::MenuBar;
 
 use super::args::LaunchOptions;
 use super::engine_mode::window::{CodeWindow, workspace, workspace_mut};
@@ -209,6 +211,80 @@ fn a_key_belongs_to_the_window_it_is_pressed_in() {
     press(both.engine(), OUT);
     both.frames(3);
     assert!(both.engine.is_none() && both.app().engine_active(), "Ctrl+F11 in the window with the Engine");
+    both.end();
+}
+
+/// Where a button of the title bar is, as a screen reader finds it.
+fn button(both: &mut Both, name: &str) -> (f32, f32) {
+    let app = both.app();
+    let tree = app.engine_state.out.as_ref().expect("the window with the Engine").ui.access_tree();
+    let found = tree.iter().find_map(|node| node.find(Role::Button, name)).unwrap_or_else(|| panic!("no button {name}"));
+    (found.bounds.center().x, found.bounds.center().y)
+}
+
+#[test]
+fn the_title_bar_of_the_engine_searches_and_leads_back() {
+    let mut both = Both::new("title-bar");
+    both.run("engine.pop_out");
+    let (x, y) = button(&mut both, "Search project");
+    let bar = both.app().engine_state.out.as_ref().expect("the window").ui.access_tree();
+    let keys = bar.iter().find_map(|node| node.find(Role::Button, "Search project")).map(|search| search.keys.clone());
+    assert_eq!(keys, Some(crate::settings::keys_shown("Ctrl+P")));
+    both.engine().click(x, y);
+    both.frames(2);
+    assert!(both.app().engine_state.out.as_ref().is_some_and(|out| out.has_picker), "the search opens where it was asked for");
+    press(both.engine(), KeyStroke::new(Key::Escape, false, false, false));
+    both.frames(2);
+
+    let (x, y) = button(&mut both, "Dock Back into Hex");
+    both.engine().click(x, y);
+    both.frames(3);
+    assert!(both.engine.is_none() && both.app().engine_active(), "the workspace is in the first window again");
+    both.end();
+}
+
+/// Whether a row of a menu can be picked in the window with the Engine, and else why not.
+fn row(both: &mut Both, menu: &str, label: &str) -> Result<(), String> {
+    let app = both.app();
+    let out = app.engine_state.out.as_ref().expect("the window with the Engine");
+    let bar = out.ui.get::<MenuBar>(out.menus.widget_id().expect("mounted")).expect("the bar");
+    let menu = bar.menus().iter().find(|open| open.title == menu).expect("the menu");
+    let row = menu.items.iter().find(|item| item.label == label).unwrap_or_else(|| panic!("no {label}"));
+    if row.enabled { Ok(()) } else { Err(row.why.clone()) }
+}
+
+#[test]
+fn the_menus_of_the_engine_are_about_its_scene() {
+    const EDIT: KeyStroke = KeyStroke { key: Key::E, control: false, shift: false, alt: true, raw_control: false };
+    const ESCAPE: KeyStroke = KeyStroke::new(Key::Escape, false, false, false);
+    let mut both = Both::new("menus");
+    both.run("engine.pop_out");
+    both.code.types("x");
+    let changed = both.code_text();
+    assert_ne!(changed, TEXT);
+
+    // The text has a step back, and the scene has none.
+    press(both.engine(), EDIT);
+    both.frames(1);
+    assert_eq!(row(&mut both, "Edit", "Undo"), Err("nothing to undo".to_owned()));
+    assert_eq!(row(&mut both, "Edit", "Format Document"), Err("in Code only".to_owned()));
+    assert_eq!(row(&mut both, "File", "Save"), Ok(()));
+    press(both.engine(), ESCAPE);
+    both.frames(1);
+
+    both.move_to(2);
+    both.frames(1);
+    press(both.engine(), EDIT);
+    both.frames(1);
+    assert_eq!(row(&mut both, "Edit", "Undo"), Ok(()));
+    press(both.engine(), KeyStroke::new(Key::U, false, false, false));
+    both.frames(3);
+    assert!(both.unsaved().is_empty(), "the scene is what is on the disk again");
+    assert_eq!(both.code_text(), changed);
+
+    // In the window with the code they are about the text.
+    let state = both.app().shell_menu_state();
+    assert!(state.scene.is_none() && state.file.can_undo);
     both.end();
 }
 

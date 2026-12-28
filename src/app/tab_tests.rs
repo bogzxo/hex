@@ -13,7 +13,7 @@ use crate::app::shortcut_tests::{app, list_answers, press, with_a_file};
 use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
 use crate::dock::DockWorkbenchHost;
-use crate::workspace::ExplorerPanel;
+use crate::workspace::{ExplorerPanel, is_at_its_top};
 
 /// `main.rs`, `one.rs`, `two.rs` and `deep/three.rs`, opened in this order.
 fn with_four_files(name: &str) -> (Window, PathBuf) {
@@ -68,6 +68,8 @@ fn in_the_tree(window: &mut Window) -> Option<String> {
 #[test]
 fn control_tab_goes_through_the_tabs_in_the_order_of_use() {
     let (mut window, folder) = with_four_files("walk");
+    // How long the keys are held is said here, a busy computer takes longer for a short press.
+    app(&mut window).test_clock = Some(1_000);
     // A short press goes to the file before, another one back.
     for expected in ["two.rs", "three.rs"] {
         hold(&mut window, true, false);
@@ -84,7 +86,7 @@ fn control_tab_goes_through_the_tabs_in_the_order_of_use() {
     tap(&mut window, Key::Tab);
     tap(&mut window, Key::Tab);
     assert_eq!(front(&mut window), "three.rs");
-    std::thread::sleep(std::time::Duration::from_millis(160));
+    app(&mut window).test_clock = Some(1_160);
     window.frame();
     assert!(app(&mut window).nav_picker_open(), "the list is up");
     tap(&mut window, Key::Tab);
@@ -165,13 +167,11 @@ fn the_tree_shows_the_file_in_front() {
     assert_eq!(in_the_tree(&mut window).as_deref(), Some("three.rs"));
     let app_ = app(&mut window);
     let panel = app_.explorer_panel.expect("the tree");
-    let scrolled =
-        app_.with_sidebar_ui(|ui| ui.get::<ExplorerPanel>(panel).map(ExplorerPanel::scroll_y));
-    assert_eq!(
-        scrolled,
-        Some(Some(0.0)),
-        "all of it fits, so it does not move"
-    );
+    let is_at_top = app_.with_sidebar_ui(|ui| {
+        let bounds = ui.bounds(panel)?;
+        ui.get::<ExplorerPanel>(panel).map(|tree| is_at_its_top(tree, bounds))
+    });
+    assert_eq!(is_at_top.flatten(), Some(true), "all of it fits, so it does not move");
     hold(&mut window, true, false);
     tap(&mut window, Key::Tab);
     hold(&mut window, false, false);
@@ -503,9 +503,9 @@ fn declarations_are_listed_before_all_are_read_and_enter_waits_for_all() {
         line: 0,
         column: 3,
     };
-    let give = app(&mut window).nav_give_symbols();
+    let mut give = app(&mut window).nav_give_symbols();
     let part = vec![declared("read_all_of_it", "closed.rs")];
-    give.send(Some(part)).expect("a list that waits");
+    give(Some(part));
     at_once(&mut window, "#read", false);
     while app(&mut window).nav_listed() != [project.join("closed.rs")] {
         assert!(
@@ -523,8 +523,8 @@ fn declarations_are_listed_before_all_are_read_and_enter_waits_for_all() {
     window.frame();
     assert!(app(&mut window).nav_picker_open());
     let part = vec![declared("read", "other.rs")];
-    give.send(Some(part)).expect("a list that waits");
-    give.send(None).expect("a list that waits");
+    give(Some(part));
+    give(None);
     settles(&mut window, no_box_is_open);
     assert!(!app(&mut window).nav_picker_open());
     assert_eq!(front(&mut window), "other.rs");
@@ -586,7 +586,7 @@ fn the_window_is_named_after_its_file_and_its_folder() {
 pub(super) fn names(window: &mut Window) -> Vec<String> {
     let app = app(window);
     let host = app.workbench_host.expect("the row of tabs");
-    let row = app.ui.get_mut::<DockWorkbenchHost>(host).expect("the row of tabs").center_tabs_mut().expect("the row");
+    let row = app.ui.get_mut::<DockWorkbenchHost>(host).expect("the row of tabs").tabs_of_mut(0).expect("the row");
     row.strip.tabs().iter().map(|tab| format!("{}{}", tab.label, if tab.unsaved { " *" } else { "" })).collect()
 }
 

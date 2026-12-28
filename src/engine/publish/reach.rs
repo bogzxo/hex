@@ -7,6 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use hidl_syntax::files as script_files;
+use horizon_ui::look::Family;
 
 use super::package::is_3d_document;
 use crate::engine::incoming::{is_model, named_by};
@@ -468,12 +469,32 @@ pub(crate) struct Manifest {
     pub lit: usize,
     pub assets: usize,
     pub asset_bytes: u64,
+    /// How large the files of each family are together. All text counts as a scene.
+    pub weights: Vec<(Family, u64)>,
+    pub is_3d: bool,
     pub stripped: usize,
     pub stripped_bytes: u64,
     /// What stays out, for the preview and the log.
     pub stripped_paths: Vec<String>,
     /// The models that name a file which is not there, and the names of these files.
     pub missing: BTreeSet<(String, String)>,
+}
+
+impl Manifest {
+    /// How large all of it is before it is packed.
+    pub fn bytes(&self) -> u64 {
+        self.weights.iter().map(|(_, bytes)| bytes).sum()
+    }
+
+    /// How many files go along, with `project.hor`.
+    pub const fn files(&self) -> usize {
+        self.scenes + self.prefabs + self.scripts + self.layouts + self.assets + 1
+    }
+}
+
+/// What a file that is no text of HIDL counts as.
+fn family_of(path: &str) -> Family {
+    horizon_ui::look::files::kind_of(Path::new(path)).0.family().unwrap_or(Family::Other)
 }
 
 /// Why a file ships.
@@ -654,8 +675,15 @@ pub(crate) fn plan(
     };
     for file in files {
         if kept.contains(&file.path) {
-            let is_document = matches!(file.kind, Kind::Scene | Kind::Prefab);
-            manifest.lit += usize::from(is_document && read(file).is_some_and(|text| text.contains("LightProbeVolume3D")));
+            if let Some(text) = matches!(file.kind, Kind::Scene | Kind::Prefab).then(|| read(file)).flatten() {
+                manifest.lit += usize::from(text.contains("LightProbeVolume3D"));
+                manifest.is_3d |= is_3d_document(text.as_bytes());
+            }
+            let family = if file.kind == Kind::Asset { family_of(&file.path) } else { Family::Scene };
+            match manifest.weights.iter_mut().find(|(other, _)| *other == family) {
+                Some((_, bytes)) => *bytes += file.size,
+                None => manifest.weights.push((family, file.size)),
+            }
             match file.kind {
                 Kind::Scene => manifest.scenes += 1,
                 Kind::Prefab => manifest.prefabs += 1,

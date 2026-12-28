@@ -13,6 +13,7 @@ use crate::app::dawn_extras::CURRENT;
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::editor::{TextEncoding, legacy, line_ending_label};
 use horizon_ui::theme::Tone;
+use crate::tools::checked::{Checked, Help};
 use crate::words::counted;
 use crate::palette::PaletteCommand;
 
@@ -21,7 +22,7 @@ use horizon_text::LineEnding;
 /// What the tooltip of each pressable item says (C# `status_bar.*_tip`).
 const BRANCH_TIP: &str = "The branch checked out, click to switch to another";
 const MESSAGE_TIP: &str = "Last message, click for all notifications";
-const CARET_TIP: &str = "Go to a line (Ctrl+G)";
+const CARET_TIP: &str = "Go to a line ({keys})";
 const LANGUAGE_TIP: &str = "Select Language Mode";
 const ENCODING_TIP: &str = "How the lines end and what the file is saved in, click to change";
 const PROBLEMS_TIP: &str = "Errors and warnings, click for the Problems panel";
@@ -71,7 +72,9 @@ impl Execution {
 #[derive(Default)]
 pub(super) struct StatusState {
     /// The problem counts the items were last written for.
-    problems_shown: Option<(usize, usize, Color)>,
+    problems_shown: Option<(Checked, Color)>,
+    /// Whether the items have their tooltips, with the keys as they are now.
+    pub(super) is_armed: bool,
     execution_shown: Option<(Execution, Color)>,
     /// How many chats need the person and how many work, in front of everything else.
     agents: [usize; 2],
@@ -83,9 +86,7 @@ pub(super) struct StatusState {
     /// Column selection and Tab that leaves the text, which are named only while they are on.
     modes: Option<[usize; 2]>,
     modes_shown: [bool; 2],
-    /// The Hex Link and edit prediction items, and what they were last written with.
-    link: Option<usize>,
-    link_shown: Option<String>,
+    /// The item of the edit predictions, and what it was last written with.
     predictions: Option<usize>,
     predictions_shown: Option<String>,
     /// What the indent item was last written with.
@@ -125,32 +126,19 @@ enum Pressed {
     Columns,
     TabMoves,
     Bell,
-    Link,
     Predictions,
 }
 
-/// How much is wrong, in words.
-#[must_use]
-pub(in crate::app) fn status_problems_text(errors: usize, warnings: usize) -> String {
-    match (errors, warnings) {
-        (0, 0) => "No problems".to_owned(),
-        (_, 0) => counted(errors, "error"),
-        (0, _) => counted(warnings, "warning"),
-        _ => format!("{}, {}", counted(errors, "error"), counted(warnings, "warning")),
-    }
-}
-
-/// The color of these words.
-#[must_use]
-pub(in crate::app) const fn tone_of_problems(errors: usize, warnings: usize) -> Tone {
-    match (errors, warnings) {
-        (0, 0) => Tone::Success,
-        (0, _) => Tone::Warning,
-        _ => Tone::Danger,
-    }
-}
-
 impl HexApp {
+    /// How much is wrong in words, and their color. Without a folder and a file there is nothing to say.
+    pub(in crate::app) fn status_problems(&self) -> (String, Tone) {
+        let (errors, warnings, checked) = (self.status.errors, self.status.warnings, self.checked());
+        if (errors, warnings, checked) == (0, 0, &Checked::NoFile) && self.read_workspace_folders(|folders| folders.is_empty()) != Some(false) {
+            return (String::new(), Tone::Neutral);
+        }
+        checked.words(errors, warnings)
+    }
+
     /// Whether the status bar says anything about a document: one is open, and neither the Engine
     /// nor the agents cover it.
     pub(in crate::app) fn status_shows_document_fields(&self) -> bool {
@@ -174,16 +162,18 @@ impl HexApp {
             (self.status_slots.indent, INDENT_TIP),
             (self.status_slots.execution, EXECUTION_TIP),
         ];
-        let armed = self.ui.get::<StatusBar>(bar_id).is_some_and(|bar| {
+        let armed = self.shell_state.status.is_armed && self.ui.get::<StatusBar>(bar_id).is_some_and(|bar| {
             slots
                 .iter()
                 .all(|(index, _)| bar.items().get(*index).is_some_and(|item| item.pressable))
         });
+        let caret_tip = if armed { String::new() } else { self.with_keys(CARET_TIP, "go.line") };
         if !armed && let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id) {
+            self.shell_state.status.is_armed = true;
             for (index, tip) in slots {
                 if let Some(item) = bar.item_mut(index) {
                     item.pressable = true;
-                    item.tooltip = crate::settings::keys_shown(tip);
+                    item.tooltip = if tip == CARET_TIP { caret_tip.clone() } else { crate::settings::keys_shown(tip) };
                 }
             }
             if let Some(item) = bar.item_mut(self.status_slots.cursor) {
@@ -192,12 +182,18 @@ impl HexApp {
             self.ui.request_redraw();
         }
 
-        let counts = (self.status.errors, self.status.warnings);
         // Another theme has other colors.
-        let ink = self.ui.theme.ink_of(tone_of_problems(counts.0, counts.1));
-        let shown = Some((counts.0, counts.1, ink));
-        if self.shell_state.status.problems_shown != shown {
-            self.shell_state.status.problems_shown = shown;
+        let ink = self.ui.theme.ink_of(self.checked().tone(self.status.errors, self.status.warnings));
+        let is_shown = self.shell_state.status.problems_shown.as_ref().is_some_and(|(checked, was)| (checked, *was) == (self.checked(), ink));
+        if !is_shown {
+            let checked = self.checked().clone();
+            let tip = match &checked {
+                Checked::No { why, helps: Some(Help::SetUp) } => format!("{why}. Click for the Problems panel, which has a button to set it up"),
+                Checked::No { why, helps: Some(Help::Trust) } => format!("{why}. Click for the Problems panel, which has a button for that"),
+                Checked::No { why, .. } | Checked::Soon(why) => format!("{why}. Click for the Problems panel"),
+                Checked::NoFile | Checked::Yes => PROBLEMS_TIP.to_owned(),
+            };
+            self.shell_state.status.problems_shown = Some((checked, ink));
             let index = self.status_slots.diagnostics;
             if let Some(item) = self
                 .ui
@@ -205,6 +201,7 @@ impl HexApp {
                 .and_then(|bar| bar.item_mut(index))
             {
                 item.color = Some(ink);
+                item.tooltip = tip;
             }
         }
         self.shell_sync_agents_items(bar_id);
@@ -317,7 +314,6 @@ impl HexApp {
         {
             let mode = |tip| bar.add_item("", true, true, tip);
             self.shell_state.status.modes = Some([COLUMNS_TIP, TAB_TIP].map(mode));
-            self.shell_state.status.link = Some(bar.add_item("", true, true, ""));
             self.shell_state.status.predictions = Some(bar.add_item("", true, true, ""));
             self.shell_state.status.bell = Some(bar.add_item("", true, true, BELL_TIP));
         }
@@ -375,37 +371,23 @@ impl HexApp {
         }
     }
 
-    /// The Hex Link and edit prediction items: written when what they say changes, empty when the
-    /// module has nothing to show.
+    /// The item of the edit predictions: written when what it says changes, empty when there is nothing to say.
     fn shell_sync_module_status_items(&mut self, bar_id: WidgetId) {
-        let link = self
-            .hex_link_status_item()
-            .map(|i| (i.text.to_owned(), i.tooltip));
-        let prediction = self
+        let item = self
             .ai_edit_status_item()
             .filter(|_| self.status_shows_document_fields())
-            .map(|i| (i.text, i.tooltip));
-        let rows = [
-            (self.shell_state.status.link, link, true),
-            (self.shell_state.status.predictions, prediction, false),
-        ];
-        for (index, item, is_link) in rows {
-            let Some(index) = index else { continue };
-            let (text, tip) = item.unwrap_or_default();
-            let shown = if is_link {
-                &mut self.shell_state.status.link_shown
-            } else {
-                &mut self.shell_state.status.predictions_shown
-            };
-            if shown.as_deref() == Some(text.as_str()) {
-                continue;
-            }
-            *shown = Some(text.clone());
-            if let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id) {
-                bar.set_text(index, &text);
-                if let Some(slot) = bar.item_mut(index) {
-                    slot.tooltip = tip;
-                }
+            .map(|item| (item.text, item.tooltip));
+        let (text, tip) = item.unwrap_or_default();
+        let status = &mut self.shell_state.status;
+        let Some(index) = status.predictions else { return };
+        if status.predictions_shown.as_deref() == Some(text.as_str()) {
+            return;
+        }
+        status.predictions_shown = Some(text.clone());
+        if let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id) {
+            bar.set_text(index, &text);
+            if let Some(slot) = bar.item_mut(index) {
+                slot.tooltip = tip;
             }
         }
     }
@@ -428,7 +410,6 @@ impl HexApp {
             (status.modes.map_or(usize::MAX, |modes| modes[0]), Pressed::Columns),
             (status.modes.map_or(usize::MAX, |modes| modes[1]), Pressed::TabMoves),
             (status.bell.unwrap_or(usize::MAX), Pressed::Bell),
-            (status.link.unwrap_or(usize::MAX), Pressed::Link),
             (
                 status.predictions.unwrap_or(usize::MAX),
                 Pressed::Predictions,
@@ -472,18 +453,12 @@ impl HexApp {
             Pressed::TabMoves => self.queue.push(AppAction::RunCommand("view.toggle_tab_moves_focus".to_owned())),
             Pressed::Bell => self.shell_open_notification_history(),
             Pressed::Language => {
-                if self
-                    .tools_status_language_item()
-                    .is_some_and(|item| item.set_up.is_some())
-                {
+                if self.tools_can_set_up() {
                     self.tools_open_server_setup();
                 } else {
                     self.dawn_language_mode();
                 }
             }
-            Pressed::Link => self
-                .queue
-                .push(AppAction::RunCommand("link.open".to_owned())),
             Pressed::Predictions => self
                 .queue
                 .push(AppAction::RunCommand("ai.toggle_predictions".to_owned())),

@@ -6,10 +6,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::blame::GitBlameLine;
+use super::commits::ChangedFile;
 use super::diff::{DiffText, UnifiedDiff};
 use super::graph::{GitGraphCommit, GitGraphRow};
 use super::merge::GitOperation;
 use super::merge_sides::MergeCommits;
+use super::rebase::RebasePlan;
 use super::repository::BinaryVersions;
 use super::stash::GitStashEntry;
 use super::trust::Asked;
@@ -73,6 +75,8 @@ pub enum SourceControlAction {
     LoadBlame { repo: PathBuf, path: PathBuf, text: String, version: u64 },
     LoadGraph { repo: PathBuf, revision: Option<String>, max_count: usize },
     ShowCommit { repo: PathBuf, hash: String },
+    /// The page of the branch that is checked out, in the browser.
+    OpenOnTheWeb { repo: PathBuf },
     LoadStashes { repo: PathBuf },
     StashPush { repo: PathBuf, message: Option<String>, include_untracked: bool },
     StashApply { repo: PathBuf, index: usize },
@@ -109,6 +113,8 @@ pub enum SourceControlAction {
     CommitAll { repo: PathBuf, paths: Vec<PathBuf>, then: CommitThen, no_verify: bool, sign_off: bool },
     MergeBranch { repo: PathBuf, name: String },
     RebaseOnto { repo: PathBuf, name: String },
+    /// The commits rebased after a plan.
+    Rebase { plan: RebasePlan },
     CreateTag { repo: PathBuf, name: String, message: Option<String>, at: Option<String> },
     DeleteTag { repo: PathBuf, name: String },
     CherryPick { repo: PathBuf, hash: String, subject: String },
@@ -156,12 +162,24 @@ pub struct ContextMenuItem {
     pub action: SourceControlAction,
 }
 
-/// Text preview produced by `git show <hash>` or `git stash show -p`.
+/// A text of git that gets a tab of its own, in which nobody writes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DetailPreview {
-    pub heading: String,
-    pub body: String,
-    pub is_patch: bool,
+    /// What its tab is called.
+    pub name: String,
+    pub text: String,
+    /// The commit that it is, or the stash.
+    pub commit: Option<CommitChanges>,
+    /// It isn't only looked at, so its tab doesn't make room for the next one.
+    pub stays: bool,
+}
+
+/// The files of a commit that is on show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitChanges {
+    pub repo: PathBuf,
+    pub hash: String,
+    pub files: Vec<ChangedFile>,
 }
 
 /// Per-file blame snapshot matching C# `HexGit.Blamed`.
@@ -181,6 +199,12 @@ pub struct GraphState {
     pub revision: Option<String>,
     pub rows: Vec<GitGraphRow>,
     pub loading: bool,
+    /// How many commits were asked for.
+    pub limit: usize,
+    /// There are older ones than those.
+    pub has_older: bool,
+    /// The start of a hash that was looked for in all of the history, and the commits that have it.
+    pub by_hash: Option<(String, Vec<GitGraphCommit>)>,
 }
 
 /// Stash list state for the active repository.
@@ -457,6 +481,8 @@ pub fn remote_menu(repo: &Path, status: Option<&GitStatus>, has_remote: bool) ->
     ];
     if status.is_some_and(|s| s.branch.is_some() && s.upstream.is_none()) {
         items.push(item("Publish Branch", "cloud-upload", SourceControlAction::Push { repo }, false));
+    } else if status.is_some_and(|s| s.branch.is_some()) {
+        items.push(item("Open on the Web", "link-external", SourceControlAction::OpenOnTheWeb { repo }, true));
     }
     items
 }
@@ -783,6 +809,18 @@ pub fn commit_row_menu(repo: &Path, commit: &GitGraphCommit) -> Vec<ContextMenuI
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_branch_that_was_pushed_has_a_page_and_another_one_is_published() {
+        let mut status = GitStatus::empty("yard");
+        let mut last = |branch: Option<&str>, upstream: Option<&str>| {
+            (status.branch, status.upstream) = (branch.map(str::to_owned), upstream.map(str::to_owned));
+            remote_menu(Path::new("yard"), Some(&status), true).pop().map(|item| item.label)
+        };
+        assert_eq!(last(Some("main"), Some("origin/main")).as_deref(), Some("Open on the Web"));
+        assert_eq!(last(Some("mine"), None).as_deref(), Some("Publish Branch"));
+        assert_eq!(last(None, None).as_deref(), Some("Sync"));
+    }
 
     #[test]
     fn the_status_bar_says_only_what_there_is_to_push_and_to_pull() {

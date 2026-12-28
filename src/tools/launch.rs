@@ -31,8 +31,10 @@ use crate::tools::hidl::{
     HIDL_ADAPTER_ID, HIDL_COMMAND, HIDL_DAP_KIND, HIDL_PROJECT_FILE, HIDL_SERVER_NAME,
     package_manifest_above, sibling_of_current_exe,
 };
+use crate::tools::languages::DEBUGPY;
 use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::programs::Started;
+use crate::tools::python::Environment;
 use crate::tools::tasks::{HexTask, TaskGroup, TaskPlan, TaskTerminal, chain_command_line};
 use crate::tools::{DapState, Tools};
 
@@ -929,6 +931,11 @@ impl Tools {
         }
     }
 
+    /// The debuggers that the settings name, by their adapters.
+    pub const fn debug_adapter_paths(&self) -> &BTreeMap<String, String> {
+        &self.launch.adapter_paths
+    }
+
     /// Whether the settings say where this adapter is.
     pub fn has_debug_adapter_path(&self, adapter_id: &str) -> bool {
         self.launch.adapter_paths.contains_key(adapter_id)
@@ -1150,6 +1157,9 @@ impl Tools {
                 python_script(&config)?;
                 let mut options = LaunchOptions::new(config.entry.to_string_lossy(), folder);
                 options.kind = PYTHON.to_owned();
+                if let Some(python) = self.python_of_folder(&config.entry) {
+                    adapter.command = python;
+                }
                 notes.push("Python is debugged with debugpy; install it with `pip install debugpy` if the session ends at once.".to_owned());
                 options
             }
@@ -1303,6 +1313,11 @@ impl Tools {
         }
     }
 
+    /// Whether [`Self::restart_debugging`] has a launch that it may start again.
+    pub fn can_launch_again(&self) -> bool {
+        self.debug.can_launch_again() && self.require_trust().is_ok()
+    }
+
     /// Restarts the last debug launch. Honest when there was none.
     pub fn restart_debugging(&mut self) -> Result<(), String> {
         if let Err(refusal) = self.require_trust() {
@@ -1448,7 +1463,7 @@ impl Tools {
                 python_script(&config)?;
                 let mut args = vec![entry];
                 args.extend(arguments.iter().cloned());
-                command_line(self.python_command(), false, &args, powershell)
+                command_line(&self.python_for(&config.entry), false, &args, powershell)
             }
             other => {
                 return Err(LaunchRefusal::Unsupported(format!(
@@ -1467,11 +1482,22 @@ impl Tools {
         ))
     }
 
-    /// The Python the catalog names, which a set `debugpy` adapter shares.
-    fn python_command(&self) -> &str {
-        self.catalog
-            .adapter("debugpy")
-            .map_or("python", |adapter| adapter.command.as_str())
+    /// The Python that runs `file`: the one of the settings, that of an environment around the file, or the one of the computer.
+    fn python_for(&self, file: &Path) -> String {
+        let configured = self.launch.adapter_paths.get(DEBUGPY).cloned();
+        let of_computer = || self.catalog.adapter(DEBUGPY).map_or_else(|| "python".to_owned(), |adapter| adapter.command.clone());
+        configured.or_else(|| self.python_of_folder(file)).unwrap_or_else(of_computer)
+    }
+
+    /// The one of an environment around `file`. It comes with the folder, so only one that is trusted starts it, and the settings go
+    /// first.
+    fn python_of_folder(&self, file: &Path) -> Option<String> {
+        if self.launch.adapter_paths.contains_key(DEBUGPY) {
+            return None;
+        }
+        let mut around = self.workspace_roots.iter().filter(|root| file.starts_with(root) && self.policy.trusts(root));
+        let environment = Environment::for_file(file, around.next()?)?;
+        Some(environment.python.to_string_lossy().into_owned())
     }
 
     /// What builds `config` before it is debugged, `None` for what isn't built. Nothing is started here.
@@ -1510,14 +1536,9 @@ impl Tools {
             .unwrap_or_default();
         let locate = |name: &str| {
             // A Python picked for debugging is the one to run with as well.
-            let picked = (name == "python").then(|| {
-                self.launch
-                    .adapter_paths
-                    .get("debugpy")
-                    .map_or_else(|| self.python_command(), String::as_str)
-            });
+            let picked = (name == "python").then(|| self.python_for(&config.entry));
             picked
-                .and_then(locate_on_path)
+                .and_then(|python| locate_on_path(&python))
                 .or_else(|| locate_on_path(name))
         };
         let commands =
@@ -1649,6 +1670,25 @@ impl Tools {
 #[cfg(test)]
 mod launch_p0_tests {
     use super::*;
+
+    #[test]
+    fn the_environment_of_a_trusted_folder_runs_and_debugs_its_scripts() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = folder.path().to_path_buf();
+        crate::tools::python::tests::make(&root, &[]);
+        let own = Environment::of(&root).expect("its environment").python.to_string_lossy().into_owned();
+        let script = root.join("src/main.py");
+        let mut tools = Tools::default();
+        tools.set_workspace_roots(Some(root), Vec::new());
+        assert_eq!(tools.python_of_folder(&script), None, "nobody trusts what lies in the folder yet");
+        assert_ne!(tools.python_for(&script), own);
+        tools.trust_workspace(true);
+        assert_eq!(tools.python_of_folder(&script), Some(own.clone()));
+        assert_eq!(tools.python_for(&script), own);
+        // The one that somebody chose goes first.
+        tools.set_debug_adapter_path(DEBUGPY, "C:/other/python.exe");
+        assert_eq!((tools.python_of_folder(&script), tools.python_for(&script)), (None, "C:/other/python.exe".to_owned()));
+    }
 
     #[test]
     fn the_command_of_an_adapter_shows_no_place_for_a_port() {

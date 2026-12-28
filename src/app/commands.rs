@@ -7,9 +7,10 @@ use horizon_ui::commands::{
 };
 use horizon_ui::menus::MenuBar;
 
+use super::HexApp;
 use crate::bridge::{AppAction, BottomTab, CommandDescriptor, SidebarView};
 use crate::settings::{
-    DEFAULT_EXTRAS, KeyBindingEntry, KeySource, Keybindings, VISUAL_STUDIO_EXTRAS,
+    DEFAULT_EXTRAS, KeyBindingEntry, KeySource, Keybindings, VISUAL_STUDIO_EXTRAS, keys_shown,
 };
 
 /// Maximum wait between the first and second key of a chord (matches `horizon-ui` and C# Hex).
@@ -463,6 +464,20 @@ pub fn catalog() -> Vec<CommandDescriptor> {
             category: "View",
             shortcut: "",
             action: AppAction::RunCommand("keybindings.open_file".to_string()),
+        },
+        CommandDescriptor {
+            id: "settings.export",
+            label: "Preferences: Export Settings...",
+            category: "View",
+            shortcut: "",
+            action: AppAction::RunCommand("settings.export".to_string()),
+        },
+        CommandDescriptor {
+            id: "settings.import",
+            label: "Preferences: Import Settings...",
+            category: "View",
+            shortcut: "",
+            action: AppAction::RunCommand("settings.import".to_string()),
         },
         CommandDescriptor {
             id: "view.zoom_in",
@@ -1355,6 +1370,25 @@ pub(super) fn shortcut_for_command_id<'a>(command_id: &str, keybindings: &'a Key
     None
 }
 
+impl HexApp {
+    /// `text` with the keys that `command` has now in place of `{keys}`. If it has none, the brackets they stand in go too.
+    pub(super) fn with_keys(&self, text: &str, command: &str) -> String {
+        let keybindings = self.keybindings.borrow();
+        let keys = shortcut_for_command_id(command, &keybindings).filter(|keys| !keys.is_empty());
+        said_with_keys(text, keys.map(keys_shown).as_deref())
+    }
+}
+
+fn said_with_keys(text: &str, keys: Option<&str>) -> String {
+    let Some((before, after)) = text.split_once("{keys}") else { return text.to_owned() };
+    if let Some(keys) = keys {
+        return format!("{before}{keys}{after}");
+    }
+    let before = before.rsplit_once(" (").map_or(before, |(before, _)| before);
+    let after = after.split_once(')').map_or(after, |(_, after)| after);
+    format!("{before}{after}")
+}
+
 fn menu_command_id(menu_id: u64) -> Option<&'static str> {
     Some(match menu_id {
         cmd_id::NEW_FILE => "file.new",
@@ -1492,6 +1526,8 @@ fn command_id_aliases(command_id: &str) -> &'static [&'static str] {
         "code_server.find_references" => &["lsp.find_references"],
         "view.quick_open" => &["find_menu.go_to_file"],
         "find_menu.go_to_file" => &["view.quick_open"],
+        "open_shortcuts" => &["menus.shortcuts"],
+        "menus.shortcuts" => &["open_shortcuts"],
         "view.command_palette" => &["menus.command_palette"],
         "menus.command_palette" => &["view.command_palette"],
         "view.toggle_bottom" => &["view.toggle_panel"],

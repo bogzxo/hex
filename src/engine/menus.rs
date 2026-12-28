@@ -1,48 +1,37 @@
 //! The lists that open at a button or a field of the Engine workspace, with the field above them when they can be searched.
 //!
-//! [`EngineWorkspaceView::options`] says what is in a list. Here is how it looks, and how the keys go through it.
-
-use std::path::PathBuf;
+//! [`EngineWorkspaceView::options`] says what is in a list, and [`PickList`] of Horizon UI is the list. Here is what stands before
+//! and behind the names, and what the keys do.
 
 use horizon_core::Rect;
 use horizon_input::Key;
-use horizon_ui::{EventCtx, Paint};
+use horizon_ui::accessibility::{AccessNode, Role};
+use horizon_ui::look::{Icon, height, icon, space};
+use horizon_ui::menus::{PickList, PickPart, PickRow, PickSign};
+use horizon_ui::{EventCtx, Paint, Widget};
 
 use super::states::StateDo;
 use super::tags::Has;
+use super::viewport3d::{self, Arrange};
 use super::{EngineWorkspaceView, Hit, Popup, Region, environment3d, markers3d, scene_tree, thumbs};
-use horizon_ui::look::parts::{self, Face, Variant};
-use horizon_ui::look::{Icon, State, corner, height, icon, line, space, text};
 
-/// How wide a list is that has only short entries, and how wide one with long ones may get.
-const NARROW: f32 = 200.0;
-const WIDE: f32 = 560.0;
-const COLUMNS: usize = 3;
-
-/// What stands before the name of an entry.
-enum Sign {
-    Icon(Icon),
-    /// It has a check when it holds, or a line when it holds for some.
-    Check(Has),
-    /// The thumbnail of a file.
-    File(PathBuf),
-    /// The kind of a marker with this icon and color.
-    Marker(usize),
-}
+/// The buttons at the end of the line of a snapshot, from the right.
+const STATE_BUTTONS: [(StateDo, Icon, &str); 2] = [(StateDo::Delete, Icon::TRASH, "Delete"), (StateDo::Rename, Icon::EDIT, "Rename")];
+const AXES: [&str; 3] = ["X axis", "Y axis", "Z axis"];
 
 impl EngineWorkspaceView {
-    fn sign_of(&self, hit: &Hit) -> Option<Sign> {
-        if let Some(file) = self.option_file(hit) {
-            return Some(Sign::File(file));
+    fn sign_of(&self, hit: &Hit) -> PickSign {
+        if self.option_file(hit).is_some() {
+            return PickSign::Own;
         }
         if let Some(is_on) = self.is_ticked(hit) {
-            return Some(Sign::Check(if is_on { Has::All } else { Has::None }));
+            return PickSign::Check(Some(is_on));
         }
         let icon = match hit {
-            Hit::Tag(_, has) => return Some(Sign::Check(*has)),
-            Hit::PlaceKind(name) => {
-                return self.names.index.kinds.iter().position(|kind| kind.kind.name == *name).map(Sign::Marker);
-            }
+            Hit::Tag(_, Has::All) => return PickSign::Check(Some(true)),
+            Hit::Tag(_, Has::None) => return PickSign::Check(Some(false)),
+            Hit::Tag(..) => return PickSign::Check(None),
+            Hit::PlaceKind(_) => return PickSign::Own,
             Hit::NewTag(_) | Hit::NewKind | Hit::NewFile { .. } => Icon::ADD,
             Hit::ManageTags => Icon::LIST,
             Hit::OpenSample(_) => Icon::SCENE,
@@ -64,9 +53,52 @@ impl EngineWorkspaceView {
             Hit::Toolbar("engine:script_runs") => Icon::SCRIPT,
             Hit::Toolbar("keep") => Icon::EDIT,
             Hit::StatesMenu => Icon::LIST,
-            _ => return None,
+            _ => return PickSign::None,
         };
-        Some(Sign::Icon(icon))
+        PickSign::Icon(icon)
+    }
+
+    /// Draws the thumbnail of a file, or the icon of a kind of marker in its color.
+    fn paint_sign(&self, ctx: &mut Paint<'_>, area: Rect, hit: &Hit) {
+        if let Hit::PlaceKind(name) = hit {
+            let Some(kind) = self.names.index.kinds.iter().find(|kind| kind.kind.name == *name) else { return };
+            let marker = &kind.kind.marker;
+            let disc = Rect::new(area.x, area.center().y - icon::USUAL * 0.5, icon::USUAL, icon::USUAL);
+            markers3d::paint_disc(ctx.canvas, ctx.font, disc, Some(marker.icon), markers3d::color_of(marker.color), false);
+        } else if let Some(file) = self.option_file(hit) {
+            let side = icon::USUAL + space::TIGHT;
+            let picture = Rect::new(area.center().x - side * 0.5, area.center().y - side * 0.5, side, side);
+            thumbs::paint(ctx.canvas, ctx.theme, picture, &self.thumbs.of(&file), &file, false, 1.0);
+        }
+    }
+
+    /// The lines of the list with these entries.
+    fn pick_rows(&self, options: &[(String, Hit)]) -> Vec<PickRow> {
+        let row = |(at, (said, hit)): (usize, &(String, Hit))| {
+            if *hit == Hit::Note {
+                // It is over something, or it only says something.
+                let is_over = options.get(at + 1).is_some_and(|(_, next)| *next != Hit::Note);
+                return if is_over { PickRow::heading(said) } else { PickRow::note(said) };
+            }
+            // The file name first, so that it is never the part cut off.
+            let (folder, name) = if self.option_file(hit).is_some() { said.rsplit_once('/').unwrap_or(("", said)) } else { ("", &**said) };
+            let row = PickRow::new(name).with_place(folder).with_sign(self.sign_of(hit));
+            match hit {
+                Hit::Arrange(Arrange::SetDown) => row.with_end("End"),
+                Hit::Arrange(Arrange::Low(axis) | Arrange::Middle(axis) | Arrange::High(axis) | Arrange::Spread(axis)) => {
+                    row.with_end(AXES[*axis])
+                }
+                Hit::View3D(chip) => row.with_end(self.end_3d(*chip)),
+                Hit::AssetCategory(category) => row.with_end(self.dock.count_of(*category).to_string()),
+                Hit::State(at, _) => {
+                    let why = self.play.states.get(*at).and_then(|state| state.why.as_ref());
+                    let buttons = STATE_BUTTONS.iter().map(|(_, icon, what)| (*icon, *what)).collect();
+                    row.with_buttons(buttons).unless(why.map(|why| format!("It can't be loaded now: {why}")))
+                }
+                _ => row,
+            }
+        };
+        options.iter().enumerate().map(row).collect()
     }
 
     /// The entry that Enter takes: the one the keys are at, or the first that fits what is typed.
@@ -81,12 +113,15 @@ impl EngineWorkspaceView {
     pub(super) fn steer_menu(&mut self, ctx: &mut EventCtx, key: Key, time: f64) -> bool {
         let Some(popup) = &self.popup else { return false };
         let options = self.options(popup);
-        let end = self.menu_shown.get().min(options.len());
-        let is_entry = |at: &usize| options.get(*at).is_some_and(|(_, hit)| *hit != Hit::Note);
         let at = self.entry_of_enter(&options);
+        let step = |down| {
+            let list = self.menu_list.borrow();
+            let shown = list.as_ref().zip(self.popup_area.get()).map_or(0, |(list, area)| list.places(area).rows.len());
+            PickList::new(self.pick_rows(&options), 0.0).step(at, down, shown)
+        };
         match key {
-            Key::Down => self.menu_at.set((at.map_or(0, |at| at + 1)..end).chain(0..end).find(is_entry)),
-            Key::Up => self.menu_at.set((0..at.unwrap_or(0)).rev().chain((0..end).rev()).find(is_entry)),
+            Key::Down => self.menu_at.set(step(true)),
+            Key::Up => self.menu_at.set(step(false)),
             // Without a place of the keys a field takes what is typed in it.
             Key::Enter | Key::KeypadEnter if self.menu_at.get().is_none() && self.edit.is_some() => return false,
             Key::Enter | Key::KeypadEnter => {
@@ -123,148 +158,61 @@ impl EngineWorkspaceView {
             let said = if self.edit.is_some() { "Nothing has that name" } else { "There are none yet" };
             options.push((said.to_owned(), Hit::Note));
         }
-        let t = ctx.theme;
-        let row = t.rows().list;
-        let edge = space::INNER;
-        // A field above, and a line that says what it is for when a name stands in it from the beginning.
-        let head = self.edit.as_ref().map_or(0.0, |editor| {
-            let title = if editor.searches() { 0.0 } else { row };
-            title + height::BUTTON + space::INNER * 2.0 + if options.is_empty() { 0.0 } else { line::THIN }
-        });
+        let mut list = PickList::new(self.pick_rows(&options), ctx.theme.rows().list);
+        list.at = self.entry_of_enter(&options);
+        list.over = self.hover;
+        if let Some(editor) = &self.edit {
+            list.has_field = true;
+            // What is written has its name over it, since a text may stand in the field from the beginning.
+            list.title = if editor.searches() { String::new() } else { editor.asks().to_owned() };
+        }
 
-        // It opens at what was pressed, below it, or above when there is more room.
         let button = self.popup.as_ref().and_then(Popup::opened_by).or_else(|| self.edit.as_ref()?.opened_by());
         let button = button.and_then(|hit| hits.iter().rfind(|region| region.hit == hit)).map(|region| region.area);
-        let anchor = button.unwrap_or(Rect::new(area.x + edge, area.y, 0.0, height::BAR));
-        let around = head + space::TIGHT * 2.0;
-        let below = area.bottom() - edge - anchor.bottom() - space::TIGHT - around;
-        let above = anchor.y - space::TIGHT - area.y - edge - around;
-        let up = below < above && options.len() as f32 * row > below;
-        let most = (if up { above } else { below } / row).floor().max(1.0) as usize;
-        let columns = options.len().div_ceil(most).clamp(1, COLUMNS);
-        // What there is no room for is found by a part of its name.
-        let room = most * columns;
-        let left_out = options.len().saturating_sub(room);
-        if left_out > 0 {
-            options.truncate(room - 1);
-            options.push((format!("{} more, type a part of the name", left_out + 1), Hit::Note));
-        }
-        self.menu_shown.set(options.len());
+        let button = button.unwrap_or(Rect::new(area.x + space::INNER, area.y, 0.0, height::BAR));
+        let plate = list.beside(ctx.font, button, area);
+        let bounds = std::mem::replace(&mut ctx.bounds, plate);
+        list.paint_with(ctx, |ctx, at, area| self.paint_sign(ctx, area, &options[at].1));
+        ctx.bounds = bounds;
 
-        let signs: Vec<_> = options.iter().map(|(_, hit)| self.sign_of(hit)).collect();
-        let indent = if signs.iter().any(Option::is_some) { icon::USUAL + space::INNER } else { 0.0 };
-        let width_of = |(text, hit): &(String, Hit)| {
-            let buttons = if matches!(hit, Hit::State(..)) { row * 2.0 } else { 0.0 };
-            let before = if *hit == Hit::Note { 0.0 } else { indent };
-            ctx.font.measure(text, text::NAME).x + before + buttons + (space::INNER + space::TIGHT) * 2.0
-        };
-        let wanted = options.iter().map(width_of).fold(NARROW.max(anchor.width), f32::max);
-        let wide = wanted.min(WIDE).min((area.width - edge * 2.0) / columns as f32).ceil();
-        let lines = options.len().min(most);
-        let list = if lines == 0 { 0.0 } else { space::TIGHT * 2.0 + lines as f32 * row };
-        let [full, high] = [wide * columns as f32, head + list];
-        let x = anchor.x.min(area.right() - edge - full).max(area.x + edge);
-        let y = if up { anchor.y - space::TIGHT - high } else { anchor.bottom() + space::TIGHT };
-        let plate = Rect::new(x, y, full, high);
-        self.popup_area.set(Some(plate));
-        parts::plate(ctx.canvas, t, plate);
         // What is below it isn't pressed through it.
         hits.push(Region::new(plate, Hit::Note, ""));
-
-        if let Some(editor) = &self.edit {
-            let mut top = plate.y + space::INNER;
-            let inside = plate.width - space::INNER * 2.0;
-            if !editor.searches() {
-                let title = Rect::new(plate.x + space::INNER, top - space::TIGHT, inside, row);
-                parts::word(ctx.canvas, parts::bold(), title, editor.asks(), text::NAME, t.ink());
-                top += row;
-            }
-            let field = Rect::new(plate.x + space::INNER, top, inside, height::BUTTON);
+        let places = list.places(plate);
+        for (part, area) in list.parts(&places) {
+            hits.push(match part {
+                PickPart::Row(at) => {
+                    let (said, hit) = &options[at];
+                    let says = || viewport3d::says_of(hit).map_or_else(|| said.clone(), str::to_owned);
+                    Region::new(area, hit.clone(), list.rows[at].why.clone().unwrap_or_else(says))
+                }
+                PickPart::Button(at, nth) => {
+                    let Hit::State(state, _) = options[at].1 else { continue };
+                    let (what, _, hint) = STATE_BUTTONS[nth];
+                    Region::new(area, Hit::State(state, what), hint)
+                }
+            });
+        }
+        if let Some((area, count)) = places.rest {
+            hits.push(Region::new(area, Hit::Note, list.said_of_rest(count)));
+        }
+        if let Some((editor, field)) = self.edit.as_ref().zip(places.field) {
             self.paint_typed(ctx, editor, field);
-            if !options.is_empty() {
-                parts::rule(ctx.canvas, t, plate.x, plate.y + head - line::THIN, plate.width);
+            if let Some(fault) = &editor.fault {
+                Self::paint_fault(ctx, field, area, fault);
             }
         }
-
-        let chosen = self.entry_of_enter(&options);
-        for (at, ((said, hit), sign)) in options.into_iter().zip(signs).enumerate() {
-            let place = Rect::new(
-                plate.x + space::TIGHT + (at / most) as f32 * wide,
-                plate.y + head + space::TIGHT + (at % most) as f32 * row,
-                wide - space::TIGHT * 2.0,
-                row,
-            );
-            let inside = Rect::new(place.x + space::INNER, place.y, (place.width - space::INNER * 2.0).max(0.0), row);
-            if hit == Hit::Note {
-                // At the top it is what the list is about.
-                let (px, ink) = if at == 0 { (text::NAME, t.ink()) } else { (text::SIDE, t.quiet()) };
-                parts::word(ctx.canvas, ctx.font, inside, &said, px, ink);
-                hits.push(Region::new(place, hit, said));
-                continue;
-            }
-            if chosen == Some(at) || self.hover.is_some_and(|point| place.contains(point)) {
-                ctx.canvas.rounded_rect(place, corner::FIELD, t.filled());
-            }
-            if let Some(sign) = sign {
-                self.paint_sign(ctx, Rect::new(inside.x, place.y, icon::USUAL, row), sign);
-            }
-            let buttons = if matches!(hit, Hit::State(..)) { row * 2.0 } else { 0.0 };
-            let names = Rect::new(inside.x + indent, place.y, (inside.width - indent - buttons).max(0.0), row);
-            // The file name first, so that it is never the part cut off.
-            let (folder, name) = if self.option_file(&hit).is_some() { said.rsplit_once('/').unwrap_or(("", &said)) } else { ("", &*said) };
-            let end = parts::word(ctx.canvas, ctx.font, names, name, text::NAME, t.ink()) + space::INNER;
-            if !folder.is_empty() && end < names.right() {
-                let rest = Rect::new(end, names.y, names.right() - end, row);
-                parts::word(ctx.canvas, ctx.font, rest, folder, text::SIDE, t.quiet());
-            }
-            let state = if let Hit::State(at, _) = &hit { Some(*at) } else { None };
-            hits.push(Region::new(place, hit, said));
-            if let Some(at) = state {
-                self.paint_state_buttons(ctx, place, at, hits);
-            }
-        }
-        if let Some((typed, fault)) = self.typed.get().zip(self.edit.as_ref().and_then(|editor| editor.fault.as_ref())) {
-            Self::paint_fault(ctx, typed.field, area, fault);
-        }
+        self.popup_area.set(Some(plate));
+        *self.menu_list.borrow_mut() = Some(list);
     }
 
-    fn paint_sign(&self, ctx: &mut Paint<'_>, area: Rect, sign: Sign) {
-        let t = ctx.theme;
-        match sign {
-            Sign::Icon(icon) => parts::sign(ctx.canvas, area, icon, icon::USUAL, t.quiet()),
-            Sign::Check(Has::None) => {}
-            Sign::Check(has) => {
-                let icon = if has == Has::All { Icon::CHECK } else { Icon::DASH };
-                parts::sign(ctx.canvas, area, icon, icon::USUAL, t.chosen_ink());
-            }
-            Sign::File(file) => {
-                let side = icon::USUAL + space::TIGHT;
-                let picture = Rect::new(area.center().x - side * 0.5, area.center().y - side * 0.5, side, side);
-                thumbs::paint(ctx.canvas, t, picture, &self.thumbs.of(&file), &file, false, 1.0);
-            }
-            Sign::Marker(at) => {
-                let Some(kind) = self.names.index.kinds.get(at) else { return };
-                let marker = &kind.kind.marker;
-                let disc = Rect::new(area.x, area.center().y - icon::USUAL * 0.5, icon::USUAL, icon::USUAL);
-                markers3d::paint_disc(ctx.canvas, ctx.font, disc, Some(marker.icon), markers3d::color_of(marker.color), false);
-            }
+    /// The list that is open, for a screen reader.
+    pub(super) fn menu_node(&self) -> Option<AccessNode> {
+        let (list, area) = (self.menu_list.borrow(), self.popup_area.get()?);
+        let mut node = list.as_ref()?.access_node(area)?;
+        if let Some((editor, field)) = self.edit.as_ref().zip(list.as_ref()?.places(area).field) {
+            node.children.insert(0, AccessNode::new(Role::TextInput, editor.asks(), field).with_value(editor.text()));
         }
-    }
-
-    /// Delete and Rename at the end of the line of a snapshot.
-    fn paint_state_buttons(&self, ctx: &mut Paint<'_>, row: Rect, at: usize, hits: &mut Vec<Region>) {
-        let Some(state) = self.play.states.get(at) else { return };
-        if let Some(why) = &state.why {
-            hits.push(Region::new(row, Hit::State(at, StateDo::Load), format!("It can't be loaded now: {why}")));
-        }
-        for (place, (what, icon, hint)) in
-            [(StateDo::Delete, Icon::TRASH, "Delete"), (StateDo::Rename, Icon::EDIT, "Rename")].into_iter().enumerate()
-        {
-            let area = Rect::new(row.right() - row.height * (place + 1) as f32, row.y, row.height, row.height);
-            let state = State::over(self.hover.is_some_and(|point| area.contains(point)));
-            parts::button(ctx.canvas, ctx.font, ctx.theme, area, Face::icon(icon), Variant::Ghost, state);
-            hits.push(Region::new(area, Hit::State(at, what), hint));
-        }
+        Some(node)
     }
 }
 
@@ -273,6 +221,7 @@ mod tests {
     use horizon_input::InputEvent;
 
     use super::*;
+    use crate::engine::Edit;
     use crate::engine::script_saved_tests::Shown;
 
     fn entry(shown: &Shown) -> Hit {
@@ -323,6 +272,7 @@ mod tests {
         let property = view.hits.borrow().iter().find_map(property);
         let files: Vec<_> = (0..500).map(|at| (format!("textures/{at}.png"), format!("\"textures/{at}.png\""))).collect();
         view.popup = Some(Popup::Options(property.expect("an entity has a position"), files));
+        view.begin_edit(Edit::File, String::new());
         shown.frame();
         let view = shown.view();
         let hits = view.hits.borrow();
@@ -331,5 +281,28 @@ mod tests {
         assert!(there < all, "{there} of {all}");
         let said = format!("{} more, type a part of the name", all - there);
         assert!(hits.iter().any(|region| region.hit == Hit::Note && region.hint.as_str() == said), "{said}");
+    }
+
+    #[test]
+    fn a_screen_reader_hears_the_list_that_is_open() {
+        let mut shown = Shown::new("scene 3d\nentity A {\n}\n");
+        assert_eq!(shown.view().menu_node(), None);
+        shown.view_mut().popup = Some(Popup::Overlays);
+        shown.frame();
+        let node = shown.view().menu_node().expect("the list");
+        let grid = node.children.iter().find(|entry| entry.name == "Grid").expect("an entry for the grid");
+        assert_eq!((grid.role, grid.is_checked), (Role::MenuItemCheckBox, Some(shown.view().viewport.grid)));
+
+        let add = shown.area(|hit| *hit == Hit::AddEntity);
+        shown.click(add.center());
+        shown.type_in("omnil");
+        shown.frame();
+        let node = shown.view().menu_node().expect("the list to add from");
+        assert_eq!((node.children[0].role, node.children[0].value.as_str()), (Role::TextInput, "omnil"));
+        assert!(node.children[1].is_selected && node.nameless().is_empty(), "Enter takes the first: {node:?}");
+        shown.view_mut().leave_edit();
+        shown.view_mut().popup = None;
+        shown.frame();
+        assert_eq!(shown.view().menu_node(), None);
     }
 }

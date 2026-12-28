@@ -7,6 +7,7 @@ use horizon::layout::Style;
 use horizon::prelude::*;
 use horizon::ui::dialogs::Dialog;
 use horizon::ui::{Action, Widget, WidgetId};
+use horizon_graphics::Font;
 use horizon_ui::rich_text::{RichText, TextRun};
 use horizon_ui::theme::TextRole;
 
@@ -72,7 +73,7 @@ impl HexApp {
     fn vcs_fill_about(&mut self, dialog: WidgetId, text: WidgetId, about: &About, width: f32) {
         let Some(shown) = self.ui.get_mut::<RichText>(text) else { return };
         shown.set_runs(about.runs());
-        let height = shown.measure(&self.ui_font, vec2(width, f32::INFINITY)).y;
+        let height = shown.measure(&Font::ui(), vec2(width, f32::INFINITY)).y;
         let size = vec2(width, height.ceil().min(MOST_HEIGHT));
         self.ui.set_style(text, Style { anchor: Origin::TopLeft, size, ..Default::default() });
         if let Some(dialog) = self.ui.get_mut::<Dialog>(dialog) {

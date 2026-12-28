@@ -12,12 +12,13 @@ pub mod editor;
 pub mod engine;
 pub mod extensions;
 pub mod finder_start;
-pub mod hex_link;
 pub mod hidl_build;
 pub mod hidl_project;
 pub mod look;
+pub mod menus;
 pub mod modules;
 pub mod multibuffer;
+pub mod new_project;
 pub mod notebooks;
 pub mod palette;
 pub mod preview;
@@ -26,7 +27,6 @@ pub mod script_runs;
 pub mod search;
 pub mod settings;
 pub mod start_screen;
-pub mod terminal;
 #[cfg(test)]
 mod test_parts;
 pub mod testing;
@@ -85,7 +85,6 @@ mod tests {
             // Another window of Hex.
             ("app/window_commands.rs", 1),
             ("app/workspace.rs", 3),
-            ("engine/publish/dialog.rs", 3),
             // The same, and the program that was built, which the user asked to see.
             ("app/hidl_build.rs", 3),
             // Hide the window themselves, after everything else is set.

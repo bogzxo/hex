@@ -5,12 +5,10 @@ use std::fs;
 use std::io::{BufRead, BufReader, Lines, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Stdio};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use horizon::GameEngine;
 use horizon_text::TextPosition;
-use horizon::ui::platform::{InjectableDialogs, PlatformDialogs, SaveChoice};
 
 use crate::HexApp;
 use crate::app::args::LaunchOptions;
@@ -102,6 +100,29 @@ pub(super) fn copies(folder: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// Opens the project and its file, and says so once the session knows it.
+fn has_a_folder_open(window: &mut Window, folder: &Path) {
+    app(window).open_folder(folder.join("project"));
+    app(window).open_file_at(folder.join("project/main.rs"), Some(INSIDE.line), Some(INSIDE.column));
+    println!("\nopen");
+    let session = folder.join("data/hex_session.hor");
+    let mut is_kept = false;
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(60) {
+        window.frame();
+        if !is_kept && fs::read_to_string(&session).is_ok_and(|text| text.contains("main.rs")) {
+            println!("kept");
+            is_kept = true;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+/// How many starts in a row weren't done.
+fn failed_starts(folder: &Folder) -> Option<String> {
+    fs::read_to_string(folder.0.join("data/hex_start.txt")).ok()
+}
+
 /// The process that is killed. The other tests start it; alone it does nothing.
 #[test]
 fn a_hex_to_be_killed() {
@@ -113,6 +134,9 @@ fn a_hex_to_be_killed() {
     let mut window = hex(folder);
     if what == "scene" {
         return moves_a_scene(&mut window, folder);
+    }
+    if what == "folder" {
+        return has_a_folder_open(&mut window, folder);
     }
     if what == "untitled" {
         app(&mut window).dispatch(crate::bridge::AppAction::NewFile);
@@ -415,6 +439,83 @@ fn unsaved(window: &mut Window) -> Vec<(PathBuf, String)> {
     view.unsaved_texts().map(|(path, _, text)| (path.to_owned(), text.into_owned())).collect()
 }
 
+/// A file in the folder that was open last can end Hex, and then nobody would get to a window any more.
+#[test]
+fn after_a_start_that_was_ended_the_last_folder_waits_for_a_button() {
+    let folder = Folder::new("start");
+    let project = folder.0.join("project");
+    let mut running = Running::start("folder", &folder);
+    running.has_said("kept");
+    running.kill_after(Duration::ZERO);
+    assert_eq!(failed_starts(&folder).as_deref(), Some("1"));
+
+    // Each start that ends early counts, and the folder waits until one goes well.
+    let path = folder.0.clone();
+    let crashed = std::thread::spawn(move || {
+        let _window = hex(&path);
+        panic!("this one ends early on purpose");
+    });
+    assert!(crashed.join().is_err());
+    assert_eq!(failed_starts(&folder).as_deref(), Some("2"));
+
+    let mut next = hex(&folder.0);
+    assert!(app(&mut next).workspace_folders().is_empty() && tabs(&mut next).is_empty());
+    let words = said(&mut next);
+    assert!(words.contains("Hex opened without project. ") && words.contains(&project.display().to_string()), "{words}");
+
+    // The button opens the folder with its files, each where the caret was.
+    app(&mut next).dispatch(crate::bridge::AppAction::RunCommand(super::session::OPEN_LEFT_OUT.to_owned()));
+    next.frame();
+    next.frame();
+    assert_eq!(app(&mut next).workspace_folders(), [project.clone()]);
+    assert_eq!(tabs(&mut next), [("main.rs".to_owned(), TEXT.to_owned(), false)]);
+    assert_eq!(caret(&mut next), INSIDE);
+    app(&mut next).session_shutdown();
+    drop(next);
+    assert_eq!(failed_starts(&folder), None);
+
+    let mut again = hex(&folder.0);
+    assert_eq!(app(&mut again).workspace_folders(), [project]);
+    assert_eq!(caret(&mut again), INSIDE);
+    assert!(!said(&mut again).contains("Hex opened without"), "{}", said(&mut again));
+}
+
+#[test]
+fn a_window_that_is_there_for_a_while_takes_the_note_of_its_start_away() {
+    let folder = Folder::new("start-done");
+    let mut window = hex(&folder.0);
+    // The first of these comes long after it was wanted, so it waits for one more second.
+    for (at, is_there) in [(60_000, true), (60_900, true), (61_000, false)] {
+        app(&mut window).test_clock = Some(at);
+        window.frame();
+        assert_eq!(failed_starts(&folder).is_some(), is_there, "{at}");
+    }
+}
+
+/// The folder and its files are left out first. If Hex ends all the same, only the unsaved text is left as a reason.
+#[test]
+fn unsaved_text_that_may_end_hex_stays_in_a_file_and_hex_says_where() {
+    let folder = Folder::new("start-text");
+    let mut running = Running::start("still", &folder);
+    running.has_typed(20);
+    std::thread::sleep(MAY_BE_LOST);
+    let _ = running.kill_after(Duration::ZERO);
+    let note = folder.0.join("data/hex_start.txt");
+    fs::write(&note, "3").expect("the note");
+    let mut next = hex(&folder.0);
+    assert!(tabs(&mut next).iter().all(|tab| !tab.2));
+    let kept = copies(&folder.backups());
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(fs::read_to_string(&kept[0]).is_ok_and(|text| text.contains(&"a".repeat(20))));
+    let words = said(&mut next);
+    assert!(words.contains("the unsaved text of main.rs isn't opened") && words.contains(&kept[0].display().to_string()), "{words}");
+    app(&mut next).session_shutdown();
+    drop(next);
+    let mut again = hex(&folder.0);
+    assert!(tabs(&mut again).iter().all(|tab| !tab.2) && !said(&mut again).contains("isn't opened"));
+    assert_eq!(copies(&folder.backups()), kept);
+}
+
 /// In another game it would be shown with the wrong prefabs, and Run would play it there and save it.
 #[test]
 fn an_unsaved_scene_waits_until_its_own_project_is_opened() {
@@ -695,8 +796,6 @@ fn until_copied(window: &mut Window, folder: &Folder, copies_wanted: usize) {
 #[test]
 fn leaving_asks_and_what_is_thrown_away_stays_away() {
     let folder = Folder::new("leaving");
-    let dialogs = Arc::new(InjectableDialogs::default());
-    let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
     let mut window = hex(&folder.0);
     app(&mut window).open_file_at(folder.file(), None, None);
     window.frame();
@@ -705,11 +804,16 @@ fn leaving_asks_and_what_is_thrown_away_stays_away() {
     window.types("x");
 
     // The copy is on the disk while the question is up, and stays when the answer is to go on.
-    dialogs.push_save_choice(SaveChoice::Cancel);
     assert!(!app(&mut window).confirm_and_shutdown());
+    let asked = app(&mut window).asked().expect("a question");
+    assert!(asked.contains("before Hex closes?"), "{asked}");
     assert_eq!(copies(&folder.backups()).len(), 1);
-    dialogs.push_save_choice(SaveChoice::Discard);
-    assert!(app(&mut window).confirm_and_shutdown());
+    app(&mut window).answer("Cancel");
+    assert!(!app(&mut window).should_quit);
+    assert_eq!(copies(&folder.backups()).len(), 1);
+    assert!(!app(&mut window).confirm_and_shutdown());
+    app(&mut window).answer("Don't Save");
+    assert!(app(&mut window).should_quit, "it quits without being asked to once more");
     drop(window);
     assert_eq!(copies(&folder.backups()), Vec::<PathBuf>::new());
     assert_eq!(fs::read_to_string(folder.file()).expect("the file"), TEXT);
@@ -814,8 +918,7 @@ fn hex_closes_when_a_busy_disk_has_the_last_text_and_the_last_scene() {
     let scene = folder.0.join("project/Main.scene.hor");
     let at = |x: u32| format!("scene 3d\nentity A {{\n    position: ({x}, 0, 0),\n}}\n");
     fs::write(&scene, at(1)).expect("a scene");
-    // Would answer a question with Cancel, and Hex would stay.
-    let _scope = PlatformDialogs::use_on_this_thread(Arc::new(InjectableDialogs::default()));
+    // With a question Hex would stay.
     let mut window = hex(&folder.0);
     let hex = app(&mut window);
     hex.open_folder(folder.0.join("project"));

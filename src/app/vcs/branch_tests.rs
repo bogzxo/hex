@@ -9,13 +9,14 @@ use horizon::ui::Action;
 use horizon::ui::controls::{Tool, ToolShape};
 use horizon::ui::dialogs::Dialog;
 use horizon_input::Key;
+use horizon_ui::compare::CompareLook;
 use horizon_ui::rich_text::RichText;
 
 use crate::HexApp;
 use crate::app::shortcut_tests::{app, list_answers, with_a_file};
 use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
-use crate::editor::{DiffLook, EditorTab};
+use crate::editor::EditorTab;
 use crate::vcs::test_repository::make;
 use crate::vcs::{
     GitGraphCommit, GitOperation, MergeConflictView, NameFor, Notice, NoticeKind, RefKind, RepositoryState, SectionKind, SourceControlAction, commit_row_menu,
@@ -99,6 +100,27 @@ fn github_is_asked_only_about_a_trusted_folder_whose_repository_is_known() {
     hex.vcs.borrow_mut().request_refresh(project.clone());
     until(&mut window, |app| state(app, |repo| repo.asks.is_some()));
     assert!(!app(&mut window).vcs_may_ask_github(&project));
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+/// Its file was still open when Source Control was told that the folder is gone, so the branch stayed in the status bar.
+#[test]
+fn a_closed_folder_takes_its_branch_along() {
+    let (mut window, folder, project) = with_branches("closed-folder");
+    app(&mut window).dispatch(AppAction::OpenFolder(project.clone()));
+    app(&mut window).dispatch(AppAction::OpenFile(project.join("main.rs")));
+    is_on(&mut window, "main");
+    assert!(app(&mut window).workspace_close());
+    assert!(app(&mut window).editor.is_empty(), "its file goes too");
+    assert!(app(&mut window).vcs.borrow().repositories().is_empty(), "and its repository at once");
+
+    // The look at the disk that was asked for before doesn't bring it back.
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(5));
+        window.frame();
+    }
+    assert!(app(&mut window).vcs.borrow().repositories().is_empty());
     drop(window);
     let _ = fs::remove_dir_all(folder);
 }
@@ -268,7 +290,7 @@ fn changes_that_go_along_and_do_not_fit_stay_in_a_stash_that_the_card_names() {
     assert_eq!(git(&project, &["show", "stash@{0}^3:new.rs"]), "new");
     answers(&mut window, "Show the Stash");
     let end = Instant::now() + Duration::from_secs(60);
-    while !window.text().contains("# stash@{0}") {
+    while !window.text().starts_with("stash@{0}\n") {
         assert!(Instant::now() < end, "the stash is not shown");
         std::thread::sleep(Duration::from_millis(5));
         window.frame();
@@ -537,6 +559,69 @@ fn a_comparison_asked_for_twice_keeps_its_tab() {
     let _ = fs::remove_dir_all(folder);
 }
 
+/// Asks for a commit and waits for the tab that has its name.
+fn shows_commit(window: &mut Window, project: &Path, revision: &str, stays: bool) -> String {
+    let hash = git(project, &["rev-parse", revision]);
+    let name = git(project, &["log", "-1", "--format=%h %s", revision]);
+    let mut vcs = app(window).vcs.borrow_mut();
+    vcs.show_commit(project.to_path_buf(), hash);
+    if stays {
+        vcs.keep_commit();
+    }
+    drop(vcs);
+    until(window, |app| app.editor.active_tab().is_some_and(|tab| tab.name() == name));
+    window.frame();
+    name
+}
+
+#[test]
+fn a_commit_has_a_tab_with_its_name_that_the_next_one_takes_over() {
+    let (mut window, folder, project) = with_branches("commit tabs");
+    let names = |window: &mut Window| app(window).editor.tabs().iter().map(|tab| tab.name().to_owned()).collect::<Vec<_>>();
+    let before = names(&mut window);
+    let shows = |window: &mut Window, revision, stays| shows_commit(window, &project, revision, stays);
+    shows(&mut window, "main", false);
+    let is_so = app(&mut window).with_editor(|editor| editor.active_tab().map(|tab| (tab.is_preview(), tab.is_read_only(), tab.is_dirty())));
+    assert_eq!(is_so, Some((true, true, false)), "one to look at, that nobody writes in");
+    let first = shows(&mut window, "main~1", false);
+    assert_eq!(names(&mut window), [before.clone(), vec![first.clone()]].concat());
+
+    // One that was asked for twice stays, and comes to the front when it is asked for again.
+    let other = shows(&mut window, "other", true);
+    let main = shows(&mut window, "main", false);
+    shows(&mut window, "other", false);
+    let mut now = names(&mut window);
+    now.retain(|name| !before.contains(name));
+    now.sort();
+    let mut wanted = [other, main];
+    wanted.sort();
+    assert_eq!(now, wanted);
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_file_of_a_commit_is_compared_side_by_side() {
+    let (mut window, folder, project) = with_branches("commit files");
+    let name = shows_commit(&mut window, &project, "main", false);
+    window.frame();
+    let titles = app(&mut window).with_mounted_editor(|code| code.lenses().iter().map(|lens| lens.title.clone()).collect::<Vec<_>>());
+    assert_eq!(titles.expect("the commit"), ["Compare main.rs Side by Side"]);
+
+    app(&mut window).dispatch(AppAction::GoToDefinition);
+    until(&mut window, |app| app.documents_with_shown_diff(|_| ()).is_some());
+    let hex = app(&mut window);
+    let texts = hex.documents_with_shown_diff(|diff| [diff.left_editor(), diff.right_editor()].map(|editor| editor.document().text()));
+    assert_eq!(texts.expect("a comparison"), ["one\n", "ours\n"]);
+    let short = git(&project, &["rev-parse", "main"])[..7].to_owned();
+    let tab = hex.editor.active_tab().expect("a comparison");
+    assert_eq!((tab.name(), tab.is_preview()), (format!("main.rs ({short})").as_str(), true));
+    // The commit has its tab still, though it was only looked at.
+    assert!(hex.editor.tabs().iter().any(|tab| tab.name() == name && !tab.is_preview()));
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
 fn runs(window: &mut Window, command: &str) {
     app(window).dispatch(AppAction::RunCommand(command.to_owned()));
     window.frame();
@@ -693,7 +778,7 @@ fn how_a_comparison_looks_is_one_setting_for_all() {
     runs(&mut window, "diff.toggle_unchanged");
     runs(&mut window, "diff.toggle_whitespace");
     // What is the same is folded unless somebody wants to see it.
-    let all = DiffLook { unified: true, ignore_space: true, hide_unchanged: false };
+    let all = CompareLook { unified: true, ignore_space: true, hide_unchanged: false };
     assert_eq!(look(&mut window), all);
     // Another comparison looks like it from the start.
     git(&project, &["add", "-A"]);

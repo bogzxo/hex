@@ -32,7 +32,7 @@ impl Drop for Readying {
 
 /// The player as the debugger of the scripts in one of its scenes.
 fn player() -> Result<DebugAdapterSpec, String> {
-    let player = locate_player(Target::Standalone).map_err(|why| format!("The program that runs games isn't here. {why}"))?;
+    let player = locate_player(Target::host()).map_err(|why| format!("The program that runs games isn't here. {why}"))?;
     Ok(DebugAdapterSpec {
         id: "horizon-player".to_owned(),
         display_name: "Horizon Player".to_owned(),
@@ -61,7 +61,7 @@ impl HexApp {
             return;
         };
         if self.tools_debug_session_active() {
-            self.set_status("The debugger is at work already. Stop it first (Shift+F5).", true);
+            self.set_status(self.with_keys("The debugger is at work already. Stop it first ({keys}).", "debug.stop"), true);
             return;
         }
         self.save_all_now();

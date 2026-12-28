@@ -5,11 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use horizon::ui::platform::{InjectableDialogs, PlatformDialogs, SaveChoice};
+use horizon::ui::platform::{InjectableDialogs, PlatformDialogs};
 use horizon_input::Key;
 use horizon_ui::commands::KeyStroke;
 
-use super::documents::SheetOutcome;
 use super::shortcut_tests::{app, press, with_a_file};
 use super::typing_tests::Window;
 use crate::bridge::AppAction;
@@ -171,10 +170,10 @@ fn a_comparison_asks_before_it_writes_over_another_change() {
     let mine = open.type_into_the_comparison("mine ");
     fs::write(&file, "of another program\n").expect("written");
     press(&mut open.window, SAVE);
-    open.until("a question", |open| app(&mut open.window).documents_question().is_some());
+    open.until("a question", |open| app(&mut open.window).asked().is_some());
     assert_eq!(fs::read_to_string(&file).expect("the file"), "of another program\n");
-    app(&mut open.window).documents_answer(SheetOutcome::DontSave);
-    open.until("answered", |open| app(&mut open.window).documents_question().is_none());
+    app(&mut open.window).answer("Take the File");
+    open.until("answered", |open| app(&mut open.window).asked().is_none());
     assert_eq!((open.compared().as_str(), open.tabs().last().expect("a tab").1), ("of another program\n", false));
     // As the question says, a step back brings mine.
     app(&mut open.window).documents_with_shown_diff(|diff| diff.right_editor_mut().document_mut().undo());
@@ -271,9 +270,9 @@ fn a_comparison_of_a_file_that_is_no_text_any_more_is_not_written() {
     let bytes = b"one\0two\n";
     fs::write(&file, bytes).expect("another program");
     press(&mut open.window, SAVE);
-    open.until("a question", |open| app(&mut open.window).documents_question().is_some());
-    app(&mut open.window).documents_answer(SheetOutcome::DontSave);
-    open.until("answered", |open| app(&mut open.window).documents_question().is_none());
+    open.until("a question", |open| app(&mut open.window).asked().is_some());
+    app(&mut open.window).answer("Take the File");
+    open.until("answered", |open| app(&mut open.window).asked().is_none());
     open.type_into_the_comparison("x");
     press(&mut open.window, SAVE);
     assert_eq!(fs::read(&file).expect("the file"), bytes);
@@ -284,8 +283,6 @@ const NOTEBOOK: &str = "{\r\n \"cells\": [\r\n  {\r\n   \"cell_type\": \"code\",
 
 #[test]
 fn a_notebook_that_is_opened_again_or_left_keeps_its_changes() {
-    let dialogs = Arc::new(InjectableDialogs::default());
-    let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
     let mut open = Open::new("lost-notebook");
     let (one, two) = (open.write("one.ipynb", NOTEBOOK), open.write("two.ipynb", NOTEBOOK));
     open.do_it(AppAction::OpenFile(one.clone()));
@@ -293,18 +290,18 @@ fn a_notebook_that_is_opened_again_or_left_keeps_its_changes() {
     open.text(Some(("first = 1", "first = 2")));
     open.do_it(AppAction::OpenFile(one.clone()));
     assert!(open.text(None).contains("first = 2"));
-    assert_eq!(dialogs.recorded_alert_requests().len(), 0);
+    assert_eq!(app(&mut open.window).asked(), None);
 
-    dialogs.push_save_choice(SaveChoice::Cancel);
     open.do_it(AppAction::OpenFile(two.clone()));
+    app(&mut open.window).answer("Cancel");
     assert!(open.text(None).contains("first = 2"));
-    dialogs.push_save_choice(SaveChoice::Cancel);
     open.command("notebook.new");
+    app(&mut open.window).answer("Cancel");
     assert!(open.text(None).contains("first = 2"));
     assert_eq!(fs::read_to_string(&one).expect("the notebook"), NOTEBOOK);
 
-    dialogs.push_save_choice(SaveChoice::Save);
     open.do_it(AppAction::OpenFile(two));
+    app(&mut open.window).answer("Save");
     assert!(open.text(None).contains("first = 1"));
     let saved = fs::read_to_string(&one).expect("the notebook");
     assert!(saved.contains("first = 2") && saved.matches('\n').count() == saved.matches("\r\n").count(), "{saved}");
@@ -340,8 +337,8 @@ fn a_notebook_is_saved_as_one_and_not_over_another_change() {
     open.text(Some(("first = 1", "first = 2")));
     let other = NOTEBOOK.replace("first = 1", "first = 7");
     fs::write(&one, &other).expect("another program");
-    dialogs.push_confirm(false);
     press(&mut open.window, SAVE);
+    app(&mut open.window).answer("Cancel");
     assert_eq!(fs::read_to_string(&one).expect("the notebook"), other);
 
     dialogs.push_save_file(Some(open.file("mine").to_string_lossy().into_owned()));
@@ -353,8 +350,8 @@ fn a_notebook_is_saved_as_one_and_not_over_another_change() {
 
     // The question at closing saves the notebook too.
     open.text(Some(("first = 2", "first = 3")));
-    dialogs.push_save_choice(SaveChoice::Save);
     open.do_it(AppAction::CloseActiveTab);
+    app(&mut open.window).answer("Save");
     assert!(fs::read_to_string(&mine).expect("the notebook").contains("first = 3"));
     assert!(!open.tabs().iter().any(|tab| tab.0 == "mine.ipynb"), "{:?}", open.tabs());
 }
@@ -381,8 +378,6 @@ fn the_project_window_changes_only_its_own_fields() {
 
 #[test]
 fn excerpts_are_asked_about_and_never_put_over_newer_text() {
-    let dialogs = Arc::new(InjectableDialogs::default());
-    let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
     let mut open = Open::new("lost-excerpts");
     let (shut, shown) = (open.write("shut.txt", "alpha\r\nbeta\ngamma\r\n"), open.write("shown.txt", "alpha\nbeta\n"));
     open.do_it(AppAction::OpenFile(shown.clone()));
@@ -391,8 +386,8 @@ fn excerpts_are_asked_about_and_never_put_over_newer_text() {
     open.text(Some(("alpha", "omega")));
 
     // Another search asks first.
-    dialogs.push_save_choice(SaveChoice::Cancel);
     app(&mut open.window).multibuffer_open_search("beta", &matches);
+    app(&mut open.window).answer("Cancel");
     assert!(open.text(None).contains("omega"));
 
     // Something is typed into the file itself since.
@@ -412,10 +407,10 @@ fn excerpts_are_asked_about_and_never_put_over_newer_text() {
         let index = editor.index_of_path(&shown).expect("its tab");
         editor.tab_mut(index).expect("its tab").document_mut().replace("alpha\nbeta\n");
     });
-    dialogs.push_save_choice(SaveChoice::Save);
     open.do_it(AppAction::CloseActiveTab);
+    app(&mut open.window).answer("Save");
     assert_eq!(fs::read_to_string(&shown).expect("the file"), "omega\nbeta\n");
-    assert!(open.tabs().iter().all(|tab| !tab.1 && !tab.0.starts_with("Multibuffer")), "{:?}", open.tabs());
+    assert!(open.tabs().iter().all(|tab| !tab.1 && !tab.0.starts_with("Excerpts")), "{:?}", open.tabs());
 }
 
 #[test]

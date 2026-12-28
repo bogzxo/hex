@@ -3,25 +3,25 @@
 //! The documents and their groups belong to [`crate::editor::Editor`]. This keeps the side bar, the properties and the
 //! panel at the bottom, saves their places, and shows them in the [`DockHost`] of Horizon UI.
 
-mod host;
 mod layout;
-mod tabs;
 
-use std::collections::VecDeque;
+use std::cell::Cell;
 
 use horizon_core::Vec2;
 use horizon_docking::{DockLayoutState, DockPane, DockSide};
 use horizon_ui::dock_widget::{DockChromeStyle, DockHost, DockPaneView};
-use horizon_ui::lists::TabStripView;
 use horizon_ui::{Action, Ui, WidgetId};
+use serde::{Deserialize, Serialize};
 
-use crate::bridge::{AppAction, BottomTab, SidebarView};
+use crate::bridge::SidebarView;
 
-pub use host::{ActionOrigin, DockWorkbenchHost, RoutedAction, SecondRow};
+// The name the rest of Hex has for it. It becomes `Workbench` everywhere once the branches that are open now are in.
+pub use horizon_ui::workbench::{ActionOrigin, RoutedAction, SecondRow, TabDone, Workbench as DockWorkbenchHost};
+pub(crate) use layout::DEFAULT_BOTTOM_RATIO;
 pub use layout::{BOTTOM_ID, COLLAPSED_BOTTOM_STRIP_HEIGHT, DockSnapshot, HexSide, PROPERTIES_ID, SIDEBAR_ID};
 
 use layout::{
-    DEFAULT_BOTTOM_RATIO, DEFAULT_PROPERTIES_RATIO, DEFAULT_REF_HEIGHT, DEFAULT_REF_WIDTH, MAX_PANEL_HEIGHT,
+    DEFAULT_PROPERTIES_RATIO, DEFAULT_REF_HEIGHT, DEFAULT_REF_WIDTH, MAX_PANEL_HEIGHT,
     MAX_SIDE_WIDTH, MIN_CENTER_WIDTH, MIN_PANEL_HEIGHT, MIN_SIDE_WIDTH, SIDE_DRAG_LEAST, build_layout_state,
     maximize_bottom_in_layout, placed_bottom_height, placed_pane_width, read_layout_state, usual_sidebar_ratio,
 };
@@ -29,11 +29,22 @@ use layout::{
 /// The panels of the workbench, in the order the host has them.
 const PANELS: [&str; 3] = [SIDEBAR_ID, PROPERTIES_ID, BOTTOM_ID];
 
+/// The places of the panels in a session.
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    #[serde(flatten)]
+    places: DockLayoutState,
+    /// The width and the height that the sizes in it are shares of. The window that reads them hasn't got its own size yet.
+    room: Option<[f32; 2]>,
+}
+
 /// Which panels are shown and how much room they have. Makes no widget before [`Self::attach_workbench_host`].
 #[derive(Clone, Debug)]
 pub struct Dock {
     snapshot: DockSnapshot,
     layout_revision: u64,
+    /// The layout that the workbench was last given whole, and whether the panel at the bottom had the column then.
+    given: Cell<Option<(u64, bool)>>,
     /// What the host last showed for each of [`PANELS`], so only a change the host itself made is adopted (a host that
     /// has not caught up with the app is never read back).
     host_seen: Option<[bool; 3]>,
@@ -42,7 +53,6 @@ pub struct Dock {
     ref_height: f32,
     /// The bottom panel holds the whole column for now (never saved).
     bottom_maximized: bool,
-    pending_actions: VecDeque<AppAction>,
 }
 
 impl Default for Dock {
@@ -57,12 +67,12 @@ impl Dock {
         Self {
             snapshot: DockSnapshot::default(),
             layout_revision: 0,
+            given: Cell::new(None),
             host_seen: None,
             focused_tool_panel: None,
             ref_width: DEFAULT_REF_WIDTH,
             ref_height: DEFAULT_REF_HEIGHT,
             bottom_maximized: false,
-            pending_actions: VecDeque::new(),
         }
     }
 
@@ -123,16 +133,10 @@ impl Dock {
         self.set_tool_panel_visible(SIDEBAR_ID, false);
     }
 
-    /// Shows a view in the side bar. With `toggle_if_same` the side bar goes away when it shows that view already.
-    pub fn show_sidebar_view(&mut self, view: SidebarView, toggle_if_same: bool) {
-        let side = HexSide::from(view);
-        if toggle_if_same && self.snapshot.sidebar_visible && self.snapshot.active_side == side {
-            self.hide_sidebar();
-            return;
-        }
-        self.snapshot.active_side = side;
+    /// Opens the side bar for a view.
+    pub fn show_sidebar_view(&mut self, view: SidebarView) {
+        self.snapshot.active_side = HexSide::from(view);
         self.show_sidebar();
-        self.pending_actions.extend(side.to_sidebar_view().map(AppAction::RevealSidebarView));
     }
 
     #[must_use]
@@ -167,11 +171,6 @@ impl Dock {
         let next = !self.snapshot.bottom_visible;
         self.set_tool_panel_visible(BOTTOM_ID, next);
         next
-    }
-
-    pub fn show_bottom_tab(&mut self, tab: BottomTab) {
-        self.pending_actions.push_back(AppAction::RevealBottomTab(tab));
-        self.focus_tool_panel(BOTTOM_ID);
     }
 
     #[must_use]
@@ -223,16 +222,16 @@ impl Dock {
 
     /// The places of the panels, as they are written into a session.
     pub fn save_layout_json(&self) -> Result<String, String> {
-        build_layout_state(&self.snapshot, self.ref_width, self.ref_height)
-            .to_json_pretty()
-            .map_err(|e| e.to_string())
+        let places = build_layout_state(&self.snapshot, self.ref_width, self.ref_height);
+        serde_json::to_string_pretty(&Saved { places, room: Some([self.ref_width, self.ref_height]) }).map_err(|e| e.to_string())
     }
 
     /// Takes the places that [`Self::save_layout_json`] wrote.
     pub fn load_layout_json(&mut self, json: &str) -> Result<(), String> {
-        let state = DockLayoutState::from_json(json).map_err(|e| e.to_string())?;
+        let saved: Saved = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let [width, height] = saved.room.unwrap_or([self.ref_width, self.ref_height]);
         self.layout_revision = self.layout_revision.wrapping_add(1);
-        self.snapshot = read_layout_state(&state, self.ref_width, self.ref_height);
+        self.snapshot = read_layout_state(&saved.places, width, height);
         self.bottom_maximized = false;
         Ok(())
     }
@@ -332,9 +331,8 @@ impl Dock {
 
     /// Makes the [`DockWorkbenchHost`] with the panels, the tabs and the room for the documents.
     pub fn attach_workbench_host(&self, ui: &mut Ui) -> WidgetId {
-        let mut wb = DockWorkbenchHost::new(self.build_host(), TabStripView::from_labels(std::iter::empty::<&str>()));
-        wb.dock_layout_revision = Some((self.layout_revision, self.bottom_maximized));
-        ui.add(wb)
+        self.given.set(Some((self.layout_revision, self.bottom_maximized)));
+        ui.add(DockWorkbenchHost::new(self.build_host()))
     }
 
     pub fn sync_workbench_host(&self, wb: &mut DockWorkbenchHost) {
@@ -343,10 +341,10 @@ impl Dock {
 
     pub(crate) fn sync_workbench_host_with_animation(&self, wb: &mut DockWorkbenchHost, animated: bool) {
         let revision = (self.layout_revision, self.bottom_maximized);
-        if !animated || wb.dock_layout_revision != Some(revision) {
+        if !animated || self.given.get() != Some(revision) {
             wb.dock_host.workspace_mut().set_has_center_slot(!self.bottom_maximized);
             self.sync_host(&wb.dock_host);
-            wb.dock_layout_revision = Some(revision);
+            self.given.set(Some(revision));
         } else if !self.bottom_maximized {
             for id in PANELS {
                 wb.dock_host.set_pane_open(id, self.is_tool_panel_visible(id), true);
@@ -463,9 +461,26 @@ impl Dock {
             self.sync_host(host);
         }
     }
+}
 
-    /// Takes what the app should do about the changes since the last call.
-    pub fn drain_app_actions(&mut self) -> Vec<AppAction> {
-        self.pending_actions.drain(..).collect()
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A window begins small, and is only then made as large as it was.
+    #[test]
+    fn the_panels_are_as_large_after_each_start() {
+        let mut saved = DockSnapshot { sidebar_visible: true, bottom_visible: true, ..DockSnapshot::default() };
+        (saved.left_width, saved.bottom_height) = (400.0, 300.0);
+        let mut dock = Dock { snapshot: saved, ..Dock::new() };
+        for _ in 0..3 {
+            let _ = dock.set_reference_size(1872.0, 1080.0);
+            let json = dock.save_layout_json().expect("a layout");
+            dock = Dock::new();
+            dock.load_layout_json(&json).expect("the same layout");
+            let _ = dock.set_reference_size(1232.0, 720.0);
+            let sizes = [dock.snapshot.left_width, dock.snapshot.bottom_height].map(f32::round);
+            assert_eq!(sizes, [400.0, 300.0]);
+        }
     }
 }

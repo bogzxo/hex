@@ -23,7 +23,7 @@ The switch is at the top of the window.
 | **Agentic** | Work with agents |
 | **Terminal** | Terminals over the whole window |
 
-All of them show the same project, so a script you save in Code is in the game you play in Engine. If there is an error in it, the game goes on with the old scripts and says so, and Problems has the line. A scene opened in Code is shown as text with its live preview beside it.
+All of them show the same project, so a script you save in Code is in the game you play in Engine. If there is an error in it, the game goes on with the old scripts and says so, and Problems has the line. A scene opened in Code is shown as text. **Preview** at the right end of the tabs shows the scene beside it, 2D or 3D. It is off at first and stays as you leave it in each project.
 
 ## Go somewhere
 
@@ -37,7 +37,7 @@ All of them show the same project, so a script you save in Code is in the game y
 | F12 | Where the name under the cursor comes from. On the definition itself it lists where the name is used |
 | Ctrl+click | The same for the name you click. An address opens in the browser, and in Markdown a link leads to its file or its heading |
 | Shift+F12 | Everywhere it is used |
-| F7 and Shift+F7 | The next and the previous place in this file where it is used. In HIDL F7 is the execution heatmap, in Markdown the preview |
+| F7 and Shift+F7 | The next and the previous place in this file where it is used. In HIDL F7 is the execution heatmap, in Markdown the preview and in a CSV file the table |
 | Alt+Left and Alt+Right | Back to where the cursor was before, and on again |
 | Ctrl+K Ctrl+Q | Where you wrote last, and once more for the place before that |
 | Ctrl+Alt+Left and Ctrl+Alt+Right | The next part of a name such as `oneTwo` or `one_two` |
@@ -58,7 +58,7 @@ A sign in front narrows the list: `>` to commands, `@` to the names in this file
 
 **Ctrl+F11** takes the Engine workspace out into a window of its own, so that the code is on one display and the scene or the game on the other. The button beside **Engine** at the top does the same, and so does dragging **Engine** out of the window. A right click on it chooses the display. It is still one Hex. A script that you save in the first window is in the game in the second, a click on a script or an error opens it beside the code, and where a breakpoint stops the game, the code window shows the line while the game stays in view.
 
-Ctrl+F11 again, the button **Dock** or closing the window puts the workspace back into the first window, with everything that isn't saved yet. The project remembers that it was out, and where.
+Ctrl+F11 again, the button **Dock Back into Hex** or closing the window puts the workspace back into the first window, with everything that isn't saved yet. The project remembers that it was out, and where.
 
 **F11** fills the whole screen with the window and leaves it again. While something is debugged F11 is Step Into, and **Shift+Alt+Enter** does it.
 
@@ -105,6 +105,10 @@ What is wrong is underlined, and **Ctrl+Shift+M** lists all of it. A click on a 
 
 A click in the file tree, on a search result or on a change in Source Control opens the file in a tab with its title in italics. The next click shows its file in the same tab. The tab stays when you write in it, double-click it or the row, drag it, pin it, or press **Ctrl+K Enter**. **Preview Tabs** in the settings turns this off, so that each file gets its own tab.
 
+A Markdown file has **Text**, **Both** and **Preview** at the right end of the tabs, a CSV or TSV file **Text** and **Table**. **F7** goes back and forth. In the table you edit values in rows and columns, and saving writes the same file.
+
+The button beside the title of the search opens all results as one text. Each piece has the name of its file over it, and a click on the name opens the file. What you change there is written to all the files when you save.
+
 ## Two editors side by side
 
 **Ctrl+\\** splits the editor, and the same again makes it one. Each half has its own tabs, with the path of its file above the text.
@@ -123,7 +127,7 @@ A line has its buttons at the end while the pointer is on it or while it is chos
 
 A click on a file in Source Control compares it with what Git has. What is the same on both sides is level, and the words that changed stand out in their lines. Each side says above it what it is, such as the last commit or your file.
 
-The change that is looked at has its buttons, **Stage** and **Revert**, or **Unstage** in a file that is staged. A right click on a change offers the same. **Alt+F5** goes to the next change and **Shift+Alt+F5** back.
+The change that is looked at has its buttons, **Stage** and **Revert**, or **Unstage** in a file that is staged. A right click on a change offers the same. **Alt+F5** goes to the next change and **Shift+Alt+F5** back, and **Alt+F6** goes to the other side.
 
 At the right end of the tabs are the number of the change, the arrows, and **Side by Side** or **Unified**, which shows both versions as one text. In scenes, prefabs and layouts **Values** lists what changed by its name. The three dots hide or show the lines that are the same and leave out whitespace at the ends of lines. Hex remembers that for all comparisons. A click on a row with "lines are the same" opens it.
 
@@ -132,6 +136,8 @@ The right side of a file that isn't staged can be written in, and **Ctrl+S** sav
 `File: Compare Active File With...` compares two files that have nothing to do with Git.
 
 The change of an image is shown as two images. They stand beside each other, or the new one covers the old one up to a line that you can drag. **Difference** marks the pixels that aren't the same and says how many they are. Both are zoomed and moved together. When a program saves the image again, the comparison shows the new version. Two images that are selected in the file tree are compared the same way.
+
+Source Control lists the newest 350 commits. A search for a word in a title looks through those, and a line at the end of the list goes on with older ones. A hash finds its commit however old it is. A click on a commit shows what it changed in a tab that has its hash and its title, and the next commit takes the same tab until you pin it.
 
 **Copy Permalink to Line** in the Git menu copies the address that the selected lines have on GitHub or wherever else the project is, to show them to somebody. The address belongs to the commit you have, so it still shows the same lines when the file has changed.
 
@@ -158,11 +164,11 @@ What both sides changed is a conflict, and your own line stands there until you 
 
 While the program stands still, the values are beside the lines of the code. **Ctrl+Shift+Y** opens the Debug Console in the panel at the bottom. An expression that you type there is worked out with the values of the function where the program stopped.
 
-**Ctrl+`** opens a terminal in the project's folder. **Run Selected Text** in the Terminal menu runs the lines that are selected in the code there, or the line with the caret when nothing is selected. A right click opens a menu to copy, paste, search and split.
+**Ctrl+`** opens a terminal in the project's folder. **Run Selected Text** in the Terminal menu runs the lines that are selected in the code there, or the line with the caret when nothing is selected. A right click opens a menu to copy, paste, search and split. **Line Spacing** in the settings of the terminal says how far its rows are apart.
 
 The button with the four corners at the right end of the panel gives it the place of the editor too. The text comes back as soon as you go to it or open a file.
 
-PowerShell, Git Bash and the Command Prompt tell Hex where each command begins, how it ended and which folder they are in. So the line that you type is coloured and its words are completed, and the palette has **Terminal: Go to Previous Command**, **Terminal: Copy Output of Last Command** and **Terminal: Run Last Command Again**. Nothing in the files of your shell is changed for it. Zsh, Fish and the shells of WSL start as they are, and so does every other one once **Shell integration** is off in the settings.
+PowerShell, Git Bash and the Command Prompt tell Hex where each command begins, how it ended and which folder they are in. So the line that you type is coloured and its words are completed, and each command is a block with a line at its left: green when it passed, blue while it runs, red when it failed. At its right stand when it began, how long it took and what it ended with. After a run of tests it says how many passed. With the pointer over it you can copy its output, run it again or fold it, and with agents switched on **Ask Agent** gives them a command that failed. The palette has **Terminal: Go to Previous Command**, **Terminal: Copy Output of Last Command**, **Terminal: Go to First Error of Last Command** and **Terminal: Run Last Command at Every Save**. Nothing in the files of your shell is changed for it. Zsh, Fish and the shells of WSL start as they are, and so does every other one once **Shell integration** is off in the settings.
 
 When Hex wants to know something, such as whether it may run the code of a folder, it asks in the lower right corner. The question stays until you answer or close it. **Ctrl+Shift+A** gives it the keyboard, where the arrow keys go through the answers. Everything it has said is behind the bell at the lower right.
 
@@ -170,7 +176,7 @@ When Hex wants to know something, such as whether it may run the code of a folde
 
 ## Try the rules of a game
 
-**Test Explorer** (Ctrl+E T) lists every test, `test "the gate opens" { … }`, by its sentence. One with `@scene(scenes.Level)` in front of it plays in that scene, without a window, and has the scene behind its name. **Ctrl+R A** runs all tests, **Ctrl+R T** the one with the caret in it. Behind a test that failed stands why, and a click on the place opens the line.
+**Test Explorer** (Ctrl+E T) lists every test, `test "the gate opens" { … }`, by its sentence. One with `@scene(scenes.Level)` in front of it plays in that scene, without a window, and has the scene behind its name. **Ctrl+R A** runs all tests, **Ctrl+R T** the one with the caret in it. Below a test that failed stands why, and a click on the place opens the line. With the keyboard, Right goes to that place and to the buttons beside it, and Escape goes back to the list.
 
 A test with parameters runs for many values. If it fails, what it says has the simplest ones that do, and when you run it again it gets the same ones until it passes.
 
@@ -214,4 +220,4 @@ Whoever comes from Visual Studio finds its keys in the settings under **Keys**. 
 
 ## Next
 
-**Your First 3D Game** in the Help menu goes from an empty folder to a game you can give to somebody. **Writing an Extension** beside it shows how you give Hex a command of your own.
+**Your First 3D Game** in the Help menu goes from an empty folder to a game you can give to somebody. **Writing an Extension** beside it shows how you give Hex a command of your own. **New Project** makes one that works, under HIDL, and F5 starts it in the Hex you are in.

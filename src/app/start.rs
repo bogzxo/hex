@@ -12,8 +12,10 @@ use horizon_ui::commands::Choice;
 use horizon_ui::look::{Family, Icon};
 
 use super::HexApp;
+use super::dawn_extras::lessons::{LESSON_FIELD, LESSON_SAMPLE, LESSON_SCRIPT, find_field};
 use super::dawn_extras::{DawnPick, data_folder};
 use crate::bridge::AppAction;
+use crate::hidl_project::samples::text_of;
 use crate::modules::ModuleId;
 use crate::start_screen::looking::{Excerpt, Looking, Seen};
 use crate::start_screen::notes::{Notes, ProjectNote};
@@ -123,8 +125,8 @@ fn words_of(note: &ProjectNote) -> [String; 2] {
 }
 
 /// The card of a project or a file, with what was found out about it so far.
-fn card_of(path: &Path, seen: Option<&Seen>, has_engine: bool) -> Card {
-    let known = seen.cloned().unwrap_or_default();
+fn card_of(path: &Path, seen: &Seen, has_engine: bool) -> Card {
+    let known = seen.clone();
     let mut does = Vec::new();
     let (says, says_large);
     if known.is_gone {
@@ -142,25 +144,24 @@ fn card_of(path: &Path, seen: Option<&Seen>, has_engine: bool) -> Card {
             }
         }
     } else {
-        let changed = if known.is_folder { String::new() } else { when_of(known.changed) };
+        let is_told = !known.is_folder && known.changed > 0;
+        let changed = if is_told { when_of(known.changed) } else { String::new() };
         says = listed([folder_of(path), changed]);
         says_large = says.clone();
-        does.push(match seen {
-            Some(seen) if !seen.is_folder => AppAction::OpenFile(path.to_path_buf()),
-            _ => AppAction::OpenFolder(path.to_path_buf()),
-        });
+        let open = if known.is_folder { AppAction::OpenFolder } else { AppAction::OpenFile };
+        does.push(open(path.to_path_buf()));
     }
     let art = match (known.image, known.excerpt) {
         (Some(image), _) => Art::Image(image),
         (None, Some(excerpt)) => Art::Code(excerpt),
-        (None, None) if known.is_folder || seen.is_none() => Art::Sign(Icon::FOLDER, Family::Other),
+        (None, None) if known.is_folder => Art::Sign(Icon::FOLDER, Family::Other),
         (None, None) => Art::Sign(Icon::FILE, Family::Other),
     };
     Card {
         name: name_of(path),
         says,
         says_large,
-        button: if known.is_folder || seen.is_none() { "Go On" } else { "Open" },
+        button: if known.is_folder { "Go On" } else { "Open" },
         art,
         tip: path.display().to_string(),
         does,
@@ -183,12 +184,13 @@ fn first_cards(has_engine: bool) -> Vec<Card> {
     };
     let code = |file: &str, text: &str, line| Art::Code(Arc::new(Excerpt::of(Path::new(file), text, line)));
     let mut cards = Vec::new();
-    if has_engine {
+    // The number that the lesson is about, as it stands in the game that it opens.
+    if has_engine && let Some(lesson) = text_of(LESSON_SAMPLE, LESSON_SCRIPT) {
         cards.push(card(
             "Make it jump higher",
             ["one number in a small game", "Change one number in a small game and watch what becomes of it, in about a minute"],
             "Start",
-            code("Hero.hor", LESSON, Some(4)),
+            code(LESSON_SCRIPT, lesson, find_field(lesson.lines(), LESSON_FIELD).map(|field| field.line)),
             run("welcome.step.lesson"),
         ));
     }
@@ -201,24 +203,6 @@ fn first_cards(has_engine: bool) -> Vec<Card> {
     cards
 }
 
-/// The number that the first lesson is about, as it stands in the game.
-const LESSON: &str = "\
-/// Walks, jumps and hits blocks.
-class Hero : Component2D {
-    @export walk_speed: float = 180.0;
-
-    @export jump_speed: float = 420.0;
-
-    func update(dt: float) {
-        let way = input.axis(\"left\", \"right\");
-        body.velocity.x = way * walk_speed;
-
-        if input.pressed(\"jump\") && body.on_ground {
-            body.velocity.y = -jump_speed;
-        }
-    }
-}
-";
 const FIRST_PROGRAM: &str = "\
 name = \"world\"
 print(f\"Hello, {name}!\")
@@ -309,9 +293,15 @@ impl HexApp {
         self.start.told = Some(told);
     }
 
-    /// Asks the disk about those that are on show now.
+    /// Asks the disk about those that are on show now. Whether one is a file or a folder is known before it answers, so a card
+    /// that somebody presses right away opens the right way.
     fn start_look(&mut self, shown: &[PathBuf]) {
         self.start.seen.retain(|path, _| shown.contains(path));
+        let folders = self.session_state.controller.recent_folders().entries();
+        for path in shown {
+            let begins = || Seen { is_folder: folders.contains(path), ..Seen::default() };
+            self.start.seen.entry(path.clone()).or_insert_with(begins);
+        }
         let Some(notes) = notes() else {
             return;
         };
@@ -329,7 +319,8 @@ impl HexApp {
         let cards = if told.shown.is_empty() {
             first_cards(has_engine)
         } else {
-            told.shown.iter().map(|path| card_of(path, self.start.seen.get(path), has_engine)).collect()
+            let seen = |path| Some((path, self.start.seen.get(path)?));
+            told.shown.iter().filter_map(seen).map(|(path, seen)| card_of(path, seen, has_engine)).collect()
         };
         let all = Line::new(Icon::FOLDER, format!("{} in all", counted(told.projects, "project")), run("file.open_recent"));
         let news = format!("New in {}", crate::SHORT_VERSION);
@@ -419,7 +410,9 @@ impl HexApp {
             self.start_forget(None);
         }
         let mut is_new = false;
-        for (path, seen) in self.start.looking.take() {
+        for (path, mut seen) in self.start.looking.take() {
+            // Of a folder on a stick that isn't plugged in the disk can't say what it is.
+            seen.is_folder |= self.start.seen.get(&path).is_some_and(|before| before.is_folder);
             self.start.seen.insert(path, seen);
             is_new = true;
         }

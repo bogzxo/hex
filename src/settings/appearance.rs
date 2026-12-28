@@ -19,7 +19,7 @@ use horizon_hidl::Value;
 use super::model::{
     AERO_COLOR_KEY, AERO_INTENSITY_KEY, AERO_NAME, AERO_THEME, AERO_TRANSPARENCY_KEY,
     BUILT_IN_PRESETS, DEFAULT_CARET_GLIDE, GLASS_CLEAR_BEND, GLASS_CLEAR_BLUR, GLASS_CLEAR_CLARITY, HexSettings,
-    SavedPreset, USUAL_LOOK,
+    SavedPreset, USUAL_LOOK, USUAL_MOTION_TIME,
 };
 
 /// The key a preset keeps the terminal's theme under (shared by Dawn and Dusk).
@@ -83,7 +83,7 @@ pub const PRESET_KEYS: &[&str] = &[
     AERO_INTENSITY_KEY,
     AERO_TRANSPARENCY_KEY,
     "motion",
-    "ui_animation",
+    "motion_time",
     "caret_glide",
     "decorative_effects",
     "effect_sparks",
@@ -146,7 +146,7 @@ fn flat_values() -> BTreeMap<String, Value> {
         values.insert(key.to_owned(), Value::Bool(false));
     }
     values.insert("motion".to_owned(), string("system"));
-    values.insert("ui_animation".to_owned(), Value::Number(1.0));
+    values.insert("motion_time".to_owned(), Value::Number(f64::from(USUAL_MOTION_TIME)));
     values.insert("caret_glide".to_owned(), Value::Number(0.0));
     values
 }
@@ -478,27 +478,24 @@ pub struct OsOverride {
 #[must_use]
 pub fn os_overrides(settings: &HexSettings, os: OsAccessibility) -> Vec<OsOverride> {
     let mut notices = Vec::new();
-    if os.reduce_motion && settings.motion != "reduced" {
+    if os.reduce_motion && settings.motion == "system" {
         notices.push(OsOverride {
             kind: OverrideKind::ReduceMotion,
-            message: "Your system asks for Reduce Motion, so Hex keeps animations and effects \
-                      off whatever this says."
+            message: "The system asks for less motion, so nothing slides or fades now. On brings it back."
                 .to_owned(),
         });
     }
     if os.reduce_transparency && settings.material != "solid" {
         notices.push(OsOverride {
             kind: OverrideKind::ReduceTransparency,
-            message: "Your system asks for Reduce Transparency, so Hex draws solid panels \
-                      instead of the glass or acrylic chosen here."
+            message: "The system asks for less transparency, so the ground is solid now whatever is chosen here."
                 .to_owned(),
         });
     }
     if os.increase_contrast {
         notices.push(OsOverride {
             kind: OverrideKind::IncreaseContrast,
-            message: "Your system asks for Increase Contrast, so Hex draws sharper outlines \
-                      and text on every theme."
+            message: "The system asks for more contrast, so lines and texts are stronger in every theme."
                 .to_owned(),
         });
     }

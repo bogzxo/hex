@@ -6,7 +6,7 @@
 
 use super::shared::{Entries, FileMistake, common_after, merged, taken_from};
 use super::model::*;
-use super::table::{is_known, is_usual, usual_values};
+use super::table::{is_gone, is_known, is_usual, usual_values};
 use horizon_hidl::Value;
 use horizon_ui::settings::{OnMalformed, SettingsReadError, SettingsSections, SettingsStorage};
 use std::{
@@ -461,7 +461,9 @@ pub fn save_to_with_store(
         let mut same = true;
         for (name, entries) in &mut sections {
             let then = then.iter().find(|(of, _)| of == name).map_or(&[][..], |(_, then)| then);
-            let in_file = SettingsSections::section(&file, name);
+            let mut in_file = SettingsSections::section(&file, name);
+            // What was a setting once isn't kept.
+            in_file.retain(|(key, _)| *name != SettingsSections::EDITOR || !is_gone(key));
             let merged = merged(&plain(entries), then, &in_file);
             same &= merged.len() == in_file.len() && merged.iter().all(|entry| in_file.contains(entry));
             let help = |name: &str| entries.iter().find(|(key, ..)| key == name).and_then(|(.., help)| help.clone());
@@ -722,6 +724,25 @@ mod tests {
         std::fs::remove_dir_all(folder).expect("removed");
     }
 
+    /// An older Hex could link computers. What it wrote about that goes with the next save, without a word.
+    #[test]
+    fn the_settings_of_linked_computers_go_with_the_next_save() {
+        let folder = std::env::temp_dir().join(format!("hex-link-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let file = folder.join("settings.hor");
+        let old = "let editor = {\n    tab_size: 7,\n    link: true,\n    link_port: 47833,\n    link_name: \"tower\",\n    module_link: false,\n    of_somebody: 1,\n};\n";
+        std::fs::write(&file, old).expect("written");
+        let mut settings = load_from(&DiskStorage, &file).settings;
+        assert!(settings.load_error.is_none(), "{:?}", settings.load_error);
+        settings.tab_size = 5;
+        save_to(&DiskStorage, &file, &settings).expect("saved");
+        let text = std::fs::read_to_string(&file).expect("the file");
+        assert!(text.contains("tab_size: 5") && text.contains("of_somebody"), "{text}");
+        assert!(!text.contains("link"), "{text}");
+        std::fs::remove_dir_all(folder).expect("removed");
+    }
+
     #[test]
     fn a_file_that_was_mended_or_made_while_hex_runs_keeps_its_settings() {
         let folder = std::env::temp_dir().join(format!("hex-mended-settings-{}", std::process::id()));
@@ -799,5 +820,24 @@ mod tests {
             assert!(text.contains("tab_size: 7") && text.contains("insert_spaces"), "{text}");
         }
         std::fs::remove_dir_all(folder).expect("removed");
+    }
+
+    #[test]
+    fn mica_stays_and_an_earlier_speed_of_motions_becomes_a_time() {
+        let folder = std::env::temp_dir().join(format!("hex-looks-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let file = folder.join("settings.hor");
+        let text = |says: &str| format!("let settings = {{\n\teditor: {{\n\t\tappearance_version: {APPEARANCE_VERSION},\n{says}\t}},\n}};\n");
+        std::fs::write(&file, text("\t\tmaterial: \"mica\",\n\t\tui_animation: 2,\n")).expect("written");
+        let read = load_from(&DiskStorage, &file).settings;
+        assert_eq!((read.material.as_str(), read.motion_time, read.motion_speed()), ("mica", 75.0, 2.0));
+        save_to(&DiskStorage, &file, &read).expect("saved");
+        let again = load_from(&DiskStorage, &file).settings;
+        assert_eq!((again.material.as_str(), again.motion_time), ("mica", 75.0), "{}", std::fs::read_to_string(&file).unwrap_or_default());
+        // The new one goes first.
+        std::fs::write(&file, text("\t\tmotion_time: 300,\n\t\tui_animation: 2,\n")).expect("written");
+        assert_eq!(load_from(&DiskStorage, &file).settings.motion_time, 300.0);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

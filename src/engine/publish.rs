@@ -10,13 +10,12 @@
 //! the very program it runs.
 
 mod cook3d;
-pub(crate) mod dialog;
 mod package;
 mod reach;
 mod readiness;
+pub(crate) mod run;
 mod serve;
 
-pub(crate) use dialog::{CLOSE, PublishDialog};
 pub(crate) use reach::Manifest;
 pub(crate) use readiness::Readiness;
 
@@ -55,7 +54,6 @@ pub(crate) const STAGES: [&str; 6] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
     MacApp,
-    Standalone,
     PackOnly,
     Windows,
     Linux,
@@ -63,50 +61,74 @@ pub(crate) enum Target {
 }
 
 impl Target {
-    pub const ALL: [Self; 6] = [
-        Self::MacApp,
-        Self::Standalone,
-        Self::PackOnly,
-        Self::Windows,
-        Self::Linux,
-        Self::Web,
-    ];
+    /// All of them in the order of the window, the one of this computer first.
+    pub fn places() -> Vec<Self> {
+        let mut all = vec![Self::Windows, Self::Web, Self::MacApp, Self::Linux, Self::PackOnly];
+        all.sort_by_key(|target| !target.is_host());
+        all
+    }
 
-    /// What a game is by default here: an `.app` on macOS, a program folder elsewhere.
-    pub fn host_default() -> Self {
+    /// This computer.
+    pub const fn host() -> Self {
         if cfg!(target_os = "macos") {
             Self::MacApp
+        } else if cfg!(windows) {
+            Self::Windows
         } else {
-            Self::Standalone
+            Self::Linux
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub const fn id(self) -> &'static str {
         match self {
-            Self::MacApp => "macOS Application (.app)",
-            Self::Standalone => "This computer",
-            Self::PackOnly => "Only the content (.hpak)",
-            Self::Windows => "Windows (.exe)",
+            Self::MacApp => "mac",
+            Self::PackOnly => "content",
+            Self::Windows => "windows",
+            Self::Linux => "linux",
+            Self::Web => "browser",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::MacApp => "macOS",
+            Self::PackOnly => "Only the Content",
+            Self::Windows => "Windows",
             Self::Linux => "Linux",
             Self::Web => "Browser",
         }
     }
 
-    pub fn detail(self) -> &'static str {
+    /// What it is published for, such as `for Windows`.
+    pub const fn purpose(self) -> &'static str {
         match self {
-            Self::MacApp => "Game.app with the player, the pack and the baked project",
-            Self::Standalone => "A folder with the game's program and its pack",
-            Self::PackOnly => "Only game.hpak, for a player you already have",
-            Self::Windows => "Needs a Windows horizon-player.exe in targets/windows-x64",
-            Self::Linux => "Needs a Linux horizon-player in targets/linux-x64",
-            Self::Web => "A folder for a web server. Needs the page of the engine in targets/web",
+            Self::MacApp => "for macOS",
+            Self::PackOnly => "the Content",
+            Self::Windows => "for Windows",
+            Self::Linux => "for Linux",
+            Self::Web => "for the Browser",
         }
     }
 
-    fn is_host(self) -> bool {
+    /// What comes out of it for a game with this name.
+    pub fn detail(self, name: &str) -> String {
+        match self {
+            Self::MacApp => format!("{name}.app for Macs with a chip by Apple"),
+            Self::PackOnly => format!("{name}.hpak for a player that is there already"),
+            Self::Windows => format!("A folder with {name}.exe, 64 bit"),
+            Self::Linux => format!("A folder with {name}, x86-64"),
+            Self::Web => "A page for a web server".to_owned(),
+        }
+    }
+
+    /// Machine code is made here, for the system and the processor of this computer.
+    pub const fn takes_machine_code(self) -> bool {
+        matches!(self, Self::PackOnly) || self.is_host()
+    }
+
+    const fn is_host(self) -> bool {
         match self {
             Self::MacApp => cfg!(target_os = "macos"),
-            Self::Standalone => true,
             Self::PackOnly => false,
             Self::Windows => cfg!(windows),
             Self::Linux => cfg!(target_os = "linux"),
@@ -115,7 +137,7 @@ impl Target {
     }
 
     fn windows(self) -> bool {
-        self == Self::Windows || (self == Self::Standalone && cfg!(windows))
+        self == Self::Windows
     }
 
     /// The folder of a player built for this target beside the IDE, and the `hidl build` target.
@@ -125,7 +147,7 @@ impl Target {
             Self::Windows => Some("windows-x64"),
             Self::Linux => Some("linux-x64"),
             Self::Web => Some("web"),
-            Self::Standalone | Self::PackOnly => None,
+            Self::PackOnly => None,
         }
     }
 
@@ -136,15 +158,6 @@ impl Target {
             Self::Windows => "-windows",
             Self::Linux => "-linux",
             Self::Web => "-web",
-            Self::Standalone => {
-                if cfg!(windows) {
-                    "-windows"
-                } else if cfg!(target_os = "macos") {
-                    "-macos"
-                } else {
-                    "-linux"
-                }
-            }
         }
     }
 }
@@ -231,7 +244,7 @@ impl Options {
             root: root.to_owned(),
             name: reach::project_value(&source, "name").unwrap_or(folder),
             version: reach::project_value(&source, "version").unwrap_or_else(|| "0.1.0".into()),
-            target: Target::host_default(),
+            target: Target::host(),
             tier: Tier::Bytecode,
             output: root.join("dist"),
             scene: None,
@@ -286,8 +299,6 @@ pub(crate) struct Report {
     pub output: PathBuf,
     pub bytes: u64,
     pub millis: u64,
-    pub manifest: Manifest,
-    pub entries: usize,
 }
 
 pub(crate) enum Event {
@@ -304,11 +315,15 @@ pub(crate) fn preview(root: &Path, scene: Option<&str>) -> Result<Manifest, Stri
     reach::plan(root, &inventory, scene).map(|plan| plan.manifest)
 }
 
+/// Has the window draw a frame, since nothing else does while a thread works.
+pub(crate) type Wake = Option<Arc<dyn Fn() + Send + Sync>>;
+
 /// Runs `options` on a thread, reporting through `events`.
-pub(crate) fn spawn(options: Options, events: Sender<Event>) {
+pub(crate) fn spawn(options: Options, events: Sender<Event>, wake: Wake) {
     std::thread::spawn(move || {
         let mut emit = |event| {
             let _ = events.send(event);
+            wake.iter().for_each(|wake| wake());
         };
         let result = publish(&options, &mut emit);
         emit(Event::Done(result));
@@ -749,8 +764,7 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
         )));
         // An image holds machine code for the OS and CPU that compiled it
         if options.tier == Tier::AotImage
-            && options.target != Target::PackOnly
-            && !options.target.is_host()
+            && !options.target.takes_machine_code()
         {
             return Err(format!(
                 "NativeAOT images are compiled for this computer; publish {} as bytecode",
@@ -855,7 +869,7 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
     // 4. Cook the pack: baked documents, reachable assets, program bytecode, a manifest.
     let pack_path = work.0.join("game.hpak");
     let (mut beside, mut files_beside) = (Entries::new(), Files::new());
-    let (entries, is_3d) = step(options, emit, 3, |emit| {
+    let is_3d = step(options, emit, 3, |emit| {
         let mut tier = options.tier;
         let (mut entries, mut files) = (baked.clone(), Files::new());
         let assets = inventory.files.iter().filter(|f| f.kind == Kind::Asset && plan.kept.contains(&f.path));
@@ -893,7 +907,7 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
                 // A pack alone names no player, and the image is for this computer in any case.
                 let image = match &options.player {
                     Some(player) => Ok(player.clone()),
-                    None => locate_player(Target::Standalone),
+                    None => locate_player(Target::host()),
                 }
                 .and_then(|player| build_image(&player, &baked, &work, emit));
                 match image {
@@ -917,7 +931,7 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
         }
         // Drawing the game here compiled its shaders. They make its first start on another computer seconds shorter.
         #[cfg(target_os = "windows")]
-        if matches!(options.target, Target::Windows | Target::Standalone | Target::PackOnly) && package::is_3d(&entries) {
+        if matches!(options.target, Target::Windows | Target::PackOnly) && package::is_3d(&entries) {
             use horizon::graphics::shader_store;
             let shaders = shader_store::recent();
             if !shaders.is_empty() {
@@ -949,7 +963,7 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
             reach::bytes(size),
             &sha256[..16]
         )));
-        Ok(Some((count, package::is_3d(&entries))))
+        Ok(Some(package::is_3d(&entries)))
     })?
     .ok_or("No pack")?;
 
@@ -1049,8 +1063,6 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
         bytes: dir_size(&output),
         output,
         millis: started.elapsed().as_millis() as u64,
-        manifest: plan.manifest,
-        entries,
     })
 }
 
@@ -1714,7 +1726,7 @@ mod tests {
     fn a_published_game_goes_on_after_a_script_fails() {
         let root = solid_project();
         let feet = "namespace Dash;\n\nbehaviour Feet(reach: f32 = 2.0) {\n  var ticks: int = 0;\n\n  on fixed_tick(dt) {\n    \
-                    this.ticks += 1;\n    if (this.ticks == 60) print(\"still here \");\n    let steps = [1, 2, 3];\n    \
+                    this.ticks += 1;\n    if (this.ticks == 60) { print(\"still here \"); quit(); }\n    let steps = [1, 2, 3];\n    \
                     this.reach = steps[this.ticks] * 1.0;\n  }\n}\n";
         fs::write(root.join("scripts/Feet.hor"), feet).unwrap();
         let player = built("horizon-player");
@@ -1732,7 +1744,8 @@ mod tests {
             let report = report.unwrap_or_else(|e| panic!("{e}\n{}", log.join("\n")));
             let mut command = Command::new(&player);
             command.arg("--pack").arg(&report.output);
-            command.env("HORIZON_WINDOW", "background").env("HORIZON_QUIT_AFTER", "3");
+            // The script ends the game once it got that far, however long the start takes. The time is only for one that hangs.
+            command.env("HORIZON_WINDOW", "background").env("HORIZON_QUIT_AFTER", "25");
             let run = run(command).unwrap();
             let said = format!("{tier:?}\n{}{}", run.out, run.err);
             assert_eq!(run.code, Some(0), "{said}");
@@ -1826,11 +1839,11 @@ mod tests {
     fn the_ide_binary_is_never_a_player() {
         assert!(check_player(&std::env::current_exe().unwrap()).is_err());
         assert!(check_player(Path::new("/x/horizon-player")).is_ok());
-        let candidates = player_candidates(Path::new("/opt/hex/hex-ide"), Target::Standalone);
+        let candidates = player_candidates(Path::new("/opt/hex/hex-ide"), Target::host());
         assert!(candidates.contains(
             &Path::new("/opt/hex")
                 .join("bin")
-                .join(executable_name(Target::Standalone))
+                .join(executable_name(Target::host()))
         ));
         let windows = player_candidates(Path::new("/opt/hex/hex-ide"), Target::Windows);
         assert!(

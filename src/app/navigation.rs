@@ -30,9 +30,9 @@ use crate::bridge::{AppAction, SidebarView};
 use crate::dock::SIDEBAR_ID;
 use crate::editor::{Editor, TabId};
 use crate::search::{
-    Excludes, FileArena, OpenText, QuickOpenFile, QuickOpenSymbol, SearchPanel, SymbolEntry, compare_go_to_all, extract_document_symbols,
-    filter_indexed_files, fuzzy_score, go_to_all, index_files, index_symbols_in_parts, normalize_path_key, recency_weights, relative_to,
-    walk_quick_open_files,
+    Excludes, FileArena, OpenText, QuickOpenFile, QuickOpenSymbol, SearchPanel, SymbolEntry, SymbolsLeftOut, compare_go_to_all,
+    extract_document_symbols, filter_indexed_files, fuzzy_score, go_to_all, index_files, index_symbols_in_parts, normalize_path_key,
+    recency_weights, relative_to, walk_quick_open_files,
 };
 use crate::words::counted;
 
@@ -72,6 +72,13 @@ struct FileIndex {
 
 type ExcludeRules = (Vec<String>, Vec<String>, bool);
 
+/// What comes from the thread that reads the declarations.
+enum NamesRead {
+    Part(Vec<SymbolEntry>),
+    /// There are no more, and this isn't among them.
+    All(SymbolsLeftOut),
+}
+
 /// Has only ever parts of the same folders. A build that is given up takes its receiver with it.
 #[derive(Default)]
 struct SymbolIndex {
@@ -79,13 +86,16 @@ struct SymbolIndex {
     symbols: Vec<Arc<Vec<SymbolEntry>>>,
     /// Those that were read so far, while more come.
     coming: Vec<Arc<Vec<SymbolEntry>>>,
-    /// Gives the parts, and `None` at the end.
-    building: Option<Receiver<Option<Vec<SymbolEntry>>>>,
+    building: Option<Receiver<NamesRead>>,
     cancel: Option<Arc<AtomicBool>>,
     /// The `FileIndex::epoch` the symbols were read from.
     files_epoch: Option<u64>,
     /// When all of them were read the last time.
     read_at: Option<Instant>,
+    /// What wasn't read that time.
+    left_out: SymbolsLeftOut,
+    /// Somebody wants those of the large files too.
+    reads_large: bool,
     /// Somebody asked for them, and wants them as new as the files are.
     wanted: bool,
 }
@@ -121,13 +131,14 @@ impl SymbolIndex {
         let mut new = News::Nothing;
         loop {
             match rx.try_recv() {
-                Ok(Some(part)) => {
+                Ok(NamesRead::Part(part)) => {
                     self.coming.push(Arc::new(part));
                     if self.symbols.is_empty() {
                         new = News::Part;
                     }
                 }
-                Ok(None) => {
+                Ok(NamesRead::All(left_out)) => {
+                    self.left_out = left_out;
                     self.symbols = std::mem::take(&mut self.coming);
                     self.read_at = Some(Instant::now());
                     return News::All;
@@ -806,17 +817,19 @@ impl super::HexApp {
         }
         index.files_epoch = Some(files_epoch);
         index.coming.clear();
+        index.left_out = SymbolsLeftOut::default();
+        let reads_large = index.reads_large;
         let cancel = Arc::new(AtomicBool::new(false));
         index.cancel = Some(cancel.clone());
         let (tx, rx) = mpsc::channel();
         index.building = Some(rx);
         let wake = self.tools.debug.waker();
         run_in_background(move || {
-            index_symbols_in_parts(&files, false, Some(&*cancel), |part| {
-                let _ = tx.send(Some(part));
+            let left_out = index_symbols_in_parts(&files, reads_large, Some(&*cancel), |part| {
+                let _ = tx.send(NamesRead::Part(part));
             });
             if !cancel.load(Ordering::Relaxed) {
-                let _ = tx.send(None);
+                let _ = tx.send(NamesRead::All(left_out));
                 // Go to Definition may wait for it in a window that stands still.
                 if let Some(wake) = wake {
                     wake();

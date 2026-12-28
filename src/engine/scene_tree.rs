@@ -22,8 +22,8 @@ use horizon_ui::look::{Density, Icon, OFF, State, height, icon, line, space, tex
 static NO_ENTITIES: LazyLock<EmptyState> = LazyLock::new(|| {
     EmptyState::new(
         "symbol-class",
-        "No entities",
-        "Drag an asset into the view to add one.",
+        "Nothing is in this scene yet",
+        "Drag an asset into the viewport, or add something with the plus above.",
     )
 });
 
@@ -476,7 +476,7 @@ impl SceneTree {
         let (t, font, high) = (ctx.theme, ctx.font, self.row());
         let rows = self.rows(doc);
         if rows.is_empty() && self.filter.is_empty() {
-            NO_ENTITIES.paint_at(ctx.canvas, font, t, list, State::Rest);
+            NO_ENTITIES.paint_at(ctx.canvas, font, t, list, |_| State::Rest);
         }
         let offset = self.offset.min((rows.len() as f32 * high - list.height).max(0.0));
         let is_chosen = |id: usize| shown.selected == Some(id) || shown.also.contains(&id);

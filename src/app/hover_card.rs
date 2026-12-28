@@ -1,7 +1,10 @@
 //! The card over the code: what is wrong at a place, the one fix that is surely right, what the name is, and the keys that work
 //! for the name.
 
+use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use horizon::ui::editor_services::{HoverInfo, Problem};
 use horizon_text::TextPosition;
@@ -15,9 +18,13 @@ use crate::settings::keys_shown;
 use crate::tools::LspCodeAction;
 use crate::tools::explain::Explanation;
 use crate::tools::lsp::{LspCompleted, RequestId};
+use crate::words::counted;
 
 /// The button on a card says no more than this of a fix.
 const LONGEST_LABEL: usize = 56;
+/// Some servers do nothing else while they count where a name is used. One that takes longer than this isn't asked for a while.
+const PATIENCE: Duration = Duration::from_millis(400);
+const A_WHILE: Duration = Duration::from_secs(300);
 
 /// What a server offers for the problem a card is about.
 #[derive(Default)]
@@ -41,6 +48,65 @@ impl CardFix {
 
     fn count(&self) -> usize {
         self.offered.iter().flat_map(|session| &session.actions).filter(|action| action.fixes()).count()
+    }
+}
+
+/// Where the name a card is about is defined and how often it is used, as far as the server has said it.
+#[derive(Default)]
+pub(super) struct CardPlaces {
+    /// The file, its version and the place of the name. It isn't asked twice.
+    about: Option<(PathBuf, u64, TextPosition)>,
+    /// The line and the character of it as the server counts.
+    at: (u32, u32),
+    definition: Option<RequestId>,
+    uses: Option<(RequestId, Instant)>,
+    /// The file and the line, from 0.
+    defined: Option<(PathBuf, usize)>,
+    used: Option<usize>,
+    /// The kinds of files whose server took long, and when that was.
+    slow: HashMap<OsString, Instant>,
+}
+
+impl CardPlaces {
+    pub(super) fn waits_for(&self, id: RequestId) -> bool {
+        self.definition == Some(id) || self.uses.is_some_and(|(asked, _)| asked == id)
+    }
+
+    /// Forgets the name, and remembers whether its uses are still being counted.
+    fn begin(&mut self, about: Option<(PathBuf, u64, TextPosition)>, at: (u32, u32)) {
+        self.note_time();
+        *self = Self { about, at, slow: std::mem::take(&mut self.slow), ..Self::default() };
+    }
+
+    fn note_time(&mut self) {
+        let Some((_, since)) = self.uses.take() else { return };
+        if let Some(kind) = self.about.as_ref().and_then(|about| about.0.extension()).filter(|_| since.elapsed() > PATIENCE) {
+            self.slow.insert(kind.to_owned(), Instant::now());
+        }
+    }
+
+    fn may_count(&self, path: &Path) -> bool {
+        let slow = path.extension().and_then(|kind| self.slow.get(kind));
+        slow.is_none_or(|since| since.elapsed() > A_WHILE)
+    }
+
+    /// `definition, line 23` and `2 references`.
+    fn words(&self, path: &Path) -> [String; 2] {
+        let line_here = self.about.as_ref().map(|about| about.2.line);
+        let definition = match &self.defined {
+            Some((file, line)) if crate::tools::debug::same_debug_source(file, path) => {
+                // The name is the definition itself.
+                if Some(*line) == line_here { "definition".to_owned() } else { format!("definition, line {}", line + 1) }
+            }
+            Some((file, line)) => format!("definition, {} {}", file.file_name().unwrap_or_default().to_string_lossy(), line + 1),
+            None => "definition".to_owned(),
+        };
+        let references = match self.used {
+            Some(0) => "no references".to_owned(),
+            Some(count) => counted(count, "reference"),
+            None => "references".to_owned(),
+        };
+        [definition, references]
     }
 }
 
@@ -74,8 +140,8 @@ fn problem_in_words(item: &DiagnosticItem, explanation: Option<&Explanation>, ra
 }
 
 impl HexApp {
-    /// The problem over the byte columns `start` to `end` of a line, with what is known about it. The gravest comes first, and of
-    /// two the one that is about less.
+    /// The problem over the columns `start` to `end` of a line, as its language server counts them, with what is known about it. The
+    /// gravest comes first, and of two the one that is about less.
     fn card_problem(&self, path: &Path, (line, start, end): (usize, usize, usize)) -> Option<(&DiagnosticItem, Option<&Explanation>)> {
         let (problems, explanations) = self.guidance_known();
         let here = |item: &&DiagnosticItem| {
@@ -89,19 +155,27 @@ impl HexApp {
         Some((item, explanations.get(index).and_then(Option::as_ref)))
     }
 
-    pub(super) fn card_is_wrong_at(&self, path: &Path, span: (usize, usize, usize)) -> bool {
-        self.card_problem(path, span).is_some()
+    pub(super) fn card_is_wrong_at(&mut self, path: &Path, span: (usize, usize, usize)) -> bool {
+        let place = self.card_columns(path, span);
+        self.card_problem(path, place).is_some()
+    }
+
+    fn card_columns(&mut self, path: &Path, (line, start, end): (usize, usize, usize)) -> (usize, usize, usize) {
+        (line, self.rooms_column_at(path, line, start), self.rooms_column_at(path, line, end))
     }
 
     /// Puts what is wrong at `span` over what a card says about the name there, and the keys and the button under it. `action` is
     /// the button for characters that aren't what they seem, which come first.
     pub(super) fn card_of(&mut self, path: &Path, span: (usize, usize, usize), contents: String, action: String, is_name: bool) -> HoverInfo {
         let mut card = HoverInfo { contents, action, ..HoverInfo::default() };
-        let Some((item, known)) = self.card_problem(path, span) else {
+        let place = self.card_columns(path, span);
+        let Some((item, known)) = self.card_problem(path, place) else {
             if is_name {
+                self.card_ask_for_places(path, span);
+                let [definition, references] = self.intelligence_state.card_places.words(path);
                 card.keys = self.card_keys(&[
-                    ("lsp.go_to_definition", "definition"),
-                    ("lsp.find_references", "references"),
+                    ("lsp.go_to_definition", definition.as_str()),
+                    ("lsp.find_references", references.as_str()),
                     ("lsp.rename", "rename"),
                 ]);
             }
@@ -134,6 +208,47 @@ impl HexApp {
         let keys = self.keybindings.borrow();
         let shown = |&(command, does): &(&str, &str)| Some((keys_shown(shortcut_for_command_id(command, &keys)?), does.to_owned()));
         commands.iter().filter_map(shown).collect()
+    }
+
+    /// Asks the server once where the name over the byte columns `start` to `end` of a line is defined.
+    fn card_ask_for_places(&mut self, path: &Path, (line, start, _): (usize, usize, usize)) {
+        let name = self.with_mounted_editor(|ed| {
+            let document = ed.document();
+            (document.version(), document.line_at(line).get(..start).unwrap_or_default().to_owned())
+        });
+        let Some((version, before)) = name else { return };
+        let about = Some((path.to_path_buf(), version, TextPosition::new(line, start)));
+        if self.intelligence_state.card_places.about == about {
+            return;
+        }
+        let encoding = self.tools.lsp.position_encoding_of(path);
+        let at = (line as u32, super::intelligence::lsp_len(&before, encoding));
+        self.intelligence_state.card_places.begin(about, at);
+        if self.tools.lsp.change_pending(path) || !self.intelligence_server_ready(path) {
+            return;
+        }
+        self.intelligence_state.card_places.definition = self.tools.request_definition(path, at.0, at.1);
+    }
+
+    /// Takes where the name on the card is defined, and asks how often it is used while the card is still there.
+    pub(super) fn card_take_places(&mut self, done: &LspCompleted) {
+        let places = match &done.answer {
+            Answer::Places(places) => places.as_slice(),
+            _ => &[],
+        };
+        let known = &mut self.intelligence_state.card_places;
+        if known.definition.take_if(|asked| *asked == done.id).is_none() {
+            known.note_time();
+            known.used = matches!(done.answer, Answer::Places(_)).then_some(places.len());
+            return;
+        }
+        known.defined = places.first().map(|place| (PathBuf::from(&place.path), place.range.start.line as usize));
+        let (line, character) = known.at;
+        let Some(path) = known.about.as_ref().map(|about| about.0.clone()).filter(|path| known.may_count(path)) else { return };
+        let is_up = self.with_mounted_editor(|ed| ed.services().hover().is_some()) == Some(true);
+        if is_up && let Some(id) = self.tools.request_references(&path, line, character, false) {
+            self.intelligence_state.card_places.uses = Some((id, Instant::now()));
+        }
     }
 
     /// Asks the server once what it offers for a problem.
@@ -215,11 +330,10 @@ fn label_of(title: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
     use glam::Vec2;
     use horizon::ui::editor_services::TextRange;
     use horizon_input::{MouseButton, Phase};
+    use horizon_tooling::Place;
 
     use super::*;
     use crate::app::caret_tests::action;
@@ -251,6 +365,64 @@ mod tests {
         let raw = problem_in_words(&item, Some(&known), true);
         assert_eq!(raw.title, "mismatched types");
         assert_eq!(raw.says, "expected `f32`, found integer · E0308\nA number with a point is expected here");
+    }
+
+    /// The foot of a card names the line of the definition and how many references there are, once a server has said so.
+    #[test]
+    fn a_card_says_where_a_name_is_defined_and_how_often_it_is_used() {
+        let (mut window, folder) = with_a_file("card-places");
+        let file = folder.join("project/main.rs");
+        let hex = app(&mut window);
+        let version = hex.with_mounted_editor(|ed| ed.document().version()).expect("the editor");
+        let about = Some((file.clone(), version, TextPosition::new(1, 4)));
+        let words = |hex: &mut HexApp| {
+            let card = hex.card_of(&file, (1, 4, 7), "one".to_owned(), String::new(), true);
+            card.keys.into_iter().map(|(_, does)| does).collect::<Vec<_>>()
+        };
+        assert_eq!(words(hex), ["definition", "references", "rename"]);
+        assert_eq!(hex.intelligence_state.card_places.about, about, "it isn't asked again");
+
+        let place = |path: &Path, line| Place {
+            path: path.to_string_lossy().into_owned(),
+            range: LspRange::new(LspPosition::new(line, 3), LspPosition::new(line, 6)),
+        };
+        let takes = |hex: &mut HexApp, places: Vec<Place>| {
+            let id = RequestId::next();
+            let known = &mut hex.intelligence_state.card_places;
+            if known.defined.is_none() { known.definition = Some(id) } else { known.uses = Some((id, Instant::now())) }
+            assert!(known.waits_for(id));
+            let kind = crate::tools::lsp::LspRequestKind::References;
+            hex.card_take_places(&LspCompleted { id, server_key: String::new(), path: Some(file.clone()), kind, answer: Answer::Places(places) });
+            assert!(!hex.intelligence_state.card_places.waits_for(id));
+        };
+        takes(hex, vec![place(&file, 6)]);
+        assert_eq!(words(hex), ["definition, line 7", "references", "rename"]);
+        takes(hex, vec![place(&file, 1), place(&folder.join("other.rs"), 3)]);
+        assert_eq!(words(hex), ["definition, line 7", "2 references", "rename"]);
+
+        let known = &mut hex.intelligence_state.card_places;
+        known.defined = Some((folder.join("other.rs"), 26));
+        known.used = Some(0);
+        assert_eq!(known.words(&file), ["definition, other.rs 27", "no references"]);
+        known.defined = Some((file.clone(), 1));
+        known.used = Some(1);
+        assert_eq!(known.words(&file), ["definition", "1 reference"], "the name is the definition itself");
+        drop(window);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A server that needs long to count the uses of a name isn't asked at each name the pointer rests on.
+    #[test]
+    fn a_slow_server_is_not_asked_again_at_once() {
+        let mut known = CardPlaces::default();
+        let about = |name: &str| Some((PathBuf::from(name), 1, TextPosition::new(0, 0)));
+        known.begin(about("a.ts"), (0, 0));
+        known.uses = Some((RequestId::next(), Instant::now()));
+        known.begin(about("b.ts"), (0, 0));
+        assert!(known.may_count(Path::new("b.ts")), "that was only a moment");
+        known.uses = Instant::now().checked_sub(PATIENCE * 2).map(|since| (RequestId::next(), since));
+        known.begin(about("c.ts"), (0, 0));
+        assert!(!known.may_count(Path::new("c.ts")) && known.may_count(Path::new("c.hor")));
     }
 
     #[test]
@@ -316,6 +488,52 @@ mod tests {
             assert!(Instant::now() < end, "no card");
             std::thread::sleep(Duration::from_millis(10));
         }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Servers count the letters of a line in their own way, most in units of UTF-16.
+    #[test]
+    fn a_problem_behind_other_letters_is_found_where_it_is() {
+        let (mut window, folder) = with_a_file("problem-letters");
+        let file = folder.join("project/main.rs");
+        let before = "    let stra\u{df}e = \"\u{65e5}\u{672c} \u{1f600}\"; ";
+        let column = before.encode_utf16().count();
+        app(&mut window).with_mounted_editor(|ed| ed.set_text(&format!("one();\n{before}one(1);\n")));
+        let problems = [(0, 0), (1, column)].map(|(line, column)| DiagnosticItem { path: file.clone(), line, column, length: 3, ..wrong("wrong") });
+        app(&mut window).terminal_problems = problems.to_vec();
+        app(&mut window).guidance_set_problems(problems.to_vec().into());
+        for (command, line, column) in [
+            ("dawn.next_problem", 1, before.len()),
+            ("dawn.prev_problem", 0, 0),
+            ("dawn.next_problem", 1, before.len()),
+            ("dawn.next_problem", 0, 0),
+        ] {
+            app(&mut window).dispatch(crate::bridge::AppAction::RunCommand(command.to_owned()));
+            window.frame();
+            window.frame();
+            let caret = app(&mut window).with_mounted_editor(|ed| ed.document().caret());
+            assert_eq!(caret, Some(TextPosition::new(line, column)), "{command}");
+        }
+        let hex = app(&mut window);
+        let at = before.len();
+        assert!(hex.card_is_wrong_at(&file, (1, at, at + 3)));
+        assert!(!hex.card_is_wrong_at(&file, (1, 8, 15)), "the name before it is fine");
+
+        // And so does the definition of a name.
+        let start = LspPosition::new(1, column as u32);
+        let place = Place { path: file.to_string_lossy().into_owned(), range: LspRange::new(start, start) };
+        hex.tools_handle_lsp_response(LspCompleted {
+            id: RequestId::next(),
+            server_key: String::new(),
+            path: Some(file.clone()),
+            kind: crate::tools::lsp::LspRequestKind::Definition,
+            answer: Answer::Places(vec![place]),
+        });
+        window.frame();
+        window.frame();
+        let caret = app(&mut window).with_mounted_editor(|ed| ed.document().caret());
+        assert_eq!(caret, Some(TextPosition::new(1, at)));
+        drop(window);
         let _ = std::fs::remove_dir_all(&folder);
     }
 

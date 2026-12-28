@@ -1,0 +1,142 @@
+//! The ways to look at one file: Markdown as its text or as the page it becomes, a file of values as its text or as a table.
+//!
+//! They are one choice at the right end of the tabs, in the same place for every kind of file. What each view is belongs to
+//! `previews.rs` and `table_tab.rs`.
+
+use horizon_ui::choices::{SegmentedControl, SegmentedItem};
+
+use super::HexApp;
+use crate::preview::PreviewMode;
+
+/// The kinds of files that have more than their text to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FileViews {
+    Markdown,
+    Table,
+}
+
+/// The name of a view, the icon that stands for it in a narrow row, and its tooltip.
+type View = (&'static str, &'static str, &'static str);
+
+const MARKDOWN: &[(View, PreviewMode)] = &[
+    (("Text", "code", "Edit the text ({keys})"), PreviewMode::Source),
+    (("Both", "split_horizontal", "The text and its preview beside each other, scrolling together"), PreviewMode::SideBySide),
+    (("Preview", "preview", "Read it as a page ({keys})"), PreviewMode::Preview),
+];
+const TABLE: &[View] = &[
+    ("Text", "code", "Edit the text of the file ({keys})"),
+    ("Table", "table", "Edit the values in rows and columns ({keys})"),
+];
+
+impl FileViews {
+    fn views(self) -> Vec<View> {
+        match self {
+            Self::Markdown => MARKDOWN.iter().map(|&(view, _)| view).collect(),
+            Self::Table => TABLE.to_vec(),
+        }
+    }
+
+}
+
+/// Gives `control` these views, of which `chosen` is shown. In a narrow row they are only icons.
+pub(super) fn show_views(control: &mut SegmentedControl, items: Vec<SegmentedItem>, chosen: usize, is_narrow: bool) {
+    control.set_compact(is_narrow);
+    if control.items() == items {
+        control.set_selected(chosen);
+    } else {
+        control.set_items(items, chosen);
+    }
+}
+
+impl HexApp {
+    pub(super) fn file_view_items(&self, kind: FileViews, is_narrow: bool) -> Vec<SegmentedItem> {
+        let item = |(name, icon, tip): View| {
+            let item = SegmentedItem::label(name).with_tooltip(self.with_keys(tip, "preview.toggle"));
+            if is_narrow { item.with_icon(icon) } else { item }
+        };
+        kind.views().into_iter().map(item).collect()
+    }
+
+    /// The views of the file in the active tab and which one is shown. Nothing for a file that is only text.
+    pub(super) fn file_views(&self) -> Option<(FileViews, usize)> {
+        if self.extensions_overlay_active() || self.editor.active_tab()?.is_diff() {
+            return None;
+        }
+        if self.table_is_possible() {
+            return Some((FileViews::Table, usize::from(self.table_covers_editor())));
+        }
+        let mode = self.previews_mode()?;
+        let at = MARKDOWN.iter().position(|&(_, view)| view == mode)?;
+        Some((FileViews::Markdown, at))
+    }
+
+    /// Shows the file as the view that was chosen at the tabs.
+    pub(super) fn file_views_choose(&mut self, chosen: usize) {
+        match self.file_views() {
+            Some((FileViews::Table, shown)) if shown != chosen => self.table_toggle(),
+            Some((FileViews::Markdown, _)) => {
+                if let Some(&(_, mode)) = MARKDOWN.get(chosen) {
+                    // Whoever goes through the views with the arrow keys isn't done yet.
+                    self.previews_show(mode, !self.ui.focus_visible());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use horizon_ui::look::Icon;
+
+    use super::*;
+    use crate::app::shortcut_tests::{app, with_a_file};
+    use crate::app::typing_tests::Window;
+    use crate::bridge::AppAction;
+
+    #[test]
+    fn every_view_has_an_icon_for_a_narrow_row_and_says_what_it_does() {
+        for (name, icon, tip) in [FileViews::Markdown, FileViews::Table].into_iter().flat_map(FileViews::views) {
+            assert!(Icon::named(icon).is_some() && tip.len() > name.len(), "{name}");
+        }
+        let mut control = SegmentedControl::new(Vec::new());
+        FileViews::Markdown.show_in(&mut control, 2, true);
+        assert!(control.is_compact() && control.selected() == 2 && !control.items()[0].icon.is_empty());
+        FileViews::Table.show_in(&mut control, 0, false);
+        assert_eq!((control.items().len(), control.selected(), control.items()[1].icon.as_str()), (2, 0, ""));
+    }
+
+    fn open(window: &mut Window, file: &PathBuf, text: &str) {
+        std::fs::write(file, text).expect("a file");
+        app(window).dispatch(AppAction::OpenFile(file.clone()));
+        window.comes_to_rest();
+    }
+
+    #[test]
+    fn a_file_is_shown_as_what_is_chosen_at_the_tabs() {
+        let (mut window, folder) = with_a_file("file-views");
+        let (notes, points) = (folder.join("project/notes.md"), folder.join("project/points.csv"));
+        assert_eq!(app(&mut window).file_views(), None, "a file that is only text has no choice");
+
+        open(&mut window, &notes, "# A page\n\nwords\n");
+        assert_eq!(app(&mut window).file_views(), Some((FileViews::Markdown, 2)), "it opens as its page");
+        app(&mut window).file_views_choose(0);
+        window.comes_to_rest();
+        assert!(!app(&mut window).previews_covers_editor());
+        app(&mut window).file_views_choose(1);
+        window.comes_to_rest();
+        assert_eq!(app(&mut window).previews_mode(), Some(PreviewMode::SideBySide));
+
+        open(&mut window, &points, "name,points\nAda,3\n");
+        assert_eq!(app(&mut window).file_views(), Some((FileViews::Table, 0)));
+        app(&mut window).file_views_choose(1);
+        window.comes_to_rest();
+        assert!(app(&mut window).table_covers_editor());
+        // The same key goes back that goes back from a page.
+        app(&mut window).dispatch(AppAction::RunCommand("dawn.switch_view".to_owned()));
+        window.comes_to_rest();
+        assert_eq!(app(&mut window).file_views(), Some((FileViews::Table, 0)));
+    }
+}

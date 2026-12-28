@@ -22,6 +22,26 @@ pub(super) struct Library3D {
     pub models: RefCell<Models>,
 }
 
+/// Holds the models of the open project for everything in one window that shows them. Empty until something does.
+#[derive(Clone, Default)]
+pub(crate) struct Shelf(Rc<RefCell<Option<Rc<Library3D>>>>);
+
+impl Shelf {
+    /// The models of the project in this folder. They are made when the first one asks, and those of another project go.
+    pub(super) fn library(&self, root: &Path) -> Rc<Library3D> {
+        let mut held = self.0.borrow_mut();
+        if let Some(library) = held.as_ref().filter(|library| library.root == root) {
+            return library.clone();
+        }
+        held.insert(Library3D::new(root)).clone()
+    }
+
+    /// Those that are there already.
+    pub(super) fn there(&self) -> Option<Rc<Library3D>> {
+        self.0.borrow().clone()
+    }
+}
+
 impl Library3D {
     pub fn new(root: &Path) -> Rc<Self> {
         // Two for the files, and what the machine has to spare for the meshes.

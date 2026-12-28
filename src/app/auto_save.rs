@@ -156,9 +156,7 @@ impl HexApp {
 mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::sync::Arc;
 
-    use horizon::ui::platform::{InjectableDialogs, PlatformDialogs, SaveChoice};
     use horizon_input::InputEvent;
 
     use super::super::shortcut_tests::{app, with_a_file};
@@ -226,8 +224,6 @@ mod tests {
 
     #[test]
     fn closing_asks_nothing_with_auto_save_but_never_writes_over_another_change() {
-        let dialogs = Arc::new(InjectableDialogs::default());
-        let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
         let (mut window, project) = written("auto-save-close", false, true);
         app(&mut window).dispatch(AppAction::CloseActiveTab);
         window.frame();
@@ -238,10 +234,9 @@ mod tests {
 
         let (mut window, project) = written("auto-save-conflict", false, true);
         fs::write(project.join("main.rs"), "another program\n").expect("a file");
-        // The question is asked.
-        dialogs.push_save_choice(SaveChoice::Cancel);
         app(&mut window).dispatch(AppAction::CloseActiveTab);
         window.frame();
+        app(&mut window).answer("Cancel");
         assert_eq!(fs::read_to_string(project.join("main.rs")).expect("the file"), "another program\n");
         assert_eq!(app(&mut window).editor.tabs().len(), 2);
         drop(window);

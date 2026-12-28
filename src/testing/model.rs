@@ -29,6 +29,37 @@ pub enum TestKind {
 }
 
 impl TestKind {
+    /// Every one of them, in the order in which they are named.
+    pub fn all() -> impl Iterator<Item = Self> {
+        std::iter::successors(Some(Self::Hidl), |kind| match kind {
+            Self::Hidl => Some(Self::Python),
+            Self::Python => Some(Self::Rust),
+            Self::Rust => Some(Self::Dotnet),
+            Self::Dotnet => Some(Self::JavaScript),
+            Self::JavaScript => Some(Self::Go),
+            Self::Go => Some(Self::Java),
+            Self::Java => Some(Self::CTest),
+            Self::CTest => Some(Self::D),
+            Self::D => None,
+        })
+    }
+
+    /// What most tests of it are known by.
+    #[must_use]
+    pub const fn mark(self) -> &'static str {
+        match self {
+            Self::Hidl => "test \"...\"",
+            Self::Python => "test_*",
+            Self::Rust => "#[test]",
+            Self::Dotnet => "[Fact]",
+            Self::JavaScript => "test(...)",
+            Self::Go => "func Test*",
+            Self::Java => "@Test",
+            Self::CTest => "add_test",
+            Self::D => "unittest",
+        }
+    }
+
     /// Name shown after a project.
     #[must_use]
     pub const fn label(self) -> &'static str {

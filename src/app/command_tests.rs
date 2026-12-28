@@ -236,6 +236,31 @@ fn a_snippet_is_picked_from_a_list() {
 }
 
 #[test]
+fn a_task_is_picked_from_the_list_of_everything() {
+    let (mut window, folder) = with_a_file("pick-task");
+    run(&mut window, "tasks.run_task");
+    assert_eq!(app(&mut window).dawn_picker_rows(), ["Configure Tasks..."]);
+    assert_eq!(app(&mut window).dawn_picker().rows()[0].says, "This folder has no tasks yet");
+    app(&mut window).dawn_close_picker(true);
+
+    let text = r#"let tasks = {
+        "tests again": { command: "cargo watch -x test", group: "test" },
+        "docs": { command: "cargo doc", group: "build" },
+        "everything": { command: "ninja all", group: "build", default: true },
+        "quick": { command: "cargo test --lib", group: "test" },
+    };"#;
+    fs::write(folder.join("project").join("tasks.hor"), text).expect("a file");
+    run(&mut window, "tasks.run_task");
+    let all = ["Build", "everything", "docs", "Test", "quick", "Watch", "tests again", "Configure Tasks..."];
+    assert_eq!(app(&mut window).dawn_picker_rows(), all);
+    window.types("cargo");
+    window.frame();
+    assert_eq!(app(&mut window).dawn_picker_rows(), ["docs", "quick", "tests again", "Configure Tasks..."]);
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
 fn a_snippet_goes_around_what_is_selected() {
     let (mut window, folder) = with_a_file("surround");
     app(&mut window).with_mounted_editor(|code| code.document_mut().select(TextPosition::new(1, 0), TextPosition::new(3, 0)));
@@ -281,7 +306,7 @@ fn a_snippet_knows_the_file_the_day_and_the_clipboard() {
 fn what_the_editor_shows_is_switched_and_marked_in_the_menu() {
     let (mut window, folder) = with_a_file("view-switches");
     let shows = |window: &mut Window| {
-        let shows = app(window).shell_menu_state().editor_shows;
+        let shows = app(window).shell_menu_state().shows;
         app(window).mount_active_editor();
         let text = [shows.word_wrap, shows.minimap, shows.whitespace, shows.sticky_scroll];
         (text, shows.breadcrumbs, shows.column_selection)

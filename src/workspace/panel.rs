@@ -1,52 +1,57 @@
-//! Native Horizon UI Explorer sidebar widget bound to [`Workspace`].
-//!
-//! Ported from C# `Hex.Dawn.HexExplorer`, `DawnScene.ExplorerHead`,
-//! `DawnScene.ExplorerFiles`, `DawnScene.ExplorerInPlace`, and
-//! `DawnScene.ExplorerMarks`.
-//!
-//! Exposes [`ExplorerPanel`], which implements [`horizon_ui::Widget`], uses
-//! [`crate::bridge::AppAction`] / [`crate::bridge::ActionQueue`] for host
-//! dispatch, and uses [`crate::theme::icon_char`] for icons consistent with
-//! `src/theme.rs`.
+//! The Explorer, the files of a project as a tree: with what Git says of them, a search by name, new names where they stand, and
+//! files that are dragged from one folder to another. It is a [`View`] of Horizon UI, and [`Explorer`] is what it shows.
+
+mod menus;
+mod rows;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use glam::Vec2;
-use horizon_core::{Color, Rect};
-use horizon_graphics::Font;
-use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase, PointerKind, ScrollUnit};
-use horizon_ui::menus::{InnerMenu, MenuAnswer, MenuEntries};
-use horizon_ui::settings::LineEdit;
-use horizon_ui::{Cursor, EventCtx, Paint, Theme, Widget};
+use horizon_core::Rect;
+use horizon_input::{Key, Modifiers};
+use horizon_ui::controls::Tool;
+use horizon_ui::lists::{Landing, LinePart, Taken};
+use horizon_ui::look::parts::Variant;
+use horizon_ui::look::Icon;
+use horizon_ui::menus::MenuEntries;
+use horizon_ui::view::{Asks, Field, Parts, Rows, Said, Spot, View, ViewModel};
+use horizon_ui::{Action, EmptyState, EventCtx};
 
+use self::rows::{Facts, Lines, NewLine};
 use crate::bridge::{ActionQueue, AppAction};
-use horizon_ui::look::files::kind_of;
-use horizon_ui::look::parts::{self, Face, Variant};
-use horizon_ui::look::{Density, FAINT, Icon, OFF, State, control, corner, height, icon, line, space, text};
-use crate::theme::icon_names;
-use crate::vcs::{GitChange, GitStatus};
-use crate::workspace::Workspace;
-use crate::workspace::paths::{file_name_str, full_path, paths_same};
+use crate::vcs::GitStatus;
+use crate::words::counted;
+use crate::workspace::paths::{file_name_str, full_path, path_key, paths_same};
 use crate::workspace::tags::FinderTags;
 use crate::workspace::tree::{ExplorerViewMode, NodeKind, TreeRow};
 use crate::workspace::watch::WorkspaceEvent;
-use crate::words::counted;
+use crate::workspace::{Selection, Workspace};
 
-/// How many paths [`ExplorerPanel`] remembers git's word on before it starts over.
-const MAX_KNOWN_GIT_CHANGES: usize = 4096;
+pub use self::menus::MenuCommand;
 
-const HEADER_HEIGHT: f32 = height::HEAD;
-const FILTER_HEIGHT: f32 = height::BUTTON + space::NEAR;
-const CONFIRM_BAR_HEIGHT: f32 = height::CHIP + height::BUTTON + space::NEAR + space::GAP + space::INNER;
-const CONFIRM_BUTTON: f32 = 92.0;
-/// Room between the last header button and the panel edge.
-const HEADER_PAD_RIGHT: f32 = space::NEAR;
-/// Half of a dot in the color of a tag.
-const TAG: f32 = 3.5;
-const DOUBLE_CLICK_SECS: f64 = 0.5;
+// The parts of the view.
+const HEAD: &str = "head";
+const FILTER: &str = "filter";
+const LIST: &str = "files";
+const EMPTY: &str = "empty";
+const TRASH: &str = "trash";
+
+// Its buttons.
+const MORE: &str = "more";
+const SEARCH: &str = "search";
+const ADD: &str = "add";
+const DELETE: &str = "delete";
+const CANCEL: &str = "cancel";
+
+/// How many lines go past with each move of files that are held at an edge of the tree.
+const PAST: f32 = 0.5;
+
+/// The view of the files of a project.
+pub type ExplorerPanel = View<Explorer>;
 
 /// A request the Explorer cannot carry out by itself: a workspace-root change, a dialog, or
 /// something that belongs to another part of the app. The panel never applies these: the host
@@ -76,279 +81,62 @@ pub enum ExplorerFolderRequest {
     /// "Compare with Selected": two files side by side, `first` on the left.
     Compare { first: PathBuf, second: PathBuf },
 }
-
+/// What a name is typed for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HeaderAction {
-    /// Everything about the whole tree. It is there while the pointer is in the head.
-    More,
-    ToggleFilter,
-    Add,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InlineEditKind {
+enum Naming {
     NewFile,
     NewFolder,
     Rename,
 }
 
+/// A name that is typed where the file stands, or will stand.
 #[derive(Debug, Clone)]
 struct InlineEdit {
-    kind: InlineEditKind,
+    kind: Naming,
     folder: PathBuf,
     target: Option<PathBuf>,
     default_extension: String,
-    line: LineEdit,
     problem: Option<String>,
 }
 
-impl InlineEdit {
-    fn new_file(folder: PathBuf, extension: String) -> Self {
-        let line = named(format!("new{extension}"));
-        Self {
-            kind: InlineEditKind::NewFile,
-            folder,
-            target: None,
-            default_extension: extension,
-            line,
-            problem: None,
-        }
-    }
-
-    fn new_folder(folder: PathBuf) -> Self {
-        let mut line = LineEdit::new("new folder");
-        line.select_all();
-        Self {
-            kind: InlineEditKind::NewFolder,
-            folder,
-            target: None,
-            default_extension: String::new(),
-            line,
-            problem: None,
-        }
-    }
-
-    fn rename(target: PathBuf) -> Self {
-        let line = named(file_name_str(&target));
-        let folder = target
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
-        Self {
-            kind: InlineEditKind::Rename,
-            folder,
-            target: Some(target),
-            default_extension: String::new(),
-            line,
-            problem: None,
-        }
-    }
+/// What a press did, which isn't meant when it turns out to be a drag.
+struct Press {
+    before: Selection,
+    /// A folder that it opened or closed.
+    toggled: Option<String>,
 }
 
-/// A file name to type over: all of it is chosen but its kind, such as `.scene.hor`.
-fn named(name: String) -> LineEdit {
-    let stem = name.char_indices().skip(1).find(|(_, letter)| *letter == '.');
-    let stem = stem.map_or(name.len(), |(at, _)| at);
-    let stem = name[..stem].chars().count();
-    let mut line = LineEdit::new(name);
-    line.move_to(0, false);
-    line.move_to(stem, true);
-    line
-}
-
-#[derive(Debug, Clone)]
-enum MenuCommand {
-    Open(PathBuf),
-    OpenBeside(PathBuf),
-    NewFile(PathBuf),
-    NewFolder(PathBuf),
-    Cut(Vec<PathBuf>),
-    Copy(Vec<PathBuf>),
-    Paste(PathBuf),
-    Duplicate(PathBuf),
-    Rename(PathBuf),
-    RequestTrash(PathBuf),
-    CopyPath(PathBuf),
-    CopyRelativePath(PathBuf),
-    /// Keeps a file for "Compare with Selected" of another one.
-    SelectForCompare(PathBuf),
-    ToggleTag(PathBuf, FinderTags),
-    ClearTags(PathBuf),
-    RemoveRoot(PathBuf),
-    Properties(PathBuf),
-    Request(ExplorerFolderRequest),
-    Refresh,
-    CollapseAll,
-    /// Shows what `files.exclude` leaves out, or hides it again.
-    ShowHidden,
-    ToggleView,
-    OpenFolderDialog,
-    Undo,
-}
-
-type Entries = MenuEntries<MenuCommand>;
-
-fn menu_item(entries: &mut Entries, label: &str, shortcut: &str, icon: &str, is_enabled: bool, command: MenuCommand) {
-    let item = entries.add(label, command);
-    item.shortcut = shortcut.to_owned();
-    item.icon = icon.to_owned();
-    item.enabled = is_enabled;
-}
-
-/// A drag of rows begun with the left button, the way C# `HexExplorer` lets a file be dropped on
-/// a folder: moved there, or copied with Ctrl held.
-#[derive(Debug, Clone)]
-struct DragState {
-    paths: Vec<PathBuf>,
-    press: Vec2,
-    pos: Vec2,
-    active: bool,
-    /// The folder the pointer would drop into now, `None` where nothing would move.
-    drop: Option<PathBuf>,
-    copy: bool,
-    /// A folder row the press itself opened or closed, put back once the press turns out to be a drag.
-    toggled_key: Option<String>,
-}
-
-/// Pixels the pointer moves with the button down before a press becomes a drag.
-const DRAG_THRESHOLD: f32 = 5.0;
-
-/// The parts of the Explorer's empty state, from the top down.
-const EMPTY_ICON: f32 = 32.0;
-const EMPTY_HEADING_H: f32 = height::CHIP;
-const EMPTY_DESCRIPTION_H: f32 = height::CHIP;
-const EMPTY_BUTTON_H: f32 = height::BUTTON;
-const EMPTY_BUTTON_GAP: f32 = space::NEAR;
-
-/// Where the parts of the empty state go: icon, heading, description, then the buttons. Painting
-/// and hit testing both read it, so a button is always pressed where it is seen.
-struct EmptyStack {
-    icon: f32,
-    heading: f32,
-    description: f32,
-    buttons: f32,
-}
-
-impl EmptyStack {
-    fn new(viewport: Rect, buttons: usize) -> Self {
-        let text = EMPTY_ICON + 12.0 + EMPTY_HEADING_H + 4.0 + EMPTY_DESCRIPTION_H;
-        let height = match buttons {
-            0 => text,
-            count => {
-                text + 16.0 + count as f32 * (EMPTY_BUTTON_H + EMPTY_BUTTON_GAP) - EMPTY_BUTTON_GAP
-            }
-        };
-        let icon = (viewport.y + 40.0)
-            .min(viewport.center().y - height * 0.5)
-            .max(viewport.y + 12.0)
-            .round();
-        let heading = icon + EMPTY_ICON + 12.0;
-        let description = heading + EMPTY_HEADING_H + 4.0;
-        Self {
-            icon,
-            heading,
-            description,
-            buttons: description + EMPTY_DESCRIPTION_H + 16.0,
-        }
-    }
-}
-
-/// Interactive Explorer sidebar widget implementing [`horizon_ui::Widget`].
-///
-/// Wraps a [`Workspace`] model, handles mouse/wheel/keyboard/context-menu/inline-edit
-/// interactions directly, and emits [`AppAction`]s through an internal [`ActionQueue`]
-/// for the app host to drain via [`Self::take_actions`].
-pub struct ExplorerPanel {
+/// What the Explorer shows and does, bound to a [`Workspace`]. The host drains its [`AppAction`]s with [`Self::take_actions`].
+#[derive(Default)]
+pub struct Explorer {
     workspace: Workspace,
     actions: ActionQueue,
     folder_requests: Vec<ExplorerFolderRequest>,
     pending_events: Vec<WorkspaceEvent>,
-    scroll_y: f32,
-    scroll_ease: horizon_ui::motion::ScrollEase,
-    hovered_row: Option<usize>,
-    hovered_header: Option<HeaderAction>,
-    is_over_head: bool,
-    hovered_clear_filter: bool,
-    hovered_empty_btn: Option<usize>,
-    hovered_confirm_btn: Option<usize>,
-    filter_focused: bool,
-    /// What is typed in the field to search in, with its caret.
-    search: LineEdit,
-    /// The filter box was asked for with its header button (it also shows while it has text or the keyboard).
+    /// The field to search in was asked for with its button. It also shows while there is text in it.
     filter_open: bool,
-    /// What git says about the files, for the tints and dots of the rows.
-    git: Option<GitStatus>,
-    /// What `git` said of the rows painted since it was set, by path. Working it out normalizes the
-    /// path and makes a key of it, which is too much for every row of every paint.
-    git_changes: RefCell<HashMap<PathBuf, (GitChange, Option<[usize; 2]>)>>,
-    /// How many errors each file has that has some, and what that is for the rows painted since.
-    errors: Vec<(PathBuf, usize)>,
-    errors_known: RefCell<HashMap<PathBuf, usize>>,
+    /// What Git and the language servers say of the files.
+    facts: Rc<Facts>,
+    /// The rows as lines, made anew when something in them is another one.
+    lines: RefCell<Rc<Lines>>,
     edit: Option<InlineEdit>,
-    menu: Option<InnerMenu<MenuCommand>>,
     pending_trash: Option<PathBuf>,
     /// The file another one can be compared with.
     compares: Option<PathBuf>,
-    drag: Option<DragState>,
+    /// The row that the keyboard is on, by its key.
+    at: Option<String>,
+    /// What was selected when another row was chosen, until the next frame.
+    before: Option<Selection>,
+    press: Option<Press>,
+    /// The files that go with the pointer.
+    dragged: Vec<PathBuf>,
     /// The folder that files from another program would be copied into, while they are held over it.
     held_files: Option<PathBuf>,
-    last_click: Option<(String, f64)>,
-    last_bounds: Rect,
-    /// A row that comes into view with the next frame.
-    show_row: Option<usize>,
-    row_height: f32,
     status_notice: Option<(String, bool)>,
+    asks: Asks,
 }
 
-impl Default for ExplorerPanel {
-    /// Cheap, side-effect-free empty Explorer panel.
-    fn default() -> Self {
-        Self::empty()
-    }
-}
-
-impl ExplorerPanel {
-    /// Construct an empty Explorer panel with no disk access.
-    pub fn empty() -> Self {
-        Self::new(Workspace::empty())
-    }
-
-    /// Construct an Explorer panel bound to an existing [`Workspace`].
-    pub fn new(workspace: Workspace) -> Self {
-        Self {
-            workspace,
-            actions: ActionQueue::new(),
-            folder_requests: Vec::new(),
-            pending_events: Vec::new(),
-            scroll_y: 0.0,
-            scroll_ease: horizon_ui::motion::ScrollEase::new(),
-            hovered_row: None,
-            hovered_header: None,
-            is_over_head: false,
-            hovered_clear_filter: false,
-            hovered_empty_btn: None,
-            hovered_confirm_btn: None,
-            filter_focused: false,
-            search: LineEdit::new(""),
-            filter_open: false,
-            git: None,
-            git_changes: RefCell::default(),
-            errors: Vec::new(),
-            errors_known: RefCell::default(),
-            edit: None,
-            menu: None,
-            pending_trash: None,
-            compares: None,
-            drag: None,
-            held_files: None,
-            last_click: None,
-            last_bounds: Rect::ZERO,
-            show_row: None,
-            row_height: Density::default().row() - line::THIN,
-            status_notice: None,
-        }
-    }
-
+impl Explorer {
     pub fn workspace(&self) -> &Workspace {
         &self.workspace
     }
@@ -357,7 +145,7 @@ impl ExplorerPanel {
         &mut self.workspace
     }
 
-    /// Replace the bound workspace and reset all stale edit/menu/scroll/trash UI state.
+    /// Replace the bound workspace, and forget what was begun in the one before.
     pub fn set_workspace(&mut self, mut workspace: Workspace) {
         // The user's `files.exclude` outlives a workspace switch.
         if let Some(globs) = self.workspace.files_exclude() {
@@ -365,10 +153,15 @@ impl ExplorerPanel {
         }
         workspace.set_show_hidden(self.workspace.show_hidden());
         let roots = workspace.folders().to_vec();
-        self.workspace = workspace;
-        self.reset_ui_state();
-        self.pending_events
-            .push(WorkspaceEvent::WorkspaceSwitched { roots });
+        *self = Self {
+            workspace,
+            filter_open: self.filter_open,
+            facts: Rc::clone(&self.facts),
+            compares: self.compares.take(),
+            pending_events: vec![WorkspaceEvent::WorkspaceSwitched { roots }],
+            ..Self::default()
+        };
+        self.asks.top(LIST);
     }
 
     /// Open a folder, `.hex-workspace`, `.sln`, `.slnx`, or `*.*proj` in this panel,
@@ -418,53 +211,32 @@ impl ExplorerPanel {
         }
         removed
     }
-
-    fn reset_ui_state(&mut self) {
-        self.actions = ActionQueue::new();
-        self.folder_requests.clear();
-        self.pending_events.clear();
-        self.scroll_y = 0.0;
-        self.hovered_row = None;
-        self.hovered_header = None;
-        self.hovered_clear_filter = false;
-        self.hovered_empty_btn = None;
-        self.hovered_confirm_btn = None;
-        self.filter_focused = false;
-        self.edit = None;
-        self.menu = None;
-        self.pending_trash = None;
-        self.drag = None;
-        self.last_click = None;
-        self.status_notice = None;
-    }
-
-    /// Applies the `files.exclude` globs (C# `HexSettings.FilesExclude`) to the tree and the
-    /// change watcher, keeping expansion, selection and scroll. This is the one hook for the host
-    /// to call when that preference changes (and once at startup). Returns `false` when the
-    /// globs were already applied.
+    /// Applies the `files.exclude` globs to the tree and the change watcher, keeping expansion, selection and scroll. This is the
+    /// one hook for the host to call when that preference changes (and once at startup). Returns `false` when the globs were
+    /// already applied.
     pub fn set_files_exclude<I, S>(&mut self, patterns: I) -> bool
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        let changed = self.workspace.set_files_exclude(patterns);
-        if changed {
-            self.clamp_scroll(self.tree_viewport(self.last_bounds).height);
-        }
-        changed
+        self.workspace.set_files_exclude(patterns)
     }
 
     /// Shows what `files.exclude` leaves out too, or hides it again.
     pub fn set_show_hidden(&mut self, show: bool) {
         self.workspace.set_show_hidden(show);
-        self.clamp_scroll(self.tree_viewport(self.last_bounds).height);
     }
 
     /// Refresh project/solution metadata and visible tree rows, preserving expansion and selection.
     pub fn refresh(&mut self) {
         self.workspace.refresh();
         self.pending_events.extend(self.workspace.take_events());
-        self.clamp_scroll(self.tree_viewport(self.last_bounds).height);
+    }
+
+    /// The tree again, and all that Hex knows about the folder.
+    fn refresh_all(&mut self) {
+        self.refresh();
+        self.actions.push(AppAction::RefreshWorkspace);
     }
 
     /// Mark open files that currently have unsaved editor buffers so external change
@@ -476,15 +248,8 @@ impl ExplorerPanel {
     /// Immediately poll expanded directories and project/solution manifests
     /// (e.g. when the window regains focus).
     pub fn check_changes_now(&mut self) -> Vec<WorkspaceEvent> {
-        let mut events = self.workspace.check_changes_now();
-        if !events.is_empty() {
-            self.clamp_scroll(self.tree_viewport(self.last_bounds).height);
-        }
-        if !self.pending_events.is_empty() {
-            let mut combined = std::mem::take(&mut self.pending_events);
-            combined.append(&mut events);
-            return combined;
-        }
+        let mut events = std::mem::take(&mut self.pending_events);
+        events.extend(self.workspace.check_changes_now());
         events
     }
 
@@ -503,163 +268,90 @@ impl ExplorerPanel {
     /// Switch between Folders view and Solution view.
     pub fn set_view_mode(&mut self, mode: ExplorerViewMode) {
         self.workspace.set_view_mode(mode);
-        self.scroll_y = 0.0;
-    }
-
-    /// How far the tree is scrolled, in pixels.
-    #[cfg(test)]
-    pub(crate) fn scroll_y(&self) -> f32 {
-        self.scroll_y
+        self.asks.top(LIST);
     }
 
     /// Expand ancestors for `path`, select it, and scroll it into view.
     pub fn reveal_path(&mut self, path: &Path) -> bool {
-        if let Some(row_idx) = self.workspace.reveal_path(path) {
-            // How much of the tree is to be seen is certain only in the next frame.
-            self.show_row = Some(row_idx);
-            true
-        } else {
-            false
-        }
+        let Some(row) = self.workspace.reveal_path(path) else { return false };
+        self.at = Some(self.workspace.visible_rows()[row].key.clone());
+        self.asks.reveal_around(LIST);
+        true
     }
 
-    /// What git says about the files now (`None` outside a repository): rows are tinted by it.
+    /// What git says about the files now (`None` outside a repository).
     pub fn set_git_status(&mut self, status: Option<GitStatus>) {
-        self.git = status;
-        self.git_changes.get_mut().clear();
+        self.facts = Rc::new(self.facts.with_git(status));
     }
 
     /// The files with errors, each with how many it has.
     pub fn set_errors(&mut self, errors: Vec<(PathBuf, usize)>) {
-        if self.errors != errors {
-            self.errors = errors;
-            self.errors_known.get_mut().clear();
+        if *self.facts.errors() != errors {
+            self.facts = Rc::new(self.facts.with_errors(errors));
         }
     }
 
-    /// How many errors are in a file, or in all files of a folder.
-    fn errors_in(&self, path: &Path, is_folder: bool) -> usize {
-        if self.errors.is_empty() {
-            return 0;
-        }
-        let mut known = self.errors_known.borrow_mut();
-        if let Some(count) = known.get(path) {
-            return *count;
-        }
-        let here = |file: &Path| if is_folder { file.ancestors().any(|above| paths_same(above, path)) } else { paths_same(file, path) };
-        let count = self.errors.iter().filter(|(file, _)| here(file)).map(|(_, count)| count).sum();
-        known.insert(path.to_path_buf(), count);
-        count
-    }
-
-    /// What git says about the file or folder at `path`, and how many lines came and went in it.
-    fn git_change(&self, path: &Path, is_folder: bool) -> (GitChange, Option<[usize; 2]>) {
-        let Some(git) = &self.git else {
-            return Default::default();
-        };
-        let mut known = self.git_changes.borrow_mut();
-        if let Some(change) = known.get(path) {
-            return *change;
-        }
-        let change = if is_folder {
-            (git.folder_change(path), None)
-        } else {
-            let state = git.state_of(path);
-            (state.change, state.lines)
-        };
-        if known.len() >= MAX_KNOWN_GIT_CHANGES {
-            known.clear();
-        }
-        known.insert(path.to_path_buf(), change);
-        change
-    }
-
-    /// Focus the explorer filter box.
     /// Path of the currently selected Explorer row, if any.
     #[must_use]
     pub fn selected_file_path(&self) -> Option<PathBuf> {
-        self.workspace
-            .visible_rows()
-            .iter()
-            .find(|r| r.is_selected)
-            .and_then(|r| r.path.clone())
+        self.workspace.visible_rows().get(self.row_at()?)?.path.clone()
     }
 
     /// Moves the Explorer selection by `delta` rows and returns the newly selected path.
     pub fn step_selection(&mut self, delta: isize) -> Option<PathBuf> {
-        let rows = self.workspace.visible_rows();
-        if rows.is_empty() {
-            return None;
-        }
-        let current = rows.iter().position(|r| r.is_selected).unwrap_or(0) as isize;
-        let next = (current + delta).clamp(0, rows.len() as isize - 1) as usize;
-        let key = rows[next].key.clone();
-        let path = rows[next].path.clone();
-        self.workspace.select(&key);
-        self.ensure_row_visible(next);
-        path
+        let last = self.workspace.visible_rows().len().checked_sub(1)?;
+        let next = self.row_at().unwrap_or(0).saturating_add_signed(delta).min(last);
+        let row = self.workspace.visible_rows()[next].clone();
+        self.select(&row.key);
+        self.asks.reveal(LIST);
+        row.path
     }
 
+    /// Opens the field to search in, with what stands there to be typed over.
     pub fn focus_filter(&mut self) {
-        self.type_search();
-        self.menu = None;
+        self.filter_open = true;
+        self.asks.keyboard(FILTER);
     }
 
     /// Start inline creation of a new file in the active target folder.
     pub fn begin_new_file(&mut self) {
-        if let Some(folder) = self.target_folder() {
-            let ext = self.workspace.guess_extension(&folder);
-            self.workspace.expand(&folder);
-            let mut edit = InlineEdit::new_file(folder, ext);
-            edit.problem = self.workspace.validate_name(
-                &edit.folder,
-                edit.line.text(),
-                None,
-                &edit.default_extension,
-            );
-            self.begin_new(edit);
-        } else {
-            self.actions.push(AppAction::OpenFolderDialog);
-        }
-    }
-
-    /// Opens the line for a name in the folder it is for, where it can be seen.
-    fn begin_new(&mut self, edit: InlineEdit) {
-        self.edit = Some(edit);
-        self.filter_focused = false;
-        self.menu = None;
-        self.show_row = self.new_line().map(|(at, _)| at);
+        self.begin_new_here(Naming::NewFile);
     }
 
     /// Start inline creation of a new folder in the active target folder.
     pub fn begin_new_folder(&mut self) {
-        if let Some(folder) = self.target_folder() {
-            self.workspace.expand(&folder);
-            let mut edit = InlineEdit::new_folder(folder);
-            edit.problem = self
-                .workspace
-                .validate_name(&edit.folder, edit.line.text(), None, "");
-            self.begin_new(edit);
-        } else {
-            self.actions.push(AppAction::OpenFolderDialog);
+        self.begin_new_here(Naming::NewFolder);
+    }
+
+    fn begin_new_here(&mut self, kind: Naming) {
+        match self.target_folder() {
+            Some(folder) => self.begin_new(kind, folder),
+            None => self.actions.push(AppAction::OpenFolderDialog),
         }
+    }
+
+    /// Opens a line for a name in the folder it is for, where it can be seen.
+    fn begin_new(&mut self, kind: Naming, folder: PathBuf) {
+        self.workspace.expand(&folder);
+        let default_extension = if kind == Naming::NewFile { self.workspace.guess_extension(&folder) } else { String::new() };
+        let name = if kind == Naming::NewFile { format!("new{default_extension}") } else { "new folder".to_owned() };
+        self.edit = Some(InlineEdit { kind, folder, target: None, default_extension, problem: None });
+        self.check_name(&name);
+        let at = self.new_line().map_or(0, |new| new.at);
+        self.asks.write(LIST, at, LinePart::File, name, "Name");
+        self.asks.reveal_around(LIST);
     }
 
     /// Start inline rename on `path` (refuses workspace roots).
     pub fn begin_rename(&mut self, path: &Path) {
         let full = full_path(path);
-        if self
-            .workspace
-            .folders()
-            .iter()
-            .any(|r| paths_same(r, &full))
-        {
-            return;
-        }
-        let edit = InlineEdit::rename(full);
-        self.edit = Some(edit);
-        self.filter_focused = false;
-        self.menu = None;
+        let is_root = |root: &PathBuf| paths_same(root, &full);
+        let Some(row) = self.row_of(&full).filter(|_| !self.workspace.folders().iter().any(is_root)) else { return };
+        let folder = full.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+        let name = file_name_str(&full);
+        let part = if full.is_dir() { LinePart::Name } else { LinePart::File };
+        self.edit = Some(InlineEdit { kind: Naming::Rename, folder, target: Some(full), default_extension: String::new(), problem: None });
+        self.asks.write(LIST, row, part, name, "Name");
     }
 
     /// Drain queued [`AppAction`]s emitted by user gestures.
@@ -676,161 +368,55 @@ impl ExplorerPanel {
         self.status_notice.as_ref()
     }
 
-    // -------------------------------------------------------------------------
-    // Layout geometry
-    // -------------------------------------------------------------------------
+    // --- Rows and lines ---
 
-    fn header_rect(&self, bounds: Rect) -> Rect {
-        Rect::new(
-            bounds.x,
-            bounds.y,
-            bounds.width,
-            HEADER_HEIGHT.min(bounds.height),
-        )
-    }
-
-    /// The filter box's height: none while it is neither asked for, focused nor holding text.
-    fn filter_height(&self) -> f32 {
-        if self.filter_open || self.filter_focused || !self.workspace.filter().is_empty() {
-            FILTER_HEIGHT
-        } else {
-            0.0
+    /// The rows as the list shows them. Whoever changes the workspace gives it other rows, so this is quick while nothing happened.
+    fn lines(&self) -> Rc<Lines> {
+        let mut lines = self.lines.borrow_mut();
+        let new = self.new_line();
+        if !lines.is_of(self.workspace.shared_rows(), self.workspace.selected(), &self.facts, new.as_ref()) {
+            let (rows, selected) = (Arc::clone(self.workspace.shared_rows()), Arc::clone(self.workspace.selected()));
+            *lines = Rc::new(Lines::new(rows, selected, Rc::clone(&self.facts), new));
         }
+        Rc::clone(&lines)
     }
 
-    fn filter_rect(&self, bounds: Rect) -> Rect {
-        let y = bounds.y + HEADER_HEIGHT;
-        let h = self.filter_height().min((bounds.bottom() - y).max(0.0));
-        Rect::new(bounds.x, y, bounds.width, h)
-    }
-
-    fn confirm_rect(&self, bounds: Rect) -> Option<Rect> {
-        self.pending_trash.as_ref()?;
-        let h = CONFIRM_BAR_HEIGHT.min(bounds.height);
-        Some(Rect::new(bounds.x, bounds.bottom() - h, bounds.width, h))
-    }
-
-    fn tree_viewport(&self, bounds: Rect) -> Rect {
-        let top = bounds.y + HEADER_HEIGHT + self.filter_height();
-        let bottom = match self.confirm_rect(bounds) {
-            Some(c) => c.y,
-            None => bounds.bottom(),
-        };
-        Rect::new(bounds.x, top, bounds.width, (bottom - top).max(0.0))
-    }
-
-    fn header_buttons(&self, bounds: Rect) -> Vec<(HeaderAction, Rect, Icon)> {
-        let mut line = self.header_rect(bounds);
-        line.width -= HEADER_PAD_RIGHT;
-        let mut place = || {
-            let place = Rect::new(line.right() - height::BUTTON, line.center().y - height::BUTTON * 0.5, height::BUTTON, height::BUTTON);
-            line.width -= height::BUTTON;
-            place
-        };
-        let mut out = Vec::new();
-        if !self.workspace.is_empty() {
-            out.push((HeaderAction::Add, place(), Icon::ADD));
-            out.push((HeaderAction::ToggleFilter, place(), Icon::SEARCH));
-            if self.is_over_head {
-                out.push((HeaderAction::More, place(), Icon::MORE));
-            }
-        }
-        out.reverse();
-        out
-    }
-
-    /// The field that files are searched in.
-    fn search_field(&self, bounds: Rect) -> Rect {
-        let bar = self.filter_rect(bounds);
-        let high = self.row_height.min(bar.height);
-        Rect::new(bar.x + space::INNER, bar.y, (bar.width - space::INNER * 2.0).max(0.0), high)
-    }
-
-    /// The cross that ends the search.
-    fn clear_filter_rect(&self, bounds: Rect) -> Option<Rect> {
-        if self.filter_height() <= 0.0 {
-            return None;
-        }
-        let field = self.search_field(bounds);
-        Some(Rect::new(field.right() - field.height, field.y, field.height, field.height))
-    }
-
-    fn empty_state_buttons(&self, bounds: Rect) -> Vec<(Rect, &'static str)> {
-        let vp = self.tree_viewport(bounds);
-        let bw = 124.0_f32.min((vp.width - 24.0).max(80.0));
-        let bx = (vp.x + (vp.width - bw) * 0.5).round();
-        let labels: &[&'static str] = if self.workspace.is_empty() {
-            &["Open Folder"]
-        } else {
-            &["New File", "New Folder"]
-        };
-        let first = EmptyStack::new(vp, labels.len()).buttons;
-        labels
-            .iter()
-            .enumerate()
-            .map(|(row, &label)| {
-                let y = first + row as f32 * (EMPTY_BUTTON_H + EMPTY_BUTTON_GAP);
-                (Rect::new(bx, y, bw, EMPTY_BUTTON_H), label)
-            })
-            .collect()
-    }
-
-    fn confirm_buttons(&self, bar: Rect) -> (Rect, Rect) {
-        let wide = CONFIRM_BUTTON.min((bar.width - space::EDGE * 2.0 - space::NEAR) * 0.5);
-        let delete = Rect::new(bar.x + space::EDGE, bar.bottom() - space::GAP - height::BUTTON, wide, height::BUTTON);
-        (delete, Rect::new(delete.right() + space::NEAR, delete.y, wide, delete.height))
-    }
-
-    fn content_height(&self) -> f32 {
-        (self.workspace.visible_rows().len() + usize::from(self.new_line().is_some())) as f32 * self.row_height
-    }
-
-    /// Before which row the line stands that the name of a new file or folder is typed in, and how deep. It is the first one of its
-    /// folder.
-    fn new_line(&self) -> Option<(usize, usize)> {
-        let edit = self.edit.as_ref().filter(|edit| edit.kind != InlineEditKind::Rename)?;
-        let rows = self.workspace.visible_rows();
-        let of_folder = |row: &TreeRow| row.path.as_deref().is_some_and(|path| paths_same(path, &edit.folder));
+    /// Where the name of a new file or folder is typed. It is the first line of its folder.
+    fn new_line(&self) -> Option<NewLine> {
+        let edit = self.edit.as_ref().filter(|edit| edit.kind != Naming::Rename)?;
         // The only folder has no row, and its files begin at the top.
-        Some(rows.iter().position(of_folder).map_or((0, 0), |at| (at + 1, rows[at].depth + 1)))
+        let (at, depth) = self.row_of(&edit.folder).map_or((0, 0), |at| (at + 1, self.workspace.visible_rows()[at].depth + 1));
+        Some(NewLine { at, depth, is_folder: edit.kind == Naming::NewFolder })
     }
 
-    fn clamp_scroll(&mut self, view_height: f32) {
-        let max_scroll = (self.content_height() - view_height).max(0.0);
-        self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
+    /// The row of a file or a folder.
+    fn row_of(&self, path: &Path) -> Option<usize> {
+        let key = path_key(&full_path(path));
+        self.workspace.visible_rows().iter().position(|row| row.key == key)
     }
 
-    fn ensure_row_visible(&mut self, row_idx: usize) {
-        let vp_h = self.tree_viewport(self.last_bounds).height;
-        if vp_h <= 0.0 {
-            return;
-        }
-        let top = row_idx as f32 * self.row_height;
-        let bottom = top + self.row_height;
-        if top < self.scroll_y {
-            self.scroll_y = top;
-        } else if bottom > self.scroll_y + vp_h {
-            self.scroll_y = bottom - vp_h;
-        }
-        self.clamp_scroll(vp_h);
+    /// The row that the keyboard is on, or the first one that is selected.
+    fn row_at(&self) -> Option<usize> {
+        let (rows, selected) = (self.workspace.visible_rows(), self.workspace.selected());
+        let at = self.at.as_ref().and_then(|at| rows.iter().position(|row| row.key == *at));
+        // Another one was selected from elsewhere.
+        at.filter(|at| selected.is_empty() || selected.contains(&rows[*at].key))
+            .or_else(|| rows.iter().position(|row| selected.contains(&row.key)))
+            .or(at)
     }
 
-    fn row_at_point(&self, bounds: Rect, point: Vec2) -> Option<usize> {
-        let vp = self.tree_viewport(bounds);
-        if !vp.contains(point) {
-            return None;
-        }
-        let y = point.y - vp.y + self.scroll_y;
-        if y < 0.0 {
-            return None;
-        }
-        let line = (y / self.row_height) as usize;
-        let idx = match self.new_line() {
-            Some((at, _)) if line == at => return None,
-            Some((at, _)) if line > at => line - 1,
-            _ => line,
-        };
-        (idx < self.workspace.visible_rows().len()).then_some(idx)
+    fn row(&self, line: usize) -> Option<TreeRow> {
+        self.lines().row(line).cloned()
+    }
+
+    fn select(&mut self, key: &str) {
+        self.workspace.select(key);
+        self.at = Some(key.to_owned());
+    }
+
+    /// The line of a folder, or all of the list for one without a line.
+    fn landing(&self, folder: &Path) -> Landing {
+        self.row_of(folder).map_or(Landing::All, |row| Landing::Line(self.lines().line_of(row)))
     }
 
     fn target_folder(&self) -> Option<PathBuf> {
@@ -844,10 +430,7 @@ impl ExplorerPanel {
         }
         self.workspace.root().map(Path::to_path_buf)
     }
-
-    // -------------------------------------------------------------------------
-    // Action execution & notices
-    // -------------------------------------------------------------------------
+    // --- What is done with files ---
 
     fn push_notice(&mut self, text: impl Into<String>, is_error: bool) {
         let msg = text.into();
@@ -857,128 +440,6 @@ impl ExplorerPanel {
             is_error,
         });
     }
-
-    /// Does what a button of the head is for, which lies at `place`.
-    fn run_header_action(&mut self, action: HeaderAction, place: Rect) {
-        match action {
-            HeaderAction::More => self.open_empty_menu(Vec2::new(place.x, place.bottom() + space::TIGHT)),
-            HeaderAction::Add => self.open_add_menu(Vec2::new(place.x, place.bottom() + space::TIGHT)),
-            HeaderAction::ToggleFilter => {
-                self.filter_open = !self.filter_open;
-                self.filter_focused = false;
-                if self.filter_open {
-                    self.type_search();
-                }
-                if !self.filter_open && !self.workspace.filter().is_empty() {
-                    self.workspace.set_filter("");
-                }
-                self.menu = None;
-            }
-        }
-    }
-
-    fn refresh_all(&mut self) {
-        self.refresh();
-        self.actions.push(AppAction::RefreshWorkspace);
-    }
-
-    /// A press on a row that could become a drag: what is selected with it, never a workspace
-    /// folder and never when Shift or Ctrl is extending the selection.
-    fn begin_drag(
-        &mut self,
-        row_idx: usize,
-        event: &Event,
-        pos: Vec2,
-        toggled_key: Option<String>,
-    ) {
-        self.drag = None;
-        if event.modifiers.shift || event.modifiers.primary() {
-            return;
-        }
-        let Some(row) = self.workspace.visible_rows().get(row_idx) else {
-            return;
-        };
-        if row.is_root || row.path.is_none() {
-            return;
-        }
-        let paths: Vec<PathBuf> = self
-            .workspace
-            .selected_paths()
-            .into_iter()
-            .filter(|p| {
-                !self
-                    .workspace
-                    .folders()
-                    .iter()
-                    .any(|root| paths_same(root, p))
-            })
-            .collect();
-        if paths.is_empty() {
-            return;
-        }
-        self.drag = Some(DragState {
-            paths,
-            press: pos,
-            pos,
-            active: false,
-            drop: None,
-            copy: false,
-            toggled_key,
-        });
-    }
-
-    /// The pointer moved with the left button down on a row: past the threshold it is a drag,
-    /// and the folder under it (or its first workspace folder) is where it would land.
-    fn update_drag(&mut self, bounds: Rect, event: &Event, pos: Vec2) {
-        let Some(mut drag) = self.drag.take() else {
-            return;
-        };
-        drag.pos = pos;
-        if !drag.active && (pos - drag.press).length() >= DRAG_THRESHOLD {
-            drag.active = true;
-            // The press opened or closed a folder; a drag is not that.
-            if let Some(key) = drag.toggled_key.take() {
-                self.workspace.toggle_row(&key);
-            }
-        }
-        if drag.active {
-            drag.copy = event.modifiers.primary();
-            self.scroll_at_edge(bounds, pos);
-            drag.drop = self.folder_under(bounds, pos, &drag.paths);
-            self.hovered_row = None;
-        }
-        self.drag = Some(drag);
-    }
-
-    /// Rows scroll past when something is held at the edge of the tree.
-    fn scroll_at_edge(&mut self, bounds: Rect, pos: Vec2) {
-        let vp = self.tree_viewport(bounds);
-        if pos.y < vp.y + 14.0 {
-            self.scroll_y -= self.row_height * 0.5;
-        } else if pos.y > vp.bottom() - 14.0 {
-            self.scroll_y += self.row_height * 0.5;
-        }
-        self.clamp_scroll(vp.height);
-    }
-
-    /// The folder that `paths` would go into at `pos`, `None` beside the rows and where nothing would move.
-    fn folder_under(&self, bounds: Rect, pos: Vec2, paths: &[PathBuf]) -> Option<PathBuf> {
-        if !self.tree_viewport(bounds).contains(pos) {
-            return None;
-        }
-        let row = self.row_at_point(bounds, pos).and_then(|idx| self.workspace.visible_rows().get(idx));
-        self.workspace.drop_target(paths, row.and_then(|row| row.path.as_deref()))
-    }
-
-    /// The folder that files from another program would be copied into at `pos`. With `scrolls` they are still held and
-    /// the rows go past at the edge of the tree.
-    pub fn folder_at(&mut self, bounds: Rect, pos: Vec2, files: &[PathBuf], scrolls: bool) -> Option<PathBuf> {
-        if scrolls && self.tree_viewport(bounds).contains(pos) {
-            self.scroll_at_edge(bounds, pos);
-        }
-        self.folder_under(bounds, pos, files)
-    }
-
     /// Marks the folder that files held over the window would be copied into.
     pub fn set_held_files(&mut self, folder: Option<PathBuf>) {
         self.held_files = folder;
@@ -989,56 +450,34 @@ impl ExplorerPanel {
         self.held_files.as_deref()
     }
 
-    /// Where the row of `path` is in the window.
-    #[cfg(test)]
-    pub(crate) fn place_of(&self, bounds: Rect, path: &Path) -> Option<Vec2> {
-        let is_it = |row: &TreeRow| row.path.as_deref().is_some_and(|at| paths_same(at, path));
-        let row = self.workspace.visible_rows().iter().position(is_it)?;
-        let vp = self.tree_viewport(bounds);
-        Some(Vec2::new(vp.x + 40.0, vp.y + (row as f32 + 0.5) * self.row_height - self.scroll_y))
-    }
-
     /// Files from another program were copied into `folder`.
     pub fn files_arrived(&mut self, results: &[crate::workspace::TransferResult], folder: &Path) {
         self.workspace.note_transfer(results, folder, false, false);
         self.say_transfer(results, folder, true);
     }
 
-    /// The button came up: drop where the drag would land, or nothing when it was only a click
-    /// or was cancelled.
-    fn finish_drag(&mut self, dropped: bool) {
-        let Some(drag) = self.drag.take() else {
-            return;
-        };
-        if !dropped || !drag.active {
-            return;
-        }
-        if let Some(folder) = drag.drop {
-            self.drop_paths(&drag.paths, &folder, drag.copy);
-        }
-    }
-
-    fn commit_inline_edit(&mut self) {
+    /// Gives the file the name that was typed, or makes it.
+    fn name_it(&mut self, typed: &str) {
         let Some(edit) = self.edit.take() else {
             return;
         };
-        let typed = edit.line.text().trim().to_string();
+        let typed = typed.trim().to_string();
         if typed.is_empty() {
             return;
         }
         let outcome = match edit.kind {
-            InlineEditKind::NewFile => self
+            Naming::NewFile => self
                 .workspace
                 .create_named_file(&edit.folder, &typed, &edit.default_extension)
                 .map(|path| {
                     self.actions.push(AppAction::OpenFile(path.clone()));
                     format!("Created '{}'", file_name_str(&path))
                 }),
-            InlineEditKind::NewFolder => self
+            Naming::NewFolder => self
                 .workspace
                 .create_named_dir(&edit.folder, &typed)
                 .map(|path| format!("Created folder '{}'", file_name_str(&path))),
-            InlineEditKind::Rename => {
+            Naming::Rename => {
                 let Some(target) = edit.target else {
                     return;
                 };
@@ -1054,18 +493,21 @@ impl ExplorerPanel {
             Err(err) => self.push_notice(err.to_string(), true),
         }
     }
+    /// Says what is wrong with a name as soon as it is typed.
+    fn check_name(&mut self, typed: &str) {
+        let Some(edit) = self.edit.as_mut() else { return };
+        edit.problem = self.workspace.validate_name(&edit.folder, typed, edit.target.as_deref(), &edit.default_extension);
+    }
 
-    fn update_edit_problem(&mut self) {
-        let Some(edit) = self.edit.as_mut() else {
-            return;
-        };
-        let current = edit.target.as_deref();
-        edit.problem = self.workspace.validate_name(
-            &edit.folder,
-            edit.line.text(),
-            current,
-            &edit.default_extension,
-        );
+    /// Asks before a file goes. Its button has the keyboard, so that Enter answers.
+    fn ask_to_delete(&mut self, path: PathBuf) {
+        self.pending_trash = Some(path);
+        self.asks.keyboard(TRASH);
+    }
+
+    fn keep_it(&mut self) {
+        self.pending_trash = None;
+        self.asks.keyboard(LIST);
     }
 
     fn confirm_trash(&mut self) {
@@ -1111,10 +553,6 @@ impl ExplorerPanel {
             Err(err) => self.push_notice(format!("{name}: {err}"), true),
         }
     }
-
-    // -------------------------------------------------------------------------
-    // Workspace file operations the host calls once it has a path
-    // -------------------------------------------------------------------------
 
     /// Add a folder to the workspace, its files in the Explorer from now on. Says why when it
     /// cannot (no such folder, already in). Returns `true` when added; the resulting
@@ -1174,7 +612,6 @@ impl ExplorerPanel {
     pub fn close_workspace(&mut self) {
         self.set_workspace(Workspace::empty());
     }
-
     /// Move files and folders into `folder` (the "Move To..." answer): what is in the folder
     /// already stays where it is, a name taken gets " copy" on the end.
     pub fn move_paths_to(&mut self, paths: &[PathBuf], folder: &Path) {
@@ -1218,455 +655,14 @@ impl ExplorerPanel {
         };
         self.push_notice(said, false);
     }
-
-    /// What compares the file of a row, or the two files that are selected.
-    fn push_compare_entries(&self, entries: &mut Entries, row: &TreeRow, path: &Path, selected: &[PathBuf]) {
-        let compare = |entries: &mut Entries, label: &str, first: &Path, second: &Path| {
-            let request = ExplorerFolderRequest::Compare { first: first.to_owned(), second: second.to_owned() };
-            menu_item(entries, label, "", "diff", true, MenuCommand::Request(request));
-        };
-        if !row.kind.is_file() || selected.len() > 2 {
-            return;
-        }
-        if let [first, second] = selected {
-            if first.is_file() && second.is_file() {
-                compare(entries, "Compare Selected", first, second);
-            }
-            return;
-        }
-        menu_item(entries, "Select for Compare", "", "", true, MenuCommand::SelectForCompare(path.to_owned()));
-        if let Some(first) = self.compares.as_deref().filter(|first| *first != path && first.is_file()) {
-            compare(entries, "Compare with Selected", first, path);
-        }
-    }
-
-    /// The colors a file can be marked with.
-    fn tag_entries(&self, path: &Path) -> Entries {
-        let marked = self.workspace.tags_of(path);
-        let mut entries = Entries::new();
-        for tag in FinderTags::ALL {
-            let item = entries.add(tag.display_name(), MenuCommand::ToggleTag(path.to_owned(), tag));
-            item.dot = Some([0, 1, 2].map(|part| (tag.color()[part] * 255.0).round() as u8));
-            item.checked = marked.contains(tag);
-        }
-        entries.add_separator();
-        menu_item(&mut entries, "Clear Tags", "", "close", !marked.is_empty(), MenuCommand::ClearTags(path.to_owned()));
-        entries
-    }
-
-    fn open_row_menu(&mut self, row_idx: usize, pos: Vec2) {
-        let Some(row) = self.workspace.visible_rows().get(row_idx).cloned() else {
-            return;
-        };
-        let selected = self.workspace.selected_paths();
-        let target_paths = if row.is_selected && !selected.is_empty() {
-            selected
-        } else {
-            row.path.clone().into_iter().collect()
-        };
-
-        let mut entries = Entries::new();
-        if let Some(path) = row.path.clone() {
-            let folder = if row.kind.is_folder() && path.is_dir() {
-                path.clone()
-            } else {
-                path.parent()
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(|| path.clone())
-            };
-            let movable = !row.is_root && !target_paths.is_empty();
-
-            if row.kind.is_file() || row.kind == NodeKind::ProjectReference {
-                menu_item(
-                    &mut entries,
-                    "Open",
-                    "Enter",
-                    "go-to-file",
-                    true,
-                    MenuCommand::Open(path.clone()),
-                );
-                menu_item(
-                    &mut entries,
-                    "Open to the Side",
-                    "Ctrl+Enter",
-                    "split-horizontal",
-                    true,
-                    MenuCommand::OpenBeside(path.clone()),
-                );
-            }
-
-            menu_item(
-                &mut entries,
-                "New File...",
-                "",
-                "new-file",
-                true,
-                MenuCommand::NewFile(folder.clone()),
-            );
-            menu_item(
-                &mut entries,
-                "New Folder...",
-                "",
-                "new-folder",
-                true,
-                MenuCommand::NewFolder(folder.clone()),
-            );
-            entries.add_separator();
-
-            menu_item(
-                &mut entries,
-                "Open in Terminal",
-                "",
-                "terminal",
-                true,
-                MenuCommand::Request(ExplorerFolderRequest::OpenInTerminal(folder.clone())),
-            );
-            menu_item(
-                &mut entries,
-                "Find in Folder...",
-                "",
-                "search",
-                true,
-                MenuCommand::Request(ExplorerFolderRequest::FindInFolder {
-                    scope: self.workspace.scope_of(&folder),
-                    folder: folder.clone(),
-                }),
-            );
-            entries.add_separator();
-
-            self.push_compare_entries(&mut entries, &row, &path, &target_paths);
-            entries.add_separator();
-
-            menu_item(
-                &mut entries,
-                "Cut",
-                "Ctrl+X",
-                "diff-removed",
-                movable,
-                MenuCommand::Cut(target_paths.clone()),
-            );
-            menu_item(
-                &mut entries,
-                "Copy",
-                "Ctrl+C",
-                "copy",
-                movable,
-                MenuCommand::Copy(target_paths.clone()),
-            );
-            menu_item(
-                &mut entries,
-                "Paste",
-                "Ctrl+V",
-                "clippy",
-                self.workspace.can_paste(),
-                MenuCommand::Paste(folder),
-            );
-            menu_item(
-                &mut entries,
-                "Move To\u{2026}",
-                "",
-                "folder-opened",
-                movable,
-                MenuCommand::Request(ExplorerFolderRequest::MoveTo(target_paths.clone())),
-            );
-            menu_item(
-                &mut entries,
-                "Duplicate",
-                "",
-                "clone",
-                !row.is_root,
-                MenuCommand::Duplicate(path.clone()),
-            );
-            entries.add_separator();
-
-            menu_item(
-                &mut entries,
-                "Rename...",
-                "F2",
-                "edit",
-                !row.is_root,
-                MenuCommand::Rename(path.clone()),
-            );
-            menu_item(
-                &mut entries,
-                if cfg!(target_os = "macos") {
-                    "Reveal in Finder"
-                } else {
-                    "Reveal in File Explorer"
-                },
-                "",
-                "link-external",
-                true,
-                MenuCommand::Request(ExplorerFolderRequest::Reveal(if target_paths.is_empty() {
-                    vec![path.clone()]
-                } else {
-                    target_paths.clone()
-                })),
-            );
-            menu_item(
-                &mut entries,
-                "Delete...",
-                "Del",
-                "trash",
-                !row.is_root,
-                MenuCommand::RequestTrash(path.clone()),
-            );
-            entries.add_separator();
-
-            menu_item(
-                &mut entries,
-                "Copy Path",
-                "",
-                "link",
-                true,
-                MenuCommand::CopyPath(path.clone()),
-            );
-            menu_item(
-                &mut entries,
-                "Copy Relative Path",
-                "",
-                "file-symlink-file",
-                true,
-                MenuCommand::CopyRelativePath(path.clone()),
-            );
-
-            if row.is_root && row.kind == NodeKind::WorkspaceRoot {
-                entries.add_separator();
-                menu_item(
-                    &mut entries,
-                    "Remove Folder from Workspace",
-                    "",
-                    "remove",
-                    true,
-                    MenuCommand::RemoveRoot(path.clone()),
-                );
-                self.push_workspace_entries(&mut entries, false);
-            }
-
-            entries.add_separator();
-            entries.add_menu("Tags", self.tag_entries(&path)).icon = "tag".to_owned();
-
-            // Last, where Windows and Visual Studio have it.
-            entries.add_separator();
-            menu_item(
-                &mut entries,
-                "Properties",
-                "Alt+Enter",
-                "info",
-                true,
-                MenuCommand::Properties(path),
-            );
-        }
-
-        if self.workspace.can_undo() {
-            entries.add_separator();
-            menu_item(
-                &mut entries,
-                &format!(
-                    "Undo {}",
-                    self.workspace
-                        .undo_stack()
-                        .last()
-                        .map(|u| u.label())
-                        .unwrap_or("Last Action")
-                ),
-                "Ctrl+Z",
-                "discard",
-                true,
-                MenuCommand::Undo,
-            );
-        }
-
-        self.menu = InnerMenu::open_at(entries, pos);
-    }
-
-    /// The workspace-file items (C# File menu, "workspace" group), shown on a root row and in the
-    /// empty space of the tree: add a folder, open, save, save as, close.
-    fn push_workspace_entries(&self, entries: &mut Entries, with_open: bool) {
-        let has_folders = !self.workspace.is_empty();
-        entries.add_separator();
-        menu_item(
-            entries,
-            "Add Folder to Workspace...",
-            "",
-            "new-folder",
-            true,
-            MenuCommand::Request(ExplorerFolderRequest::AddFolderDialog),
-        );
-        if with_open {
-            menu_item(
-                entries,
-                "Open Workspace...",
-                "",
-                "folder-library",
-                true,
-                MenuCommand::Request(ExplorerFolderRequest::OpenWorkspaceDialog),
-            );
-        }
-        menu_item(
-            entries,
-            "Save Workspace",
-            "",
-            "save",
-            has_folders,
-            MenuCommand::Request(ExplorerFolderRequest::SaveWorkspace { save_as: false }),
-        );
-        menu_item(
-            entries,
-            "Save Workspace As...",
-            "",
-            "save-as",
-            has_folders,
-            MenuCommand::Request(ExplorerFolderRequest::SaveWorkspace { save_as: true }),
-        );
-        menu_item(
-            entries,
-            "Close Workspace",
-            "",
-            "close",
-            has_folders,
-            MenuCommand::Request(ExplorerFolderRequest::CloseWorkspace),
-        );
-    }
-
-    /// What the button with the plus offers.
-    fn open_add_menu(&mut self, pos: Vec2) {
-        let Some(folder) = self.target_folder() else { return };
-        let mut entries = Entries::new();
-        menu_item(&mut entries, "New File...", "", "new-file", true, MenuCommand::NewFile(folder.clone()));
-        menu_item(&mut entries, "New Folder...", "", "new-folder", true, MenuCommand::NewFolder(folder));
-        entries.add_separator();
-        let add = MenuCommand::Request(ExplorerFolderRequest::AddFolderDialog);
-        menu_item(&mut entries, "Add Folder to Workspace...", "", "root-folder", true, add);
-        self.menu = InnerMenu::open_at(entries, pos);
-    }
-
-    /// What the row of the only folder would offer, as it has none.
-    fn push_only_folder_entries(&self, entries: &mut Entries) {
-        let [only] = self.workspace.folders() else { return };
-        let reveal = if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Reveal in File Explorer" };
-        let find = ExplorerFolderRequest::FindInFolder { scope: self.workspace.scope_of(only), folder: only.clone() };
-        entries.add_separator();
-        for (label, shortcut, icon, command) in [
-            ("Open in Terminal", "", "terminal", MenuCommand::Request(ExplorerFolderRequest::OpenInTerminal(only.clone()))),
-            ("Find in Folder...", "", "search", MenuCommand::Request(find)),
-            (reveal, "", "link-external", MenuCommand::Request(ExplorerFolderRequest::Reveal(vec![only.clone()]))),
-            ("Copy Path", "", "link", MenuCommand::CopyPath(only.clone())),
-            ("Properties", "Alt+Enter", "info", MenuCommand::Properties(only.clone())),
-        ] {
-            menu_item(entries, label, shortcut, icon, true, command);
-        }
-    }
-
-    /// The menu of the whole tree, from the head and from the room below the rows.
-    fn open_empty_menu(&mut self, pos: Vec2) {
-        let mut entries = Entries::new();
-        if let Some(folder) = self.target_folder() {
-            menu_item(
-                &mut entries,
-                "New File...",
-                "",
-                "new-file",
-                true,
-                MenuCommand::NewFile(folder.clone()),
-            );
-            menu_item(
-                &mut entries,
-                "New Folder...",
-                "",
-                "new-folder",
-                true,
-                MenuCommand::NewFolder(folder.clone()),
-            );
-            menu_item(
-                &mut entries,
-                "Paste",
-                "Ctrl+V",
-                "clippy",
-                self.workspace.can_paste(),
-                MenuCommand::Paste(folder),
-            );
-            entries.add_separator();
-            menu_item(
-                &mut entries,
-                "Refresh",
-                "F5",
-                icon_names::REFRESH,
-                true,
-                MenuCommand::Refresh,
-            );
-            menu_item(
-                &mut entries,
-                "Collapse All",
-                "",
-                "collapse-all",
-                true,
-                MenuCommand::CollapseAll,
-            );
-            let (label, icon) =
-                if self.workspace.show_hidden() { ("Hide Hidden Files", "eye-closed") } else { ("Show Hidden Files", "eye") };
-            menu_item(&mut entries, label, "", icon, true, MenuCommand::ShowHidden);
-            if self.workspace.solution_tree().is_some() {
-                let (label, icon) = match self.workspace.view_mode() {
-                    ExplorerViewMode::Solution => ("Show Folders", "files"),
-                    ExplorerViewMode::Folders => ("Show Solution", "project"),
-                };
-                menu_item(&mut entries, label, "", icon, true, MenuCommand::ToggleView);
-            }
-            self.push_only_folder_entries(&mut entries);
-        } else {
-            menu_item(
-                &mut entries,
-                "Open Folder...",
-                "",
-                icon_names::FOLDER,
-                true,
-                MenuCommand::OpenFolderDialog,
-            );
-        }
-        self.push_workspace_entries(&mut entries, true);
-
-        if self.workspace.can_undo() {
-            entries.add_separator();
-            menu_item(
-                &mut entries,
-                "Undo Last Action",
-                "Ctrl+Z",
-                "discard",
-                true,
-                MenuCommand::Undo,
-            );
-        }
-
-        self.menu = InnerMenu::open_at(entries, pos);
-    }
-
-    fn execute_menu_command(&mut self, ctx: &mut EventCtx, command: MenuCommand) {
+    fn does(&mut self, command: MenuCommand, ctx: &mut EventCtx) {
         match command {
             MenuCommand::Open(path) => {
                 self.actions.push(AppAction::OpenFile(path));
             }
             MenuCommand::OpenBeside(path) => self.actions.push(AppAction::OpenBeside { path, at: None }),
-            MenuCommand::NewFile(folder) => {
-                let ext = self.workspace.guess_extension(&folder);
-                self.workspace.expand(&folder);
-                let mut edit = InlineEdit::new_file(folder, ext);
-                edit.problem = self.workspace.validate_name(
-                    &edit.folder,
-                    edit.line.text(),
-                    None,
-                    &edit.default_extension,
-                );
-                self.begin_new(edit);
-            }
-            MenuCommand::NewFolder(folder) => {
-                self.workspace.expand(&folder);
-                let mut edit = InlineEdit::new_folder(folder);
-                edit.problem = self
-                    .workspace
-                    .validate_name(&edit.folder, edit.line.text(), None, "");
-                self.begin_new(edit);
-            }
+            MenuCommand::NewFile(folder) => self.begin_new(Naming::NewFile, folder),
+            MenuCommand::NewFolder(folder) => self.begin_new(Naming::NewFolder, folder),
             MenuCommand::Cut(paths) => {
                 self.workspace.cut_paths(&paths);
                 self.push_notice(format!("Cut {}", counted(paths.len(), "item")), false);
@@ -1692,9 +688,7 @@ impl ExplorerPanel {
                 Err(err) => self.push_notice(err.to_string(), true),
             },
             MenuCommand::Rename(path) => self.begin_rename(&path),
-            MenuCommand::RequestTrash(path) => {
-                self.pending_trash = Some(path);
-            }
+            MenuCommand::RequestTrash(path) => self.ask_to_delete(path),
             MenuCommand::CopyPath(path) => {
                 let text = path.to_string_lossy().into_owned();
                 ctx.copy_text(text.clone());
@@ -1725,7 +719,7 @@ impl ExplorerPanel {
             MenuCommand::Refresh => self.refresh_all(),
             MenuCommand::CollapseAll => {
                 self.workspace.collapse_all();
-                self.scroll_y = 0.0;
+                self.asks.top(LIST);
             }
             MenuCommand::ShowHidden => self.actions.push(AppAction::RunCommand("view.toggle_hidden_files".to_owned())),
             MenuCommand::ToggleView => self.set_view_mode(match self.workspace.view_mode() {
@@ -1744,1082 +738,352 @@ impl ExplorerPanel {
             Err(err) => self.push_notice(format!("Undo failed: {err}"), true),
         }
     }
+    // --- What somebody does with the view ---
 
-    // -------------------------------------------------------------------------
-    // Input handling
-    // -------------------------------------------------------------------------
-
-    /// Gives the menu that is open an event before anything else. `true` when it was the menu's.
-    fn handle_menu_event(&mut self, ctx: &mut EventCtx, event: &Event) -> bool {
-        let Some(menu) = &mut self.menu else {
-            return false;
-        };
-        let answer = menu.event(ctx, event);
-        if matches!(answer, MenuAnswer::Open) {
-            return true;
-        }
-        self.menu = None;
-        ctx.redraw();
-        let is_taken = !matches!(answer, MenuAnswer::Passed);
-        if let MenuAnswer::Picked(command) = answer {
-            self.execute_menu_command(ctx, command);
-        }
-        is_taken
+    fn close_filter(&mut self) {
+        self.filter_open = false;
+        self.workspace.set_filter("");
+        self.asks.keyboard(LIST);
     }
 
-    fn handle_edit_key(&mut self, ctx: &mut EventCtx, key: Key, modifiers: Modifiers) -> bool {
-        if self.edit.is_none() {
-            return false;
+    fn press_head(&mut self, id: &str) {
+        match id {
+            SEARCH if self.filter_open => self.close_filter(),
+            SEARCH => self.focus_filter(),
+            id => {
+                let at = self.head_tools().iter().position(|tool| tool.id == id);
+                self.asks.menu(HEAD, at.unwrap_or(0));
+            }
         }
-        match key {
-            Key::Escape => {
-                self.edit = None;
-                ctx.consume();
-                ctx.redraw();
-                true
+    }
+
+    fn head_tools(&self) -> Vec<Tool> {
+        if self.workspace.is_empty() {
+            return Vec::new();
+        }
+        let tool = |id, icon, tip| Tool::new(id, "").with_icon(Some(icon)).with_tip(tip);
+        vec![
+            tool(MORE, Icon::MORE, "Collapse, refresh and what else there is for the whole tree").shy(),
+            tool(SEARCH, Icon::SEARCH, "Search for a file by its name"),
+            tool(ADD, Icon::ADD, "New file or folder"),
+        ]
+    }
+
+    /// What it says without a row.
+    fn nothing(&self) -> EmptyState {
+        if self.workspace.is_empty() {
+            return EmptyState::new("files", "No folder open", "Open one to see its files here.").with_button("Open Folder");
+        }
+        if !self.workspace.filter().is_empty() {
+            return EmptyState::new("search", "No file has that in its name", "Look for text in files with Ctrl+Shift+F.");
+        }
+        let says = EmptyState::new("group", "Nothing in this folder yet", "Begin with a file or a folder.");
+        says.with_button("New File").with_button("New Folder")
+    }
+
+    /// A row was chosen with the pointer or taken with Enter.
+    fn take(&mut self, line: usize, how: Taken) {
+        let Some(row) = self.row(line) else { return };
+        // Whoever selects several files wants to do something with them and not see each one.
+        match how {
+            Taken::UpTo => {
+                self.at = Some(row.key.clone());
+                return self.workspace.select_range(&row.key);
             }
-            Key::Enter | Key::KeypadEnter => {
-                if self.edit.as_ref().is_some_and(|e| e.problem.is_none()) {
-                    self.commit_inline_edit();
+            Taken::Also => {
+                self.at = Some(row.key.clone());
+                return self.workspace.select_toggle(&row.key);
+            }
+            Taken::Pressed | Taken::Twice => {
+                let before = self.before.take().unwrap_or_else(|| self.workspace.selection());
+                self.press = Some(Press { before, toggled: None });
+            }
+            Taken::Entered | Taken::Beside => {}
+        }
+        self.select(&row.key);
+        if row.has_children && !row.kind.is_file() {
+            return self.toggle(&row.key);
+        }
+        let is_shown = row.kind.is_file() || row.kind == NodeKind::ProjectReference;
+        let Some(path) = row.path else { return };
+        match how {
+            Taken::Beside => self.actions.push(AppAction::OpenBeside { path, at: None }),
+            Taken::Entered => self.actions.push(AppAction::OpenFile(path)),
+            Taken::Twice if is_shown => self.actions.push(AppAction::OpenFile(path)),
+            Taken::Pressed if is_shown => self.actions.push(AppAction::PreviewFile { path, at: None }),
+            _ => {}
+        }
+    }
+
+    fn toggle(&mut self, key: &str) {
+        self.workspace.toggle_row(key);
+        if let Some(press) = &mut self.press {
+            press.toggled = Some(key.to_owned());
+        }
+    }
+
+    /// What goes with the pointer when a row is dragged: it alone, or all that are selected with it. A folder of the workspace
+    /// stays where it is.
+    fn carried(&self, line: usize) -> Vec<PathBuf> {
+        let Some(row) = self.row(line).filter(|row| !row.is_root) else { return Vec::new() };
+        let Some(path) = row.path else { return Vec::new() };
+        let mut paths = if self.workspace.selected().contains(&row.key) { self.workspace.selected_paths() } else { vec![path] };
+        paths.retain(|path| !self.workspace.folders().iter().any(|root| paths_same(root, path)));
+        paths
+    }
+
+    /// The press was the beginning of a drag, so what it did wasn't meant.
+    fn lift(&mut self, line: usize) {
+        if let (Some(press), Some(row)) = (self.press.take(), self.row(line)) {
+            if let Some(key) = press.toggled {
+                self.workspace.toggle_row(&key);
+            }
+            if press.before.has_with_others(&row.key) {
+                self.workspace.set_selection(press.before);
+            }
+        }
+        self.dragged = self.carried(line);
+    }
+
+    fn drop_folder(&self, over: Option<usize>) -> Option<PathBuf> {
+        let over = over.and_then(|line| self.row(line)?.path);
+        self.workspace.drop_target(&self.dragged, over.as_deref())
+    }
+
+    /// The keys of the tree besides those that every list has.
+    fn tree_key(&mut self, key: Key, mods: Modifiers, ctx: &mut EventCtx) -> bool {
+        let row = self.row_at().and_then(|at| self.workspace.visible_rows().get(at).cloned());
+        if mods.primary() {
+            let paths = self.workspace.selected_paths();
+            match key {
+                Key::C if !paths.is_empty() => self.does(MenuCommand::Copy(paths), ctx),
+                Key::X if !paths.is_empty() => self.does(MenuCommand::Cut(paths), ctx),
+                Key::V => {
+                    if let Some(folder) = self.target_folder() {
+                        self.does(MenuCommand::Paste(folder), ctx);
+                    }
                 }
-                ctx.consume();
-                ctx.redraw();
-                true
+                Key::Z => self.run_undo(),
+                Key::C | Key::X => {}
+                _ => return false,
             }
-            _ if self.edit.as_mut().is_some_and(|edit| edit.line.key(key, modifiers)) => {
-                self.update_edit_problem();
-                ctx.consume();
-                ctx.redraw();
+            return true;
+        }
+        let path = row.as_ref().and_then(|row| row.path.clone());
+        let own = path.clone().filter(|_| row.is_some_and(|row| !row.is_root));
+        match key {
+            Key::Space if !mods.alt && path.is_some() => {
+                self.actions.push(AppAction::RunCommand("explorer.quicklook".to_owned()));
+            }
+            Key::Enter | Key::KeypadEnter if mods.alt => {
+                if let Some(path) = path {
+                    self.show_properties(&path);
+                }
+            }
+            Key::F2 => {
+                if let Some(path) = own {
+                    self.begin_rename(&path);
+                }
+            }
+            Key::Delete => {
+                if let Some(path) = own {
+                    self.ask_to_delete(path);
+                }
+            }
+            Key::F5 => self.refresh_all(),
+            Key::Escape if self.pending_trash.is_some() => self.keep_it(),
+            Key::Escape if !self.workspace.filter().is_empty() => self.close_filter(),
+            _ => return false,
+        }
+        true
+    }
+}
+
+impl ViewModel for Explorer {
+    type Pick = MenuCommand;
+
+    fn build(&self, parts: &mut Parts) {
+        let title = match self.workspace.view_mode() {
+            ExplorerViewMode::Folders => "Explorer",
+            ExplorerViewMode::Solution => "Solution",
+        };
+        parts.head(HEAD, title, self.head_tools());
+        let filter = self.workspace.filter();
+        if self.filter_open || !filter.is_empty() {
+            parts.field(FILTER, Field { hint: "Search files", is_search: true, ..Field::new(filter) });
+        }
+        let lines = self.lines();
+        if lines.is_empty() {
+            let says = self.nothing();
+            parts.own(EMPTY, None, EmptyState::default, |shown| {
+                if shown.title != says.title {
+                    *shown = says;
+                }
+            });
+        } else {
+            let chosen = self.row_at().map(|row| lines.line_of(row));
+            let held = self.held_files.as_deref().map(|folder| self.landing(folder));
+            let wrong = self.edit.as_ref().and_then(|edit| edit.problem.clone());
+            parts.list(LIST, Rows::new(lines).chosen(chosen).several().landing(held).wrong(wrong));
+        }
+        if let Some(path) = &self.pending_trash {
+            let place = if self.workspace.system_trash() { "Recycle Bin" } else { "trash" };
+            let button = |id, text| Tool::new(id, text).with_variant(Variant::Secondary);
+            let says = format!("Delete {}? It goes in the {place}.", file_name_str(path));
+            parts.card(TRASH, says, vec![button(DELETE, "Delete"), button(CANCEL, "Cancel")]);
+        }
+    }
+
+    fn heard(&mut self, part: &'static str, said: Said, _ctx: &mut EventCtx) {
+        match (part, said) {
+            (HEAD, Said::Pressed(id)) => self.press_head(&id),
+            (FILTER, Said::Typed(text)) => {
+                self.workspace.set_filter(&text);
+                self.asks.top(LIST);
+            }
+            (FILTER, Said::Entered) => self.asks.keyboard(LIST),
+            (LIST, Said::Chose(Some(line))) => {
+                if let Some(row) = self.row(line) {
+                    self.before = Some(self.workspace.selection());
+                    self.select(&row.key);
+                }
+            }
+            (LIST, Said::Took(line, how)) => self.take(line, how),
+            (LIST, Said::Switched(line)) => {
+                if let Some(row) = self.row(line) {
+                    self.press = None;
+                    self.select(&row.key);
+                    self.toggle(&row.key);
+                }
+            }
+            (LIST, Said::Writing(name)) => self.check_name(&name),
+            (LIST, Said::Wrote(_, name)) => self.name_it(&name),
+            (LIST, Said::GaveUp) => self.edit = None,
+            (LIST, Said::Lifted(line)) => self.lift(line),
+            (LIST, Said::Dropped { over, copies }) => {
+                if let Some(folder) = self.drop_folder(over) {
+                    let paths = std::mem::take(&mut self.dragged);
+                    self.drop_paths(&paths, &folder, copies);
+                }
+            }
+            (EMPTY, Said::Own(Action::Selected(0))) => self.begin_new_file(),
+            (EMPTY, Said::Own(Action::Selected(_))) => self.begin_new_folder(),
+            (TRASH, Said::Pressed(id)) => {
+                if id == DELETE {
+                    self.confirm_trash();
+                }
+                self.keep_it();
+            }
+            _ => {}
+        }
+    }
+
+    fn asks(&mut self) -> &mut Asks {
+        &mut self.asks
+    }
+
+    fn key(&mut self, spot: Spot, key: Key, mods: Modifiers, ctx: &mut EventCtx) -> bool {
+        if key == Key::F && mods.primary() && !self.workspace.is_empty() {
+            self.focus_filter();
+            return true;
+        }
+        match spot {
+            Spot::List(_) => self.tree_key(key, mods, ctx),
+            Spot::Field(_) if key == Key::Escape => {
+                // One that is empty already leaves the key to whoever has something to close.
+                let has_text = !self.workspace.filter().is_empty();
+                self.close_filter();
+                has_text
+            }
+            Spot::Bar(TRASH) if key == Key::Escape => {
+                self.keep_it();
                 true
             }
             _ => false,
         }
     }
 
-    /// The keys go to the search from here on, and what stands there is replaced by the next letter.
-    fn type_search(&mut self) {
-        self.filter_focused = true;
-        self.search = LineEdit::new(self.workspace.filter());
-        self.search.select_all();
-    }
-
-    /// Shows the files that what was typed fits.
-    fn searched(&mut self) {
-        self.workspace.set_filter(self.search.text());
-        self.scroll_y = 0.0;
-    }
-
-    fn handle_tree_key(&mut self, ctx: &mut EventCtx, event: &Event, key: Key) {
-        let primary = event.modifiers.primary();
-        if primary {
-            match key {
-                Key::F => {
-                    self.type_search();
-                    ctx.consume();
-                    ctx.redraw();
-                    return;
-                }
-                Key::C => {
-                    let paths = self.workspace.selected_paths();
-                    if !paths.is_empty() {
-                        self.workspace.copy_paths(&paths);
-                        self.push_notice(format!("Copied {}", counted(paths.len(), "item")), false);
-                    }
-                    ctx.consume();
-                    ctx.redraw();
-                    return;
-                }
-                Key::X => {
-                    let paths = self.workspace.selected_paths();
-                    if !paths.is_empty() {
-                        self.workspace.cut_paths(&paths);
-                        self.push_notice(format!("Cut {}", counted(paths.len(), "item")), false);
-                    }
-                    ctx.consume();
-                    ctx.redraw();
-                    return;
-                }
-                Key::V => {
-                    if let Some(folder) = self.target_folder() {
-                        self.execute_menu_command(ctx, MenuCommand::Paste(folder));
-                    }
-                    ctx.consume();
-                    ctx.redraw();
-                    return;
-                }
-                Key::Z => {
-                    self.run_undo();
-                    ctx.consume();
-                    ctx.redraw();
-                    return;
-                }
-                _ => {}
-            }
-        }
-
-        let len = self.workspace.visible_rows().len();
-        let current = self
-            .workspace
-            .visible_rows()
-            .iter()
-            .position(|r| r.is_selected);
-
-        match key {
-            Key::Space
-                if !event.modifiers.control && !event.modifiers.alt && self.edit.is_none() =>
-            {
-                if self.selected_file_path().is_some() {
-                    self.actions
-                        .push(AppAction::RunCommand("explorer.quicklook".to_owned()));
-                    ctx.consume();
-                    ctx.redraw();
-                }
-            }
-            Key::Up if len > 0 => {
-                let next = current.map(|i| i.saturating_sub(1)).unwrap_or(0);
-                let key = self.workspace.visible_rows()[next].key.clone();
-                self.workspace.select(&key);
-                self.ensure_row_visible(next);
-                ctx.consume();
-                ctx.redraw();
-            }
-            Key::Down if len > 0 => {
-                let next = current.map(|i| (i + 1).min(len - 1)).unwrap_or(0);
-                let key = self.workspace.visible_rows()[next].key.clone();
-                self.workspace.select(&key);
-                self.ensure_row_visible(next);
-                ctx.consume();
-                ctx.redraw();
-            }
-            Key::Home if len > 0 => {
-                let key = self.workspace.visible_rows()[0].key.clone();
-                self.workspace.select(&key);
-                self.ensure_row_visible(0);
-                ctx.consume();
-                ctx.redraw();
-            }
-            Key::End if len > 0 => {
-                let idx = len - 1;
-                let key = self.workspace.visible_rows()[idx].key.clone();
-                self.workspace.select(&key);
-                self.ensure_row_visible(idx);
-                ctx.consume();
-                ctx.redraw();
-            }
-            Key::PageUp if len > 0 => {
-                let step =
-                    (self.tree_viewport(ctx.bounds).height / self.row_height).max(1.0) as usize;
-                let next = current.map(|i| i.saturating_sub(step)).unwrap_or(0);
-                let key = self.workspace.visible_rows()[next].key.clone();
-                self.workspace.select(&key);
-                self.ensure_row_visible(next);
-                ctx.consume();
-                ctx.redraw();
-            }
-            Key::PageDown if len > 0 => {
-                let step =
-                    (self.tree_viewport(ctx.bounds).height / self.row_height).max(1.0) as usize;
-                let next = current.map(|i| (i + step).min(len - 1)).unwrap_or(0);
-                let key = self.workspace.visible_rows()[next].key.clone();
-                self.workspace.select(&key);
-                self.ensure_row_visible(next);
-                ctx.consume();
-                ctx.redraw();
-            }
-            Key::Right => {
-                if let Some(idx) = current {
-                    let row = self.workspace.visible_rows()[idx].clone();
-                    if row.has_children && !row.is_expanded {
-                        self.workspace.toggle_row(&row.key);
-                    } else if idx + 1 < self.workspace.visible_rows().len()
-                        && self.workspace.visible_rows()[idx + 1].depth > row.depth
-                    {
-                        let child_key = self.workspace.visible_rows()[idx + 1].key.clone();
-                        self.workspace.select(&child_key);
-                        self.ensure_row_visible(idx + 1);
-                    }
-                    ctx.consume();
-                    ctx.redraw();
-                }
-            }
-            Key::Left => {
-                if let Some(idx) = current {
-                    let row = self.workspace.visible_rows()[idx].clone();
-                    if row.has_children && row.is_expanded {
-                        self.workspace.toggle_row(&row.key);
-                    } else if row.depth > 0 {
-                        if let Some(parent_idx) = (0..idx)
-                            .rev()
-                            .find(|&p| self.workspace.visible_rows()[p].depth < row.depth)
-                        {
-                            let pkey = self.workspace.visible_rows()[parent_idx].key.clone();
-                            self.workspace.select(&pkey);
-                            self.ensure_row_visible(parent_idx);
-                        }
-                    }
-                    ctx.consume();
-                    ctx.redraw();
-                }
-            }
-            Key::Enter | Key::KeypadEnter if event.modifiers.alt => {
-                if let Some(path) = current
-                    .and_then(|idx| self.workspace.visible_rows().get(idx))
-                    .and_then(|row| row.path.clone())
-                {
-                    self.show_properties(&path);
-                }
-                ctx.consume();
-                ctx.redraw();
-            }
-            Key::Enter | Key::KeypadEnter => {
-                if let Some(idx) = current {
-                    let row = self.workspace.visible_rows()[idx].clone();
-                    if row.has_children && !row.kind.is_file() {
-                        self.workspace.toggle_row(&row.key);
-                    } else if let Some(path) = row.path {
-                        self.actions.push(if event.modifiers.primary() {
-                            AppAction::OpenBeside { path, at: None }
-                        } else {
-                            AppAction::OpenFile(path)
-                        });
-                    }
-                    ctx.consume();
-                    ctx.redraw();
-                }
-            }
-            Key::F2 => {
-                if let Some(idx) = current {
-                    let row = self.workspace.visible_rows()[idx].clone();
-                    if !row.is_root {
-                        if let Some(path) = row.path {
-                            self.begin_rename(&path);
-                        }
-                    }
-                    ctx.consume();
-                    ctx.redraw();
-                }
-            }
-            Key::F5 => {
-                self.refresh_all();
-                ctx.consume();
-                ctx.redraw();
-            }
-            Key::Delete => {
-                if let Some(idx) = current {
-                    let row = self.workspace.visible_rows()[idx].clone();
-                    if !row.is_root {
-                        if let Some(path) = row.path {
-                            self.pending_trash = Some(path);
-                        }
-                    }
-                    ctx.consume();
-                    ctx.redraw();
-                }
-            }
-            Key::Escape => {
-                if self.pending_trash.is_some() {
-                    self.pending_trash = None;
-                    ctx.consume();
-                    ctx.redraw();
-                } else if !self.workspace.filter().is_empty() {
-                    self.workspace.set_filter("");
-                    ctx.consume();
-                    ctx.redraw();
-                }
-            }
-            _ => {}
+    fn carries(&self, _list: &'static str, line: usize) -> Option<String> {
+        match self.carried(line).as_slice() {
+            [] => None,
+            [one] => Some(file_name_str(one)),
+            many => Some(counted(many.len(), "item")),
         }
     }
 
-    fn handle_row_click(&mut self, event: &Event, row_idx: usize) {
-        let Some(row) = self.workspace.visible_rows().get(row_idx).cloned() else {
-            return;
-        };
+    fn lands(&self, _list: &'static str, over: Option<usize>, _copies: bool) -> Option<Landing> {
+        Some(self.landing(&self.drop_folder(over)?))
+    }
 
-        // Whoever selects several files wants to do something with them and not see each one.
-        if event.modifiers.shift {
-            self.workspace.select_range(&row.key);
-            return;
-        }
-        if event.modifiers.primary() {
-            self.workspace.select_toggle(&row.key);
-            return;
-        }
-        self.workspace.select(&row.key);
-
-        if row.has_children && !row.kind.is_file() {
-            self.workspace.toggle_row(&row.key);
-            return;
-        }
-
-        if row.kind == NodeKind::File
-            || row.kind == NodeKind::NestedFile
-            || row.kind == NodeKind::SolutionItem
-            || row.kind == NodeKind::ProjectReference
-        {
-            if let Some(path) = row.path {
-                let double_click = self.last_click.as_ref().is_some_and(|(prev, t)| {
-                    prev == &row.key && (event.time - *t) < DOUBLE_CLICK_SECS
-                });
-                self.last_click = Some((row.key, event.time));
-                self.actions.push(if double_click {
-                    AppAction::OpenFile(path)
-                } else {
-                    AppAction::PreviewFile { path, at: None }
-                });
-            }
+    fn menu(&self, part: &'static str, at: Option<usize>) -> MenuEntries<MenuCommand> {
+        match (part, at) {
+            (LIST, Some(line)) => self.row(line).map_or_else(MenuEntries::new, |row| self.row_entries(&row)),
+            (LIST | EMPTY, None) => self.tree_entries(),
+            (HEAD, Some(at)) => match self.head_tools().get(at).map(|tool| tool.id.as_str()) {
+                Some(MORE) => self.tree_entries(),
+                Some(ADD) => self.add_entries(),
+                _ => MenuEntries::new(),
+            },
+            _ => MenuEntries::new(),
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Painting helpers
-    // -------------------------------------------------------------------------
-
-    /// The icon of a row that isn't a file.
-    fn row_icon(row: &TreeRow) -> Icon {
-        match row.kind {
-            NodeKind::SolutionRoot => Icon::FILES,
-            NodeKind::ProjectDependencies => Icon::LAYERS,
-            NodeKind::ProjectReferencesGroup | NodeKind::ProjectReference => Icon::OPEN,
-            NodeKind::SolutionProject | NodeKind::ProjectPackagesGroup | NodeKind::PackageReference => Icon::PACKAGE,
-            _ => Icon::GROUP,
-        }
+    fn picked(&mut self, pick: MenuCommand, ctx: &mut EventCtx) {
+        self.does(pick, ctx);
     }
 
-    fn paint_header(&self, ctx: &mut Paint<'_>) {
-        let header = self.header_rect(ctx.bounds);
-        let title = match self.workspace.view_mode() {
-            ExplorerViewMode::Folders => "Explorer",
-            ExplorerViewMode::Solution => "Solution",
-        };
-
-        let buttons = self.header_buttons(ctx.bounds);
-        let max_title_right = buttons.first().map_or(header.right(), |(_, place, _)| place.x) - space::INNER;
-        parts::head(ctx.canvas, ctx.theme, header, title, max_title_right);
-        for (action, place, icon) in buttons.into_iter().filter(|(action, ..)| *action != HeaderAction::More || ctx.hovered || self.menu.is_some()) {
-            let state = State::over(self.hovered_header == Some(action));
-            parts::button(ctx.canvas, ctx.font, ctx.theme, place, Face::icon(icon), Variant::Ghost, state);
-        }
-    }
-
-    fn paint_filter(&self, ctx: &mut Paint<'_>) {
-        if self.filter_height() <= 0.0 {
-            return;
-        }
-        let (t, font, field) = (ctx.theme, ctx.font, self.search_field(ctx.bounds));
-        const HINT: &str = "Search files";
-        if self.filter_focused {
-            // What is typed is drawn below, with its caret.
-            let (typed, _) = parts::search(ctx.canvas, font, t, field, ("", "", true), None);
-            parts::ring(ctx.canvas, t, field, corner::FIELD);
-            let x = field.x + space::NEAR * 2.0 + icon::USUAL;
-            let room = Rect::new(x, typed.y, (typed.right() - x).max(0.0), typed.height);
-            parts::typed(ctx.canvas, font, t, room, &self.search, HINT, 0.0);
-        } else {
-            let over = self.clear_filter_rect(ctx.bounds).filter(|_| self.hovered_clear_filter).map(|close| close.center());
-            parts::search(ctx.canvas, font, t, field, (self.workspace.filter(), HINT, true), over);
-        }
-    }
-
-    fn paint_rows(&self, ctx: &mut Paint<'_>) {
-        let vp = self.tree_viewport(ctx.bounds);
-        let rows = self.workspace.visible_rows();
-        if rows.is_empty() {
-            let t = ctx.theme;
-            let is_searching = !self.workspace.filter().is_empty();
-            let (icon, title, says) = match (self.workspace.is_empty(), is_searching) {
-                (true, _) => (Icon::FILES, "No folder open", "Open one to see its files here."),
-                (false, true) => (Icon::SEARCH, "No file has that in its name", "Look for text in files with Ctrl+Shift+F."),
-                (false, false) => (Icon::GROUP, "Nothing in this folder yet", "Begin with a file or a folder."),
-            };
-            let buttons = if is_searching { Vec::new() } else { self.empty_state_buttons(ctx.bounds) };
-            let stack = EmptyStack::new(vp, buttons.len());
-            let line = |y: f32, high: f32| Rect::new(vp.x + space::EDGE, y, (vp.width - space::EDGE * 2.0).max(0.0), high);
-            let place = line(stack.icon, EMPTY_ICON);
-            let sign = Rect::new((place.center().x - EMPTY_ICON * 0.5).round(), place.y, EMPTY_ICON, EMPTY_ICON);
-            parts::sign(ctx.canvas, sign, icon, EMPTY_ICON, t.quiet());
-            parts::word_in_middle(ctx.canvas, parts::bold(), line(stack.heading, EMPTY_HEADING_H), title, text::NAME, t.ink());
-            parts::word_in_middle(ctx.canvas, ctx.font, line(stack.description, EMPTY_DESCRIPTION_H), says, text::SIDE, t.quiet());
-            for (at, (place, name)) in buttons.into_iter().enumerate() {
-                let weight = if at == 0 { Variant::Primary } else { Variant::Secondary };
-                parts::button(ctx.canvas, ctx.font, t, place, Face::text(name), weight, State::over(self.hovered_empty_btn == Some(at)));
-            }
-            return;
-        }
-
-        ctx.canvas.clipped(vp, |canvas| {
-            let first = (self.scroll_y / self.row_height).floor().max(0.0) as usize;
-            let visible_count = (vp.height / self.row_height).ceil() as usize + 2;
-            let last = first + visible_count;
-
-            let new = self.new_line();
-            let mut typed = None;
-            for line in first..last {
-                let at = Rect::new(vp.x, (vp.y + line as f32 * self.row_height - self.scroll_y).round(), vp.width, self.row_height);
-                let idx = match new {
-                    Some((new, depth)) if line == new => {
-                        typed = self.edit.as_ref().map(|edit| (at, depth, edit));
-                        continue;
-                    }
-                    Some((new, _)) if line > new => line - 1,
-                    _ => line,
-                };
-                let Some(row) = rows.get(idx) else { break };
-                match self.edit.as_ref().filter(|edit| edit.kind == InlineEditKind::Rename && edit.target == row.path) {
-                    Some(edit) => typed = Some((at, row.depth, edit)),
-                    None => self.paint_row(canvas, ctx.font, ctx.theme, at, row, self.hovered_row == Some(idx) && ctx.hovered),
-                }
-            }
-            // What is wrong with the name stands over the row below.
-            if let Some((at, depth, edit)) = typed {
-                Self::paint_inline_edit(canvas, ctx.font, ctx.theme, at, depth, edit);
-            }
-
-            // Where a drag in progress would drop: its folder's row outlined, the paths named at the pointer.
-            let drag = self.drag.as_ref().filter(|d| d.active);
-            if let Some(folder) = drag.and_then(|drag| drag.drop.as_ref()).or(self.held_files.as_ref())
-            {
-                let row = rows.iter().position(|row| row.path.as_deref().is_some_and(|path| paths_same(path, folder)));
-                // The only folder has no row, and all of the tree is it.
-                let target = row.map_or(vp, |row| Rect::new(vp.x, vp.y + row as f32 * self.row_height - self.scroll_y, vp.width, self.row_height));
-                let target = Rect::new(target.x + space::NEAR, target.y, target.width - space::NEAR * 2.0, target.height);
-                canvas.rounded_rect(target, corner::FIELD, ctx.theme.accent.with_alpha(if row.is_some() { 0.18 } else { 0.05 }));
-                canvas.stroke_rect(target, corner::FIELD, line::THIN, ctx.theme.ring());
-            }
-            if let Some(drag) = drag {
-                let name = if drag.paths.len() == 1 {
-                    file_name_str(&drag.paths[0])
-                } else {
-                    format!("{} items", drag.paths.len())
-                };
-                let label = if drag.copy && drag.drop.is_some() {
-                    format!("+ {name}")
-                } else {
-                    name
-                };
-                let wide = ctx.font.measure(&label, text::NAME).x + space::NEAR * 2.0;
-                let chip = Rect::new(drag.pos.x + space::EDGE, drag.pos.y + space::GAP, wide, self.row_height);
-                parts::plate(canvas, ctx.theme, chip);
-                parts::word_in_middle(canvas, ctx.font, chip, &label, text::NAME, ctx.theme.ink());
-            }
-
-            // Subtle scrollbar thumb when content overflows.
-            let total = self.content_height();
-            if total > vp.height && vp.height > 0.0 {
-                let ratio = (vp.height / total).clamp(0.08, 1.0);
-                let thumb_h = vp.height * ratio;
-                let max_scroll = (total - vp.height).max(1.0);
-                let thumb_y = vp.y + (self.scroll_y / max_scroll) * (vp.height - thumb_h);
-                let thumb = Rect::new(vp.right() - space::NEAR + line::THIN, thumb_y, space::TIGHT - line::THIN, thumb_h);
-                canvas.rounded_rect(thumb, line::MARK, ctx.theme.line());
-            }
-        });
-    }
-
-    /// In a row the places of its arrow and its icon, and where the name begins.
-    fn places(row: Rect, depth: usize) -> [Rect; 3] {
-        let x = row.x + space::NEAR + space::INNER + depth as f32 * space::STEP;
-        let arrow = Rect::new(x, row.y, icon::ARROW, row.height);
-        let sign = Rect::new(arrow.right() + space::INNER, row.y, icon::USUAL, row.height);
-        let end = row.right() - space::NEAR - space::INNER;
-        let name = sign.right() + space::INNER;
-        [arrow, sign, Rect::new(name, row.y, (end - name).max(0.0), row.height)]
-    }
-
-    fn paint_row(&self, canvas: &mut horizon_graphics::Canvas, font: &Font, t: &Theme, at: Rect, row: &TreeRow, is_over: bool) {
-        let ground = Rect::new(at.x + space::NEAR, at.y, (at.width - space::NEAR * 2.0).max(0.0), at.height);
-        parts::row(canvas, t, ground, row.is_selected, if is_over { 1.0 } else { 0.0 });
-        let [arrow, sign, mut room] = Self::places(at, row.depth);
-        let is_folder = row.kind.is_folder();
-        let ((change, lines), errors) = match row.path.as_deref() {
-            Some(path) => (self.git_change(path, is_folder), self.errors_in(path, is_folder)),
-            None => Default::default(),
-        };
-        let strength = match () {
-            () if row.is_cut => OFF,
-            () if row.is_leftover || change == GitChange::Ignored => FAINT,
-            () => 1.0,
-        };
-        let faded = |ink: Color| ink.with_alpha(ink.a * strength);
-        let (ink, quiet) = if row.is_selected { (t.chosen_ink(), t.chosen_ink()) } else { (t.ink(), t.quiet()) };
-        if row.has_children {
-            parts::fold(canvas, t, arrow, row.is_expanded);
-        }
-        if row.kind.is_file() {
-            let kind = kind_of(row.path.as_deref().unwrap_or_else(|| Path::new(&row.label))).0;
-            kind.paint(canvas, sign, icon::USUAL, faded(kind.color(t)));
-        } else {
-            parts::sign(canvas, sign, Self::row_icon(row), icon::USUAL, faded(quiet));
-        }
-
-        let name_font = if row.is_root { parts::bold() } else { font };
-        let name = name_font.measure(&row.label, text::NAME).x;
-        // An open folder shows it in the rows below.
-        let errors = if row.is_expanded { 0 } else { errors };
-        let mut end = room;
-        let mut say = |canvas: &mut horizon_graphics::Canvas, said: &str, ink: Color, gap: f32| {
-            end.width = (parts::word_at_end(canvas, font, end, said, text::SIDE, faded(ink)) - gap - end.x).max(0.0);
-        };
-        // The name is worth more than how much is new, and an error more than the end of the name.
-        let has_room = |said: &str| name + space::GAP + font.measure(said, text::SIDE).x <= room.width;
-        if errors > 0 {
-            say(canvas, &counted(errors, "error"), t.wrong(), space::INNER);
-        } else if let Some([came, went]) = lines.filter(|lines| *lines != [0, 0] && !is_folder) {
-            if has_room(&format!("+{came} \u{2212}{went}")) {
-                for (count, sign, ink) in [(went, '\u{2212}', t.wrong()), (came, '+', t.go())] {
-                    if count > 0 {
-                        say(canvas, &format!("{sign}{count}"), ink, space::TIGHT);
-                    }
-                }
-            }
-        } else if let Some((said, ink)) = says_git(change, t).filter(|(said, _)| !is_folder && has_room(said)) {
-            say(canvas, said, ink, space::INNER);
-        } else if is_folder && !row.is_expanded && !matches!(change, GitChange::None | GitChange::Ignored) {
-            // Something in a folded folder is new.
-            canvas.circle(Vec2::new(end.right() - control::DOT, at.center().y), control::DOT, faded(t.held()));
-            end.width = (end.width - space::GAP).max(0.0);
-        }
-        if let Some(detail) = row.detail.as_deref().filter(|detail| has_room(detail)) {
-            end.width = (parts::word_at_end(canvas, font, end, detail, text::SIDE, faded(quiet)) - space::INNER - end.x).max(0.0);
-        }
-        for rgba in row.tags.colors().into_iter().rev() {
-            canvas.circle(Vec2::new(end.right() - TAG, at.center().y), TAG, faded(Color::rgba(rgba[0], rgba[1], rgba[2], rgba[3])));
-            end.width = (end.width - TAG * 2.0 - space::HAIR).max(0.0);
-        }
-        room.width = end.width;
-        let ink = if errors > 0 { t.wrong() } else { ink };
-        let after = parts::word(canvas, name_font, room, &row.label, text::NAME, faded(ink)) + space::INNER;
-        if let Some(count) = row.count.filter(|count| *count > 0) {
-            let rest = Rect::new(after, room.y, (room.right() - after).max(0.0), room.height);
-            let said = count.to_string();
-            if font.measure(&said, text::NAME).x <= rest.width {
-                parts::word(canvas, font, rest, &said, text::NAME, faded(quiet));
-            }
-        }
-    }
-
-    fn paint_inline_edit(canvas: &mut horizon_graphics::Canvas, font: &Font, t: &Theme, row: Rect, depth: usize, edit: &InlineEdit) {
-        let x = Self::places(row, depth)[1].x;
-        let place = Rect::new(x, row.y, (row.right() - x - space::NEAR).max(0.0), row.height);
-        parts::field(canvas, t, place, true, State::Rest);
-        let line = if edit.problem.is_some() { t.wrong() } else { t.accent };
-        canvas.stroke_rect(place, corner::FIELD, line::THIN, line);
-        let room = Rect::new(place.x + space::NEAR, place.y, (place.width - space::NEAR * 2.0).max(0.0), place.height);
-        parts::typed(canvas, font, t, room, &edit.line, "Name", 0.0);
-        if let Some(problem) = &edit.problem {
-            let below = Rect::new(place.x, place.bottom() + line::MARK, place.width, place.height);
-            parts::plate(canvas, t, below);
-            let room = Rect::new(below.x + space::NEAR, below.y, (below.width - space::NEAR * 2.0).max(0.0), below.height);
-            parts::word(canvas, font, room, problem, text::SIDE, t.wrong());
-        }
-    }
-
-    fn paint_confirm_bar(&self, ctx: &mut Paint<'_>) {
-        let (Some(path), Some(bar)) = (&self.pending_trash, self.confirm_rect(ctx.bounds)) else {
-            return;
-        };
-        let t = ctx.theme;
-        ctx.canvas.fill_rect(bar, t.field());
-        parts::rule(ctx.canvas, t, bar.x, bar.y, bar.width);
-        let place = if self.workspace.system_trash() { "Recycle Bin" } else { "trash" };
-        let said = format!("Delete {}? It goes in the {place}.", file_name_str(path));
-        let words = Rect::new(bar.x + space::EDGE, bar.y + space::NEAR, (bar.width - space::EDGE * 2.0).max(0.0), height::CHIP);
-        parts::word(ctx.canvas, ctx.font, words, &said, text::NAME, t.ink());
-        let (delete, cancel) = self.confirm_buttons(bar);
-        for (at, place, name) in [(0, delete, "Delete"), (1, cancel, "Cancel")] {
-            let state = State::over(self.hovered_confirm_btn == Some(at));
-            parts::button(ctx.canvas, ctx.font, t, place, Face::text(name), Variant::Secondary, state);
-        }
-    }
-}
-
-impl Widget for ExplorerPanel {
-    fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
-        if self
-            .header_buttons(bounds)
-            .iter()
-            .any(|(_, r, _)| r.contains(point))
-            || self
-                .clear_filter_rect(bounds)
-                .is_some_and(|r| r.contains(point))
-            || self.confirm_rect(bounds).is_some_and(|r| r.contains(point))
-            || (self.workspace.visible_rows().is_empty()
-                && self.workspace.filter().is_empty()
-                && self
-                    .empty_state_buttons(bounds)
-                    .iter()
-                    .any(|(r, _)| r.contains(point)))
-            || self.row_at_point(bounds, point).is_some()
-        {
-            return Some(Cursor::Pointer);
-        }
-        if self.filter_rect(bounds).contains(point) {
-            return Some(Cursor::Text);
-        }
-        None
-    }
-
-    fn tooltip(&self) -> Option<&str> {
-        Some(match self.hovered_header? {
-            HeaderAction::More => "Collapse, refresh and what else there is for the whole tree",
-            HeaderAction::ToggleFilter => "Search for a file by its name",
-            HeaderAction::Add => "New file or folder",
-        })
-    }
-
-    fn theme_changed(&mut self, theme: &Theme) {
-        self.row_height = theme.rows().list;
-    }
-
-    fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
-        if let Some(menu) = &mut self.menu {
-            menu.tick(ctx, dt);
-        }
+    fn passed(&mut self, _ctx: &mut EventCtx, dt: f32) -> bool {
+        self.before = None;
         let events = self.workspace.poll_changes(f64::from(dt));
-        if !events.is_empty() {
-            self.pending_events.extend(events);
-            self.clamp_scroll(self.tree_viewport(self.last_bounds).height);
-            ctx.redraw();
-        }
-        self.last_bounds = ctx.bounds;
-        let height = self.tree_viewport(ctx.bounds).height;
-        if let Some(row) = self.show_row.filter(|_| height > 0.0) {
-            self.show_row = None;
-            let top = row as f32 * self.row_height;
-            if top < self.scroll_y || top + self.row_height > self.scroll_y + height {
-                // Into the middle, so that what is around it can be seen as well.
-                self.scroll_ease.goal = None;
-                self.scroll_y = top - (height - self.row_height) / 2.0;
-                self.clamp_scroll(height);
-                ctx.redraw();
-            }
-        }
-        if self.scroll_ease.needs_frame() || self.scroll_ease.goal.is_some() {
-            let view_height = self.tree_viewport(ctx.bounds).height;
-            let max_scroll = (self.content_height() - view_height).max(0.0);
-            self.scroll_ease.clamp(max_scroll);
-            self.scroll_ease.take_needs_frame();
-            let next = self
-                .scroll_ease
-                .step(self.scroll_y, dt, 1.0)
-                .clamp(0.0, max_scroll);
-            if next != self.scroll_y {
-                self.scroll_y = next;
-                ctx.redraw();
-            }
-            if self.scroll_ease.needs_frame() || self.scroll_ease.goal.is_some() {
-                ctx.request_smooth();
-            }
-        }
-    }
-
-    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
-        let min_w = 180.0;
-        let w = if available.x.is_finite() && available.x > 0.0 {
-            available.x.max(min_w)
-        } else {
-            240.0
-        };
-        let desired_h = HEADER_HEIGHT + self.filter_height() + self.content_height().max(120.0);
-        let h = if available.y.is_finite() && available.y > 0.0 {
-            available.y
-        } else {
-            desired_h
-        };
-        Vec2::new(w, h)
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        ctx.canvas.fill_rect(ctx.bounds, ctx.theme.panel());
-        self.paint_header(ctx);
-        self.paint_filter(ctx);
-        self.paint_rows(ctx);
-        self.paint_confirm_bar(ctx);
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        self.last_bounds = ctx.bounds;
-
-        if self.menu.is_some() && self.handle_menu_event(ctx, event) {
-            return;
-        }
-
-        match &event.event {
-            InputEvent::Text(text) => {
-                if self.edit.is_some() {
-                    if let Some(edit) = self.edit.as_mut() {
-                        edit.line.insert(text);
-                    }
-                    self.update_edit_problem();
-                    ctx.consume();
-                    ctx.redraw();
-                } else if self.filter_focused {
-                    self.search.insert(text);
-                    self.searched();
-                    ctx.consume();
-                    ctx.redraw();
-                }
-            }
-            InputEvent::Paste(text) => {
-                if self.edit.is_some() {
-                    if let Some(edit) = self.edit.as_mut() {
-                        edit.line.insert(text);
-                    }
-                    self.update_edit_problem();
-                    ctx.consume();
-                    ctx.redraw();
-                } else if self.filter_focused {
-                    self.search.insert(text.trim());
-                    self.searched();
-                    ctx.consume();
-                    ctx.redraw();
-                }
-            }
-            InputEvent::Key {
-                key, down: true, ..
-            } => {
-                if self.drag.is_some() && matches!(key, Key::Escape) {
-                    self.drag = None;
-                    ctx.release();
-                    ctx.consume();
-                    ctx.redraw();
-                } else if self.edit.is_some() {
-                    self.handle_edit_key(ctx, *key, event.modifiers);
-                } else if self.filter_focused {
-                    match key {
-                        Key::Escape => {
-                            (self.filter_open, self.filter_focused) = (false, false);
-                            if !self.workspace.filter().is_empty() {
-                                self.workspace.set_filter("");
-                                ctx.consume();
-                            }
-                            ctx.redraw();
-                        }
-                        Key::Enter | Key::KeypadEnter => {
-                            self.filter_focused = false;
-                            ctx.consume();
-                            ctx.redraw();
-                        }
-                        _ if self.search.key(*key, event.modifiers) => {
-                            if self.search.text() != self.workspace.filter() {
-                                self.searched();
-                            }
-                            ctx.consume();
-                            ctx.redraw();
-                        }
-                        _ => {}
-                    }
-                } else if ctx.focused {
-                    self.handle_tree_key(ctx, event, *key);
-                }
-            }
-            InputEvent::Scroll(scroll) => {
-                let vp = self.tree_viewport(ctx.bounds);
-                if vp.contains(event.mouse) {
-                    let max_scroll = (self.content_height() - vp.height).max(0.0);
-                    if scroll.unit == ScrollUnit::Lines {
-                        let delta = scroll.delta.y * 3.0 * self.row_height;
-                        self.scroll_ease.wheel(self.scroll_y, -delta, max_scroll);
-                        ctx.request_smooth();
-                    } else {
-                        let delta = scroll.pixels(vp.size()).y;
-                        self.scroll_y = (self.scroll_y - delta).clamp(0.0, max_scroll);
-                        self.scroll_ease.stop();
-                        ctx.redraw();
-                    }
-                    ctx.consume();
-                }
-            }
-            InputEvent::Pointer(pointer) if pointer.kind == PointerKind::Mouse => {
-                let pos = pointer.position;
-                match pointer.phase {
-                    Phase::Move => {
-                        if self.drag.is_some() {
-                            self.update_drag(ctx.bounds, event, pos);
-                            ctx.consume();
-                            ctx.redraw();
-                            return;
-                        }
-                        self.is_over_head = self.header_rect(ctx.bounds).contains(pos);
-                        self.hovered_header = self
-                            .header_buttons(ctx.bounds)
-                            .into_iter()
-                            .find(|(_, r, _)| r.contains(pos))
-                            .map(|(a, _, _)| a);
-                        self.hovered_clear_filter = self
-                            .clear_filter_rect(ctx.bounds)
-                            .is_some_and(|r| r.contains(pos));
-                        self.hovered_row = self.row_at_point(ctx.bounds, pos);
-                        self.hovered_empty_btn = if self.workspace.visible_rows().is_empty()
-                            && self.workspace.filter().is_empty()
-                        {
-                            self.empty_state_buttons(ctx.bounds)
-                                .into_iter()
-                                .position(|(r, _)| r.contains(pos))
-                        } else {
-                            None
-                        };
-                        self.hovered_confirm_btn = self.confirm_rect(ctx.bounds).and_then(|bar| {
-                            let (trash_r, cancel_r) = self.confirm_buttons(bar);
-                            if trash_r.contains(pos) {
-                                Some(0)
-                            } else if cancel_r.contains(pos) {
-                                Some(1)
-                            } else {
-                                None
-                            }
-                        });
-                        ctx.redraw();
-                    }
-                    Phase::Down if pointer.button == MouseButton::Left => {
-                        ctx.focus();
-                        // Commit/cancel any active inline edit on outside click.
-                        if self.edit.is_some() {
-                            self.edit = None;
-                        }
-
-                        if let Some(bar) = self.confirm_rect(ctx.bounds) {
-                            let (trash_r, cancel_r) = self.confirm_buttons(bar);
-                            if trash_r.contains(pos) {
-                                self.confirm_trash();
-                                ctx.consume();
-                                ctx.redraw();
-                                return;
-                            }
-                            if cancel_r.contains(pos) {
-                                self.pending_trash = None;
-                                ctx.consume();
-                                ctx.redraw();
-                                return;
-                            }
-                        }
-
-                        if let Some((action, place, _)) = self
-                            .header_buttons(ctx.bounds)
-                            .into_iter()
-                            .find(|(_, r, _)| r.contains(pos))
-                        {
-                            self.filter_focused = false;
-                            self.run_header_action(action, place);
-                            ctx.consume();
-                            ctx.redraw();
-                            return;
-                        }
-
-                        if self
-                            .clear_filter_rect(ctx.bounds)
-                            .is_some_and(|r| r.contains(pos))
-                        {
-                            self.workspace.set_filter("");
-                            (self.filter_open, self.filter_focused) = (false, false);
-                            self.scroll_y = 0.0;
-                            ctx.consume();
-                            ctx.redraw();
-                            return;
-                        }
-
-                        if self.filter_rect(ctx.bounds).contains(pos) {
-                            self.type_search();
-                            ctx.consume();
-                            ctx.redraw();
-                            return;
-                        }
-
-                        self.filter_focused = false;
-
-                        if self.workspace.visible_rows().is_empty()
-                            && self.workspace.filter().is_empty()
-                        {
-                            if let Some(idx) = self
-                                .empty_state_buttons(ctx.bounds)
-                                .into_iter()
-                                .position(|(r, _)| r.contains(pos))
-                            {
-                                if self.workspace.is_empty() {
-                                    self.actions.push(AppAction::OpenFolderDialog);
-                                } else if idx == 0 {
-                                    self.begin_new_file();
-                                } else {
-                                    self.begin_new_folder();
-                                }
-                                ctx.consume();
-                                ctx.redraw();
-                                return;
-                            }
-                        }
-
-                        if let Some(row_idx) = self.row_at_point(ctx.bounds, pos) {
-                            let toggled_key = self
-                                .workspace
-                                .visible_rows()
-                                .get(row_idx)
-                                .filter(|row| row.has_children && !row.kind.is_file())
-                                .map(|row| row.key.clone());
-                            self.handle_row_click(event, row_idx);
-                            self.begin_drag(row_idx, event, pos, toggled_key);
-                            if self.drag.is_some() {
-                                ctx.capture();
-                            }
-                            ctx.consume();
-                            ctx.redraw();
-                        }
-                    }
-                    Phase::Down if pointer.button == MouseButton::Right => {
-                        ctx.focus();
-                        self.filter_focused = false;
-                        if let Some(row_idx) = self.row_at_point(ctx.bounds, pos) {
-                            let row_key = self.workspace.visible_rows()[row_idx].key.clone();
-                            if !self.workspace.visible_rows()[row_idx].is_selected {
-                                self.workspace.select(&row_key);
-                            }
-                            self.open_row_menu(row_idx, pos);
-                            ctx.consume();
-                            ctx.redraw();
-                        } else if self.tree_viewport(ctx.bounds).contains(pos) {
-                            self.open_empty_menu(pos);
-                            ctx.consume();
-                            ctx.redraw();
-                        }
-                    }
-                    Phase::Up | Phase::Cancel if self.drag.is_some() => {
-                        ctx.release();
-                        self.finish_drag(pointer.phase == Phase::Up);
-                        ctx.consume();
-                        ctx.redraw();
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn focusable(&self) -> bool {
-        true
-    }
-
-    fn accepts_text(&self) -> bool {
-        self.edit.is_some() || self.filter_focused
-    }
-
-    fn accepts_scroll(&self) -> bool {
-        true
-    }
-
-    fn can_autoscroll_at(&self, bounds: Rect, point: Vec2) -> (bool, bool) {
-        let viewport = self.tree_viewport(bounds);
-        (
-            false,
-            viewport.contains(point) && self.content_height() > viewport.height,
-        )
-    }
-
-    fn autoscroll_at(&mut self, bounds: Rect, anchor: Vec2, delta_px: Vec2) -> bool {
-        let viewport = self.tree_viewport(bounds);
-        if !viewport.contains(anchor) {
-            return false;
-        }
-        self.scroll_ease.stop();
-        let previous = self.scroll_y;
-        let max_scroll = (self.content_height() - viewport.height).max(0.0);
-        self.scroll_y = (previous + delta_px.y).clamp(0.0, max_scroll);
-        self.scroll_y != previous
-    }
-
-    fn overlay_bounds(&self, _bounds: Rect, viewport: Rect) -> Option<Rect> {
-        self.menu.as_ref()?.bounds(viewport)
-    }
-
-    fn paint_overlay(&self, ctx: &mut Paint<'_>) {
-        if let Some(menu) = &self.menu {
-            menu.paint(ctx);
-        }
+        let is_new = !events.is_empty();
+        self.pending_events.extend(events);
+        is_new
     }
 }
 
-/// What the row of a file says about git where no lines can be counted.
-fn says_git(change: GitChange, t: &Theme) -> Option<(&'static str, Color)> {
-    match change {
-        GitChange::Added | GitChange::Untracked => Some(("new", t.go())),
-        GitChange::Modified => Some(("changed", t.held())),
-        GitChange::Renamed => Some(("renamed", t.held())),
-        GitChange::Deleted => Some(("deleted", t.wrong())),
-        GitChange::Conflicted => Some(("conflict", t.wrong())),
-        GitChange::Ignored | GitChange::None => None,
+/// The folder that files from another program would be copied into at `pos`, `None` beside the rows and where nothing would move.
+/// With `scrolls` they are still held, and the rows go past at the edge of the tree.
+pub fn folder_at(panel: &mut ExplorerPanel, bounds: Rect, pos: Vec2, files: &[PathBuf], scrolls: bool) -> Option<PathBuf> {
+    if scrolls {
+        panel.scroll_at_edge(bounds, LIST, pos, PAST);
     }
+    let is_beside = || panel.place_of(bounds, Spot::Own(EMPTY)).is_none_or(|empty| !empty.contains(pos));
+    let line = match panel.line_under(bounds, LIST, pos) {
+        Some(line) => line,
+        None if is_beside() => return None,
+        None => None,
+    };
+    let over = line.and_then(|line| Explorer::row(panel, line)?.path);
+    panel.workspace.drop_target(files, over.as_deref())
+}
+
+/// Where the row of `path` is in the window.
+#[cfg(test)]
+pub(crate) fn place_of(panel: &ExplorerPanel, bounds: Rect, path: &Path) -> Option<Vec2> {
+    let line = panel.lines().line_of(panel.row_of(path)?);
+    let place = panel.list(LIST)?.place(panel.place_of(bounds, Spot::List(LIST))?, line);
+    Some(Vec2::new(place.x + 34.0, place.center().y))
+}
+
+/// Whether the tree shows its first row.
+#[cfg(test)]
+pub(crate) fn is_at_its_top(panel: &ExplorerPanel, bounds: Rect) -> bool {
+    let area = panel.place_of(bounds, Spot::List(LIST)).expect("the tree has rows");
+    panel.list(LIST).is_some_and(|list| list.place(area, 0).y == area.y)
 }
 
 #[cfg(test)]
-mod name_tests {
-    use super::*;
-
-    #[test]
-    fn a_new_name_replaces_the_old_one_and_leaves_its_kind() {
-        for (old, new) in [
-            ("figure.glb", "hero.glb"),
-            ("Main.scene.hor", "hero.scene.hor"),
-            ("models", "hero"),
-            (".gitignore", "hero"),
-        ] {
-            let mut edit = InlineEdit::rename(Path::new("game").join(old));
-            edit.line.insert("hero");
-            assert_eq!(edit.line.text(), new, "{old}");
-        }
-        let mut edit = InlineEdit::rename(Path::new("game").join("figure.glb"));
-        let all = Modifiers { control: true, super_key: true, ..Modifiers::default() };
-        assert!(edit.line.key(Key::A, all));
-        edit.line.insert("hero.glb");
-        assert_eq!(edit.line.text(), "hero.glb");
-    }
-}
-
-#[cfg(test)]
-mod compare_tests {
+mod tests {
     use std::fs;
 
-    use super::*;
-
-    #[test]
-    fn two_files_of_the_tree_can_be_compared() {
-        let folder = std::env::temp_dir().join(format!("hex-tree-compare-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&folder);
-        fs::create_dir_all(folder.join("deep")).expect("a folder");
-        for name in ["a.txt", "b.txt"] {
-            fs::write(folder.join(name), name).expect("a file");
-        }
-        let mut panel = ExplorerPanel::empty();
-        assert!(panel.add_folder(&folder));
-        let row = |panel: &ExplorerPanel, name: &str| {
-            let is_it = |row: &&TreeRow| row.path.as_deref().and_then(Path::file_name) == Some(name.as_ref());
-            panel.workspace.visible_rows().iter().find(is_it).cloned().expect("a row")
-        };
-        let offered = |panel: &ExplorerPanel, name: &str, selected: &[PathBuf]| {
-            let row = row(panel, name);
-            let path = row.path.clone().expect("a path");
-            let mut entries = Entries::new();
-            panel.push_compare_entries(&mut entries, &row, &path, selected);
-            entries.labels().into_iter().map(str::to_owned).collect::<Vec<_>>()
-        };
-        assert_eq!(offered(&panel, "a.txt", &[]), ["Select for Compare"]);
-        assert!(offered(&panel, "deep", &[]).is_empty());
-        let (first, second) = (folder.join("a.txt"), folder.join("b.txt"));
-        assert_eq!(offered(&panel, "a.txt", &[first.clone(), second.clone()]), ["Compare Selected"]);
-        assert!(offered(&panel, "a.txt", &[first.clone(), folder.join("deep")]).is_empty());
-        panel.compares = row(&panel, "a.txt").path;
-        assert_eq!(offered(&panel, "a.txt", &[]), ["Select for Compare"]);
-        assert_eq!(offered(&panel, "b.txt", &[]), ["Select for Compare", "Compare with Selected"]);
-        // A file that is gone isn't offered.
-        fs::remove_file(&first).expect("a file");
-        assert_eq!(offered(&panel, "b.txt", &[]), ["Select for Compare"]);
-        let _ = fs::remove_dir_all(&folder);
-    }
-}
-
-#[cfg(test)]
-mod hidden_tests {
-    use std::fs;
+    use horizon_graphics::Canvas;
+    use horizon_input::{InputEvent, InputState, MouseButton};
+    use horizon_layout::{Fill, Style};
+    use horizon_ui::{Ui, WidgetId};
 
     use super::*;
+
+    const BOUNDS: Rect = Rect::new(0.0, 0.0, 300.0, 600.0);
 
     #[test]
     fn what_hex_and_git_keep_for_themselves_shows_on_demand() {
@@ -2829,9 +1093,9 @@ mod hidden_tests {
             fs::create_dir_all(folder.join(name)).expect("a folder");
         }
         fs::write(folder.join(".gitignore"), "target").expect("a file");
-        let mut panel = ExplorerPanel::empty();
+        let mut panel = Explorer::default();
         assert!(panel.add_folder(&folder));
-        let names = |panel: &ExplorerPanel| {
+        let names = |panel: &Explorer| {
             let rows = panel.workspace.visible_rows().iter().filter_map(|row| row.path.as_deref());
             let inside = rows.filter(|path| path.parent().is_some_and(|parent| paths_same(parent, &folder)));
             inside.filter_map(|path| path.file_name()?.to_str().map(str::to_owned)).collect::<Vec<_>>()
@@ -2844,23 +1108,174 @@ mod hidden_tests {
         assert!(panel.workspace.show_hidden());
         let _ = fs::remove_dir_all(&folder);
     }
-}
+    /// A window with the tree of a folder of its own.
+    struct Shown {
+        folder: PathBuf,
+        ui: Ui,
+        id: WidgetId,
+        input: InputState,
+        time: f64,
+    }
 
-#[cfg(test)]
-mod empty_state_tests {
-    use super::*;
+    impl Drop for Shown {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    impl Shown {
+        fn new(name: &str, folders: &[&str], files: &[&str]) -> Self {
+            let folder = std::env::temp_dir().join(format!("hex-tree-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&folder);
+            fs::create_dir_all(&folder).expect("a folder");
+            for name in folders {
+                fs::create_dir_all(folder.join(name)).expect("a folder");
+            }
+            for name in files {
+                fs::write(folder.join(name), name).expect("a file");
+            }
+            let mut ui = Ui::new();
+            let id = ui.add(ExplorerPanel::default());
+            ui.set_style(id, Style { fill: Fill::Both, ..Style::default() });
+            ui.set_focus(Some(id));
+            let mut shown = Self { folder, ui, id, input: InputState::default(), time: 0.0 };
+            let folder = shown.folder.clone();
+            assert!(shown.panel().add_folder(&folder));
+            shown.after(InputEvent::moved(Vec2::ZERO));
+            shown
+        }
+
+        fn panel(&mut self) -> &mut ExplorerPanel {
+            self.ui.get_mut(self.id).expect("the tree")
+        }
+
+        fn after(&mut self, event: InputEvent) {
+            self.time += 1.0;
+            self.input.push_at(self.time, event);
+            self.ui.update(&self.input, BOUNDS, 0.02);
+            self.input.end_frame();
+            self.ui.draw(&mut Canvas::new(), 1.0);
+        }
+
+        fn key(&mut self, key: Key) {
+            self.after(InputEvent::key(key, true));
+            self.after(InputEvent::key(key, false));
+        }
+
+        fn row(&mut self, name: &str) -> Vec2 {
+            let path = self.folder.join(name);
+            place_of(self.panel(), BOUNDS, &path).expect("a row")
+        }
+
+        fn button(&mut self, is_down: bool, at: Vec2) {
+            self.after(InputEvent::mouse(MouseButton::Left, is_down, at));
+        }
+
+        fn click(&mut self, name: &str) {
+            let at = self.row(name);
+            self.after(InputEvent::moved(at));
+            self.button(true, at);
+            self.button(false, at);
+        }
+
+        fn selected(&mut self) -> Vec<String> {
+            self.panel().workspace.selected_paths().iter().map(|path| file_name_str(path)).collect()
+        }
+
+        fn has(&self, name: &str) -> bool {
+            self.folder.join(name).exists()
+        }
+    }
 
     #[test]
-    fn the_buttons_come_after_the_words() {
-        for height in [120.0, 300.0, 900.0] {
-            let viewport = Rect::new(0.0, 70.0, 240.0, height);
-            for buttons in 0..=2 {
-                let stack = EmptyStack::new(viewport, buttons);
-                assert!(stack.icon >= viewport.y);
-                assert!(stack.heading >= stack.icon + EMPTY_ICON);
-                assert!(stack.description >= stack.heading + EMPTY_HEADING_H);
-                assert!(stack.buttons >= stack.description + EMPTY_DESCRIPTION_H);
-            }
+    fn several_files_go_with_the_pointer_and_a_folder_that_is_dragged_stays_as_it_was() {
+        let mut shown = Shown::new("drag", &["deep"], &["a.txt", "b.txt", "c.txt"]);
+        shown.click("a.txt");
+        shown.input.modifiers = Modifiers { shift: true, ..Modifiers::default() };
+        shown.click("b.txt");
+        shown.input.modifiers = Modifiers::default();
+        assert_eq!(shown.selected(), ["a.txt", "b.txt"]);
+        // The press on one of them chooses it alone, and what follows shows that both were meant.
+        let (from, to) = (shown.row("b.txt"), shown.row("deep"));
+        shown.after(InputEvent::moved(from));
+        shown.button(true, from);
+        assert_eq!(shown.selected(), ["b.txt"]);
+        shown.after(InputEvent::moved(from + Vec2::new(0.0, 8.0)));
+        assert_eq!(shown.selected(), ["a.txt", "b.txt"]);
+        shown.after(InputEvent::moved(to));
+        shown.button(false, to);
+        assert!(shown.has("deep/a.txt") && shown.has("deep/b.txt") && shown.has("c.txt"));
+        assert!(!shown.has("a.txt") && !shown.has("b.txt"));
+
+        // The press on a folder opens it, and a drag of it doesn't. Beside the tree nothing lands.
+        let is_open = |shown: &mut Shown| shown.panel().workspace.visible_rows().iter().any(|row| row.is_expanded);
+        if is_open(&mut shown) {
+            shown.click("deep");
         }
+        let from = shown.row("deep");
+        shown.after(InputEvent::moved(from));
+        shown.button(true, from);
+        assert!(is_open(&mut shown));
+        shown.after(InputEvent::moved(Vec2::new(500.0, 20.0)));
+        assert!(!is_open(&mut shown));
+        shown.button(false, Vec2::new(500.0, 20.0));
+        assert!(shown.has("deep/a.txt"));
+    }
+
+    #[test]
+    fn a_name_is_typed_where_the_file_stands_and_a_wrong_one_is_not_taken() {
+        let mut shown = Shown::new("names", &[], &["figure.glb", "taken.glb"]);
+        shown.click("figure.glb");
+        shown.key(Key::F2);
+        for letter in ["t", "a", "k", "e", "n"] {
+            shown.after(InputEvent::Text(letter.to_owned()));
+        }
+        // Its kind stayed, and there is one with that name.
+        assert!(shown.panel().edit.as_ref().is_some_and(|edit| edit.problem.is_some()));
+        shown.key(Key::Enter);
+        assert!(shown.panel().edit.is_some() && shown.has("figure.glb"));
+        shown.after(InputEvent::Text("2".to_owned()));
+        shown.key(Key::Enter);
+        assert!(shown.panel().edit.is_none() && shown.has("taken2.glb") && !shown.has("figure.glb"));
+
+        shown.panel().begin_new_folder();
+        shown.after(InputEvent::moved(Vec2::ZERO));
+        shown.after(InputEvent::Text("models".to_owned()));
+        shown.key(Key::Enter);
+        assert!(shown.has("models"));
+        shown.panel().begin_new_file();
+        shown.after(InputEvent::moved(Vec2::ZERO));
+        shown.key(Key::Escape);
+        assert!(shown.panel().edit.is_none());
+    }
+
+    #[test]
+    fn deleting_asks_first_and_both_answers_have_a_key() {
+        let mut shown = Shown::new("delete", &[], &["a.txt"]);
+        shown.click("a.txt");
+        shown.key(Key::Delete);
+        assert!(shown.panel().pending_trash.is_some());
+        shown.key(Key::Escape);
+        assert!(shown.panel().pending_trash.is_none() && shown.has("a.txt"));
+        shown.key(Key::Delete);
+        shown.key(Key::Right);
+        shown.key(Key::Enter);
+        assert!(shown.panel().pending_trash.is_none() && shown.has("a.txt"), "the second button keeps it");
+        assert!(matches!(shown.panel().spot(), Some(Spot::List(_))), "the keys are for the tree again");
+    }
+
+    #[test]
+    fn with_shift_the_arrow_keys_select_as_well() {
+        let mut shown = Shown::new("keys", &[], &["a.txt", "b.txt", "c.txt"]);
+        shown.click("a.txt");
+        shown.input.modifiers = Modifiers { shift: true, ..Modifiers::default() };
+        shown.key(Key::Down);
+        shown.key(Key::Down);
+        assert_eq!(shown.selected(), ["a.txt", "b.txt", "c.txt"]);
+        shown.key(Key::Up);
+        assert_eq!(shown.selected(), ["a.txt", "b.txt"]);
+        shown.input.modifiers = Modifiers::default();
+        shown.key(Key::Down);
+        assert_eq!(shown.selected(), ["c.txt"]);
     }
 }

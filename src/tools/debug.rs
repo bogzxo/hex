@@ -18,6 +18,8 @@ pub use values::ValueChange;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use horizon_text::TextStamp;
@@ -292,12 +294,6 @@ pub fn shown_value<'a>(value: &'a str, type_name: Option<&str>) -> &'a str {
     if is_unset(value, type_name) { "not set" } else { value }
 }
 
-/// How far behind the start of `name =` the value goes. A space at the end of a text has no width of its own.
-pub fn value_offset(font: &horizon_graphics::Font, size: f32, name: &str) -> f32 {
-    let width = |text: &str| font.measure(text, size).x;
-    width(name) + width("= =") - width("==")
-}
-
 /// Whether a step overtook the request, so there is no answer and nothing went wrong.
 fn overtaken(answer: &DebugAnswer) -> bool {
     matches!(answer, DebugAnswer::Failed(message) if message == "cancelled")
@@ -557,6 +553,12 @@ struct InFlightDebug {
     pending: PendingDebugRequest,
 }
 
+/// A session that was told to end.
+struct Leaving {
+    thread: JoinHandle<()>,
+    has_left: Arc<AtomicBool>,
+}
+
 /// Host-callable DAP coordinator. Cheap and side-effect-free when constructed via `Default`.
 pub struct DebugManager {
     session: Option<Arc<DebugSession>>,
@@ -589,6 +591,8 @@ pub struct DebugManager {
     just_my_code: bool,
     hex_locals: bool,
     woken: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// The sessions that still end, which takes a program that doesn't answer three seconds.
+    leaving: Vec<Leaving>,
     timeline_view: TimelineView,
     timeline_total_steps: Option<u64>,
     queued_jump: Option<DebugRequestKind>,
@@ -705,6 +709,7 @@ impl DebugManager {
             just_my_code: true,
             hex_locals: false,
             woken: None,
+            leaving: Vec::new(),
             timeline_view: TimelineView::default(),
             timeline_total_steps: None,
             queued_jump: None,
@@ -1420,6 +1425,19 @@ impl DebugManager {
         self.launch(cfg)
     }
 
+    /// Whether there is a launch to repeat.
+    pub const fn can_launch_again(&self) -> bool {
+        self.last_launch.is_some()
+    }
+
+    /// A program that says nothing, with a debugger that waits for it.
+    #[cfg(test)]
+    pub(crate) fn attach_silent_program(&mut self) -> std::io::PipeWriter {
+        let connection = self.attach_silent_game();
+        self.game = false;
+        connection
+    }
+
     /// A game that says nothing. It is connected until what is returned is dropped.
     #[cfg(test)]
     pub(crate) fn attach_silent_game(&mut self) -> std::io::PipeWriter {
@@ -1490,7 +1508,7 @@ impl DebugManager {
         let game = self.is_game();
         if let Some(session) = self.take_session() {
             session.stop();
-            Self::part_from(session, game);
+            self.part_from(session, game);
         }
     }
 
@@ -1509,22 +1527,41 @@ impl DebugManager {
         session
     }
 
-    /// Waits for the last answer of a session that was told to end. That of a game comes over the
-    /// link the window reads, so the window can't be what waits for it.
-    fn part_from(session: Arc<DebugSession>, game: bool) {
-        if !game {
-            return session.dispose();
+    /// Waits for the last answer of a session that was told to end, on a thread of its own, since a debugger whose program doesn't
+    /// answer takes seconds, and the answer of a game comes over the link that the window reads.
+    fn part_from(&mut self, session: Arc<DebugSession>, game: bool) {
+        let (has_left, woken) = (Arc::new(AtomicBool::new(false)), self.woken.clone());
+        let left = Arc::clone(&has_left);
+        let work = move || {
+            session.dispose();
+            left.store(true, Ordering::Release);
+            if let Some(woken) = woken {
+                woken();
+            }
+        };
+        // Without a thread the session ends when it is dropped, which is here.
+        let thread = std::thread::Builder::new().name("debugger-leaves".to_owned()).spawn(work);
+        self.leaving.retain(|leaving| !leaving.has_left.load(Ordering::Acquire));
+        if let Some(thread) = thread.ok().filter(|_| !game) {
+            self.leaving.push(Leaving { thread, has_left });
         }
-        let _ = std::thread::Builder::new()
-            .name("debugger-leaves".to_owned())
-            .spawn(move || session.dispose());
+    }
+
+    /// Whether a program that was debugged is still ending. What is built or started meanwhile could find its file or its port taken.
+    pub fn is_leaving(&self) -> bool {
+        self.leaving.iter().any(|leaving| !leaving.has_left.load(Ordering::Acquire))
+    }
+
+    /// What waits until the sessions that still end are gone.
+    pub fn take_leaving(&mut self) -> impl Iterator<Item = JoinHandle<()>> + use<> {
+        std::mem::take(&mut self.leaving).into_iter().map(|leaving| leaving.thread)
     }
 
     pub fn detach(&mut self) {
         let game = self.is_game();
         if let Some(session) = self.session.take() {
             session.detach_without_terminating();
-            Self::part_from(session, game);
+            self.part_from(session, game);
         }
         self.clear_runtime_state();
     }
@@ -2590,7 +2627,7 @@ impl DebugManager {
                 events.push(DebugManagerEvent::Failed(err));
                 self.session = None;
                 session.stop();
-                Self::part_from(session.clone(), self.game);
+                self.part_from(session.clone(), self.game);
                 self.clear_runtime_state();
             }
         }

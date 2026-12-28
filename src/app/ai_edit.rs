@@ -52,6 +52,7 @@ use horizon::ui::dialogs::{Dialog, DialogChoice, DialogMode};
 use horizon::ui::editor::LineHighlight;
 use horizon::ui::{Action, WidgetId};
 use horizon_core::Color;
+use horizon_graphics::Font;
 use horizon_text::{TextEdit, TextPosition};
 
 use crate::agentic::edit::{
@@ -363,8 +364,7 @@ impl super::HexApp {
                 };
                 Ok(EditModel::Ollama { url, model: name })
             }
-            "ollama" | "openai" => Err("Predictions not set up".to_owned()),
-            _ => Err("No predictions over Hex Link".to_owned()),
+            _ => Err("Predictions not set up".to_owned()),
         }
     }
 
@@ -564,7 +564,7 @@ impl super::HexApp {
             && let Some(rect) = self
                 .ui
                 .get::<Dialog>(dialog)
-                .map(|d| d.body_rect(&self.ui_font, container))
+                .map(|d| d.body_rect(&Font::ui(), container))
             && !rect.is_empty()
             && let Some(mut style) = self.ui.style(input).cloned()
         {

@@ -18,6 +18,7 @@ mod persistence;
 mod profiles;
 mod session;
 pub(crate) mod shared;
+mod starts;
 mod table;
 mod text;
 mod terminal;
@@ -41,12 +42,12 @@ pub use model::{
     APPEARANCE_MARKER_SUFFIX, APPEARANCE_VERSION, APPEARANCE_VERSION_KEY, AddedServer, AeroSwatch,
     BUILT_IN_MODULES, BUILT_IN_MODULE_IDS, BUILT_IN_PRESETS, CredentialError, CredentialStore,
     DEFAULT_CARET_GLIDE, DEFAULT_CATALOG,
-    DEFAULT_LINK_PORT, DEFAULT_LLAMACPP_CONTEXT, DEFAULT_LLAMACPP_PORT, DEFAULT_WRAP_FLOW,
+    DEFAULT_LLAMACPP_CONTEXT, DEFAULT_LLAMACPP_PORT, DEFAULT_WRAP_FLOW,
     DISCORD_FOLDER_KEYS, DISCORD_PRESENCE, EDIT_PREDICTIONS_EXCLUDE, ENGINE_KEYS_FILE,
     FRAME_RATES, GLASS_CLEAR_BEND, GLASS_CLEAR_BLUR, GLASS_CLEAR_CLARITY, GRIDS,
     HAPTICS_CHOICES, HapticPolicy, HexSettings, KEYS_FILE, KEYS_FILE_BEFORE, LANGUAGE_OVERRIDES,
     LEAST_HDR_HEADROOM_CAP, LEAST_INTERFACE_SIZE, LEAST_STRETCH, LEGACY_FILE, LEGACY_KEYS_FILE,
-    LLAMACPP, LLAMACPP_AUTO_OFFLOAD, LLAMACPP_OFFLOADS, LOCAL_AI_ENGINES, LOCAL_AI_LLAMACPP,
+    LINE_HEIGHTS, LLAMACPP, LLAMACPP_AUTO_OFFLOAD, LLAMACPP_OFFLOADS, LOCAL_AI_ENGINES, LOCAL_AI_LLAMACPP,
     LOCAL_AI_OLLAMA, LOCAL_AI_UI_MODES, MATCH_TERMINAL_THEME, MOST_HDR_HEADROOM_CAP,
     MOST_INTERFACE_SIZE, MOST_STRETCH, OLLAMA_OPENAI_URL, OLLAMA_URL, PREDICTION_API_KEY,
     PREDICTION_KEY_ENV, PREDICTION_KINDS, PREDICTION_PROMPT_FORMATS, PROTECTED_PREFIX,
@@ -61,26 +62,20 @@ pub use model::{
     scroll_speed_of, skin_and_family, theme_follow_needs_pin, variant_of, workspace_trust_key,
 };
 pub use shared::FileMistake;
-pub use panel::{SettingsFiles, SettingsPanel, SettingsPanelEvent, SettingsPanelTab};
+pub use panel::{ProfileChanges, SettingsFiles, SettingsPanel, SettingsPanelEvent, SettingsPanelTab};
 pub use persistence::{
     LoadReport, SaveReport, SettingsError, appearance_backup_path, appearance_marker_path,
     backup_appearance, load_from, load_with_legacy, prepare_macos_system_momentum,
     prepare_modules_from_text, save_to, save_to_with_policy, save_to_with_store,
     sections_for_write, sections_for_write_with_store, write_appearance_marker,
 };
-pub use profiles::{
-    ACTIVE_PROFILE_FILE, ALLOWED_KEYMAPS, HexProfile, KEYMAP_HELIX, KEYMAP_VIM,
-    KEYMAP_VISUAL_STUDIO, KEYMAP_VSCODE, PROFILE_EXTENSION, ProfileError, ProfileSwitchResult,
-    active_profile_id, built_in_profiles, export_profile, find_built_in, import_profile,
-    is_valid_keymap, load_profile, normalize_id, normalize_keymap, parse_profile, profile_path,
-    save_profile, serialize_hidl, serialize_json, set_active_profile_id, switch_to as switch_profile,
-};
+pub use profiles::{PROFILE_FILE, Profile};
 pub use backups::{
     BACKUP_AFTER, BACKUP_AGAIN, BACKUP_HEADER, BACKUP_UNTITLED, BackupEntry, BackupRestoreReport,
     BackupRetarget, UnsavedBackups, backup_key_of, format_backup_text, no_copy, parse_backup_text,
 };
 pub use session::{
-    DAWN_DOCK_BOTTOM_ID, DAWN_DOCK_PROPERTIES_ID, DAWN_DOCK_SIDEBAR_ID, EngineWindowPlace,
+    DAWN_DOCK_BOTTOM_ID, DAWN_DOCK_PROPERTIES_ID, DAWN_DOCK_SIDEBAR_ID, EngineWindowPlace, ScenePreview,
     DAWN_REF_HEIGHT, DAWN_REF_WIDTH, DOCK_LAYOUT_FILE, DockSnapshot, HexSide, MAX_PANEL,
     MAX_RECENT, MAX_SIDE, MIN_PANEL, MIN_SIDE, OpenDocumentRef, RecentFiles, SHOWN_RECENT, has_a_window,
     SESSION_SAVE_EVERY, SESSION_VERSION, TEXT_FILE, SessionController, SessionError, SessionPaths,
@@ -91,8 +86,8 @@ pub use extensions::{
 };
 pub use text::{HexText, fill as fill_text, install_texts, load_texts, said};
 pub use choices::{
-    BUNDLED_FONTS, FontFacts, HostChoices, ShellChoice, SystemFont, code_font_choices, font_choices,
-    host_choices, known_choices, profile_choices, read_font_facts, scan_system_fonts, system_font_file,
+    BUNDLED_FONTS, FontFacts, HostChoices, InstalledFont, ShellChoice, SystemFont, code_font_choices, font_choices,
+    host_choices, installed_font, interface_font_choices, known_choices, profile_choices, read_font_facts, scan_system_fonts,
 };
 pub use terminal::{
     TerminalSettingsSource, terminal_catalog, terminal_catalog_with, terminal_entries_for_write, terminal_group,
@@ -100,7 +95,7 @@ pub use terminal::{
 };
 pub use table::{SettingRow, is_known, is_usual, ranges, row_of, rows, usual_values};
 pub use ui::{
-    AGENTS, AI, BUILT_IN_PARTS, CARET, COMPLETION, FILES, GIT, GIT_ENABLED, HIDL, HexSettingsSource, KEYS, LINK, MODULES, MOTION, RUN,
+    AGENTS, AI, BUILT_IN_PARTS, CARET, COMPLETION, FILES, GIT, GIT_ENABLED, HIDL, HexSettingsSource, KEYS, MODULES, MOTION, RUN,
     SAVE, SIZE, SettingInShort, TEXT, THEME, settings_catalog, settings_in_short,
 };
 pub use workspace::{

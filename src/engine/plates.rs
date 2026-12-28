@@ -3,17 +3,24 @@
 //! The viewports of 2D and 3D say what is on them, and here is how it looks and where it goes. In a narrow viewport the right plate
 //! goes below the left one, and what doesn't fit then is in the menus and has its keys as before.
 
+use horizon_ui::accessibility::{AccessNode, Role};
 use horizon_ui::look::Icon;
 use horizon_ui::look::parts;
 use super::*;
 use horizon_ui::look::parts::{Face, Variant};
-use horizon_ui::look::{State, height, line, space};
+use horizon_ui::look::{State, height, line, space, text};
 
-/// Between the edge of the viewport and a plate, and between a plate and what opens below it.
-const AWAY: f32 = space::GAP + space::HAIR;
+/// Between the edge of the viewport and a plate.
+pub(super) const AWAY: f32 = space::GAP + space::HAIR;
+/// Between two plates, one below the other.
+pub(super) const APART: f32 = space::NEAR;
 /// Between the edge of a plate and its buttons.
 const ROOM: f32 = space::HAIR + line::THIN;
 const HIGH: f32 = height::BUTTON + ROOM * 2.0;
+/// Where what is below the plates begins in a viewport that wasn't drawn yet.
+pub(super) const BELOW: f32 = AWAY + HIGH + space::INNER;
+/// The height of a line of words on a plate, and what is over the first and below the last.
+const LINE: f32 = height::BADGE;
 
 /// One thing on a plate.
 pub(super) enum Item<'a> {
@@ -67,31 +74,73 @@ fn places(view: Rect, left: f32, right: f32) -> [Rect; 2] {
     [first, second]
 }
 
-impl EngineWorkspaceView {
-    /// Draws both plates. What is below them in the viewport begins at the height that comes back.
-    pub(super) fn paint_plates(&self, ctx: &mut Paint<'_>, view: Rect, left: &[Item<'_>], right: &[Item<'_>], hits: &mut Vec<Region>) -> f32 {
+/// The two plates of a viewport with their places.
+pub(super) struct Plates<'a> {
+    both: [(Rect, &'a [Item<'a>]); 2],
+    /// Where what is below them begins.
+    pub below: f32,
+}
+
+impl<'a> Plates<'a> {
+    pub(super) fn new(font: &Font, view: Rect, left: &'a [Item<'a>], right: &'a [Item<'a>]) -> Self {
         let room = view.width - AWAY * 2.0;
-        let cut = |items: &mut &[Item<'_>], font: &Font| *items = &items[..fitting(items, font, room)];
-        let (mut left, mut right) = (left, right);
-        cut(&mut left, ctx.font);
-        cut(&mut right, ctx.font);
-        let areas = places(view, width(left, ctx.font), width(right, ctx.font));
-        let mut below = view.y + AWAY;
-        for (items, area) in [left, right].into_iter().zip(areas) {
-            // In a viewport of a few pixels nothing fits, and an empty plate says nothing.
-            if items.is_empty() || area.bottom() > view.bottom() {
-                continue;
-            }
-            self.paint_plate(ctx, area, items, hits);
-            below = area.bottom() + space::INNER;
-        }
-        below
+        let [left, right] = [left, right].map(|items| &items[..fitting(items, font, room)]);
+        let [first, second] = places(view, width(left, font), width(right, font));
+        let both = [(first, left), (second, right)];
+        // In a viewport of a few pixels nothing fits, and an empty plate says nothing.
+        let both = both.map(|(area, items)| if area.bottom() > view.bottom() { (area, &items[..0]) } else { (area, items) });
+        let mut plates = Self { both, below: view.y + AWAY };
+        plates.below = plates.shown().map(|(area, _)| area.bottom() + space::INNER).fold(plates.below, f32::max);
+        plates
     }
 
-    fn paint_plate(&self, ctx: &mut Paint<'_>, area: Rect, items: &[Item<'_>], hits: &mut Vec<Region>) {
+    fn shown(&self) -> impl Iterator<Item = (Rect, &'a [Item<'a>])> {
+        self.both.into_iter().filter(|(_, items)| !items.is_empty())
+    }
+
+    /// Keeps a click on the plates from the scene. What asks whether something covers a point has to know it before they are drawn.
+    pub(super) fn cover(&self, hits: &mut Vec<Region>) {
+        hits.extend(self.shown().map(|(area, _)| Region::new(area, Hit::Note, "")));
+    }
+}
+
+/// What a button is called for a screen reader: what is on it, or the first words of its hint, whose keys stand in brackets.
+fn node_of(face: &Face<'_>, hint: &str, place: Rect) -> AccessNode {
+    let (first, rest) = hint.split_once('(').unwrap_or((hint, ""));
+    let keys = rest.split_once(')').map_or("", |(keys, _)| keys);
+    let name = if face.text.is_empty() { first.split([':', '.']).next().unwrap_or_default().trim() } else { face.text };
+    AccessNode::new(Role::Button, name, place).describing(hint).with_keys(keys)
+}
+
+/// How large a plate with these lines is.
+pub(super) fn size_of_words(font: &Font, lines: &[impl AsRef<str>]) -> Vec2 {
+    let wide = lines.iter().map(|line| font.measure(line.as_ref(), text::SIDE).x).fold(0.0, f32::max);
+    Vec2::new((wide + space::GAP * 2.0).ceil(), lines.len() as f32 * LINE + space::INNER)
+}
+
+/// Lines of words on a plate, for what is said over the scene.
+pub(super) fn paint_words(ctx: &mut Paint<'_>, at: Vec2, lines: &[impl AsRef<str>]) {
+    let area = Rect::from_min_size(at, size_of_words(ctx.font, lines));
+    parts::plate(ctx.canvas, ctx.theme, area);
+    for (row, line) in lines.iter().enumerate() {
+        let place = Rect::new(at.x + space::GAP, at.y + space::TIGHT + row as f32 * LINE, area.width - space::GAP, LINE);
+        parts::word(ctx.canvas, ctx.font, place, line.as_ref(), text::SIDE, ctx.theme.ink());
+    }
+}
+
+impl EngineWorkspaceView {
+    /// Draws both plates, over what they cover.
+    pub(super) fn paint_plates(&self, ctx: &mut Paint<'_>, plates: &Plates<'_>, hits: &mut Vec<Region>) {
+        plates.cover(hits);
+        for ((area, items), name) in plates.shown().zip(["Tools", "View"]) {
+            let node = AccessNode::new(Role::Toolbar, name, area).with_children(self.paint_plate(ctx, area, items, hits));
+            self.toolbars.borrow_mut().push(node);
+        }
+    }
+
+    fn paint_plate(&self, ctx: &mut Paint<'_>, area: Rect, items: &[Item<'_>], hits: &mut Vec<Region>) -> Vec<AccessNode> {
         parts::plate(ctx.canvas, ctx.theme, area);
-        // Between the buttons a click is not meant for the scene.
-        hits.push(Region::new(area, Hit::Note, ""));
+        let mut nodes = vec![];
         let mut x = area.x + ROOM;
         for item in items {
             let place = Rect::new(x, area.y + ROOM, item.width(ctx.font), height::BUTTON);
@@ -107,11 +156,14 @@ impl EngineWorkspaceView {
             let state = State::over(self.hover.is_some_and(|point| place.contains(point)));
             parts::button(ctx.canvas, ctx.font, ctx.theme, place, *face, weight, state);
             hits.push(Region::new(place, hit.clone(), *hint));
+            let node = node_of(face, hint, place);
+            nodes.push(if face.opens { node.expanded(Some(is_open)) } else { node.checked(*is_on) });
         }
+        nodes
     }
 
     /// The tools of a 2D viewport and what it shows.
-    pub(super) fn paint_plates_2d(&self, ctx: &mut Paint<'_>, view: Rect, hits: &mut Vec<Region>) -> f32 {
+    pub(super) fn paint_plates_2d(&self, ctx: &mut Paint<'_>, view: Rect, hits: &mut Vec<Region>) {
         let mut left: Vec<Item<'_>> = Tool::ALL.into_iter().map(|(tool, ..)| tool_item(tool, self.viewport.tool, Works::Flat)).collect();
         let snap = self.viewport.snap.map(|step| format!("{step} px"));
         let face = Face::text(snap.as_deref().unwrap_or("No snap")).with_icon(Icon::SNAP);
@@ -128,7 +180,7 @@ impl EngineWorkspaceView {
             Item::Line,
             Item::word(&zoom, false, Hit::Toolbar("zoom"), "Reset zoom to 100%"),
         ];
-        self.paint_plates(ctx, view, &left, &right, hits)
+        self.paint_plates(ctx, &Plates::new(ctx.font, view, &left, &right), hits);
     }
 
     /// What can be drawn over a 2D scene: its name, the action that turns it on and off, and whether it is on.
@@ -137,10 +189,10 @@ impl EngineWorkspaceView {
         [
             ("Grid", "grid", shown.grid),
             ("Colliders", "colliders", shown.colliders),
-            ("Hitboxes and hurtboxes", "hitboxes", shown.hitboxes),
+            ("Hitboxes and Hurtboxes", "hitboxes", shown.hitboxes),
             ("Cameras", "cameras", shown.cameras),
             ("Gizmos", "gizmos", shown.gizmos),
-            ("Script drawings", "drawings", shown.drawings),
+            ("Script Drawings", "drawings", shown.drawings),
         ]
     }
 
@@ -154,6 +206,7 @@ impl EngineWorkspaceView {
             }
             Hit::AssetCategory(category) => Some(self.dock.category == *category),
             Hit::AssetDeep => Some(self.dock.is_deep),
+            Hit::View3D(chip) => self.is_ticked_3d(*chip),
             _ => None,
         }
     }
@@ -206,6 +259,16 @@ mod tests {
         // One pixel less, and the last button goes with the line before it.
         assert_eq!(fitting(&items, &font, all - 1.0), 2);
         assert_eq!(fitting(&items, &font, 10.0), 0);
+    }
+
+    #[test]
+    fn a_screen_reader_hears_the_name_and_the_keys() {
+        let node = |face, hint| node_of(&face, hint, Rect::ZERO);
+        let tool = node(Face::icon(Icon::MOVE), "Move (W). Hold V for vertex snapping");
+        assert_eq!((tool.name.as_str(), tool.keys.as_str()), ("Move", "W"));
+        assert_eq!(node(Face::icon(Icon::CHART), "Rendering statistics").name, "Rendering statistics");
+        assert_eq!(node(Face::icon(Icon::MARKER), "Put it down. M again").name, "Put it down");
+        assert_eq!(node(Face::text("0.25 m"), "Grid snapping (G)").name, "0.25 m");
     }
 
     #[test]

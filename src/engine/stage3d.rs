@@ -15,7 +15,7 @@ use horizon_core::Rect;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use horizon_ui::{EventCtx, Paint};
 
-use super::camera3d::{Eye, Flight};
+use super::camera3d::{Eye, Flight, turn_from};
 use super::loading3d::{Left, Loading};
 use super::scene_tree::ROW;
 
@@ -124,7 +124,11 @@ pub(super) struct Stage3D {
     pub culls: [bool; 2],
     /// Counts what is culled and why.
     pub counts: bool,
-    /// Goes before the quality that the world asks for.
+    /// The quality of this view, which goes before the one that the world asks for. `Auto` leaves it to the world.
+    pub quality: Quality3D,
+    /// What the card is good for, for a world that asks for nothing. `Auto` before the first frame.
+    pub for_card: Quality3D,
+    /// Goes before any quality.
     pub detail: Option<Detail3D>,
     /// What is still on its way.
     loading: Option<Loading>,
@@ -170,6 +174,8 @@ impl Stage3D {
             frozen: false,
             culls: [true; 2],
             counts: false,
+            quality: Quality3D::Auto,
+            for_card: Quality3D::Auto,
             detail: None,
             loading: None,
         }
@@ -180,6 +186,7 @@ impl Stage3D {
     pub fn take_over(&mut self, before: &mut Self) {
         std::mem::swap(&mut self.wind, &mut before.wind);
         (self.debug, self.frozen, self.detail) = (before.debug, before.frozen, before.detail);
+        (self.quality, self.for_card) = (before.quality, before.for_card);
         (self.culls, self.counts) = (before.culls, before.counts);
         before.let_go();
         self.let_go();
@@ -194,11 +201,13 @@ impl Stage3D {
         let scale = frame.scale_factor;
         let extent = |area: Rect| (area.size() * scale).round().max(Vec2::ONE).as_uvec2().to_array();
         self.extent = extent(area);
+        self.for_card = card.map_or(Quality3D::Auto, Quality3D::for_card);
         let own = ViewRequest3D {
             layer: self.layer,
             extent: self.extent,
             camera: Some(self.eye.camera()),
-            for_card: card.map_or(Quality3D::Auto, Quality3D::for_card),
+            quality: self.quality,
+            for_card: self.for_card,
             mesh_room: card.map_or(0, Quality3D::mesh_room),
             detail: self.detail,
             debug: self.debug,
@@ -213,7 +222,7 @@ impl Stage3D {
             layer: inset.layer,
             extent: extent(inset.area),
             camera: Some(inset.camera),
-            quality: inset.quality,
+            quality: if inset.quality == Quality3D::Auto { self.quality } else { inset.quality },
             debug: DebugView::Lit,
             freeze_culling: false,
             count_culling: false,
@@ -491,9 +500,9 @@ impl Stage3D {
                 ctx.request_smooth();
             }
             InputEvent::Key { key, down: true, .. } if !event.modifiers.primary() => match key {
-                Key::Keypad1 => self.eye.look_along(Vec2::ZERO),
-                Key::Keypad3 => self.eye.look_along(Vec2::new(std::f32::consts::FRAC_PI_2, 0.0)),
-                Key::Keypad7 => self.eye.look_along(Vec2::new(0.0, -1.55)),
+                Key::Keypad1 => self.eye.look_along(turn_from(2, true)),
+                Key::Keypad3 => self.eye.look_along(turn_from(0, true)),
+                Key::Keypad7 => self.eye.look_along(turn_from(1, true)),
                 Key::Keypad5 => self.eye.flat = !self.eye.flat,
                 _ => return CameraInput::Nothing,
             },

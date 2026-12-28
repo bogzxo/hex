@@ -38,7 +38,7 @@ pub const BUNDLED_SAMPLES: [SampleProject; 3] = [
         command_id: "sample.open_super_solstice",
         default_name: "super_solstice",
         default_namespace: "SuperSolstice",
-        entry_scene: "scenes/World1_1.scene.hor",
+        entry_scene: "scenes/Level1.scene.hor",
     },
     SampleProject {
         slug: "rad_horizon_racer",
@@ -95,6 +95,12 @@ pub fn files_of(slug: &str) -> Vec<(String, &'static [u8])> {
     files
 }
 
+/// The text of a file of a sample.
+#[must_use]
+pub fn text_of(slug: &str, path: &str) -> Option<&'static str> {
+    SAMPLES.get_file(format!("{slug}/{path}"))?.contents_utf8()
+}
+
 fn write_files(files: &[(String, &[u8])], folder: &Path) -> io::Result<()> {
     for (path, bytes) in files {
         let path = folder.join(path);
@@ -140,10 +146,10 @@ pub fn put_copy(slug: &str, folder: &Path) -> io::Result<Option<PathBuf>> {
     Ok(kept)
 }
 
-/// Clone a bundled sample game into `parent_dir/name`, returning `(project_root, entry_path)`.
+/// Writes a sample game into the folder `dest` under a name of its own. Gives the folder and the scene to begin with.
 pub fn clone_sample(
     slug: &str,
-    parent_dir: &Path,
+    dest: &Path,
     name: &str,
     namespace: &str,
 ) -> Result<(PathBuf, PathBuf), String> {
@@ -152,8 +158,7 @@ pub fn clone_sample(
     if clean_name.is_empty() {
         return Err("Project name cannot be empty.".to_owned());
     }
-    let dest = parent_dir.join(clean_name);
-    write_files(&files_of(slug), &dest).map_err(|e| format!("Failed to write {}: {e}", dest.display()))?;
+    write_files(&files_of(slug), dest).map_err(|e| format!("Failed to write {}: {e}", dest.display()))?;
 
     // Rewrite manifest package name/namespace only when the user customized them.
     let manifest_path = dest.join("project.hor");
@@ -173,7 +178,7 @@ pub fn clone_sample(
             && let Some(updated) = replace_manifest_field(&text, "namespace", clean_ns)
         {
             // The scripts say where they belong as well, and so does the entry.
-            rename_namespace(&dest, &old, clean_ns)?;
+            rename_namespace(dest, &old, clean_ns)?;
             text = updated;
             if let Some(entry) = manifest_field(&text, "entry")
                 && let Some(rest) = entry
@@ -196,7 +201,7 @@ pub fn clone_sample(
     } else {
         manifest_path
     };
-    Ok((dest, entry))
+    Ok((dest.to_path_buf(), entry))
 }
 
 /// What `key: value,` says in a line of a manifest.
@@ -333,7 +338,7 @@ mod tests {
         let _ = fs::remove_dir_all(&parent);
         fs::create_dir_all(&parent).unwrap();
         let (dest, entry) =
-            clone_sample("solstice_dungeon", &parent, "MyDungeon", "MyDungeon").unwrap();
+            clone_sample("solstice_dungeon", &parent.join("MyDungeon"), "MyDungeon", "MyDungeon").unwrap();
         assert!(dest.join("project.hor").is_file());
         assert!(entry.is_file());
         let manifest = fs::read_to_string(dest.join("project.hor")).unwrap();

@@ -1020,7 +1020,7 @@ entity Lamp { position: (0, 3, 0), OmniLight3D light { range: 6 } }
 
         /// What Hex does in a tick: the edits go out, and the game is asked how it stands.
         fn tick(&mut self, document: &Document) {
-            for edit in pipeline::live_edits(&self.told, document, &|_, _| None) {
+            for edit in pipeline::live_edits(&self.told, document, &|_, _, _| None) {
                 self.link.send(&edit).unwrap();
             }
             self.told = document.clone();

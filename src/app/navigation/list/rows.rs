@@ -11,7 +11,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::app::outline::sign_of;
 use crate::editor::TabId;
 use crate::palette::{FoundCommand, PaletteCommand, chosen_match_spans};
-use crate::search::{GO_TO_ALL_MOST, SymbolEntry};
+use crate::search::{GO_TO_ALL_MOST, SymbolEntry, SymbolsLeftOut};
 use crate::settings::SettingInShort;
 use crate::words::counted;
 
@@ -46,6 +46,8 @@ pub(in crate::app) enum NavTarget {
     Sign(&'static str),
     /// Show all of a group.
     More(Kind),
+    /// Read the names of the large files too.
+    LargeFiles,
 }
 
 impl NavTarget {
@@ -64,6 +66,7 @@ impl NavTarget {
             Self::Search(_) => "search".to_owned(),
             Self::Sign(sign) => format!("sign:{sign}"),
             Self::More(kind) => format!("more:{kind:?}"),
+            Self::LargeFiles => "large".to_owned(),
         }
     }
 }
@@ -251,6 +254,20 @@ pub(in crate::app::navigation) fn text_rows(typed: &str, found: Option<&TextFoun
     };
     let row = NavRow::new(name, NavTarget::Search(typed.to_owned())).saying("Search in all files");
     [NavRow::head(head), row.with(|row| row.with_icon(Icon::SEARCH).with_keys(keys).spare())]
+}
+
+/// What was left out when the names of the project were read, and the row that reads the large files too.
+pub(in crate::app::navigation) fn left_out_rows(left_out: &SymbolsLeftOut, reads_large: bool) -> Vec<NavRow> {
+    let says = left_out.says(reads_large);
+    if says.is_empty() {
+        return Vec::new();
+    }
+    let mut rows = vec![NavRow::head(says)];
+    if left_out.has_large(reads_large) {
+        let row = NavRow::new("Search them too", NavTarget::LargeFiles).saying("Takes longer, one file after the other");
+        rows.push(row.with(|row| row.with_icon(Icon::SEARCH).spare()));
+    }
+    rows
 }
 
 /// How often something stands in the text of the files.

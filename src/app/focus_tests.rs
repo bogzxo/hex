@@ -260,7 +260,11 @@ fn a_caret_is_only_where_the_keyboard_is() {
     let drawn = |window: &mut Window| {
         window.frame();
         let host = app(window).workbench_host.expect("the workbench");
-        app(window).ui.get::<DockWorkbenchHost>(host).expect("the workbench").drawn_with_keyboard()
+        let host = app(window).ui.get::<DockWorkbenchHost>(host).expect("the workbench");
+        let has = |id: &&str| host.dock_host.has_pane_ui(id) && !host.dock_host.ensure_pane_ui(id).keyboard_elsewhere();
+        let mut drawn: Vec<_> = [SIDEBAR_ID, BOTTOM_ID].into_iter().filter(has).collect();
+        drawn.extend(host.read_center_ui(|ui| ui.keyboard_elsewhere()).filter(|away| !away).map(|_| "text"));
+        drawn
     };
     assert_eq!(drawn(&mut window), ["text"]);
     let mut wrong = Vec::new();

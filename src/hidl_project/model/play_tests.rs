@@ -42,6 +42,11 @@ pub(crate) fn is_in_order(file: &Path) {
 fn works(root: &Path) {
     let folder = root.display().to_string();
     is_in_order(root);
+    // Whoever begins with it finds a test in it that passes. A finished game to take apart and a window have none yet.
+    if ["scripts/Tests.hor", "tests"].iter().any(|tests| root.join(tests).exists()) {
+        let tests = run("hidl", &["test", &folder]);
+        assert!(tests.status.success() && said(&tests).contains(" passed"), "{folder}\n{}", said(&tests));
+    }
     let manifest = fs::read_to_string(root.join("project.hor")).expect("project.hor");
     if manifest.contains("entry_scene:") {
         let game = run(
@@ -71,7 +76,7 @@ impl Made {
     }
 
     pub fn project(&self, template: ProjectTemplate, name: &str, typing: TypingMode) -> PathBuf {
-        let made = scaffold_project(template, &self.0, name, "Starter", typing, "Aero Dark");
+        let made = scaffold_project(template, &self.0.join(name), name, "Starter", typing, "Aero Dark");
         made.expect("a project").0
     }
 }
@@ -234,9 +239,22 @@ fn the_scripts_of_the_guide_are_right() {
     let gate = "    Gate gate {},";
     assert_eq!(text.matches(gate).count(), 1);
     fs::write(&scene, text.replace(gate, "    Lift lift { height: 1 },")).expect("written");
-    // The gate has no script then, which is what the guide's reader does with a block of their own.
+    // The gate has no script then, which is what the guide's reader does with a block of their own, and nothing that a test could ask.
     fs::remove_file(root.join("scripts/Gate.hor")).expect("away");
+    let tests = root.join("scripts/Tests.hor");
+    let text = fs::read_to_string(&tests).expect("the tests");
+    let of_the_gate = text.find("@scene(scenes.Main)\ntest \"the last coin opens the gate").expect("the test of the gate");
+    fs::write(&tests, &text[..of_the_gate]).expect("written");
     works(&root);
+}
+
+/// The start screen shows it to somebody who sees HIDL for the first time.
+#[test]
+fn the_scripts_of_the_first_lesson_are_written_as_hidl_fmt_writes_them() {
+    let made = Made::new("lesson");
+    let root = made.project(ProjectTemplate::SampleSuperSolstice, "Lesson", TypingMode::Gradual);
+    let checked = run("hidl", &["fmt", "--check", &root.join("scripts").display().to_string()]);
+    assert!(checked.status.success(), "{}", said(&checked));
 }
 
 #[test]

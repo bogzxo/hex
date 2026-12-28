@@ -4,6 +4,7 @@
 mod arrange;
 mod ground;
 pub(super) mod measure;
+mod over;
 pub(super) mod surface;
 
 use std::cell::RefCell;
@@ -15,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec2, Vec3};
 use horizon::components3d::{Animator3D, AssetPath, BoneAttachment3D, Collider3D, Environment3D, EnvironmentPreset3D, EnvironmentPresets3D, GroundPart3D, Plants3D, Terrain3D, TerrainHeights3D, attach_to_bone};
-use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, PrototypeBlock3D, Water3D, block_tree};
+use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, PrototypeBlock3D, Quality3D, Water3D, block_tree};
 use horizon::graphics::{Card, Filter, Image};
 use horizon::Frame;
 use horizon::render3d::{Culled3D, CullingCounts, DebugView, PickAnswer, PickTicket, Settings3D, Stats3D};
@@ -38,14 +39,18 @@ use super::grass3d::{self, Brush, Mode, Paints, Tab};
 use super::play::LivePoses;
 use super::path3d::{self, Bend};
 use super::presets3d::Presets;
-use super::publish::dialog::wrap;
+use horizon_ui::dialogs::wrap_lines as wrap;
+use horizon_ui::look::parts;
 use super::sculpt3d;
+use super::plates::Plates;
 use super::selection::{self, Along};
 use super::snap3d::{self, NEAR_CORNER, NEAR_SIDE, Neighbours, Span};
 use super::stage3d::{self, CLICK, CameraInput, LOADING, Stage3D, join};
 use super::world3d::{DocumentWorld3D, Light};
-use super::{Button, Hit, Region, icon, icon_button, label, pill};
+use super::camera3d::turn_from;
+use super::{Hit, Popup, Region, label, pill, plates};
 pub(super) use arrange::{Arrange, shifted};
+pub(super) use over::says_of;
 
 /// Seconds from one frame to the next while the chosen figure plays its clip.
 const ACTING: f32 = 1.0 / 60.0;
@@ -56,6 +61,8 @@ const PANEL: Vec2 = Vec2::new(236.0, 126.0);
 const SLIDE: f32 = 38.0;
 /// The row of the brush's panel where one chooses what it paints.
 const TABS: f32 = 32.0;
+/// What stays free below a panel of the brush, for what is said at the lower left.
+const FOOT: f32 = 92.0;
 /// The row with its modes, and one with tiles for the kinds of places.
 const MODES: f32 = 34.0;
 const TILES: f32 = 82.0;
@@ -69,35 +76,46 @@ const VIEWS: &[(DebugView, &str)] = &[
     (DebugView::Lod, "LOD"),
     (DebugView::Overdraw, "Overdraw"),
     (DebugView::Normals, "Normals"),
-    (DebugView::RoughnessMetallic, "Roughness and metallic"),
-    (DebugView::Lighting, "Lighting only"),
+    (DebugView::RoughnessMetallic, "Roughness and Metallic"),
+    (DebugView::Lighting, "Lighting Only"),
 ];
 
 /// The ways of culling that can be turned off, in the order of `Stage3D::culls`.
-const CULLS: [&str; 2] = ["Frustum culling", "Occlusion culling"];
+const CULLS: [&str; 2] = ["Frustum Culling", "Occlusion Culling"];
 
-/// The buttons over the picture.
+/// The buttons over the picture, and the entries of their menus.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Chip {
-    Light,
+    /// The menu of the light to work in, and one entry of it.
+    Lights,
+    Light(Light),
     /// The menu of what to show in place of the finished picture, and one entry of it.
     Views,
     View(DebugView),
+    /// The menu of the quality of this view, and one entry of it.
+    Qualities,
+    Quality(Quality3D),
+    /// The menu of where the view looks from.
+    Cameras,
+    /// Goes to where what is selected fills the view, or everything.
+    Frame(bool),
+    /// Looks from an end of an axis: which one, and whether it is the end that the axis points to.
+    Look(usize, bool),
+    Flat,
     /// What is culled stays as it is while the camera moves on.
     Freeze,
     /// Turns frustum culling or occlusion culling, the first or second of [`CULLS`], off and on.
     Culls(usize),
     Counts,
     Wind,
+    /// The sliders of the detail.
     Detail,
     /// The steps that things are moved in, and whose axes they are moved along.
     Grid,
     Axes,
-    /// The menu of what is done to all that is chosen.
-    Arrange,
     /// One of the three sliders of the detail.
     Slide(usize),
-    /// Gives the detail back to the scene.
+    /// Gives quality and detail back to the scene.
     AsTheScene,
     /// One of the three sliders of the brush, and what it paints.
     Brush(usize),
@@ -207,8 +225,9 @@ fn culling_lines(left_out: &Culled3D) -> Vec<String> {
     vec![objects, line("Clusters", &left_out.clusters), shadows]
 }
 
-/// What the colors of a view mean, at the lower right of it. The reasons of culling come with how many clusters each one left out.
-fn paint_legend(ctx: &mut Paint<'_>, area: Rect, shown: DebugView, stats: &Stats3D, counts: bool) {
+/// What the colors of a view mean, at the right of it above the height `foot`. The reasons of culling come with how many clusters each
+/// one left out.
+fn paint_legend(ctx: &mut Paint<'_>, area: Rect, foot: f32, shown: DebugView, stats: &Stats3D) {
     let legend = shown.legend();
     if legend.is_empty() {
         return;
@@ -222,25 +241,24 @@ fn paint_legend(ctx: &mut Paint<'_>, area: Rect, shown: DebugView, stats: &Stats
     let lines: Vec<_> = legend.iter().enumerate().map(|(at, (color, words))| (*color, text(at, words))).collect();
     let width = lines.iter().map(|(_, line)| ctx.font.measure(line, 13.0).x).fold(0.0, f32::max) + 42.0;
     let height = lines.len() as f32 * LINE + 8.0;
-    // The line of the statistics may reach over here.
-    let below = if counts { 38.0 } else { 0.0 };
-    let rect = Rect::new((area.right() - width - 8.0).max(area.x), area.bottom() - height - 8.0 - below, width, height);
-    ctx.canvas.rounded_rect(rect, 5.0, Color::rgba(0.0, 0.0, 0.0, 0.62));
+    let rect = Rect::new((area.right() - width - plates::AWAY).max(area.x), foot - height, width, height);
+    parts::plate(ctx.canvas, ctx.theme, rect);
     for (at, ([r, g, b], line)) in lines.iter().enumerate() {
         let y = rect.y + 4.0 + at as f32 * LINE;
         ctx.canvas.rounded_rect(Rect::new(rect.x + 9.0, y + 2.0, 14.0, 14.0), 3.0, Color::rgba(*r, *g, *b, 1.0));
-        label(ctx.canvas, ctx.font, line, rect.x + 32.0, y, Color::WHITE);
+        label(ctx.canvas, ctx.font, line, rect.x + 32.0, y, ctx.theme.ink());
     }
 }
 
-fn panel(area: Rect) -> Rect {
-    Rect::new(area.right() - PANEL.x - 8.0, area.y + 68.0, PANEL.x, PANEL.y)
+/// The panel of the detail, in the part of the view `below` the plates.
+fn panel(below: Rect) -> Rect {
+    Rect::new(below.right() - PANEL.x - plates::AWAY, below.y, PANEL.x, PANEL.y)
 }
 
-/// The panel of the brush, under the buttons. It has its sliders above the choice of what it paints, so that they stay
+/// The panel of the brush, `below` the plates too. It has its sliders above the choice of what it paints, so that they stay
 /// where they are. `more` is how much higher it is than those.
-fn brush_panel(area: Rect, more: f32) -> Rect {
-    Rect::new(area.x + 8.0, area.y + 68.0, PANEL.x, PANEL.y + more)
+fn brush_panel(below: Rect, more: f32) -> Rect {
+    Rect::new(below.x + plates::AWAY, below.y, PANEL.x, PANEL.y + more)
 }
 
 /// The pictures on the tiles of the biomes.
@@ -252,7 +270,7 @@ fn biome_looks() -> &'static [Option<Image>] {
 
 /// A choice in the panel of the brush. Whoever paints has to see at a glance with what.
 fn paint_choice(ctx: &mut Paint<'_>, rect: Rect, name: &str, active: bool) {
-    let name = horizon_ui::look::parts::fit(ctx.font, name, 13.0, rect.width - 12.0);
+    let name = parts::fit(ctx.font, name, 13.0, rect.width - 12.0);
     if !active {
         return pill(ctx, rect, &name, false);
     }
@@ -263,7 +281,7 @@ fn paint_choice(ctx: &mut Paint<'_>, rect: Rect, name: &str, active: bool) {
 }
 
 /// The panel of the brush: its modes, the sliders for what it paints, and what else there is in this mode.
-fn paint_brush(ctx: &mut Paint<'_>, area: Rect, rows: &[Vec<Tab>], brush: &Brush, hits: &mut Vec<Region>) {
+fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brush, hits: &mut Vec<Region>) {
     let Some(mode) = brush.mode(rows) else { return };
     let active = brush.active(rows);
     let is_in = |row: &[Tab], mode: Mode| row.iter().any(|tab| tab.paints.mode() == mode);
@@ -272,7 +290,7 @@ fn paint_brush(ctx: &mut Paint<'_>, area: Rect, rows: &[Vec<Tab>], brush: &Brush
     let own = rows.iter().filter(|row| is_in(row, mode));
     let (kinds, others): (Vec<_>, Vec<_>) = own.partition(|row| matches!(row[0].paints, Paints::Kind(_)));
     // The single plants are closed at first, and a page has as many as there is room for.
-    let left = area.height - 160.0 - top - PANEL.y;
+    let left = below.height - FOOT - top - PANEL.y;
     let fit = ((left / TABS) as usize).saturating_sub(others.len() + 2).max(2);
     let is_painted = |row: &&Vec<Tab>| row.iter().any(|tab| Some(tab.paints) == active);
     let page = brush.kinds.or_else(|| kinds.iter().position(is_painted).map(|row| row / fit)).map(|page| page.min(kinds.len().saturating_sub(1) / fit));
@@ -282,7 +300,7 @@ fn paint_brush(ctx: &mut Paint<'_>, area: Rect, rows: &[Vec<Tab>], brush: &Brush
     if !kinds.is_empty() {
         high += TABS * (1 + open.len() + usize::from(page.is_some() && pages > 1)) as f32;
     }
-    let panel = brush_panel(area, top + high);
+    let panel = brush_panel(below, top + high);
     paint_panel(ctx, panel, hits);
     if modes.len() > 1 {
         let width = (panel.width - 12.0) / modes.len() as f32;
@@ -320,7 +338,7 @@ fn paint_brush(ctx: &mut Paint<'_>, area: Rect, rows: &[Vec<Tab>], brush: &Brush
             }
             let (width, color) = if is_active { (2.0, ctx.theme.accent) } else { (1.0, ctx.theme.line()) };
             ctx.canvas.stroke_rect(rect, 5.0, width, color);
-            let name = horizon_ui::look::parts::fit(ctx.font, &tab.name, 13.0, rect.width - 4.0);
+            let name = parts::fit(ctx.font, &tab.name, 13.0, rect.width - 4.0);
             let middle = (rect.width - ctx.font.measure(&name, 13.0).x) * 0.5;
             label(ctx.canvas, ctx.font, &name, rect.x + middle.max(2.0), looks.bottom() + 5.0, ctx.theme.text);
             hits.push(Region::new(rect, Hit::View3D(Chip::Paints(tab.paints)), tab.says.clone()));
@@ -389,7 +407,7 @@ fn paint_trouble(ctx: &mut Paint<'_>, area: Rect, first: &str, why: &str, middle
     lines.extend(wrap(ctx.font, why, 13.0, width - 32.0));
     let height = lines.len() as f32 * 21.0 + 24.0;
     let rect = Rect::new(area.center().x - width * 0.5, middle - height * 0.5, width, height);
-    ctx.canvas.rounded_rect(rect, 6.0, ctx.theme.popup());
+    parts::plate(ctx.canvas, ctx.theme, rect);
     ctx.canvas.fill_rect(Rect::new(rect.x, rect.y + 6.0, 3.0, height - 12.0), ctx.theme.danger);
     for (row, line) in lines.iter().enumerate() {
         let (size, ink) = if row < title { (14.0, ctx.theme.text) } else { (13.0, ctx.theme.quiet()) };
@@ -398,9 +416,8 @@ fn paint_trouble(ctx: &mut Paint<'_>, area: Rect, first: &str, why: &str, middle
 }
 
 /// The ground of a panel over the picture, where a click is not meant for the scene.
-fn paint_panel(ctx: &mut Paint<'_>, panel: Rect, hits: &mut Vec<Region>) {
-    ctx.canvas.rounded_rect(panel, 6.0, ctx.theme.popup());
-    ctx.canvas.stroke_rect(panel, 6.0, 1.0, ctx.theme.line());
+pub(super) fn paint_panel(ctx: &mut Paint<'_>, panel: Rect, hits: &mut Vec<Region>) {
+    parts::plate(ctx.canvas, ctx.theme, panel);
     hits.push(Region::new(panel, Hit::View3D(Chip::Panel), ""));
 }
 
@@ -547,6 +564,8 @@ fn standing(normal: Vec3, aligned: bool) -> Quat {
     if aligned && normal.is_normalized() { Quat::from_rotation_arc(Vec3::Y, normal) } else { Quat::IDENTITY }
 }
 
+/// Where a word beside the pointer stands from it.
+const BESIDE: Vec2 = Vec2::new(14.0, 14.0);
 const BLOCK: &str = "PrototypeBlock3D";
 const WATER: &str = "Water3D";
 /// Metres above the ground at which a new water has its surface, so that it can be seen before there is a hollow for it.
@@ -620,6 +639,8 @@ pub(super) struct Viewport3D {
     /// game shows the same.
     detail: Detail,
     own_detail: bool,
+    /// How far down the plates reach, whose menus and panels are below them.
+    top: f32,
     /// Whether the sliders are open, and whether the counts are shown.
     sliders: bool,
     counts: bool,
@@ -670,6 +691,7 @@ impl Viewport3D {
             lit: (vec![], None),
             detail: Detail::default(),
             own_detail: false,
+            top: plates::BELOW,
             sliders: false,
             counts: false,
             stats: Stats3D::default(),
@@ -1288,12 +1310,12 @@ impl Viewport3D {
     }
 
     fn slide(&mut self, which: usize, x: f32, area: Rect) {
-        self.detail.0[which] = share_at(track(panel(area), which), x);
+        self.detail.0[which] = share_at(track(panel(self.under_the_plates(area)), which), x);
         self.own_detail = true;
     }
 
     fn slide_brush(&mut self, paints: Paints, which: usize, x: f32, area: Rect) {
-        self.brush.slide(paints, which, share_at(track(brush_panel(area, 0.0), which), x));
+        self.brush.slide(paints, which, share_at(track(brush_panel(self.under_the_plates(area), 0.0), which), x));
     }
 
     /// Leaves the text as it is, because it isn't the one any more that the drag began with.
@@ -1356,57 +1378,15 @@ impl EngineWorkspaceView {
         let mut held = self.view3d.borrow_mut();
         let Some(view) = &mut *held else { return stage3d::paint_layer(ctx, stage3d::SCENE, area) };
         view.stage.paint(ctx, area);
-        let light = match view.scene.light() {
-            Light::Scene => "Scene light",
-            Light::Day => "Day",
-            Light::Evening => "Evening",
-        };
-        let mut x = area.x + 8.0;
-        for (tool, _, _) in Tool::ALL {
-            let (name, key, hint) = match tool {
-                Tool::Hand => ("grabber", "Q", "Hand / Pan (Q)"),
-                Tool::Move => ("move", "W", "Move (W). Hold V for vertex snapping"),
-                Tool::Rotate => ("sync", "E", "Rotate (E)"),
-                Tool::Scale => ("screen-full", "R", "Scale (R)"),
-                Tool::Rect => ("symbol-ruler", "T", "Edit the faces of a block, or paint a plant field (T)"),
-                Tool::Transform => ("target", "Y", "Move and rotate (Y)"),
-            };
-            let rect = Rect::new(x, area.y + 7.0, 26.0, 26.0);
-            pill(ctx, rect, "", self.viewport.tool == tool);
-            icon(ctx.canvas, ctx.font, rect, name, key, ctx.theme.text);
-            hits.push(Region::new(rect, Hit::Tool(tool), hint));
-            x += 29.0;
-        }
-        self.paint_mark_button(ctx, Rect::new(x, area.y + 7.0, 26.0, 26.0), hits);
-        let grid = view.grid.map_or("No snapping".to_owned(), |step| format!("{step} m"));
-        let axes = if view.own_axes { "Local" } else { "World" };
-        let shown = VIEWS.iter().find(|(shown, _)| *shown == view.stage.debug).map_or("Lit", |(_, name)| name);
-        x = area.x + 8.0;
-        for (name, chip, on, hint) in [
-            (&*grid, Chip::Grid, view.grid.is_some(), STEPS_HINT),
-            (axes, Chip::Axes, view.own_axes, "Gizmo orientation, local or world (X)"),
-            ("Arrange", Chip::Arrange, false, "Align, distribute, group or duplicate the selection"),
-            (light, Chip::Light, view.scene.light() != Light::Scene, "Viewport lighting: the scene's own, a day or an evening to work in"),
-            (shown, Chip::Views, view.stage.debug != DebugView::Lit || view.stage.frozen || view.stage.culls != [true; 2], "View mode, what the viewport shows in place of the lit scene"),
-            ("Realtime", Chip::Wind, view.stage.wind.on, WIND_HINT),
-            ("Stats", Chip::Counts, view.counts, "Rendering statistics"),
-        ] {
-            if chip == Chip::Arrange && self.selected().is_none() {
-                continue;
-            }
-            let width = ctx.font.measure(name, 13.0).x + 33.0;
-            let rect = Rect::new(x, area.y + 38.0, width, 23.0);
-            if rect.right() > area.right() - 8.0 {
-                break;
-            }
-            ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.filled());
-            let over = self.hover.is_some_and(|point| rect.contains(point));
-            let look = if on { Button::On } else { Button::Plain };
-            icon_button(ctx, rect, on.then_some(("check", "\u{2713}")), name, look, over);
-            let hit = if chip == Chip::Arrange { Hit::Arrange(Arrange::Menu) } else { Hit::View3D(chip) };
-            hits.push(Region::new(rect, hit, hint));
-            x += width + 4.0;
-        }
+        let snap = view.grid.map_or("No snap".to_owned(), |step| format!("{step} m"));
+        let (tools, looks) = (self.tools_3d(view, &snap), self.looks_3d(view));
+        let plates = Plates::new(ctx.font, area, &tools, &looks);
+        plates.cover(hits);
+        view.top = plates.below - area.y;
+        let foot = self.paint_numbers(ctx, area, view);
+        self.foot.set(area.bottom() - foot);
+        let above_axes = self.paint_axes(ctx, area, view, hits);
+        paint_legend(ctx, area, above_axes, view.stage.debug, &view.stats);
         self.paint_marks(ctx, area, &view.sight(), hits);
         if let Some((at, turn)) = view.carried.as_ref().and_then(|carried| carried.spot) {
             let eye = &view.stage.eye;
@@ -1458,10 +1438,7 @@ impl EngineWorkspaceView {
             }
             let says = view.dragged.as_ref().map(|dragged| &dragged.says).or(view.bend.as_ref().map(|bend| &bend.says));
             if let (Some(says), Some(point)) = (says.filter(|says| !says.is_empty()), self.hover) {
-                let width = ctx.font.measure(says, 13.0).x + 16.0;
-                let rect = Rect::new(point.x + 14.0, point.y + 12.0, width, 24.0);
-                ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.popup());
-                label(ctx.canvas, ctx.font, says, rect.x + 8.0, rect.y + 4.0, ctx.theme.text);
+                plates::paint_words(ctx, point + BESIDE, &[says]);
             }
         }
         // Over the handles, which stand where the picture is missing.
@@ -1476,13 +1453,15 @@ impl EngineWorkspaceView {
         let chosen = self.document.as_ref().zip(self.chosen_to_paint());
         let rows = chosen.map_or(vec![], |(document, index)| grass3d::rows(document, index, &view.scene));
         let paints = view.brush.active(&rows);
-        if brush_panel(area, 0.0).right() < area.right() {
-            paint_brush(ctx, area, &rows, &view.brush, hits);
+        // Over the handles, which would lie across the buttons.
+        self.paint_plates(ctx, &plates, hits);
+        let below = view.under_the_plates(area);
+        if brush_panel(below, 0.0).right() < area.right() {
+            paint_brush(ctx, below, &rows, &view.brush, hits);
         }
         let says_at_the_foot = |ctx: &mut Paint<'_>, says: &str| {
-            let rect = Rect::new(area.x + 8.0, area.bottom() - 66.0, ctx.font.measure(says, 13.0).x + 20.0, 26.0);
-            ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.popup());
-            label(ctx.canvas, ctx.font, says, rect.x + 10.0, rect.y + 5.0, ctx.theme.text);
+            let high = plates::size_of_words(ctx.font, &[says]).y;
+            plates::paint_words(ctx, Vec2::new(area.x + plates::AWAY, foot - high), &[says]);
         };
         if paints.is_none() && !rows.is_empty() && self.hover.is_some_and(|point| area.contains(point)) {
             says_at_the_foot(ctx, "Choose a biome, and paint the terrain with it.");
@@ -1499,13 +1478,9 @@ impl EngineWorkspaceView {
             });
             let ends = |at| grass3d::says_at(&view.scene, chosen?.1, &view.brush, paints, at);
             if let Some(says) = on_ground.and_then(ends) {
-                let width = ctx.font.measure(says, 13.0).x + 16.0;
                 // Beside the pointer, and not out of the viewport.
-                let x = (point.x + 14.0).min(area.right() - width - 8.0).max(area.x);
-                let rect = Rect::new(x, (point.y + 18.0).min(area.bottom() - 32.0), width, 24.0);
-                ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.popup());
-                ctx.canvas.stroke_rect(rect, 5.0, 1.0, ctx.theme.line());
-                label(ctx.canvas, ctx.font, says, rect.x + 8.0, rect.y + 4.0, ctx.theme.text);
+                let most = area.max() - plates::size_of_words(ctx.font, &[says]) - Vec2::splat(8.0);
+                plates::paint_words(ctx, (point + BESIDE).min(most).max(area.min()), &[says]);
             }
             if !view.brush.is_painting() {
                 let fault = chosen.and_then(|(_, index)| {
@@ -1535,51 +1510,13 @@ impl EngineWorkspaceView {
             });
         }
         if let Some(trial) = &view.trial {
-            clips::paint(ctx, area, trial, hits);
+            clips::paint(ctx, below, trial, hits);
         }
-        if view.sliders && panel(area).x > area.x {
-            let panel = panel(area);
+        if view.sliders && panel(below).x > area.x {
+            let panel = panel(below);
             let sliders = std::array::from_fn(|which| (view.detail.0[which], view.detail.says(which)));
             paint_panel(ctx, panel, hits);
             paint_sliders(ctx, panel, &sliders, hits, Chip::Slide);
-            if view.own_detail {
-                let back = Rect::new(panel.x, panel.bottom() + 6.0, panel.width, 26.0);
-                pill(ctx, back, "Only in this view  ·  as the scene has it", false);
-                hits.push(Region::new(back, Hit::View3D(Chip::AsTheScene), "Reset to the quality of the scene's environment, which the game uses too"));
-            }
-        }
-        if view.counts || view.stage.debug == DebugView::Culling {
-            view.stage.extractor.read_stats(&mut view.stats);
-        }
-        paint_legend(ctx, area, view.stage.debug, &view.stats, view.counts);
-        if view.counts {
-            let stats = &view.stats;
-            let clusters = stats.clusters_hardware + stats.clusters_software;
-            let text = format!(
-                "{} meshes    {} triangles    {} clusters    {:.1} px error    {} pages",
-                stats.instances,
-                short(stats.triangles),
-                short(clusters),
-                stats.error_px,
-                stats.pages_resident
-            );
-            let width = ctx.font.measure(&text, 13.0).x + 20.0;
-            let rect = Rect::new(area.x + 8.0, area.bottom() - 34.0, width, 26.0);
-            ctx.canvas.rounded_rect(rect, 5.0, Color::rgba(0.0, 0.0, 0.0, 0.62));
-            label(ctx.canvas, ctx.font, &text, rect.x + 10.0, rect.y + 5.0, Color::WHITE);
-            if let Some(left_out) = &stats.left_out {
-                let mut lines = culling_lines(left_out);
-                if !stats.gpu_ms.is_empty() {
-                    lines.push(format!("Culling takes {:.2} ms of the GPU", stats.culling_ms()));
-                }
-                let width = lines.iter().map(|line| ctx.font.measure(line, 13.0).x).fold(0.0, f32::max) + 20.0;
-                let height = lines.len() as f32 * LINE + 8.0;
-                let rect = Rect::new(area.x + 8.0, rect.y - height - 4.0, width, height);
-                ctx.canvas.rounded_rect(rect, 5.0, Color::rgba(0.0, 0.0, 0.0, 0.62));
-                for (at, line) in lines.iter().enumerate() {
-                    label(ctx.canvas, ctx.font, line, rect.x + 10.0, rect.y + 4.0 + at as f32 * LINE, Color::WHITE);
-                }
-            }
         }
     }
 
@@ -1590,38 +1527,33 @@ impl EngineWorkspaceView {
 
     /// A button over the picture was clicked.
     pub(super) fn press_3d(&mut self, chip: Chip) {
+        match chip {
+            Chip::Views => return self.turn_menu(Popup::Views),
+            Chip::Qualities => return self.turn_menu(Popup::Qualities),
+            Chip::Lights => return self.turn_menu(Popup::Lights),
+            Chip::Cameras => return self.turn_menu(Popup::Cameras),
+            // An entry of an open menu closes it, and for the others there is none.
+            _ => self.popup = None,
+        }
+        let selected = self.selected();
         let Some(view) = self.view3d.get_mut() else { return };
         match chip {
-            Chip::Light => view.scene.set_light(match view.scene.light() {
-                Light::Scene => Light::Day,
-                Light::Day => Light::Evening,
-                Light::Evening => Light::Scene,
-            }),
-            Chip::Views => {
-                self.popup = match self.popup {
-                    Some(super::Popup::Views) => None,
-                    _ => Some(super::Popup::Views),
-                };
-            }
-            Chip::View(shown) => {
-                view.stage.debug = shown;
-                self.popup = None;
-            }
-            Chip::Freeze => {
-                view.stage.frozen = !view.stage.frozen;
-                self.popup = None;
-            }
-            Chip::Culls(which) => {
-                view.stage.culls[which] = !view.stage.culls[which];
-                self.popup = None;
-            }
+            Chip::Views | Chip::Qualities | Chip::Lights | Chip::Cameras => {}
+            Chip::Light(light) => view.scene.set_light(light),
+            Chip::View(shown) => view.stage.debug = shown,
+            Chip::Freeze => view.stage.frozen = !view.stage.frozen,
+            Chip::Culls(which) => view.stage.culls[which] = !view.stage.culls[which],
+            Chip::Quality(quality) => (view.stage.quality, view.own_detail) = (quality, false),
+            Chip::Frame(is_all) => view.frame(selected.filter(|_| !is_all), self.view_area.get().size()),
+            Chip::Look(axis, is_ahead) => view.stage.eye.look_along(turn_from(axis, is_ahead)),
+            Chip::Flat => view.stage.eye.flat = !view.stage.eye.flat,
             Chip::Counts => {
                 view.counts = !view.counts;
                 view.stage.counts = view.counts;
             }
             Chip::Wind => view.stage.wind.on = !view.stage.wind.on,
             Chip::Detail => view.sliders = !view.sliders,
-            Chip::AsTheScene => view.own_detail = false,
+            Chip::AsTheScene => (view.stage.quality, view.own_detail) = (Quality3D::Auto, false),
             Chip::Grid => {
                 view.grid = match view.grid {
                     Some(1.0) => Some(0.5),
@@ -1639,7 +1571,6 @@ impl EngineWorkspaceView {
             }
             Chip::Mode(mode) => view.brush.turn_to(mode),
             Chip::Kinds(page) => view.brush.show_kinds(page),
-            Chip::Arrange => self.arrange(Arrange::Menu),
             Chip::Slide(_) | Chip::Brush(_) | Chip::Panel => {}
             Chip::Clip(press) => {
                 if let Some(trial) = &mut view.trial
@@ -1654,11 +1585,7 @@ impl EngineWorkspaceView {
     /// The models of the project in this folder, which all 3D viewports share. They are made when the first one asks, and
     /// those of another project go.
     pub(super) fn library_3d(&self, root: &Path) -> Rc<Library3D> {
-        let mut held = self.library3d.borrow_mut();
-        if let Some(library) = held.as_ref().filter(|library| library.root == root) {
-            return library.clone();
-        }
-        held.insert(Library3D::new(root)).clone()
+        self.library3d.library(root)
     }
 
     /// Goes on with what the cards among the assets say and show: which models hold only animations, and how the others look.
@@ -1677,7 +1604,7 @@ impl EngineWorkspaceView {
     /// Whichever editor is in front calls it in its tick.
     pub(super) fn tick_models(&mut self, ctx: &mut EventCtx) -> Vec<String> {
         let mut problems = Vec::new();
-        let Some(library) = self.library3d.get_mut() else { return problems };
+        let Some(library) = self.library3d.there() else { return problems };
         let mut news = Vec::new();
         let mut models = library.models.borrow_mut();
         if models.poll(&mut news) {
@@ -1904,7 +1831,7 @@ impl EngineWorkspaceView {
             self.dock.look_for_clips();
         }
         self.dock.models_changed(files);
-        if let Some(library) = self.library3d.get_mut() {
+        if let Some(library) = self.library3d.there() {
             library.models.borrow_mut().changed(files);
         }
     }
@@ -1949,22 +1876,7 @@ impl EngineWorkspaceView {
         let slots = own.map(|own| document::field_value(&own.fields, &document.source, &["slot"]).map(document::unquote));
         let taken: Vec<_> = slots.map(Option::unwrap_or_default).collect();
         let asset = document::unquote(document::field_value(&mesh.fields, &document.source, &["asset"])?);
-        self.library3d.borrow().as_ref()?.models.borrow().material(&asset, &taken)
-    }
-
-    /// Whether the sliders of the detail are open.
-    pub(super) fn shows_detail_3d(&self) -> bool {
-        self.view3d.borrow().as_ref().is_some_and(|view| view.sliders)
-    }
-
-    pub(super) fn view_menu(&self) -> Vec<(String, Hit)> {
-        let (frozen, culls) = self.view3d.borrow().as_ref().map_or((false, [true; 2]), |view| (view.stage.frozen, view.stage.culls));
-        let freeze = if frozen { "Unfreeze culling" } else { "Freeze culling" };
-        let culls = CULLS.iter().zip(culls).enumerate().map(|(which, (name, on))| {
-            (format!("{name} {}", if on { "off" } else { "on" }), Hit::View3D(Chip::Culls(which)))
-        });
-        let views = VIEWS.iter().map(|(shown, name)| ((*name).to_owned(), Hit::View3D(Chip::View(*shown))));
-        views.chain([super::heading("Culling"), (freeze.to_owned(), Hit::View3D(Chip::Freeze))]).chain(culls).collect()
+        self.library3d.there()?.models.borrow().material(&asset, &taken)
     }
 
     /// Whether a handle is held, or a brush is painting.
@@ -2508,7 +2420,7 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn rig_of(&self, asset: &str) -> Option<Arc<horizon::render3d::nanite::mesh3d::rig::Rig>> {
-        self.library3d.borrow().as_ref()?.models.borrow().rig(asset)
+        self.library3d.there()?.models.borrow().rig(asset)
     }
 
     /// The part of an event that is for the 3D view. `true` when nothing else may have it.
@@ -2808,14 +2720,15 @@ mod tests {
     fn culling_is_turned_off_and_on_in_the_menu() {
         let mut view = view();
         for (which, name) in CULLS.into_iter().enumerate() {
-            let has = |view: &EngineWorkspaceView, word: &str| view.view_menu().iter().any(|(entry, _)| *entry == format!("{name} {word}"));
-            assert!(has(&view, "off"));
-            view.press_3d(Chip::Culls(which));
-            assert!(has(&view, "on") && !has(&view, "off"));
-            assert!(!view.view3d.get_mut().as_ref().unwrap().stage.culls[which]);
-            view.press_3d(Chip::Culls(which));
-            assert!(has(&view, "off"));
+            let chip = Chip::Culls(which);
+            assert!(view.view_menu().contains(&(name.to_owned(), Hit::View3D(chip))));
+            assert_eq!(view.is_ticked_3d(chip), Some(true));
+            view.press_3d(chip);
+            assert_eq!(view.is_ticked_3d(chip), Some(false));
+            view.press_3d(chip);
+            assert_eq!(view.is_ticked_3d(chip), Some(true));
         }
+        assert_eq!(view.is_ticked_3d(Chip::View(DebugView::Lit)), Some(true), "it says which view is on");
     }
 
     #[test]
@@ -3975,7 +3888,7 @@ mod tests {
         };
         // Full strength, and half as dense.
         for (which, share) in [(1, 1.0), (2, 0.5)] {
-            let track = track(brush_panel(area, 0.0), which);
+            let track = track(brush_panel(view.view3d.get_mut().as_ref().unwrap().under_the_plates(area), 0.0), which);
             let hit = Region::new(track.expand(4.0), Hit::View3D(Chip::Brush(which)), "");
             view.hits.borrow_mut().push(hit);
             dab(&mut view, Vec2::new(track.x + track.width * share, track.center().y));
@@ -4410,10 +4323,11 @@ mod tests {
     fn escape_closes_the_sliders() {
         let mut view = view();
         view.press_3d(Chip::Detail);
-        assert!(view.shows_detail_3d());
+        let is_open = |view: &EngineWorkspaceView| view.view3d.borrow().as_ref().is_some_and(|view| view.sliders);
+        assert!(is_open(&view));
         let middle = view.layout(BOUNDS).view.center();
         send(&mut view, InputEvent::key(Key::Escape, true), middle);
-        assert!(!view.shows_detail_3d());
+        assert!(!is_open(&view));
     }
 
     #[test]

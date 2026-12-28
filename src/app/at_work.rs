@@ -1,4 +1,6 @@
 //! What Hex still has under way behind its frames, for a program that waits for it instead of for a clock.
+use horizon_ui::terminal_tabs::TerminalTabs;
+
 use crate::engine::EngineWorkspaceView;
 use crate::search::SearchPanel;
 
@@ -26,5 +28,17 @@ impl HexApp {
         } else {
             None
         }
+    }
+
+    /// How many commands the shell in front has run, while it waits for the next one. Only a shell that says where its prompt is
+    /// is known to.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn terminal_waits(&self) -> Option<usize> {
+        let waits = |term: &TerminalTabs| {
+            let pane = term.active_pane()?;
+            pane.emulator()?.tracker().at_prompt().then(|| pane.blocks().len())
+        };
+        self.terminal_read(waits).flatten()
     }
 }

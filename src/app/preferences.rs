@@ -22,21 +22,22 @@ use std::rc::Rc;
 
 use horizon::ui::platform::{AppearancePreferences, PlatformAppearance};
 use horizon_graphics::Font;
+use horizon_ui::compare::CompareLook;
 use horizon_ui::editor::{CaretStyle, CodeEditor, FastCaret, WhitespaceMode};
 use horizon_ui::look::Density;
 use horizon_ui::settings::{DiskStorage, SettingsStorage};
 
 use super::commands::canonical_command_id;
 use crate::bridge::AppAction;
-use crate::editor::{DiffLook, EditorViewConfig, SaveTransforms, SideBySideDiff, TabId};
+use crate::editor::{EditorViewConfig, SaveTransforms, SideBySideDiff, TabId};
 use crate::search::{Excludes, SearchPanel};
 use crate::settings::appearance;
 use crate::settings::{
     AddedServer, ExtensionSettingsGroup, ExtensionShortcut, Keybindings, LEAST_INTERFACE_SIZE, MOST_INTERFACE_SIZE,
     Settings, SettingsPanel, SettingsPanelEvent,
-    editorconfig_for_path, mode_of,
+    editorconfig_for_path, installed_font, mode_of,
 };
-use crate::terminal::Terminal;
+use horizon_ui::terminal_tabs::TerminalTabs;
 use crate::theme::{CodeFont, Theme as HexTheme, ThemeMode, resolve_exact, resolve_variant};
 use crate::tools::{AddedServerSpec, DebugPanel};
 use crate::vcs::{SmartCommitMode, SourceControlView};
@@ -61,6 +62,7 @@ struct LookKey {
     aero_color: String,
     aero_intensity: u32,
     code_font: String,
+    interface_font: String,
     row_density: String,
 }
 
@@ -73,6 +75,7 @@ impl LookKey {
             aero_color: s.aero_color.clone(),
             aero_intensity: s.aero_intensity.to_bits(),
             code_font: s.code_font.clone(),
+            interface_font: s.interface_font.clone(),
             row_density: s.row_density.clone(),
         }
     }
@@ -149,7 +152,7 @@ struct Applied {
     shows_hidden: bool,
     git: GitKey,
     git_blame: bool,
-    /// Bits of `ui_animation`, `scroll_speed` and `middle_scroll_speed`.
+    /// Bits of `motion_speed`, `scroll_speed` and `middle_scroll_speed`.
     speeds: [u32; 3],
     /// `(trim_whitespace, final_newline)`, what a manual save tidies.
     save: (bool, bool),
@@ -167,6 +170,7 @@ impl Applied {
     fn of(s: &Settings, base: &EditorViewConfig, base_font_px: f32) -> Self {
         let editor = EditorViewConfig {
             base_font_px,
+            line_spacing: s.line_height,
             tab_size: s.tab_size.clamp(TAB_SIZES.0, TAB_SIZES.1) as usize,
             word_wrap: s.wrap_code,
             minimap: s.minimap,
@@ -186,7 +190,7 @@ impl Applied {
             sticky_scroll: s.sticky_scroll,
             column_selection: s.column_selection,
             problems_in_lines: s.problems_in_lines,
-            diff: DiffLook {
+            diff: CompareLook {
                 unified: s.diff_unified,
                 ignore_space: s.diff_ignore_whitespace,
                 hide_unchanged: s.diff_hide_unchanged,
@@ -219,7 +223,7 @@ impl Applied {
             shows_hidden: s.show_hidden_files,
             git: GitKey::of(s),
             git_blame: s.git_blame,
-            speeds: [s.ui_animation(), s.scroll_speed, s.middle_scroll_speed].map(f32::to_bits),
+            speeds: [s.motion_speed(), s.scroll_speed, s.middle_scroll_speed].map(f32::to_bits),
             save: (s.trim_whitespace, s.final_newline),
             caret: (
                 s.cursor_style.clone(),
@@ -291,6 +295,10 @@ pub(super) struct PreferencesState {
     /// The shared registry was seeded from the command catalog (done once per run).
     keys_seeded: bool,
     applied: Option<Applied>,
+    /// The font that the interface has now, as the settings name it.
+    interface_font: Option<String>,
+    /// A file with settings of another computer that was picked and is still to be asked about.
+    pub(super) profile: Option<PathBuf>,
     clock: f32,
     /// Tabs whose indentation (`.editorconfig` / detection / settings) was already worked out.
     indented_tabs: Vec<u64>,
@@ -436,6 +444,7 @@ impl super::HexApp {
         if !self.preferences_state.started {
             return;
         }
+        self.profile_tick();
         let mut changed = self.preferences_poll_panel();
         self.preferences_state.clock += dt;
         if self.preferences_state.clock >= POLL_SECS {
@@ -460,9 +469,18 @@ impl super::HexApp {
         style_caret(editor, &s.cursor_style, glide);
     }
 
+    /// Whether nothing slides and fades with this setting. The system decides as long as somebody didn't.
+    fn has_less_motion(&self, motion: &str) -> bool {
+        match motion {
+            "reduced" => true,
+            "full" => false,
+            _ => self.preferences_state.os_accessibility.reduce_motion,
+        }
+    }
+
     /// Effective caret glide duration (`0.0` when reduced motion is enabled, else clamped setting).
     fn effective_caret_glide(&self, s: &Settings) -> f32 {
-        if s.motion == "reduced" || self.preferences_state.os_accessibility.reduce_motion {
+        if self.has_less_motion(&s.motion) {
             0.0
         } else {
             clamped_glide(s.caret_glide)
@@ -699,7 +717,7 @@ impl super::HexApp {
 
         // 3. Motion.
         if previous.as_ref().is_none_or(|p| p.motion != next.motion) {
-            let reduced = next.motion == "reduced" || self.preferences_state.os_accessibility.reduce_motion;
+            let reduced = self.has_less_motion(&next.motion);
             let mut appearance = self.ui.appearance();
             if appearance.reduce_motion != reduced {
                 appearance.reduce_motion = reduced;
@@ -762,9 +780,7 @@ impl super::HexApp {
             .is_none_or(|p| p.caret != next.caret || p.motion != next.motion)
         {
             let style = next.caret.0.clone();
-            let glide = if next.motion == "reduced"
-                || self.preferences_state.os_accessibility.reduce_motion
-            {
+            let glide = if self.has_less_motion(&next.motion) {
                 0.0
             } else {
                 f32::from_bits(next.caret.1)
@@ -926,9 +942,8 @@ impl super::HexApp {
         self.preferences_state.trust_root = root;
     }
 
-    /// Puts the terminal store on the dock and its panes (`Terminal::apply_settings`), and the
-    /// text size when `text_scale` moved off the usual 0.16 or was edited. Never starts, restarts
-    /// or closes a shell.
+    /// Puts the terminal store on the dock and its panes (`TerminalTabs::apply_settings`), and the
+    /// text size at the start and when it was edited. Never starts, restarts or closes a shell.
     pub(super) fn preferences_apply_terminal(
         &mut self,
         settings: &TerminalSettings,
@@ -937,21 +952,35 @@ impl super::HexApp {
     ) {
         const USUAL_TEXT_SCALE: f32 = 0.16;
         let zoom = TerminalSettings::clamp_text_scale(settings.text_scale) / USUAL_TEXT_SCALE;
-        let resize = scale_changed || (first && (zoom - 1.0).abs() > 1e-3);
-        let face = self.theme.terminal_font_face();
-        let px = resize.then(|| self.theme.typography().terminal_px(&face, zoom));
+        // Later on the size is only set when its setting changed, or it would undo the zoom of the keys.
+        let px = (first || scale_changed).then(|| self.theme.typography().terminal_px(zoom));
+        let face = self.preferences_terminal_face();
+        let has_agents = self.terminal_has_agents();
         self.terminal_with(|term| {
             term.apply_settings(settings);
+            term.set_offers_agent(has_agents);
+            term.set_font(face);
             if let Some(px) = px {
                 term.set_font_size(px);
             }
         });
     }
 
+    /// Whether a command that failed offers to be given to an agent.
+    pub(super) fn terminal_has_agents(&self) -> bool {
+        !self.options.no_ai && self.module_enabled(crate::modules::ModuleId::Agentic)
+    }
+
+    /// The font of the terminal, which is that of code while nobody chose another one.
+    fn preferences_terminal_face(&self) -> Font {
+        let own = self.settings.borrow().terminal.font.clone();
+        if own.is_empty() { self.theme.terminal_font_face() } else { CodeFont::from_name(&own).load() }
+    }
+
     /// Resolves the theme the settings ask for and puts it on the UI, the code font, the
     /// terminal and the welcome page. An unknown or unreadable theme keeps the current one.
     fn preferences_apply_look(&mut self) {
-        let (family, mode_name, material, aero_color, aero_intensity, font_name, density) = {
+        let (family, mode_name, material, aero_color, aero_intensity, font_name, interface_font, density) = {
             let s = self.settings.borrow();
             (
                 s.theme.clone(),
@@ -960,6 +989,7 @@ impl super::HexApp {
                 s.aero_color.clone(),
                 s.aero_intensity,
                 s.code_font.clone(),
+                s.interface_font.clone(),
                 Density::of(&s.row_density).unwrap_or_default(),
             )
         };
@@ -984,12 +1014,17 @@ impl super::HexApp {
             self.window_focused,
             self.preferences_state.os_accessibility.reduce_transparency,
         );
-        theme.set_code_font(CodeFont::from_name(&font_name).unwrap_or_default());
+        theme.set_code_font(CodeFont::from_name(&font_name));
         theme.set_density(density);
 
         self.theme = theme;
+        if self.preferences_state.interface_font.as_ref() != Some(&interface_font) {
+            // One that isn't there any more leaves the one that comes with Hex.
+            Font::set_ui(installed_font(&interface_font).map(|font| font.own).as_ref());
+            self.preferences_state.interface_font = Some(interface_font);
+        }
         // The dock host hands the theme to its pane UIs (`Widget::theme_changed`).
-        self.theme.apply_to_ui(&mut self.ui);
+        self.theme.apply_to_ui_with_fonts(&mut self.ui);
         self.engine_window_dress();
         self.chrome_sync_activity_surface();
 
@@ -1002,10 +1037,10 @@ impl super::HexApp {
 
         // Terminal: the monospace face and a palette from the new theme.
         let term_id = self.terminal_panel;
-        let face = self.theme.terminal_font_face();
+        let face = self.preferences_terminal_face();
         let ui_theme = *self.theme.ui_theme();
         self.with_bottom_ui(|ui| {
-            if let Some(term) = term_id.and_then(|id| ui.get_mut::<Terminal>(id)) {
+            if let Some(term) = term_id.and_then(|id| ui.get_mut::<TerminalTabs>(id)) {
                 term.set_font(face);
                 term.set_theme(&ui_theme);
             }
@@ -1014,10 +1049,10 @@ impl super::HexApp {
         let (vcs, debugger, face) = (self.vcs_panel, self.debug_panel, self.theme.code_font_face());
         self.with_sidebar_ui(|ui| {
             if let Some(view) = vcs.and_then(|id| ui.get_mut::<SourceControlView>(id)) {
-                view.set_code_font(face.clone());
+                view.set_code_font(&face);
             }
             if let Some(view) = debugger.and_then(|id| ui.get_mut::<DebugPanel>(id)) {
-                view.set_code_font(face);
+                view.set_code_font(&face);
             }
         });
         self.logs_take_font();
@@ -1025,6 +1060,7 @@ impl super::HexApp {
         // Menus, welcome page and palette were built with the old theme's colors.
         self.shell_on_theme_changed();
         self.previews_apply_theme();
+        self.table_apply_theme();
         self.layout_dirty = true;
         self.tabs_dirty = true;
     }
@@ -1512,5 +1548,36 @@ mod tests {
         assert!(!state.keys_seeded);
         assert!(state.applied.is_none());
         assert!(state.indented_tabs.is_empty());
+    }
+
+    /// Each of them changes what is on the screen at once and goes back again.
+    #[test]
+    fn fonts_and_the_height_of_lines_count_at_once() {
+        let mut app = crate::HexApp::new(crate::app::args::LaunchOptions::default());
+        app.preferences_apply();
+        let wide = |font: &Font| font.measure("illustrated", 20.0).x;
+        let (interface, code) = (wide(&app.ui.font), wide(&app.preferences_terminal_face()));
+        assert_eq!(app.editor.config().line_spacing, horizon_ui::editor::LINE_SPACING);
+
+        app.settings.borrow_mut().line_height = 2.0;
+        app.settings.borrow_mut().terminal.font = "cascadia_mono".to_owned();
+        app.preferences_apply();
+        assert_eq!(app.editor.config().line_spacing, 2.0);
+        assert_ne!(wide(&app.preferences_terminal_face()), code);
+        assert_eq!(wide(&app.theme.terminal_font_face()), code, "the one of code is another setting");
+
+        if cfg!(windows) {
+            app.settings.borrow_mut().interface_font = "Segoe UI".to_owned();
+            app.preferences_apply();
+            assert_ne!(wide(&app.ui.font), interface);
+            // Letters that aren't all as wide as each other lie over each other in the cells of a terminal.
+            app.settings.borrow_mut().code_font = "Segoe UI".to_owned();
+            app.preferences_apply();
+            let face = app.theme.terminal_font_face();
+            assert_eq!(face.measure("i", 20.0).x, face.measure("W", 20.0).x);
+        }
+        app.settings.borrow_mut().interface_font = "a font that nobody has".to_owned();
+        app.preferences_apply();
+        assert_eq!(wide(&app.ui.font), interface, "the one that comes with Hex");
     }
 }

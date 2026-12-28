@@ -56,6 +56,8 @@ pub(super) struct ToolsState {
     pub(super) pending_clipboard: Option<String>,
     /// The game that runs, as the debugger knows it.
     pub(super) debugged_game: Option<run::DebuggedGame>,
+    /// What begins once the program that was debugged before is gone.
+    waits: Option<run::Waits>,
     /// Most recently resolved task plan (never executed here; handed to terminal/host).
     pub(super) pending_task_plan: Option<TaskPlan>,
     /// What the language servers answered, with the guarded ways to act on it (completion list,
@@ -378,7 +380,9 @@ impl super::HexApp {
                 true
             }
             "run.without_debugging" => {
-                self.tools_run_without_debugging();
+                if !self.tools_waits_for_the_last(run::Waits::Run) {
+                    self.tools_run_without_debugging();
+                }
                 true
             }
             "run.select_target" => {
@@ -438,30 +442,7 @@ impl super::HexApp {
                 true
             }
             "tasks.run_task" => {
-                if self.tools_show_task_picker() {
-                    return true;
-                }
-                let active = self.editor.active_path().map(Path::to_path_buf);
-                let found = self.tools.refresh_tasks(active.as_deref(), None);
-                if found.is_empty() {
-                    self.tools.output.append_line(
-                        OutputChannelId::Tasks,
-                        "This folder has no tasks yet. Configure Tasks in the Run menu writes a file with them.",
-                        OutputStream::System,
-                        false,
-                    );
-                } else {
-                    for task in &found {
-                        self.tools.output.append_line(
-                            OutputChannelId::Tasks,
-                            format!("[{}] {} — {}", task.group.as_str(), task.name, task.command),
-                            OutputStream::System,
-                            false,
-                        );
-                    }
-                }
-                self.queue
-                    .push(AppAction::RevealBottomTab(BottomTab::Output));
+                self.tools_pick_task();
                 true
             }
             _ => self.tools_handle_extra_command(cmd_id),
@@ -747,6 +728,7 @@ impl super::HexApp {
     pub(super) fn tools_poll(&mut self, c: &mut SceneContext<'_>) {
         // Before a breakpoint is taken away, for a game that was started to wait for it.
         self.tools_follow_game();
+        self.tools_start_what_waits();
         // 0. The pointer, for the hover that follows it (`intelligence_poll` runs right after).
         // Out of the window it rests on nothing.
         let at = if c.input.is_pointer_away() { horizon_core::Vec2::splat(-1.0e9) } else { c.input.mouse };
@@ -885,14 +867,13 @@ impl super::HexApp {
             self.tools_show_debug_panel();
         }
 
-        // 4. The view Run and Debug, the tools in the row of the tabs, Time Travel and the task picker.
+        // 4. The view Run and Debug, the tools in the row of the tabs and Time Travel.
         self.debug_poll_panel();
         self.debug_poll_views();
-        self.tools_poll_picker();
 
         // 5. Drain ProblemsPanel actions once.
         let prob_id = self.problems_panel;
-        let mut fix_request = None;
+        let (mut asked, mut fix_request) = (Vec::new(), None);
         let host = self.workbench_host.and_then(|host| self.ui.get::<DockWorkbenchHost>(host));
         // Touching a widget lays it out again.
         let has_news = host.zip(prob_id).is_some_and(|(host, id)| {
@@ -904,7 +885,7 @@ impl super::HexApp {
         {
             let mut pane_ui = wb.dock_host.ensure_pane_ui(BOTTOM_ID);
             if let Some(panel) = prob_id.and_then(|id| pane_ui.get_mut::<ProblemsPanel>(id)) {
-                self.queue.extend(panel.drain_app_actions());
+                asked = panel.drain_app_actions();
                 fix_request = panel.take_fix_request();
                 if panel.take_forget_request() {
                     self.tools.clear_build_problems();
@@ -912,6 +893,12 @@ impl super::HexApp {
                     self.diagnostics_dirty = true;
                 }
             }
+        }
+        for mut action in asked {
+            if let AppAction::OpenFileAt { path, line, column } = &mut action {
+                *column = self.rooms_byte_at(path, *line, *column);
+            }
+            self.queue.push(action);
         }
         if let Some(item) = fix_request {
             self.guidance_fix(&item);
@@ -1087,7 +1074,8 @@ impl super::HexApp {
                         let same = |tab: &EditorTab| tab.is_of(&path) && tab.is_of(&mark.path);
                         !stale && self.editor.active_tab().is_some_and(same) && touches(first.range, mark.lsp)
                     });
-                    let go = self.rooms_way_to_definition(path, line, first.range.start.character as usize);
+                    let column = self.rooms_byte_at(&path, line, first.range.start.character as usize);
+                    let go = self.rooms_way_to_definition(path, line, column);
                     if on_it && matches!(go, AppAction::OpenFileAt { .. }) && self.tools_find_references() {
                         return;
                     }

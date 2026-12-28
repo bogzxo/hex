@@ -49,7 +49,7 @@ fn add(menu: &mut MenuEntries<Pick>, name: &str, pick: Pick, keys: &str, why_not
     let entry = menu.add(name, pick);
     keys.clone_into(&mut entry.shortcut);
     if let Some(why) = why_not {
-        entry.turn_off(why);
+        entry.off_because(why);
     }
 }
 

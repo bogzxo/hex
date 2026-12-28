@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use crate::bridge::{AppAction, DiagnosticItem, Severity};
-use crate::terminal::TerminalEvent;
+use horizon_ui::terminal_tabs::TerminalEvent;
 
 /// Convert a [`TerminalEvent`] into host [`AppAction`]s and optional terminal diagnostics.
 pub fn route_terminal_event(
@@ -64,7 +64,7 @@ mod tests {
     fn a_terminal_problem_keeps_its_line_and_column() {
         let mut problems = Vec::new();
         let mut dirty = false;
-        let problem = crate::terminal::TerminalProblem {
+        let problem = horizon_ui::terminal_tabs::TerminalProblem {
             path: "src/main.rs".into(),
             line: 3,
             column: 17,
