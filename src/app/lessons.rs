@@ -6,7 +6,7 @@
 //! It is declared from `app/dawn_extras.rs`, which also draws the lesson card.
 
 /// The script of the Super Solstice sample that holds the number to change.
-pub const LESSON_SCRIPT: &str = "scripts/MarioController.hor";
+pub const LESSON_SCRIPT: &str = "scripts/HeroController.hor";
 /// The exported field the lesson asks the learner to raise.
 pub const LESSON_FIELD: &str = "jump_velocity";
 /// The sample's `@range` ends here; a value already near it may be changed either way.
@@ -45,7 +45,7 @@ impl LessonStep {
     #[must_use]
     pub const fn hint(self) -> &'static str {
         match self {
-            Self::OpenScript => "Open scripts/MarioController.hor from the Explorer.",
+            Self::OpenScript => "Open scripts/HeroController.hor from the Explorer.",
             Self::ChangeJump => "Change 420 to a bigger number such as 560.",
             Self::Save => "Press Ctrl+S. A running game picks the change up by itself.",
             Self::Play => "Press F5 in the Engine workspace, then press Space to jump.",

@@ -38,7 +38,7 @@ pub const BUNDLED_SAMPLES: [SampleProject; 3] = [
         command_id: "sample.open_super_solstice",
         default_name: "super_solstice",
         default_namespace: "SuperSolstice",
-        entry_scene: "scenes/World1_1.scene.hor",
+        entry_scene: "scenes/Level1.scene.hor",
     },
     SampleProject {
         slug: "rad_horizon_racer",

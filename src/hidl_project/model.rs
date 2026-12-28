@@ -126,7 +126,7 @@ impl ProjectTemplate {
             Self::Scene2d | Self::Scene3d => "scenes/Main.scene.hor",
             Self::CliScript => "src/main.hor",
             Self::Library => "src/lib.hor",
-            Self::SampleSuperSolstice => "scenes/World1_1.scene.hor",
+            Self::SampleSuperSolstice => "scenes/Level1.scene.hor",
             Self::SampleRadHorizonRacer => "scenes/CoastHighway.scene.hor",
             Self::SampleSolsticeDungeon => "scenes/Dungeon1.scene.hor",
         }

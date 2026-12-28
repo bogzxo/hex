@@ -113,7 +113,7 @@
           "group": "games",
           "starts": "F5 plays it, Engine shows the scene",
           "hidl": "super_solstice",
-          "opens": "scenes/World1_1.scene.hor",
+          "opens": "scenes/Level1.scene.hor",
           "options": ["namespace"],
           "shows": "solstice",
           "proven": ""
