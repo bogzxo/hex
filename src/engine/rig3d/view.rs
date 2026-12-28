@@ -2,10 +2,10 @@
 
 use glam::{Affine3A, Vec2, Vec3};
 use horizon::motion::Role;
-use horizon_core::Rect;
-use horizon_ui::Paint;
+use horizon::scene_view::CameraSight;
+use horizon_ui::overlay::{Form, Shape, Shapes};
+use horizon_ui::{Paint, Theme};
 
-use super::super::camera3d::Eye;
 use super::panel::sign;
 use super::{Part, RigEditor, Stage, bones, colliders, title};
 
@@ -15,25 +15,31 @@ impl RigEditor {
         self.rig.as_ref().map_or(vec![], |rig| bones::lines(rig, hips))
     }
 
-    /// The bones or colliders under a point of the viewport, the one that a click means first. `world` is where the model stands.
-    fn under(&self, point: Vec2, size: Vec2, eye: &Eye, world: &Affine3A) -> Vec<u32> {
+    /// The bones or the colliders in the world, each with its joint. `world` is where the model stands.
+    fn forms(&self, world: &Affine3A) -> Vec<(u32, Form)> {
         match (self.stage, &self.edit) {
             (_, None) => vec![],
-            (Stage::BoneMapping, Some(_)) => bones::under(&self.lines(), world, eye, size, point),
-            (Stage::Ragdoll, Some(edit)) => colliders::under(edit.shapes(), world, eye, size, point),
+            (Stage::BoneMapping, Some(_)) => self.lines().iter().map(|line| (line.joint, line.form(world))).collect(),
+            (Stage::Ragdoll, Some(edit)) => edit.shapes().iter().map(|shape| (shape.joint, colliders::form(shape, world))).collect(),
         }
     }
 
-    /// A click in the viewport, which is `size` large. The same spot again means what lies behind.
-    pub fn click_at(&mut self, point: Vec2, size: Vec2, eye: &Eye, world: &Affine3A) {
-        let found = self.under(point, size, eye, world);
+    /// The joints under a point of the window, the one that a click means first.
+    pub(super) fn under(&self, point: Vec2, sight: &CameraSight, world: &Affine3A) -> Vec<u32> {
+        let shapes: Shapes = self.forms(world).into_iter().map(|(joint, form)| Shape::new(form).of(joint)).collect();
+        shapes.under(sight, point)
+    }
+
+    /// A click in the viewport. The same spot again means what lies behind.
+    pub fn click_at(&mut self, point: Vec2, sight: &CameraSight, world: &Affine3A) {
+        let found = self.under(point, sight, world);
         let joint = self.clicks.choose(point, found);
         self.click(joint);
     }
 
-    /// The tooltip for a point of the viewport.
-    pub fn hint_at(&self, point: Vec2, size: Vec2, eye: &Eye, world: &Affine3A) -> Option<String> {
-        let joint = *self.under(point, size, eye, world).first()?;
+    /// What is said beside a point of the window.
+    pub fn hint_at(&self, point: Vec2, sight: &CameraSight, world: &Affine3A) -> Option<String> {
+        let joint = *self.under(point, sight, world).first()?;
         Some(match self.edit.as_ref()?.mapping().role_of(joint as usize) {
             Some(role) => format!("{}, mapped to {}", self.name_of(joint), title(role)),
             None => self.name_of(joint).to_owned(),
@@ -53,38 +59,41 @@ impl RigEditor {
         })
     }
 
-    /// Draws the bones or the colliders over the model. `pointer` is where the mouse is, if it is over the viewport.
-    pub fn paint_view(&self, ctx: &mut Paint<'_>, view: Rect, eye: &Eye, world: &Affine3A, pointer: Option<Vec2>) {
+    /// How the bone or the collider of a joint is drawn. `strong` is one that is selected or under the pointer, and its line.
+    fn drawn(&self, joint: u32, form: Form, theme: &Theme, strong: Option<horizon_core::Color>) -> Shape {
+        let shape = Shape::new(form);
+        if self.stage == Stage::Ragdoll {
+            let ink = strong.unwrap_or(theme.accent);
+            return if strong.is_some() { shape.filled(ink.with_alpha(0.25)).lined(2.0, ink) } else { shape.filled(ink.with_alpha(0.1)).lined(1.0, ink) };
+        }
+        let mapped = self.edit.as_ref().filter(|edit| !edit.anatomy().four_legs).map(|edit| edit.mapping());
+        let role = mapped.and_then(|mapping| Some((mapping, mapping.role_of(joint as usize)?)));
+        let fill = role.map_or(theme.quiet().with_alpha(0.35), |(mapping, role)| sign(mapping.state(role), theme).0.with_alpha(0.8));
+        let shape = shape.filled(fill);
+        strong.map_or(shape.clone(), |ink| shape.lined(1.5, ink))
+    }
+
+    /// Draws the bones or the colliders over the model, those that are selected or under the pointer last. `pointer` is where
+    /// the mouse is, if it is over the viewport.
+    pub fn paint_view(&self, ctx: &mut Paint<'_>, sight: &CameraSight, world: &Affine3A, pointer: Option<Vec2>) {
         let (Some(edit), Some(rig)) = (&self.edit, &self.rig) else { return };
         let theme = *ctx.theme;
-        let hot = pointer.filter(|_| !self.is_sliding()).and_then(|at| self.under(at - view.min(), view.size(), eye, world).first().copied());
+        let hot = pointer.filter(|_| !self.is_sliding()).and_then(|at| self.under(at, sight, world).first().copied());
         let chosen = self.joint().filter(|_| self.part.is_some());
-        match self.stage {
-            Stage::BoneMapping => {
-                let mapping = edit.mapping();
-                let generic = edit.anatomy().four_legs;
-                bones::paint(ctx.canvas, &self.lines(), world, eye, view, |joint| {
-                    let role = mapping.role_of(joint as usize).filter(|_| !generic);
-                    let fill = role.map_or(theme.quiet().with_alpha(0.35), |role| sign(mapping.state(role), &theme).0.with_alpha(0.8));
-                    let edge = if chosen == Some(joint) { Some(theme.text) } else { (hot == Some(joint)).then_some(theme.accent) };
-                    bones::Look { fill, edge }
-                });
-            }
-            Stage::Ragdoll => {
-                let selected = edit.shapes().iter().find(|shape| Some(shape.joint) == chosen);
-                for shape in edit.shapes().iter().filter(|shape| Some(shape.joint) != chosen) {
-                    let look = if hot == Some(shape.joint) { (0.25, 2.0) } else { (0.1, 1.0) };
-                    let look = colliders::Look { ink: theme.accent, fill: look.0, width: look.1 };
-                    colliders::paint(ctx.canvas, shape, world, eye, view, look);
-                }
-                if let Some(shape) = selected {
-                    let look = colliders::Look { ink: theme.text, fill: 0.25, width: 2.0 };
-                    colliders::paint(ctx.canvas, shape, world, eye, view, look);
-                    let joint = rig.joints_of(&rig.rest())[shape.joint as usize].translation.into();
-                    colliders::paint_limit(ctx.canvas, shape, joint, world, eye, view, theme.warning());
-                }
-            }
+        let strong = |joint: u32| match joint {
+            joint if chosen == Some(joint) => Some(theme.text),
+            joint if hot == Some(joint) => Some(theme.accent),
+            _ => None,
+        };
+        let mut forms = self.forms(world);
+        forms.sort_by_key(|(joint, _)| (chosen == Some(*joint), hot == Some(*joint)));
+        let mut shapes: Shapes = forms.into_iter().map(|(joint, form)| self.drawn(joint, form, &theme, strong(joint))).collect();
+        let limited = edit.shapes().iter().filter(|_| self.stage == Stage::Ragdoll).find(|shape| Some(shape.joint) == chosen);
+        if let Some(shape) = limited {
+            let joint = rig.joints_of(&rig.rest())[shape.joint as usize].translation.into();
+            colliders::limit_shapes(shape, joint, world, theme.warning()).for_each(|line| shapes.push(line));
         }
+        shapes.paint(ctx.canvas, sight);
     }
 
     /// Whether the next click in the viewport maps a bone to what is selected.

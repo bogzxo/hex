@@ -17,6 +17,7 @@ use horizon::render3d::nanite::mesh3d::rig::Rig;
 use horizon::rig3d::{ColliderEdit, LimitEdit, RigEdit, RigFile, file_of, skeleton_hash};
 use horizon_core::Rect;
 use horizon_input::{Key, Modifiers};
+use horizon_ui::overlay::Clicks;
 
 use super::clips::{rig_of_text, rig_text, write_beside};
 
@@ -142,7 +143,7 @@ pub(super) struct RigEditor {
     /// The next click in the viewport maps a bone to what is selected. Whoever selects a bone by clicking it there only wants to
     /// look at it.
     takes_click: bool,
-    clicks: bones::Clicks,
+    clicks: Clicks,
     /// Whatever is done to one side is done to the other one too.
     mirror: bool,
     /// The slider that is held, and its track.

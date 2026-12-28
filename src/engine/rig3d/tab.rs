@@ -9,23 +9,23 @@ use glam::{Affine3A, Vec2, Vec3};
 use horizon::Frame;
 use horizon::assets3d::AssetPath;
 use horizon::components3d::{Anatomy, Animator3D, Collider3D, DirectionalLight3D, Environment3D, Mesh3D, PrototypeBlock3D, Quality3D, Ragdoll3D, RagdollState3D};
-use horizon::graphics::{Card, GpuLayer};
+use horizon::graphics::Card;
 use horizon::scene::{EntityId, Spatial, Transform3D, World};
+use horizon::scene_view::{CLICK, LOADING, SWAYING, SceneView, SecondaryView, Steering, ViewCamera, wake};
 use horizon_core::Rect;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
+use horizon_ui::overlay::note_beside;
 use horizon_ui::{Action, EventCtx, Paint};
 
-use super::super::camera3d::Eye;
+use horizon::scene_view::ViewCamera;
 use super::super::file_editor::FileEditor;
 use super::super::library3d::Library3D;
 use super::super::scene_tree::ROW;
-use super::super::stage3d::{CLICK, Inset, LOADING, SWAYING, Stage3D, wake};
-use super::super::{EngineWorkspaceView, label};
+use super::super::EngineWorkspaceView;
 use super::panel::layout;
-use super::preview::{self, Preview};
+use super::preview::Preview;
 use super::{Press, RigEditor, Spot, Stage};
 
-const LAYER: GpuLayer = GpuLayer(2);
 /// Where the one that walks is. So far away it is smaller than a pixel in the viewport, and still stands exactly.
 const ASIDE: Vec3 = Vec3::new(2000.0, 0.0, 0.0);
 /// How high a ragdoll falls from, against the height of the model, and how fast it goes to the front, in metres a second.
@@ -41,7 +41,7 @@ pub(in super::super) struct RigTab {
     asset: AssetPath,
     pub(super) library: Rc<Library3D>,
     pub(super) editor: RigEditor,
-    pub(super) stage: Stage3D,
+    pub(super) stage: SceneView,
     pub(super) world: World,
     figure: EntityId,
     walker: Option<EntityId>,
@@ -76,10 +76,10 @@ impl RigTab {
         let figure = world.spawn("Model");
         world.set_spatial(figure, Spatial::D3(Transform3D::default()));
         world.add(figure, Mesh3D { asset: asset.clone(), ..Mesh3D::default() });
-        library.models.borrow_mut().need(LAYER, vec![model.clone()]);
-        let mut stage = Stage3D::new(&library.meshes, LAYER);
+        let mut stage = SceneView::new(&library.meshes).with_steering(Steering::EDIT);
+        library.models.borrow_mut().need(stage.layer(), vec![model.clone()]);
         // It goes to where the front of the model is seen, which only the bones say.
-        stage.eye = Eye::towards(Vec3::new(1.5, 1.6, 3.0), Vec3::Y);
+        stage.camera = ViewCamera::towards(Vec3::new(1.5, 1.6, 3.0), Vec3::Y);
         Ok(Self {
             path: path.to_owned(),
             editor: RigEditor::new(&library.root, &model),
@@ -107,11 +107,11 @@ impl RigTab {
     }
 
     /// An eye that sees the front of a box of the model's size from half aside.
-    fn from_the_front(&self, (low, high): (Vec3, Vec3), size: Vec2) -> Eye {
+    fn from_the_front(&self, (low, high): (Vec3, Vec3), size: Vec2) -> ViewCamera {
         let front = self.front();
         let middle = (low + high) * 0.5;
         let way = front + front.cross(Vec3::Y) * -0.5 + Vec3::Y * 0.15;
-        let mut eye = Eye::towards(middle + way * (high - low).length(), middle);
+        let mut eye = ViewCamera::towards(middle + way * (high - low).length(), middle);
         eye.frame(low, high, size);
         eye.arrive();
         eye.speed = ((high - low).length() * 0.25).clamp(0.05, 20.0);
@@ -122,7 +122,7 @@ impl RigTab {
     fn set_up(&mut self, room: (Vec3, Vec3), size: Vec2) {
         let (low, high) = room;
         self.room = Some(room);
-        self.stage.eye = self.from_the_front(room, size);
+        self.stage.camera = self.from_the_front(room, size);
         self.stage.extractor.cut();
         let wide = (high - low).max_element() * 3.0;
         let thick = wide * 0.01;
@@ -194,13 +194,13 @@ impl RigTab {
         }
     }
 
-    fn inset(&self, view: Rect) -> Option<Inset> {
+    fn inset(&self, view: Rect) -> Option<SecondaryView> {
         let (low, high) = self.room.filter(|_| self.walker.is_some())?;
         let area = self.preview.area(view)?;
         // Arms and legs swing out of the box that the model has at rest.
         let more = (high - low) * 0.08;
         let eye = self.from_the_front((low - more + ASIDE, high + more + ASIDE), area.size());
-        Some(Inset { layer: preview::LAYER, area, camera: eye.camera(), quality: Quality3D::Performance })
+        Some(SecondaryView { layer: self.preview.layer.get(), area, camera: eye.render_camera(), quality: Quality3D::Performance })
     }
 
     /// Glides to what is selected, or to all of the model.
@@ -208,7 +208,7 @@ impl RigTab {
         if let Some((low, high)) = self.editor.bounds(&self.place()).or(self.room) {
             // Of a finger there is still some of the hand to be seen.
             let more = Vec3::splat((high - low).max_element() * 0.5);
-            self.stage.eye.frame(low - more, high + more, size);
+            self.stage.camera.frame(low - more, high + more, size);
         }
     }
 
@@ -258,8 +258,8 @@ impl RigTab {
                 } else if let Some(at) = self.pressed.take() {
                     ctx.release();
                     if p.phase == Phase::Up && self.falls.is_none() {
-                        let place = self.place();
-                        self.editor.click_at(at - view.min(), view.size(), &self.stage.eye, &place);
+                        let (place, sight) = (self.place(), self.stage.sight(view));
+                        self.editor.click_at(at, &sight, &place);
                     }
                 } else {
                     return false;
@@ -315,21 +315,11 @@ impl RigTab {
         true
     }
 
-    /// The name of the bone under the pointer, beside it.
-    fn paint_name(&self, ctx: &mut Paint<'_>, view: Rect, at: Vec2) {
-        let Some(name) = self.editor.hint_at(at - view.min(), view.size(), &self.stage.eye, &self.place()) else { return };
-        let size = ctx.font.measure(&name, 13.0) + Vec2::new(14.0, 10.0);
-        let corner = (at + Vec2::new(14.0, 16.0)).min(view.max() - size).max(view.min());
-        let theme = *ctx.theme;
-        ctx.canvas.rounded_rect(Rect::new(corner.x, corner.y, size.x, size.y), 4.0, theme.filled());
-        label(ctx.canvas, ctx.font, &name, corner.x + 7.0, corner.y + 5.0, theme.text);
-    }
 }
 
 impl Drop for RigTab {
     fn drop(&mut self) {
-        // Another one on the same layer has said what it needs by then, or says it again in its next tick.
-        self.library.models.borrow_mut().need(LAYER, vec![]);
+        self.library.models.borrow_mut().need(self.stage.layer(), vec![]);
     }
 }
 
@@ -403,7 +393,7 @@ impl FileEditor for RigTab {
             let mut models = self.library.models.borrow_mut();
             let is_ready = models.mesh(&self.model).is_some();
             if !is_ready {
-                models.need(LAYER, vec![self.model.clone()]);
+                models.need(self.stage.layer(), vec![self.model.clone()]);
             }
             (is_ready, models.rig(&self.model))
         };
@@ -434,10 +424,7 @@ impl FileEditor for RigTab {
             ctx.request_smooth();
         }
         self.walk();
-        if self.stage.step(dt) {
-            ctx.redraw();
-            ctx.request_smooth();
-        }
+        self.stage.advance(ctx, dt);
         vec![]
     }
 
@@ -456,22 +443,23 @@ impl FileEditor for RigTab {
             return ctx.consume();
         }
         let about = self.editor.bounds(&self.place()).or(self.room).map(|(low, high)| (low + high) * 0.5);
-        self.stage.camera_event(ctx, event, layout(area).view, |_| about);
+        self.stage.event_in(ctx, event, layout(area).view, |_| about);
     }
 
     fn paint(&mut self, ctx: &mut Paint<'_>, area: Rect) {
         let view = layout(area).view;
-        self.stage.paint(ctx, view);
+        self.stage.paint_in(ctx, view);
+        let sight = self.stage.sight(view);
         let in_corner = |at: &Vec2| self.preview.area(view).is_some_and(|area| area.contains(*at));
         // The bones and colliders are where the model stands, not where it lies.
         let is_up = self.room.is_some() && self.falls.is_none();
         let pointer = self.pointer.filter(|at| is_up && view.contains(*at) && !in_corner(at) && !self.stage.is_held());
         if is_up {
-            self.editor.paint_view(ctx, view, &self.stage.eye, &self.place(), pointer);
+            self.editor.paint_view(ctx, &sight, &self.place(), pointer);
         }
         self.preview.paint(ctx, view);
-        if let Some(at) = pointer {
-            self.paint_name(ctx, view, at);
+        if let Some((at, name)) = pointer.and_then(|at| Some((at, self.editor.hint_at(at, &sight, &self.place())?))) {
+            note_beside(ctx.canvas, ctx.font, ctx.theme, at, &name, view);
         }
         self.spots.clear();
         self.editor.paint(ctx, area, &mut self.spots);

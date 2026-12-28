@@ -7,7 +7,6 @@ mod assets_dock;
 pub(crate) mod bar;
 mod beside;
 mod biomes3d;
-mod camera3d;
 mod clips;
 mod color_popover;
 mod conditions;
@@ -27,7 +26,6 @@ pub(crate) mod incoming;
 mod inspector;
 mod library3d;
 pub(crate) use library3d::Shelf;
-mod loading3d;
 pub(crate) mod listing;
 mod marker_checks;
 mod marker_kinds;
@@ -60,7 +58,6 @@ mod selection;
 mod side3d;
 pub(crate) mod side_preview;
 mod snap3d;
-mod stage3d;
 pub(crate) mod states;
 mod tags;
 pub(crate) mod thumbs;
@@ -1420,11 +1417,11 @@ impl EngineWorkspaceView {
         let mut place = vec![self.viewport.pan.x, self.viewport.pan.y, self.viewport.zoom];
         if self.is_3d() {
             let held = self.view3d.borrow();
-            let eye = &held.as_ref()?.stage.eye;
+            let eye = &held.as_ref()?.stage.camera;
             if eye.is_moving() {
                 return None;
             }
-            place.extend([eye.at.x, eye.at.y, eye.at.z, eye.turn.x, eye.turn.y]);
+            place.extend([eye.position.x, eye.position.y, eye.position.z, eye.angles.x, eye.angles.y]);
         }
         place.iter().for_each(|number| number.to_bits().hash(&mut seen));
         Some(StillScene { seen: seen.finish(), area: self.view_area.get(), is_clear: self.selected.is_none() })
@@ -4289,7 +4286,7 @@ mod script_saved_tests {
     /// It said `null`, which tells nobody what the game does with it.
     #[test]
     fn a_number_that_is_left_open_takes_one_and_can_be_open_again() {
-        let mut shown = Shown::new("scene 3d\nentity Eye {\n    position: (0, 2, 8),\n    Camera3D camera {},\n}\n");
+        let mut shown = Shown::new("scene 3d\nentity ViewCamera {\n    position: (0, 2, 8),\n    Camera3D camera {},\n}\n");
         let hint = |shown: &Shown| {
             let hits = shown.view().hits.borrow();
             let of_it = |region: &&Region| matches!(&region.hit, Hit::Property(property) if &*property.key == "focal_length");

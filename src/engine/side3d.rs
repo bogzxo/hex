@@ -4,31 +4,23 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use glam::Vec2;
 use horizon::components3d::{AssetPath, EnvironmentPresets3D};
-use horizon::graphics::{Card, GpuLayer};
-use horizon::render3d::{PickAnswer, PickTicket};
+use horizon::graphics::Card;
+use horizon::scene_view::{SceneView, Steering};
 use horizon_core::Rect;
-use horizon_input::{Event, InputEvent, MouseButton, Phase};
+use horizon_input::Event;
 use horizon_ui::{EventCtx, Paint};
 
 use super::document::{Document, field_value, unquote};
 use super::library3d::Library3D;
 use super::presets3d::Presets;
-use super::stage3d::{CLICK, CameraInput, Stage3D};
 use super::world3d::DocumentWorld3D;
-
-/// The other viewports have 1 to 3.
-const LAYER: GpuLayer = GpuLayer(4);
 
 pub(super) struct Side3D {
     library: Rc<Library3D>,
     path: PathBuf,
     scene: DocumentWorld3D,
-    stage: Stage3D,
-    /// Where the left button went down. It turns the scene, and one that stays where it is chooses.
-    pressed: Option<Vec2>,
-    pick: Option<PickTicket>,
+    stage: SceneView,
     /// What has a line round it, and in which text that is.
     marked: Option<(Option<usize>, u64)>,
 }
@@ -48,10 +40,8 @@ impl Side3D {
         Self {
             path: path.to_owned(),
             scene: DocumentWorld3D::new(&library.root),
-            stage: Stage3D::new(&library.meshes, LAYER),
+            stage: SceneView::new(&library.meshes).with_steering(Steering::EXPLORE),
             library,
-            pressed: None,
-            pick: None,
             marked: None,
         }
     }
@@ -98,7 +88,7 @@ impl Side3D {
     }
 
     pub fn paint(&self, ctx: &mut Paint<'_>, area: Rect) {
-        self.stage.paint(ctx, area);
+        self.stage.paint_in(ctx, area);
     }
 
     /// Why the text can't be shown as it is now, although it can be read.
@@ -108,50 +98,18 @@ impl Side3D {
 
     /// Goes on with a movement of the camera, and returns the entity that a click has found, `Some(None)` beside all of them.
     pub fn tick(&mut self, ctx: &mut EventCtx, dt: f32) -> Option<Option<usize>> {
-        if self.stage.step(dt) {
-            ctx.redraw();
-            ctx.request_smooth();
-        }
-        let answer = self.stage.extractor.picked(self.pick?);
-        let found = match answer {
-            // It comes a few frames after the question.
-            PickAnswer::Pending => {
-                ctx.redraw();
-                return None;
-            }
-            PickAnswer::Nothing => None,
-            PickAnswer::Hit(hit) => self.stage.extractor.entity_at(&hit).and_then(|id| self.scene.index_of(id)),
-        };
-        self.pick = None;
-        Some(found)
+        self.stage.advance(ctx, dt);
+        let found = self.stage.take_click()?;
+        Some(found.and_then(|id| self.scene.index_of(id)))
     }
 
     pub const fn is_held(&self) -> bool {
         self.stage.is_held()
     }
 
+    /// In the Engine workspace the left button chooses and drags. Here it turns the scene, and one that stays where it is chooses.
     pub fn event(&mut self, ctx: &mut EventCtx, event: &Event, area: Rect) {
-        let mut event = event.clone();
-        if let InputEvent::Pointer(pointer) = &event.event {
-            match pointer.phase {
-                // In the Engine workspace the left button chooses and drags, and Alt with it turns the scene. Here nothing is dragged.
-                Phase::Down if pointer.button == MouseButton::Left && area.contains(pointer.position) => {
-                    self.pressed = Some(pointer.position);
-                    event.modifiers.alt = true;
-                }
-                Phase::Move if self.pressed.is_some_and(|from| from.distance(pointer.position) >= CLICK) => self.pressed = None,
-                Phase::Up => {
-                    if let Some(at) = self.pressed.take() {
-                        self.pick = Some(self.stage.pick(at, area));
-                    }
-                }
-                Phase::Cancel => self.pressed = None,
-                _ => {}
-            }
-        }
-        if !matches!(self.stage.camera_event(ctx, &event, area, |_| None), CameraInput::Nothing) {
-            ctx.redraw();
-        }
+        self.stage.event_in(ctx, event, area, |_| None);
     }
 }
 

@@ -9,7 +9,7 @@ use horizon_graphics::Canvas;
 use horizon_ui::Theme;
 
 use super::EngineWorkspaceView;
-use super::camera3d::Eye;
+use horizon::scene_view::ViewCamera;
 use super::document::{self, Document};
 use super::gizmos::Tool;
 use super::gizmos3d::{meets, snapped};
@@ -185,14 +185,14 @@ impl Path {
         Some(cuts[cuts.partition_point(|cut| cut.gone < wanted).min(cuts.len() - 1)].at)
     }
 
-    pub fn pick(&self, eye: &Eye, size: Vec2, point: Vec2) -> Option<Held> {
+    pub fn pick(&self, eye: &ViewCamera, size: Vec2, point: Vec2) -> Option<Held> {
         let handles = self.handles(&self.line()?);
         let near = |(held, at): (Held, Vec3)| (eye.on_screen(at, size)?.distance(point) < NEAR).then_some(held);
         handles.into_iter().rev().find_map(near)
     }
 
     /// The path after a handle was pulled, and what there is to say of it.
-    fn pulled(&self, held: Held, how: How, eye: &Eye, size: Vec2) -> Option<(Self, String)> {
+    fn pulled(&self, held: Held, how: How, eye: &ViewCamera, size: Vec2) -> Option<(Self, String)> {
         let handles = self.handles(&self.line()?);
         let from = handles.iter().find(|(other, _)| *other == held)?.1;
         let mut after = self.clone();
@@ -229,7 +229,7 @@ impl Path {
             let to = how.ground.map(|ground| ground + Vec3::Y * ABOVE_GROUND).or_else(|| meets(how.ray, from, Vec3::Y))?;
             Vec3::new(snapped(to.x, how.grid), to.y, snapped(to.z, how.grid))
         };
-        if to.distance(eye.at) > FAR || self.place.matrix3.determinant().abs() < 1.0e-9 {
+        if to.distance(eye.position) > FAR || self.place.matrix3.determinant().abs() < 1.0e-9 {
             return None;
         }
         let own = (self.place.inverse().transform_point3(to) * 100.0).round() / 100.0;
@@ -281,7 +281,7 @@ impl Path {
     }
 
     /// Its sides or its middle, where it goes, and the handles.
-    pub fn paint(&self, canvas: &mut Canvas, theme: &Theme, eye: &Eye, area: Rect, hot: Option<Held>) {
+    pub fn paint(&self, canvas: &mut Canvas, theme: &Theme, eye: &ViewCamera, area: Rect, hot: Option<Held>) {
         let Some(line) = self.line() else { return };
         let cuts = line.cuts();
         let seen = |at: Vec3| eye.on_screen(at, area.size()).map(|at| area.min() + at);
@@ -341,7 +341,7 @@ impl EngineWorkspaceView {
     pub(super) fn grab_path(&mut self, point: Vec2, area: Rect) -> bool {
         let Some((index, path)) = self.chosen_path() else { return false };
         let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return false };
-        let Some(held) = path.pick(&view.stage.eye, area.size(), point - area.min()) else { return false };
+        let Some(held) = path.pick(&view.stage.camera, area.size(), point - area.min()) else { return false };
         let (before, revision) = (document.source.clone(), document.revision());
         view.bend = Some(Bend { index, held, from: path, before, revision, says: String::new() });
         true
@@ -356,11 +356,11 @@ impl EngineWorkspaceView {
             view.bend = None;
             return true;
         }
-        let ray = view.stage.eye.ray(point - area.min(), area.size());
+        let ray = view.stage.camera.ray(point - area.min(), area.size());
         let physics = view.scene.world.resources.get::<Physics3D>();
         let ground = physics.and_then(|physics| physics.raycast(ray.0, ray.1, FAR, Filter::default())).map(|hit| hit.point);
         let how = How { ray, ground, grid: view.grid.filter(|_| !free), other };
-        let Some((path, says)) = bend.from.pulled(bend.held, how, &view.stage.eye, area.size()) else { return true };
+        let Some((path, says)) = bend.from.pulled(bend.held, how, &view.stage.camera, area.size()) else { return true };
         // From the text it began with, so that a point that was gone for a moment is there again.
         document.cancel_edit(bend.before.clone());
         let result = path.write(&bend.from, document, bend.index);
@@ -393,7 +393,7 @@ mod tests {
 
     /// Pulls a handle from where it is to a place of the world.
     fn pull(document: &mut Document, held: Held, to: Vec3, other: bool, grid: Option<f32>) -> String {
-        let eye = Eye::towards(Vec3::new(10.0, 30.0, 25.0), Vec3::new(10.0, 0.0, 0.0));
+        let eye = ViewCamera::towards(Vec3::new(10.0, 30.0, 25.0), Vec3::new(10.0, 0.0, 0.0));
         let path = Path::of(document, 0).expect("a path that can be read");
         let at = path.handles(&path.line().unwrap()).into_iter().find(|(own, _)| *own == held).expect("the handle").1;
         let on = eye.on_screen(at, SIZE).expect("in sight");
@@ -480,6 +480,6 @@ mod tests {
         let usual = Path::of(&document(""), 0).unwrap();
         assert_eq!((usual.path.points.len(), usual.handles(&usual.line().unwrap()).len()), (2, 7));
         let still = Path::of(&document("        points: [(1, 0, 0)],\n"), 0).unwrap();
-        assert!(still.line().is_none() && still.pick(&Eye::default(), SIZE, SIZE * 0.5).is_none());
+        assert!(still.line().is_none() && still.pick(&ViewCamera::default(), SIZE, SIZE * 0.5).is_none());
     }
 }

@@ -168,7 +168,7 @@ impl Viewport3D {
     /// Where something new is put: on what is in the middle of the viewport, or on the grid there, or else before the
     /// camera. Before a wall and below a ceiling it is the floor.
     pub(super) fn free_place(&self, without: &HashSet<EntityId>) -> Spot {
-        let (eye, ahead) = (self.stage.eye.at, self.stage.eye.ahead());
+        let (eye, ahead) = (self.stage.camera.position, self.stage.camera.ahead());
         match self.touched((eye, ahead), without) {
             Some((place, normal, _)) if normal.y.abs() < LEVEL || ahead.y > 0.0 => {
                 self.put_down(place - ahead * (place.distance(eye) * 0.5).min(0.5), FAR, without)
@@ -190,7 +190,7 @@ impl Viewport3D {
 impl Viewport3D {
     /// What belongs to the row of blocks that the next one goes on with. It ends when the camera moves.
     pub(super) fn row(&mut self, document: &Document) -> HashSet<EntityId> {
-        let seen_from = (self.stage.eye.at, self.stage.eye.ahead());
+        let seen_from = (self.stage.camera.position, self.stage.camera.ahead());
         if self.row.seen_from != seen_from {
             self.row = Row { seen_from, names: vec![] };
         }
@@ -264,7 +264,7 @@ mod tests {
     use horizon::terrain::{Area, Heights};
 
     use super::super::super::blockout;
-    use super::super::super::camera3d::Eye;
+    use horizon::scene_view::ViewCamera;
     use super::super::{BLOCK, Landing, Viewport3D};
     use super::*;
 
@@ -282,7 +282,7 @@ mod tests {
     }
 
     fn look(view: &mut EngineWorkspaceView, from: Vec3, to: Vec3) {
-        view.view3d.get_mut().as_mut().unwrap().stage.eye = Eye::towards(from, to);
+        view.view3d.get_mut().as_mut().unwrap().stage.camera = ViewCamera::towards(from, to);
     }
 
     /// The lowest and the highest place of the blocks of what is chosen.

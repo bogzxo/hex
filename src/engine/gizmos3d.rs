@@ -5,7 +5,7 @@ use glam::{Affine3A, Quat, Vec2, Vec3, Vec4};
 use horizon_graphics::Canvas;
 use horizon_ui::Theme;
 
-use super::camera3d::Eye;
+use horizon::scene_view::ViewCamera;
 use super::document::Place3;
 use super::gizmos::Tool;
 use super::snap3d::Neighbours;
@@ -124,7 +124,7 @@ pub(super) fn unit(axis: usize) -> Vec3 {
     Vec3::AXES[axis]
 }
 
-fn shapes(tool: Tool, eye: &Eye, size: Vec2, stand: &Stand) -> Vec<Shape> {
+fn shapes(tool: Tool, eye: &ViewCamera, size: Vec2, stand: &Stand) -> Vec<Shape> {
     let mut shapes = Vec::new();
     let Some(origin) = eye.on_screen(stand.at, size) else { return shapes };
     let metre = eye.metres_per_pixel(stand.at, size);
@@ -223,7 +223,7 @@ fn inside(points: &[Vec2], at: Vec2) -> bool {
 }
 
 /// The handle under a point of the pane. Areas come before lines, which start at the same place.
-pub(super) fn pick(tool: Tool, eye: &Eye, size: Vec2, stand: &Stand, point: Vec2) -> Option<Grip> {
+pub(super) fn pick(tool: Tool, eye: &ViewCamera, size: Vec2, stand: &Stand, point: Vec2) -> Option<Grip> {
     let shapes = shapes(tool, eye, size, stand);
     let area = |shape: &&Shape| {
         let middle = shape.points.iter().sum::<Vec2>() / shape.points.len() as f32;
@@ -241,7 +241,7 @@ pub(super) fn pick(tool: Tool, eye: &Eye, size: Vec2, stand: &Stand, point: Vec2
     near.filter(|(away, _)| *away < NEAR).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, grip)| grip)
 }
 
-pub(super) fn paint(canvas: &mut Canvas, theme: &Theme, tool: Tool, eye: &Eye, view: horizon_core::Rect, stand: &Stand, hot: Option<Grip>) {
+pub(super) fn paint(canvas: &mut Canvas, theme: &Theme, tool: Tool, eye: &ViewCamera, view: horizon_core::Rect, stand: &Stand, hot: Option<Grip>) {
     let ink = |axis: usize| [theme.danger, theme.success, theme.info()][axis];
     if let (Tool::Rect, Some((world, half))) = (tool, stand.block) {
         paint_box(canvas, theme, eye, view, (world, half));
@@ -288,7 +288,7 @@ pub(super) fn paint(canvas: &mut Canvas, theme: &Theme, tool: Tool, eye: &Eye, v
 }
 
 /// The edges of a box that are ahead of the eye, in the picture. The box is a place and half of its size.
-pub(super) fn edges(eye: &Eye, size: Vec2, (world, half): (Affine3A, Vec3)) -> Vec<(Vec2, Vec2)> {
+pub(super) fn edges(eye: &ViewCamera, size: Vec2, (world, half): (Affine3A, Vec3)) -> Vec<(Vec2, Vec2)> {
     let corner = |i: usize| {
         let sign = |bit: usize| if i >> bit & 1 == 1 { 1.0 } else { -1.0 };
         eye.on_screen(world.transform_point3(Vec3::new(sign(0), sign(1), sign(2)) * half), size)
@@ -297,14 +297,14 @@ pub(super) fn edges(eye: &Eye, size: Vec2, (world, half): (Affine3A, Vec3)) -> V
     pairs.filter_map(|(a, b)| Some((corner(a)?, corner(b)?))).collect()
 }
 
-pub(super) fn paint_box(canvas: &mut Canvas, theme: &Theme, eye: &Eye, view: horizon_core::Rect, block: (Affine3A, Vec3)) {
+pub(super) fn paint_box(canvas: &mut Canvas, theme: &Theme, eye: &ViewCamera, view: horizon_core::Rect, block: (Affine3A, Vec3)) {
     for (a, b) in edges(eye, view.size(), block) {
         canvas.line(view.min() + a, view.min() + b, 1.0, theme.accent);
     }
 }
 
 /// Where something that is held over the picture would stand: a ring on the surface, and which way is up for it.
-pub(super) fn paint_spot(canvas: &mut Canvas, theme: &Theme, eye: &Eye, view: horizon_core::Rect, at: Vec3, turn: Quat) {
+pub(super) fn paint_spot(canvas: &mut Canvas, theme: &Theme, eye: &ViewCamera, view: horizon_core::Rect, at: Vec3, turn: Quat) {
     let size = view.size();
     let reach = eye.metres_per_pixel(at, size) * 26.0;
     let seen = |place: Vec3| eye.on_screen(place, size).map(|place| view.min() + place);
@@ -354,7 +354,7 @@ pub(super) struct Pulled {
 }
 
 /// How many metres an arrow is long that stands at a place.
-pub(super) fn arrow(eye: &Eye, size: Vec2, at: Vec3) -> f32 {
+pub(super) fn arrow(eye: &ViewCamera, size: Vec2, at: Vec3) -> f32 {
     ARROW * eye.metres_per_pixel(at, size)
 }
 
@@ -577,11 +577,11 @@ mod tests {
 
     const SIZE: Vec2 = Vec2::new(1280.0, 720.0);
 
-    fn eye() -> Eye {
-        Eye::towards(Vec3::new(6.0, 5.0, 8.0), Vec3::ZERO)
+    fn eye() -> ViewCamera {
+        ViewCamera::towards(Vec3::new(6.0, 5.0, 8.0), Vec3::ZERO)
     }
 
-    fn pull(grip: Grip, place: Place3, size: Vec3, from: Vec3) -> (Eye, Pull) {
+    fn pull(grip: Grip, place: Place3, size: Vec3, from: Vec3) -> (ViewCamera, Pull) {
         let eye = eye();
         let own = place.turn();
         let block = Some((place.matrix(), size * 0.5));
@@ -591,7 +591,7 @@ mod tests {
         (eye, Pull { grip, stand, ray, view, arrow, place, parent: Affine3A::IDENTITY, size })
     }
 
-    fn drag(eye: &Eye, pull: &Pull, to: Vec3, grid: Option<f32>, both: bool) -> Pulled {
+    fn drag(eye: &ViewCamera, pull: &Pull, to: Vec3, grid: Option<f32>, both: bool) -> Pulled {
         pull.to(eye.ray(eye.on_screen(to, SIZE).unwrap(), SIZE), grid, None, both).unwrap()
     }
 
@@ -712,8 +712,8 @@ mod tests {
         let at = Vec3::new(1.5, 0.0, -0.5);
         let place = Place3 { position: at, ..Place3::default() };
         for (from, flat) in [Vec3::new(6.0, 5.0, 8.0), Vec3::new(0.0, 9.0, 0.2)].into_iter().flat_map(|from| [(from, false), (from, true)]) {
-            let mut eye = Eye::towards(from, Vec3::ZERO);
-            eye.flat = flat;
+            let mut eye = ViewCamera::towards(from, Vec3::ZERO);
+            eye.is_orthographic = flat;
             let middle = eye.on_screen(at, SIZE).unwrap();
             let pull = Pull { ray: eye.ray(middle, SIZE), view: eye.rotation(), arrow: arrow(&eye, SIZE, at), ..pull(Grip::ScaleAll, place, Vec3::ONE, at).1 };
             for (by, factor) in [(Vec2::X, 2.0), (-Vec2::Y, 2.0), (-Vec2::X, 0.5), (Vec2::Y, 0.5), (Vec2::new(1.0, 1.0), 1.0)] {

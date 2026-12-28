@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 
 use horizon::assets3d::CookService;
 use horizon::core::threading::WorkScheduler;
+use horizon::graphics::OwnLayer;
 use horizon::scene::World;
+use horizon::scene_view::{SceneView, Steering};
 use horizon::scene3d::Meshes3D;
 
 use super::models::Models;
@@ -17,8 +19,11 @@ pub(super) struct Library3D {
     /// The folder of the project, which its files come from.
     pub root: PathBuf,
     cooks: Arc<Mutex<CookService>>,
-    /// What a [`Stage3D`](super::stage3d::Stage3D) draws its meshes from.
+    /// What a [`SceneView`](horizon::scene_view::SceneView) draws its meshes from.
     pub meshes: Meshes3D,
+    /// The layer of the scene in the viewport. All scenes of the project are drawn on this one, so that the one before is seen
+    /// until the next is there.
+    pub scene: OwnLayer,
     pub models: RefCell<Models>,
 }
 
@@ -50,9 +55,15 @@ impl Library3D {
         Rc::new(Self {
             root: root.to_owned(),
             meshes: Meshes3D::shared(cooks.clone()),
+            scene: OwnLayer::new(),
             models: RefCell::new(Models::new(cooks.clone(), root)),
             cooks,
         })
+    }
+
+    /// The viewport of a scene that somebody edits.
+    pub fn viewport(&self) -> SceneView {
+        SceneView::on_layer(&self.meshes, self.scene.clone()).with_steering(Steering::EDIT)
     }
 
     /// Gives a world what it needs from the models that are cooked: shapes for its colliders, bones and clips for its
