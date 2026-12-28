@@ -46,7 +46,19 @@ echo "Gatekeeper says: $(spctl --assess --verbose "$there/HexRS.app" 2>&1 | tr '
 
 person() { env -i HOME="$home" USER="$USER" TMPDIR="$W" LANG=en_US.UTF-8 PATH="$path" HORIZON_AUDIO=off HEX_NO_SINGLE_INSTANCE=1 "$@"; }
 is_version() { [ "$(person hidl --version)" = "hidl $version" ]; }
-has_skill() { local folder; folder=$(person hidl skill) && [ -f "$folder/hidl/SKILL.md" ]; }
+# The app has both skills and HIDL alone has its own, whole, and the command prints each.
+has_skill() {
+  local folder name names="hidl horizon-games"
+  [ "$where" = app ] || names=hidl
+  folder=$(person hidl skill) || return 1
+  [ "$(ls "$folder" | tr '\n' ' ')" = "$names " ] || { ls "$folder"; return 1; }
+  for name in $names; do
+    if [ "$(person hidl skill "$name")" != "$(cat "$folder/$name/SKILL.md")" ] || [ "$(ls "$folder/$name/references" | wc -l)" -le 10 ]; then
+      echo "the skill $name isn't whole"
+      return 1
+    fi
+  done
+}
 in_project() { (cd "$W/$where/Shelf" && person "$@"); }
 
 try_hidl() {
@@ -90,6 +102,8 @@ ok "from a browser: hidl starts without the mark" is_version
 
 # Hex itself. Each start draws its window into a file and ends by itself.
 path="$app/Resources/bin:/usr/bin:/bin"
+refused="Graphics device error|Shader translation error|Validation Error|Internal error in ShaderStages|ERROR (wgpu|naga)"
+refused="$refused|rejected this frame|Can't render this frame|failed to create|panicked at"
 # With `every` set there is a screenshot after every so many seconds until then, name_000.png and so on.
 show() {
   local name=$1 after=$2 when=$2 last=$shots/$1.png
@@ -108,6 +122,8 @@ show() {
   done
   wait "$hex_id" || { echo "Hex ended with $?"; tail -20 "$shots/$name.txt"; return 1; }
   [ -s "$last" ] || { echo "no screenshot"; tail -20 "$shots/$name.txt"; return 1; }
+  # Hex goes on without what the graphics device refuses, so only the log tells.
+  if grep -aE "$refused" "$shots/$name.txt" > "$W/refused.txt"; then cut -c1-300 "$W/refused.txt" | tail -20; return 1; fi
 }
 mkdir -p "$W/projects"
 cp -R "$hex/samples/super_solstice" "$W/projects/platformer"
