@@ -179,7 +179,7 @@ impl super::HexApp {
         }
         self.bottom_visible = true;
         self.bottom_tab = page_tab;
-        self.dock.show_bottom_tab(page_tab);
+        self.dock.focus_tool_panel(crate::dock::BOTTOM_ID);
         self.dock.set_bottom_maximized(true);
         changed |= self.dock.set_reference_size(target.width, target.height);
         // Route `DockWorkbenchHost` into fullscreen pane mode on `BOTTOM_ID` so the Dusk terminal
@@ -302,6 +302,7 @@ impl super::HexApp {
             return;
         }
         self.ensure_bottom_mounted();
+        self.tools_hide_values();
         // What the workspace before has left to do is done first, or the file that Engine shows would bring Code to the front again.
         for action in self.queue.drain().collect::<Vec<_>>() {
             self.dispatch(action);
@@ -371,7 +372,8 @@ impl super::HexApp {
         if saved.bottom_visible {
             self.bottom_tab = saved.bottom_tab;
             self.bottom_visible = true;
-            self.dock.show_bottom_tab(saved.bottom_tab);
+            self.dock.focus_tool_panel(crate::dock::BOTTOM_ID);
+            self.bottom_mark_tab(saved.bottom_tab);
         } else {
             self.bottom_visible = false;
             self.dock.hide_bottom_panel();
@@ -380,7 +382,7 @@ impl super::HexApp {
         if saved.sidebar_visible && !has_side {
             self.sidebar_view = saved.sidebar_view;
             self.sidebar_visible = true;
-            self.dock.show_sidebar_view(saved.sidebar_view, false);
+            self.dock.show_sidebar_view(saved.sidebar_view);
             self.sync_sidebar_visibility();
         }
         self.dusk_hide_dawn_chrome(false);
@@ -459,7 +461,7 @@ impl super::HexApp {
         match page {
             DuskPage::Terminal => self.terminal_show(),
             DuskPage::Output => {
-                self.dock.show_bottom_tab(BottomTab::Output);
+                self.dock.focus_tool_panel(crate::dock::BOTTOM_ID);
                 self.bottom_tab = BottomTab::Output;
                 self.bottom_visible = true;
                 self.sync_bottom_visibility();
@@ -617,6 +619,7 @@ mod tests {
     use crate::app::shortcut_tests::{app, with_a_file};
     use crate::app::typing_tests::Window;
     use crate::bridge::{AppAction, BottomTab, SidebarView};
+    use crate::dusk_mode::DawnLayout;
 
     #[test]
     fn the_status_bar_says_which_terminal_is_in_front() {
@@ -716,6 +719,22 @@ mod tests {
             }
             go_there(&mut window);
         }
+        // What Code had open before doesn't come back over what was asked for.
+        for (asked, has_come) in [
+            (AppAction::ShowBottomTab(BottomTab::Problems), (SidebarView::Explorer, BottomTab::Problems)),
+            (AppAction::ShowSidebarView(SidebarView::SourceControl), (SidebarView::SourceControl, BottomTab::Output)),
+        ] {
+            let before = DawnLayout { sidebar_visible: true, bottom_visible: true, bottom_tab: BottomTab::Output, ..DawnLayout::default() };
+            app(&mut window).dusk_mode_state.saved = Some(before);
+            app(&mut window).queue.push(asked.clone());
+            for _ in 0..3 {
+                window.frame();
+            }
+            let hex = app(&mut window);
+            assert!(!hex.dusk_active() && hex.sidebar_visible && hex.bottom_visible, "{asked:?}");
+            assert_eq!((hex.sidebar_view, hex.bottom_tab), has_come, "{asked:?}");
+            go_there(&mut window);
+        }
         // What the workspace can show itself stays in it, and so does what comes by itself.
         for (asked, page) in [
             (AppAction::ShowBottomTab(BottomTab::Output), BottomTab::Output),
@@ -733,6 +752,18 @@ mod tests {
             assert!(hex.dusk_active() && !hex.sidebar_visible, "{asked:?}");
             assert_eq!((hex.bottom_visible, hex.bottom_tab), (true, page), "{asked:?}");
         }
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// It once put the panel in its place again in every frame, which had the next one do the same.
+    #[test]
+    fn the_workspace_of_the_terminal_comes_to_rest() {
+        let (mut window, folder) = in_the_terminal("dusk-rests");
+        for _ in 0..3 {
+            window.frame();
+        }
+        assert!(!app(&mut window).layout_dirty && app(&mut window).queue.is_empty());
         drop(window);
         let _ = std::fs::remove_dir_all(folder);
     }

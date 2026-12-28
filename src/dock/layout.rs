@@ -98,17 +98,6 @@ impl HexSide {
             Self::Agents => "Agents",
         }
     }
-
-    /// Maps into the shared [`SidebarView`] enum when there is a direct counterpart.
-    #[must_use]
-    pub const fn to_sidebar_view(self) -> Option<SidebarView> {
-        match self {
-            Self::Explorer => Some(SidebarView::Explorer),
-            Self::Search => Some(SidebarView::Search),
-            Self::SourceControl => Some(SidebarView::SourceControl),
-            Self::Outline | Self::Design | Self::Debug | Self::Tests | Self::Agents => None,
-        }
-    }
 }
 
 impl From<SidebarView> for HexSide {

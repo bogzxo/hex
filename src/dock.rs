@@ -6,7 +6,6 @@
 mod layout;
 
 use std::cell::Cell;
-use std::collections::VecDeque;
 
 use horizon_core::Vec2;
 use horizon_docking::{DockLayoutState, DockPane, DockSide};
@@ -14,7 +13,7 @@ use horizon_ui::dock_widget::{DockChromeStyle, DockHost, DockPaneView};
 use horizon_ui::{Action, Ui, WidgetId};
 use serde::{Deserialize, Serialize};
 
-use crate::bridge::{AppAction, BottomTab, SidebarView};
+use crate::bridge::SidebarView;
 
 // The name the rest of Hex has for it. It becomes `Workbench` everywhere once the branches that are open now are in.
 pub use horizon_ui::workbench::{ActionOrigin, RoutedAction, SecondRow, TabDone, Workbench as DockWorkbenchHost};
@@ -54,7 +53,6 @@ pub struct Dock {
     ref_height: f32,
     /// The bottom panel holds the whole column for now (never saved).
     bottom_maximized: bool,
-    pending_actions: VecDeque<AppAction>,
 }
 
 impl Default for Dock {
@@ -75,7 +73,6 @@ impl Dock {
             ref_width: DEFAULT_REF_WIDTH,
             ref_height: DEFAULT_REF_HEIGHT,
             bottom_maximized: false,
-            pending_actions: VecDeque::new(),
         }
     }
 
@@ -136,16 +133,10 @@ impl Dock {
         self.set_tool_panel_visible(SIDEBAR_ID, false);
     }
 
-    /// Shows a view in the side bar. With `toggle_if_same` the side bar goes away when it shows that view already.
-    pub fn show_sidebar_view(&mut self, view: SidebarView, toggle_if_same: bool) {
-        let side = HexSide::from(view);
-        if toggle_if_same && self.snapshot.sidebar_visible && self.snapshot.active_side == side {
-            self.hide_sidebar();
-            return;
-        }
-        self.snapshot.active_side = side;
+    /// Opens the side bar for a view.
+    pub fn show_sidebar_view(&mut self, view: SidebarView) {
+        self.snapshot.active_side = HexSide::from(view);
         self.show_sidebar();
-        self.pending_actions.extend(side.to_sidebar_view().map(AppAction::RevealSidebarView));
     }
 
     #[must_use]
@@ -180,11 +171,6 @@ impl Dock {
         let next = !self.snapshot.bottom_visible;
         self.set_tool_panel_visible(BOTTOM_ID, next);
         next
-    }
-
-    pub fn show_bottom_tab(&mut self, tab: BottomTab) {
-        self.pending_actions.push_back(AppAction::RevealBottomTab(tab));
-        self.focus_tool_panel(BOTTOM_ID);
     }
 
     #[must_use]
@@ -474,11 +460,6 @@ impl Dock {
         if changed {
             self.sync_host(host);
         }
-    }
-
-    /// Takes what the app should do about the changes since the last call.
-    pub fn drain_app_actions(&mut self) -> Vec<AppAction> {
-        self.pending_actions.drain(..).collect()
     }
 }
 

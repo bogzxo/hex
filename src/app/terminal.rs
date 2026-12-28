@@ -46,7 +46,6 @@ use glam::Vec2;
 use horizon::prelude::*;
 use horizon::ui::commands::Choice;
 use horizon::ui::controls::Toolbar;
-use horizon::ui::lists::TabStripView;
 use horizon::ui::look::space;
 use horizon::ui::palette::{CommandPalette, PaletteRow};
 use horizon::ui::terminal_tabs::{TerminalEvent, TerminalTabId, TerminalTabs, same_path};
@@ -416,16 +415,7 @@ impl super::HexApp {
         self.bottom_tab = BottomTab::Terminal;
         self.bottom_visible = true;
         self.dock.set_tool_panel_visible(BOTTOM_ID, true);
-        let tabs = self.bottom_tabs;
-        self.with_bottom_ui(|pane_ui| {
-            if let Some(strip) = tabs.and_then(|id| pane_ui.get_mut::<TabStripView>(id))
-                && let Some(pos) = BottomTab::ALL
-                    .iter()
-                    .position(|t| *t == BottomTab::Terminal)
-            {
-                strip.strip.set_active(pos);
-            }
-        });
+        self.bottom_mark_tab(BottomTab::Terminal);
         self.sync_bottom_visibility();
         self.terminal_take_keyboard();
         self.layout_dirty = true;

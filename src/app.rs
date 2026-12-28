@@ -657,16 +657,21 @@ impl HexApp {
         self.bottom_tab = tab;
         self.bottom_visible = true;
         self.dock.set_tool_panel_visible(BOTTOM_ID, true);
-        let btabs = self.bottom_tabs;
-        self.with_bottom_ui(|pane_ui| {
-            if let Some(tabs) = btabs.and_then(|id| pane_ui.get_mut::<TabStripView>(id)) {
-                if let Some(pos) = BottomTab::ALL.iter().position(|t| *t == tab) {
-                    tabs.strip.set_active(pos);
-                }
-            }
-        });
+        self.bottom_mark_tab(tab);
         self.sync_bottom_visibility();
         self.layout_dirty = true;
+    }
+
+    /// The tab at the head of the bottom panel that is lit.
+    fn bottom_mark_tab(&mut self, tab: BottomTab) {
+        let tabs = self.bottom_tabs;
+        self.with_bottom_ui(|pane_ui| {
+            if let Some(tabs) = tabs.and_then(|id| pane_ui.get_mut::<TabStripView>(id))
+                && let Some(at) = BottomTab::ALL.iter().position(|each| *each == tab)
+            {
+                tabs.strip.set_active(at);
+            }
+        });
     }
 
     /// The tool pane that has the keyboard, `None` when the text or a window has it.
@@ -3610,8 +3615,6 @@ impl HexApp {
                     self.layout_dirty = true;
                 }
             }
-            let actions = self.dock.drain_app_actions();
-            self.queue.extend(actions);
         }
 
         // 1. Explorer actions, open requests and file-system events (unsaved-buffer guard,
