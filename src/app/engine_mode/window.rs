@@ -391,7 +391,7 @@ fn stays_with_the_engine(action: &AppAction) -> bool {
         | AppAction::Quit => true,
         AppAction::RunCommand(id) => {
             let id = canonical_command_id(id);
-            let starts = ["engine.", "debug.", "run.", "theme.", "appearance.", "view.interface", "view.command_palette", "script_runs."];
+            let starts = ["engine.", "debug.", "run.", "theme.", "appearance.", "view.interface", "view.command_palette"];
             starts.iter().any(|start| id.starts_with(start)) || matches!(id, "view.full_screen" | "dawn.next_problem")
         }
         _ => false,
@@ -750,9 +750,6 @@ impl HexApp {
 
     /// The dialogs of the workspace go with it, with all that was chosen and written in them.
     fn engine_carry_dialogs(&mut self, out: &mut Out, back: bool) {
-        if back {
-            self.script_runs_window_is_gone();
-        }
         let (from, to) = if back { (&mut out.ui, &mut self.ui) } else { (&mut self.ui, &mut out.ui) };
         let Some(old) = self.engine_state.publish.take() else { return };
         let is_open = from.get::<FloatingWindow>(old.frame).is_some_and(FloatingWindow::is_open);
@@ -886,10 +883,10 @@ impl HexApp {
         let Some(out) = &mut self.engine_state.out else { return };
         c.update_ui(&mut out.ui, dt);
         let emitted: Vec<_> = out.ui.drain_actions().collect();
-        self.engine_color_tick();
         for (widget, action) in emitted {
             self.engine_window_action(c, widget, &action);
         }
+        self.engine_color_tick();
         if let Some(out) = &mut self.engine_state.out
             && !out.dialogs.is_empty()
         {
@@ -952,10 +949,10 @@ impl HexApp {
                 self.queue.push(AppAction::ShowBottomTab(BottomTab::Problems));
             }
         } else if widget == out.view {
-                || self.engine_color_action(widget, action)
             self.engine_workspace_action(action);
         } else {
             let _ = self.engine_publish_action(widget, action)
+                || self.engine_color_action(widget, action)
                 || self.ask_answered(widget, action)
                 || self.nav_handle_ui_action(widget, action);
         }

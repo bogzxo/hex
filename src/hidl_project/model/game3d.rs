@@ -226,13 +226,9 @@ func test_the_last_coin_opens_the_gate(): bool {
 ";
 
 fn project_source(name: &str, namespace: &str, typing: TypingMode) -> String {
-    let typing = match typing {
-        TypingMode::Loose => "loose",
-        TypingMode::Gradual => "checked",
-        TypingMode::Strict => "strict",
-    };
+    let typing = typing.as_str();
     format!(
-        "// HIDL v1 Project Manifest (managed by Hex)\nproject {{\n    name: \"{name}\",\n    namespace: {namespace},\n    version: 0.1.0,\n    typing: {typing},\n{GAME_FIELDS}}}\n"
+        "project {{\n    name: \"{name}\",\n    namespace: {namespace},\n    version: 0.1.0,\n    typing: {typing},\n{GAME_FIELDS}}}\n"
     )
 }
 

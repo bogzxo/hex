@@ -24,6 +24,11 @@ fn drawing(pixels: u32) -> Image {
     drawings.entry(pixels).or_insert_with(read).clone()
 }
 
+/// The mark for a place that is so many pixels of the display wide.
+pub fn image(pixels: f32) -> Image {
+    drawing(pixels.round().max(1.0) as u32)
+}
+
 /// Paints the mark into the middle of `area`, on whole pixels, so that its lines are sharp.
 pub fn paint(canvas: &mut Canvas, area: Rect, opacity: f32) {
     let scale = canvas.pixel_scale();

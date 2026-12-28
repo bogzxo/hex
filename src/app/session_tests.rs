@@ -626,7 +626,7 @@ fn a_script_is_told_when_its_prefab_is_right_again() {
         &["hidl"],
         |folder| {
             use crate::hidl_project::{ProjectTemplate, TypingMode, scaffold_project};
-            let made = scaffold_project(ProjectTemplate::Scene3d, &folder.join("yard"), "yard", "Yard", TypingMode::Gradual, "");
+            let made = scaffold_project(ProjectTemplate::Scene3d, &folder.join("yard"), "yard", "Yard", TypingMode::Checked);
             let (project, _) = made.expect("a project");
             let prefab = project.join("prefabs/coin.prefab.hor");
             let right = std::fs::read_to_string(&prefab).expect("the prefab");

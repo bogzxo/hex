@@ -311,7 +311,7 @@ pub fn make(one: &ProjectType, tool: Option<&Tool>, order: &Order, is_stopped: &
         if let Some(hidl) = &one.hidl {
             let template = template_of(hidl).ok_or_else(|| format!("There is no template {hidl}."))?;
             let namespace = if order.namespace.trim().is_empty() { names.pascal() } else { order.namespace.trim().to_owned() };
-            scaffold_project(template, &order.folder, name, &namespace, order.typing, "Aero Dark")?;
+            scaffold_project(template, &order.folder, name, &namespace, order.typing)?;
             return Ok(());
         }
         for (path, text) in templates(one) {

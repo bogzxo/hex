@@ -235,6 +235,32 @@ fn a_snippet_is_picked_from_a_list() {
     let _ = fs::remove_dir_all(folder);
 }
 
+/// Hex asks what the tasks are for only where the folder doesn't say it, or says more than one.
+#[test]
+fn the_kind_of_a_folder_is_asked_only_if_it_is_unsure() {
+    let (mut window, folder) = with_a_file("configure-tasks");
+    let root = folder.join("project");
+    run(&mut window, "tasks.configure_tasks");
+    let rows = app(&mut window).dawn_picker_rows();
+    assert_eq!((rows.len(), rows[0].as_str()), (8, "Cargo (Rust)"));
+    app(&mut window).dawn_close_picker(true);
+    assert!(!root.join(".hex/tasks.hor").exists());
+
+    fs::write(root.join("go.mod"), "module lamp\n").expect("a project");
+    fs::write(root.join("package.json"), "{ \"name\": \"lamp\" }\n").expect("another one");
+    run(&mut window, "tasks.configure_tasks");
+    let rows = app(&mut window).dawn_picker_rows();
+    assert_eq!((rows[0].as_str(), rows[3].as_str(), rows.len()), ("In This Folder", "Others", 10));
+    assert!(rows[1..3].contains(&"Go".to_owned()) && rows[1..3].contains(&"TypeScript / Node.js".to_owned()), "{rows:?}");
+    window.types("dub");
+    press(&mut window, KeyStroke::new(Key::Enter, false, false, false));
+    window.frame();
+    let text = fs::read_to_string(root.join(".hex/tasks.hor")).expect("the file");
+    assert!(text.contains("command: \"dub build\""), "{text}");
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
 #[test]
 fn a_task_is_picked_from_the_list_of_everything() {
     let (mut window, folder) = with_a_file("pick-task");
@@ -499,6 +525,7 @@ fn the_shortcuts_taken_from_vs_code_belong_to_one_command_each() {
         ("edit.unfold_regions", "Ctrl+K Ctrl+9"),
         ("edit.fold_comments", "Ctrl+K Ctrl+/"),
         ("edit.fold_selection", "Ctrl+K Ctrl+,"),
+        ("view.show_tip", "Ctrl+K Ctrl+I"),
     ] {
         let chord = parse_chord(keys);
         assert!(chord.is_some(), "{keys}");
@@ -509,33 +536,6 @@ fn the_shortcuts_taken_from_vs_code_belong_to_one_command_each() {
     let _ = fs::remove_dir_all(folder);
 }
 
-#[test]
-fn the_panes_of_a_split_are_reached_with_the_keys_of_vs_code() {
-    let (mut window, folder) = with_a_file("pane-keys");
-    let left = |window: &mut Window| app(window).editor.active_pane_is_left();
-    let text = window.text();
-    run(&mut window, "editor.split");
-    // The new pane has the keyboard.
-    assert!(app(&mut window).editor.is_split() && !left(&mut window));
-    for (keys, to_left) in [("Ctrl+K Ctrl+Left", true), ("Ctrl+K Ctrl+Left", true), ("Ctrl+K Ctrl+Right", false)] {
-        chord(&mut window, keys);
-        assert_eq!(left(&mut window), to_left, "{keys}");
-        assert!(app(&mut window).shell_command_context().editor_focused, "{keys}");
-    }
-    assert_eq!(window.text(), text, "the keys write nothing");
-    // The same with another file beside it.
-    run(&mut window, "editor.split");
-        ("view.show_tip", "Ctrl+K Ctrl+I"),
-    let other = folder.join("project").join("other.rs");
-    fs::write(&other, "fn other() {}\n").expect("a file");
-    app(&mut window).open_file_at(other, None, None);
-    window.frame();
-    app(&mut window).documents_open_to_side(0);
-    window.frame();
-    let shown = |window: &mut Window| app(window).editor.active_path().map(|path| path.file_name().unwrap().to_owned());
-    chord(&mut window, "Ctrl+K Ctrl+Left");
-    let on_the_left = shown(&mut window);
-    chord(&mut window, "Ctrl+K Ctrl+Right");
 /// Without a pointer on an icon nothing said what it is.
 #[test]
 fn the_tooltip_of_what_has_the_keyboard_is_shown_with_the_keys() {
@@ -560,6 +560,32 @@ fn the_tooltip_of_what_has_the_keyboard_is_shown_with_the_keys() {
     let _ = fs::remove_dir_all(folder);
 }
 
+#[test]
+fn the_panes_of_a_split_are_reached_with_the_keys_of_vs_code() {
+    let (mut window, folder) = with_a_file("pane-keys");
+    let left = |window: &mut Window| app(window).editor.active_pane_is_left();
+    let text = window.text();
+    run(&mut window, "editor.split");
+    // The new pane has the keyboard.
+    assert!(app(&mut window).editor.is_split() && !left(&mut window));
+    for (keys, to_left) in [("Ctrl+K Ctrl+Left", true), ("Ctrl+K Ctrl+Left", true), ("Ctrl+K Ctrl+Right", false)] {
+        chord(&mut window, keys);
+        assert_eq!(left(&mut window), to_left, "{keys}");
+        assert!(app(&mut window).shell_command_context().editor_focused, "{keys}");
+    }
+    assert_eq!(window.text(), text, "the keys write nothing");
+    // The same with another file beside it.
+    run(&mut window, "editor.split");
+    let other = folder.join("project").join("other.rs");
+    fs::write(&other, "fn other() {}\n").expect("a file");
+    app(&mut window).open_file_at(other, None, None);
+    window.frame();
+    app(&mut window).documents_open_to_side(0);
+    window.frame();
+    let shown = |window: &mut Window| app(window).editor.active_path().map(|path| path.file_name().unwrap().to_owned());
+    chord(&mut window, "Ctrl+K Ctrl+Left");
+    let on_the_left = shown(&mut window);
+    chord(&mut window, "Ctrl+K Ctrl+Right");
     assert!(on_the_left.is_some() && shown(&mut window) != on_the_left);
     drop(window);
     let _ = fs::remove_dir_all(folder);

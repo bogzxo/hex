@@ -14,7 +14,7 @@ use horizon_ui::LineHeat;
 use serde_json::{Value, json};
 
 use super::states::{GameState, parse_states};
-use crate::script_runs::Measured;
+use crate::hidl_project::values::Measured;
 
 /// One off-thread `thread func` or `par map` task span reported by the runtime profiler.
 #[derive(Clone, Debug, PartialEq)]

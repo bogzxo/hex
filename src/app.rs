@@ -35,10 +35,9 @@ mod farewell;
 mod file_views;
 mod formatting;
 mod guidance;
-mod hidl_build;
+pub(crate) mod help;
 mod hover_card;
-pub(crate) mod hidl_project;
-mod script_runs;
+mod project_page;
 mod intelligence;
 mod lightness;
 mod live_edit;
@@ -284,10 +283,9 @@ pub struct HexApp {
     dusk_mode_state: dusk_mode::DuskModeState,
     engine_state: engine_mode::EngineState,
     agentic_state: agentic::AgenticState,
-    hidl_build_state: hidl_build::HidlBuildState,
-    hidl_project_state: hidl_project::HidlProjectState,
+    help_state: help::HelpState,
     new_project_state: new_project::NewProjectState,
-    script_runs: script_runs::ScriptRunsState,
+    project_page: project_page::ProjectPageState,
     ai_edit_state: ai_edit::AiEditState,
     conflicts: conflicts::Conflicts,
     multibuffer_state: multibuffer::MultibufferState,
@@ -397,6 +395,9 @@ fn all_commands(tools: &Tools, is_on: impl Fn(crate::modules::ModuleId) -> bool)
     if is_on(ModuleId::Engine) {
         all.extend(HexApp::engine_commands());
     }
+    if is_on(ModuleId::Engine) || is_on(ModuleId::Hidl) {
+        all.push(HexApp::publish_command());
+    }
     all.extend(HexApp::vscode_import_commands());
     all.extend(HexApp::snippets_commands());
     all.extend(tools::stop_menu::stop_commands());
@@ -411,9 +412,8 @@ fn all_commands(tools: &Tools, is_on: impl Fn(crate::modules::ModuleId) -> bool)
         all.extend(agentic::agentic_commands());
     }
     if is_on(ModuleId::Hidl) {
-        all.extend(hidl_build::hidl_build_commands());
-        all.extend(HexApp::hidl_project_commands());
-        all.extend(HexApp::script_runs_commands());
+        all.extend(HexApp::help_commands());
+        all.extend(HexApp::project_page_commands());
     }
     if is_on(ModuleId::LocalAi) {
         all.extend(ai_edit::ai_edit_commands());
@@ -498,10 +498,9 @@ impl HexApp {
             dusk_mode_state: dusk_mode::DuskModeState::default(),
             engine_state: engine_mode::EngineState::default(),
             agentic_state: Default::default(),
-            hidl_build_state: Default::default(),
-            hidl_project_state: Default::default(),
+            help_state: Default::default(),
             new_project_state: Default::default(),
-            script_runs: Default::default(),
+            project_page: Default::default(),
             ai_edit_state: Default::default(),
             conflicts: Default::default(),
             multibuffer_state: Default::default(),
@@ -2745,7 +2744,7 @@ impl HexApp {
         if self.subwindows_run_command(cmd) {
             return true;
         }
-        if self.new_project_run_command(cmd) || self.extensions_own_run_command(cmd) || self.hidl_project_run_command(cmd) || self.hidl_build_handle_command(cmd) || self.script_runs_command(cmd) {
+        if self.help_run_command(cmd) || self.new_project_run_command(cmd) || self.extensions_own_run_command(cmd) || self.project_page_command(cmd) {
             return true;
         }
         if cmd == "explorer.quicklook" {
@@ -3342,9 +3341,7 @@ impl HexApp {
             if self.intelligence_handle_ui_action(widget, &action) || self.stop_handle_ui_action(widget, &action) {
                 continue;
             }
-            if self.tools_handle_setup_f5_ui_action(widget, &action)
-                || self.ai_edit_handle_ui_action(widget, &action)
-            {
+            if self.ai_edit_handle_ui_action(widget, &action) {
                 continue;
             }
 
@@ -3685,12 +3682,12 @@ impl HexApp {
         {
             let _slow = SlowRender::scope("the actions of Hex", "do");
             self.drain_ui_actions(c);
-        if self.engine_state.out.is_none() {
-            self.engine_color_tick();
-        }
         }
         self.shell_leave_closed_menu();
         self.live_edit_frame(c.input);
+        if self.engine_state.out.is_none() {
+            self.engine_color_tick();
+        }
         if c.input.scroll.y != 0.0 || c.input.gestures().magnify() != 0.0 {
             self.preferences_take_wheel_zoom();
         }
@@ -3712,9 +3709,8 @@ impl HexApp {
         timed("the window of the Engine", "follow", || self.windows_update());
         if after_first_frame && self.module_enabled(crate::modules::ModuleId::Hidl) {
             let _slow = SlowRender::scope("the HIDL project", "follow");
-            self.hidl_project_tick();
-            self.hidl_build_poll();
-            self.script_runs_tick();
+            self.engine_publish_tick();
+            self.project_page_tick();
         }
         timed("a new project", "follow", || self.new_project_tick());
         timed("a question", "follow", || self.ask_tick());
@@ -3732,7 +3728,6 @@ impl HexApp {
         for text in self
             .extensions_take_clipboard()
             .into_iter()
-            .chain(self.hidl_build_take_clipboard())
             .chain(self.previews_take_clipboard())
             .chain(self.designer_take_clipboard())
         {
@@ -3879,6 +3874,7 @@ impl HexApp {
         timed("the groups of tabs", "follow", || self.documents_tick(c.input));
         drop(slow);
         timed("the first steps", "follow", || self.guidance_tick(dt));
+        self.help_frame(c.resources.get::<horizon::graphics::Card>(), c.scale_factor * self.interface_scale);
         if after_first_frame && !dusk_only && self.module_enabled(crate::modules::ModuleId::Photos)
         {
             timed("the previews", "follow", || self.previews_tick(dt));
@@ -4085,6 +4081,7 @@ fn host_commands() -> Vec<CommandDescriptor> {
             "Preferences",
         ),
         make("help.hidl", "Help: HIDL Reference", "Help"),
+        make(help::LOOK_UP, "Help: Look Up the Name at the Caret", "Help"),
         make("help.release_notes", "Help: New in Hex", "Help"),
         make("help.about", "Help: About Hex", "Help"),
         make("vcs.toggle_blame", "Git: Toggle Inline Blame", "Git"),
@@ -4099,11 +4096,6 @@ fn host_commands() -> Vec<CommandDescriptor> {
             "errors.toggle_raw_first",
             "Errors: Show Compiler Message First",
             "Errors",
-        ),
-        make(
-            "hidl.build_exe",
-            "HIDL: Build Standalone Executable (.exe)",
-            "HIDL",
         ),
         make(
             "hidl.toggle_heatmap",

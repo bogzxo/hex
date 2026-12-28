@@ -263,7 +263,9 @@ impl HexApp {
                 CommandOutcome::None => {
                     if stroke == KeyStroke::new(Key::F1, false, false, false) {
                         front_ui!(self).take_key(stroke.key);
-                        fired = Some(AppAction::ToggleCommandPalette);
+                        // A name of HIDL has something to read about it.
+                        let looks_up = in_the_code && ctx.editor_focused && self.help_at_caret().is_some();
+                        fired = Some(if looks_up { AppAction::RunCommand(super::help::LOOK_UP.to_owned()) } else { AppAction::ToggleCommandPalette });
                         break;
                     }
                     // Plain characters belong to the focused input, never to extension shortcuts. Extensions

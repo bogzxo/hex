@@ -332,8 +332,7 @@ impl super::super::HexApp {
     /// Once a frame: what somebody pressed in the window, what comes from the threads, and the open files whose server is there now.
     pub(super) fn tools_setup_frame(&mut self) {
         let window = self.tools_state.setup.window;
-        let wants = window.and_then(|window| self.ui.get_mut::<LanguagesView>(window.body)).map(|view| view.take_wants()).unwrap_or_default();
-        for wants in wants {
+        for wants in self.window_wants::<LanguagesView, _>(window, |view| view.has_wants(), |view| view.take_wants()) {
             self.tools_do_for_languages(wants);
         }
         self.tools_hear_installs();

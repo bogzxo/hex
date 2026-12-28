@@ -30,6 +30,11 @@ impl HexApp {
         true
     }
 
+    /// Scrolls the page of the active Markdown file to a heading. False when it hasn't got one, or isn't placed yet.
+    pub(in crate::app) fn previews_go_to_heading(&mut self, heading: &str) -> bool {
+        self.previews_covers_editor() && self.previews_parts().is_some_and(|parts| parts.state.markdown.scroll_to_anchor(parts.ui, heading))
+    }
+
     fn follow_address(&mut self, address: &str) {
         let mut scope = PreviewScope::new().with_roots(self.workspace_folders());
         scope.set_document(self.editor.active_path().map(Into::into));

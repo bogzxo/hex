@@ -35,7 +35,7 @@ mod renamed_files;
 mod run;
 pub(in crate::app) mod sessions;
 mod setup;
-mod setup_f5;
+mod task_files;
 pub(in crate::app) mod stop_menu;
 mod workspace_edits;
 #[cfg(test)]
@@ -98,8 +98,6 @@ pub(super) struct ToolsState {
     pub(super) stop_prompt: Option<stop_menu::StopPrompt>,
     /// Which project the breakpoints are of, and when they are written.
     pub(super) stops: kept_stops::StopsState,
-    /// The window of "Configure Tasks" (`app/tools/setup_f5.rs`).
-    pub(super) setup_f5: setup_f5::SetupF5State,
 }
 
 impl super::HexApp {
@@ -375,11 +373,6 @@ impl super::HexApp {
                 self.tools_state.last_gutter_path = None;
                 self.tools_sync_active_editor_gutter();
                 self.tools_state.debug_panel_dirty = true;
-                true
-            }
-            "hidl.build_exe" => {
-                self.hidl_build_open();
-                self.hidl_build_start();
                 true
             }
             "debug.continue" => {
@@ -751,7 +744,6 @@ impl super::HexApp {
         let at = if c.input.is_pointer_away() { horizon_core::Vec2::splat(-1.0e9) } else { c.input.mouse };
         self.intelligence_note_pointer(at);
         self.tools_setup_frame();
-        self.tools_poll_setup_f5();
         self.stops_follow_typing();
         self.debug_poll_install();
         self.debug_poll_python();

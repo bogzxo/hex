@@ -24,7 +24,7 @@ impl Drop for Folder {
 }
 
 fn order(name: &str, folder: PathBuf) -> Order {
-    Order { name: name.to_owned(), folder, tool_version: None, git: false, namespace: String::new(), typing: TypingMode::Gradual }
+    Order { name: name.to_owned(), folder, tool_version: None, git: false, namespace: String::new(), typing: TypingMode::Checked }
 }
 
 /// The files below `folder`, from there and with a slash, and their text.
