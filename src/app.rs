@@ -67,6 +67,8 @@ mod focus_tests;
 #[cfg(test)]
 mod lost_work_tests;
 #[cfg(test)]
+mod names_tests;
+#[cfg(test)]
 mod notice_tests;
 #[cfg(test)]
 mod safety_tests;
