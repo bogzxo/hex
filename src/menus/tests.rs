@@ -98,7 +98,7 @@ fn busy() -> MenuState {
             ..RunState::default()
         },
         tests: TestState { is_running: false, failed: 1, has_run: true },
-        has_terminal: true,
+        terminal: TerminalState { is_open: true, has_selection: true, panes: 2, has_failed: true, is_dropped_down: false },
         shells: vec![("pwsh".to_owned(), "PowerShell".to_owned())],
         git: Some(GitState {
             branch: Some("main".to_owned()),
@@ -122,11 +122,16 @@ fn merging(conflicts: usize) -> MenuState {
 }
 
 /// States that show every row between them.
-fn all_states() -> [MenuState; 4] {
+fn all_states() -> [MenuState; 5] {
     let mut others = busy();
     others.shells.clear();
     others.tests.is_running = true;
-    [MenuState::default(), busy(), merging(2), others]
+    [MenuState::default(), busy(), merging(2), others, in_the_terminal()]
+}
+
+/// The workspace of the terminal with the same project open.
+fn in_the_terminal() -> MenuState {
+    MenuState { workspace: Workspace::Terminal, file: FileState::default(), open_tabs: 0, has_layout: false, has_notebook: false, ..busy() }
 }
 
 fn in_menus(menus: Vec<(&'static str, Vec<Row>)>) -> Vec<AppAction> {
@@ -136,11 +141,10 @@ fn in_menus(menus: Vec<(&'static str, Vec<Row>)>) -> Vec<AppAction> {
 /// Everything that one can pick in some menu, whichever state it takes.
 fn shown() -> Vec<AppAction> {
     let mut shown: Vec<_> = all_states().iter().flat_map(|state| in_menus(menus_of(state))).collect();
-    shown.extend(in_menus(documents::terminal_workspace()));
     for state in all_states() {
         shown.extend(of_editor(&state, &no_keys).into_parts().1);
     }
-    shown.extend(of_terminal(Some(TerminalMenu { has_selection: true, is_split: true }), &no_keys).into_parts().1);
+    shown.extend(of_terminal(Some(busy().terminal), true, &no_keys).into_parts().1);
     let look = horizon_ui::compare::CompareLook::default();
     let has_file = true;
     let actions = vec![crate::editor::ChangeAction::Stage, crate::editor::ChangeAction::Unstage, crate::editor::ChangeAction::Revert];
@@ -238,6 +242,51 @@ fn a_row_that_is_off_says_why() {
     assert_eq!(row(&menu(&nothing, "Edit"), "Find in Files...").why, "no folder is open");
     assert_eq!(row(&menu(&nothing, "Git"), "Pull").why, "no repository");
     assert_eq!(row(&menu(&busy(), "Edit"), "Undo").why, "");
+}
+
+/// Somebody who looks for a menu finds it where it was in the other workspace, and one without a file says so.
+#[test]
+fn the_workspace_of_the_terminal_has_the_menus_of_the_others() {
+    let code = MenuState { workspace: Workspace::Code, ..in_the_terminal() };
+    let terminal = in_the_terminal();
+    assert_eq!(titles_of(&terminal), titles_of(&code));
+    assert_eq!(titles_of(&terminal), ["File", "Edit", "View", "Go", "Run", "Test", "Terminal", "Git", "Agents", "Help"]);
+    for (title, label) in [("File", "Save"), ("File", "Close Tab"), ("Edit", "Format Document"), ("Go", "Go to Definition"), ("View", "Split Right"), ("View", "Panel")] {
+        assert_eq!(row(&menu(&terminal, title), label).why, "in Code only", "{title} > {label}");
+    }
+    // What a terminal can do works on it.
+    let picks = |state: &MenuState, label: &str| {
+        let (_, rows) = menus_of(state).into_iter().find(|(name, _)| *name == "Edit").expect("the menu");
+        let (menu, does) = entries_of(rows, &no_keys).into_parts();
+        let command = row(&menu, label).id.expect("it does something");
+        does[usize::try_from(command).expect("a number") - 1].clone()
+    };
+    for (label, id) in [("Copy", "terminal.copy"), ("Paste", "terminal.paste"), ("Find...", "terminal.find")] {
+        assert_eq!(picks(&terminal, label), AppAction::RunCommand(id.to_owned()));
+        assert_ne!(picks(&busy(), label), AppAction::RunCommand(id.to_owned()));
+    }
+    let empty = MenuState { terminal: TerminalState::default(), ..in_the_terminal() };
+    let edit = menu(&empty, "Edit");
+    assert_eq!((row(&edit, "Copy").why.as_str(), row(&edit, "Paste").why.as_str()), ("no terminal is open", "no terminal is open"));
+}
+
+/// The button below a command that failed is only there with agents, so a menu has to say why it isn't.
+#[test]
+fn a_menu_says_why_no_agent_can_be_asked() {
+    let ask = |state: &MenuState| row(&menu(state, "Terminal"), "Ask Agent About the Error").why.clone();
+    assert_eq!(ask(&busy()), "");
+    let mut passed = busy();
+    passed.terminal.has_failed = false;
+    assert_eq!(ask(&passed), "nothing has failed");
+    let mut off = busy();
+    off.agents.is_off = true;
+    assert_eq!(ask(&off), "agents are off");
+    let mut without = busy();
+    without.workspaces.agentic = false;
+    assert_eq!(ask(&without), "agents are off");
+    let of_a_click = |has_agents| of_terminal(Some(busy().terminal), has_agents, &no_keys).into_parts().0;
+    assert_eq!(row(&of_a_click(false), "Ask Agent About the Error").why, "agents are off");
+    assert!(row(&of_a_click(true), "Ask Agent About the Error").enabled);
 }
 
 #[test]

@@ -11,7 +11,7 @@ use crate::settings::installed_font;
 /// The size of code at a zoom of 1, in px.
 pub const CODE_PX: f32 = 15.0;
 /// The size of the terminal's text at a `text_scale` of 1, in px.
-pub const TERMINAL_PX: f32 = 14.5 / 0.16;
+pub const TERMINAL_PX: f32 = 15.0 / 0.16;
 
 /// The font that code and the terminal are written in.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
@@ -85,8 +85,8 @@ impl CodeFont {
 pub struct Typography {
     /// Base code font height before `code_zoom` (matches C# Hex default comfortable reading size).
     pub code_height_px: f32,
-    /// Base terminal font height before zoom.
-    pub terminal_height_px: f32,
+    /// The size of the terminal's text before the zoom.
+    pub terminal_px: f32,
     /// Active code font family.
     pub code_font: CodeFont,
 }
@@ -95,7 +95,7 @@ impl Default for Typography {
     fn default() -> Self {
         Self {
             code_height_px: 15.0,
-            terminal_height_px: 14.5,
+            terminal_px: 15.0,
             code_font: CodeFont::Hack,
         }
     }
@@ -136,10 +136,10 @@ impl Typography {
         authored_height_to_em(self.code_height_px * z, font)
     }
 
-    /// Exact Rust em pixel size for the terminal at `zoom` (clamped safely to `0.5..=4.0`).
+    /// The size of the terminal's text at `zoom`, which is what its setting says.
     #[must_use]
-    pub fn terminal_px(&self, font: &Font, zoom: f32) -> f32 {
-        let z = if zoom.is_finite() { zoom.clamp(0.5, 4.0) } else { 1.0 };
-        authored_height_to_em(self.terminal_height_px * z, font)
+    pub fn terminal_px(&self, zoom: f32) -> f32 {
+        let z = if zoom.is_finite() { zoom.clamp(0.25, 4.0) } else { 1.0 };
+        self.terminal_px * z
     }
 }

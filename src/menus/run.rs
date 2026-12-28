@@ -3,8 +3,8 @@
 use horizon_ui::theme::Tone;
 
 use super::row::{Row, does, line, opens, run};
-use super::state::MenuState;
-use super::{NO_FILE, NO_FOLDER};
+use super::state::{MenuState, Workspace};
+use super::{NO_FILE, NO_FOLDER, NO_TERMINAL};
 use crate::bridge::AppAction;
 
 pub(super) fn rows(state: &MenuState) -> Vec<Row> {
@@ -99,25 +99,58 @@ pub(super) fn tests(state: &MenuState) -> Vec<Row> {
 }
 
 pub(super) fn terminal(state: &MenuState) -> Vec<Row> {
-    let open = |row: Row| row.off_unless(state.has_terminal, "no terminal is open");
+    let terminal = state.terminal;
+    let open = |row: Row| row.off_unless(terminal.is_open, NO_TERMINAL);
+    let is_split = terminal.panes > 1;
     let shells = state.shells.iter().map(|(id, name)| {
         does(name.replace('&', "&&"), AppAction::RunCommand(format!("terminal.new_with_profile:{id}"))).only_here()
     });
     let knows_shells = !state.shells.is_empty();
+    let has_the_window = state.workspace == Workspace::Terminal;
     vec![
         does("New Terminal", AppAction::NewTerminal),
         opens("New Terminal with Profile", shells.collect()).only_if(knows_shells),
         run("New Terminal with Profile...", "terminal.new_with_profile").only_if(!knows_shells),
         open(run("Split Right", "terminal.split").named("Split Terminal")),
         open(run("Split Down", "terminal.split_down").named("Split Terminal Down")),
+        open(opens("Go to Pane", panes())).off_unless(is_split, "only one pane"),
         line(),
         run("Run Selected Text", "terminal.run_selection").off_unless(state.file.is_open, NO_FILE),
         open(run("Copy Output of Last Command", "terminal.copy_output")),
+        open(ask_agent(state.has_agents(), terminal.has_failed || !terminal.is_open)),
         open(run("Previous Command", "terminal.previous_command").named("Go to Previous Command")),
         open(run("Next Command", "terminal.next_command").named("Go to Next Command")),
         line(),
+        open(opens("Text Size", text_size())),
+        run("Drop-Down Terminal", "dusk.toggle_quake").checked(terminal.is_dropped_down).only_if(has_the_window),
+        line(),
         open(run("Clear", "terminal.clear").named("Clear Terminal")),
         open(run("Rename...", "terminal.rename_tab").named("Rename Terminal...")),
+        run("Close Pane", "terminal.close_pane").only_if(is_split),
         open(run("Kill Terminal", "terminal.close_tab")),
+    ]
+}
+
+/// The same question that the button below a command which failed asks. The button is only there with agents, so the row says why
+/// it isn't.
+pub(super) fn ask_agent(has_agents: bool, has_failed: bool) -> Row {
+    let row = run("Ask Agent About the Error", "terminal.ask_agent").named("Ask Agent About the Last Error");
+    row.off_unless(has_agents, "agents are off").off_unless(has_failed, "nothing has failed")
+}
+
+fn panes() -> Vec<Row> {
+    vec![
+        run("Left", "terminal.focus_left").named("Go to Pane on the Left"),
+        run("Right", "terminal.focus_right").named("Go to Pane on the Right"),
+        run("Above", "terminal.focus_up").named("Go to Pane Above"),
+        run("Below", "terminal.focus_down").named("Go to Pane Below"),
+    ]
+}
+
+fn text_size() -> Vec<Row> {
+    vec![
+        run("Larger", "terminal.zoom_in").named("Larger Text in the Terminal"),
+        run("Smaller", "terminal.zoom_out").named("Smaller Text in the Terminal"),
+        run("As in the Settings", "terminal.zoom_reset").named("Usual Text Size in the Terminal"),
     ]
 }

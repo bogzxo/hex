@@ -2,6 +2,7 @@
 //!
 //! How things stand is only put together when a menu opens, so nothing of it is looked at while nobody reads it.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -22,6 +23,15 @@ use horizon_ui::terminal_tabs::TerminalTabs;
 use crate::tools::ProjectKind;
 use crate::vcs::merged_name;
 use crate::vcs::view::count_changes;
+
+/// The keys that the terminal itself has for what `action` does. It has the first word on a key while the keyboard is in it.
+pub(in crate::app) fn own_keys(own: &HashMap<String, String>, action: &AppAction) -> Option<String> {
+    match action {
+        AppAction::NewTerminal => own.get("terminal.new").cloned(),
+        AppAction::RunCommand(id) => own.get(id).cloned(),
+        _ => None,
+    }
+}
 
 impl HexApp {
     /// Puts the menu bar into the window.
@@ -54,10 +64,10 @@ impl HexApp {
 
     /// Writes the rows of the menu bar anew when they are about to be read: a menu has just opened, or there are other menus now.
     pub(super) fn shell_sync_menus(&mut self) {
+        let is_covered = self.dusk_active();
         let titles = Titles {
-            has_layout: self.designer_active(),
-            has_notebook: self.notebooks_is_active(),
-            is_terminal: self.dusk_active(),
+            has_layout: self.designer_active() && !is_covered,
+            has_notebook: self.notebooks_is_active() && !is_covered,
         };
         if self.shell_state.menus.wants_rows(&self.ui, titles) {
             self.shell_fill_menus();
@@ -90,7 +100,8 @@ impl HexApp {
         let state = self.shell_menu_state();
         let mut menus = std::mem::take(&mut self.shell_state.menus);
         let keys = self.shell_menu_keys();
-        menus.fill(&mut self.ui, &state, &keys);
+        let own = if self.dusk_active() { self.terminal_menu_keys() } else { HashMap::new() };
+        menus.fill(&mut self.ui, &state, &|action| own_keys(&own, action).or_else(|| keys(action)));
         self.shell_state.menus = menus;
         self.shell_state.modes.menu_placed_for = None;
     }
@@ -115,7 +126,8 @@ impl HexApp {
         let (file, has_unsaved) = self.shell_file_state();
         // The keys of the Engine workspace go to its scene, and so do its menus, also in a window of its own.
         let scene = self.engine_has_keys().then(|| self.engine_scene_state());
-        let is_code = scene.is_none();
+        // What the terminal workspace covers can't be seen, so nothing there is about it.
+        let is_code = scene.is_none() && !self.dusk_active();
         let file = if is_code { file } else { FileState::default() };
         let in_engine_window = self.engine_state.windows.at_work;
         let (recent_folders, recent_files) = {
@@ -127,14 +139,11 @@ impl HexApp {
             (first(folders, SHOWN_RECENT - of_files), first(files, of_files))
         };
         let terminal = self.terminal_panel;
-        let (has_terminal, shells) = self
-            .with_bottom_ui(|ui| {
-                let terminal = ui.get::<TerminalTabs>(terminal?)?;
-                let shells = terminal.profiles().menu().into_iter().map(|shell| (shell.id, shell.label)).collect();
-                Some((!terminal.tabs().is_empty(), shells))
-            })
-            .flatten()
-            .unwrap_or_default();
+        let shells = self.with_bottom_ui(|ui| {
+            let terminal = ui.get::<TerminalTabs>(terminal?)?;
+            Some(terminal.profiles().menu().into_iter().map(|shell| (shell.id, shell.label)).collect())
+        });
+        let shells = shells.flatten().unwrap_or_default();
         let folder = self.primary_root().map(|root| root.file_name().map_or_else(|| root.display().to_string(), |name| name.to_string_lossy().into_owned()));
         MenuState {
             file,
@@ -172,12 +181,12 @@ impl HexApp {
                 failed: self.testing_ran().1,
                 has_run: self.testing_has_run(),
             },
-            has_terminal,
+            terminal: self.terminal_menu_state(),
             shells,
             git: self.shell_git_state(),
             agents: self.agentic_menu_state(),
-            has_layout: self.designer_active() && !in_engine_window,
-            has_notebook: self.notebooks_is_active() && !in_engine_window,
+            has_layout: self.designer_active() && is_code,
+            has_notebook: self.notebooks_is_active() && is_code,
         }
     }
 
@@ -365,7 +374,7 @@ mod tests {
         let (mut window, folder) = with_a_file("menu-shells");
         let hex = app(&mut window);
         hex.ensure_bottom_mounted();
-        assert!(!hex.shell_menu_state().has_terminal);
+        assert!(!hex.shell_menu_state().terminal.is_open);
         // It doesn't start, so nothing of this computer runs, but the terminal is there and says so.
         hex.terminal_with(|terminal| terminal.profiles_mut().add(TerminalProfile::new("Of the Test", "there-is-no-such-shell")));
         let shells = hex.shell_menu_state().shells;
@@ -374,7 +383,7 @@ mod tests {
         hex.dispatch(AppAction::RunCommand(format!("terminal.new_with_profile:{id}")));
         window.frame();
         let hex = app(&mut window);
-        assert!(hex.shell_menu_state().has_terminal);
+        assert!(hex.shell_menu_state().terminal.is_open);
         let used = hex.terminal_with(|terminal| Some(terminal.profile_of(terminal.active_tab()?.id)?.id.clone())).flatten();
         assert_eq!(used.as_deref(), Some(id.as_str()));
         drop(window);

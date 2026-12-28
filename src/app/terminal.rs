@@ -10,7 +10,7 @@
 //! - `terminal_handle_file_drop(point, paths) -> bool`: call for dropped files before opening
 //!   the file; `true` means a terminal pane took the path (typed at its prompt, quoted for that
 //!   shell). `terminal_file_drag_hover(Some(point), n)` / `(None, 0)` while files are held.
-//! - `terminal_run_command(id)` for the palette, `terminal_find()`, `terminal_kill_active()`,
+//! - `terminal_run_command(id)` for the palette, `terminal_find()`,
 //!   `terminal_run_named("next_tab" | "previous_tab" | "rename_tab" | "previous_command" |
 //!   "next_command" | ...)` for menu items and palette entries.
 //! - `terminal_file_saved(path)` after a save, for the user's `keys.hor`.
@@ -49,7 +49,6 @@ use horizon::ui::controls::Toolbar;
 use horizon::ui::lists::TabStripView;
 use horizon::ui::look::space;
 use horizon::ui::palette::{CommandPalette, PaletteRow};
-use horizon::ui::platform::{ConfirmAlertRequest, PlatformDialogs};
 use horizon::ui::terminal_tabs::{TerminalEvent, TerminalTabId, TerminalTabs, same_path};
 use horizon::ui::{Action, Widget as _, WidgetId};
 use horizon_terminal::commands::TerminalCommands;
@@ -65,7 +64,8 @@ use super::previews::{open_external_url, validate_external};
 use super::shell::ClipboardFor;
 use crate::bridge::{AppAction, BottomTab};
 use crate::dock::BOTTOM_ID;
-use crate::menus::{TerminalMenu, of_terminal};
+use crate::menus::{TerminalState as TerminalInFront, of_terminal};
+use super::shell::own_keys;
 use horizon_ui::theme::Tone;
 use crate::search::normalize_path_key;
 use crate::settings::keys_shown;
@@ -92,6 +92,13 @@ pub(super) const TERMINAL_COMMANDS: &[(&str, &str)] = &[
     ("terminal.previous_tab", "Terminal: Previous Terminal"),
     ("terminal.rename_tab", "Terminal: Rename Terminal..."),
     ("terminal.toggle_zoom", "Terminal: Toggle Maximized Pane"),
+    ("terminal.focus_left", "Terminal: Go to Pane on the Left"),
+    ("terminal.focus_right", "Terminal: Go to Pane on the Right"),
+    ("terminal.focus_up", "Terminal: Go to Pane Above"),
+    ("terminal.focus_down", "Terminal: Go to Pane Below"),
+    ("terminal.zoom_in", "Terminal: Larger Text"),
+    ("terminal.zoom_out", "Terminal: Smaller Text"),
+    ("terminal.zoom_reset", "Terminal: Text Size of the Settings"),
     ("terminal.previous_command", "Terminal: Go to Previous Command"),
     ("terminal.next_command", "Terminal: Go to Next Command"),
     ("terminal.select_output", "Terminal: Select Output of Last Command"),
@@ -99,6 +106,7 @@ pub(super) const TERMINAL_COMMANDS: &[(&str, &str)] = &[
     ("terminal.rerun", "Terminal: Run Last Command Again"),
     ("terminal.rerun_on_save", "Terminal: Run Last Command at Every Save"),
     ("terminal.first_error", "Terminal: Go to First Error of Last Command"),
+    ("terminal.ask_agent", "Terminal: Ask Agent About the Last Error"),
     ("terminal.history_search", "Terminal: Run Recent Command..."),
     ("terminal.scroll_top", "Terminal: Scroll to Top"),
     ("terminal.scroll_bottom", "Terminal: Scroll to Bottom"),
@@ -450,7 +458,8 @@ impl super::HexApp {
     /// `AppAction::ToggleOrFocusTerminal`: hides the panel when the terminal is already the
     /// visible bottom tab, otherwise shows it and starts a shell if none is running.
     pub(super) fn terminal_toggle_or_focus(&mut self) {
-        if self.terminal_visible() {
+        // In the workspace of the terminal there is nothing it could make room for.
+        if self.terminal_visible() && !self.dusk_active() {
             self.bottom_visible = false;
             self.dock.set_tool_panel_visible(BOTTOM_ID, false);
             self.sync_bottom_visibility();
@@ -588,7 +597,7 @@ impl super::HexApp {
 
     /// Moves keyboard focus between the editor and the terminal (`hex_terminal_focus`).
     pub(super) fn terminal_toggle_focus(&mut self) {
-        if self.terminal_visible() && self.terminal_is_focused() {
+        if self.terminal_visible() && self.terminal_is_focused() && !self.dusk_active() {
             self.focus_editor_slot();
         } else {
             self.terminal_show();
@@ -704,6 +713,10 @@ impl super::HexApp {
             self.terminal_toggle_on_save();
             return true;
         }
+        if name == "ask_agent" {
+            self.terminal_ask_about_last();
+            return true;
+        }
         if name == "paste" {
             if let Some(tab) = self.terminal_with(|term| term.active_tab_id()).flatten() {
                 self.shell_ask_clipboard(ClipboardFor::Terminal(tab));
@@ -716,6 +729,7 @@ impl super::HexApp {
                 "find_next" | "find_previous" => "Nothing found in the terminal",
                 "next_tab" | "previous_tab" => "There is only this one terminal",
                 "previous_command" | "next_command" | "select_output" | "copy_output" | "rerun" => NO_COMMAND,
+                "focus_left" | "focus_right" | "focus_up" | "focus_down" => "There is no terminal on that side",
                 "first_error" => "There is no error with a place in a file in the output of the last command",
                 _ => "The terminal can't do that now",
             };
@@ -740,40 +754,60 @@ impl super::HexApp {
         }
     }
 
-    fn terminal_open_menu(&mut self, at: Vec2, of_tab: bool) {
-        let keys = self.shell_menu_keys();
-        let menu = self.terminal_with(|term| {
-            let pane = (!of_tab).then(|| TerminalMenu {
-                has_selection: term.active_pane().is_some_and(|pane| pane.has_selection()),
-                is_split: term.active_tab().is_some_and(|tab| tab.pane_count() > 1),
-            });
-            of_terminal(pane, &|action| {
-                // The terminal has the first word on a key while the keyboard is in it.
-                let own = match action {
-                    AppAction::RunCommand(id) if id == "terminal.paste" => "Ctrl+Shift+V",
-                    AppAction::RunCommand(id) if id == "terminal.split" => term.key_of("split_right"),
-                    AppAction::RunCommand(id) if id == "terminal.new" => term.key_of("new_tab"),
-                    AppAction::RunCommand(id) => term.key_of(id.trim_start_matches("terminal.")),
-                    _ => "",
-                };
-                if own.is_empty() { keys(action) } else { Some(keys_shown(own)) }
-            })
-        });
-        if let Some(menu) = menu {
-            self.shell_open_terminal_menu_at(at, menu);
+    /// An agent is asked what the last command failed with, as with the button below it.
+    fn terminal_ask_about_last(&mut self) {
+        if !self.terminal_has_agents() {
+            self.set_status("Agents are switched off, so there is nobody to ask", false);
+            return;
         }
+        let has_failed = self.terminal_menu_state().has_failed;
+        match self.terminal_read(TerminalTabs::active_tab_id).flatten() {
+            Some(tab) if has_failed => self.terminal_block_action(tab, ASK_AGENT),
+            _ => self.set_status("The last command in this terminal hasn't failed", false),
+        }
+    }
+
+    /// What the menus say about the terminal in front.
+    pub(super) fn terminal_menu_state(&self) -> TerminalInFront {
+        let of_tab = |term: &TerminalTabs| {
+            let Some(tab) = term.active_tab() else { return TerminalInFront::default() };
+            let pane = tab.active_pane();
+            TerminalInFront {
+                is_open: true,
+                has_selection: pane.is_some_and(|pane| pane.has_selection()),
+                panes: tab.pane_count(),
+                has_failed: pane.and_then(|pane| pane.last_run()).is_some_and(|block| block.failed()),
+                is_dropped_down: false,
+            }
+        };
+        let state = self.terminal_read(of_tab).unwrap_or_default();
+        TerminalInFront { is_dropped_down: self.dusk_quake_open(), ..state }
+    }
+
+    /// The keys that the terminal has for the commands of the menus, by the ids that they have there.
+    pub(super) fn terminal_menu_keys(&self) -> HashMap<String, String> {
+        let key = |term: &TerminalTabs, id: &str| match id {
+            "terminal.paste" => "Ctrl+Shift+V".to_owned(),
+            "terminal.split" => term.key_of("split_right").to_owned(),
+            "terminal.new" => term.key_of("new_tab").to_owned(),
+            id => term.key_of(id.trim_start_matches("terminal.")).to_owned(),
+        };
+        let ids = TERMINAL_COMMANDS.iter().map(|&(id, _)| id).chain(["terminal.new", "terminal.split"]);
+        let keys = self.terminal_read(|term| ids.map(|id| (id.to_owned(), key(term, id))).filter(|(_, key)| !key.is_empty()).collect::<Vec<_>>());
+        keys.unwrap_or_default().into_iter().map(|(id, key)| (id, keys_shown(&key))).collect()
+    }
+
+    fn terminal_open_menu(&mut self, at: Vec2, of_tab: bool) {
+        let (keys, own) = (self.shell_menu_keys(), self.terminal_menu_keys());
+        let pane = (!of_tab).then(|| self.terminal_menu_state());
+        let menu = of_terminal(pane, self.terminal_has_agents(), &|action| own_keys(&own, action).or_else(|| keys(action)));
+        self.shell_open_terminal_menu_at(at, menu);
     }
 
     /// Runs a terminal command by its name (`next_tab`, `previous_command`, `rename_tab`, ...),
     /// for menu items and palette entries.
     pub(super) fn terminal_run_named(&mut self, name: &str) -> bool {
         self.terminal_with(|term| term.run_command(name))
-            .unwrap_or(false)
-    }
-
-    /// Kills the active terminal tab and the shell in it (C# tab menu "Kill").
-    pub(super) fn terminal_kill_active(&mut self) -> bool {
-        self.terminal_with(TerminalTabs::close_active_tab)
             .unwrap_or(false)
     }
 
@@ -1763,7 +1797,7 @@ mod tests {
     use crate::app::shortcut_tests::{app, with_a_file};
     use crate::app::tab_tests::tap;
     use horizon_ui::terminal_tabs::TerminalEvent;
-    use crate::menus::{TerminalMenu, of_terminal};
+    use crate::menus::{TerminalState, of_terminal};
 
     #[test]
     fn a_link_in_the_terminal_leads_to_the_web_only() {
@@ -1819,15 +1853,15 @@ mod tests {
     #[test]
     fn the_menu_of_the_terminal_has_what_can_be_done_there() {
         let rows = |pane| {
-            let (menu, actions) = of_terminal(pane, &|_| None).into_parts();
+            let (menu, actions) = of_terminal(pane, true, &|_| None).into_parts();
             let rows: Vec<_> = menu.items.iter().filter(|row| !row.label.is_empty()).map(|row| (row.label.clone(), row.enabled)).collect();
             assert_eq!(rows.len(), actions.len(), "each does something");
             rows
         };
-        let of_pane = rows(Some(TerminalMenu { has_selection: false, is_split: true }));
+        let of_pane = rows(Some(TerminalState { panes: 2, ..TerminalState::default() }));
         assert_eq!(of_pane[0], ("Copy".to_owned(), false));
         assert!(of_pane.contains(&("Close Pane".to_owned(), true)));
-        let alone = rows(Some(TerminalMenu { has_selection: true, is_split: false }));
+        let alone = rows(Some(TerminalState { has_selection: true, panes: 1, ..TerminalState::default() }));
         assert_eq!((alone[0].1, alone.len()), (true, of_pane.len() - 1));
         assert_eq!(rows(None)[0].0, "New Terminal", "a tab has nothing to copy");
     }

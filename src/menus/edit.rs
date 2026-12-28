@@ -1,13 +1,18 @@
 //! Edit: the text, and everything that changes it.
 
 use super::row::{Row, does, line, opens, run};
-use super::state::MenuState;
-use super::{NO_FILE, NO_FOLDER};
+use super::state::{MenuState, Workspace};
+use super::{NO_FILE, NO_FOLDER, NO_SELECTION, NO_TERMINAL};
 use crate::bridge::AppAction;
 
 pub(super) fn rows(state: &MenuState) -> Vec<Row> {
     let file = &state.file;
     let in_file = |row: Row| row.off_unless(file.is_open, NO_FILE);
+    let terminal = state.terminal;
+    // What a terminal can do as well works on it where it has the window.
+    let in_text = |row: Row, of_terminal: Row| {
+        if state.workspace == Workspace::Terminal { of_terminal.off_unless(terminal.is_open, NO_TERMINAL) } else { in_file(row) }
+    };
     let in_folder = |row: Row| row.off_unless(state.folder.is_some(), NO_FOLDER);
     let [can_undo, can_redo] = state.scene.map_or([file.can_undo, file.can_redo], |scene| [scene.can_undo, scene.can_redo]);
     vec![
@@ -15,17 +20,17 @@ pub(super) fn rows(state: &MenuState) -> Vec<Row> {
         does("Redo", AppAction::Redo).off_unless(can_redo, "nothing to redo"),
         line(),
         in_file(run("Cut", "edit.cut")),
-        in_file(run("Copy", "edit.copy")),
+        in_text(run("Copy", "edit.copy"), run("Copy", "terminal.copy").off_unless(terminal.has_selection || !terminal.is_open, NO_SELECTION)),
         in_file(run("Copy with Syntax Highlighting", "edit.copy_with_colors")),
-        in_file(run("Paste", "edit.paste")),
+        in_text(run("Paste", "edit.paste"), run("Paste", "terminal.paste")),
         run("Clipboard History...", "dawn.clipboard_history"),
         line(),
-        in_file(does("Find...", AppAction::FindInFile)),
+        in_text(does("Find...", AppAction::FindInFile), run("Find...", "terminal.find")),
         in_file(does("Replace...", AppAction::ReplaceInFile)),
         in_folder(does("Find in Files...", AppAction::OpenFindInFiles)),
         in_folder(does("Replace in Files...", AppAction::ReplaceInFiles)),
         line(),
-        in_file(opens("Select", select())),
+        in_text(opens("Select", select()), opens("Select", select_in_terminal())),
         in_file(opens("Lines", lines())),
         in_file(opens("Cursors", cursors(state))),
         line(),
@@ -50,6 +55,10 @@ fn select() -> Vec<Row> {
         run("Less", "edit.shrink_selection").named("Shrink Selection"),
         run("To the Bracket", "edit.select_to_bracket").named("Select to Bracket"),
     ]
+}
+
+fn select_in_terminal() -> Vec<Row> {
+    vec![run("All", "terminal.select_all"), run("Output of Last Command", "terminal.select_output")]
 }
 
 fn lines() -> Vec<Row> {

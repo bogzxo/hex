@@ -1,6 +1,6 @@
 //! View: what the window shows, and how large.
 
-use super::NO_FILE;
+use super::{IN_CODE, NO_FILE};
 use super::row::{Row, does, line, opens, run};
 use super::state::{MenuState, Workspace};
 use crate::bridge::{AppAction, BottomTab, SidebarView};
@@ -10,6 +10,8 @@ pub(super) fn rows(state: &MenuState) -> Vec<Row> {
     let side = |label: &str, view| does(label, AppAction::ShowSidebarView(view)).checked(state.side == Some(view));
     let panel = |label: &str, tab, action| does(label, action).checked(state.panel == Some(tab));
     let shows = |tab| AppAction::ShowBottomTab(tab);
+    // There the terminals are the panel, and it has the whole window.
+    let is_terminal = state.workspace == Workspace::Terminal;
     vec![
         does("Command Palette...", AppAction::ToggleCommandPalette),
         line(),
@@ -26,7 +28,7 @@ pub(super) fn rows(state: &MenuState) -> Vec<Row> {
         panel("Terminal", BottomTab::Terminal, AppAction::ToggleOrFocusTerminal),
         line(),
         does("Side Bar", AppAction::ToggleSidebar).checked(state.side.is_some()),
-        does("Panel", AppAction::ToggleBottomPanel).checked(state.panel.is_some()),
+        does("Panel", AppAction::ToggleBottomPanel).checked(state.panel.is_some()).off_unless(!is_terminal, IN_CODE),
         line(),
         run("Split Right", "editor.split").named("Split Editor").off_unless(state.file.is_open, NO_FILE),
         run("Split Down", "editor.split_down").named("Split Editor Down").off_unless(state.file.is_open, NO_FILE),

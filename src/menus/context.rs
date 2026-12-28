@@ -3,7 +3,9 @@
 use horizon_ui::menus::MenuEntries;
 
 use super::row::{KeysOf, Row, does, entries_of, line, opens, run};
-use super::state::MenuState;
+use super::run::ask_agent;
+use super::state::{MenuState, TerminalState};
+use super::NO_SELECTION;
 use crate::bridge::AppAction;
 
 /// The menu of the text: what the name under the pointer is, the clipboard, and what else belongs to this line.
@@ -11,7 +13,7 @@ use crate::bridge::AppAction;
 pub fn of_editor(state: &MenuState, keys_of: KeysOf<'_, AppAction>) -> MenuEntries<AppAction> {
     let file = &state.file;
     let symbol = |row: Row| row.only_if(file.has_symbols);
-    let selected = |row: Row| row.off_unless(file.has_selection, "nothing is selected");
+    let selected = |row: Row| row.off_unless(file.has_selection, NO_SELECTION);
     let ai = |label: &str, id: &str| run(label, id);
     let rows = vec![
         symbol(does("Go to Definition", AppAction::GoToDefinition)),
@@ -129,26 +131,19 @@ pub fn of_tab(facts: TabMenuFacts, keys_of: KeysOf<'_, TabMenuAction>) -> MenuEn
     entries_of(rows, keys_of)
 }
 
-/// How things stand with the pane that was clicked.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct TerminalMenu {
-    pub has_selection: bool,
-    /// The tab has several panes, so one of them can be closed alone.
-    pub is_split: bool,
-}
-
 /// The menu of the terminal, and of one of its tabs without `pane`.
 #[must_use]
-pub fn of_terminal(pane: Option<TerminalMenu>, keys_of: KeysOf<'_, AppAction>) -> MenuEntries<AppAction> {
+pub fn of_terminal(pane: Option<TerminalState>, has_agents: bool, keys_of: KeysOf<'_, AppAction>) -> MenuEntries<AppAction> {
     let in_pane = |row: Row| row.only_if(pane.is_some());
     let facts = pane.unwrap_or_default();
     let rows = vec![
-        in_pane(run("Copy", "terminal.copy")).off_unless(facts.has_selection, "nothing is selected"),
+        in_pane(run("Copy", "terminal.copy")).off_unless(facts.has_selection, NO_SELECTION),
         in_pane(run("Paste", "terminal.paste")),
         in_pane(run("Select All", "terminal.select_all")),
         in_pane(run("Find...", "terminal.find")),
         line(),
         in_pane(run("Copy Output of Last Command", "terminal.copy_output")),
+        in_pane(ask_agent(has_agents, facts.has_failed)),
         in_pane(run("Clear", "terminal.clear")),
         line(),
         run("New Terminal", "terminal.new"),
@@ -156,7 +151,7 @@ pub fn of_terminal(pane: Option<TerminalMenu>, keys_of: KeysOf<'_, AppAction>) -
         run("Split Down", "terminal.split_down"),
         line(),
         run("Rename...", "terminal.rename_tab"),
-        run("Close Pane", "terminal.close_pane").only_if(facts.is_split),
+        run("Close Pane", "terminal.close_pane").only_if(facts.panes > 1),
         run("Kill Terminal", "terminal.close_tab"),
     ];
     entries_of(rows, keys_of)

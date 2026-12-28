@@ -943,8 +943,7 @@ impl super::HexApp {
     }
 
     /// Puts the terminal store on the dock and its panes (`TerminalTabs::apply_settings`), and the
-    /// text size when `text_scale` moved off the usual 0.16 or was edited. Never starts, restarts
-    /// or closes a shell.
+    /// text size at the start and when it was edited. Never starts, restarts or closes a shell.
     pub(super) fn preferences_apply_terminal(
         &mut self,
         settings: &TerminalSettings,
@@ -953,9 +952,9 @@ impl super::HexApp {
     ) {
         const USUAL_TEXT_SCALE: f32 = 0.16;
         let zoom = TerminalSettings::clamp_text_scale(settings.text_scale) / USUAL_TEXT_SCALE;
-        let resize = scale_changed || (first && (zoom - 1.0).abs() > 1e-3);
+        // Later on the size is only set when its setting changed, or it would undo the zoom of the keys.
+        let px = (first || scale_changed).then(|| self.theme.typography().terminal_px(zoom));
         let face = self.preferences_terminal_face();
-        let px = resize.then(|| self.theme.typography().terminal_px(&face, zoom));
         let has_agents = self.terminal_has_agents();
         self.terminal_with(|term| {
             term.apply_settings(settings);

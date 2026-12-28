@@ -2559,6 +2559,8 @@ impl HexApp {
                 }
             }
             AppAction::RevealSidebarView(view) => self.reveal_sidebar_view(view),
+            // The terminal workspace is that panel, with the whole window for it.
+            AppAction::ToggleBottomPanel if self.dusk_active() => {}
             AppAction::ToggleBottomPanel => {
                 self.bottom_visible = self.dock.toggle_bottom_panel();
                 self.sync_bottom_visibility();
@@ -3845,7 +3847,7 @@ impl HexApp {
                 _ => None,
             };
             let started = SlowRender::start();
-            self.dispatch(action);
+            self.dusk_dispatch(action);
             SlowRender::stop(started, command.as_deref().unwrap_or("what was asked for"), "do");
         }
         // Picker overlays opened by the queue above are laid out and focused after dispatch.

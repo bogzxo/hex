@@ -16,6 +16,13 @@ pub enum Workspace {
     Terminal,
 }
 
+impl MenuState {
+    /// Whether somebody can be asked about a command that failed.
+    pub(super) const fn has_agents(&self) -> bool {
+        self.workspaces.agentic && !self.agents.is_off
+    }
+}
+
 impl Workspace {
     #[must_use]
     pub const fn title(self) -> &'static str {
@@ -60,8 +67,7 @@ pub struct MenuState {
     pub is_full_screen: bool,
     pub run: RunState,
     pub tests: TestState,
-    /// A terminal is open.
-    pub has_terminal: bool,
+    pub terminal: TerminalState,
     /// The shells that a terminal can be opened with, each with its id and its name. None are known before the first one was opened.
     pub shells: Vec<(String, String)>,
     /// The repository in use, `None` without one.
@@ -147,6 +153,19 @@ pub struct TestState {
     pub is_running: bool,
     pub failed: usize,
     pub has_run: bool,
+}
+
+/// The terminal in front.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TerminalState {
+    pub is_open: bool,
+    pub has_selection: bool,
+    /// How many panes its tab has.
+    pub panes: usize,
+    /// Its last command ended with an error.
+    pub has_failed: bool,
+    /// The terminals hang from the top of the window and leave the rest of it free.
+    pub is_dropped_down: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
