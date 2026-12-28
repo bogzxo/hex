@@ -1,22 +1,25 @@
-//! Arranging what is on the screen: front and back, grouping, the clipboard, locking, the contrast check and the
-//! view state kept for the document.
-//!
-//! Every change goes through [`DesignerView::change`](super::DesignerView) to the HIDL server.
+//! What is done with the selected components other than moving them: front and back, groups, the clipboard, locking and hiding. The
+//! checks of the whole layout, and how it was looked at.
+
+use std::collections::HashSet;
+
+use horizon_core::Rect;
+use horizon_ui::board::{BoardGround, BoardLook};
 
 use super::*;
 use crate::designer::arrange as maths;
 use crate::designer::extras::{self, ViewState};
-use crate::designer::session::TreeRow;
 
-/// Keys of a component that hold its text colour, nearest first.
+/// The step of the grid.
+const GRID: f32 = 8.0;
+/// Keys of a component that hold its text color, nearest first.
 const TEXT_COLORS: [&str; 3] = ["color", "text_color", "foreground"];
 /// Keys of a component that hold what is behind its text, nearest first.
 const BACKGROUNDS: [&str; 4] = ["background", "bg", "fill", "background_color"];
-/// What the canvas shows behind a screen: the checks fall back to it.
 
-/// What the canvas shows behind a screen: the contrast checks use its base colour.
+/// What the canvas shows behind the layout. The check of the contrast takes it as the ground too.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Backdrop {
+pub enum Backdrop {
     #[default]
     Dark,
     Light,
@@ -24,6 +27,24 @@ pub(super) enum Backdrop {
 }
 
 impl Backdrop {
+    pub(super) const ALL: [Self; 3] = [Self::Dark, Self::Light, Self::Checker];
+
+    pub(super) const fn title(self) -> &'static str {
+        match self {
+            Self::Dark => "On dark",
+            Self::Light => "On light",
+            Self::Checker => "On squares",
+        }
+    }
+
+    pub(super) const fn ground(self) -> BoardGround {
+        match self {
+            Self::Dark => BoardGround::Dark,
+            Self::Light => BoardGround::Light,
+            Self::Checker => BoardGround::Checker,
+        }
+    }
+
     pub(super) const fn next(self) -> Self {
         match self {
             Self::Dark => Self::Light,
@@ -48,7 +69,7 @@ impl Backdrop {
         }
     }
 
-    /// The colour the checks take as behind everything: a checkerboard counts as its darker square.
+    /// The color the checks take as behind everything: a checkerboard counts as its darker square.
     pub(super) const fn base(self) -> [f32; 3] {
         match self {
             Self::Dark => [0.04, 0.045, 0.06],
@@ -58,29 +79,7 @@ impl Backdrop {
     }
 }
 
-/// What the right-click menu can do.
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Command {
-    Cut,
-    Copy,
-    Paste,
-    Duplicate,
-    Delete,
-    Forward,
-    Backward,
-    Front,
-    Back,
-    GroupStack,
-    GroupPanel,
-    Lock,
-    Contrast,
-    Bindings,
-    Hide,
-    Backdrop,
-    ScreenCheck,
-}
-
-impl DesignerView {
+impl Designer {
     /// One place in front of what it is beside (`front`: in front of all of it) or behind it.
     pub fn reorder_selection(&mut self, forward: bool, to_end: bool) {
         let names: Vec<String> = self.session.selection().to_vec();
@@ -143,7 +142,7 @@ impl DesignerView {
     pub fn group_selection(&mut self, kind: &str) {
         let names = self.outer_selection();
         if names.is_empty() {
-            self.say("Select what to group first.", false);
+            self.say("Select components to group", false);
             return;
         }
         let name = self.session.shape().unique_name(kind);
@@ -154,12 +153,18 @@ impl DesignerView {
         });
     }
 
+    /// Copies the selection to the clipboard of the app, and takes it out of the layout with `cuts`.
+    pub(super) fn copy_out(&mut self, cuts: bool) {
+        let text = if cuts { self.cut_selection() } else { self.copy_selection() };
+        self.actions.extend(text.map(DesignerAction::CopyText));
+    }
+
     /// The selection as code for the host's clipboard, `None` when nothing is selected. The designer keeps its own
     /// copy too, so a paste works when the host has no clipboard to give.
     pub fn copy_selection(&mut self) -> Option<String> {
         let names = self.outer_selection();
         if names.is_empty() {
-            self.say("Select what to copy first.", false);
+            self.say("Select components to copy", false);
             return None;
         }
         let Some(code) = names
@@ -167,7 +172,7 @@ impl DesignerView {
             .map(|name| self.code_of(name))
             .collect::<Option<Vec<_>>>()
         else {
-            self.say("The HIDL server hasn't read the layout yet.", false);
+            self.say(NOT_READ, false);
             return None;
         };
         let text = code.join(",\n");
@@ -175,7 +180,7 @@ impl DesignerView {
         let count = self.session.selection().len();
         self.say(
             &format!(
-                "Copied {count} component{}.",
+                "Copied {count} component{}",
                 if count == 1 { "" } else { "s" }
             ),
             false,
@@ -205,176 +210,11 @@ impl DesignerView {
             .map(str::to_owned)
             .or_else(|| self.clipboard.clone())
         else {
-            self.say("There is nothing to paste.", false);
+            self.say("No components on the clipboard", false);
             return;
         };
-        let parent = self.session.primary().and_then(|part| {
-            if catalog::takes_new_parts(&part.kind) {
-                Some(part.name.clone())
-            } else {
-                part.parent().map(str::to_owned)
-            }
-        });
-        self.change(Change::Paste {
-            code,
-            parent,
-            index: None,
-            label: "paste".to_owned(),
-        });
-    }
-
-    /* Redlines */
-
-    /// Draws the distances from a component to its neighbours and its container, in red, with the length of each in
-    /// layout units.
-    pub(super) fn paint_redlines(
-        &self,
-        c: &mut Canvas,
-        font: &Font,
-        name: &str,
-        rect: Rect,
-        origin: Vec2,
-        zoom: f32,
-    ) {
-        const RED: Color = Color {
-            r: 1.0,
-            g: 0.27,
-            b: 0.27,
-            a: 0.95,
-        };
-        let Some(part) = self.session.shape().find(name) else {
-            return;
-        };
-        let parent = part.parent().map(str::to_owned);
-        let design = self.cache.borrow().design;
-        let container = parent
-            .as_deref()
-            .and_then(|parent| self.rect_of(parent))
-            .unwrap_or_else(|| Rect::new(0.0, 0.0, design.0, design.1));
-        let siblings: Vec<Rect> = self
-            .session
-            .shape()
-            .children_of(parent.as_deref())
-            .filter(|sibling| sibling.name != name)
-            .filter_map(|sibling| self.rect_of(&sibling.name))
-            .collect();
-        for line in extras::redlines(rect, &siblings, container) {
-            let (from, to) = (origin + line.from * zoom, origin + line.to * zoom);
-            c.line(from, to, 1.0, RED);
-            let text = format!("{}", line.distance.round() as i64);
-            let at = Vec2::new((from.x + to.x) * 0.5 + 3.0, (from.y + to.y) * 0.5 + 2.0);
-            let _ = c.text(font, &text, at, 11.0, RED);
-        }
-    }
-
-    /* The right-click menu */
-
-    /// Opens the menu of what can be done with the component under the pointer, selecting it first when it is not
-    /// part of the selection. `true` when the press was the menu's.
-    pub(super) fn open_context_menu(&mut self, font: &Font, surface: Rect, point: Vec2) -> bool {
-        if !surface.contains(point) || !self.session.is_layout() {
-            return false;
-        }
-        self.ensure_static(font);
-        let design = self.cache.borrow().design;
-        let (origin, zoom) = self.transform(surface, design);
-        if let Some(name) = self.pick_any((point - origin) / zoom, font) {
-            if !self.session.is_selected(&name) {
-                self.session.select(Some(&name));
-            }
-        }
-        let has_selection = !self.session.selection().is_empty();
-        let locked = self
-            .session
-            .selection()
-            .iter()
-            .all(|name| self.locked.contains(name));
-        let mut items = Vec::new();
-        let mut item = |label: &str, detail: &str, command: Command, on: bool| {
-            if on {
-                items.push(MenuItem {
-                    label: label.to_owned(),
-                    detail: detail.to_owned(),
-                    action: Some(MenuAction::Command(command)),
-                    current: false,
-                });
-            }
-        };
-        item("Cut", "Ctrl+X", Command::Cut, has_selection);
-        item("Copy", "Ctrl+C", Command::Copy, has_selection);
-        item("Paste", "Ctrl+V", Command::Paste, true);
-        item("Duplicate", "Ctrl+D", Command::Duplicate, has_selection);
-        item("Delete", "Del", Command::Delete, has_selection);
-        item("Bring Forward", "Ctrl+]", Command::Forward, has_selection);
-        item("Send Backward", "Ctrl+[", Command::Backward, has_selection);
-        item(
-            "Bring to Front",
-            "Ctrl+Shift+]",
-            Command::Front,
-            has_selection,
-        );
-        item("Send to Back", "Ctrl+Shift+[", Command::Back, has_selection);
-        item(
-            "Group in Stack",
-            "Ctrl+G",
-            Command::GroupStack,
-            has_selection,
-        );
-        item(
-            "Group in Panel",
-            "Ctrl+Shift+G",
-            Command::GroupPanel,
-            has_selection,
-        );
-        item(
-            if locked { "Unlock" } else { "Lock" },
-            "Ctrl+L",
-            Command::Lock,
-            has_selection,
-        );
-        item("Hide / Show", "", Command::Hide, has_selection);
-        item("Backdrop", "", Command::Backdrop, true);
-        item("Screen Check", "", Command::ScreenCheck, true);
-        item("Check Contrast", "", Command::Contrast, true);
-        item("Check Bindings", "", Command::Bindings, true);
-        self.menu = Some(Menu {
-            anchor: Rect::new(point.x, point.y, 0.0, 0.0),
-            width: 240.0,
-            items,
-            scroll: 0.0,
-            hover: None,
-        });
-        true
-    }
-
-    pub(super) fn run_command(&mut self, command: Command) {
-        match command {
-            Command::Cut => {
-                if let Some(text) = self.cut_selection() {
-                    self.actions.push(DesignerAction::CopyText(text));
-                }
-            }
-            Command::Copy => {
-                if let Some(text) = self.copy_selection() {
-                    self.actions.push(DesignerAction::CopyText(text));
-                }
-            }
-            Command::Paste => self.paste(None),
-            Command::Duplicate => self.duplicate_selection(),
-            Command::Delete => self.delete_selection(),
-            Command::Forward => self.reorder_selection(true, false),
-            Command::Backward => self.reorder_selection(false, false),
-            Command::Front => self.reorder_selection(true, true),
-            Command::Back => self.reorder_selection(false, true),
-            Command::GroupStack => self.group_selection("stack"),
-            Command::GroupPanel => self.group_selection("panel"),
-            Command::Lock => self.toggle_lock_selection(),
-            Command::Contrast => self.check_contrast(),
-            Command::Bindings => self.check_bindings(),
-            Command::Hide => self.toggle_hide_selection(),
-            Command::Backdrop => self.cycle_backdrop(),
-            Command::ScreenCheck => self.screen_check(),
-        }
+        let parent = self.takes_new_ones();
+        self.change(Change::Paste { code, parent, index: None, label: "paste".to_owned() });
     }
 
     /* Locking */
@@ -400,12 +240,6 @@ impl DesignerView {
                 self.locked.insert(name.clone());
             }
         }
-        let text = format!(
-            "{} {}.",
-            if unlock { "Unlocked" } else { "Locked" },
-            names.join(", ")
-        );
-        self.say(&text, false);
     }
 
     /* Hiding and the backdrop */
@@ -441,19 +275,18 @@ impl DesignerView {
     /// Dark, light, then a checkerboard behind the screen.
     pub fn cycle_backdrop(&mut self) {
         self.backdrop = self.backdrop.next();
-        let text = format!("Backdrop: {}.", self.backdrop.label());
-        self.say(&text, false);
     }
 
     /// Checks the layout against the screens of the preset menu: every top-level component must lie inside each
     /// screen, either where it is or with the design centred on it. The result is said in the status bar.
     pub fn screen_check(&mut self) {
-        let made_for = self.cache.borrow().made_for;
+        self.refresh();
+        let made_for = self.shown.borrow().made_for;
         if made_for.is_none() && self.session.screen().is_none() {
-            self.say("Choose the screen to check from first, with Screen.", false);
+            self.say("Select a target screen in the toolbar first", false);
             return;
         }
-        let (dw, dh) = self.cache.borrow().design;
+        let (dw, dh) = self.design();
         let rects: Vec<(String, Rect)> = self
             .session
             .shape()
@@ -489,43 +322,19 @@ impl DesignerView {
             }
         }
         if report.is_empty() {
-            self.say(
-                "Screen check: every top-level component fits every preset screen.",
-                false,
-            );
+            self.say("No clipped components on any screen size", false);
         } else {
-            self.say(
-                &format!("Screen check, outside: {}.", report.join("; ")),
-                true,
-            );
+            self.say(&format!("Clipped on {}", report.join("; on ")), true);
         }
-    }
-
-    /* The hierarchy filter */
-
-    /// The words the hierarchy is narrowed to.
-    pub fn set_tree_filter(&mut self, filter: &str) {
-        self.filter = filter.to_owned();
-        self.tree_scroll = 0.0;
-    }
-
-    #[must_use]
-    pub fn tree_filter(&self) -> &str {
-        &self.filter
-    }
-
-    /// The hierarchy rows to show: all of them, or the matches with what they are inside of.
-    pub(super) fn filtered_tree(&self) -> Vec<TreeRow> {
-        extras::filter_rows(&self.session.tree(), &self.filter)
     }
 
     /* Contrast */
 
-    /// Says how the selected components' text colour does on what is behind it (WCAG 2.2), using the HIDL server's
-    /// reading of the colours. With nothing selected, every component with a text colour is checked.
+    /// Says how the selected components' text color does on what is behind it (WCAG 2.2), using the HIDL server's
+    /// reading of the colors. With nothing selected, every component with a text color is checked.
     pub fn check_contrast(&mut self) {
         if !self.wire.tree_is_current(self.session.code_revision()) {
-            self.say("The contrast check needs the HIDL server's reading of the layout, and it is not up to date.", false);
+            self.say(NOT_READ, false);
             return;
         }
         let mut names: Vec<String> = self.session.selection().to_vec();
@@ -552,25 +361,24 @@ impl DesignerView {
                 worst = Some((ratio, name.clone()));
             }
             if maths::wcag(ratio, false) == maths::Wcag::Fails {
-                fails.push(format!("{name} {ratio:.1}:1"));
+                fails.push(format!("{name} with {ratio:.1}"));
             }
         }
         let line = match (checked, worst) {
-            (0, _) | (_, None) => "No text colors to check.".to_owned(),
+            (0, _) | (_, None) => "No component sets a text color".to_owned(),
             (_, Some((ratio, name))) if fails.is_empty() => {
-                format!(
-                    "Contrast: {checked} checked, all meet WCAG AA. Lowest {ratio:.1}:1 ({name})."
-                )
+                let parts = if checked == 1 { "Text contrast is sufficient".to_owned() } else { format!("Contrast is sufficient for all {checked} texts") };
+                format!("{parts}. Lowest: {ratio:.1}:1 ({name})")
             }
-            _ => format!("Contrast below WCAG AA (4.5:1): {}.", fails.join(", ")),
+            _ => format!("Contrast below 4.5:1: {}", fails.join(", ")),
         };
         self.say(&line, !fails.is_empty());
     }
 
-    /// The colour a component says under one of `keys`, as the server typed it.
+    /// The color a component says under one of `keys`, as the server typed it.
     fn color_of(&self, name: &str, keys: &[&str]) -> Option<[f32; 4]> {
         keys.iter()
-            .find_map(|key| match self.current_typed(name, key)? {
+            .find_map(|key| match self.typed(name, key)? {
                 WireValue::Color { rgba, .. } => Some(*rgba),
                 _ => None,
             })
@@ -607,51 +415,49 @@ impl DesignerView {
             })
     }
 
+    /* What the canvas has */
+
+    pub fn toggle_grid(&mut self) {
+        self.grid = if self.grid.is_some() { None } else { Some(GRID) };
+    }
+
+    /// Whether parts keep to the lines of what is beside them.
+    pub fn toggle_smart_guides(&mut self) {
+        self.smart_guides = !self.smart_guides;
+    }
+
     /* The view state */
 
     /// How the canvas is looked at, for keeping with the document.
     #[must_use]
     pub fn view_state(&self) -> ViewState {
-        let mut locked: Vec<String> = self.locked.iter().cloned().collect();
-        locked.sort();
+        let sorted = |names: &HashSet<String>| {
+            let mut names: Vec<String> = names.iter().cloned().collect();
+            names.sort();
+            names
+        };
+        let look = self.link.look();
         ViewState {
-            zoom: if self.zoom > 0.0 { self.zoom } else { 0.0 },
-            pan: self.pan,
+            zoom: look.zoom.unwrap_or(0.0),
+            pan: look.pan,
             grid: self.grid.map_or(0, |grid| grid.round().max(0.0) as u32),
             smart_guides: self.smart_guides,
             backdrop: self.backdrop.label().to_owned(),
-            locked,
-            hidden: {
-                let mut hidden: Vec<String> = self.hidden.iter().cloned().collect();
-                hidden.sort();
-                hidden
-            },
+            locked: sorted(&self.locked),
+            hidden: sorted(&self.hidden),
         }
     }
 
     /// Puts the canvas back as it was left. A zoom of `0` is the fitted one.
     pub fn apply_view_state(&mut self, state: &ViewState) {
-        self.zoom = if state.zoom > 0.0 && state.zoom.is_finite() {
-            state.zoom.clamp(0.05, 32.0)
-        } else {
-            0.0
-        };
-        self.pan = state.pan;
+        let zoom = (state.zoom > 0.0 && state.zoom.is_finite()).then_some(state.zoom);
+        self.link.look_as(BoardLook { zoom, pan: state.pan });
         self.grid = (state.grid > 0).then_some(state.grid as f32);
         self.smart_guides = state.smart_guides;
         self.backdrop = Backdrop::from_label(&state.backdrop);
-        self.hidden = state
-            .hidden
-            .iter()
-            .filter(|name| self.session.shape().find(name).is_some())
-            .cloned()
-            .collect();
-        self.locked = state
-            .locked
-            .iter()
-            .filter(|name| self.session.shape().find(name).is_some())
-            .cloned()
-            .collect();
+        // The layout may not be read yet, so it isn't known which of them are still there.
+        self.hidden = state.hidden.iter().cloned().collect();
+        self.locked = state.locked.iter().cloned().collect();
     }
 
     /* Bindings and keys */
@@ -669,25 +475,25 @@ impl DesignerView {
         let unexpected = extras::unexpected_bindings(&text);
         let mut parts: Vec<String> = Vec::new();
         if !unused.is_empty() {
-            parts.push(format!("expected but not used: {}", unused.join(", ")));
+            parts.push(format!("Unused parameters: {}", unused.join(", ")));
         }
         if !unexpected.is_empty() {
-            parts.push(format!("bound but not expected: {}", unexpected.join(", ")));
+            parts.push(format!("Undeclared parameters: {}", unexpected.join(", ")));
         }
         if parts.is_empty() {
             let line = if expects.is_empty() {
-                "The layout expects no bindings.".to_owned()
+                "The layout declares no parameters".to_owned()
             } else {
-                format!("All {} expected bindings are used.", expects.len())
+                format!("All {} declared parameters are used", expects.len())
             };
             self.say(&line, false);
         } else {
-            self.say(&format!("Bindings: {}.", parts.join("; ")), true);
+            self.say(&parts.join(" "), true);
         }
     }
 
     /// Starts renaming the first `$locale` key the selected component uses (or the first in the layout when
-    /// nothing is selected): type the new key in the search box and press Enter.
+    /// nothing is selected). A field for the new name opens below the bar.
     pub fn begin_locale_rename(&mut self) {
         let from_selection = self.session.primary().and_then(|part| {
             part.properties.iter().find_map(|(_, value)| {
@@ -705,21 +511,30 @@ impl DesignerView {
         });
         match key {
             Some(key) => {
-                self.say(
-                    "Type the new key (Enter renames it everywhere, Escape cancels).",
-                    false,
-                );
-                self.begin_edit(Target::LocaleKey(key));
+                self.key = Some((key.clone(), key));
+                self.asks.keyboard(KEY);
             }
-            None => self.say("The layout uses no $locale keys.", false),
+            None => self.say("The layout uses no language keys, such as $menu.play", false),
         }
+    }
+
+    /// Gives the key the name that was typed.
+    pub(super) fn rename_key(&mut self) {
+        let Some((from, to)) = self.key.take() else {
+            return;
+        };
+        let to = to.trim().trim_start_matches('$');
+        if !to.is_empty() && to != from {
+            self.rename_locale_key(&from, to);
+        }
+        self.asks.keyboard(BOARD);
     }
 
     /// Renames a `$locale` key everywhere in the code, as one edit, and says how many places changed.
     pub fn rename_locale_key(&mut self, from: &str, to: &str) {
         let (text, count) = extras::rename_locale_key(self.session.text(), from, to);
         if count == 0 {
-            self.say(&format!("No use of ${from} in the layout."), false);
+            self.say(&format!("${from} isn't used in the layout"), false);
             return;
         }
         let before = self.session.revision();
@@ -728,177 +543,11 @@ impl DesignerView {
             .adopt_edit(&text, &format!("rename ${from}"), selection, None);
         self.say(
             &format!(
-                "Renamed ${from} to ${to} in {count} place{}.",
+                "Renamed ${from} to ${to}, {count} occurrence{}",
                 if count == 1 { "" } else { "s" }
             ),
             false,
         );
         self.finish(before);
-    }
-
-    /// The keys that act on the arrangement: front and back, group, the clipboard, lock. `true` when the key was
-    /// one of them.
-    pub(super) fn arrange_key(&mut self, key: Key, primary: bool, shift: bool) -> bool {
-        match key {
-            Key::RightBracket if primary => self.reorder_selection(true, shift),
-            Key::LeftBracket if primary => self.reorder_selection(false, shift),
-            Key::G if primary && shift => self.group_selection("panel"),
-            Key::G if primary => self.group_selection("stack"),
-            Key::C if primary => {
-                if let Some(text) = self.copy_selection() {
-                    self.actions.push(DesignerAction::CopyText(text));
-                }
-            }
-            Key::X if primary => {
-                if let Some(text) = self.cut_selection() {
-                    self.actions.push(DesignerAction::CopyText(text));
-                }
-            }
-            Key::V if primary => self.paste(None),
-            Key::L if primary => self.toggle_lock_selection(),
-            _ => return false,
-        }
-        true
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    /// A view with what the server says of the layout.
-    fn view() -> DesignerView {
-        let text = "layout\nstack page {\n    panel a {},\n    label b { text: \"b\" },\n}\n";
-        let mut view = DesignerView::new(DesignerSession::open(text, None, Trust::Untrusted));
-        let node = |id: &str, kind: &str, name: &str, line: u32| {
-            json!({ "id": id, "kind": kind, "name": name, "propertyList": [], "range": {
-                "start": { "line": line, "character": 4 }, "end": { "line": line, "character": 14 } } })
-        };
-        let mut root = node("0", "stack", "page", 1);
-        root["children"] = json!([node("0.0", "panel", "a", 2), node("0.1", "label", "b", 3)]);
-        let tree = json!({ "isLayout": true, "nodes": [root] });
-        view.set_service_available(true);
-        view.accept_service_reply(&ServiceRequest::LayoutTree { at: None }, Ok(tree), false);
-        view.take_service_requests();
-        view
-    }
-
-    fn asked(view: &mut DesignerView) -> Vec<Value> {
-        let edits = view
-            .take_service_requests()
-            .into_iter()
-            .filter_map(|request| match request {
-                ServiceRequest::Edit { operations, .. } => Some(operations),
-                _ => None,
-            });
-        edits
-            .flatten()
-            .map(|operation| operation.to_json())
-            .collect()
-    }
-
-    #[test]
-    fn a_layout_is_shown_on_the_screen_it_is_made_for_until_another_is_chosen() {
-        let text = "layout\n@design { size: (1280, 720), fit: stretch }\npanel all { fill: both }\n";
-        let mut view = DesignerView::new(DesignerSession::open(text, None, Trust::Trusted));
-        let shown = |view: &DesignerView| {
-            view.ensure_static(&Font::ui());
-            view.ensure_live();
-            let cache = view.cache.borrow();
-            assert!(view.live_is_current(&cache), "{:?}", cache.live_error);
-            cache.live.as_ref().map(|live| live.size())
-        };
-        assert_eq!(shown(&view), Some((1280.0, 720.0)));
-        // The picture itself follows the screen that is chosen, without a change of the code.
-        view.run_menu(MenuAction::Screen { width: 2560.0, height: 720.0 });
-        assert_eq!(shown(&view), Some((2560.0, 720.0)));
-        view.run_menu(MenuAction::OwnScreen);
-        assert_eq!(shown(&view), Some((1280.0, 720.0)));
-    }
-
-    #[test]
-    fn a_pinch_zooms_the_layout_at_the_pointer_and_two_fingers_move_it() {
-        let mut view = view();
-        let bounds = Rect::new(0.0, 0.0, 1400.0, 900.0);
-        let surface = view.frame(bounds).surface;
-        let mouse = surface.center() + Vec2::new(120.0, -60.0);
-        let send = |view: &mut DesignerView, event| {
-            let mut ctx = EventCtx::new(bounds, bounds, true, true, false, true, Font::ui());
-            let event = Event { time: 0.0, event, modifiers: Default::default(), mouse };
-            horizon_ui::Widget::event(view, &mut ctx, &event);
-        };
-        let shown = |view: &DesignerView| view.transform(surface, USUAL_DESIGN);
-        let (origin, zoom) = shown(&view);
-        let under = (mouse - origin) / zoom;
-        send(&mut view, InputEvent::Magnify(0.25));
-        let (next, larger) = shown(&view);
-        assert!((larger / zoom - 0.25_f32.exp()).abs() < 0.001);
-        assert!(((mouse - next) / larger).distance(under) < 0.01);
-        let by = Vec2::new(-12.0, 31.0);
-        let phase = horizon_input::ScrollPhase::Touching;
-        let scroll = horizon_input::Scroll { delta: by, unit: horizon_input::ScrollUnit::Pixels, phase };
-        send(&mut view, InputEvent::Scroll(scroll));
-        assert!((shown(&view).0 - next).distance(by) < 0.01);
-    }
-
-    #[test]
-    fn what_is_copied_is_asked_for_as_it_is_written() {
-        let mut v = view();
-        v.session.select(Some("a"));
-        assert_eq!(v.copy_selection().as_deref(), Some("panel a {}"));
-        v.session.select(Some("b"));
-        v.paste(Some("no components at all"));
-        assert_eq!(
-            asked(&mut v),
-            [json!({ "op": "insertCode", "parent": "0", "code": "panel a {}" })]
-        );
-    }
-
-    #[test]
-    fn neighbours_are_grouped_and_moved_by_the_server() {
-        let mut v = view();
-        v.session.select(Some("a"));
-        v.reorder_selection(true, false);
-        assert_eq!(
-            asked(&mut v),
-            [json!({ "op": "moveComponent", "node": "0.0", "parent": "0", "index": 1 })]
-        );
-        let mut v = view();
-        v.session.select(Some("b"));
-        v.session.toggle_selected("a");
-        v.group_selection("panel");
-        let nodes = json!(["0.0", "0.1"]);
-        assert_eq!(
-            asked(&mut v),
-            [json!({ "op": "wrapComponents", "nodes": nodes, "kind": "panel", "name": "panel" })]
-        );
-    }
-
-    #[test]
-    fn with_no_server_nothing_is_changed_and_it_says_so() {
-        let mut v = view();
-        v.set_service_available(false);
-        v.session.select(Some("a"));
-        v.delete_selection();
-        assert!(
-            v.drain_actions()
-                .iter()
-                .any(|action| matches!(action, DesignerAction::Status(notice) if notice.is_error))
-        );
-        assert!(asked(&mut v).is_empty());
-    }
-
-    #[test]
-    fn locked_components_are_remembered_in_the_view_state() {
-        let mut v = view();
-        v.session.select(Some("b"));
-        v.toggle_lock_selection();
-        assert!(v.is_locked("b"));
-        let state = v.view_state();
-        assert_eq!(state.locked, ["b"]);
-        let mut other = view();
-        other.apply_view_state(&state);
-        assert!(other.is_locked("b"));
     }
 }

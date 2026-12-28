@@ -105,7 +105,9 @@ What is wrong is underlined, and **Ctrl+Shift+M** lists all of it. A click on a 
 
 A click in the file tree, on a search result or on a change in Source Control opens the file in a tab with its title in italics. The next click shows its file in the same tab. The tab stays when you write in it, double-click it or the row, drag it, pin it, or press **Ctrl+K Enter**. **Preview Tabs** in the settings turns this off, so that each file gets its own tab.
 
-A Markdown file has **Text**, **Both** and **Preview** at the right end of the tabs, a CSV or TSV file **Text** and **Table**. **F7** goes back and forth. In the table you edit values in rows and columns, and saving writes the same file.
+A Markdown file has **Text**, **Both** and **Preview** at the right end of the tabs, a CSV or TSV file **Text** and **Table**, and a layout **Code**, **Both** and **Design**. **F7** goes from one to the next. In the table you edit values in rows and columns, and saving writes the same file.
+
+The design of a layout has its parts in the Hierarchy at the left and their values in the Inspector at the right. What you change there or on the canvas is written into the code, and what you write in the code is on the canvas at once. In a narrow window the Hierarchy and the Inspector open over the canvas, with the two buttons at the ends of its bar.
 
 The button beside the title of the search opens all results as one text. Each piece has the name of its file over it, and a click on the name opens the file. What you change there is written to all the files when you save.
 

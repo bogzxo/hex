@@ -1,13 +1,9 @@
-//! Smaller designer helpers that need no widget: the hierarchy filter, the distance redlines drawn while Alt is
-//! held, the `expects` bindings and `$locale` key scanner, and the per-document view state that is kept between
-//! sessions.
-//!
-//! Everything here is plain data in and out, so the view only draws and routes what these give.
+//! What the designer needs besides the layout itself: searching the Hierarchy, the bindings of an `expects` and the `$keys` of
+//! languages as they are in the text, and how a layout was looked at, which is kept for the next time.
 
 use std::collections::BTreeSet;
 
 use glam::Vec2;
-use horizon_core::Rect;
 
 use super::session::TreeRow;
 
@@ -54,66 +50,6 @@ pub fn filter_rows(rows: &[TreeRow], filter: &str) -> Vec<TreeRow> {
 }
 
 /* Redlines */
-
-/// A measured distance between the selection and what is next to it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Redline {
-    pub from: Vec2,
-    pub to: Vec2,
-    /// The length in design pixels.
-    pub distance: f32,
-}
-
-/// The distances from the sides of `selected` to the nearest sibling edge in each direction, or to the edge of
-/// `parent` when no sibling is in the way (the Alt key of the C# designer). All rects are in the same space.
-/// A side with nothing past it, or already touching, has no line.
-#[must_use]
-pub fn redlines(selected: Rect, siblings: &[Rect], parent: Rect) -> Vec<Redline> {
-    let mut lines = Vec::with_capacity(4);
-    let mid_x = selected.x + selected.width * 0.5;
-    let mid_y = selected.y + selected.height * 0.5;
-    let overlaps_y = |r: &Rect| r.y < selected.bottom() && r.bottom() > selected.y;
-    let overlaps_x = |r: &Rect| r.x < selected.right() && r.right() > selected.x;
-
-    // Left: the sibling edge furthest to the right that is still left of the selection
-    let left = siblings
-        .iter()
-        .filter(|r| overlaps_y(r) && r.right() <= selected.x + 0.01)
-        .map(|r| r.right())
-        .fold(parent.x, f32::max);
-    // Right
-    let right = siblings
-        .iter()
-        .filter(|r| overlaps_y(r) && r.x >= selected.right() - 0.01)
-        .map(|r| r.x)
-        .fold(parent.right(), f32::min);
-    // Above
-    let above = siblings
-        .iter()
-        .filter(|r| overlaps_x(r) && r.bottom() <= selected.y + 0.01)
-        .map(|r| r.bottom())
-        .fold(parent.y, f32::max);
-    // Below
-    let below = siblings
-        .iter()
-        .filter(|r| overlaps_x(r) && r.y >= selected.bottom() - 0.01)
-        .map(|r| r.y)
-        .fold(parent.bottom(), f32::min);
-
-    let mut push = |from: Vec2, to: Vec2| {
-        let distance = from.distance(to);
-        if distance >= 0.5 {
-            lines.push(Redline { from, to, distance });
-        }
-    };
-    push(Vec2::new(left, mid_y), Vec2::new(selected.x, mid_y));
-    push(Vec2::new(selected.right(), mid_y), Vec2::new(right, mid_y));
-    push(Vec2::new(mid_x, above), Vec2::new(mid_x, selected.y));
-    push(Vec2::new(mid_x, selected.bottom()), Vec2::new(mid_x, below));
-    lines
-}
-
-/* Bindings and locale keys */
 
 /// One name in an `expects { name: kind }` block.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -413,23 +349,6 @@ mod tests {
         assert_eq!(filter_rows(&rows, "").len(), 4);
         assert_eq!(filter_rows(&rows, "TITLE lab").len(), 3);
         assert!(filter_rows(&rows, "nothing").is_empty());
-    }
-
-    #[test]
-    fn redlines_reach_siblings_and_the_parent() {
-        let parent = Rect::new(0.0, 0.0, 200.0, 100.0);
-        let selected = Rect::new(50.0, 40.0, 40.0, 20.0);
-        let sibling = Rect::new(0.0, 40.0, 30.0, 20.0);
-        let lines = redlines(selected, &[sibling], parent);
-        let distances: Vec<f32> = lines.iter().map(|l| l.distance).collect();
-        // Left to the sibling's right edge, right to the parent, up and down to the parent
-        assert_eq!(distances, [20.0, 110.0, 40.0, 40.0]);
-    }
-
-    #[test]
-    fn redlines_skip_touching_sides() {
-        let parent = Rect::new(0.0, 0.0, 100.0, 100.0);
-        assert!(redlines(parent, &[], parent).is_empty());
     }
 
     #[test]

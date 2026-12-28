@@ -48,6 +48,14 @@ fn the_desktop_samples_are_designed_and_saved() {
             };
             wait(&mut window, "its title bar", |app| bar(app).is_some());
             let bar = bar(app(&mut window)).expect("a title bar");
+            // The whole answer of the language server is there, with where the inside of a part is written.
+            wait(&mut window, "the tree of the server", |app| {
+                let is_whole = app.designer_with_view(|view| {
+                    let part = view.server_tree()?.find_named(&bar)?;
+                    Some(part.body_range.is_some())
+                });
+                is_whole.flatten() == Some(true)
+            });
             // The title bar holds parts like any other container.
             let label = app(&mut window).designer_with_view(|view| {
                 view.session_mut().select(Some(&bar));

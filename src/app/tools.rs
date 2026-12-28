@@ -418,10 +418,6 @@ impl super::HexApp {
                 self.tools_state.debug_panel_dirty = true;
                 true
             }
-            "hidl.layout_tree" => {
-                self.tools_hidl_layout_tree();
-                true
-            }
             "hidl.update_knowledge" => {
                 self.tools_hidl_update_knowledge();
                 true
@@ -1200,8 +1196,7 @@ impl super::HexApp {
     fn tools_handle_extension_event(&mut self, event: ExtensionEvent) {
         let mut failed = matches!(
             &event,
-            ExtensionEvent::LayoutTree { result: Err(_), .. }
-                | ExtensionEvent::KnowledgeUpdated { result: Err(_), .. }
+            ExtensionEvent::KnowledgeUpdated { result: Err(_), .. }
                 | ExtensionEvent::Custom { value: Err(_), .. }
         );
         // `hidl/liveValues` with no debug session attached is an answer, not a failure
@@ -1217,23 +1212,12 @@ impl super::HexApp {
             ExtensionEvent::Custom { method, value, .. } => {
                 value.is_ok() || method == "textDocument/semanticTokens/full"
             }
-            ExtensionEvent::LayoutTree { result, .. } => result.is_ok(),
             _ => false,
         };
         if !background {
             self.set_status(event.summary(), failed);
         }
         self.tools_state.intelligence.push_extension_event(event);
-    }
-
-    /// Asks the HIDL server for the component tree of the active document (designer).
-    pub(super) fn tools_hidl_layout_tree(&mut self) {
-        let Some(path) = self.editor.active_path().map(Path::to_path_buf) else {
-            return;
-        };
-        if let Err(refusal) = self.tools.hidl_layout_tree(&path) {
-            self.set_status(format!("HIDL layout: {refusal}"), true);
-        }
     }
 
     /// Hands the HIDL servers the knowledge set in settings (host bindings, contracts, locales...).

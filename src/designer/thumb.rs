@@ -92,9 +92,9 @@ impl Thumbnails {
             }
         }
         let state = if !info.exists {
-            ThumbState::Missing(format!("{path} is not in the asset folders"))
+            ThumbState::Missing(format!("{path} not found in the asset folders"))
         } else if info.too_large {
-            ThumbState::Described(format!("{} bytes, too big to show", info.bytes))
+            ThumbState::Described(format!("{} bytes, too large to preview", info.bytes))
         } else if let Some(data) = &info.data {
             match decode(data) {
                 Ok(thumb) => ThumbState::Ready(thumb),
@@ -141,7 +141,7 @@ pub fn decode(bytes: &[u8]) -> Result<Thumb, String> {
     } else if bytes.starts_with(&[0xff, 0xd8]) {
         "jpeg"
     } else {
-        return Err("a format the designer doesn't draw".to_owned());
+        return Err("unsupported format".to_owned());
     };
     let image = Image::decode(bytes, Filter::Linear).map_err(|why| why.to_string())?;
     Ok(Thumb {
@@ -176,14 +176,14 @@ fn le32(bytes: &[u8], at: usize) -> Option<u32> {
 
 /// QOI: <https://qoiformat.org/qoi-specification.pdf>.
 pub fn decode_qoi(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
-    let bad = || "the QOI file is cut short".to_owned();
+    let bad = || "truncated QOI file".to_owned();
     if bytes.len() < 14 + 8 || !bytes.starts_with(b"qoif") {
         return Err(bad());
     }
     let width = be32(bytes, 4).ok_or_else(bad)?;
     let height = be32(bytes, 8).ok_or_else(bad)?;
     if width == 0 || height == 0 || width > MAX_EDGE || height > MAX_EDGE {
-        return Err(format!("{width} \u{00d7} {height} is not a size the designer reads"));
+        return Err(format!("{width} \u{00d7} {height} isn't a supported size"));
     }
     let pixels = width as usize * height as usize;
     let mut out = Vec::with_capacity(pixels * 4);
@@ -237,26 +237,26 @@ pub fn decode_qoi(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
 
 /// BMP, uncompressed 24 and 32 bits per pixel (what an editor writes), bottom up or top down.
 pub fn decode_bmp(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
-    let bad = || "the BMP file is cut short".to_owned();
+    let bad = || "truncated BMP file".to_owned();
     if !bytes.starts_with(b"BM") {
         return Err(bad());
     }
     let data_at = le32(bytes, 10).ok_or_else(bad)? as usize;
     let header = le32(bytes, 14).ok_or_else(bad)?;
     if header < 40 {
-        return Err("an old BMP header the designer doesn't read".to_owned());
+        return Err("unsupported BMP header".to_owned());
     }
     let width = le32(bytes, 18).ok_or_else(bad)? as i32;
     let raw_height = le32(bytes, 22).ok_or_else(bad)? as i32;
     let bits = le16(bytes, 28).ok_or_else(bad)?;
     let compression = le32(bytes, 30).ok_or_else(bad)?;
     if !(bits == 24 || bits == 32) || !(compression == 0 || compression == 3) {
-        return Err(format!("a {bits}-bit BMP with compression {compression} isn't drawn"));
+        return Err(format!("{bits}-bit BMP with compression {compression} isn't supported"));
     }
     let top_down = raw_height < 0;
     let (width, height) = (width.unsigned_abs(), raw_height.unsigned_abs());
     if width == 0 || height == 0 || width > MAX_EDGE || height > MAX_EDGE {
-        return Err(format!("{width} \u{00d7} {height} is not a size the designer reads"));
+        return Err(format!("{width} \u{00d7} {height} isn't a supported size"));
     }
     let bytes_per_pixel = usize::from(bits / 8);
     let stride = (width as usize * bytes_per_pixel).div_ceil(4) * 4;
@@ -292,7 +292,7 @@ pub fn resolve_workspace_asset(relative: &str, roots: &[PathBuf]) -> Result<Path
         || normalized.contains(':')
         || normalized.split('/').any(|part| part == ".." || part.is_empty())
     {
-        return Err(format!("{relative} has to be a relative path inside of the asset folders"));
+        return Err(format!("{relative} must be a relative path inside the asset folders"));
     }
     for root in roots {
         let Ok(base) = std::fs::canonicalize(root) else {
@@ -305,7 +305,7 @@ pub fn resolve_workspace_asset(relative: &str, roots: &[PathBuf]) -> Result<Path
             return Ok(real);
         }
     }
-    Err(format!("{relative} is not in the asset folders"))
+    Err(format!("{relative} not found in the asset folders"))
 }
 
 /// Reads and decodes a workspace picture with no server: for the layout's folder and the workspace's.
@@ -319,7 +319,7 @@ pub fn read_workspace_asset(relative: &str, roots: &[PathBuf]) -> ThumbState {
         Err(why) => return ThumbState::Missing(why.to_string()),
     };
     if size > MAX_BYTES {
-        return ThumbState::Described(format!("{size} bytes, too big to show"));
+        return ThumbState::Described(format!("{size} bytes, too large to preview"));
     }
     match std::fs::read(&file) {
         Ok(bytes) => match decode(&bytes) {
