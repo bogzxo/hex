@@ -191,17 +191,21 @@ fn all_of_it_together_rests() {
 fn sleeps_until(window: &mut Window, what: &str, is_there: impl Fn(&mut HexApp) -> bool) {
     let end = Instant::now() + SETTLES;
     let mut woken = WAKES.load(Ordering::Acquire);
-    let (mut last, mut asked) = (Instant::now(), Some(Duration::ZERO));
+    let (mut last, mut asked, mut frames) = (Instant::now(), Some(Duration::ZERO), 0);
     while !is_there(app(window)) {
-        assert!(Instant::now() < end, "{what} never showed, the window sleeps");
+        assert!(Instant::now() < end, "{what} never showed in {frames} frames, the next one in {asked:?}");
         let now = WAKES.load(Ordering::Acquire);
         if now == woken && asked.is_none_or(|wait| last.elapsed() < wait) {
             std::thread::sleep(Duration::from_millis(2));
             continue;
         }
         woken = now;
-        window.0.tick(last.elapsed().as_secs_f32());
-        last = Instant::now();
+        // From the beginning of one frame to that of the next, as in the real window. Without the time that a frame takes, nothing
+        // that waits would ever end while something moves and asks for one frame right after the other.
+        let began = Instant::now();
+        window.0.tick(began.duration_since(last).as_secs_f32());
+        last = began;
+        frames += 1;
         asked = window.0.take_next_frame();
     }
 }
