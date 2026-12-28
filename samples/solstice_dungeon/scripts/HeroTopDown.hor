@@ -89,7 +89,7 @@ behaviour HeroTopDown(
                 if (dx * dx + dy * dy < 32.0 * 32.0) {
                     enemy.health.current = max(0, enemy.health.current - 2);
                     if (enemy.health.current <= 0) {
-                        enemy.enabled = false;
+                        destroy(enemy);
                     }
                 }
             }

@@ -7,5 +7,5 @@ project {
     typing: checked,
     entry_scene: "scenes/Dungeon1.scene.hor",
     layers: [floor, walls, actors, projectiles, triggers],
-    tags: [player, enemy, pickup, door, chest, torch, projectile],
+    tags: [player, enemy, pickup, door, chest, torch, projectile, obstacle],
 }
