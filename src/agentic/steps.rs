@@ -306,8 +306,9 @@ fn words(tool: &str, arguments: &Map<String, Value>, runs: bool) -> String {
         "build" => format!("{} {}", verb("Checks", "Checked"), file("path", "the project")),
         "debug" => format!("{} the debugger{}", verb("Uses", "Used"), word("do").map(|what| format!(" to {}", what.trim_matches('`').replace('_', " "))).unwrap_or_default()),
         "history" => format!("{} the history{}", verb("Reads", "Read"), of("path", " of ")),
+        "docs" if word("skill").or_else(|| word("skills")).is_some() => format!("{} the skill {}", verb("Reads", "Read"), word("skill").or_else(|| word("skills")).unwrap_or_default()),
         "docs" => {
-            let asked = ["names", "searches"].iter().filter_map(|key| arguments.get(*key)?.as_array()).flatten().filter_map(Value::as_str);
+            let asked = ["skills", "names", "searches"].iter().filter_map(|key| arguments.get(*key)?.as_array()).flatten().filter_map(Value::as_str);
             let asked: Vec<String> = asked.map(|name| format!("`{}`", name.replace('`', ""))).collect();
             let what = match asked.as_slice() {
                 [] => "something".to_owned(),

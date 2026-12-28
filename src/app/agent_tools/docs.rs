@@ -1,4 +1,4 @@
-//! `docs`: the guide and the library of the HIDL and the engine that this Hex comes with, looked up by a name.
+//! `docs`: the guide and the library of the HIDL and the engine that this Hex comes with, looked up by a name, and its skills.
 
 use std::sync::LazyLock;
 
@@ -6,6 +6,8 @@ use horizon_agent::code;
 use horizon_agent::docs::Docs;
 use serde::Deserialize;
 use serde_json::Value;
+
+use crate::skills;
 
 /// How many places a search answers with.
 const MOST_FOUND: usize = 12;
@@ -47,6 +49,8 @@ struct Asked {
     names: Vec<String>,
     #[serde(alias = "search", deserialize_with = "code::one_or_more")]
     searches: Vec<String>,
+    #[serde(alias = "skill", deserialize_with = "code::one_or_more")]
+    skills: Vec<String>,
 }
 
 /// Answers `docs`.
@@ -55,7 +59,8 @@ pub(super) fn docs(asked: Value) -> Result<String, String> {
     let is_asked = |words: &&str| !words.is_empty();
     let names = asked.names.iter().map(|name| name.trim()).filter(is_asked).map(|name| (name, DOCS.find(name)));
     let searches = asked.searches.iter().map(|words| words.trim()).filter(is_asked).map(|words| (words, Ok(DOCS.search(words, MOST_FOUND))));
-    let mut found: Vec<(&str, Result<String, String>)> = names.chain(searches).collect();
+    let skills = asked.skills.iter().map(|name| name.trim()).filter(is_asked).map(|name| (name, skills::shipped().text(name)));
+    let mut found: Vec<(&str, Result<String, String>)> = skills.chain(names).chain(searches).collect();
     if found.len() < 2 {
         return found.pop().map_or_else(|| Ok(DOCS.contents()), |(_, said)| said);
     }
@@ -91,6 +96,7 @@ mod tests {
         assert!(docs(json!({ "name": "OmniLigth3D" })).expect_err("a slip").contains("OmniLight3D"));
         assert!(docs(json!({ "search": "wind plants" })).expect("something").lines().count() > 1);
         assert!(docs(json!({ "nam": "x" })).is_err());
+        assert!(docs(json!({ "skill": "unity" })).is_err());
         let said = docs(json!({ "search": "whole number division int divide rounding" })).expect("something");
         assert!(said.contains("between two of them gives a whole number") && said.len() < 4_000, "{} characters\n{said}", said.len());
     }
