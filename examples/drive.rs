@@ -38,6 +38,7 @@
 //!                          says how many frames that were, how many of them looked like the one before, and with `HORIZON_UI_COSTS=1`
 //!                          which lines of the code asked. A thread that would wake a real window wakes nobody here
 //! all_types                New Project also offers the types that nobody has tried yet
+//! new_project c/library    opens New Project with one of its types chosen, by the names in its table, whether it was tried or not
 //! say done                 print a word and how long the script has run
 //! in engine                from here on the steps go to the window with the Engine workspace, `in code` to the first one.
 //!                          `shot` takes the one that is meant, `film` both, the other's frames as engine-00000.png
@@ -917,6 +918,10 @@ impl Hex {
             }
             "trust" => self.code().app().chat_trusts_folder(),
             "all_types" => self.code().app().new_project_shows_all(),
+            "new_project" => {
+                let (language, one) = rest.trim().split_once('/').expect("a language and a type, such as c/library");
+                self.code().app().new_project_tries(language, one);
+            }
             "agent" => self.agent(&words),
             "allow" => self.chats.rule = (!words.is_empty()).then(|| Rule::read(rest, folder).unwrap_or_else(|why| panic!("{why}"))),
             "without_tools" => self.code().app().chats_go_without_tools(),
