@@ -7,6 +7,7 @@
 use std::time::Duration;
 
 use super::HexApp;
+use crate::search::SearchPanel;
 
 /// How long until what stood for `seconds` reads differently, as minutes and then as hours.
 pub(super) const fn ago_turns_in(seconds: u64) -> Duration {
@@ -28,6 +29,7 @@ impl HexApp {
             self.sections_turn_in(),
             self.testing_ago_turns_in(),
             self.start_waits(),
+            self.read_sidebar_ui(|ui| ui.get::<SearchPanel>(self.search_panel?)?.begins_in()).flatten(),
             router,
         ];
         // A clock that rounds down would come a moment too early, and then once more.

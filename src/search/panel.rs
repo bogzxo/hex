@@ -127,6 +127,12 @@ impl Search {
             || self.state.has_actions()
     }
 
+    /// How long until what was typed is searched for, if nobody types on.
+    #[must_use]
+    pub fn begins_in(&self) -> Option<std::time::Duration> {
+        self.state.debounce_remaining.map(|left| std::time::Duration::from_secs_f32(left.max(0.0)))
+    }
+
     /// Begins a search that was asked for or typed a moment ago, and takes over what the running one has found.
     pub fn advance(&mut self, dt: f32, roots: &[PathBuf], open_buffers: &HashMap<String, OpenText>) -> bool {
         let began = self.state.scan_started_at();

@@ -269,6 +269,9 @@ fn a_window_at_rest_shows_the_end_of_a_search_and_puts_a_message_away() {
     let asked = |ui: &horizon_ui::Ui, panel: Option<horizon_ui::WidgetId>| Some(ui.get::<SearchPanel>(panel?)?.state().query().to_owned());
     let hex = app(&mut window);
     assert_eq!(hex.read_sidebar_ui(|ui| asked(ui, hex.search_panel)).flatten().as_deref(), Some("three"));
+    // As if the PC was busy with something else since. The frames after a key are over then, and the search still has to begin.
+    hex.stirred_at = Instant::now().checked_sub(Duration::from_secs(3)).expect("the PC runs for longer");
+    assert!(hex.waits().is_some_and(|wait| wait < Duration::from_millis(300)), "{:?}", hex.waits());
     let found = |hex: &mut HexApp| {
         let panel = hex.search_panel;
         let has = |ui: &horizon_ui::Ui| panel.and_then(|id| ui.get::<SearchPanel>(id)).is_some_and(|panel| !panel.state().results().is_empty());
