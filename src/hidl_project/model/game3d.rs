@@ -208,20 +208,18 @@ namespace {{namespace}};
 
 // Run All Tests in the Run menu starts the scene without a window and plays it.
 @scene(scenes.Main)
-func test_the_player_takes_the_coin_ahead(): bool {
+test \"the player takes the coin ahead\" {
     let before = world.query(pickup).length;
     input.press(move_y);
     await 3s;
-    let taken = before - world.query(pickup).length;
-    if (taken != 1) throw $\"{taken} coins are gone, not 1\";
-    return true;
+    assert before - world.query(pickup).length == 1;
 }
 
 @scene(scenes.Main)
-func test_the_last_coin_opens_the_gate(): bool {
+test \"the last coin opens the gate\" {
     for (coin in world.query(pickup)) destroy(coin);
     await 3s;
-    return scene.Gate.position.y < 0;
+    assert scene.Gate.position.y < 0;
 }
 ";
 

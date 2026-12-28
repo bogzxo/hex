@@ -251,7 +251,8 @@ impl EngineWorkspaceView {
             return vec![];
         };
         let others = others(doc, id, &also);
-        others.iter().filter_map(|other| Some((other.id, other.field(doc, id, property)?))).collect()
+        let own = |other: &Other| Some((other.id, self.inspector.as_in(doc, other.id, other.field(doc, id, property)?)));
+        others.iter().filter_map(own).collect()
     }
 
     /// The same with what each of them has there.

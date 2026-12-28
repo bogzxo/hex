@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 horizon = { path = "../horizon/rust", default-features = false, features = ["assets", "tools", "editor", "effects", "nanite", "tool-controls"] }
+horizon-agent = { path = "../horizon/rust/crates/horizon-agent" }
 horizon-core = { path = "../horizon/rust/crates/horizon-core" }
 horizon-docking = { path = "../horizon/rust/crates/horizon-docking" }
 horizon-graphics = { path = "../horizon/rust/crates/horizon-graphics" }
@@ -41,10 +42,13 @@ dunce = "1"
 glam = { version = "0.34.3", features = ["bytemuck"] }
 # The samples are part of the program.
 include_dir = "0.7.4"
+roxmltree = "0.20"
 regex = "1.13.2"
 # Plays a game that was published for the browser.
 http-range-header = "0.4"
 tiny_http = { version = "0.12", default-features = false }
+# Reads the answers of the model on this computer as they come.
+chunked_transfer = "1.5"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.10.9"
@@ -54,6 +58,8 @@ web-time = "1.1.0"
 
 # Horizon's dialogs are rfd's. Its task dialog is what gives a question's buttons their own words,
 # and `build.rs` supplies the manifest it needs.
+tempfile = "3"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 horizon-macos = { path = "../horizon/rust/crates/horizon-macos" }
 
@@ -70,7 +76,6 @@ winresource = { version = "0.1.34", default-features = false }
 
 [dev-dependencies]
 # A folder that is gone again after the test.
-tempfile = "3"
 # The benchmark draws without a window, and asking for the graphics card is an async call.
 pollster = "1"
 # What Hex writes has to be what the formatter of the language makes of it.

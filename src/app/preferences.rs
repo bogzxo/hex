@@ -37,7 +37,7 @@ use crate::settings::{
     Settings, SettingsPanel, SettingsPanelEvent,
     editorconfig_for_path, installed_font, mode_of,
 };
-use crate::terminal::Terminal;
+use horizon_ui::terminal_tabs::TerminalTabs;
 use crate::theme::{CodeFont, Theme as HexTheme, ThemeMode, resolve_exact, resolve_variant};
 use crate::tools::{AddedServerSpec, DebugPanel};
 use crate::vcs::{SmartCommitMode, SourceControlView};
@@ -942,9 +942,8 @@ impl super::HexApp {
         self.preferences_state.trust_root = root;
     }
 
-    /// Puts the terminal store on the dock and its panes (`Terminal::apply_settings`), and the
-    /// text size when `text_scale` moved off the usual 0.16 or was edited. Never starts, restarts
-    /// or closes a shell.
+    /// Puts the terminal store on the dock and its panes (`TerminalTabs::apply_settings`), and the
+    /// text size at the start and when it was edited. Never starts, restarts or closes a shell.
     pub(super) fn preferences_apply_terminal(
         &mut self,
         settings: &TerminalSettings,
@@ -953,16 +952,23 @@ impl super::HexApp {
     ) {
         const USUAL_TEXT_SCALE: f32 = 0.16;
         let zoom = TerminalSettings::clamp_text_scale(settings.text_scale) / USUAL_TEXT_SCALE;
-        let resize = scale_changed || (first && (zoom - 1.0).abs() > 1e-3);
+        // Later on the size is only set when its setting changed, or it would undo the zoom of the keys.
+        let px = (first || scale_changed).then(|| self.theme.typography().terminal_px(zoom));
         let face = self.preferences_terminal_face();
-        let px = resize.then(|| self.theme.typography().terminal_px(&face, zoom));
+        let has_agents = self.terminal_has_agents();
         self.terminal_with(|term| {
             term.apply_settings(settings);
+            term.set_offers_agent(has_agents);
             term.set_font(face);
             if let Some(px) = px {
                 term.set_font_size(px);
             }
         });
+    }
+
+    /// Whether a command that failed offers to be given to an agent.
+    pub(super) fn terminal_has_agents(&self) -> bool {
+        !self.options.no_ai && self.module_enabled(crate::modules::ModuleId::Agentic)
     }
 
     /// The font of the terminal, which is that of code while nobody chose another one.
@@ -1034,7 +1040,7 @@ impl super::HexApp {
         let face = self.preferences_terminal_face();
         let ui_theme = *self.theme.ui_theme();
         self.with_bottom_ui(|ui| {
-            if let Some(term) = term_id.and_then(|id| ui.get_mut::<Terminal>(id)) {
+            if let Some(term) = term_id.and_then(|id| ui.get_mut::<TerminalTabs>(id)) {
                 term.set_font(face);
                 term.set_theme(&ui_theme);
             }

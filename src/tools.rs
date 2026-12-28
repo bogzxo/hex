@@ -19,6 +19,7 @@
 //! Defaults are cheap, in-memory, and side-effect-free. Nothing starts a language server,
 //! debug adapter, build task, or network request until explicitly invoked by the host.
 
+pub mod built;
 pub mod catalog;
 pub mod data_tip;
 pub mod debug;
@@ -35,7 +36,9 @@ pub mod launch;
 pub mod lifecycle;
 pub mod lsp;
 pub mod lsp_results;
+pub mod node;
 pub mod output;
+pub mod places;
 pub mod problems;
 pub mod checked;
 pub mod problems_panel;
@@ -1106,7 +1109,7 @@ impl Tools {
         self.add_build_problems(found);
     }
 
-    fn add_build_problems(&mut self, found: Vec<DiagnosticItem>) {
+    pub(crate) fn add_build_problems(&mut self, found: Vec<DiagnosticItem>) {
         for item in found {
             if !self.build_problems.contains(&item) {
                 self.build_problems.push(item);
@@ -1944,6 +1947,9 @@ impl Tools {
                 session.stop();
                 session.dispose();
             }));
+        }
+        for leaving in self.debug.take_leaving() {
+            endings.push(Box::new(move || drop(leaving.join())));
         }
         for server in self.lsp.take_servers() {
             endings.push(Box::new(move || server.dispose()));

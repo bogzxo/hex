@@ -629,39 +629,107 @@ pub fn read_binary_lossy(path: &Path) -> Option<LoadedFile> {
 /// Atomically writes `bytes` to `path` via a synced temp file in the destination directory.
 /// Follows symbolic links so saves replace the link target rather than the link itself.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), EditorError> {
+    write_and_put(path, bytes, true)
+}
+
+/// As [`write_atomic`], without waiting until the disk really has it, which takes seconds on one that is busy. For what
+/// Hex notes for itself: the file is whole whatever happens to Hex, and only a power cut may take the last of it.
+pub fn write_note(path: &Path, bytes: &[u8]) -> Result<(), EditorError> {
+    write_and_put(path, bytes, false)
+}
+
+fn write_and_put(path: &Path, bytes: &[u8], flush: bool) -> Result<(), EditorError> {
     let target = resolve_write_target(path)?;
-    let parent = target.parent().ok_or_else(|| EditorError::Io {
-        path: target.clone(),
+    let parent = parent_of(&target)?;
+    fs::create_dir_all(parent).map_err(|source| EditorError::Io { path: parent.to_path_buf(), source })?;
+    let temp = write_beside(parent, bytes, flush).map_err(|source| EditorError::Io { path: target.clone(), source })?;
+    put(&temp, &target)
+}
+
+fn parent_of(target: &Path) -> Result<&Path, EditorError> {
+    target.parent().ok_or_else(|| EditorError::Io {
+        path: target.to_path_buf(),
         source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no parent folder"),
-    })?;
-    fs::create_dir_all(parent).map_err(|source| EditorError::Io {
-        path: parent.to_path_buf(),
-        source,
-    })?;
+    })
+}
 
+/// Writes a new file with a name of its own into a folder.
+fn write_beside(folder: &Path, bytes: &[u8], flush: bool) -> std::io::Result<PathBuf> {
     let seq = TEMP_SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let temp = parent.join(format!(".hex-save-{}-{seq}.tmp", std::process::id()));
-
-    let write_res = (|| -> Result<(), std::io::Error> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
+    let temp = folder.join(format!(".hex-save-{}-{seq}.tmp", std::process::id()));
+    let written = (|| {
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
         file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temp, &target)?;
-        Ok(())
+        if flush { file.sync_all() } else { Ok(()) }
     })();
-
-    if let Err(source) = write_res {
+    if let Err(why) = written {
         let _ = fs::remove_file(&temp);
-        return Err(EditorError::Io {
-            path: target,
-            source,
-        });
+        return Err(why);
     }
-    Ok(())
+    Ok(temp)
+}
+
+/// Gives what was written the name of its file.
+fn put(temp: &Path, target: &Path) -> Result<(), EditorError> {
+    fs::rename(temp, target).map_err(|source| {
+        let _ = fs::remove_file(temp);
+        EditorError::Io { path: target.to_path_buf(), source }
+    })
+}
+
+/// What a file will hold, already on the disk under another name. The writing, which a busy disk can hold up for many
+/// seconds, is done on another thread that way, and the window only gives it its name. One that isn't used goes away.
+#[derive(Debug)]
+pub struct Prepared {
+    temp: Option<PathBuf>,
+    target: PathBuf,
+    bytes: Vec<u8>,
+}
+
+impl Prepared {
+    pub fn write(path: &Path, bytes: Vec<u8>) -> Result<Self, EditorError> {
+        let target = resolve_write_target(path)?;
+        // A folder that isn't there yet is only made with the file. Until then the text waits in the next one above it.
+        let folder = target.ancestors().skip(1).find(|folder| folder.is_dir()).map_or_else(|| parent_of(&target), Ok)?;
+        let temp = write_beside(folder, &bytes, true).map_err(|source| EditorError::Io { path: target.clone(), source })?;
+        Ok(Self { temp: Some(temp), target, bytes })
+    }
+
+    /// Writes many at the same time, as the disk then waits only once. What can't be written is left out.
+    pub fn all(files: Vec<(PathBuf, Vec<u8>)>) -> Vec<Self> {
+        const AT_ONCE: usize = 8;
+        let threads = files.len().min(AT_ONCE);
+        let files = std::sync::Mutex::new(files.into_iter());
+        let next = || files.lock().unwrap_or_else(std::sync::PoisonError::into_inner).next();
+        let work = || std::iter::from_fn(&next).filter_map(|(path, bytes)| Self::write(&path, bytes).ok()).collect::<Vec<_>>();
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+            threads.into_iter().flat_map(|thread| thread.join().unwrap_or_default()).collect()
+        })
+    }
+
+    /// Writes a file, with the one of `ready` that holds just this if there is one.
+    pub fn put(ready: &mut Vec<Self>, path: &Path, bytes: &[u8]) -> Result<(), EditorError> {
+        let target = resolve_write_target(path)?;
+        let Some(at) = ready.iter().position(|it| it.target == target && it.bytes == bytes) else {
+            return write_atomic(path, bytes);
+        };
+        let mut it = ready.swap_remove(at);
+        let parent = parent_of(&target)?;
+        fs::create_dir_all(parent).map_err(|source| EditorError::Io { path: parent.to_path_buf(), source })?;
+        match it.temp.take() {
+            Some(temp) => put(&temp, &target),
+            None => write_atomic(path, bytes),
+        }
+    }
+}
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        if let Some(temp) = self.temp.take() {
+            let _ = fs::remove_file(temp);
+        }
+    }
 }
 
 fn resolve_write_target(path: &Path) -> Result<PathBuf, EditorError> {
@@ -716,5 +784,39 @@ pub fn paths_equal(a: &Path, b: &Path) -> bool {
     {
         let norm = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         norm(a) == norm(b)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_another_thread_wrote_only_gets_its_name() {
+        let folder = std::env::temp_dir().join(format!("hex-prepared-{}", std::process::id()));
+        let (old, new) = (folder.join("old.txt"), folder.join("deep/er/new.txt"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(&old, "old").unwrap();
+        let names = || {
+            let mut names: Vec<_> = fs::read_dir(&folder).unwrap().map(|it| it.unwrap().file_name().into_string().unwrap()).collect();
+            names.sort();
+            names
+        };
+        let mut ready = Prepared::all(vec![(old.clone(), b"one".to_vec()), (new.clone(), b"two".to_vec())]);
+        assert_eq!((ready.len(), fs::read_to_string(&old).unwrap().as_str(), new.exists()), (2, "old", false));
+        // Nothing is made in the project that an undo would have to know of.
+        assert_eq!(names().iter().filter(|name| !name.starts_with(".hex-save-")).collect::<Vec<_>>(), ["old.txt"]);
+        let held = ready.iter().find(|it| it.bytes == b"one").and_then(|it| it.temp.clone()).unwrap();
+        Prepared::put(&mut ready, &old, b"one").unwrap();
+        Prepared::put(&mut ready, &new, b"two").unwrap();
+        assert!(ready.is_empty() && !held.exists());
+        assert_eq!((fs::read_to_string(&old).unwrap().as_str(), fs::read_to_string(&new).unwrap().as_str()), ("one", "two"));
+        // Another text than the one that waits is written, and what isn't used goes away.
+        let mut ready = Prepared::all(vec![(old.clone(), b"three".to_vec())]);
+        Prepared::put(&mut ready, &old, b"four").unwrap();
+        assert_eq!((ready.len(), fs::read_to_string(&old).unwrap().as_str()), (1, "four"));
+        drop(ready);
+        assert_eq!(names(), ["deep", "old.txt"]);
+        fs::remove_dir_all(&folder).unwrap();
     }
 }

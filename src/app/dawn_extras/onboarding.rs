@@ -166,7 +166,7 @@ impl HexApp {
             }
         }
         self.open_file_at(path, Some(0), Some(0));
-        self.set_status("Your program is ready. Press Run (F5).", false);
+        self.set_status(self.with_keys("Your program is ready. Press Run ({keys}).", "debug.continue"), false);
         true
     }
 

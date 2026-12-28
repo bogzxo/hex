@@ -1,28 +1,17 @@
 //! The row at the top of the workspace: the files that are open, the game in the middle, and what belongs to the whole project.
 //!
-//! In the first window it lies below the title bar. In a window of its own it takes the place of that bar, with the mark at its left
-//! and the buttons of the window at its right, and what lies free in it moves the window.
+//! It lies below the title bar, in the first window and in one of its own.
 
 use glam::vec2;
 
 use super::*;
-use horizon_ui::look::parts::{self, Face, Variant};
-use horizon_ui::look::{Icon, State, control, corner, height, icon, space, text};
+use horizon_ui::look::parts::{self, Face, Joins, Variant};
+use horizon_ui::look::{Icon, State, control, corner, height, icon, line, space, text};
 
 /// How long the name of a file gets before it is cut.
 const LONGEST: f32 = 200.0;
 /// The cross at the end of a tab, or the dot in its place.
 const END: f32 = 20.0;
-
-/// What the row is told by its window.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct WindowBar {
-    pub(crate) height: f32,
-    /// Room at the left for the mark, and at the right for the buttons of the window.
-    pub(crate) left: f32,
-    pub(crate) right: f32,
-    pub(crate) project: String,
-}
 
 /// What Hex knows and the row says: the keys that do what it has, and where the debugger holds the game.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -32,8 +21,6 @@ pub(crate) struct Told {
     pub(crate) play: String,
     pub(crate) pause: String,
     pub(crate) save: String,
-    pub(crate) search: String,
-    pub(crate) dock: String,
 }
 
 /// A scene, a prefab or another file that is open here.
@@ -51,6 +38,13 @@ struct Piece<'a> {
     weight: Variant,
     hit: Hit,
     hint: String,
+}
+
+impl Piece<'_> {
+    /// The room behind it. The two halves of Play are one button.
+    fn gap(&self) -> f32 {
+        if self.face.joins == Joins::Right { line::THIN } else { space::TIGHT }
+    }
 }
 
 fn with_keys(text: &str, keys: &str) -> String {
@@ -208,13 +202,6 @@ impl EngineWorkspaceView {
         None
     }
 
-    /// The workspace is in a window of its own from now on, or in the first one again. `true` when that is news.
-    pub(crate) fn set_own_window(&mut self, bar: Option<WindowBar>) -> bool {
-        let is_news = self.own_window != bar;
-        self.own_window = bar;
-        is_news
-    }
-
     /// `true` when that is news.
     pub(crate) fn tell(&mut self, told: Told) -> bool {
         let is_news = self.told != told;
@@ -226,20 +213,6 @@ impl EngineWorkspaceView {
     #[cfg(test)]
     pub(crate) fn stop_shown(&self) -> Option<&str> {
         self.told.stopped.as_deref()
-    }
-
-    /// Where the panes start.
-    pub(super) fn head(&self) -> f32 {
-        self.own_window.as_ref().map_or(height::BAR, |bar| bar.height)
-    }
-
-    /// What lies free in the row moves the window, so it isn't the workspace's.
-    pub(super) fn is_of_the_workspace(&self, bounds: Rect, point: Vec2) -> bool {
-        let Some(bar) = &self.own_window else { return true };
-        let below = point.y >= bounds.y + bar.height;
-        let of_the_window = point.x >= bounds.right() - bar.right;
-        let has_a_list = self.popup.is_some() || self.edit.is_some() || self.drag.is_some();
-        below || !of_the_window && (has_a_list || self.hit(point).is_some())
     }
 
     /// The files that are open, in the order in which they were opened.
@@ -274,36 +247,24 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn paint_bar(&self, ctx: &mut Paint<'_>, bounds: Rect, hits: &mut Vec<Region>) {
-        let own = self.own_window.as_ref();
-        let high = self.head();
-        if own.is_none() {
-            ctx.canvas.fill_rect(Rect::new(bounds.x, bounds.y, bounds.width, high), ctx.theme.bar());
-        }
+        let high = height::BAR;
+        ctx.canvas.fill_rect(Rect::new(bounds.x, bounds.y, bounds.width, high), ctx.theme.bar());
         let row = Rect::new(bounds.x, bounds.y + ((high - height::BUTTON) * 0.5).round(), bounds.width, height::BUTTON);
-        let left = row.x + own.map_or(space::GAP + space::HAIR, |bar| bar.left);
-        let mut right = row.right() - own.map_or(space::GAP + space::HAIR, |bar| bar.right + space::INNER);
+        let left = row.x + space::GAP + space::HAIR;
+        let mut right = row.right() - space::GAP - space::HAIR;
 
-        // From the right: back into the first window, and the game for others.
-        let mut at_the_right = |ctx: &mut Paint<'_>, face: Face<'_>, action: &'static str, hint: String, hits: &mut Vec<Region>| {
-            let wide = parts::button_width(ctx.font, face, Variant::Secondary);
-            let area = Rect::new(right - wide, row.y, wide, row.height);
-            parts::button(ctx.canvas, ctx.font, ctx.theme, area, face, Variant::Secondary, self.over(area));
-            hits.push(Region::new(area, Hit::Toolbar(action), hint));
-            right = area.x - space::NEAR;
-        };
-        if own.is_some() {
-            let hint = with_keys("Dock back into the first window", &self.told.dock);
-            at_the_right(ctx, Face::text("Dock").with_icon(Icon::DOCK), "engine:dock", hint, hits);
-        }
-        at_the_right(ctx, Face::text("Publish..."), "engine:publish_game", "Make a game of it that others can play".into(), hits);
+        // At the right the game for others.
+        let publish = Face::text("Publish...");
+        let wide = parts::button_width(ctx.font, publish, Variant::Secondary);
+        let area = Rect::new(right - wide, row.y, wide, row.height);
+        parts::button(ctx.canvas, ctx.font, ctx.theme, area, publish, Variant::Secondary, self.over(area));
+        hits.push(Region::new(area, Hit::Toolbar("engine:publish_game"), "Make a game of it that others can play"));
+        right = area.x - space::NEAR;
 
         let middle = self.paint_game(ctx, Rect::new(left, row.y, (right - left).max(0.0), row.height), bounds.center().x, hits);
         self.paint_files(ctx, Rect::new(left, row.y, (middle.x - space::GAP - left).max(0.0), row.height), hits);
         let from = middle.right() + space::GAP;
-        let mut rest = Rect::new(from, row.y, (right - space::NEAR - from).max(0.0), row.height);
-        if let Some(bar) = own {
-            rest.width -= self.paint_search(ctx, rest, bar, hits);
-        }
+        let rest = Rect::new(from, row.y, (right - space::NEAR - from).max(0.0), row.height);
         self.paint_saved(ctx, rest, hits);
     }
 
@@ -322,9 +283,9 @@ impl EngineWorkspaceView {
         let mut pieces = Vec::with_capacity(6);
         let mut says = None;
         if !self.running {
-            let play = Face { keys: &keys.play, ..Face::text("Play").with_icon(Icon::PLAY) };
+            let play = Face { keys: &keys.play, ..Face::text("Play").with_icon(Icon::PLAY) }.joined(Joins::Right);
             pieces.push(Piece { face: play, weight: Variant::Go, hit: toolbar("engine:run"), hint: with_keys("Play the scene that is open", &keys.play) });
-            pieces.push(piece(Face::text("").that_opens(), Variant::Go, Hit::PlayMenu, "Other ways to play".into()));
+            pieces.push(piece(Face::text("").that_opens().joined(Joins::Left), Variant::Go, Hit::PlayMenu, "Other ways to play".into()));
         } else {
             let is_held = stopped.is_some() || self.paused;
             says = Some(match (stopped, is_held) {
@@ -353,7 +314,7 @@ impl EngineWorkspaceView {
             pieces.push(piece(Face::icon(Icon::MORE), Variant::Ghost, Hit::PlayMenu, "Snapshots, and what stays of this run".into()));
         }
         let width = |piece: &Piece<'_>| parts::button_width(ctx.font, piece.face, piece.weight);
-        let total = |pieces: &[Piece<'_>]| pieces.iter().map(|piece| width(piece) + space::TIGHT).sum::<f32>() - space::TIGHT;
+        let total = |pieces: &[Piece<'_>]| pieces.iter().map(|piece| width(piece) + piece.gap()).sum::<f32>() - pieces.last().map_or(0.0, Piece::gap);
         let words = says.as_ref().map_or(0.0, |(said, _)| steady_width(ctx.font, said) + space::GAP);
         // The file that is open keeps some room, and what the game does now is worth more than how it is looked at.
         let least = LONGEST * 0.6;
@@ -375,12 +336,11 @@ impl EngineWorkspaceView {
         }
         for piece in pieces {
             let area = Rect::new(x, room.y, parts::button_width(ctx.font, piece.face, piece.weight), room.height);
-            // The two halves of Play belong together.
             let is_open = matches!(self.popup, Some(Popup::Play | Popup::States)) && piece.hit == Hit::PlayMenu;
             let weight = if is_open && piece.weight == Variant::Ghost { Variant::Chosen } else { piece.weight };
             parts::button(ctx.canvas, ctx.font, ctx.theme, area, piece.face, weight, self.over(area));
+            x = area.right() + piece.gap();
             hits.push(Region::new(area, piece.hit, piece.hint));
-            x = area.right() + space::TIGHT;
         }
         whole
     }
@@ -453,30 +413,6 @@ impl EngineWorkspaceView {
         if ctx.font.measure(&said, text::NAME).x <= room.width {
             parts::word_at_end(ctx.canvas, ctx.font, room, &said, text::NAME, ctx.theme.quiet());
         }
-    }
-
-    /// The field that opens the search for a file, at the right end of the room there is. Answers with how much of it that took.
-    fn paint_search(&self, ctx: &mut Paint<'_>, room: Rect, bar: &WindowBar, hits: &mut Vec<Region>) -> f32 {
-        const LEAST: f32 = 130.0;
-        const MOST: f32 = 250.0;
-        if room.width < LEAST {
-            return 0.0;
-        }
-        let t = ctx.theme;
-        let area = Rect::new(room.right() - room.width.min(MOST), room.y, room.width.min(MOST), room.height);
-        parts::field(ctx.canvas, t, area, true, self.over(area));
-        let find = Rect::new(area.x + space::INNER, area.y, icon::USUAL, area.height);
-        parts::sign(ctx.canvas, find, Icon::SEARCH, icon::USUAL, t.quiet());
-        let mut said = Rect::new(find.right() + space::INNER, area.y, (area.right() - find.right() - space::INNER * 2.0).max(0.0), area.height);
-        let keys = ctx.font.measure(&self.told.search, text::SMALL).x;
-        if said.width - keys > LEAST * 0.6 {
-            parts::word_at_end(ctx.canvas, ctx.font, said, &self.told.search, text::SMALL, t.quiet());
-            said.width -= keys + space::INNER;
-        }
-        let says = if bar.project.is_empty() { "Search".to_owned() } else { format!("Search {}", bar.project) };
-        parts::word(ctx.canvas, ctx.font, said, &says, text::NAME, t.quiet());
-        hits.push(Region::new(area, Hit::Toolbar("engine:search"), with_keys("Search for a file or a scene", &self.told.search)));
-        area.width + space::GAP
     }
 
     /// The color of the line around the view while a game runs, so that nobody edits a running game by mistake.

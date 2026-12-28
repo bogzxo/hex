@@ -206,7 +206,7 @@ impl HexApp {
     pub(super) fn dawn_macro_toggle(&mut self) {
         let Some(steps) = self.dawn_state.macros.recording.take() else {
             self.dawn_state.macros.recording = Some(Vec::new());
-            self.set_status("Recording macro... (Ctrl+Shift+R stops)", false);
+            self.set_status(self.with_keys("Recording macro... ({keys} stops)", "dawn.macro_toggle"), false);
             return;
         };
         if steps.is_empty() {
@@ -226,11 +226,11 @@ impl HexApp {
     /// Replay Last Macro, `times` times.
     pub(super) fn dawn_macro_replay(&mut self, times: usize) {
         if self.dawn_state.macros.recording.is_some() {
-            self.set_status("Stop recording first (Ctrl+Shift+R)", false);
+            self.set_status(self.with_keys("Stop recording first ({keys})", "dawn.macro_toggle"), false);
             return;
         }
         if self.dawn_state.macros.saved.is_empty() {
-            self.set_status("No macro recorded yet (Ctrl+Shift+R records one)", false);
+            self.set_status(self.with_keys("No macro recorded yet ({keys} records one)", "dawn.macro_toggle"), false);
             return;
         }
         self.dawn_macro_run(0, times);
@@ -286,7 +286,7 @@ impl HexApp {
             })
             .collect();
         if rows.is_empty() {
-            self.set_status("No macro recorded yet (Ctrl+Shift+R records one)", false);
+            self.set_status(self.with_keys("No macro recorded yet ({keys} records one)", "dawn.macro_toggle"), false);
             return;
         }
         self.dawn_pick("Replay Saved Macro", rows);

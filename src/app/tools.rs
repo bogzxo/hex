@@ -42,6 +42,8 @@ mod workspace_edits;
 mod workspace_edits_tests;
 
 pub(super) use extras::{ExtrasState, FileAnswer, PanelIds};
+pub(super) use renamed_files::follow;
+pub(super) use workspace_edits::tab_of;
 pub(super) use sessions::{
     CodeActionsSession, CompletionSession, HoverSession, IntelligenceState,
     RenameSession, RequestMark,
@@ -54,6 +56,8 @@ pub(super) struct ToolsState {
     pub(super) pending_clipboard: Option<String>,
     /// The game that runs, as the debugger knows it.
     pub(super) debugged_game: Option<run::DebuggedGame>,
+    /// What begins once the program that was debugged before is gone.
+    waits: Option<run::Waits>,
     /// Most recently resolved task plan (never executed here; handed to terminal/host).
     pub(super) pending_task_plan: Option<TaskPlan>,
     /// What the language servers answered, with the guarded ways to act on it (completion list,
@@ -255,30 +259,6 @@ impl super::HexApp {
         self.tools.on_folder_deleting(folder);
     }
 
-    /// Launches debugging scoped to a single test filter (called by Slot 1 for
-    /// `testing_take_debug_request()`).
-    #[allow(dead_code)]
-    pub(super) fn tools_debug_test(&mut self, test_name: &str, cwd: Option<&Path>) {
-        let name = test_name.trim();
-        let target_cwd = cwd.map(Path::to_path_buf).or_else(|| self.primary_root());
-        if name.is_empty() {
-            self.tools_debug_or_continue();
-            return;
-        }
-        self.set_status(
-            format!(
-                "Debugging test '{name}'{}",
-                target_cwd
-                    .as_ref()
-                    .map(|p| format!(" in {}", p.display()))
-                    .unwrap_or_default()
-            ),
-            false,
-        );
-        self.tools_debug_or_continue();
-        self.tools_state.debug_panel_dirty = true;
-    }
-
     /// Returns the most recently resolved `TaskPlan` for the terminal/host to execute.
     pub(super) fn tools_take_pending_task_plan(&mut self) -> Option<TaskPlan> {
         self.tools_state.pending_task_plan.take()
@@ -393,7 +373,9 @@ impl super::HexApp {
                 true
             }
             "run.without_debugging" => {
-                self.tools_run_without_debugging();
+                if !self.tools_waits_for_the_last(run::Waits::Run) {
+                    self.tools_run_without_debugging();
+                }
                 true
             }
             "run.select_target" => {
@@ -745,6 +727,7 @@ impl super::HexApp {
     pub(super) fn tools_poll(&mut self, c: &mut SceneContext<'_>) {
         // Before a breakpoint is taken away, for a game that was started to wait for it.
         self.tools_follow_game();
+        self.tools_start_what_waits();
         // 0. The pointer, for the hover that follows it (`intelligence_poll` runs right after).
         // Out of the window it rests on nothing.
         let at = if c.input.is_pointer_away() { horizon_core::Vec2::splat(-1.0e9) } else { c.input.mouse };
@@ -888,7 +871,7 @@ impl super::HexApp {
 
         // 5. Drain ProblemsPanel actions once.
         let prob_id = self.problems_panel;
-        let mut fix_request = None;
+        let (mut asked, mut fix_request) = (Vec::new(), None);
         let host = self.workbench_host.and_then(|host| self.ui.get::<DockWorkbenchHost>(host));
         // Touching a widget lays it out again.
         let has_news = host.zip(prob_id).is_some_and(|(host, id)| {
@@ -900,7 +883,7 @@ impl super::HexApp {
         {
             let mut pane_ui = wb.dock_host.ensure_pane_ui(BOTTOM_ID);
             if let Some(panel) = prob_id.and_then(|id| pane_ui.get_mut::<ProblemsPanel>(id)) {
-                self.queue.extend(panel.drain_app_actions());
+                asked = panel.drain_app_actions();
                 fix_request = panel.take_fix_request();
                 if panel.take_forget_request() {
                     self.tools.clear_build_problems();
@@ -908,6 +891,12 @@ impl super::HexApp {
                     self.diagnostics_dirty = true;
                 }
             }
+        }
+        for mut action in asked {
+            if let AppAction::OpenFileAt { path, line, column } = &mut action {
+                *column = self.rooms_byte_at(path, *line, *column);
+            }
+            self.queue.push(action);
         }
         if let Some(item) = fix_request {
             self.guidance_fix(&item);
@@ -1083,7 +1072,8 @@ impl super::HexApp {
                         let same = |tab: &EditorTab| tab.is_of(&path) && tab.is_of(&mark.path);
                         !stale && self.editor.active_tab().is_some_and(same) && touches(first.range, mark.lsp)
                     });
-                    let go = self.rooms_way_to_definition(path, line, first.range.start.character as usize);
+                    let column = self.rooms_byte_at(&path, line, first.range.start.character as usize);
+                    let go = self.rooms_way_to_definition(path, line, column);
                     if on_it && matches!(go, AppAction::OpenFileAt { .. }) && self.tools_find_references() {
                         return;
                     }

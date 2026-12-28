@@ -19,7 +19,7 @@ use horizon_ui::settings::{DiskStorage, SettingsStorage};
 use horizon::ui::lists::TabStripView;
 
 use super::engine_mode::window::workspace_mut;
-use super::shell::NoticeSeverity;
+use super::shell::{NoticeAction, NoticeSeverity};
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::dock::{BOTTOM_ID, SIDEBAR_ID};
 use crate::editor::TabId;
@@ -29,6 +29,9 @@ use crate::settings::{
     StartupReport, TERMINAL_SESSIONS_FILE, WindowBounds,
 };
 use crate::workspace::ExplorerPanel;
+
+/// The button on the card about what the start left out. No list has it, there is nothing to open at other times.
+pub(super) const OPEN_LEFT_OUT: &str = "session.open_left_out";
 
 /// Per-instance session state stored as `session_state` on [`super::HexApp`].
 ///
@@ -53,6 +56,8 @@ pub(super) struct SessionState {
     terminal_seen_tabs: bool,
     /// The state of the scenes of the Engine workspace that was last looked at, and when its copy is due.
     scenes_copied: (u64, Option<Instant>),
+    /// What was open last and wasn't opened, since the start before this one didn't get done.
+    left_out: Option<Box<crate::settings::SessionState>>,
     /// The notices about mistakes in Hex's own files, each with its file.
     pub(super) mistakes_said: Vec<(PathBuf, String)>,
 }
@@ -72,6 +77,7 @@ impl Default for SessionState {
             terminal_dirty: false,
             terminal_seen_tabs: false,
             scenes_copied: (0, None),
+            left_out: None,
             mistakes_said: Vec::new(),
         }
     }
@@ -228,7 +234,7 @@ impl super::HexApp {
         let renamed = super::settings_files::name_keys_by_id(storage.as_ref(), &paths);
         // Keep mounted editor authoritative: unmount before restoring tabs & backups.
         self.unmount_active_editor();
-        let report: StartupReport = {
+        let mut report: StartupReport = {
             let mut settings = self.settings.borrow_mut();
             let mut keybindings = self.keybindings.borrow_mut();
             controller.startup(
@@ -299,7 +305,7 @@ impl super::HexApp {
         }
 
         // Terminal tabs and splits of the last run (skipped on `--fresh` so Welcome starts clean).
-        if !fresh && !beside {
+        if !fresh && !beside && report.left_out.is_none() && report.failed_starts < 2 {
             self.session_restore_terminal();
         }
         if fresh || (report.resolved_workspace.is_none() && cli_files.is_empty()) {
@@ -339,22 +345,7 @@ impl super::HexApp {
         self.sync_editor_visibility();
         self.mount_active_editor();
 
-        // Pictures of the last run open as picture tabs (they are no text for the editor to read),
-        // then the tab that was active is put back, unless files named on the command line stay in
-        // front.
-        for path in &report.placeholders {
-            if !self.previews_open_picture(path) {
-                self.log_output(format!(
-                    "[session] picture '{}' was not reopened",
-                    path.display()
-                ));
-            }
-        }
-        if self.options.files.is_empty()
-            && let Some(active) = report.active_path.as_deref()
-        {
-            self.session_reselect(active, &report.placeholders);
-        }
+        self.session_show_tabs(&report);
         self.tabs_dirty = true;
         self.layout_dirty = true;
 
@@ -382,6 +373,7 @@ impl super::HexApp {
         let mut backups = report.backups;
         self.session_restore_scenes(&mut backups);
         self.session_bring_waiting_scenes();
+        self.session_say_left_out(report.left_out.take());
         // Surface concise non-secret startup notices.
         if !self.session_say_recovered(&backups) && !report.skipped_documents.is_empty() {
             self.set_status(
@@ -407,6 +399,62 @@ impl super::HexApp {
         }
         for warning in report.warnings {
             self.log_output(format!("[session] {warning}"));
+        }
+    }
+
+    /// Pictures of the last run open as picture tabs (they are no text for the editor to read), then the tab that was active
+    /// is put back, unless files named on the command line stay in front.
+    fn session_show_tabs(&mut self, report: &StartupReport) {
+        for path in &report.placeholders {
+            if !self.previews_open_picture(path) {
+                self.log_output(format!("[session] picture '{}' was not reopened", path.display()));
+            }
+        }
+        if self.options.files.is_empty()
+            && let Some(active) = report.active_path.as_deref()
+        {
+            self.session_reselect(active, &report.placeholders);
+        }
+    }
+
+    /// Says what wasn't opened, with a button that opens it.
+    fn session_say_left_out(&mut self, left: Option<Box<crate::settings::SessionState>>) {
+        let Some(left) = left.filter(|left| left.last_workspace.is_some() || !left.open_documents.is_empty()) else { return };
+        let (without, reason, label) = match &left.last_workspace {
+            Some(folder) => {
+                let name = folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy().into_owned();
+                // The session keeps its paths with the slashes of every system.
+                (name, format!("something in {}", crate::workspace::full_path(folder).display()), "Open the Folder")
+            }
+            None => ("the files that were open".to_owned(), "one of them".to_owned(), "Open the Files"),
+        };
+        let text = format!("Hex opened without {without}. The last start ended before the window was ready, and {reason} can be the reason.");
+        let open = NoticeAction::new(label, AppAction::RunCommand(OPEN_LEFT_OUT.to_owned()));
+        self.shell_ask(NoticeSeverity::Warning, text, vec![open], None);
+        self.session_state.left_out = Some(left);
+    }
+
+    /// Opens what the start left out, as it was.
+    pub(super) fn session_open_left_out(&mut self) {
+        let Some(left) = self.session_state.left_out.take() else { return };
+        if let Some(folder) = &left.last_workspace
+            && !self.workspace_folders().contains(folder)
+            && !self.open_folder(folder.clone())
+        {
+            return;
+        }
+        self.unmount_active_editor();
+        let report = self.session_state.controller.bring_back(&left, &mut self.editor);
+        let actions = self.editor.take_actions();
+        self.queue.extend(actions);
+        self.sync_editor_visibility();
+        self.mount_active_editor();
+        self.session_show_tabs(&report);
+        self.session_restore_terminal();
+        self.tabs_dirty = true;
+        self.layout_dirty = true;
+        if left.engine_open && self.primary_root().is_some() {
+            self.queue.push(AppAction::RunCommand("shell.mode.engine".to_owned()));
         }
     }
 
@@ -490,9 +538,12 @@ impl super::HexApp {
                 file.display()
             ));
         }
+        for (name, file) in &report.not_opened {
+            said.push(format!("Hex ended at each of its last starts, so the unsaved text of {name} isn't opened and stays in {}", file.display()));
+        }
         // A card and not the status bar, where the next thing Hex says would take its place.
         if !said.is_empty() {
-            let severity = if report.unreadable.is_empty() {
+            let severity = if report.unreadable.is_empty() && report.not_opened.is_empty() {
                 NoticeSeverity::Warning
             } else {
                 NoticeSeverity::Error

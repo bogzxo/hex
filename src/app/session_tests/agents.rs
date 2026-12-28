@@ -1,0 +1,538 @@
+//! The tools for agents, called through the pipe as `hex --mcp` does it, while the window goes on as it does for a person.
+
+use horizon_agent::{Answer, Cancel, link};
+use serde_json::{Value, json};
+
+use super::*;
+use crate::agentic::driver::ToolsAccess;
+use crate::agentic::lasting::tests::StandIn;
+use crate::agentic::model::{ChatState, PermissionMode, ProviderInfo, ProviderKind, ProviderStatus, Role};
+use crate::app::by_hand::Kind;
+
+/// The first start of a game may take a while on a slow computer.
+const PATIENT: Duration = Duration::from_secs(300);
+
+/// Goes ten steps from door to door, and there are only three of them.
+const WALKER: &str = r#"namespace Runner.Walker;
+
+behaviour Walker() {
+    var steps: int = 0;
+    var passed: int = 0;
+    var doors: list<int> = [10, 20, 30];
+
+    on fixed_tick(dt) {
+        if (input.axis(move_x) > 0.5) {
+            this.steps += 1;
+            if (this.steps % 10 == 0) {
+                let door = this.doors[this.passed];
+                this.passed += 1;
+                println($"door {door}");
+            }
+        }
+    }
+}
+"#;
+const NEXT_DOOR: &str = "let door = this.doors[this.passed];";
+const REPAIRED: &str = "let door = this.doors[this.passed % this.doors.length];";
+
+fn put(root: &Path, path: &str, text: &str) {
+    let path = root.join(path);
+    fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
+    fs::write(path, text).expect("a file");
+}
+
+fn runner(root: &Path) {
+    put(
+        root,
+        "project.hor",
+        "project {\n    name: \"Runner\",\n    namespace: Runner,\n    version: 0.1.0,\n    entry: Runner.Game.main,\n    typing: checked,\n    \
+         entry_scene: \"scenes/Main.scene.hor\",\n}\n",
+    );
+    put(root, "scripts/Game.hor", "namespace Runner.Game;\n\nfunc main(): int => 0\n");
+    put(root, "scripts/Walker.hor", WALKER);
+    put(root, "scenes/Main.scene.hor", "scene 2d\n\nentity Camera {\n    Camera2D view { active: true, viewport: (480, 270) },\n}\n\nentity Hero {\n    Walker walker {},\n}\n");
+}
+
+/// A chat, and the way to the tools for the program behind it.
+struct Agent {
+    chat: u64,
+    access: ToolsAccess,
+    folder: PathBuf,
+}
+
+impl Agent {
+    fn new(window: &mut Window, folder: &Path, mode: PermissionMode) -> Self {
+        let app = app(window);
+        let chat = app.agentic_state.fleet.new_chat(ProviderKind::ClaudeCode, 0);
+        app.agentic_state.fleet.chat_mut(chat).expect("a chat").mode = mode;
+        let access = app.agent_tools_access(chat, mode).expect("a way to the tools");
+        // The gate learns the mode of the chat once a frame.
+        window.frame();
+        Self { chat, access, folder: folder.to_path_buf() }
+    }
+
+    /// Calls a tool and lets the window go on until there is an answer.
+    fn asks(&self, window: &mut Window, tool: &str, arguments: Value, mut meanwhile: impl FnMut(&mut HexApp)) -> Answer {
+        let Value::Object(asked) = arguments.clone() else { panic!("arguments are an object") };
+        let (address, ticket, folder, name) = (self.access.address.clone(), self.access.ticket.clone(), self.folder.clone(), tool.to_owned());
+        let call = std::thread::spawn(move || link::call(&address, Some(&ticket), &folder, &name, asked, &Cancel::default()));
+        let until = Instant::now() + PATIENT;
+        while !call.is_finished() {
+            assert!(Instant::now() < until, "waited for {tool} {arguments}");
+            meanwhile(app(window));
+            window.frame();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let answer = call.join().expect("no panic").expect("an answer");
+        println!("> {tool} {arguments}\n{}{}\n", if answer.failed { "FAILED " } else { "" }, answer.said());
+        answer
+    }
+
+    /// Calls a tool that has to work.
+    #[track_caller]
+    fn call(&self, window: &mut Window, tool: &str, arguments: Value) -> String {
+        let answer = self.asks(window, tool, arguments, |_| {});
+        assert!(!answer.failed, "{tool}: {}", answer.said());
+        answer.said()
+    }
+}
+
+/// Presses `Allow` on each card, only not for commands that a program would run beside the tools of Hex.
+fn allows(app: &mut HexApp) {
+    if let Some(asks) = app.chat_questions().first() {
+        app.chat_answers(asks.number, if asks.kind == Kind::Command { asks.answers.len() - 1 } else { 0 });
+    }
+}
+
+#[track_caller]
+fn says(answer: &str, parts: &[&str]) {
+    for part in parts {
+        assert!(answer.contains(part), "no {part:?} in:\n{answer}");
+    }
+}
+
+fn open(folder: &Path) -> (Window, PathBuf) {
+    let project = folder.join("game");
+    if !project.exists() {
+        runner(&project);
+    }
+    let mut window = start(folder, &[&project.display().to_string()]);
+    app(&mut window).tools.policy.set_trust(&project, true);
+    window.frame();
+    (window, project)
+}
+
+/// Ends a program as if it had crashed.
+fn kill(process: u32) {
+    let number = process.to_string();
+    let ended = match cfg!(windows) {
+        true => horizon_tooling::process::hidden("taskkill").args(["/F", "/PID", &number]).status(),
+        false => horizon_tooling::process::hidden("kill").args(["-9", &number]).status(),
+    };
+    assert!(ended.expect("a way to end it").success());
+}
+
+#[test]
+fn an_agent_finds_the_reason_of_a_crash_and_repairs_it() {
+    alone("agents::an_agent_finds_the_reason_of_a_crash_and_repairs_it", &["hidl", "horizon-player"], |folder| {
+        let (mut window, project) = open(folder);
+        let window = &mut window;
+        let agent = Agent::new(window, &project, PermissionMode::Bypass);
+        says(&agent.call(window, "play", json!({ "do": "start" })), &["Your game of scenes/Main.scene.hor", "tick 0"]);
+        let walks = |ticks: u32| json!({ "events": [{ "at": 0, "for": ticks, "action": "move_x", "value": 1.0 }], "ticks": ticks + 5, "read": ["scene.Hero.walker.steps"] });
+        says(&agent.call(window, "send_input", walks(25)), &["tick 30", "door 10", "door 20", "25"]);
+
+        // One may look at what was, and change nothing by it.
+        says(&agent.call(window, "time_travel", json!({ "do": "who_changed", "expression": "scene.Hero.walker.passed" })), &["from 1 to 2", "scripts/Walker.hor:13", "this.passed += 1"]);
+        says(&agent.call(window, "time_travel", json!({ "do": "status" })), &["tick 30"]);
+        says(&agent.call(window, "time_travel", json!({ "do": "back", "ticks": 10 })), &["tick 20"]);
+        says(&agent.call(window, "evaluate", json!({ "code": "scene.Hero.walker.steps" })), &["20"]);
+        says(&agent.call(window, "time_travel", json!({ "do": "to", "tick": 30 })), &["tick 30"]);
+
+        // Nobody has to ask for what is known of it.
+        says(&agent.call(window, "send_input", walks(20)), &["A fault stopped it", "scripts/Walker.hor:12", "this.doors[this.passed]", "What was pressed before it", "call crash with try_again"]);
+        says(&agent.call(window, "crash", json!({})), &["scripts/Walker.hor:12", "this.doors[this.passed]", "What was pressed before it", "move_x"]);
+        says(&agent.call(window, "crash", json!({ "do": "try_again" })), &["NOT REPAIRED", "in the same tick"]);
+        says(&agent.call(window, "crash", json!({ "do": "make_test", "name": "the fourth door" })), &["test \"the fourth door\"", "CrashTests.hor", "input.press(move_x)"]);
+        let answer = agent.asks(window, "run_tests", json!({ "name": "fourth door" }), |_| {});
+        says(&answer.said(), &["the fourth door", "failed"]);
+
+        agent.call(window, "edit_file", json!({ "path": "scripts/Walker.hor", "edits": [{ "old": NEXT_DOOR, "new": REPAIRED }] }));
+        says(&agent.call(window, "crash", json!({ "do": "try_again" })), &["PASSED"]);
+        says(&agent.call(window, "run_tests", json!({ "name": "fourth door" })), &["1 passed"]);
+        says(&agent.call(window, "send_input", walks(20)), &["door 20"]);
+        says(&agent.call(window, "play", json!({ "do": "stop" })), &["over"]);
+        assert!(fs::read_to_string(project.join("scripts/Walker.hor")).expect("the script").contains(REPAIRED));
+    });
+}
+
+/// A row of clicks in one call, on parts by their name, their text or what stands in an empty field, although the layout only comes
+/// with the first tick.
+#[test]
+fn an_agent_goes_through_a_menu_in_one_call() {
+    alone("agents::an_agent_goes_through_a_menu_in_one_call", &["hidl", "horizon-player"], |folder| {
+        let (mut window, project) = open(folder);
+        let window = &mut window;
+        put(&project, "scenes/Menu.scene.hor", "scene 2d\n\nentity Menu {\n    Camera2D view { active: true, viewport: (960, 600) },\n    CanvasLayer page { layout: \"layouts/menu.layout.hor\" },\n    Menu menu {},\n}\n");
+        put(
+            &project,
+            "layouts/menu.layout.hor",
+            "layout\n\nstack page {\n    anchor: top,\n    spacing: 10,\n    textbox search { text: scene.Menu.menu.words, placeholder: \"Look for\", on_changed: \"search\" },\n    \
+             for row in scene.Menu.menu.rows {\n        button remove { label: \"Remove\", on_pressed: $\"remove {row}\" },\n    },\n    button undo { label: \"Undo\", on_pressed: \"undo\" },\n}\n",
+        );
+        put(
+            &project,
+            "scripts/Menu.hor",
+            "namespace Runner.Menu;\n\nbehaviour Menu() {\n    var words: text = \"\";\n    var rows: list<int> = [0, 1, 2];\n    var pressed: text = \"\";\n\n    \
+             func on_changed(name, value) {\n        this.words = value;\n    }\n\n    func on_pressed(name) {\n        this.pressed = $\"{this.pressed}, {name}\";\n    }\n}\n",
+        );
+        let agent = Agent::new(window, &project, PermissionMode::Bypass);
+        says(&agent.asks(window, "crash", json!({}), |_| {}).said(), &["No game runs, neither yours nor the person's", "send_input"]);
+        agent.call(window, "play", json!({ "do": "start", "scene": "scenes/Menu.scene.hor" }));
+        let row = json!([{ "click_on": "look for" }, { "text": "tea" }, { "click_on": "remove#2" }, { "click_on": "Remove#3" }, { "click_on": "undo" }, { "key": "Space", "for": 4 }]);
+        let read = json!(["scene.Menu.menu.words", "scene.Menu.menu.pressed"]);
+        let said = agent.call(window, "send_input", json!({ "events": row, "one_by_one": true, "read": read }));
+        says(&said, &["tick | scene.Menu.menu.words | scene.Menu.menu.pressed", ", remove 1, remove 2, undo", "Held and let go again: Space for 4 ticks."]);
+        let rows: Vec<&str> = said.lines().filter(|line| line.contains(" | ") && !line.starts_with("tick")).collect();
+        assert!(rows.len() == 6 && !rows[0].contains("tea") && rows[1].contains("tea") && !rows[1].contains("remove") && !rows[2].contains("remove 2"), "{rows:?}");
+
+        // What isn't there is said at once if it should be clicked at once, and otherwise when its time has come.
+        let missing = |at: u32| json!({ "events": [{ "at": at, "click_on": "Redo" }] });
+        let parts = ["there is no entity `Redo`", "search \"tea\"", "remove \"Remove\" (3 of them)", "undo \"Undo\""];
+        let refused = agent.asks(window, "send_input", missing(0), |_| {});
+        assert!(refused.failed);
+        says(&refused.said(), &parts);
+        let late = agent.call(window, "send_input", missing(3));
+        says(&late, &parts);
+        says(&late, &["It stopped there, because"]);
+        says(&agent.call(window, "send_input", json!({ "events": [], "ticks": 5 })), &["tick "]);
+    });
+}
+
+#[test]
+fn a_game_whose_program_ended_is_played_again() {
+    alone("agents::a_game_whose_program_ended_is_played_again", &["hidl", "horizon-player"], |folder| {
+        let (mut window, project) = open(folder);
+        let window = &mut window;
+        let agent = Agent::new(window, &project, PermissionMode::Bypass);
+        agent.call(window, "play", json!({ "do": "start" }));
+        agent.call(window, "send_input", json!({ "events": [{ "at": 70, "for": 12, "action": "move_x", "value": 1.0 }], "ticks": 90 }));
+        kill(app(window).agent_tools_process(agent.chat).expect("a game"));
+        let told = agent.call(window, "crash", json!({}));
+        says(&told, &["The program of your game has ended by itself", "scenes/Main.scene.hor", "tick 70: move_x", "tick 82: nothing", "try_again"]);
+        says(&agent.call(window, "crash", json!({ "do": "try_again" })), &["PASSED", "Your game stands at"]);
+        says(&agent.call(window, "evaluate", json!({ "code": "scene.Hero.walker.steps" })), &["12"]);
+        agent.call(window, "play", json!({ "do": "stop" }));
+
+        // The same with the game of the person, who pressed nothing.
+        app(window).dispatch(AppAction::RunCommand("engine.run".to_owned()));
+        window.frame();
+        wait(window, "the game to answer", |app| app.engine_is_connected());
+        for _ in 0..200 {
+            window.frame();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let kept = project.join(".hex/cache/last_run/inputs.jsonl");
+        assert!(kept.is_file(), "what is pressed is kept");
+        kill(app(window).engine_child_id().expect("a game"));
+        wait(window, "the end of the game", |app| !app.engine_has_child());
+        says(&agent.call(window, "crash", json!({})), &["The program of the person's game has ended by itself", "Nothing was pressed."]);
+        says(&agent.call(window, "crash", json!({ "do": "try_again" })), &["PASSED"]);
+    });
+}
+
+#[test]
+fn a_chat_does_what_its_mode_allows_and_asks_for_the_rest() {
+    alone("agents::a_chat_does_what_its_mode_allows_and_asks_for_the_rest", &[], |folder| {
+        let (mut window, project) = open(folder);
+        let window = &mut window;
+        let script = project.join("scripts/Walker.hor");
+        let edit = json!({ "path": "scripts/Walker.hor", "edits": [{ "old": NEXT_DOOR, "new": REPAIRED }] });
+
+        let plans = Agent::new(window, &project, PermissionMode::Plan);
+        says(&plans.call(window, "read_file", json!({ "path": "scripts/Walker.hor" })), &[NEXT_DOOR]);
+        assert!(plans.asks(window, "edit_file", edit.clone(), |_| {}).failed, "a chat that plans changes nothing");
+
+        let asks = Agent::new(window, &project, PermissionMode::Auto);
+        let refuses = |app: &mut HexApp| {
+            if let Some(asks) = app.chat_questions().first() {
+                app.chat_answers(asks.number, asks.answers.len() - 1);
+            }
+        };
+        let refused = asks.asks(window, "edit_file", edit.clone(), refuses);
+        assert!(refused.failed && refused.said().contains("The person said no"), "{}", refused.said());
+        assert_eq!(fs::read_to_string(&script).expect("the script"), WALKER);
+        assert!(!asks.asks(window, "edit_file", edit, allows).failed);
+        says(&fs::read_to_string(&script).expect("the script"), &[REPAIRED]);
+
+        // A file goes the same way, into the trash of Hex, and not while the person writes in it.
+        put(&project, "scripts/Probe.hor", "namespace Runner.Probe;\n");
+        let delete = json!({ "path": "scripts/Probe.hor", "delete": true });
+        assert!(asks.asks(window, "edit_file", delete.clone(), refuses).failed && project.join("scripts/Probe.hor").exists());
+        assert!(!asks.asks(window, "edit_file", delete.clone(), allows).failed && !project.join("scripts/Probe.hor").exists());
+        let changed = &app(window).agentic_state.fleet.chat(asks.chat).expect("the chat").changes;
+        assert!(changed.last().is_some_and(|change| change.tool == "Delete" && change.old.contains("Runner.Probe") && change.new.is_empty()));
+        assert!(asks.asks(window, "edit_file", delete, allows).failed, "it is gone already");
+
+        // A program that has ended can't call any more.
+        app(window).agent_tools_program_ended(asks.chat);
+        let late = asks.asks(window, "read_file", json!({ "path": "scripts/Walker.hor" }), |_| {});
+        assert!(late.failed && late.said().contains("is over"), "{}", late.said());
+    });
+}
+
+/// Hex opens the program as its maker made it, so its own first questions and terms are for the person. No session begins before.
+#[test]
+fn a_program_without_a_sign_in_is_only_opened_in_the_terminal() {
+    alone("agents::a_program_without_a_sign_in_is_only_opened_in_the_terminal", &[], |folder| {
+        let (mut window, _) = open(folder);
+        let window = &mut window;
+        let kind = ProviderKind::ClaudeCode;
+        let stand_in = StandIn::new("window", "", false);
+        let app_of_it = app(window);
+        app_of_it.agentic_state.looked = true;
+        app_of_it.agentic_state.providers = vec![ProviderInfo { status: ProviderStatus::Ready, program: Some(stand_in.program.clone()), ..ProviderInfo::checking(kind) }];
+        let chat = app_of_it.agentic_state.fleet.new_chat(kind, 0);
+        app_of_it.agentic_ask("Change it".to_owned());
+        wait(window, "the answer that nobody is signed in", |app| app.agentic_state.fleet.chat(chat).is_some_and(|chat| chat.state == ChatState::Failed));
+        let said = app(window).agentic_state.fleet.chat(chat).and_then(|chat| chat.messages.last().cloned()).expect("a message");
+        assert_eq!((said.text.as_str(), said.error), (kind.not_signed_in().as_str(), true));
+        assert!(app(window).shell_cards().contains(&kind.not_signed_in()));
+        let starts = stand_in.starts();
+        assert!(starts.len() == 1 && starts[0].starts_with("[auth status]"), "{starts:?}");
+        // The button of the card. It gets no word from Hex and none of its environment.
+        app(window).dispatch(AppAction::RunCommand("agentic.sign_in.claude_code".to_owned()));
+        wait(window, "the program in the terminal", |_| stand_in.starts().len() > 1);
+        assert_eq!(stand_in.starts()[1], "[] tools", "nothing is answered for the person");
+        assert!(app(window).agentic_state.fleet.chat(chat).is_some_and(|chat| chat.session.is_none()));
+    });
+}
+
+/// The first letter of a message starts the program, so that it can listen when the message is sent. In a folder that nobody trusts
+/// it waits for the message and the question.
+#[test]
+fn an_agent_is_started_while_the_person_writes() {
+    alone("agents::an_agent_is_started_while_the_person_writes", &[], |folder| {
+        let (mut window, project) = open(folder);
+        let window = &mut window;
+        let kind = ProviderKind::ClaudeCode;
+        let stand_in = StandIn::new("while-writing", "", true);
+        let hex = app(window);
+        hex.agentic_state.looked = true;
+        hex.agentic_state.default_provider = Some(kind);
+        hex.agentic_state.providers = vec![ProviderInfo { status: ProviderStatus::Ready, program: Some(stand_in.program.clone()), ..ProviderInfo::checking(kind) }];
+        hex.tools.policy.set_trust(&project, false);
+        hex.dispatch(AppAction::RunCommand("agentic.write".to_owned()));
+        window.comes_to_rest();
+        window.types("on");
+        window.comes_to_rest();
+        assert!(app(window).agentic_state.programs.is_empty() && app(window).tools_state.after_trust.is_none(), "nobody is asked while they write");
+
+        app(window).tools.policy.set_trust(&project, true);
+        window.types("e");
+        wait(window, "the start of the program", |_| stand_in.starts().len() == 2);
+        assert!(stand_in.starts()[1].starts_with("[-p ") && !stand_in.starts()[1].ends_with("tools"), "it has the way to the tools: {:?}", stand_in.starts());
+        window.types(" more");
+        window.comes_to_rest();
+        let chat = app(window).agentic_state.fleet.selected.expect("a chat");
+        assert!(!app(window).chat_runs(chat) && app(window).agentic_state.fleet.chat(chat).is_some_and(|chat| chat.messages.is_empty()));
+        keys(window, "Enter");
+        wait(window, "the answer", |app| app.agentic_state.fleet.chat(chat).is_some_and(|chat| chat.messages.len() == 2 && !chat.is_running()));
+        let said = app(window).agentic_state.fleet.chat(chat).and_then(|chat| chat.messages.last().cloned()).expect("an answer");
+        assert_eq!(said.text.trim(), "heard one more.");
+        assert_eq!(stand_in.starts().len(), 2, "the same program goes on");
+    });
+}
+
+/// All files of a project with what is in them, but not what Hex keeps there for itself.
+fn everything(folder: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).expect("a folder").flatten() {
+            let path = entry.path();
+            match path.is_dir() {
+                true if entry.file_name() == ".hex" => {}
+                true => {
+                    found.insert(path.clone(), Vec::new());
+                    folders.push(path);
+                }
+                false => drop(found.insert(path.clone(), fs::read(path).expect("a file"))),
+            }
+        }
+    }
+    found
+}
+
+/// The agent says nothing about the files, as with a command of its own. Hex finds them, lists them and takes all of it back.
+#[test]
+fn what_a_command_of_an_agent_changed_is_listed_and_taken_back() {
+    alone("agents::what_a_command_of_an_agent_changed_is_listed_and_taken_back", &[], |folder| {
+        let (mut window, project) = open(folder);
+        let window = &mut window;
+        fs::write(project.join("icon.png"), [137_u8, 80, 78, 71, 0]).expect("an image");
+        let game = fs::read_to_string(project.join("scripts/Game.hor")).expect("the script").replace('\n', "\r\n");
+        fs::write(project.join("scripts/Game.hor"), game).expect("written");
+        let before = everything(&project);
+        let kind = ProviderKind::ClaudeCode;
+        let stand_in = StandIn::new("tidies", "", true);
+        let hex = app(window);
+        hex.agentic_state.looked = true;
+        hex.agentic_state.providers = vec![ProviderInfo { status: ProviderStatus::Ready, program: Some(stand_in.program.clone()), ..ProviderInfo::checking(kind) }];
+        let chat = hex.agentic_state.fleet.new_chat(kind, 0);
+        let changed = |window: &mut Window| {
+            let chat = app(window).agentic_state.fleet.chat(chat).cloned().expect("the chat");
+            let mut changed: Vec<_> = chat.changes.into_iter().map(|change| (change.path.replace('\\', "/"), change.tool, change.old, change.new)).collect();
+            changed.sort();
+            changed
+        };
+
+        hex.agentic_ask("tidy".to_owned());
+        wait(window, "the end of the turn", |app| !app.chat_runs(chat));
+        assert_ne!(everything(&project), before);
+        let all = changed(window);
+        let named: Vec<(&str, &str)> = all.iter().map(|change| (change.0.as_str(), change.1.as_str())).collect();
+        assert_eq!(named, [("icon.png", "Edit"), ("new/deep/Extra.hor", "Write"), ("scripts/Game.hor", "Edit"), ("scripts/Goer.hor", "Write"), ("scripts/Walker.hor", "Delete")]);
+        assert_eq!((all[2].2.as_str(), all[2].3.as_str()), ("func main(): int => 0\n", "func main(): int => 1\n"));
+        // The disk is busy. The window goes on, and what was asked for happens as soon as it can.
+        let disk = app(window).chat_undoes_slowly();
+        window.comes_to_rest();
+        assert_eq!(changed(window).len(), 5);
+        drop(disk);
+        wait(window, "the undo", |app| app.status.message == "Undid 5 files.");
+        assert_eq!(everything(&project), before);
+        assert!(changed(window).is_empty());
+
+        // While it still works all of that is on the disk of the computer already, in case Hex ends without a word.
+        app(window).agentic_ask("tidy and go on".to_owned());
+        let agents = HexApp::agentic_data_chats_dir().expect("a data folder").parent().expect("agents").to_path_buf();
+        let undo = agents.parent().expect("the data folder").join("agent-undo").join(chat.to_string());
+        let is_kept = |app: &mut HexApp| {
+            assert!(app.chat_runs(chat), "it goes on");
+            let chats = fs::read_to_string(agents.join("chats/chats.json")).unwrap_or_default();
+            let kept = fs::read_dir(&undo).into_iter().flatten().flatten().filter_map(|turn| fs::read_to_string(turn.path().join("turn.json")).ok());
+            chats.contains("heard tidy and go on") && kept.into_iter().any(|turn| turn.contains("tidy and go on") && turn.contains("Goer.hor"))
+        };
+        wait(window, "what is kept in the middle of a turn", is_kept);
+        app(window).chat_stops();
+        wait(window, "the end of the turn", |app| !app.chat_runs(chat));
+        assert_eq!(changed(window).len(), 5);
+        assert_eq!(app(window).chat_rejects_all(), "Took back the changes to 5 files");
+        assert_eq!(everything(&project), before);
+    });
+}
+
+/// The person types in a script that a command of the agent changes at the same moment. Neither the change nor its undo takes a letter
+/// of theirs, and nothing of theirs comes to the disk before they save it.
+#[test]
+fn what_the_person_types_beside_an_agent_stays() {
+    alone("agents::what_the_person_types_beside_an_agent_stays", &[], |folder| {
+        let (mut window, project) = open(folder);
+        let window = &mut window;
+        fs::write(project.join("icon.png"), [137_u8, 80, 78, 71, 0]).expect("an image");
+        let script = project.join("scripts/Game.hor");
+        let saved = fs::read_to_string(&script).expect("the script");
+        let before = everything(&project);
+        app(window).dispatch(AppAction::OpenFile(script.clone()));
+        window.comes_to_rest();
+        window.types("// mine ");
+        let typed = window.text();
+        assert_eq!(typed, format!("// mine {saved}"));
+
+        let stand_in = StandIn::new("tidies-beside", "", true);
+        let kind = ProviderKind::ClaudeCode;
+        let hex = app(window);
+        hex.agentic_state.looked = true;
+        hex.agentic_state.providers = vec![ProviderInfo { status: ProviderStatus::Ready, program: Some(stand_in.program.clone()), ..ProviderInfo::checking(kind) }];
+        let chat = hex.agentic_state.fleet.new_chat(kind, 0);
+        hex.agentic_ask("tidy".to_owned());
+        wait(window, "the end of the turn", |app| !app.chat_runs(chat));
+        assert!(fs::read_to_string(&script).expect("the script").contains("=> 1"), "the agent has changed it on the disk");
+        window.comes_to_rest();
+        assert_eq!(window.text(), typed);
+        assert_eq!(app(window).chat_undoes(), "Undid 5 files.");
+        window.comes_to_rest();
+        assert_eq!(everything(&project), before);
+        assert_eq!(window.text(), typed);
+    });
+}
+
+/// A program that stands in for the agent repairs the game. What it does first doesn't hold, which Hex sees by itself and tells it.
+#[test]
+fn a_game_that_stopped_is_repaired_after_a_yes_and_hex_looks_whether_it_holds() {
+    alone("agents::a_game_that_stopped_is_repaired_after_a_yes_and_hex_looks_whether_it_holds", &["hidl", "horizon-player"], |folder| {
+        let (mut window, project) = open(folder);
+        let window = &mut window;
+        // It walks by itself and stops at the fourth door.
+        let broken = WALKER.replace("input.axis(move_x) > 0.5", "true");
+        put(&project, "scripts/Walker.hor", &broken);
+        let stand_in = StandIn::new("mends", "mend", true);
+        let hex = app(window);
+        hex.agentic_state.looked = true;
+        hex.agentic_state.providers = vec![ProviderInfo { status: ProviderStatus::Ready, program: Some(stand_in.program.clone()), ..ProviderInfo::checking(ProviderKind::ClaudeCode) }];
+        let play = |window: &mut Window| {
+            app(window).dispatch(AppAction::RunCommand("engine.run".to_owned()));
+            window.frame();
+        };
+        let repaired = |window: &mut Window, wanted: usize| {
+            wait(window, "the end of the repair", |app| {
+                let chats = &app.agentic_state.fleet.chats;
+                let is_over = |chat: &crate::agentic::model::Chat| !chat.is_running() && !app.agentic_repairs(chat.id);
+                chats.len() == wanted && chats.last().is_some_and(is_over)
+            });
+            app(window).agentic_state.fleet.chats.last().cloned().expect("a chat")
+        };
+        play(window);
+        wait(window, "the question", |app| app.shell_cards().iter().any(|card| card.starts_with("The game stopped: ")));
+        assert!(stand_in.starts().is_empty() && app(window).agentic_state.fleet.chats.is_empty(), "nothing begins before the yes");
+        app(window).dispatch(AppAction::RunCommand("agentic.repair".to_owned()));
+        let chat = repaired(window, 1);
+        let asked: Vec<&str> = chat.messages.iter().filter(|message| message.role == Role::User).map(|message| message.text.as_str()).collect();
+        assert_eq!(asked.len(), 2, "{asked:#?}");
+        says(asked[0], &["scripts/Walker.hor", "this.doors[this.passed]", "try_again"]);
+        says(asked[1], &["NOT REPAIRED"]);
+        assert_eq!(chat.messages.last().map(|message| message.text.as_str()), Some("The same inputs don't stop the game any more."));
+        says(&fs::read_to_string(project.join("scripts/Walker.hor")).expect("the script"), &[REPAIRED]);
+
+        // From now on nobody is asked in this project.
+        app(window).dispatch(AppAction::RunCommand("agentic.repair_always".to_owned()));
+        window.frame();
+        put(&project, "scripts/Walker.hor", &broken);
+        app(window).dispatch(AppAction::RunCommand("engine.stop".to_owned()));
+        wait(window, "the end of the game", |app| !app.engine_has_child());
+        play(window);
+        wait(window, "the second repair", |app| app.agentic_state.fleet.chats.len() == 2);
+        repaired(window, 2);
+        says(&fs::read_to_string(project.join("scripts/Walker.hor")).expect("the script"), &[REPAIRED]);
+    });
+}
+
+/// What an agent presses goes to its game over the bridge. Nothing here can press a key or move the mouse of the computer, so no
+/// other window can ever get it.
+#[test]
+fn nothing_presses_the_real_keys_or_moves_the_real_mouse() {
+    let own = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let ways = [["Send", "Input"], ["keybd_", "event"], ["SetCursor", "Pos"], ["CGEvent", "Post"], ["XTest", "Fake"], ["en", "igo"], ["rd", "ev::"]].map(|parts| parts.concat());
+    let mut folders = vec![own.join("src"), own.join("../horizon/rust/src"), own.join("../horizon/rust/crates")];
+    let mut seen = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|end| end == "rs") {
+                seen += 1;
+                let text = fs::read_to_string(&path).expect("a source file");
+                for way in &ways {
+                    let at = text.lines().position(|line| line.contains(&format!("{way}(")) || line.contains(&format!("use {way}")));
+                    assert_eq!(at, None, "{way} in {}", path.display());
+                }
+            }
+        }
+    }
+    assert!(seen > 100, "the sources weren't found");
+    let locked = fs::read_to_string(own.join("Cargo.lock")).expect("the list of crates");
+    for name in ["enigo", "rdev", "autopilot", "inputbot", "mouse-rs"] {
+        assert!(!locked.contains(&format!("name = \"{name}\"")), "{name} can press the real keys");
+    }
+}

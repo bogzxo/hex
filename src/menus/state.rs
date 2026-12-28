@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::agentic::model::Stage;
+use crate::agentic::model::Side;
 use crate::bridge::{BottomTab, SidebarView};
 use crate::vcs::GitOperation;
 
@@ -14,6 +14,13 @@ pub enum Workspace {
     Engine,
     Agentic,
     Terminal,
+}
+
+impl MenuState {
+    /// Whether somebody can be asked about a command that failed.
+    pub(super) const fn has_agents(&self) -> bool {
+        self.workspaces.agentic && !self.agents.is_off
+    }
 }
 
 impl Workspace {
@@ -31,7 +38,10 @@ impl Workspace {
 /// How things stand in the window.
 #[derive(Debug, Clone, Default)]
 pub struct MenuState {
+    /// The text on screen. There is none where the keys go to a scene.
     pub file: FileState,
+    /// What the Engine workspace shows, while the menus are for it.
+    pub scene: Option<SceneState>,
     /// Some open file has changes that aren't saved.
     pub has_unsaved: bool,
     pub open_tabs: usize,
@@ -57,8 +67,7 @@ pub struct MenuState {
     pub is_full_screen: bool,
     pub run: RunState,
     pub tests: TestState,
-    /// A terminal is open.
-    pub has_terminal: bool,
+    pub terminal: TerminalState,
     /// The shells that a terminal can be opened with, each with its id and its name. None are known before the first one was opened.
     pub shells: Vec<(String, String)>,
     /// The repository in use, `None` without one.
@@ -83,6 +92,14 @@ pub struct FileState {
     pub has_selection: bool,
     /// Something here knows where the names in it are defined.
     pub has_symbols: bool,
+}
+
+/// The scene or prefab on screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SceneState {
+    pub is_open: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
 }
 
 /// What the editor shows beside the text itself, each with a row of its own.
@@ -138,6 +155,19 @@ pub struct TestState {
     pub has_run: bool,
 }
 
+/// The terminal in front.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TerminalState {
+    pub is_open: bool,
+    pub has_selection: bool,
+    /// How many panes its tab has.
+    pub panes: usize,
+    /// Its last command ended with an error.
+    pub has_failed: bool,
+    /// The terminals hang from the top of the window and leave the rest of it free.
+    pub is_dropped_down: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GitState {
     /// `None` where no branch is checked out.
@@ -162,5 +192,6 @@ pub struct AgentState {
     pub is_set_up: bool,
     pub is_running: bool,
     pub has_chats: bool,
-    pub stage: Stage,
+    /// The tab at the right of a chat.
+    pub side: Side,
 }

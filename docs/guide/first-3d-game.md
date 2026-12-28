@@ -57,7 +57,7 @@ Drag the coloured handles. Red is x, green is y, which is up, and blue is z.
 - Type a number while you drag, and it goes exactly that far, turns by so many degrees, or gets so wide. **Enter** or letting go of the button ends it.
 - **Ctrl+Shift+D** makes one more copy, as far away again as the last one, which is quick for a row of pillars.
 
-**Arrange** over the viewport has what is done to several things at once. They can be aligned with the one you chose last, distributed with the same gap between them, or put into a group that moves as one.
+**Arrange** stands over the viewport while several things are selected, and has what is done to them at once. They can be aligned with the one you chose last, distributed with the same gap between them, or put into a group that moves as one.
 
 To give something a surface, drag a texture from the assets onto it. The textures that belong to it come along if they lie beside it and are named alike, such as `brick_basecolor.png`, `brick_normal.png` and `brick_orm.png`.
 
@@ -84,7 +84,7 @@ Under **Several blocks to start with** the menu has whole starting points, **Two
 
 ## Light
 
-A scene without a light is black in the game. The button **Scene light** above the view changes to a day or an evening to work in, which only Hex shows. The game always has the scene's own light:
+A scene without a light is black in the game. The button with the sun over the viewport has a day and an evening to work in, which only Hex shows. The game always has the scene's own light:
 
 - `DirectionalLight3D` is the sun. Where it stands doesn't matter, only how it is turned.
 - `OmniLight3D` is a lamp that shines to all sides, `SpotLight3D` a cone.
@@ -104,7 +104,7 @@ Shadows, textures, grass, light probes and reflections have a field each for the
 
 ## Fire and smoke
 
-The menu for new entities has fire, smoke, sparks and dust under **Fire and smoke**. The viewport shows them as long as **Realtime** is on. Each is a `ParticleEmitter3D` that you change in the Inspector:
+The menu for new entities has fire, smoke, sparks and dust under **Fire and smoke**. The viewport shows them as long as **Realtime** is on, in the menu **Lit** over it. Each is a `ParticleEmitter3D` that you change in the Inspector:
 
 - `rate` is how many are born in a second and `lifetime` how long each lives. `max_particles` has to be at least as much as both multiplied, or there is no room for all of them.
 - `collision` says what becomes of them on the ground. They land on whatever has a collider and stands still.
@@ -196,7 +196,7 @@ One unit is one metre. A model made in centimetres comes out a hundred times too
 
 The model brings its own materials. Add a `Material3D` to change them: it begins with the values of the model. Each one you add is for the next material of the model, and its **slot** says which. A tree often has its bark first and its leaves second. How much sunlight comes through leaves is their **translucency**. Hex guesses it from the model when the file doesn't say it. A material with hair, lash, brow, beard or fur in its name gets none then, because hair with light behind it turns grey.
 
-Plants sway in the wind, in the game and in the viewport while the button **Realtime** above it is on. The wind is that of the scene's environment.
+Plants sway in the wind, in the game and in the viewport while **Realtime** is on in the menu **Lit** over it. The wind is that of the scene's environment.
 
 The card of a model in Assets has the number of its textures. A click on it shows them behind the card, and **Textures** shows those of all models.
 
@@ -241,7 +241,7 @@ A script can ask for the layer too. `hit.entity.ground?.under(hit.point)` gives 
 The player is `models/figure.glb`, a woman in a leather jacket, jeans and boots, with bones and the clips `idle`, `walk`, `run`, `sprint`, `jump`, `fall`, `crouch` and `crouch_walk`. Three more are for her face alone: `blink`, `smile` and `mouth_open`. Every model with bones works the same way:
 
 - `Animator3D` plays a clip. Drag a model with bones into the scene and it has one already, if one of its clips is called idle. In the Inspector **clip** is a list of what the model has.
-- While **Realtime** above the viewport is on, the character you select plays its clip there.
+- While **Realtime** is on in the menu **Lit** over the viewport, the character you select plays its clip there.
 - A clip can come from another file as well. Select the character and drop an `.fbx`, `.bvh` or `.glb` with clips on the viewport: it plays on your character at once, and **Import clip** gives the model this clip. Only the clips are read from such a file, not what is to be seen in it. If the names of its bones say nothing, Hex asks for them one after the other, and only once for each skeleton. A clip has the name that its file gives it, or that of the file if the name says nothing, such as `mixamo.com`. To give it another one, change `name` in the `.clips.hor` file beside the model. If the file moves bones that your character doesn't have, the panel names them. Drop the same file again to remove the clip.
 - In a script, `animator.play("run", 150ms)` goes over to another clip within 150 milliseconds. `animator.blend = "run"` mixes a second clip into the first, as much as `blend_weight` says, and keeps both in step. `animator.play_layer("Chest", "wave", 200ms)` moves only one part of the character while the rest walks on. The player blinks that way: its script plays `blink` on the bone `Eyelids`. `animator.play_layer("Mouth", "smile", 300ms, true)` makes her smile until `animator.stop_layer("Mouth", 300ms)`. The bone `Face` holds everything in her face, so `animator.play_layer("Face", "talk", 200ms)` plays a clip on all of it while she walks. While that goes on, her eyelids belong to the clip as well.
 - `FootPlacement3D` beside the animator puts the feet on what is really there: each on its own step of a stair, and flat on a slope. It finds the feet by their usual names. If your model calls them something else, choose the bones as **left** and **right**.

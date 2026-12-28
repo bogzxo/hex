@@ -23,6 +23,7 @@ mod tabs;
 mod toasts;
 
 #[allow(unused_imports)] // for the host: the welcome page, the status bar and the pills
+pub(super) use menus::keys_with_own;
 pub(super) use modes::WorkspaceMode;
 #[allow(unused_imports)]
 pub(super) use status::SurfaceStatus;
@@ -47,7 +48,7 @@ use crate::extensions::{ExtensionCommandInfo, Extensions};
 use crate::menus::MainMenu;
 use crate::palette::{CommandCatalog, CommandSource, PaletteCommand, PaletteContext};
 use crate::settings::{SettingsPanelTab, THEME};
-use crate::terminal::{Terminal, TerminalTabId};
+use horizon_ui::terminal_tabs::{TerminalTabId, TerminalTabs};
 
 /// What the text of the clipboard is wanted for. It comes a little after it was asked for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -392,7 +393,11 @@ impl HexApp {
         CommandContext {
             modal_open,
             palette_open: self.nav_picker_open() || in_the_code && self.dawn_picker_open(),
-            popup_open: in_the_code && (self.shell_state.menus.is_open(&self.ui) || self.shell_tab_menu_open()),
+            popup_open: if in_the_code {
+                self.shell_state.menus.is_open(&self.ui) || self.shell_tab_menu_open()
+            } else {
+                self.engine_state.out.as_ref().is_some_and(|out| out.menus.is_open(&out.ui))
+            },
             terminal_focused: focus.terminal,
             editor_focused: focus.editor,
             find_bar_focused,
@@ -510,6 +515,7 @@ impl HexApp {
         }
         self.shell_state.keybindings_seeded = true;
         self.preferences_seed_keybindings();
+        self.chrome_show_keys();
     }
 
     // ---------------------------------------------------------------------------------------
@@ -611,6 +617,8 @@ impl HexApp {
     /// does): rebuilds the palette's shortcut column.
     pub(super) fn shell_on_keybindings_changed(&mut self) {
         self.shell_state.palette_dirty = true;
+        self.chrome_show_keys();
+        self.shell_state.status.is_armed = false;
         if self.shell_state.menus.widget_id().is_some() {
             self.shell_fill_menus();
         }
@@ -669,7 +677,7 @@ impl HexApp {
         let terminal_commands = self
             .with_bottom_ui(|ui| {
                 terminal_id
-                    .and_then(|id| ui.get::<Terminal>(id))
+                    .and_then(|id| ui.get::<TerminalTabs>(id))
                     .map(|t| PaletteCommand::from_terminal_commands(t.commands().all()))
             })
             .flatten()
@@ -883,7 +891,7 @@ impl HexApp {
         let ran = self
             .with_bottom_ui(|ui| {
                 terminal_id
-                    .and_then(|id| ui.get_mut::<Terminal>(id))
+                    .and_then(|id| ui.get_mut::<TerminalTabs>(id))
                     .map(|t| t.commands_mut().run(name))
             })
             .flatten()

@@ -23,7 +23,7 @@ pub(super) const DEFAULT_REF_HEIGHT: f32 = 800.0;
 const USUAL_SIDEBAR_WIDTH: f32 = 340.0;
 const MOST_OF_A_WINDOW: f32 = 0.26;
 pub(super) const DEFAULT_PROPERTIES_RATIO: f32 = 0.22;
-pub(super) const DEFAULT_BOTTOM_RATIO: f32 = 0.225;
+pub(crate) const DEFAULT_BOTTOM_RATIO: f32 = 0.3;
 
 /// The row of tabs that stays of the bottom panel while it is put away.
 pub const COLLAPSED_BOTTOM_STRIP_HEIGHT: f32 = horizon_ui::look::height::STRIP;
@@ -96,17 +96,6 @@ impl HexSide {
             Self::Tests => "Tests",
             Self::SourceControl => "Source Control",
             Self::Agents => "Agents",
-        }
-    }
-
-    /// Maps into the shared [`SidebarView`] enum when there is a direct counterpart.
-    #[must_use]
-    pub const fn to_sidebar_view(self) -> Option<SidebarView> {
-        match self {
-            Self::Explorer => Some(SidebarView::Explorer),
-            Self::Search => Some(SidebarView::Search),
-            Self::SourceControl => Some(SidebarView::SourceControl),
-            Self::Outline | Self::Design | Self::Debug | Self::Tests | Self::Agents => None,
         }
     }
 }

@@ -8,6 +8,11 @@ pub(crate) fn local_time(seconds: i64) -> Option<NaiveDateTime> {
     Some(at.with_timezone(&chrono::Local).naive_local())
 }
 
+/// What the clock says now, such as 10:31.
+pub(crate) fn time_of_day() -> String {
+    chrono::Local::now().format("%H:%M").to_string()
+}
+
 /// How long ago it was, as somebody would say it, in a word or two.
 pub(crate) fn when(at: NaiveDateTime, now: NaiveDateTime) -> String {
     let minutes = (now - at).num_minutes();

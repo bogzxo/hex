@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::bridge::{AppAction, BottomTab, SidebarView};
+use crate::tools::debug::DebugLaunchConfig;
 use crate::tools::lifecycle::{DocumentLifecycleOutcome, ServerSelection};
 use crate::tools::launch::RunSource;
 use crate::tools::output::{OutputChannelId, OutputStream};
@@ -31,6 +32,15 @@ use super::super::shell::{NoticeAction, NoticeSeverity, Words};
 
 /// What a question about a language server has in it.
 const SERVER: &str = "language server";
+
+/// What begins once the program that was debugged before is gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Waits {
+    Debug,
+    Run,
+    /// The last launch once more.
+    Again,
+}
 
 /// A running game, as the debugger knows it.
 #[derive(Debug, Clone, Copy)]
@@ -80,7 +90,7 @@ impl super::super::HexApp {
             self.tools_stop_debugging();
         }
         if self.engine_has_child() {
-            self.set_status("The game is already running (Shift+F5 stops it).", false);
+            self.set_status(self.with_keys("The game is already running ({keys} stops it).", "debug.stop"), false);
             return;
         }
         // The game before was stopped, and its debugger only hasn't heard of it yet.
@@ -88,21 +98,44 @@ impl super::super::HexApp {
             self.tools.debug.stop();
         }
         if self.tools.debug.is_running() {
-            self.set_status(
-                "A debug session is already running (Shift+F5 stops it).",
-                false,
-            );
+            self.set_status(self.with_keys("A debug session is already running ({keys} stops it).", "debug.stop"), false);
             return;
         }
         if self.tools.debug.is_debugging() {
             self.set_status("The debug session is still starting.", false);
             return;
         }
-        self.tools_start_debugging();
+        if !self.tools_waits_for_the_last(Waits::Debug) {
+            self.tools_start_debugging();
+        }
+    }
+
+    /// Whether the program that was debugged before is still ending, so that `what` begins once it is gone. Until then its file can't
+    /// be written by a compiler and its port is taken.
+    pub(super) fn tools_waits_for_the_last(&mut self, what: Waits) -> bool {
+        if !self.tools.debug.is_leaving() {
+            return false;
+        }
+        self.tools_state.waits = Some(what);
+        self.set_status("The last program is still ending.", false);
+        true
+    }
+
+    /// Every frame. The end of a session wakes the window.
+    pub(super) fn tools_start_what_waits(&mut self) {
+        if self.tools_state.waits.is_none() || self.tools.debug.is_leaving() {
+            return;
+        }
+        match self.tools_state.waits.take() {
+            Some(Waits::Debug) => self.tools_start_debugging(),
+            Some(Waits::Run) => drop(self.tools_run_without_debugging()),
+            Some(Waits::Again) => self.tools_launch_again(),
+            None => {}
+        }
     }
 
     /// Ensures the bottom `Output` tab is visible without toggling it closed if already open.
-    fn ensure_bottom_output(&mut self) {
+    pub(in crate::app) fn ensure_bottom_output(&mut self) {
         if !(self.bottom_visible && self.bottom_tab == BottomTab::Output) {
             self.queue
                 .push(AppAction::RevealBottomTab(BottomTab::Output));
@@ -215,7 +248,20 @@ impl super::super::HexApp {
         }
         let name = plan.configuration.name.clone();
         let adapter = plan.launch.adapter.display_name.clone();
-        match self.tools.start_debugging(plan) {
+        let begun = self.tools.start_debugging(plan);
+        self.tools_debugging_began(&name, &adapter, begun);
+    }
+
+    /// Debugs a test that is built already.
+    pub(in crate::app) fn tools_debug_test(&mut self, name: &str, launch: DebugLaunchConfig) {
+        let adapter = launch.adapter.display_name.clone();
+        let begun = self.tools.debug_test(name, launch);
+        self.tools_debugging_began(name, &adapter, begun);
+    }
+
+    /// Says what became of the start of a session, and shows where it goes on.
+    pub(in crate::app) fn tools_debugging_began(&mut self, name: &str, adapter: &str, begun: Result<(), String>) {
+        match begun {
             Ok(()) => {
                 self.set_status(
                     format!("Starting {adapter} for {name}; the session is live once it confirms."),
@@ -246,7 +292,7 @@ impl super::super::HexApp {
         if self.engine_let_end() {
             return;
         }
-        let mut stopped_any = false;
+        let mut stopped_any = self.tools_state.waits.take().is_some();
         if self.tools.debug.is_debugging() {
             self.tools.debug.stop();
             self.tools.output.append_line(
@@ -365,9 +411,24 @@ impl super::super::HexApp {
             return;
         }
         if !self.tools.debug.is_debugging() {
-            self.tools_start_debugging();
+            if !self.tools_waits_for_the_last(Waits::Debug) {
+                self.tools_start_debugging();
+            }
             return;
         }
+        // What can't be started again goes on, and is told why. A test that is watched knows by itself how it begins again, and has
+        // neither a port nor a program that is built.
+        if self.tools.can_launch_again() {
+            self.tools.debug.stop();
+            self.tools_state.debug_panel_dirty = true;
+            if self.tools_waits_for_the_last(Waits::Again) {
+                return;
+            }
+        }
+        self.tools_launch_again();
+    }
+
+    fn tools_launch_again(&mut self) {
         match self.tools.restart_debugging() {
             Ok(()) => self.set_status("Restarting the debug session.", false),
             Err(error) => self.set_status(error, true),
@@ -517,7 +578,7 @@ impl super::super::HexApp {
         let unsaved = matches!(&refusal, LaunchRefusal::NoTarget)
             && self.editor.active_tab().is_some_and(|t| t.path().is_none());
         let text = if unsaved {
-            "Save this file first (Ctrl+S): its extension says how to run it.".to_owned()
+            self.with_keys("Save this file first ({keys}): its extension says how to run it.", "file.save")
         } else {
             refusal.to_string()
         };
@@ -553,7 +614,7 @@ impl super::super::HexApp {
     }
 
     /// Reads what the open folder holds and which tools are installed, for a command that needs it.
-    pub(super) fn tools_refresh_launch_summary(&mut self) {
+    pub(in crate::app) fn tools_refresh_launch_summary(&mut self) {
         if let Some(root) = self.tools.workspace_root().map(Path::to_path_buf) {
             self.tools_state.project_summary = Some(self.tools.discover_project(&root));
         }
@@ -667,7 +728,7 @@ impl super::super::HexApp {
     }
 
     /// The user said yes to `folders`. The servers of the open files start.
-    fn tools_trust(&mut self, folders: &[PathBuf]) {
+    pub(in crate::app) fn tools_trust(&mut self, folders: &[PathBuf]) {
         for folder in folders {
             self.tools.policy.set_trust(folder, true);
             self.tools.output.append_line(
@@ -687,7 +748,7 @@ impl super::super::HexApp {
     }
 
     /// Takes the trust back: stops the debug session and the servers that only trust let start.
-    pub(super) fn tools_untrust_workspace(&mut self) {
+    pub(in crate::app) fn tools_untrust_workspace(&mut self) {
         self.tools.trust_workspace(false);
         crate::tools::shell_help::trust(&self.tools.policy.trusted_folders);
         self.tools_forget_trust_question();

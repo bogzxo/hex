@@ -88,6 +88,16 @@ impl<T> Row<T> {
         self
     }
 
+    /// Gives another reason in it and in the menus inside, wherever `why` is the reason.
+    pub(super) fn say_instead(&mut self, why: &str, other: &'static str) {
+        if self.why == why {
+            self.why = other;
+        }
+        if let Does::Opens(rows) = &mut self.does {
+            rows.iter_mut().for_each(|row| row.say_instead(why, other));
+        }
+    }
+
     /// Leaves it out unless it means something here. The palette has it all the same.
     pub(super) fn only_if(mut self, is_here: bool) -> Self {
         self.is_away |= !is_here;

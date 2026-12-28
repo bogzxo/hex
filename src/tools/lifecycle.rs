@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 
 use crate::settings::workspace_trust_key;
 use crate::tools::catalog::{
-    LanguageServerSpec, ServerCatalog, locate_on_path, pick_solution, root_satisfies_needs,
+    LanguageServerSpec, ServerCatalog, pick_solution, root_satisfies_needs,
 };
 use crate::tools::hidl::{HIDL_SERVER_NAME, classify_hor, resolve_hidl_binary};
 
@@ -507,7 +507,7 @@ pub fn select_server(
         }
         found
     } else {
-        locate_on_path(&command)
+        super::places::place_of(&command)
     };
     // First-party HIDL (`hidl.exe` module or embedded) auto-starts on any `.hor` file
     // (including standalone files without `project.hor`) unless the user explicitly disabled it.

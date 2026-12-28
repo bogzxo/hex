@@ -9,7 +9,7 @@
 //!   values in the file are kept as they are, like every key this port doesn't know.
 //! * Windows-only rows (`wsl`) are shown only on Windows.
 //! * Nothing here touches the disk or the terminal widget: the host applies the settings it reads
-//!   (`Terminal::apply_settings`) after a change.
+//!   (`TerminalTabs::apply_settings`) after a change.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -41,7 +41,7 @@ pub fn usual_terminal_settings() -> TerminalSettings {
 #[must_use]
 pub fn terminal_group(key: &str) -> &'static str {
     match key {
-        "theme" | "scale" | "font" | "text_scale" | "terminal_minimap" => "Display",
+        "theme" | "scale" | "font" | "text_scale" | "line_spacing" | "terminal_minimap" => "Display",
         "animations" | "animation_time" | "cursor_glide" => "Animation",
         "profile" | "wsl" | "close_on_exit" | "start_in" | "shell_integration" => "Shell",
         "highlight_line" | "plain_profiles" | "completion" | "completion_tools"
@@ -58,7 +58,8 @@ fn words_of(info: &TerminalSettingInfo) -> (&str, &str) {
     match info.key {
         "profile" => ("Default Shell", "What a new terminal starts with."),
         "font" => ("Font", "Only fonts whose letters are all equally wide."),
-        "text_scale" => ("Font Size", "The size of text in the terminal. 14.5 px is usual."),
+        "text_scale" => ("Font Size", "The size of text in the terminal. 15 px is usual."),
+        "line_spacing" => ("Line Spacing", "How far the rows are apart. At 1 they are as close as the font allows."),
         "terminal_minimap" => ("Minimap", "All of a terminal in small at its right, with a mark for each command."),
         "scrollback" => ("Scrollback", "How much of what ran off the top can still be scrolled to."),
         "restore_sessions" => ("Restore Sessions", "The terminals that were open come back when Hex starts."),
@@ -172,6 +173,9 @@ pub fn terminal_catalog_with(choices: &HostChoices, current: &TerminalSettings) 
             TermKind::Whole => plain(SettingKind::Whole).range(info.least, info.most),
             TermKind::Number if info.key == "text_scale" => {
                 plain(SettingKind::Number).range(info.least, info.most).step(0.5 / TERMINAL_PX).shown(TERMINAL_PX, "px")
+            }
+            TermKind::Number if info.key == "line_spacing" => {
+                plain(SettingKind::Number).range(info.least, info.most).step(0.05).unit("\u{d7}")
             }
             // All others are times in seconds.
             TermKind::Number => plain(SettingKind::Number).range(info.least, info.most).step(0.01).shown(1000.0, "ms"),

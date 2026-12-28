@@ -1,0 +1,195 @@
+//! The lines are of Codex 0.180, shortened.
+
+use super::*;
+use crate::agentic::lasting::tests::{ask, events, folder, here, request, said, tools};
+use crate::agentic::model::ProviderKind;
+
+fn hears(codex: &mut Codex, line: &str) -> Out {
+    let mut out = Out::default();
+    codex.hear(&serde_json::from_str(&here(line)).expect("JSON"), &mut out);
+    out
+}
+
+/// One whose conversation has begun, and what it was sent on the way.
+fn codex(session: Option<&str>, asked: Ask) -> (Codex, Vec<Value>) {
+    let mut codex = Codex::new(&TurnRequest { session: session.map(str::to_owned), tools: Some(tools()), folder: folder(), ..request(ProviderKind::Codex) });
+    let mut out = Out::default();
+    codex.begin(&mut out);
+    codex.say(asked, &mut out);
+    let mut lines = out.lines;
+    for answer in [
+        r#"{"id":1,"result":{"userAgent":"hex/0.180.0"}}"#,
+        r#"{"id":2,"result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}}"#,
+        r#"{"id":3,"result":{"thread":{"id":"t-1"},"model":"m"}}"#,
+        r#"{"id":4,"result":{"turn":{"id":"u-1","status":"inProgress"}}}"#,
+    ] {
+        lines.extend(hears(&mut codex, answer).lines);
+    }
+    (codex, lines)
+}
+
+fn news(method: &str, params: &Value) -> String {
+    let mut params = params.clone();
+    params["threadId"] = json!("t-1");
+    json!({ "method": method, "params": params }).to_string()
+}
+
+const OVER: &str = r#"{"method":"turn/completed","params":{"threadId":"t-1","turn":{"id":"u-1","status":"completed","error":null}}}"#;
+
+#[test]
+fn a_conversation_begins_with_the_tools_and_each_turn_with_its_rights() {
+    let (_, lines) = codex(None, Ask { model: "m".into(), effort: Some("low".into()), ..ask("hello", PermissionMode::Plan) });
+    let methods: Vec<_> = lines.iter().filter_map(|line| text(line, "/method")).collect();
+    assert_eq!(methods, ["initialize", "initialized", "account/read", "model/list", "thread/start", "turn/start"]);
+    let hex = &lines[4]["params"]["config"]["mcp_servers.hex"];
+    assert_eq!((&hex["args"], &hex["enabled"], &hex["env_vars"]), (&json!(["--mcp"]), &json!(true), &json!(["HEX_TOOLS", "HEX_TICKET"])));
+    assert!(!lines.iter().any(|line| line.to_string().contains("secret-word")), "the ticket goes only into the environment");
+    let turn = &lines[5]["params"];
+    assert_eq!((&turn["sandboxPolicy"], &turn["approvalPolicy"], &turn["approvalsReviewer"]), (&json!({ "type": "readOnly" }), &json!("never"), &json!("user")));
+    assert_eq!((&turn["model"], &turn["effort"], &turn["input"][0]["text"]), (&json!("m"), &json!("low"), &json!("hello")));
+    let beside = turn["input"][1]["text"].as_str().expect("what Hex says to it");
+    assert!(beside.starts_with("This part comes from Hex, not from the person.") && beside.contains("project"), "{beside}");
+    let kinds = [PermissionMode::Auto, PermissionMode::AcceptEdits, PermissionMode::Judged, PermissionMode::Bypass].map(|mode| {
+        let (approval, sandbox, reviewer) = rights(mode);
+        format!("{approval} {} {reviewer}", text(&sandbox, "/type").unwrap_or_default())
+    });
+    assert_eq!(kinds, ["on-request readOnly user", "on-request workspaceWrite user", "on-request workspaceWrite auto_review", "never dangerFullAccess user"]);
+    // The turn that runs keeps them, which the person has to know.
+    let (mut codex, _) = self::codex(None, ask("hello", PermissionMode::Bypass));
+    let mut out = Out::default();
+    codex.mode(PermissionMode::Bypass, &mut out);
+    assert!(out.events.is_empty());
+    codex.mode(PermissionMode::Plan, &mut out);
+    codex.mode(PermissionMode::Plan, &mut out);
+    assert!(matches!(&out.events[..], [DriverEvent::Notice(_)]), "it is said once");
+}
+
+#[test]
+fn a_conversation_that_is_gone_begins_anew_with_the_words_before() {
+    let (_, lines) = codex(Some("t-0"), Ask { anew: "before, hello".into(), ..ask("hello", PermissionMode::Auto) });
+    assert_eq!((text(&lines[4], "/method"), text(&lines[4], "/params/threadId")), (Some("thread/resume"), Some("t-0")));
+    assert_eq!(text(&lines[5], "/params/input/0/text"), Some("hello"));
+    let mut codex = Codex::new(&TurnRequest { session: Some("t-0".into()), ..request(ProviderKind::Codex) });
+    let mut out = Out::default();
+    codex.begin(&mut out);
+    codex.say(Ask { anew: "before, hello".into(), ..ask("hello", PermissionMode::Auto) }, &mut out);
+    hears(&mut codex, r#"{"id":1,"result":{}}"#);
+    hears(&mut codex, r#"{"id":2,"result":{"account":null,"requiresOpenaiAuth":false}}"#);
+    let there = hears(&mut codex, r#"{"error":{"code":-32600,"message":"no rollout found for thread id t-0"},"id":3}"#);
+    assert_eq!(text(&there.lines[0], "/method"), Some("thread/start"));
+    let there = hears(&mut codex, r#"{"id":4,"result":{"thread":{"id":"t-2"}}}"#);
+    assert_eq!(there.events, [DriverEvent::Session("t-2".into())]);
+    assert_eq!(text(&there.lines[0], "/params/input/0/text"), Some("before, hello"));
+    // Started ahead, before anybody said something.
+    let mut ahead = Codex::new(&TurnRequest { session: Some("t-0".into()), ..request(ProviderKind::Codex) });
+    ahead.begin(&mut Out::default());
+    hears(&mut ahead, r#"{"id":1,"result":{}}"#);
+    hears(&mut ahead, r#"{"id":2,"result":{"account":null,"requiresOpenaiAuth":false}}"#);
+    assert!(hears(&mut ahead, r#"{"error":{"code":-32600,"message":"no rollout found for thread id t-0"},"id":3}"#).forgot);
+}
+
+#[test]
+fn it_says_its_words_in_pieces_and_a_changed_file_once() {
+    let (mut codex, _) = codex(None, ask("hello", PermissionMode::Auto));
+    let delta = |text: &str| news("item/agentMessage/delta", &json!({ "itemId": "m-1", "delta": text }));
+    assert_eq!(events(&mut codex, &delta("I'll ")), [DriverEvent::Text("I'll ".into())]);
+    assert_eq!(events(&mut codex, &delta("look.")), [DriverEvent::MoreText("look.".into())]);
+    assert_eq!(events(&mut codex, &news("item/completed", &json!({ "item": { "type": "agentMessage", "id": "m-1", "text": "I'll look." } }))), []);
+    let change = json!({ "item": { "type": "fileChange", "id": "c-1", "changes": [{ "path": "C:\\work\\a.txt", "kind": { "type": "add" }, "diff": "hello\n" }] } });
+    let there = events(&mut codex, &news("item/started", &change));
+    assert!(matches!(&there[..], [DriverEvent::Tool(_), DriverEvent::Change { path, tool, .. }] if path.ends_with("a.txt") && tool == "add"));
+    assert_eq!(events(&mut codex, &news("item/completed", &change)), []);
+    let runs = json!({ "item": { "type": "commandExecution", "id": "e-1", "command": "\"powershell.exe\" -Command 'git --version'", "commandActions": [{ "type": "unknown", "command": "git --version" }] } });
+    assert_eq!(events(&mut codex, &news("item/started", &runs)), [DriverEvent::Tool("Run git --version".into())]);
+    // A helper has a conversation of its own.
+    assert_eq!(events(&mut codex, &delta("Help").replace("t-1", "t-9")), []);
+    assert_eq!(events(&mut codex, &OVER.replace("t-1", "t-9")), []);
+    assert_eq!(events(&mut codex, OVER), [DriverEvent::Finished { code: Some(0) }]);
+}
+
+#[test]
+fn what_is_said_while_it_works_goes_into_the_turn_or_into_the_next() {
+    let (mut codex, _) = codex(None, ask("count", PermissionMode::Auto));
+    let mut out = Out::default();
+    codex.say(ask("stop counting", PermissionMode::Auto), &mut out);
+    assert_eq!((text(&out.lines[0], "/method"), text(&out.lines[0], "/params/expectedTurnId")), (Some("turn/steer"), Some("u-1")));
+    assert!(hears(&mut codex, r#"{"id":5,"result":{"turnId":"u-1"}}"#).lines.is_empty());
+    // The next one comes too late, so it has a turn of its own, before Hex hears that all is over.
+    codex.say(ask("one more", PermissionMode::Auto), &mut out);
+    hears(&mut codex, r#"{"error":{"code":-32600,"message":"no active turn to steer"},"id":6}"#);
+    let there = hears(&mut codex, OVER);
+    assert!(there.events.is_empty());
+    assert_eq!((text(&there.lines[0], "/method"), text(&there.lines[0], "/params/input/0/text")), (Some("turn/start"), Some("one more")));
+}
+
+#[test]
+fn it_waits_for_the_person() {
+    let (mut codex, _) = codex(None, ask("change it", PermissionMode::Auto));
+    events(&mut codex, &news("item/started", &json!({ "item": { "type": "fileChange", "id": "c-1", "changes": [{ "path": "C:\\work\\a.txt", "kind": { "type": "add" } }] } })));
+    let asks = r#"{"method":"item/fileChange/requestApproval","id":0,"params":{"threadId":"t-1","turnId":"u-1","itemId":"c-1","reason":null}}"#;
+    assert_eq!(events(&mut codex, asks), [DriverEvent::Asks(Question { number: 1, says: "wants to change a.txt".into(), about: About::Files })]);
+    let mut out = Out::default();
+    codex.answer(1, &Reply::Yes, &mut out);
+    assert_eq!(out.lines[0], json!({ "id": 0, "result": { "decision": "accept" } }));
+    let runs = r#"{"method":"item/commandExecution/requestApproval","id":1,"params":{"threadId":"t-1","itemId":"e-1","command":"pwsh -c 'git push'","commandActions":[{"type":"unknown","command":"git push"}],"reason":"It needs the network"}}"#;
+    let there = events(&mut codex, runs);
+    assert!(matches!(&there[..], [DriverEvent::Asks(Question { says, about: About::Command(command), .. })] if says == "wants to run `git push`. It says: It needs the network" && command == "git push"));
+    assert_eq!(events(&mut codex, &news("serverRequest/resolved", &json!({ "requestId": 1 }))), [DriverEvent::Withdrawn(2)]);
+    // A sign-in that it would like to have from Hex isn't there.
+    let there = hears(&mut codex, r#"{"method":"account/chatgptAuthTokens/refresh","id":2,"params":{"reason":"unauthorized"}}"#);
+    assert!(there.events.is_empty() && there.lines[0].get("error").is_some());
+    let there = hears(&mut codex, r#"{"method":"item/tool/requestUserInput","id":3,"params":{"threadId":"t-1","turnId":"u-1","itemId":"i","isBlocking":true,"questions":[{"id":"a","header":"h","question":"Which one?"}]}}"#);
+    assert_eq!(said(&there.events), "Which one?");
+    assert_eq!(there.lines[0]["result"], json!({ "answers": {} }));
+}
+
+#[test]
+fn nobody_signed_in_is_known_before_a_conversation_begins() {
+    let mut codex = Codex::new(&request(ProviderKind::Codex));
+    let mut out = Out::default();
+    codex.begin(&mut out);
+    codex.say(ask("hello", PermissionMode::Auto), &mut out);
+    hears(&mut codex, r#"{"id":1,"result":{}}"#);
+    let there = hears(&mut codex, r#"{"id":2,"result":{"account":null,"requiresOpenaiAuth":true}}"#);
+    assert!(there.signed_out && there.lines.is_empty());
+    // It may also turn out later.
+    let (mut codex, _) = self::codex(None, ask("hello", PermissionMode::Auto));
+    assert!(hears(&mut codex, r#"{"method":"turn/completed","params":{"threadId":"t-1","turn":{"id":"u-1","status":"failed","error":{"message":"unexpected status 401 Unauthorized"}}}}"#).signed_out);
+}
+
+#[test]
+fn stopping_waits_for_the_number_of_the_turn() {
+    let mut codex = Codex::new(&request(ProviderKind::Codex));
+    let mut out = Out::default();
+    codex.begin(&mut out);
+    codex.say(ask("count", PermissionMode::Auto), &mut out);
+    hears(&mut codex, r#"{"id":1,"result":{}}"#);
+    hears(&mut codex, r#"{"id":2,"result":{"account":null,"requiresOpenaiAuth":false}}"#);
+    hears(&mut codex, r#"{"id":3,"result":{"thread":{"id":"t-1"}}}"#);
+    let mut out = Out::default();
+    codex.stop(&mut out);
+    assert!(out.lines.is_empty() && out.events.is_empty());
+    let there = hears(&mut codex, r#"{"id":4,"result":{"turn":{"id":"u-1"}}}"#);
+    assert_eq!(text(&there.lines[0], "/method"), Some("turn/interrupt"));
+    let there = events(&mut codex, &OVER.replace("completed\",\"error", "interrupted\",\"error"));
+    assert_eq!(there, [DriverEvent::Finished { code: None }]);
+}
+
+#[test]
+fn it_counts_what_is_new_also_of_its_helpers() {
+    let (mut codex, _) = codex(None, ask("hello", PermissionMode::Auto));
+    let usage = json!({ "tokenUsage": { "last": { "inputTokens": 21_000, "cachedInputTokens": 20_000, "outputTokens": 70 }, "modelContextWindow": 258_400 } });
+    let used = news("thread/tokenUsage/updated", &usage);
+    assert_eq!(hears(&mut codex, &used).events, [DriverEvent::Used(Used { tokens: 1_070, again: 20_000, context: 21_070, fits: 258_400 })]);
+    assert_eq!(hears(&mut codex, &used.replace("t-1", "t-2")).events, [DriverEvent::Used(Used { tokens: 1_070, again: 20_000, context: 0, fits: 0 })]);
+    hears(&mut codex, OVER);
+    assert_eq!(hears(&mut codex, &used).events, [], "one that is carried on repeats the last count");
+}
+
+#[test]
+fn a_try_of_many_is_said_and_the_last_one_is_the_end_of_the_turn() {
+    let (mut codex, _) = codex(None, ask("hello", PermissionMode::Auto));
+    let error = |again: bool| news("error", &json!({ "error": { "message": "Reconnecting... 2/5" }, "willRetry": again, "turnId": "u-1" }));
+    assert_eq!(events(&mut codex, &error(true)), [DriverEvent::Retry("Reconnecting... 2/5. It tries again.".into())]);
+    assert!(events(&mut codex, &error(false)).is_empty(), "the turn says it itself");
+}

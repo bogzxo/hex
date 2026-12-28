@@ -5,8 +5,8 @@ use horizon_ui::menus::{MenuBar, MenuEntries};
 use horizon_ui::{Action, Ui, WidgetId};
 
 use super::row::{KeysOf, Row, entries_of, run};
-use super::state::MenuState;
-use super::{agents, documents, edit, file, git, go, run as running, view};
+use super::state::{MenuState, Workspace};
+use super::{IN_CODE, NO_FILE, agents, documents, edit, file, git, go, run as running, view};
 use crate::bridge::AppAction;
 use crate::palette::{CommandSource, PaletteCommand};
 
@@ -15,8 +15,6 @@ use crate::palette::{CommandSource, PaletteCommand};
 pub struct Titles {
     pub has_layout: bool,
     pub has_notebook: bool,
-    /// The terminal workspace has menus of its own.
-    pub is_terminal: bool,
 }
 
 /// The bar at the top of the window. What its rows say depends on a lot, so they are filled again when a menu opens, in the frame
@@ -51,7 +49,7 @@ impl MainMenu {
 
     /// Writes the rows anew.
     pub fn fill(&mut self, ui: &mut Ui, state: &MenuState, keys_of: KeysOf<'_, AppAction>) {
-        let menus = if self.titles.is_terminal { documents::terminal_workspace() } else { menus_of(state) };
+        let menus = menus_of(state);
         let mut all = MenuEntries::new();
         let titles: Vec<_> = menus.iter().map(|(title, _)| *title).collect();
         for (title, rows) in menus {
@@ -92,7 +90,8 @@ impl MainMenu {
     }
 }
 
-/// The menus of the window from the left.
+/// The menus of the window from the left. They are the same in every workspace, so nobody has to look for one. What a row is about
+/// may not be there, and then it says so.
 pub(super) fn menus_of(state: &MenuState) -> Vec<(&'static str, Vec<Row>)> {
     let mut menus = vec![("File", file::rows(state)), ("Edit", edit::rows(state))];
     if state.has_layout {
@@ -111,6 +110,9 @@ pub(super) fn menus_of(state: &MenuState) -> Vec<(&'static str, Vec<Row>)> {
         ("Agents", agents::rows(state)),
         ("Help", agents::help()),
     ]);
+    if state.scene.is_some() || state.workspace == Workspace::Terminal {
+        menus.iter_mut().flat_map(|(_, rows)| rows).for_each(|row| row.say_instead(NO_FILE, IN_CODE));
+    }
     menus
 }
 

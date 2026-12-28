@@ -26,6 +26,23 @@ const ASKED_AGAIN: Duration = Duration::from_secs(30);
 /// that couldn't be ended with it, needs more than a moment.
 const LAST_WORDS: Duration = Duration::from_secs(2);
 
+/// Whether more may come from a program that has ended. What it said last arrives after its end on a busy computer, and something
+/// that it started and left behind may hold its pipes for ever.
+#[derive(Default)]
+pub struct LastWords(Option<Instant>);
+
+impl LastWords {
+    /// It said something.
+    pub fn heard(&mut self) {
+        self.0 = None;
+    }
+
+    /// It has ended and says nothing. `true` when that has been so for long enough.
+    pub fn are_over(&mut self) -> bool {
+        self.0.get_or_insert_with(Instant::now).elapsed() > LAST_WORDS
+    }
+}
+
 /// What a program said before it ended.
 #[derive(Debug, Clone)]
 pub struct Said {
@@ -49,8 +66,7 @@ pub fn ask_until(mut command: Command, limit: Duration, stop: &dyn Fn() -> bool)
     {
         command.current_dir(home);
     }
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    group(&mut command);
     let mut child = command.spawn().ok()?;
     let bound = Bound::to_hex(&child);
     let (out, err) = (read_beside(child.stdout.take()), read_beside(child.stderr.take()));
@@ -80,19 +96,40 @@ pub struct Started {
     bound: Option<Bound>,
 }
 
+/// Lets a program begin a group of its own, for [`Bound`].
+pub fn group(command: &mut Command) {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    #[cfg(not(unix))]
+    let _ = command;
+}
+
 /// Starts a program that takes its time.
 pub fn start(mut command: Command) -> std::io::Result<Started> {
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    group(&mut command);
     let child = command.spawn()?;
     let bound = Some(Bound::to_hex(&child));
     Ok(Started { child, bound })
 }
 
-impl Drop for Started {
-    fn drop(&mut self) {
+impl Started {
+    /// Ends it with all that it has started.
+    pub fn end(&mut self) {
         drop(self.bound.take());
         let _ = self.child.kill();
+    }
+
+    /// It has ended by itself. What it left running for the next time stays, such as the server of Gradle or MSBuild.
+    pub fn let_go(mut self) {
+        if let Some(bound) = self.bound.take() {
+            bound.let_go();
+        }
+    }
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        self.end();
         let _ = self.child.wait();
     }
 }
@@ -111,29 +148,41 @@ fn read_beside(pipe: Option<impl Read + Send + 'static>) -> Receiver<String> {
 }
 
 /// Ends a program and all that it has started when this is dropped, on Windows also when Hex is gone without dropping
-/// it.
+/// it. Elsewhere the program has to be started in a group of its own, as [`group`] does it.
 #[cfg(windows)]
-struct Bound(#[allow(dead_code)] Option<win32job::Job>);
+pub struct Bound(#[allow(dead_code)] Option<win32job::Job>);
 
 #[cfg(windows)]
 impl Bound {
-    fn to_hex(child: &Child) -> Self {
+    pub fn to_hex(child: &Child) -> Self {
         use std::os::windows::io::AsRawHandle;
         let mut limits = win32job::ExtendedLimitInfo::new();
         limits.limit_kill_on_job_close();
         let job = win32job::Job::create_with_limit_info(&limits).ok();
         Self(job.filter(|job| job.assign_process(child.as_raw_handle() as isize).is_ok()))
     }
+
+    /// What it left running stays.
+    pub fn let_go(self) {
+        if let Some(job) = &self.0 {
+            let _ = job.set_extended_limit_info(&win32job::ExtendedLimitInfo::new());
+        }
+    }
 }
 
 /// The number of the program, which is also that of the group it was started in.
 #[cfg(not(windows))]
-struct Bound(u32);
+pub struct Bound(u32);
 
 #[cfg(not(windows))]
 impl Bound {
-    fn to_hex(child: &Child) -> Self {
+    pub fn to_hex(child: &Child) -> Self {
         Self(child.id())
+    }
+
+    /// What it left running stays.
+    pub fn let_go(self) {
+        std::mem::forget(self);
     }
 }
 
@@ -182,9 +231,10 @@ pub fn is_asking(program: &Path, folder: Option<&Path>) -> bool {
     answers.get(&key).is_some_and(|it| it.asked.load(Ordering::Relaxed) && it.said.get().is_none())
 }
 
-/// Something may have been installed: the next question goes to rustup again.
+/// Something may have been installed: the next question goes to rustup again, and commands that weren't there are looked for.
 pub fn forget() {
     ASKED.lock().clear();
+    super::places::forget();
 }
 
 /// A program of rustup's that stands in for the one of its name.

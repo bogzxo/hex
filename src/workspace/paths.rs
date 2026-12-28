@@ -369,11 +369,15 @@ pub(crate) fn free_name(folder: &Path, name: &str) -> PathBuf {
     }
 }
 
+/// Whether `text` ends in `end`, in large or small letters. So many bytes before its end can be the middle of a letter.
+fn ends_in(text: &str, end: &str) -> bool {
+    let last = text.len().checked_sub(end.len()).and_then(|at| text.get(at..));
+    last.is_some_and(|last| last.eq_ignore_ascii_case(end))
+}
+
 /// Case-insensitive suffix check for file extensions (e.g. `has_ext(path, ".sln")`).
 pub(crate) fn has_ext(path: &Path, ext_with_dot: &str) -> bool {
-    let name = file_name_str(path);
-    name.len() >= ext_with_dot.len()
-        && name[name.len() - ext_with_dot.len()..].eq_ignore_ascii_case(ext_with_dot)
+    ends_in(&file_name_str(path), ext_with_dot)
 }
 
 /// True when `path` is a `.sln` or `.slnx` solution file.
@@ -384,12 +388,7 @@ pub(crate) fn is_solution_file(path: &Path) -> bool {
 /// True when `path` is an MSBuild project file (`*.*proj`).
 pub(crate) fn is_project_file(path: &Path) -> bool {
     let name = file_name_str(path);
-    if let Some(dot) = name.rfind('.') {
-        let ext = &name[dot..];
-        ext.len() > 4 && ext[ext.len() - 4..].eq_ignore_ascii_case("proj")
-    } else {
-        false
-    }
+    name.rfind('.').is_some_and(|dot| ends_in(&name[dot + 1..], "proj"))
 }
 
 /// True when `path` is a `.hex-workspace` file.
@@ -453,10 +452,24 @@ pub(crate) fn name_problem(
     None
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_name_can_have_any_letters_before_its_ending() {
+        for name in ["Café.md", "Straße.md", "日本語.md", "Notes.größe", "a.日本語", "a.projé", "🌻", "é"] {
+            for path in [PathBuf::from(name), Path::new("日本語").join(name)] {
+                assert!(!has_ext(&path, ".sln") && !is_solution_file(&path), "{name}");
+                assert!(!is_project_file(&path) && !is_hex_workspace_file(&path), "{name}");
+            }
+        }
+        assert!(has_ext(Path::new("Café.MD"), ".md"));
+        assert!(is_solution_file(Path::new("Straße.SLN")) && is_solution_file(Path::new("日本語.slnx")));
+        assert!(is_project_file(Path::new("Café.csproj")) && is_project_file(Path::new("日本語.größeProj")));
+    }
+
+    #[cfg(windows)]
     #[test]
     fn a_folder_written_in_full_is_the_one_its_files_lie_in() {
         let folder = full_path(Path::new(r"\\?\C:\game"));

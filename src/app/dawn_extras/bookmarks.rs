@@ -170,7 +170,7 @@ impl HexApp {
     pub(super) fn dawn_bookmark_step(&mut self, forward: bool) {
         let indices = self.dawn_bookmark_indices();
         if indices.is_empty() {
-            self.set_status("No bookmarks (Ctrl+Alt+K puts one on a line)", false);
+            self.set_status(self.with_keys("No bookmarks ({keys} puts one on a line)", "dawn.bookmark_toggle"), false);
             return;
         }
         let here = self.active_location().map(|l| (l.path, l.line));
@@ -205,7 +205,7 @@ impl HexApp {
     pub(super) fn dawn_bookmark_list(&mut self) {
         let indices = self.dawn_bookmark_indices();
         if indices.is_empty() {
-            self.set_status("No bookmarks (Ctrl+Alt+K puts one on a line)", false);
+            self.set_status(self.with_keys("No bookmarks ({keys} puts one on a line)", "dawn.bookmark_toggle"), false);
             return;
         }
         let roots = self.nav_roots();

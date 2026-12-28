@@ -18,7 +18,7 @@ use horizon_ui::Paint;
 use super::conditions;
 use super::together::{self, Bases};
 use super::document::{
-    Component, Document, Entity, SchemaField, Script, field_value, measure, origin_near, quoted, triple, unquote,
+    Component, Document, Entity, Given, SchemaField, Script, field_value, measure, origin_near, quoted, triple, unquote,
 };
 use super::ground3d::GROUND;
 use super::tags::{self, TAGS};
@@ -630,40 +630,58 @@ impl Inspector {
         }
     }
 
-    /// The property of a field that a script declares.
-    fn of_script(&self, component: Option<usize>, key: &str, value: &str, field: &SchemaField) -> Property {
+    /// The property of a field that a script declares. Its range and its default can hang on the others that are `given`.
+    fn of_script(&self, component: Option<usize>, kind: &str, (key, value): (&str, &str), given: Given<'_, '_>) -> Option<Property> {
+        let script = self.scripts.get(kind)?;
+        let field = script.field(last(key))?;
         let mut property = Property::new(component, key, value);
         property.words = self.enums.iter().find(|(name, ..)| *name == field.of).map(|(_, words, _)| Rc::clone(words));
         property.kind = if property.words.is_some() { Kind::Choice } else { editor(field, key, value) };
         property.range = (property.kind == Kind::Bounded).then(|| range(key));
-        if let Some(range) = field.range {
+        if let Some(range) = script.range_of(&field.name, given) {
             (property.kind, property.range) = (Kind::Bounded, Some(range));
         }
-        property.plain = Some(field.value.as_str().into());
-        property
+        property.plain = Some(script.default_of(&field.name, given).unwrap_or(&field.value).into());
+        Some(property)
     }
 
     fn script_field(&self, kind: &str, name: &str) -> Option<&SchemaField> {
-        self.scripts.get(kind)?.fields.iter().find(|field| field.name == name)
+        self.scripts.get(kind)?.field(name)
     }
 
     /// What a field of a script is when a scene doesn't say it. `None` for one that a scene has to say.
-    pub fn script_default(&self, kind: &str, name: &str) -> Option<String> {
-        self.script_field(kind, name).filter(|field| !field.is_needed).map(|field| field.value.clone())
+    pub fn script_default(&self, kind: &str, name: &str, given: Given<'_, '_>) -> Option<String> {
+        self.scripts.get(kind)?.default_of(name, given).map(str::to_owned)
     }
 
-    /// The fields of a script that nobody has `written`, with their defaults. `property` makes the property of one.
+    /// The property of a component of `id` with what holds there, since the range and the default of a field can hang on
+    /// the ones beside it.
+    pub fn as_in(&self, doc: &Document, id: usize, property: Property) -> Property {
+        let component = property.component.and_then(|at| doc.entities.get(id)?.components.get(at));
+        let own = component.and_then(|component| {
+            let given = |name: &str| field_value(&component.fields, &doc.source, &[name]);
+            self.of_script(property.component, &component.kind, (&property.key, ""), &given)
+        });
+        match own {
+            Some(own) => Property { range: own.range, plain: own.plain, ..property },
+            None => property,
+        }
+    }
+
+    /// The fields of a script that aren't `given`, with their defaults. `prefix` stands before the name of each.
     fn unwritten(
         &self,
         (doc, id, root): (&Document, usize, Option<&Path>),
         kind: &str,
-        written: &dyn Fn(&str) -> bool,
-        property: &dyn Fn(&SchemaField) -> Property,
+        (component, prefix): (Option<usize>, &str),
+        given: Given<'_, '_>,
     ) -> Vec<Item> {
         let Some(script) = self.scripts.get(kind) else { return vec![] };
-        let fields = script.fields.iter().filter(|field| field.is_given && !written(&field.name));
+        let fields = script.fields.iter().filter(|field| field.is_given && given(&field.name).is_none());
         let item = |field: &SchemaField| {
-            let mut item = self.field((doc, id, root), kind, property(field), &field.value);
+            let raw = script.default_of(&field.name, given).unwrap_or(&field.value);
+            let property = self.of_script(component, kind, (&format!("{prefix}{}", field.name), raw), given)?;
+            let mut item = self.field((doc, id, root), kind, property, raw);
             if let Item::Field { missing, hint, .. } = &mut item
                 && field.is_needed
             {
@@ -671,9 +689,9 @@ impl Inspector {
                 *missing = Some(without);
                 *hint = format!("{}\n{hint}", without.more).into();
             }
-            item
+            Some(item)
         };
-        fields.map(item).collect()
+        fields.filter_map(item).collect()
     }
 
     /// Puts the fields of a component of a script, which are the lines from `start` on, in the order of the script and
@@ -886,26 +904,23 @@ impl Inspector {
                 let raw = written.unwrap_or(&field.value);
                 items.push(self.field((doc, id, root), &component.kind, known_property(i, &component.kind, field, raw), raw));
             }
+            let given = |name: &str| field_value(&component.fields, &doc.source, &[name]);
             for field in &component.fields {
                 if known.iter().any(|known| known.name.eq_ignore_ascii_case(&field.name)) {
                     continue;
                 }
                 let raw =
                     field_value(&component.fields, &doc.source, &[&field.name]).unwrap_or_default();
-                let property = match self.script_field(&component.kind, &field.name) {
-                    Some(known) => self.of_script(Some(i), &field.name, raw, known),
-                    None => of_engine(Some(i), &component.kind, &field.name, raw),
-                };
+                let property = self
+                    .of_script(Some(i), &component.kind, (&field.name, raw), &given)
+                    .unwrap_or_else(|| of_engine(Some(i), &component.kind, &field.name, raw));
                 items.push(self.field((doc, id, root), &component.kind, property, raw));
             }
             for (key, raw) in left_out(component, &doc.source) {
                 let property = of_engine(Some(i), &component.kind, &key, &raw);
                 items.push(self.field((doc, id, root), &component.kind, property, &raw));
             }
-            let written = |name: &str| field_value(&component.fields, &doc.source, &[name]).is_some();
-            items.extend(self.unwritten((doc, id, root), &component.kind, &written, &|field| {
-                self.of_script(Some(i), &field.name, &field.value, field)
-            }));
+            items.extend(self.unwritten((doc, id, root), &component.kind, (Some(i), ""), &given));
             self.arrange(&component.kind, &mut items, start);
             if component.kind == "Mesh3D"
                 && ["Animator3D", "Ragdoll3D"].iter().any(|kind| node.component(kind).is_some())
@@ -928,38 +943,34 @@ impl Inspector {
                 items.push(section(fold, &pcomp.kind, "of the prefab", None));
                 let start = items.len();
                 let prefix = pcomp.name.as_str();
+                let key_of = |name: &str| format!("{prefix}.{name}");
+                let own = |name: &str| field_value(&node.fields, &doc.source, &[&key_of(name)]);
+                let given = |name: &str| own(name).or_else(|| field_value(&pcomp.fields, &pd.source, &[name]));
                 for field in &pcomp.fields {
-                    let override_key = format!("{prefix}.{}", field.name);
-                    let raw = field_value(&node.fields, &doc.source, &[&override_key])
-                        .or_else(|| field_value(&pcomp.fields, &pd.source, &[&field.name]))
-                        .unwrap_or_default();
-                    let property = match self.script_field(&pcomp.kind, &field.name) {
-                        Some(known) => self.of_script(None, &override_key, raw, known),
-                        None => of_engine(None, &pcomp.kind, &override_key, raw),
-                    };
+                    let override_key = key_of(&field.name);
+                    let raw = given(&field.name).unwrap_or_default();
+                    let property = self
+                        .of_script(None, &pcomp.kind, (&override_key, raw), &given)
+                        .unwrap_or_else(|| of_engine(None, &pcomp.kind, &override_key, raw));
                     items.push(self.field((doc, id, root), &pcomp.kind, property, raw));
                 }
                 for (key, default_raw) in left_out(pcomp, &pd.source) {
-                    let override_key = format!("{prefix}.{key}");
-                    let raw = field_value(&node.fields, &doc.source, &[&override_key]).unwrap_or(&default_raw);
+                    let override_key = key_of(&key);
+                    let raw = own(&key).unwrap_or(&default_raw);
                     let property = of_engine(None, &pcomp.kind, &override_key, raw);
                     items.push(self.field((doc, id, root), &pcomp.kind, property, raw));
                 }
                 // What the prefab leaves open, unless this copy has a value.
-                let key_of = |name: &str| format!("{prefix}.{name}");
-                let own = |name: &str| field_value(&node.fields, &doc.source, &[&key_of(name)]);
                 let script = self.scripts.get(&pcomp.kind).into_iter().flat_map(|script| &script.fields);
                 let open = |name: &str| field_value(&pcomp.fields, &pd.source, &[name]).is_none();
                 for field in script.filter(|field| field.is_given && open(&field.name)) {
-                    if let Some(raw) = own(&field.name) {
-                        let property = self.of_script(None, &key_of(&field.name), raw, field);
+                    if let Some(raw) = own(&field.name)
+                        && let Some(property) = self.of_script(None, &pcomp.kind, (&key_of(&field.name), raw), &given)
+                    {
                         items.push(self.field((doc, id, root), &pcomp.kind, property, raw));
                     }
                 }
-                let written = |name: &str| !open(name) || own(name).is_some();
-                items.extend(self.unwritten((doc, id, root), &pcomp.kind, &written, &|field| {
-                    self.of_script(None, &key_of(&field.name), &field.value, field)
-                }));
+                items.extend(self.unwritten((doc, id, root), &pcomp.kind, (None, &key_of("")), &given));
                 self.arrange(&pcomp.kind, &mut items, start);
             }
         }

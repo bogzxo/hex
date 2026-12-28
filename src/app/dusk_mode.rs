@@ -21,28 +21,38 @@
 //!   `self.dusk_rail_width()` (0 in Dusk), the bottom tab strip row is `self.dusk_hides_bottom_tabs()`.
 //! - `shell/modes.rs`: the pills call `dusk_enter` (Dusk) and `dusk_leave` (Dawn);
 //!   `shell_sync_title` uses `dusk_title()` when it is `Some`; add the Engine pill.
-//! - menus: `self.dusk_active()` gives the menu bar the menus of the terminal workspace, whose
-//!   rows run `self.dusk_run_command(command)`.
+//! - `update`: what is queued goes through `self.dusk_dispatch(action)`, which brings Code to the
+//!   front for what only Code can show.
 
 use horizon_core::Rect;
 use horizon_input::{InputEvent, InputState, Key};
 use horizon_ui::WidgetId;
 use horizon_ui::panels::StatusBar;
-use horizon_ui::terminal_widget::TerminalSource;
+use horizon_ui::look::height;
+use horizon_ui::terminal_tabs::{StripShown, TerminalTabs};
 
 use super::shell::WorkspaceMode;
-use crate::bridge::{AppAction, BottomTab, CommandDescriptor};
+use crate::bridge::{AppAction, BottomTab, CommandDescriptor, SidebarView};
 use crate::dusk_mode::{
-    DawnLayout, DuskPage, DuskStatus, MODE_SHORTCUT, PAGE_SHORTCUT, command, size_text,
-    status::{look_label, tab_label},
-    wants_dusk,
+    DawnLayout, DuskPage, DuskStatus, MODE_SHORTCUT, PAGE_SHORTCUT, command, wants_dusk,
 };
-use horizon_terminal::split_tree::SplitOrientation;
 
 /// Space the Quake dropdown keeps from the window's left and right edges.
 const QUAKE_SIDE_MARGIN: f32 = 12.0;
-/// The same for the full-window terminal.
-const DUSK_SIDE_MARGIN: f32 = 12.0;
+
+/// Whether an action goes to a place in the code, or to a page that only Code has.
+fn leads_to_the_code(action: &AppAction) -> bool {
+    match action {
+        AppAction::OpenFile(_) | AppAction::OpenFileAt { .. } | AppAction::OpenBeside { .. } | AppAction::PreviewFile { .. } => true,
+        AppAction::ShowSidebarView(view) => *view != SidebarView::Settings,
+        AppAction::ShowBottomTab(tab) => !matches!(tab, BottomTab::Terminal | BottomTab::Output),
+        AppAction::RunCommand(id) => matches!(
+            id.as_str(),
+            "places.back" | "places.forward" | "places.last_edit" | "dawn.next_problem" | "dawn.prev_problem" | "dawn.bookmark_next" | "dawn.bookmark_prev"
+        ),
+        _ => false,
+    }
+}
 
 /// Per-instance Dusk state held by `HexApp` as `dusk_mode_state`.
 #[derive(Default)]
@@ -61,7 +71,7 @@ pub(super) struct DuskModeState {
     /// Dawn's rail and the bottom tab strip are hidden.
     chrome_hidden: bool,
     /// What the status bar was last written as, so it is written when it changes.
-    shown_status: Option<[String; 7]>,
+    shown_status: Option<Vec<(usize, String)>>,
 }
 
 #[allow(dead_code)] // wired into `app.rs` by the host (see the hooks above)
@@ -134,15 +144,7 @@ impl super::HexApp {
                 (body_rect.height * 0.45).max(160.0),
             )
         } else {
-            // The full-window terminal keeps 12px off the left and right of the window: its tab
-            // row and its first column start clear of the edge.
-            let inset = DUSK_SIDE_MARGIN.min(body_rect.width * 0.25);
-            Rect::new(
-                body_rect.x + inset,
-                body_rect.y,
-                body_rect.width - 2.0 * inset,
-                body_rect.height,
-            )
+            body_rect
         };
         let mut changed = false;
         if let Some(wb) = self.workbench_host {
@@ -177,7 +179,7 @@ impl super::HexApp {
         }
         self.bottom_visible = true;
         self.bottom_tab = page_tab;
-        self.dock.show_bottom_tab(page_tab);
+        self.dock.focus_tool_panel(crate::dock::BOTTOM_ID);
         self.dock.set_bottom_maximized(true);
         changed |= self.dock.set_reference_size(target.width, target.height);
         // Route `DockWorkbenchHost` into fullscreen pane mode on `BOTTOM_ID` so the Dusk terminal
@@ -223,8 +225,7 @@ impl super::HexApp {
         self.ui.request_redraw();
     }
 
-    /// Runs a Dusk command (the mode commands, and the entries of Dusk's menus). True when `id`
-    /// is one of them.
+    /// Runs a Dusk command. True when `id` is one of them.
     pub(super) fn dusk_run_command(&mut self, id: &str) -> bool {
         match id {
             command::TOGGLE => self.dusk_toggle(),
@@ -232,54 +233,49 @@ impl super::HexApp {
             command::LEAVE => self.dusk_leave(),
             command::PAGE => self.dusk_toggle_page(),
             command::QUAKE => self.dusk_toggle_quake(),
-            other => match other.strip_prefix("dusk.") {
-                Some(name) => return self.dusk_menu_command(name),
-                None => return false,
-            },
-        }
-        true
-    }
-
-    /// An entry of Dusk's menus, by name (C# `Run(command)`).
-    fn dusk_menu_command(&mut self, name: &str) -> bool {
-        match name {
-            "new_tab" => self.terminal_new_tab(None),
-            "new_tab_with" => self.terminal_choose_shell(),
-            "split_right" => self.terminal_split(SplitOrientation::Horizontal),
-            "split_down" => self.terminal_split(SplitOrientation::Vertical),
-            "close_pane" | "close_tab" | "close_whole_tab" => {
-                if !self.terminal_kill_active() {
-                    return self.terminal_run_named(name);
-                }
-            }
-            "rename_tab" | "zoom_in" | "zoom_out" | "zoom_reset" | "focus_left" | "focus_right"
-            | "focus_up" | "focus_down" => {
-                if !self.terminal_run_named(name) {
-                    self.set_status("That terminal command is not available here.", true);
-                }
-            }
-            "theme_next" => self.dusk_next_theme(),
-            "palette" => self.queue.push(AppAction::ToggleCommandPalette),
-            "open_settings" => self.queue.push(AppAction::OpenSettings),
-            "keys" | "open_keys" => self
-                .queue
-                .push(AppAction::RunCommand("open_shortcuts".to_owned())),
-            "about" => self.set_status(
-                format!("Hex {}, the Terminal workspace.", crate::VERSION),
-                false,
-            ),
-            "quit" => self.queue.push(AppAction::Quit),
             _ => return false,
         }
         true
     }
 
-    /// The theme of Hex that comes after this one in the list of the settings. The terminal takes its colours from it.
-    fn dusk_next_theme(&mut self) {
-        let themes = crate::theme::platform_themes();
-        let now = themes.iter().position(|(key, _)| key.eq_ignore_ascii_case(self.theme.key()));
-        let next = now.map_or(0, |now| (now + 1) % themes.len());
-        self.preferences_select_theme(themes[next].0);
+    /// Does what was asked for. A file or a page of the side bar can't be seen in this workspace, so whatever leads to one brings
+    /// Code to the front with it.
+    pub(super) fn dusk_dispatch(&mut self, action: AppAction) {
+        if self.dusk_mode_state.active && leads_to_the_code(&action) {
+            self.dusk_leave();
+        }
+        // These come by themselves, when something has ended.
+        let is_asked = !matches!(action, AppAction::RevealSidebarView(_) | AppAction::RevealBottomTab(_));
+        if !self.dusk_mode_state.active || !is_asked {
+            self.dispatch(action);
+            return;
+        }
+        let shown = |app: &Self| app.editor.active_tab().map(crate::editor::EditorTab::id);
+        let before = shown(self);
+        self.dispatch(action);
+        if !self.dusk_mode_state.active {
+            return;
+        }
+        let pages = [DuskPage::Terminal, DuskPage::Output];
+        let page = pages.into_iter().find(|page| page.bottom_tab() == self.bottom_tab);
+        let has_other_file = shown(self).is_some_and(|tab| before != Some(tab));
+        match page {
+            Some(page) if !self.sidebar_visible && !has_other_file => {
+                if self.dusk_mode_state.page != page {
+                    self.dusk_set_page(page);
+                    self.bottom_take_keyboard();
+                }
+            }
+            _ => {
+                let in_the_side_bar = self.sidebar_visible.then(|| self.with_sidebar_ui(|ui| ui.focused()).flatten()).flatten();
+                self.dusk_leave();
+                if in_the_side_bar.is_some() {
+                    self.sidebar_take_keyboard(in_the_side_bar);
+                } else if page.is_none() {
+                    self.bottom_take_keyboard();
+                }
+            }
+        }
     }
 
     // ---------------------------------------------------------------------------------------
@@ -306,6 +302,11 @@ impl super::HexApp {
             return;
         }
         self.ensure_bottom_mounted();
+        self.tools_hide_values();
+        // What the workspace before has left to do is done first, or the file that Engine shows would bring Code to the front again.
+        for action in self.queue.drain().collect::<Vec<_>>() {
+            self.dispatch(action);
+        }
         self.dusk_mode_state.saved = Some(DawnLayout {
             sidebar_visible: self.sidebar_visible,
             sidebar_view: self.sidebar_view,
@@ -359,23 +360,29 @@ impl super::HexApp {
         {
             wb.fullscreen_pane = None;
         }
-        let saved = self.dusk_mode_state.saved.take().unwrap_or_default();
+        let mut saved = self.dusk_mode_state.saved.take().unwrap_or_default();
+        // A page that was asked for here is what Code comes back with.
+        let has_side = self.sidebar_visible;
+        if self.bottom_tab != self.dusk_mode_state.page.bottom_tab() {
+            (saved.bottom_visible, saved.bottom_tab) = (true, self.bottom_tab);
+        }
         let saved_focus = self.dusk_mode_state.saved_focus.take();
 
         self.dock.set_bottom_maximized(saved.bottom_maximized);
         if saved.bottom_visible {
             self.bottom_tab = saved.bottom_tab;
             self.bottom_visible = true;
-            self.dock.show_bottom_tab(saved.bottom_tab);
+            self.dock.focus_tool_panel(crate::dock::BOTTOM_ID);
+            self.bottom_mark_tab(saved.bottom_tab);
         } else {
             self.bottom_visible = false;
             self.dock.hide_bottom_panel();
         }
         self.sync_bottom_visibility();
-        if saved.sidebar_visible {
+        if saved.sidebar_visible && !has_side {
             self.sidebar_view = saved.sidebar_view;
             self.sidebar_visible = true;
-            self.dock.show_sidebar_view(saved.sidebar_view, false);
+            self.dock.show_sidebar_view(saved.sidebar_view);
             self.sync_sidebar_visibility();
         }
         self.dusk_hide_dawn_chrome(false);
@@ -391,7 +398,9 @@ impl super::HexApp {
             let safe_focus = saved_focus.filter(|&id| Some(id) != self.workbench_host);
             self.ui.set_keyboard_focus(safe_focus);
         }
-        // The status bar is written again from the editor's own state.
+        let own = self.status_slots.terminal.map(|slot| (slot, String::new()));
+        self.dusk_write_status(&own);
+        // The rest of the status bar is written again from the editor's own state.
         for shown in &mut self.shown_status {
             shown.clear();
         }
@@ -407,6 +416,7 @@ impl super::HexApp {
             return;
         }
         self.dusk_mode_state.chrome_hidden = hidden;
+        self.terminal_with(|term| Self::dusk_dress_tabs(term, hidden));
         if let Some(bar) = self.activity_bar {
             self.ui.set_visible(bar, !hidden);
         }
@@ -416,6 +426,17 @@ impl super::HexApp {
                 pane_ui.set_visible(widget, !hidden);
             }
         });
+    }
+
+    /// The workspace has the row with the tabs and the buttons over the terminal. The panel of Code has it only for several
+    /// terminals, and the buttons in its head.
+    pub(super) fn dusk_dress_tabs(term: &mut TerminalTabs, has_the_window: bool) {
+        let (shown, height) = if has_the_window {
+            (StripShown::Always, height::BAR)
+        } else {
+            (StripShown::WhenSeveral, height::STRIP)
+        };
+        term.set_strip(shown, height);
     }
 
     // ---------------------------------------------------------------------------------------
@@ -440,7 +461,7 @@ impl super::HexApp {
         match page {
             DuskPage::Terminal => self.terminal_show(),
             DuskPage::Output => {
-                self.dock.show_bottom_tab(BottomTab::Output);
+                self.dock.focus_tool_panel(crate::dock::BOTTOM_ID);
                 self.bottom_tab = BottomTab::Output;
                 self.bottom_visible = true;
                 self.sync_bottom_visibility();
@@ -550,102 +571,87 @@ impl super::HexApp {
     // Status bar
     // ---------------------------------------------------------------------------------------
 
-    /// What Dusk's status bar says: the theme, the focused terminal's size and its folder.
-    fn dusk_status(&mut self) -> DuskStatus {
-        let (columns, rows) = self
-            .terminal_with(|term| {
-                term.active_pane().and_then(|pane| {
-                    pane.emulator()
-                        .map(|emu| (TerminalSource::columns(emu), TerminalSource::rows(emu)))
-                })
-            })
-            .flatten()
-            .unwrap_or((0, 0));
-        let folder = self
-            .terminal_with(|term| term.active_cwd())
-            .flatten()
-            .or_else(|| {
-                self.primary_root()
-                    .map(|p| p.to_string_lossy().into_owned())
-            })
-            .map(|cwd| {
-                std::path::Path::new(&cwd)
-                    .file_name()
-                    .map_or(cwd.clone(), |name| name.to_string_lossy().into_owned())
-            })
-            .unwrap_or_default();
-        DuskStatus {
-            theme: look_label(self.theme.title()),
-            size: size_text(columns, rows),
-            folder: tab_label(&folder),
-        }
-    }
-
-    /// In Dusk the status bar is Dusk's: `Solstice Dusk   175 x 51   folder` at the right end and
-    /// nothing of the editor's. True when it did (the host skips its own status sync).
+    /// In Dusk the status bar has the shell, its folder and the branch on the left, and the size and the number of terminals on the
+    /// right. True when it did (the host skips its own status sync).
     pub(super) fn dusk_sync_status(&mut self) -> bool {
         if !self.dusk_mode_state.active {
             return false;
         }
-        let status = self.dusk_status();
-        let [theme, size, folder] = status.items();
-        let slots = [
-            self.status_slots.workspace,
-            self.status_slots.branch,
-            self.status_slots.message,
-            self.status_slots.cursor,
-            self.status_slots.language,
-            self.status_slots.encoding,
-            self.status_slots.diagnostics,
-        ];
-        let wanted: [String; 7] = [
-            String::new(),
-            String::new(),
-            self.status.message.clone(),
-            String::new(),
-            theme.to_owned(),
-            size.to_owned(),
-            folder.to_owned(),
-        ];
-        if self.dusk_mode_state.shown_status.as_ref() == Some(&wanted) {
-            return true;
+        let mut says = self.terminal_read(|term| DuskStatus::of(&term.status())).unwrap_or_default();
+        if says.folder.is_empty() {
+            says.folder = self.primary_root().map(|root| root.to_string_lossy().into_owned()).unwrap_or_default();
         }
-        if let Some(bar) = self
-            .status_bar
-            .and_then(|id| self.ui.get_mut::<StatusBar>(id))
-        {
-            for (slot, text) in slots.into_iter().zip(wanted.iter()) {
-                bar.set_text(slot, text);
+        let slots = &self.status_slots;
+        let [shell, size, terminals] = slots.terminal;
+        let wanted = vec![
+            (shell, says.shell),
+            (slots.workspace, says.folder),
+            (slots.branch, self.vcs_branch_label()),
+            (slots.message, self.status.message.clone()),
+            (size, says.size),
+            (terminals, says.terminals),
+            (slots.cursor, String::new()),
+            (slots.language, String::new()),
+            (slots.encoding, String::new()),
+            (slots.diagnostics, String::new()),
+        ];
+        if self.dusk_mode_state.shown_status.as_ref() != Some(&wanted) {
+            self.dusk_write_status(&wanted);
+            self.dusk_mode_state.shown_status = Some(wanted);
+        }
+        true
+    }
+
+    fn dusk_write_status(&mut self, texts: &[(usize, String)]) {
+        if let Some(bar) = self.status_bar.and_then(|id| self.ui.get_mut::<StatusBar>(id)) {
+            for (slot, text) in texts {
+                bar.set_text(*slot, text);
             }
         }
-        self.dusk_mode_state.shown_status = Some(wanted);
         self.ui.request_redraw();
-        true
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::bridge::AppAction;
+    use horizon_ui::menus::MenuBar;
+
+    use crate::app::shell::keys_with_own;
     use crate::app::shortcut_tests::{app, with_a_file};
+    use crate::app::typing_tests::Window;
+    use crate::bridge::{AppAction, BottomTab, SidebarView};
+    use crate::dusk_mode::DawnLayout;
 
     #[test]
-    fn next_theme_goes_through_all_themes_and_the_status_bar_names_them() {
-        let (mut window, _) = with_a_file("dusk-theme");
+    fn the_status_bar_says_which_terminal_is_in_front() {
+        let (mut window, _) = with_a_file("dusk-status");
         let hex = app(&mut window);
-        hex.dusk_mode_state.active = true;
-        let first = hex.theme.key().to_owned();
-        let count = crate::theme::platform_themes().len();
-        let mut seen = std::collections::HashSet::new();
-        for _ in 0..count {
-            app(&mut window).dispatch(AppAction::RunCommand("dusk.theme_next".into()));
-            window.frame();
-            let hex = app(&mut window);
-            let title = hex.theme.title().to_owned();
-            assert!(hex.dusk_status().theme.ends_with(&title), "{title}");
-            assert!(seen.insert(hex.theme.key().to_owned()), "{title} came twice");
-        }
-        assert_eq!(app(&mut window).theme.key(), first, "it comes round");
+        hex.ensure_bottom_mounted();
+        // Without a shell, which the words don't need.
+        hex.terminal_with(|term| term.open_tab(None, Some("C:/yard"), false));
+        window.frame();
+        let before = texts(app(&mut window));
+        app(&mut window).dusk_mode_state.active = true;
+        // The panel gets the whole window at the end of a frame, and the terminal learns how large it is in the next one.
+        window.comes_to_rest();
+        let hex = app(&mut window);
+        let [shell, size, terminals] = hex.status_slots.terminal;
+        let (folder, line) = (hex.status_slots.workspace, hex.status_slots.cursor);
+        let says = texts(hex);
+        // Which shell a new terminal is for depends on the ones that the computer has.
+        let status = hex.terminal_read(|term| term.status()).expect("the terminals");
+        let columns = status.size.expect("a terminal").0;
+        assert_eq!((&says[shell], says[folder].as_str(), says[line].as_str()), (&status.shell, "C:/yard", ""));
+        assert!(says[size].starts_with(&columns.to_string()), "{}", says[size]);
+        assert_eq!(says[terminals], "1 terminal");
+        hex.dusk_leave();
+        window.frame();
+        assert_eq!(texts(app(&mut window)), before, "the editor's own words are back");
+    }
+
+    fn texts(hex: &crate::HexApp) -> Vec<String> {
+        let bar = hex.status_bar.and_then(|id| hex.ui.get::<horizon_ui::panels::StatusBar>(id));
+        bar.expect("the status bar").items().iter().map(|item| item.text.clone()).collect()
     }
 
     #[test]
@@ -659,19 +665,150 @@ mod tests {
             assert_eq!(app(&mut window).dusk_quake_open(), open);
         }
         assert!(!app(&mut window).subwindows_close_settings());
-        app(&mut window).dispatch(AppAction::RunCommand("dusk.open_settings".into()));
+        app(&mut window).dispatch(AppAction::OpenSettings);
         window.frame();
         assert!(app(&mut window).dusk_mode_state.active, "the settings are a window over the terminal");
         assert!(app(&mut window).subwindows_close_settings(), "they were open");
     }
 
-    #[test]
-    fn dusk_quits_hex() {
-        let (mut window, _) = with_a_file("dusk-quit");
-        app(&mut window).dusk_mode_state.active = true;
-        app(&mut window).dispatch(AppAction::RunCommand("dusk.quit".into()));
+    /// The window with the terminal workspace in front and a terminal without a shell, since `dusk_enter` starts one.
+    fn in_the_terminal(name: &str) -> (Window, std::path::PathBuf) {
+        let (mut window, folder) = with_a_file(name);
+        let hex = app(&mut window);
+        hex.ensure_bottom_mounted();
+        hex.terminal_with(|term| term.open_tab(None, Some("C:/yard"), false));
+        go_there(&mut window);
+        (window, folder)
+    }
+
+    fn go_there(window: &mut Window) {
+        let hex = app(window);
+        hex.sidebar_visible = false;
+        hex.dock.hide_sidebar();
+        hex.sync_sidebar_visibility();
+        hex.dusk_mode_state.active = true;
+        hex.shell_set_workspace_mode(crate::app::shell::WorkspaceMode::Dusk);
         window.frame();
-        assert!(app(&mut window).should_quit);
+        window.comes_to_rest();
+    }
+
+    #[test]
+    fn what_only_code_can_show_brings_code_to_the_front() {
+        let (mut window, folder) = in_the_terminal("dusk-asks");
+        let file = folder.join("project/main.rs");
+        let asks = [
+            // The one that is open behind the terminal already.
+            AppAction::OpenFileAt { path: file, line: 1, column: 0 },
+            AppAction::NewFile,
+            AppAction::ShowSidebarView(SidebarView::SourceControl),
+            AppAction::ShowBottomTab(BottomTab::Problems),
+            AppAction::ToggleSidebar,
+            AppAction::RunCommand("test.explorer".to_owned()),
+            AppAction::RunCommand("debug.show_console".to_owned()),
+        ];
+        for asked in asks {
+            app(&mut window).queue.push(asked.clone());
+            window.frame();
+            window.frame();
+            let hex = app(&mut window);
+            assert!(!hex.dusk_active(), "{asked:?}");
+            match &asked {
+                AppAction::ShowSidebarView(view) => assert!(hex.sidebar_visible && hex.sidebar_view == *view),
+                AppAction::ToggleSidebar => assert!(hex.sidebar_visible),
+                AppAction::ShowBottomTab(tab) => assert!(hex.bottom_visible && hex.bottom_tab == *tab),
+                AppAction::RunCommand(id) if id == "test.explorer" => assert!(hex.sidebar_visible && hex.testing_sidebar_active()),
+                AppAction::RunCommand(_) => assert!(hex.bottom_visible && hex.bottom_tab == BottomTab::DebugConsole),
+                _ => {}
+            }
+            go_there(&mut window);
+        }
+        // What Code had open before doesn't come back over what was asked for.
+        for (asked, has_come) in [
+            (AppAction::ShowBottomTab(BottomTab::Problems), (SidebarView::Explorer, BottomTab::Problems)),
+            (AppAction::ShowSidebarView(SidebarView::SourceControl), (SidebarView::SourceControl, BottomTab::Output)),
+        ] {
+            let before = DawnLayout { sidebar_visible: true, bottom_visible: true, bottom_tab: BottomTab::Output, ..DawnLayout::default() };
+            app(&mut window).dusk_mode_state.saved = Some(before);
+            app(&mut window).queue.push(asked.clone());
+            for _ in 0..3 {
+                window.frame();
+            }
+            let hex = app(&mut window);
+            assert!(!hex.dusk_active() && hex.sidebar_visible && hex.bottom_visible, "{asked:?}");
+            assert_eq!((hex.sidebar_view, hex.bottom_tab), has_come, "{asked:?}");
+            go_there(&mut window);
+        }
+        // What the workspace can show itself stays in it, and so does what comes by itself.
+        for (asked, page) in [
+            (AppAction::ShowBottomTab(BottomTab::Output), BottomTab::Output),
+            (AppAction::ToggleOrFocusTerminal, BottomTab::Terminal),
+            (AppAction::ToggleOrFocusTerminal, BottomTab::Terminal),
+            (AppAction::ToggleBottomPanel, BottomTab::Terminal),
+            (AppAction::RevealBottomTab(BottomTab::Problems), BottomTab::Terminal),
+            (AppAction::RevealSidebarView(SidebarView::Tools), BottomTab::Terminal),
+            (AppAction::OpenSettings, BottomTab::Terminal),
+        ] {
+            app(&mut window).queue.push(asked.clone());
+            window.frame();
+            window.frame();
+            let hex = app(&mut window);
+            assert!(hex.dusk_active() && !hex.sidebar_visible, "{asked:?}");
+            assert_eq!((hex.bottom_visible, hex.bottom_tab), (true, page), "{asked:?}");
+        }
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// It once put the panel in its place again in every frame, which had the next one do the same.
+    #[test]
+    fn the_workspace_of_the_terminal_comes_to_rest() {
+        let (mut window, folder) = in_the_terminal("dusk-rests");
+        for _ in 0..3 {
+            window.frame();
+        }
+        assert!(!app(&mut window).layout_dirty && app(&mut window).queue.is_empty());
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn the_menus_stay_in_the_workspace_of_the_terminal() {
+        let (mut window, folder) = with_a_file("dusk-menus");
+        window.frame();
+        let titles = |window: &mut Window| {
+            let hex = app(window);
+            let bar = hex.ui.get::<MenuBar>(hex.menu_bar.expect("mounted")).expect("the bar");
+            bar.menus().iter().map(|menu| menu.title.clone()).collect::<Vec<_>>()
+        };
+        let in_code = titles(&mut window);
+        app(&mut window).ensure_bottom_mounted();
+        app(&mut window).terminal_with(|term| term.open_tab(None, None, false));
+        go_there(&mut window);
+        assert_eq!(titles(&mut window), in_code);
+        let state = app(&mut window).shell_menu_state();
+        assert!(!state.file.is_open && state.terminal.is_open, "the file is behind the terminal");
+        assert_eq!((state.terminal.panes, state.terminal.has_failed), (1, false));
+
+        // The last command decides whether there is something to ask an agent about.
+        let run = |window: &mut Window, code: i32| {
+            let wrote = format!("\u{1b}]133;A\u{7}$ \u{1b}]133;B\u{7}cargo test\r\n\u{1b}]133;C\u{7}no\r\n\u{1b}]133;D;{code}\u{7}\u{1b}]133;A\u{7}$ \u{1b}]133;B\u{7}");
+            app(window).terminal_with(|term| term.active_pane_mut().expect("a pane").feed_str(&wrote));
+            app(window).terminal_menu_state().has_failed
+        };
+        assert!(run(&mut window, 101));
+        assert!(!run(&mut window, 0));
+        app(&mut window).dispatch(AppAction::RunCommand("terminal.ask_agent".to_owned()));
+        let said = app(&mut window).status.message.clone();
+        assert!(said.contains("hasn't failed") || said.contains("nobody to ask"), "{said}");
+        // Its rows have the keys that count while the keyboard is in the terminal.
+        let (own, others) = (app(&mut window).terminal_menu_keys(), app(&mut window).shell_menu_keys());
+        let keys = |id: &str| keys_with_own(&own, &AppAction::RunCommand(id.to_owned()), &others);
+        assert_eq!(keys("terminal.paste").as_deref(), Some("Ctrl+Shift+V"));
+        // Elsewhere these are the keys of the history, and no two rows can have the same.
+        let history = "dawn.clipboard_history";
+        assert_eq!((others(&AppAction::RunCommand(history.to_owned())).as_deref(), keys(history)), (Some("Ctrl+Shift+V"), None));
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]

@@ -68,6 +68,8 @@ fn in_the_tree(window: &mut Window) -> Option<String> {
 #[test]
 fn control_tab_goes_through_the_tabs_in_the_order_of_use() {
     let (mut window, folder) = with_four_files("walk");
+    // How long the keys are held is said here, a busy computer takes longer for a short press.
+    app(&mut window).test_clock = Some(1_000);
     // A short press goes to the file before, another one back.
     for expected in ["two.rs", "three.rs"] {
         hold(&mut window, true, false);
@@ -84,7 +86,7 @@ fn control_tab_goes_through_the_tabs_in_the_order_of_use() {
     tap(&mut window, Key::Tab);
     tap(&mut window, Key::Tab);
     assert_eq!(front(&mut window), "three.rs");
-    std::thread::sleep(std::time::Duration::from_millis(160));
+    app(&mut window).test_clock = Some(1_160);
     window.frame();
     assert!(app(&mut window).nav_picker_open(), "the list is up");
     tap(&mut window, Key::Tab);
@@ -501,9 +503,9 @@ fn declarations_are_listed_before_all_are_read_and_enter_waits_for_all() {
         line: 0,
         column: 3,
     };
-    let give = app(&mut window).nav_give_symbols();
+    let mut give = app(&mut window).nav_give_symbols();
     let part = vec![declared("read_all_of_it", "closed.rs")];
-    give.send(Some(part)).expect("a list that waits");
+    give(Some(part));
     at_once(&mut window, "#read", false);
     while app(&mut window).nav_listed() != [project.join("closed.rs")] {
         assert!(
@@ -521,8 +523,8 @@ fn declarations_are_listed_before_all_are_read_and_enter_waits_for_all() {
     window.frame();
     assert!(app(&mut window).nav_picker_open());
     let part = vec![declared("read", "other.rs")];
-    give.send(Some(part)).expect("a list that waits");
-    give.send(None).expect("a list that waits");
+    give(Some(part));
+    give(None);
     settles(&mut window, no_box_is_open);
     assert!(!app(&mut window).nav_picker_open());
     assert_eq!(front(&mut window), "other.rs");
@@ -584,7 +586,7 @@ fn the_window_is_named_after_its_file_and_its_folder() {
 pub(super) fn names(window: &mut Window) -> Vec<String> {
     let app = app(window);
     let host = app.workbench_host.expect("the row of tabs");
-    let row = app.ui.get_mut::<DockWorkbenchHost>(host).expect("the row of tabs").center_tabs_mut().expect("the row");
+    let row = app.ui.get_mut::<DockWorkbenchHost>(host).expect("the row of tabs").tabs_of_mut(0).expect("the row");
     row.strip.tabs().iter().map(|tab| format!("{}{}", tab.label, if tab.unsaved { " *" } else { "" })).collect()
 }
 

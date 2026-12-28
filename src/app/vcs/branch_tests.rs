@@ -104,6 +104,27 @@ fn github_is_asked_only_about_a_trusted_folder_whose_repository_is_known() {
     let _ = fs::remove_dir_all(folder);
 }
 
+/// Its file was still open when Source Control was told that the folder is gone, so the branch stayed in the status bar.
+#[test]
+fn a_closed_folder_takes_its_branch_along() {
+    let (mut window, folder, project) = with_branches("closed-folder");
+    app(&mut window).dispatch(AppAction::OpenFolder(project.clone()));
+    app(&mut window).dispatch(AppAction::OpenFile(project.join("main.rs")));
+    is_on(&mut window, "main");
+    assert!(app(&mut window).workspace_close());
+    assert!(app(&mut window).editor.is_empty(), "its file goes too");
+    assert!(app(&mut window).vcs.borrow().repositories().is_empty(), "and its repository at once");
+
+    // The look at the disk that was asked for before doesn't bring it back.
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(5));
+        window.frame();
+    }
+    assert!(app(&mut window).vcs.borrow().repositories().is_empty());
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
 #[test]
 fn changes_are_staged_committed_and_discarded_from_the_palette() {
     let (mut window, folder, project) = with_branches("palette");

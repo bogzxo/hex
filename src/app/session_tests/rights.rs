@@ -292,8 +292,7 @@ fn a_program_and_a_test_with_all_rights_wait_for_the_yes() {
             &project,
             "main.hor",
             &format!(
-                "namespace Rights.Main;\n\nfunc main(): int {{\n    {};\n    0\n}}\n\nfunc test_tries(): bool {{\n    {};\n    \
-                 true\n}}\n",
+                "namespace Rights.Main;\n\nfunc main(): int {{\n    {};\n    0\n}}\n\ntest \"it tries\" {{ {}; }}\n",
                 start_one.call, write_one.call
             ),
         );

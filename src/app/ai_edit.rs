@@ -254,10 +254,13 @@ impl super::HexApp {
                 }
             }
             "ai.setup_llamacpp" => {
-                self.agentic_open_local_ai();
+                self.agentic_open_local_page();
                 return true;
             }
-            "ai.pick_gguf" => self.ai_setup_llamacpp(false),
+            "ai.pick_gguf" => {
+                self.agentic_choose_model();
+                self.ai_llama_check();
+            }
             other => {
                 let Some(action) = other.strip_prefix("ai.action_") else {
                     return false;
@@ -1279,80 +1282,6 @@ impl super::HexApp {
     }
 
     /* --------------------------------------------------------------------- the llama.cpp setup */
-
-    /// `ai.setup_llamacpp` (the server, then the model) and `ai.pick_gguf` (the model alone):
-    /// asks for the files with the system's dialogs, keeps them in the settings, and checks the
-    /// server answers (C# Local AI: Set Up...).
-    pub(super) fn ai_setup_llamacpp(&mut self, with_server: bool) {
-        use horizon::ui::dialogs::FileFilter;
-        use horizon::ui::file_browser::FileDialogRequest;
-        use horizon::ui::platform::PlatformDialogs;
-
-        if with_server {
-            let (server, folder) = {
-                let s = self.settings.borrow();
-                (
-                    s.llamacpp_server.trim().to_owned(),
-                    s.llamacpp_folder.trim().to_owned(),
-                )
-            };
-            let found = std::path::Path::new(&server).is_file()
-                || crate::agentic::providers::find_program("llama-server").is_some();
-            if !found {
-                let name = if cfg!(windows) {
-                    "llama-server.exe"
-                } else {
-                    "llama-server"
-                };
-                let req =
-                    FileDialogRequest::open("Pick llama-server (from a llama.cpp release)", folder)
-                        .with_filters(vec![
-                            FileFilter::new("llama-server", name),
-                            FileFilter::all(),
-                        ]);
-                match PlatformDialogs::open_file(&req) {
-                    Some(picked) => {
-                        self.settings.borrow_mut().llamacpp_server = picked;
-                    }
-                    None => {
-                        self.set_status(
-                            "Llama.cpp stopped: llama-server isn't found. Download llama.cpp from github.com/ggml-org/llama.cpp/releases, then Run Set Up llama.cpp again.",
-                            true,
-                        );
-                        return;
-                    }
-                }
-            }
-        }
-        let start = {
-            let s = self.settings.borrow();
-            let model_dir = std::path::Path::new(s.llamacpp_model.trim())
-                .parent()
-                .map(|p| p.to_string_lossy().into_owned())
-                .filter(|p| !p.is_empty());
-            model_dir.unwrap_or_else(|| s.llamacpp_models.trim().to_owned())
-        };
-        let req = FileDialogRequest::open("Pick the model file (.gguf)", start).with_filters(vec![
-            FileFilter::new("GGUF models", "*.gguf"),
-            FileFilter::all(),
-        ]);
-        let Some(picked) = PlatformDialogs::open_file(&req) else {
-            let setup = self.ai_edit_local_setup();
-            if let LocalCheck::Broken(why) = providers::check_local(&setup) {
-                self.set_status(why, true);
-            }
-            return;
-        };
-        {
-            let mut s = self.settings.borrow_mut();
-            if let Some(parent) = std::path::Path::new(&picked).parent() {
-                s.llamacpp_models = parent.to_string_lossy().into_owned();
-            }
-            s.llamacpp_model = picked;
-            s.local_ai_engine = LOCAL_AI_LLAMACPP.to_owned();
-        }
-        self.ai_llama_check();
-    }
 
     /// The health of the llama.cpp setup, said in the status bar (an error is a notice card).
     pub(super) fn ai_llama_check(&mut self) {

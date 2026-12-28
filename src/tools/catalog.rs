@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use horizon_tooling::dap_session::{CORECLR, LLDB_DAP, PYTHON};
-use horizon_tooling::{ClientOptions, ServerRegistration, ServerRegistry, extension_of};
+use horizon_tooling::dap_session::{CORECLR, DELVE, LLDB_DAP, NODE, PYTHON};
+use horizon_tooling::{ADAPTER_PORT, ClientOptions, ServerRegistration, ServerRegistry, extension_of};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -274,6 +274,8 @@ pub struct ProjectSummary {
     pub tsconfigs: Vec<PathBuf>,
     pub python_configs: Vec<PathBuf>,
     pub go_modules: Vec<PathBuf>,
+    #[serde(default)]
+    pub node_packages: Vec<PathBuf>,
     pub dub_files: Vec<PathBuf>,
     pub hidl_files: Vec<PathBuf>,
     pub available_servers: Vec<ServerAvailability>,
@@ -487,6 +489,7 @@ impl ServerCatalog {
             } else if lower == "package.json" {
                 // A project of plain JavaScript has nothing else.
                 push_unique(&mut summary.project_kinds, ProjectKind::NodeTypeScript);
+                summary.node_packages.push(path.clone());
             } else if lower == "pyproject.toml"
                 || lower == "setup.py"
                 || lower == "requirements.txt"
@@ -512,12 +515,13 @@ impl ServerCatalog {
         summary.tsconfigs.sort();
         summary.python_configs.sort();
         summary.go_modules.sort();
+        summary.node_packages.sort();
         summary.dub_files.sort();
         summary.hidl_files.sort();
         summary.selected_solution = pick_solution(root, &summary.solutions);
 
         // Build server availability report (PATH existence check only — no execution).
-        let mut listed = ListedDirs::default();
+        let (round, mut listed) = (super::places::begin(), ListedDirs::default());
         for spec in &self.servers {
             let cmd = self.command_for(spec);
             let located_path = listed.locate(cmd);
@@ -532,6 +536,9 @@ impl ServerCatalog {
                 install_hint: spec.install.clone().or_else(|| spec.releases_page()),
             });
         }
+        // The files that open next don't look for them again.
+        let found = summary.available_servers.iter().filter(|server| Path::new(&server.command).components().count() == 1);
+        super::places::remember(round, found.map(|server| (server.command.clone(), server.located_path.clone())));
 
         // Build debug target candidates.
         for csproj in &summary.dotnet_projects {
@@ -582,21 +589,76 @@ impl ServerCatalog {
                 program_hint: None,
             });
         }
-        for cmake in &summary.cmake_lists {
+        // A list below another one belongs to that project.
+        let is_root = |list: &&PathBuf| {
+            let above = list.parent().and_then(Path::parent);
+            above.is_none_or(|above| !above.ancestors().take_while(|folder| folder.starts_with(root)).any(|folder| summary.cmake_lists.contains(&folder.join("CMakeLists.txt"))))
+        };
+        for cmake in summary.cmake_lists.iter().filter(is_root) {
             let dir = cmake.parent().unwrap_or(root).to_path_buf();
             let name = dir
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or("native-app")
                 .to_owned();
-            summary.debug_targets.push(DiscoveredTarget {
-                name,
-                kind: ProjectKind::CMake,
-                adapter_id: Some("lldb-dap".to_owned()),
-                manifest_path: cmake.clone(),
-                working_directory: dir,
-                program_hint: None,
-            });
+            // After a build it is known which programs there are.
+            let mut programs: Vec<_> = super::built::cmake_programs(&dir).into_iter().map(|(name, path)| (name, Some(path))).collect();
+            if programs.is_empty() {
+                programs.push((name, None));
+            }
+            for (name, program_hint) in programs {
+                summary.debug_targets.push(DiscoveredTarget {
+                    name,
+                    kind: ProjectKind::CMake,
+                    adapter_id: Some("lldb-dap".to_owned()),
+                    manifest_path: cmake.clone(),
+                    working_directory: dir.clone(),
+                    program_hint,
+                });
+            }
+        }
+        for module in summary.go_modules.iter().filter(|path| path.file_name().is_some_and(|name| name == "go.mod")) {
+            let dir = module.parent().unwrap_or(root).to_path_buf();
+            for (name, program) in super::built::go_programs(&dir) {
+                summary.debug_targets.push(DiscoveredTarget {
+                    name,
+                    kind: ProjectKind::Go,
+                    adapter_id: Some("delve".to_owned()),
+                    manifest_path: module.clone(),
+                    working_directory: dir.clone(),
+                    program_hint: Some(program),
+                });
+            }
+        }
+        for dub in &summary.dub_files {
+            let dir = dub.parent().unwrap_or(root).to_path_buf();
+            if super::built::dub_program(dub).is_some() {
+                summary.debug_targets.push(DiscoveredTarget {
+                    name: dir.file_name().map_or_else(|| "d-app".to_owned(), |name| name.to_string_lossy().into_owned()),
+                    kind: ProjectKind::Dub,
+                    adapter_id: Some("lldb-dap".to_owned()),
+                    manifest_path: dub.clone(),
+                    working_directory: dir,
+                    program_hint: None,
+                });
+            }
+        }
+        // Beside programs of another language a package of Node is mostly a tool or the page of the project, and F5 would ask every
+        // time which one is meant.
+        if summary.debug_targets.is_empty() && !summary.hidl_files.iter().any(|path| path.file_name().is_some_and(|name| name.eq_ignore_ascii_case(crate::tools::hidl::HIDL_PROJECT_FILE))) {
+            for package in &summary.node_packages {
+                let dir = package.parent().unwrap_or(root).to_path_buf();
+                if super::built::node_start(&dir).is_some() {
+                    summary.debug_targets.push(DiscoveredTarget {
+                        name: dir.file_name().map_or_else(|| "node-app".to_owned(), |name| name.to_string_lossy().into_owned()),
+                        kind: ProjectKind::NodeTypeScript,
+                        adapter_id: Some("js-debug".to_owned()),
+                        manifest_path: package.clone(),
+                        working_directory: dir,
+                        program_hint: None,
+                    });
+                }
+            }
         }
 
         // A HIDL package is run and debugged through its `project.hor`.
@@ -906,7 +968,7 @@ pub fn locate_in_dirs(command: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
 /// The files of the folders commands are looked for in, listed when first asked about. Asking the
 /// system for each command with each ending in each folder of `PATH` is ten thousands of files.
 #[derive(Default)]
-struct ListedDirs(HashMap<PathBuf, Listed>);
+pub(super) struct ListedDirs(HashMap<PathBuf, Listed>);
 
 enum Listed {
     Names(HashSet<String>),
@@ -916,7 +978,7 @@ enum Listed {
 
 impl ListedDirs {
     /// [`locate_on_path`] out of the lists.
-    fn locate(&mut self, command: &str) -> Option<PathBuf> {
+    pub(super) fn locate(&mut self, command: &str) -> Option<PathBuf> {
         let mut is_file = |dir: &Path, name: &str| {
             let listed = match self.0.get(dir) {
                 Some(listed) => listed,
@@ -1870,6 +1932,25 @@ pub fn default_debug_adapters() -> Vec<DebugAdapterSpec> {
             args: vec![],
             extensions: s(&[".rs", ".c", ".h", ".cpp", ".hpp", ".cc", ".cxx", ".d"]),
             install_hint: "Install LLVM / lldb-dap and place it on PATH.".into(),
+        },
+        DebugAdapterSpec {
+            id: "js-debug".into(),
+            display_name: "JavaScript (js-debug)".into(),
+            dap_kind: NODE.into(),
+            // Its script is what `super::debuggers` looks for, and Node runs that.
+            command: "dapDebugServer.js".into(),
+            args: vec![],
+            extensions: s(&[".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx"]),
+            install_hint: "It needs Node.js and js-debug, the debugger of VS Code.".into(),
+        },
+        DebugAdapterSpec {
+            id: "delve".into(),
+            display_name: "Go (Delve)".into(),
+            dap_kind: DELVE.into(),
+            command: "dlv".into(),
+            args: s(&["dap", &format!("--client-addr=127.0.0.1:{ADAPTER_PORT}")]),
+            extensions: s(&[".go"]),
+            install_hint: "Install Delve with `go install github.com/go-delve/delve/cmd/dlv@latest`.".into(),
         },
     ]
 }

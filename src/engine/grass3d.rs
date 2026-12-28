@@ -489,9 +489,11 @@ pub(super) fn paint_ring(
 impl EngineWorkspaceView {
     /// The chosen entity with a field of plants or a ground on it, while the brush is out.
     pub(super) fn chosen_to_paint(&self) -> Option<usize> {
-        if self.viewport.tool != Tool::Rect {
-            return None;
-        }
+        self.paintable().filter(|_| self.viewport.tool == Tool::Rect)
+    }
+
+    /// The same whatever tool there is.
+    pub(super) fn paintable(&self) -> Option<usize> {
         let (document, index) = (self.document.as_ref()?, self.selected()?);
         let node = &document.entities[index];
         let paintable = node.components.iter().any(|component| component.kind == GRASS || component.kind == GROUND);

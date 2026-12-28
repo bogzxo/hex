@@ -104,6 +104,12 @@ impl FileEditors {
         self.behind.retain(|editor| editor.path() != path);
     }
 
+    /// Closes all that have nothing to lose.
+    pub fn close_saved(&mut self) {
+        self.go_behind();
+        self.behind.retain(|editor| editor.is_unsaved());
+    }
+
     fn all(&mut self) -> impl Iterator<Item = &mut Box<dyn FileEditor>> {
         self.front.get_mut().iter_mut().chain(&mut self.behind)
     }
@@ -434,5 +440,22 @@ mod tests {
         assert!(view.is_3d());
         assert_eq!(view.unsaved_documents(), ["fox.glb"]);
         assert!(view.save_unsaved_documents().is_ok() && view.unsaved_documents().is_empty());
+    }
+
+    /// Its scene stood among the open files for as long as Hex ran.
+    #[test]
+    fn a_project_that_is_closed_takes_along_what_is_saved() {
+        let (mut view, said) = workspace();
+        let place = view.layout(BOUNDS).view.center();
+        send(&mut view, InputEvent::mouse(MouseButton::Left, true, place), place);
+        open(&mut view, "wolf.glb", &said);
+        let mut cave = Document::parse("Cave.scene.hor".into(), "scene 3d\n".into()).unwrap();
+        cave.source.push_str("entity Lamp {\n}\n");
+        view.open_documents.insert(cave.path.clone(), cave);
+        view.root = Some("game".into());
+        view.set_workspace_data(None, None);
+        assert!(view.document.is_none() && !view.editors.is_in_front());
+        assert_eq!(view.editors.open(), [("fox.glb".into(), true)]);
+        assert_eq!(view.open_documents.keys().collect::<Vec<_>>(), [Path::new("Cave.scene.hor")]);
     }
 }

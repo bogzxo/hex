@@ -58,7 +58,7 @@ A sign in front narrows the list: `>` to commands, `@` to the names in this file
 
 **Ctrl+F11** takes the Engine workspace out into a window of its own, so that the code is on one display and the scene or the game on the other. The button beside **Engine** at the top does the same, and so does dragging **Engine** out of the window. A right click on it chooses the display. It is still one Hex. A script that you save in the first window is in the game in the second, a click on a script or an error opens it beside the code, and where a breakpoint stops the game, the code window shows the line while the game stays in view.
 
-Ctrl+F11 again, the button **Dock** or closing the window puts the workspace back into the first window, with everything that isn't saved yet. The project remembers that it was out, and where.
+Ctrl+F11 again, the button **Dock Back into Hex** or closing the window puts the workspace back into the first window, with everything that isn't saved yet. The project remembers that it was out, and where.
 
 **F11** fills the whole screen with the window and leaves it again. While something is debugged F11 is Step Into, and **Shift+Alt+Enter** does it.
 
@@ -164,11 +164,11 @@ What both sides changed is a conflict, and your own line stands there until you 
 
 While the program stands still, the values are beside the lines of the code. **Ctrl+Shift+Y** opens the Debug Console in the panel at the bottom. An expression that you type there is worked out with the values of the function where the program stopped.
 
-**Ctrl+`** opens a terminal in the project's folder. **Run Selected Text** in the Terminal menu runs the lines that are selected in the code there, or the line with the caret when nothing is selected. A right click opens a menu to copy, paste, search and split.
+**Ctrl+`** opens a terminal in the project's folder. **Run Selected Text** in the Terminal menu runs the lines that are selected in the code there, or the line with the caret when nothing is selected. A right click opens a menu to copy, paste, search and split. **Line Spacing** in the settings of the terminal says how far its rows are apart.
 
 The button with the four corners at the right end of the panel gives it the place of the editor too. The text comes back as soon as you go to it or open a file.
 
-PowerShell, Git Bash and the Command Prompt tell Hex where each command begins, how it ended and which folder they are in. So the line that you type is coloured and its words are completed, and the palette has **Terminal: Go to Previous Command**, **Terminal: Copy Output of Last Command** and **Terminal: Run Last Command Again**. Nothing in the files of your shell is changed for it. Zsh, Fish and the shells of WSL start as they are, and so does every other one once **Shell integration** is off in the settings.
+PowerShell, Git Bash and the Command Prompt tell Hex where each command begins, how it ended and which folder they are in. So the line that you type is coloured and its words are completed, and each command is a block with a line at its left: green when it passed, blue while it runs, red when it failed. At its right stand when it began, how long it took and what it ended with. After a run of tests it says how many passed. With the pointer over it you can copy its output, run it again or fold it, and with agents switched on **Ask Agent** gives them a command that failed. The palette has **Terminal: Go to Previous Command**, **Terminal: Copy Output of Last Command**, **Terminal: Go to First Error of Last Command** and **Terminal: Run Last Command at Every Save**. Nothing in the files of your shell is changed for it. Zsh, Fish and the shells of WSL start as they are, and so does every other one once **Shell integration** is off in the settings.
 
 When Hex wants to know something, such as whether it may run the code of a folder, it asks in the lower right corner. The question stays until you answer or close it. **Ctrl+Shift+A** gives it the keyboard, where the arrow keys go through the answers. Everything it has said is behind the bell at the lower right.
 
@@ -176,9 +176,11 @@ When Hex wants to know something, such as whether it may run the code of a folde
 
 ## Try the rules of a game
 
-**Test Explorer** (Ctrl+E T) lists every function whose name begins with `test_`. One with `@scene(scenes.Level)` in front of it plays in that scene, without a window, and has the scene behind its name. **Ctrl+R A** runs all tests, **Ctrl+R T** the one with the caret in it. Below a test that failed stands why, and a click on the place opens the line. With the keyboard, Right goes to that place and to the buttons beside it, and Escape goes back to the list.
+**Test Explorer** (Ctrl+E T) lists every test, `test "the gate opens" { … }`, by its sentence. One with `@scene(scenes.Level)` in front of it plays in that scene, without a window, and has the scene behind its name. **Ctrl+R A** runs all tests, **Ctrl+R T** the one with the caret in it. Below a test that failed stands why, and a click on the place opens the line. With the keyboard, Right goes to that place and to the buttons beside it, and Escape goes back to the list.
 
-**Debug Failed Test** in the command palette runs a test without a scene again and stops where it went wrong.
+A test with parameters runs for many values. If it fails, what it says has the simplest ones that do, and when you run it again it gets the same ones until it passes.
+
+**Debug Failed Test** in the command palette runs a test again, with the values that it failed with, and stops where it went wrong. From there you can step back.
 
 ## Several things in a scene
 

@@ -1,0 +1,340 @@
+//! Answers about places of a 3D scene that needn't be on show: how high it is somewhere, what a ray meets, what is near.
+//! Nothing is drawn for it.
+
+use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant, SystemTime};
+
+use glam::{Affine3A, Vec3};
+use horizon::components3d::{AssetPath, Mesh3D, PrototypeBlock3D, Terrain3D, TerrainHeights3D};
+use horizon::scene::EntityId;
+use horizon::scene_view::join;
+
+use super::super::document::Document;
+use super::super::library3d::Library3D;
+use super::super::sculpt3d::Lies;
+use super::super::snap3d::{self, Span};
+use super::Viewport3D;
+use super::ground::{LEVEL, enters, meets, normal_of};
+
+/// How long models that nobody has cooked yet are waited for.
+const PATIENCE: Duration = Duration::from_secs(45);
+/// Two floors that are nearer to each other are the same one, in metres.
+const SAME: f32 = 0.02;
+
+/// Something that can be stood on or hit.
+struct Solid {
+    id: EntityId,
+    span: Span,
+    /// Whether something can stand on it.
+    carries: bool,
+    triangles: OnceCell<Vec<[Vec3; 3]>>,
+}
+
+/// A place that is level enough to stand on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::engine) struct Level {
+    pub height: f32,
+    /// The entity of the document that it belongs to.
+    pub on: Option<usize>,
+}
+
+/// What a ray meets.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::engine) struct Hit {
+    pub at: Vec3,
+    pub normal: Vec3,
+    pub away: f32,
+    pub on: Option<usize>,
+}
+
+/// A scene with everything that places are measured by.
+pub(in crate::engine) struct Measurer {
+    view: Viewport3D,
+    solids: Vec<Solid>,
+    lands: Vec<(Option<usize>, Lies)>,
+    /// The files of its models with when they were written, so that it is known when one is another.
+    files: Vec<(PathBuf, Option<SystemTime>)>,
+    /// What isn't there and so isn't counted.
+    pub missing: Vec<String>,
+}
+
+fn written(path: &PathBuf) -> Option<SystemTime> {
+    std::fs::metadata(path).ok()?.modified().ok()
+}
+
+impl Measurer {
+    /// Reads a scene and waits for its models and terrains, as long as `goes_on` says so.
+    pub fn new(library: Rc<Library3D>, document: &Document, goes_on: &dyn Fn() -> bool) -> Self {
+        let mut view = Viewport3D::new(library, &document.path);
+        view.read_now(document);
+        let missing = view.wait_for_shapes(true, goes_on);
+        let world = &view.scene.world;
+        let assets: HashSet<&str> = world.query::<Mesh3D>().map(|(_, mesh)| mesh.asset.as_str()).collect();
+        let files: Vec<PathBuf> = assets.into_iter().map(|asset| view.library.root.join(AssetPath::new(asset).file())).collect();
+        let files = files.into_iter().map(|file| (file.clone(), written(&file))).collect();
+        let lands = if world.resources.get::<TerrainHeights3D>().is_some() {
+            let shown = world.query::<Terrain3D>().filter(|(id, _)| world.hierarchy_enabled(*id));
+            shown.filter_map(|(id, terrain)| Some((view.scene.index_of(id), Lies::of(world, terrain, world.world_matrix(id)?)?))).collect()
+        } else {
+            vec![]
+        };
+        let mut boxes = HashMap::new();
+        let ids = view.solids();
+        let solids = ids.into_iter().filter_map(|id| Some(Solid { id, span: view.quick_box(id, &mut boxes)?, carries: view.carries(id), triangles: OnceCell::new() })).collect();
+        Self { view, solids, lands, files, missing }
+    }
+
+    /// Whether the files of its models are still the ones that were read.
+    pub fn is_fresh(&self) -> bool {
+        self.files.iter().all(|(file, when)| written(file) == *when)
+    }
+
+    fn triangles<'a>(&'a self, solid: &'a Solid) -> &'a [[Vec3; 3]] {
+        solid.triangles.get_or_init(|| self.view.triangles(solid.id, Vec3::ZERO))
+    }
+
+    fn family(&self, index: usize) -> HashSet<EntityId> {
+        self.view.scene.family(index).into_iter().collect()
+    }
+
+    /// Where one could stand above and below a place, the highest first.
+    pub fn levels(&self, at: Vec3, without: Option<usize>) -> Vec<Level> {
+        let without = without.map(|index| self.family(index)).unwrap_or_default();
+        self.levels_but(at, &without)
+    }
+
+    fn levels_but(&self, at: Vec3, without: &HashSet<EntityId>) -> Vec<Level> {
+        let world = &self.view.scene.world;
+        let lands = self.lands.iter().filter_map(|(on, land)| Some(Level { height: land.at(world, at)?.y, on: *on }));
+        let mut levels: Vec<Level> = lands.collect();
+        for solid in self.solids.iter().filter(|solid| solid.carries && !without.contains(&solid.id)) {
+            let (low, high) = solid.span;
+            if at.x < low.x || at.x > high.x || at.z < low.z || at.z > high.z {
+                continue;
+            }
+            let from = at.with_y(high.y + 1.0);
+            let on = self.view.scene.index_of(solid.id);
+            let flat = self.triangles(solid).iter().filter(|triangle| normal_of(triangle).y.abs() >= LEVEL);
+            levels.extend(flat.filter_map(|triangle| Some(Level { height: from.y - meets(from, Vec3::NEG_Y, triangle)?, on })));
+        }
+        levels.sort_by(|a, b| b.height.total_cmp(&a.height));
+        levels.dedup_by(|below, above| above.on == below.on && above.height - below.height < SAME);
+        levels
+    }
+
+    /// What is met first on the way from one place to another.
+    pub fn ray(&self, from: Vec3, to: Vec3) -> Option<Hit> {
+        let (along, most) = ((to - from).normalize_or_zero(), from.distance(to));
+        let world = &self.view.scene.world;
+        let lands = self.lands.iter().filter_map(|(on, land)| {
+            let at = land.touch(world, (from, along), most)?;
+            Some(Hit { at, normal: Vec3::Y, away: at.distance(from), on: *on })
+        });
+        let mut first = lands.min_by(|a, b| a.away.total_cmp(&b.away));
+        let mut solids: Vec<_> = self.solids.iter().filter_map(|solid| Some((enters(from, along, solid.span)?, solid))).collect();
+        solids.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (begins, solid) in solids {
+            let nearest = first.map_or(most, |hit| hit.away);
+            if begins > nearest {
+                break;
+            }
+            for triangle in self.triangles(solid) {
+                let nearest = first.map_or(most, |hit| hit.away);
+                if let Some(away) = meets(from, along, triangle).filter(|away| *away < nearest) {
+                    let normal = normal_of(triangle);
+                    // Seen from where the ray comes, whichever way the triangle is drawn.
+                    let normal = if normal.dot(along) > 0.0 { -normal } else { normal };
+                    first = Some(Hit { at: from + along * away, normal, away, on: self.view.scene.index_of(solid.id) });
+                }
+            }
+        }
+        first
+    }
+
+    /// The box of an entity with everything in it, as it stands in the world. `None` for one that has no size.
+    pub fn span(&self, index: usize) -> Option<Span> {
+        join(self.view.scene.family(index).into_iter().filter_map(|id| self.view.exact_box(id)))
+    }
+
+    /// How far entities are from a place, those that are within `radius`, the nearest first.
+    pub fn near(&self, document: &Document, at: Vec3, radius: f32) -> Vec<(usize, f32)> {
+        let mut spans: HashMap<usize, Span> = HashMap::new();
+        for solid in &self.solids {
+            let Some(index) = self.view.scene.index_of(solid.id) else { continue };
+            let span = spans.entry(index).or_insert(solid.span);
+            *span = (span.0.min(solid.span.0), span.1.max(solid.span.1));
+        }
+        // What only holds others together is nowhere itself.
+        let things = (0..document.entities.len()).filter(|index| !document.entities[*index].components.is_empty() || document.entities[*index].base.is_some());
+        let away = |index: usize| match spans.get(&index) {
+            Some((low, high)) => at.clamp(*low, *high).distance(at),
+            None => Vec3::from(document.world3(index).translation).distance(at),
+        };
+        let mut found: Vec<(usize, f32)> = things.map(|index| (index, away(index))).filter(|(_, away)| *away <= radius).collect();
+        found.sort_by(|a, b| a.1.total_cmp(&b.1));
+        found
+    }
+
+    /// How far each of these goes up or down so that it stands on what is below it. Where nothing is below, it goes up to what
+    /// is above, since somebody gave it a height by guess. The lowest one goes first, so that what is to stand on it comes along.
+    pub fn set_down(&self, document: &Document, chosen: &[usize]) -> Result<Vec<(usize, f32)>, String> {
+        let mut own: Vec<(usize, HashSet<EntityId>, Span)> = Vec::new();
+        for index in chosen {
+            let at = Vec3::from(document.world3(*index).translation);
+            // A lamp or a mark has no size.
+            own.push((*index, self.family(*index), self.span(*index).unwrap_or((at, at))));
+        }
+        own.sort_by(|a, b| a.2.0.y.total_cmp(&b.2.0.y));
+        let world = &self.view.scene.world;
+        let mut moved: Vec<f32> = Vec::with_capacity(own.len());
+        for (number, (index, family, span)) in own.iter().enumerate() {
+            let middle = (span.0 + span.1) * 0.5;
+            let mut below: Vec<[Vec3; 3]> = Vec::new();
+            for solid in self.solids.iter().filter(|solid| solid.carries && !family.contains(&solid.id)) {
+                let by = match own.iter().position(|(_, family, _)| family.contains(&solid.id)) {
+                    // It still has to come down itself.
+                    Some(other) if other > number => continue,
+                    Some(other) => Vec3::Y * moved[other],
+                    None => Vec3::ZERO,
+                };
+                let (low, high) = solid.span;
+                if low.x < span.1.x + SAME && high.x > span.0.x - SAME && low.z < span.1.z + SAME && high.z > span.0.z - SAME && low.y + by.y <= span.1.y {
+                    below.extend(self.triangles(solid).iter().map(|triangle| triangle.map(|corner| corner + by)));
+                }
+            }
+            let land = self.lands.iter().filter_map(|(_, land)| Some(land.at(world, middle)?.y)).filter(|height| *height <= middle.y + SAME);
+            let ground = snap3d::ground_under(*span, below.into_iter()).into_iter().chain(land).reduce(f32::max);
+            // The lowest thing above has an underside as well, and one stands on its top.
+            let above = || {
+                let levels = self.levels_but(middle, family);
+                let lowest = levels.last()?;
+                levels.iter().filter(|level| level.on == lowest.on).map(|level| level.height).reduce(f32::max)
+            };
+            let ground = ground.or_else(above).ok_or_else(|| {
+                format!("There is nothing below or above {} at ({}, {}) that it could stand on.", document.entities[*index].name, middle.x, middle.z)
+            })?;
+            moved.push(ground - span.0.y);
+        }
+        Ok(own.into_iter().map(|(index, ..)| index).zip(moved).collect())
+    }
+}
+
+impl Viewport3D {
+    /// Reads a document with everything that was painted and sculpted in it, and waits until its land is there, with `models` also
+    /// until they are.
+    pub(in crate::engine) fn settle(&mut self, document: &Document, models: bool, goes_on: &dyn Fn() -> bool) {
+        self.read_now(document);
+        document.masks.show(&mut self.scene.world);
+        document.lands.show(&mut self.scene.world);
+        self.wait_for_shapes(models, goes_on);
+    }
+
+    /// Waits until the heights of all terrains are there, with `models` also until the shapes of all models are. Answers with what
+    /// isn't.
+    fn wait_for_shapes(&mut self, models: bool, goes_on: &dyn Fn() -> bool) -> Vec<String> {
+        let library = Rc::clone(&self.library);
+        let mut assets: Vec<String> = self.scene.world.query::<Mesh3D>().map(|(_, mesh)| mesh.asset.as_str().to_owned()).filter(|asset| models && !asset.is_empty()).collect();
+        assets.sort();
+        assets.dedup();
+        library.models.borrow_mut().need(library.scene.get(), assets.clone());
+        let end = Instant::now() + PATIENCE;
+        loop {
+            library.models.borrow_mut().poll(&mut vec![]);
+            library.provide(&mut self.scene.world);
+            let world = &self.scene.world;
+            let heights = world.resources.get::<TerrainHeights3D>();
+            let flat = world.query::<Terrain3D>().map(|(_, terrain)| &terrain.heights).filter(|path| !path.as_str().is_empty());
+            let flat: Vec<String> = flat.filter(|path| heights.is_none_or(|heights| heights.get(path).is_none())).map(|path| path.as_str().to_owned()).collect();
+            let is_busy = models && library.models.borrow().is_busy();
+            if !is_busy && flat.is_empty() || Instant::now() >= end || !goes_on() {
+                let models = library.models.borrow();
+                let missing = assets.into_iter().filter(|asset| models.mesh(asset).is_none());
+                return missing.chain(flat).collect();
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The box of a block or a model by the corners of its mesh.
+    fn exact_box(&self, id: EntityId) -> Option<Span> {
+        let world = &self.scene.world;
+        if world.get::<PrototypeBlock3D>(id).is_some() {
+            return self.box_of(id);
+        }
+        let place = world.world_matrix(id)?;
+        let mesh = self.library.models.borrow().mesh(world.get::<Mesh3D>(id)?.asset.as_str())?;
+        box_around(mesh.positions.iter().map(|at| place.transform_point3(Vec3::from(*at))))
+    }
+
+    /// The same by the box of the model, which is a little larger for one that is turned. Models that are there a thousand times
+    /// are gone through once.
+    fn quick_box(&self, id: EntityId, known: &mut HashMap<String, Option<Span>>) -> Option<Span> {
+        let world = &self.scene.world;
+        if world.get::<PrototypeBlock3D>(id).is_some() {
+            return self.box_of(id);
+        }
+        let asset = world.get::<Mesh3D>(id)?.asset.as_str();
+        if !known.contains_key(asset) {
+            let mesh = self.library.models.borrow().mesh(asset);
+            known.insert(asset.to_owned(), mesh.and_then(|mesh| box_around(mesh.positions.iter().map(|at| Vec3::from(*at)))));
+        }
+        let place = Affine3A::from(world.world_matrix(id)?);
+        box_around(snap3d::corners_of((*known.get(asset)?)?).into_iter().map(|corner| place.transform_point3(corner)))
+    }
+}
+
+fn box_around(corners: impl Iterator<Item = Vec3>) -> Option<Span> {
+    join(corners.map(|corner| (corner, corner)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    /// A hall whose floor is 3 m high with a table on it, and beside it nothing but the lamp above.
+    const HALL: &str = "scene 3d\nentity Floor {\n    position: (0, 2.5, 0),\n    PrototypeBlock3D block { size: (40, 1, 40) },\n}\n\
+        entity Table {\n    position: (0, 3.5, 0),\n    PrototypeBlock3D block { size: (2, 1, 2) },\n}\n\
+        entity Roof {\n    position: (0, 9, 0),\n    PrototypeBlock3D block { size: (40, 1, 40) },\n}\n\
+        entity Crate {\n    position: (5, 0, 5),\n    PrototypeBlock3D block { size: (1, 1, 1) },\n}\n\
+        entity Lamp {\n    position: (0, 7, 0),\n    OmniLight3D bulb {},\n}\n";
+
+    fn hall() -> (Document, Measurer) {
+        let document = Document::parse("Hall.scene.hor".into(), HALL.into()).expect("a scene");
+        let measurer = Measurer::new(Library3D::new(Path::new(".")), &document, &|| true);
+        (document, measurer)
+    }
+
+    #[test]
+    fn heights_and_rays_say_what_they_are_of() {
+        let (_, hall) = hall();
+        let heights = |x: f32, z: f32| hall.levels(Vec3::new(x, 0.0, z), None).into_iter().map(|level| (level.height, level.on)).collect::<Vec<_>>();
+        // Two of them are at the same height, and which comes first doesn't matter.
+        let mut found: Vec<(i32, Option<usize>)> = heights(0.0, 0.0).into_iter().map(|(height, on)| ((height * 100.0).round() as i32, on)).collect();
+        found.sort_unstable();
+        assert_eq!(found, [(200, Some(0)), (300, Some(0)), (300, Some(1)), (400, Some(1)), (850, Some(2)), (950, Some(2))]);
+        assert!(heights(50.0, 0.0).is_empty());
+        let hit = hall.ray(Vec3::new(0.0, 7.0, 0.0), Vec3::new(0.0, 0.0, 0.0)).expect("the table");
+        assert!(hit.on == Some(1) && (hit.away - 3.0).abs() < 1e-3 && hit.normal.y > 0.9, "{hit:?}");
+        assert!(hall.ray(Vec3::new(3.0, 5.0, 0.0), Vec3::new(10.0, 5.0, 0.0)).is_none(), "nothing is between");
+    }
+
+    #[test]
+    fn what_stands_nowhere_is_put_on_the_floor() {
+        let (document, hall) = hall();
+        // The crate is below the floor, where nothing carries it, so it goes up onto it.
+        let moved = hall.set_down(&document, &[3]).expect("a floor");
+        assert!((moved[0].1 - 3.5).abs() < 1e-3, "{moved:?}");
+        let moved = hall.set_down(&document, &[4]).expect("the table");
+        assert!((moved[0].1 + 3.0).abs() < 1e-3, "{moved:?}");
+        let near = hall.near(&document, Vec3::new(0.0, 6.5, 0.0), 3.0);
+        assert_eq!(near.iter().map(|(index, _)| *index).collect::<Vec<_>>(), [4, 2, 1]);
+        let (low, high) = hall.span(1).expect("a size");
+        assert_eq!(high - low, Vec3::new(2.0, 1.0, 2.0));
+        assert!(hall.span(4).is_none() && hall.missing.is_empty());
+    }
+}

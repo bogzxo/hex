@@ -36,7 +36,7 @@ impl HexApp {
             is_scratchpad(p) && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("py"))
         });
         if !is_python_pad {
-            self.set_status("Open a Python scratchpad first (Ctrl+Alt+N)", false);
+            self.set_status(self.with_keys("Open a Python scratchpad first ({keys})", "dawn.new_scratchpad_in"), false);
             return;
         }
         let live = &mut self.dawn_state.live;

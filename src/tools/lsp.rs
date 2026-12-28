@@ -193,28 +193,32 @@ struct InFlightExtension {
 /// The server that wants an answer. It isn't kept running for that, and one that was started in its place never gets
 /// the answer.
 #[derive(Debug, Clone)]
-pub struct Asker(Weak<LanguageServer>);
+pub struct Asker {
+    server: Weak<LanguageServer>,
+    /// Gone as soon as the server is stopped. It ends on a thread of its own and runs for a moment longer.
+    is_wanted: Weak<()>,
+}
 
 impl Asker {
     /// Whether anybody still waits for the answer.
     pub fn is_there(&self) -> bool {
-        self.0.upgrade().is_some_and(|server| server.is_running())
+        self.is_wanted.strong_count() > 0 && self.server.upgrade().is_some_and(|server| server.is_running())
     }
 
     /// How it counts columns.
     pub fn position_encoding(&self) -> PositionEncodingKind {
-        self.0.upgrade().map_or(PositionEncodingKind::Utf16, |server| server.position_encoding())
+        self.server.upgrade().map_or(PositionEncodingKind::Utf16, |server| server.position_encoding())
     }
 
     /// Answers with the title of an action, or with `None` when nobody chose one.
     pub fn answer_question(&self, token: u64, action: Option<&str>) {
-        if let Some(server) = self.0.upgrade() {
+        if let Some(server) = self.server.upgrade() {
             server.answer_question(token, action);
         }
     }
 
     pub fn answer_edit(&self, token: u64, applied: bool, failure: Option<&str>) {
-        if let Some(server) = self.0.upgrade() {
+        if let Some(server) = self.server.upgrade() {
             server.answer_edit(token, applied, failure);
         }
     }
@@ -340,6 +344,8 @@ struct ManagedServer {
     root: PathBuf,
     solution: Option<PathBuf>,
     server: Arc<LanguageServer>,
+    /// There until the server is stopped, see [`Asker`].
+    is_wanted: Arc<()>,
     failed_reported: bool,
     /// What it is at work on, for the status bar.
     work: Option<String>,
@@ -448,6 +454,7 @@ impl LspManager {
                     root: root.to_path_buf(),
                     solution: solution.map(Path::to_path_buf),
                     server,
+                    is_wanted: Arc::default(),
                     failed_reported: false,
                     work: None,
                     rests: None,
@@ -698,11 +705,18 @@ impl LspManager {
         self.document_server_key(path).is_some_and(|key| self.failed_server(key).is_some())
     }
 
-    /// Stops one running server by key and detaches its open documents.
+    /// Stops one running server by key and detaches its open documents. It gets a quarter of a second to go by itself, on a thread
+    /// of its own.
     pub fn stop_server(&mut self, key: &str) {
-        if let Some(managed) = self.servers.remove(key) {
-            managed.server.dispose();
+        if let Some(server) = self.detach_server(key) {
+            // Without a thread it ends when it is dropped, which is here.
+            let _ = std::thread::Builder::new().name("hex-close-server".to_owned()).spawn(move || server.dispose());
         }
+    }
+
+    /// Forgets a server and its documents, and gives it out for the caller to dispose of.
+    fn detach_server(&mut self, key: &str) -> Option<Arc<LanguageServer>> {
+        let server = self.servers.remove(key).map(|managed| managed.server);
         self.pending_reloads.remove(key);
         self.in_flight.retain(|r| r.server_key != key);
         let detached: Vec<String> = self
@@ -714,9 +728,11 @@ impl LspManager {
         for k in detached {
             self.documents.remove(&k);
         }
+        server
     }
 
-    /// Stops every server whose root lies at or under `prefix` (before folder deletion/move).
+    /// Stops every server whose root lies at or under `prefix` (before folder deletion/move), and waits until they are gone, since
+    /// they hold files in it.
     pub fn stop_under(&mut self, prefix: &Path) {
         let keys: Vec<String> = self
             .servers
@@ -724,16 +740,18 @@ impl LspManager {
             .filter(|(_, m)| m.root.starts_with(prefix))
             .map(|(k, _)| k.clone())
             .collect();
-        for k in keys {
-            self.stop_server(&k);
-        }
+        let servers: Vec<_> = keys.iter().filter_map(|key| self.detach_server(key)).collect();
+        Self::end_together(&servers);
     }
 
     /// Gracefully disposes all running language servers, all at the same time.
     pub fn stop_all(&mut self) {
-        let servers = self.take_servers();
+        Self::end_together(&self.take_servers());
+    }
+
+    fn end_together(servers: &[Arc<LanguageServer>]) {
         std::thread::scope(|scope| {
-            for server in &servers {
+            for server in servers {
                 scope.spawn(move || server.dispose());
             }
         });
@@ -891,6 +909,28 @@ impl LspManager {
     #[cfg(test)]
     pub(crate) fn being_checked(&self, path: &Path) -> bool {
         self.documents.get(&doc_key(path)).is_some_and(|doc| doc.edited.is_some() || doc.sent.is_some())
+    }
+
+    /// Whether the problems of `path` are those of its present text. Some servers say nothing when a change brought no
+    /// other problems, so one that is silent for much longer than its last check took has nothing to say.
+    pub fn is_checked(&self, path: &Path) -> bool {
+        const AT_LEAST: Duration = Duration::from_millis(1_500);
+        const UNKNOWN: Duration = Duration::from_secs(8);
+        let Some(doc) = self.documents.get(&doc_key(path)) else { return true };
+        let patience = doc.check.map_or(UNKNOWN, |check| (check * 4).clamp(AT_LEAST, UNKNOWN));
+        doc.edited.is_none() && doc.sent.is_none_or(|sent| sent.elapsed() > patience)
+    }
+
+    /// The server that has a file open, and the path by which it knows the file.
+    pub fn served(&self, path: &Path) -> Option<(Arc<LanguageServer>, String)> {
+        let doc = self.documents.get(&doc_key(path))?;
+        let server = &self.servers.get(&doc.server_key)?.server;
+        Some((Arc::clone(server), doc.path.to_string_lossy().into_owned()))
+    }
+
+    /// The servers that run.
+    pub fn servers(&self) -> Vec<Arc<LanguageServer>> {
+        self.servers.values().filter(|managed| managed.server.is_running()).map(|managed| Arc::clone(&managed.server)).collect()
     }
 
     pub fn change_pending(&self, path: &Path) -> bool {
@@ -1164,6 +1204,17 @@ impl LspManager {
     /// Asks the servers what the new names of files change in other files. Each has its old path, its new one and whether it
     /// is a folder.
     pub fn files_renamed(&mut self, files: &[(PathBuf, PathBuf, bool)]) -> Vec<RequestId> {
+        let asked = self.ask_each_renamed(files).into_iter();
+        asked.map(|(key, pending)| self.track(key, None, LspRequestKind::RenameFiles, pending)).collect()
+    }
+
+    /// Like [`Self::files_renamed`] for one who waits for the answers itself, each with how its server counts columns.
+    pub fn ask_renamed(&mut self, files: &[(PathBuf, PathBuf, bool)]) -> Vec<(PositionEncodingKind, PendingRequest)> {
+        let asked = self.ask_each_renamed(files).into_iter();
+        asked.map(|(key, pending)| (self.position_encoding_of_server(&key), pending)).collect()
+    }
+
+    fn ask_each_renamed(&mut self, files: &[(PathBuf, PathBuf, bool)]) -> Vec<(String, PendingRequest)> {
         let open: Vec<PathBuf> = self.documents.values().map(|document| document.path.clone()).collect();
         for path in &open {
             self.flush_document(path);
@@ -1175,8 +1226,7 @@ impl LspManager {
             let theirs: Vec<_> = theirs.map(|(from, to, is_folder)| (text(from), text(to), *is_folder)).collect();
             asked.extend(managed.server.rename_files(&theirs).map(|pending| (key.clone(), pending)));
         }
-        let asked = asked.into_iter();
-        asked.map(|(key, pending)| self.track(key, None, LspRequestKind::RenameFiles, pending)).collect()
+        asked
     }
 
     pub fn format(&mut self, path: &Path, tab_size: u32, insert_spaces: bool) -> Option<RequestId> {
@@ -1402,7 +1452,7 @@ impl LspManager {
                 managed.rests.get_or_insert_with(Instant::now);
             }
             let server = || managed.spec.name.clone();
-            let asker = || Asker(Arc::downgrade(&managed.server));
+            let asker = || Asker { server: Arc::downgrade(&managed.server), is_wanted: Arc::downgrade(&managed.is_wanted) };
             while let Some(said) = managed.server.take_said() {
                 events.push(LspEvent::Message { server: server(), said });
             }
@@ -1832,7 +1882,7 @@ impl LspManager {
         assert!(server.wait_ready(Duration::from_secs(10)), "the server is there");
         let key = make_server_key(&spec.name, &root, None);
         let server = Arc::new(server);
-        let managed = ManagedServer { spec: spec.clone(), root: root.clone(), solution: None, server, failed_reported: false, work: None, rests: None };
+        let managed = ManagedServer { spec: spec.clone(), root: root.clone(), solution: None, server, is_wanted: Arc::default(), failed_reported: false, work: None, rests: None };
         self.servers.insert(key, managed);
         self.start_with_spec(&spec, "", &root, None, path, lines);
         ServerOverPipes(heard, may_answer)

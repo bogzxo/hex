@@ -401,7 +401,7 @@ fn every_tab_of_a_narrow_row_can_be_clicked() {
         let host = host(&mut window);
         let row = host.tab_rows()[1];
         // One that has no room is reached by scrolling.
-        if whole.x < row.x || whole.right() > row.right() - host.tab_trailing_reserve {
+        if whole.x < row.x || whole.right() > row.right() - host.tab_trailing_reserve() {
             continue;
         }
         assert_eq!(host.tab_at(&font, at), Some((1, place)), "a click with the right button asks for it");

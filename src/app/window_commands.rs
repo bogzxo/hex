@@ -44,6 +44,7 @@ impl HexApp {
             "file.close_folder" => {
                 self.workspace_close();
             }
+            super::session::OPEN_LEFT_OUT => self.session_open_left_out(),
             "workspace.add_folder" => self.workspace_add_folder_dialog(),
             "workspace.open" => self.workspace_open_workspace_dialog(),
             "workspace.save_as" => {

@@ -11,7 +11,7 @@ use crate::app::shell::{NoticeAction, NoticeSeverity};
 use crate::app::terminal::ProgramRun;
 use crate::bridge::{AppAction, BottomTab, DiagnosticItem};
 use crate::search::normalize_path_key;
-use crate::tools::debuggers::{download_for, fetch};
+use crate::tools::debuggers::{DebuggerDownload, download_for, fetch};
 use crate::tools::LaunchConfiguration;
 use crate::tools::launch::ProgramCall;
 
@@ -100,6 +100,10 @@ fn script_errors(problems: Vec<DiagnosticItem>, root: &Path) -> Vec<DiagnosticIt
             && normalize_path_key(path).strip_prefix(&root).is_some_and(|rest| rest.starts_with(['/', '\\']))
     };
     problems.into_iter().filter(|problem| problem.is_error() && is_script(&problem.path)).collect()
+}
+
+fn offer_of(download: &DebuggerDownload) -> String {
+    format!("Hex has no debugger for {} yet. It can get {} from GitHub ({}).", download.what, download.title, download.size)
 }
 
 impl crate::app::HexApp {
@@ -252,15 +256,19 @@ impl crate::app::HexApp {
         let Some(download) = download_for(adapter) else {
             return false;
         };
-        let what = if adapter == "netcoredbg" { "C#" } else { "Rust, C and C++" };
-        self.debug_offer(
-            format!(
-                "Hex has no debugger for {what} yet. It can get {} from GitHub ({}).",
-                download.title, download.size
-            ),
-            download.title,
-            adapter,
-        );
+        self.debug_offer(offer_of(&download), download.title, adapter);
+        true
+    }
+
+    /// Offers a missing debugger on a card that says `why` and starts nothing. `false` when there is none to offer.
+    pub(in crate::app) fn debug_offers(&mut self, adapter: &str, why: &str) -> bool {
+        if self.tools.has_debug_adapter_path(adapter) {
+            return false;
+        }
+        let Some(download) = download_for(adapter) else { return false };
+        let command = AppAction::RunCommand(format!("{INSTALL}{adapter}"));
+        let install = NoticeAction::new(format!("Install {}", download.title), command);
+        self.shell_notify(NoticeSeverity::Info, format!("{why} {}", offer_of(&download)), vec![install]);
         true
     }
 
@@ -453,6 +461,45 @@ mod tests {
     use crate::app::typing_tests::Window;
     use crate::bridge::Severity;
     use crate::tools::{HexTask, TaskGroup, TaskPlan, TaskTerminal};
+
+    /// The debugger of a program that doesn't answer is waited for three seconds. The window doesn't stand still for it, and what
+    /// is started meanwhile begins after it.
+    #[test]
+    fn the_window_goes_on_while_a_program_ends_and_the_next_start_waits_for_it() {
+        let (mut window, folder) = with_a_file("leaving");
+        let run = |window: &mut Window, command: &str| {
+            app(window).dispatch(AppAction::RunCommand(command.to_owned()));
+            window.frame();
+        };
+        app(&mut window).tools.trust_workspace(false);
+        let _program = app(&mut window).tools.debug.attach_silent_program();
+        run(&mut window, "debug.stop");
+        let hex = app(&mut window);
+        assert!(!hex.tools.debug.is_debugging() && hex.tools.debug.is_leaving(), "it ends beside the window");
+        run(&mut window, "run.without_debugging");
+        assert_eq!(app(&mut window).status.message, "The last program is still ending.");
+        assert!(app(&mut window).tools_state.waits.is_some());
+        run(&mut window, "debug.stop");
+        assert!(app(&mut window).tools_state.waits.is_none(), "Shift+F5 takes the start back");
+
+        // What waits begins once the program is gone. Here it is refused, since nothing may run in this folder.
+        run(&mut window, "run.without_debugging");
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(50);
+        while app(&mut window).tools_state.waits.is_some() {
+            assert!(std::time::Instant::now() < end, "the start waits for ever");
+            window.frame();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!app(&mut window).tools.debug.is_leaving(), "it waited for the end");
+
+        // There is nothing to start again, so the session goes on.
+        let _another = app(&mut window).tools.debug.attach_silent_program();
+        run(&mut window, "debug.restart");
+        let hex = app(&mut window);
+        assert!(hex.tools.debug.is_debugging() && hex.status.message_is_error, "{}", hex.status.message);
+        drop(window);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn only_an_error_in_a_script_of_the_game_keeps_it_from_starting() {

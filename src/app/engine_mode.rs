@@ -1,10 +1,11 @@
 //! Host integration for the Engine workspace and the external game preview runner.
 
+mod may_play;
 mod morph;
 mod publishing;
 pub(super) mod window;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,20 +23,23 @@ use horizon_layout::{Fill, Style};
 use horizon_ui::{Action, FloatingCard, WidgetId};
 use serde_json::json;
 
+use super::agent_tools::fallen::{Fallen, inputs_of};
+use super::agentic::repair::{Stopped, in_short};
 use super::ask::{self, Question};
 use super::documents::{Changed, ChangedAnswer};
-use super::navigation::NavPicker;
 use super::shell::WorkspaceMode;
 use super::windows::Mounted;
+use self::may_play::Reach;
 use self::window::{engine_ui, workspace, workspace_mut};
 use crate::bridge::{AppAction, CommandDescriptor, DiagnosticItem};
 use crate::editor::TabId;
+use crate::engine::asked::Lent;
 use crate::engine::moved::{Moved, Names};
 use crate::engine::publish::{self, run::Publishing};
 use crate::engine::runtime::Picked;
 use crate::engine::side_preview::{self, SidePreview};
 use crate::engine::states::BEFORE_LOADING;
-use crate::engine::{EngineWorkspaceView, SaveNews, Shelf, StillScene, movement_override, runtime::{Runtime, Trouble}};
+use crate::engine::{EngineWorkspaceView, SaveNews, Shelf, StillScene, movement_override, runtime::{Runtime, Script, Trouble}};
 
 /// The most often a dragged number is replayed.
 const OVERRIDE_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
@@ -102,6 +106,13 @@ struct GameLine {
     stderr: bool,
 }
 
+/// What an agent asks of the game that the person plays.
+pub(super) enum AskedOfGame {
+    Drive(horizon::bridge::drive::Drive),
+    /// A time-travel message with its arguments.
+    Travel(&'static str, serde_json::Value),
+}
+
 /// A line longer than this many bytes goes on in the next one.
 const LONGEST_LINE: usize = 4_000;
 
@@ -134,6 +145,16 @@ pub(super) struct EngineState {
     paused: bool,
     /// What the game wrote last about a fault. If it ends, that is why.
     last_fault: Option<String>,
+    /// The last lines it wrote beside its output.
+    last_words: VecDeque<String>,
+    /// The project of the game that runs, and the file it keeps what is pressed in.
+    keeps_inputs: Option<(PathBuf, PathBuf)>,
+    /// The game whose program ended by itself, until another one starts.
+    fallen: Option<Fallen>,
+    /// How many games were started.
+    runs: u64,
+    /// A game that has just stopped by a fault, for whoever may repair it.
+    stopped: Option<Stopped>,
     scanned_root: Option<PathBuf>,
     /// Each script as the running game was last given it.
     pub(super) sent_scripts: HashMap<String, String>,
@@ -213,6 +234,21 @@ fn note_fault(kept: &mut Option<String>, line: &str) {
     }
 }
 
+/// The fault of a script in the words of a line that the player wrote, if it is one.
+fn script_fault(line: &str) -> Option<String> {
+    line.trim().strip_prefix("horizon-player: script fault: ").map(in_short)
+}
+
+/// Keeps the last lines of a game.
+fn note_words(words: &mut VecDeque<String>, line: &str) {
+    const MOST: usize = 30;
+    let line = line.trim().trim_start_matches("horizon-player: ");
+    if !line.is_empty() {
+        words.push_back(line.to_owned());
+        words.drain(..words.len().saturating_sub(MOST));
+    }
+}
+
 fn command(id: &'static str, label: &'static str, shortcut: &'static str) -> CommandDescriptor {
     CommandDescriptor {
         id,
@@ -275,14 +311,14 @@ fn runner_for(root: &Path, scene: Option<String>) -> Option<Runner> {
 /// Whether `path` is a scene or a prefab document. Asked every frame, so it does not allocate.
 /// The name a game gives the script at `path` below `root`, with forward slashes. Documents such
 /// as scenes and prefabs are `.hor` files too but are not scripts.
-fn script_name(root: &Path, path: &Path) -> Option<String> {
+pub(super) fn script_name(root: &Path, path: &Path) -> Option<String> {
     let name = path.strip_prefix(root).ok()?.to_str()?.replace('\\', "/");
     let file = name.rsplit('/').next()?;
     let document = matches!(file, "project.hor" | "project.lock.hor") || hidl_syntax::files::is_document(&name);
     (file.ends_with(".hor") && !document).then_some(name)
 }
 
-fn is_entity_document(path: &Path) -> bool {
+pub(super) fn is_entity_document(path: &Path) -> bool {
     let Some(name) = path.file_name().map(|name| name.as_encoded_bytes()) else {
         return false;
     };
@@ -685,8 +721,6 @@ impl super::HexApp {
             "engine:pause" => self.engine_pause_resume(),
             "engine:step" => self.engine_step(),
             "engine:hot_reload" => self.engine_hot_reload(),
-            "engine:dock" => self.engine_dock(),
-            "engine:search" => self.nav_open_picker(NavPicker::Files),
             other if other.starts_with("engine:open_sample:") => {
                 let slug = &other["engine:open_sample:".len()..];
                 self.engine_open_sample(slug);
@@ -711,6 +745,56 @@ impl super::HexApp {
 
     pub(super) fn engine_is_paused(&self) -> bool {
         self.engine_state.paused
+    }
+
+    /// Asks the game that the person plays for an agent. The number is that of its process, another game has another one.
+    pub(super) fn engine_ask_game(&mut self, asked: AskedOfGame) -> Option<(u32, std::sync::mpsc::Receiver<Result<serde_json::Value, String>>)> {
+        let number = self.engine_state.child.as_ref()?.id();
+        let runtime = self.engine_state.runtime.as_mut()?;
+        let answer = match asked {
+            AskedOfGame::Drive(what) => runtime.drive(what),
+            AskedOfGame::Travel(op, args) => runtime.travel_for_agent(op, args),
+        };
+        Some((number, answer?))
+    }
+
+    /// Shows a scene or prefab in the Engine workspace, on the entity at `line`. False when it can't be shown there.
+    pub(super) fn engine_open_at(&mut self, path: &Path, line: usize) -> bool {
+        if !is_entity_document(path) {
+            return false;
+        }
+        self.engine_enter();
+        let Some(view) = workspace_mut!(self) else { return false };
+        view.focus_document(path.to_owned(), line);
+        let is_shown = view.document_path() == Some(path);
+        if is_shown {
+            self.engine_take_keyboard();
+        }
+        is_shown
+    }
+
+    /// Shows a scene in the Engine workspace from the place that a screenshot of it was made from.
+    pub(super) fn engine_look_as(&mut self, scene: &Path, look: &horizon::bridge::drive::Look) {
+        self.engine_enter();
+        let Some(view) = workspace_mut!(self) else { return };
+        if view.document_path() != Some(scene) {
+            view.focus_document(scene.to_owned(), 0);
+        }
+        let name = scene.file_name().unwrap_or_default().to_string_lossy();
+        let (says, is_wrong) = if view.document_path() != Some(scene) {
+            (format!("{name} can't be shown now. The Console of the Engine says why."), true)
+        } else if view.look_as(look) {
+            (format!("You see {name} as the screenshot has it"), false)
+        } else {
+            (format!("{name} no longer has the camera that the screenshot was made with"), true)
+        };
+        self.set_status(says, is_wrong);
+        self.engine_take_keyboard();
+    }
+
+    /// Where the person looks from in the Engine workspace.
+    pub(super) fn engine_person_looks(&self) -> Option<horizon::bridge::drive::Look> {
+        workspace!(self)?.person_looks()
     }
 
     /// Streams for the debugger that looks into the scripts of the running game.
@@ -797,7 +881,10 @@ impl super::HexApp {
         for news in news {
             match news {
                 SaveNews::Waits(path) => self.set_status(super::saving_words(&path), false),
-                SaveNews::Saved(path) => self.set_status(format!("Saved {}", path.display()), false),
+                SaveNews::Saved(path) => {
+                    self.agentic_file_saved(&path, None);
+                    self.set_status(format!("Saved {}", path.display()), false);
+                }
                 SaveNews::Failed(why) | SaveNews::Unread(why) => self.set_status(why, true),
                 SaveNews::Settled(said) => self.shell_take_back(&said),
                 SaveNews::Changed(path) => self.documents_ask_changed(Changed::Scene(path)),
@@ -1426,11 +1513,58 @@ impl super::HexApp {
             self.engine_morph_start(true);
         }
         let hint = if self.engine_state.child.is_some() {
-            "Engine workspace: the game is running (Ctrl+Alt+R reloads assets, F8 pauses)"
+            let text = self.with_keys("Engine workspace: the game is running ({keys} reloads assets)", "engine.hot_reload");
+            self.with_keys(&format!("{text}, {{keys}} pauses it"), "engine.pause_resume")
         } else {
-            "Engine workspace: Play (F5) launches the game"
+            self.with_keys("Engine workspace: Play ({keys}) launches the game", "engine.run")
         };
         self.set_status(hint, false);
+    }
+
+    /// The files whose unsaved changes the workspace has.
+    pub(super) fn engine_unsaved(&self) -> Vec<PathBuf> {
+        workspace!(self).map(|view| view.unsaved_texts().map(|(path, ..)| path.to_path_buf()).collect()).unwrap_or_default()
+    }
+
+    /// The text of a scene or prefab with unsaved changes in the workspace.
+    pub(super) fn engine_unsaved_text(&self, path: &Path) -> Option<String> {
+        workspace!(self)?.unsaved_text(path)
+    }
+
+    /// Gives such a one another text, as one step of undo there.
+    pub(super) fn engine_change_unsaved(&mut self, path: &Path, from: &str, to: &str) -> Result<(), String> {
+        let view = workspace_mut!(self).ok_or("it was closed.")?;
+        view.change_unsaved(path, from, to.to_owned())?;
+        engine_ui!(self).request_redraw();
+        Ok(())
+    }
+
+    /// A copy of a scene that the workspace has open, with its steps of undo and what was sculpted in it.
+    pub(super) fn engine_lend(&self, path: &Path) -> Option<Lent> {
+        workspace!(self)?.lend(path)
+    }
+
+    /// Puts such a copy, or a scene that wasn't open, in its place with what was changed in it. The workspace needn't be on show.
+    pub(super) fn engine_take_lent(&mut self, lent: Lent) -> Result<(), String> {
+        if !self.module_enabled(crate::modules::ModuleId::Engine) {
+            return Err("the Engine workspace is switched off in the settings.".into());
+        }
+        let is_new = self.engine_state.widget.is_none();
+        let id = self.engine_mount();
+        if is_new {
+            self.ui.set_visible(id, false);
+        }
+        let taken = workspace_mut!(self).ok_or("it was closed.")?.take_lent(lent);
+        engine_ui!(self).request_redraw();
+        taken
+    }
+
+    /// The scene or prefab in front of the person: the one of the Engine workspace, or of the tab.
+    pub(super) fn engine_open_document(&self) -> Option<PathBuf> {
+        let shown = || workspace!(self).and_then(EngineWorkspaceView::document_path);
+        let tab = || self.editor.active_tab().and_then(|tab| tab.path()).filter(|path| is_entity_document(path));
+        let path = if self.engine_has_keys() { shown().or_else(tab) } else { tab().or_else(shown) };
+        path.map(Path::to_path_buf)
     }
 
     /// The scene or prefab that the workspace shows.
@@ -1566,21 +1700,35 @@ impl super::HexApp {
         script_name(&self.engine_root()?, path)
     }
 
-    /// A script was written, perhaps by another program. The running game goes on with it, unless the editor has one
-    /// that isn't saved yet: the game has that already.
+    /// A script was written, perhaps by another program.
     pub(super) fn engine_follow_script(&mut self, path: &Path, text: &str) {
-        let Some(name) = self.engine_script_name(path) else {
-            return;
-        };
-        let held = (0..self.editor.tabs().len())
-            .filter_map(|at| self.editor.tab(at))
-            .any(|tab| {
-                tab.path().and_then(|open| self.engine_script_name(open)).as_ref() == Some(&name)
-                    && self.documents_is_unsaved(tab)
-            });
-        if !held && self.engine_state.sent_scripts.get(&name).is_none_or(|sent| sent != text) {
-            self.engine_reload_script(&name, text, false);
+        self.engine_follow_scripts(vec![(path.to_path_buf(), Some(text.to_owned()))]);
+    }
+
+    /// Scripts were written, perhaps by another program, or are gone, which are those without a text. The running game goes on with
+    /// them, unless the editor has one that isn't saved yet, since the game has that already. One with a new name is gone and written
+    /// at the same time, and the game hears of both at once, or it would have everything in it twice.
+    pub(super) fn engine_follow_scripts(&mut self, files: Vec<(PathBuf, Option<String>)>) {
+        let has_gone = files.iter().any(|(_, text)| text.is_none());
+        let mut scripts = Vec::new();
+        for (path, text) in files {
+            let Some(name) = self.engine_script_name(&path) else { continue };
+            // Some programs write a file by putting another one in its place.
+            if text.is_none() && path.exists() {
+                continue;
+            }
+            // Under a new name the game doesn't have it yet, not even as it was saved.
+            let may_be_new = has_gone && text.is_some() && !self.engine_state.sent_scripts.contains_key(&name);
+            let is_held = !may_be_new
+                && (0..self.editor.tabs().len()).filter_map(|at| self.editor.tab(at)).any(|tab| {
+                    tab.path().and_then(|open| self.engine_script_name(open)).as_ref() == Some(&name) && self.documents_is_unsaved(tab)
+                });
+            let text = text.unwrap_or_default();
+            if !is_held && self.engine_state.sent_scripts.get(&name) != Some(&text) {
+                scripts.push((name, text));
+            }
         }
+        self.engine_reload_scripts(scripts);
     }
 
     /// The text the running game has of the script it calls `name`, which is at `path`. `None` while it has not taken
@@ -1629,12 +1777,17 @@ impl super::HexApp {
                     .and_then(EngineWorkspaceView::followed_place)
             })
             .flatten();
-        if let Some(runtime) = &mut self.engine_state.runtime {
-            if let Some(place) = place {
-                runtime.preview_replay(&place, Some((name, text)), &[]);
-            }
-            runtime.reload_script(name, text);
-            self.engine_state.sent_scripts.insert(name.to_owned(), text.to_owned());
+        if let Some((runtime, place)) = self.engine_state.runtime.as_mut().zip(place) {
+            runtime.preview_replay(&place, Some((name, text)), &[]);
+        }
+        self.engine_reload_scripts(vec![(name.to_owned(), text.to_owned())]);
+    }
+
+    /// The running game takes all of these at the same time.
+    fn engine_reload_scripts(&mut self, scripts: Vec<Script>) {
+        if let Some(runtime) = self.engine_state.runtime.as_mut().filter(|_| !scripts.is_empty()) {
+            self.engine_state.sent_scripts.extend(scripts.iter().cloned());
+            runtime.reload_scripts(scripts);
         }
     }
 
@@ -1653,13 +1806,13 @@ impl super::HexApp {
         }
     }
 
-    fn engine_root(&self) -> Option<PathBuf> {
+    pub(super) fn engine_root(&self) -> Option<PathBuf> {
         self.primary_root()
     }
 
     fn engine_step(&mut self) {
         if self.engine_state.child.is_none() {
-            self.set_status("Start the game first (F5) to step frames.", false);
+            self.set_status(self.with_keys("Start the game first ({keys}) to step frames.", "engine.run"), false);
             return;
         }
         if self
@@ -1764,6 +1917,14 @@ impl super::HexApp {
             );
             return;
         };
+        let runtime = Runtime::listen().ok();
+        let endpoint = runtime.as_ref().and_then(|runtime| runtime.endpoint().ok());
+        // With a bridge the runtime player runs the scripts.
+        let is_in_the_player = bridge_flag && endpoint.is_some();
+        let reach = if is_in_the_player { Reach::in_the_player(&root) } else { Reach::Everything };
+        if !self.engine_may_play(&root, reach) {
+            return;
+        }
         if let Some(view) = workspace_mut!(self)
             && !view.save()
         {
@@ -1777,13 +1938,6 @@ impl super::HexApp {
         if let Some(place) = self.engine_state.from_place.clone().filter(|_| bridge_flag) {
             args.extend(["--from".to_owned(), place]);
         }
-        let runtime = Runtime::listen().ok();
-        let endpoint = runtime.as_ref().and_then(|runtime| runtime.endpoint().ok());
-        // With a bridge the runtime player interprets the scripts, and they reach nothing outside of the game.
-        let stays_in_the_game = bridge_flag && endpoint.is_some();
-        if !stays_in_the_game && !self.tools_may_run("The game", &root, Self::engine_run_again) {
-            return;
-        }
         let mut cmd = Command::new(&program);
         if let Some(endpoint) = endpoint {
             if bridge_flag {
@@ -1795,6 +1949,11 @@ impl super::HexApp {
             } else {
                 cmd.env(horizon::bridge::ENVIRONMENT_VARIABLE, endpoint);
             }
+        }
+        // With what was pressed a game can be played again whose program has ended.
+        let kept = if bridge_flag { inputs_of(&root).ok() } else { None };
+        if let Some(file) = &kept {
+            args.extend(["--keep-inputs".to_owned(), file.to_string_lossy().into_owned()]);
         }
         cmd.args(&args)
             .current_dir(&root)
@@ -1819,6 +1978,11 @@ impl super::HexApp {
                 self.engine_state.sent_scripts.clear();
                 self.engine_state.taken_scripts.clear();
                 self.engine_state.last_fault = None;
+                self.engine_state.last_words.clear();
+                self.engine_state.fallen = None;
+                self.engine_state.stopped = None;
+                self.engine_state.runs += 1;
+                self.engine_state.keeps_inputs = kept.map(|file| (root.clone(), file));
                 self.engine_state.child = Some(child);
                 self.engine_state.runtime = runtime;
                 // The counts of the run before are not this game's
@@ -1853,6 +2017,21 @@ impl super::HexApp {
             }
             Err(err) => self.set_status(format!("Could not start {program}: {err}"), true),
         }
+    }
+
+    /// The last game, if its program ended by itself.
+    pub(super) fn engine_fallen(&self) -> Option<Fallen> {
+        self.engine_state.fallen.clone()
+    }
+
+    /// A game that has stopped by a fault since this was last asked.
+    pub(super) fn engine_take_stopped(&mut self) -> Option<Stopped> {
+        self.engine_state.stopped.take()
+    }
+
+    /// Which of the games it is that Hex has started, counted from 1.
+    pub(super) const fn engine_run_number(&self) -> u64 {
+        self.engine_state.runs
     }
 
     /// Lets a game that is debugged end by itself, so that a breakpoint in what it ends with is reached. Gives `false`
@@ -2100,13 +2279,13 @@ impl super::HexApp {
                 let files: Vec<_> = changes.iter().map(|(path, _)| path.clone()).collect();
                 view.files_changed(&files);
             }
-            for (path, _) in changes.iter().filter(|(_, change)| matches!(change, FileChange::Changed)) {
-                if self.engine_script_name(path).is_some()
-                    && let Ok(text) = std::fs::read_to_string(path)
-                {
-                    self.engine_follow_script(path, &text);
-                }
-            }
+            let scripts = changes.into_iter().filter(|(path, _)| self.engine_script_name(path).is_some());
+            let scripts = scripts.filter_map(|(path, change)| match change {
+                FileChange::Deleted => Some((path, None)),
+                _ => std::fs::read_to_string(&path).ok().map(|text| (path, Some(text))),
+            });
+            let scripts = scripts.collect();
+            self.engine_follow_scripts(scripts);
         }
         let renamed = std::mem::take(&mut self.engine_state.project_files.renamed);
         self.engine_follow_names(&renamed);
@@ -2219,8 +2398,8 @@ impl super::HexApp {
         self.ui.request_redraw();
     }
 
-    /// The game waits for a new text of each script that it refused. None comes for one whose file is gone. If a change
-    /// was thrown away that only the editor had, the file has the right text, and nobody else sends it.
+    /// The game waits for a new text of each script that it refused, or to hear that it is gone. If a change was thrown away that
+    /// only the editor had, the file has the right text, and nobody else sends it.
     fn engine_look_at_refused(&mut self) {
         let runtime = self.engine_state.runtime.as_ref();
         let Some(refused) = runtime.and_then(|runtime| runtime.trouble().refused.as_ref()) else { return };
@@ -2230,18 +2409,12 @@ impl super::HexApp {
         let scripts = refused.scripts.clone();
         self.engine_state.refused_seen = Some(Instant::now());
         let Some(root) = self.engine_root() else { return };
-        let mut gone = Vec::new();
-        for script in scripts {
-            let path = root.join(&script);
-            match std::fs::read_to_string(&path) {
-                Ok(text) => self.engine_follow_script(&path, &text),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => gone.push(script),
-                Err(_) => {}
-            }
-        }
-        if let Some(runtime) = self.engine_state.runtime.as_mut().filter(|_| !gone.is_empty()) {
-            runtime.forget_scripts(gone);
-        }
+        let read = |path: PathBuf| match std::fs::read_to_string(&path) {
+            Ok(text) => Some((path, Some(text))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some((path, None)),
+            Err(_) => None,
+        };
+        self.engine_follow_scripts(scripts.iter().filter_map(|script| read(root.join(script))).collect());
     }
 
     /// Every frame: what the game wrote goes to the Tasks output and the Engine console,
@@ -2357,6 +2530,7 @@ impl super::HexApp {
         self.engine_state.last_frame_at = Some(now);
 
         let mut wrote = false;
+        let mut failed = None;
         let mut collected = Vec::new();
         let closed = !self.engine_closing();
         for rx in [&self.engine_state.last_lines, &self.engine_state.lines].into_iter().flatten() {
@@ -2366,11 +2540,11 @@ impl super::HexApp {
                 } else {
                     OutputStream::Stdout
                 };
-                if let Some(whole) = &line.whole {
-                    self.tools.output.append_line(OutputChannelId::Tasks, whole.clone(), stream, false);
-                    if line.stderr {
-                        note_fault(&mut self.engine_state.last_fault, whole);
-                    }
+                self.tools.output.channel_mut(OutputChannelId::Tasks).grow(&line.text, stream, line.whole.is_some());
+                if let Some(whole) = line.whole.as_ref().filter(|_| line.stderr) {
+                    note_fault(&mut self.engine_state.last_fault, whole);
+                    note_words(&mut self.engine_state.last_words, whole);
+                    failed = failed.or_else(|| script_fault(whole));
                 }
                 collected.push(line);
                 wrote = true;
@@ -2378,6 +2552,9 @@ impl super::HexApp {
         }
         if closed && !wrote {
             self.engine_state.last_lines = None;
+        }
+        if let (Some(why), true, Some(root)) = (failed, self.engine_state.child.is_some(), self.engine_root()) {
+            self.engine_state.stopped = Some(Stopped { root, why, run: self.engine_state.runs });
         }
         let mut open = Vec::new();
         let (mut rewritten, mut renamed) = (Vec::new(), Vec::new());
@@ -2446,9 +2623,7 @@ impl super::HexApp {
                 engine_ui!(self).request_redraw();
             }
         }
-        for (path, text) in rewritten {
-            self.engine_follow_script(&path, &text);
-        }
+        self.engine_follow_scripts(rewritten);
         self.engine_follow_names(&renamed);
         // A drag of the Time Ribbon takes the running game with it.
         if self.engine_state.child.is_some()
@@ -2482,6 +2657,7 @@ impl super::HexApp {
             for line in rest {
                 if let Some(whole) = line.whole.as_ref().filter(|_| line.stderr) {
                     note_fault(&mut self.engine_state.last_fault, whole);
+                    note_words(&mut self.engine_state.last_words, whole);
                 }
                 let view = workspace_mut!(self);
                 if let Some(view) = view {
@@ -2496,6 +2672,12 @@ impl super::HexApp {
             self.engine_sync_view();
             self.engine_follow_refusal();
             let was_asked = self.engine_state.ends_since.take().is_some();
+            if let Some((root, inputs)) = self.engine_state.keeps_inputs.take().filter(|_| !status.success() && !was_asked) {
+                let words = std::mem::take(&mut self.engine_state.last_words).into();
+                let why = self.engine_state.last_fault.as_deref().map_or_else(|| format!("its program ended ({status})"), in_short);
+                self.engine_state.stopped = Some(Stopped { root: root.clone(), why, run: self.engine_state.runs });
+                self.engine_state.fallen = Some(Fallen::of_the_person(root, inputs, words, status));
+            }
             let said = match self.engine_state.last_fault.take().filter(|_| !status.success()) {
                 None if was_asked && status.success() => "Game preview stopped".to_owned(),
                 Some(fault) => format!("The game stopped: {fault}"),
@@ -2556,13 +2738,18 @@ mod tests {
         let hex = app(&mut window);
         hex.engine_enter();
         hex.engine_run_game();
-        assert!(hex.tools_state.after_trust.is_some(), "{:?}", hex.status_info().message);
+        // It is asked in the window where Play was pressed, so not on a card, which only the first window has.
+        let asked = hex.asked().expect("a question");
+        assert!(asked.starts_with("This game runs as a program of its own") && asked.contains(&project.display().to_string()), "{asked}");
         assert!(hex.engine_state.child.is_none());
+        hex.leave_question();
+        assert!(!hex.tools.policy.trusts(&project));
+        hex.engine_run_game();
 
         // It goes on after the yes, and finds nothing to run any more.
         std::fs::remove_file(manifest).unwrap();
-        assert!(hex.tools_handle_command("debug.trust_workspace_and_run"));
-        assert!(hex.tools.policy.trusts(&project) && hex.tools_state.after_trust.is_none());
+        hex.answer("Trust and Play");
+        assert!(hex.tools.policy.trusts(&project) && hex.asked().is_none());
         assert!(hex.engine_state.child.is_none());
         let said = hex.status_info().message.clone();
         assert!(said.contains("No Cargo.toml"), "{said}");

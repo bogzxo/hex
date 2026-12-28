@@ -374,11 +374,13 @@ impl HexApp {
             self.set_status("No problems", false);
             return;
         }
-        let here = self.active_location();
+        let here = self.active_location().map(|at| {
+            let column = self.rooms_column_at(&at.path, at.line, at.column);
+            (at.path, at.line, column)
+        });
         let key = |p: &crate::bridge::DiagnosticItem| (p.path.clone(), p.line, p.column);
         let pick = match here {
             Some(at) => {
-                let at = (at.path, at.line, at.column);
                 if forward {
                     problems
                         .iter()
@@ -395,7 +397,8 @@ impl HexApp {
             None => problems.first(),
         };
         if let Some(problem) = pick {
-            let (path, line, column) = (problem.path.clone(), problem.line, problem.column);
+            let (path, line) = (problem.path.clone(), problem.line);
+            let column = self.rooms_byte_at(&path, line, problem.column);
             self.queue.push(AppAction::OpenFileAt { path: path.clone(), line, column });
             self.intelligence_show_problem(path, line);
         }

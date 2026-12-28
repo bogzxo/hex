@@ -78,7 +78,7 @@ impl HexApp {
 }
 
 /// Puts the edits of a file that has another name now where it is. A server may still call it by the old one.
-fn follow(edit: &mut WorkspaceEdit, files: &[(PathBuf, PathBuf, bool)]) {
+pub(in crate::app) fn follow(edit: &mut WorkspaceEdit, files: &[(PathBuf, PathBuf, bool)]) {
     let place = |path: &str| {
         let moved = files.iter().find_map(|(from, to, _)| moved_path(Path::new(path), from, to));
         moved.map_or_else(|| path.to_owned(), |path| path.to_string_lossy().into_owned())

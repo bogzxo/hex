@@ -25,12 +25,12 @@ use horizon_ui::look::{Icon, space};
 use web_time::Instant;
 
 use self::rows::{
-    Group, Kind, LAST_USED, NavRow, NavTarget, TextFound, command_row, commands_by_category, file_row, how_many, line_now, line_rows,
-    one_list, settings_found, sign_row, sign_rows, split_container_query, symbol_row, tab_row, text_rows,
+    Group, Kind, LAST_USED, NavRow, NavTarget, TextFound, command_row, commands_by_category, file_row, how_many, left_out_rows, line_now,
+    line_rows, one_list, settings_found, sign_row, sign_rows, split_container_query, symbol_row, tab_row, text_rows,
 };
 use super::{Landing, PendingLanding, by_name, folder_of, is_ascii_fuzzy_match, is_under, run_in_background, where_label};
 #[cfg(test)]
-use super::{NavigationState, SymbolIndex};
+use super::{NamesRead, NavigationState, SymbolIndex};
 use crate::app::HexApp;
 use crate::app::engine_mode::window::picker_ui;
 use crate::bridge::AppAction;
@@ -69,7 +69,7 @@ const TEXT_WAITS: Duration = Duration::from_millis(350);
 const SOON: Duration = Duration::from_millis(4);
 /// How long the keys are held before the list of the open tabs comes. A short press goes back and forth between two files, and a list
 /// that flashes up each time would only be in the way.
-const TAB_LIST_AFTER: Duration = Duration::from_millis(140);
+const TAB_LIST_AFTER_MS: u64 = 140;
 
 const STILL_SEARCHING: &str = "Still searching, opens as soon as it is found";
 
@@ -305,7 +305,7 @@ pub(super) struct TabWalk {
     key: Key,
     order: Vec<TabId>,
     at: usize,
-    since: Instant,
+    since_ms: u64,
     /// The list is on screen, and what is chosen there counts.
     listed: bool,
 }
@@ -396,7 +396,7 @@ impl HexApp {
         self.nav_close_picker();
         self.dawn_close_picker(true);
         self.list_opens_here();
-        self.shell_state.menus.close(&mut self.ui);
+        self.shell_close_menus();
         if opened != NavPicker::OpenTabs {
             let roots = self.nav_roots();
             self.nav_ensure_file_index(&roots);
@@ -541,6 +541,11 @@ impl HexApp {
                 }
                 self.nav_refresh_picker();
             }
+            Some(NavTarget::LargeFiles) => {
+                let names = &mut self.navigation_state.symbols;
+                (names.reads_large, names.files_epoch) = (true, None);
+                self.nav_refresh_picker();
+            }
             Some(NavTarget::More(kind)) => {
                 if let Some(picker) = &mut self.navigation_state.picker {
                     picker.whole.push(kind);
@@ -612,7 +617,7 @@ impl HexApp {
                 self.nav_search_for(text);
                 self.engine_code_to_front();
             }
-            NavTarget::Sign(_) | NavTarget::More(_) => {}
+            NavTarget::Sign(_) | NavTarget::More(_) | NavTarget::LargeFiles => {}
         }
     }
 
@@ -852,7 +857,11 @@ impl HexApp {
             let folder = relative.as_deref().map(folder_of).unwrap_or_default();
             let fits = query.is_empty() || is_ascii_fuzzy_match(&name, query) || is_ascii_fuzzy_match(folder, query);
             let unsaved = if tab.is_dirty() { "not saved" } else { "" };
-            fits.then(|| tab_row(&name, folder, &[tab.note(), unsaved], tab.id(), query))
+            let errors = match tab.diagnostic_counts().0 {
+                0 => String::new(),
+                many => counted(many, "error"),
+            };
+            fits.then(|| tab_row(&name, folder, &[tab.note(), unsaved, &errors], tab.id(), query))
         };
         tabs.filter_map(|(_, tab)| row(tab)).collect()
     }
@@ -991,7 +1000,7 @@ impl HexApp {
             Some(NavTarget::Line { .. }) => "go there",
             Some(NavTarget::Command(_)) => "run",
             Some(NavTarget::Setting(_)) => "change",
-            Some(NavTarget::Search(_)) => "search",
+            Some(NavTarget::Search(_) | NavTarget::LargeFiles) => "search",
             Some(NavTarget::Sign(_)) => "choose",
             Some(NavTarget::More(_)) => "show them",
         };
@@ -1033,7 +1042,8 @@ impl HexApp {
         let has = |wanted: fn(&NavTarget) -> bool| picker.targets.values().any(wanted);
         if names {
             // The one that is meant may be among those that still come.
-            state.symbols.first_ones_come() || (files_come || state.symbols.building.is_some()) && picker.targets.is_empty()
+            let has_names = has(|target| !matches!(target, NavTarget::LargeFiles));
+            state.symbols.first_ones_come() || (files_come || state.symbols.building.is_some()) && !has_names
         } else if picker.opened == NavPicker::Files && !typed.is_empty() {
             files_come && !has(|target| matches!(target, NavTarget::File { .. }))
         } else {
@@ -1071,10 +1081,16 @@ impl HexApp {
     fn nav_show_found(&mut self, found: Found) {
         let roots = self.nav_roots();
         match found {
-            Found::Names(rows, took) => {
+            Found::Names(mut rows, took) => {
                 let says = self.nav_reading(&roots).unwrap_or_else(|| time_said(took));
                 let empty = if roots.is_empty() { "Open a folder to look for the names in its files" } else { "No name fits" };
                 let many = rows.len();
+                let names = &self.navigation_state.symbols;
+                let left_out = left_out_rows(&names.left_out, names.reads_large);
+                if many == 0 && !left_out.is_empty() {
+                    rows.push(NavRow::head(empty));
+                }
+                rows.extend(left_out);
                 self.nav_show(rows, Some(many), says, empty);
             }
             Found::Groups(groups, took) => {
@@ -1176,7 +1192,7 @@ impl HexApp {
         }
         let at = if forward { 1 } else { order.len() - 1 };
         if let Some(key) = key {
-            self.navigation_state.walk = Some(TabWalk { key, order, at, since: Instant::now(), listed: false });
+            self.navigation_state.walk = Some(TabWalk { key, order, at, since_ms: self.now_ms(), listed: false });
             self.ui.request_redraw();
         } else {
             self.nav_list_tabs(at);
@@ -1255,8 +1271,9 @@ impl HexApp {
 
     /// Shows the list once the keys are held long enough.
     pub(super) fn nav_walk_tick(&mut self) {
+        let now = self.now_ms();
         let Some(walk) = self.navigation_state.walk.as_mut().filter(|walk| !walk.listed) else { return };
-        if walk.since.elapsed() < TAB_LIST_AFTER {
+        if now.saturating_sub(walk.since_ms) < TAB_LIST_AFTER_MS {
             self.ui.request_redraw();
             return;
         }
@@ -1372,7 +1389,7 @@ impl HexApp {
     }
 
     /// Lets the names come as this is given them, for the first time.
-    pub(in crate::app) fn nav_give_symbols(&mut self) -> Sender<Option<Vec<SymbolEntry>>> {
+    pub(in crate::app) fn nav_give_symbols(&mut self) -> impl FnMut(Option<Vec<SymbolEntry>>) + use<> {
         let (tx, rx) = mpsc::channel();
         self.navigation_state.symbols = SymbolIndex {
             building: Some(rx),
@@ -1380,6 +1397,6 @@ impl HexApp {
             wanted: true,
             ..SymbolIndex::default()
         };
-        tx
+        move |part| tx.send(part.map_or_else(|| NamesRead::All(Default::default()), NamesRead::Part)).expect("a list that waits")
     }
 }

@@ -13,6 +13,7 @@ use horizon::components3d::GroundPaint;
 use horizon::terrain::Heights;
 
 use super::EngineWorkspaceView;
+use super::asked::Lent;
 use super::assets_dock::Category;
 use super::document::{Document, FileChange, Parts, next_revision};
 use super::beside::{Beside, Files, noted, without_notes};
@@ -59,6 +60,9 @@ fn why_not_saved(path: &Path, error: &EditorError) -> String {
         other => format!("{name} is not saved: {other}"),
     }
 }
+
+/// Why a document that was lent isn't taken back.
+pub(crate) const CHANGED_MEANWHILE: &str = "it was changed in the meantime.";
 
 /// Why nothing is saved while a preview runs that isn't kept.
 const KEEP_OR_STOP: &str = "Keep Changes or stop the preview before saving.";
@@ -655,6 +659,67 @@ impl EngineWorkspaceView {
             let line = if source.ends_with('\n') { "" } else { "\n" };
             (path, document.revision().max(self.saves.masks.copied).max(self.saves.lands.copied), format!("{source}{line}{notes}").into())
         })
+    }
+
+    /// The text of an open document whose file has another one.
+    pub(crate) fn unsaved_text(&self, path: &Path) -> Option<String> {
+        self.unsaved_open_documents().find(|document| super::same_file(&document.path, path)).map(|document| document.source.clone())
+    }
+
+    /// Gives an open document with unsaved changes the text `to`, as one step of undo. It stays unsaved.
+    pub(crate) fn change_unsaved(&mut self, path: &Path, from: &str, to: String) -> Result<(), String> {
+        if self.is_preview() {
+            return Err("a preview of it runs. Stop the preview first, or keep its changes.".into());
+        }
+        if self.drag.is_some() || self.edit.is_some() {
+            return Err("the person is changing it just now. Try it again in a moment.".into());
+        }
+        let shown = self.document.as_ref().is_some_and(|document| super::same_file(&document.path, path));
+        let chosen = if shown { self.chosen_paths() } else { Vec::new() };
+        let mut all = self.document.iter_mut().chain(self.open_documents.values_mut());
+        let document = all.find(|document| super::same_file(&document.path, path)).ok_or("it was closed.")?;
+        if document.source != from {
+            return Err("it was changed in the meantime. Read it again.".into());
+        }
+        document.change_text(to)?;
+        if shown {
+            self.has_other_text(&chosen);
+        }
+        Ok(())
+    }
+
+    /// An open document with all of its steps and strokes, to be changed outside of the window.
+    pub(crate) fn lend(&self, path: &Path) -> Option<Lent> {
+        let shown = if self.is_preview() { &self.play_document } else { &self.document };
+        let mut open = shown.iter().chain(self.open_documents.values());
+        open.find(|document| super::same_file(&document.path, path)).map(|document| Lent::of(document.clone()))
+    }
+
+    /// Takes back a document that was lent, or one that nobody had open. It is saved if it was saved before.
+    pub(crate) fn take_lent(&mut self, lent: Lent) -> Result<(), String> {
+        if self.is_preview() {
+            return Err("a preview of it runs. Stop the preview first, or keep its changes.".into());
+        }
+        if self.drag.is_some() || self.edit.is_some() {
+            return Err("the person is changing it just now. Try it again in a moment.".into());
+        }
+        let (path, was_saved) = (lent.document.path.clone(), lent.was_saved);
+        let shown = self.document.as_ref().is_some_and(|document| document.path == path);
+        let chosen = if shown { self.chosen_paths() } else { Vec::new() };
+        match self.document.iter_mut().chain(self.open_documents.values_mut()).find(|document| document.path == path) {
+            Some(document) if document.state() != lent.state => return Err(CHANGED_MEANWHILE.into()),
+            Some(document) => *document = lent.document,
+            None => {
+                self.open_documents.insert(path.clone(), lent.document);
+            }
+        }
+        if shown {
+            self.has_other_text(&chosen);
+        }
+        if was_saved && !self.save_open_file(&path) {
+            return Err("it was changed but couldn't be saved. The Console of the Engine workspace says why.".into());
+        }
+        Ok(())
     }
 
     fn unsaved_open_documents(&self) -> impl Iterator<Item = &Document> {

@@ -27,7 +27,7 @@ use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
 use horizon::ui::dialogs::DialogChoice;
 use horizon::ui::editor::CodeEditor;
-use horizon::ui::{Action, Ui, WidgetId};
+use horizon::ui::{Ui, WidgetId};
 use horizon_input::{InputState, MouseButton};
 use horizon_syntax::FoldKind;
 use horizon_ui::compare::ChangeStep;
@@ -37,7 +37,7 @@ use horizon_text::{LetterCase, TextDocument, TextPosition};
 use super::ask::Question;
 use super::saving_words;
 use crate::bridge::{AppAction, CommandDescriptor};
-use crate::dock::{DockWorkbenchHost, SecondRow};
+use crate::dock::{DockWorkbenchHost, SecondRow, TabDone};
 use crate::editor::{
     DiffKind, DiffViewAction, Editor, EditorError, EditorTab, ExternalChangeKind, PendingClosePrompt, SaveOutcome, SideBySideDiff,
     TabId, TabPlace, no_comparison,
@@ -204,12 +204,6 @@ fn fill_both() -> Style {
     }
 }
 
-/// The place in an action of a dragged tab.
-fn point_of(text: &str) -> Option<Vec2> {
-    let (x, y) = text.split_once(':')?;
-    Some(vec2(x.parse().ok()?, y.parse().ok()?))
-}
-
 fn pane(at: Rect) -> Style {
     Style {
         anchor: Origin::TopLeft,
@@ -286,7 +280,25 @@ impl super::HexApp {
         let want_diffs = [front.filter(is_diff), beside.filter(is_diff)];
         let want_secondary = beside.filter(|id| !is_diff(id));
         self.documents_sync_mounts(want_diffs, want_secondary, self.editor.is_twin());
+        self.documents_name_the_texts();
         self.documents_layout();
+    }
+
+    /// Each editor is called like the file in it, for who hears it and doesn't see its tab.
+    fn documents_name_the_texts(&mut self) {
+        let state = &self.documents_state;
+        let shown = [(self.editor_slot, self.mounted_tab), (state.secondary_slot, state.mounted_secondary)];
+        let name_of = |tab: Option<TabId>| Some(self.editor.tab_by_id(tab?)?.1.name().to_owned());
+        let named = shown.map(|(slot, tab)| (slot, name_of(tab)));
+        let host = self.workbench_host.and_then(|id| self.ui.get_mut::<DockWorkbenchHost>(id));
+        let Some(center) = host.and_then(DockWorkbenchHost::center_ui_mut) else {
+            return;
+        };
+        for (slot, name) in named {
+            if let Some(slot) = slot {
+                center.set_access_name(slot, name.as_deref());
+            }
+        }
     }
 
     /// The tab that the group without the keyboard shows, unless it is the one of the other group too.
@@ -769,52 +781,53 @@ impl super::HexApp {
     }
 
     /// What was done with the tabs of a group.
-    pub(super) fn documents_route_tab_action(&mut self, group: usize, action: &Action) {
+    pub(super) fn documents_hear_tabs(&mut self, group: usize, done: TabDone) {
         let row = &self.documents_state.rows[group];
-        let at = |place: &str| row.get(place.parse::<usize>().ok()?).copied();
-        let raw = match action {
-            Action::Selected(place) => {
-                if let Some(tab) = row.get(*place).copied() {
+        let at = |place: usize| row.get(place).copied();
+        match done {
+            TabDone::Chosen(place) => {
+                if let Some(tab) = at(place) {
                     self.documents_show_in(group, tab);
                 }
-                return;
             }
-            Action::Custom(raw) => raw.as_str(),
-            _ => return,
-        };
-        if let Some(tab) = raw.strip_prefix("close:").and_then(at) {
-            self.documents_close_in(group, tab);
-        } else if let Some(tab) = raw.strip_prefix("hex.tab_keep:").and_then(at) {
-            self.keep_tab(Some(tab));
-        } else if let Some((from, to)) = raw.strip_prefix("tab-moved:").and_then(|places| places.split_once("->")) {
-            let place = |tab: Option<TabId>| self.editor.tab_by_id(tab?).map(|(place, _)| place);
-            let (moved, goes) = (at(from), at(to));
-            if let (Some(moved), Some(from), Some(to), Ok(row_to)) = (moved, place(moved), place(goes), to.parse()) {
-                self.move_tab(from, to);
-                // The row stays as the pointer left it until the button is up, and so does what is known of it.
-                let row = &mut self.documents_state.rows[group];
-                row.retain(|tab| *tab != moved);
-                row.insert(row.len().min(row_to), moved);
+            TabDone::Closed(place) => {
+                if let Some(tab) = at(place) {
+                    self.documents_close_in(group, tab);
+                }
             }
-            self.tabs_dirty = true;
-        } else if let Some(tab) = raw.strip_prefix("hex.tab_drag_start:").and_then(at) {
-            self.documents_state.dragged = Some(tab);
-        } else if let Some(point) = raw.strip_prefix("hex.tab_drag_move:").and_then(point_of) {
-            let mark = self.documents_state.dragged.and_then(|tab| self.documents_drop_place(group, tab, point));
-            self.documents_mark_drop(mark.map(|(_, mark)| mark));
-        } else if let Some(point) = raw.strip_prefix("hex.tab_drag_drop:").and_then(point_of) {
-            let dragged = self.documents_state.dragged.take();
-            let place = dragged.and_then(|tab| Some((tab, self.documents_drop_place(group, tab, point)?.0)));
-            self.documents_mark_drop(None);
-            if let Some((tab, place)) = place {
-                let before = self.documents_tab_at(point).filter(|(row, _)| place == TabPlace::Group(*row));
-                self.documents_move_to_group(tab, place, before.map(|(_, tab)| tab));
+            TabDone::Kept(place) => self.keep_tab(at(place)),
+            TabDone::Moved { from: row_from, to: row_to } => {
+                let place = |tab: Option<TabId>| self.editor.tab_by_id(tab?).map(|(place, _)| place);
+                let (moved, goes) = (at(row_from), at(row_to));
+                if let (Some(moved), Some(from), Some(to)) = (moved, place(moved), place(goes)) {
+                    self.move_tab(from, to);
+                    // The row stays as the pointer left it until the button is up, and so does what is known of it.
+                    let row = &mut self.documents_state.rows[group];
+                    row.retain(|tab| *tab != moved);
+                    row.insert(row.len().min(row_to), moved);
+                }
+                self.tabs_dirty = true;
             }
-            self.tabs_dirty = true;
-        } else if raw == "hex.tab_drag_cancel" {
-            self.documents_state.dragged = None;
-            self.documents_mark_drop(None);
-            self.tabs_dirty = true;
+            TabDone::Pulled(place) => self.documents_state.dragged = at(place),
+            TabDone::PulledTo(point) => {
+                let mark = self.documents_state.dragged.and_then(|tab| self.documents_drop_place(group, tab, point));
+                self.documents_mark_drop(mark.map(|(_, mark)| mark));
+            }
+            TabDone::Dropped(point) => {
+                let dragged = self.documents_state.dragged.take();
+                let place = dragged.and_then(|tab| Some((tab, self.documents_drop_place(group, tab, point)?.0)));
+                self.documents_mark_drop(None);
+                if let Some((tab, place)) = place {
+                    let before = self.documents_tab_at(point).filter(|(row, _)| place == TabPlace::Group(*row));
+                    self.documents_move_to_group(tab, place, before.map(|(_, tab)| tab));
+                }
+                self.tabs_dirty = true;
+            }
+            TabDone::PutBack => {
+                self.documents_state.dragged = None;
+                self.documents_mark_drop(None);
+                self.tabs_dirty = true;
+            }
         }
     }
 

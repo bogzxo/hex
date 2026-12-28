@@ -1,0 +1,913 @@
+//! Changes that an agent makes to a scene or a prefab, as a list of steps by the names of entities.
+
+use std::path::Path;
+
+use glam::{Affine3A, Vec2, Vec3};
+use hidl_compiler::markers::{self, Shape};
+use serde::Deserialize;
+use serde_json::{Map, Value};
+
+use super::super::document::{COMPONENTS, Place3, Write, block_text, entries_of, instance_name, quoted};
+use super::super::environment3d::{self, ENVIRONMENT, WEATHERS};
+use super::super::viewport3d::surface::maps_of;
+use super::super::{path3d, prefabs, schema3d};
+use super::values::{Takes, flat};
+use super::{Scene, last_word, near};
+
+const BLOCK: &str = "PrototypeBlock3D";
+const MATERIAL: &str = "Material3D";
+
+/// What a step does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Do {
+    #[default]
+    Add,
+    Set,
+    Remove,
+    Move,
+    Copy,
+    Group,
+    Rename,
+    Material,
+    Attach,
+    Detach,
+    Marker,
+    Environment,
+}
+
+/// One change, as a call has it.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Step {
+    #[serde(rename = "do")]
+    pub what: Do,
+    pub entity: Option<String>,
+    pub entities: Vec<String>,
+    pub name: Option<String>,
+    pub parent: Option<String>,
+    pub prefab: Option<String>,
+    pub component: Option<String>,
+    pub components: Map<String, Value>,
+    pub fields: Map<String, Value>,
+    pub tags: Vec<String>,
+    /// Of the world, as `measure` answers with.
+    pub position: Option<Vec<f32>>,
+    /// In its parent, in degrees.
+    pub rotation: Option<Vec<f32>>,
+    pub scale: Option<Vec<f32>>,
+    pub on_ground: bool,
+    pub material: Option<String>,
+    pub slot: Option<String>,
+}
+
+/// What came of all steps.
+#[derive(Debug, Default)]
+pub(crate) struct Edited {
+    /// What each step did, with the paths of what is there now.
+    pub done: Vec<String>,
+    /// Those that are to stand on the ground, which only somebody who knows the models can say.
+    pub on_ground: Vec<String>,
+}
+
+fn three(numbers: &[f32], what: &str) -> Result<Vec3, String> {
+    match numbers {
+        [x, y, z] if numbers.iter().all(|number| number.is_finite()) => Ok(Vec3::new(*x, *y, *z)),
+        // One number for all sides.
+        [one] if what == "scale" && one.is_finite() => Ok(Vec3::splat(*one)),
+        _ => Err(format!("{what} is three numbers here, [x, y, z]")),
+    }
+}
+
+fn two(numbers: &[f32], what: &str) -> Result<Vec2, String> {
+    match numbers {
+        [x, y] if numbers.iter().all(|number| number.is_finite()) => Ok(Vec2::new(*x, *y)),
+        [one] if what == "scale" && one.is_finite() => Ok(Vec2::splat(*one)),
+        _ => Err(format!("{what} is two numbers in a 2D scene, [x, y]")),
+    }
+}
+
+/// A name from the file of a prefab, `StreetLamp` for `street_lamp`.
+fn name_of(reference: &str) -> String {
+    let stem = reference.rsplit(['/', '.']).find(|part| !matches!(*part, "hor" | "prefab")).unwrap_or(reference);
+    let words = stem.split(['_', '-', ' ']).filter(|word| !word.is_empty());
+    words.map(|word| word.chars().next().map(|first| first.to_uppercase().collect::<String>() + &word[first.len_utf8()..]).unwrap_or_default()).collect()
+}
+
+/// The fields of a component as a file has them.
+type Fields = Vec<(String, String)>;
+
+impl Scene {
+    /// Does all steps or, when one fails, none, and then says which one it was.
+    pub(crate) fn change(&mut self, steps: &[Step]) -> Result<Edited, String> {
+        let (before, mut edited) = (self.document.clone(), Edited::default());
+        for (number, step) in steps.iter().enumerate() {
+            match self.step(step) {
+                Ok((done, stands)) => {
+                    edited.done.push(done);
+                    if step.on_ground {
+                        edited.on_ground.extend(stands);
+                    }
+                }
+                Err(why) => {
+                    self.document = before;
+                    return Err(format!("Step {} of {} failed, so nothing was changed. {}", number + 1, steps.len(), sentence(&why)));
+                }
+            }
+        }
+        Ok(edited)
+    }
+
+    /// Moves entities up or down, each by some metres.
+    pub(crate) fn lift(&mut self, by: &[(String, f32)]) -> Result<(), String> {
+        for (name, by) in by {
+            let id = self.at(name)?;
+            let at = self.world_of(id) + Vec3::Y * *by;
+            self.put(id, Some(at), None, None)?;
+        }
+        Ok(())
+    }
+
+    /// Answers with what was done and the paths of the entities that it was done to.
+    fn step(&mut self, step: &Step) -> Result<(String, Vec<String>), String> {
+        let one = |scene: &Self| scene.at(step.entity.as_deref().or(step.entities.first().map(String::as_str)).ok_or("Which entity? Give entity.")?);
+        let all = |scene: &Self| -> Result<Vec<usize>, String> {
+            let names = step.entity.iter().chain(&step.entities);
+            let mut ids = names.map(|name| scene.at(name)).collect::<Result<Vec<_>, _>>()?;
+            ids.sort_unstable();
+            ids.dedup();
+            if ids.is_empty() { Err("Which entities? Give entity or entities.".to_owned()) } else { Ok(ids) }
+        };
+        let count = |count: usize| if count == 1 { "1 entity".to_owned() } else { format!("{count} entities") };
+        Ok(match step.what {
+            Do::Add => {
+                let path = self.add(step)?;
+                (format!("added {path}"), vec![path])
+            }
+            Do::Marker => {
+                let path = self.add_marker(step)?;
+                (format!("added the marker {path}"), vec![path])
+            }
+            Do::Set => {
+                let mut said = Vec::new();
+                let ids = all(self)?;
+                for id in &ids {
+                    said.extend(self.set(*id, step)?);
+                }
+                let paths: Vec<String> = ids.iter().map(|id| self.path_of(*id)).collect();
+                said.dedup();
+                (format!("set {} of {}", said.join(", "), paths.join(", ")), paths)
+            }
+            Do::Move => {
+                let ids = all(self)?;
+                if step.position.is_none() && step.rotation.is_none() && step.scale.is_none() && step.parent.is_none() && !step.on_ground {
+                    return Err("Where to? Give position, rotation, scale, parent or on_ground.".to_owned());
+                }
+                let paths = self.go(&ids, step)?;
+                (format!("moved {}", paths.join(", ")), paths)
+            }
+            Do::Copy => {
+                let id = one(self)?;
+                let copy = self.document.copy_to_drag(id)?;
+                if let Some(name) = &step.name {
+                    let name = self.free(self.document.entities[copy].parent, name);
+                    self.document.rename(copy, &name)?;
+                }
+                let paths = self.go(&[copy], step)?;
+                if !step.fields.is_empty() || !step.tags.is_empty() {
+                    let copy = self.at(&paths[0])?;
+                    self.set(copy, step)?;
+                }
+                (format!("copied {} to {}", step.entity.as_deref().unwrap_or("it"), paths[0]), paths)
+            }
+            Do::Remove => {
+                let ids = all(self)?;
+                self.document.delete_all(&ids)?;
+                (format!("removed {}", count(ids.len())), vec![])
+            }
+            Do::Group => {
+                let ids = all(self)?;
+                if !self.is_3d() {
+                    return Err("Groups are only made in 3D scenes. In a 2D one add an entity and move the others into it with parent.".to_owned());
+                }
+                let places: Vec<Vec3> = ids.iter().map(|id| self.world_of(*id)).collect();
+                let middle = places.iter().sum::<Vec3>() / places.len() as f32;
+                let lowest = places.iter().map(|at| at.y).fold(f32::MAX, f32::min);
+                let at = step.position.as_deref().map(|at| three(at, "position")).transpose()?;
+                let group = self.document.group(&ids, at.unwrap_or(middle.with_y(lowest)))?;
+                if let Some(name) = &step.name {
+                    let name = self.free(self.document.entities[group].parent, name);
+                    self.document.rename(group, &name)?;
+                }
+                let path = self.path_of(group);
+                (format!("put {} into {path}", count(ids.len())), vec![path])
+            }
+            Do::Rename => {
+                let id = one(self)?;
+                let name = step.name.as_deref().map(str::trim).filter(|name| !name.is_empty()).ok_or("Which name? Give name.")?;
+                let (was, parent) = (self.path_of(id), self.document.entities[id].parent);
+                if self.document.entities.iter().enumerate().any(|(other, node)| other != id && node.parent == parent && node.name == name) {
+                    return Err(format!("There is a {name} beside it already."));
+                }
+                self.document.rename(id, name)?;
+                let path = self.path_of(id);
+                (format!("renamed {was} to {path}"), vec![path])
+            }
+            Do::Material => {
+                let id = one(self)?;
+                let said = self.cover(id, step)?;
+                let path = self.path_of(id);
+                (format!("gave {path} {said}"), vec![path])
+            }
+            Do::Attach => {
+                let ids = all(self)?;
+                let mut asked: Vec<(&str, &Map<String, Value>)> = step.component.iter().map(|kind| (kind.as_str(), &step.fields)).collect();
+                for (kind, fields) in &step.components {
+                    asked.push((kind, fields.as_object().ok_or_else(|| format!("The fields of {kind} are an object."))?));
+                }
+                if asked.is_empty() {
+                    return Err("Which component? Give component and its fields.".to_owned());
+                }
+                for id in &ids {
+                    for (kind, fields) in &asked {
+                        self.attach(*id, kind, fields)?;
+                    }
+                }
+                let kinds: Vec<&str> = asked.iter().map(|(kind, _)| *kind).collect();
+                let paths: Vec<String> = ids.iter().map(|id| self.path_of(*id)).collect();
+                (format!("gave {} {}", paths.join(", "), kinds.join(", ")), paths)
+            }
+            Do::Detach => {
+                let ids = all(self)?;
+                let name = step.component.as_deref().ok_or("Which component? Give component.")?;
+                for id in &ids {
+                    let at = self.own_component(*id, name)?;
+                    self.document.write_all(vec![(*id, Write::NoComponent(at))], true)?;
+                }
+                (format!("took {name} from {}", count(ids.len())), vec![])
+            }
+            Do::Environment => {
+                self.environment(step)?;
+                let path = environment3d::entity(&self.document).map(|id| self.path_of(id)).unwrap_or_default();
+                (format!("changed the environment, {path}"), vec![])
+            }
+        })
+    }
+
+    fn free(&self, parent: Option<usize>, name: &str) -> String {
+        self.document.free_name(parent, name.trim())
+    }
+
+    // -- entities ------------------------------------------------------------------------
+
+    fn add(&mut self, step: &Step) -> Result<String, String> {
+        let parent = step.parent.as_deref().map(|parent| self.at(parent)).transpose()?;
+        let mut parts: Vec<(String, Fields)> = Vec::new();
+        for (kind, fields) in &step.components {
+            let fields = match fields {
+                Value::Null => Map::new(),
+                Value::Object(fields) => fields.clone(),
+                _ => return Err(format!("The fields of {kind} are an object, such as {{\"size\": [2, 1, 2]}}.")),
+            };
+            self.check_kind(kind)?;
+            parts.push((kind.clone(), self.fields_of(kind, &fields)?));
+        }
+        if let Some(kind) = &step.component {
+            self.check_kind(kind)?;
+            parts.push((kind.clone(), self.fields_of(kind, &step.fields)?));
+        }
+        let base = step.prefab.as_deref().map(|prefab| self.prefab(prefab)).transpose()?;
+        let main = parts.first().map(|(kind, _)| last_word(kind).trim_end_matches("3D").trim_end_matches("2D").to_owned());
+        let name = step.name.clone().or_else(|| base.as_deref().map(name_of)).or(main).unwrap_or_else(|| "Entity".to_owned());
+        self.make(&name, parent, step, base.as_deref(), parts)
+    }
+
+    /// Writes a new entity and answers with its path.
+    fn make(&mut self, name: &str, parent: Option<usize>, step: &Step, base: Option<&str>, parts: Vec<(String, Fields)>) -> Result<String, String> {
+        let position = step.position.as_deref().unwrap_or(if self.is_3d() { &[0.0; 3] } else { &[0.0; 2] });
+        let reference = base.map(|base| ("prefab", base));
+        let under = self.document.place_for(parent);
+        let name = self.free(under, name);
+        if self.is_3d() {
+            let above = under.map_or(Affine3A::IDENTITY, |id| self.document.world3(id));
+            if above.matrix3.determinant().abs() < 1e-9 {
+                return Err("The scale of its parent is 0, so it would have no place.".to_owned());
+            }
+            let at = above.inverse().transform_point3(three(position, "position")?);
+            // Given as one with a parent, so that nothing is worked out a second time.
+            self.document.create_3d(under, &name, None, at, reference)?;
+        } else {
+            let at = two(position, "position")?;
+            let above = under.map(|id| self.document.world(id)).filter(|above| above.matrix2.determinant().abs() > 1e-5);
+            self.document.create(under, &name, None, above.map_or(at, |above| above.inverse().transform_point2(at)), reference)?;
+        }
+        let made = |scene: &Self| scene.document.entities.iter().rposition(|node| node.parent == under && node.name == name).ok_or("What was added can't be found.");
+        let id = made(self)?;
+        self.put(id, None, step.rotation.as_deref(), step.scale.as_deref())?;
+        if !step.tags.is_empty() {
+            let tags = Value::from(step.tags.clone());
+            self.document.write_field(id, None, "tags", Takes::Words.written(&tags, "")?)?;
+        }
+        // Some of the engine's components need another one beside them.
+        let beside = parts.iter().flat_map(|(kind, _)| path3d::beside(kind)).filter(|(_, kind)| !parts.iter().any(|(own, _)| own == kind));
+        let mut beside: Vec<(String, String)> = beside.collect();
+        beside.dedup();
+        let mut texts: Vec<String> = beside.into_iter().map(|(name, kind)| block_text(&format!("{kind} {name}"), &[])).collect();
+        let (mut known, own) = (Vec::new(), if step.component.is_none() { step.fields.clone() } else { Map::new() });
+        for (kind, fields) in &parts {
+            let mut instance = instance_name(kind, &[]);
+            let nth = known.iter().filter(|other| **other == instance).count();
+            known.push(instance.clone());
+            if nth > 0 {
+                instance = format!("{instance}{}", nth + 1);
+            }
+            let fields = fields.iter().map(|(name, value)| (name.as_str(), value.clone())).collect();
+            texts.push(block_text(&format!("{kind} {instance}"), &entries_of(fields, schema3d::has_groups(kind))));
+        }
+        if !texts.is_empty() {
+            self.document.add_parts(id, &texts)?;
+        }
+        if !own.is_empty() {
+            self.set_fields(id, None, &own)?;
+        }
+        Ok(self.path_of(made(self)?))
+    }
+
+    /// The path of a prefab in the project, if its file is there.
+    fn prefab(&self, name: &str) -> Result<String, String> {
+        let name = name.trim();
+        let named = |name: String| {
+            let path = prefabs::locate(&self.root, &name).ok()?;
+            Some(path.strip_prefix(&self.root).ok()?.to_string_lossy().replace('\\', "/"))
+        };
+        let short = name.trim_end_matches(".hor").trim_end_matches(".prefab");
+        let plain = short.rsplit(['/', '\\']).next().unwrap_or(short);
+        if let Some(found) = named(name.to_owned()).or_else(|| named(plain.to_owned())) {
+            return Ok(found);
+        }
+        let files = horizon_agent::files::below(&self.root);
+        let names: Vec<String> = files.iter().filter_map(|path| path.file_name()?.to_str()?.strip_suffix(".prefab.hor").map(str::to_owned)).collect();
+        let near = near(plain, names.iter().map(String::as_str), 6);
+        let there = if near.is_empty() { String::new() } else { format!(" Near it: {}.", near.join(", ")) };
+        Err(format!("There is no prefab {name}.{there}"))
+    }
+
+    /// Puts an entity to a place of the world, turned and scaled in its parent.
+    fn put(&mut self, id: usize, at: Option<Vec3>, rotation: Option<&[f32]>, scale: Option<&[f32]>) -> Result<(), String> {
+        if at.is_none() && rotation.is_none() && scale.is_none() {
+            return Ok(());
+        }
+        if self.is_3d() {
+            let mut place: Place3 = self.place_of(id);
+            if let Some(at) = at {
+                let above = self.above(id);
+                if above.matrix3.determinant().abs() < 1e-9 {
+                    return Err("The scale of its parent is 0, so it can't be put anywhere.".to_owned());
+                }
+                place.position = above.inverse().transform_point3(at);
+            }
+            place.rotation = rotation.map_or(Ok(place.rotation), |turn| three(turn, "rotation"))?;
+            place.scale = scale.map_or(Ok(place.scale), |scale| three(scale, "scale"))?;
+            return self.document.set_place(id, place, true);
+        }
+        let mut place = self.document.entities[id].transform(&self.document.source);
+        if let Some(at) = at {
+            let above = self.document.entities[id].parent.map(|parent| self.document.world(parent)).filter(|above| above.matrix2.determinant().abs() > 1e-5);
+            place.position = above.map_or(at.truncate(), |above| above.inverse().transform_point2(at.truncate()));
+        }
+        if let Some(turn) = rotation {
+            let [turn] = turn else { return Err("rotation is one number of degrees in a 2D scene, [90]".to_owned()) };
+            place.rotation = *turn;
+        }
+        place.scale = scale.map_or(Ok(place.scale), |scale| two(scale, "scale"))?;
+        self.document.transform(id, place, true)
+    }
+
+    /// Puts entities somewhere else and answers with their paths. Several keep their places to each other.
+    fn go(&mut self, ids: &[usize], step: &Step) -> Result<Vec<String>, String> {
+        let mut paths: Vec<String> = ids.iter().map(|id| self.path_of(*id)).collect();
+        if let Some(parent) = &step.parent {
+            // An empty name is the top of the scene.
+            let parent = Some(parent.trim()).filter(|name| !name.is_empty());
+            for path in &mut paths {
+                let below = parent.map(|parent| self.at(parent)).transpose()?;
+                let now = self.document.reparent(self.at(path)?, below, None, false)?;
+                *path = self.path_of(now);
+            }
+        }
+        let to = match &step.position {
+            None => None,
+            Some(at) if self.is_3d() => Some(three(at, "position")?),
+            Some(at) => Some(two(at, "position")?.extend(0.0)),
+        };
+        // The first one goes there, and the others come along.
+        let from = self.world_of(self.at(&paths[0])?);
+        for path in &paths {
+            let id = self.at(path)?;
+            let at = to.map(|to| self.world_of(id) - from + to);
+            self.put(id, at, step.rotation.as_deref(), step.scale.as_deref())?;
+        }
+        Ok(paths)
+    }
+
+    // -- components ----------------------------------------------------------------------
+
+    /// Whether an entity of this scene can have such a component.
+    fn check_kind(&self, kind: &str) -> Result<(), String> {
+        let is_engine = schema3d::all_fields(kind).is_some();
+        let (wrong, other) = if self.is_3d() { ("2D", "3D") } else { ("3D", "2D") };
+        if is_engine && kind.ends_with(wrong) {
+            let twin = format!("{}{other}", kind.trim_end_matches(wrong));
+            let twin = if schema3d::all_fields(&twin).is_some() { format!(" {twin} is the one for {other}.") } else { String::new() };
+            return Err(format!("{kind} is for {wrong}, and this is {other}.{twin}"));
+        }
+        if is_engine || self.project().scripts.iter().any(|script| script.name == last_word(kind)) {
+            return Ok(());
+        }
+        let own = self.project().scripts.iter().map(|script| script.name.as_str());
+        let solid = schema3d::components();
+        let of_engine: Vec<&str> = if self.is_3d() { solid.iter().map(String::as_str).collect() } else { COMPONENTS.to_vec() };
+        let near = near(kind, of_engine.into_iter().chain(own), 6);
+        let there = if near.is_empty() { String::new() } else { format!(" Near it: {}.", near.join(", ")) };
+        Err(format!("There is no component {kind}.{there}"))
+    }
+
+    /// The fields that a call gives a component, as a file has them.
+    fn fields_of(&self, kind: &str, given: &Map<String, Value>) -> Result<Fields, String> {
+        let mut all = Vec::new();
+        flat(given, "", &mut all);
+        all.into_iter().map(|(name, value)| Ok((name.clone(), self.value_of(kind, &name, value)?))).collect()
+    }
+
+    fn value_of(&self, kind: &str, name: &str, value: &Value) -> Result<String, String> {
+        let wrong = |what: String| format!("{name} of {kind} takes {what}, and {value} isn't that.");
+        if let Some(fields) = schema3d::all_fields(kind) {
+            let Some(field) = fields.iter().find(|field| field.name == name) else {
+                return Err(self.no_field(kind, name, &fields.iter().map(|field| field.name.as_str()).collect::<Vec<_>>()));
+            };
+            return Takes::Engine(field.kind).written(value, &field.value).map_err(wrong);
+        }
+        let short = last_word(kind);
+        let Some(script) = self.project().scripts.iter().find(|script| script.name == short) else {
+            return Err(self.check_kind(kind).err().unwrap_or_default());
+        };
+        let given: Vec<&str> = script.fields.iter().filter(|field| field.is_given).map(|field| field.name.as_str()).collect();
+        let Some(field) = script.fields.iter().find(|field| field.is_given && field.name == name) else {
+            return Err(self.no_field(kind, name, &given));
+        };
+        let words = self.project().enums.get(&field.of).map(Vec::as_slice);
+        Takes::Script(field, words).written(value, &field.value).map_err(wrong)
+    }
+
+    fn no_field(&self, kind: &str, name: &str, known: &[&str]) -> String {
+        let near = near(name, known.iter().copied(), 6);
+        let there = match (near.is_empty(), known.len()) {
+            (false, _) => format!("Near it: {}.", near.join(", ")),
+            (true, 0) => "It has none that a scene can set.".to_owned(),
+            (true, ..=30) => format!("It has {}.", known.join(", ")),
+            _ => "docs with its name lists them.".to_owned(),
+        };
+        format!("{kind} has no field {name}. {there}")
+    }
+
+    /// The place among an entity's own components of the one with a name or of a kind.
+    fn own_component(&self, id: usize, name: &str) -> Result<usize, String> {
+        let node = &self.document.entities[id];
+        let is_it = |kind: &str, own: &str| own == name || kind == name || last_word(kind) == name;
+        let found: Vec<usize> = (0..node.components.len()).filter(|at| is_it(&node.components[*at].kind, &node.components[*at].name)).collect();
+        match found.as_slice() {
+            [one] => Ok(*one),
+            [] if node.base.as_deref().and_then(|base| self.given(base).ok()).is_some_and(|given| given.iter().any(|it| is_it(&it.kind, &it.name))) => {
+                Err(format!("{name} comes from the prefab of {}. Change the prefab, or set its fields here.", node.name))
+            }
+            [] => {
+                let own: Vec<String> = node.components.iter().map(|component| format!("{} {}", component.kind, component.name)).collect();
+                Err(format!("{} has no component {name}. It has {}.", node.name, if own.is_empty() { "none".to_owned() } else { own.join(", ") }))
+            }
+            several => {
+                let names: Vec<&str> = several.iter().map(|at| &*node.components[*at].name).collect();
+                Err(format!("{} has {} of {name}. Say which one: {}.", node.name, several.len(), names.join(", ")))
+            }
+        }
+    }
+
+    fn attach(&mut self, id: usize, kind: &str, fields: &Map<String, Value>) -> Result<(), String> {
+        self.check_kind(kind)?;
+        let fields = self.fields_of(kind, fields)?;
+        let has = |scene: &Self, kind: &str| scene.document.entities[id].components.iter().filter(|component| component.kind == kind).count();
+        let count = has(self, kind);
+        let beside: Vec<String> = path3d::beside(kind).into_iter().filter(|(_, part)| has(self, part) == 0).map(|(name, part)| block_text(&format!("{part} {name}"), &[])).collect();
+        if !beside.is_empty() {
+            self.document.add_parts(id, &beside)?;
+        }
+        let fields: Vec<(&str, &str)> = fields.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
+        self.document.add_component_with_fields(id, kind, &fields)?;
+        if has(self, kind) == count {
+            return Err(format!("{} has a {kind} already. Change it with set.", self.document.entities[id].name));
+        }
+        Ok(())
+    }
+
+    /// Sets what a step names. Answers with the names of the fields.
+    fn set(&mut self, id: usize, step: &Step) -> Result<Vec<String>, String> {
+        let at = match &step.position {
+            None => None,
+            Some(at) if self.is_3d() => Some(three(at, "position")?),
+            Some(at) => Some(two(at, "position")?.extend(0.0)),
+        };
+        let mut said = self.set_fields(id, step.component.as_deref(), &step.fields)?;
+        for (kind, fields) in &step.components {
+            let fields = fields.as_object().ok_or_else(|| format!("The fields of {kind} are an object."))?;
+            said.extend(self.set_fields(id, Some(kind), fields)?);
+        }
+        if !step.tags.is_empty() {
+            self.document.write_field(id, None, "tags", Takes::Words.written(&Value::from(step.tags.clone()), "")?)?;
+            said.push("tags".to_owned());
+        }
+        self.put(id, at, step.rotation.as_deref(), step.scale.as_deref())?;
+        let placed = [("position", at.is_some()), ("rotation", step.rotation.is_some()), ("scale", step.scale.is_some())];
+        said.extend(placed.iter().filter(|(_, is_set)| *is_set).map(|(name, _)| (*name).to_owned()));
+        if said.is_empty() {
+            return Err("What is to be set? Give fields, with component if they belong to one.".to_owned());
+        }
+        Ok(said)
+    }
+
+    /// Writes fields of a component, of a component that comes from the prefab, or of the entity itself. `null` takes one away,
+    /// so that it is what the prefab or the engine says.
+    fn set_fields(&mut self, id: usize, component: Option<&str>, given: &Map<String, Value>) -> Result<Vec<String>, String> {
+        let mut all = Vec::new();
+        flat(given, "", &mut all);
+        let mut said = Vec::new();
+        for (name, value) in all {
+            let (of, field, kind) = self.place_of_field(id, component, &name)?;
+            let key = match (&of, &kind) {
+                // A copy writes what its prefab gives it with the name of the component before it.
+                (None, Some((_, instance))) => format!("{instance}.{field}"),
+                _ => field.clone(),
+            };
+            // A number that the engine works out itself has `null` as a value.
+            let has_null = |kind: &str| schema3d::field(kind, &field, |known| known.value == "null").unwrap_or(false);
+            if value.is_null() && !kind.as_ref().is_some_and(|(kind, _)| has_null(kind)) {
+                self.document.reset_field(id, of, &key)?;
+                said.push(format!("{field} back"));
+                continue;
+            }
+            let text = match &kind {
+                Some((kind, _)) => self.value_of(kind, &field, value)?,
+                None => self.own_value(&field, value)?,
+            };
+            self.document.write_field(id, of, &key, text)?;
+            said.push(field);
+        }
+        Ok(said)
+    }
+
+    /// Where a field is: the place of its component among the entity's own, the field's name in it, and the component's kind and
+    /// name. No kind means that the field is one of the entity itself.
+    #[expect(clippy::type_complexity, reason = "it is taken apart where it is asked for")]
+    fn place_of_field(&self, id: usize, component: Option<&str>, name: &str) -> Result<(Option<usize>, String, Option<(String, String)>), String> {
+        let node = &self.document.entities[id];
+        let given = node.base.as_deref().map(|base| self.given(base)).transpose()?.unwrap_or_default();
+        let is_it = |wanted: &str, kind: &str, own: &str| own == wanted || kind == wanted || last_word(kind) == wanted;
+        if let Some(wanted) = component {
+            if let Some(it) = given.iter().find(|it| is_it(wanted, &it.kind, &it.name)).filter(|_| !node.components.iter().any(|own| is_it(wanted, &own.kind, &own.name))) {
+                return Ok((None, name.to_owned(), Some((it.kind.clone(), it.name.clone()))));
+            }
+            let at = self.own_component(id, wanted)?;
+            let own = &node.components[at];
+            return Ok((Some(at), name.to_owned(), Some((own.kind.clone(), own.name.clone()))));
+        }
+        if self.is_own_field(name) {
+            return Ok((None, name.to_owned(), None));
+        }
+        // `bulb.intensity`, as the file of a copy has it.
+        if let Some((first, rest)) = name.split_once('.')
+            && (node.components.iter().any(|own| own.name == first) || given.iter().any(|it| it.name == first))
+        {
+            return self.place_of_field(id, Some(first), rest);
+        }
+        let has = |kind: &str| match schema3d::all_fields(kind) {
+            Some(fields) => fields.iter().any(|field| field.name == name),
+            None => self.project().scripts.iter().any(|script| script.name == last_word(kind) && script.fields.iter().any(|field| field.is_given && field.name == name)),
+        };
+        let mut found: Vec<&str> = node.components.iter().filter(|own| has(&own.kind)).map(|own| &*own.name).collect();
+        found.extend(given.iter().filter(|it| has(&it.kind)).map(|it| &*it.name));
+        found.dedup();
+        match found.as_slice() {
+            [one] => self.place_of_field(id, Some(one), name),
+            [] => {
+                let kinds = node.components.iter().map(|own| own.kind.as_str()).chain(given.iter().map(|it| it.kind.as_str()));
+                let kinds: Vec<&str> = kinds.collect();
+                let has = if kinds.is_empty() { "It has no component.".to_owned() } else { format!("It has {}.", kinds.join(", ")) };
+                Err(format!("{} has no field {name}, and none of its components has one. {has}", node.name))
+            }
+            several => Err(format!("Several components of {} have a field {name}. Say which one with component: {}.", node.name, several.join(", "))),
+        }
+    }
+
+    /// Whether a field belongs to an entity itself.
+    fn is_own_field(&self, name: &str) -> bool {
+        let flat = ["size", "origin", "layer"];
+        matches!(name, "position" | "rotation" | "scale" | "enabled" | "locked" | "tags") || !self.is_3d() && flat.contains(&name)
+    }
+
+    fn own_value(&self, name: &str, value: &Value) -> Result<String, String> {
+        use horizon::assets2d::PropertyKind::{Bool, Int, Vec2, Vec3};
+        let written = match name {
+            "tags" => Takes::Words.written(value, ""),
+            "enabled" | "locked" => Takes::Engine(Bool).written(value, "true"),
+            "layer" => Takes::Engine(Int).written(value, "0"),
+            "rotation" if !self.is_3d() => Takes::Engine(horizon::assets2d::PropertyKind::Angle).written(value, "0deg"),
+            "origin" => value.as_str().map(str::to_owned).ok_or_else(|| "a word such as center".to_owned()),
+            _ if self.is_3d() => Takes::Engine(Vec3).written(value, ""),
+            _ => Takes::Engine(Vec2).written(value, ""),
+        };
+        written.map_err(|what| format!("{name} takes {what}, and {value} isn't that."))
+    }
+
+    // -- surfaces, markers and the environment ----------------------------------------------
+
+    /// Gives an entity a surface: a word of a block, the pictures of a material, or fields.
+    fn cover(&mut self, id: usize, step: &Step) -> Result<String, String> {
+        if !self.is_3d() {
+            return Err("Materials belong to 3D. In 2D set the texture and color of the Sprite2D.".to_owned());
+        }
+        let kinds = |scene: &Self| -> Vec<String> {
+            let node = &scene.document.entities[id];
+            let given = node.base.as_deref().and_then(|base| scene.given(base).ok()).unwrap_or_default();
+            node.components.iter().map(|own| own.kind.clone()).chain(given.into_iter().map(|it| it.kind)).collect()
+        };
+        let is_block = kinds(self).iter().any(|kind| kind == BLOCK);
+        let mut said = Vec::new();
+        if let Some(material) = step.material.as_deref().map(str::trim).filter(|material| !material.is_empty()) {
+            let word = schema3d::choices(BLOCK, "material").filter(|_| is_block).is_some_and(|words| words.contains(&material));
+            if word {
+                self.set_fields(id, Some(BLOCK), &Map::from_iter([("material".to_owned(), Value::from(material))]))?;
+            } else {
+                let maps = self.maps(material)?;
+                let maps: Vec<(&str, String)> = maps.iter().map(|(field, path)| (*field, quoted(path))).collect();
+                match step.slot.as_deref() {
+                    Some(slot) => {
+                        let mut fields: Vec<(&str, &str)> = maps.iter().map(|(field, path)| (*field, path.as_str())).collect();
+                        let name = quoted(slot);
+                        self.forget_slot(id, slot)?;
+                        fields.insert(0, ("slot", &name));
+                        self.document.add_component_with_fields(id, MATERIAL, &fields)?;
+                    }
+                    None => self.document.cover(id, &maps, is_block)?,
+                }
+            }
+            said.push(material.to_owned());
+        }
+        if !step.fields.is_empty() {
+            let fields = self.fields_of(MATERIAL, &step.fields)?;
+            let at = self.material_of(id, step.slot.as_deref());
+            match at {
+                Some(at) => self.document.write_fields(id, Some(at), fields)?,
+                None => {
+                    let slot = step.slot.as_deref().map(quoted);
+                    let fields = slot.iter().map(|slot| ("slot", slot.as_str())).chain(fields.iter().map(|(name, value)| (name.as_str(), value.as_str()))).collect::<Vec<_>>();
+                    self.document.add_component_with_fields(id, MATERIAL, &fields)?;
+                }
+            }
+            said.push("its own material".to_owned());
+        }
+        if said.is_empty() {
+            return Err("Which one? Give material, or fields of a Material3D.".to_owned());
+        }
+        Ok(said.join(" and "))
+    }
+
+    /// The material of an entity that is for a slot of its model.
+    fn material_of(&self, id: usize, slot: Option<&str>) -> Option<usize> {
+        let node = &self.document.entities[id];
+        node.components.iter().position(|component| {
+            let own = super::field_value(&component.fields, &self.document.source, &["slot"]).unwrap_or("\"\"");
+            component.kind == MATERIAL && own.trim_matches('"') == slot.unwrap_or_default()
+        })
+    }
+
+    fn forget_slot(&mut self, id: usize, slot: &str) -> Result<(), String> {
+        match self.material_of(id, Some(slot)) {
+            Some(at) => self.document.write_all(vec![(id, Write::NoComponent(at))], true),
+            None => Ok(()),
+        }
+    }
+
+    /// The pictures of a surface, by one of them, each with its field and its path in the project.
+    fn maps(&self, material: &str) -> Result<Vec<(&'static str, String)>, String> {
+        let files = horizon_agent::files::below(&self.root);
+        let shown = |path: &Path| path.strip_prefix(&self.root).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        let wanted = material.replace('\\', "/").to_lowercase();
+        let is_it = |path: &&std::path::PathBuf| {
+            let name = shown(path).to_lowercase();
+            name == wanted || name.ends_with(&format!("/{wanted}")) || name.rsplit('/').next().is_some_and(|file| file.starts_with(&wanted))
+        };
+        let mut found: Vec<_> = files.iter().filter(is_it).filter(|path| !maps_of(path, &files).0.is_empty()).collect();
+        found.sort_by_key(|path| shown(path).len());
+        let Some(first) = found.first() else {
+            let words = schema3d::choices(BLOCK, "material").unwrap_or_default().join(", ");
+            return Err(format!("There is no texture {material} in the project. assets with kind material lists them. A PrototypeBlock3D also takes one of {words}."));
+        };
+        Ok(maps_of(first, &files).0.into_iter().map(|(field, path)| (field, shown(&path))).collect())
+    }
+
+    /// A place with a component that the project's scripts call a marker.
+    fn add_marker(&mut self, step: &Step) -> Result<String, String> {
+        let wanted = step.component.as_deref().or(step.name.as_deref()).ok_or("Which marker? Give its kind as component.")?;
+        let project = self.project();
+        let asts = project.texts.iter().map(|text| hidl_syntax::parse(text, Default::default()).ast);
+        let kinds: Vec<(String, Shape)> = asts.flat_map(|ast| markers::kinds(&ast, &project.enums)).map(|kind| (kind.name, kind.marker.shape)).collect();
+        let Some((kind, shape)) = kinds.iter().find(|(name, _)| name == wanted).cloned() else {
+            let names: Vec<&str> = kinds.iter().map(|(name, _)| name.as_str()).collect();
+            let there = if names.is_empty() {
+                "The project has none yet. A component with @marker(icon: person, color: 0x5AA9E6, shape: figure) in a script makes one.".to_owned()
+            } else {
+                format!("There are {}.", names.join(", "))
+            };
+            return Err(format!("There is no marker {wanted}. {there}"));
+        };
+        let mut parts: Vec<(String, Fields)> = vec![(kind.clone(), self.fields_of(&kind, &step.fields)?)];
+        if shape == Shape::Volume {
+            let fields = [("shape", "box"), ("size", "(4, 2, 4)"), ("offset", "(0, 1, 0)"), ("sensor", "true")];
+            parts.push(("Collider3D".to_owned(), fields.map(|(name, value)| (name.to_owned(), value.to_owned())).into()));
+        }
+        for (kind, fields) in &step.components {
+            self.check_kind(kind)?;
+            let fields = self.fields_of(kind, fields.as_object().ok_or_else(|| format!("The fields of {kind} are an object."))?)?;
+            match parts.iter_mut().find(|(known, _)| known == kind) {
+                Some((_, known)) => {
+                    known.retain(|(name, _)| !fields.iter().any(|(new, _)| new == name));
+                    known.extend(fields);
+                }
+                None => parts.push((kind.clone(), fields)),
+            }
+        }
+        // A behaviour that wants just what the marker has belongs to it.
+        let there: Vec<(String, String)> = parts.iter().map(|(kind, _)| (instance_name(kind, &[]), kind.clone())).collect();
+        let belongs = |script: &&super::super::document::Script| {
+            let needs_nothing = script.target.is_none() && script.fields.iter().all(|field| !field.is_needed);
+            needs_nothing && script.expects.iter().any(|(_, ty)| *ty == kind) && script.expects.iter().all(|part| there.contains(part))
+        };
+        let rules: Vec<(String, Fields)> = self.project().scripts.iter().filter(belongs).map(|script| (script.name.clone(), Vec::new())).collect();
+        parts.extend(rules.into_iter().filter(|(rule, _)| !there.iter().any(|(_, kind)| kind == rule)));
+        let parent = step.parent.as_deref().map(|parent| self.at(parent)).transpose()?;
+        let name = step.name.clone().unwrap_or_else(|| kind.clone());
+        let plain = Step { fields: Map::new(), component: None, ..step.clone() };
+        self.make(&name, parent, &plain, None, parts)
+    }
+
+    /// Weather, light of the sky, fog and the look of the camera, which one entity of the scene has.
+    fn environment(&mut self, step: &Step) -> Result<(), String> {
+        if !self.is_3d() {
+            return Err("Only 3D scenes have an environment. In 2D add a RenderPipeline2D and Light2D.".to_owned());
+        }
+        if let Some(weather) = &step.name {
+            let known = || WEATHERS.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", ");
+            environment3d::add_weather(&mut self.document, weather).ok_or_else(|| format!("There is no weather {weather}. There are {}.", known()))??;
+        }
+        if environment3d::entity(&self.document).is_none() {
+            self.document.create_with("Environment", Vec3::ZERO, None, &[(ENVIRONMENT, vec![])])?;
+        }
+        let id = environment3d::entity(&self.document).ok_or("The environment can't be found.")?;
+        if step.fields.is_empty() && step.name.is_none() {
+            return Err("What of it? Give fields such as {\"fog\": {\"density\": 0.02}}.".to_owned());
+        }
+        self.set_fields(id, Some(ENVIRONMENT), &step.fields).map(drop)
+    }
+}
+
+fn sentence(why: &str) -> String {
+    if why.ends_with(['.', '?', '!']) { why.to_owned() } else { format!("{why}.") }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::super::tests::{YARD, project};
+    use super::*;
+
+    fn steps(value: Value) -> Vec<Step> {
+        serde_json::from_value(value).expect("steps")
+    }
+
+    /// The scene after some steps, which all have to be written as `hidl fmt` has it.
+    fn after(source: &str, value: Value) -> (Edited, Scene, tempfile::TempDir) {
+        let (folder, mut scene) = project(source);
+        let edited = scene.change(&steps(value)).unwrap_or_else(|why| panic!("{why}"));
+        (edited, scene, folder)
+    }
+
+    fn refused(value: Value) -> String {
+        let (_folder, mut scene) = project(YARD);
+        let why = scene.change(&steps(value)).expect_err("it can't be done");
+        assert_eq!(scene.text(), YARD, "half of it was done");
+        why
+    }
+
+    #[test]
+    fn things_are_added_at_a_place_of_the_world() {
+        let (edited, scene, _folder) = after(
+            YARD,
+            json!([
+                { "do": "add", "prefab": "lamp", "parent": "Lamps", "position": [12, 0, 7], "rotation": [0, 90, 0], "tags": ["night"] },
+                { "do": "add", "name": "Crate", "position": [1, 1, 2], "components": { "PrototypeBlock3D": { "size": [1, 1, 1], "material": "wood" }, "RigidBody3D": {} } },
+                { "do": "add", "component": "OmniLight3D", "fields": { "color": "#ffcc88", "range": 6 }, "position": [0, 3, 0], "on_ground": true },
+            ]),
+        );
+        assert_eq!(edited.done, ["added Lamps/Lamp2", "added Crate", "added OmniLight"]);
+        assert_eq!(edited.on_ground, ["OmniLight"]);
+        let text = scene.text();
+        assert!(text.contains("entity Lamp2: prefabs.lamp {\n        position: (2, 0, 7),\n        rotation: (0, 90, 0),\n        tags: [night],\n    }"), "{text}");
+        assert!(text.contains("PrototypeBlock3D prototypeBlock3D {\n        material: \"wood\",\n        size: (1, 1, 1),\n    },\n    RigidBody3D rigidBody3D {},"), "{text}");
+        assert!(text.contains("color: 0xffcc88,\n        range: 6,"), "{text}");
+    }
+
+    #[test]
+    fn fields_go_where_they_belong() {
+        let (edited, scene, _folder) = after(
+            YARD,
+            json!([
+                { "do": "set", "entities": ["Lamps/Lamp", "Lamps/Lamp#1"], "fields": { "intensity": 500 } },
+                { "do": "set", "entity": "Ground", "component": "PrototypeBlock3D", "fields": { "size": [60, 1, 60] } },
+                { "do": "set", "entity": "Ground", "fields": { "enabled": false }, "position": [0, -1, 0] },
+                { "do": "attach", "entity": "Ground", "component": "Door", "fields": { "speed": 3 } },
+            ]),
+        );
+        assert_eq!(edited.done[0], "set intensity of Lamps/Lamp, Lamps/Lamp#1");
+        let text = scene.text();
+        assert_eq!(text.matches("bulb.intensity: 500").count(), 2, "{text}");
+        assert!(text.contains("size: (60, 1, 60)") && text.contains("enabled: false") && text.contains("position: (0, -1, 0)"), "{text}");
+        assert!(text.contains("Door door {\n        speed: 3,\n    }"), "{text}");
+        // What was set on a copy goes back to what the prefab says.
+        let mut scene = scene;
+        scene.change(&steps(json!([{ "do": "set", "entity": "Lamps/Lamp", "fields": { "intensity": null } }]))).expect("taken away");
+        assert_eq!(scene.text().matches("bulb.intensity: 500").count(), 1);
+    }
+
+    #[test]
+    fn things_move_copy_and_go_into_groups() {
+        let (edited, scene, _folder) = after(
+            YARD,
+            json!([
+                { "do": "copy", "entity": "Ground", "name": "Roof", "position": [0, 5, 0] },
+                { "do": "move", "entities": ["Ground", "Roof"], "position": [10, 0, 0] },
+                { "do": "group", "entities": ["Ground", "Roof"], "name": "House" },
+                { "do": "remove", "entities": ["Lamps/Lamp#3", "Lamps/Lamp#4"] },
+                { "do": "rename", "entity": "Lamps", "name": "Lights" },
+                { "do": "detach", "entity": "House/Roof", "component": "PrototypeBlock3D" },
+            ]),
+        );
+        assert_eq!(edited.done[0], "copied Ground to Roof");
+        assert_eq!(edited.done[2], "put 2 entities into House");
+        let tree = scene.tree(None, 2, 80).expect("a tree");
+        assert!(tree.contains("House (10, 0, 0)\n    Ground [PrototypeBlock3D] (0, 0, 0)\n    Roof (0, 5, 0)"), "{tree}");
+        assert!(tree.contains("Lights (10, 0, 0)") && tree.contains("Lamp#2") && !tree.contains("Lamp#3"), "{tree}");
+    }
+
+    #[test]
+    fn a_step_that_fails_says_why_and_takes_the_others_back() {
+        let first = json!({ "do": "remove", "entity": "Ground" });
+        let with = |step: Value| refused(json!([first.clone(), step]));
+        assert!(with(json!({ "do": "set", "entity": "Lamps/Lamp", "fields": { "intenstiy": 5 } })).starts_with("Step 2 of 2 failed, so nothing was changed. Lamp has no field intenstiy"));
+        let why = with(json!({ "do": "set", "entity": "Lamps/Lamp", "component": "bulb", "fields": { "intenstiy": 5 } }));
+        assert!(why.contains("OmniLight3D has no field intenstiy. Near it: intensity"), "{why}");
+        assert!(with(json!({ "do": "add", "prefab": "lapm" })).contains("Near it: lamp."));
+        assert!(with(json!({ "do": "add", "component": "OmniLight2D" })).contains("There is no component OmniLight2D"));
+        assert!(with(json!({ "do": "add", "component": "Collider2D" })).contains("Collider3D is the one for 3D."));
+        assert!(with(json!({ "do": "detach", "entity": "Lamps/Lamp", "component": "OmniLight3D" })).contains("comes from the prefab"));
+        assert!(with(json!({ "do": "rename", "entity": "Lamps/Lamp", "name": "Lamp" })).contains("already"));
+        assert!(with(json!({ "do": "add", "component": "Door", "fields": { "speed": "fast" } })).contains("speed of Door takes a number"));
+        assert!(with(json!({ "do": "add", "position": [1, 2] })).contains("position is three numbers"));
+        assert!(serde_json::from_value::<Vec<Step>>(json!([{ "do": "add", "positon": [1, 2, 3] }])).is_err());
+    }
+
+    #[test]
+    fn a_scene_has_one_environment() {
+        let (_, scene, _folder) = after(
+            YARD,
+            json!([
+                { "do": "environment", "name": "Rain" },
+                { "do": "environment", "fields": { "fog": { "density": 0.02 }, "exposure.ev": null } },
+            ]),
+        );
+        let text = scene.text();
+        assert_eq!(text.matches("Environment3D").count(), 1, "{text}");
+        assert!(text.contains("rain: 0.6") && text.contains("density: 0.02"), "{text}");
+    }
+
+    #[test]
+    fn a_marker_brings_what_belongs_to_it() {
+        let (folder, mut scene) = project(YARD);
+        let script = "@marker(icon: danger, color: 0xE8655F, shape: volume)\ncomponent KillZone {\n    harm: int = 1,\n}\n\nbehaviour Kills {\n    expects { killZone: KillZone }\n}\n";
+        std::fs::write(folder.path().join("scripts/Kill.hor"), script).expect("written");
+        let done = scene.change(&steps(json!([{ "do": "marker", "component": "KillZone", "fields": { "harm": 5 }, "position": [3, 0, 0], "components": { "Collider3D": { "size": [9, 2, 9] } } }])));
+        assert_eq!(done.expect("a marker").done, ["added the marker KillZone"]);
+        let text = scene.text();
+        assert!(text.contains("harm: 5") && text.contains("size: (9, 2, 9)") && text.contains("sensor: true") && text.contains("Kills kills {}"), "{text}");
+        let why = scene.change(&steps(json!([{ "do": "marker", "component": "Spawn" }]))).expect_err("there is none");
+        assert!(why.contains("There are KillZone."), "{why}");
+    }
+}

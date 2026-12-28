@@ -10,6 +10,7 @@ use crate::bridge::AppAction;
 pub(super) fn rows(state: &MenuState) -> Vec<Row> {
     let file = &state.file;
     let project = state.folder.as_deref().unwrap_or_default();
+    let (can_save, nothing) = state.scene.map_or((file.is_open, NO_FILE), |scene| (scene.is_open, "no scene is open"));
     vec![
         run("New Scratchpad", "dawn.new_scratchpad"),
         run("New Scratchpad in...", "dawn.new_scratchpad_in"),
@@ -22,8 +23,8 @@ pub(super) fn rows(state: &MenuState) -> Vec<Row> {
         opens("Open Recent", recent(state)).off_unless(!(state.recent_folders.is_empty() && state.recent_files.is_empty()), "nothing yet"),
         run("Clone Repository...", "vcs.clone"),
         line(),
-        does("Save", AppAction::SaveActive).off_unless(file.is_open, NO_FILE),
-        does("Save As...", AppAction::SaveActiveAs).off_unless(file.is_open, NO_FILE),
+        does("Save", AppAction::SaveActive).off_unless(can_save, nothing),
+        does("Save As...", AppAction::SaveActiveAs).off_unless(can_save, nothing),
         does("Save All", AppAction::SaveAll).off_unless(state.has_unsaved, "nothing to save"),
         does("Revert File", AppAction::RevertActive)
             .off_unless(file.is_open, NO_FILE)

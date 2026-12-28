@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod add_tests;
 mod anim_editor;
+pub(crate) mod asked;
 mod assets_dock;
 pub(crate) mod bar;
 mod beside;
@@ -45,7 +46,7 @@ mod pipeline;
 mod plates;
 mod play;
 pub(crate) use play::movement_override;
-pub(crate) use saves::SaveNews;
+pub(crate) use saves::{CHANGED_MEANWHILE, SaveNews};
 mod prefabs;
 mod presets3d;
 mod project_names;
@@ -110,6 +111,8 @@ use viewport::{Ghost, Overlay, Viewport};
 const ICON_MIN: f32 = 16.0;
 
 const DETAIL_HINT: &str = "How fine the 3D view is: pixel error, triangle budget and distance of full detail";
+/// The height of the line with the time below a 2D scene, and what is free above it.
+const TIME_LINE: f32 = 42.0;
 const PIPELINE_HINT: &str = "How the scene is rendered: lighting, path tracing, bloom. The preview follows";
 /// How often the files of the open documents are looked at.
 const LOOK_AT_FILES: Duration = Duration::from_secs(1);
@@ -366,14 +369,10 @@ enum Button {
     /// A lesser action that is still a button to look at: Publish.
     Secondary,
     Plain,
-    /// Like it, and nothing around it until the pointer is there.
-    Quiet,
     /// A toggle that is on, filled neutrally.
     On,
     /// It can't be used now.
     Off,
-    /// The same of one that has nothing around it.
-    Faint,
 }
 
 fn tool_button(ctx: &mut Paint<'_>, rect: Rect, text: &str, look: Button, hovered: bool) {
@@ -417,14 +416,12 @@ fn icon_button(
             t.text,
         ),
         Button::Plain => (hovered.then_some(t.hover), Some(t.line()), t.text),
-        Button::Quiet => (hovered.then_some(t.hover), None, t.text),
         Button::On => (
             Some(t.text.with_alpha(0.12)),
             Some(t.line()),
             t.text,
         ),
         Button::Off => (None, Some(t.line()), t.text.with_alpha(0.45)),
-        Button::Faint => (None, None, t.text.with_alpha(0.45)),
     };
     if let Some(fill) = fill {
         ctx.canvas.rounded_rect(rect, 5.0, fill);
@@ -544,8 +541,11 @@ enum Popup {
     Prefabs,
     /// What is drawn over a 2D scene.
     Overlays,
-    /// What the 3D view can show in place of the finished picture.
+    /// What the 3D view can show in place of the finished picture, how fine it is, the light in it, and where it looks from.
     Views,
+    Qualities,
+    Lights,
+    Cameras,
     /// What can be done with all that is chosen in the 3D view.
     Arrange,
     /// The tags of the project, for the field that they are in.
@@ -598,6 +598,9 @@ impl Popup {
             Self::Pipeline => Some(Hit::PipelineMenu),
             Self::Overlays => Some(Hit::Toolbar("overlays")),
             Self::Views => Some(Hit::View3D(viewport3d::Chip::Views)),
+            Self::Qualities => Some(Hit::View3D(viewport3d::Chip::Qualities)),
+            Self::Lights => Some(Hit::View3D(viewport3d::Chip::Lights)),
+            Self::Cameras => Some(Hit::View3D(viewport3d::Chip::Cameras)),
             Self::Arrange => Some(Hit::Arrange(viewport3d::Arrange::Menu)),
             Self::Create => Some(Hit::AddEntity),
             Self::Components => Some(Hit::AddComponent),
@@ -670,16 +673,14 @@ enum Drag {
 pub(crate) struct FolderNews {
     /// Whether something is to be drawn again.
     pub redraw: bool,
-    /// The scripts that were written.
-    pub scripts: Vec<(PathBuf, String)>,
+    /// The scripts that were written with their texts, and those that are gone without one.
+    pub scripts: Vec<(PathBuf, Option<String>)>,
     pub moved: Vec<moved::Moved>,
     /// Models, pictures, sounds, tile maps and prefabs that were written, came or went, as the game names them.
     pub assets: Vec<String>,
 }
 
 pub(crate) struct EngineWorkspaceView {
-    /// The row at the top while the workspace has a window of its own.
-    own_window: Option<bar::WindowBar>,
     told: bar::Told,
     /// The open files as their tabs stand.
     order: RefCell<Vec<PathBuf>>,
@@ -764,6 +765,10 @@ pub(crate) struct EngineWorkspaceView {
     play: PlayState,
     /// Where the view was last painted.
     view_area: Cell<Rect>,
+    /// How much of its lower edge is taken by what stands there, so that a word over the scene goes above it.
+    foot: Cell<f32>,
+    /// What is over the viewport, for a screen reader.
+    toolbars: RefCell<Vec<AccessNode>>,
     /// Whether `Shift` was held for the click being handled.
     shift: bool,
     /// The same of `Ctrl`, or `Cmd` on a Mac.
@@ -803,7 +808,6 @@ impl EngineWorkspaceView {
     pub(crate) fn new() -> Self {
         let thumbs = Rc::new(ThumbCache::default());
         Self {
-            own_window: None,
             told: bar::Told::default(),
             order: RefCell::default(),
             root: None,
@@ -863,6 +867,8 @@ impl EngineWorkspaceView {
             pending_pick: None,
             play: PlayState::default(),
             view_area: Cell::new(Rect::ZERO),
+            foot: Cell::new(TIME_LINE),
+            toolbars: RefCell::default(),
             shift: false,
             primary: false,
             names: Default::default(),
@@ -891,6 +897,11 @@ impl EngineWorkspaceView {
                 }
             }
             self.open_documents.insert(document.path.clone(), document);
+        }
+        // The files of a project wait behind another one. Without any, only what isn't saved stays.
+        if self.root.is_none() {
+            self.open_documents.retain(|_, document| document.dirty());
+            self.editors.close_saved();
         }
         self.selected = None;
         self.children.tree.get_mut().begin_anew();
@@ -1016,10 +1027,13 @@ impl EngineWorkspaceView {
             match std::fs::read_to_string(&path) {
                 Ok(text) => {
                     self.script_saved(&path, &text);
-                    scripts.push((path, text));
+                    scripts.push((path, Some(text)));
                 }
                 // An empty one declares nothing.
-                Err(_) if changes.gone.contains(&path) => self.script_saved(&path, ""),
+                Err(_) if changes.gone.contains(&path) => {
+                    self.script_saved(&path, "");
+                    scripts.push((path, None));
+                }
                 Err(_) => {}
             }
         }
@@ -1195,6 +1209,27 @@ impl EngineWorkspaceView {
         self.elsewhere = self.live.is_none().then(|| inside.to_string_lossy().replace('\\', "/"));
     }
 
+    /// The names that lead to what is chosen, which stay when the text around it is another one.
+    fn chosen_paths(&self) -> Vec<Vec<String>> {
+        let Some(document) = &self.document else { return Vec::new() };
+        let mut names = pipeline::numbered_paths(document);
+        let also = self.also.0.iter().copied();
+        let ids = self.selected.into_iter().chain(also).filter(|id| *id < names.len());
+        ids.collect::<Vec<_>>().into_iter().map(|id| std::mem::take(&mut names[id])).collect()
+    }
+
+    /// The document on show got another text that nobody typed here. What was `chosen` stays so, if it is still there.
+    fn has_other_text(&mut self, chosen: &[Vec<String>]) {
+        let Some(document) = &self.document else { return };
+        let names = pipeline::numbered_paths(document);
+        let mut found = chosen.iter().filter_map(|name| names.iter().position(|other| other == name));
+        self.selected = found.next();
+        self.also.0 = found.collect();
+        self.popover = None;
+        self.forget_pictures();
+        self.result(Ok(()));
+    }
+
     /// Takes over what other programs, agents and the text editor wrote into the files of the open documents. A
     /// running game hears of it like of any edit. Whether something is to be drawn again.
     pub(crate) fn follow_files(&mut self) -> bool {
@@ -1242,15 +1277,7 @@ impl EngineWorkspaceView {
             let Ok(text) = std::fs::read_to_string(&path) else { continue };
             self.files_seen.1.insert(path.clone(), stamp);
             let shown = self.document.as_ref().is_some_and(|document| document.path == path);
-            let chosen: Vec<Vec<String>> = match &self.document {
-                Some(document) if shown => {
-                    let mut names = pipeline::numbered_paths(document);
-                    let also = self.also.0.iter().copied();
-                    let ids = self.selected.into_iter().chain(also).filter(|id| *id < names.len());
-                    ids.collect::<Vec<_>>().into_iter().map(|id| std::mem::take(&mut names[id])).collect()
-                }
-                _ => Vec::new(),
-            };
+            let chosen = if shown { self.chosen_paths() } else { Vec::new() };
             // What a stopped game leaves behind is the scene as its file has it.
             let kept = self.play_document.as_mut().filter(|document| document.path == path);
             let waits = kept.map(|kept| kept.follow_file(text.clone()).is_err() && kept.dirty());
@@ -1259,14 +1286,7 @@ impl EngineWorkspaceView {
             match document.follow_file(text) {
                 Ok(false) => {}
                 Ok(true) if shown => {
-                    let names = pipeline::numbered_paths(document);
-                    let find = |name: &Vec<String>| names.iter().position(|other| other == name);
-                    let mut found = chosen.iter().filter_map(find);
-                    self.selected = found.next();
-                    self.also.0 = found.collect();
-                    self.popover = None;
-                    self.forget_pictures();
-                    self.result(Ok(()));
+                    self.has_other_text(&chosen);
                     redraw = true;
                 }
                 Ok(true) => redraw = true,
@@ -1297,7 +1317,7 @@ impl EngineWorkspaceView {
             return Vec::new();
         }
         let inspector = &self.inspector;
-        let mut edits = pipeline::live_edits(live, doc, &|script, field| inspector.script_default(script, field));
+        let mut edits = pipeline::live_edits(live, doc, &|script, field, given| inspector.script_default(script, field, given));
         live.clone_from(doc);
         for edit in &mut edits {
             // The game knows its files by their place in the project.
@@ -1616,6 +1636,15 @@ impl EngineWorkspaceView {
             .collect()
     }
 
+    /// Whether there is a step back and one forward from here. `None` while neither a scene nor another file is open. The editor of
+    /// another file says nothing about its steps, so both are offered then.
+    pub(crate) fn steps(&self) -> Option<[bool; 2]> {
+        if self.editors.is_in_front() {
+            return Some([true; 2]);
+        }
+        self.document.as_ref().map(Document::steps)
+    }
+
     pub(crate) fn history(&mut self, redo: bool) {
         if self.editors.history(redo) {
             return;
@@ -1703,7 +1732,7 @@ impl EngineWorkspaceView {
     }
 
     fn layout(&self, bounds: Rect) -> Regions {
-        let above = self.head();
+        let above = horizon_ui::look::height::BAR;
         let head = bounds.y + above;
         let bottom = self.widths[2].min((bounds.height - above - 135.0).max(48.0));
         let available = (bounds.width - 140.0).max(20.0);
@@ -1795,8 +1824,7 @@ impl EngineWorkspaceView {
     fn paint_refused(&self, ctx: &mut Paint<'_>, view: Rect, hits: &mut Vec<Region>) {
         let Some((text, refused)) = self.refused.as_ref().filter(|_| self.running) else { return };
         let wide = ctx.font.measure(text, 13.0).x + 33.0;
-        // Above the line with the time and the counts of the renderer.
-        let rect = Rect::new(view.x + 8.0, view.bottom() - 66.0, wide, 24.0);
+        let rect = Rect::new(view.x + plates::AWAY, view.bottom() - self.foot.get() - 24.0, wide, 24.0);
         let over = self.hover.is_some_and(|point| rect.contains(point));
         icon_button(ctx, rect, Some(("warning", "!")), text, Button::Stop, over);
         let file = refused.path.file_name().unwrap_or_default().to_string_lossy();
@@ -1866,6 +1894,9 @@ impl EngineWorkspaceView {
             Popup::States => self.state_menu(),
             Popup::Overlays => self.overlays().map(|(name, action, _)| (name.to_owned(), Hit::Toolbar(action))).into(),
             Popup::Views => self.view_menu(),
+            Popup::Qualities => self.quality_menu(),
+            Popup::Lights => self.light_menu(),
+            Popup::Cameras => self.camera_menu(),
             Popup::Arrange => self.arrange_menu(),
             Popup::Tags(_, names) => self.tag_menu(names),
             Popup::Kinds => self.kind_menu(),
@@ -2534,6 +2565,7 @@ impl EngineWorkspaceView {
                     canvas.stroke_rect(frame, 0.0, 1.0, ctx.theme.accent);
                 });
             }
+            self.foot.set(TIME_LINE);
             self.paint_plates_2d(ctx, layout.view, hits);
             self.paint_timeline(ctx, layout.view, hits);
         }
@@ -2563,7 +2595,8 @@ impl Widget for EngineWorkspaceView {
     fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
         let tree = AccessNode::new(Role::Group, "Scene Tree", self.children.tree.area()).with_children(self.children.tree.access_nodes());
         let tree = self.children.tree.is_shown().then_some(tree);
-        Some(AccessNode::new(Role::Group, "Engine", bounds).with_children(tree).with_children(self.menu_node()))
+        let toolbars = self.toolbars.borrow();
+        Some(AccessNode::new(Role::Group, "Engine", bounds).with_children(tree).with_children(toolbars.iter().cloned().chain(self.menu_node())))
     }
 
     fn measure(&self, _: &Font, available: Vec2) -> Vec2 {
@@ -2583,18 +2616,14 @@ impl Widget for EngineWorkspaceView {
     fn accepts_scroll(&self) -> bool {
         true
     }
-    fn contains_hit_point(&self, bounds: Rect, _: &Font, point: Vec2) -> bool {
-        self.is_of_the_workspace(bounds, point)
-    }
-
     fn paint(&self, ctx: &mut Paint<'_>) {
         let area = ctx.bounds;
-        let head = if self.own_window.is_some() { self.head() } else { 0.0 };
-        ctx.canvas.fill_rect(Rect::new(area.x, area.y + head, area.width, area.height - head), ctx.theme.window());
+        ctx.canvas.fill_rect(area, ctx.theme.window());
         let layout = self.layout(area);
         // The list of the last frame is filled again, so that a steady frame grows nothing.
         let mut hits = self.hits.take();
         hits.clear();
+        self.toolbars.borrow_mut().clear();
         let selected = self.selected();
         let doc = self.document.as_ref();
         let dragged = self.hover.filter(|_| self.ghost.is_some());
@@ -3875,6 +3904,43 @@ mod script_saved_tests {
     }
 
     #[test]
+    fn a_field_follows_the_one_that_its_default_and_its_range_name() {
+        let script = "component Health { max: int in 1 to 1_000 = 6, current: int in 0 to max = max }\n";
+        let entity = |name: &str, max: u32| format!("entity {name} {{\n    position: (0, 0),\n    Health health {{\n        max: {max},\n    }},\n}}\n");
+        let mut shown = Shown::new(&format!("scene 2d\nentity A {{\n    position: (0, 0),\n    Health health {{\n    }},\n}}\n{}", entity("B", 3)));
+        let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+        view.read_script(Path::new("scripts/Health.hor"), script);
+        view.inspector.invalidate();
+        shown.frame();
+        let current = |shown: &Shown| {
+            let hits = shown.view().hits.borrow();
+            let mut found = hits.iter().filter_map(|region| match &region.hit {
+                Hit::Property(property) if &*property.key == "current" => Some(property.clone()),
+                _ => None,
+            });
+            found.next().unwrap()
+        };
+        let has = |shown: &Shown, id: usize, property: &inspector::Property| shown.view().value_of(id, property, &mut Default::default());
+        let seen = current(&shown);
+        assert_eq!((seen.range, has(&shown, 0, &seen).as_deref()), (Some((0.0, 6.0)), Some("6")));
+
+        let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+        view.document.as_mut().unwrap().write_field(0, Some(0), "max", "12".into()).unwrap();
+        shown.frame();
+        let seen = current(&shown);
+        assert_eq!((seen.range, has(&shown, 0, &seen).as_deref()), (Some((0.0, 12.0)), Some("12")));
+
+        // Of two that are chosen each keeps to its own.
+        shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap().choose(vec![1, 0]);
+        shown.frame();
+        let seen = current(&shown);
+        let others = shown.view().others_have(0, &seen);
+        let others: Vec<_> = others.iter().map(|(id, property, value)| (*id, property.range, &**value)).collect();
+        assert_eq!(others, [(1, Some((0.0, 3.0)), "3")]);
+        assert_ne!(shown.view().differs(0, &seen), 0);
+    }
+
+    #[test]
     fn the_help_of_a_button_does_not_cover_the_list_it_opened() {
         let mut shown = Shown::new("scene 2d\nentity A {\n    position: (0, 0),\n}\n");
         let at = shown.area(|hit| *hit == Hit::AddEntity).center();
@@ -4017,7 +4083,7 @@ mod script_saved_tests {
         let FolderNews { redraw, scripts, assets, .. } = look(&mut view);
         assert!(redraw);
         assert_eq!(assets, ["models/chair.glb"], "a game that runs hears of the model");
-        assert_eq!(scripts, [(root.join("scripts").join("Hop.hor"), hop(4500))]);
+        assert_eq!(scripts, [(root.join("scripts").join("Hop.hor"), Some(hop(4500)))]);
         assert_eq!(shown(&view), ["chair.glb", "project.hor", "Main.scene.hor", "Hop.hor"]);
         assert_eq!(view.dock.selected, Some(3), "the script is still the one that is chosen");
         assert_eq!(view.scripts.len(), 1);
@@ -4025,7 +4091,9 @@ mod script_saved_tests {
 
         std::fs::remove_file(root.join("models/chair.glb")).unwrap();
         std::fs::remove_file(root.join("scripts/Hop.hor")).unwrap();
-        assert!(look(&mut view).redraw);
+        let news = look(&mut view);
+        assert!(news.redraw);
+        assert_eq!(news.scripts, [(root.join("scripts").join("Hop.hor"), None)], "and of a script that is gone");
         assert_eq!(shown(&view), ["project.hor", "Main.scene.hor"]);
         assert!(view.scripts.is_empty() && view.behaviours.is_empty());
         std::fs::remove_dir_all(&root).unwrap();

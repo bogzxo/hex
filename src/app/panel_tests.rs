@@ -67,7 +67,8 @@ fn the_panels_at_the_bottom_end_at_the_status_bar() {
             .expect("the terminal");
         let rows = app(&mut window).terminal_with(|terminal| terminal.active_pane().expect("a pane").source().rows());
         assert_eq!(Some(last + 1), rows, "what is typed is in the last row");
-        let top = place.y + crate::terminal::TAB_BAR_HEIGHT;
+        let row = app(&mut window).terminal_with(|terminal| terminal.strip_height()).expect("the terminal");
+        let top = place.y + row;
         assert!(top + height <= edge + 0.5, "the last row ends at {}, the edge is at {edge}, scale {scale}", top + height);
         drop(window);
         let _ = std::fs::remove_dir_all(folder);

@@ -1,5 +1,4 @@
-//! The menus of the layout designer and of a notebook, which are on the bar while one is on screen, and those of the terminal
-//! workspace, which are there in place of all others.
+//! The menus of the layout designer and of a notebook, which are on the bar while one is on screen.
 
 use super::row::{Row, line, run};
 
@@ -54,44 +53,4 @@ pub(super) fn notebook() -> Vec<Row> {
         run("Restart Kernel", "notebook.restart_kernel"),
         run("Interrupt Kernel", "notebook.interrupt_kernel"),
     ]
-}
-
-/// Terminal, View and Help of the terminal workspace.
-pub(super) fn terminal_workspace() -> Vec<(&'static str, Vec<Row>)> {
-    let terminal = vec![
-        run("New Tab", "dusk.new_tab"),
-        run("New Tab With...", "dusk.new_tab_with"),
-        line(),
-        run("Split Right", "dusk.split_right"),
-        run("Split Down", "dusk.split_down"),
-        run("Close Pane", "dusk.close_pane"),
-        line(),
-        run("Rename Tab...", "dusk.rename_tab"),
-        run("Close Tab", "dusk.close_tab"),
-        run("Close Whole Tab", "dusk.close_whole_tab"),
-        line(),
-        run("Settings File", "dusk.open_settings"),
-        run("Keys File", "dusk.open_keys"),
-        line(),
-        run("Exit", "dusk.quit"),
-    ];
-    let view = vec![
-        run("Command Palette...", "dusk.palette"),
-        line(),
-        run("Next Theme", "dusk.theme_next"),
-        run("Zoom In", "dusk.zoom_in"),
-        run("Zoom Out", "dusk.zoom_out"),
-        run("Reset Zoom", "dusk.zoom_reset"),
-        line(),
-        run("Focus Pane Left", "dusk.focus_left"),
-        run("Focus Pane Right", "dusk.focus_right"),
-        run("Focus Pane Up", "dusk.focus_up"),
-        run("Focus Pane Down", "dusk.focus_down"),
-        line(),
-        run("Output Page", "dusk.page").keys("F6"),
-        run("Drop-Down Terminal", "dusk.toggle_quake"),
-        run("Back to Code", "dusk.leave").keys("Ctrl+Alt+Shift+D"),
-    ];
-    let help = vec![run("Keyboard Shortcuts", "dusk.keys"), run("About the Terminal", "dusk.about")];
-    vec![("Terminal", terminal), ("View", view), ("Help", help)]
 }

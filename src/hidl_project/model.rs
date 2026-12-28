@@ -300,7 +300,7 @@ func main(args: list<text>): int {{
 "#
             );
             game2d::put(&root, "tests/greeting.hor", format!(
-                "namespace {ns}.Tests;\n\nusing {ns};\n\nfunc test_greeting(): bool => greeting(\"Ada\") == \"Hello, Ada!\";\n"
+                "namespace {ns}.Tests;\n\nusing {ns};\n\ntest \"a greeting has the name in it\" {{ assert greeting(\"Ada\") == \"Hello, Ada!\"; }}\n"
             ))?;
             fs::write(root.join("src/main.hor"), cli_src)
                 .map_err(|e| format!("Failed to write src/main.hor: {e}"))?;
@@ -315,7 +315,7 @@ func add(a: int, b: int): int => a + b;\n"
                 .map_err(|e| format!("Failed to write src/lib.hor: {e}"))?;
             fs::write(
                 root.join("tests/smoke.hor"),
-                format!("namespace {ns}.Tests;\n\nusing {ns};\n\nfunc test_add(): bool => add(2, 3) == 5;\n"),
+                format!("namespace {ns}.Tests;\n\nusing {ns};\n\ntest \"two and three are five\" {{ assert add(2, 3) == 5; }}\n"),
             )
             .ok();
         }

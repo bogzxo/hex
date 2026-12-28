@@ -10,6 +10,7 @@
 //! ```text
 //! open src/main.rs:12:4    open a file, with the caret at a line and a column counted from 1
 //! type let a = 1;          type a text, one character in a frame
+//! command git.show         run a command of Hex by its name, as the palette does
 //! key cmd+shift+p          press keys, several with spaces between them; `cmd` is Control outside of macOS
 //! move 300 200 [400]       put the pointer somewhere, or let it glide there in so many milliseconds
 //! click 300 200 [2]        press the left button there, twice if said so; `rightclick` the right one
@@ -23,6 +24,8 @@
 //! rest [60]                every frame is drawn until Hex has had nothing under way for a second: no search, no scene that loads, no
 //!                          server or game that starts, no list to choose from. After so many seconds it goes on without that.
 //!                          It prints how long each of them took
+//! run git status           type a command into the terminal in front once its shell waits for one, and draw until it has ended;
+//!                          `prompt` only waits for the shell. Both go on after a minute without that and say so
 //! shot out/picture.png     what is to be seen; with four numbers behind it only that part, x y width height
 //! film out/frames 2        from here on write every second frame into a folder, with the pointer's place in pointer.txt.
 //!                          Each frame then is 1/60 s of Hex, however long it takes. Without a folder it ends
@@ -35,11 +38,35 @@
 //! size 1920 1080 1.5       the window comes to a display with another scale, and has this size there
 //! ```
 //!
+//! With `--agents` it also leads chats, each with the program and the sign-in of whoever runs it:
+//!
+//! ```text
+//! trust                    the folder is trusted, as if the button in the question was pressed
+//! agent codex ask model=x effort=high   begin a chat with `claude_code`, `codex`, `antigravity` or `local`. `ask`, `edit`, `plan` or `auto` says
+//!                          what it may do without asking, and what stands behind it can be left out. With `auto` a second model of the
+//!                          maker looks at its commands, which claude_code and codex have. `agent 1` puts the first chat back in front
+//! allow tools files looks plan choice commands=cargo,npm   from here on questions are answered by this rule, with no to whatever it doesn't name.
+//!                          `looks` are commands that only read in the project. `commands=inside` are all commands that stay in the project
+//!                          by their words, which is meant for copies. With `keeps` a yes holds for the rest of the chat where a button for
+//!                          that is there. `allow nothing` always says no, and `allow` alone leaves them open
+//! without_tools            programs that are started from here on get no tools of Hex
+//! tell Do it               say something to the agent in front, also while it works. `tell @task.txt` says what is in a file
+//! until done 900           wait until no agent is at work. After so many seconds they are stopped. Also `until asks 60`, `until words 60` and
+//!                          `until steps 5 60`, which only go on after that time
+//! stop                     stop the agent in front
+//! undo                     take back what its last turn has changed
+//! reject_all               take back all that is in its list of changes
+//! fault program            end its program in the middle of what it does. `fault hex` ends Hex itself, without closing anything
+//! report out.json          write what the chat in front has done: times, tokens, cost, each step, the questions with their answers and how
+//!                          long the frames took since the last `tell`
+//! ```
+//!
 //! Set `HEX_RUST_DATA_DIR` to a folder of its own. Without it nothing starts, so that nobody's settings change.
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use hex_ide::by_hand::Rule;
 use hex_ide::{AppAction, CodeWindow, HexApp, LaunchOptions};
 use horizon::graphics::{GraphicsDevice, RenderTarget};
 use horizon::pipeline2d::{FrameInput2D, Pipeline2D};
@@ -67,6 +94,21 @@ struct Live {
     lists: [std::fs::File; 2],
     last: Option<Instant>,
     saving: Vec<std::thread::JoinHandle<()>>,
+}
+
+/// The chats of this run.
+#[derive(Default)]
+struct Chats {
+    front: Option<u64>,
+    /// How questions are answered. Without it they stay open.
+    rule: Option<Rule>,
+    /// Each question with its answer.
+    asked: Vec<serde_json::Value>,
+    /// What the frames since the last `tell` took, in milliseconds.
+    frames: Vec<f32>,
+    told: Option<Instant>,
+    /// The time was over before the work was.
+    limit: bool,
 }
 
 struct Window {
@@ -100,6 +142,7 @@ struct Hex {
     film: Option<Film>,
     /// When the last tick was.
     ticked: Option<Instant>,
+    chats: Chats,
 }
 
 impl Window {
@@ -180,6 +223,7 @@ impl Hex {
             times: None,
             film: None,
             ticked: None,
+            chats: Chats::default(),
         }
     }
 
@@ -262,6 +306,10 @@ impl Hex {
             window.engine.tick(passed.as_secs_f32());
         }
         self.longest = self.longest.max(began.elapsed());
+        if self.chats.told.is_some() {
+            self.chats.frames.push(began.elapsed().as_secs_f32() * 1000.0);
+        }
+        self.answer_agents();
         if let Some((_, scene)) = self.code().take_wanted() {
             let (size, scale) = self.engine_size;
             let window = Window::new(self.gpu.as_ref(), scene, size, scale);
@@ -316,6 +364,19 @@ impl Hex {
                 }
             }
         }
+    }
+
+    /// Draws until the shell in front waits for a command and has run more than so many.
+    fn prompt(&mut self, more_than: Option<usize>) -> usize {
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(60) {
+            if let Some(ran) = self.code().app().terminal_waits().filter(|&ran| more_than.is_none_or(|before| ran > before)) {
+                return ran;
+            }
+            self.draw();
+        }
+        println!("  the terminal still wasn't done after a minute");
+        0
     }
 
     fn draw(&mut self) {
@@ -408,6 +469,105 @@ impl Hex {
         }
     }
 
+    /// Answers what agents ask by the rule, one question in a frame.
+    fn answer_agents(&mut self) {
+        let Some(rule) = self.chats.rule.clone() else { return };
+        let questions = self.code().app().chat_questions();
+        let Some((asks, answer)) = questions.iter().find_map(|asks| Some((asks, rule.answer(asks)?))) else { return };
+        self.code().app().chat_answers(asks.number, answer);
+        let told = self.chats.told.map(|told| told.elapsed().as_millis() as u64);
+        self.chats.asked.push(serde_json::json!({
+            "at_ms": told, "chat": asks.chat, "about": format!("{:?}", asks.kind), "asks": asks.says, "code": asks.code, "answer": asks.answers.get(answer),
+        }));
+    }
+
+    fn agent(&mut self, words: &[&str]) {
+        if let Some(number) = words.first().and_then(|word| word.parse::<usize>().ok()) {
+            let chats = self.code().app().chats();
+            let chat = *chats.get(number.wrapping_sub(1)).unwrap_or_else(|| panic!("there is no chat {number}"));
+            self.code().app().chat_in_front(chat);
+            self.chats.front = Some(chat);
+            return;
+        }
+        let began = Instant::now();
+        while !self.code().app().chat_programs_are_known() {
+            assert!(began.elapsed() < Duration::from_secs(60), "nobody says which programs are there");
+            self.frame();
+        }
+        let given = |key: &str| words.iter().find_map(|word| word.strip_prefix(key)).unwrap_or_default();
+        let mode = words.get(1).filter(|word| !word.contains('=')).copied().unwrap_or("ask");
+        let begun = self.code().app().chat_begins(words.first().expect("a program"), given("model="), given("effort="), mode);
+        self.chats.front = Some(begun.unwrap_or_else(|why| panic!("{why}")));
+        self.frame();
+    }
+
+    fn until(&mut self, words: &[&str]) {
+        let what = *words.first().expect("what to wait for");
+        let is_steps = what == "steps";
+        let number = |at: usize| words.get(at).and_then(|word| word.parse::<u64>().ok());
+        let (steps, limit) = (number(1).filter(|_| is_steps).unwrap_or(1) as usize, number(if is_steps { 2 } else { 1 }));
+        let limit = Duration::from_secs(limit.unwrap_or(900));
+        let front = self.chats.front;
+        let there = |app: &mut HexApp| {
+            let [said, done] = front.map_or([0; 2], |chat| app.chat_counts(chat));
+            match what {
+                "done" => !app.chats().into_iter().any(|chat| app.chat_runs(chat)),
+                "asks" => !app.chat_questions().is_empty(),
+                "words" => said > 0,
+                "steps" => done >= steps,
+                _ => panic!("no {what} to wait for"),
+            }
+        };
+        let began = Instant::now();
+        while !there(&mut self.code().app()) {
+            if began.elapsed() > limit {
+                println!("  {what} wasn't there after {} s", limit.as_secs());
+                if what == "done" {
+                    self.stop_all();
+                }
+                return;
+            }
+            self.frame();
+        }
+    }
+
+    /// The chats with an agent at work.
+    fn at_work(&mut self) -> Vec<u64> {
+        let app = self.code().app();
+        app.chats().into_iter().filter(|chat| app.chat_runs(*chat)).collect()
+    }
+
+    /// Stops every agent, and gives them some time to end.
+    fn stop_all(&mut self) {
+        self.chats.limit = true;
+        for chat in self.at_work() {
+            self.code().app().chat_in_front(chat);
+            self.code().app().chat_stops();
+            self.frame();
+        }
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(20) && !self.at_work().is_empty() {
+            self.frame();
+        }
+        if let Some(front) = self.chats.front {
+            self.code().app().chat_in_front(front);
+        }
+    }
+
+    fn report(&mut self, path: &Path) {
+        let Some(front) = self.chats.front else { panic!("no chat to report") };
+        let mut report = self.code().app().chat_report(front);
+        let mut frames = self.chats.frames.clone();
+        frames.sort_by(f32::total_cmp);
+        let at = |share: f32| frames.get((frames.len() as f32 * share) as usize).or(frames.last()).copied().unwrap_or(0.0);
+        report["frames"] = serde_json::json!({
+            "count": frames.len(), "median_ms": at(0.5), "within_99_percent_ms": at(0.99), "longest_ms": at(1.0), "over_33_ms": frames.iter().filter(|ms| **ms > 33.0).count(),
+        });
+        report["asked"] = self.chats.asked.clone().into();
+        report["limit_reached"] = self.chats.limit.into();
+        std::fs::write(path, serde_json::to_string_pretty(&report).expect("it can be written")).expect("the report is written");
+    }
+
     fn step(&mut self, line: &str, folder: &Path) {
         let (step, rest) = line.split_once(' ').unwrap_or((line, ""));
         let rest = rest.trim_start();
@@ -434,6 +594,10 @@ impl Hex {
             }
             // With its spaces, also those at its ends.
             "type" => self.typed(line.split_once(' ').map_or("", |(_, text)| text)),
+            "command" => {
+                self.code().app().enqueue(AppAction::RunCommand(words[0].to_owned()));
+                self.frame();
+            }
             "key" => words.iter().for_each(|keys| self.press(keys)),
             "move" => self.glide(at(0), words.get(2).map_or(0.0, |_| number(2))),
             "click" => self.click(at(0), left, words.get(2).map_or(1, |_| number(2) as usize)),
@@ -493,6 +657,13 @@ impl Hex {
                 }
             }
             "rest" => self.rest(Duration::from_secs(words.first().map_or(60, |_| number(0) as u64))),
+            "prompt" => _ = self.prompt(None),
+            "run" => {
+                let before = self.prompt(None);
+                self.typed(rest);
+                self.press("enter");
+                self.prompt(Some(before));
+            }
             "film" => {
                 let saving = self.film.take().and_then(|film| film.live).map_or(vec![], |live| live.saving);
                 saving.into_iter().for_each(|frame| frame.join().expect("the picture is written"));
@@ -520,6 +691,28 @@ impl Hex {
                 let part = (words.len() == 5).then(|| [number(1), number(2), number(3), number(4)]);
                 self.shot(Path::new(words[0]), part);
             }
+            "trust" => self.code().app().chat_trusts_folder(),
+            "agent" => self.agent(&words),
+            "allow" => self.chats.rule = (!words.is_empty()).then(|| Rule::read(rest, folder).unwrap_or_else(|why| panic!("{why}"))),
+            "without_tools" => self.code().app().chats_go_without_tools(),
+            "tell" => {
+                let text = rest.strip_prefix('@').map_or_else(|| rest.to_owned(), |file| std::fs::read_to_string(file.trim()).expect("a file with the text"));
+                self.chats.frames.clear();
+                self.chats.told = Some(Instant::now());
+                self.code().app().chat_hears(&text);
+                self.frame();
+            }
+            "until" => self.until(&words),
+            "stop" => self.code().app().chat_stops(),
+            "undo" => println!("  {}", self.code().app().chat_undoes()),
+            "reject_all" => println!("  {}", self.code().app().chat_rejects_all()),
+            "fault" if rest.trim() == "program" => println!("  the program of the agent {}", if self.code().app().chat_program_breaks() { "was ended" } else { "doesn't run" }),
+            "fault" if rest.trim() == "hex" => {
+                println!("  Hex ends without a word");
+                let _ = std::io::stdout().flush();
+                std::process::exit(9);
+            }
+            "report" => self.report(Path::new(rest.trim())),
             "in" => self.go_to(usize::from(rest == "engine")),
             "size" => {
                 let size = [number(0) as u32, number(1) as u32];

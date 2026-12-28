@@ -22,10 +22,14 @@ mod view;
 
 pub use bar::{MainMenu, Titles, palette_commands, titles_of};
 pub use comparison::{ComparisonMenu, ComparisonOptions, MergeOptions, of_comparison, of_comparison_options, of_merge_options};
-pub use context::{TabMenuAction, TabMenuFacts, TerminalMenu, of_editor, of_tab, of_terminal};
+pub use context::{TabMenuAction, TabMenuFacts, of_editor, of_tab, of_terminal};
 pub use row::KeysOf;
-pub use state::{AgentState, EditorShows, FileState, GitState, MenuState, RunState, TestState, Workspace, Workspaces};
+pub use state::{AgentState, EditorShows, FileState, GitState, MenuState, RunState, SceneState, TerminalState, TestState, Workspace, Workspaces};
 
 const NO_FILE: &str = "no file is open";
+/// In place of it where a scene or a terminal is on screen, since the text it is about may well be open behind it.
+const IN_CODE: &str = "in Code only";
 const NO_FOLDER: &str = "no folder is open";
 const NO_REPOSITORY: &str = "no repository";
+const NO_TERMINAL: &str = "no terminal is open";
+const NO_SELECTION: &str = "nothing is selected";

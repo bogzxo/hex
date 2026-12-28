@@ -136,7 +136,7 @@ fn project(suites: &[(&str, &[(&str, TestOutcome)])]) -> ProjectView {
 
 #[test]
 fn what_failed_stands_first_with_what_it_said() {
-    let one = project(&[(DOORS, &[("test_open", Passed), ("test_shut", Failed), ("test_lock", Skipped), ("test_key", NotRun)])]);
+    let one = project(&[(DOORS, &[("open", Passed), ("shut", Failed), ("lock", Skipped), ("key", NotRun)])]);
     let mut shown = Shown::new(vec![one.clone()], true);
     shown.told(vec![one], false);
     let all = ["Failed | 1", "*shut | 400 ms", "Passed | 1 in 400 ms", "open | 400 ms", "Skipped | 1", "lock | 400 ms", "Not Run | 1", "key"];
@@ -147,20 +147,20 @@ fn what_failed_stands_first_with_what_it_said() {
 }
 
 #[test]
-fn a_test_in_a_scene_says_how_far_the_game_came_and_has_no_debugger() {
-    let mut one = project(&[(DOORS, &[("test_shut", Failed)])]);
+fn a_test_in_a_scene_says_how_far_the_game_came() {
+    let mut one = project(&[(DOORS, &[("shut", Failed)])]);
     let test = &mut one.suites[0].tests[0];
     (test.scene, test.ticks) = (Some("scenes.Level".to_owned()), Some(384));
     let mut shown = Shown::new(vec![one.clone()], true);
     shown.told(vec![one], false);
     let (texts, buttons) = shown.said();
     assert_eq!(texts[1], "Doors.hor, line 19, after 384 ticks in scenes.Level");
-    assert_eq!(buttons, ["Run Again"]);
+    assert_eq!(buttons, ["Debug", "Run Again"]);
 }
 
 #[test]
 fn a_test_goes_to_the_part_of_its_result_and_stays_chosen() {
-    let with = |shut| vec![project(&[(DOORS, &[("test_open", Passed), ("test_shut", shut)])])];
+    let with = |shut| vec![project(&[(DOORS, &[("open", Passed), ("shut", shut)])])];
     let mut shown = Shown::new(with(Failed), true);
     shown.told(with(Failed), false);
     assert_eq!(shown.reads()[1], "*shut | 400 ms");
@@ -170,7 +170,7 @@ fn a_test_goes_to_the_part_of_its_result_and_stays_chosen() {
 
 #[test]
 fn files_have_a_row_only_where_there_are_several() {
-    let two = project(&[(DOORS, &[("test_open", Passed), ("test_shut", Failed)]), ("scripts/ui/Bar.hor", &[("test_full", Passed)])]);
+    let two = project(&[(DOORS, &[("open", Passed), ("shut", Failed)]), ("scripts/ui/Bar.hor", &[("full", Passed)])]);
     let mut shown = Shown::new(vec![two], false);
     let expected = [
         "Failed | 1",
@@ -194,9 +194,9 @@ fn files_have_a_row_only_where_there_are_several() {
 
 #[test]
 fn the_filter_finds_a_test_in_what_is_folded() {
-    let names: Vec<(String, TestOutcome)> = (0..20).map(|at| (format!("test_{at}_of_many"), Passed)).collect();
+    let names: Vec<(String, TestOutcome)> = (0..20).map(|at| (format!("{at}_of_many"), Passed)).collect();
     let tests: Vec<(&str, TestOutcome)> = names.iter().map(|(name, outcome)| (name.as_str(), *outcome)).collect();
-    let mut shown = Shown::new(vec![project(&[(DOORS, &tests), ("Bar.hor", &[("test_full", Passed)])])], false);
+    let mut shown = Shown::new(vec![project(&[(DOORS, &tests), ("Bar.hor", &[("full", Passed)])])], false);
     let area = shown.area;
     assert!(shown.panel().place_of(area, Spot::Field(FILTER)).is_some(), "so many need a field");
     shown.panel().collapse_all();
@@ -215,12 +215,12 @@ fn the_filter_finds_a_test_in_what_is_folded() {
     shown.key(Key::Down);
     shown.key(Key::Enter);
     let asked = shown.panel().drain_actions();
-    assert!(matches!(&asked[..], [TestPanelAction::Run { what, .. }] if what == "test_17_of_many"), "{asked:?}");
+    assert!(matches!(&asked[..], [TestPanelAction::Run { what, .. }] if what == "17_of_many"), "{asked:?}");
 }
 
 #[test]
 fn what_is_pressed_is_done() {
-    let one = project(&[(DOORS, &[("test_open", Passed), ("test_shut", Failed)])]);
+    let one = project(&[(DOORS, &[("open", Passed), ("shut", Failed)])]);
     let mut shown = Shown::new(vec![one.clone()], true);
     assert_eq!(shown.head(), ["Stop"]);
     assert_eq!(shown.press(0), [TestPanelAction::Cancel]);
@@ -233,10 +233,11 @@ fn what_is_pressed_is_done() {
     let place = shown.list_place();
     let button = |shown: &mut Shown, id: &str| shown.panel().list(LIST).expect("the list").button_place(place, id).expect("a button").center();
     let debug = button(&mut shown, DEBUG);
-    let watch = TestPanelAction::WatchItFail { path: DOORS.into(), function: "test_shut".to_owned() };
-    assert_eq!(shown.click(debug), [watch]);
+    let (project, names, what) = ("game".to_owned(), Some(vec![format!("{DOORS}::shut")]), "shut".to_owned());
+    let to_debug = TestPanelAction::Debug { project: project.clone(), names: names.clone(), what: what.clone() };
+    assert_eq!(shown.click(debug), [to_debug]);
     let again = button(&mut shown, AGAIN);
-    let run = TestPanelAction::Run { project: "game".to_owned(), names: Some(vec![format!("{DOORS}::test_shut")]), what: "test_shut".to_owned() };
+    let run = TestPanelAction::Run { project, names, what };
     assert_eq!(shown.click(again), [run.clone()]);
     let lead = shown.panel().list(LIST).expect("the list").text_place(place, 1).expect("the place");
     assert_eq!(shown.click(Vec2::new(lead.x + 4.0, lead.center().y)), [TestPanelAction::Open { path: DOORS.into(), line: 19 }]);
@@ -250,7 +251,7 @@ fn what_is_pressed_is_done() {
 
 #[test]
 fn everything_about_a_failure_is_done_with_the_keys() {
-    let one = project(&[(DOORS, &[("test_shut", Failed)])]);
+    let one = project(&[(DOORS, &[("shut", Failed)])]);
     let mut shown = Shown::new(vec![one.clone()], true);
     shown.told(vec![one], false);
     shown.key(Key::Right);
@@ -258,13 +259,13 @@ fn everything_about_a_failure_is_done_with_the_keys() {
     assert_eq!(shown.panel().drain_actions(), [TestPanelAction::Open { path: DOORS.into(), line: 19 }]);
     shown.key(Key::Right);
     shown.key(Key::Enter);
-    let watch = TestPanelAction::WatchItFail { path: DOORS.into(), function: "test_shut".to_owned() };
-    assert_eq!(shown.panel().drain_actions(), [watch]);
+    let debug = TestPanelAction::Debug { project: "game".to_owned(), names: Some(vec![format!("{DOORS}::shut")]), what: "shut".to_owned() };
+    assert_eq!(shown.panel().drain_actions(), [debug]);
 }
 
 #[test]
 fn what_somebody_reads_stays_when_tests_come_in_above() {
-    let names: Vec<String> = (0..60).map(|at| format!("test_{at}")).collect();
+    let names: Vec<String> = (0..60).map(|at| format!("{at}")).collect();
     let with = |failed: usize| {
         let tests: Vec<_> = names.iter().enumerate().map(|(at, name)| (name.as_str(), if at < failed { Failed } else { Passed })).collect();
         vec![project(&[(DOORS, &tests)])]
@@ -287,7 +288,8 @@ fn what_somebody_reads_stays_when_tests_come_in_above() {
 fn an_empty_list_names_every_language_that_tests_are_found_of() {
     let mut shown = Shown::new(Vec::new(), false);
     let said = shown.panel().says(NONE).to_owned();
-    assert_eq!(said, "No tests were found. Hex looks for test_* in HIDL and Python, #[test] in Rust and [Fact] in .NET.");
+    assert!(said.starts_with("No tests were found. Hex looks for test \"...\" in HIDL, test_* in Python, #[test] in Rust,"), "{said}");
+    assert!(said.ends_with(" and unittest in D."), "{said}");
     for kind in TestKind::all() {
         assert!(said.contains(kind.label()) && said.contains(kind.mark()), "{kind:?}");
     }
@@ -296,12 +298,12 @@ fn an_empty_list_names_every_language_that_tests_are_found_of() {
 
 #[test]
 fn nothing_lies_over_anything_else() {
-    let many: Vec<(&str, TestOutcome)> = vec![("test_a_name_that_is_much_longer_than_any_panel_is_wide", Failed); 14];
+    let many: Vec<(&str, TestOutcome)> = vec![("a_name_that_is_much_longer_than_any_panel_is_wide", Failed); 14];
     for (projects, running) in [
         (Vec::new(), false),
         (vec![project(&[(DOORS, &many)])], false),
         (vec![project(&[(DOORS, &many)])], true),
-        (vec![project(&[(DOORS, &[("test_key", NotRun)])])], false),
+        (vec![project(&[(DOORS, &[("key", NotRun)])])], false),
     ] {
         for wide in [220.0, 372.0, 700.0] {
             let mut shown = Shown::new(projects.clone(), true);

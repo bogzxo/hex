@@ -21,7 +21,7 @@ use horizon_tooling::FileChange;
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::editor::ExternalChangeKind;
 use crate::search::{OpenText, SearchPanel, normalize_path_key};
-use crate::terminal::Terminal;
+use horizon_ui::terminal_tabs::TerminalTabs;
 use crate::workspace::{
     ExplorerFolderRequest, ExplorerPanel, QUICKLOOK_HEIGHT, QUICKLOOK_WIDTH, QuickLookView,
     WORKSPACE_EXTENSION, WorkspaceEvent,
@@ -1390,7 +1390,7 @@ fn strip_path_prefix(path: &Path, root: &Path) -> Option<PathBuf> {
 /// Starts a tab in `cwd` with the usual shell. A first terminal action discovers the machine's
 /// shells (no shell starts until one is asked for, as `terminal_show` does).
 #[cfg(not(target_arch = "wasm32"))]
-fn open_terminal_tab_in(term: &mut Terminal, cwd: &str) -> Result<(), String> {
+fn open_terminal_tab_in(term: &mut TerminalTabs, cwd: &str) -> Result<(), String> {
     if term.wants_profiles() {
         term.discover_machine_profiles(true);
     }
@@ -1403,7 +1403,7 @@ fn open_terminal_tab_in(term: &mut Terminal, cwd: &str) -> Result<(), String> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn open_terminal_tab_in(_term: &mut Terminal, _cwd: &str) -> Result<(), String> {
+fn open_terminal_tab_in(_term: &mut TerminalTabs, _cwd: &str) -> Result<(), String> {
     Err("A native shell is not available in the browser".to_owned())
 }
 

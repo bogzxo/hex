@@ -22,8 +22,9 @@ use horizon_ui::Paint;
 
 use horizon_ui::dialogs::wrap_lines as wrap;
 use horizon_ui::look::parts::fit;
-use super::viewport3d::Chip;
-use super::{Button, Hit, Region, label, pill, tool_button};
+use horizon_ui::look::space;
+use super::viewport3d::{Chip, paint_panel};
+use super::{Button, Hit, Region, label, pill, plates, tool_button};
 
 /// Bones that a message names. The rest are counted.
 const NAMED: usize = 4;
@@ -697,18 +698,16 @@ pub(super) fn paint(ctx: &mut Paint<'_>, area: Rect, trial: &Trial, hits: &mut V
     let more = if trial.owned().is_some() { ROW } else { 0.0 } + if trial.answers.is_empty() { 0.0 } else { ROW };
     let height = PANEL.y + lines.len() as f32 * LINE + more;
     // As many bones as there is room for, with a row to go on to the others.
-    let room = ((area.height - 76.0 - height - ROW) / OFFER).max(1.0) as usize;
+    let room = ((area.height - space::INNER - height - ROW) / OFFER).max(1.0) as usize;
     let count = trial.ask.as_ref().map_or(0, |ask| ask.offers.len());
     let seen = room.min(OFFERS);
     let bones = seen.min(count) as f32 * OFFER + if count > seen { ROW } else { 0.0 };
-    let panel = Rect::new(area.x + 8.0, area.y + 68.0, PANEL.x, height + bones);
+    let panel = Rect::new(area.x + plates::AWAY, area.y, PANEL.x, height + bones);
     if panel.right() > area.right() || panel.bottom() > area.bottom() {
         return;
     }
-    ctx.canvas.rounded_rect(panel, 6.0, ctx.theme.popup());
-    ctx.canvas.stroke_rect(panel, 6.0, 1.0, ctx.theme.line());
+    paint_panel(ctx, panel, hits);
     let hit = |press| Hit::View3D(Chip::Clip(press));
-    hits.push(Region::new(panel, Hit::View3D(Chip::Panel), ""));
     let (left, width) = (panel.x + 12.0, panel.width - 24.0);
     let title = fit(ctx.font, &format!("A clip for {}", trial.entity), 13.0, width);
     label(ctx.canvas, ctx.font, &title, left, panel.y + 10.0, ctx.theme.text);

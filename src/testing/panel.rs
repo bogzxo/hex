@@ -107,11 +107,6 @@ pub enum TestPanelAction {
     RunFailed,
     Refresh,
     Cancel,
-    /// Debug this failed HIDL test with its history recorded, to stop at the failure.
-    WatchItFail {
-        path: PathBuf,
-        function: String,
-    },
     /// Run these tests (`None` for the whole project).
     Run {
         project: String,
@@ -281,19 +276,10 @@ impl TestExplorer {
         Some(if debug { TestPanelAction::Debug { project, names, what } } else { TestPanelAction::Run { project, names, what } })
     }
 
-    /// The debugger for a row with a test. One of HIDL that failed is stopped at the failure, one in a scene can't be debugged.
+    /// The debugger for a row with a test.
     fn debug_of(&self, row: usize) -> Option<TestPanelAction> {
-        let (Target::Test(p, s, t) | Target::Case(p, s, t, _)) = self.row(row)?.target else {
-            return None;
-        };
-        let (kind, test) = (self.projects.get(p)?.kind, self.test(p, s, t)?);
-        if kind == TestKind::Hidl && test.scene.is_some() {
-            return None;
-        }
-        if kind == TestKind::Hidl && test.outcome == TestOutcome::Failed {
-            return Some(TestPanelAction::WatchItFail { path: test.file.clone()?, function: test.name.clone() });
-        }
-        self.run_of(row, true)
+        let is_test = matches!(self.row(row)?.target, Target::Test(..) | Target::Case(..));
+        is_test.then(|| self.run_of(row, true)).flatten()
     }
 
     // --- The list ---
@@ -366,9 +352,9 @@ impl TestExplorer {
         }
         let why_not = if self.status.running { "The tests are running" } else { "" };
         let mut tools = Vec::new();
-        if let Some(action) = self.debug_of(row) {
-            let is_watched = matches!(action, TestPanelAction::WatchItFail { .. });
-            let tip = if is_watched { "Runs it to the line where it fails, from there you can step back" } else { "Runs it in the debugger" };
+        if self.debug_of(row).is_some() {
+            let goes_back = self.projects.get(p)?.kind == TestKind::Hidl && test.outcome == TestOutcome::Failed;
+            let tip = if goes_back { "Runs it to the line where it fails, from there you can step back" } else { "Runs it in the debugger" };
             tools.push(Tool::new(DEBUG, "Debug").with_tip(tip));
         }
         tools.push(Tool::new(AGAIN, "Run Again"));
@@ -645,17 +631,9 @@ impl ViewModel for TestExplorer {
     }
 }
 
-/// What a test looks like in each language that Hex finds tests of, those that look the same said together, such as "test_* in HIDL
-/// and Python, #[test] in Rust and [Fact] in .NET".
+/// What a test looks like in each language that Hex finds tests of, such as "test_* in Python and #[test] in Rust".
 fn what_is_found() -> String {
-    let mut found: Vec<(&str, Vec<&str>)> = Vec::new();
-    for kind in TestKind::all() {
-        match found.iter_mut().find(|(mark, _)| *mark == kind.mark()) {
-            Some((_, languages)) => languages.push(kind.label()),
-            None => found.push((kind.mark(), vec![kind.label()])),
-        }
-    }
-    let said: Vec<String> = found.iter().map(|(mark, languages)| format!("{mark} in {}", listed(languages))).collect();
+    let said: Vec<String> = TestKind::all().map(|kind| format!("{} in {}", kind.mark(), kind.label())).collect();
     listed(&said)
 }
 
