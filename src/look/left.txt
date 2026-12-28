@@ -35,7 +35,6 @@
 0 0 2 designer/view/arranging.rs
 9 4 24 designer/view/editors.rs
 3 1 8 designer/view/handles.rs
-1 1 15 dock/host.rs
 0 9 0 dock/layout.rs
 1 1 8 editor/diff/meaning.rs
 0 0 16 editor/diff/view.rs

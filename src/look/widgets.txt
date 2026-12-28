@@ -6,7 +6,6 @@ DataTip, a value of the debugger beside its word
 DebugPanel, stack, variables and breakpoints
 DesignerView, the designer for layouts
 DevicesWindow, the devices a game is sent to
-DockWorkbenchHost, the editors in the middle of the docking of Horizon UI
 EngineWorkspaceView, the workspace for scenes
 ExplorerPanel, the files of a project with Git, drag and new files
 ExtensionContributedView, what an extension draws

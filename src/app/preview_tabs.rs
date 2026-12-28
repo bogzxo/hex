@@ -110,7 +110,7 @@ mod tests {
     fn in_italics(window: &mut Window) -> Option<String> {
         let host = app(window).workbench_host.expect("the row of tabs");
         let row = app(window).ui.get_mut::<DockWorkbenchHost>(host).expect("the row of tabs");
-        let tabs = row.center_tabs_mut().expect("the row").strip.tabs();
+        let tabs = row.tabs_of_mut(0).expect("the row").strip.tabs();
         let mut slanted = tabs.iter().filter(|tab| tab.slanted).map(|tab| tab.label.clone());
         let found = slanted.next();
         assert_eq!(slanted.next(), None, "only one tab is for looking");
@@ -215,7 +215,7 @@ mod tests {
         let host = hex.workbench_host.expect("the row of tabs");
         let host = hex.ui.get_mut::<DockWorkbenchHost>(host).expect("the row of tabs");
         let (row, _) = host.center_rects();
-        let tabs = host.center_tabs_mut().expect("the row");
+        let tabs = host.tabs_of_mut(0).expect("the row");
         let along = (0..row.width as i32).map(|x| Vec2::new(row.x + x as f32, row.center().y));
         // A bit into the tab, before its icon and its title.
         along.into_iter().find(|at| tabs.strip.tab_at(&font, row, *at) == Some(index)).expect("the tab") + Vec2::X * 8.0

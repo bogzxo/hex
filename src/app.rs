@@ -3547,14 +3547,14 @@ impl HexApp {
         let Some(wb_id) = self.workbench_host else {
             return;
         };
-        let (tab_actions, routed) = self
+        let (tabs_done, routed) = self
             .ui
             .get_mut::<DockWorkbenchHost>(wb_id)
-            .map(|wb| (wb.drain_tab_actions(), wb.drain_routed_actions()))
+            .map(|wb| (wb.drain_tab_events(), wb.drain_routed_actions()))
             .unwrap_or_default();
 
-        for (group, action) in tab_actions {
-            self.documents_route_tab_action(group, &action);
+        for (group, done) in tabs_done {
+            self.documents_hear_tabs(group, done);
         }
 
         let btabs = self.bottom_tabs;

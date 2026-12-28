@@ -319,6 +319,10 @@ impl SideBySideDiff {
 }
 
 impl Widget for SideBySideDiff {
+    fn keep_drag(&mut self) {
+        self.end_drag();
+    }
+
     fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
         Vec2::new(available.x.max(320.0), available.y.max(160.0))
     }

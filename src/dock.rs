@@ -3,22 +3,21 @@
 //! The documents and their groups belong to [`crate::editor::Editor`]. This keeps the side bar, the properties and the
 //! panel at the bottom, saves their places, and shows them in the [`DockHost`] of Horizon UI.
 
-mod host;
 mod layout;
-mod tabs;
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 
 use horizon_core::Vec2;
 use horizon_docking::{DockLayoutState, DockPane, DockSide};
 use horizon_ui::dock_widget::{DockChromeStyle, DockHost, DockPaneView};
-use horizon_ui::lists::TabStripView;
 use horizon_ui::{Action, Ui, WidgetId};
 use serde::{Deserialize, Serialize};
 
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 
-pub use host::{ActionOrigin, DockWorkbenchHost, RoutedAction, SecondRow};
+// The name the rest of Hex has for it. It becomes `Workbench` everywhere once the branches that are open now are in.
+pub use horizon_ui::workbench::{ActionOrigin, RoutedAction, SecondRow, TabDone, Workbench as DockWorkbenchHost};
 pub(crate) use layout::DEFAULT_BOTTOM_RATIO;
 pub use layout::{BOTTOM_ID, COLLAPSED_BOTTOM_STRIP_HEIGHT, DockSnapshot, HexSide, PROPERTIES_ID, SIDEBAR_ID};
 
@@ -45,6 +44,8 @@ struct Saved {
 pub struct Dock {
     snapshot: DockSnapshot,
     layout_revision: u64,
+    /// The layout that the workbench was last given whole, and whether the panel at the bottom had the column then.
+    given: Cell<Option<(u64, bool)>>,
     /// What the host last showed for each of [`PANELS`], so only a change the host itself made is adopted (a host that
     /// has not caught up with the app is never read back).
     host_seen: Option<[bool; 3]>,
@@ -68,6 +69,7 @@ impl Dock {
         Self {
             snapshot: DockSnapshot::default(),
             layout_revision: 0,
+            given: Cell::new(None),
             host_seen: None,
             focused_tool_panel: None,
             ref_width: DEFAULT_REF_WIDTH,
@@ -343,9 +345,8 @@ impl Dock {
 
     /// Makes the [`DockWorkbenchHost`] with the panels, the tabs and the room for the documents.
     pub fn attach_workbench_host(&self, ui: &mut Ui) -> WidgetId {
-        let mut wb = DockWorkbenchHost::new(self.build_host(), TabStripView::from_labels(std::iter::empty::<&str>()));
-        wb.dock_layout_revision = Some((self.layout_revision, self.bottom_maximized));
-        ui.add(wb)
+        self.given.set(Some((self.layout_revision, self.bottom_maximized)));
+        ui.add(DockWorkbenchHost::new(self.build_host()))
     }
 
     pub fn sync_workbench_host(&self, wb: &mut DockWorkbenchHost) {
@@ -354,10 +355,10 @@ impl Dock {
 
     pub(crate) fn sync_workbench_host_with_animation(&self, wb: &mut DockWorkbenchHost, animated: bool) {
         let revision = (self.layout_revision, self.bottom_maximized);
-        if !animated || wb.dock_layout_revision != Some(revision) {
+        if !animated || self.given.get() != Some(revision) {
             wb.dock_host.workspace_mut().set_has_center_slot(!self.bottom_maximized);
             self.sync_host(&wb.dock_host);
-            wb.dock_layout_revision = Some(revision);
+            self.given.set(Some(revision));
         } else if !self.bottom_maximized {
             for id in PANELS {
                 wb.dock_host.set_pane_open(id, self.is_tool_panel_visible(id), true);
