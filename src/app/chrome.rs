@@ -19,7 +19,7 @@ use horizon::desktop::{
 use horizon::prelude::*;
 use horizon_layout::{Fill, Style};
 use horizon_ui::panels::{Divider, Panel, StatusBar, TitleBar};
-use horizon_ui::{Action, Ui, WidgetId};
+use horizon_ui::{Action, Ui, Widget as _, WidgetId};
 
 use super::file_views::FileViews;
 use super::{HexApp, STATUS_BAR_H};
