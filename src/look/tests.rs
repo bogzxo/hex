@@ -13,6 +13,43 @@ fn themes() -> impl Iterator<Item = (&'static str, Theme)> {
     AVAILABLE_THEMES.iter().map(|(key, _)| (*key, *HexTheme::by_name(key).expect("a shipped theme loads").ui_theme()))
 }
 
+/// Programs name the colors of the terminal by their hue. In a theme with orange links the folders of `ls` were orange once.
+#[test]
+fn the_terminal_has_the_hues_that_programs_ask_for_in_every_theme() {
+    const HUES: [(&str, std::ops::Range<f32>); 6] =
+        [("red", 330.0..385.0), ("green", 85.0..170.0), ("yellow", 30.0..70.0), ("blue", 200.0..245.0), ("magenta", 265.0..330.0), ("cyan", 170.0..200.0)];
+    let mut wrong = vec![];
+    for (key, theme) in themes() {
+        let palette = horizon_ui::terminal_widget::TerminalPalette::from_theme(&theme);
+        for (at, (name, hues)) in (1..).zip(HUES) {
+            for (kind, color) in [("", palette.ansi[at]), ("bright ", palette.ansi[at + 8])] {
+                let hue = hue_of(color);
+                if !hues.contains(&hue) && !hues.contains(&(hue + 360.0)) {
+                    wrong.push(format!("{key}: {kind}{name} has the hue {hue:.0}, {color:?}"));
+                }
+                let ratio = contrast_ratio(color, palette.background);
+                if at >= 4 && ratio < READABLE_CONTRAST {
+                    wrong.push(format!("{key}: {kind}{name} has a contrast of {ratio:.2}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// In degrees, red is 0.
+fn hue_of(color: Color) -> f32 {
+    let (most, least) = (color.r.max(color.g).max(color.b), color.r.min(color.g).min(color.b));
+    let sixth = if most == color.r {
+        (color.g - color.b) / (most - least)
+    } else if most == color.g {
+        2.0 + (color.b - color.r) / (most - least)
+    } else {
+        4.0 + (color.r - color.g) / (most - least)
+    };
+    (sixth * 60.0).rem_euclid(360.0)
+}
+
 #[test]
 fn text_reads_on_every_ground_of_every_theme() {
     let mut faint = vec![];
