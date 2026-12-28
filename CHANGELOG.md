@@ -18,6 +18,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 
 ### Better
 
+- **A large 2D scene stays quick in the Engine workspace.** What is out of sight isn't drawn, and a scene that stands still isn't drawn anew each time the mouse moves over it.
 - **A search says what it left out.** Files over 4 MB and files that can't be read are counted below the hits, such as "2 files over 4 MB not searched", with a button that searches the large ones too. The question before Replace All says when there are more hits than the 20,000 that are listed. Everything in the panel can be reached with the keyboard: Left and Right close and open a file, and Up from the first line goes back to what you search for.
 - **"No problems" is only said of a file that was checked.** Problems tells whether a language server has looked at the file, is about to, or can't, with the reason and a button for what helps, which is to trust the folder or to set a server up. A script of HIDL whose types can't be checked yet names the script that is in the way.
 - **Problems shows what HIDL says itself,** such as "Expected int, found text". It used to replace that with a general sentence that was the same for every mistake about types.

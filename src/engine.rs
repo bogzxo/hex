@@ -82,7 +82,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use glam::Vec2;
 use horizon_core::{Color, Rect};
-use horizon_graphics::{Canvas, Font};
+use horizon_graphics::{Canvas, Draw2D, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use horizon_ui::accessibility::{AccessNode, Role};
 use horizon_ui::{Action, ContextMenuEntry, Cursor, EventCtx, Paint, Widget};
@@ -324,7 +324,7 @@ fn place_write(doc: &Document, id: usize, key: &str, input: &str) -> Result<Writ
     Ok(Write::Transform(transform))
 }
 
-fn label(canvas: &mut Canvas, font: &Font, value: &str, x: f32, y: f32, ink: Color) {
+fn label(canvas: &mut impl Draw2D, font: &Font, value: &str, x: f32, y: f32, ink: Color) {
     canvas.text(font, value, Vec2::new(x, y), 13.0, ink);
 }
 
