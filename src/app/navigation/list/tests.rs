@@ -219,3 +219,22 @@ fn renaming_means_the_name_that_the_caret_is_at() {
     drop(window);
     let _ = fs::remove_dir_all(folder);
 }
+
+#[test]
+fn names_of_large_files_are_read_when_somebody_wants_them() {
+    let (mut window, folder) = with_a_file("large-names");
+    let text = format!("fn kept_in_a_large_file() {{}}\n{}", "// a line of a file that is long\n".repeat(40_000));
+    fs::write(folder.join("project").join("large.rs"), text).expect("a file");
+    app(&mut window).nav_invalidate_index();
+    open(&mut window, AppAction::OpenQuickOpen);
+    look_for(&mut window, "#kept_in_a");
+    let says = ["No name fits", "1 file over 1 MB not searched for symbols", "Search them too"];
+    until(&mut window, "what is missing", |app| app.nav_picker_rows() == says);
+    assert_eq!(chosen(&mut window), "Search them too");
+    window.key(Key::Enter, None);
+    until(&mut window, "the name", |app| app.nav_picker_rows() == ["kept_in_a_large_file"]);
+    window.key(Key::Enter, None);
+    until(&mut window, "the file", |app| app.editor.active_path().is_some_and(|path| path.ends_with("large.rs")));
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}

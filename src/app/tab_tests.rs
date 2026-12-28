@@ -503,9 +503,9 @@ fn declarations_are_listed_before_all_are_read_and_enter_waits_for_all() {
         line: 0,
         column: 3,
     };
-    let give = app(&mut window).nav_give_symbols();
+    let mut give = app(&mut window).nav_give_symbols();
     let part = vec![declared("read_all_of_it", "closed.rs")];
-    give.send(Some(part)).expect("a list that waits");
+    give(Some(part));
     at_once(&mut window, "#read", false);
     while app(&mut window).nav_listed() != [project.join("closed.rs")] {
         assert!(
@@ -523,8 +523,8 @@ fn declarations_are_listed_before_all_are_read_and_enter_waits_for_all() {
     window.frame();
     assert!(app(&mut window).nav_picker_open());
     let part = vec![declared("read", "other.rs")];
-    give.send(Some(part)).expect("a list that waits");
-    give.send(None).expect("a list that waits");
+    give(Some(part));
+    give(None);
     settles(&mut window, no_box_is_open);
     assert!(!app(&mut window).nav_picker_open());
     assert_eq!(front(&mut window), "other.rs");

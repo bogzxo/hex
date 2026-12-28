@@ -25,12 +25,12 @@ use horizon_ui::look::{Icon, space};
 use web_time::Instant;
 
 use self::rows::{
-    Group, Kind, LAST_USED, NavRow, NavTarget, TextFound, command_row, commands_by_category, file_row, how_many, line_now, line_rows,
-    one_list, settings_found, sign_row, sign_rows, split_container_query, symbol_row, tab_row, text_rows,
+    Group, Kind, LAST_USED, NavRow, NavTarget, TextFound, command_row, commands_by_category, file_row, how_many, left_out_rows, line_now,
+    line_rows, one_list, settings_found, sign_row, sign_rows, split_container_query, symbol_row, tab_row, text_rows,
 };
 use super::{Landing, PendingLanding, by_name, folder_of, is_ascii_fuzzy_match, is_under, run_in_background, where_label};
 #[cfg(test)]
-use super::{NavigationState, SymbolIndex};
+use super::{NamesRead, NavigationState, SymbolIndex};
 use crate::app::HexApp;
 use crate::app::engine_mode::window::picker_ui;
 use crate::bridge::AppAction;
@@ -541,6 +541,11 @@ impl HexApp {
                 }
                 self.nav_refresh_picker();
             }
+            Some(NavTarget::LargeFiles) => {
+                let names = &mut self.navigation_state.symbols;
+                (names.reads_large, names.files_epoch) = (true, None);
+                self.nav_refresh_picker();
+            }
             Some(NavTarget::More(kind)) => {
                 if let Some(picker) = &mut self.navigation_state.picker {
                     picker.whole.push(kind);
@@ -612,7 +617,7 @@ impl HexApp {
                 self.nav_search_for(text);
                 self.engine_code_to_front();
             }
-            NavTarget::Sign(_) | NavTarget::More(_) => {}
+            NavTarget::Sign(_) | NavTarget::More(_) | NavTarget::LargeFiles => {}
         }
     }
 
@@ -991,7 +996,7 @@ impl HexApp {
             Some(NavTarget::Line { .. }) => "go there",
             Some(NavTarget::Command(_)) => "run",
             Some(NavTarget::Setting(_)) => "change",
-            Some(NavTarget::Search(_)) => "search",
+            Some(NavTarget::Search(_) | NavTarget::LargeFiles) => "search",
             Some(NavTarget::Sign(_)) => "choose",
             Some(NavTarget::More(_)) => "show them",
         };
@@ -1033,7 +1038,8 @@ impl HexApp {
         let has = |wanted: fn(&NavTarget) -> bool| picker.targets.values().any(wanted);
         if names {
             // The one that is meant may be among those that still come.
-            state.symbols.first_ones_come() || (files_come || state.symbols.building.is_some()) && picker.targets.is_empty()
+            let has_names = has(|target| !matches!(target, NavTarget::LargeFiles));
+            state.symbols.first_ones_come() || (files_come || state.symbols.building.is_some()) && !has_names
         } else if picker.opened == NavPicker::Files && !typed.is_empty() {
             files_come && !has(|target| matches!(target, NavTarget::File { .. }))
         } else {
@@ -1071,10 +1077,16 @@ impl HexApp {
     fn nav_show_found(&mut self, found: Found) {
         let roots = self.nav_roots();
         match found {
-            Found::Names(rows, took) => {
+            Found::Names(mut rows, took) => {
                 let says = self.nav_reading(&roots).unwrap_or_else(|| time_said(took));
                 let empty = if roots.is_empty() { "Open a folder to look for the names in its files" } else { "No name fits" };
                 let many = rows.len();
+                let names = &self.navigation_state.symbols;
+                let left_out = left_out_rows(&names.left_out, names.reads_large);
+                if many == 0 && !left_out.is_empty() {
+                    rows.push(NavRow::head(empty));
+                }
+                rows.extend(left_out);
                 self.nav_show(rows, Some(many), says, empty);
             }
             Found::Groups(groups, took) => {
@@ -1372,7 +1384,7 @@ impl HexApp {
     }
 
     /// Lets the names come as this is given them, for the first time.
-    pub(in crate::app) fn nav_give_symbols(&mut self) -> Sender<Option<Vec<SymbolEntry>>> {
+    pub(in crate::app) fn nav_give_symbols(&mut self) -> impl FnMut(Option<Vec<SymbolEntry>>) + use<> {
         let (tx, rx) = mpsc::channel();
         self.navigation_state.symbols = SymbolIndex {
             building: Some(rx),
@@ -1380,6 +1392,6 @@ impl HexApp {
             wanted: true,
             ..SymbolIndex::default()
         };
-        tx
+        move |part| tx.send(part.map_or_else(|| NamesRead::All(Default::default()), NamesRead::Part)).expect("a list that waits")
     }
 }
