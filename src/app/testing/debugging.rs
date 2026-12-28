@@ -61,7 +61,7 @@ impl HexApp {
             return;
         };
         if self.tools_debug_session_active() {
-            self.set_status("The debugger is at work already. Stop it first (Shift+F5).", true);
+            self.set_status(self.with_keys("The debugger is at work already. Stop it first ({keys}).", "debug.stop"), true);
             return;
         }
         self.save_all_now();

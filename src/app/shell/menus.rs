@@ -347,6 +347,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
+    #[test]
+    fn a_button_and_a_message_say_the_keys_that_somebody_has_set() {
+        let (mut window, folder) = with_a_file("button-keys");
+        let hex = app(&mut window);
+        let field = hex.chrome_search_button();
+        assert_eq!(hex.ui.tooltip(field), Some("Quick Open (Ctrl+P)"));
+        assert!(hex.keybindings.borrow_mut().rebind("view.quick_open", "Ctrl+Alt+Shift+J", false));
+        assert!(hex.keybindings.borrow_mut().rebind("dawn.bookmark_toggle", "", false));
+        hex.preferences_on_keybindings_changed();
+        assert_eq!(hex.ui.tooltip(field), Some("Quick Open (Ctrl+Shift+Alt+J)"));
+        assert_eq!(hex.ui.get::<horizon_ui::controls::Button>(field).map(|button| button.keys()), Some("Ctrl+Shift+Alt+J"));
+        // Nothing stands for keys that there aren't.
+        hex.dawn_bookmark_step(true);
+        assert_eq!(hex.status_info().message, "No bookmarks");
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
     /// A key that somebody has set goes first, so none that Hex comes with may be the letter of a menu.
     #[test]
     fn no_usual_shortcut_is_the_letter_of_a_menu() {

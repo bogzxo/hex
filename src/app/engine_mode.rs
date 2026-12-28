@@ -1501,9 +1501,10 @@ impl super::HexApp {
             self.engine_morph_start(true);
         }
         let hint = if self.engine_state.child.is_some() {
-            "Engine workspace: the game is running (Ctrl+Alt+R reloads assets, F8 pauses)"
+            let text = self.with_keys("Engine workspace: the game is running ({keys} reloads assets)", "engine.hot_reload");
+            self.with_keys(&format!("{text}, {{keys}} pauses it"), "engine.pause_resume")
         } else {
-            "Engine workspace: Play (F5) launches the game"
+            self.with_keys("Engine workspace: Play ({keys}) launches the game", "engine.run")
         };
         self.set_status(hint, false);
     }
@@ -1798,7 +1799,7 @@ impl super::HexApp {
 
     fn engine_step(&mut self) {
         if self.engine_state.child.is_none() {
-            self.set_status("Start the game first (F5) to step frames.", false);
+            self.set_status(self.with_keys("Start the game first ({keys}) to step frames.", "engine.run"), false);
             return;
         }
         if self

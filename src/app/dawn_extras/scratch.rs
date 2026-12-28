@@ -223,7 +223,7 @@ impl HexApp {
             })
             .unwrap_or_default();
         if files.is_empty() {
-            self.set_status("There are no scratchpads yet (Ctrl+N makes one)", false);
+            self.set_status(self.with_keys("There are no scratchpads yet ({keys} makes one)", "dawn.new_scratchpad"), false);
             return;
         }
         files.sort_by(|a, b| b.1.cmp(&a.1));

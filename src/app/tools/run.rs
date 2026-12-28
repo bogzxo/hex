@@ -90,7 +90,7 @@ impl super::super::HexApp {
             self.tools_stop_debugging();
         }
         if self.engine_has_child() {
-            self.set_status("The game is already running (Shift+F5 stops it).", false);
+            self.set_status(self.with_keys("The game is already running ({keys} stops it).", "debug.stop"), false);
             return;
         }
         // The game before was stopped, and its debugger only hasn't heard of it yet.
@@ -98,10 +98,7 @@ impl super::super::HexApp {
             self.tools.debug.stop();
         }
         if self.tools.debug.is_running() {
-            self.set_status(
-                "A debug session is already running (Shift+F5 stops it).",
-                false,
-            );
+            self.set_status(self.with_keys("A debug session is already running ({keys} stops it).", "debug.stop"), false);
             return;
         }
         if self.tools.debug.is_debugging() {
@@ -581,7 +578,7 @@ impl super::super::HexApp {
         let unsaved = matches!(&refusal, LaunchRefusal::NoTarget)
             && self.editor.active_tab().is_some_and(|t| t.path().is_none());
         let text = if unsaved {
-            "Save this file first (Ctrl+S): its extension says how to run it.".to_owned()
+            self.with_keys("Save this file first ({keys}): its extension says how to run it.", "file.save")
         } else {
             refusal.to_string()
         };

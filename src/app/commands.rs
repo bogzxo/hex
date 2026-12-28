@@ -7,9 +7,10 @@ use horizon_ui::commands::{
 };
 use horizon_ui::menus::MenuBar;
 
+use super::HexApp;
 use crate::bridge::{AppAction, BottomTab, CommandDescriptor, SidebarView};
 use crate::settings::{
-    DEFAULT_EXTRAS, KeyBindingEntry, KeySource, Keybindings, VISUAL_STUDIO_EXTRAS,
+    DEFAULT_EXTRAS, KeyBindingEntry, KeySource, Keybindings, VISUAL_STUDIO_EXTRAS, keys_shown,
 };
 
 /// Maximum wait between the first and second key of a chord (matches `horizon-ui` and C# Hex).
@@ -1367,6 +1368,25 @@ pub(super) fn shortcut_for_command_id<'a>(command_id: &str, keybindings: &'a Key
         }
     }
     None
+}
+
+impl HexApp {
+    /// `text` with the keys that `command` has now in place of `{keys}`. If it has none, the brackets they stand in go too.
+    pub(super) fn with_keys(&self, text: &str, command: &str) -> String {
+        let keybindings = self.keybindings.borrow();
+        let keys = shortcut_for_command_id(command, &keybindings).filter(|keys| !keys.is_empty());
+        said_with_keys(text, keys.map(keys_shown).as_deref())
+    }
+}
+
+fn said_with_keys(text: &str, keys: Option<&str>) -> String {
+    let Some((before, after)) = text.split_once("{keys}") else { return text.to_owned() };
+    if let Some(keys) = keys {
+        return format!("{before}{keys}{after}");
+    }
+    let before = before.rsplit_once(" (").map_or(before, |(before, _)| before);
+    let after = after.split_once(')').map_or(after, |(_, after)| after);
+    format!("{before}{after}")
 }
 
 fn menu_command_id(menu_id: u64) -> Option<&'static str> {

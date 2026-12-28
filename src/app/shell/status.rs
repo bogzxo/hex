@@ -22,7 +22,7 @@ use horizon_text::LineEnding;
 /// What the tooltip of each pressable item says (C# `status_bar.*_tip`).
 const BRANCH_TIP: &str = "The branch checked out, click to switch to another";
 const MESSAGE_TIP: &str = "Last message, click for all notifications";
-const CARET_TIP: &str = "Go to a line (Ctrl+G)";
+const CARET_TIP: &str = "Go to a line ({keys})";
 const LANGUAGE_TIP: &str = "Select Language Mode";
 const ENCODING_TIP: &str = "How the lines end and what the file is saved in, click to change";
 const PROBLEMS_TIP: &str = "Errors and warnings, click for the Problems panel";
@@ -71,6 +71,8 @@ impl Execution {
 pub(super) struct StatusState {
     /// The problem counts the items were last written for.
     problems_shown: Option<(Checked, Color)>,
+    /// Whether the items have their tooltips, with the keys as they are now.
+    pub(super) is_armed: bool,
     execution_shown: Option<(Execution, Color)>,
     scene_shown: [String; 2],
     has_told: bool,
@@ -153,16 +155,18 @@ impl HexApp {
             (self.status_slots.indent, INDENT_TIP),
             (self.status_slots.execution, EXECUTION_TIP),
         ];
-        let armed = self.ui.get::<StatusBar>(bar_id).is_some_and(|bar| {
+        let armed = self.shell_state.status.is_armed && self.ui.get::<StatusBar>(bar_id).is_some_and(|bar| {
             slots
                 .iter()
                 .all(|(index, _)| bar.items().get(*index).is_some_and(|item| item.pressable))
         });
+        let caret_tip = if armed { String::new() } else { self.with_keys(CARET_TIP, "go.line") };
         if !armed && let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id) {
+            self.shell_state.status.is_armed = true;
             for (index, tip) in slots {
                 if let Some(item) = bar.item_mut(index) {
                     item.pressable = true;
-                    item.tooltip = crate::settings::keys_shown(tip);
+                    item.tooltip = if tip == CARET_TIP { caret_tip.clone() } else { crate::settings::keys_shown(tip) };
                 }
             }
             if let Some(item) = bar.item_mut(self.status_slots.cursor) {

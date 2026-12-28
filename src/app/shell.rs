@@ -513,6 +513,7 @@ impl HexApp {
         }
         self.shell_state.keybindings_seeded = true;
         self.preferences_seed_keybindings();
+        self.chrome_show_keys();
     }
 
     // ---------------------------------------------------------------------------------------
@@ -614,6 +615,8 @@ impl HexApp {
     /// does): rebuilds the palette's shortcut column.
     pub(super) fn shell_on_keybindings_changed(&mut self) {
         self.shell_state.palette_dirty = true;
+        self.chrome_show_keys();
+        self.shell_state.status.is_armed = false;
         if self.shell_state.menus.widget_id().is_some() {
             self.shell_fill_menus();
         }

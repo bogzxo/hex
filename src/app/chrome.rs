@@ -22,7 +22,7 @@ use horizon_layout::{Fill, Style};
 use horizon_ui::panels::{StatusBar, TitleBar};
 use horizon_ui::{Action, Ui, Widget, WidgetId};
 
-use super::file_views::FileViews;
+use super::file_views::{FileViews, show_views};
 use super::{HexApp, STATUS_BAR_H};
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::dock::DockWorkbenchHost;
@@ -282,17 +282,17 @@ impl HexApp {
             (CenterItem::Forward, Button::icon_tool(Icon::ARROW_RIGHT), format!("Go Forward ({GO_FORWARD})")),
             (
                 CenterItem::Search,
-                Button::tool(SEARCH_ALL).with_keys(keys_shown("Ctrl+P")).shaped(Shape::Field),
-                "Quick Open (Ctrl+P)".to_owned(),
+                Button::tool(SEARCH_ALL).shaped(Shape::Field),
+                "Quick Open".to_owned(),
             ),
         ];
         for (item, button, tip) in center {
             let id = self.chrome_add_button(button, &tip);
             self.chrome.bars.center.push((item, id));
         }
-        let run = Button::tool("Run").with_sign(Icon::PLAY).with_keys(keys_shown("F5")).with_variant(Variant::Go).joined(Joins::Right);
+        let run = Button::tool("Run").with_sign(Icon::PLAY).with_variant(Variant::Go).joined(Joins::Right);
         let tools = [
-            (ToolItem::Split, Button::icon_tool(Icon::SPLIT), "Split Editor (Ctrl+\\)"),
+            (ToolItem::Split, Button::icon_tool(Icon::SPLIT), "Split Editor"),
             (
                 ToolItem::Preview,
                 Button::tool("Preview").with_sign(Icon::EYE),
@@ -303,7 +303,7 @@ impl HexApp {
                 Button::tool("Open in Engine").with_sign(Icon::PACKAGE),
                 "Edit this scene or prefab in the Engine",
             ),
-            (ToolItem::Run, run, "Run (F5)"),
+            (ToolItem::Run, run, "Run"),
             (
                 ToolItem::RunMenu,
                 Button::default().that_opens().with_variant(Variant::Go).joined(Joins::Left),
@@ -326,6 +326,33 @@ impl HexApp {
             place(&mut self.ui, id, Vec2::ZERO, Vec2::ZERO);
             self.ui.set_visible(id, false);
         }
+        self.chrome_show_keys();
+    }
+
+    #[cfg(test)]
+    pub(super) fn chrome_search_button(&self) -> WidgetId {
+        self.chrome.bars.center.iter().find(|(item, _)| *item == CenterItem::Search).expect("the search").1
+    }
+
+    /// Writes the keys that these buttons have now on them and into their tooltips.
+    pub(super) fn chrome_show_keys(&mut self) {
+        let center = |item| self.chrome.bars.center.iter().find(|(known, _)| *known == item).map(|(_, id)| *id);
+        let tool = |item| self.chrome.bars.toolbar.iter().find(|(known, _)| *known == item).map(|(_, id)| *id);
+        let buttons = [
+            (center(CenterItem::Search), "Quick Open ({keys})", "view.quick_open", true),
+            (tool(ToolItem::Run), "Run ({keys})", "debug.continue", true),
+            (tool(ToolItem::Split), "Split Editor ({keys})", "editor.split", false),
+        ];
+        for (id, tip, command, on_it) in buttons {
+            let Some(id) = id else { continue };
+            self.ui.set_tooltip(id, Some(&self.with_keys(tip, command)));
+            let keys = if on_it { self.with_keys("{keys}", command) } else { String::new() };
+            if let Some(button) = self.ui.get_mut::<Button>(id) {
+                button.set_keys(keys);
+            }
+        }
+        (self.chrome.center_key, self.chrome.toolbar_key) = (None, None);
+        self.layout_dirty = true;
     }
 
     /// Gives the row of tabs the tools for the program that is debugged. With none of them the usual buttons are back.
@@ -598,8 +625,9 @@ impl HexApp {
         if let Some((id, (kind, chosen))) = views {
             let is_narrow = self.chrome.bars.is_narrow;
             let mut width = 0.0;
+            let items = self.file_view_items(kind, is_narrow);
             if let Some(control) = self.ui.get_mut::<SegmentedControl>(id) {
-                kind.show_in(control, chosen, is_narrow);
+                show_views(control, items, chosen, is_narrow);
                 width = control.measure(&font, Vec2::INFINITY).x;
             }
             right -= width + space::TIGHT;

@@ -19,13 +19,13 @@ pub(super) enum FileViews {
 type View = (&'static str, &'static str, &'static str);
 
 const MARKDOWN: &[(View, PreviewMode)] = &[
-    (("Text", "code", "Edit the text (F7)"), PreviewMode::Source),
+    (("Text", "code", "Edit the text ({keys})"), PreviewMode::Source),
     (("Both", "split_horizontal", "The text and its preview beside each other, scrolling together"), PreviewMode::SideBySide),
-    (("Preview", "preview", "Read it as a page (F7)"), PreviewMode::Preview),
+    (("Preview", "preview", "Read it as a page ({keys})"), PreviewMode::Preview),
 ];
 const TABLE: &[View] = &[
-    ("Text", "code", "Edit the text of the file (F7)"),
-    ("Table", "table", "Edit the values in rows and columns (F7)"),
+    ("Text", "code", "Edit the text of the file ({keys})"),
+    ("Table", "table", "Edit the values in rows and columns ({keys})"),
 ];
 
 impl FileViews {
@@ -36,23 +36,27 @@ impl FileViews {
         }
     }
 
-    /// Gives `control` these views, of which `chosen` is shown. In a narrow row they are only icons.
-    pub(super) fn show_in(self, control: &mut SegmentedControl, chosen: usize, is_narrow: bool) {
-        let item = |(name, icon, tip): View| {
-            let item = SegmentedItem::label(name).with_tooltip(tip);
-            if is_narrow { item.with_icon(icon) } else { item }
-        };
-        let items: Vec<_> = self.views().into_iter().map(item).collect();
-        control.set_compact(is_narrow);
-        if control.items() == items {
-            control.set_selected(chosen);
-        } else {
-            control.set_items(items, chosen);
-        }
+}
+
+/// Gives `control` these views, of which `chosen` is shown. In a narrow row they are only icons.
+pub(super) fn show_views(control: &mut SegmentedControl, items: Vec<SegmentedItem>, chosen: usize, is_narrow: bool) {
+    control.set_compact(is_narrow);
+    if control.items() == items {
+        control.set_selected(chosen);
+    } else {
+        control.set_items(items, chosen);
     }
 }
 
 impl HexApp {
+    pub(super) fn file_view_items(&self, kind: FileViews, is_narrow: bool) -> Vec<SegmentedItem> {
+        let item = |(name, icon, tip): View| {
+            let item = SegmentedItem::label(name).with_tooltip(self.with_keys(tip, "preview.toggle"));
+            if is_narrow { item.with_icon(icon) } else { item }
+        };
+        kind.views().into_iter().map(item).collect()
+    }
+
     /// The views of the file in the active tab and which one is shown. Nothing for a file that is only text.
     pub(super) fn file_views(&self) -> Option<(FileViews, usize)> {
         if self.extensions_overlay_active() || self.editor.active_tab()?.is_diff() {
