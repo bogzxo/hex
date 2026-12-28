@@ -86,7 +86,7 @@ impl Desk {
     fn no_scene(&self, root: &Path) -> String {
         match self.script_with_main(root) {
             Some(script) => format!(
-                "This project has no scene. It is a program that begins in {}: debug with start runs it, says what it writes and shows its values, and run_tests plays its tests.",
+                "This project has no scene. It is a program that begins in {}: debug with start runs it, types input into it, says what it writes and shows its values, and run_tests plays its tests.",
                 self.folders().show(&script)
             ),
             None => "There is no scene in this project. edit_file makes one, a file that ends in .scene.hor and begins with scene 2d or scene 3d. The tests of a library go with run_tests.".to_owned(),

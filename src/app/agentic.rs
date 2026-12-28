@@ -21,6 +21,7 @@ use horizon_ui::editor::AgentHint;
 use super::agent_tools::{SHOW_QUESTION, connect_hint};
 use super::previews::open_external_url;
 use super::shell::{NoticeAction, NoticeSeverity};
+use super::timed;
 use horizon::bridge::drive::Look;
 
 use crate::agentic::calls::Calls;
@@ -54,6 +55,7 @@ mod hears;
 mod local_page;
 mod names;
 mod programs;
+mod reading;
 mod settles;
 mod shows;
 mod takes_back;
@@ -150,6 +152,8 @@ pub(super) struct Honesty {
     checks: Vec<(u64, RunReceipt, Receiver<bool>)>,
     /// The chat whose turns the view holds.
     shown_turns: Option<u64>,
+    /// The turns of that chat, while another thread still looks for them.
+    looks_for_turns: reading::Reading<Vec<TurnSummary>>,
     shown_revision: u64,
 }
 
@@ -693,6 +697,7 @@ impl super::HexApp {
         // How long something has worked stands in the view, so it hears of it also when nothing else happens.
         let every = if self.agentic_state.turns.is_empty() { AT_REST_MS } else { AT_WORK_MS };
         let shown_for = self.now_ms().saturating_sub(self.agentic_state.shown_ms);
+        self.agentic_state.dirty |= self.agentic_poll_scenes();
         self.agentic_state.dirty |= shown_for >= every || self.agentic_state.says_more && shown_for >= SAYS_MS;
         if self.agentic_state.says_more && !self.agentic_state.dirty {
             c.commands.request_redraw_after(Duration::from_millis(SAYS_MS - shown_for));
@@ -706,7 +711,7 @@ impl super::HexApp {
             c.commands.copy_text(text);
         }
         if self.agentic_state.dirty {
-            self.agentic_push_snapshot();
+            timed("the chats", "show", || self.agentic_push_snapshot());
             (self.agentic_state.dirty, self.agentic_state.says_more) = (false, false);
             self.agentic_state.shown_ms = self.now_ms();
             self.ui.request_redraw();
@@ -1171,21 +1176,25 @@ impl super::HexApp {
 
     /// The turns and questions the view lists. `true` when it was given something new.
     fn agentic_push_honesty(&mut self) -> bool {
-        let selected = self.agentic_state.fleet.selected;
-        let honest = &self.agentic_state.honest;
-        let turns_stale = honest.shown_turns != selected;
-        let questions_stale = honest.shown_revision != honest.revision;
         let Some(widget) = self.agentic_state.widget else {
             return false;
         };
-        if !turns_stale && !questions_stale {
+        let selected = self.agentic_state.fleet.selected;
+        let honest = &mut self.agentic_state.honest;
+        let mut turns = honest.looks_for_turns.take();
+        if honest.shown_turns != selected {
+            // Until they are found there are none, because the ones from before may be gone.
+            turns = Some(Vec::new());
+            honest.looks_for_turns.stop();
+            if let Some((chat, store)) = selected.zip(undo_store()) {
+                let started = takes_back::Started::of(&self.agentic_state.fleet);
+                turns = honest.looks_for_turns.begin("agent-turns", self.tools.debug.waker(), move || started.turns_back(&store, chat)).or(turns);
+            }
+        }
+        let questions_stale = honest.shown_revision != honest.revision;
+        if turns.is_none() && !questions_stale {
             return false;
         }
-        let turns = turns_stale.then(|| {
-            selected
-                .zip(undo_store())
-                .map_or_else(Vec::new, |(chat, store)| self.agentic_turns_back(&store, chat))
-        });
         let questions = questions_stale.then(|| {
             honest
                 .questions

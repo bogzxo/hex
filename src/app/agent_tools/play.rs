@@ -235,6 +235,7 @@ struct Film {
 #[serde(default, deny_unknown_fields)]
 struct Measured {
     scene: Option<String>,
+    ticks: Option<u32>,
     camera: Option<String>,
     frames: Option<u32>,
     width: Option<u32>,
@@ -705,6 +706,9 @@ impl Desk {
             && let Some(said) = self.in_program(cancel, |hand| hand.costs())?
         {
             return Ok(said);
+        }
+        if let Some(ticks) = asked.ticks {
+            return self.costs_of_scripts(asked.scene.as_deref(), ticks, cancel);
         }
         let look = self.look(asked.camera.as_deref())?;
         let size = [asked.width.unwrap_or(1920), asked.height.unwrap_or(1080)];

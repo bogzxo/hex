@@ -11,8 +11,6 @@ use crate::tools::debug::{CausalWrite, parse_causal_write};
 
 /// Writes of a value that are told in one answer, the last one first.
 const MOST_WRITES: usize = 6;
-/// Rows of each table of `measure`.
-const MOST_ROWS: usize = 15;
 const ONLY_HIDL: &str = "Only the debugger of HIDL keeps what was. In other languages a breakpoint further up and start get there again.";
 
 /// What a program was started with, to start it once more.
@@ -126,7 +124,7 @@ fn declares(text: &str, name: &str) -> bool {
 
 impl Hand<'_> {
     /// Asks the debugger of HIDL something that no other debugger knows.
-    fn ask(&mut self, command: &str, arguments: Value) -> Result<Value, String> {
+    pub(super) fn ask(&mut self, command: &str, arguments: Value) -> Result<Value, String> {
         if !self.debugged.session.is_hidl() {
             return Err(ONLY_HIDL.to_owned());
         }
@@ -229,51 +227,6 @@ impl Hand<'_> {
     fn write_said(&self, write: &CausalWrite) -> String {
         let path = real(&write.path).unwrap_or_else(|| write.path.clone());
         format!("step {} at {}:{}, {} became {}: {}", write.step, self.desk.folders().show(&path), write.line + 1, short(&write.old_value, LONGEST_VALUE), short(&write.new_value, LONGEST_VALUE), short(write.statement.trim(), 160))
-    }
-
-    /// Answers `measure`: where the steps of the program went, by function and by line.
-    pub(in crate::app::agent_tools) fn costs(&mut self) -> Result<String, String> {
-        let costs = self.ask("hidl/functionCosts", json!({}))?;
-        let number = |row: &Value, key: &str| row[key].as_u64().unwrap_or(0);
-        let mut functions: Vec<&Value> = costs["functions"].as_array().into_iter().flatten().collect();
-        let steps = |row: &Value| number(row, "steps") + number(row, "workerSteps");
-        functions.sort_by_key(|row| std::cmp::Reverse((steps(row), number(row, "calls"))));
-        let all = functions.iter().map(|row| steps(row)).sum::<u64>().max(1);
-        let mut said = format!("{}, {all} steps so far. By function, without what it calls:\n  share    steps    calls  allocations", self.debugged.what);
-        for row in functions.iter().take(MOST_ROWS) {
-            let share = steps(row) as f64 * 100.0 / all as f64;
-            _ = write!(said, "\n{share:>6.1} % {:>8} {:>8} {:>12}  {} at {}", steps(row), number(row, "calls") + number(row, "workerCalls"), number(row, "allocations"), row["name"].as_str().unwrap_or_default(), self.shown(row));
-        }
-        if functions.len() > MOST_ROWS {
-            _ = write!(said, "\n... {} more functions", functions.len() - MOST_ROWS);
-        }
-        let map = self.ask("hidl/heatmap", json!({}))?;
-        let mut lines: Vec<(u64, u64, String)> = Vec::new();
-        for (path, rows) in map["files"].as_object().into_iter().flatten() {
-            let file = self.desk.folders().resolve(path).ok();
-            let text = file.as_ref().and_then(|file| self.desk.text(file).ok());
-            let shown = file.map_or_else(|| path.clone(), |file| self.desk.folders().show(&file));
-            for row in rows.as_array().into_iter().flatten() {
-                let at = |place: usize| row[place].as_u64().unwrap_or(0);
-                let says = text.as_ref().and_then(|text| text.lines().nth(usize::try_from(at(0)).ok()?.checked_sub(1)?)).unwrap_or_default();
-                lines.push((at(1) + at(5), at(3), format!("{shown}:{}: {}", at(0), short(says.trim(), 120))));
-            }
-        }
-        lines.sort_by_key(|(runs, allocations, _)| std::cmp::Reverse((*runs, *allocations)));
-        said += "\nLines that ran most often:\n    runs  allocations";
-        for (runs, allocations, place) in lines.iter().take(MOST_ROWS) {
-            _ = write!(said, "\n{runs:>8} {allocations:>12}  {place}");
-        }
-        if costs["truncated"] == true {
-            said += "\nIt ran longer than the debugger keeps, so this is only its beginning.";
-        }
-        Ok(said)
-    }
-
-    fn shown(&self, row: &Value) -> String {
-        let path = row["path"].as_str().unwrap_or_default();
-        let file = self.desk.folders().resolve(path).map_or_else(|_| path.to_owned(), |file| self.desk.folders().show(&file));
-        format!("{file}:{}", row["line"].as_u64().unwrap_or(0))
     }
 }
 

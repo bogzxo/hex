@@ -4,6 +4,7 @@
 //! looks into the game that the person plays. Then it uses the person's own session, so they see where the game stands and what was
 //! set in it.
 
+mod costs;
 mod program;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -33,6 +34,8 @@ use crate::tools::programs::Started;
 
 /// How long an answer waits for the program to stop. It may go on longer, and then the answer says that it runs.
 const FOR_A_STOP: Duration = Duration::from_secs(45);
+/// How long a program that has just begun may write nothing before the answer says that it runs. A server only waits for somebody.
+const QUIET: Duration = Duration::from_secs(10);
 /// How long the debugger may take to answer a question about a program that stands still.
 const FOR_AN_ANSWER: Duration = Duration::from_secs(20);
 /// How long a debugger may take to start a program.
@@ -92,6 +95,7 @@ struct Asked {
     target: Option<String>,
     #[serde(default)]
     args: Vec<String>,
+    input: Option<String>,
     #[serde(default)]
     expressions: Vec<String>,
     value: Option<String>,
@@ -295,6 +299,19 @@ impl Hand<'_> {
                 return Ok(false);
             }
         }
+    }
+
+    /// The same for a program that has just begun, but only for as long as it writes something now and then.
+    fn until_stopped_or_quiet(&mut self) -> Result<(), String> {
+        let (end, mut wrote) = (Instant::now() + FOR_A_STOP, 0);
+        while !self.until_stopped(0, QUIET)? {
+            let now = self.debugged.said.len() + self.debugged.left_out;
+            if now == wrote || Instant::now() > end {
+                break;
+            }
+            wrote = now;
+        }
+        Ok(())
     }
 
     /// Whether a tick of the chat's own game isn't over, because a script stands still in it or is about to go on.
@@ -1018,6 +1035,9 @@ impl Desk {
             slot.debugged = None;
         }
         let target = self.target(asked.target.as_deref(), cancel)?;
+        if asked.input.is_some() && !matches!(target, Target::Program(_)) {
+            return Err("input is what is typed into a terminal program. A game gets its keys and its text with send_input.".to_owned());
+        }
         let (adapter, options, what, waits) = match target {
             Target::Scene(name) => return self.start_scene(slot, name.as_deref(), None, asked, cancel),
             Target::Test(project, test) => {
@@ -1037,6 +1057,12 @@ impl Desk {
                 let mut options = plan.launch.options;
                 if !given.is_empty() {
                     options.arguments = given;
+                }
+                if let Some(input) = &asked.input {
+                    if plan.launch.adapter.id != crate::tools::hidl::HIDL_ADAPTER_ID {
+                        return Err("Only the debugger of HIDL can type into a program. Give this one a file or arguments, or start it in your own shell.".to_owned());
+                    }
+                    options.more.push(("input".to_owned(), Value::from(input.as_str())));
                 }
                 return self.launch(slot, &plan.launch.adapter, options, name, None, cancel);
             }
@@ -1096,7 +1122,11 @@ impl Desk {
         }
         let mut hand = Hand { desk: self, debugged: &mut debugged, game: None, cancel };
         hand.until_begun()?;
-        hand.until_stopped(0, FOR_A_STOP)?;
+        if waited {
+            hand.until_stopped(0, FOR_A_STOP)?;
+        } else {
+            hand.until_stopped_or_quiet()?;
+        }
         // A test host stops by itself once a debugger is there, in code that is nobody's.
         let folders = self.folders();
         let is_own = |stand: &Stand| stand.frames.iter().take(3).any(|frame| frame.file.as_deref().is_some_and(|file| folders.contain(Path::new(file))));

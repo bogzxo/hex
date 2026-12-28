@@ -39,7 +39,13 @@ fn lines_of(text: &str) -> Vec<&str> {
 /// The changed files in the order in which they were changed first.
 #[must_use]
 pub fn of(changes: &[FileChange]) -> Vec<Changed> {
-    let mut files: Vec<Changed> = Vec::new();
+    let mut files = Vec::new();
+    add(&mut files, changes);
+    files
+}
+
+/// Puts more changes to those that are there. A long turn has hundreds, and each one only has to be compared once.
+pub fn add(files: &mut Vec<Changed>, changes: &[FileChange]) {
     for change in changes {
         let at = files.iter().position(|file| file.path == change.path).unwrap_or_else(|| {
             let name = Path::new(&change.path).file_name().map_or_else(|| change.path.clone(), |name| name.to_string_lossy().into_owned());
@@ -64,7 +70,6 @@ pub fn of(changes: &[FileChange]) -> Vec<Changed> {
             file.removed += hunk.old_count;
         }
     }
-    files
 }
 
 /// How many files, and how many lines were put in and taken out.
@@ -117,6 +122,11 @@ mod tests {
         let files = of(&changes);
         assert_eq!(files.iter().map(|file| (file.path.as_str(), file.added, file.removed)).collect::<Vec<_>>(), [("a.rs", 2, 2), ("b.rs", 1, 0)]);
         assert_eq!(count(&changes), [2, 3, 2]);
+        // One after the other gives the same as all at once.
+        let mut one_by_one = Vec::new();
+        changes.iter().for_each(|change| add(&mut one_by_one, std::slice::from_ref(change)));
+        let shown = |files: &[Changed]| files.iter().map(|file| (file.path.clone(), file.added, file.lines.iter().map(|line| line.text.clone()).collect::<Vec<_>>())).collect::<Vec<_>>();
+        assert_eq!(shown(&one_by_one), shown(&files));
     }
 
     #[test]

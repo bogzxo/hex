@@ -112,7 +112,7 @@ fn none_yet(project: &Path) -> String {
     if !project.join("project.hor").is_file() {
         return words;
     }
-    let (chapter, more) = if super::scene::scenes(project).is_empty() { ("Tests", "Tests with parameters") } else { ("A test that plays", "Tests in a scene") };
+    let (chapter, more) = if crate::engine::asked::scenes(project).is_empty() { ("Tests", "Tests with parameters") } else { ("A test that plays", "Tests in a scene") };
     if let Ok(found) = super::docs::docs(json!({ "name": chapter })) {
         words.push_str(&format!("\n\n{}\n\ndocs has more of it in \"{more}\".", found.trim_end()));
     }

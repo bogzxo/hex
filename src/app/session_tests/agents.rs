@@ -187,6 +187,30 @@ fn an_agent_stops_its_game_at_a_line_and_reads_at_once() {
     });
 }
 
+/// Which function of its scripts costs a game the most is counted over many ticks, and the game goes on from there.
+#[test]
+fn an_agent_measures_the_scripts_of_a_running_game() {
+    alone("agents::an_agent_measures_the_scripts_of_a_running_game", &["hidl", "horizon-player"], |folder| {
+        let (mut window, project) = open(folder);
+        let window = &mut window;
+        let agent = Agent::new(window, &project, PermissionMode::Bypass);
+        // It begins the game when none runs.
+        for _ in 0..2 {
+            says(&agent.call(window, "measure", json!({ "ticks": 40 })), &["over 40 ticks", "for each tick", "at scripts/Walker.hor:", "Lines that ran most often"]);
+        }
+        says(&agent.call(window, "play", json!({ "do": "run", "ticks": 1, "read": ["scene.Hero.position"] })), &["tick 81"]);
+
+        // One that stands in a script says so.
+        agent.call(window, "debug", json!({ "do": "break", "path": "scripts/Walker.hor", "line": 13 }));
+        agent.call(window, "send_input", json!({ "events": [{ "for": 15, "action": "move_x", "value": 1.0 }], "ticks": 15 }));
+        let refused = agent.asks(window, "measure", json!({ "ticks": 40 }), |_| {});
+        assert!(refused.failed, "{}", refused.said());
+        says(&refused.said(), &["stands still in a script", "scripts/Walker.hor:13"]);
+        agent.call(window, "debug", json!({ "do": "stop" }));
+        says(&agent.call(window, "play", json!({ "do": "stop" })), &["over"]);
+    });
+}
+
 /// A row of clicks in one call, on parts by their name, their text or what stands in an empty field, although the layout only comes
 /// with the first tick.
 #[test]

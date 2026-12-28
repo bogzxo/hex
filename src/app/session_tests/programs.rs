@@ -99,6 +99,24 @@ fn a_debugged_program_finds_its_files_and_an_error_says_what_is_left() {
     });
 }
 
+/// Whoever debugs a program that asks for something says beforehand what is typed into it.
+#[test]
+fn a_debugged_program_reads_what_an_agent_types() {
+    alone("programs::a_debugged_program_reads_what_an_agent_types", &["hidl"], |folder| {
+        let (mut window, project) = open_shop(folder);
+        let window = &mut window;
+        let asks = "namespace Shop.Main;\n\nfunc main(): int {\n    let name = read_line() ?? \"nobody\";\n    let more = read_line() ?? \"nothing\";\n    println($\"{name} buys {more}\");\n    return 0;\n}\n";
+        put(&project, "scripts/Main.hor", asks);
+        let agent = Agent::new(window, &project, PermissionMode::Bypass);
+        agent.call(window, "debug", json!({ "do": "break", "path": "scripts/Main.hor", "line": 6 }));
+        says(&agent.call(window, "debug", json!({ "do": "start", "input": "Ada\nrope\n" })), &["scripts/Main.hor:6", "Ada", "rope"]);
+        says(&agent.call(window, "debug", json!({ "do": "continue" })), &["Ada buys rope"]);
+        // Without it nobody types, and the program doesn't wait for ever.
+        says(&agent.call(window, "debug", json!({ "do": "start" })), &["nobody", "nothing"]);
+        agent.call(window, "debug", json!({ "do": "stop" }));
+    });
+}
+
 /// What an agent writes gets the form that saving gives it, when the person has switched that on.
 #[test]
 fn what_an_agent_writes_is_formatted_as_saving_does_it() {

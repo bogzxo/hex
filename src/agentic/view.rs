@@ -23,6 +23,7 @@ use super::changed::{self, Changed};
 use super::mentions::{self, Mention};
 use super::model::{EntityChange, FileChange, PermissionMode, PlanItem, ProviderKind, Role, Side};
 use super::steps::{LookFrom, Step};
+use crate::app::timed;
 use menu::{Menu, Pick};
 use panes::Pane;
 
@@ -708,8 +709,9 @@ impl AgenticView {
             self.side_scroll.set(0.0);
             self.side_ease.stop();
         }
-        if is_another || snap.changes != self.snap.changes {
-            self.files = changed::of(&snap.changes);
+        match snap.changes.strip_prefix(self.snap.changes.as_slice()) {
+            Some(new) if !is_another => changed::add(&mut self.files, new),
+            _ => self.files = changed::of(&snap.changes),
         }
         self.last_messages = snap.messages.len();
         self.snap = snap;
@@ -1040,13 +1042,13 @@ impl Widget for AgenticView {
 
         let covers = !frame.side.is_empty() && frame.side.x < frame.title.right();
         if !covers {
-            self.paint_content(ctx, frame.content);
-            self.paint_composer(ctx, &frame);
+            timed("what was said", "draw", || self.paint_content(ctx, frame.content));
+            timed("the composer", "draw", || self.paint_composer(ctx, &frame));
         }
         self.paint_pane(ctx, Pane::Title);
         ctx.canvas.fill_rect(frame.fleet, t.panel());
-        self.paint_pane(ctx, Pane::List);
-        self.paint_side(ctx, frame.side);
+        timed("the list of chats", "draw", || self.paint_pane(ctx, Pane::List));
+        timed("what is beside a chat", "draw", || self.paint_side(ctx, frame.side));
         self.paint_pane(ctx, Pane::Work);
         // What is over the lines between the panes would hide them, so they come after the panes.
         for (x, hit, is_there) in [(frame.fleet.right(), Hit::FleetGrip, frame.fleet.width > 0.0), (frame.side.x, Hit::SideGrip, !frame.side.is_empty() && !covers)] {

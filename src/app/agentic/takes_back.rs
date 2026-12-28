@@ -15,6 +15,63 @@ pub(super) const LEAVE: &str = "agentic.leave_it";
 /// The most paths that a question names.
 const MOST_NAMED: usize = 8;
 
+/// An agent with a program of its own.
+struct Agent {
+    id: u64,
+    name: String,
+    /// The chat whose program has started it, and in which turn.
+    by: u64,
+    turn: Option<u32>,
+}
+
+/// Which chat has started which agents with programs of their own. With this another thread can look through the kept turns.
+pub(super) struct Started(Vec<Agent>);
+
+impl Started {
+    pub(super) fn of(fleet: &Fleet) -> Self {
+        let agents = fleet.chats.iter().filter_map(|chat| {
+            let helper = chat.helper.as_ref().filter(|helper| helper.inside.is_none())?;
+            Some(Agent { id: chat.id, name: rows::named(chat).to_owned(), by: fleet.program_of(helper.of), turn: helper.turn })
+        });
+        Self(agents.collect())
+    }
+
+    /// The turns that are taken back with a turn of a chat: itself, and those of the agents that were started in it. The ones
+    /// that ended last come first.
+    fn turns_of(&self, store: &UndoStore, chat: u64, turn: u32) -> Vec<(u64, u32)> {
+        let mut turns = vec![(chat, turn)];
+        let mut at = 0;
+        while let Some(&(chat, turn)) = turns.get(at) {
+            for agent in self.0.iter().rev().filter(|agent| agent.by == chat && agent.turn == Some(turn)) {
+                let of_it = store.numbers(agent.id).into_iter().rev().map(|turn| (agent.id, turn));
+                let new: Vec<(u64, u32)> = of_it.filter(|turn| !turns.contains(turn)).collect();
+                turns.extend(new);
+            }
+            at += 1;
+        }
+        turns
+    }
+
+    /// The turns of a chat that can be taken back, the last one first. One in which only its agents have changed files is among them.
+    pub(super) fn turns_back(&self, store: &UndoStore, chat: u64) -> Vec<TurnSummary> {
+        let mut turns = store.summaries(chat);
+        for agent in self.0.iter().filter(|agent| agent.by == chat) {
+            if let Some(number) = agent.turn.filter(|number| turns.iter().all(|turn| turn.number != *number)) {
+                turns.push(TurnSummary { number, label: agent.name.clone(), files: Vec::new(), of_agents: 0 });
+            }
+        }
+        for turn in &mut turns {
+            let mut seen: HashSet<String> = turn.files.iter().map(|file| ActiveTurn::key_of(&file.path)).collect();
+            let theirs = self.turns_of(store, chat, turn.number).into_iter().skip(1);
+            let files = theirs.flat_map(|(agent, number)| store.summaries(agent).into_iter().filter(move |it| it.number == number)).flat_map(|it| it.files);
+            turn.of_agents = files.filter(|file| seen.insert(ActiveTurn::key_of(&file.path))).count();
+        }
+        turns.retain(|turn| !turn.files.is_empty() || turn.of_agents > 0);
+        turns.sort_by_key(|turn| std::cmp::Reverse(turn.number));
+        turns
+    }
+}
+
 /// What the person wants to be taken back.
 #[derive(Clone)]
 pub(super) enum Back {
@@ -107,7 +164,7 @@ impl HexApp {
     #[cfg(test)]
     pub(in crate::app) fn agentic_turns_back_test(&self) -> Vec<(u32, usize, usize)> {
         let there = self.agentic_state.fleet.selected.zip(undo_store());
-        there.map_or_else(Vec::new, |(chat, store)| self.agentic_turns_back(&store, chat).iter().map(|turn| (turn.number, turn.files.len(), turn.of_agents)).collect())
+        there.map_or_else(Vec::new, |(chat, store)| Started::of(&self.agentic_state.fleet).turns_back(&store, chat).iter().map(|turn| (turn.number, turn.files.len(), turn.of_agents)).collect())
     }
 
     /// As after a restart, when only what is kept tells the numbers of the turns.
@@ -406,54 +463,11 @@ impl HexApp {
         }
     }
 
-    /// The turns that are taken back with a turn of a chat: itself, and those of the agents with programs of their own that were
-    /// started in it. The ones that ended last come first.
-    pub(super) fn agentic_turns_of(&self, store: &UndoStore, chat: u64, turn: u32) -> Vec<(u64, u32)> {
-        let mut turns = vec![(chat, turn)];
-        let mut at = 0;
-        while let Some(&(chat, turn)) = turns.get(at) {
-            let fleet = &self.agentic_state.fleet;
-            let started = fleet.chats.iter().rev().filter(|other| {
-                let helper = other.helper.as_ref().filter(|helper| helper.inside.is_none() && helper.turn == Some(turn));
-                helper.is_some_and(|helper| fleet.program_of(helper.of) == chat)
-            });
-            for agent in started {
-                let of_it = store.numbers(agent.id).into_iter().rev().map(|turn| (agent.id, turn));
-                let new: Vec<(u64, u32)> = of_it.filter(|turn| !turns.contains(turn)).collect();
-                turns.extend(new);
-            }
-            at += 1;
-        }
-        turns
-    }
-
-    /// The turns of a chat that can be taken back, the last one first. One in which only its agents have changed files is among them.
-    pub(super) fn agentic_turns_back(&self, store: &UndoStore, chat: u64) -> Vec<TurnSummary> {
-        let fleet = &self.agentic_state.fleet;
-        let mut turns = store.summaries(chat);
-        for agent in fleet.chats.iter().filter(|other| other.helper.as_ref().is_some_and(|helper| helper.inside.is_none() && fleet.program_of(helper.of) == chat)) {
-            if let Some(number) = agent.helper.as_ref().and_then(|helper| helper.turn)
-                && turns.iter().all(|turn| turn.number != number)
-            {
-                turns.push(TurnSummary { number, label: rows::named(agent).to_owned(), files: Vec::new(), of_agents: 0 });
-            }
-        }
-        for turn in &mut turns {
-            let mut seen: HashSet<String> = turn.files.iter().map(|file| ActiveTurn::key_of(&file.path)).collect();
-            let theirs = self.agentic_turns_of(store, chat, turn.number).into_iter().skip(1);
-            let files = theirs.flat_map(|(agent, number)| store.summaries(agent).into_iter().filter(move |it| it.number == number)).flat_map(|it| it.files);
-            turn.of_agents = files.filter(|file| seen.insert(ActiveTurn::key_of(&file.path))).count();
-        }
-        turns.retain(|turn| !turn.files.is_empty() || turn.of_agents > 0);
-        turns.sort_by_key(|turn| std::cmp::Reverse(turn.number));
-        turns
-    }
-
     /// What was kept of a turn with its agents, or of one of its files.
     fn agentic_kept_of(&self, store: &UndoStore, chat: u64, turn: u32, file: Option<usize>) -> Vec<Kept> {
         let turns = match file {
             Some(_) => vec![(chat, turn)],
-            None => self.agentic_turns_of(store, chat, turn),
+            None => Started::of(&self.agentic_state.fleet).turns_of(store, chat, turn),
         };
         let mut kept = Vec::new();
         for (chat, turn) in turns {
