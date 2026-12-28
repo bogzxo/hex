@@ -44,6 +44,8 @@ pub(super) const FREE: &str = "available";
 const GIT: &str = "git";
 const NAMESPACE: &str = "namespace";
 const TYPING: &str = "typing";
+/// Copies the skills that Hex ships into the project, for agents outside of Hex.
+const SKILLS: &str = "skills";
 /// The thumbnails that types name in the table.
 static THUMBNAILS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/src/new_project/thumbnails");
 
@@ -226,6 +228,7 @@ impl HexApp {
             Group::Stacks => "Popular Stacks",
             Group::Games => "Sample Games",
         };
+        let has_skills = language.id == "hidl" && !crate::skills::shipped().is_empty();
         let types = language.types.iter().map(|one| {
             let options = one.options.iter().map(|option| match option {
                 Choice::Namespace => NAMESPACE.to_owned(),
@@ -244,7 +247,7 @@ impl HexApp {
                 facts: facts_of(one),
                 download: None,
                 later: one.later.clone(),
-                options: options.chain([GIT.to_owned()]).collect(),
+                options: options.chain([GIT.to_owned()]).chain(has_skills.then(|| SKILLS.to_owned())).collect(),
             }
         });
         let kind = (!language.file.is_empty()).then(|| kind_of(Path::new(&language.file)).0);
@@ -380,12 +383,15 @@ impl HexApp {
             }
             None => (OptionValue::Switch(git), if git { "Git on" } else { "Git off" }.to_owned()),
         };
+        // Nobody gets files for agents without having asked for them.
+        let skills = matches!(form.own_value(SKILLS), Some(OptionValue::Switch(true)));
         let modes = TypingMode::ALL.iter().map(|mode| mode.label().to_owned()).collect();
         let types = format!("{} typing", TypingMode::ALL[typing].label().to_lowercase());
         for (id, name, (value, short)) in [
             (GIT, "Git", git),
             (NAMESPACE, "Namespace", (OptionValue::Text(namespace.clone()), format!("namespace {namespace}"))),
             (TYPING, "Typing", (OptionValue::Choice(modes, typing), types)),
+            (SKILLS, "Agent Skills", (OptionValue::Switch(skills), if skills { "agent skills on" } else { "agent skills off" }.to_owned())),
         ] {
             form.set_option(ProjectOption { id: id.to_owned(), name: name.to_owned(), value, short, is_own: false });
         }
@@ -511,11 +517,20 @@ impl HexApp {
                 _ => TypingMode::default(),
             },
         };
+        // The switch keeps its value while another language is chosen, which has none.
+        let has_skills = wanted.language == "hidl" && matches!(form.option(SKILLS), Some(OptionValue::Switch(true)));
         let is_stopped = Arc::new(AtomicBool::new(false));
         let (send, result) = channel();
         let (wake, stopped) = (self.tools.debug.waker(), Arc::clone(&is_stopped));
         std::thread::spawn(move || {
-            let _ = send.send(projects::make(one, tool, &order, &|| stopped.load(Ordering::Relaxed)));
+            let made = projects::make(one, tool, &order, &|| stopped.load(Ordering::Relaxed)).map(|mut made| {
+                if has_skills && let Err(why) = crate::skills::shipped().add_to(&made.folder) {
+                    let why = format!("agent skills not added: {why}");
+                    made.but = Some(made.but.take().map_or_else(|| why.clone(), |but| format!("{but}. {why}")));
+                }
+                made
+            });
+            let _ = send.send(made);
             wake.inspect(|wake| wake());
         });
         self.new_project_state.making = Some(Making { wanted, since: Instant::now(), result, is_stopped });

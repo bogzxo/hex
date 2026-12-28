@@ -245,6 +245,31 @@ fn a_repository_around_it_is_said_and_no_other_begins_in_it() {
 }
 
 #[test]
+fn a_project_gets_the_skills_for_agents_only_with_the_switch() {
+    let has_skills = !crate::skills::shipped().is_empty();
+    for is_on in [false, true] {
+        let mut desk = Desk::new(if is_on { "with-skills" } else { "without-skills" });
+        let work = desk.folder.0.join("work");
+        desk.app().new_project_open(Some(("hidl", "library")));
+        desk.form().set_parent(&work.to_string_lossy());
+        desk.window.frame();
+        let one = desk.form().chosen_type().expect("a type").clone();
+        assert_eq!(one.options.iter().any(|id| id == SKILLS), has_skills);
+        assert_eq!(desk.form().option(SKILLS), Some(&OptionValue::Switch(false)), "off until somebody wants it");
+        if is_on {
+            let value = OptionValue::Switch(true);
+            let (id, name) = (SKILLS.to_owned(), "Agent Skills".to_owned());
+            desk.form().set_option(ProjectOption { id, name, value, short: String::new(), is_own: true });
+        }
+        desk.window.types("words");
+        desk.press(Key::Enter);
+        assert_eq!(desk.is_made(), None);
+        assert_eq!(work.join("words/.agents/skills").is_dir(), is_on && has_skills);
+        assert_eq!(work.join("words/.claude/skills").is_dir(), is_on && has_skills);
+    }
+}
+
+#[test]
 fn only_types_that_were_tried_are_there() {
     let mut desk = Desk::new("tried");
     desk.app().new_project_state.shows_all = false;
