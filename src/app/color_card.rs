@@ -43,13 +43,11 @@ impl ColorCard {
         let picker = ui.add_child(card, picker);
         ui.set_style(picker, Style { fill: Fill::Both, margin: Insets::new(AROUND, 0.0, AROUND, AROUND), ..corner });
         ui.set_focus(Some(picker));
-        ui.request_redraw();
         Self { card, picker }
     }
 
     pub(super) fn close(self, ui: &mut Ui) {
         ui.remove(self.card);
-        ui.request_redraw();
     }
 
     #[cfg(test)]
@@ -109,7 +107,6 @@ impl HexApp {
             self.engine_color_close();
             self.engine_take_keyboard();
         }
-        engine_ui!(self).request_redraw();
         true
     }
 

@@ -95,7 +95,6 @@ impl HexApp {
         self.project_page_look();
         if let Some(panel) = self.settings_window() {
             panel.open_project(place);
-            self.ui.request_redraw();
         }
     }
 
@@ -120,14 +119,13 @@ impl HexApp {
             let (text, scenes) = (text.clone(), path.parent().map(scenes_of).unwrap_or_default());
             if let Some(panel) = self.settings_window() {
                 panel.show_project(text, scenes);
-                self.ui.request_redraw();
             }
         }
         self.project_page.shown = now;
         self.engine_publish_values_changed();
     }
 
-    /// Once a frame.
+    /// Once a frame, before the interface goes on, so that the settings draw what is new in the same frame.
     pub(super) fn project_page_tick(&mut self) {
         let is_open = self.subwindows_settings_is_open();
         if !is_open && self.project_page.said.is_none() {
@@ -136,8 +134,8 @@ impl HexApp {
         if is_open {
             let game = self.engine_child_id().is_some();
             let measured = self.engine_measured().filter(|_| game);
-            if self.settings_window().is_some_and(|panel| panel.measure_game(game, measured)) {
-                self.ui.request_redraw();
+            if let Some(panel) = self.settings_window() {
+                panel.measure_game(game, measured);
             }
         }
         if self.project_page.look_due.is_none_or(|due| Instant::now() >= due) {

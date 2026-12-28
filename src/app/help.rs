@@ -214,8 +214,12 @@ impl HexApp {
         let is_there = self.editor.active_path() == Some(&*path) && self.previews_go_to_heading(&heading);
         if !is_there && left > 0 {
             self.help_state.heading = Some((path, heading, left - 1));
-            self.ui.request_redraw();
         }
+    }
+
+    /// Whether a page still has to be placed, which takes frames in which nothing else changes.
+    pub(super) const fn help_waits(&self) -> bool {
+        self.help_state.heading.is_some()
     }
 }
 

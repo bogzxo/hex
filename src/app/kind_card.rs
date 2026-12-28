@@ -64,7 +64,6 @@ impl HexApp {
                 view.refuse("Save this kind or cancel it before you open another one.".to_owned());
             }
             ui.set_focus(Some(open.view));
-            ui.request_redraw();
             return;
         }
         self.engine_kind_remove();
@@ -97,7 +96,6 @@ impl HexApp {
         if let Some(card) = ui.get_mut::<FloatingCard>(open.card) {
             card.between = [size; 2];
         }
-        ui.request_redraw();
     }
 
     /// Takes the kind out of the card for a moment, as it and the workspace are asked together.
@@ -135,7 +133,6 @@ impl HexApp {
         } else if let Some(view) = engine_ui!(self).get_mut::<KindView>(open.view) {
             **view = card;
         }
-        engine_ui!(self).request_redraw();
     }
 
     /// Returns whether it was the card's.
@@ -151,7 +148,6 @@ impl HexApp {
     fn engine_kind_remove(&mut self) {
         if let Some(open) = self.engine_state.kind.take() {
             engine_ui!(self).remove(open.card);
-            engine_ui!(self).request_redraw();
         }
     }
 
