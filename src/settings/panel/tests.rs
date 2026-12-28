@@ -227,7 +227,7 @@ fn a_module_without_its_program_says_so() {
     shown.panel().set_modules(modules);
     assert_eq!(note(&mut shown).as_deref(), Some("not installed"));
     let row = shown.panel().page().setting("module_hidl").expect("HIDL").clone();
-    assert!(row.buttons.is_empty() && row.help.contains("Install Hex again"), "{}", row.help);
+    assert!(row.buttons.is_empty() && row.help.contains("Reinstall Hex"), "{}", row.help);
     shown.enter("module_hidl", Value::Bool(false));
     assert!(!shown.panel().settings.borrow().module_enabled("hidl"));
 }

@@ -19,7 +19,7 @@ impl ModuleSettingsSource {
 
 fn row(id: ModuleId, modules: &ModuleRegistry) -> UiSetting {
     let help = match id.binary_name().filter(|_| modules.is_missing(id)) {
-        Some(program) => format!("{} Its program {program} isn't beside Hex. Install Hex again.", id.description()),
+        Some(program) => format!("{} {program} is missing from the Hex folder. Reinstall Hex.", id.description()),
         None => id.description().to_owned(),
     };
     let mut row = UiSetting::new(id.setting_key(), id.title(), SettingKind::Flag, help).group(MODULES).stays_here();

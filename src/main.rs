@@ -18,7 +18,7 @@ const BESIDE: i32 = 32;
 fn run_external_hidl(args: impl IntoIterator<Item = std::ffi::OsString>) -> i32 {
     let Some(bin) = resolve_module_binary(ModuleId::Hidl, "hidl") else {
         eprintln!(
-            "hex-ide: hidl isn't beside Hex. Install Hex again."
+            "hex-ide: hidl is missing from the Hex folder. Reinstall Hex."
         );
         return 127;
     };
