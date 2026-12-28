@@ -667,11 +667,15 @@ mod tests {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut code = String::new();
         code_that_reads_settings(&source, &mut code);
-        // As a field, or as a text that a value is asked for with.
+        // As a field of the settings. Others have fields of the same names, and a text can be the name of anything.
         let is_there = |name: &str| {
-            code.match_indices(name).any(|(at, _)| {
-                let after = code[at + name.len()..].chars().next();
-                code[..at].ends_with(['.', '"']) && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
+            code.match_indices(&format!(".{name}")).any(|(at, dotted)| {
+                let after = code[at + dotted.len()..].chars().next();
+                let of_settings = ["s", "settings", "borrow()", "borrow_mut()"].iter().any(|of| {
+                    let before = code[..at].trim_end().strip_suffix(*of);
+                    before.is_some_and(|before| !before.ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+                });
+                of_settings && !after.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '(')
             })
         };
         let table = fs::read_to_string(source.join("settings/table.rs")).expect("the table of the settings");
@@ -682,7 +686,7 @@ mod tests {
             let names = [Some(key), field];
             names.into_iter().flatten().any(is_there)
         };
-        // Read by a name that isn't in the table.
+        // Read by a name that isn't in the table: a list with another name, a secret and a time that is made into a speed.
         const BY_ANOTHER_NAME: [&str; 3] = ["files_associations", "edit_predictions_api_key", "motion_time"];
         let shown = settings_catalog(&HexSettings::default());
         let none: Vec<_> = shown.iter().map(|setting| setting.key.as_str()).filter(|key| !is_read(key) && !BY_ANOTHER_NAME.contains(key)).collect();
