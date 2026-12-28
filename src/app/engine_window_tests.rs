@@ -227,6 +227,9 @@ fn the_title_bar_of_the_engine_searches_and_leads_back() {
     let mut both = Both::new("title-bar");
     both.run("engine.pop_out");
     let (x, y) = button(&mut both, "Search project");
+    let bar = both.app().engine_state.out.as_ref().expect("the window").ui.access_tree();
+    let keys = bar.iter().find_map(|node| node.find(Role::Button, "Search project")).map(|search| search.keys.clone());
+    assert_eq!(keys, Some(crate::settings::keys_shown("Ctrl+P")));
     both.engine().click(x, y);
     both.frames(2);
     assert!(both.app().engine_state.out.as_ref().is_some_and(|out| out.has_picker), "the search opens where it was asked for");

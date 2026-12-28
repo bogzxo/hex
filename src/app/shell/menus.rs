@@ -24,13 +24,15 @@ use crate::tools::ProjectKind;
 use crate::vcs::merged_name;
 use crate::vcs::view::count_changes;
 
-/// The keys that the terminal itself has for what `action` does. It has the first word on a key while the keyboard is in it.
-pub(in crate::app) fn own_keys(own: &HashMap<String, String>, action: &AppAction) -> Option<String> {
-    match action {
-        AppAction::NewTerminal => own.get("terminal.new").cloned(),
-        AppAction::RunCommand(id) => own.get(id).cloned(),
+/// The keys for what `action` does while the keyboard is in a terminal, which has the first word on its `own`. `others` are those
+/// that count everywhere else.
+pub(in crate::app) fn keys_with_own(own: &HashMap<String, String>, action: &AppAction, others: impl Fn(&AppAction) -> Option<String>) -> Option<String> {
+    let here = match action {
+        AppAction::NewTerminal => own.get("terminal.new"),
+        AppAction::RunCommand(id) => own.get(id),
         _ => None,
-    }
+    };
+    here.cloned().or_else(|| others(action).filter(|keys| !own.values().any(|taken| taken == keys)))
 }
 
 impl HexApp {
@@ -101,7 +103,7 @@ impl HexApp {
         let mut menus = std::mem::take(&mut self.shell_state.menus);
         let keys = self.shell_menu_keys();
         let own = if self.dusk_active() { self.terminal_menu_keys() } else { HashMap::new() };
-        menus.fill(&mut self.ui, &state, &|action| own_keys(&own, action).or_else(|| keys(action)));
+        menus.fill(&mut self.ui, &state, &|action| keys_with_own(&own, action, &keys));
         self.shell_state.menus = menus;
         self.shell_state.modes.menu_placed_for = None;
     }

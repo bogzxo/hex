@@ -616,6 +616,7 @@ impl super::HexApp {
 mod tests {
     use horizon_ui::menus::MenuBar;
 
+    use crate::app::shell::keys_with_own;
     use crate::app::shortcut_tests::{app, with_a_file};
     use crate::app::typing_tests::Window;
     use crate::bridge::{AppAction, BottomTab, SidebarView};
@@ -798,7 +799,12 @@ mod tests {
         let said = app(&mut window).status.message.clone();
         assert!(said.contains("hasn't failed") || said.contains("nobody to ask"), "{said}");
         // Its rows have the keys that count while the keyboard is in the terminal.
-        assert_eq!(app(&mut window).terminal_menu_keys().get("terminal.paste").map(String::as_str), Some("Ctrl+Shift+V"));
+        let (own, others) = (app(&mut window).terminal_menu_keys(), app(&mut window).shell_menu_keys());
+        let keys = |id: &str| keys_with_own(&own, &AppAction::RunCommand(id.to_owned()), &others);
+        assert_eq!(keys("terminal.paste").as_deref(), Some("Ctrl+Shift+V"));
+        // Elsewhere these are the keys of the history, and no two rows can have the same.
+        let history = "dawn.clipboard_history";
+        assert_eq!((others(&AppAction::RunCommand(history.to_owned())).as_deref(), keys(history)), (Some("Ctrl+Shift+V"), None));
         drop(window);
         let _ = std::fs::remove_dir_all(folder);
     }

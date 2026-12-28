@@ -64,7 +64,7 @@ use super::shell::ClipboardFor;
 use crate::bridge::{AppAction, BottomTab};
 use crate::dock::BOTTOM_ID;
 use crate::menus::{TerminalState as TerminalInFront, of_terminal};
-use super::shell::own_keys;
+use super::shell::keys_with_own;
 use horizon_ui::theme::Tone;
 use crate::search::normalize_path_key;
 use crate::settings::keys_shown;
@@ -790,7 +790,7 @@ impl super::HexApp {
     fn terminal_open_menu(&mut self, at: Vec2, of_tab: bool) {
         let (keys, own) = (self.shell_menu_keys(), self.terminal_menu_keys());
         let pane = (!of_tab).then(|| self.terminal_menu_state());
-        let menu = of_terminal(pane, self.terminal_has_agents(), &|action| own_keys(&own, action).or_else(|| keys(action)));
+        let menu = of_terminal(pane, self.terminal_has_agents(), &|action| keys_with_own(&own, action, &keys));
         self.shell_open_terminal_menu_at(at, menu);
     }
 

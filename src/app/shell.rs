@@ -23,7 +23,7 @@ mod tabs;
 mod toasts;
 
 #[allow(unused_imports)] // for the host: the welcome page, the status bar and the pills
-pub(super) use menus::own_keys;
+pub(super) use menus::keys_with_own;
 pub(super) use modes::WorkspaceMode;
 #[allow(unused_imports)]
 pub(super) use status::SurfaceStatus;

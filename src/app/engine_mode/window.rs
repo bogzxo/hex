@@ -871,7 +871,7 @@ impl HexApp {
         let title = self.engine_window_title();
         let project = self.primary_root().as_deref().and_then(|root| root.file_name()).map(|name| name.to_string_lossy().into_owned());
         let problems = self.status_problems();
-        let bar_keys = ["file.quick_open", "engine.pop_out"]
+        let bar_keys = ["view.quick_open", "engine.pop_out"]
             .map(|command| shortcut_for_command_id(command, &self.keybindings.borrow()).map(keys_shown).unwrap_or_default());
         let game = match (self.engine_has_child(), self.engine_state.paused) {
             (false, _) => "Not running",
