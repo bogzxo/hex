@@ -18,7 +18,7 @@ const BESIDE: i32 = 32;
 fn run_external_hidl(args: impl IntoIterator<Item = std::ffi::OsString>) -> i32 {
     let Some(bin) = resolve_module_binary(ModuleId::Hidl, "hidl") else {
         eprintln!(
-            "hex-ide: external HIDL module not installed (expected hidl executable under modules/hidl/ or D:\\Dev\\rust\\bin)."
+            "hex-ide: hidl isn't beside Hex. Install Hex again."
         );
         return 127;
     };
@@ -80,31 +80,11 @@ fn main() -> Result<(), horizon::RunError> {
         registry.apply_cli_overrides(&options.module_overrides);
         registry.apply_raw_args(&raw_args);
         registry.discover();
-        println!(
-            "The modules of Hex {} (ABI {}):",
-            env!("CARGO_PKG_VERSION"),
-            hex_ide::modules::HOST_ABI
-        );
-        println!(
-            "  {:<12} {:<10} {:<14} {:<10} REPO",
-            "ID", "ENABLED", "INSTALL", "VERSION"
-        );
+        println!("The modules of Hex {}:", env!("CARGO_PKG_VERSION"));
+        println!("  {:<12} {:<10} INSTALLED", "ID", "ENABLED");
+        let said = |is_so| if is_so { "yes" } else { "no" };
         for id in ModuleId::ALL {
-            let enabled = if registry.is_enabled(id) { "yes" } else { "no" };
-            let state = registry.install_state(id);
-            let ver = match state {
-                hex_ide::modules::ModuleInstallState::Installed { version, .. } => version.as_str(),
-                hex_ide::modules::ModuleInstallState::BuiltIn => env!("CARGO_PKG_VERSION"),
-                _ => "-",
-            };
-            println!(
-                "  {:<12} {:<10} {:<14} {:<10} {}",
-                id.id(),
-                enabled,
-                state.badge(),
-                ver,
-                id.github_repo()
-            );
+            println!("  {:<12} {:<10} {}", id.id(), said(registry.is_enabled(id)), said(!registry.is_missing(id)));
         }
         return Ok(());
     }

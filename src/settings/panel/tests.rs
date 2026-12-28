@@ -1,4 +1,5 @@
 use super::*;
+use crate::modules::ModuleId;
 use crate::settings::Profile;
 use crate::settings::keybindings::parse_keys_hor;
 use horizon_input::{InputState, Modifiers};
@@ -217,21 +218,16 @@ fn the_page_is_made_once_more_when_the_fonts_are_known() {
 }
 
 #[test]
-fn a_module_is_installed_by_its_row() {
+fn a_module_without_its_program_says_so() {
     let mut shown = Shown::new("module");
-    let row = shown.panel().page().setting("module_hidl").expect("HIDL").clone();
-    assert_eq!(row.buttons, ["Install"]);
+    let note = |shown: &mut Shown| shown.panel().page().note_of.as_ref().expect("notes")("module_hidl");
+    assert_eq!(note(&mut shown), None);
     let mut modules = ModuleRegistry::new();
-    assert_eq!(
-        modules::pressed(&modules, "module_hidl"),
-        Some(SettingsPanelEvent::Module { id: ModuleId::Hidl, install: true })
-    );
-    modules.set_install_state(ModuleId::Hidl, crate::modules::ModuleInstallState::Downloading);
+    modules.set_missing(ModuleId::Hidl);
     shown.panel().set_modules(modules);
+    assert_eq!(note(&mut shown).as_deref(), Some("not installed"));
     let row = shown.panel().page().setting("module_hidl").expect("HIDL").clone();
-    assert!(row.buttons.is_empty(), "it is on its way already");
-    let note = shown.panel().page().note_of.as_ref().expect("notes")("module_hidl");
-    assert_eq!(note.as_deref(), Some("downloading"));
+    assert!(row.buttons.is_empty() && row.help.contains("Install Hex again"), "{}", row.help);
     shown.enter("module_hidl", Value::Bool(false));
     assert!(!shown.panel().settings.borrow().module_enabled("hidl"));
 }

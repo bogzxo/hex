@@ -21,7 +21,7 @@ use super::persistence::save_to_with_store;
 use super::terminal::TerminalSettingsSource;
 use super::ui::{BUILT_IN_PARTS, HexSettingsSource};
 use super::workspace::{ScopeNote, is_workspace_key};
-use crate::modules::{ModuleId, ModuleRegistry};
+use crate::modules::ModuleRegistry;
 use glam::Vec2;
 use horizon_core::Rect;
 use horizon_core::diagnostics::SlowRender;
@@ -71,11 +71,6 @@ pub enum SettingsPanelEvent {
     /// A lot changed at once. [`SettingsPanel::take_back`] undoes it.
     CanTakeBack {
         message: String,
-    },
-    /// Whether a module is to be installed or removed.
-    Module {
-        id: ModuleId,
-        install: bool,
     },
     /// A command of Hex by its id.
     Run(String),
@@ -292,12 +287,12 @@ impl SettingsPanel {
 
     /// What stands beside the name of a setting: what the other scope says of it, or whether its module is there.
     fn notes(&self) -> Box<dyn Fn(&str) -> Option<String>> {
-        let badges = modules::badges(&self.modules);
+        let missing = modules::missing(&self.modules);
         let (settings, scope) = (Rc::clone(&self.settings), self.scope);
         let project = self.project().unwrap_or_default();
         Box::new(move |key| {
-            if let Some((_, badge)) = badges.iter().find(|(of, _)| *of == key) {
-                return Some((*badge).to_owned());
+            if missing.contains(&key) {
+                return Some("not installed".to_owned());
             }
             Some(match settings.borrow().scope_note(key, scope)? {
                 ScopeNote::SetByWorkspace { .. } => format!("{project} has its own"),
@@ -406,7 +401,6 @@ impl SettingsPanel {
                 SettingsEvent::Button { key, .. } if key == links::SHORTCUTS => self.lead_to_shortcuts(),
                 SettingsEvent::Button { key, which } => {
                     self.events.extend(links::pressed(&key, which).map(|command| SettingsPanelEvent::Run(command.to_owned())));
-                    self.events.extend(modules::pressed(&self.modules, &key));
                 }
                 SettingsEvent::Scope(which) => {
                     self.set_scope(if which == 0 { SettingsScope::User } else { SettingsScope::Workspace });
