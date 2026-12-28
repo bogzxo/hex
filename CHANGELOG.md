@@ -193,6 +193,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Files and folders may have any name.** Hex ended when a folder had a file such as `Café.md` or `日本語.md` in it. If one came into the folder that was open last, Hex ended at every start.
 - **A start that fails keeps nobody out.** If Hex ended before its window was there for ten seconds, the next start leaves out the folder and the files that were open, says so, and has a button that opens them. Unsaved text comes back all the same.
 - The profile folder is private to its user.
+- **Save** works for a text without a file when its tab or Hex closes. Hex asks for the file, saves the text there and closes the tab. Cancel leaves it open.
 
 ### Known faults
 

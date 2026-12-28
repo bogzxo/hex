@@ -137,8 +137,8 @@ impl HexApp {
     /// The answer to a question, or none if nobody has given it yet. Then it is asked now, and if the answer doesn't give up,
     /// what [`Self::from_the_beginning`] was told is done once more.
     pub(super) fn answer_to(&mut self, question: Question) -> Option<usize> {
-        if let Some((_, answer)) = self.ask_state.given.iter().find(|(key, _)| *key == question.key) {
-            return Some(*answer);
+        if let Some(answer) = self.remembered_answer(&question.key) {
+            return Some(answer);
         }
         let key = question.key.clone();
         let gives_up = question.answers.len() - 1;
@@ -153,6 +153,18 @@ impl HexApp {
             }
         });
         None
+    }
+
+    /// The answer to `key` in what is done again now, for one that was remembered with [`Self::remember_answer`].
+    pub(super) fn remembered_answer(&self, key: &str) -> Option<usize> {
+        self.ask_state.given.iter().find(|(given, _)| given == key).map(|(_, answer)| *answer)
+    }
+
+    /// Remembers an answer under one more key as long as the same thing is done again.
+    pub(super) fn remember_answer(&mut self, key: String, answer: usize) {
+        if self.remembered_answer(&key).is_none() {
+            self.ask_state.given.push((key, answer));
+        }
     }
 
     /// Does `act`. If a question comes up in it, `again` is what follows the answer, however deep in it the question was. Within
@@ -469,6 +481,173 @@ mod tests {
         frames(&mut window);
         assert_eq!((app(&mut window).editor.tabs().len(), app(&mut window).asked()), (open - 1, None));
         assert!(std::fs::read_to_string(&file).expect("the notebook").contains("first = 1"));
+        done(folder, window);
+    }
+
+    /// What is answered to each file dialog, at once as on Windows and macOS or a while later as on Linux.
+    struct Answers {
+        is_beside: bool,
+        answers: Mutex<VecDeque<Option<String>>>,
+        /// The names that the dialogs proposed.
+        opened: Mutex<Vec<String>>,
+        slot: Mutex<Option<PendingDialogSlot>>,
+    }
+
+    impl Answers {
+        fn new(is_beside: bool, answers: &[Option<&Path>]) -> Arc<Self> {
+            let answers = answers.iter().map(|answer| answer.map(|path| path.to_string_lossy().into_owned())).collect();
+            Arc::new(Self { is_beside, answers: Mutex::new(answers), opened: Mutex::default(), slot: Mutex::default() })
+        }
+
+        fn next(&self) -> Option<String> {
+            self.answers.lock().expect("the answers").pop_front().expect("no more dialogs")
+        }
+
+        /// The names proposed since the last time, after every dialog has its answer.
+        fn finish(&self, window: &mut Window) -> Vec<String> {
+            while let Some(slot) = { self.slot.lock().expect("the dialog").take() } {
+                let answer = self.next().map_or(UIFileDialogOutcome::Cancelled, UIFileDialogOutcome::Picked);
+                slot.resolve(PlatformDialogOutcome::File(answer));
+                frames(window);
+            }
+            std::mem::take(&mut *self.opened.lock().expect("the names"))
+        }
+    }
+
+    impl PlatformDialogProvider for Answers {
+        fn open_file(&self, _: &FileDialogRequest) -> Option<String> {
+            None
+        }
+
+        fn open_folder(&self, _: &FileDialogRequest) -> Option<String> {
+            None
+        }
+
+        fn save_file(&self, request: &FileDialogRequest) -> Option<String> {
+            self.opened.lock().expect("the names").push(request.name.clone());
+            self.next()
+        }
+
+        fn keeps_window_alive(&self) -> bool {
+            !self.is_beside
+        }
+
+        fn spawn_request(&self, request: &FileDialogRequest, _: Option<DialogWakeCallback>) -> PendingDialogSlot {
+            self.opened.lock().expect("the names").push(request.name.clone());
+            let slot = PendingDialogSlot::new();
+            *self.slot.lock().expect("the dialog") = Some(slot.clone());
+            slot
+        }
+    }
+
+    /// `main.rs` with a letter that isn't saved, and a new text for each of `texts`.
+    fn with_new_texts(name: &str, texts: &[&str]) -> (Window, std::path::PathBuf) {
+        let (mut window, folder) = with_a_file(name);
+        window.types("q");
+        for text in texts {
+            app(&mut window).dispatch(AppAction::NewFile);
+            frames(&mut window);
+            window.types(text);
+            frames(&mut window);
+        }
+        (window, folder)
+    }
+
+    fn names(window: &mut Window) -> Vec<String> {
+        app(window).editor.tabs().iter().map(|tab| tab.name().to_owned()).collect()
+    }
+
+    fn text_of(window: &mut Window, tab: usize) -> String {
+        let text = app(window).with_editor(|editor| editor.tabs()[tab].document().text());
+        app(window).mount_active_editor();
+        text
+    }
+
+    fn read(file: &Path) -> String {
+        std::fs::read_to_string(file).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_new_text_is_saved_in_the_file_that_was_picked_before_it_closes() {
+        for beside in [false, true] {
+            let (mut window, folder) = with_new_texts("close-new", &["first"]);
+            let file = folder.join("project/first.txt");
+            let dialogs = Answers::new(beside, &[None, Some(&file)]);
+            let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
+            app(&mut window).dispatch(AppAction::CloseActiveTab);
+            app(&mut window).answer("Save");
+            assert_eq!(dialogs.finish(&mut window), ["Untitled"]);
+            assert_eq!((names(&mut window), app(&mut window).asked()), (vec!["main.rs".to_owned(), "Untitled".to_owned()], None));
+            assert!(app(&mut window).editor.pending_close_prompt().is_none());
+            assert_eq!(text_of(&mut window, 1), "first");
+
+            app(&mut window).dispatch(AppAction::CloseActiveTab);
+            app(&mut window).answer("Save");
+            assert_eq!(dialogs.finish(&mut window), ["Untitled"]);
+            assert_eq!((names(&mut window), app(&mut window).asked()), (vec!["main.rs".to_owned()], None));
+            assert!(read(&file).starts_with("first"));
+            done(folder, window);
+        }
+    }
+
+    #[test]
+    fn hex_ends_after_each_new_text_has_its_file_and_stays_when_one_has_none() {
+        for beside in [false, true] {
+            let (mut window, folder) = with_new_texts("quit-new", &["first", "second"]);
+            let [main, first, second] = ["main.rs", "first.txt", "second.txt"].map(|name| folder.join("project").join(name));
+            let before = read(&main);
+            let dialogs = Answers::new(beside, &[Some(&first), None, Some(&second)]);
+            let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
+            app(&mut window).dispatch(AppAction::Quit);
+            app(&mut window).answer("Save All");
+            assert_eq!(dialogs.finish(&mut window), ["Untitled", "Untitled 2"]);
+            // The first is in its file by now, the second and the one with a file are as they were.
+            assert_eq!((names(&mut window), app(&mut window).asked()), (["main.rs", "first.txt", "Untitled 2"].map(str::to_owned).to_vec(), None));
+            assert!(read(&first).starts_with("first"));
+            assert_eq!((read(&main), text_of(&mut window, 2)), (before.clone(), "second".to_owned()));
+            assert!(app(&mut window).editor.pending_close_prompt().is_none());
+
+            app(&mut window).dispatch(AppAction::Quit);
+            let asked = app(&mut window).asked().expect("a question");
+            assert!(asked.contains("main.rs") && asked.contains("Untitled 2") && !asked.contains("first.txt"), "{asked}");
+            app(&mut window).answer("Save Both");
+            assert_eq!(dialogs.finish(&mut window), ["Untitled 2"]);
+            assert_eq!((names(&mut window), app(&mut window).asked()), (Vec::new(), None));
+            assert!(read(&second).starts_with("second") && read(&main) != before);
+            done(folder, window);
+        }
+    }
+
+    #[test]
+    fn auto_save_opens_no_dialog_before_somebody_wants_to_save() {
+        let (mut window, folder) = with_new_texts("close-auto", &["first"]);
+        let (main, file) = (folder.join("project/main.rs"), folder.join("project/first.txt"));
+        app(&mut window).settings.borrow_mut().auto_save = true;
+        app(&mut window).settings.borrow_mut().auto_save_delay = 60.0;
+        let before = read(&main);
+        let dialogs = Answers::new(false, &[Some(&file)]);
+        let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
+        app(&mut window).dispatch(AppAction::RunCommand("documents.close_all".to_owned()));
+        assert!(app(&mut window).asked().is_some_and(|asked| asked.contains("main.rs") && asked.contains("Untitled")));
+        assert_eq!((dialogs.finish(&mut window), read(&main)), (Vec::new(), before.clone()));
+        app(&mut window).answer("Save Both");
+        assert_eq!((dialogs.finish(&mut window), app(&mut window).asked()), (vec!["Untitled".to_owned()], None));
+        assert_eq!(names(&mut window), Vec::<String>::new());
+        assert!(read(&file).starts_with("first") && read(&main) != before);
+        done(folder, window);
+    }
+
+    #[test]
+    fn a_tab_that_cannot_be_saved_says_why_it_is_still_open() {
+        let (mut window, folder) = with_a_file("close-conflict");
+        let file = folder.join("project/main.rs");
+        window.types("q");
+        std::fs::write(&file, "another program\n").expect("the file");
+        app(&mut window).dispatch(AppAction::CloseActiveTab);
+        app(&mut window).answer("Save");
+        assert!(app(&mut window).asked().is_some_and(|asked| asked.contains("main.rs")), "somebody has to decide which text counts");
+        assert!(app(&mut window).editor.pending_close_prompt().is_none());
+        assert_eq!((names(&mut window), read(&file)), (vec!["main.rs".to_owned()], "another program\n".to_owned()));
         done(folder, window);
     }
 

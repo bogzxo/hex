@@ -92,6 +92,11 @@ struct Open {
 }
 
 impl HexApp {
+    /// The tab of the open notebook.
+    pub(super) fn notebooks_tab(&self) -> Option<TabId> {
+        self.notebooks_state.open.as_ref().map(|open| open.tab)
+    }
+
     /// The commands of the notebook for the palette.
     pub(super) fn notebooks_commands() -> Vec<CommandDescriptor> {
         COMMANDS

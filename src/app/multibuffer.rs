@@ -50,6 +50,11 @@ struct Open {
 }
 
 impl HexApp {
+    /// The tab of the open excerpts.
+    pub(super) fn multibuffer_tab(&self) -> Option<TabId> {
+        self.multibuffer_state.open.as_ref().map(|open| open.tab)
+    }
+
     /// The commands of the multibuffer for the palette and the keys.
     pub(super) fn multibuffer_commands() -> Vec<CommandDescriptor> {
         let command = |id: &'static str, label: &'static str| CommandDescriptor {

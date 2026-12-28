@@ -1860,27 +1860,87 @@ impl HexApp {
         } else if self.whole_file_closes(&prompt.tab_ids) {
             // Somebody has said so already, and the files are getting ready for it.
             None
+        } else if prompt.tab_ids.iter().all(|id| self.remembered_answer(&save_key(*id)) == Some(ask::SAVE)) {
+            // Some of the tabs that the question was about are saved or closed by now.
+            Some(ask::SAVE)
         } else {
             let question = self.documents_ask_to_save(prompt);
             self.answer_to(question)
         };
+        if answer == Some(ask::SAVE) && !is_auto_saved {
+            prompt.tab_ids.iter().for_each(|id| self.remember_answer(save_key(*id), ask::SAVE));
+        }
+        let mut new_files = Vec::new();
         let choice = match answer {
+            Some(ask::SAVE) if !is_auto_saved && !self.save_new_files(&prompt.tab_ids, &mut new_files) => ClosePromptChoice::Cancel,
             // The texts of a notebook and of excerpts aren't their files, so their tabs can't save themselves.
             Some(ask::SAVE)
                 if !(self.notebooks_save_to_close(&prompt.tab_ids) && self.multibuffer_save_to_close(&prompt.tab_ids)) =>
             {
                 ClosePromptChoice::Cancel
             }
-            Some(ask::SAVE) if !is_auto_saved && self.whole_file_before_close(&prompt.tab_ids) => ClosePromptChoice::Cancel,
+            Some(ask::SAVE) if !is_auto_saved && self.whole_file_before_close_of(&prompt.tab_ids) => ClosePromptChoice::Cancel,
             Some(ask::SAVE) => ClosePromptChoice::Save,
             Some(ask::DONT_SAVE) => ClosePromptChoice::DontSave,
             _ => ClosePromptChoice::Cancel,
         };
-        match self.with_editor(|ed| ed.resolve_close_prompt(choice)) {
+        let closed = match self.with_editor(|ed| ed.resolve_close_prompt(choice)) {
             Ok(closed) => closed,
             Err(err) => {
                 self.set_status(format!("Could not save before closing: {err}"), true);
                 false
+            }
+        };
+        // Whoever closes them knows them only without a file.
+        for path in new_files {
+            if !self.editor.tabs().iter().any(|tab| tab.path() == Some(&*path)) {
+                self.tools_on_document_closed(&path);
+                self.vcs_forget_tab(&path);
+            }
+        }
+        self.say_what_stays_open();
+        closed
+    }
+
+    /// Asks for a file for each new text among `tabs` and saves it there. False when one has none in the end, which leaves all
+    /// that aren't saved open.
+    fn save_new_files(&mut self, tabs: &[TabId], saved: &mut Vec<PathBuf>) -> bool {
+        // These have no file of their own either, and they save themselves.
+        let own = [self.notebooks_tab(), self.multibuffer_tab()];
+        for &id in tabs.iter().filter(|id| !own.contains(&Some(**id))) {
+            let new = self.with_editor(|ed| {
+                let (index, tab) = ed.tab_by_id(id)?;
+                (tab.path().is_none() && !tab.is_diff() && tab.is_dirty()).then(|| (index, tab.name().to_owned()))
+            });
+            let Some((index, name)) = new else { continue };
+            // Behind the dialog stands the text that it is about.
+            self.select_tab(index);
+            let request = self.save_as_request(name);
+            if !self.pick_to_go_on(&request, move |app, picked| app.save_tab_as(Some(id), Path::new(&picked), false)) {
+                return false;
+            }
+            saved.extend(self.editor.tab_by_id(id).and_then(|(_, tab)| tab.path()).map(Path::to_path_buf));
+        }
+        true
+    }
+
+    /// As [`Self::whole_file_before_close`], for those of `tabs` that still have changes.
+    fn whole_file_before_close_of(&mut self, tabs: &[TabId]) -> bool {
+        let is_changed = |ed: &Editor, id: TabId| ed.tab_by_id(id).is_some_and(|(_, tab)| tab.is_dirty());
+        let changed: Vec<TabId> = self.with_editor(|ed| tabs.iter().copied().filter(|id| is_changed(ed, *id)).collect());
+        !changed.is_empty() && self.whole_file_before_close(&changed)
+    }
+
+    /// Why tabs that somebody wanted to save and close are still open. Nothing of it is left for the next that closes.
+    fn say_what_stays_open(&mut self) {
+        let Some(stays) = self.editor.pending_close_prompt().cloned() else { return };
+        let _ = self.with_editor(|ed| ed.resolve_close_prompt(ClosePromptChoice::Cancel));
+        for (id, name) in stays.tab_ids.into_iter().zip(stays.names) {
+            let cannot = self.with_editor(|ed| ed.tab_by_id(id).is_some_and(|(_, tab)| tab.is_read_only() || tab.bytes_lost()));
+            if cannot {
+                self.set_status(format!("Not closed: {name} is read-only. Use Save As."), true);
+            } else {
+                self.documents_ask_changed(documents::Changed::Tab(id));
             }
         }
     }
@@ -2240,18 +2300,16 @@ impl HexApp {
     /// `tidy` does to the text what the settings want done when it's saved.
     fn save_active_with(&mut self, ask_path: bool, tidy: bool) {
         if ask_path || self.editor.active_path().is_none() {
-            let start_dir = self
-                .primary_root()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default();
             let default_name = self
                 .editor
                 .active_tab()
                 .map(|t| t.name().to_owned())
                 .unwrap_or_else(|| "Untitled.txt".to_owned());
-            let req = FileDialogRequest::save("Save File As", start_dir, default_name);
+            let req = self.save_as_request(default_name);
             let tab = self.editor.active_tab().map(EditorTab::id);
-            self.pick(&req, move |app, picked| app.save_tab_as(tab, &PathBuf::from(picked), tidy));
+            self.pick(&req, move |app, picked| {
+                app.save_tab_as(tab, Path::new(&picked), tidy);
+            });
         } else {
             let before = self.tab_identity(None);
             let outcome = self.with_editor(|ed| ed.save_active_aside(tidy));
@@ -2259,28 +2317,34 @@ impl HexApp {
         }
     }
 
-    /// Saves `tab`, which was in front when its new file was asked for, in that file.
-    fn save_tab_as(&mut self, tab: Option<TabId>, target: &Path, tidy: bool) {
+    fn save_as_request(&self, name: String) -> FileDialogRequest {
+        let folder = self.primary_root().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        FileDialogRequest::save("Save File As", folder, name)
+    }
+
+    /// Saves `tab`, which was in front when its new file was asked for, in that file. Whether it is there now.
+    fn save_tab_as(&mut self, tab: Option<TabId>, target: &Path, tidy: bool) -> bool {
         if self.editor.active_tab().map(EditorTab::id) != tab {
             let Some((index, _)) = tab.and_then(|tab| self.editor.tab_by_id(tab)) else {
                 self.set_status("Not saved: the tab was closed while the file dialog was open", true);
-                return;
+                return false;
             };
             self.select_tab(index);
         }
         let before = self.tab_identity(None);
         self.session_keep_copies();
         let outcome = self.with_editor(|ed| ed.save_active_as(target));
-        let has_new_file = tidy && matches!(outcome, Ok(SaveOutcome::Saved(_)));
+        let has_new_file = matches!(outcome, Ok(SaveOutcome::Saved(_)));
+        let is_there = has_new_file || matches!(outcome, Ok(SaveOutcome::Unchanged(_)));
         self.after_save_of_active(before, outcome);
-        if has_new_file {
+        if has_new_file && tidy {
             self.whole_file_after_save_as();
         }
+        is_there
     }
 
     /// Says what became of the save of the tab in front.
     fn after_save_of_active(&mut self, before: Option<(Option<PathBuf>, String, bool)>, outcome: Result<SaveOutcome, EditorError>) {
-
         match outcome {
             Ok(SaveOutcome::Saved(p)) => {
                 self.after_active_saved(before, &p);
@@ -4102,6 +4166,11 @@ fn host_commands() -> Vec<CommandDescriptor> {
     )
     .chain(terminal::TERMINAL_COMMANDS.iter().map(|&(id, title)| make(id, title, "Terminal")))
     .collect()
+}
+
+/// By which the answer is remembered that a tab is saved before it closes.
+fn save_key(tab: TabId) -> String {
+    format!("save the tab {tab:?}")
 }
 
 /// Said when a save goes on behind the window.
