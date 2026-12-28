@@ -15,7 +15,7 @@ final-status-level = "slow"
 # These start a language server, a game or a second Hex beside their own. With as many of them at once as the processor has
 # threads, each takes four times as long.
 [[profile.default.overrides]]
-filter = "test(/^app::session_tests::/)"
+filter = "test(/^app::session_tests::/) - test(/::nothing_presses_the_real_keys/)"
 threads-required = 3
 
 # Each of these makes a project, runs its tests and debugs it, the last one for every finished game.

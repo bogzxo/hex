@@ -693,7 +693,8 @@ fn nothing_presses_the_real_keys_or_moves_the_real_mouse() {
             } else if path.extension().is_some_and(|end| end == "rs") {
                 seen += 1;
                 let text = fs::read_to_string(&path).expect("a source file");
-                for way in &ways {
+                // Looking at each line by itself took most of a minute.
+                for way in ways.iter().filter(|way| text.contains(way.as_str())) {
                     let at = text.lines().position(|line| line.contains(&format!("{way}(")) || line.contains(&format!("use {way}")));
                     assert_eq!(at, None, "{way} in {}", path.display());
                 }
