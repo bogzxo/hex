@@ -30,6 +30,17 @@ pub const PICTURE_EXTENSIONS: [&str; 10] = [
     "png", "jpg", "jpeg", "bmp", "tga", "gif", "webp", "hdr", "exr", "pfm",
 ];
 
+/// The format of an image that nothing here can read. Only the name of a TGA file says what it is.
+fn without_reader(path: &Path, data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(b"GIF8") {
+        Some("GIF")
+    } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
+        Some("WebP")
+    } else {
+        path.extension().filter(|ending| ending.eq_ignore_ascii_case("tga")).map(|_| "TGA")
+    }
+}
+
 /// Whether a path names a picture the viewer shows.
 #[must_use]
 pub fn is_picture_path(path: &Path) -> bool {
@@ -54,6 +65,9 @@ pub enum PictureError {
         bytes: u64,
         limit: u64,
     },
+    /// Nothing is wrong with the file, but there is no reader for its format.
+    #[error("Hex can't display {0} images yet.")]
+    NoReader(&'static str),
     /// The file could not be read or decoded.
     #[error("can't read '{name}': {problem}")]
     Unreadable { name: String, problem: String },
@@ -131,9 +145,12 @@ impl LoadedPicture {
         } else {
             Image::decode(data, Filter::Linear)
         }
-        .map_err(|e| PictureError::Unreadable {
-            name: name.clone(),
-            problem: e.to_string(),
+        .map_err(|e| match without_reader(path, data) {
+            Some(format) => PictureError::NoReader(format),
+            None => PictureError::Unreadable {
+                name: name.clone(),
+                problem: e.to_string(),
+            },
         })?;
         let (width, height) = (decoded.width(), decoded.height());
         let smooth = width > SMOOTH_FROM || height > SMOOTH_FROM;

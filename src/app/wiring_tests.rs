@@ -338,6 +338,10 @@ fn a_model_in_the_explorer_opens_no_box() {
     assert_eq!(app.asked(), None);
     assert!(app.editor.active_path().is_none(), "it is no text");
     assert!(app.status.message.starts_with("chair.glb is a 3D model"), "{}", app.status.message);
+    let theme = folder.path().join("theme.mp3");
+    fs::write(&theme, [0xff, 0xfb, 0x90, 0x00]).expect("a sound");
+    app.dispatch(AppAction::OpenFile(theme));
+    assert_eq!(app.status.message, "theme.mp3 is an audio file. Horizon plays Ogg and WAV files.");
 }
 
 /// The names of the tabs, and of the one in front its path, text and whether it counts as changed.

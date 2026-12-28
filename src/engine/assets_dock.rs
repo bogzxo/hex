@@ -117,7 +117,7 @@ impl Category {
         match file.rsplit_once('.')?.1 {
             "hor" => Some(Self::Scripts),
             "png" | "jpg" | "jpeg" | "ase" | "aseprite" => Some(Self::Sprites),
-            "ogg" | "wav" | "mp3" | "flac" => Some(Self::Audio),
+            "ogg" | "wav" => Some(Self::Audio),
             "glb" | "gltf" | "obj" => Some(Self::Models),
             "tmx" | "tsx" | "ldtk" => Some(Self::Tilemaps),
             _ => None,
@@ -701,6 +701,12 @@ mod tests {
             Entry::File { file, .. } => dock.rows[*file].relative.to_string(),
         };
         dock.shown().iter().map(name).collect()
+    }
+
+    #[test]
+    fn only_what_horizon_plays_is_audio() {
+        let kinds = ["shot.ogg", "Rain.WAV", "theme.mp3", "theme.flac"].map(|name| Category::path(Path::new(name)));
+        assert_eq!(kinds, [Some(Category::Audio), Some(Category::Audio), None, None]);
     }
 
     #[test]

@@ -1755,7 +1755,8 @@ impl HexApp {
         let kind = path.extension().and_then(|kind| kind.to_str()).map(str::to_ascii_lowercase);
         let what = match kind.as_deref() {
             Some("glb") => Some("a 3D model. Drag it from Assets in the Engine workspace into a 3D scene."),
-            Some("ogg" | "wav" | "mp3" | "flac") => Some("an audio file. Audio components play it in a scene."),
+            Some("ogg" | "wav") => Some("an audio file. Audio components play it in a scene."),
+            Some("mp3" | "flac") => Some("an audio file. Horizon plays Ogg and WAV files."),
             _ => None,
         };
         if let Some(what) = what {
