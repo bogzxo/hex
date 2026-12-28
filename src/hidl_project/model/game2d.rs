@@ -293,6 +293,7 @@ mod tests {
     use super::*;
     use horizon::assets2d::{DocumentKind, DocumentV2};
 
+    /// A game in a folder of its own, straight in the folder for temporary files. The test takes that folder away and nothing above it.
     fn scaffolded(tag: &str) -> PathBuf {
         let parent = std::env::temp_dir().join(format!("hex-game2d-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&parent);
@@ -337,7 +338,7 @@ mod tests {
         let world_gen = fs::read_to_string(root.join(WORLD_GEN_SCRIPT)).unwrap();
         assert!(world_gen.contains("thread func generate_chunk("));
         assert!(world_gen.contains("Buffer<int>"));
-        let _ = fs::remove_dir_all(root.parent().unwrap());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -352,7 +353,7 @@ mod tests {
             let document = DocumentV2::parse(&source).unwrap_or_else(|e| panic!("{file}: {e}"));
             assert_eq!(document.kind(), kind, "{file}");
         }
-        let _ = fs::remove_dir_all(root.parent().unwrap());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -372,6 +373,6 @@ mod tests {
                 height
             );
         }
-        let _ = fs::remove_dir_all(root.parent().unwrap());
+        let _ = fs::remove_dir_all(&root);
     }
 }

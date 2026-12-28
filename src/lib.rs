@@ -90,8 +90,10 @@ mod tests {
             // Hide the window themselves, after everything else is set.
             ("app/engine_mode.rs", 1),
             ("engine/publish.rs", 1),
-            // Only on a Mac, where no program opens a window for that.
-            ("finder_start.rs", 1),
+            // Without a console window by the flag that it sets itself.
+            ("app/updates.rs", 1),
+            // The shell on a Mac, and Hex once more on Linux. Neither is there on Windows.
+            ("finder_start.rs", 2),
             // Only where it isn't Windows, to end a program with everything it started.
             ("tools/programs.rs", 1),
             // Tests that ask git themselves, which no user ever starts.

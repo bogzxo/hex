@@ -119,10 +119,14 @@ mod tests {
             app(window).mount_active_editor();
             text
         };
-        let end = Instant::now() + Duration::from_secs(20);
+        // Open files are looked at after so many seconds of frames, which are 94 of them here. On a busy PC those take longer than
+        // the time that is enough for them otherwise, so it has to be both.
+        let (end, mut frames) = (Instant::now() + Duration::from_secs(20), 0);
         while !text(&mut window).0.starts_with("zero") {
-            assert!(Instant::now() < end, "{}", app(&mut window).shell_said());
+            let hex = app(&mut window);
+            assert!(frames < 300 || Instant::now() < end, "after {frames} frames, asks {}, {}", hex.asked().is_some(), hex.shell_said());
             window.frame();
+            frames += 1;
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(app(&mut window).asked().is_none());
