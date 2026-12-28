@@ -543,7 +543,7 @@ impl HexApp {
                 if let (Some(families), Some(folder)) = (self.agentic_families(command), folder) {
                     let all = joined(&families, "and");
                     let covers = format!(
-                        "Every {all} with whatever stands behind it, for all agents in {folder}, also when Hex is started again. \"Agents: Ask Again Before Commands in This Project\" takes it back."
+                        "Every {all} with whatever stands behind it, for all agents in {folder}, also when Hex is started again. To revoke: \"Agents: Revoke Allowed Commands in This Project\"."
                     );
                     answers.push((format!("Always Run {all} Here"), covers, Said::Always));
                 }

@@ -551,7 +551,7 @@ pub(super) const ABOVE_GROUND: f32 = 0.2;
 const LAMP: f32 = 2.5;
 /// The entry of the menu for new entities that makes a player.
 const PLAYER: &str = "Player with Own Script";
-const WIND_HINT: &str = "Realtime preview: animation of the selected character, particles, wind. Wind requires a Weather with Wind above 0 in the scene.";
+const WIND_HINT: &str = "Realtime preview: animation of the selected character, particles, wind. Wind requires an Environment3D with wind.strength above 0.";
 const STEPS_HINT: &str = if cfg!(target_os = "macos") {
     "Grid snapping (G). Objects also snap to the sides of adjacent objects. Hold Cmd to disable."
 } else {
