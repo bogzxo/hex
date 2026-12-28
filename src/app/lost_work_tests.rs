@@ -410,7 +410,7 @@ fn excerpts_are_asked_about_and_never_put_over_newer_text() {
     open.do_it(AppAction::CloseActiveTab);
     app(&mut open.window).answer("Save");
     assert_eq!(fs::read_to_string(&shown).expect("the file"), "omega\nbeta\n");
-    assert!(open.tabs().iter().all(|tab| !tab.1 && !tab.0.starts_with("Multibuffer")), "{:?}", open.tabs());
+    assert!(open.tabs().iter().all(|tab| !tab.1 && !tab.0.starts_with("Excerpts")), "{:?}", open.tabs());
 }
 
 #[test]

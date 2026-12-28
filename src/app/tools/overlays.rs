@@ -891,6 +891,9 @@ impl super::super::HexApp {
         if self.tools_debug_session_active() || path.is_some_and(is_hor) {
             return Some("hidl.toggle_heatmap");
         }
+        if self.table_is_possible() {
+            return Some("table.toggle");
+        }
         path.is_some_and(|path| !crate::preview::is_markdown_path(path)).then_some("edit.next_symbol_highlight")
     }
 }

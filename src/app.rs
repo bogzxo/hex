@@ -30,6 +30,7 @@ mod engine_mode;
 mod engine_window_tests;
 mod extensions;
 mod farewell;
+mod file_views;
 mod formatting;
 mod guidance;
 mod hex_link;
@@ -2705,7 +2706,7 @@ impl HexApp {
                         .flatten();
                     match request {
                         Some((title, matches)) => self.multibuffer_open_search(&title, &matches),
-                        None => self.set_status("No search results to open in Multibuffer.", true),
+                        None => self.set_status("There are no search results to open.", true),
                     }
                     return;
                 }

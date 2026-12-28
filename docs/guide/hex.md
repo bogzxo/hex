@@ -23,7 +23,7 @@ The switch is at the top of the window.
 | **Agentic** | Work with agents |
 | **Terminal** | Terminals over the whole window |
 
-All of them show the same project, so a script you save in Code is in the game you play in Engine. If there is an error in it, the game goes on with the old scripts and says so, and Problems has the line. A scene opened in Code is shown as text with its live preview beside it.
+All of them show the same project, so a script you save in Code is in the game you play in Engine. If there is an error in it, the game goes on with the old scripts and says so, and Problems has the line. A scene opened in Code is shown as text. **Preview** at the right end of the tabs shows the scene beside it, 2D or 3D. It is off at first and stays as you leave it in each project.
 
 ## Go somewhere
 
@@ -36,7 +36,7 @@ All of them show the same project, so a script you save in Code is in the game y
 | F12 | Where the name under the cursor comes from. On the definition itself it lists where the name is used |
 | Ctrl+click | The same for the name you click. An address opens in the browser, and in Markdown a link leads to its file or its heading |
 | Shift+F12 | Everywhere it is used |
-| F7 and Shift+F7 | The next and the previous place in this file where it is used. In HIDL F7 is the execution heatmap, in Markdown the preview |
+| F7 and Shift+F7 | The next and the previous place in this file where it is used. In HIDL F7 is the execution heatmap, in Markdown the preview and in a CSV file the table |
 | Alt+Left and Alt+Right | Back to where the cursor was before, and on again |
 | Ctrl+K Ctrl+Q | Where you wrote last, and once more for the place before that |
 | Ctrl+Alt+Left and Ctrl+Alt+Right | The next part of a name such as `oneTwo` or `one_two` |
@@ -101,6 +101,10 @@ What is wrong is underlined, and **Ctrl+Shift+M** lists all of it. A click on a 
 ## Look through files
 
 A click in the file tree, on a search result or on a change in Source Control opens the file in a tab with its title in italics. The next click shows its file in the same tab. The tab stays when you write in it, double-click it or the row, drag it, pin it, or press **Ctrl+K Enter**. **Preview Tabs** in the settings turns this off, so that each file gets its own tab.
+
+A Markdown file has **Text**, **Both** and **Preview** at the right end of the tabs, a CSV or TSV file **Text** and **Table**. **F7** goes back and forth. In the table you edit values in rows and columns, and saving writes the same file.
+
+The button beside the title of the search opens all results as one text. Each piece has the name of its file over it, and a click on the name opens the file. What you change there is written to all the files when you save.
 
 ## Two editors side by side
 
@@ -199,4 +203,4 @@ Whoever comes from Visual Studio finds its keys in the settings under **Keys**. 
 
 ## Next
 
-**Your First 3D Game** in the Help menu goes from an empty folder to a game you can give to somebody. **Writing an Extension** beside it shows how you give Hex a command of your own.
+**Your First 3D Game** in the Help menu goes from an empty folder to a game you can give to somebody. **Writing an Extension** beside it shows how you give Hex a command of your own. **New Project** makes one that works, under HIDL, and F5 starts it in the Hex you are in.

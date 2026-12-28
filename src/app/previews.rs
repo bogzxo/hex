@@ -11,7 +11,7 @@
 //! previews: nothing is shown while any of them owns the center.
 //!
 //! Markdown opens as the page, as C# Hex's does (`DawnScene.Code.cs`: "Markdown comes up as it
-//! reads"), with a Source / Preview / Side by Side toolbar floating at the top right of the center.
+//! reads"). Text, Both and Preview are the views of the file at the right end of the tabs (`file_views.rs`).
 //! In side by side the page and the code editor follow each other's scrolling by fraction. A picture
 //! tab is a path-bound placeholder tab (`Editor::open_placeholder`), so `open_paths()`-based session
 //! restore (which calls `previews_open_picture`), Copy Path, reopening a closed tab and the rest see
@@ -112,7 +112,6 @@ pub(super) struct PreviewsState {
     clipboard: Vec<String>,
     /// Placeholder tabs whose picture could not be read: not tried again every frame.
     failed: HashSet<TabId>,
-    markdown_bar: Option<FloatingBar>,
     picture_bar: Option<FloatingBar>,
     pair_bar: Option<FloatingBar>,
 }
@@ -120,9 +119,6 @@ pub(super) struct PreviewsState {
 /// One button of a floating toolbar.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tool {
-    Source,
-    Page,
-    Split,
     Fit,
     Actual,
     ZoomOut,
@@ -139,7 +135,6 @@ enum Tool {
 }
 
 impl Tool {
-    const MARKDOWN: [Self; 3] = [Self::Source, Self::Page, Self::Split];
     const PICTURE: [Self; 10] = [
         Self::Fit,
         Self::Actual,
@@ -169,9 +164,6 @@ impl Tool {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Source => "Source",
-            Self::Page => "Preview",
-            Self::Split => "Split",
             Self::Fit => "Fit",
             Self::Actual => "1:1",
             Self::ZoomOut => "-",
@@ -190,9 +182,6 @@ impl Tool {
 
     fn icon(self) -> Option<&'static str> {
         match self {
-            Self::Source => Some("code"),
-            Self::Page => Some("preview"),
-            Self::Split => Some("layout"),
             Self::Turn => Some("redo"),
             Self::Checker => Some("eye"),
             Self::Grid => Some("table"),
@@ -207,9 +196,6 @@ impl Tool {
 
     fn tip(self) -> &'static str {
         match self {
-            Self::Source => "Edit the Markdown text; F7 switches between source and preview",
-            Self::Page => "Read Markdown natively; F7 switches between source and preview",
-            Self::Split => "Source and preview side by side, scrolling together",
             Self::Fit => "Fit the image to the window (0)",
             Self::Actual => "One image pixel to one screen pixel (1)",
             Self::ZoomOut => "Zoom out (-)",
@@ -613,36 +599,6 @@ impl Parts<'_> {
         }
 
         // ---- the toolbars ---------------------------------------------------------------------
-        let markdown_anchor = match (view, mode) {
-            (View::Markdown { .. }, Some(mode)) if usable => {
-                Some(if mode == PreviewMode::SideBySide {
-                    rects.and_then(|r| r.preview).unwrap_or(body)
-                } else {
-                    body
-                })
-            }
-            _ => None,
-        };
-        match markdown_anchor {
-            Some(anchor) => {
-                let bar = st
-                    .markdown_bar
-                    .get_or_insert_with(|| FloatingBar::mount(ui, &Tool::MARKDOWN));
-                bar.place(ui, anchor, |tool| {
-                    let shown = match tool {
-                        Tool::Source => PreviewMode::Source,
-                        Tool::Page => PreviewMode::Preview,
-                        _ => PreviewMode::SideBySide,
-                    };
-                    (mode == Some(shown), true)
-                });
-            }
-            None => {
-                if let Some(bar) = &st.markdown_bar {
-                    set_shown(ui, bar.id, false);
-                }
-            }
-        }
         match active_picture {
             Some(id) if usable => {
                 let (checker, grid) = st.pictures.get(&id).map_or((false, false), |p| {
@@ -1053,11 +1009,7 @@ impl super::HexApp {
         widget: WidgetId,
         action: &Action,
     ) -> bool {
-        let tool = [
-            &self.previews_state.markdown_bar,
-            &self.previews_state.picture_bar,
-            &self.previews_state.pair_bar,
-        ]
+        let tool = [&self.previews_state.picture_bar, &self.previews_state.pair_bar]
         .into_iter()
         .flatten()
         .find(|bar| bar.id == widget)
@@ -1154,11 +1106,11 @@ impl super::HexApp {
         }
         vec![
             command("preview.toggle", "View: Toggle Markdown Preview", "F7"),
-            command("preview.show_source", "View: Markdown Source", ""),
+            command("preview.show_source", "View: Markdown Text", ""),
             command("preview.show_page", "View: Markdown Preview", ""),
             command(
                 "preview.side_by_side",
-                "View: Markdown Preview Side by Side",
+                "View: Markdown Text and Preview",
                 "",
             ),
             command("preview.picture_fit", "View: Image Fit to Window", ""),
@@ -1270,9 +1222,6 @@ impl super::HexApp {
             return;
         }
         match tool {
-            Tool::Source => self.previews_set_mode(PreviewMode::Source),
-            Tool::Page => self.previews_set_mode(PreviewMode::Preview),
-            Tool::Split => self.previews_set_mode(PreviewMode::SideBySide),
             Tool::Fit => self.previews_picture_op(|pane, ui| {
                 pane.preview.fit(ui);
                 None
@@ -1329,6 +1278,19 @@ impl super::HexApp {
         }
     }
 
+    /// How the active Markdown file is shown. Nothing for any other tab, and beside another group, where there is no room.
+    pub(super) fn previews_mode(&self) -> Option<PreviewMode> {
+        let tab = self.editor.active_tab().filter(|tab| !tab.is_diff() && tab.path().is_some_and(is_markdown_path))?;
+        let layout = self.previews_state.layouts.get(&tab.id());
+        (!self.editor.is_split()).then(|| layout.map_or(MARKDOWN_OPEN_MODE, PreviewLayout::mode))
+    }
+
+    /// The same for a choice somewhere else in the window, which says whether the keyboard goes along to what is shown.
+    pub(super) fn previews_show(&mut self, mode: PreviewMode, takes_keyboard: bool) {
+        self.previews_set_mode(mode);
+        self.previews_state.focus_pending = takes_keyboard;
+    }
+
     fn previews_set_mode(&mut self, mode: PreviewMode) {
         self.previews_change_mode(|layout| {
             layout.set_mode(mode);
@@ -1362,7 +1324,7 @@ impl super::HexApp {
         self.previews_state.focus_pending = mode.shows_editor();
         self.set_status(
             match mode {
-                PreviewMode::Source => format!("Source of {name}"),
+                PreviewMode::Source => format!("Text of {name}"),
                 PreviewMode::Preview | PreviewMode::SideBySide => format!("Preview of {name}"),
             },
             false,

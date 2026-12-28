@@ -25,7 +25,7 @@ pub(super) use self::history::{Kept, kept_of};
 // The lesson and the scratchpad's evaluator are self-contained modules of their own; they are
 // declared here, by path, because this module is their only user.
 #[path = "lessons.rs"]
-mod lessons;
+pub(super) mod lessons;
 mod live;
 #[path = "../tools/live_scratch.rs"]
 mod live_scratch;
@@ -334,10 +334,12 @@ impl HexApp {
         self.dawn_pick("Select Language Mode", rows);
     }
 
-    /// Switch Editor View: the markdown preview or the layout designer of the file, back and forth.
+    /// Switch Editor View: the preview of Markdown, the cells of a table or the layout designer of the file, back and forth.
     fn dawn_switch_view(&mut self) {
         let ran = if self.designer_active() {
             self.designer_run_command("designer.toggle")
+        } else if self.table_is_possible() {
+            self.table_run_command("table.toggle")
         } else {
             self.previews_run_command("preview.toggle")
         };

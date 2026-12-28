@@ -22,6 +22,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use horizon_text::LineEnding;
+use horizon_ui::editor::LineHead;
+
+use crate::words::counted;
 
 /// Lines of context before and after a matched line (C# `MULTIBUFFER_CONTEXT`).
 pub const CONTEXT: usize = 3;
@@ -128,6 +131,8 @@ pub struct Excerpt {
     pub end: usize,
     /// The matched lines, as offsets from `start`.
     matched: BTreeSet<usize>,
+    /// The line over it in the document. It stays as it was written when lines before it come or go in the file.
+    said: String,
 }
 
 impl Excerpt {
@@ -172,8 +177,8 @@ pub struct Rendered {
 /// Why an edited text could not be taken back into the files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MultibufferError {
-    /// A header line was deleted or one was added: the excerpts can no longer be told apart.
-    HeadersChanged { expected: usize, found: usize },
+    /// A header line was changed or deleted, or one was added: the excerpts can no longer be told apart.
+    HeadersChanged,
     /// The text does not start with a header.
     TextBeforeFirstHeader,
 }
@@ -181,16 +186,11 @@ pub enum MultibufferError {
 impl fmt::Display for MultibufferError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::HeadersChanged { expected, found } => write!(
-                f,
-                "The multibuffer has {expected} headers and its text now has {found}; \
-                 undo the change to a header line."
-            ),
+            Self::HeadersChanged => {
+                write!(f, "A line with the name of a file was changed. Undo that, so that what you write gets to its file.")
+            }
             Self::TextBeforeFirstHeader => {
-                write!(
-                    f,
-                    "Text was typed above the first header of the multibuffer."
-                )
+                write!(f, "Something was written above the first file. It belongs to none of them.")
             }
         }
     }
@@ -278,7 +278,7 @@ impl Multibuffer {
             let index = buffer.files.len();
             buffer
                 .excerpts
-                .extend(clusters(index, file.lines.len(), &lines));
+                .extend(clusters(index, &file.display, file.lines.len(), &lines));
             buffer.files.push(file);
         }
         buffer
@@ -299,22 +299,32 @@ impl Multibuffer {
         })
     }
 
-    /// What the header of the multibuffer says: `Multibuffer: query (4 matches in 2 files)`.
+    /// What the line of status says when it opens: `4 hits in 2 files. Save writes what you change to all of them.`
     #[must_use]
     pub fn heading(&self) -> String {
-        let files = self.files.len();
-        format!(
-            "Multibuffer: {}  ({} {} in {} {})",
-            self.title,
-            self.matches,
-            if self.matches == 1 {
-                "match"
-            } else {
-                "matches"
-            },
-            files,
-            if files == 1 { "file" } else { "files" }
-        )
+        let hits = counted(self.matches, "hit");
+        match self.files.len() {
+            1 => format!("{hits} in 1 file. Save writes what you change to it."),
+            files => format!("{hits} in {files} files. Save writes what you change to all of them."),
+        }
+    }
+
+    /// What the editor shows in place of the header lines.
+    #[must_use]
+    pub fn heads(&self) -> Vec<LineHead> {
+        let head = |excerpt: &Excerpt| {
+            let display = &self.files[excerpt.file].display;
+            let (folder, name) = display.rsplit_once('/').unwrap_or(("", display));
+            let (from, to) = (excerpt.start + 1, excerpt.end + 1);
+            LineHead {
+                line: excerpt.said.clone(),
+                name: name.to_owned(),
+                folder: folder.to_owned(),
+                note: if from == to { format!("line {from}") } else { format!("lines {from} to {to}") },
+                first: u32::try_from(from).unwrap_or(u32::MAX),
+            }
+        };
+        self.excerpts.iter().map(head).collect()
     }
 
     #[must_use]
@@ -343,29 +353,23 @@ impl Multibuffer {
         self.files.iter().filter(|file| file.dirty)
     }
 
-    /// The document: for each excerpt a header line and its lines, a blank line after it.
+    /// The document: for each excerpt a header line and its lines, and a blank line between two of them.
     #[must_use]
     pub fn render(&self) -> Rendered {
         let mut text = String::new();
         let mut headers = Vec::with_capacity(self.excerpts.len());
         let mut line = 0;
         for excerpt in &self.excerpts {
-            let file = &self.files[excerpt.file];
-            headers.push(line);
-            text.push_str(&format!(
-                "{HEADER_MARK}{}  \u{00B7}  lines {}-{}\n",
-                file.display,
-                excerpt.start + 1,
-                excerpt.end + 1
-            ));
-            line += 1;
-            for body in &file.lines[excerpt.start..=excerpt.end] {
-                text.push_str(body);
+            if !text.is_empty() {
                 text.push('\n');
                 line += 1;
             }
-            text.push('\n');
-            line += 1;
+            headers.push(line);
+            for said in std::iter::once(&excerpt.said).chain(&self.files[excerpt.file].lines[excerpt.start..=excerpt.end]) {
+                text.push_str(said);
+                text.push('\n');
+                line += 1;
+            }
         }
         Rendered { text, headers }
     }
@@ -410,7 +414,7 @@ impl Multibuffer {
     /// [`MultibufferError`] when the headers are not the ones [`Self::render`] wrote. Nothing is
     /// changed then.
     pub fn apply_edited_text(&mut self, text: &str) -> Result<ApplyReport, MultibufferError> {
-        let bodies = split_sections(text, self.excerpts.len())?;
+        let bodies = split_sections(text, self.excerpts.iter().map(|excerpt| excerpt.said.as_str()))?;
 
         let mut report = ApplyReport::default();
         let mut changed_files = BTreeSet::new();
@@ -548,8 +552,8 @@ impl Multibuffer {
 }
 
 /// Groups the sorted matched `lines` of a file of `line_count` lines into excerpts of
-/// [`CONTEXT`] lines around each, merging those that touch.
-fn clusters(file: usize, line_count: usize, lines: &[usize]) -> Vec<Excerpt> {
+/// [`CONTEXT`] lines around each, merging those that touch. `display` is the name of the file.
+fn clusters(file: usize, display: &str, line_count: usize, lines: &[usize]) -> Vec<Excerpt> {
     let last = line_count.saturating_sub(1);
     let mut excerpts: Vec<Excerpt> = Vec::new();
     for &line in lines {
@@ -566,18 +570,26 @@ fn clusters(file: usize, line_count: usize, lines: &[usize]) -> Vec<Excerpt> {
                 start,
                 end,
                 matched: BTreeSet::from([line - start]),
+                said: String::new(),
             }),
         }
+    }
+    for excerpt in &mut excerpts {
+        excerpt.said = format!("{HEADER_MARK}{display}  \u{00B7}  lines {}-{}", excerpt.start + 1, excerpt.end + 1);
     }
     excerpts
 }
 
-/// Splits a rendered document into the bodies of its `expected` sections.
-fn split_sections(text: &str, expected: usize) -> Result<Vec<Vec<String>>, MultibufferError> {
+/// Splits a rendered document into the bodies of its sections, which are those with the given `headers`.
+fn split_sections<'a>(text: &str, mut headers: impl Iterator<Item = &'a str>) -> Result<Vec<Vec<String>>, MultibufferError> {
     let mut sections: Vec<Vec<String>> = Vec::new();
     for line in text.split('\n') {
         let line = line.strip_suffix('\r').unwrap_or(line);
         if line.starts_with(HEADER_MARK) {
+            // With the end of a deleted line behind it, that one would be gone from its file without a word.
+            if headers.next() != Some(line) {
+                return Err(MultibufferError::HeadersChanged);
+            }
             sections.push(Vec::new());
         } else if let Some(current) = sections.last_mut() {
             current.push(line.to_owned());
@@ -585,19 +597,12 @@ fn split_sections(text: &str, expected: usize) -> Result<Vec<Vec<String>>, Multi
             return Err(MultibufferError::TextBeforeFirstHeader);
         }
     }
-    if sections.len() != expected {
-        return Err(MultibufferError::HeadersChanged {
-            expected,
-            found: sections.len(),
-        });
+    if headers.next().is_some() {
+        return Err(MultibufferError::HeadersChanged);
     }
     // One blank line separates the sections, and the text ends with a line break: both are the
     // document's own and not the file's.
-    let last = sections.len().saturating_sub(1);
-    for (index, body) in sections.iter_mut().enumerate() {
-        if index == last && body.last().is_some_and(String::is_empty) {
-            body.pop();
-        }
+    for body in &mut sections {
         if body.last().is_some_and(String::is_empty) {
             body.pop();
         }
@@ -668,7 +673,7 @@ mod tests {
         );
         assert_eq!(
             buffer.heading(),
-            "Multibuffer: needle  (4 matches in 2 files)"
+            "4 hits in 2 files. Save writes what you change to all of them."
         );
     }
 
@@ -736,6 +741,50 @@ mod tests {
         );
     }
 
+    /// The empty line at the end of the last file was taken for the end of the document, and saving deleted it.
+    #[test]
+    fn an_empty_line_at_the_end_of_an_excerpt_stays_in_its_file() {
+        let mut memory = memory();
+        memory.files.insert("c.rs".into(), "one\n\n".to_owned());
+        let mut buffer = make(&mut memory, &[("c.rs", 0), ("b.rs", 1), ("c.rs", 0)]);
+        for _ in 0..2 {
+            let text = buffer.render().text;
+            assert_eq!(buffer.apply_edited_text(&text), Ok(ApplyReport::default()));
+            buffer = make(&mut memory, &[("b.rs", 1), ("c.rs", 0)]);
+        }
+    }
+
+    #[test]
+    fn the_head_of_an_excerpt_goes_along_with_its_file() {
+        let mut memory = memory();
+        memory.files.insert("src/deep/a.rs".into(), numbered(30));
+        let mut buffer = make(&mut memory, &[("src/deep/a.rs", 3), ("src/deep/a.rs", 20), ("b.rs", 4)]);
+        let said = |buffer: &Multibuffer| buffer.heads().into_iter().map(|head| (head.name, head.folder, head.note, head.first)).collect::<Vec<_>>();
+        let head = |name: &str, folder: &str, note: &str, first| (name.to_owned(), folder.to_owned(), note.to_owned(), first);
+        let heads = [
+            head("a.rs", "src/deep", "lines 1 to 7", 1),
+            head("a.rs", "src/deep", "lines 18 to 24", 18),
+            head("b.rs", "", "lines 2 to 5", 2),
+        ];
+        assert_eq!(said(&buffer), heads);
+        let text = buffer.render().text.replacen("line 3\n", "line 3\nan added line\n", 1);
+        buffer.apply_edited_text(&text).expect("applies");
+        assert_eq!(said(&buffer)[1], head("a.rs", "src/deep", "lines 19 to 25", 19));
+        let lines: Vec<_> = buffer.heads().into_iter().map(|head| head.line).collect();
+        assert!(lines.iter().all(|line| text.lines().any(|said| said == line)), "their lines in the document stay as they are");
+    }
+
+    /// The first line of an excerpt went up into the header, and saving deleted it from its file.
+    #[test]
+    fn a_line_joined_with_a_header_is_refused() {
+        let mut memory = memory();
+        let mut buffer = make(&mut memory, &[("a.rs", 0), ("b.rs", 1)]);
+        let before = buffer.clone();
+        let text = buffer.render().text.replacen("\nline 0", "line 0", 1);
+        assert_eq!(buffer.apply_edited_text(&text), Err(MultibufferError::HeadersChanged));
+        assert_eq!(buffer, before);
+    }
+
     #[test]
     fn deleting_a_header_is_refused_and_changes_nothing() {
         let mut memory = memory();
@@ -750,10 +799,7 @@ mod tests {
             .collect();
         assert_eq!(
             buffer.apply_edited_text(&text),
-            Err(MultibufferError::HeadersChanged {
-                expected: 2,
-                found: 1
-            })
+            Err(MultibufferError::HeadersChanged)
         );
         assert_eq!(buffer, before);
         assert_eq!(
