@@ -17,7 +17,7 @@ use super::appearance::{self, OsAccessibility, PRESET_KEYS};
 use super::choices::host_choices;
 use super::extensions::ExtensionSettingsSource;
 use super::keybindings::Keybindings;
-use super::model::{CredentialStore, HexSettings, PREDICTION_API_KEY, SettingsScope, WORKSPACE_FOLDER};
+use super::model::{CredentialStore, HexSettings, NO_AI, PREDICTION_API_KEY, SettingsScope, WORKSPACE_FOLDER};
 use super::persistence::save_to_with_store;
 use super::terminal::TerminalSettingsSource;
 use super::ui::{BUILT_IN_PARTS, HexSettingsSource};
@@ -556,7 +556,7 @@ impl SettingsPanel {
                 SettingsEvent::Foot(SHORTCUTS) => self.lead_to_shortcuts(),
                 SettingsEvent::Foot(_) | SettingsEvent::Link(_) => {}
                 SettingsEvent::ResetAllAsked => {
-                    self.reset_all();
+                    note = self.reset_all().or(note);
                     is_changed = true;
                     self.is_look_changed = true;
                 }
@@ -582,11 +582,14 @@ impl SettingsPanel {
         self.is_over_settings = true;
     }
 
-    /// Everything on the page goes back to its default. No question comes first, as it can be taken back.
-    fn reset_all(&mut self) {
+    /// Everything on the page goes back to its default. No question comes first, as it can be taken back. Says what there is to
+    /// know if nothing had to go back.
+    fn reset_all(&mut self) -> Option<String> {
         // Nobody gets a key of an online service back from here, so it stays.
         let mut keys = self.page.modified_keys(None);
-        keys.retain(|key| key != PREDICTION_API_KEY && key != looks::PRESET);
+        // Whoever turned AI off doesn't get it back together with the colors and the fonts.
+        let stays_off = keys.iter().any(|key| key == NO_AI);
+        keys.retain(|key| key != PREDICTION_API_KEY && key != looks::PRESET && key != NO_AI);
         let values: Vec<_> = keys.iter().filter_map(|key| Some((key.clone(), self.page.value_of(key)?.clone()))).collect();
         let count = keys.iter().filter(|key| self.page.reset(key)).count();
         // What each of them says is known.
@@ -598,8 +601,10 @@ impl SettingsPanel {
                 1 => "1 setting is back to its default".to_owned(),
                 _ => format!("{count} settings are back to their defaults"),
             };
+            let message = if stays_off { format!("{message}. AI features stay off.") } else { message };
             self.events.push(SettingsPanelEvent::CanTakeBack { message });
         }
+        (count == 0 && stays_off).then(|| "AI features stay off.".to_owned())
     }
 
     fn save_settings(&mut self) -> Result<(), String> {
