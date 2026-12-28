@@ -121,11 +121,12 @@ pub fn hidl_adapter(command: impl Into<String>) -> DebugAdapterSpec {
 }
 
 /// The folder that a debugger has to run in to debug `options`. That of HIDL runs the program itself, whose files are looked for from
-/// there. All others start it in the folder that they are told, and stay out of it, since Python would take a `json.py` that lies there
-/// for its own.
+/// there. Delve builds the program before it starts it, and Go only finds the `go.mod` from there. All others start it in the folder that
+/// they are told, and stay out of it, since Python would take a `json.py` that lies there for its own.
 pub fn debugger_folder(options: &horizon_tooling::LaunchOptions) -> Option<&Path> {
     let folder = Path::new(&options.working_directory);
-    (options.kind == HIDL_DAP_KIND && folder.is_dir()).then_some(folder)
+    let is_from_there = [HIDL_DAP_KIND, horizon_tooling::dap_session::DELVE].contains(&options.kind.as_str());
+    (is_from_there && folder.is_dir()).then_some(folder)
 }
 
 /// The catalog entry for the HIDL server. `command` is the configured executable or
@@ -319,6 +320,23 @@ pub fn initialization_options(overlay: Option<&Value>) -> Value {
 #[cfg(test)]
 mod missing_tests {
     use super::*;
+
+    #[test]
+    fn delve_and_hidl_run_in_the_folder_of_the_project_and_no_other_does() {
+        use horizon_tooling::dap_session::{CORECLR, DELVE, LLDB_DAP, NODE, PYTHON};
+        let folder = std::env::temp_dir();
+        let of = |kind: &str| {
+            let mut options = horizon_tooling::LaunchOptions::new("main", folder.to_string_lossy());
+            options.kind = kind.to_owned();
+            debugger_folder(&options).map(Path::to_path_buf)
+        };
+        for kind in [HIDL_DAP_KIND, DELVE] {
+            assert_eq!(of(kind), Some(folder.clone()), "{kind}");
+        }
+        for kind in [CORECLR, LLDB_DAP, NODE, PYTHON] {
+            assert_eq!(of(kind), None, "{kind}");
+        }
+    }
 
     #[test]
     fn a_missing_hidl_names_the_folders_of_this_system_and_what_to_do() {

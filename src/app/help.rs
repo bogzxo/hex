@@ -39,7 +39,7 @@ const LICENSES: &[(&str, &str)] = &[
     ("LICENSE", include_str!("../../LICENSE")),
 ];
 
-const ABOUT_H: f32 = 380.0;
+const ABOUT_H: f32 = 392.0;
 const REFERENCE_H: f32 = 620.0;
 
 /// A page gets so many frames to be placed before its heading is looked for no longer.

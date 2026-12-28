@@ -366,6 +366,8 @@ impl ViewModel for HidlReference {
     type Pick = ();
 
     fn build(&self, parts: &mut Parts) {
+        // The window has the ground, with round corners.
+        parts.without_ground();
         parts.field(SEARCH, Field { hint: "Search names and chapters", is_search: true, ..Field::new(&self.query) });
         let at = self.stand_for.iter().position(|one| *one == self.shown);
         parts.list(LIST, Rows::new(Rc::clone(&self.lines) as _).chosen(at).empty("HIDL has nothing with this name"));

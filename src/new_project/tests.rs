@@ -195,6 +195,18 @@ fn only_what_was_tried_is_offered() {
 }
 
 #[test]
+fn sample_games_are_offered_with_their_module() {
+    let hidl = |table: &Table| table.language("hidl").expect("HIDL").types.iter().map(|one| one.id.clone()).collect::<Vec<_>>();
+    let mut some = table().clone();
+    some.keep_samples(|_| true);
+    assert_eq!(hidl(&some), hidl(table()));
+    some.keep_samples(|slug| slug == "super_solstice");
+    let left = hidl(&some);
+    assert!(left.contains(&"super_solstice".to_owned()) && left.contains(&"game_3d".to_owned()), "{left:?}");
+    assert!(!left.contains(&"rad_horizon_racer".to_owned()) && !left.contains(&"solstice_dungeon".to_owned()), "{left:?}");
+}
+
+#[test]
 fn a_repository_begins_in_it_unless_there_is_one_around() {
     let folder = Folder::new("git");
     let program = table().find("python", "program").expect("a program");
@@ -204,6 +216,25 @@ fn a_repository_begins_in_it_unless_there_is_one_around() {
     assert!(folder.0.join("one/.git").exists());
     make(program, None, &with_git("one/inner"), &|| false).expect("a project");
     assert!(!folder.0.join("one/inner/.git").exists(), "it belongs to the one around it");
+}
+
+/// The editor looks for a header before anything was built, and for the types of Node before `npm install`.
+#[test]
+fn a_new_project_opens_without_errors() {
+    let folder = Folder::new("flags");
+    for (language, ending) in [("c", "h"), ("cpp", "hpp")] {
+        for id in ["program", "library"] {
+            let root = folder.0.join(format!("{language}-{id}"));
+            make(table().find(language, id).expect("a type"), None, &order("fine", root.clone()), &|| false).expect("a project");
+            let flags = fs::read_to_string(root.join("compile_flags.txt")).expect("the flags for clangd");
+            assert!(flags.lines().any(|flag| flag == "-Iinclude") && root.join("include/fine/greeting").with_extension(ending).is_file(), "{language}/{id}: {flags}");
+        }
+    }
+    for id in ["program", "library"] {
+        let root = folder.0.join(format!("typescript-{id}"));
+        make(table().find("typescript", id).expect("a type"), None, &order("fine", root.clone()), &|| false).expect("a project");
+        assert!(!fs::read_to_string(root.join("tsconfig.json")).expect("its options").contains("\"types\""), "{id}");
+    }
 }
 
 /// clang alone doesn't build a project of CMake, and the page has to name the program that somebody needs.

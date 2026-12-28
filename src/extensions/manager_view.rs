@@ -558,6 +558,8 @@ impl ViewModel for ExtensionsManager {
     type Pick = ();
 
     fn build(&self, parts: &mut Parts) {
+        // The window has the ground, with round corners.
+        parts.without_ground();
         parts.field(SEARCH, Field { hint: "Search extensions", is_search: true, ..Field::new(&self.query) });
         let at = self.chosen.as_ref().and_then(|chosen| self.stand_for.iter().position(|one| one == chosen));
         parts.list(LIST, Rows::new(Rc::clone(&self.lines) as _).chosen(at).empty("No matching extensions"));

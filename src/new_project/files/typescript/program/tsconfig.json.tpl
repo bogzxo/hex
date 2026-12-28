@@ -2,7 +2,6 @@
   "compilerOptions": {
     "target": "es2024",
     "module": "nodenext",
-    "types": ["node"],
     "strict": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,

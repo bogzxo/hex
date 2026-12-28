@@ -44,9 +44,29 @@ pub fn cmake_build(folder: &Path) -> std::io::Result<ProgramCall> {
 }
 
 /// The programs that CMake builds in the project in `folder` with their names, as it wrote them down in the last build. Only those
-/// that are there.
+/// that are there. One that CTest runs is left out beside others, it is debugged from the list of tests.
 pub fn cmake_programs(folder: &Path) -> Vec<(String, PathBuf)> {
-    cmake_folder(folder).and_then(|into| programs_in(&into)).unwrap_or_default()
+    let Some(into) = cmake_folder(folder) else { return Vec::new() };
+    let mut programs = programs_in(&into).unwrap_or_default();
+    let tests = tests_of(&into, 0).replace('\\', "/").to_lowercase();
+    let is_test = |path: &Path| path.file_name().is_some_and(|name| tests.contains(&format!("/{}\"", name.to_string_lossy().to_lowercase())));
+    if programs.iter().any(|(_, path)| !is_test(path)) {
+        programs.retain(|(_, path)| !is_test(path));
+    }
+    programs
+}
+
+/// What CMake wrote down for CTest in a folder of a build and in those below it that it names.
+fn tests_of(folder: &Path, depth: usize) -> String {
+    const DEEPEST: usize = 8;
+    let mut text = std::fs::read_to_string(folder.join("CTestTestfile.cmake")).unwrap_or_default();
+    if depth < DEEPEST {
+        let below: Vec<PathBuf> = text.lines().filter_map(|line| Some(folder.join(line.trim().strip_prefix("subdirs(")?.strip_suffix(')')?.trim_matches('"')))).collect();
+        for folder in below {
+            text.push_str(&tests_of(&folder, depth + 1));
+        }
+    }
+    text
 }
 
 fn programs_in(into: &Path) -> Option<Vec<(String, PathBuf)>> {
@@ -166,6 +186,27 @@ mod tests {
         assert!(found[0].0 == "shop" && crate::workspace::paths_same(&found[0].1, &shop), "{found:?}");
         let build = cmake_build(root).expect("a script");
         assert!(build.arguments[1].starts_with("-DINTO=") && build.arguments[1].ends_with("/build") && !build.arguments[1].contains('\\'), "{build:?}");
+    }
+
+    #[test]
+    fn a_program_that_ctest_runs_is_not_what_f5_starts() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = folder.path();
+        let reply = |name: &str, text: &str| write(root, &format!("build/.cmake/api/v1/reply/{name}"), text);
+        write(root, "build/CMakeCache.txt", "");
+        reply("index-2026-12-28.json", r#"{ "objects": [{ "kind": "codemodel", "jsonFile": "model.json" }] }"#);
+        reply("model.json", r#"{ "configurations": [{ "name": "Debug", "targets": [{ "jsonFile": "shop.json" }, { "jsonFile": "tests.json" }] }] }"#);
+        reply("shop.json", r#"{ "name": "shop", "type": "EXECUTABLE", "nameOnDisk": "shop.exe", "artifacts": [{ "path": "shop.exe" }] }"#);
+        reply("tests.json", r#"{ "name": "shop-tests", "type": "EXECUTABLE", "nameOnDisk": "shop-tests.exe", "artifacts": [{ "path": "tests/shop-tests.exe" }] }"#);
+        let shop = write(root, "build/shop.exe", "");
+        write(root, "build/tests/shop-tests.exe", "");
+        let names = || cmake_programs(root).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+        assert_eq!(names(), ["shop", "shop-tests"], "nobody says that one is a test");
+        write(root, "build/CTestTestfile.cmake", "subdirs(\"tests\")\n");
+        write(root, "build/tests/CTestTestfile.cmake", "add_test([=[greeting]=] \"C:/work/build/tests/shop-tests.exe\")\n");
+        assert_eq!(names(), ["shop"]);
+        std::fs::remove_file(shop).expect("gone");
+        assert_eq!(names(), ["shop-tests"], "a library has nothing else");
     }
 
     #[test]

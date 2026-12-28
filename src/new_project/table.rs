@@ -156,6 +156,13 @@ impl Table {
         Self { languages }
     }
 
+    /// Leaves out the sample games whose module isn't installed.
+    pub fn keep_samples(&mut self, is_installed: impl Fn(&str) -> bool) {
+        for language in &mut self.languages {
+            language.types.retain(|one| one.group != Group::Games || one.hidl.as_deref().is_none_or(&is_installed));
+        }
+    }
+
     #[must_use]
     pub fn language(&self, id: &str) -> Option<&Language> {
         self.languages.iter().find(|language| language.id == id)
