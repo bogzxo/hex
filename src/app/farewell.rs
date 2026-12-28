@@ -18,9 +18,16 @@ impl Farewell {
     /// Runs `work` on its own thread. What `work` owns is dropped here and now if no thread can be
     /// started, so give it values that end what they stand for when they are dropped.
     pub(super) fn run(&mut self, name: &str, work: impl FnOnce() + Send + 'static) {
+        self.threads.retain(|thread| !thread.is_finished());
         if let Ok(thread) = thread::Builder::new().name(name.to_owned()).spawn(work) {
             self.threads.push(thread);
         }
+    }
+
+    /// Whether everything given to [`Self::run`] so far has ended.
+    #[cfg(test)]
+    pub(super) fn is_done(&self) -> bool {
+        self.threads.iter().all(JoinHandle::is_finished)
     }
 
     /// Waits until everything given to [`Self::run`] has ended.

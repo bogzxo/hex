@@ -26,6 +26,7 @@ mod profile;
 pub mod script_runs;
 pub mod search;
 pub mod settings;
+mod skills;
 pub mod start_screen;
 #[cfg(test)]
 mod test_parts;
@@ -64,7 +65,7 @@ mod tests {
                 let text = text.replace('\r', "");
                 let used = text.split("#[cfg(test)]\nmod ").next().unwrap_or_default();
                 let count = used.matches(start).count()
-                    - used.matches(&["Palette", start].concat()).count();
+                    - ["Palette", "Planned"].map(|other| used.matches(&[other, start].concat()).count()).iter().sum::<usize>();
                 if count > 0 {
                     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
                     let name = path.strip_prefix(source).expect("a source").display();

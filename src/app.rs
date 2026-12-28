@@ -4,6 +4,7 @@
 pub mod agent_tools;
 pub mod agentic;
 mod ai_edit;
+mod ai_off;
 mod ask;
 mod at_work;
 mod auto_save;
@@ -40,6 +41,7 @@ mod hover_card;
 pub(crate) mod hidl_project;
 mod script_runs;
 mod intelligence;
+mod joined;
 mod lightness;
 mod live_edit;
 pub mod measure;
@@ -1152,8 +1154,9 @@ impl HexApp {
         })
     }
 
+    /// Whether a module is switched on. Without AI the agents and Local AI count as switched off, see [`Self::ai_is_off`].
     pub(super) fn module_enabled(&self, id: crate::modules::ModuleId) -> bool {
-        self.modules.is_enabled(id)
+        self.modules.is_enabled(id) && !(ai_off::PARTS.contains(&id) && self.ai_is_off())
     }
 
     /// Tells the Settings window whose program is missing, if it was opened.
@@ -1169,12 +1172,16 @@ impl HexApp {
         self.modules
             .sync_from_settings(|id| self.settings.borrow().module_enabled(id));
         let mut changed = false;
+        let mut went_off = Vec::new();
         for id in ModuleId::ALL {
             let idx = id.index();
-            let now = self.modules.is_enabled(id);
+            let now = self.module_enabled(id);
             if now != self.module_last_enabled[idx] {
                 self.module_last_enabled[idx] = now;
                 changed = true;
+                if !now {
+                    went_off.push(id);
+                }
             }
         }
         if changed {
@@ -1183,6 +1190,7 @@ impl HexApp {
             let has_agents = self.terminal_has_agents();
             self.terminal_with(|term| term.set_offers_agent(has_agents));
         }
+        self.ai_went_off(&went_off);
     }
 
     /// Lazily mounts a single sidebar view on first open rather than building all 4 on Frame 0.
@@ -1460,8 +1468,9 @@ impl HexApp {
 
         // Status bar
         let mut bar = StatusBar::new();
-        // How a debugged program is comes first, then how much is wrong, what Hex works on, the project, its branch and what was
-        // said.
+        // Agents that need somebody come first, then how a debugged program is, how much is wrong, what Hex works on, the
+        // project, its branch and what was said.
+        self.shell_add_agents_items(&mut bar);
         let execution_slot = bar.add("", false);
         let diagnostics_slot = bar.add(String::new(), false);
         self.chrome_add_work_item(&mut bar);
@@ -1510,7 +1519,7 @@ impl HexApp {
         self.modules
             .sync_from_settings(|id| self.settings.borrow().module_enabled(id));
         for id in crate::modules::ModuleId::ALL {
-            self.module_last_enabled[id.index()] = self.modules.is_enabled(id);
+            self.module_last_enabled[id.index()] = self.module_enabled(id);
         }
         self.shell_sync_mode_pills();
         self.announce_restored_state();
@@ -3552,7 +3561,7 @@ impl HexApp {
 }
 
 /// Does it, and the log names it when the window had to wait long for it.
-fn timed<R>(what: &'static str, doing: &'static str, work: impl FnOnce() -> R) -> R {
+pub(crate) fn timed<R>(what: &'static str, doing: &'static str, work: impl FnOnce() -> R) -> R {
     let _slow = SlowRender::scope(what, doing);
     work()
 }
@@ -3699,8 +3708,7 @@ impl HexApp {
             timed("the tools of agents", "answer", || self.agent_tools_poll());
         }
         let dusk_only = self.dusk_active();
-        if after_first_frame && !dusk_only && self.module_enabled(crate::modules::ModuleId::Agentic)
-        {
+        if after_first_frame && (!dusk_only || self.agentic_is_ending()) {
             timed("the agents", "follow", || self.agentic_poll(c));
         }
         if after_first_frame && !dusk_only && self.module_enabled(crate::modules::ModuleId::LocalAi)
@@ -3944,7 +3952,7 @@ impl Scene for HexApp {
         } else {
             self.ui.theme.window()
         };
-        f.draw_ui(&mut self.ui);
+        timed("the interface of Hex", "draw", || f.draw_ui(&mut self.ui));
         let _slow = SlowRender::scope("the scene in Hex", "draw");
         let timed = self.engine_draw_3d(c.resources.get(), f);
         // Each step of a frame ends before the next one starts while it is timed, so it is only on while somebody reads the times.

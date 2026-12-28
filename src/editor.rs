@@ -24,9 +24,10 @@ use std::time::Duration;
 
 use horizon_syntax::{CodeLanguage, PLAIN_TEXT};
 use horizon_text::{LineEnding, TextDocument, TextEdit, TextPosition};
-use horizon_tooling::Diagnostic;
+use horizon_tooling::{Diagnostic, PositionEncodingKind, TextEdit as FileEdit};
 use horizon_ui::compare::{ChangeStep, CompareLook};
 use horizon_ui::editor::{CodeEditor, LINE_SPACING, WhitespaceMode};
+use horizon_ui::editor_services::apply_lsp_edits;
 use horizon_ui::settings::DiskStorage;
 use web_time::Instant;
 
@@ -277,6 +278,8 @@ pub struct EditorTab {
     /// The file was opened for a look, see [`Self::is_preview`].
     preview: bool,
     saved_text: Arc<str>,
+    /// The one before the saves that nobody has asked for yet, see [`Editor::take_saved_before`].
+    saved_before: Option<Arc<str>>,
     /// The same copy as `saved_text` when the file has the line ends the editor works with.
     disk_text: Option<Arc<str>>,
     encoding: TextEncoding,
@@ -432,7 +435,8 @@ impl EditorTab {
 
     fn set_texts(&mut self, saved: &str, disk: &str) {
         let (saved, disk) = shared_texts(saved, disk);
-        self.saved_text = saved;
+        let before = std::mem::replace(&mut self.saved_text, saved);
+        self.saved_before.get_or_insert(before);
         self.disk_text = Some(disk);
     }
 
@@ -442,6 +446,40 @@ impl EditorTab {
 
     pub fn disk_text(&self) -> Option<&str> {
         self.disk_text.as_deref()
+    }
+
+    /// What was saved here last, and what another program has written into the file since.
+    pub fn both_sides(&self) -> Option<(&str, &str)> {
+        match &self.external_change {
+            ExternalChangeState::Modified { text, .. } if !self.placeholder && self.diff.is_none() => Some((&self.saved_text, text)),
+            _ => None,
+        }
+    }
+
+    /// What another program has written counts as saved from now on. The text in the tab stays, and this gives the other one.
+    fn settle_external_change(&mut self) -> Option<(Arc<str>, LineEnding)> {
+        if !matches!(self.external_change, ExternalChangeState::Modified { .. }) {
+            return None;
+        }
+        let ExternalChangeState::Modified { disk_text, text, encoding, line_ending, stamp } = std::mem::take(&mut self.external_change) else { return None };
+        self.saved_text = Arc::clone(&text);
+        self.saved_before = None;
+        self.disk_text = Some(disk_text);
+        (self.encoding, self.saved_encoding) = (encoding, encoding);
+        (self.line_ending, self.saved_line_ending) = (line_ending, line_ending);
+        self.disk_stamp = stamp;
+        Some((text, line_ending))
+    }
+
+    /// Writes `edits` into the unsaved text, which has what another program wrote as well then and stays unsaved.
+    pub fn join_external_change(&mut self, edits: &[FileEdit]) -> bool {
+        if !apply_lsp_edits(self.widget.document_mut(), edits, PositionEncodingKind::Utf8) {
+            return false;
+        }
+        if let Some((_, line_ending)) = self.settle_external_change() {
+            self.widget.document_mut().set_line_ending(line_ending);
+        }
+        true
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -792,6 +830,13 @@ impl Editor {
         self.tabs.iter().position(|tab| tab.diff.is_none() && tab.is_of(path))
     }
 
+    /// What was in a file before it was saved from its tab, once for all the saves since the last time. `None` when that isn't
+    /// known, as for a file that was new.
+    pub(crate) fn take_saved_before(&mut self, path: &Path) -> Option<Arc<str>> {
+        let at = self.index_of_path(path)?;
+        self.tabs[at].saved_before.take()
+    }
+
     /// The tab that comes forward when `path` is opened. A comparison in which somebody wrote is one too, because the file
     /// would otherwise be open twice with two different texts.
     fn index_to_open(&self, path: &Path) -> Option<usize> {
@@ -884,6 +929,7 @@ impl Editor {
             pinned: false,
             preview: false,
             saved_text: "".into(),
+            saved_before: None,
             disk_text: None,
             encoding: TextEncoding::Utf8,
             saved_encoding: TextEncoding::Utf8,
@@ -996,6 +1042,7 @@ impl Editor {
             pinned: false,
             preview: false,
             saved_text: "".into(),
+            saved_before: None,
             disk_text: None,
             encoding: TextEncoding::Utf8,
             saved_encoding: TextEncoding::Utf8,
@@ -1559,6 +1606,7 @@ impl Editor {
                 pinned: false,
                 preview: false,
                 saved_text: after.into(),
+                saved_before: None,
                 disk_text: None,
                 encoding: TextEncoding::Utf8,
                 saved_encoding: TextEncoding::Utf8,
@@ -2227,6 +2275,7 @@ impl Editor {
         }
         let tab = &mut self.tabs[index];
         tab.saved_text = Arc::clone(&loaded.text);
+        tab.saved_before = None;
         tab.disk_text = Some(Arc::clone(&loaded.disk_text));
         tab.encoding = loaded.encoding;
         tab.saved_encoding = loaded.encoding;
@@ -2804,22 +2853,7 @@ impl Editor {
         if tab.placeholder {
             return Ok(());
         }
-        if matches!(tab.external_change, ExternalChangeState::Modified { .. })
-            && let ExternalChangeState::Modified {
-                disk_text,
-                text,
-                encoding,
-                line_ending,
-                stamp,
-            } = std::mem::take(&mut tab.external_change)
-        {
-            tab.saved_text = Arc::clone(&text);
-            tab.disk_text = Some(disk_text);
-            tab.encoding = encoding;
-            tab.saved_encoding = encoding;
-            tab.line_ending = line_ending;
-            tab.saved_line_ending = line_ending;
-            tab.disk_stamp = stamp;
+        if let Some((text, line_ending)) = tab.settle_external_change() {
             tab.widget.document_mut().replace(&text);
             tab.widget.document_mut().set_line_ending(line_ending);
             return Ok(());
@@ -3017,6 +3051,7 @@ impl Editor {
             pinned: false,
             preview: false,
             saved_text,
+            saved_before: None,
             disk_text: Some(loaded.disk_text),
             encoding: loaded.encoding,
             saved_encoding: loaded.encoding,
@@ -3380,6 +3415,9 @@ impl Editor {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| target.to_string_lossy().into_owned());
         tab.set_texts(&current_text, &on_disk);
+        if !same_path {
+            tab.saved_before = None;
+        }
         tab.saved_encoding = tab.encoding;
         tab.saved_line_ending = tab.line_ending;
         tab.disk_stamp = stamp;

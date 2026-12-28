@@ -1905,7 +1905,7 @@ impl super::HexApp {
             return;
         };
         let runtime = Runtime::listen().ok();
-        let endpoint = runtime.as_ref().and_then(|runtime| runtime.endpoint().ok());
+        let endpoint = runtime.as_ref().map(|runtime| runtime.endpoint().to_owned());
         // With a bridge the runtime player runs the scripts.
         let is_in_the_player = bridge_flag && endpoint.is_some();
         let reach = if is_in_the_player { Reach::in_the_player(&root) } else { Reach::Everything };
@@ -1926,6 +1926,9 @@ impl super::HexApp {
             args.extend(["--from".to_owned(), place]);
         }
         let mut cmd = Command::new(&program);
+        if let Some(runtime) = &runtime {
+            runtime.let_in(&mut cmd);
+        }
         if let Some(endpoint) = endpoint {
             if bridge_flag {
                 args.extend(["--bridge".to_owned(), endpoint]);
@@ -2849,9 +2852,9 @@ mod margin_tests {
 
     #[test]
     fn a_game_is_paused_after_a_step_back() {
-        use crate::engine::runtime::{Runtime, tests::fake_game};
-        let mut runtime = Runtime::listen().expect("a local port");
-        let game = fake_game(runtime.endpoint().expect("an address"));
+        use crate::engine::runtime::{Runtime, tests::{WayIn, fake_game}};
+        let mut runtime = Runtime::listen().expect("a door");
+        let game = fake_game(WayIn::of(&runtime));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while runtime.history().is_none() && std::time::Instant::now() < deadline {
             runtime.poll();

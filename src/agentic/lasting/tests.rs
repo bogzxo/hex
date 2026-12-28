@@ -21,6 +21,7 @@ pub fn request(provider: ProviderKind) -> TurnRequest {
         local: LocalSetup::default(),
         effort: String::new(),
         before: None,
+        temp: None,
     }
 }
 
@@ -131,6 +132,12 @@ fn the_stand_in() {
             say(json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": format!("heard {said}. ") }] } }));
             match said {
                 "hold" => {}
+                "break when told" => {
+                    while !std::path::Path::new("break.txt").exists() {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    std::process::exit(7);
+                }
                 "garble" => {
                     // Not JSON, not even letters, and an answer of several MB in one line.
                     use std::io::Write as _;
@@ -144,6 +151,15 @@ fn the_stand_in() {
                 "break" => {
                     eprintln!("\u{1b}[31mout of memory\u{1b}[0m");
                     std::process::exit(7);
+                }
+                _ if said.starts_with("put ") => {
+                    let change = put(said);
+                    if said.contains("openly") {
+                        say(change);
+                    }
+                    if !said.contains("go on") {
+                        say(result("done"));
+                    }
                 }
                 "tidy" | "tidy and go on" => {
                     tidy();
@@ -163,6 +179,19 @@ fn the_stand_in() {
             say(result("done"));
         }
     }
+}
+
+/// Puts a line before or behind all others of `both.txt`, for `put first` and `put last`. Gives what a program would tell of it.
+fn put(said: &str) -> Value {
+    const FILE: &str = "both.txt";
+    let text = std::fs::read_to_string(FILE).expect("the file");
+    let (old, new, all) = match said.contains("first") {
+        true => ("line 1\n", "first\nline 1\n", format!("first\n{text}")),
+        false => ("line 12\n", "line 12\nlast\n", format!("{text}last\n")),
+    };
+    std::fs::write(FILE, all).expect("written");
+    let input = json!({ "file_path": FILE, "old_string": old, "new_string": new });
+    json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "name": "Edit", "input": input }] } })
 }
 
 /// Changes files as a command does, without a word about it.
@@ -276,9 +305,9 @@ fn a_session_that_is_gone_begins_anew_with_the_words_before() {
     assert!(!seen.iter().any(|event| matches!(event, DriverEvent::Failed(_))), "{seen:?}");
 }
 
-/// Waits until `is_so`, for at most ten seconds.
+/// Waits until `is_so`. A program needs its time to begin where many others do the same.
 fn until(what: &str, mut is_so: impl FnMut() -> bool) {
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + Duration::from_secs(40);
     while !is_so() {
         assert!(Instant::now() < until, "{what}");
         thread::sleep(Duration::from_millis(5));

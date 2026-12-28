@@ -144,6 +144,12 @@ impl HexApp {
         let run = self.engine_run_number();
         let Some(repair) = &mut self.agentic_state.repairs.now else { return };
         let is_past = repair.stopped.run != run;
+        // With a change that isn't enough yet the game fails again, and the debugger holds the tick. Scripts that are saved then
+        // wait for its end, and whoever said yes to the repair doesn't have to press Continue for each of them.
+        let holds = matches!(repair.step, Step::Works | Step::Tries(_)) && !is_past && self.tools.debug.is_game() && self.tools.debug.is_trapped();
+        if holds {
+            self.tools.debug.continue_execution();
+        }
         match &mut repair.step {
             Step::Asks(card) if is_past => {
                 let card = std::mem::take(card);
@@ -178,7 +184,7 @@ impl HexApp {
         if !(debug.is_game() && debug.is_trapped()) {
             return None;
         }
-        let place = debug.frames().first().and_then(|frame| Some(format!("{}:{}", Path::new(frame.file.as_ref()?).file_name()?.to_string_lossy(), frame.line)));
+        let place = debug.frames().first().and_then(|frame| Some(format!("{}:{}", Path::new(frame.file.as_ref()?).file_name()?.to_string_lossy(), frame.line + 1)));
         let why = debug.trap_text()?;
         let why = why.trim_end_matches('.');
         let why = place.map_or_else(|| why.to_owned(), |place| format!("{why} ({place})"));
@@ -193,7 +199,7 @@ impl HexApp {
 
     /// The agent that would repair it: the one for new chats, or the first that is there. The model on this computer has no tools.
     fn agentic_repairer(&mut self) -> Option<ProviderKind> {
-        self.agentic_look_for_providers();
+        self.agentic_know_providers();
         let state = &self.agentic_state;
         let is_there = |kind: &ProviderKind| state.providers.iter().any(|info| info.kind == *kind && info.status.is_ready());
         // The model on this computer repairs only for whoever chose it. Most are too small for that.
@@ -374,7 +380,7 @@ impl HexApp {
     }
 
     fn agentic_changes_of(&self, chat: u64) -> usize {
-        self.agentic_state.fleet.chat(chat).map_or(0, |chat| chat.changes.len())
+        self.agentic_state.fleet.families().changes(chat).len()
     }
 
     /// How often this chat may still play the same inputs. `None` for one that repairs nothing.
@@ -485,6 +491,15 @@ impl HexApp {
     }
 
     /// It is over. The chat says how it went, and so does a card for whoever is somewhere else.
+    /// Agents were switched off: nobody repairs the game that stopped, and nobody is asked about it.
+    pub(super) fn agentic_drop_repair(&mut self) {
+        if let Some(repair) = self.agentic_state.repairs.now.take()
+            && let Step::Asks(card) = &repair.step
+        {
+            self.shell_take_back(std::slice::from_ref(card));
+        }
+    }
+
     fn agentic_end_repair(&mut self, how: &str, is_bad: bool) {
         let Some(repair) = self.agentic_state.repairs.now.take() else { return };
         let Some(chat) = repair.chat else {
@@ -529,7 +544,7 @@ mod tests {
 
     fn change(app: &mut HexApp, chat: u64) {
         let chat = app.agentic_state.fleet.chat_mut(chat).expect("a chat");
-        chat.changes.push(FileChange { path: "a.hor".to_owned(), tool: "Edit".to_owned(), old: "a".to_owned(), new: "b".to_owned(), line: None, turn: None });
+        chat.changes.push(FileChange { path: "a.hor".to_owned(), tool: "Edit".to_owned(), old: "a".to_owned(), new: "b".to_owned(), ..FileChange::default() });
     }
 
     #[test]

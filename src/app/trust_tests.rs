@@ -45,6 +45,22 @@ fn a_language_server_starts_only_where_the_folder_is_trusted() {
     let _ = fs::remove_dir_all(&folder);
 }
 
+/// Nobody may close Hex in order any more after that.
+#[test]
+fn a_yes_and_what_is_taken_back_are_in_the_file_at_once() {
+    let (mut window, folder) = with_a_file("trust-kept");
+    let there = || {
+        let files = fs::read_dir(folder.join("data")).expect("the data folder").flatten().map(|file| file.path());
+        files.filter(|file| file.is_file()).any(|file| fs::read_to_string(file).is_ok_and(|text| text.contains("trusted")))
+    };
+    assert!(!there());
+    app(&mut window).tools_handle_command("tools.trust_workspace");
+    assert!(app(&mut window).tools.is_workspace_trusted() && there());
+    app(&mut window).tools_handle_command("tools.untrust_workspace");
+    assert!(!app(&mut window).tools.is_workspace_trusted() && !there());
+    let _ = fs::remove_dir_all(&folder);
+}
+
 /// The list of problems offered to set up a server that is there and only waits for a yes. The status bar says the same.
 #[test]
 fn a_file_whose_server_waits_for_trust_is_helped_with_trust() {

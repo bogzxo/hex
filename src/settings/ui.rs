@@ -43,7 +43,8 @@ fn further_words(key: &str) -> &'static str {
         "interface_font" => "appearance family typeface",
         "code_zoom" | "code_font" | "minimap" => "appearance code text editor family typeface",
         "line_height" => "appearance code text spacing leading",
-        "mcp_server" | "no_ai" => "run and debug",
+        "tools_for_other_programs" => "run and debug mcp server claude codex agent connect",
+        NO_AI => "run and debug disable predictions edits chat",
         "format_on_type" => "text",
         "linked_editing" => "html xml jsx rename closing tag",
         "continue_lines" => "enter new line markdown bullet numbered list documentation comment",
@@ -61,7 +62,7 @@ fn further_words(key: &str) -> &'static str {
 }
 
 /// What isn't written into a profile for another computer: where something is on this one, and who may reach it from outside.
-const STAYS_HERE: &[&str] = &["debugger_path", AGENT_DATA_FOLDER, "mcp_server"];
+const STAYS_HERE: &[&str] = &["debugger_path", "tools_for_other_programs"];
 
 /// What a setting was called before it got the name that other editors have for it.
 const OLD_NAMES: &[(&str, &str)] = &[
@@ -72,7 +73,7 @@ const OLD_NAMES: &[(&str, &str)] = &[
     ("cursor_style", "caret"),
     ("interface_size", "interface size"),
     ("mark_symbol", "mark symbol at caret"),
-    ("no_ai", "no ai"),
+    (NO_AI, "no ai"),
     ("problems_in_lines", "problems in their lines"),
     ("scroll_past_end", "scroll past the last line"),
     ("word_suggestions", "suggest words"),
@@ -437,17 +438,19 @@ fn run_rows() -> Vec<UiSetting> {
 fn agent_rows() -> Vec<UiSetting> {
     let agents = [
         flag(
-            "mcp_server",
-            "MCP Server",
-            "Agents outside of Hex can use its tools, for instance Claude Code in a terminal. Only on this computer.",
+            "tools_for_other_programs",
+            crate::app::agent_tools::LETS_OTHERS_IN,
+            "Agents started outside of Hex can read the open project. They can't change or run anything.",
         ),
-        flag("no_ai", "Turn Off All AI Features", "No agents, no chats and no suggestions by AI. It counts from the next start of Hex."),
+        flag(NO_AI, "Turn Off All AI Features", "Disables agents, chats, predictions and AI edits. Running agents are stopped."),
         row(
-            SettingKind::Text,
-            AGENT_DATA_FOLDER,
-            "Agent Data Folder",
-            "Where chats and files of agents are kept. When this is empty, they are with the other data of Hex.",
-        ),
+            SettingKind::Whole,
+            "agents_at_once",
+            "Agents at Once",
+            "Most agents that work for one chat at the same time. Fewer start while memory is low.",
+        )
+        .range(1.0, 16.0)
+        .unit("agents"),
     ];
     let key = row(
         SettingKind::Secret,

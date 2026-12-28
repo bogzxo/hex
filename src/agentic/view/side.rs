@@ -1,12 +1,11 @@
-//! The column at the right of a chat: what it has changed, its plan, and the chats that belong to it.
+//! The column at the right of a chat: what it has changed and its plan. The cards of its agents are a part of Horizon UI.
 
 use horizon_graphics::{Canvas, Font};
 use horizon_ui::look::{Icon, State, control, corner, files, height, icon, line, parts, space, text};
 
-use super::{AgenticEvent, AgenticView, Hit, Paint, Rect, Theme, Vec2, wrap};
+use super::{AgenticEvent, AgenticView, Hit, Paint, Rect, Theme, wrap};
 use crate::agentic::changed::Changed;
 use crate::agentic::model::{EntityChange, How, PlanState, Side};
-use crate::agentic::rows::Dot;
 use crate::words::counted;
 
 /// The line of a file that changed.
@@ -39,15 +38,6 @@ pub struct ViewFrames {
     pub is_slower: bool,
 }
 
-/// Another chat that belongs to this one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ViewHelper {
-    pub chat: u64,
-    pub title: String,
-    pub note: String,
-    pub dot: Dot,
-}
-
 /// What stands in the column, from the top.
 #[derive(Debug, Clone, PartialEq)]
 enum Block {
@@ -69,8 +59,9 @@ enum Block {
     Frame(usize),
     Repairs,
     Plan(usize, Vec<String>),
-    Helper(usize),
     Words(Vec<String>),
+    /// That a file may be of somebody else in part.
+    Unsure(Vec<String>),
     /// Free room.
     Room(f32),
 }
@@ -108,8 +99,8 @@ impl AgenticView {
         let done = self.snap.plan.iter().filter(|item| item.state == PlanState::Done).count();
         let plan = if self.snap.plan.is_empty() { String::new() } else { format!("{done} of {}", self.snap.plan.len()) };
         let files = if self.files.is_empty() { String::new() } else { counted(self.files.len(), "file") };
-        let helpers = if self.snap.helpers.is_empty() { String::new() } else { self.snap.helpers.len().to_string() };
-        [files, plan, helpers]
+        let agents = self.snap.work.many;
+        [files, plan, if agents == 0 { String::new() } else { agents.to_string() }]
     }
 
     fn side_blocks(&self, font: &Font, wide: f32) -> Vec<Block> {
@@ -127,6 +118,9 @@ impl AgenticView {
                     blocks.push(Block::Answers);
                     for (at, file) in self.files.iter().enumerate() {
                         blocks.push(Block::File(at));
+                        if let Some((_, says)) = self.snap.unsure.iter().find(|(path, _)| *path == file.path) {
+                            blocks.push(Block::Unsure(wrap(font, says, text::SIDE, room)));
+                        }
                         if !self.is_unfolded(file) {
                             continue;
                         }
@@ -164,13 +158,8 @@ impl AgenticView {
                 let steps = self.snap.plan.iter().enumerate();
                 blocks.extend(steps.map(|(at, item)| Block::Plan(at, wrap(font, &item.text, text::NAME, (room - mark).max(1.0)))));
             }
-            Side::Agents => {
-                blocks.push(Block::Room(space::GAP));
-                if self.snap.helpers.is_empty() {
-                    blocks.push(words("No other chat belongs to this one. A copy of it and a new try of a message stand here."));
-                }
-                blocks.extend((0..self.snap.helpers.len()).map(Block::Helper));
-            }
+            // The cards fill it.
+            Side::Agents => return blocks,
         }
         blocks.push(Block::Room(space::EDGE));
         blocks
@@ -190,8 +179,7 @@ impl AgenticView {
             Block::Repairs | Block::Frame(_) | Block::Entity(..) => t.rows().line,
             Block::AsLines(_) => t.rows().line + space::NEAR,
             Block::Plan(_, lines) => lines.len() as f32 * CODE + space::INNER,
-            Block::Helper(_) => height::HEAD + space::INNER,
-            Block::Words(lines) => lines.len() as f32 * height::BADGE + space::INNER,
+            Block::Words(lines) | Block::Unsure(lines) => lines.len() as f32 * height::BADGE + space::INNER,
             Block::Room(high) => *high,
         }
     }
@@ -362,11 +350,11 @@ impl AgenticView {
                         t.quiet()
                     }
                     PlanState::Active => {
-                        super::fleet::dot(canvas, t, mark.center(), Dot::Works, t.panel());
+                        parts::point(canvas, mark.center(), t.info(), true);
                         t.ink()
                     }
                     PlanState::Pending => {
-                        super::fleet::dot(canvas, t, mark.center(), Dot::Said, t.panel());
+                        parts::point(canvas, mark.center(), t.quiet(), false);
                         t.ink()
                     }
                 };
@@ -375,23 +363,11 @@ impl AgenticView {
                     parts::word(canvas, font, Rect::new(x, room.y + index as f32 * CODE, (room.right() - x + line::THIN).max(0.0), CODE), said, text::NAME, ink);
                 }
             }
-            Block::Helper(at) => {
-                let helper = &self.snap.helpers[*at];
-                let hit = Hit::Chat(helper.chat);
-                let ground = if self.hover == Some(hit) { t.card() } else { t.panel() };
-                canvas.fill_rect(area, ground);
-                let half = area.height * 0.5 - space::TIGHT;
-                let x = room.x + control::POINT * 2.0 + space::INNER;
-                let first = Rect::new(x, area.y + space::TIGHT, (room.right() - x).max(0.0), half);
-                super::fleet::dot(canvas, t, Vec2::new(room.x + control::POINT, first.center().y), helper.dot, ground);
-                parts::word(canvas, font, first, &helper.title, text::NAME, t.ink());
-                parts::word(canvas, font, Rect { y: first.bottom(), ..first }, &helper.note, text::SIDE, t.quiet());
-                hits.push((area, hit));
-            }
-            Block::Words(lines) => {
+            Block::Words(lines) | Block::Unsure(lines) => {
+                let ink = if matches!(block, Block::Unsure(_)) { t.warning() } else { t.quiet() };
                 for (index, said) in lines.iter().enumerate() {
                     let row = Rect::new(room.x, room.y + index as f32 * height::BADGE, room.width + line::THIN, height::BADGE);
-                    parts::word(canvas, font, row, said, text::SIDE, t.quiet());
+                    parts::word(canvas, font, row, said, text::SIDE, ink);
                 }
             }
             Block::Room(_) => {}

@@ -40,6 +40,16 @@ pub(crate) fn ago(at: NaiveDateTime, now: NaiveDateTime) -> String {
     }
 }
 
+/// `a`, `a and b`, or `a, b and c`.
+#[must_use]
+pub(crate) fn joined(words: &[String], last: &str) -> String {
+    match words {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., end] => format!("{} {last} {end}", first.join(", ")),
+    }
+}
+
 /// `1 file`, `3 files`.
 pub(crate) fn counted(count: usize, what: &str) -> String {
     let s = if count == 1 { "" } else { "s" };

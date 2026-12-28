@@ -2,6 +2,7 @@
 //! `.Python`, `.Results`): the command lines, the streaming line parsers, the `.trx` reader
 //! and the stack-trace reader that turns `file:line` into frames a click can open.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -166,23 +167,30 @@ pub fn plan(
     })
 }
 
-/// The `unittest` command, used when pytest is not installed.
+/// The `unittest` command, used when pytest is not installed. All tests are named by their files, because `discover`
+/// passes over folders without an `__init__.py`, which pytest looks into.
 #[must_use]
 pub fn plan_unittest(
     project: &TestProject,
     names: Option<&[String]>,
     python: &str,
 ) -> PlannedCommand {
-    let mut args = vec!["-m".to_owned(), "unittest".to_owned(), "-v".to_owned()];
-    match names {
-        Some(names) => args.extend(names.iter().map(|n| unittest_id(n))),
-        None => args.extend([
-            "discover".to_owned(),
-            "-p".to_owned(),
-            "test*.py".to_owned(),
-        ]),
-    }
-    PlannedCommand::new(python, args, &project.root)
+    let is_name = |part: &str| !part.starts_with(|c: char| c.is_ascii_digit()) && part.chars().all(|c| c.is_alphanumeric() || c == '_');
+    let modules = |names: &mut dyn Iterator<Item = &str>| {
+        let modules: BTreeSet<String> = names.filter_map(|name| name.split("::").next()).map(unittest_id).collect();
+        let can_be_named = !modules.is_empty() && modules.iter().all(|module| module.split('.').all(is_name));
+        can_be_named.then(|| modules.into_iter().collect::<Vec<_>>())
+    };
+    // `discover` has to stand in front of everything else, or it is taken for the name of a test.
+    let (first, rest) = match names {
+        Some(names) => (None, names.iter().map(|name| unittest_id(name)).collect()),
+        None => match modules(&mut project.tests.iter().map(|test| &*test.full_name)) {
+            Some(modules) => (None, modules),
+            None => (Some("discover"), vec!["-p".to_owned(), "test*.py".to_owned()]),
+        },
+    };
+    let begin = ["-m", "unittest"].into_iter().chain(first).chain(["-v"]).map(str::to_owned);
+    PlannedCommand::new(python, begin.chain(rest).collect(), &project.root)
 }
 
 /// `dir/test_x.py::Class::test_y` as `dir.test_x.Class.test_y`.
@@ -303,9 +311,12 @@ pub struct OutputParser {
     failures: Vec<(String, Vec<String>)>,
     // Python: the node ids that failed, matched to their failure text at the end.
     pytest_failed: Vec<String>,
+    /// The test of `unittest` that runs now, whose result may come some lines after its name.
+    running: Option<String>,
     rust_line: Regex,
     pytest_line: Regex,
-    unittest_line: Regex,
+    unittest_name: Regex,
+    unittest_result: Regex,
     go: Option<go::Reader>,
     /// Everything that `dub test` says, which only makes sense at its end.
     said: Vec<String>,
@@ -321,10 +332,11 @@ impl OutputParser {
             block: None,
             failures: Vec::new(),
             pytest_failed: Vec::new(),
+            running: None,
             rust_line: Regex::new(r"^test (\S+) \.\.\. (ok|FAILED|ignored)(?:, (.*))?$").expect("rust line"),
             pytest_line: Regex::new(r"^(\S+::\S+?)\s+(PASSED|FAILED|SKIPPED|ERROR|XFAIL|XPASS)\b").expect("pytest line"),
-            unittest_line: Regex::new(r"^(\w+) \(([\w.]+)\) \.\.\. (ok|FAIL|ERROR|skipped.*|expected failure|unexpected success)$")
-                .expect("unittest line"),
+            unittest_name: Regex::new(r"^\s*((?:FAIL|ERROR): )?(\w+) \(([\w.]+)\)(.*)$").expect("unittest name"),
+            unittest_result: Regex::new(r"(?:^| \.\.\. )(ok|FAIL|ERROR|skipped .*|expected failure|unexpected success)$").expect("unittest result"),
             go: (kind == TestKind::Go).then(|| go::Reader::new(root)),
             said: Vec::new(),
         }
@@ -397,6 +409,27 @@ impl OutputParser {
                         Some(ParsedResult { name: node, result })
                     })
                     .collect()
+            }
+            TestKind::Python => {
+                let failures = std::mem::take(&mut self.failures).into_iter();
+                let mut told: Vec<ParsedResult> = Vec::new();
+                for (name, lines) in failures {
+                    // The first sentence of the test's own description stands above the line.
+                    let way = lines.iter().skip_while(|line| !line.starts_with("---")).skip(1);
+                    let way: Vec<&str> = way.map(String::as_str).take_while(|line| !line.starts_with("---")).collect();
+                    let mut result = TestResult::new(TestOutcome::Failed);
+                    result.message = python_message(&way);
+                    result.frames = extract_frames(&way.join("\n"), &self.root);
+                    // A test may fail for several of its values.
+                    match told.last_mut().filter(|before| before.name == name) {
+                        Some(before) => {
+                            before.result.message += &format!("\n{}", result.message);
+                            before.result.frames.extend(result.frames);
+                        }
+                        None => told.push(ParsedResult { name, result }),
+                    }
+                }
+                told
             }
             _ => Vec::new(),
         }
@@ -477,19 +510,47 @@ impl OutputParser {
     }
 
     fn feed_unittest(&mut self, line: &str) -> Vec<ParsedResult> {
-        let Some(caps) = self.unittest_line.captures(line) else {
+        if line.starts_with("====") {
+            self.block = None;
+            return Vec::new();
+        }
+        let named = self.unittest_name.captures(line).map(|caps| {
+            // `module.Class.method`, turned into a node id by the controller (`unittest_to_node`). Before Python 3.11
+            // the method isn't in it.
+            let (method, inside) = (&caps[2], &caps[3]);
+            let is_whole = inside.rsplit('.').next() == Some(method);
+            let name = if is_whole { inside.to_owned() } else { format!("{inside}.{method}") };
+            (name, caps.get(1).is_some(), caps[4].to_owned())
+        });
+        let rest = match named {
+            // Below the results comes what went wrong in each.
+            Some((name, true, _)) => {
+                self.running = None;
+                self.block = Some(name.clone());
+                self.failures.push((name, Vec::new()));
+                return Vec::new();
+            }
+            Some((name, false, rest)) if self.block.is_none() => {
+                self.running = Some(name);
+                rest
+            }
+            _ => line.to_owned(),
+        };
+        if self.block.is_some() {
+            if let Some((_, lines)) = self.failures.last_mut() {
+                lines.push(line.to_owned());
+            }
+            return Vec::new();
+        }
+        let (Some(name), Some(caps)) = (&self.running, self.unittest_result.captures(&rest)) else {
             return Vec::new();
         };
-        let outcome = match &caps[3] {
+        let outcome = match &caps[1] {
             "ok" | "expected failure" => TestOutcome::Passed,
             "FAIL" | "ERROR" | "unexpected success" => TestOutcome::Failed,
             _ => TestOutcome::Skipped,
         };
-        // `module.Class.method`, turned into a node id by the controller (`unittest_to_node`).
-        vec![ParsedResult {
-            name: caps[2].to_owned(),
-            result: TestResult::new(outcome),
-        }]
+        vec![ParsedResult { name: name.clone(), result: TestResult::new(outcome) }]
     }
 
     /// What a unittest dotted name (`dir.test_x.Class.method`) is as a pytest node id for `known`.
@@ -536,6 +597,13 @@ fn pytest_message(text: &str) -> String {
     } else {
         errors.join("\n")
     }
+}
+
+/// What stands below the last place in the code that a failure went through, or all of it.
+fn python_message(lines: &[&str]) -> String {
+    let last = lines.iter().rposition(|line| line.starts_with("  File "));
+    let below = lines.iter().skip(last.map_or(0, |at| at + 1)).skip_while(|line| last.is_some() && line.starts_with(' '));
+    below.copied().collect::<Vec<_>>().join("\n").trim().to_owned()
 }
 
 /// `thread 'x' panicked at src/a.rs:1:2:\nmessage` as `message`; the whole text when it has no such shape.
@@ -760,5 +828,68 @@ mod tests {
         assert_eq!(found[0].name, "tests/test_x.py::TestA::test_b");
         assert_eq!(found[0].result.outcome, TestOutcome::Passed);
         assert_eq!(pytest_printed("E  assert 1 == 2\n--------- Captured stdout call ---------\nbefore\n"), "before");
+    }
+
+    /// A project of Python with `files`, in a folder of its own.
+    fn python_project(root: &Path, files: &[(&str, &str)]) -> TestProject {
+        let mut tests = Vec::new();
+        for (name, text) in files {
+            let file = root.join(name);
+            std::fs::create_dir_all(file.parent().expect("a folder")).expect("a folder");
+            std::fs::write(&file, text).expect("a file");
+            tests.extend(crate::testing::discover::python_tests_in(text, &file, root));
+        }
+        TestProject { id: String::new(), name: String::new(), kind: TestKind::Python, root: root.into(), manifest: root.into(), tests }
+    }
+
+    const SUMS: &str = "import logging, unittest\n\nclass Sums(unittest.TestCase):\n    def test_adds(self):\n        logging.warning('about to add')\n        self.assertEqual(1 + 1, 2)\n\n    def test_words(self):\n        \"\"\"Adds with words.\"\"\"\n        self.assertEqual(1 + 1, 3, 'two and three')\n\n    @unittest.skip('not now')\n    def test_later(self):\n        pass\n";
+
+    #[test]
+    fn python_without_pytest_is_asked_in_the_order_it_understands() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let args = |project: &TestProject, names: Option<&[String]>| plan_unittest(project, names, "python").args.join(" ");
+        let project = python_project(folder.path(), &[("tests/test_sums.py", SUMS), ("test_top.py", SUMS)]);
+        assert_eq!(args(&project, None), "-m unittest -v test_top tests.test_sums");
+        let one = ["tests/test_sums.py::Sums::test_adds".to_owned()];
+        assert_eq!(args(&project, Some(&one)), "-m unittest -v tests.test_sums.Sums.test_adds");
+        // A folder that Python can't import by its name, and tests that nobody knows yet.
+        let project = python_project(folder.path(), &[("my-tests/test_sums.py", SUMS)]);
+        assert_eq!(args(&project, None), "-m unittest discover -v -p test*.py");
+        assert_eq!(args(&python_project(folder.path(), &[]), None), "-m unittest discover -v -p test*.py");
+    }
+
+    #[test]
+    fn python_without_pytest_says_what_passed_and_why_the_rest_did_not() {
+        let Some(python) = find_python() else {
+            return;
+        };
+        let folder = tempfile::tempdir().expect("a folder");
+        let project = python_project(folder.path(), &[("tests/test_sums.py", SUMS)]);
+        for asked in [None, Some(project.tests.iter().map(|test| test.full_name.clone()).collect::<Vec<_>>())] {
+            let command = plan_unittest(&project, asked.as_deref(), &python);
+            let run = std::process::Command::new(&command.program).args(&command.args).current_dir(&command.cwd).env("NO_COLOR", "1").output();
+            let said = String::from_utf8_lossy(&run.expect("Python").stderr).into_owned();
+            let mut parser = OutputParser::new(TestKind::Python, &command.cwd, true);
+            let mut results: Vec<ParsedResult> = said.lines().flat_map(|line| parser.feed(line)).collect();
+            assert_eq!(results.len(), 3, "{said}");
+            results.extend(parser.finish(Some(1), &project.tests));
+            let of = |name: &str| results.iter().rfind(|one| one.name == format!("tests.test_sums.Sums.{name}")).map(|one| &one.result).expect(&said);
+            assert_eq!((of("test_adds").outcome, of("test_later").outcome), (TestOutcome::Passed, TestOutcome::Skipped));
+            let failed = of("test_words");
+            assert_eq!((failed.outcome, &*failed.message), (TestOutcome::Failed, "AssertionError: 2 != 3 : two and three"));
+            let place = failed.frames.iter().find_map(|frame| frame.file.as_ref().map(|file| (file.ends_with("tests/test_sums.py"), frame.line)));
+            assert_eq!(place, Some((true, 10)), "{:?}", failed.frames);
+        }
+    }
+
+    #[test]
+    fn a_python_before_3_11_names_the_method_only_once() {
+        let mut parser = OutputParser::new(TestKind::Python, Path::new("/r"), true);
+        let found = parser.feed("test_b (tests.test_x.TestA) ... ok");
+        assert_eq!((&*found[0].name, found[0].result.outcome), ("tests.test_x.TestA.test_b", TestOutcome::Passed));
+        // One part of a test that failed, with the values it had.
+        assert!(parser.feed("test_c (tests.test_x.TestA) ... ").is_empty());
+        let found = parser.feed("  test_c (tests.test_x.TestA) (i=1) ... FAIL");
+        assert_eq!((&*found[0].name, found[0].result.outcome), ("tests.test_x.TestA.test_c", TestOutcome::Failed));
     }
 }

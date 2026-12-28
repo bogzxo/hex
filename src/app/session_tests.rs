@@ -35,8 +35,11 @@ mod agents;
 mod designs;
 mod network;
 mod new_projects;
+mod no_ai;
+mod programs;
 mod rights;
 mod scripts;
+mod subagents;
 mod two_windows;
 
 const SANDBOX: &str = "HEX_TEST_SESSION";

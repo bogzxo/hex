@@ -2,10 +2,12 @@
 //! moment, how long it has worked. It is worked out from the chat, so an agent has no say in it.
 
 use chrono::{DateTime, Local, TimeZone as _};
+use horizon_ui::theme::Tone;
 
 use super::changed;
-use super::model::{Chat, ChatState, PlanState, Role};
-use super::steps::Step;
+use super::family::{Lack, Whole};
+use super::model::{Chat, ChatState, PlanState, ProviderKind, Role};
+use super::steps::{AGENTS, Step};
 use crate::words::counted;
 
 /// The parts of the list, in their order.
@@ -30,14 +32,19 @@ impl Part {
         }
     }
 
-    /// The part a chat is in. A new one, in which nobody has said anything, is among those of today.
+    /// The part a chat is in with those who work for it: if one of them needs the person, the chat does. A new one, in which nobody
+    /// has said anything, is among those of today.
     #[must_use]
-    pub fn of(chat: &Chat, now_ms: u64) -> Self {
-        match chat.state {
-            ChatState::Waiting => Self::NeedsYou,
-            ChatState::Working => Self::AtWork,
-            _ if local(last_ms(chat)).date_naive() == local(now_ms).date_naive() => Self::Today,
-            _ => Self::Before,
+    pub fn of(whole: &Whole<'_>, now_ms: u64) -> Self {
+        let is = |state: ChatState| is_any(whole, state);
+        if is(ChatState::Waiting) {
+            Self::NeedsYou
+        } else if is(ChatState::Working) {
+            Self::AtWork
+        } else if local(last_of(whole)).date_naive() == local(now_ms).date_naive() {
+            Self::Today
+        } else {
+            Self::Before
         }
     }
 }
@@ -47,22 +54,50 @@ impl Part {
 pub enum Dot {
     Needs,
     Works,
-    /// It has changed something.
+    /// It has changed something, or was to do a part of the work and has done it.
     Changed,
     /// It has only said something, or nothing yet.
     Said,
     Failed,
 }
 
+impl Dot {
+    /// Its color, and whether it is filled.
+    #[must_use]
+    pub const fn look(self) -> (Tone, bool) {
+        match self {
+            Self::Needs => (Tone::Warning, true),
+            Self::Works => (Tone::Info, true),
+            Self::Changed => (Tone::Success, true),
+            Self::Said => (Tone::Neutral, false),
+            Self::Failed => (Tone::Danger, true),
+        }
+    }
+}
+
+/// Whether the chat or one of its agents is in this state.
+fn is_any(whole: &Whole<'_>, state: ChatState) -> bool {
+    whole.chat.state == state || whole.agents.iter().any(|agent| agent.state == state)
+}
+
 #[must_use]
-pub fn dot(chat: &Chat) -> Dot {
+pub fn dot(whole: &Whole<'_>) -> Dot {
+    let (chat, is) = (whole.chat, |state: ChatState| is_any(whole, state));
     match chat.state {
-        ChatState::Waiting => Dot::Needs,
-        ChatState::Working => Dot::Works,
+        _ if is(ChatState::Waiting) => Dot::Needs,
+        _ if is(ChatState::Working) => Dot::Works,
+        // An agent that failed is told of below the chat, which may have found another way.
         ChatState::Failed => Dot::Failed,
-        _ if !chat.changes.is_empty() || chat.accepted[0] > 0 => Dot::Changed,
+        _ if !whole.changes.is_empty() || chat.accepted[0] > 0 => Dot::Changed,
+        ChatState::Done if chat.is_helper() => Dot::Changed,
         _ => Dot::Said,
     }
+}
+
+/// What a chat is called.
+#[must_use]
+pub fn named(chat: &Chat) -> &str {
+    if chat.title.is_empty() { "New chat" } else { &chat.title }
 }
 
 fn local(ms: u64) -> DateTime<Local> {
@@ -73,6 +108,10 @@ fn local(ms: u64) -> DateTime<Local> {
 #[must_use]
 pub fn last_ms(chat: &Chat) -> u64 {
     chat.messages.last().map_or(chat.started_ms, |last| last.at_ms.max(chat.started_ms))
+}
+
+fn last_of(whole: &Whole<'_>) -> u64 {
+    whole.agents.iter().map(|agent| last_ms(agent)).fold(last_ms(whole.chat), u64::max)
 }
 
 /// Before this, in 2001, there was no Hex. Chats once kept the time since its start instead.
@@ -104,11 +143,23 @@ fn lasting(ms: u64) -> String {
 
 /// What stands at the end of its row: for how long it works or waits, or when it was over.
 #[must_use]
-pub fn when(chat: &Chat, now_ms: u64) -> String {
-    match Part::of(chat, now_ms) {
-        Part::NeedsYou | Part::AtWork => lasting(now_ms.saturating_sub(chat.turn_began_ms.unwrap_or_else(|| last_ms(chat)))),
-        Part::Today | Part::Before => clock(last_ms(chat), now_ms),
+pub fn when(whole: &Whole<'_>, now_ms: u64) -> String {
+    let (chat, last) = (whole.chat, last_of(whole));
+    match Part::of(whole, now_ms) {
+        Part::NeedsYou | Part::AtWork => {
+            let began = chat.turn_began_ms.or_else(|| whole.agents.iter().filter_map(|agent| agent.turn_began_ms).min());
+            lasting(now_ms.saturating_sub(began.unwrap_or(last)))
+        }
+        // How long an agent took says more than when it was, which its chat says.
+        Part::Today | Part::Before if chat.is_helper() && chat.worked_ms > 0 => took(chat.worked_ms),
+        Part::Today | Part::Before => clock(last, now_ms),
     }
+}
+
+/// `40 s` or `4 min`.
+#[must_use]
+pub fn took(ms: u64) -> String {
+    if ms < 60_000 { format!("{} s", ms.div_ceil(1000)) } else { lasting(ms) }
 }
 
 /// `, +14 −3`, without the one that is nothing.
@@ -140,19 +191,98 @@ pub fn plan_of(chat: &Chat) -> Option<[usize; 2]> {
     (!chat.plan.is_empty()).then(|| [done + usize::from(active), chat.plan.len()])
 }
 
+/// What it does at the moment, if it has done anything since the person spoke.
+fn does(chat: &Chat) -> Option<String> {
+    let mut since = chat.messages.iter().rev().take_while(|message| message.role != Role::User);
+    let last = since.find(|message| message.role == Role::Tool)?;
+    // The marks around code mean nothing in a line that has none.
+    Some(small(&last.step.as_ref().map_or_else(|| Step::of_own(&last.text).says, |step| step.says.clone())).replace('`', ""))
+}
+
+/// Whether it does nothing until its agents are done.
+#[must_use]
+pub fn waits_for(Whole { chat, agents, .. }: &Whole<'_>) -> bool {
+    let last = chat.messages.iter().rev().find(|message| matches!(message.role, Role::Tool | Role::User));
+    let started = last.is_some_and(|message| message.agent.is_some() || message.step.as_ref().is_some_and(|step| step.tool == AGENTS && step.runs));
+    agents.iter().any(|agent| agent.is_running()) && (!chat.is_running() || started)
+}
+
+/// The second line of the row of an agent. `named` is what does its work, where that isn't the same as for its chat.
+#[must_use]
+pub fn note_of_agent(whole: &Whole<'_>, asks: Option<&str>, named: Option<ProviderKind>) -> String {
+    let agent = whole.chat;
+    let says = match agent.state {
+        ChatState::Stopped | ChatState::Done => {
+            let [files, added, removed] = match count(whole) {
+                [0, ..] => agent.accepted,
+                changed => changed,
+            };
+            let ended = if agent.state == ChatState::Stopped { "stopped" } else { "answered" };
+            match files {
+                0 => format!("{ended}, nothing changed"),
+                _ => format!("{ended}, {}{}", counted(files, "file"), lines(added, removed)),
+            }
+        }
+        _ => note(whole, asks),
+    };
+    let who = match named {
+        Some(ProviderKind::Local) => "the local model",
+        Some(other) => other.title(),
+        None => return says,
+    };
+    match agent.state {
+        ChatState::Waiting => format!("{who} {says}"),
+        ChatState::Working if says.starts_with("step ") => format!("{who} is at {says}"),
+        ChatState::Working => format!("{who} {says}"),
+        _ => says,
+    }
+}
+
+/// What the line says that stands for the agents of a chat: how many there are, and in the color of `Dot` what the person should see
+/// even if it is folded, with the rest behind it.
+#[must_use]
+pub fn of_agents(agents: &[&Chat]) -> (String, String, Dot, String) {
+    let count = |state: ChatState| agents.iter().filter(|agent| agent.state == state && agent.lacks.is_none()).count();
+    let [needs, failed, works, stopped] = [ChatState::Waiting, ChatState::Failed, ChatState::Working, ChatState::Stopped].map(count);
+    let waits = agents.iter().filter(|agent| agent.lacks.is_some()).count();
+    let mut says = Vec::new();
+    if needs > 0 {
+        says.push((format!("{needs} {} you", if needs == 1 { "needs" } else { "need" }), Dot::Needs));
+    }
+    if failed > 0 {
+        says.push((format!("{failed} failed"), Dot::Failed));
+    }
+    if works > 0 {
+        says.push((format!("{works} at work"), Dot::Said));
+    }
+    if waits > 0 {
+        says.push((format!("{waits} {}", if waits == 1 { "waits" } else { "wait" }), Dot::Said));
+    }
+    if says.is_empty() {
+        says.push((if stopped > 0 { format!("{stopped} stopped") } else { "done".to_owned() }, Dot::Said));
+    }
+    let (first, dot) = says.remove(0);
+    let more: Vec<String> = says.into_iter().map(|(says, _)| says).collect();
+    (format!("{},", counted(agents.len(), "agent")), first, dot, more.join(", "))
+}
+
+fn count(whole: &Whole<'_>) -> [usize; 3] {
+    changed::count(whole.changes.iter().map(|(_, change)| *change))
+}
+
 /// The second line of its row. `asks` is what it waits for.
 #[must_use]
-pub fn note(chat: &Chat, asks: Option<&str>) -> String {
+pub fn note(whole: &Whole<'_>, asks: Option<&str>) -> String {
+    let chat = whole.chat;
     let last = |role: Role| chat.messages.iter().rev().find(|message| message.role == role);
     match chat.state {
-        ChatState::Idle => "nothing said yet".to_owned(),
         ChatState::Waiting => asks.map_or_else(|| "waits for you".to_owned(), small),
+        _ if chat.lacks.is_some() => chat.lacks.map_or("", Lack::says).to_owned(),
+        _ if waits_for(whole) => "waits for its agents".to_owned(),
+        ChatState::Idle => "nothing said yet".to_owned(),
         ChatState::Working => {
-            // Only what it has done since the person spoke.
-            let since = chat.messages.iter().rev().take_while(|message| message.role != Role::User);
-            let does = since.filter(|message| message.role == Role::Tool).map(|message| small(&message.step.as_ref().map_or_else(|| Step::of_own(&message.text).says, |step| step.says.clone()))).next();
             let step = plan_of(chat).map(|[at, of]| format!("step {at} of {of}"));
-            match (does, step) {
+            match (does(chat), step) {
                 (Some(does), Some(step)) => format!("{does}, {step}"),
                 (Some(one), None) | (None, Some(one)) => one,
                 (None, None) => "thinks".to_owned(),
@@ -163,7 +293,7 @@ pub fn note(chat: &Chat, asks: Option<&str>) -> String {
             why.map_or_else(|| "it failed".to_owned(), str::to_owned)
         }
         ChatState::Stopped | ChatState::Done => {
-            let [files, added, removed] = changed::count(&chat.changes);
+            let [files, added, removed] = count(whole);
             let begin = if chat.state == ChatState::Stopped { "stopped, " } else { "" };
             if files > 0 {
                 format!("{begin}to be accepted, {}{}", counted(files, "file"), lines(added, removed))
@@ -193,25 +323,44 @@ pub fn thousands(number: u64) -> String {
     said
 }
 
-/// The line behind the title: when it began, how long it has worked, and what it has taken.
+/// How long its turns have taken, with the one that runs.
 #[must_use]
-pub fn about(chat: &Chat, now_ms: u64) -> String {
+pub fn worked(chat: &Chat, now_ms: u64) -> u64 {
+    chat.worked_ms + chat.turn_began_ms.map_or(0, |began| now_ms.saturating_sub(began))
+}
+
+/// Without what changes with every word, which nobody reads.
+#[must_use]
+pub fn about_so_many(tokens: u64) -> String {
+    let step = match tokens {
+        0..1000 => 1,
+        1000..100_000 => 100,
+        _ => 1000,
+    };
+    thousands(tokens / step * step)
+}
+
+/// The line behind the title, with the `tokens` that it and its agents have taken: when it began, how long it has worked, and what it has taken.
+#[must_use]
+pub fn about(chat: &Chat, tokens: u64, now_ms: u64) -> String {
     if chat.messages.is_empty() {
         return String::new();
     }
     let mut says = Vec::new();
-    if chat.started_ms >= FIRST_MS {
+    if chat.is_helper() {
+        says.push(chat.provider.title().to_owned());
+    }
+    if let Some(lacks) = chat.lacks {
+        says.push(lacks.says().to_owned());
+    } else if chat.started_ms >= FIRST_MS {
         says.push(format!("began {}", clock(chat.started_ms, now_ms)));
     }
-    let worked = chat.worked_ms + chat.turn_began_ms.map_or(0, |began| now_ms.saturating_sub(began));
-    match worked {
-        0 => {}
-        1..60_000 => says.push(format!("{} s of work", worked.div_ceil(1000))),
-        _ => says.push(format!("{} of work", lasting(worked))),
+    let worked = worked(chat, now_ms);
+    if worked > 0 {
+        says.push(format!("{} of work", took(worked)));
     }
-    if chat.tokens > 0 {
-        // The exact number changes with every word, and nobody reads it.
-        says.push(format!("{} tokens", thousands(if chat.tokens < 1000 { chat.tokens } else { chat.tokens / 1000 * 1000 })));
+    if tokens > 0 {
+        says.push(format!("{} tokens", about_so_many(tokens)));
     }
     let [used, fits] = chat.context;
     if used > 0 && fits > 0 {
@@ -223,6 +372,7 @@ pub fn about(chat: &Chat, now_ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agentic::family::Families;
     use crate::agentic::model::{FileChange, Fleet, Message, PlanItem, ProviderKind};
 
     /// A noon, so that an hour before it is the same day everywhere.
@@ -239,6 +389,11 @@ mod tests {
         chat.clone()
     }
 
+    /// The chat alone, without agents.
+    fn alone(chat: &Chat) -> Whole<'_> {
+        Families::of(std::slice::from_ref(chat)).whole(chat.id).unwrap()
+    }
+
     #[test]
     fn a_chat_is_in_the_part_that_fits_it() {
         let day = 86_400_000;
@@ -249,8 +404,70 @@ mod tests {
             (ChatState::Failed, noon(), Part::Today),
             (ChatState::Done, noon() + day, Part::Before),
         ] {
-            assert_eq!(Part::of(&chat(state), now), part, "{state:?}");
+            assert_eq!(Part::of(&alone(&chat(state)), now), part, "{state:?}");
         }
+    }
+
+    /// The chat goes where the person is needed, with all that belongs to it.
+    #[test]
+    fn a_chat_stands_where_its_agents_need_it() {
+        use ChatState::{Done, Failed, Idle, Stopped, Waiting, Working};
+        for (top, agent, part, looks) in [
+            (Working, Waiting, Part::NeedsYou, Dot::Needs),
+            (Done, Waiting, Part::NeedsYou, Dot::Needs),
+            (Failed, Waiting, Part::NeedsYou, Dot::Needs),
+            (Waiting, Done, Part::NeedsYou, Dot::Needs),
+            (Done, Working, Part::AtWork, Dot::Works),
+            (Stopped, Working, Part::AtWork, Dot::Works),
+            (Idle, Working, Part::AtWork, Dot::Works),
+            (Working, Failed, Part::AtWork, Dot::Works),
+            (Done, Done, Part::Today, Dot::Said),
+            (Done, Failed, Part::Today, Dot::Said),
+            (Failed, Done, Part::Today, Dot::Failed),
+            (Stopped, Stopped, Part::Today, Dot::Said),
+        ] {
+            let mut fleet = Fleet::default();
+            let id = fleet.new_chat(ProviderKind::Codex, noon());
+            let first = fleet.new_helper(id, None, "One", "Look", noon()).expect("an agent");
+            let below = fleet.new_helper(first, None, "Two", "Look", noon()).expect("an agent of it");
+            for (id, state) in [(id, top), (first, Done), (below, agent)] {
+                fleet.chat_mut(id).expect("it is there").state = state;
+            }
+            let whole = fleet.families().whole(id).expect("the chat");
+            assert_eq!((Part::of(&whole, noon()), dot(&whole)), (part, looks), "{top:?} with {agent:?}");
+        }
+    }
+
+    #[test]
+    fn the_line_for_all_agents_says_first_what_the_person_should_see() {
+        use ChatState::{Done, Failed, Stopped, Waiting, Working};
+        let says = |states: &[ChatState]| {
+            let chats: Vec<Chat> = states.iter().map(|state| chat(*state)).collect();
+            let (name, says, dot, more) = of_agents(&chats.iter().collect::<Vec<_>>());
+            (format!("{name} {says}{}{more}", if more.is_empty() { "" } else { ", " }), dot)
+        };
+        assert_eq!(says(&[Done, Done, Done]), ("3 agents, done".to_owned(), Dot::Said));
+        assert_eq!(says(&[Done]), ("1 agent, done".to_owned(), Dot::Said));
+        assert_eq!(says(&[Done, Stopped]), ("2 agents, 1 stopped".to_owned(), Dot::Said));
+        assert_eq!(says(&[Working, Waiting, Failed, Working]), ("4 agents, 1 needs you, 1 failed, 2 at work".to_owned(), Dot::Needs));
+        assert_eq!(says(&[Failed, Done]), ("2 agents, 1 failed".to_owned(), Dot::Failed));
+
+        let mut agents = [Working, Working, Working].map(chat);
+        agents[1].lacks = Some(Lack::Place);
+        agents[2].lacks = Some(Lack::Memory);
+        let (name, first, _, more) = of_agents(&agents.iter().collect::<Vec<_>>());
+        assert_eq!([name, first, more], ["3 agents,", "1 at work", "2 wait"]);
+    }
+
+    #[test]
+    fn an_agent_that_hasn_t_begun_says_what_it_waits_for() {
+        let mut waits = chat(ChatState::Working);
+        waits.lacks = Some(Lack::Memory);
+        assert_eq!(note_of_agent(&alone(&waits), None, None), "waits for memory");
+        assert_eq!(note_of_agent(&alone(&waits), None, Some(ProviderKind::Codex)), format!("{} waits for memory", ProviderKind::Codex.title()));
+        assert_eq!(about(&waits, 0, noon()), "waits for memory");
+        waits.lacks = Some(Lack::Place);
+        assert_eq!(note(&alone(&waits), None), "waits until another one is done");
     }
 
     #[test]
@@ -264,53 +481,52 @@ mod tests {
     fn a_chat_at_work_says_for_how_long() {
         let mut works = chat(ChatState::Working);
         works.turn_began_ms = Some(noon() - 30_000);
-        assert_eq!(when(&works, noon()), "now");
+        assert_eq!(when(&alone(&works), noon()), "now");
         works.turn_began_ms = Some(noon() - 11 * 60_000);
-        assert_eq!(when(&works, noon()), "11 min");
+        assert_eq!(when(&alone(&works), noon()), "11 min");
         works.turn_began_ms = Some(noon() - 150 * 60_000);
-        assert_eq!(when(&works, noon()), "2 h");
-        assert_eq!(when(&chat(ChatState::Done), noon()), "11:00");
+        assert_eq!(when(&alone(&works), noon()), "2 h");
+        assert_eq!(when(&alone(&chat(ChatState::Done)), noon()), "11:00");
     }
 
     #[test]
     fn the_second_line_says_what_it_does_or_did() {
-        assert_eq!(note(&chat(ChatState::Waiting), Some("Wants to run `hidl test`")), "wants to run `hidl test`");
+        assert_eq!(note(&alone(&chat(ChatState::Waiting)), Some("Wants to run `hidl test`")), "wants to run `hidl test`");
         let mut works = chat(ChatState::Working);
-        assert_eq!(note(&works, None), "thinks");
+        assert_eq!(note(&alone(&works), None), "thinks");
         let item = |state| PlanItem { text: String::new(), state };
         works.plan = vec![item(PlanState::Done), item(PlanState::Active), item(PlanState::Pending)];
-        assert_eq!(note(&works, None), "step 2 of 3");
+        assert_eq!(note(&alone(&works), None), "step 2 of 3");
 
         let mut done = chat(ChatState::Done);
-        assert_eq!(note(&done, None), "nothing changed");
+        assert_eq!(note(&alone(&done), None), "nothing changed");
         done.messages.push(Message::new(Role::Agent, "It opens to the inside.", noon()));
-        assert_eq!(note(&done, None), "an answer, nothing changed");
-        let change = |path: &str| FileChange { path: path.into(), tool: "Edit".into(), old: "a".into(), new: "a\nb\nc".into(), line: None, turn: None };
+        assert_eq!(note(&alone(&done), None), "an answer, nothing changed");
+        let change = |path: &str| FileChange { path: path.into(), tool: "Edit".into(), old: "a".into(), new: "a\nb\nc".into(), ..FileChange::default() };
         done.changes = vec![change("Gate.hor"), change("Gate.hor"), change("Lamp.hor")];
-        assert_eq!(note(&done, None), "to be accepted, 2 files, +6");
+        assert_eq!(note(&alone(&done), None), "to be accepted, 2 files, +6");
         done.changes.clear();
         done.accepted = [1, 14, 3];
-        assert_eq!(note(&done, None), "accepted, 1 file, +14 \u{2212}3");
+        assert_eq!(note(&alone(&done), None), "accepted, 1 file, +14 \u{2212}3");
 
         let mut failed = chat(ChatState::Failed);
         let mut why = Message::new(Role::Notice, "Nobody is signed in.\nMore of it", noon());
         why.error = true;
         failed.messages.push(why);
-        assert_eq!(note(&failed, None), "Nobody is signed in.");
+        assert_eq!(note(&alone(&failed), None), "Nobody is signed in.");
     }
 
     #[test]
     fn the_line_behind_the_title_leaves_out_what_isn_t_known() {
         let mut chat = chat(ChatState::Done);
-        assert_eq!(about(&chat, noon()), "began 11:00");
+        assert_eq!(about(&chat, 0, noon()), "began 11:00");
         chat.worked_ms = 12_400;
-        assert_eq!(about(&chat, noon()), "began 11:00, 13 s of work");
+        assert_eq!(about(&chat, 0, noon()), "began 11:00, 13 s of work");
         chat.worked_ms = 3 * 60_000;
-        chat.tokens = 31_234;
         chat.context = [32_000, 200_000];
-        assert_eq!(about(&chat, noon()), "began 11:00, 3 min of work, 31\u{202f}000 tokens, context 16 % full");
+        assert_eq!(about(&chat, 31_234, noon()), "began 11:00, 3 min of work, 31\u{202f}200 tokens, context 16 % full");
         chat.messages.clear();
-        assert_eq!(about(&chat, noon()), "");
+        assert_eq!(about(&chat, 0, noon()), "");
     }
 
     #[test]

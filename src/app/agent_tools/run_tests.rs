@@ -24,6 +24,8 @@ const MOST_FAILED: usize = 20;
 /// From here on the slowest test is named.
 const SLOW: Duration = Duration::from_secs(5);
 const MOST_LISTED: usize = 200;
+/// The most characters of the chapter that shows how a test is written.
+const MOST_ABOUT_TESTS: usize = 4_000;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -32,6 +34,12 @@ struct Asked {
     name: Option<String>,
     only_failed: bool,
     list: bool,
+}
+
+/// The name of a project without its language, which some have behind it for the Test Explorer.
+fn plain_name(project: &TestProject) -> &str {
+    let name = project.name.strip_suffix(')').and_then(|name| name.strip_suffix(project.kind.label())).and_then(|name| name.strip_suffix(" ("));
+    name.unwrap_or(&project.name)
 }
 
 /// The tests of one project that are asked for.
@@ -49,8 +57,8 @@ impl Chosen {
         let names = (!self.whole && letters <= MOST_NAMES).then(|| tests.iter().map(|test| test.full_name.clone()).collect());
         let what = match tests.as_slice() {
             [one] if !self.whole => one.name.clone(),
-            _ if names.is_none() => format!("All of {}", self.project.name),
-            _ => format!("{} tests of {}", tests.len(), self.project.name),
+            _ if names.is_none() => format!("All of {}", plain_name(&self.project)),
+            _ => format!("{} tests of {}", tests.len(), plain_name(&self.project)),
         };
         RunRequest { project: self.project.id.clone(), names, what, debug: false }
     }
@@ -99,23 +107,38 @@ fn place_of(test: &TestCase, folders: &Folders) -> String {
     }
 }
 
-/// What is said where no test is. Whoever asks wants to write one, so an answer for HIDL has all that takes.
+/// What is said where no test is. Whoever asks wants to write one, so an answer for HIDL has the chapter of the guide that shows how,
+/// in a game the one whose test plays.
 fn none_yet(project: &Path) -> String {
     let mut words = "There are no tests in this project yet that Hex knows how to run.".to_owned();
-    if project.join("project.hor").is_file() {
-        for chapter in ["Tests in a scene", "Tests"] {
-            if let Ok(found) = super::docs::docs(json!({ "name": chapter })) {
-                words.push_str(&format!("\n\n{}", found.trim_end()));
-            }
-        }
+    if !project.join("project.hor").is_file() {
+        return words;
+    }
+    let (chapter, more) = if crate::engine::asked::scenes(project).is_empty() { ("Tests", "Tests with parameters") } else { ("A test that plays", "Tests in a scene") };
+    if let Ok(found) = super::docs::docs(json!({ "name": chapter })) {
+        words.push_str(&format!("\n\n{}\n\ndocs has more of it in \"{chapter}\" and \"{more}\".", beginning(&found)));
     }
     words
+}
+
+/// The first paragraphs of a chapter, with every piece of code whole.
+fn beginning(chapter: &str) -> &str {
+    let mut end = 0;
+    for (at, _) in chapter.match_indices("\n\n").chain([(chapter.len(), "")]) {
+        if at > MOST_ABOUT_TESTS && end > 0 {
+            break;
+        }
+        if chapter[..at].matches("```").count() % 2 == 0 {
+            end = at;
+        }
+    }
+    chapter[..end].trim_end()
 }
 
 fn listed(chosen: &[Chosen], folders: &Folders) -> String {
     let mut lines = Lines::new(MOST_LISTED);
     for one in chosen {
-        lines.note(&format!("{} ({}): {}", one.project.name, one.project.kind.label(), one.project.tests.len()));
+        lines.note(&format!("{} ({}): {}", plain_name(&one.project), one.project.kind.label(), one.project.tests.len()));
         for test in &one.project.tests {
             lines.push(&format!("  {}{}", test.full_name, place_of(test, folders)));
         }
@@ -144,7 +167,7 @@ fn told(project: &TestProject, done: &RunDone, folders: &Folders) -> String {
     let count = |outcome| done.results.iter().filter(|(_, case)| case.result.outcome == outcome).count();
     let (passed, failed, skipped) = (count(TestOutcome::Passed), count(TestOutcome::Failed), count(TestOutcome::Skipped));
     let mut lines = Lines::new(MOST_FAILED);
-    let name = if done.what.is_empty() { &project.name } else { &done.what };
+    let name = if done.what.is_empty() { plain_name(project) } else { &done.what };
     let skipped = if skipped > 0 { format!(", {skipped} skipped") } else { String::new() };
     lines.note(&format!("{name} ({}): {passed} passed, {failed} failed{skipped}, after {}.", project.kind.label(), format_duration(done.took)));
     for (test, case) in done.results.iter().filter(|(_, case)| case.result.outcome == TestOutcome::Failed) {
@@ -308,7 +331,11 @@ mod tests {
         assert_eq!(none_yet(here.path()).lines().count(), 1);
         std::fs::write(here.path().join("project.hor"), "project {}").expect("written");
         let words = none_yet(here.path());
-        assert!(words.contains("@scene(") && words.contains("input.press(") && words.len() < 9_000, "{} characters: {words}", words.len());
+        assert!(words.contains("assert ") && !words.contains("input.press(") && words.len() < 5_000, "{} characters: {words}", words.len());
+        assert_eq!(words.matches("```").count() % 2, 0, "{words}");
+        std::fs::write(here.path().join("main.scene.hor"), "scene 2d").expect("written");
+        let words = none_yet(here.path());
+        assert!(words.contains("@scene(") && words.contains("input.press(") && words.len() < 4_000, "{} characters: {words}", words.len());
     }
 
     #[test]

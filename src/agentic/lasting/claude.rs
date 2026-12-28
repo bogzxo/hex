@@ -4,12 +4,13 @@
 //! what it hasn't heard yet. What it wants to do comes as a `control_request` and waits for its answer.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use super::{About, Ask, Out, Pieces, Question, Reply, Tongue, about_files, asks_again, quoted, text};
 use crate::agentic::driver::{self, DriverEvent, TurnRequest, Used};
-use crate::agentic::model::PermissionMode;
+use crate::agentic::model::{ChatState, PermissionMode};
 use crate::agentic::models;
 
 /// The names under which a request is answered.
@@ -17,6 +18,21 @@ struct Asked {
     request: String,
     tool: String,
     input: Value,
+}
+
+/// When one of its agents is done it begins to speak again, which takes it about a second. So long Hex waits for that.
+const TO_GO_ON: Duration = Duration::from_secs(30);
+
+/// One of its own agents, by the name that it gave them.
+#[derive(Default)]
+struct Helper {
+    /// The call that has started it.
+    call: String,
+    runs: bool,
+    /// How many tokens it reads and writes with its last request, and how many of them its maker had already when it began.
+    context: u64,
+    shared: Option<u64>,
+    counted: u64,
 }
 
 pub struct Claude {
@@ -39,8 +55,15 @@ pub struct Claude {
     context: u64,
     fits: u64,
     stops: bool,
+    helpers: HashMap<String, Helper>,
+    /// Which of its agents made a call that starts another one.
+    starts: HashMap<String, String>,
+    /// It has said all it had to say, but some of its agents still work. It goes on when they are done.
+    waits: bool,
     /// It was said that little is left of what the person's sign-in allows.
     said_little_is_left: bool,
+    /// What it said about a request that failed, until the end of the turn says it or something else.
+    wrong: Vec<String>,
 }
 
 /// The mode it is started in or put into. It never gets the one that asks nothing: Hex answers for the person then, so
@@ -93,7 +116,11 @@ impl Claude {
             context: 0,
             fits: 0,
             stops: false,
+            helpers: HashMap::new(),
+            starts: HashMap::new(),
+            waits: false,
             said_little_is_left: false,
+            wrong: Vec::new(),
         }
     }
 
@@ -116,10 +143,16 @@ impl Claude {
             out.lines.push(answer_line(&asked, &json!({ "behavior": "deny", "message": why })));
             return;
         };
-        self.pieces.end();
         self.questions += 1;
         self.asked.insert(self.questions, asked);
-        out.events.push(DriverEvent::Asks(Question { number: self.questions, says, about }));
+        let asks = DriverEvent::Asks(Question { number: self.questions, says, about });
+        match text(line, "/request/agent_id").filter(|id| self.helpers.contains_key(*id)) {
+            Some(helper) => out.of(helper, vec![asks]),
+            None => {
+                self.pieces.end();
+                out.events.push(asks);
+            }
+        }
     }
 
     fn hears_event(&mut self, line: &Value, out: &mut Out) {
@@ -151,16 +184,100 @@ impl Claude {
         out.events.push(DriverEvent::Used(Used { tokens, again, context: self.context, fits: self.fits }));
     }
 
-    fn hears_message(&mut self, line: &Value, helper: bool, out: &mut Out) {
+    /// Which of its agents a line is about.
+    fn helper_of(&self, line: &Value) -> Option<String> {
+        let call = text(line, "/parent_tool_use_id")?;
+        let by_call = || self.helpers.iter().find(|(_, helper)| helper.call == call).map(|(id, _)| id.clone());
+        text(line, "/agent_id").filter(|id| self.helpers.contains_key(*id)).map(str::to_owned).or_else(by_call)
+    }
+
+    fn hears_message(&mut self, line: &Value, out: &mut Out) {
+        let helper = self.helper_of(line);
+        // What an agent says that Hex hasn't heard of isn't meant for the person, but what it does is shown.
+        let is_known = helper.is_some() || text(line, "/parent_tool_use_id").is_none();
+        let mut does = Vec::new();
         for block in line.pointer("/message/content").and_then(Value::as_array).into_iter().flatten() {
+            let (name, input) = (text(block, "/name").unwrap_or("tool"), block.get("input").unwrap_or(&Value::Null));
             match text(block, "/type") {
-                Some("text") if !helper => self.pieces.whole("", text(block, "/text").unwrap_or_default(), out),
-                Some("tool_use") => {
-                    out.events.extend(driver::tool_use(text(block, "/name").unwrap_or("tool"), block.get("input").unwrap_or(&Value::Null)));
+                Some("text") if helper.is_some() => does.extend(text(block, "/text").filter(|text| !text.trim().is_empty()).map(|text| DriverEvent::Text(text.to_owned()))),
+                Some("text") if is_known => self.pieces.whole("", text(block, "/text").unwrap_or_default(), out),
+                // It says itself when the agent is there.
+                Some("tool_use") if is_known && matches!(name, "Agent" | "Task") => {
+                    if let (Some(call), Some(helper)) = (text(block, "/id"), &helper) {
+                        self.starts.insert(call.to_owned(), helper.clone());
+                    }
                 }
+                Some("tool_use") => does.extend(driver::tool_use(name, input)),
                 _ => {}
             }
         }
+        let Some(id) = helper else {
+            out.events.extend(does);
+            return;
+        };
+        out.of(&id, does);
+        let again = line.pointer("/message/usage/cache_read_input_tokens").and_then(Value::as_u64);
+        if let Some(helper) = self.helpers.get_mut(&id) {
+            helper.shared = helper.shared.or(again);
+        }
+        self.helper_used(&id, 0, out);
+    }
+
+    /// One of its agents has this many tokens in its last request, or as many as were said before.
+    fn helper_used(&mut self, id: &str, context: u64, out: &mut Out) {
+        let Some(helper) = self.helpers.get_mut(id) else { return };
+        helper.context = helper.context.max(context);
+        let tokens = helper.context.saturating_sub(helper.shared.unwrap_or(helper.context)).saturating_sub(helper.counted);
+        if tokens > 0 {
+            helper.counted += tokens;
+            out.of(id, vec![DriverEvent::Used(Used { tokens, again: 0, context: helper.context, fits: 0 })]);
+        }
+    }
+
+    /// What it says about what it does beside the conversation. Commands in the background are among it too.
+    fn hears_of_task(&mut self, line: &Value, out: &mut Out) {
+        let Some(id) = text(line, "/task_id") else { return };
+        if text(line, "/subtype") == Some("task_started") {
+            if text(line, "/task_type") != Some("local_agent") {
+                return;
+            }
+            let call = text(line, "/tool_use_id").unwrap_or_default().to_owned();
+            let words = |path: &str| text(line, path).unwrap_or_default().to_owned();
+            // One that was done may be woken with another message.
+            let is_new = self.helpers.insert(id.to_owned(), Helper { call: call.clone(), runs: true, ..Helper::default() }).is_none();
+            self.pieces.end();
+            out.events.push(DriverEvent::HelperBegan { id: id.to_owned(), of: self.starts.remove(&call), name: words("/description"), task: if is_new { words("/prompt") } else { String::new() } });
+            return;
+        }
+        if !self.helpers.contains_key(id) {
+            return;
+        }
+        self.helper_used(id, line.pointer("/usage/total_tokens").and_then(Value::as_u64).unwrap_or(0), out);
+        let state = match text(line, "/status") {
+            Some("completed") => ChatState::Done,
+            Some("stopped" | "killed") => ChatState::Stopped,
+            Some("failed") => ChatState::Failed,
+            _ => return,
+        };
+        // What it says of one that was stopped is only its name.
+        let answer = text(line, "/summary").filter(|_| state != ChatState::Stopped).map(str::to_owned);
+        if let Some(helper) = self.helpers.get_mut(id).filter(|helper| helper.runs) {
+            helper.runs = false;
+            out.events.push(DriverEvent::HelperEnded { id: id.to_owned(), state, answer });
+        }
+        if self.waits && !self.has_helpers() {
+            if self.stops {
+                (self.waits, self.stops) = (false, false);
+                out.events.push(DriverEvent::Finished { code: None });
+            } else {
+                out.rests = Some(TO_GO_ON);
+            }
+        }
+    }
+
+    /// Whether some of its agents still work.
+    fn has_helpers(&self) -> bool {
+        self.helpers.values().any(|helper| helper.runs)
     }
 
     fn hears_result(&mut self, line: &Value, out: &mut Out) {
@@ -179,16 +296,24 @@ impl Claude {
             self.used([0, 1].map(|at| all[at].saturating_sub(self.counted[at])), out);
         }
         let failed = line.get("is_error").and_then(Value::as_bool) == Some(true) && !self.stops;
+        let why = text(line, "/result").or_else(|| text(line, "/errors/0")).unwrap_or("The agent reported an error");
+        self.pieces.end();
+        let wrong = std::mem::take(&mut self.wrong);
+        if !self.stops {
+            out.events.extend(wrong.into_iter().filter(|wrong| !failed || !why.contains(wrong.trim())).map(DriverEvent::Text));
+        }
         if failed {
-            let why = text(line, "/result").or_else(|| text(line, "/errors/0")).unwrap_or("The agent reported an error");
             out.events.push(DriverEvent::Failed(why.to_owned()));
         }
-        self.pieces.end();
         if self.unheard > 0 {
             // It takes the next message by itself. When everything is to stop that one ends as well.
             if self.stops {
                 self.control(json!({ "subtype": "interrupt" }), out);
             }
+            return;
+        }
+        self.waits = !self.stops && self.has_helpers();
+        if self.waits {
             return;
         }
         self.stops = false;
@@ -274,9 +399,9 @@ impl Tongue for Claude {
     }
 
     fn hear(&mut self, line: &Value, out: &mut Out) {
-        // What its helpers do is shown, what they say to it isn't.
         let helper = text(line, "/parent_tool_use_id").is_some();
         match text(line, "/type") {
+            Some("system") if text(line, "/subtype").is_some_and(|about| about.starts_with("task_")) => self.hears_of_task(line, out),
             Some("system") => {
                 if let Some(session) = text(line, "/session_id").filter(|session| self.session.as_deref() != Some(session)) {
                     self.session = Some(session.to_owned());
@@ -305,7 +430,12 @@ impl Tongue for Claude {
             }
             Some("stream_event") if !helper => self.hears_event(line, out),
             Some("assistant") if text(line, "/error").is_some_and(|error| error.starts_with("authentication")) => out.signed_out = true,
-            Some("assistant") => self.hears_message(line, helper, out),
+            // Its answer says the same words again when a request has failed.
+            Some("assistant") if !helper && self.pieces.of.is_none() && text(line, "/error").is_some() => {
+                let blocks = line.pointer("/message/content").and_then(Value::as_array).into_iter().flatten();
+                self.wrong.extend(blocks.filter_map(|block| text(block, "/text")).map(str::to_owned));
+            }
+            Some("assistant") => self.hears_message(line, out),
             Some("control_request") => self.asks(line, out),
             Some("control_response") => {
                 let models = line.pointer("/response/response").map(models::of_claude).unwrap_or_default();
@@ -341,6 +471,7 @@ impl Tongue for Claude {
         let mut input = asked.input.clone();
         let answer = match reply {
             Reply::No => json!({ "behavior": "deny", "message": "The person said no. Don't try it another way, ask them what they want instead." }),
+            Reply::Because(why) => json!({ "behavior": "deny", "message": why }),
             Reply::Yes => json!({ "behavior": "allow", "updatedInput": input }),
             Reply::This(at) => {
                 let said = text(&input, "/questions/0/question").unwrap_or_default().to_owned();
@@ -362,6 +493,14 @@ impl Tongue for Claude {
         self.stops = true;
         self.asked.clear();
         self.control(json!({ "subtype": "interrupt" }), out);
+    }
+
+    fn stop_helper(&mut self, id: &str, out: &mut Out) -> bool {
+        let is_there = self.helpers.get(id).is_some_and(|helper| helper.runs);
+        if is_there {
+            self.control(json!({ "subtype": "stop_task", "task_id": id }), out);
+        }
+        is_there
     }
 }
 

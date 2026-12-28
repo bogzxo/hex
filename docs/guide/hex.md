@@ -182,6 +182,16 @@ A test with parameters runs for many values. If it fails, what it says has the s
 
 **Debug Failed Test** in the command palette runs a test again, with the values that it failed with, and stops where it went wrong. From there you can step back.
 
+## Let an agent work for you
+
+**Ctrl+Alt+A** opens the Agentic workspace. An agent there is Claude Code, Codex or Antigravity, as you have installed it and signed in, or a model on your computer. Say what you want, and after `@` name the file, function or entity that you mean. It works with the tools of Hex: it changes code and scenes, runs tests, plays your game, stops it at a line and goes back in time in it.
+
+Below the message you choose what it may do by itself. **Asks before commands** lets it change files and asks before it runs something, **Only plans** changes nothing. A question stands at the end of its chat and on a card in the lower right corner.
+
+**Changes** at the right shows what it changed, line by line. Take back one piece, one file or a whole turn. What you wrote yourself in the meantime stays. An agent can start others for parts of its work, which stand below its chat. **Ctrl+Alt+.** goes to the next chat that needs you.
+
+What you write and what the agent reads goes to the maker of its program, only the model on your computer keeps it here. In a folder that you don't trust no such program starts. `docs/agents.md` in the repository of Hex says exactly what is passed on.
+
 ## Several things in a scene
 
 A click with Ctrl adds something to what is chosen, or takes it out again. A frame drawn from an empty spot of a 2D scene chooses all that it touches, and in 3D you hold Shift for that. In the tree Shift takes everything up to the one you click, and Ctrl+A everything beside it.
@@ -194,7 +204,7 @@ Hex keeps a copy of what isn't saved yet, about a second after you typed it. Tha
 
 **Auto Save** in the settings saves a file a moment after you stop writing. **Auto Save on Focus Change** saves it when you go to another tab, another part of the window or another program. With either of them, closing a file saves it without a question. A file that another program changed meanwhile is never written over.
 
-When another program changes a file that is open, Hex shows the new text. If you had changed it as well, Hex asks and overwrites nothing by itself. When a file is deleted, its tab stays and says so, and **Ctrl+S** writes the file again.
+When another program changes a file that is open, Hex shows the new text. If you had changed it as well, in other lines, you get both changes, and yours isn't saved yet. For the same lines Hex asks and overwrites nothing by itself. When a file is deleted, its tab stays and says so, and **Ctrl+S** writes the file again.
 
 A file from before Unicode, such as one with umlauts from an old Windows, is saved in the encoding that it had. The status bar says which one that is. If it's the wrong one, a click there and `Reopen with Encoding...` reads the file again, and `Save with Encoding...` changes it for good.
 

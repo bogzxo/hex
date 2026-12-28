@@ -11,11 +11,14 @@ use horizon_text::TextDocument;
 use horizon_tooling::{EditRequest, FileChange as OnDisk, LspPosition, LspRange, PositionEncodingKind, TextEdit, WorkspaceEdit};
 
 use super::desk::read_disk;
+use super::host::Caller;
 use crate::agentic::changed::line_in;
 use crate::agentic::model::FileChange;
+use crate::agentic::rows;
 use crate::app::HexApp;
 use crate::app::tools::tab_of;
 use crate::editor::{EditorError, LoadedFile, Prepared, SaveOutcome, TabId, encode_text, read_document_file, with_line_endings};
+use crate::words::joined;
 
 /// Where a new text goes.
 enum Place {
@@ -92,9 +95,54 @@ pub(in crate::app) fn what_changed(before: &str, after: &str) -> (String, String
     }
 }
 
+/// Characters of what others have changed that an agent hears. It can read the rest.
+const MOST_NEWS: usize = 6_000;
+
 impl HexApp {
+    /// An agent has changed a file with a tool of its own program.
+    pub(in crate::app) fn agent_tools_wrote(&self, path: &Path, who: u64, new: &str) {
+        if let Some(host) = &self.agent_tools.host {
+            let path = horizon_agent::place::real(path).unwrap_or_else(|| path.to_path_buf());
+            host.touched().wrote(&path, Caller { chat: Some(who), call: 0 }, None, new);
+        }
+    }
+
+    /// What other agents have changed in a file since the one that calls has seen it. It knows it after that.
+    pub(super) fn agent_meanwhile(&mut self, path: &Path, who: Caller) -> Option<String> {
+        let me = self.agentic_caller(who)?;
+        let host = self.agent_tools.host.as_ref()?;
+        let news = host.touched().news(path, me, |who| self.agentic_caller(who), |id| self.agentic_is_at_work(id));
+        if news.is_empty() {
+            return None;
+        }
+        let mut names: Vec<String> = Vec::new();
+        for one in &news {
+            let name = self.agentic_state.fleet.chat(one.by).map_or_else(|| "Another agent".to_owned(), |chat| format!("\u{201c}{}\u{201d}", rows::named(chat)));
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        let mut says = format!("{} changed {} in the meantime.", joined(&names, "and"), host.folders().show(path));
+        for one in &news {
+            let is_left_out = one.new.trim().is_empty() || says.len() + one.new.len() > MOST_NEWS;
+            let line = one.line.map(|line| format!(" in line {line}")).unwrap_or_default();
+            if is_left_out {
+                says.push_str(&format!("\nSomething was taken out or is too long to stand here{line}, so read the file again."));
+            } else {
+                says.push_str(&format!("\nNow there is{line}:\n{}", one.new.trim_end()));
+            }
+        }
+        host.touched().seen(path, who);
+        Some(says)
+    }
+
+    /// The agent that calls, if it runs in the program of its chat and that is known already.
+    fn agent_tools_by(&self, who: Caller) -> Option<u64> {
+        self.agentic_state.calls.get(&who.chat?)?.who(who.call).filter(|by| Some(*by) != who.chat)
+    }
+
     /// Gives files new texts for a tool.
-    pub(super) fn agent_write(&mut self, texts: Vec<NewText>, chat: Option<u64>) -> Result<Changed, String> {
+    pub(super) fn agent_write(&mut self, texts: Vec<NewText>, who: Caller) -> Result<Changed, String> {
         self.documents_follow_typing();
         let folders = self.agent_tools.host.as_ref().map(|host| host.folders()).unwrap_or_default();
         let mut plan = Vec::with_capacity(texts.len());
@@ -105,11 +153,15 @@ impl HexApp {
         }
         plan.retain(|it| matches!(it.place, Place::New) || it.before != it.after);
         // The turn has to see each file as it was.
-        if let Some(journal) = chat.and_then(|chat| self.agentic_state.honest.journals.get_mut(&chat)) {
+        if let Some(journal) = who.chat.and_then(|chat| self.agentic_state.honest.journals.get_mut(&chat)) {
             for it in &plan {
                 let before = (!matches!(it.place, Place::New)).then_some(it.before.as_str());
                 journal.changes(&it.path, before, Some(&it.after), it.place.is_unsaved());
             }
+        }
+        for it in plan.iter().filter(|it| !it.place.is_unsaved()) {
+            let before = (!matches!(it.place, Place::New)).then_some(it.before.as_str());
+            self.agentic_tool_changes(&it.path, who.chat, before, Some(&it.after));
         }
         for at in 0..plan.len() {
             if let Err(why) = self.agent_make(&plan[at], false) {
@@ -117,11 +169,15 @@ impl HexApp {
                     let _ = self.agent_make(done, true);
                 }
                 self.mount_active_editor();
-                if let Some(journal) = chat.and_then(|chat| self.agentic_state.honest.journals.get_mut(&chat)) {
+                if let Some(journal) = who.chat.and_then(|chat| self.agentic_state.honest.journals.get_mut(&chat)) {
                     for it in &plan {
                         let before = (!matches!(it.place, Place::New)).then_some(it.before.as_str());
                         journal.changes(&it.path, Some(&it.after), before, it.place.is_unsaved());
                     }
+                }
+                for it in plan.iter().filter(|it| !it.place.is_unsaved()) {
+                    let before = (!matches!(it.place, Place::New)).then_some(it.before.as_str());
+                    self.agentic_tool_changes(&it.path, who.chat, Some(&it.after), before);
                 }
                 return Err(format!("{}: {why} Nothing was changed.", folders.show(&plan[at].path)));
             }
@@ -129,15 +185,20 @@ impl HexApp {
         self.tabs_dirty = true;
         self.mount_active_editor();
         let mut changed = Changed::default();
+        let by = self.agent_tools_by(who);
         for it in &plan {
             if it.place.is_unsaved() {
                 changed.not_saved.push(it.path.clone());
-            } else if let Some(chat) = chat.and_then(|chat| self.agentic_state.fleet.chat_mut(chat)) {
+            } else if let Some(chat) = who.chat.and_then(|chat| self.agentic_state.fleet.chat_mut(chat)) {
                 let (old, new) = what_changed(&it.before, &it.after);
                 let tool = if matches!(it.place, Place::New) { "Write" } else { "Edit" };
                 let line = line_in(&it.after, &new);
-                chat.changes.push(FileChange { path: folders.show(&it.path), tool: tool.to_owned(), old, new, line, turn: None });
+                chat.changes.push(FileChange { path: folders.show(&it.path), tool: tool.to_owned(), old, new, line, by, call: who.call, ..FileChange::default() });
                 self.agentic_state.dirty = true;
+            }
+            if let Some(host) = &self.agent_tools.host {
+                let (_, new) = what_changed(&it.before, &it.after);
+                host.touched().wrote(&it.path, who, line_in(&it.after, &new), &new);
             }
             changed.files.push(it.path.clone());
         }
@@ -145,7 +206,7 @@ impl HexApp {
     }
 
     /// Deletes a file for a tool, into Hex's own trash. The chat's turn can bring it back as well.
-    pub(super) fn agent_delete(&mut self, path: &Path, before: &str, chat: Option<u64>) -> Result<(), String> {
+    pub(super) fn agent_delete(&mut self, path: &Path, before: &str, who: Caller) -> Result<(), String> {
         self.documents_follow_typing();
         let shown = self.agent_tools.host.as_ref().map(|host| host.folders()).unwrap_or_default().show(path);
         if self.agent_unsaved_text(path).is_some() {
@@ -154,13 +215,15 @@ impl HexApp {
         if read_disk(path)? != before {
             return Err(format!("{shown} was changed in the meantime. Read it again. Nothing was changed."));
         }
-        if let Some(journal) = chat.and_then(|chat| self.agentic_state.honest.journals.get_mut(&chat)) {
+        if let Some(journal) = who.chat.and_then(|chat| self.agentic_state.honest.journals.get_mut(&chat)) {
             journal.changes(path, Some(before), None, false);
         }
+        self.agentic_tool_changes(path, who.chat, Some(before), None);
         self.tools_delete_on_disk(path).map_err(|refusal| format!("{refusal} Nothing was changed."))?;
         self.agentic_file_saved(path, None);
-        if let Some(chat) = chat.and_then(|chat| self.agentic_state.fleet.chat_mut(chat)) {
-            chat.changes.push(FileChange { path: shown, tool: "Delete".to_owned(), old: before.to_owned(), new: String::new(), line: None, turn: None });
+        let by = self.agent_tools_by(who);
+        if let Some(chat) = who.chat.and_then(|chat| self.agentic_state.fleet.chat_mut(chat)) {
+            chat.changes.push(FileChange { path: shown, tool: "Delete".to_owned(), old: before.to_owned(), by, call: who.call, ..FileChange::default() });
             self.agentic_state.dirty = true;
         }
         Ok(())
@@ -308,14 +371,14 @@ impl HexApp {
     }
 
     /// Makes the change that a language server wants, for a tool.
-    pub(super) fn agent_make_edit(&mut self, edit: &WorkspaceEdit, encoding: PositionEncodingKind, chat: Option<u64>) -> Result<Changed, String> {
+    pub(super) fn agent_make_edit(&mut self, edit: &WorkspaceEdit, encoding: PositionEncodingKind, who: Caller) -> Result<Changed, String> {
         let texts = self.agent_texts_of(edit, encoding)?;
         if edit.operations.is_empty() {
-            return self.agent_write(texts, chat);
+            return self.agent_write(texts, who);
         }
         // Files are made, renamed or deleted as well, which only goes the way that also takes them back.
         let unsaved: Vec<PathBuf> = texts.iter().filter(|it| self.agent_unsaved_text(&it.path).is_some()).map(|it| it.path.clone()).collect();
-        if let Some(journal) = chat.and_then(|chat| self.agentic_state.honest.journals.get_mut(&chat)) {
+        if let Some(journal) = who.chat.and_then(|chat| self.agentic_state.honest.journals.get_mut(&chat)) {
             for it in &texts {
                 journal.changes(&it.path, it.before.as_deref(), Some(&it.text), unsaved.contains(&it.path));
             }
@@ -334,13 +397,13 @@ impl HexApp {
         }
         let files = texts.into_iter().map(|it| it.path).collect();
         self.tools_say_edited(format!("An agent changed {}", edited.extent()), edited);
-        Ok(Changed { files, not_saved: unsaved })
+        Ok(Changed { files, not_saved: unsaved, ..Changed::default() })
     }
 
     /// An edit that a language server asks for while a tool runs one of its commands. `false` when no tool does.
     pub(in crate::app) fn agent_takes_asked_edit(&mut self, asked: &EditRequest, encoding: PositionEncodingKind) -> Option<Result<(), String>> {
-        let chat = self.agent_tools.command.as_ref()?.0;
-        let made = self.agent_make_edit(&asked.edit, encoding, chat);
+        let who = self.agent_tools.command.as_ref()?.0;
+        let made = self.agent_make_edit(&asked.edit, encoding, who);
         Some(made.map(|more| {
             if let Some((_, changed)) = &mut self.agent_tools.command {
                 changed.files.extend(more.files);

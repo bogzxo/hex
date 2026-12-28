@@ -217,6 +217,19 @@ impl HexApp {
         });
     }
 
+    /// Neither agents nor AI edits may ask the model any more: it is unloaded, also while it still loads, and its page closes.
+    pub(in crate::app) fn agentic_unload_local(&mut self) {
+        if let Some(window) = self.agentic_state.local.window.filter(|window| self.window_is_open(*window)) {
+            self.window_hide(window);
+        }
+        let local = &mut self.agentic_state.local;
+        if let Some(start) = local.start.take() {
+            start.cancel.store(true, Ordering::SeqCst);
+        }
+        (local.asks, local.asked_ms, local.found) = (None, None, None);
+        self.farewell.run("hex-close-llama", driver::shutdown_local);
+    }
+
     fn agentic_hear_start(&mut self) {
         let local = &mut self.agentic_state.local;
         while let Some(heard) = local.start.as_ref().and_then(|start| start.hears.try_recv().ok()) {

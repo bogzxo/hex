@@ -1,6 +1,5 @@
 //! What a turn has changed: noted while it runs, worked out on a thread when it is over, and taken back.
 
-use std::collections::BTreeSet;
 use std::sync::mpsc::{TryRecvError, channel};
 use std::time::Instant;
 
@@ -41,25 +40,41 @@ impl HexApp {
         let mut journal = ActiveTurn::begin(folder, asked);
         let before = journal.before.clone();
         let now = clock_ms();
+        let fleet = &self.agentic_state.fleet;
+        // A turn in which only its agents have changed something has a number as well, although nothing of it is kept for the chat.
+        let of_agents = fleet.chats.iter().filter_map(|other| other.helper.as_ref()).filter(|helper| fleet.program_of(helper.of) == chat).filter_map(|helper| helper.turn).max();
         let honest = &mut self.agentic_state.honest;
         // The one before may not be kept yet.
         let last = honest.numbers.entry(chat).or_default();
-        *last = undo_store().map_or(1, |store| store.next(chat)).max(*last + 1);
+        *last = undo_store().map_or(1, |store| store.next(chat)).max((*last).max(of_agents.unwrap_or(0)) + 1);
         journal.number = *last;
         honest.keeping.insert(chat, Keeping { last_ms: now, next_ms: now + KEEP_MS, ..Keeping::default() });
+        // From now on it isn't certain whose a file is that a command writes.
+        for (other, its) in &mut honest.journals {
+            its.is_beside(chat);
+            journal.is_beside(*other);
+        }
         honest.journals.insert(chat, journal);
         before
     }
 
     /// A file has this text now, from the person or from a tool. Each running turn hears of it, and knows its own. `None` when
-    /// the file is gone.
+    /// the file has to be read, because it is gone or nobody has it open.
     pub(in crate::app) fn agentic_file_saved(&mut self, path: &Path, text: Option<&str>) {
+        let before = self.editor.take_saved_before(path);
         let journals = &mut self.agentic_state.honest.journals;
         if journals.is_empty() {
             return;
         }
         let held = text.map_or_else(|| read_held(path).ok().flatten(), |text| Some(Held::from(text)));
-        journals.values_mut().for_each(|journal| journal.saved_by_others(path, held.clone()));
+        journals.values_mut().for_each(|journal| journal.saved(path, before.as_deref(), held.clone()));
+    }
+
+    /// A tool of Hex made `after` of `before` for the agent `who`. The turns of the others hear of it before it is saved.
+    pub(in crate::app) fn agentic_tool_changes(&mut self, path: &Path, who: Option<u64>, before: Option<&str>, after: Option<&str>) {
+        for (_, journal) in self.agentic_state.honest.journals.iter_mut().filter(|(chat, _)| Some(**chat) != who) {
+            journal.changed_by_another(path, before.map_or(Before::Absent, |text| Before::Held(text.into())), after.map(Held::from));
+        }
     }
 
     /// What Hex has of the files that a turn has changed and that are open.
@@ -121,10 +136,7 @@ impl HexApp {
             return;
         };
         // What the others say they have changed isn't of this chat.
-        let own: BTreeSet<String> = journal.paths().map(ActiveTurn::key_of).collect();
-        for path in honest.journals.values().flat_map(ActiveTurn::paths).filter(|path| !own.contains(&ActiveTurn::key_of(path))) {
-            journal.saved_by_others(path, read_held(path).ok().flatten());
-        }
+        honest.journals.values().for_each(|other| journal.hears_of(other));
         let open = self.agentic_open_files(&journal);
         let wake = self.tools.debug.waker();
         let (send, settled) = channel();
@@ -155,8 +167,9 @@ impl HexApp {
             self.agentic_state.honest.settling.remove(&id);
             self.agentic_state.honest.shown_turns = None;
             if self.agentic_state.fleet.chat(id).is_none() {
-                if let Some(store) = undo_store() {
-                    store.forget(id);
+                // One that was deleted may come back, with what its turns have changed.
+                if !self.agentic_state.removed.as_ref().is_some_and(|removed| removed.has(id)) {
+                    self.agentic_forget_kept(id);
                 }
                 continue;
             }
@@ -164,9 +177,12 @@ impl HexApp {
                 if let Err(error) = kept {
                     self.set_status(format!("This turn can't be undone from here, it wasn't kept: {error}"), true);
                 }
-                for it in stored.iter().filter(|it| !it.unsaved) {
-                    for other in self.agentic_state.honest.journals.values_mut() {
-                        other.saved_by_others(&it.path, it.after.clone());
+                let AgenticState { fleet, honest, .. } = &mut self.agentic_state;
+                let family = fleet.top(id);
+                for (other, journal) in &mut honest.journals {
+                    // What could be of either stands in the lists of both. A chat shows those of its agents anyway.
+                    for it in stored.iter().filter(|it| !it.unsaved && (it.others.is_empty() || fleet.top(*other) == family)) {
+                        journal.changed_by_another(&it.path, it.before.clone(), it.after.clone());
                     }
                 }
                 self.agentic_list_changes(id, number, &stored);
@@ -202,6 +218,7 @@ impl HexApp {
                     return false;
                 }
                 change.turn = Some(turn);
+                change.others.clone_from(&it.others);
                 is_listed = true;
                 true
             });
@@ -222,30 +239,8 @@ impl HexApp {
             let (old, new) = if tool == "Edit" { what_changed(&before, &after) } else { (before, after) };
             let [old, new] = [old, new].map(|text| if text.len() > MOST_SHOWN { String::new() } else { text });
             let path = fills.unwrap_or(shown);
-            chat.changes.push(FileChange { path, tool: tool.to_owned(), old, new, line: None, turn: Some(turn) });
+            chat.changes.push(FileChange { path, tool: tool.to_owned(), old, new, turn: Some(turn), others: it.others.clone(), ..FileChange::default() });
         }
-    }
-
-    /// Takes back what the turns have changed in this file that are in the list. `None` when they aren't all kept, and an error
-    /// when something was changed since.
-    pub(super) fn agentic_reject_by_turns(&mut self, id: u64, path: &str) -> Option<Result<(), String>> {
-        let chat = self.agentic_state.fleet.chat(id)?;
-        let turns = chat.changes.iter().filter(|change| change.path == path).map(|change| change.turn).collect::<Option<BTreeSet<u32>>>()?;
-        let store = undo_store()?;
-        let key = ActiveTurn::key_of(&self.agentic_file_path(path));
-        let mut steps = Vec::new();
-        // The last one first, as each stands on the one before it.
-        for turn in turns.into_iter().rev() {
-            let at = store.summaries(id).into_iter().find(|it| it.number == turn)?.files.into_iter().find(|file| ActiveTurn::key_of(&file.path) == key)?.at;
-            steps.push((turn, at, store.load(id, turn, at)?));
-        }
-        let stored: Vec<&Stored> = steps.iter().map(|(_, _, stored)| stored).collect();
-        let done = self.agentic_plan_undo(0, &stored, None).and_then(|planned| self.agentic_apply_undo(&planned));
-        if done.is_ok() {
-            steps.iter().for_each(|(turn, at, _)| store.taken_back(id, *turn, vec![(*at, None)]));
-            self.agentic_state.honest.shown_turns = None;
-        }
-        Some(done)
     }
 
     /// Waits for an undo that the disk still writes.

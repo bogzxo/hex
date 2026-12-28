@@ -1257,7 +1257,9 @@ impl super::HexApp {
             match kind {
                 ExternalChangeKind::Modified => {
                     if dirty {
-                        self.documents_ask_changed(Changed::Tab(id));
+                        if !self.documents_join(id) {
+                            self.documents_ask_changed(Changed::Tab(id));
+                        }
                         continue;
                     }
                     match self.with_editor(|ed| ed.accept_external_change(index)) {
@@ -2034,6 +2036,11 @@ impl super::HexApp {
     fn documents_show_changed(&mut self, changed: Changed, name: String) {
         let key = format!("changed {changed:?}");
         let gone = matches!(&changed, Changed::Scene(path) if !path.exists());
+        let path = match &changed {
+            Changed::Tab(id) => self.editor.tab_by_id(*id).and_then(|(_, tab)| tab.path().map(std::path::Path::to_path_buf)),
+            Changed::Scene(path) => Some(path.clone()),
+        };
+        let who = path.and_then(|path| self.agentic_who_changes(&path));
         let (question, meant) = if gone {
             let text = "It has changes here that aren't saved. Nothing is written yet.";
             let answers = ["Save Again", "Save As...", "Not Now"].map(DialogChoice::new).to_vec();
@@ -2049,7 +2056,8 @@ impl super::HexApp {
             answers.push((DialogChoice::new("Save As...").aside(), ChangedAnswer::SaveAs));
             answers.push((DialogChoice::new("Keep Mine"), ChangedAnswer::KeepMine));
             let (answers, meant) = answers.into_iter().unzip();
-            (Question::of(key, format!("{name} changed outside of Hex"), text, answers).that_can_be_left(), meant)
+            let title = who.map_or_else(|| format!("{name} changed outside of Hex"), |who| format!("{who} changed {name}"));
+            (Question::of(key, title, text, answers).that_can_be_left(), meant)
         };
         self.documents_state.asks_about = Some(changed.clone());
         self.ask(question, move |app, answer| {

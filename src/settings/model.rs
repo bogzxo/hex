@@ -101,7 +101,7 @@ pub const PREDICTION_PROMPT_FORMATS: &[&str] = &[
 ];
 pub const PREDICTION_KINDS: &[&str] = &["auto", "edit_model", "fim", "instruct", "fim_instruct"];
 
-pub const AGENT_DATA_FOLDER: &str = "agent_data_folder";
+pub const NO_AI: &str = "no_ai";
 pub const DISCORD_PRESENCE: &str = "discord_presence";
 pub const DISCORD_FOLDER_KEYS: &[&str] = &[
     "discord_show_file",
@@ -813,11 +813,13 @@ pub struct HexSettings {
     pub agents_list_folds: String,
 
     // ---- Agents and MCP ----
-    pub mcp_server: bool,
+    /// Programs that Hex didn't start may use its tools, to read and look.
+    pub tools_for_other_programs: bool,
     pub no_ai: bool,
     pub agents_resume_after_limit: bool,
     pub agents_auto_settle_seconds: i32,
-    pub agent_data_folder: String,
+    /// How many agents work for one chat at once.
+    pub agents_at_once: i32,
     pub mcp_hint_quiet: bool,
 
     // ---- Git ----
@@ -1101,11 +1103,11 @@ impl Default for HexSettings {
             welcome_checklist_hidden: false,
             agents_list_folds: String::new(),
 
-            mcp_server: true,
+            tools_for_other_programs: false,
             no_ai: false,
             agents_resume_after_limit: true,
             agents_auto_settle_seconds: 30,
-            agent_data_folder: String::new(),
+            agents_at_once: 8,
             mcp_hint_quiet: false,
 
             git_enabled: true,
@@ -1494,7 +1496,7 @@ impl HexSettings {
 
     /// Whether a setting may only be changed by the user directly, never by an agent tool.
     pub fn agents_cannot_set(key: &str) -> bool {
-        key == AGENT_DATA_FOLDER || key == DISCORD_PRESENCE
+        key == NO_AI || key == DISCORD_PRESENCE
     }
 
     /// Whether a folder's `.hex/settings.hor` may set a Discord key (privacy downgrade only: `false`).

@@ -1,5 +1,6 @@
 //! Where calls arrive. All of this runs on threads of the calls, never on the window's.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -14,11 +15,13 @@ use serde_json::{Map, Value};
 use super::desk::Desk;
 use super::docs::docs;
 use super::play::Games;
+use super::touched::Touched;
 use super::{Said, Show};
-use crate::agentic::lasting::MOST_OF_PROJECT;
+use crate::agentic::lasting::{MOST_OF_PROJECT, about_tmp};
 use crate::agentic::steps::{self, Step};
 use crate::app::HexApp;
 use crate::engine::asked::Measuring;
+use crate::skills;
 
 /// Something that the window's thread does for a call.
 pub(super) type Job = Box<dyn FnOnce(&mut HexApp) + Send>;
@@ -28,7 +31,7 @@ type Wake = Arc<dyn Fn() + Send + Sync>;
 const FOR_THE_WINDOW: Duration = Duration::from_secs(20);
 
 /// The tools that run here. A program is only offered these.
-const TOOLS: [&str; 29] = [
+const TOOLS: [&str; 30] = [
     "problems",
     "symbol",
     "find_symbols",
@@ -57,10 +60,21 @@ const TOOLS: [&str; 29] = [
     "evaluate",
     "log",
     "crash",
-    "measure_frame",
+    "measure",
+    "agents",
 ];
 
 const OUTSIDE: &str = "A program that Hex didn't start only reads here. Start a chat in Hex to change something.";
+/// What a call without a good ticket hears.
+const NO_TICKET: &str = "The turn that this call belongs to is over, or Hex never let its program in.";
+
+/// Whom a ticket was made for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holder {
+    Chat(u64),
+    /// Any program that Hex didn't start.
+    Others,
+}
 
 /// What the window says about itself, so that not every question has to go there.
 #[derive(Default)]
@@ -68,11 +82,38 @@ struct Open {
     folders: Folders,
     roots: Vec<PathBuf>,
     game: bool,
-    /// Which chat a ticket belongs to.
-    tickets: HashMap<String, u64>,
+    /// Whom each ticket belongs to.
+    tickets: HashMap<String, Holder>,
     gates: HashMap<u64, Gate>,
+    /// The chats that an agent works for, whose person has allowed something for all that belongs to them.
+    above: HashMap<u64, Vec<u64>>,
     /// The tools for code of each chat, which remember what they offered it.
     codes: HashMap<Option<u64>, Arc<Code>>,
+}
+
+impl Open {
+    /// Whether the person has allowed this in one of the chats that `agent` works for.
+    fn was_allowed_above(&self, agent: u64, tool: &Tool, does: Does) -> bool {
+        self.above.get(&agent).into_iter().flatten().filter_map(|chat| self.gates.get(chat)).any(|gate| gate.was_allowed(tool, does))
+    }
+}
+
+/// Who wants something of the window: the chat whose program calls, and the number of the call. Which agent in that program it was
+/// may turn out only later.
+#[derive(Debug, Clone, Copy, Default)]
+pub(in crate::app) struct Caller {
+    pub(in crate::app) chat: Option<u64>,
+    pub(in crate::app) call: u64,
+}
+
+thread_local! {
+    /// The number of the call that this thread works for. Each has a thread of its own.
+    static CALL: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The call that is being worked on here.
+pub(super) fn caller(chat: Option<u64>) -> Caller {
+    Caller { chat, call: CALL.get() }
 }
 
 /// The tools of one window.
@@ -86,6 +127,8 @@ pub(super) struct Host {
     /// The games that agents play.
     pub(super) games: Games,
     calls: AtomicUsize,
+    /// Which chat has seen and changed which file.
+    touched: Mutex<Touched>,
     /// What the calls of the chats do, for their rows there.
     steps: Mutex<Vec<(u64, Step)>>,
     me: std::sync::Weak<Host>,
@@ -102,6 +145,7 @@ impl Host {
             measuring: Measuring::default(),
             games: Games::default(),
             calls: AtomicUsize::new(0),
+            touched: Mutex::default(),
             steps: Mutex::default(),
             me: me.clone(),
         });
@@ -110,6 +154,10 @@ impl Host {
 
     fn open(&self) -> MutexGuard<'_, Open> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn touched(&self) -> MutexGuard<'_, Touched> {
+        self.touched.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// How the window is woken for a job.
@@ -127,9 +175,10 @@ impl Host {
         }
     }
 
-    /// What is open in the window, and what each chat may do now.
-    pub(super) fn is_open(&self, roots: Vec<PathBuf>, trusted: bool, modes: &HashMap<u64, Mode>) {
+    /// What is open in the window, what each chat may do now, and for which chats the agents work.
+    pub(super) fn is_open(&self, roots: Vec<PathBuf>, trusted: bool, modes: &HashMap<u64, Mode>, above: HashMap<u64, Vec<u64>>) {
         let mut open = self.open();
+        open.above = above;
         if open.roots != roots {
             open.folders = Folders::new(roots.iter().cloned());
             open.game = roots.iter().any(|root| root.join("project.hor").is_file());
@@ -148,6 +197,8 @@ impl Host {
             }
             open.gates.retain(|chat, _| there.contains(chat));
             open.codes.retain(|chat, _| chat.is_none_or(|chat| there.contains(&chat)));
+            open.tickets.retain(|_, holder| !matches!(holder, Holder::Chat(chat) if !there.contains(chat)));
+            self.touched().keep(|chat| there.contains(&chat));
         }
     }
 
@@ -159,13 +210,29 @@ impl Host {
     pub(super) fn new_ticket(&self, chat: u64, gate: Gate) -> String {
         let ticket = horizon_agent::link::random_word();
         let mut open = self.open();
-        open.tickets.insert(ticket.clone(), chat);
+        open.tickets.insert(ticket.clone(), Holder::Chat(chat));
         open.gates.entry(chat).or_insert(gate);
         ticket
     }
 
     pub(super) fn forget_tickets(&self, chat: u64) {
-        self.open().tickets.retain(|_, of| *of != chat);
+        self.open().tickets.retain(|_, holder| *holder != Holder::Chat(chat));
+    }
+
+    /// Whether anybody may call.
+    pub(super) fn has_tickets(&self) -> bool {
+        !self.open().tickets.is_empty()
+    }
+
+    /// A new word for programs that Hex didn't start, or none for them any more. The one before is worth nothing in any case.
+    pub(super) fn lets_others_in(&self, wanted: bool) -> Option<String> {
+        let mut open = self.open();
+        open.tickets.retain(|_, holder| *holder != Holder::Others);
+        wanted.then(|| {
+            let ticket = horizon_agent::link::random_word();
+            open.tickets.insert(ticket.clone(), Holder::Others);
+            ticket
+        })
     }
 
     /// How many calls there were since this was asked last.
@@ -206,10 +273,11 @@ impl Host {
     }
 
     /// Asks the person whether a call may go on, and waits for as long as they take.
-    fn ask(&self, chat: Option<u64>, (tool, does): (&'static Tool, Does), arguments: &Map<String, Value>, once: bool, cancel: &Cancel) -> Result<(), String> {
+    fn ask(&self, chat: Option<u64>, call: u64, (tool, does): (&'static Tool, Does), arguments: &Map<String, Value>, once: bool, cancel: &Cancel) -> Result<(), String> {
         let (reply, said) = mpsc::channel();
         let wants = tool.wants(arguments);
-        let number = self.in_window(move |hex| hex.agent_tools_ask(chat, &wants, once, reply))?;
+        let kind = once.then(|| if does == Does::Change { super::ALL_CHANGES } else { tool.runs() });
+        let number = self.in_window(move |hex| hex.agent_tools_ask(chat, call, &wants, kind, reply))?;
         loop {
             match said.recv_timeout(Duration::from_millis(200)) {
                 Ok(Said::Yes | Said::Always) => return Ok(()),
@@ -263,8 +331,9 @@ impl Host {
             "crash" => desk.crash(arguments, cancel),
             "evaluate" => desk.evaluate(arguments, cancel).into(),
             "log" => desk.log(arguments, cancel).into(),
-            "measure_frame" => desk.measure_frame(arguments, cancel).into(),
+            "measure" => desk.measure(arguments, cancel).into(),
             "show" => self.show(chat, arguments).into(),
+            "agents" => desk.agents(arguments, cancel).into(),
             _ => match self.code_of(chat).and_then(|code| code.call(tool, arguments, cancel)) {
                 Some(answer) => answer,
                 None => Answer::error(format!("There is no tool {tool}.")),
@@ -281,24 +350,34 @@ impl Host {
 }
 
 impl Answers for Host {
-    fn hello(&self, ticket: Option<&str>, folder: &Path) -> Hello {
+    fn hello(&self, ticket: &str, folder: &Path) -> Hello {
         let folder = horizon_agent::place::real(folder).unwrap_or_else(|| folder.to_path_buf());
-        let (is_open, game, main) = {
+        let (game, main) = {
             let open = self.open();
-            // Who has a ticket was started from here, and may stand in the folder of a plugin.
-            let is_open = ticket.is_some_and(|ticket| open.tickets.contains_key(ticket)) || open.folders.contain(&folder);
-            (is_open, open.game, open.folders.main().to_path_buf())
+            let is_open = match open.tickets.get(ticket) {
+                // It was started from here, and may stand in the folder of a plugin.
+                Some(Holder::Chat(_)) => true,
+                Some(Holder::Others) => open.folders.contain(&folder),
+                None => false,
+            };
+            if !is_open {
+                return Hello::default();
+            }
+            (open.game, open.folders.main().to_path_buf())
         };
         Hello {
-            open: is_open,
+            open: true,
             game,
-            about: if is_open { horizon_agent::files::overview(&main, MOST_OF_PROJECT) } else { String::new() },
+            about: skills::shipped().before(format!("{}\n\n{}", about_tmp(), horizon_agent::files::overview(&main, MOST_OF_PROJECT)).trim_start()),
             version: crate::VERSION.to_owned(),
             tools: TOOLS.iter().map(|&name| name.to_owned()).collect(),
         }
     }
 
-    fn call(&self, ticket: Option<&str>, tool: &str, arguments: Map<String, Value>, cancel: &Cancel) -> Answer {
+    fn call(&self, ticket: &str, tool: &str, arguments: Map<String, Value>, cancel: &Cancel) -> Answer {
+        if !self.open().tickets.contains_key(ticket) {
+            return Answer::error(NO_TICKET);
+        }
         let Some(known) = catalog::find(tool).filter(|_| TOOLS.contains(&tool)) else {
             return Answer::error(format!("There is no tool {tool}. The tools are {}.", TOOLS.join(", ")));
         };
@@ -306,15 +385,16 @@ impl Answers for Host {
         let does = known.does(&arguments);
         let (chat, verdict) = {
             let open = self.open();
-            let chat = match ticket {
-                None => None,
-                Some(ticket) => match open.tickets.get(ticket) {
-                    Some(chat) => Some(*chat),
-                    None => return Answer::error("The turn that this call belongs to is over."),
-                },
+            let chat = match open.tickets.get(ticket) {
+                Some(Holder::Chat(chat)) => Some(*chat),
+                Some(Holder::Others) => None,
+                None => return Answer::error(NO_TICKET),
             };
             let verdict = match chat.and_then(|chat| open.gates.get(&chat)) {
-                Some(gate) => gate.judge(known, does),
+                Some(gate) => match gate.judge(known, does) {
+                    Verdict::Ask { once: true } if chat.is_some_and(|chat| open.was_allowed_above(chat, known, does)) => Verdict::Go,
+                    verdict => verdict,
+                },
                 None if does == Does::Look => Verdict::Go,
                 None => Verdict::No(OUTSIDE),
             };
@@ -324,11 +404,13 @@ impl Answers for Host {
         if let Some((chat, step, _)) = &step {
             self.tell(*chat, step.clone());
         }
+        let number = step.as_ref().map_or(0, |(_, step, _)| step.number);
+        CALL.set(number);
         let mut begun = Instant::now();
         let allowed = match verdict {
             Verdict::Go => Ok(()),
             Verdict::No(why) => Err(why.to_owned()),
-            Verdict::Ask { once } => self.ask(chat, (known, does), &arguments, once, cancel),
+            Verdict::Ask { once } => self.ask(chat, number, (known, does), &arguments, once, cancel),
         };
         let answer = match allowed {
             Ok(()) => {
@@ -356,7 +438,7 @@ mod tests {
 
     fn host_with(root: &Path) -> (Arc<Host>, Receiver<Job>) {
         let (host, jobs) = Host::new();
-        host.is_open(vec![root.to_path_buf()], true, &HashMap::from([(7, Mode::Plan)]));
+        host.is_open(vec![root.to_path_buf()], true, &HashMap::from([(7, Mode::Plan)]), HashMap::new());
         (host, jobs)
     }
 
@@ -369,19 +451,68 @@ mod tests {
         let folder = tempfile::tempdir().expect("a folder");
         let (host, _jobs) = host_with(folder.path());
         let edit = || arguments(serde_json::json!({ "path": "a.txt", "content": "x" }));
-        let said = |ticket: Option<&str>| host.call(ticket, "edit_file", edit(), &Cancel::default()).said();
-        assert_eq!(said(None), OUTSIDE);
-        assert!(said(Some("guessed")).contains("is over"));
+        let said = |ticket: &str| host.call(ticket, "edit_file", edit(), &Cancel::default()).said();
+        assert_eq!(said("guessed"), NO_TICKET);
         let ticket = host.new_ticket(7, Gate::new(Mode::Plan, true));
-        assert!(said(Some(&ticket)).contains("only plans"));
+        assert!(said(&ticket).contains("only plans"));
         host.forget_tickets(7);
-        assert!(said(Some(&ticket)).contains("is over"));
+        assert_eq!(said(&ticket), NO_TICKET);
         assert!(!folder.path().join("a.txt").exists());
-        assert_eq!(host.take_calls(), 4);
+        assert_eq!(host.take_calls(), 1, "what was turned away at the door isn't a call");
         // Only what a chat calls becomes a row, and that at its beginning and at its end.
         let rows: Vec<(u64, bool, String)> = host.take_steps().into_iter().map(|(chat, step)| (chat, step.runs, step.line())).collect();
         assert_eq!(rows[0], (7, true, "Writes a.txt".to_owned()));
         assert!(rows.len() == 2 && !rows[1].1 && rows[1].2.starts_with("Wrote a.txt, ") && rows[1].2.contains("only plans"), "{rows:?}");
+    }
+
+    /// Also reading needs a ticket, and each is new, for a chat as for programs from outside.
+    #[test]
+    fn nobody_hears_anything_without_a_ticket() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (host, _jobs) = host_with(folder.path());
+        // One of those that need no window.
+        let read = |host: &Host, ticket: &str| host.call(ticket, "docs", arguments(serde_json::json!({ "name": "T019" })), &Cancel::default()).said();
+        for ticket in ["", "guessed", "7"] {
+            assert_eq!(host.hello(ticket, folder.path()), Hello::default(), "{ticket:?}");
+            assert_eq!(read(&host, ticket), NO_TICKET, "{ticket:?}");
+        }
+        assert!(!host.has_tickets() && host.lets_others_in(false).is_none());
+
+        let first = host.lets_others_in(true).expect("a ticket");
+        assert!(host.hello(&first, folder.path()).open && !host.hello(&first, &std::env::temp_dir()).open);
+        assert!(read(&host, &first).contains("T019"));
+        let write = arguments(serde_json::json!({ "path": "a.txt", "content": "x" }));
+        assert_eq!(host.call(&first, "edit_file", write, &Cancel::default()).said(), OUTSIDE);
+        let second = host.lets_others_in(true).expect("a ticket");
+        assert_eq!(read(&host, &first), NO_TICKET);
+        assert!(read(&host, &second).contains("T019"));
+        let (other, _jobs) = host_with(folder.path());
+        assert_eq!(read(&other, &second), NO_TICKET, "one of another start");
+        let words = [first, second, other.lets_others_in(true).expect("a ticket"), other.new_ticket(7, Gate::new(Mode::Plan, true))];
+        assert!(words.iter().all(|word| word.len() == 32) && words.iter().collect::<HashSet<_>>().len() == words.len());
+
+        assert!(host.lets_others_in(false).is_none() && !host.has_tickets());
+        other.is_open(vec![folder.path().to_path_buf()], true, &HashMap::new(), HashMap::new());
+        assert_eq!(read(&other, &words[3]), NO_TICKET, "its chat is gone");
+        assert!(other.has_tickets(), "that of the others stays");
+    }
+
+    #[test]
+    fn what_was_allowed_in_a_chat_holds_for_its_agents_and_not_the_other_way() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (host, _jobs) = Host::new();
+        let modes = HashMap::from([(1, Mode::Ask), (2, Mode::Ask), (3, Mode::Ask)]);
+        host.is_open(vec![folder.path().to_path_buf()], true, &modes, HashMap::from([(2, vec![1])]));
+        for chat in [1, 2, 3] {
+            host.new_ticket(chat, Gate::new(Mode::Ask, true));
+        }
+        let play = catalog::find("play").expect("it is there");
+        let may = |chat: u64| host.open().was_allowed_above(chat, play, Does::Run);
+        assert!(![1, 2, 3].into_iter().any(may));
+        host.open().gates.get_mut(&2).expect("it has one").allow(play, Does::Run);
+        assert!(!may(1), "a yes for an agent is for that one");
+        host.open().gates.get_mut(&1).expect("it has one").allow(play, Does::Run);
+        assert_eq!([1, 2, 3].map(may), [false, true, false]);
     }
 
     #[test]
@@ -401,11 +532,8 @@ mod tests {
         }
         let folder = tempfile::tempdir().expect("a folder");
         let (host, _jobs) = host_with(folder.path());
-        assert!(host.hello(None, folder.path()).open);
-        assert!(!host.hello(None, &std::env::temp_dir()).open);
-        assert!(!host.hello(Some("guessed"), &std::env::temp_dir()).open);
         let ticket = host.new_ticket(7, Gate::new(Mode::Plan, true));
-        assert!(host.hello(Some(&ticket), &std::env::temp_dir()).open);
-        assert!(host.call(None, "fly", Map::new(), &Cancel::default()).said().starts_with("There is no tool fly."));
+        assert!(host.hello(&ticket, &std::env::temp_dir()).open);
+        assert!(host.call(&ticket, "fly", Map::new(), &Cancel::default()).said().starts_with("There is no tool fly."));
     }
 }

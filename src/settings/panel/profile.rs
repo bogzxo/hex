@@ -1,8 +1,9 @@
 //! The settings and the shortcuts as a [`Profile`], and what one of somewhere else changes.
 use super::{Before, SettingsPanel, SettingsPanelEvent};
 use crate::settings::keybindings::keys_shown;
-use crate::settings::model::SettingsScope;
+use crate::settings::model::{NO_AI, SettingsScope};
 use crate::settings::profiles::Profile;
+use horizon_hidl::Value;
 use horizon_ui::commands::{format_chord, parse_chord};
 use horizon_ui::settings::{SettingChange, part_of};
 
@@ -10,6 +11,8 @@ use horizon_ui::settings::{SettingChange, part_of};
 #[derive(Debug, Default, PartialEq)]
 pub struct ProfileChanges {
     pub settings: Vec<SettingChange>,
+    /// It turns AI on that is off here. That isn't among the others, because somebody has to agree to it by itself.
+    pub turns_ai_on: Option<SettingChange>,
     /// Commands by their ids and their new keys.
     pub keys: Vec<(String, String)>,
     /// The names of what can't be here what it was there.
@@ -39,7 +42,9 @@ impl SettingsPanel {
     pub fn changes_by(&mut self, profile: &Profile) -> ProfileChanges {
         self.set_scope(SettingsScope::User);
         let values: Vec<_> = profile.settings.iter().map(|(_, key, value)| (key.clone(), value.clone())).collect();
-        let found = self.page.changes_by(&values);
+        let mut found = self.page.changes_by(&values);
+        let turns_ai_on = found.changes.iter().position(|change| change.key == NO_AI && change.value == Value::Bool(false));
+        let turns_ai_on = turns_ai_on.map(|at| found.changes.remove(at));
         let arrow = |was: &str, becomes: &str| format!("{was} \u{2192} {becomes}");
         let mut says: Vec<_> = found
             .changes
@@ -60,7 +65,7 @@ impl SettingsPanel {
                 keys.push((command.clone(), tidy));
             }
         }
-        ProfileChanges { settings: found.changes, keys, not_here, says }
+        ProfileChanges { settings: found.changes, turns_ai_on, keys, not_here, says }
     }
 
     /// Does what [`Self::changes_by`] found. All of it can be taken back at once.

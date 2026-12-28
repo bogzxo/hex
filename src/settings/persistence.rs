@@ -51,24 +51,23 @@ pub struct LoadReport {
     pub mistake: Option<FileMistake>,
 }
 
-/// Reads just `no_ai` and built-in module enable flags from raw `settings.hor` text
-/// before module initialization. A mistake elsewhere in the text switches nothing back on.
-pub fn prepare_modules_from_text(text: &str) -> (bool, Vec<(&'static str, bool)>) {
-    let (sections, _) = SettingsSections::read_some_text(text);
-    let editor = SettingsSections::section(&sections, SettingsSections::EDITOR);
-    let editor_map: BTreeMap<String, Value> = editor.into_iter().collect();
-    let no_ai = matches!(editor_map.get("no_ai"), Some(Value::Bool(true)));
-    let modules = BUILT_IN_MODULES
-        .iter()
-        .map(|&(id, key, default_enabled)| {
-            let enabled = match editor_map.get(key) {
-                Some(Value::Bool(b)) => *b,
-                _ => default_enabled,
-            };
-            (id, enabled)
-        })
-        .collect();
-    (no_ai, modules)
+/// Whether the file at `path`, which can't be read as settings, has the entry `no_ai: true` anywhere outside of a comment. AI that
+/// somebody has switched off isn't switched on by a mistake elsewhere in the file, so in doubt the answer is yes.
+fn has_no_ai(storage: &dyn SettingsStorage, path: &Path) -> bool {
+    // Text in another encoding still has its Latin letters.
+    let bytes = || std::fs::read(path).ok().map(|bytes| bytes.into_iter().filter(|byte| *byte != 0).collect::<Vec<_>>());
+    let text = storage.read(path).ok().or_else(|| Some(String::from_utf8_lossy(&bytes()?).into_owned()));
+    text.is_some_and(|text| says_no_ai(&text))
+}
+
+fn says_no_ai(text: &str) -> bool {
+    let is_name = |letter: char| letter.is_alphanumeric() || letter == '_';
+    text.match_indices(NO_AI).any(|(at, _)| {
+        let line = &text[text[..at].rfind('\n').map_or(0, |end| end + 1)..at];
+        let value = text[at + NO_AI.len()..].trim_start_matches('"').trim_start().strip_prefix(':');
+        let after = value.and_then(|value| value.trim_start().strip_prefix("true"));
+        !line.ends_with(is_name) && !line.trim_start().starts_with("//") && after.is_some_and(|after| !after.starts_with(is_name))
+    })
 }
 
 /// Reads only the `macos_system_momentum` flag from raw `settings.hor` text, defaulting to `true`.
@@ -127,6 +126,7 @@ pub fn load_with_legacy(
     let whole = mistake.is_none();
     let load_error = mistake.as_ref().map(ToString::to_string);
     settings.load_error.clone_from(&load_error);
+    let no_ai = mistake.as_ref().is_some_and(|mistake| has_no_ai(storage, &mistake.file));
 
     if editor_props.is_none() && all.is_none() {
         let mut pinned_appearance = false;
@@ -137,6 +137,9 @@ pub fn load_with_legacy(
             && write_appearance_marker(storage, path).is_ok()
         {
             pinned_appearance = true;
+        }
+        if no_ai {
+            settings.turn_ai_off_as_in(path);
         }
         return LoadReport {
             settings,
@@ -255,6 +258,9 @@ pub fn load_with_legacy(
         .collect();
     settings.terminal.read(&settings.terminal_file);
 
+    if no_ai {
+        editor_map.insert(NO_AI.to_owned(), Value::Bool(true));
+    }
     settings.user_values = editor_map.clone();
     settings.apply_map(&editor_map);
     settings.migrate_local_ai();
@@ -501,11 +507,16 @@ pub fn save_to_with_store(
 
 impl HexSettings {
     /// Takes in what somebody wrote in the settings file by hand while Hex runs. What was changed in Hex and isn't in the file yet
-    /// stays. A file with a mistake changes nothing, and the answer says where it is.
+    /// stays. A file with a mistake changes nothing but that AI goes off, and the answer says where the mistake is.
     pub fn take_in_file(&mut self, storage: &dyn SettingsStorage, path: &Path) -> Option<FileMistake> {
         let file = match SettingsSections::try_read(storage, path) {
             Ok(file) => file.unwrap_or_default(),
-            Err(wrong) => return Some(FileMistake::new(path, wrong)),
+            Err(wrong) => {
+                if has_no_ai(storage, path) {
+                    self.turn_ai_off_as_in(path);
+                }
+                return Some(FileMistake::new(path, wrong));
+            }
         };
         self.load_error = None;
         type Sections = Vec<(&'static str, Entries<Value>)>;
@@ -532,6 +543,22 @@ impl HexSettings {
         });
         self.synced.set(path, common.into());
         None
+    }
+
+    /// AI goes off because the file at `path` says so. That is no change made in Hex, so it goes on again with the file.
+    fn turn_ai_off_as_in(&mut self, path: &Path) {
+        let off = Value::Bool(true);
+        self.no_ai = true;
+        self.user_values.insert(NO_AI.to_owned(), off.clone());
+        let mut then = self.synced.of(path).unwrap_or_default();
+        if !then.iter().any(|(name, _)| *name == SettingsSections::EDITOR) {
+            then.push((SettingsSections::EDITOR, Vec::new()));
+        }
+        for (_, entries) in then.iter_mut().filter(|(name, _)| *name == SettingsSections::EDITOR) {
+            entries.retain(|(key, _)| key != NO_AI);
+            entries.push((NO_AI.to_owned(), off.clone()));
+        }
+        self.synced.set(path, then);
     }
 
     /// Has `next` in a section of the settings file instead of `ours`.
@@ -798,8 +825,49 @@ mod tests {
     #[test]
     fn a_mistake_switches_nothing_on_that_was_off() {
         let text = "let settings = {\n    editor: {\n        no_ai: true,\n        macos_system_momentum: false,\n        no_ai: true,\n    },\n};\n";
-        assert!(prepare_modules_from_text(text).0);
         assert!(!prepare_macos_system_momentum(text));
+        let folder = std::env::temp_dir().join(format!("hex-no-ai-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let file = folder.join("settings.hor");
+        // Twice, behind something that is missing, behind an address, in quotes, in the old form without sections.
+        let off = [
+            text,
+            "let settings = {\n editor: {\n  tab_size: ,\n  no_ai: true,\n",
+            "let settings = { editor: { edit_predictions_api_url: \"http://here\", no_ai: true, rulers: [ } };",
+            "let settings = { editor: { \"no_ai\" : true tab_size: 2 } };",
+            "let editor = { no_ai:\n true, tab_size: };",
+            "no_ai: false, no_ai: true",
+            "}}} no_ai: true",
+        ];
+        let on = ["let settings = { editor: { tab_size: , } };", "let settings = {\n // no_ai: true\n tab_size: ,", "my_no_ai: true, no_ai: truest, no_ai_at_all: true, {"];
+        for (texts, is_off) in [(&off[..], true), (&on[..], false)] {
+            for text in texts {
+                std::fs::write(&file, text).expect("written");
+                let mut hex = load_from(&DiskStorage, &file);
+                assert!(hex.mistake.is_some(), "{text}");
+                assert_eq!(hex.settings.no_ai, is_off, "{text}");
+                // While Hex runs somebody writes the same.
+                let mut runs = HexSettings::default();
+                assert!(runs.take_in_file(&DiskStorage, &file).is_some());
+                assert_eq!(runs.no_ai, is_off, "{text}");
+                // Once the file is mended, what stands in it counts, and Hex doesn't write the entry anew.
+                for settings in [&mut hex.settings, &mut runs] {
+                    let mended = "let settings = {\n    editor: {\n        tab_size: 7,\n    },\n};\n";
+                    std::fs::write(&file, mended).expect("written");
+                    assert_eq!(settings.take_in_file(&DiskStorage, &file), None);
+                    assert_eq!((settings.no_ai, settings.tab_size), (false, 7), "{text}");
+                    save_to(&DiskStorage, &file, settings).expect("saved");
+                    assert!(!std::fs::read_to_string(&file).expect("the file").contains(NO_AI), "{text}");
+                }
+            }
+        }
+        // Not even a text at all, as an editor writes it that uses two bytes for a letter.
+        let wide: Vec<u8> = "let settings = { editor: { no_ai: true } };".encode_utf16().flat_map(u16::to_le_bytes).chain([0xff, 0xff]).collect();
+        std::fs::write(&file, wide).expect("written");
+        let hex = load_from(&DiskStorage, &file);
+        assert!(hex.mistake.is_some() && hex.settings.no_ai);
+        std::fs::remove_dir_all(folder).expect("removed");
     }
 
     /// Hex keeps the settings of the folder when it closes, and most folders have none.

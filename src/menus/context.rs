@@ -41,7 +41,7 @@ pub fn of_editor(state: &MenuState, keys_of: KeysOf<'_, AppAction>) -> MenuEntri
                 ai("Make It Faster", "ai.action_faster"),
             ],
         )
-        .only_if(!state.agents.is_off),
+        .only_if(!state.ai_edits_off),
     ];
     entries_of(rows, keys_of)
 }

@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 horizon = { path = "../horizon/rust", default-features = false, features = ["assets", "tools", "editor", "effects", "nanite"] }
 horizon-agent = { path = "../horizon/rust/crates/horizon-agent" }
+horizon-bridge = { path = "../horizon/rust/crates/horizon-bridge", features = ["editor"] }
 horizon-core = { path = "../horizon/rust/crates/horizon-core" }
 horizon-docking = { path = "../horizon/rust/crates/horizon-docking" }
 horizon-graphics = { path = "../horizon/rust/crates/horizon-graphics" }
@@ -59,6 +60,8 @@ web-time = "1.1.0"
 # Horizon's dialogs are rfd's. Its task dialog is what gives a question's buttons their own words,
 # and `build.rs` supplies the manifest it needs.
 tempfile = "3"
+# Says how much memory is free before another agent starts.
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 horizon-macos = { path = "../horizon/rust/crates/horizon-macos" }

@@ -71,7 +71,8 @@ impl AgenticView {
         // What sends is at the right, from the last one to the first.
         let mut buttons = Vec::with_capacity(5);
         let mut right = foot.right();
-        let sends: &[(Hit, &str, parts::Variant)] = if self.snap.running {
+        // A message to an agent goes to it or to its chat, and none of them waits for the end of a turn.
+        let sends: &[(Hit, &str, parts::Variant)] = if self.snap.running && self.snap.agent.is_none() {
             &[(Hit::Send, "Send Now", parts::Variant::Primary), (Hit::SendLater, "After This Turn", parts::Variant::Secondary)]
         } else {
             &[(Hit::Send, "Send", parts::Variant::Primary)]
@@ -81,6 +82,11 @@ impl AgenticView {
             right -= wide;
             buttons.push((Rect::new(right, foot.y, wide, foot.height), hit));
             right -= space::NEAR;
+        }
+        if self.snap.agent.is_some() {
+            // What an agent may do and what does its work is up to its chat.
+            let waits = self.waits_above(area);
+            return ComposerFrame { area, input, lines, buttons, waits };
         }
         // The choices share the rest. The longest gives way first.
         let mut widths = self.choices().map(|(_, said)| parts::button_width(font, parts::Face::text(&said).that_opens(), parts::Variant::Lit));
@@ -99,9 +105,13 @@ impl AgenticView {
             buttons.push((Rect::new(x, foot.y, wide, foot.height), Hit::Menu(menu)));
             x += wide + space::TIGHT;
         }
+        ComposerFrame { area, input, lines, buttons, waits: self.waits_above(area) }
+    }
+
+    /// Where the messages are that wait for the end of the turn.
+    fn waits_above(&self, area: Rect) -> Vec<Rect> {
         let first = area.y - space::NEAR - self.snap.queued.len() as f32 * WAITS;
-        let waits = (0..self.snap.queued.len()).map(|at| Rect::new(area.x, first + at as f32 * WAITS, area.width, WAITS - space::TIGHT)).collect();
-        ComposerFrame { area, input, lines, buttons, waits }
+        (0..self.snap.queued.len()).map(|at| Rect::new(area.x, first + at as f32 * WAITS, area.width, WAITS - space::TIGHT)).collect()
     }
 
     pub(super) fn composer_hits(&self, composer: &ComposerFrame, hits: &mut Vec<(Rect, Hit)>) {
@@ -152,7 +162,7 @@ impl AgenticView {
         if text.is_empty() {
             return;
         }
-        self.events.push(if later && self.snap.running { AgenticEvent::SendLater(text) } else { AgenticEvent::Send(text) });
+        self.events.push(if later && self.snap.running && self.snap.agent.is_none() { AgenticEvent::SendLater(text) } else { AgenticEvent::Send(text) });
         self.stick = true;
         self.scroll.set(f32::MAX);
     }
@@ -168,7 +178,7 @@ impl AgenticView {
             parts::button(ctx.canvas, &font, &t, close, parts::Face::icon(Icon::CLOSE), parts::Variant::Ghost, self.state(Hit::TakeBack(at)));
         }
 
-        let types = ctx.focused && self.focus == Some(Focus::Composer) && self.rename.is_none();
+        let types = ctx.focused && self.focus == Some(Focus::Composer);
         parts::lifted(ctx.canvas, &t, composer.area, t.popup_radius(corner::FLOAT), t.panel(), horizon_ui::theme::Elevation::E1);
         if types {
             parts::ring(ctx.canvas, &t, composer.area.expand(-line::MARK), t.popup_radius(corner::FLOAT));
@@ -185,13 +195,29 @@ impl AgenticView {
             let (face, variant, is_off) = match hit {
                 Hit::Menu(menu) => {
                     let said = choices.iter().find(|(other, _)| *other == menu).map_or("", |(_, said)| said);
-                    let variant = if self.open_menu == Some(menu) { parts::Variant::Secondary } else { parts::Variant::Lit };
+                    let variant = if self.menu_of == Some(menu) { parts::Variant::Secondary } else { parts::Variant::Lit };
                     (parts::Face::text(said).that_opens(), variant, false)
                 }
                 Hit::SendLater => (parts::Face::text("After This Turn"), parts::Variant::Secondary, is_empty),
-                _ => (parts::Face::text(if self.snap.running { "Send Now" } else { "Send" }), parts::Variant::Primary, is_empty),
+                _ => (parts::Face::text(if self.snap.running && self.snap.agent.is_none() { "Send Now" } else { "Send" }), parts::Variant::Primary, is_empty),
             };
             parts::button(ctx.canvas, &font, &t, place, face, variant, self.state(hit).unless_off(is_off));
+        }
+        if self.snap.agent.is_some() {
+            let right = composer.buttons.iter().map(|(place, _)| place.x).fold(composer.input.right(), f32::min);
+            let foot = Rect::new(composer.input.x, composer.area.bottom() - FOOT, (right - composer.input.x - space::GAP).max(0.0), height::BUTTON);
+            parts::word(ctx.canvas, &font, foot, self.agent_may(), text::SIDE, t.quiet());
+        }
+    }
+
+    /// What an agent may do, which is never more than its chat.
+    const fn agent_may(&self) -> &'static str {
+        match self.snap.mode_value {
+            PermissionMode::Auto => "It may do what its chat may, and asks before it changes or runs something",
+            PermissionMode::AcceptEdits => "It may do what its chat may, and asks before commands",
+            PermissionMode::Judged => "It may do what its chat may. A model decides about its commands for you, and it can be wrong",
+            PermissionMode::Plan => "It may do what its chat may, which is to read",
+            PermissionMode::Bypass => "It may do what its chat may, and asks nobody",
         }
     }
 
@@ -200,7 +226,10 @@ impl AgenticView {
         let (first, end, caret_row) = self.composer_visible_lines(composer);
         ctx.canvas.clipped(input, |canvas| {
             if self.composer.text.is_empty() {
-                let hint = ["Write a message, @ for a file, a symbol or an entity", if self.snap.has_commands { ", / for a command" } else { "" }].concat();
+                let hint = match self.snap.agent {
+                    Some(_) => "Write to this agent".to_owned(),
+                    None => ["Write a message, @ for a file, a symbol or an entity", if self.snap.has_commands { ", / for a command" } else { "" }].concat(),
+                };
                 let hint = parts::fit(&font, &hint, text::NAME, input.width);
                 canvas.text(&font, &hint, input.min(), text::NAME, t.quiet());
             }
