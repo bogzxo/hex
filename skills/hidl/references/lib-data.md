@@ -149,6 +149,7 @@
 | `fs.walk(path: text, max_depth: int?)` | list<FileEntry> | Everything in a directory and its subdirectories. Requires fs. |
 | `fs.glob(pattern: text)` | list<text> | The paths matching a pattern such as `src/**/*.hor`. Requires fs. |
 | `fs.stat(path: text)` | FileInfo | Metadata of a file or directory, for example its size. Requires fs. |
+| `fs.data_dir(name: text)` | text | The data directory of an app, such as for its settings. Created if it doesn't exist. Requires fs. |
 | `fs.temp_dir()` | text | The directory for temporary files. Requires fs. |
 | `fs.temp_file(prefix: text?)` | text | Create a new, empty temporary file and return its path. Requires fs. |
 
@@ -162,7 +163,7 @@
 | `time.parse_iso(iso: text)` | int | Read RFC 3339 text as milliseconds since the Unix epoch. Requires clock. |
 | `time.instant_ns()` | int | A monotonic reading in nanoseconds, for measuring durations. Requires clock. |
 | `time.elapsed_ms(start_ns: int)` | float | Milliseconds since a reading from `time.instant_ns`. Requires clock. |
-| `time.sleep_ms(ms: int)` | unit | Wait for a number of milliseconds. Requires clock. |
+| `time.sleep_ms(ms: int)` | unit | Block the whole program for a number of milliseconds. `await 200ms` doesn't block. Requires clock. |
 
 ## log
 
