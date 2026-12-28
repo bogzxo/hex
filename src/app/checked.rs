@@ -2,7 +2,7 @@
 //! status bar.
 
 use super::HexApp;
-use crate::tools::{Checked, ProblemsPanel};
+use crate::tools::{Checked, Look, ProblemsPanel};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -10,6 +10,7 @@ use std::time::Duration;
 #[derive(Debug, Default)]
 pub(super) struct CheckedState {
     file: Option<PathBuf>,
+    look: Option<Look>,
     now: Checked,
     /// When only time decides how it goes on.
     asks_again: Option<Duration>,
@@ -30,17 +31,24 @@ impl HexApp {
     pub(in crate::app) fn sync_checked(&mut self) {
         let tab = self.editor.active_tab().filter(|tab| !tab.is_diff() && !tab.is_placeholder());
         let file = tab.and_then(|tab| tab.path());
-        let (now, asks_again) = file.map_or((Checked::NoFile, None), |file| self.tools.checked(file));
+        let look = file.map(|file| self.tools.look_at(file));
         let state = &self.tools_state.checked;
-        let is_same = state.now == now && state.file.as_deref() == file;
-        let file = if is_same { None } else { file.map(PathBuf::from) };
-        self.tools_state.checked.asks_again = asks_again;
-        if is_same {
+        if state.look == look && state.file.as_deref() == file {
             return;
         }
-        self.tools_state.checked.file.clone_from(&file);
-        self.tools_state.checked.now = now.clone();
-        self.push_checked();
+        // The names are looked up only when it is something else.
+        let name = |server: &str| self.tools_server_name(server);
+        let now = look.as_ref().map_or(Checked::NoFile, |look| look.words(name, |server| self.tools_server_program(server)));
+        let is_same = state.now == now && state.file.as_deref() == file;
+        let file = file.map(PathBuf::from);
+        let state = &mut self.tools_state.checked;
+        state.asks_again = look.as_ref().and_then(Look::asks_again);
+        state.look = look;
+        if !is_same {
+            state.file = file;
+            state.now = now;
+            self.push_checked();
+        }
     }
 
     /// Gives the list what is known, also after it was made anew.

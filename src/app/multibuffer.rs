@@ -505,7 +505,7 @@ mod tests {
             .expect("the excerpts");
         assert_eq!((heads.len(), heads[0].name.as_str(), heads[0].first), (1, "numbers.py", 17));
         assert_eq!(language, "python");
-        assert!(hex.editor.active_tab().is_some_and(|tab| !tab.is_dirty()), "nothing was written yet");
+        assert_eq!(hex.read_active_editor(|tab, code| tab.is_dirty_in(code)), Some(false), "nothing was written yet");
         hex.multibuffer_open_file(Some(0));
         window.comes_to_rest();
         let hex = app(&mut window);

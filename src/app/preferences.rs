@@ -22,14 +22,14 @@ use std::rc::Rc;
 
 use horizon::ui::platform::{AppearancePreferences, PlatformAppearance};
 use horizon_graphics::Font;
+use horizon_ui::compare::CompareLook;
 use horizon_ui::editor::{CaretStyle, CodeEditor, FastCaret, WhitespaceMode};
 use horizon_ui::look::Density;
 use horizon_ui::settings::{DiskStorage, SettingsStorage};
 
 use super::commands::canonical_command_id;
 use crate::bridge::AppAction;
-use crate::editor::{DiffLook, EditorViewConfig, SaveTransforms, SideBySideDiff, TabId};
-use crate::palette::PaletteSignal;
+use crate::editor::{EditorViewConfig, SaveTransforms, SideBySideDiff, TabId};
 use crate::search::{Excludes, SearchPanel};
 use crate::settings::appearance;
 use crate::settings::{
@@ -190,7 +190,7 @@ impl Applied {
             sticky_scroll: s.sticky_scroll,
             column_selection: s.column_selection,
             problems_in_lines: s.problems_in_lines,
-            diff: DiffLook {
+            diff: CompareLook {
                 unified: s.diff_unified,
                 ignore_space: s.diff_ignore_whitespace,
                 hide_unchanged: s.diff_hide_unchanged,
@@ -454,7 +454,6 @@ impl super::HexApp {
         if changed {
             self.preferences_apply();
         }
-        self.preferences_preview_pump();
         self.preferences_sync_center_face();
         self.preferences_text_pass();
         self.auto_save_tick(dt);
@@ -610,22 +609,8 @@ impl super::HexApp {
     // Live preview before commit
     // ------------------------------------------------------------------------------------------
 
-    /// Carries out what the palette said since the last call. A preview is always ended before
-    /// the command that follows it is dispatched, because the dispatch calls this first.
-    pub(super) fn preferences_preview_pump(&mut self) {
-        while let Some(signal) = crate::palette::take_signal() {
-            match signal {
-                PaletteSignal::Preview(id) => self.preferences_preview(id),
-                PaletteSignal::EndPreview => self.preferences_preview_end(),
-                PaletteSignal::ShortcutTip { id, label, keys } => {
-                    self.nav_shortcut_tip(id, &label, &keys);
-                }
-            }
-        }
-    }
-
     /// Shows what `id` would do, without saving it. Whatever was showing is put back first.
-    fn preferences_preview(&mut self, id: String) {
+    pub(super) fn preferences_preview(&mut self, id: String) {
         if self
             .preferences_state
             .preview
@@ -665,7 +650,7 @@ impl super::HexApp {
     }
 
     /// Puts the settings back the way they were before the preview.
-    fn preferences_preview_end(&mut self) {
+    pub(super) fn preferences_preview_end(&mut self) {
         let Some(preview) = self.preferences_state.preview.take() else {
             return;
         };
@@ -1058,10 +1043,10 @@ impl super::HexApp {
         let (vcs, debugger, face) = (self.vcs_panel, self.debug_panel, self.theme.code_font_face());
         self.with_sidebar_ui(|ui| {
             if let Some(view) = vcs.and_then(|id| ui.get_mut::<SourceControlView>(id)) {
-                view.set_code_font(face.clone());
+                view.set_code_font(&face);
             }
             if let Some(view) = debugger.and_then(|id| ui.get_mut::<DebugPanel>(id)) {
-                view.set_code_font(face);
+                view.set_code_font(&face);
             }
         });
         self.logs_take_font();

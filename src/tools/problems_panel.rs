@@ -18,7 +18,7 @@ use horizon_ui::EventCtx;
 use horizon_ui::menus::MenuEntries;
 
 use crate::bridge::{AppAction, DiagnosticItem, Severity};
-use crate::tools::Checked;
+use crate::tools::{Checked, Help};
 use crate::tools::explain::Explanation;
 
 // The parts of the view.
@@ -33,6 +33,7 @@ const FORGET: &str = "forget";
 const FIX: &str = "fix";
 const OTHER_WORDS: &str = "other-words";
 const SET_UP: &str = "set-up";
+const TRUST: &str = "trust";
 
 /// What a problem counts as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -380,19 +381,22 @@ impl ProblemsModel {
     /// Whether the file on screen was looked at and what helps, for where nobody could tell from the list.
     fn says(&self) -> (String, Option<Tool>) {
         let file = self.file.as_deref().map(file_name).unwrap_or_default();
-        let can_set_up = matches!(self.checked, Checked::No { can_set_up: true, .. });
-        let set_up = can_set_up.then(|| Tool::new(SET_UP, "Set Up").with_variant(Variant::Secondary));
+        let helps = if let Checked::No { helps, .. } = self.checked { helps } else { None };
+        let button = helps.map(|help| match help {
+            Help::SetUp => Tool::new(SET_UP, "Set Up"),
+            Help::Trust => Tool::new(TRUST, "Trust the Folder..."),
+        });
         let is_empty = self.shown.items.is_empty();
         let says = match &self.checked {
             // Among the problems of other files only what can be helped is worth a line.
-            Checked::No { why, .. } if is_empty || can_set_up => format!("{file} isn't checked. {why}"),
+            Checked::No { why, .. } if is_empty || helps.is_some() => format!("{file} isn't checked. {why}"),
             Checked::Soon(why) if is_empty => format!("{file} is being checked. {why}"),
             Checked::Yes if is_empty => format!("No problems in {file}"),
             Checked::NoFile if is_empty => "No file is open, and the last build has found nothing".to_owned(),
             _ if !is_empty && self.listed.count() == 0 => "What there is isn't shown, see above".to_owned(),
             _ => String::new(),
         };
-        (says, set_up)
+        (says, button.map(|button| button.with_variant(Variant::Secondary)))
     }
 
     /// Does what a button, an icon of a line or an entry of the menu is for. `row` is the line it is about.
@@ -403,6 +407,8 @@ impl ProblemsModel {
             (BY_FILE, _) => self.is_by_file = !self.is_by_file,
             (FORGET, _) => self.wants_to_forget = true,
             (SET_UP, _) => self.app_actions.push(AppAction::RunCommand("lsp.set_up".to_owned())),
+            // It asks with a card, and after the yes the servers of all open files start.
+            (TRUST, _) => self.app_actions.push(AppAction::RunCommand("tools.start_language_server".to_owned())),
             (COPY_ALL, _) => {
                 let all: Vec<_> = items.iter().filter(|item| self.shows(item)).map(written).collect();
                 ctx.copy_text(all.join("\n"));
@@ -720,20 +726,25 @@ mod tests {
             shown.send(InputEvent::moved(BOUNDS.max()));
             (shown.panel().says(CHECKED).to_owned(), shown.texts(CHECKED).join(" "))
         };
-        let why = "pyright-langserver waits until this folder is trusted".to_owned();
-        let (said, button) = say(&mut shown, Checked::No { why: why.clone(), can_set_up: true });
-        assert_eq!((said, button.as_str()), (format!("stats.py isn't checked. {why}"), "Set Up"));
-        shown.press_button(CHECKED, SET_UP);
-        assert_eq!(shown.panel().drain_app_actions(), [AppAction::RunCommand("lsp.set_up".to_owned())]);
-        let (said, button) = say(&mut shown, Checked::Soon("pyright-langserver is starting".to_owned()));
-        assert_eq!((said.as_str(), button.as_str()), ("stats.py is being checked. pyright-langserver is starting", ""));
+        let why = "The Python language server waits until this folder is trusted".to_owned();
+        for (help, says, id, command) in [
+            (Help::SetUp, "Set Up", SET_UP, "lsp.set_up"),
+            (Help::Trust, "Trust the Folder...", TRUST, "tools.start_language_server"),
+        ] {
+            let (said, button) = say(&mut shown, Checked::No { why: why.clone(), helps: Some(help) });
+            assert_eq!((said, button.as_str()), (format!("stats.py isn't checked. {why}"), says));
+            shown.press_button(CHECKED, id);
+            assert_eq!(shown.panel().drain_app_actions(), [AppAction::RunCommand(command.to_owned())]);
+        }
+        let (said, button) = say(&mut shown, Checked::Soon("The Python language server is starting".to_owned()));
+        assert_eq!((said.as_str(), button.as_str()), ("stats.py is being checked. The Python language server is starting", ""));
         let (said, button) = say(&mut shown, Checked::Yes);
         assert_eq!((said.as_str(), button.as_str()), ("No problems in stats.py", ""));
 
         // What a build has found stands beside it.
         shown.panel().show(problems());
-        assert_eq!(say(&mut shown, Checked::No { why, can_set_up: true }).1, "Set Up");
-        assert_eq!(say(&mut shown, Checked::No { why: "nothing".to_owned(), can_set_up: false }).0, "");
+        assert_eq!(say(&mut shown, Checked::No { why, helps: Some(Help::SetUp) }).1, "Set Up");
+        assert_eq!(say(&mut shown, Checked::No { why: "nothing".to_owned(), helps: None }).0, "");
         assert_eq!(shown.says().len(), 5);
     }
 }

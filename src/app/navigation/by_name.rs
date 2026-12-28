@@ -35,7 +35,7 @@ impl HexApp {
         }
         let roots = self.nav_roots();
         self.nav_ensure_file_index(&roots);
-        self.nav_ensure_symbol_index();
+        self.nav_ensure_symbol_index(false);
         self.set_status(format!("Looking for {name}..."), false);
         let (path, line) = (mark.path.clone(), mark.at.line);
         self.navigation_state.by_name = Some(Wanted { name, path, line, began: Instant::now() });
@@ -114,7 +114,7 @@ impl HexApp {
 }
 
 /// The name that `column` is in or at the end of.
-fn name_at(line: &str, column: usize) -> &str {
+pub(super) fn name_at(line: &str, column: usize) -> &str {
     let part = |sign: char| sign.is_alphanumeric() || sign == '_';
     let Some((before, after)) = line.split_at_checked(column) else { return "" };
     let start = before.trim_end_matches(part).len();

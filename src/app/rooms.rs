@@ -66,13 +66,23 @@ pub(super) struct Reference {
     pub(super) columns: std::ops::Range<usize>,
 }
 
+/// A file with references, and the row that its first line is on.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ReferenceFile {
+    pub(super) row: usize,
+    pub(super) name: String,
+    /// The folder it is in, `""` for one in the project's own folder.
+    pub(super) folder: String,
+    pub(super) places: usize,
+}
+
 /// The lines of a list of references: the code without its indentation, each with where the name is in
-/// it, and what stands above the first line of every file.
+/// it, and the files they are in.
 pub(super) struct ReferenceLines {
     pub(super) text: String,
     pub(super) numbers: Vec<u32>,
     pub(super) names: Vec<(usize, usize, usize)>,
-    pub(super) files: Vec<(usize, String)>,
+    pub(super) files: Vec<ReferenceFile>,
 }
 
 /// `read` gives the text of a file, `root` is what the paths are shown without. The columns of `places`
@@ -98,18 +108,12 @@ fn reference_lines(
         let shown = root
             .and_then(|root| path.strip_prefix(root).ok())
             .unwrap_or(path);
-        let name = shown.file_name().unwrap_or_default().to_string_lossy();
-        let folder = shown.parent().map(Path::to_string_lossy);
-        let folder = folder.filter(|folder| !folder.is_empty());
-        out.files.push((
+        out.files.push(ReferenceFile {
             row,
-            [Some(name), folder]
-                .into_iter()
-                .flatten()
-                .chain([of_file.len().to_string().into()])
-                .collect::<Vec<_>>()
-                .join("  \u{b7}  "),
-        ));
+            name: shown.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            folder: shown.parent().unwrap_or(Path::new("")).to_string_lossy().into_owned(),
+            places: of_file.len(),
+        });
         for place in of_file {
             let line = lines.get(place.line).copied().unwrap_or_default();
             let byte = |column: usize| column_to_byte(line, column as u32, encoding);
@@ -878,17 +882,7 @@ mod tests {
             let line = lines.text.lines().nth(row).expect("a row");
             assert_eq!(&line[start..start + length], "speed");
         }
-        let files: Vec<_> = lines
-            .files
-            .iter()
-            .map(|(row, name)| (*row, name.as_str()))
-            .collect();
-        assert_eq!(
-            files,
-            [
-                (0, "a.hor  \u{b7}  scripts  \u{b7}  2"),
-                (2, "b.hor  \u{b7}  1")
-            ]
-        );
+        let files: Vec<_> = lines.files.iter().map(|file| (file.row, &*file.name, &*file.folder, file.places)).collect();
+        assert_eq!(files, [(0, "a.hor", "scripts", 2), (2, "b.hor", "", 1)]);
     }
 }

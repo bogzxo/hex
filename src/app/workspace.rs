@@ -25,6 +25,7 @@ use crate::workspace::{
     WORKSPACE_EXTENSION, WorkspaceEvent,
 };
 use crate::words::counted;
+use crate::workspace::quicklook::{ABOVE, BELOW, CLOSE, OPEN};
 
 /// Per-instance host state for workspace integration.
 /// Add `workspace_state: WorkspaceState` to `HexApp` and initialize with `WorkspaceState::default()`.
@@ -51,6 +52,8 @@ pub(super) struct WorkspaceState {
     pub(super) last_git_serial: Option<(PathBuf, u64)>,
     /// Floating QuickLook preview modal widget (`Space` in Explorer).
     pub(super) quicklook_widget: Option<horizon::ui::WidgetId>,
+    /// What had the keyboard when it opened.
+    before_quicklook: Option<horizon::ui::WidgetId>,
     pub(super) quicklook_open: bool,
 }
 
@@ -67,7 +70,7 @@ impl super::HexApp {
             .with_sidebar_ui(|pane_ui| {
                 exp_id
                     .and_then(|id| pane_ui.get::<ExplorerPanel>(id))
-                    .and_then(ExplorerPanel::selected_file_path)
+                    .and_then(|panel| panel.selected_file_path())
             })
             .flatten();
         let Some(path) = path else {
@@ -76,18 +79,24 @@ impl super::HexApp {
         let widget = match self.workspace_state.quicklook_widget {
             Some(id) => id,
             None => {
-                let id = self.ui.add(QuickLookView::new());
+                let id = self.ui.add(QuickLookView::default());
                 self.workspace_state.quicklook_widget = Some(id);
                 id
             }
         };
+        let code = self.theme.code_font_face();
         if let Some(view) = self.ui.get_mut::<QuickLookView>(widget) {
+            view.set_code_font(&code);
             view.show_path(path);
         }
         let z = self.popup_next_z();
         self.ui.set_z(widget, z);
         self.ui.set_visible(widget, true);
         self.workspace_state.quicklook_open = true;
+        // The keys are for it until it closes.
+        self.workspace_state.before_quicklook = self.ui.focused();
+        self.ui.set_modal(widget, true);
+        self.ui.set_keyboard_focus(Some(widget));
         self.layout_dirty = true;
         self.ui.request_redraw();
     }
@@ -121,6 +130,10 @@ impl super::HexApp {
         self.workspace_state.quicklook_open = false;
         if let Some(id) = self.workspace_state.quicklook_widget {
             self.ui.set_visible(id, false);
+            self.ui.set_modal(id, false);
+        }
+        if let Some(before) = self.workspace_state.before_quicklook.take() {
+            self.ui.set_keyboard_focus(Some(before));
         }
         self.ui.request_redraw();
     }
@@ -138,8 +151,8 @@ impl super::HexApp {
             return false;
         };
         match cmd.as_str() {
-            "quicklook:close" => self.workspace_quicklook_close(),
-            "quicklook:open" => {
+            CLOSE => self.workspace_quicklook_close(),
+            OPEN => {
                 let target = self
                     .ui
                     .get::<QuickLookView>(widget)
@@ -149,8 +162,8 @@ impl super::HexApp {
                     self.queue.push(AppAction::OpenFile(path));
                 }
             }
-            "quicklook:prev" | "quicklook:next" => {
-                let delta = if cmd == "quicklook:prev" { -1 } else { 1 };
+            ABOVE | BELOW => {
+                let delta = if cmd == ABOVE { -1 } else { 1 };
                 let exp_id = self.explorer_panel;
                 let next = self
                     .with_sidebar_ui(|pane_ui| {

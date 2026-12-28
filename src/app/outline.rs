@@ -11,26 +11,25 @@
 //!
 //! The outline is a part of the Explorer below its tree, see `sections.rs`.
 
+mod panel;
+
 use std::path::Path;
 
 use horizon::prelude::*;
 use horizon_core::Insets;
-use horizon_graphics::Font;
-use horizon_input::{InputEvent, Key};
 use horizon_layout::{Fill, Style};
 use horizon_syntax::SyntaxKind;
-use horizon_ui::controls::TextBox;
-use horizon_ui::{Action, EventCtx, Paint, Widget, WidgetId};
+use horizon_ui::{Action, WidgetId};
 
 use super::sections::Part;
 use super::HexApp;
+use self::panel::{Item, LEAVE, Order};
+pub(super) use self::panel::OutlinePanel;
 use crate::editor::{Crumb, CrumbKind, CrumbTarget, EditorTab, OutlineCrumb, TabId};
 use horizon_ui::look::files::kind_of;
 use crate::bridge::SidebarView;
-use horizon_ui::look::parts::Variant;
-use horizon_ui::controls::{Breadcrumbs, Button};
-use horizon_ui::lists::{LineList, LineSign, ListLine};
-use horizon_ui::look::{Icon, Ink, height, space};
+use horizon_ui::controls::Breadcrumbs;
+use horizon_ui::look::{height, space};
 use horizon_ui::theme::Tone;
 use crate::tools::output::count_diagnostics;
 use crate::words::counted;
@@ -40,61 +39,10 @@ use crate::search::{SymbolKind, first_document_symbols};
 const SETTLE_SECS: f32 = 0.3;
 /// Height of the breadcrumbs row, in the UI's units.
 pub(super) const CRUMB_H: f32 = height::CHIP + space::NEAR;
-/// Room for the line above the names, with the field for a name and the button for their order.
-pub(super) const FILTER_H: f32 = height::BUTTON + space::NEAR;
-/// The button is as wide as this for each of its words, or the field would change with them.
-const ORDER_W: f32 = 84.0;
 /// What the list is cut to, so a generated file does not make a list of a hundred thousand rows.
 const MOST_ITEMS: usize = 3000;
 /// Longer files show their outline a moment after their text.
 const LONG_LINES: usize = 20_000;
-
-/// How the outline is ordered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) enum OutlineSort {
-    /// As written in the file, members under what holds them.
-    #[default]
-    Position,
-    /// Alphabetical, flat.
-    Name,
-    /// Grouped by kind, alphabetical inside a kind.
-    Kind,
-}
-
-impl OutlineSort {
-    const ALL: [Self; 3] = [Self::Position, Self::Name, Self::Kind];
-
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Position => "In order",
-            Self::Name => "By name",
-            Self::Kind => "By kind",
-        }
-    }
-
-    fn next(self) -> Self {
-        Self::ALL[(self as usize + 1) % Self::ALL.len()]
-    }
-}
-
-/// One declaration of the active document.
-#[derive(Debug, Clone)]
-struct OutlineItem {
-    name: String,
-    line: usize,
-    column: usize,
-    depth: usize,
-    kind: SymbolKind,
-}
-
-/// The widgets of the outline pane, all in the side bar's Ui.
-#[derive(Debug, Clone, Copy)]
-struct Widgets {
-    root: WidgetId,
-    filter: WidgetId,
-    list: WidgetId,
-    order: WidgetId,
-}
 
 /// The breadcrumbs of one editor group, and what a press on each of its words is for.
 #[derive(Default)]
@@ -112,18 +60,10 @@ struct CrumbBar {
 /// Per-instance state of the outline and the breadcrumbs. [`Default`] is cheap and does no I/O.
 #[derive(Default)]
 pub(super) struct OutlineState {
-    widgets: Option<Widgets>,
-    sort: OutlineSort,
-    filter: String,
     tab: Option<TabId>,
     version: u64,
     settle: f32,
     dirty: bool,
-    items: Vec<OutlineItem>,
-    /// Indices into `items`, in display order.
-    rows: Vec<usize>,
-    rows_stale: bool,
-    follow: Option<usize>,
     caret_line: usize,
     /// One row for each editor group. Without a split only the first is there.
     crumbs: [CrumbBar; 2],
@@ -149,7 +89,7 @@ struct CrumbProbe {
 }
 
 /// The icon of a kind of declaration, and the color its name has in the code.
-const fn sign_of(kind: SymbolKind) -> (&'static str, SyntaxKind) {
+pub(super) const fn sign_of(kind: SymbolKind) -> (&'static str, SyntaxKind) {
     match kind {
         SymbolKind::Class => ("symbol-class", SyntaxKind::Class),
         SymbolKind::Interface | SymbolKind::Trait => ("symbol-interface", SyntaxKind::Interface),
@@ -168,86 +108,28 @@ const fn sign_of(kind: SymbolKind) -> (&'static str, SyntaxKind) {
     }
 }
 
-/// What holds the parts of the outline: the arrows move the light in the list and Escape leaves while a name is typed in the field
-/// above it.
-pub(super) struct OutlineKeys;
-
-impl OutlineKeys {
-    const UP: &str = "up";
-    const DOWN: &str = "down";
-    const LEAVE: &str = "leave";
-}
-
-impl Widget for OutlineKeys {
-    fn hit_test_visible(&self) -> bool {
-        false
-    }
-
-    fn measure(&self, _font: &Font, _available: Vec2) -> Vec2 {
-        Vec2::ZERO
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        ctx.canvas.fill_rect(ctx.bounds, ctx.theme.panel());
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &horizon_input::Event) {
-        let InputEvent::Key { key, down: true, .. } = &event.event else { return };
-        let does = match key {
-            Key::Up => Self::UP,
-            Key::Down => Self::DOWN,
-            Key::Escape => Self::LEAVE,
-            _ => return,
-        };
-        ctx.emit(Action::Custom(does.to_owned()));
-        ctx.consume();
-    }
-}
-
-fn contains_ci(text: &str, query: &str) -> bool {
-    query.is_empty() || text.to_lowercase().contains(&query.to_lowercase())
-}
-
 impl HexApp {
     /* ---------------------------------------------------------------------------------------- */
     /* Build                                                                                    */
     /* ---------------------------------------------------------------------------------------- */
 
-    /// Puts what the outline is made of into `root`, its place in the side bar.
-    pub(super) fn outline_build(&mut self, root: WidgetId) {
-        let order = self.outline_state.sort;
-        let built = self.with_sidebar_ui(|ui| {
-            let corner = |anchor: Origin| Style { anchor, pivot: Some(anchor), ..Style::default() };
-            let filter = ui.add_child(root, TextBox::search("Search names"));
-            let beside = ORDER_W + space::NEAR + space::TIGHT;
-            ui.set_style(
-                filter,
-                Style {
-                    fill: Fill::Horizontal,
-                    size: vec2(0.0, height::BUTTON - space::HAIR),
-                    margin: Insets::new(space::INNER, 0.0, beside, 0.0),
-                    ..corner(Origin::TopLeft)
-                },
-            );
-            let button = ui.add_child(root, Button::tool(order.label()).with_variant(Variant::Ghost));
-            ui.set_style(button, Style { size: vec2(ORDER_W, height::BUTTON - space::HAIR), margin: Insets::new(0.0, 0.0, space::NEAR, 0.0), ..corner(Origin::TopRight) });
-            ui.set_tooltip(button, Some("As in the file, by name or by kind"));
-            let list = ui.add_child(root, LineList::new("Nothing in this file has a name"));
-            ui.set_style(list, super::below_header(FILTER_H));
-            Widgets { root, filter, list, order: button }
-        });
-        self.outline_state.widgets = built;
-        self.outline_state.rows_stale = true;
-    }
-
-    pub(super) fn outline_list(&self) -> Option<WidgetId> {
-        self.outline_state.widgets.map(|widgets| widgets.list)
-    }
-
     /// What the caret is in, for the line that the outline is folded into.
     pub(super) fn outline_says(&self) -> String {
-        let outline = &self.outline_state;
-        outline.follow.and_then(|at| outline.items.get(at)).map(|item| item.name.clone()).unwrap_or_default()
+        self.outline_read(|outline| outline.followed().map(|item| item.name.clone())).flatten().unwrap_or_default()
+    }
+
+    pub(super) fn outline_panel(&self) -> Option<WidgetId> {
+        self.sections_body(Part::Outline)
+    }
+
+    fn outline_read<R>(&self, read: impl FnOnce(&OutlinePanel) -> R) -> Option<R> {
+        let id = self.outline_panel()?;
+        self.read_sidebar_ui(|ui| ui.get::<OutlinePanel>(id).map(read)).flatten()
+    }
+
+    fn outline_with<R>(&mut self, does: impl FnOnce(&mut OutlinePanel) -> R) -> Option<R> {
+        let id = self.outline_panel()?;
+        self.with_sidebar_ui(|ui| ui.get_mut::<OutlinePanel>(id).map(does)).flatten()
     }
 
     /* ---------------------------------------------------------------------------------------- */
@@ -263,7 +145,6 @@ impl HexApp {
         }
         self.reveal_sidebar_view(SidebarView::Explorer);
         self.sections_open(Part::Outline, true);
-        self.outline_state.rows_stale = true;
         // What it is about is on its way with the next frame, and a name can be typed before.
         self.sections_tick();
         self.outline_take_keyboard();
@@ -271,13 +152,8 @@ impl HexApp {
 
     /// A name can be typed at once.
     pub(super) fn outline_take_keyboard(&mut self) {
-        let filter = self.outline_state.widgets.map(|widgets| widgets.filter);
-        self.sidebar_take_keyboard(filter);
-        self.with_sidebar_ui(|ui| {
-            if let Some(filter) = filter.and_then(|id| ui.get_mut::<TextBox>(id)) {
-                filter.select_all();
-            }
-        });
+        self.sidebar_take_keyboard(self.outline_panel());
+        self.outline_with(|outline| outline.take_keyboard());
     }
 
     /* ---------------------------------------------------------------------------------------- */
@@ -342,7 +218,6 @@ impl HexApp {
         if caret_moved || settled {
             self.outline_follow();
         }
-        self.outline_sync_list();
         // With two editors in view each says which file it has, whatever that is.
         let eligible = eligible || self.editor.is_split();
         let group = self.editor.group_in_use();
@@ -363,187 +238,73 @@ impl HexApp {
         }
     }
 
+    /// The side bar is there now, and the outline in it is empty.
+    pub(super) fn outline_read_again(&mut self) {
+        (self.outline_state.dirty, self.outline_state.settle) = (true, SETTLE_SECS);
+    }
+
     fn outline_forget(&mut self) {
-        let st = &mut self.outline_state;
-        st.crumb_probe = None;
-        if st.tab.take().is_some() || !st.items.is_empty() {
-            st.items.clear();
-            st.rows.clear();
-            st.follow = None;
-            st.rows_stale = true;
+        self.outline_state.crumb_probe = None;
+        if self.outline_state.tab.take().is_some() || self.outline_read(|outline| outline.items().is_empty()) == Some(false) {
+            self.outline_with(|outline| {
+                outline.set_items(Vec::new());
+                outline.follow(None);
+            });
         }
     }
 
     fn outline_set_items(&mut self, symbols: Vec<crate::search::SymbolEntry>) {
         let group = self.editor.group_in_use();
-        let st = &mut self.outline_state;
-        st.items = symbols
-            .into_iter()
-            .map(|s| OutlineItem {
-                depth: usize::from(!s.container.is_empty()),
-                name: s.name,
-                line: s.line,
-                column: s.column,
-                kind: s.kind,
-            })
-            .collect();
-        st.crumbs[group].tab = st.tab;
-        st.crumbs[group].outline = st
-            .items
-            .iter()
-            .map(|it| OutlineCrumb {
-                name: it.name.clone(),
-                line: it.line,
-                column: it.column,
-                depth: it.depth,
-            })
-            .collect();
-        st.rows_stale = true;
-    }
-
-    /// The row of the declaration the caret is in.
-    fn outline_follow(&mut self) {
-        let st = &mut self.outline_state;
-        let follow = st.items.iter().rposition(|it| it.line <= st.caret_line);
-        if st.follow != follow {
-            st.follow = follow;
-            st.rows_stale = true;
-        }
-    }
-
-    /// Display order of the items under the current filter and sort.
-    fn outline_rows(&self) -> Vec<usize> {
-        let st = &self.outline_state;
-        let mut rows: Vec<usize> = (0..st.items.len())
-            .filter(|&i| contains_ci(&st.items[i].name, &st.filter))
-            .collect();
-        match st.sort {
-            OutlineSort::Position => {}
-            OutlineSort::Name => rows.sort_by_cached_key(|&i| st.items[i].name.to_lowercase()),
-            OutlineSort::Kind => rows.sort_by_cached_key(|&i| {
-                (st.items[i].kind.label(), st.items[i].name.to_lowercase())
-            }),
-        }
-        rows
-    }
-
-    /// Rebuilds the list rows when what they show changed, and moves the highlight to the row of
-    /// the caret.
-    fn outline_sync_list(&mut self) {
-        let Some(widgets) = self.outline_state.widgets else {
-            return;
+        let depth = |symbol: &crate::search::SymbolEntry| usize::from(!symbol.container.is_empty());
+        let crumb = |symbol: &crate::search::SymbolEntry| OutlineCrumb {
+            name: symbol.name.clone(),
+            line: symbol.line,
+            column: symbol.column,
+            depth: depth(symbol),
         };
-        if !self.outline_state.rows_stale || !self.sections_shows(Part::Outline) {
-            return;
-        }
-        self.outline_state.rows_stale = false;
-        let rows = self.outline_rows();
-        let flat = self.outline_state.sort != OutlineSort::Position;
-        let lines: Vec<ListLine> = rows
-            .iter()
-            .map(|&i| {
-                let it = &self.outline_state.items[i];
-                let is_impl = it.name.starts_with("impl ") || it.name == "impl";
-                let (sign, kind) = if is_impl { ("symbol-namespace", SyntaxKind::Type) } else { sign_of(it.kind) };
-                ListLine {
-                    sign: Icon::named(sign).map(|sign| LineSign::Icon(sign, Ink::Code(kind))),
-                    name: it.name.clone(),
-                    says: vec![(if is_impl { "impl" } else { it.kind.label() }.to_owned(), Tone::Neutral)],
-                    depth: if flat { 0 } else { it.depth },
-                    ..ListLine::default()
-                }
-            })
-            .collect();
-        let follow_row = self
-            .outline_state
-            .follow
-            .and_then(|f| rows.iter().position(|&i| i == f));
-        let filtered = !self.outline_state.filter.is_empty();
-        let order = self.outline_state.sort;
-        self.outline_state.rows = rows;
-        self.with_sidebar_ui(|ui| {
-            if let Some(button) = ui.get_mut::<Button>(widgets.order) {
-                button.label = order.label().to_owned();
-            }
-            if let Some(list) = ui.get_mut::<LineList>(widgets.list) {
-                list.set_lines(lines);
-                // Of the names that are left the first is lit, for Enter.
-                list.choose(if filtered { Some(0) } else { follow_row });
-            }
+        let st = &mut self.outline_state;
+        st.crumbs[group].tab = st.tab;
+        st.crumbs[group].outline = symbols.iter().map(crumb).collect();
+        let items = symbols.into_iter().map(|symbol| Item {
+            depth: depth(&symbol),
+            name: symbol.name,
+            line: symbol.line,
+            column: symbol.column,
+            kind: symbol.kind,
         });
+        let items = items.collect();
+        self.outline_with(|outline| outline.set_items(items));
+    }
+
+    /// The declaration the caret is in.
+    fn outline_follow(&mut self) {
+        let caret = self.outline_state.caret_line;
+        let follow = |outline: &OutlinePanel| outline.items().iter().rposition(|item| item.line <= caret);
+        if let Some(follow) = self.outline_read(follow) {
+            self.outline_with(|outline| outline.follow(follow));
+        }
     }
 
     /* ---------------------------------------------------------------------------------------- */
     /* Actions                                                                                  */
     /* ---------------------------------------------------------------------------------------- */
 
-    /// Actions of the outline pane's widgets (the side bar's Ui). `true` when `widget` is one.
+    /// What the outline in the side bar asks. `true` when `widget` is it.
     pub(super) fn outline_handle_pane_action(&mut self, widget: WidgetId, action: &Action) -> bool {
-        let Some(widgets) = self.outline_state.widgets else {
-            return false;
-        };
-        if widget == widgets.filter {
-            if matches!(action, Action::Changed | Action::Submitted(_)) {
-                let text = self
-                    .with_sidebar_ui(|ui| {
-                        ui.get::<TextBox>(widgets.filter)
-                            .map(|t| t.text().to_owned())
-                    })
-                    .flatten()
-                    .unwrap_or_default();
-                if text != self.outline_state.filter {
-                    self.outline_state.filter = text;
-                    self.outline_state.rows_stale = true;
-                }
-            }
-            if matches!(action, Action::Submitted(_)) {
-                self.outline_sync_list();
-                let lit =
-                    self.with_sidebar_ui(|ui| ui.get::<LineList>(widgets.list)?.chosen());
-                self.outline_go_to_row(lit.flatten());
-            }
-            return true;
-        }
-        if widget == widgets.order {
-            if matches!(action, Action::Pressed) {
-                self.outline_state.sort = self.outline_state.sort.next();
-                self.outline_state.rows_stale = true;
-            }
-            return true;
-        }
-        if widget == widgets.list {
-            if let Action::Selected(row) = action {
-                self.outline_go_to_row(Some(*row));
-            }
-            return true;
-        }
-        if widget != widgets.root {
+        if self.outline_panel() != Some(widget) {
             return false;
         }
-        if let Action::Custom(key) = action {
-            let down = match key.as_str() {
-                OutlineKeys::DOWN => true,
-                OutlineKeys::UP => false,
-                _ => {
-                    self.focus_center();
-                    return true;
+        match action {
+            Action::Selected(at) => {
+                let place = self.outline_read(|outline| outline.items().get(*at).map(|item| (item.line, item.column)));
+                if let Some((line, column)) = place.flatten() {
+                    self.outline_go(line, column);
                 }
-            };
-            self.with_sidebar_ui(|ui| {
-                if let Some(list) = ui.get_mut::<LineList>(widgets.list) {
-                    list.step(down);
-                }
-            });
+            }
+            Action::Custom(asks) if asks == LEAVE => self.focus_center(),
+            _ => {}
         }
         true
-    }
-
-    fn outline_go_to_row(&mut self, row: Option<usize>) {
-        let st = &self.outline_state;
-        let item = row.and_then(|row| st.items.get(*st.rows.get(row)?));
-        if let Some((line, column)) = item.map(|it| (it.line, it.column)) {
-            self.outline_go(line, column);
-        }
     }
 
     /// Puts the caret on a declaration and gives the editor the keyboard.
@@ -588,12 +349,12 @@ impl HexApp {
                 true
             }
             "dawn.outline_sort_position" | "dawn.outline_sort_name" | "dawn.outline_sort_kind" => {
-                self.outline_state.sort = match cmd {
-                    "dawn.outline_sort_name" => OutlineSort::Name,
-                    "dawn.outline_sort_kind" => OutlineSort::Kind,
-                    _ => OutlineSort::Position,
+                let order = match cmd {
+                    "dawn.outline_sort_name" => Order::Name,
+                    "dawn.outline_sort_kind" => Order::Kind,
+                    _ => Order::Position,
                 };
-                self.outline_state.rows_stale = true;
+                self.outline_with(|outline| outline.set_order(order));
                 if !self.sections_shows(Part::Outline) {
                     self.outline_toggle();
                 }
@@ -864,15 +625,16 @@ mod tests {
             app(&mut window).with_mounted_editor(|code| code.document_mut().set_text(many));
             app(&mut window).outline_toggle();
             let end = Instant::now() + Duration::from_secs(20);
-            while app(&mut window).outline_state.rows.len() < 80 {
-                assert!(Instant::now() < end, "{} names", app(&mut window).outline_state.rows.len());
+            let names = |window: &mut Window| app(window).outline_read(|outline| outline.items().len()).unwrap_or(0);
+            while names(&mut window) < 80 {
+                assert!(Instant::now() < end, "{} names", names(&mut window));
                 window.frame();
                 std::thread::sleep(Duration::from_millis(5));
             }
             window.frame();
             window.comes_to_rest();
             let hex = app(&mut window);
-            let list = hex.outline_state.widgets.as_ref().expect("the outline").list;
+            let list = hex.outline_panel().expect("the outline");
             let place = hex.with_sidebar_ui(|ui| ui.bounds(list)).flatten().expect("its place");
             assert!(place.height > 100.0, "it has no room, {place:?}");
             assert!(place.bottom() <= edge + 0.5, "it goes to {}, the edge is at {edge}, scale {scale}", place.bottom());

@@ -9,11 +9,11 @@ use horizon_input::{InputEvent, Key, Modifiers};
 
 use horizon_ui::commands::parse_chord;
 
-use crate::app::shortcut_tests::{app, press, with_a_file};
+use crate::app::shortcut_tests::{app, list_answers, press, with_a_file};
 use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
 use crate::dock::DockWorkbenchHost;
-use crate::workspace::ExplorerPanel;
+use crate::workspace::{ExplorerPanel, is_at_its_top};
 
 /// `main.rs`, `one.rs`, `two.rs` and `deep/three.rs`, opened in this order.
 fn with_four_files(name: &str) -> (Window, PathBuf) {
@@ -117,7 +117,7 @@ fn control_tab_goes_through_the_tabs_in_the_order_of_use() {
     let app_ = app(&mut window);
     let roots = app_.nav_roots();
     let rows = app_.nav_tab_rows("", &roots);
-    let details: Vec<&str> = rows.iter().map(|row| row.detail.as_str()).collect();
+    let details: Vec<&str> = rows.iter().map(|row| row.shown.says.as_str()).collect();
     assert_eq!(
         details,
         ["", "not saved", "deep", ""],
@@ -146,6 +146,7 @@ fn the_palette_changes_between_light_and_dark() {
         app(&mut window).dispatch(AppAction::ToggleCommandPalette);
         window.frame();
         window.types(&format!("theme mode {mode}"));
+        list_answers(&mut window);
         tap(&mut window, Key::Enter);
         window.frame();
         app(&mut window).theme.title().to_owned()
@@ -164,13 +165,11 @@ fn the_tree_shows_the_file_in_front() {
     assert_eq!(in_the_tree(&mut window).as_deref(), Some("three.rs"));
     let app_ = app(&mut window);
     let panel = app_.explorer_panel.expect("the tree");
-    let scrolled =
-        app_.with_sidebar_ui(|ui| ui.get::<ExplorerPanel>(panel).map(ExplorerPanel::scroll_y));
-    assert_eq!(
-        scrolled,
-        Some(Some(0.0)),
-        "all of it fits, so it does not move"
-    );
+    let is_at_top = app_.with_sidebar_ui(|ui| {
+        let bounds = ui.bounds(panel)?;
+        ui.get::<ExplorerPanel>(panel).map(|tree| is_at_its_top(tree, bounds))
+    });
+    assert_eq!(is_at_top.flatten(), Some(true), "all of it fits, so it does not move");
     hold(&mut window, true, false);
     tap(&mut window, Key::Tab);
     hold(&mut window, false, false);
@@ -230,7 +229,7 @@ fn the_symbols_of_a_file_open_where_the_caret_is_and_go_along() {
     let app_ = app(&mut window);
     let roots = app_.nav_roots();
     let (rows, hint) = app_.nav_outline_rows("", &roots);
-    let names: Vec<&str> = rows.iter().map(|row| row.text.trim()).collect();
+    let names: Vec<&str> = rows.iter().map(|row| row.shown.name.as_str()).collect();
     assert_eq!(names, ["Walker", "speed", "on ready", "stop"]);
     assert_eq!(hint, "4 symbols in this file");
 
@@ -394,7 +393,7 @@ fn settles(window: &mut Window, has_happened: impl Fn(&mut Window) -> bool) {
 }
 
 fn no_box_is_open(window: &mut Window) -> bool {
-    !app(window).nav_picker_open() && !app(window).shell_command_palette_open()
+    !app(window).nav_picker_open()
 }
 
 #[test]
@@ -426,7 +425,6 @@ fn what_is_typed_right_after_enter_goes_where_the_box_led() {
             settles(&mut window, |window| no_box_is_open(window) && window.text().contains("zq"));
             let what = format!("{asked:?}, in one frame: {one_frame}");
             assert!(!app(&mut window).nav_picker_open(), "{what}");
-            assert!(!app(&mut window).shell_command_palette_open(), "{what}");
             assert_eq!(front(&mut window), file, "{what}");
             assert_eq!(line(&mut window), to, "{what}");
             let text = window.text();

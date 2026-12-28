@@ -148,7 +148,7 @@ use crate::tools::output::{OutputChannelId, OutputStream};
 pub(crate) use self::dawn_extras::key_of;
 use self::tools::logs::{CHANNELS_TOP, OUTPUT_TOP, mount_output};
 use crate::tools::{DebugPanel, Problems, ProblemsPanel, Tools};
-use crate::vcs::{SourceControl, SourceControlView};
+use crate::vcs::{MergeSession, SourceControl, SourceControlPanel, SourceControlView};
 use crate::words::counted;
 use crate::workspace::ExplorerPanel;
 
@@ -636,7 +636,7 @@ impl HexApp {
     fn reveal_bottom_tab(&mut self, tab: BottomTab) {
         self.ensure_bottom_mounted();
         // A tab is chosen: the values and the task picker give way.
-        self.tools_hide_bottom_widgets();
+        self.tools_hide_values();
         self.bottom_tab = tab;
         self.bottom_visible = true;
         self.dock.set_tool_panel_visible(BOTTOM_ID, true);
@@ -1280,8 +1280,8 @@ impl HexApp {
                 let vcs_shared = Rc::clone(&self.vcs);
                 let font = self.theme.code_font_face();
                 if let Some(w) = self.with_sidebar_ui(|pane_ui| {
-                    let mut view = SourceControlView::new(vcs_shared);
-                    view.set_code_font(font);
+                    let mut view = SourceControlView::of(SourceControlPanel::new(vcs_shared));
+                    view.set_code_font(&font);
                     let w = pane_ui.add(view);
                     pane_ui.set_style(
                         w,
@@ -1299,7 +1299,7 @@ impl HexApp {
             }
             SidebarView::Tools if self.debug_panel.is_none() => {
                 let mut panel = DebugPanel::new();
-                panel.set_code_font(self.theme.code_font_face());
+                panel.set_code_font(&self.theme.code_font_face());
                 if let Some(w) = self.with_sidebar_ui(|pane_ui| {
                     let w = pane_ui.add(panel);
                     pane_ui.set_style(
@@ -1663,7 +1663,7 @@ impl HexApp {
             return;
         };
         if let Ok(raw) = std::fs::read_to_string(path) {
-            self.shell_restore_palette_recents(&raw);
+            self.shell_state.palette.set_recent_from_json(&raw);
         }
     }
 
@@ -1672,7 +1672,7 @@ impl HexApp {
         let Some(path) = self.palette_recents_path() else {
             return;
         };
-        let json = self.shell_palette_recents_json();
+        let json = self.shell_state.palette.recent_as_json();
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -2538,9 +2538,9 @@ impl HexApp {
                 self.bottom_take_keyboard();
             }
             AppAction::RevealBottomTab(tab) => self.reveal_bottom_tab(tab),
-            AppAction::ToggleCommandPalette => self.shell_toggle_command_palette(),
-            // Pickers and Find/Replace in Files are handled by `nav_dispatch` before this match.
-            AppAction::OpenQuickOpen
+            // Lists to choose from and Find/Replace in Files are handled by `nav_dispatch` before this match.
+            AppAction::ToggleCommandPalette
+            | AppAction::OpenQuickOpen
             | AppAction::GoToAll
             | AppAction::OpenGoToSymbol
             | AppAction::OpenGoToLine
@@ -2616,7 +2616,9 @@ impl HexApp {
             AppAction::TriggerCompletion => self.tools_trigger_completion(),
             AppAction::GoToDefinition => {
                 self.card_place_caret();
-                self.tools_go_to_definition();
+                if !self.vcs_compare_file_of_commit() {
+                    self.tools_go_to_definition();
+                }
             }
             AppAction::FindReferences => {
                 self.card_place_caret();
@@ -2899,7 +2901,7 @@ impl HexApp {
         }
         self.bottom_tabs_hidden = hidden;
         let ids = self.tools_state.panel_ids;
-        let panels = [self.terminal_panel, self.problems_panel, ids.console, ids.values, ids.picker]
+        let panels = [self.terminal_panel, self.problems_panel, ids.console, ids.values]
             .map(|panel| (panel, 0.0))
             .into_iter()
             .chain([(self.output_panel, OUTPUT_TOP), (ids.channels, CHANNELS_TOP)]);
@@ -3436,13 +3438,8 @@ impl HexApp {
                 }
             }
 
-            // Quick Open / Go to Symbol / Go to Line / Go to All pickers (navigation-owned)
+            // The list for everything
             if self.nav_handle_ui_action(widget, &action) {
-                continue;
-            }
-
-            // Command palette (shell-owned: catalog, Tools, extension and terminal commands)
-            if self.shell_route_palette_action(widget, &action) {
                 continue;
             }
         }
@@ -3643,10 +3640,7 @@ impl HexApp {
             c.commands.request_redraw();
         }
 
-        self.palette = (self.nav_picker_open()
-            || self.shell_command_palette_open()
-            || self.dawn_picker_open())
-        .then_some(());
+        self.palette = (self.nav_picker_open() || self.dawn_picker_open()).then_some(());
         // Copies and macro keys are read before the editor handles the frame's keys.
         timed("the keys for macros", "read", || self.dawn_pre_update(c.input));
         let walking = self.nav_walk_tabs_keys(c.input);
@@ -3954,7 +3948,6 @@ impl Scene for HexApp {
     fn update(&mut self, c: &mut SceneContext<'_>, dt: f32) {
         // A key takes effect before the ones typed after it are handed on.
         let box_open = self.nav_picker_open()
-            || self.shell_command_palette_open()
             || self.dawn_picker_open()
             || self.shell_tab_menu_open()
             || self.intelligence_prompt_open();

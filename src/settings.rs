@@ -95,7 +95,7 @@ pub use terminal::{
 pub use table::{SettingRow, is_known, is_usual, ranges, row_of, rows, usual_values};
 pub use ui::{
     AGENTS, AI, BUILT_IN_PARTS, CARET, COMPLETION, FILES, GIT, GIT_ENABLED, HIDL, HexSettingsSource, KEYS, MODULES, MOTION, RUN,
-    SAVE, SIZE, TEXT, THEME, settings_catalog,
+    SAVE, SIZE, SettingInShort, TEXT, THEME, settings_catalog, settings_in_short,
 };
 pub use workspace::{
     APPEARANCE_WORKSPACE_KEYS, ScopeNote, WORKSPACE_KEYS, WorkspaceRetryOutcome, is_workspace_key,

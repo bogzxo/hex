@@ -81,19 +81,19 @@ pub enum PaletteWhen {
 }
 
 impl PaletteWhen {
-    /// Short human-readable requirement text shown when a command is unavailable.
+    /// What a command that can't run now waits for, behind its name.
     #[must_use]
     pub const fn requirement_label(self) -> &'static str {
         match self {
             Self::Always => "",
-            Self::HasWorkspace => "Requires open workspace",
-            Self::HasActiveFile => "Requires open file",
-            Self::ActiveFileDirty => "No unsaved changes",
-            Self::HasOpenTabs => "Requires open tab",
-            Self::HasSelection => "Requires text selection",
-            Self::SidebarVisible => "Requires visible side bar",
-            Self::BottomVisible => "Requires visible panel",
-            Self::HasDiagnostics => "No diagnostics",
+            Self::HasWorkspace => "needs an open folder",
+            Self::HasActiveFile => "needs an open file",
+            Self::ActiveFileDirty => "nothing is unsaved",
+            Self::HasOpenTabs => "needs an open file",
+            Self::HasSelection => "needs selected text",
+            Self::SidebarVisible => "needs the side bar",
+            Self::BottomVisible => "needs the panel",
+            Self::HasDiagnostics => "there are no problems",
         }
     }
 }

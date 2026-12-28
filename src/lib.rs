@@ -86,7 +86,6 @@ mod tests {
             // Another window of Hex.
             ("app/window_commands.rs", 1),
             ("app/workspace.rs", 3),
-            ("engine/publish/dialog.rs", 3),
             // The same, and the program that was built, which the user asked to see.
             ("app/hidl_build.rs", 3),
             // Hide the window themselves, after everything else is set.

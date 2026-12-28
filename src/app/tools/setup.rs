@@ -177,7 +177,7 @@ impl super::super::HexApp {
 
     /// The same at the language of a file. Without one it chooses what the folder misses most.
     pub(in crate::app) fn tools_open_setup_of(&mut self, file: Option<&Path>) {
-        self.shell_close_command_palette();
+        self.nav_close_picker();
         let window = *self.tools_state.setup.window.get_or_insert_with(|| {
             let frame = FloatingWindow::new(TITLE)
                 .with_icon("tools")

@@ -24,6 +24,8 @@ use std::rc::Rc;
 const HEAD: &str = "head";
 const QUERY: &str = "query";
 const REPLACE: &str = "replace";
+/// The field for what comes in place of the hits is at least this wide, however many hits its button names.
+const REPLACE_LEAST: f32 = 140.0;
 const INCLUDE: &str = "include";
 const EXCLUDE: &str = "exclude";
 const SAYS: &str = "says";
@@ -244,7 +246,7 @@ impl Search {
 
     fn open(&mut self, how: Taken) {
         let how = match how {
-            Taken::Pressed => OpenResult::Preview,
+            Taken::Pressed | Taken::Also | Taken::UpTo => OpenResult::Preview,
             Taken::Twice | Taken::Entered => OpenResult::Tab,
             Taken::Beside => OpenResult::Beside,
         };
@@ -281,8 +283,13 @@ impl Search {
             let leave = Tool::new(LARGE, "Leave them out").with_variant(Variant::Secondary);
             return (format!("Files over 4 MB too{comma}{said}"), Some(leave));
         }
-        let search = Tool::new(LARGE, "Search them too").with_variant(Variant::Secondary).with_tip("Takes longer, one file after the other");
-        (said, (self.state.left_out().large > 0).then_some(search))
+        let says = match self.state.left_out().large {
+            0 => return (said, None),
+            1 => "Search it too",
+            _ => "Search them too",
+        };
+        let search = Tool::new(LARGE, says).with_variant(Variant::Secondary).with_tip("Takes longer, one file after the other");
+        (said, Some(search))
     }
 }
 
@@ -320,6 +327,7 @@ impl ViewModel for Search {
             hint: "Replace with",
             is_code: true,
             tools,
+            least: REPLACE_LEAST,
             recalls: Some(Recalled::Replacements),
             ..Field::new(state.replace_text())
         });
@@ -565,6 +573,23 @@ pub(super) mod tests {
         assert!(shown.panel().take_confirmed_replace_all());
     }
 
+    /// A few letters were left of the field in a narrow side bar once there were many hits.
+    #[test]
+    fn what_comes_in_place_of_many_hits_can_be_read_while_it_is_typed() {
+        let mut shown = Shown::new();
+        shown.types("hit");
+        shown.found((0..20_000).map(|at| hit("a.rs", at + 1)).collect());
+        shown.key(Key::Tab);
+        shown.types("Paddel");
+        let narrow = Rect::new(0.0, 0.0, 240.0, 600.0);
+        let panel = shown.panel();
+        let field = panel.place_of(narrow, Spot::Field(REPLACE)).expect("the field");
+        let buttons: Vec<_> = (0..2).filter_map(|at| panel.button_place(narrow, REPLACE, at)).collect();
+        assert!(field.width >= REPLACE_LEAST, "{field:?}");
+        assert_eq!(buttons.len(), 2, "the switch for the case and the button");
+        assert!(buttons.iter().all(|button| button.y >= field.bottom() && button.right() <= narrow.right()), "{buttons:?}");
+    }
+
     /// Whoever replaces everything knows that a list which was cut isn't everything.
     #[test]
     fn the_question_says_when_there_are_more_hits_than_are_listed() {
@@ -587,10 +612,14 @@ pub(super) mod tests {
         shown.types("hit");
         shown.found(Vec::new());
         assert_eq!(shown.panel().says(LEFT_OUT), "");
+        let button = |shown: &mut Shown| shown.panel().buttons(LEFT_OUT).first().map(|tool| tool.text.to_string());
+        shown.panel().state_mut().left_out = LeftOut { large: 1, binary: 0, unreadable: 0 };
+        shown.frame();
+        assert_eq!(button(&mut shown).as_deref(), Some("Search it too"));
         shown.panel().state_mut().left_out = LeftOut { large: 2, binary: 1, unreadable: 0 };
         shown.frame();
         assert_eq!(shown.panel().says(LEFT_OUT), "2 files over 4 MB not searched, 1 file without text not searched");
-        assert_eq!(shown.panel().buttons(LEFT_OUT).first().map(|tool| tool.text.as_str()), Some("Search them too"));
+        assert_eq!(button(&mut shown).as_deref(), Some("Search them too"));
         shown.click(LEFT_OUT, LARGE);
         let panel = shown.panel();
         assert!(panel.is_at_work() && panel.state().reads_large());

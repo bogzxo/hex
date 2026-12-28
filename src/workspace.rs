@@ -14,7 +14,7 @@ mod format;
 mod ops;
 mod panel;
 mod paths;
-mod quicklook;
+pub(crate) mod quicklook;
 mod solution;
 mod tags;
 mod tree;
@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use horizon_hidl::Value;
 
@@ -36,10 +37,10 @@ pub use format::{DEFAULT_CONFIGURATION, RunTarget, RunTargetKind, WORKSPACE_EXTE
 pub use ops::{
     FileClipboard, TransferResult, TrashRecord, UndoEntry, guess_extension, is_leftover,
 };
-pub use panel::{ExplorerFolderRequest, ExplorerPanel};
-pub use quicklook::{
-    QUICKLOOK_HEIGHT, QUICKLOOK_WIDTH, QuickLookContent, QuickLookView, load_quicklook,
-};
+pub use panel::{Explorer, ExplorerFolderRequest, ExplorerPanel, MenuCommand, folder_at};
+#[cfg(test)]
+pub(crate) use panel::{is_at_its_top, place_of};
+pub use quicklook::{QUICKLOOK_HEIGHT, QUICKLOOK_WIDTH, QuickLookView};
 pub use solution::{
     CargoPackageInfo, SolutionFolder, SolutionPackage, SolutionProject, SolutionProjectFile,
     SolutionTree, build_target_in, is_sdk_project, only_solution_in, project_of, projects_in,
@@ -66,6 +67,20 @@ use paths::{
     to_forward_slashes, trim_trailing_sep,
 };
 use tree::{TreeBuildContext, build_visible_rows};
+
+/// The rows that are selected and the one that a range begins at.
+#[derive(Debug, Clone, Default)]
+pub struct Selection {
+    keys: Arc<BTreeSet<String>>,
+    anchor: Option<String>,
+}
+
+impl Selection {
+    /// Whether a row is one of several.
+    pub fn has_with_others(&self, key: &str) -> bool {
+        self.keys.len() > 1 && self.keys.contains(key)
+    }
+}
 
 /// Complete workspace state, project/solution metadata, explorer tree, clipboard, and undo stack.
 #[derive(Debug, Clone)]
@@ -110,7 +125,7 @@ pub struct Workspace {
     file_tags: BTreeMap<String, (PathBuf, FinderTags)>,
 
     // Explorer UI/view state
-    selected: BTreeSet<String>,
+    selected: Arc<BTreeSet<String>>,
     selection_anchor: Option<String>,
     /// `files.exclude` globs plus optional extra names, shared with the watcher.
     entry_filter: EntryFilter,
@@ -119,7 +134,7 @@ pub struct Workspace {
     compact_folders: bool,
     file_nesting: bool,
     filter: String,
-    rows: Vec<TreeRow>,
+    rows: Arc<Vec<TreeRow>>,
     clipboard: FileClipboard,
     undo_stack: Vec<UndoEntry>,
     last_made_extension: Option<String>,
@@ -160,14 +175,14 @@ impl Workspace {
             face: None,
             launch_profiles: BTreeMap::new(),
             file_tags: BTreeMap::new(),
-            selected: BTreeSet::new(),
+            selected: Arc::default(),
             selection_anchor: None,
             entry_filter: EntryFilter::default(),
             files_exclude: None,
             compact_folders: true,
             file_nesting: true,
             filter: String::new(),
-            rows: Vec::new(),
+            rows: Arc::default(),
             clipboard: FileClipboard::new(),
             undo_stack: Vec::new(),
             last_made_extension: None,
@@ -406,7 +421,7 @@ impl Workspace {
         let removed = self.folders.len() != before;
         if removed {
             self.expanded_paths.remove(&path_key(&full));
-            self.selected.remove(&path_key(&full));
+            Arc::make_mut(&mut self.selected).remove(&path_key(&full));
             self.dirty = true;
             self.detect_projects();
             self.pending_events.push(WorkspaceEvent::WorkspaceSwitched {
@@ -663,6 +678,25 @@ impl Workspace {
         &self.rows
     }
 
+    /// The same for somebody who keeps them. They are others as soon as one of them is.
+    pub fn shared_rows(&self) -> &Arc<Vec<TreeRow>> {
+        &self.rows
+    }
+
+    /// The keys of the rows that are selected.
+    pub fn selected(&self) -> &Arc<BTreeSet<String>> {
+        &self.selected
+    }
+
+    /// What is selected, to go back to it with [`Self::set_selection`].
+    pub fn selection(&self) -> Selection {
+        Selection { keys: Arc::clone(&self.selected), anchor: self.selection_anchor.clone() }
+    }
+
+    pub fn set_selection(&mut self, selection: Selection) {
+        (self.selected, self.selection_anchor) = (selection.keys, selection.anchor);
+    }
+
     /// Direct child rows of a folder on disk (convenience helper for lazy callers).
     pub fn children_of(&self, path: &Path) -> Vec<TreeRow> {
         let mut temp_expanded = BTreeMap::new();
@@ -674,7 +708,6 @@ impl Workspace {
             view_mode: ExplorerViewMode::Folders,
             expanded_paths: &temp_expanded,
             expanded_virtual: &self.expanded_virtual,
-            selected: &self.selected,
             file_tags: &self.file_tags,
             entries: Visibility {
                 filter: &self.entry_filter,
@@ -697,7 +730,6 @@ impl Workspace {
             view_mode: self.view_mode,
             expanded_paths: &self.expanded_paths,
             expanded_virtual: &self.expanded_virtual,
-            selected: &self.selected,
             file_tags: &self.file_tags,
             entries: Visibility {
                 filter: &self.entry_filter,
@@ -708,7 +740,7 @@ impl Workspace {
             filter: &self.filter,
             is_cut: &|p| self.clipboard.is_cut_path(p),
         };
-        self.rows = build_visible_rows(&ctx);
+        self.rows = Arc::new(build_visible_rows(&ctx));
     }
 
     /// Refresh both project/solution metadata and the explorer tree, preserving
@@ -1057,10 +1089,8 @@ impl Workspace {
 
     /// Select a single row by key, clearing prior selection.
     pub fn select(&mut self, key: &str) {
-        self.selected.clear();
-        self.selected.insert(key.to_string());
+        self.selected = Arc::new(BTreeSet::from([key.to_string()]));
         self.selection_anchor = Some(key.to_string());
-        self.sync_row_selection();
     }
 
     /// Select a single row by filesystem path, clearing prior selection.
@@ -1070,11 +1100,11 @@ impl Workspace {
 
     /// Toggle a row's selection state without clearing other selected rows (Ctrl/Cmd-click).
     pub fn select_toggle(&mut self, key: &str) {
-        if !self.selected.remove(key) {
-            self.selected.insert(key.to_string());
+        let selected = Arc::make_mut(&mut self.selected);
+        if !selected.remove(key) {
+            selected.insert(key.to_string());
         }
         self.selection_anchor = Some(key.to_string());
-        self.sync_row_selection();
     }
 
     /// Select all currently visible rows between the anchor and `key` (Shift-click).
@@ -1088,20 +1118,15 @@ impl Workspace {
         match (start, end) {
             (Some(a), Some(b)) => {
                 let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-                self.selected.clear();
-                for row in &self.rows[lo..=hi] {
-                    self.selected.insert(row.key.clone());
-                }
-                self.sync_row_selection();
+                self.selected = Arc::new(self.rows[lo..=hi].iter().map(|row| row.key.clone()).collect());
             }
             _ => self.select(key),
         }
     }
 
     pub fn clear_selection(&mut self) {
-        self.selected.clear();
+        self.selected = Arc::default();
         self.selection_anchor = None;
-        self.sync_row_selection();
     }
 
     pub fn primary_selection(&self) -> Option<&Path> {
@@ -1154,21 +1179,13 @@ impl Workspace {
         }
 
         let target_key = path_key(&full);
-        self.selected.clear();
-        self.selected.insert(target_key.clone());
+        self.selected = Arc::new(BTreeSet::from([target_key.clone()]));
         self.selection_anchor = Some(target_key.clone());
         if let Some(row) = self.rows.iter().position(|r| r.key == target_key) {
-            self.sync_row_selection();
             return Some(row);
         }
         self.refresh_tree();
         self.rows.iter().position(|r| r.key == target_key)
-    }
-
-    fn sync_row_selection(&mut self) {
-        for row in &mut self.rows {
-            row.is_selected = self.selected.contains(&row.key);
-        }
     }
 
     // -------------------------------------------------------------------------
@@ -1586,7 +1603,7 @@ impl Workspace {
         } else {
             move_to_trash(&full)?
         };
-        self.selected.remove(&path_key(&full));
+        Arc::make_mut(&mut self.selected).remove(&path_key(&full));
         self.expanded_paths.remove(&path_key(&full));
         if !system {
             self.undo_stack.push(UndoEntry::Trashed(record.clone()));

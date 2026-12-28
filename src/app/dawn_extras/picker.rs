@@ -1,13 +1,14 @@
-//! The list overlay the workflows share (C# `ChooseFrom`): a title, rows, a filter box, Enter on a
-//! row. It is the same `CommandPalette` widget Go to File uses, with rows of its own.
+//! A list to choose one of a few things from, such as a branch, a language or a theme. It is the card of the list for everything
+//! (`navigation/list.rs`) with rows of its own, which it looks through by itself.
 
-use horizon::layout::Style;
-use horizon::prelude::*;
 use horizon::ui::commands::Choice;
-use horizon::ui::menus::CommandPalette;
+use horizon::ui::palette::CommandPalette;
 use horizon::ui::{Action, WidgetId};
 
 use super::super::HexApp;
+use crate::app::navigation::list_place;
+use crate::bridge::AppAction;
+use crate::palette::{PaletteCommand, is_previewable};
 
 /// What choosing a row does.
 #[derive(Debug, Clone)]
@@ -43,6 +44,8 @@ pub(in crate::app) enum DawnPick {
     Snippet(String),
     /// A command of Hex.
     Run(String),
+    /// Anything else that Hex can do.
+    Do(AppAction),
     /// The heading of a group, or a row that only says something.
     Nothing,
 }
@@ -69,70 +72,68 @@ impl PickerState {
     }
 }
 
+fn row_id(at: usize) -> String {
+    format!("row:{at}")
+}
+
+fn row_at(id: &str) -> Option<usize> {
+    id.strip_prefix("row:")?.parse().ok()
+}
+
+/// What a row says that stands for how it is now. It is the chosen one when the list opens.
+pub(in crate::app) const CURRENT: &str = "current";
+
 impl HexApp {
-    /// Opens the overlay with `rows`; each row is its `Choice` (the id is replaced) and what
-    /// choosing it does.
-    pub(in crate::app) fn dawn_pick(&mut self, title: &str, rows: Vec<(Choice, DawnPick)>) {
+    /// Opens the list with `hint` in its empty line. Each row is its `Choice`, whose id is replaced, and what choosing it does.
+    pub(in crate::app) fn dawn_pick(&mut self, hint: &str, rows: Vec<(Choice, DawnPick)>) {
         if rows.is_empty() {
             return;
         }
-        self.dawn_close_picker(false);
         self.nav_close_picker();
-        self.shell_close_command_palette();
+        self.dawn_close_picker(true);
+        self.shell_state.menus.close(&mut self.ui);
 
-        let mut choices = Vec::with_capacity(rows.len());
-        let mut targets = Vec::with_capacity(rows.len());
-        for (i, (mut choice, target)) in rows.into_iter().enumerate() {
-            choice.id = format!("dawn:{i}");
-            choices.push(choice);
-            targets.push(target);
+        let is_current = |(choice, _): &(Choice, DawnPick)| [&choice.quiet, &choice.detail].iter().any(|words| *words == CURRENT);
+        let current = rows.iter().position(is_current).map(row_id);
+        let (mut choices, targets): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+        for (at, choice) in choices.iter_mut().enumerate() {
+            choice.id = row_id(at);
         }
 
-        let screen = self.ui.viewport();
-        let size = vec2(
-            620.0_f32.min(screen.width.max(320.0_f32)),
-            // Ten rows below the field, or fewer: the list is never taller than what it has to show.
-            (56.0_f32 + 36.0 * 10.0).min(screen.height.max(200.0_f32)),
-        );
-        let previous_focus = self.ui.focused();
-        let top = self.shell_frame_insets().top + 12.0;
-        let mut palette = CommandPalette::new(choices);
-        palette.set_placeholder(title);
-        let widget = self.ui.add(palette);
-        self.ui.set_style(
-            widget,
-            Style {
-                anchor: Origin::Top,
-                pivot: Some(Origin::Top),
-                position: vec2(0.0, top),
-                size,
-                ..Default::default()
-            },
-        );
+        let mut list = CommandPalette::new(choices);
+        list.set_hint(hint);
+        list.set_answers(false);
+        if let Some(at) = current.and_then(|id| list.rows().iter().position(|row| row.id == id)) {
+            list.choose(at);
+        }
+        let place = list_place(self.shell_frame_insets().top, self.ui.viewport());
         let z = self.popup_next_z();
+        let previous_focus = self.ui.focused();
+        let widget = self.ui.add(list);
+        self.ui.set_style(widget, place);
         self.ui.set_z(widget, z);
         self.ui.set_modal(widget, true);
         self.ui.set_keyboard_focus(Some(widget));
-        self.dawn_state.picker.open = Some(Open {
-            widget,
-            previous_focus,
-            targets,
-        });
+        self.dawn_state.picker.open = Some(Open { widget, previous_focus, targets });
     }
 
-    /// What the empty field of the open list says.
+    /// Opens the list with rows that are commands.
+    pub(in crate::app) fn dawn_pick_command(&mut self, hint: &str, rows: Vec<PaletteCommand>) {
+        let row = |command: PaletteCommand| (command.to_choice(), DawnPick::Do(command.action));
+        self.dawn_pick(hint, rows.into_iter().map(row).collect());
+    }
+
+    /// The card of the open list.
     #[cfg(test)]
-    pub(in crate::app) fn dawn_picker_placeholder(&self) -> &str {
+    pub(in crate::app) fn dawn_picker(&self) -> &CommandPalette {
         let open = self.dawn_state.picker.open.as_ref().expect("a list");
-        self.ui.get::<CommandPalette>(open.widget).expect("a list").placeholder()
+        self.ui.get::<CommandPalette>(open.widget).expect("a list")
     }
 
     /// The rows of the open list, with its headings.
     #[cfg(test)]
     pub(in crate::app) fn dawn_picker_rows(&self) -> Vec<String> {
-        let open = self.dawn_state.picker.open.as_ref().expect("a list");
-        let list = self.ui.get::<CommandPalette>(open.widget).expect("a list");
-        list.shown().map(|row| row.text.clone()).collect()
+        self.dawn_picker().rows().iter().map(|row| row.name.clone()).collect()
     }
 
     /// Closes the overlay and gives the keyboard back to what had it.
@@ -141,6 +142,7 @@ impl HexApp {
             return;
         };
         self.ui.dismiss(open.widget);
+        self.preferences_preview_end();
         if restore_focus {
             self.ui.set_keyboard_focus(open.previous_focus);
         }
@@ -156,16 +158,23 @@ impl HexApp {
         }
         match action {
             Action::Submitted(id) => {
-                let target = id
-                    .strip_prefix("dawn:")
-                    .and_then(|n| n.parse::<usize>().ok())
-                    .and_then(|i| open.targets.get(i).cloned());
+                let target = row_at(id).and_then(|at| open.targets.get(at).cloned());
                 self.dawn_close_picker(true);
                 if let Some(target) = target {
                     self.dawn_picked(target);
                 }
             }
-            Action::Custom(name) if name == "close" || name == "dismiss" => {
+            // Somebody went to the row, so it shows what it would do if that can be taken back.
+            Action::Selected(_) => {
+                let list = self.ui.get::<CommandPalette>(widget);
+                let at = list.and_then(CommandPalette::chosen).and_then(|row| row_at(&row.id));
+                match at.and_then(|at| open.targets.get(at)) {
+                    Some(DawnPick::Do(AppAction::RunCommand(id))) if is_previewable(id) => self.preferences_preview(id.clone()),
+                    _ => self.preferences_preview_end(),
+                }
+            }
+            Action::Changed => self.preferences_preview_end(),
+            Action::Custom(name) if name == "dismiss" => {
                 self.dawn_close_picker(true);
             }
             _ => {}
@@ -176,8 +185,8 @@ impl HexApp {
     /// Carries out the row that was chosen.
     fn dawn_picked(&mut self, target: DawnPick) {
         match target {
-            DawnPick::OpenFile(path) => self.queue.push(crate::bridge::AppAction::OpenFile(path)),
-            DawnPick::OpenFolder(path) => self.queue.push(crate::bridge::AppAction::OpenFolder(path)),
+            DawnPick::OpenFile(path) => self.queue.push(AppAction::OpenFile(path)),
+            DawnPick::OpenFolder(path) => self.queue.push(AppAction::OpenFolder(path)),
             DawnPick::NewScratch(extension) => self.dawn_new_scratchpad(&extension),
             DawnPick::Bookmark(i) => self.dawn_bookmark_go(i),
             DawnPick::ClipPaste(i) => self.dawn_clipboard_paste(i),
@@ -200,7 +209,8 @@ impl HexApp {
             DawnPick::Git(action) => self.vcs_do(action),
             DawnPick::Compare(other) => self.compare_with_tab(other),
             DawnPick::Snippet(body) => self.snippets_insert(&body),
-            DawnPick::Run(command) => self.queue.push(crate::bridge::AppAction::RunCommand(command)),
+            DawnPick::Run(command) => self.queue.push(AppAction::RunCommand(command)),
+            DawnPick::Do(action) => self.queue.push(action),
             DawnPick::Nothing => {}
         }
     }

@@ -2,11 +2,12 @@
 
 use std::path::PathBuf;
 
+use horizon_ui::compare::CompareLook;
 use horizon_ui::menus::MenuEntries;
 
 use super::row::{KeysOf, Row, does, entries_of, line, run};
 use crate::bridge::AppAction;
-use crate::editor::{ChangeAction, DiffLook};
+use crate::editor::ChangeAction;
 
 /// What the menu of a right click in a comparison depends on.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -17,14 +18,14 @@ pub struct ComparisonMenu {
     pub has_selection: bool,
     /// The side that was clicked can be edited.
     pub can_type: bool,
-    pub look: DiffLook,
+    pub look: CompareLook,
     pub has_file: bool,
 }
 
 /// What the menu at the end of the row of tabs depends on while a comparison is in the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ComparisonOptions {
-    pub look: DiffLook,
+    pub look: CompareLook,
     /// The row has no room for the two ways to show it.
     pub is_narrow: bool,
     pub has_file: bool,
@@ -46,7 +47,7 @@ pub struct MergeOptions {
     pub file: PathBuf,
 }
 
-fn look(look: DiffLook, with_unified: bool) -> [Row; 3] {
+fn look(look: CompareLook, with_unified: bool) -> [Row; 3] {
     [
         run("Unified View", "diff.toggle_mode").checked(look.unified).only_if(with_unified),
         run("Ignore Whitespace at Line Ends", "diff.toggle_whitespace").checked(look.ignore_space),

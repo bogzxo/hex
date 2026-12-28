@@ -460,30 +460,7 @@ impl super::HexApp {
                 true
             }
             "tasks.run_task" => {
-                if self.tools_show_task_picker() {
-                    return true;
-                }
-                let active = self.editor.active_path().map(Path::to_path_buf);
-                let found = self.tools.refresh_tasks(active.as_deref(), None);
-                if found.is_empty() {
-                    self.tools.output.append_line(
-                        OutputChannelId::Tasks,
-                        "This folder has no tasks yet. Configure Tasks in the Run menu writes a file with them.",
-                        OutputStream::System,
-                        false,
-                    );
-                } else {
-                    for task in &found {
-                        self.tools.output.append_line(
-                            OutputChannelId::Tasks,
-                            format!("[{}] {} — {}", task.group.as_str(), task.name, task.command),
-                            OutputStream::System,
-                            false,
-                        );
-                    }
-                }
-                self.queue
-                    .push(AppAction::RevealBottomTab(BottomTab::Output));
+                self.tools_pick_task();
                 true
             }
             _ => self.tools_handle_extra_command(cmd_id),
@@ -907,10 +884,9 @@ impl super::HexApp {
             self.tools_show_debug_panel();
         }
 
-        // 4. The view Run and Debug, the tools in the row of the tabs, Time Travel and the task picker.
+        // 4. The view Run and Debug, the tools in the row of the tabs and Time Travel.
         self.debug_poll_panel();
         self.debug_poll_views();
-        self.tools_poll_picker();
 
         // 5. Drain ProblemsPanel actions once.
         let prob_id = self.problems_panel;

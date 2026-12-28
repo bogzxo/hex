@@ -1,7 +1,12 @@
+use std::path::PathBuf;
+
+use glam::Vec2;
+use horizon_core::Rect;
 use horizon_graphics::Canvas;
-use horizon_input::{InputState, Pointer};
-use horizon_ui::lists::ListLine;
-use horizon_ui::{Ui, WidgetId};
+use horizon_input::{InputEvent, InputState, MouseButton, Phase, Pointer};
+use horizon_ui::lists::{LineList, ListLine};
+use horizon_ui::theme::Tone;
+use horizon_ui::{Ui, Widget, WidgetId};
 
 use super::*;
 use crate::tools::debug::{
@@ -10,7 +15,12 @@ use crate::tools::debug::{
 
 const BOUNDS: Rect = Rect::new(0.0, 0.0, 340.0, 900.0);
 
-fn lines_of(list: &LineList) -> Vec<std::rc::Rc<ListLine>> {
+fn list_of(panel: &DebugPanel) -> &LineList {
+    panel.list(LIST).expect("the list")
+}
+
+fn lines_of(panel: &DebugPanel) -> Vec<Rc<ListLine>> {
+    let list = list_of(panel);
     (0..list.count()).map(|at| list.line(at)).collect()
 }
 
@@ -55,9 +65,10 @@ impl Shown {
 
     fn press(&mut self, at: Vec2) -> Vec<DebugViewAction> {
         self.after(InputEvent::moved(at));
-        let down = self.after(InputEvent::Pointer(Pointer::mouse(Phase::Down, at, MouseButton::Left)));
-        self.after(InputEvent::Pointer(Pointer::mouse(Phase::Up, at, MouseButton::Left)));
-        down
+        // A line does what it does as it goes down, a button when it is let go.
+        let mut done = self.after(InputEvent::Pointer(Pointer::mouse(Phase::Down, at, MouseButton::Left)));
+        done.extend(self.after(InputEvent::Pointer(Pointer::mouse(Phase::Up, at, MouseButton::Left))));
+        done
     }
 
     fn key(&mut self, key: Key) -> Vec<DebugViewAction> {
@@ -69,16 +80,26 @@ impl Shown {
     /// Where the line with this name is.
     fn line(&mut self, name: &str) -> Rect {
         let panel = self.panel();
-        let at = lines_of(&panel.list).iter().position(|line| line.name == name).unwrap_or_else(|| panic!("no line {name}"));
-        let list = panel.places(BOUNDS).list;
-        let middle = |point: &Vec2| panel.list.at(list, *point) == Some(at);
-        let points = (0..list.height as usize).map(|y| Vec2::new(list.x, list.y + y as f32));
-        let points: Vec<Vec2> = points.filter(middle).collect();
-        Rect::new(list.x, points[0].y, list.width, points.len() as f32)
+        let at = lines_of(panel).iter().position(|line| line.name == name).unwrap_or_else(|| panic!("no line {name}"));
+        let list = panel.place_of(BOUNDS, Spot::List(LIST)).unwrap();
+        list_of(panel).place(list, at)
     }
 
     fn names(&mut self) -> Vec<String> {
-        lines_of(&self.panel().list).iter().map(|line| line.name.clone()).collect()
+        lines_of(self.panel()).iter().map(|line| line.name.clone()).collect()
+    }
+
+    fn is_typing(&mut self) -> bool {
+        list_of(self.panel()).is_editing()
+    }
+
+    /// The names of the buttons above the list.
+    fn offers(&mut self) -> Vec<String> {
+        self.panel().buttons(OFFERS).iter().map(|button| button.text.clone()).collect()
+    }
+
+    fn offer(&mut self, at: usize) -> Rect {
+        self.panel().button_place(BOUNDS, OFFERS, at).unwrap()
     }
 }
 
@@ -133,12 +154,12 @@ fn a_stop_shows_what_changed_the_values_and_where_it_is() {
         "Changed Since the Last Stop", "vy", "Variables", "this", "vy", "Globals", "Watch", "Watch an expression...",
         "Call Stack", "fixed_tick", "Breakpoints", "F9 sets one at the line of the caret",
     ]);
-    let lines = lines_of(&shown.panel().list);
+    let lines = lines_of(shown.panel());
     let change = lines[1].value.as_ref().unwrap();
     assert_eq!((change.before.as_str(), change.now.as_str()), ("0", "7.27"));
     assert_eq!((lines[4].value.as_ref().unwrap().tone, lines[9].note.as_str()), (Some(Tone::Warning), "PlayerController"));
     assert_eq!(lines[9].says, [("line 80".to_owned(), Tone::Warning)]);
-    assert_eq!(shown.panel().list.chosen(), Some(9), "the function that is looked at");
+    assert_eq!(list_of(shown.panel()).chosen(), Some(9), "the function that is looked at");
 
     // A part folds, and what is behind a value is asked for.
     let head = shown.line("Variables");
@@ -157,21 +178,23 @@ fn what_is_chosen_and_typed_into_stays_at_the_next_stop() {
     let line = shown.line("Globals");
     shown.press(line.center());
     let at = shown.names().iter().position(|name| name == "Globals");
-    assert_eq!(shown.panel().list.chosen(), at);
+    assert_eq!(list_of(shown.panel()).chosen(), at);
     let mut next = stopped(11);
     next.changes.clear();
     assert!(shown.panel().take(next.clone()));
     assert!(!shown.panel().take(next), "nothing is new");
+    shown.frame();
     let at = shown.names().iter().position(|name| name == "Globals");
-    assert_eq!(shown.panel().list.chosen(), at);
+    assert_eq!(list_of(shown.panel()).chosen(), at);
 
     shown.key(Key::Up);
     assert_eq!(shown.key(Key::F2), []);
-    assert!(shown.panel().list.is_editing());
+    assert!(shown.is_typing());
     let mut next = stopped(21);
     next.changes.clear();
     shown.panel().take(next);
     shown.frame();
+    assert!(shown.is_typing(), "it goes along with its line");
     shown.after(InputEvent::Text("3.5".into()));
     // It is set where the value is now, not where it was when somebody began.
     let set = DebugViewAction::SetVariable { reference: 21, name: "vy".into(), value: "3.5".into() };
@@ -200,7 +223,7 @@ fn an_expression_is_watched_changed_and_taken_away() {
     assert!(!shown.names().contains(&"Watch an expression...".to_owned()), "the head has an icon for more");
     let head = shown.line("Watch");
     assert_eq!(shown.press(Vec2::new(head.right() - 20.0, head.center().y)), []);
-    assert!(shown.panel().list.is_editing() && shown.names().contains(&"Watch an expression...".to_owned()));
+    assert!(shown.is_typing() && shown.names().contains(&"Watch an expression...".to_owned()));
     shown.key(Key::Escape);
     shown.frame();
     assert!(!shown.names().contains(&"Watch an expression...".to_owned()), "it is only there to be typed into");
@@ -223,7 +246,7 @@ fn a_breakpoint_is_switched_off_at_its_point_and_opened_at_its_name() {
     let mut spot = stop(30);
     (spot.condition, spot.hits) = (Some("vy > 7".into()), 3);
     let mut shown = Shown::new(Seen { stops: vec![spot], ..Seen::default() });
-    assert_eq!(lines_of(&shown.panel().list).iter().find(|line| line.name == "Gate").unwrap().note, "vy > 7, hit 3 times");
+    assert_eq!(lines_of(shown.panel()).iter().find(|line| line.name == "Gate").unwrap().note, "vy > 7, hit 3 times");
     let line = shown.line("Gate");
     let path = PathBuf::from("scripts/Gate.hor");
     let switched = DebugViewAction::ToggleBreakpointEnabled { path: path.clone(), line: 30 };
@@ -243,7 +266,7 @@ fn a_breakpoint_is_listed_at_the_line_that_the_debugger_took() {
     spot.bound_line = 60;
     let said = |spot: &BreakpointSpec| {
         let mut shown = Shown::new(Seen { stops: vec![spot.clone()], ..Seen::default() });
-        let lines = lines_of(&shown.panel().list);
+        let lines = lines_of(shown.panel());
         lines.iter().find(|line| line.name == "Gate").unwrap().says[0].0.clone()
     };
     assert_eq!(said(&spot), "line 60");
@@ -257,7 +280,7 @@ fn a_breakpoint_without_an_answer_yet_is_listed_as_one_that_works() {
     let mut spot = stop(59);
     let works = |spot: &BreakpointSpec| {
         let mut shown = Shown::new(Seen { state: Some(DapState::Running), stops: vec![spot.clone()], ..Seen::default() });
-        let lines = lines_of(&shown.panel().list);
+        let lines = lines_of(shown.panel());
         lines.iter().find(|line| line.name == "Gate").unwrap().point == Some((Tone::Danger, true))
     };
     assert!(works(&spot));
@@ -273,7 +296,7 @@ fn the_panel_turns_stops_at_errors_off() {
     let mut panel = DebugPanel::new();
     for wanted in [true, false, true] {
         panel.sync_from_tools(&tools);
-        let is_on = panel.rows.iter().find_map(|row| match row {
+        let is_on = panel.lines.rows.iter().find_map(|row| match row {
             Row::Filter { id, is_on } if id == UNCAUGHT => Some(*is_on),
             _ => None,
         });
@@ -297,14 +320,14 @@ fn restart_and_stop_are_left_to_the_app() {
 fn a_mistake_in_a_game_offers_only_what_a_game_can_do() {
     let offered = |is_game: bool, is_hidl: bool| {
         let seen = Seen { fault: Some("Division by zero".into()), is_game, is_hidl, ..stopped(1) };
-        let mut shown = Shown::new(seen);
-        let offers = shown.panel().places(BOUNDS).offers;
-        let first = offers.first().map(|(_, area)| shown.press(area.center()));
-        (offers.into_iter().map(|(offer, _)| offer).collect::<Vec<_>>(), first)
+        Shown::new(seen)
     };
-    assert_eq!(offered(false, true), (vec![Offer::Fix, Offer::Patch, Offer::Abandon], Some(vec![DebugViewAction::FixAndResume])));
-    assert_eq!(offered(true, true).0, [Offer::Patch, Offer::Abandon]);
-    assert_eq!(offered(false, false), (vec![], None), "another debugger can do none of it");
+    let mut fixes = offered(false, true);
+    assert_eq!(fixes.offers(), ["Fix and Resume", "Go On With a Value...", "Abandon"]);
+    let first = fixes.offer(0);
+    assert_eq!(fixes.press(first.center()), [DebugViewAction::FixAndResume]);
+    assert_eq!(offered(true, true).offers(), ["Go On With a Value...", "Abandon"]);
+    assert_eq!(offered(false, false).offers(), [""; 0], "another debugger can do none of it");
 }
 
 /// The message of a fault is what somebody stopped for, so all of it is there in a narrow panel, and nothing lies over
@@ -313,31 +336,46 @@ fn a_mistake_in_a_game_offers_only_what_a_game_can_do() {
 fn the_message_of_a_fault_is_broken_into_lines() {
     let message = "Index 13 is out of bounds for a list of length 3, and the list was made in Coin.fixed_tick";
     let mut panel = DebugPanel::new();
+    let above = |panel: &DebugPanel, width: f32| {
+        let bounds = Rect::new(0.0, 0.0, width, 900.0);
+        let buttons: Vec<Rect> = (0..3).map(|at| panel.button_place(bounds, OFFERS, at).unwrap()).collect();
+        let list = panel.place_of(bounds, Spot::List(LIST)).unwrap();
+        assert!(buttons.iter().all(|button| button.right() <= width && button.bottom() <= list.y), "{buttons:?} at {width}");
+        buttons[0].y
+    };
+    // The buttons are there already, so a panel without them says how high the words are.
+    panel.take(Seen { fault: Some("No".into()), ..stopped(1) });
+    settle(&mut panel);
+    let one = above(&panel, 2000.0);
     panel.take(Seen { fault: Some(message.into()), ..stopped(1) });
-    for width in [240.0, 320.0, 2000.0] {
-        let places = panel.places(Rect::new(0.0, 0.0, width, 900.0));
-        let lines: Vec<&str> = places.fault.iter().map(|(_, line)| line.as_str()).collect();
-        assert_eq!(lines.join(" "), message);
-        assert_eq!(lines.len() == 1, width == 2000.0);
-        let mut below = places.head.bottom();
-        let offers = places.offers.iter().map(|(_, area)| area);
-        for area in places.fault.iter().map(|(area, _)| area).chain(offers.clone()) {
-            assert!(area.y >= below || offers.clone().any(|other| other.y == area.y), "{area:?} at {width}");
-            assert!(area.right() <= width);
-            below = area.y;
-        }
-        assert!(places.list.y >= offers.map(|area| area.bottom()).fold(0.0, f32::max));
-    }
-    panel.take(Seen { fault: Some("word ".repeat(400)), ..stopped(1) });
-    assert_eq!(panel.places(Rect::new(0.0, 0.0, 240.0, 900.0)).fault.len(), MOST_LINES);
+    settle(&mut panel);
+    assert_eq!(panel.says(FAULT), message);
+    assert_eq!(above(&panel, 2000.0), one, "one line has room there");
+    let (narrow, usual) = (above(&panel, 240.0), above(&panel, 320.0));
+    assert!(narrow > usual && usual > one, "{narrow}, {usual}, {one}");
+    assert_eq!(panel.tooltip_at(Rect::new(0.0, 0.0, 240.0, 900.0), Vec2::new(60.0, 60.0)), None, "all of it can be read");
+
+    // A very long one leaves room for the rest, and the tooltip has all of it.
+    let long = "word ".repeat(400);
+    panel.take(Seen { fault: Some(long.clone()), ..stopped(1) });
+    settle(&mut panel);
+    let eight = above(&panel, 240.0);
+    let line = horizon_graphics::Font::ui().line_height(horizon_ui::look::text::NAME).round();
+    assert_eq!(eight - one, line * (MOST_LINES - 1) as f32);
+    assert_eq!(panel.tooltip_at(Rect::new(0.0, 0.0, 240.0, 900.0), Vec2::new(60.0, 60.0)), Some(long));
+}
+
+/// Shows what the panel has now, as its next frame does.
+fn settle(panel: &mut DebugPanel) {
+    panel.focus_entered(false);
 }
 
 /// While a game stands still nothing else asks for a frame, and what a button looks like would never be seen.
 #[test]
 fn the_button_under_the_pointer_is_drawn_again() {
     let mut shown = Shown::new(Seen::default());
-    let (offer, area) = shown.panel().places(BOUNDS).offers[0];
-    assert_eq!(offer, Offer::Start);
+    assert_eq!(shown.offers()[0], "Start Debugging");
+    let area = shown.offer(0);
     shown.frame();
     shown.frame();
     assert!(!shown.ui.needs_redraw());

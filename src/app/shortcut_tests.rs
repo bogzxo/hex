@@ -21,7 +21,7 @@ use crate::app::commands::{
 use crate::app::tools::sessions::CompletionSession;
 use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
-use crate::palette::CommandPaletteView;
+use crate::palette::find_commands;
 use crate::settings::{VISUAL_STUDIO_EXTRAS, VISUAL_STUDIO_LAYER};
 
 /// Several lines, so that a key which moves, indents or removes something shows it.
@@ -163,6 +163,17 @@ fn started_in(app: &HexApp, ctx: CommandContext, chord: KeyChord) -> Option<AppA
             _ => None,
         }
     })
+}
+
+/// Waits until the list to choose from shows what was typed and has got every key. Enter waits for the list, and so does all that
+/// is typed after it. On a busy machine the next strokes would come with it otherwise, and go to the file that Enter has opened.
+pub(super) fn list_answers(window: &mut Window) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while app(window).nav_list_due() || !app(window).typed_ahead.is_empty() {
+        assert!(std::time::Instant::now() < end, "the list doesn't answer");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        window.frame();
+    }
 }
 
 /// The text and what is selected in it, with the caret in the middle of a word in the middle.
@@ -620,18 +631,13 @@ fn caret_keys_go_as_far_as_on_other_programs_of_this_system() {
         );
     }
 
-    // Quick open, whose box is drawn by Hex itself.
+    // The list for everything has a line of its own.
     app(&mut window).dispatch(AppAction::OpenQuickOpen);
     window.frame();
     window.frame();
     window.types("one two");
     press(&mut window, word(Key::Backspace, false));
-    let query = |window: &mut Window| {
-        let app = app(window);
-        let picker = app.ui.focused().expect("the box has the keyboard");
-        let card = app.ui.get::<CommandPaletteView>(picker);
-        card.expect("quick open").query().trim_end().to_owned()
-    };
+    let query = |window: &mut Window| app(window).nav_picker_query().expect("a list").trim_end().to_owned();
     assert_eq!(query(&mut window), "one");
     if mac {
         press(&mut window, stroke(Key::Backspace, true, false, false));
@@ -741,8 +747,7 @@ fn the_shell_keeps_its_keys_and_the_rest_works_from_the_terminal() {
 fn the_palette_has_what_the_menus_offer() {
     let (mut window, folder) = with_a_file("palette-of-menus");
     let app = app(&mut window);
-    app.shell_open_command_palette("");
-    let rows = app.shell_state.palette.all_commands();
+    let (rows, _) = app.shell_all_commands();
     let state = app.shell_menu_state();
     let offered = crate::menus::palette_commands(&state, &app.shell_menu_keys());
     assert!(offered.len() > 150, "{}", offered.len());
@@ -813,17 +818,15 @@ fn a_command_is_found_by_its_earlier_name() {
     let app = app(&mut window);
     // The commands of the excerpts are only in the list while there are some.
     app.multibuffer_open_search("main", &[(folder.join("project/main.rs"), 0)]);
-    app.shell_open_command_palette("");
-    let palette = &app.shell_state.palette;
-    let commands = palette.all_commands();
-    let found = |query: &str| crate::palette::filter_and_rank(&commands, &Default::default(), query, &Default::default(), true).rows;
+    let (commands, _) = app.shell_all_commands();
+    let found = |query: &str| find_commands(&commands, &Default::default(), &[], query, &[]);
     for (id, name) in crate::palette::OLD_NAMES {
         let command = commands.iter().find(|command| command.id == *id).unwrap_or_else(|| panic!("{id} isn't in the palette"));
         assert_ne!(command.label.trim_end_matches('.'), *name, "{id} is still called so");
-        assert!(found(name).iter().take(5).any(|row| commands[row.command_index].id == *id), "{name} doesn't find {id}");
+        assert!(found(name).iter().take(5).any(|found| commands[found.at].id == *id), "{name} doesn't find {id}");
     }
     // What is called so now comes first.
-    let first = &commands[found("Toggle Maximized Pane")[0].command_index];
+    let first = &commands[found("Toggle Maximized Pane")[0].at];
     assert_eq!(first.id, "terminal.toggle_zoom");
     drop(window);
     let _ = fs::remove_dir_all(folder);
@@ -834,12 +837,11 @@ fn a_command_is_found_by_its_earlier_name() {
 fn the_engine_window_is_found_by_what_people_call_it() {
     let (mut window, folder) = with_a_file("other-words");
     let app = app(&mut window);
-    app.shell_open_command_palette("");
-    let commands = app.shell_state.palette.all_commands();
+    let (commands, _) = app.shell_all_commands();
     for query in ["dock", "undock", "pop out", "detach", "window", "own window", "display", "monitor", "second window"] {
-        let found = crate::palette::filter_and_rank(&commands, &Default::default(), query, &Default::default(), true).rows;
-        let names: Vec<&str> = found.iter().take(8).map(|row| commands[row.command_index].label.as_str()).collect();
-        assert!(found.iter().take(8).any(|row| commands[row.command_index].id == "engine.pop_out"), "{query} finds {names:?}");
+        let found = find_commands(&commands, &Default::default(), &[], query, &[]);
+        let names: Vec<&str> = found.iter().take(8).map(|found| commands[found.at].label.as_str()).collect();
+        assert!(found.iter().take(8).any(|found| commands[found.at].id == "engine.pop_out"), "{query} finds {names:?}");
     }
     drop(window);
     let _ = fs::remove_dir_all(folder);
@@ -957,7 +959,7 @@ fn quick_open_works_from_the_terminal_and_gives_it_back() {
     assert_eq!(app(&mut window).sidebar_view, crate::SidebarView::Search);
     to_the_terminal(&mut window);
     press(&mut window, stroke("Ctrl+Shift+P"));
-    assert!(app(&mut window).shell_command_palette_open());
+    assert!(app(&mut window).nav_picker_open());
     press(&mut window, stroke("Escape"));
     to_the_terminal(&mut window);
 

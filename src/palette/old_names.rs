@@ -91,7 +91,10 @@ pub(crate) const OLD_NAMES: &[(&str, &str)] = &[
 
 /// The command and what else it may be looked for by. The palette shows its label only.
 const OTHER_WORDS: &[(&str, &str)] = &[
+    ("editor.called", "Call Hierarchy"),
+    ("editor.callers", "Call Hierarchy"),
     ("engine.pop_out", "Dock, Undock, Pop Out, Detach, Second Window, Display, Monitor, Screen"),
+    ("lsp.code_actions", "Refactor"),
 ];
 
 /// The earlier label of a command and its other words, whichever it has.

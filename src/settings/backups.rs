@@ -716,8 +716,8 @@ impl UnsavedBackups {
         match tab.diff() {
             // The right side of a comparison is the file itself and can be typed into.
             Some(diff) => (
-                format!("{}-diff", backup_key_of(Some(&diff.path), "")),
-                Some(&diff.path),
+                format!("{}-diff", backup_key_of(Some(diff.path()), "")),
+                Some(diff.path()),
                 diff.right_editor().document().version(),
             ),
             None => (

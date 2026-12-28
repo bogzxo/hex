@@ -4,13 +4,16 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use glam::Vec2;
+use horizon_core::Rect;
 use horizon_graphics::Canvas;
-use horizon_input::InputState;
-use horizon_ui::{Ui, WidgetId};
+use horizon_input::{InputEvent, InputState, MouseButton};
+use horizon_ui::controls::Tool as Button;
+use horizon_ui::{Ui, Widget as _, WidgetId};
 
 use super::*;
 use crate::vcs::SmartCommitMode;
-use crate::vcs::test_repository::make;
+use crate::vcs::test_repository::{make, run};
 
 const BOUNDS: Rect = Rect::new(0.0, 0.0, 400.0, 900.0);
 
@@ -47,7 +50,7 @@ impl Shown {
         let vcs: SharedSourceControl = Rc::new(RefCell::new(SourceControl::new()));
         vcs.borrow_mut().attach_workspace(made);
         let mut ui = Ui::new();
-        let id = ui.add(SourceControlView::new(Rc::clone(&vcs)));
+        let id = ui.add(SourceControlView::of(SourceControlPanel::new(Rc::clone(&vcs))));
         ui.style_mut(id).unwrap().size = BOUNDS.size();
         ui.set_focus(Some(id));
         let many = repositories.len();
@@ -107,11 +110,22 @@ impl Shown {
             let all: Vec<&str> = labels.chain([&line.name, &line.note]).chain(says).map(String::as_str).filter(|said| !said.is_empty()).collect();
             all.join(" ")
         };
-        self.view().made.iter().map(line).collect()
+        self.view().made.0.iter().map(line).collect()
     }
 
-    fn places(&self) -> Places {
-        self.view().places(BOUNDS)
+    fn place_of(&self, spot: Spot) -> Option<Rect> {
+        self.view().place_of(BOUNDS, spot)
+    }
+
+    /// The buttons below the message.
+    fn button(&self, id: &str) -> Option<Button> {
+        self.view().buttons(COMMIT).iter().find(|button| button.id == id).cloned()
+    }
+
+    /// The words below the message, once there is something to say about it.
+    fn about_message(&self) -> Option<String> {
+        let vcs = self.vcs.borrow();
+        self.view().about_message(&vcs, vcs.commit_draft_for(vcs.active_repository()?))
     }
 
     fn send(&mut self, event: InputEvent) {
@@ -127,17 +141,22 @@ impl Shown {
 
     /// Presses a part of the panel in its middle.
     fn press(&mut self, spot: Spot) {
-        let spots = self.view().spots(&self.places());
-        let (_, area) = spots.into_iter().find(|(there, _)| *there == spot).unwrap_or_else(|| panic!("{spot:?} is there"));
+        let area = self.place_of(spot).unwrap_or_else(|| panic!("{spot:?} is there"));
+        self.click(area.center());
+    }
+
+    fn press_button(&mut self, id: &str) {
+        let at = self.view().buttons(COMMIT).iter().position(|button| button.id == id).unwrap_or_else(|| panic!("{id} is there"));
+        let area = self.view().button_place(BOUNDS, COMMIT, at).unwrap();
         self.click(area.center());
     }
 
     fn line(&self, name: &str) -> usize {
-        self.view().made.iter().position(|made| made.line.name == name).unwrap_or_else(|| panic!("{name} in {:?}", self.said()))
+        self.view().made.0.iter().position(|made| made.line.name == name).unwrap_or_else(|| panic!("{name} in {:?}", self.said()))
     }
 
     fn place(&self, name: &str) -> Rect {
-        self.view().list.place(self.places().list, self.line(name))
+        self.view().list(LINES).unwrap().place(self.place_of(Spot::List(LINES)).unwrap(), self.line(name))
     }
 
     fn press_line(&mut self, name: &str) {
@@ -170,7 +189,7 @@ impl Shown {
 
     /// The title of the card that is there.
     fn card(&self) -> Option<String> {
-        self.view().card.as_ref().map(|(_, card)| card.words.title.clone())
+        self.view().notice(CARD).map(|card| card.words.title.clone())
     }
 
     fn heard(&mut self) -> Vec<String> {
@@ -194,8 +213,9 @@ impl Shown {
 #[test]
 fn a_message_is_written_like_any_text() {
     let mut shown = Shown::new("text");
-    shown.press(Spot::Message);
-    let low = shown.places().message.height;
+    shown.press(Spot::Area(MESSAGE));
+    let high = |shown: &Shown| shown.place_of(Spot::Area(MESSAGE)).unwrap().height;
+    let low = high(&shown);
     shown.types("Frst line");
     shown.key(Key::Home);
     shown.key(Key::Right);
@@ -205,7 +225,7 @@ fn a_message_is_written_like_any_text() {
     shown.key(Key::Enter);
     shown.types("why");
     assert_eq!(shown.draft(), "First line\nwhy");
-    assert!(shown.places().message.height > low + 5.0, "it grows with its text");
+    assert!(high(&shown) > low + 5.0, "it grows with its text");
     shown.with_primary(Key::Z);
     assert!(shown.draft().starts_with("First line") && !shown.draft().contains("why"), "{:?}", shown.draft());
     shown.with_primary(Key::A);
@@ -218,15 +238,16 @@ fn a_message_is_written_like_any_text() {
 fn a_line_that_is_too_long_is_named_while_the_caret_is_in_it() {
     let mut shown = Shown::new("long");
     shown.vcs.borrow_mut().set_message_lengths(10, 20);
-    shown.press(Spot::Message);
-    let note = |shown: &Shown| shown.view().message.too_long([10, 20]).filter(|_| shown.places().message_note.height > 0.0);
+    shown.press(Spot::Area(MESSAGE));
     shown.types("0123456789");
-    assert_eq!(note(&shown), None);
+    assert_eq!(shown.about_message(), None);
     shown.types("ab");
-    assert_eq!(note(&shown).as_deref(), Some("2 characters over 10 in this line"));
+    assert_eq!(shown.about_message().as_deref(), Some("2 characters over 10 in this line"));
     shown.key(Key::Enter);
     shown.types("0123456789ab");
-    assert_eq!(note(&shown), None, "the other lines may be longer");
+    assert_eq!(shown.about_message(), None, "the other lines may be longer");
+    shown.key(Key::Up);
+    assert_eq!(shown.about_message().as_deref(), Some("2 characters over 10 in this line"), "the caret is back in it");
     shown.end();
 }
 
@@ -234,7 +255,7 @@ fn a_line_that_is_too_long_is_named_while_the_caret_is_in_it() {
 fn every_repository_keeps_its_message_and_older_ones_come_back() {
     let mut shown = Shown::with("drafts", &["a", "b"], |_| {});
     shown.goes_to("a");
-    shown.press(Spot::Message);
+    shown.press(Spot::Area(MESSAGE));
     shown.types("for the first");
     shown.goes_to("b");
     assert_eq!(shown.draft(), "");
@@ -281,7 +302,7 @@ fn the_lines_say_what_is_staged_what_changed_and_what_was_done() {
             "main Begin a now",
         ]
     );
-    assert_eq!(shown.view().column.commit.as_ref().unwrap().text, "Commit 1 File");
+    assert_eq!(shown.button(column::COMMIT).unwrap().text, "Commit 1 File");
     assert_eq!(shown.view().column.says.0, "", "without a remote there is nothing to push to");
 
     // A press on a head folds its part, and a file opens its comparison.
@@ -301,10 +322,10 @@ fn a_commit_with_nothing_staged_asks_takes_all_or_says_why_not() {
         shown.write("one", "2\n");
         shown.write("new", "1\n");
         shown.reads("Changes 2 files, +1 \u{2212}1");
-        shown.press(Spot::Message);
+        shown.press(Spot::Area(MESSAGE));
         shown.types("second");
         if mode == SmartCommitMode::Never {
-            let commit = shown.view().column.commit.clone().unwrap();
+            let commit = shown.button(column::COMMIT).unwrap();
             assert!(commit.is_off && commit.text == "Nothing Staged", "{commit:?}");
             shown.with_primary(Key::Enter);
             assert_eq!(shown.git(&["log", "-1", "--format=%s"]), "Begin a");
@@ -329,12 +350,13 @@ fn a_commit_without_a_message_asks_for_one_in_its_field() {
     let mut shown = Shown::new("empty");
     shown.write("one", "2\n");
     shown.reads("Changes 1 file, +1 \u{2212}1");
-    assert_eq!(shown.places().message_note, Rect::ZERO);
-    shown.press(Spot::Commit);
-    assert!(shown.places().message_note.height > 0.0 && shown.card().is_none());
+    assert_eq!(shown.about_message(), None);
+    shown.press_line("one");
+    shown.press_button(column::COMMIT);
+    assert_eq!((shown.about_message().as_deref(), shown.card()), (Some(NO_MESSAGE), None));
     // The caret is in it already.
     shown.types("n");
-    assert_eq!((shown.draft().as_str(), shown.places().message_note), ("n", Rect::ZERO));
+    assert_eq!((shown.draft().as_str(), shown.about_message()), ("n", None));
     shown.end();
 }
 
@@ -353,7 +375,7 @@ fn nothing_that_loses_work_goes_without_a_question() {
     // Going on with something else is a no as well.
     shown.press_line("one");
     shown.key(Key::Delete);
-    shown.press(Spot::Message);
+    shown.press(Spot::Area(MESSAGE));
     assert_eq!(shown.card(), None);
     let repo = PathBuf::from("no-such-repository");
     let delete = |force| SourceControlAction::DeleteBranch { repo: repo.clone(), name: "topic".to_owned(), force };
@@ -375,10 +397,11 @@ fn all_changes_are_discarded_and_new_files_stay() {
     shown.write("new", "1\n");
     shown.reads("Changes 3 files, +2 \u{2212}2");
     let head = shown.line("Changes");
-    let which = shown.view().made[head].tools.iter().position(|tool| *tool == Tool::Discard).unwrap();
+    let tools = shown.view().made(head).unwrap().tools.clone();
+    let which = tools.iter().position(|tool| *tool == Tool::Discard).unwrap();
     let place = shown.place("Changes");
     // The icons are at the end of the line, the last one first.
-    let from_end = shown.view().made[head].tools.len() - which;
+    let from_end = tools.len() - which;
     shown.click(Vec2::new(place.right() - from_end as f32 * 22.0 + 9.0, place.center().y));
     assert_eq!(shown.card().as_deref(), Some("Discard the changes in 2 files?"));
     shown.key(Key::Left);
@@ -409,25 +432,26 @@ fn a_search_goes_through_all_parts_and_escape_ends_it() {
     shown.write("two", "3\n");
     shown.reads("Changes 2 files, +2 \u{2212}2");
     shown.until("the history", |shown| shown.said().last().is_some_and(|line| line.contains("Begin a")));
-    assert_eq!(shown.places().search, Rect::ZERO);
+    assert_eq!(shown.place_of(Spot::Field(SEARCH)), None);
     shown.with_primary(Key::F);
     shown.types("ond");
     shown.key(Key::Left);
     shown.key(Key::Left);
     shown.key(Key::Delete);
-    assert_eq!(shown.view().search.as_ref().map(TextBox::text), Some("od"));
+    assert_eq!(shown.vcs.borrow().filter(), "od");
     shown.key(Key::Home);
     shown.key(Key::Delete);
     shown.key(Key::Delete);
     shown.types("on");
     assert_eq!(shown.vcs.borrow().filter(), "on");
-    assert_eq!(shown.said(), ["Changes 1 of 2 files, +1 \u{2212}1", "one +1 \u{2212}1"]);
+    assert_eq!(shown.said(), ["Changes 1 of 2 files, +1 \u{2212}1", "one +1 \u{2212}1", "History none of 1 commit"]);
     assert_eq!(shown.draft(), "", "it isn't the message");
     // Escape empties the field, and goes with the second press.
     shown.key(Key::Escape);
-    assert_eq!((shown.vcs.borrow().filter(), shown.view().search.is_some()), ("", true));
+    assert_eq!((shown.vcs.borrow().filter(), shown.view().is_searching), ("", true));
     shown.key(Key::Escape);
-    assert!(shown.view().search.is_none());
+    assert_eq!(shown.place_of(Spot::Field(SEARCH)), None);
+    assert_eq!(shown.view().spot(), Some(Spot::List(LINES)));
     shown.end();
 }
 
@@ -438,15 +462,17 @@ fn the_card_names_the_settings_that_start_programs() {
             git(repository, &["config", &format!("filter.x{at}.clean"), "x"]);
         }
     });
-    let (_, card) = shown.view().card.as_ref().expect("a card");
-    let words = card.words.clone();
+    let words = shown.view().notice(CARD).expect("a card").words.clone();
     assert_eq!(words.title, "Hex doesn't run git here yet");
     assert!(words.place.ends_with("a") && Path::new(&words.place).is_absolute(), "{}", words.place);
     assert_eq!(words.reason.lines().filter(|line| line.starts_with("filter.x")).count(), 5, "{}", words.reason);
     assert!(words.reason.contains("\nand 2 more\n"), "{}", words.reason);
     // Without git there is nothing else to press but the icon that reads it again.
-    let spots: Vec<Spot> = shown.view().spots(&shown.places()).into_iter().map(|(spot, _)| spot).collect();
-    assert_eq!(spots, [Spot::Card, Spot::Tools]);
+    let there = [Spot::Row(BRANCH), Spot::Area(MESSAGE), Spot::Bar(COMMIT), Spot::Notice(CARD), Spot::Bar(HEAD)];
+    assert_eq!(there.map(|spot| shown.place_of(spot).is_some()), [true, false, false, true, true]);
+    assert!(!shown.view().row(BRANCH).unwrap().is_live);
+    let head: Vec<&str> = shown.view().buttons(HEAD).iter().map(|button| button.id.as_str()).collect();
+    assert_eq!(head, [column::REFRESH]);
     // The keyboard begins at the choice that changes nothing.
     shown.key(Key::Enter);
     assert!(shown.vcs.borrow().repositories()[0].asks.is_some());
@@ -471,14 +497,14 @@ fn a_merge_says_what_it_brings_and_how_it_goes_on() {
     let head = |shown: &Shown| {
         let column = &shown.view().column;
         let names: String = column.branch.iter().map(|(said, _)| said.as_str()).collect();
-        (names, column.says.0.clone(), column.commit.clone().unwrap())
+        (names, column.says.0.clone(), shown.button(column::COMMIT).unwrap())
     };
     shown.until("the conflicts are counted", |shown| shown.said().iter().any(|line| line.starts_with("What main")));
     let (names, says, commit) = head(&shown);
     assert_eq!((names.as_str(), says.as_str()), ("Merging slower into main", "1 conflict left in 1 of 1 file"));
-    assert!(commit.is_off && commit.text == "Commit Merge" && !commit.has_ways, "{commit:?}");
-    let has = |shown: &Shown, wanted: Spot| shown.view().spots(&shown.places()).iter().any(|(spot, _)| *spot == wanted);
-    assert!(has(&shown, Spot::Abort) && !has(&shown, Spot::Message) && !has(&shown, Spot::Branch));
+    assert!(commit.is_off && commit.text == "Commit Merge" && shown.button(column::WAYS).is_none(), "{commit:?}");
+    assert!(shown.button(column::ABORT).is_some() && shown.place_of(Spot::Area(MESSAGE)).is_none());
+    assert!(!shown.view().row(BRANCH).unwrap().is_live, "no other branch can be chosen now");
     let said = shown.said();
     assert_eq!(said[..2], ["Conflicts 1 file", "one 1 conflict"]);
     // The commits that only one side has. The times are those of now.
@@ -501,8 +527,8 @@ fn a_merge_says_what_it_brings_and_how_it_goes_on() {
     assert_eq!(shown.said()[1], "one merged");
     let (_, says, commit) = head(&shown);
     assert_eq!(says, "All conflicts are resolved");
-    assert!(!commit.is_off && has(&shown, Spot::Message) && shown.draft().starts_with("Merge branch 'slower'"));
-    shown.press(Spot::Commit);
+    assert!(!commit.is_off && shown.place_of(Spot::Area(MESSAGE)).is_some() && shown.draft().starts_with("Merge branch 'slower'"));
+    shown.press_button(column::COMMIT);
     shown.until("the merge is a commit", |shown| shown.git(&["log", "-1", "--format=%P"]).contains(' '));
     shown.end();
 }
@@ -512,13 +538,32 @@ fn tab_goes_through_the_parts_and_out_at_the_end() {
     let mut shown = Shown::new("tab");
     shown.write("one", "2\n");
     shown.reads("Changes 1 file, +1 \u{2212}1");
-    shown.press(Spot::Message);
-    let mut seen = vec![shown.view().at];
-    while seen.last() != Some(&Spot::List) && seen.len() < 12 {
+    shown.press(Spot::Area(MESSAGE));
+    let at = |shown: &Shown| shown.view().spot().unwrap();
+    let mut seen = vec![at(&shown)];
+    while seen.last() != Some(&Spot::List(LINES)) && seen.len() < 12 {
         shown.key(Key::Tab);
-        seen.push(shown.view().at);
+        seen.push(at(&shown));
     }
-    assert_eq!(seen, [Spot::Message, Spot::Commit, Spot::Ways, Spot::List]);
+    assert_eq!(seen, [Spot::Area(MESSAGE), Spot::Bar(COMMIT), Spot::List(LINES)]);
+    shown.end();
+}
+
+#[test]
+fn the_other_ways_to_commit_open_with_the_keyboard_alone() {
+    let mut shown = Shown::new("ways");
+    shown.write("one", "2\n");
+    shown.reads("Changes 1 file, +1 \u{2212}1");
+    shown.press(Spot::Area(MESSAGE));
+    shown.types("mended");
+    shown.key(Key::Tab);
+    shown.key(Key::Right);
+    shown.key(Key::Enter);
+    let menu = shown.view().overlay_bounds(BOUNDS, BOUNDS).expect("the menu is open");
+    let button = shown.view().button_place(BOUNDS, COMMIT, 1).unwrap();
+    assert!(menu.y >= button.bottom(), "below its button");
+    shown.key(Key::Escape);
+    assert_eq!(shown.view().overlay_bounds(BOUNDS, BOUNDS), None);
     shown.end();
 }
 
@@ -527,7 +572,7 @@ fn a_folder_without_a_repository_says_what_can_be_done() {
     let folder = std::env::temp_dir().join(format!("hex-git-panel-none-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let vcs: SharedSourceControl = Rc::new(RefCell::new(SourceControl::new()));
-    let mut view = SourceControlView::new(Rc::clone(&vcs));
+    let mut view = SourceControlPanel::new(Rc::clone(&vcs));
     assert_eq!(view.column.notes, ["Looking for a repository..."]);
     vcs.borrow_mut().attach_workspace(vec![folder.clone()]);
     let start = Instant::now();
@@ -543,4 +588,84 @@ fn a_folder_without_a_repository_says_what_can_be_done() {
     assert!(view.column.offers.is_empty() && view.column.notes[0].contains("turned off"));
     vcs.borrow_mut().set_enabled(true);
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// Commits on `main` after the first one, `Step 1` and so on.
+fn makes_steps(repository: &Path, count: usize) {
+    use std::fmt::Write;
+    let mut told = String::new();
+    for step in 1..=count {
+        let message = format!("Step {step}\n");
+        let from = if step == 1 { "from refs/heads/main^0\n" } else { "" };
+        write!(told, "commit refs/heads/main\ncommitter Test <test@example.com> {} +0000\n", 1_700_000_000 + step).unwrap();
+        write!(told, "data {}\n{message}\n{from}", message.len()).unwrap();
+    }
+    run(repository, &["fast-import", "--quiet"], told.as_bytes());
+}
+
+#[test]
+fn the_history_says_how_far_back_it_goes_and_goes_further() {
+    let mut shown = Shown::with("older", &["a"], |repository| makes_steps(repository, 360));
+    let head = |shown: &Shown| shown.said().into_iter().find(|said| said.starts_with("History"));
+    let is_said = |said: &'static str| move |shown: &Shown| head(shown).as_deref() == Some(said);
+    shown.until("the newest", is_said("History the newest 350 commits"));
+    assert_eq!(shown.said().last().map(String::as_str), Some("Show Older Commits"));
+
+    // What isn't among them can be older.
+    shown.with_primary(Key::F);
+    shown.types("Begin a");
+    assert_eq!(shown.said(), ["Changes none", "History none in the newest 350", "Search Older Commits Too"]);
+    shown.press_line("Search Older Commits Too");
+    shown.until("the older ones", is_said("History 1 of 361 commits"));
+    assert_eq!(shown.said().len(), 3, "{:?}", shown.said());
+    shown.line("Begin a");
+
+    // A look at git doesn't take them away again.
+    shown.vcs.borrow_mut().request_refresh_all();
+    shown.until("git was asked again", |shown| !shown.vcs.borrow().graph().loading);
+    assert_eq!(head(&shown).as_deref(), Some("History 1 of 361 commits"));
+    shown.vcs.borrow_mut().set_filter("Nothing is called so".to_owned());
+    shown.frame();
+    assert_eq!(shown.said(), ["Changes none", "History none of 361 commits"]);
+    shown.vcs.borrow_mut().set_filter(String::new());
+    shown.frame();
+    assert_eq!(head(&shown).as_deref(), Some("History 361 commits"));
+    assert!(!shown.said().iter().any(|said| said.contains("Older")));
+    shown.end();
+}
+
+#[test]
+fn the_arrow_keys_go_on_into_the_older_commits() {
+    let mut shown = Shown::with("older-keys", &["a"], |repository| makes_steps(repository, 360));
+    let older = "Show Older Commits";
+    shown.until("the newest", |shown| shown.said().last().is_some_and(|said| said == older));
+    shown.view();
+    shown.ui.get_mut::<SourceControlView>(shown.id).unwrap().asks().keyboard(LINES);
+    shown.frame();
+    shown.key(Key::End);
+    assert_eq!(shown.view().chosen, Some(shown.line(older)));
+    shown.key(Key::Enter);
+    shown.until("all of them", |shown| shown.said().last().is_some_and(|said| said.starts_with("Begin a")));
+    assert_eq!(shown.view().chosen, Some(shown.line("Step 11")));
+    shown.key(Key::Down);
+    assert_eq!(shown.view().chosen, Some(shown.line("Step 10")));
+    shown.end();
+}
+
+#[test]
+fn a_hash_is_looked_up_in_all_of_the_history() {
+    let mut shown = Shown::with("by-hash", &["a"], |repository| makes_steps(repository, 360));
+    shown.until("the newest", |shown| shown.said().iter().any(|said| said == "History the newest 350 commits"));
+    let hash = shown.git(&["rev-parse", "main~360"]);
+    for wanted in [&hash[..9], &hash.to_uppercase()] {
+        shown.vcs.borrow_mut().set_filter(wanted.to_owned());
+        shown.until("the first commit", |shown| shown.said().iter().any(|said| said == "History 1 found"));
+        assert_eq!(shown.view().made.0.iter().filter(|made| made.line.name == "Begin a").count(), 1, "{:?}", shown.said());
+        shown.heard();
+        shown.press_line("Begin a");
+        assert_eq!(shown.heard(), [format!("vcs:show_commit:{hash}")]);
+        shown.vcs.borrow_mut().set_filter(String::new());
+        shown.frame();
+    }
+    shown.end();
 }

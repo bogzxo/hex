@@ -1,6 +1,6 @@
 # Finding your way around Hex
 
-Everything Hex can do has a name. **Ctrl+Shift+P** opens the list of all of it: type a part of the name and press Enter. The list also shows the key of a command, and `Preferences: Open Settings` (**Ctrl+,**) is where keys and everything else can be changed.
+Everything Hex can do has a name. **Ctrl+Shift+P** opens the list of all of it: type a part of the name and press Enter. The same list finds files, names in the code, settings and text. The list also shows the key of a command, and `Preferences: Open Settings` (**Ctrl+,**) is where keys and everything else can be changed.
 
 On a Mac, Cmd takes the place of Ctrl.
 
@@ -29,7 +29,8 @@ All of them show the same project, so a script you save in Code is in the game y
 
 | Key | Where to |
 |---|---|
-| Ctrl+P | A file, by a part of its name |
+| Ctrl+Shift+P | Anything: commands, names in the code, files, settings, and the text of all files |
+| Ctrl+P | The same with files first |
 | Ctrl+T | Anything with a name, files and symbols in one list |
 | Ctrl+G | A line |
 | Ctrl+Shift+. | A symbol in this file |
@@ -44,6 +45,8 @@ All of them show the same project, so a script you save in Code is in the game y
 | Ctrl+Shift+E | The tree of files |
 | F6 | The next part of the window, which are the text, the panel and the side bar |
 | Ctrl+1 | Back to the text |
+
+A sign in front narrows the list: `>` to commands, `@` to the names in this file, `#` to the names of the project, `:` to a line, and `?` says what the signs do. `= 6 * 7` is worked out, and Enter copies the answer. **Ctrl+Enter** opens a file beside the one in use, and **Ctrl+Up** and **Ctrl+Down** go from one group to the next.
 
 `File: Open Recent...` lists the folders and files you had open lately. **Ctrl+K F** closes the folder with its files, and files that aren't saved stay open.
 
@@ -124,7 +127,7 @@ A line has its buttons at the end while the pointer is on it or while it is chos
 
 A click on a file in Source Control compares it with what Git has. What is the same on both sides is level, and the words that changed stand out in their lines. Each side says above it what it is, such as the last commit or your file.
 
-The change that is looked at has its buttons, **Stage** and **Revert**, or **Unstage** in a file that is staged. A right click on a change offers the same. **Alt+F5** goes to the next change and **Shift+Alt+F5** back.
+The change that is looked at has its buttons, **Stage** and **Revert**, or **Unstage** in a file that is staged. A right click on a change offers the same. **Alt+F5** goes to the next change and **Shift+Alt+F5** back, and **Alt+F6** goes to the other side.
 
 At the right end of the tabs are the number of the change, the arrows, and **Side by Side** or **Unified**, which shows both versions as one text. In scenes, prefabs and layouts **Values** lists what changed by its name. The three dots hide or show the lines that are the same and leave out whitespace at the ends of lines. Hex remembers that for all comparisons. A click on a row with "lines are the same" opens it.
 
@@ -133,6 +136,8 @@ The right side of a file that isn't staged can be written in, and **Ctrl+S** sav
 `File: Compare Active File With...` compares two files that have nothing to do with Git.
 
 The change of an image is shown as two images. They stand beside each other, or the new one covers the old one up to a line that you can drag. **Difference** marks the pixels that aren't the same and says how many they are. Both are zoomed and moved together. When a program saves the image again, the comparison shows the new version. Two images that are selected in the file tree are compared the same way.
+
+Source Control lists the newest 350 commits. A search for a word in a title looks through those, and a line at the end of the list goes on with older ones. A hash finds its commit however old it is. A click on a commit shows what it changed in a tab that has its hash and its title, and the next commit takes the same tab until you pin it.
 
 **Copy Permalink to Line** in the Git menu copies the address that the selected lines have on GitHub or wherever else the project is, to show them to somebody. The address belongs to the commit you have, so it still shows the same lines when the file has changed.
 
@@ -171,7 +176,7 @@ When Hex wants to know something, such as whether it may run the code of a folde
 
 ## Try the rules of a game
 
-**Test Explorer** (Ctrl+E T) lists every function whose name begins with `test_`. One with `@scene(scenes.Level)` in front of it plays in that scene, without a window, and has the scene behind its name. **Ctrl+R A** runs all tests, **Ctrl+R T** the one with the caret in it. Behind a test that failed stands why, and a click on the place opens the line.
+**Test Explorer** (Ctrl+E T) lists every function whose name begins with `test_`. One with `@scene(scenes.Level)` in front of it plays in that scene, without a window, and has the scene behind its name. **Ctrl+R A** runs all tests, **Ctrl+R T** the one with the caret in it. Below a test that failed stands why, and a click on the place opens the line. With the keyboard, Right goes to that place and to the buttons beside it, and Escape goes back to the list.
 
 **Debug Failed Test** in the command palette runs a test without a scene again and stops where it went wrong.
 

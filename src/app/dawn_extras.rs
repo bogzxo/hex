@@ -46,7 +46,7 @@ use crate::bridge::AppAction;
 use crate::editor::TabId;
 use crate::settings::Settings;
 
-pub(super) use self::picker::DawnPick;
+pub(super) use self::picker::{CURRENT, DawnPick};
 
 /// The Rust Hex data folder's `sub` folder (never C# Hex's), `None` without a data folder.
 pub(super) fn data_folder(sub: &str) -> Option<PathBuf> {
@@ -315,24 +315,28 @@ impl HexApp {
         self.set_status(if all { "Whitespace shown" } else { "Whitespace shown in what is selected" }, false);
     }
 
-    /// `Ctrl+K M`: the language of the active document, picked from the editor's list.
-    fn dawn_language_mode(&mut self) {
-        let (languages, current) =
-            self.with_editor(|ed| (ed.available_languages(), ed.active_language_id()));
-        let mut rows: Vec<(horizon_ui::commands::Choice, DawnPick)> = Vec::new();
+    /// `Ctrl+K M`: the language of the active document, picked from all there are.
+    pub(super) fn dawn_language_mode(&mut self) {
+        let (mut languages, current, label) =
+            self.with_editor(|ed| (ed.available_languages(), ed.active_language_id(), ed.active_language_label()));
+        self.mount_active_editor();
+        if self.editor.is_empty() {
+            return;
+        }
+        languages.sort_by_key(|language| language.name.to_lowercase());
         let mut auto = horizon_ui::commands::Choice::new("auto", "Auto Detect");
         auto.icon = "wand".to_owned();
-        rows.push((auto, DawnPick::Language(None)));
-        for language in languages {
-            let mut choice =
-                horizon_ui::commands::Choice::new(language.id.clone(), language.name.clone());
-            choice.detail = language.id.clone();
+        auto.detail = format!("now {label}");
+        let row = |language: horizon_syntax::CodeLanguage| {
+            let mut choice = horizon_ui::commands::Choice::new(language.id.clone(), language.name);
+            choice.quiet = language.id.clone();
             if language.id == current {
-                choice.quiet = "current".to_owned();
+                choice.detail = CURRENT.to_owned();
             }
-            rows.push((choice, DawnPick::Language(Some(language.id))));
-        }
-        self.dawn_pick("Select Language Mode", rows);
+            (choice, DawnPick::Language(Some(language.id)))
+        };
+        let rows = std::iter::once((auto, DawnPick::Language(None))).chain(languages.into_iter().map(row)).collect();
+        self.dawn_pick("Select a language for this file", rows);
     }
 
     /// Switch Editor View: the preview of Markdown, the cells of a table or the layout designer of the file, back and forth.

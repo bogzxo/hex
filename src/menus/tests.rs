@@ -141,7 +141,7 @@ fn shown() -> Vec<AppAction> {
         shown.extend(of_editor(&state, &no_keys).into_parts().1);
     }
     shown.extend(of_terminal(Some(TerminalMenu { has_selection: true, is_split: true }), &no_keys).into_parts().1);
-    let look = crate::editor::DiffLook::default();
+    let look = horizon_ui::compare::CompareLook::default();
     let has_file = true;
     let actions = vec![crate::editor::ChangeAction::Stage, crate::editor::ChangeAction::Unstage, crate::editor::ChangeAction::Revert];
     let of_diff = ComparisonMenu { actions, on_change: true, has_selection: true, can_type: true, look, has_file };

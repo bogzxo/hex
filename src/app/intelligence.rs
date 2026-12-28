@@ -87,7 +87,7 @@ use horizon_tooling::{
 
 use super::commands::shortcut_for_command_id;
 use super::hover_card::CardFix;
-use super::rename::RenamePrompt;
+use super::rename::{DISMISS, RenamePrompt};
 use super::tools::data_tip::TipState;
 use super::tools::sessions::character_of;
 use super::tools::{CodeActionsSession, CompletionSession, HoverSession, RequestMark};
@@ -1027,7 +1027,7 @@ impl super::HexApp {
             return;
         }
 
-        self.shell_close_command_palette();
+        self.nav_close_picker();
         let name_at = self
             .with_mounted_editor(|code| {
                 let caret = code.caret_position();
@@ -1045,21 +1045,21 @@ impl super::HexApp {
                 let left = window.x + window.width * 0.3;
                 Rect::new(left, window.y + window.height * 0.2, 1.0, 1.0)
             });
-        let mut prompt = self.rename_open(original, name_at);
+        let prompt = self.rename_open(original, name_at);
         let mark = &session.mark;
         let (line, character) = (mark.lsp.line, mark.lsp.character);
         let asked = self
             .tools
             .request_references(&mark.path, line, character, true);
         if asked.is_none() {
-            self.rename_take_places(&mut prompt, &[], encoding, &snap.path);
+            self.rename_take_places(&prompt, &[], encoding, &snap.path);
         }
         self.intelligence_state.rename_places = asked;
         self.intelligence_state.prompt = Some(prompt);
     }
 
     fn intelligence_take_places(&mut self, done: &LspCompleted) {
-        let Some(mut prompt) = self.intelligence_state.prompt.take() else {
+        let Some(prompt) = self.intelligence_state.prompt.take() else {
             return;
         };
         let places = match &done.answer {
@@ -1068,19 +1068,19 @@ impl super::HexApp {
         };
         if let Some(from) = self.editor.active_path().map(Path::to_path_buf) {
             let encoding = self.tools.lsp.position_encoding_of(&from);
-            self.rename_take_places(&mut prompt, places, encoding, &from);
+            self.rename_take_places(&prompt, places, encoding, &from);
         }
         self.intelligence_state.prompt = Some(prompt);
     }
 
-    /// Keeps the card at the name and the keyboard in its text box.
+    /// Keeps the card at the name, with the keyboard.
     fn intelligence_place_prompt(&mut self) {
         let Some(prompt) = self.intelligence_state.prompt.take() else {
             return;
         };
         self.rename_place(&prompt);
-        if self.ui.focused() != Some(prompt.input) {
-            self.ui.set_keyboard_focus(Some(prompt.input));
+        if self.ui.focused() != Some(prompt.card) {
+            self.ui.set_keyboard_focus(Some(prompt.card));
         }
         self.intelligence_state.prompt = Some(prompt);
     }
@@ -1091,7 +1091,6 @@ impl super::HexApp {
         self.intelligence_state.rename_places = None;
         self.ui.remove(prompt.card);
         self.intelligence_state.closed.push(prompt.card);
-        self.intelligence_state.closed.push(prompt.input);
         if restore_focus {
             self.intelligence_restore_focus(prompt.previous_focus);
         }
@@ -1228,7 +1227,7 @@ impl super::HexApp {
             }
         }
         self.intelligence_state.offered = Some(session);
-        self.shell_close_command_palette();
+        self.nav_close_picker();
         self.shell_open_menu_at_caret(menu);
     }
 
@@ -1800,32 +1799,12 @@ impl super::HexApp {
         if self.intelligence_state.closed.contains(&widget) {
             return true;
         }
-        let Some((card, input)) = self
-            .intelligence_state
-            .prompt
-            .as_ref()
-            .map(|p| (p.card, p.input))
-        else {
-            return false;
-        };
-        if widget != card && widget != input {
+        if self.intelligence_state.prompt.as_ref().is_none_or(|prompt| prompt.card != widget) {
             return false;
         }
         match action {
-            Action::Submitted(text) if widget == input => self.intelligence_submit_rename(text),
-            Action::Changed if widget == input => {
-                if let Some(prompt) = self.intelligence_state.prompt.take() {
-                    self.rename_show_name(&prompt);
-                    self.intelligence_state.prompt = Some(prompt);
-                }
-            }
-            Action::Custom(name) if name == "dismiss" => self.intelligence_cancel_rename(),
-            Action::Custom(name) if name == "up" || name == "down" => {
-                if let Some(prompt) = self.intelligence_state.prompt.take() {
-                    self.rename_scroll(&prompt, name == "down");
-                    self.intelligence_state.prompt = Some(prompt);
-                }
-            }
+            Action::Submitted(text) => self.intelligence_submit_rename(text),
+            Action::Custom(name) if name == DISMISS => self.intelligence_cancel_rename(),
             _ => {}
         }
         true
