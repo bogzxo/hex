@@ -1,11 +1,13 @@
-//! The ways to look at one file: Markdown as its text or as the page it becomes, a file of values as its text or as a table.
+//! The ways to look at one file: Markdown as its text or as the page it becomes, a file of values as its text or as a table, a layout
+//! as its code or as a design.
 //!
 //! They are one choice at the right end of the tabs, in the same place for every kind of file. What each view is belongs to
-//! `previews.rs` and `table_tab.rs`.
+//! `previews.rs`, `table_tab.rs` and `designer.rs`.
 
 use horizon_ui::choices::{SegmentedControl, SegmentedItem};
 
 use super::HexApp;
+use super::designer::Mode;
 use crate::preview::PreviewMode;
 
 /// The kinds of files that have more than their text to show.
@@ -13,6 +15,7 @@ use crate::preview::PreviewMode;
 pub(super) enum FileViews {
     Markdown,
     Table,
+    Layout,
 }
 
 /// The name of a view, the icon that stands for it in a narrow row, and its tooltip.
@@ -22,6 +25,11 @@ const MARKDOWN: &[(View, PreviewMode)] = &[
     (("Text", "code", "Edit the text ({keys})"), PreviewMode::Source),
     (("Both", "split_horizontal", "The text and its preview beside each other, scrolling together"), PreviewMode::SideBySide),
     (("Preview", "preview", "Read it as a page ({keys})"), PreviewMode::Preview),
+];
+const LAYOUT: &[(View, Mode)] = &[
+    (("Code", "code", "Edit the code (F7)"), Mode::Code),
+    (("Both", "split_horizontal", "The code and the design beside each other (F7)"), Mode::Both),
+    (("Design", "layout", "Edit it on the canvas (F7)"), Mode::Design),
 ];
 const TABLE: &[View] = &[
     ("Text", "code", "Edit the text of the file ({keys})"),
@@ -33,6 +41,7 @@ impl FileViews {
         match self {
             Self::Markdown => MARKDOWN.iter().map(|&(view, _)| view).collect(),
             Self::Table => TABLE.to_vec(),
+            Self::Layout => LAYOUT.iter().map(|&(view, _)| view).collect(),
         }
     }
 
@@ -69,6 +78,10 @@ impl HexApp {
         if self.table_is_possible() {
             return Some((FileViews::Table, usize::from(self.table_covers_editor())));
         }
+        if let Some(mode) = self.designer_mode() {
+            let at = LAYOUT.iter().position(|&(_, view)| view == mode)?;
+            return Some((FileViews::Layout, at));
+        }
         let mode = self.previews_mode()?;
         let at = MARKDOWN.iter().position(|&(_, view)| view == mode)?;
         Some((FileViews::Markdown, at))
@@ -82,6 +95,11 @@ impl HexApp {
                 if let Some(&(_, mode)) = MARKDOWN.get(chosen) {
                     // Whoever goes through the views with the arrow keys isn't done yet.
                     self.previews_show(mode, !self.ui.focus_visible());
+                }
+            }
+            Some((FileViews::Layout, shown)) if shown != chosen => {
+                if let Some(&(_, mode)) = LAYOUT.get(chosen) {
+                    self.designer_show(mode);
                 }
             }
             _ => {}
@@ -102,7 +120,7 @@ mod tests {
 
     #[test]
     fn every_view_has_an_icon_for_a_narrow_row_and_says_what_it_does() {
-        for (name, icon, tip) in [FileViews::Markdown, FileViews::Table].into_iter().flat_map(FileViews::views) {
+        for (name, icon, tip) in [FileViews::Markdown, FileViews::Table, FileViews::Layout].into_iter().flat_map(FileViews::views) {
             assert!(Icon::named(icon).is_some() && tip.len() > name.len(), "{name}");
         }
         let mut control = SegmentedControl::new(Vec::new());
@@ -142,5 +160,22 @@ mod tests {
         app(&mut window).dispatch(AppAction::RunCommand("dawn.switch_view".to_owned()));
         window.comes_to_rest();
         assert_eq!(app(&mut window).file_views(), Some((FileViews::Table, 0)));
+    }
+
+    #[test]
+    fn one_key_goes_through_the_views_of_a_layout() {
+        let (mut window, folder) = with_a_file("layout-views");
+        open(&mut window, &folder.join("project/hud.layout.hor"), "layout\nstack hud {\n    label coins { text: \"COINS\" },\n}\n");
+        assert_eq!(app(&mut window).file_views(), Some((FileViews::Layout, 0)), "it opens as its code");
+        for shown in [1, 2, 0] {
+            app(&mut window).dispatch(AppAction::RunCommand("dawn.switch_view".to_owned()));
+            window.comes_to_rest();
+            assert_eq!(app(&mut window).file_views(), Some((FileViews::Layout, shown)));
+            assert_eq!(app(&mut window).designer_active(), shown > 0);
+            assert_eq!(app(&mut window).designer_covers_editor(), shown == 2);
+        }
+        app(&mut window).file_views_choose(2);
+        window.comes_to_rest();
+        assert!(app(&mut window).designer_covers_editor());
     }
 }

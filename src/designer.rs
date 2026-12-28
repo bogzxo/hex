@@ -1,29 +1,27 @@
-//! The Hex 2D UI layout designer: a layout (`*.layout.hor`) opened as a design surface, a hierarchy and an inspector,
-//! backed by the editor's own text.
+//! The designer of layouts: a layout (`*.layout.hor`) as a canvas with its Hierarchy and its Inspector, whose only store is the text of
+//! the editor.
 //!
-//! - [`shape`] is what is in a layout and [`service`] where it comes from: the tree of the HIDL language server. A
-//!   change of the layout goes to the server too, which makes it an edit of the text somebody wrote, so comments,
-//!   formatting and everything the designer doesn't know about stay as they were.
-//! - [`session`] is one open layout: its code, selection and undo history. It reads and writes the editor's
-//!   [`TextDocument`](horizon_text::TextDocument).
-//! - [`preview`] is what the layout looks like: from its text as data (the default, for untrusted layouts), or built by
-//!   the Horizon engine for a layout the host trusts. Input is never forwarded to a preview.
-//! - [`view`] is the self-painted [`DesignerView`](view::DesignerView) widget that ties them together, and
-//!   [`DesignerAction`](view::DesignerAction) is what it asks of the host.
-//! - [`wire`], [`inspector`], [`resize`] and [`thumb`] are the typed wire model of `hidl/layoutTree`, `nodeAt`,
-//!   `preview`, `swatches`, `assetThumbnail` and `designerEdit`, the property editors and colour picker, the 8-handle
-//!   resize geometry with its snapping, and the asset thumbnails.
+//! - [`shape`] is what is in a layout and [`service`] where it comes from: the tree of the HIDL language server. A change of the layout
+//!   goes to the server too, which makes it an edit of the text that somebody wrote, so comments, formatting and everything the designer
+//!   doesn't know about stay as they were.
+//! - [`session`] is one open layout: its code, what is chosen, and its history. It reads and writes the
+//!   [`TextDocument`](horizon_text::TextDocument) of the editor.
+//! - [`preview`] is what the layout looks like: from its text alone, or built by the engine for a layout that the host trusts. It never
+//!   gets input.
+//! - [`view`] is the [`Designer`](view::Designer), which says what there is to see and hears what somebody does. The controls are those of
+//!   Horizon UI. [`DesignerAction`](view::DesignerAction) is what it asks of the host.
+//! - [`wire`] has the types of what the server says, [`inspector`] decides how a property is edited, [`arrange`] and [`placing`] have the
+//!   arithmetic of lining up and of a `pos`, and [`thumb`] the small images of files.
 //!
-//! The app's side of it (mounting over the editor, keeping the editor's document and the designer in step, trust,
-//! commands) is `app/designer.rs`.
+//! The side of the app (its place over the editor, keeping the document and the designer in step, trust, commands) is
+//! `app/designer.rs`.
 
 pub mod arrange;
 pub mod catalog;
 pub mod extras;
 pub mod inspector;
+pub mod placing;
 pub mod preview;
-pub mod resize;
-pub mod seam;
 pub mod service;
 pub mod session;
 pub mod shape;
@@ -33,9 +31,8 @@ pub mod view;
 pub mod wire;
 
 pub use preview::{LivePreview, StaticPreview};
-pub use seam::tree_from_hidl_nodes;
 pub use service::{Change, ServiceKind, ServiceModel, ServiceRequest};
 pub use session::{DesignerSession, Notice, SyncOutcome, Trust, write_into};
 pub use shape::{LayoutPart, LayoutShape};
-pub use view::{DesignerAction, DesignerView};
+pub use view::{Designer, DesignerAction, DesignerView};
 pub use wire::{LayoutTree, WireError};

@@ -12,7 +12,7 @@ pub enum Literal {
     Bool(bool),
     Number(f64),
     Text(String),
-    /// `(a, b, ...)` of plain numbers, a size such as `80x12` or a colour such as `0xff8800`.
+    /// `(a, b, ...)` of plain numbers, a size such as `80x12` or a color such as `0xff8800`.
     Vector(Vec<f64>),
     List(Vec<Literal>),
     Object(Vec<(String, Literal)>),
@@ -78,7 +78,7 @@ impl Literal {
         }
     }
 
-    /// A colour, `0xff8800` or `0xff8800cc`.
+    /// A color, `0xff8800` or `0xff8800cc`.
     pub fn as_color(&self) -> Option<[f32; 4]> {
         match self {
             Self::Vector(v) if v.len() == 3 => Some([v[0] as f32, v[1] as f32, v[2] as f32, 1.0]),
@@ -115,7 +115,7 @@ pub fn parse_literal(text: &str) -> Literal {
     }
 }
 
-/// `1600x900`, `(8, 4)`, `50px` and `0xff8800`, as the numbers and colours they are.
+/// `1600x900`, `(8, 4)`, `50px` and `0xff8800`, as the numbers and colors they are.
 fn parse_hidl_forms(text: &str) -> Option<Literal> {
     let text = text.trim();
     if text.is_empty() || text.len() > 96 {
@@ -328,7 +328,7 @@ pub fn from_field(field: Field, typed: &str) -> Result<String, String> {
             } else if numbers.len() == 1 && count > 1 {
                 Ok(write_vector(&vec![numbers[0]; count]))
             } else {
-                Err(format!("this takes {count} numbers, there are {}", numbers.len()))
+                Err(format!("expected {count} numbers, found {}", numbers.len()))
             }
         }
         Field::Text => Ok(write_text(typed)),
@@ -342,23 +342,23 @@ pub fn from_field(field: Field, typed: &str) -> Result<String, String> {
         },
         Field::Word => {
             if typed.is_empty() {
-                Err("a word is needed".to_owned())
+                Err("expected a word".to_owned())
             } else if super::shape::is_valid_name(typed) {
                 Ok(typed.to_owned())
             } else {
-                Err(format!("'{typed}' isn't one word"))
+                Err(format!("'{typed}' isn't a single word"))
             }
         }
         Field::Name => {
             if super::shape::is_valid_name(typed) {
                 Ok(typed.to_owned())
             } else {
-                Err(format!("'{typed}' can't be the name of a component"))
+                Err(format!("'{typed}' isn't a valid component name"))
             }
         }
         Field::Code => {
             if typed.is_empty() {
-                Err("write the value, or clear the property".to_owned())
+                Err("enter a value or clear the property".to_owned())
             } else {
                 Ok(typed.to_owned())
             }

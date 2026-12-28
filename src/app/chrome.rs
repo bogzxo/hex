@@ -1114,7 +1114,7 @@ impl HexApp {
         }
         if let Some(view) = self.options.view.clone() {
             if view.trim().eq_ignore_ascii_case("design") {
-                self.designer_open_for_active();
+                self.designer_show(super::designer::Mode::Design);
             }
         }
         if let Some(face) = self.options.face.clone() {

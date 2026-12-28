@@ -97,8 +97,7 @@ pub use hidl::{
     hidl_spec, resolve_hidl_binary,
 };
 pub use hidl_ext::{
-    DocumentParams, ExtensionEvent, ExtensionRefusal, ExtensionRoute, HidlLayoutNode,
-    KnowledgeAck, LayoutTreeRequest, LayoutTreeResult, UpdateKnowledgeRequest,
+    ExtensionEvent, ExtensionRefusal, ExtensionRoute, KnowledgeAck, UpdateKnowledgeRequest,
 };
 pub use hidl_values::{HidlValues, ValueRow, ValuesSource};
 pub use launch::{
@@ -445,34 +444,6 @@ impl Tools {
         self.lsp.cancel_extension(id)
     }
 
-    /// `hidl/layoutTree` for the designer: the component tree of a document open in the HIDL server.
-    pub fn hidl_layout_tree(&mut self, path: &Path) -> Result<RequestId, ExtensionRefusal> {
-        self.hidl_document_request::<LayoutTreeRequest>(path)
-    }
-
-    fn hidl_document_request<R: CustomRequest<Params = DocumentParams>>(
-        &mut self,
-        path: &Path,
-    ) -> Result<RequestId, ExtensionRefusal> {
-        if self.lsp.server_name_of_document(path).as_deref() != Some(HIDL_SERVER_NAME) {
-            return Err(ExtensionRefusal::Failed(CustomError::Stopped(format!(
-                "{} is not open in the HIDL language server",
-                path.display()
-            ))));
-        }
-        self.request::<R>(
-            &ExtensionRoute::Document(path.to_path_buf()),
-            &DocumentParams::for_path(path),
-        )
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| {
-            Err(ExtensionRefusal::Failed(CustomError::Stopped(
-                "no request was made".into(),
-            )))
-        })
-    }
-
     /// `hidl/updateKnowledge`: hands every running HIDL server the knowledge payload
     /// (`packageRoots`, `hostBindings`, `contracts`, `locales`, `assets`, `themeColors`,
     /// `goldenTests`, `gitRefs`, `runtimeEvidence`). `Some` also becomes what servers started
@@ -523,20 +494,6 @@ impl Tools {
             outcome,
         } = done;
         match method.as_str() {
-            LayoutTreeRequest::METHOD => {
-                let raw = outcome.as_ref().ok().cloned();
-                ExtensionEvent::LayoutTree {
-                    id,
-                    path: path.unwrap_or_default(),
-                    server_key,
-                    version,
-                    stale,
-                    result: outcome
-                        .and_then(decode_result::<LayoutTreeRequest>)
-                        .map(|tree| tree.nodes),
-                    raw,
-                }
-            }
             UpdateKnowledgeRequest::METHOD => ExtensionEvent::KnowledgeUpdated {
                 id,
                 server_key,
@@ -1155,8 +1112,7 @@ impl Tools {
                     let event = self.extension_event(done);
                     let failed = matches!(
                         &event,
-                        ExtensionEvent::LayoutTree { result: Err(_), .. }
-                            | ExtensionEvent::KnowledgeUpdated { result: Err(_), .. }
+                        ExtensionEvent::KnowledgeUpdated { result: Err(_), .. }
                             | ExtensionEvent::Custom { value: Err(_), .. }
                     );
                     self.output.append_line(

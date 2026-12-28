@@ -3853,7 +3853,7 @@ impl HexApp {
             && !dusk_only
             && self.module_enabled(crate::modules::ModuleId::Designer)
         {
-            timed("the designer", "follow", || self.designer_tick(dt));
+            timed("the designer", "follow", || self.designer_tick());
         }
         // A file opened in this frame is painted in it, in the code font.
         timed("the font of the code", "give out", || self.preferences_sync_center_face());

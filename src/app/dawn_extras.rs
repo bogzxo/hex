@@ -351,10 +351,11 @@ impl HexApp {
         self.dawn_pick("Select a language for this file", rows);
     }
 
-    /// Switch Editor View: the preview of Markdown, the cells of a table or the layout designer of the file, back and forth.
+    /// Switch Editor View: the preview of Markdown or the cells of a table back and forth, and a layout as code, as both, and as a design.
     fn dawn_switch_view(&mut self) {
-        let ran = if self.designer_active() {
-            self.designer_run_command("designer.toggle")
+        let ran = if let Some(mode) = self.designer_mode() {
+            self.designer_show(mode.next());
+            true
         } else if self.table_is_possible() {
             self.table_run_command("table.toggle")
         } else {

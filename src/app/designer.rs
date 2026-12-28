@@ -1,35 +1,14 @@
-//! Hex IDE application integration for the 2D layout designer: a `.hor` layout shown as a design surface, a
-//! hierarchy and an inspector beside (or instead of) its text.
+//! The designer of layouts in the app: a `.hor` layout as its code, as a design, or as both beside each other, which is one choice at
+//! the right end of the tabs. The designer itself is `crate::designer`.
 //!
-//! Translates the C# Hex layout designer's host side (`HexDesigner` opening a document, `IHexDesignerService`). The
-//! designer itself is `crate::designer`; this is only the editor-facing part.
+//! The editor has the document. The designer reads its text and writes what it changes back into it as one small change, so undo, the
+//! mark of an unsaved file and the language server see an ordinary edit. Nothing here reads or writes the file.
 //!
-//! The mounted editor stays authoritative, as for `previews.rs`: the designer reads the text of the document held by
-//! the mounted editor slot, and writes its edits back into that document as one minimal change in one undo group, so
-//! the editor's own undo, dirty mark and language-server sync see an ordinary edit. Nothing here owns or copies an
-//! editor widget, and nothing is read from or written to disk.
+//! A layout of a folder that nobody trusts is drawn from its text and runs nothing. In a trusted one the engine builds it.
 //!
-//! Trust. A layout is shown as data (its text read, nothing run) until the person asks for its code to run in the
-//! preview, which needs a trusted workspace and a confirmation each time a tab asks. Input is never forwarded to a
-//! preview.
-//!
-//! The HIDL server is optional. When the layout is open in it (WP-3.9), the designer asks it for what it can do, the
-//! layout tree, a preview, the colour swatches and asset thumbnails, which component the caret is in, and has it make
-//! its edits (`hidl/designerEdit`, with the document's version). Every question is a request the designer view
-//! queues and this file sends, with the Tools route `ExtensionRoute::Document`, and every answer is handed back to the
-//! view. The answers are the designer's own events of `tools_state.intelligence.extension_events`: it takes out the
-//! ones whose request id it sent and leaves the rest. With no server, or one that refuses, the designer edits the text
-//! itself, as it always did.
-//!
-//! Host wiring (owned by `src/app.rs`):
-//! - Declare `mod designer;` and add `designer_state: designer::DesignerState` initialised with
-//!   `designer::DesignerState::default()` on `HexApp`. `src/lib.rs` needs `pub mod designer;` (the crate's module).
-//! - `update`: after `self.previews_tick(dt)` call `self.designer_tick(dt);`.
-//! - `documents_layout` / `sync_editor_visibility`: treat `self.designer_covers_editor()` like
-//!   `self.previews_covers_editor()` (the slot is hidden while the designer alone fills the center).
-//! - `focus_editor_slot`: `.or(self.designer_focus_target())` next to `previews_focus_target`.
-//! - `RunCommand`: try `self.designer_run_command(&cmd)`; add `HexApp::designer_commands()` to the catalog.
-//! - `open_file_at` and tab close need nothing: panes of tabs that are gone are swept by the tick.
+//! The designer asks the HIDL server for the parts of the layout, the values of its preview, colors and images, and has it make the
+//! changes. It queues its questions, and this file sends them and hands back the answers, which are taken out of
+//! `tools_state.intelligence.extension_events` by the ids of their requests.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -40,38 +19,44 @@ use horizon_tooling::CustomError;
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
 use horizon::ui::editor::CodeEditor;
-use super::ask::Question;
 use horizon::ui::{Ui, WidgetId};
 
+use super::ask::Question;
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::designer::arrange::{Align, Spread};
 use crate::designer::extras::ViewState;
-use crate::designer::{
-    DesignerAction, DesignerView, ServiceRequest, Trust, WireError, tree_from_hidl_nodes,
-    write_into,
-};
+use crate::designer::view::{Command, Designer, Pick, is_in_project};
+use crate::designer::{DesignerAction, DesignerView, ServiceRequest, Trust, WireError, write_into};
 use crate::dock::DockWorkbenchHost;
 use crate::editor::TabId;
 use crate::tools::lsp::RequestId;
 use crate::tools::{ExtensionEvent, ExtensionRoute, HIDL_SERVER_NAME};
 
-/// Seconds the layout rests, after a change, before the HIDL server is asked about it.
-const IDLE_BEFORE_TREE: f32 = 0.8;
 /// How much of the center the code keeps when it is shown beside the designer.
 const CODE_SHARE: f32 = 0.45;
 
 /// What a tab with a layout shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mode {
-    /// The code only; the designer is kept for when it comes back.
-    Source,
-    Designer,
-    SideBySide,
+pub(super) enum Mode {
+    /// The designer is kept for when it comes back.
+    Code,
+    /// The code at the left and the design at the right.
+    Both,
+    Design,
 }
 
 impl Mode {
     fn shows_designer(self) -> bool {
-        !matches!(self, Self::Source)
+        !matches!(self, Self::Code)
+    }
+
+    /// The one that the key for the next view goes to.
+    pub(super) const fn next(self) -> Self {
+        match self {
+            Self::Code => Self::Both,
+            Self::Both => Self::Design,
+            Self::Design => Self::Code,
+        }
     }
 }
 
@@ -86,24 +71,19 @@ struct Pane {
     /// The drag in the designer that wrote it. What the same drag writes next is the same step of undo.
     fed_by: Option<u64>,
     applied: Option<Rect>,
-    last_revision: u64,
-    idle: f32,
-    asked: bool,
+    /// Somebody said that this one layout may run, which is in no folder that is open.
+    is_allowed: bool,
     /// Where the editor's caret was when the designer was last told.
     last_caret: Option<TextPosition>,
     /// The version of the document a save was last looked for at.
     save_probe: Option<u64>,
     /// Whether the folders pictures are looked for in were given to the designer.
     roots_given: bool,
-    /// Whether the embedded `hidl lsp` server was already requested for this tab.
+    /// Whether the server was started for this tab already.
     lsp_start_tried: bool,
-    /// Tracks transitions from unavailable -> available so we immediately ask `hidl/layoutTree`.
-    lsp_was_available: bool,
 }
 
-/// Per-instance host state for the designer inside `HexApp`.
-///
-/// Cheap and side-effect-free: builds no widgets and reads nothing until a layout is first opened in the designer.
+/// The designers of the layouts that are open. There are none before the first is shown.
 #[derive(Default)]
 pub(super) struct DesignerState {
     panes: HashMap<TabId, Pane>,
@@ -126,14 +106,45 @@ enum View {
 
 /// What a frame of the designer wants the app to do, once the center `Ui` is let go of.
 enum Outcome {
-    Status(String, bool),
     Show { line: usize, column: usize },
     RequestTrust(TabId),
-    AskTree(PathBuf),
     Clipboard(String),
     DebugLayout,
     RunLivePreview,
 }
+
+/// The commands of the designer that do what a menu of its own does too.
+const COMMANDS: &[(&str, &str, Pick)] = &[
+    ("designer.zoom_in", "Layout Designer: Zoom In", Pick::Do(Command::ZoomIn)),
+    ("designer.zoom_out", "Layout Designer: Zoom Out", Pick::Do(Command::ZoomOut)),
+    ("designer.zoom_fit", "Layout Designer: Fit to Window", Pick::Do(Command::Fit)),
+    ("designer.show_source", "Layout Designer: Show Selection in Code", Pick::Do(Command::ShowSource)),
+    ("designer.run_code", "Layout Designer: Live Preview", Pick::Do(Command::Trust)),
+    ("designer.data_only", "Layout Designer: Static Preview", Pick::Do(Command::TextOnly)),
+    ("designer.toggle_grid", "Layout Designer: Toggle Snap to Grid", Pick::Do(Command::Grid)),
+    ("designer.toggle_guides", "Layout Designer: Toggle Smart Guides", Pick::Do(Command::Snap)),
+    ("designer.screen_check", "Layout Designer: Check All Screen Sizes", Pick::Do(Command::ScreenCheck)),
+    ("designer.check_contrast", "Layout Designer: Check Text Contrast", Pick::Do(Command::Contrast)),
+    ("designer.check_bindings", "Layout Designer: Check Bindings", Pick::Do(Command::Bindings)),
+    ("designer.rename_locale_key", "Layout Designer: Rename Language Key", Pick::Do(Command::RenameKey)),
+    ("designer.cycle_backdrop", "Layout Designer: Change Canvas Background", Pick::Do(Command::NextGround)),
+    ("designer.select_all", "Layout Designer: Select All", Pick::Do(Command::SelectAll)),
+    ("designer.deselect_all", "Layout Designer: Deselect All", Pick::Do(Command::SelectNone)),
+    ("designer.group", "Layout Designer: Group in Stack", Pick::Do(Command::GroupStack)),
+    ("designer.group_panel", "Layout Designer: Group in Panel", Pick::Do(Command::GroupPanel)),
+    ("designer.toggle_lock", "Layout Designer: Toggle Lock", Pick::Do(Command::Lock)),
+    ("designer.toggle_hide", "Layout Designer: Toggle Visibility", Pick::Do(Command::Hide)),
+    ("designer.unlock_all", "Layout Designer: Unlock All", Pick::Do(Command::UnlockAll)),
+    ("designer.show_all_hidden", "Layout Designer: Show All", Pick::Do(Command::ShowAll)),
+    ("designer.align_left", "Layout Designer: Align Left", Pick::Align(Align::Left)),
+    ("designer.align_right", "Layout Designer: Align Right", Pick::Align(Align::Right)),
+    ("designer.align_top", "Layout Designer: Align Top", Pick::Align(Align::Top)),
+    ("designer.align_bottom", "Layout Designer: Align Bottom", Pick::Align(Align::Bottom)),
+    ("designer.align_center_across", "Layout Designer: Align Horizontal Centers", Pick::Align(Align::CenterAcross)),
+    ("designer.align_center_down", "Layout Designer: Align Vertical Centers", Pick::Align(Align::CenterDown)),
+    ("designer.distribute_across", "Layout Designer: Distribute Horizontally", Pick::Spread(Spread::Across)),
+    ("designer.distribute_down", "Layout Designer: Distribute Vertically", Pick::Spread(Spread::Down)),
+];
 
 struct Parts<'a> {
     ui: &'a mut Ui,
@@ -199,14 +210,6 @@ fn is_layout_path(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("hor"))
 }
 
-/// True when `path` belongs to a HIDL project rooted at a `project.hor` ancestor.
-/// Standalone layout files outside a project root skip auto-starting `hidl lsp` so they don't
-/// flood the status bar with bogus project-wide diagnostics.
-fn has_project_hor_ancestor(path: &Path) -> bool {
-    path.ancestors()
-        .any(|dir| dir.join("project.hor").is_file())
-}
-
 /// A failure of one of the designer's requests, as the designer reads it.
 fn wire_error(error: &CustomError) -> WireError {
     match error {
@@ -249,14 +252,13 @@ impl Parts<'_> {
         view: &View,
         slot: Option<WidgetId>,
         split_editor: bool,
-        dt: f32,
         crumb_top: f32,
         clean: Option<bool>,
+        is_trusted: bool,
     ) -> Vec<Outcome> {
         let ui = &mut *self.ui;
         let st = &mut *self.state;
-        // Leaves the room of the breadcrumbs and the other rows above the text, so the Designer toolbar never
-        // clips under them.
+        // Below the breadcrumbs and the other lines above the text.
         let body = Rect::new(
             0.0,
             crumb_top,
@@ -276,20 +278,26 @@ impl Parts<'_> {
         }
 
         let mut code_rect: Option<Rect> = None;
-        if let (View::Designer { id, path }, true) = (view, usable)
+        if let (View::Designer { id, .. }, true) = (view, usable)
             && let Some(pane) = st.panes.get_mut(id)
         {
             let rect = match pane.mode {
-                Mode::SideBySide => {
+                Mode::Both => {
                     let (code, designer) = split(body);
                     code_rect = Some(code);
                     designer
                 }
-                Mode::Designer | Mode::Source => body,
+                Mode::Design | Mode::Code => body,
             };
             if pane.applied != Some(rect) {
                 ui.set_style(pane.widget, pane_style(rect));
                 pane.applied = Some(rect);
+            }
+            let trust = if is_trusted || pane.is_allowed { Trust::Trusted } else { Trust::Untrusted };
+            if ui.get::<DesignerView>(pane.widget).is_some_and(|designer| designer.trust() != trust)
+                && let Some(designer) = ui.get_mut::<DesignerView>(pane.widget)
+            {
+                designer.set_trust(trust);
             }
 
             if let Some(slot) = slot {
@@ -307,11 +315,11 @@ impl Parts<'_> {
 
                 // The caret of the editor reaches the designer, and the designer follows it while the code is beside it
                 let version_now = ui.get::<CodeEditor>(slot).map(|e| e.document().version());
-                let follows = pane.mode == Mode::SideBySide;
-                if let Some(designer) = ui.get_mut::<DesignerView>(pane.widget) {
-                    if designer.follow_caret() != follows {
-                        designer.set_follow_caret(follows);
-                    }
+                let follows = pane.mode == Mode::Both;
+                if ui.get::<DesignerView>(pane.widget).is_some_and(|designer| designer.follow_caret() != follows)
+                    && let Some(designer) = ui.get_mut::<DesignerView>(pane.widget)
+                {
+                    designer.set_follow_caret(follows);
                 }
                 if follows
                     && let Some(caret) = ui.get::<CodeEditor>(slot).map(|e| e.caret_position())
@@ -329,7 +337,7 @@ impl Parts<'_> {
                     && pane.save_probe != Some(version)
                     && ui
                         .get::<DesignerView>(pane.widget)
-                        .is_some_and(DesignerView::is_modified)
+                        .is_some_and(|designer| designer.is_modified())
                 {
                     pane.save_probe = Some(version);
                     if let Some(text) = ui.get::<CodeEditor>(slot).map(|e| e.document().text())
@@ -340,14 +348,14 @@ impl Parts<'_> {
                 }
 
                 // What was done in the designer reaches the editor, as one change
-                let taken = ui.get_mut::<DesignerView>(pane.widget).map(|designer| {
+                let has_some = ui.get::<DesignerView>(pane.widget).is_some_and(|designer| designer.has_actions());
+                let designer = if has_some { ui.get_mut::<DesignerView>(pane.widget) } else { None };
+                let taken = designer.map(|designer| {
                     let actions = designer.drain_actions();
-                    let text = actions
-                        .contains(&DesignerAction::TextChanged)
-                        .then(|| designer.session().text().to_owned());
-                    (actions, text, designer.session().revision(), designer.session().gesture())
+                    let is_new = actions.contains(&DesignerAction::TextChanged);
+                    (actions, is_new.then(|| designer.session().text().to_owned()), designer.session().gesture())
                 });
-                if let Some((actions, text, revision, gesture)) = taken {
+                if let Some((actions, text, gesture)) = taken {
                     if let Some(text) = text
                         && let Some(editor) = ui.get_mut::<CodeEditor>(slot)
                     {
@@ -384,25 +392,9 @@ impl Parts<'_> {
                                 out.push(Outcome::Show { line, column })
                             }
                             DesignerAction::RequestTrust => out.push(Outcome::RequestTrust(*id)),
-                            DesignerAction::Status(notice) => {
-                                out.push(Outcome::Status(notice.text, notice.is_error))
-                            }
                             DesignerAction::CopyText(text) => out.push(Outcome::Clipboard(text)),
                             DesignerAction::DebugLayout => out.push(Outcome::DebugLayout),
                             DesignerAction::RunLivePreview => out.push(Outcome::RunLivePreview),
-                        }
-                    }
-
-                    // The server is asked about a layout once it has rested
-                    if revision != pane.last_revision {
-                        pane.last_revision = revision;
-                        pane.idle = 0.0;
-                        pane.asked = false;
-                    } else {
-                        pane.idle += dt.max(0.0);
-                        if !pane.asked && pane.idle >= IDLE_BEFORE_TREE {
-                            pane.asked = true;
-                            out.push(Outcome::AskTree(path.clone()));
                         }
                     }
                 }
@@ -488,7 +480,7 @@ impl super::HexApp {
                 .designer_state
                 .panes
                 .get(&id)
-                .is_some_and(|pane| pane.mode == Mode::Designer),
+                .is_some_and(|pane| pane.mode == Mode::Design),
             View::None => false,
         }
     }
@@ -522,7 +514,7 @@ impl super::HexApp {
                         if let Some(state) = parts
                             .ui
                             .get::<DesignerView>(pane.widget)
-                            .map(DesignerView::view_state)
+                            .map(|designer| designer.view_state())
                         {
                             save_view_state(&pane.path, &state);
                             parts.state.view_states.insert(pane.path.clone(), state);
@@ -540,22 +532,22 @@ impl super::HexApp {
     }
 
     /// Runs `op` on the designer of the active tab, if it is shown.
-    pub(super) fn designer_with_view<R>(&mut self, op: impl FnOnce(&mut DesignerView) -> R) -> Option<R> {
+    pub(super) fn designer_with_view<R>(&mut self, op: impl FnOnce(&mut Designer) -> R) -> Option<R> {
         let View::Designer { id, .. } = self.designer_view() else {
             return None;
         };
         let parts = self.designer_parts()?;
         let widget = parts.state.panes.get(&id)?.widget;
-        parts.ui.get_mut::<DesignerView>(widget).map(op)
+        parts.ui.get_mut::<DesignerView>(widget).map(|view| op(view))
     }
 
     // ------------------------------------------------------------------
     // Per frame
     // ------------------------------------------------------------------
 
-    /// Per-frame: places the designer, keeps it and the editor's document in step, asks the HIDL server about a layout
-    /// that has rested, and takes in what the server answered. Call after `documents_tick` (the last editor mount).
-    pub(super) fn designer_tick(&mut self, dt: f32) {
+    /// Puts the designer where it belongs, keeps it and the document of the editor in step, and takes its questions to the HIDL server
+    /// and the answers back. It comes after `documents_tick`, which mounts the editor.
+    pub(super) fn designer_tick(&mut self) {
         if self.designer_state.panes.is_empty() {
             return;
         }
@@ -564,24 +556,23 @@ impl super::HexApp {
         let slot = self.editor_slot;
         let split_editor = self.editor.is_split();
         let crumb_top = self.outline_text_top();
+        let is_trusted = match &view {
+            View::Designer { path, .. } => self.designer_is_trusted(path),
+            View::None => false,
+        };
         let clean = match &view {
             View::Designer { id, .. } => self.editor.tab_by_id(*id).map(|(_, tab)| !self.documents_is_unsaved(tab)),
             View::None => None,
         };
         let outcomes = match self.designer_parts() {
-            Some(mut parts) => parts.apply(&view, slot, split_editor, dt, crumb_top, clean),
+            Some(mut parts) => parts.apply(&view, slot, split_editor, crumb_top, clean, is_trusted),
             None => Vec::new(),
         };
         for outcome in outcomes {
             match outcome {
-                Outcome::Status(text, is_error) => self.set_status(text, is_error),
                 Outcome::Show { line, column } => self.designer_show_source(&view, line, column),
                 Outcome::RequestTrust(id) => self.designer_request_trust(id),
                 Outcome::Clipboard(text) => self.designer_state.clipboard.push(text),
-                // The server is optional: not running, not trusted or not for this document is not worth a message
-                Outcome::AskTree(path) => {
-                    let _ = self.tools.hidl_layout_tree(&path);
-                }
                 Outcome::DebugLayout => {
                     self.queue.push(AppAction::SaveActive);
                     self.queue
@@ -602,7 +593,7 @@ impl super::HexApp {
     }
 
     // ------------------------------------------------------------------
-    // The HIDL server (WP-3.9)
+    // The HIDL server
     // ------------------------------------------------------------------
 
     /// The most requests of the designer's that are waited for at once. A server that never answers can't pile them up.
@@ -617,21 +608,13 @@ impl super::HexApp {
         };
         let available =
             self.tools.lsp.server_name_of_document(path).as_deref() == Some(HIDL_SERVER_NAME);
-        let (should_start_lsp, became_available) = match self.designer_state.panes.get_mut(id) {
-            Some(pane) => {
-                let start = !available && !pane.lsp_start_tried;
-                if start {
-                    pane.lsp_start_tried = true;
-                }
-                let transitioned = available && !pane.lsp_was_available;
-                pane.lsp_was_available = available;
-                (start, transitioned)
-            }
-            None => (false, false),
-        };
-        // Auto-start embedded `<current_exe> hidl lsp` only for `.hor` files inside a
-        // `project.hor` root; standalone layout files keep local parsing without bogus errors.
-        if should_start_lsp && has_project_hor_ancestor(path) {
+        let should_start_lsp = self.designer_state.panes.get_mut(id).is_some_and(|pane| {
+            let is_first = !available && !pane.lsp_start_tried;
+            pane.lsp_start_tried |= is_first;
+            is_first
+        });
+        // A layout that is in no project is only read, a server without a project would find errors in it that aren't there.
+        if should_start_lsp && is_in_project(path) {
             let root = self
                 .primary_root()
                 .or_else(|| path.parent().map(Path::to_path_buf))
@@ -649,11 +632,6 @@ impl super::HexApp {
                 .tools
                 .lsp
                 .start_for_document(&self.tools.catalog, path, &root, lines);
-        }
-        // Immediately sync & request `hidl/layoutTree` once `hidl lsp` comes online.
-        if became_available {
-            self.tools.lsp.flush_document(path);
-            let _ = self.tools.hidl_layout_tree(path);
         }
         let needs_roots = self
             .designer_state
@@ -675,6 +653,10 @@ impl super::HexApp {
             let widget = pane.widget;
             if roots.is_some() {
                 pane.roots_given = true;
+            }
+            let has_some = parts.ui.get::<DesignerView>(widget).is_some_and(|designer| designer.has_requests(available));
+            if !has_some && roots.is_none() {
+                return;
             }
             match parts.ui.get_mut::<DesignerView>(widget) {
                 Some(designer) => {
@@ -765,28 +747,8 @@ impl super::HexApp {
                 continue;
             };
             let stale = event.is_stale();
-            match event {
-                // The older typed tree: ids are worked out from the order of the nodes
-                ExtensionEvent::LayoutTree {
-                    result, version, ..
-                } => match result {
-                    Ok(nodes) => {
-                        let tree = tree_from_hidl_nodes(&nodes, version.map(i64::from));
-                        self.designer_deliver_tree(tab, tree, stale);
-                    }
-                    Err(error) => {
-                        self.designer_deliver(tab, &request, Err(wire_error(&error)), stale)
-                    }
-                },
-                ExtensionEvent::Custom { value, .. } => {
-                    self.designer_deliver(
-                        tab,
-                        &request,
-                        value.map_err(|error| wire_error(&error)),
-                        stale,
-                    );
-                }
-                _ => {}
+            if let ExtensionEvent::Custom { value, .. } = event {
+                self.designer_deliver(tab, &request, value.map_err(|error| wire_error(&error)), stale);
             }
         }
     }
@@ -809,26 +771,8 @@ impl super::HexApp {
         }
     }
 
-    fn designer_deliver_tree(
-        &mut self,
-        tab: TabId,
-        tree: crate::designer::LayoutTree,
-        stale: bool,
-    ) {
-        let Some(parts) = self.designer_parts() else {
-            return;
-        };
-        let Some(widget) = parts.state.panes.get(&tab).map(|pane| pane.widget) else {
-            return;
-        };
-        if let Some(designer) = parts.ui.get_mut::<DesignerView>(widget) {
-            designer.accept_service_tree(tree, stale);
-        }
-    }
-
     /// Code the designer copied or cut since the last call, for the host to write to the clipboard
     /// (`c.commands.copy_text(text)`), oldest first.
-    #[allow(dead_code)] // called by the host once it flushes the clipboard
     pub(super) fn designer_take_clipboard(&mut self) -> Vec<String> {
         std::mem::take(&mut self.designer_state.clipboard)
     }
@@ -872,9 +816,9 @@ impl super::HexApp {
             return;
         };
         if let Some(pane) = self.designer_state.panes.get_mut(id)
-            && pane.mode == Mode::Designer
+            && pane.mode == Mode::Design
         {
-            pane.mode = Mode::SideBySide;
+            pane.mode = Mode::Both;
             self.layout_dirty = true;
         }
         self.queue.push(AppAction::OpenFileAt {
@@ -884,40 +828,32 @@ impl super::HexApp {
         });
     }
 
-    /// Runs the layout's code in the preview, if the workspace is trusted and the person says so.
-    fn designer_request_trust(&mut self, id: TabId) {
-        let place = self.editor.tab_by_id(id).and_then(|(_, tab)| tab.path().map(Path::to_path_buf));
-        if let Some(place) = place
-            && !self.tools_may_run("The layout", &place, move |app| app.designer_request_trust(id))
-        {
-            return;
-        }
-        let name = self
-            .editor
-            .tab_by_id(id)
-            .map_or_else(String::new, |(_, tab)| tab.name().to_owned());
-        let question = Question::careful(
-            format!("the code of {id:?}"),
-            format!("Run the code of {name}?"),
-            "The preview builds the layout with the engine, which runs the scripts in it and what they include from its folder. \
-             Nothing is clicked or typed into the preview.",
-            ["Run It", "Keep It as Data"],
-        );
-        self.ask_if(question, move |app| {
-            app.designer_set_trust(id, Trust::Trusted);
-            app.set_status(format!("Running the code of {name} in the preview"), false);
-        });
+    /// Whether a layout may run, which is so in a folder that is open and trusted.
+    fn designer_is_trusted(&self, path: &Path) -> bool {
+        let is_in_the_open_one = self.workspace_folders().iter().any(|folder| path.starts_with(folder));
+        is_in_the_open_one && self.tools.untrusted_folder_of(path).is_none()
     }
 
-    fn designer_set_trust(&mut self, id: TabId, trust: Trust) {
-        if let Some(parts) = self.designer_parts()
-            && let Some(pane) = parts.state.panes.get(&id)
-        {
-            let widget = pane.widget;
-            if let Some(designer) = parts.ui.get_mut::<DesignerView>(widget) {
-                designer.set_trust(trust);
-            }
+    /// Asks whether the folder of a layout is to be trusted. One that is in no folder that is open is asked about by itself.
+    fn designer_request_trust(&mut self, id: TabId) {
+        let Some((name, place)) = self.editor.tab_by_id(id).and_then(|(_, tab)| Some((tab.name().to_owned(), tab.path()?.to_path_buf()))) else {
+            return;
+        };
+        if !self.tools_may_run("The layout", &place, |_| {}) || self.designer_is_trusted(&place) {
+            return;
         }
+        let question = Question::careful(
+            format!("the code of {id:?}"),
+            format!("Run code of {name} for the preview?"),
+            "The live preview executes the scripts in this layout and in the layouts it includes from its folder.",
+            ["Run", "Static Preview"],
+        )
+        .with_code(place.display().to_string());
+        self.ask_if(question, move |app| {
+            if let Some(pane) = app.designer_state.panes.get_mut(&id) {
+                pane.is_allowed = true;
+            }
+        });
     }
 
     // ------------------------------------------------------------------
@@ -925,264 +861,79 @@ impl super::HexApp {
     // ------------------------------------------------------------------
 
     pub(super) fn designer_commands() -> Vec<CommandDescriptor> {
-        fn command(
-            id: &'static str,
-            label: &'static str,
-            category: &'static str,
-        ) -> CommandDescriptor {
-            CommandDescriptor {
-                id,
-                label,
-                category,
-                shortcut: "",
-                action: AppAction::RunCommand(id.to_owned()),
-            }
-        }
-        vec![
+        let command = |id: &'static str, label, category| CommandDescriptor {
+            id,
+            label,
+            category,
+            shortcut: "",
+            action: AppAction::RunCommand(id.to_owned()),
+        };
+        let mut commands = vec![
             command("designer.toggle", "View: Toggle Layout Designer", "View"),
-            command(
-                "designer.side_by_side",
-                "View: Layout Designer Beside the Code",
-                "View",
-            ),
-            command("designer.zoom_in", "Layout Designer: Zoom In", "Layout"),
-            command("designer.zoom_out", "Layout Designer: Zoom Out", "Layout"),
-            command(
-                "designer.zoom_fit",
-                "Layout Designer: Fit to Window",
-                "Layout",
-            ),
-            command(
-                "designer.show_source",
-                "Layout Designer: Show Selected in the Code",
-                "Layout",
-            ),
-            command(
-                "designer.run_code",
-                "Layout Designer: Run the Layout's Code in the Preview",
-                "Layout",
-            ),
-            command(
-                "designer.data_only",
-                "Layout Designer: Preview without Running Code",
-                "Layout",
-            ),
-            command(
-                "designer.hidl_tree",
-                "Layout Designer: Reload Layout Tree",
-                "Layout",
-            ),
-            command(
-                "designer.debug_layout",
-                "Layout Designer: Preview / Debug Layout (F5)",
-                "Layout",
-            ),
-            command(
-                "designer.run_jit",
-                "Layout Designer: Run Layout Live Preview (Ctrl+F5)",
-                "Layout",
-            ),
-            command(
-                "designer.toggle_grid",
-                "Layout Designer: Toggle the Snap Grid",
-                "Layout",
-            ),
-            command(
-                "designer.toggle_guides",
-                "Layout Designer: Toggle Smart Guides",
-                "Layout",
-            ),
-            command(
-                "designer.screen_check",
-                "Layout Designer: Check All Screen Sizes",
-                "Layout",
-            ),
-            command(
-                "designer.rename_locale_key",
-                "Layout Designer: Rename a $locale Key Everywhere",
-                "Layout",
-            ),
-            command(
-                "designer.cycle_backdrop",
-                "Layout Designer: Change Canvas Background",
-                "Layout",
-            ),
-            command(
-                "designer.toggle_lock",
-                "Layout Designer: Lock or Unlock the Selection",
-                "Layout",
-            ),
-            command(
-                "designer.toggle_hide",
-                "Layout Designer: Hide or Show the Selection",
-                "Layout",
-            ),
-            command(
-                "designer.check_contrast",
-                "Layout Designer: Check Text Contrast",
-                "Layout",
-            ),
-            command(
-                "designer.align_left",
-                "Layout Designer: Align Left",
-                "Layout",
-            ),
-            command(
-                "designer.align_right",
-                "Layout Designer: Align Right",
-                "Layout",
-            ),
-            command("designer.align_top", "Layout Designer: Align Top", "Layout"),
-            command(
-                "designer.align_bottom",
-                "Layout Designer: Align Bottom",
-                "Layout",
-            ),
-            command(
-                "designer.align_center_across",
-                "Layout Designer: Align Horizontal Centers",
-                "Layout",
-            ),
-            command(
-                "designer.align_center_down",
-                "Layout Designer: Align Vertical Centers",
-                "Layout",
-            ),
-            command(
-                "designer.distribute_across",
-                "Layout Designer: Distribute Horizontally",
-                "Layout",
-            ),
-            command(
-                "designer.distribute_down",
-                "Layout Designer: Distribute Vertically",
-                "Layout",
-            ),
-        ]
+            command("designer.side_by_side", "View: Layout Designer Beside the Code", "View"),
+            command("designer.debug_layout", "Layout Designer: Debug", "Layout"),
+            command("designer.run_jit", "Layout Designer: Run without Debugging", "Layout"),
+        ];
+        commands.extend(COMMANDS.iter().map(|&(id, label, _)| command(id, label, "Layout")));
+        commands
     }
 
     /// Runs one of [`Self::designer_commands`]. `true` when `cmd` was a designer command.
     pub(super) fn designer_run_command(&mut self, cmd: &str) -> bool {
+        let run = |app: &mut Self, command: &str| {
+            app.queue.push(AppAction::SaveActive);
+            app.queue.push(AppAction::RunCommand(command.to_owned()));
+        };
         match cmd {
-            "designer.toggle" => self.designer_change_mode(|mode| match mode {
-                Mode::Source => Mode::Designer,
-                Mode::Designer | Mode::SideBySide => Mode::Source,
-            }),
-            "designer.side_by_side" => self.designer_change_mode(|mode| match mode {
-                Mode::SideBySide => Mode::Source,
-                Mode::Source | Mode::Designer => Mode::SideBySide,
-            }),
-            "designer.zoom_in" => {
-                self.designer_with_view(DesignerView::zoom_in);
+            "designer.toggle" => self.designer_change_mode(|mode| if mode.shows_designer() { Mode::Code } else { Mode::Design }),
+            "designer.side_by_side" => self.designer_change_mode(|mode| if mode == Mode::Both { Mode::Code } else { Mode::Both }),
+            "designer.debug_layout" => run(self, "debug.start"),
+            "designer.run_jit" => run(self, "run.without_debugging"),
+            _ => {
+                let Some(&(_, _, pick)) = COMMANDS.iter().find(|(id, ..)| *id == cmd) else {
+                    return false;
+                };
+                self.designer_with_view(|designer| designer.does(pick));
             }
-            "designer.zoom_out" => {
-                self.designer_with_view(DesignerView::zoom_out);
-            }
-            "designer.zoom_fit" => {
-                self.designer_with_view(DesignerView::zoom_fit);
-            }
-            "designer.show_source" => {
-                self.designer_with_view(DesignerView::show_source);
-            }
-            "designer.run_code" => match self.designer_view() {
-                View::Designer { id, .. } => self.designer_request_trust(id),
-                View::None => self.set_status("Open a layout in the designer first.", true),
-            },
-            "designer.data_only" => {
-                if let View::Designer { id, .. } = self.designer_view() {
-                    self.designer_set_trust(id, Trust::Untrusted);
-                    self.set_status("The layout is shown as data; its code is not run", false);
-                }
-            }
-            "designer.hidl_tree" => self.tools_hidl_layout_tree(),
-            "designer.debug_layout" => {
-                self.queue.push(AppAction::SaveActive);
-                self.queue
-                    .push(AppAction::RunCommand("debug.start".to_owned()));
-            }
-            "designer.run_jit" => {
-                self.queue.push(AppAction::SaveActive);
-                self.queue
-                    .push(AppAction::RunCommand("run.without_debugging".to_owned()));
-            }
-            "designer.toggle_grid" => {
-                self.designer_with_view(DesignerView::toggle_grid);
-            }
-            "designer.toggle_guides" => {
-                self.designer_with_view(DesignerView::toggle_smart_guides);
-            }
-            "designer.screen_check" => {
-                self.designer_with_view(DesignerView::screen_check);
-            }
-            "designer.rename_locale_key" => {
-                self.designer_with_view(DesignerView::begin_locale_rename);
-            }
-            "designer.cycle_backdrop" => {
-                self.designer_with_view(DesignerView::cycle_backdrop);
-            }
-            "designer.toggle_lock" => {
-                self.designer_with_view(DesignerView::toggle_lock_selection);
-            }
-            "designer.toggle_hide" => {
-                self.designer_with_view(DesignerView::toggle_hide_selection);
-            }
-            "designer.check_contrast" => {
-                self.designer_with_view(DesignerView::check_contrast);
-            }
-            "designer.align_left" => self.designer_align(Align::Left),
-            "designer.align_right" => self.designer_align(Align::Right),
-            "designer.align_top" => self.designer_align(Align::Top),
-            "designer.align_bottom" => self.designer_align(Align::Bottom),
-            "designer.align_center_across" => self.designer_align(Align::CenterAcross),
-            "designer.align_center_down" => self.designer_align(Align::CenterDown),
-            "designer.distribute_across" => {
-                self.designer_with_view(|view| view.distribute_selection(Spread::Across));
-            }
-            "designer.distribute_down" => {
-                self.designer_with_view(|view| view.distribute_selection(Spread::Down));
-            }
-            _ => return false,
         }
         true
     }
 
-    fn designer_align(&mut self, how: Align) {
-        self.designer_with_view(|view| view.align_selection(how));
+    /// How the layout in the active tab is shown, if it is one. In a split editor there is only its code.
+    pub(super) fn designer_mode(&self) -> Option<Mode> {
+        let tab = self.editor.active_tab().filter(|tab| !tab.is_diff() && !self.editor.is_split())?;
+        if let Some(pane) = self.designer_state.panes.get(&tab.id()) {
+            return Some(pane.mode);
+        }
+        let name = tab.path()?.file_name()?.to_str()?;
+        name.to_ascii_lowercase().ends_with(".layout.hor").then_some(Mode::Code)
     }
 
-    /// Top offset reserved above the Designer so the editor tab row stays visible.
-    #[allow(dead_code)] // for `app.rs` layout integration
-    pub(super) fn designer_top_offset(&self) -> f32 {
-        30.0
-    }
-
-    /// Opens the visual Designer for the active `.hor` tab (used by `--view design` startup).
-    #[allow(dead_code)] // for `args.rs` / `app.rs` startup wiring
-    pub(super) fn designer_open_for_active(&mut self) {
-        self.designer_change_mode(|_| Mode::Designer);
+    pub(super) fn designer_show(&mut self, mode: Mode) {
+        self.designer_change_mode(|_| mode);
     }
 
     /// Opens the designer for the active layout the first time, then changes how it is shown.
     fn designer_change_mode(&mut self, change: impl FnOnce(Mode) -> Mode) {
-        let Some((id, name, path)) = self
+        let Some((id, path)) = self
             .editor
             .active_tab()
             .filter(|tab| !tab.is_diff())
             .and_then(|tab| {
                 tab.path()
                     .filter(|path| is_layout_path(path))
-                    .map(|path| (tab.id(), tab.name().to_owned(), path.to_path_buf()))
+                    .map(|path| (tab.id(), path.to_path_buf()))
             })
         else {
-            self.set_status("Open a layout (a .hor file) to design it.", true);
+            self.set_status("Open a layout file (.hor) first", true);
             return;
         };
         if self.editor.is_split() {
-            self.set_status("Close the split editor to use the designer.", true);
+            self.set_status("The designer isn't available in a split editor", true);
             return;
         }
         if self.mounted_tab != Some(id) {
-            self.set_status("The layout is still opening. Try again.", true);
+            self.set_status("The layout is still loading", true);
             return;
         }
 
@@ -1197,7 +948,7 @@ impl super::HexApp {
             else {
                 return;
             };
-            let mut view = DesignerView::open(text, Some(path.clone()), Trust::Untrusted);
+            let mut view = Designer::open(text, Some(path.clone()), Trust::Untrusted);
             if !parts.state.view_states.contains_key(&path)
                 && let Some(state) = load_view_state(&path)
             {
@@ -1206,8 +957,7 @@ impl super::HexApp {
             if let Some(state) = parts.state.view_states.get(&path) {
                 view.apply_view_state(state);
             }
-            let is_layout = view.session().is_layout();
-            let widget = parts.ui.add(view);
+            let widget = parts.ui.add(DesignerView::of(view));
             parts.ui.set_style(widget, fill_both());
             parts.ui.set_visible(widget, false);
             parts.state.panes.insert(
@@ -1215,28 +965,17 @@ impl super::HexApp {
                 Pane {
                     widget,
                     path,
-                    mode: Mode::Source,
+                    mode: Mode::Code,
                     fed: Some(version),
                     fed_by: None,
                     applied: None,
-                    last_revision: u64::MAX,
-                    idle: 0.0,
-                    asked: false,
+                    is_allowed: false,
                     last_caret: None,
                     save_probe: None,
                     roots_given: false,
                     lsp_start_tried: false,
-                    lsp_was_available: false,
                 },
             );
-            if !is_layout {
-                self.set_status(
-                    format!(
-                        "{name} doesn't start with `layout`: the designer has nothing to show yet."
-                    ),
-                    false,
-                );
-            }
         }
 
         let Some(pane) = self.designer_state.panes.get_mut(&id) else {
@@ -1245,27 +984,19 @@ impl super::HexApp {
         pane.mode = change(pane.mode);
         let mode = pane.mode;
         // Leaving the designer for the code keeps how the canvas was looked at
-        if mode == Mode::Source
+        if mode == Mode::Code
             && let Some(parts) = self.designer_parts()
             && let Some(pane) = parts.state.panes.get(&id)
             && let Some(state) = parts
                 .ui
                 .get::<DesignerView>(pane.widget)
-                .map(DesignerView::view_state)
+                .map(|designer| designer.view_state())
         {
             save_view_state(&pane.path.clone(), &state);
         }
         self.layout_dirty = true;
         // The editor slot is hidden while the designer is alone: give it the keyboard back when it is shown again
         self.designer_state.focus_pending = true;
-        self.set_status(
-            match mode {
-                Mode::Source => format!("Code of {name}"),
-                Mode::Designer => format!("Designer of {name}"),
-                Mode::SideBySide => format!("Designer and code of {name}"),
-            },
-            false,
-        );
     }
 }
 
