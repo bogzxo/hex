@@ -4,6 +4,8 @@
 //! looks into the game that the person plays. Then it uses the person's own session, so they see where the game stands and what was
 //! set in it.
 
+mod program;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -48,6 +50,10 @@ const MOST_INSIDE: usize = 12;
 const LONGEST_VALUE: usize = 200;
 /// Lines that a program wrote and that no answer had yet.
 const MOST_SAID: usize = 400;
+/// Lines that `log` still has.
+const MOST_WROTE: usize = 4000;
+/// Letters of the reason why a program doesn't start, which may be the errors of all its files.
+const LONGEST_REASON: usize = 2400;
 /// Stands in front of what a watched line logs, to tell it from what the program writes.
 const WATCHED: &str = "\u{1}hex\u{1}";
 /// Between two of the values that a watched line logs.
@@ -132,6 +138,11 @@ pub(super) struct Debugged {
     frame: usize,
     said: VecDeque<String>,
     left_out: usize,
+    /// The same, also when an answer had them.
+    wrote: VecDeque<String>,
+    /// It ended with an error.
+    failed: bool,
+    start: Option<program::Start>,
     /// What started the process, such as `dotnet test`.
     _runner: Option<Started>,
 }
@@ -159,7 +170,7 @@ fn placed(stops: &Stops) -> Vec<(String, Vec<DebugBreakpoint>)> {
 
 impl Debugged {
     fn new(session: DebugSession, whose: Whose, what: String) -> Self {
-        Self { session: Arc::new(session), whose, what, stand: Stand::default(), frame: 0, said: VecDeque::new(), left_out: 0, _runner: None }
+        Self { session: Arc::new(session), whose, what, stand: Stand::default(), frame: 0, said: VecDeque::new(), left_out: 0, wrote: VecDeque::new(), failed: false, start: None, _runner: None }
     }
 
     pub(super) const fn is_in_own_game(&self) -> bool {
@@ -167,6 +178,8 @@ impl Debugged {
     }
 
     fn say(&mut self, text: &str) {
+        self.wrote.extend(text.lines().map(str::to_owned));
+        self.wrote.drain(..self.wrote.len().saturating_sub(MOST_WROTE));
         self.said.extend(text.lines().filter(|line| !line.is_empty()).map(str::to_owned));
         let over = self.said.len().saturating_sub(MOST_SAID);
         self.said.drain(..over);
@@ -205,6 +218,7 @@ impl Debugged {
                 DebugEventKind::Ended => {
                     let why = event.text.trim();
                     self.stand.is_stopped = false;
+                    self.failed = event.exit_code != 0;
                     self.stand.ended = Some(if why.is_empty() { format!("with exit code {}", event.exit_code) } else { why.to_owned() });
                 }
                 DebugEventKind::Output | DebugEventKind::BreakpointsChanged => {}
@@ -214,13 +228,14 @@ impl Debugged {
             && let Some(why) = self.session.failed()
         {
             self.stand.is_stopped = false;
+            self.failed = true;
             self.stand.ended = Some(why);
         }
     }
 }
 
 /// A chat's debugger at work, with everything that has to go on while it waits for something.
-struct Hand<'a> {
+pub(super) struct Hand<'a> {
     desk: &'a Desk,
     debugged: &'a mut Debugged,
     game: Option<&'a mut Game>,
@@ -683,7 +698,7 @@ impl Desk {
             Do::Back => {
                 must_stand()?;
                 if !matches!(hand.debugged.whose, Whose::Program) {
-                    return Err("A game goes back by whole ticks. time_travel with who_changed says which line wrote a value, and go goes to a tick.".to_owned());
+                    return Err("A game goes back by whole ticks. time_travel with who_changed says which line wrote a value, and to goes to a tick.".to_owned());
                 }
                 if !session.can_step_back() {
                     return Err("This debugger can't go back, only that of HIDL can. A breakpoint further up and start get there again.".to_owned());
@@ -885,6 +900,9 @@ impl Desk {
             frame: 0,
             said: VecDeque::new(),
             left_out: 0,
+            wrote: VecDeque::new(),
+            failed: false,
+            start: None,
             _runner: None,
         };
         let mut hand = Hand { desk: self, debugged: &mut debugged, game: None, cancel };
@@ -1020,6 +1038,7 @@ impl Desk {
         let command = options.interpreter.as_ref().unwrap_or(&spec.command);
         let session = DebugSession::start(command, &spec.args, true).map_err(|why| format!("{} didn't start: {why}", spec.display_name))?;
         let mut debugged = Debugged::new(session, Whose::Program, what);
+        debugged.start = waits.is_none().then(|| program::Start { adapter: spec.clone(), options: options.clone() });
         let stops = placed(&slot.stops);
         let waited = waits.is_some();
         match waits {
@@ -1081,7 +1100,7 @@ impl Hand<'_> {
                 DebugState::Running | DebugState::Stopped => return Ok(()),
                 // A short program may be over already, and that isn't a failure.
                 DebugState::Ended => match self.debugged.session.failed() {
-                    Some(why) => return Err(format!("The debugger can't start it: {why}")),
+                    Some(why) => return Err(format!("The debugger can't start it: {}", short(&why, LONGEST_REASON))),
                     None => return Ok(()),
                 },
             }

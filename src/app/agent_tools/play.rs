@@ -1,4 +1,4 @@
-//! `play`, `send_input`, `evaluate`, `log`, `screenshot`, `film`, `measure_frame`, and `scene_read` of a game that runs.
+//! `play`, `send_input`, `evaluate`, `log`, `screenshot`, `film`, `measure`, and `scene_read` of a game that runs.
 //!
 //! A chat plays a game of its own, which has no window. Where it starts none, it looks into the one that the person plays, and
 //! never lets ticks go by there or presses anything in it.
@@ -535,6 +535,12 @@ impl Desk {
     /// Answers `evaluate`.
     pub(super) fn evaluate(&self, asked: Value, cancel: &Cancel) -> Result<String, String> {
         let asked: Evaluate = code::arguments(asked)?;
+        if let Some(said) = self.in_program(cancel, |hand| hand.runs_line(&asked.code))? {
+            return Ok(said);
+        }
+        if held(&self.slot()).played.is_none() && self.host.in_window(|hex| hex.engine_child_id())?.is_none() {
+            return self.evaluate_alone(&self.hidl_game(None)?, &asked.code, cancel);
+        }
         let ((value, new), game) = self.with_game(Which::Any, cancel, |game| {
             let told = game.drive(Drive::Evaluate { code: asked.code }, cancel)?;
             let value = told["value"].as_str().map_or_else(|| "it ran and has no value".to_owned(), |value| short(value, LONGEST_VALUE * 4));
@@ -546,6 +552,9 @@ impl Desk {
     /// Answers `log`.
     pub(super) fn log(&self, asked: Value, cancel: &Cancel) -> Result<String, String> {
         let asked: Log = code::arguments(asked)?;
+        if let Some(said) = self.in_program(cancel, |hand| Ok(hand.wrote(asked.limit.unwrap_or(40))))? {
+            return Ok(said);
+        }
         let (said, game) = self.with_game(Which::Any, cancel, |game| {
             let told = game.drive(Drive::Run(Run::default()), cancel)?;
             game.known.new = 0;
@@ -689,9 +698,14 @@ impl Desk {
         Ok((json!({ "frames": frames }), pngs))
     }
 
-    /// Answers `measure_frame`.
-    pub(super) fn measure_frame(&self, asked: Value, cancel: &Cancel) -> Result<String, String> {
+    /// Answers `measure`.
+    pub(super) fn measure(&self, asked: Value, cancel: &Cancel) -> Result<String, String> {
         let asked: Measured = code::arguments(asked)?;
+        if asked.scene.is_none()
+            && let Some(said) = self.in_program(cancel, |hand| hand.costs())?
+        {
+            return Ok(said);
+        }
         let look = self.look(asked.camera.as_deref())?;
         let size = [asked.width.unwrap_or(1920), asked.height.unwrap_or(1080)];
         let what = Drive::Measure(Measure { frames: asked.frames.unwrap_or(120).clamp(10, 2000), size, look });

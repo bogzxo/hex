@@ -11,7 +11,7 @@ use horizon_tooling::{Answer as Reply, LanguageServer, PendingRequest, PositionE
 use serde_json::Value;
 
 use super::change::written_beside;
-use super::host::Host;
+use super::host::{Host, caller};
 use crate::app::HexApp;
 use crate::bridge::Severity;
 use crate::editor::read_document_file;
@@ -126,6 +126,15 @@ impl Project for Desk {
         problems
     }
 
+    fn has_seen(&self, path: &Path) {
+        self.host.touched().seen(path, caller(self.chat));
+    }
+
+    fn meanwhile(&self, path: &Path) -> Option<String> {
+        let (path, who) = (path.to_path_buf(), caller(self.chat));
+        self.host.in_window(move |hex| hex.agent_meanwhile(&path, who)).ok().flatten()
+    }
+
     fn is_checked(&self, path: &Path) -> bool {
         let path = path.to_path_buf();
         // When the window is gone nothing gets checked any more, so nobody should wait for it.
@@ -133,18 +142,18 @@ impl Project for Desk {
     }
 
     fn change(&self, change: Change) -> Result<Changed, String> {
-        let chat = self.chat;
+        let who = caller(self.chat);
         match change {
             Change::Texts(texts) => self.write(texts),
             Change::Server { edit, encoding } => self.make_edit(*edit, encoding),
             Change::Move { from, to } => self.rename_file(&from, &to),
-            Change::Delete { path, before } => self.host.in_window(move |hex| hex.agent_delete(&path, &before, chat))?.map(|()| Changed::default()),
+            Change::Delete { path, before } => self.host.in_window(move |hex| hex.agent_delete(&path, &before, who))?.map(|()| Changed::default()),
         }
     }
 
     fn run_command(&self, served: &Served, command: &Value, cancel: &Cancel) -> Result<Changed, String> {
-        let chat = self.chat;
-        self.host.in_window(move |hex| hex.agent_tools.command = Some((chat, Changed::default())))?;
+        let who = caller(self.chat);
+        self.host.in_window(move |hex| hex.agent_tools.command = Some((who, Changed::default())))?;
         let ran = code::answer_of(served.server.execute_command(command), cancel);
         let changed = self.host.in_window(|hex| hex.agent_tools.command.take())?;
         ran?;
@@ -154,21 +163,23 @@ impl Project for Desk {
 
 impl Desk {
     /// Gives files their new texts. The slow part of it is done here and not in the window.
-    fn write(&self, texts: Vec<NewText>) -> Result<Changed, String> {
-        let (ready, chat) = (written_beside(&texts), self.chat);
-        self.host.in_window(move |hex| {
+    fn write(&self, mut texts: Vec<NewText>) -> Result<Changed, String> {
+        let formatted = if self.host.in_window(|hex| hex.settings.borrow().format_on_save)? { formatted(&mut texts) } else { Vec::new() };
+        let (ready, who) = (written_beside(&texts), caller(self.chat));
+        let changed = self.host.in_window(move |hex| {
             hex.editor.ready = ready;
-            let changed = hex.agent_write(texts, chat);
+            let changed = hex.agent_write(texts, who);
             hex.editor.ready.clear();
             changed
-        })?
+        })?;
+        changed.map(|changed| Changed { formatted, ..changed })
     }
 
     /// Makes the change that a language server wants.
     fn make_edit(&self, edit: WorkspaceEdit, encoding: PositionEncodingKind) -> Result<Changed, String> {
-        let chat = self.chat;
+        let who = caller(self.chat);
         if !edit.operations.is_empty() {
-            return self.host.in_window(move |hex| hex.agent_make_edit(&edit, encoding, chat))?;
+            return self.host.in_window(move |hex| hex.agent_make_edit(&edit, encoding, who))?;
         }
         self.write(self.host.in_window(move |hex| hex.agent_texts_of(&edit, encoding))??)
     }
@@ -179,7 +190,7 @@ impl Desk {
         let is_folder = from.is_dir();
         let files = vec![(old.clone(), new.clone(), is_folder)];
         let asked: Vec<(PositionEncodingKind, PendingRequest)> = self.host.in_window(move |hex| hex.agent_move(&old, &new, is_folder))??;
-        let mut changed = Changed { files: vec![to.to_path_buf()], not_saved: Vec::new() };
+        let mut changed = Changed { files: vec![to.to_path_buf()], ..Changed::default() };
         for (encoding, asked) in asked {
             let Ok(Some(Reply::Rename(Some(mut edit)))) = code::answer_of(Some(asked), &Cancel::default()) else {
                 continue;
@@ -196,6 +207,23 @@ impl Desk {
         changed.files.dedup();
         Ok(changed)
     }
+}
+
+/// Brings what is written in HIDL into the form that saving gives it, and says which files that changed. One with a mistake stays as
+/// it is, and so does one with text that the person hasn't saved.
+fn formatted(texts: &mut [NewText]) -> Vec<PathBuf> {
+    let is_hidl = |new: &&mut NewText| new.path.extension().is_some_and(|end| end == "hor");
+    let is_saved = |new: &&mut NewText| new.before.as_ref().is_none_or(|before| read_disk(&new.path).is_ok_and(|disk| disk == *before));
+    let mut changed = Vec::new();
+    for new in texts.iter_mut().filter(is_hidl).filter(is_saved) {
+        if let Ok(text) = hidl_syntax::formatter::format_bytes(new.text.as_bytes())
+            && text != new.text
+        {
+            new.text = text;
+            changed.push(new.path.clone());
+        }
+    }
+    changed
 }
 
 impl HexApp {
@@ -313,5 +341,30 @@ fn refused(outcome: &DocumentLifecycleOutcome) -> Option<Serving> {
             off(format!("{server_name} needs the file of a project, and there is none around this file."))
         }
         DocumentLifecycleOutcome::SkippedDeferred => off("The language server isn't started in this run.".to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_right_hidl_that_is_saved_gets_another_form() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let there = folder.path().join("There.hor");
+        std::fs::write(&there, "func a() { }\n").expect("written");
+        let new = |name: &str, before: Option<&str>, text: &str| NewText { path: folder.path().join(name), before: before.map(str::to_owned), text: text.to_owned() };
+        let untidy = "func  add(a:int,b:int):int{\nreturn a+b;}\n";
+        let mut texts = [
+            new("New.hor", None, untidy),
+            new("There.hor", Some("func a() { }\n"), untidy),
+            new("There.hor", Some("not on the disk yet"), untidy),
+            new("Wrong.hor", None, "func  add(a:int {\n"),
+            new("New.rs", None, "fn  main( ){}\n"),
+        ];
+        let before = texts.clone();
+        assert_eq!(formatted(&mut texts), [folder.path().join("New.hor"), there]);
+        assert!(texts[0].text.starts_with("func add(a: int, b: int): int {\n    return a + b;\n}"), "{}", texts[0].text);
+        assert_eq!(texts[2..], before[2..]);
     }
 }

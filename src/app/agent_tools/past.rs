@@ -42,7 +42,7 @@ const NO_MORE_TRIES: &str = "That was the last of three tries. Say what you know
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Go {
+pub(super) enum Go {
     Status,
     To,
     Back,
@@ -57,19 +57,19 @@ enum Go {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Travel {
+pub(super) struct Travel {
     #[serde(rename = "do")]
-    what: Go,
-    tick: Option<u64>,
-    ticks: Option<u64>,
+    pub(super) what: Go,
+    pub(super) tick: Option<u64>,
+    pub(super) ticks: Option<u64>,
     entity: Option<String>,
-    expression: Option<String>,
+    pub(super) expression: Option<String>,
     name: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum About {
+pub(super) enum About {
     #[default]
     Read,
     TryAgain,
@@ -112,6 +112,9 @@ impl Desk {
     /// Answers `time_travel`.
     pub(super) fn time_travel(&self, asked: Value, cancel: &Cancel) -> Result<String, String> {
         let asked: Travel = code::arguments(asked)?;
+        if let Some(said) = self.in_program(cancel, |hand| hand.travels(&asked))? {
+            return Ok(said);
+        }
         let goes = matches!(asked.what, Go::To | Go::Back | Go::Forward | Go::Load);
         // Nobody wants a new game to ask about its past.
         let ((said, new), game) = self.with_game(Which::Any, cancel, |game| {
@@ -273,6 +276,13 @@ impl Desk {
     fn answer_crash(&self, asked: Value, cancel: &Cancel) -> Answer {
         let answer = || -> Result<Answer, String> {
             let asked: Crash = code::arguments(asked)?;
+            let of_a_program = match asked.what {
+                About::TryAgain => self.program_again(cancel)?,
+                what => self.in_program(cancel, |hand| hand.fell(what))?,
+            };
+            if let Some(said) = of_a_program {
+                return Ok(Answer::text(said));
+            }
             let seconds = asked.seconds_before.unwrap_or(3.0).clamp(0.0, 600.0);
             {
                 let slot = self.slot();

@@ -34,7 +34,9 @@ use crate::tools::output::OutputChannelId;
 
 mod agents;
 mod designs;
+mod programs;
 mod rights;
+mod subagents;
 mod two_windows;
 
 const SANDBOX: &str = "HEX_TEST_SESSION";
