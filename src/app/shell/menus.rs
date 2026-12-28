@@ -334,10 +334,15 @@ mod tests {
         assert_eq!(row(&mut window, "File", "Save").shortcut, keys_shown("Ctrl+Shift+Alt+J"));
         // The letter of a row does what the row does.
         press(&mut window, KeyStroke { alt: false, ..alt(Key::S) });
-        window.frame();
-        window.frame();
+        // Another thread writes the file, which takes its time on a busy computer.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let is_written = || std::fs::read_to_string(folder.join("project/main.rs")).is_ok_and(|text| text.contains('x'));
+        while !is_written() || !app(&mut window).status.message.starts_with("Saved ") {
+            assert!(std::time::Instant::now() < until, "the file isn't saved");
+            window.frame();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         assert!(!is_open(&mut window));
-        assert!(std::fs::read_to_string(folder.join("project/main.rs")).expect("the file").contains('x'));
         press(&mut window, alt(Key::F));
         let save = row(&mut window, "File", "Save All");
         assert_eq!((save.enabled, save.why.as_str()), (false, "nothing to save"));
