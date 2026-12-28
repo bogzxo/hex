@@ -16,10 +16,10 @@ mod quick_open;
 mod script_symbols;
 
 pub use engine::{
-    FileGroup, LeftOut, MAX_READ_BYTES, MAX_READ_BYTES_LARGE, MOST_FOUND, OpenText, ReplacedFile, SearchOutcome,
+    ClosedFiles, FileGroup, LeftOut, MAX_READ_BYTES, MAX_READ_BYTES_LARGE, MOST_FOUND, OpenText, ReplacedFile, SearchOutcome,
     SearchRequest, SearchResult, SearchRunner, SearchSaid,
     WalkedFile, all_matches_into, build_regex, group_results, is_text_file, is_whole_word, is_word_char,
-    normalize_path_key, relative_to, replace_in, replace_in_file, replace_in_text,
+    normalize_path_key, relative_to, replace_in, replace_in_file, replace_in_open, replace_in_text,
     replacement_text, search_workspace, walk_quick_open_files, walk_text_files,
 };
 pub use glob::{Excludes, Glob, IgnoreFile, Scope, USUAL_FILES_EXCLUDE, USUAL_SEARCH_EXCLUDE};
@@ -57,6 +57,28 @@ pub struct ReplaceConfirmation {
     pub is_part: bool,
 }
 
+/// A Replace All that has changed the open files and still has to write the closed ones.
+#[derive(Debug)]
+pub struct ReplacingAll {
+    done: Vec<ReplacedFile>,
+    closed: ClosedFiles,
+    /// Path key -> the name a file is listed under.
+    relative_of: HashMap<String, String>,
+}
+
+impl ReplacingAll {
+    /// How many files are still to be written.
+    #[must_use]
+    pub fn files_left(&self) -> usize {
+        self.closed.len()
+    }
+
+    /// Writes them, see [`ClosedFiles::write`]. Can run on any thread.
+    pub fn write(&mut self, keep: impl FnMut(&Path, &str) -> Result<(), String>) {
+        self.done.extend(std::mem::take(&mut self.closed).write(keep));
+    }
+}
+
 /// A place said the way a person would, a folder by its name (`DawnScene.WhereLabel`).
 fn where_label(roots: &[PathBuf]) -> String {
     match roots {
@@ -81,7 +103,7 @@ impl ReplaceConfirmation {
     /// The question Replace All asks (`search.replace_ask`).
     pub fn question(&self) -> String {
         let mut asks = format!(
-            "Replace {} in {} with '{}'? Files that are open can be undone and stay unsaved, the others are saved at once.",
+            "Replace {} in {} with '{}'? Open files can be undone and stay unsaved. All other files are saved immediately, Time Machine keeps their previous version.",
             hits_said(self.match_count),
             files_said(self.file_count),
             self.replacement
@@ -839,34 +861,38 @@ impl SearchState {
     }
 
     /// Explicitly replaces one listed match (leaving open buffers owned by the editor via
-    /// `open_text` / `rewrite_open`).
-    pub fn replace_single<FOpen, FRewrite>(
+    /// `open_text` / `rewrite_open`). A closed file is only written after `keep` has kept its text.
+    pub fn replace_single<FOpen, FRewrite, FKeep>(
         &mut self,
         index: usize,
         open_text: FOpen,
         rewrite_open: FRewrite,
+        keep: FKeep,
     ) -> Option<ReplacedFile>
     where
         FOpen: FnMut(&Path) -> Option<String>,
         FRewrite: FnMut(&Path, String),
+        FKeep: FnMut(&Path, &str) -> Result<(), String>,
     {
-        self.replace_single_checked(index, |_| None, open_text, rewrite_open)
+        self.replace_single_checked(index, |_| None, open_text, rewrite_open, keep)
     }
 
     /// [`Self::replace_single`] that first asks `stale` about the match's file: a returned reason
     /// leaves the file untouched and is reported in the status line (the host passes what it knows
     /// of unsaved edits and files changed on disk since the scan).
-    pub fn replace_single_checked<FStale, FOpen, FRewrite>(
+    pub fn replace_single_checked<FStale, FOpen, FRewrite, FKeep>(
         &mut self,
         index: usize,
         mut stale: FStale,
         open_text: FOpen,
         rewrite_open: FRewrite,
+        keep: FKeep,
     ) -> Option<ReplacedFile>
     where
         FStale: FnMut(&Path) -> Option<String>,
         FOpen: FnMut(&Path) -> Option<String>,
         FRewrite: FnMut(&Path, String),
+        FKeep: FnMut(&Path, &str) -> Result<(), String>,
     {
         let (query, options) = self.last_search.clone()?;
         let item = self.results.get(index)?.clone();
@@ -884,6 +910,7 @@ impl SearchState {
             options,
             open_text,
             rewrite_open,
+            keep,
         );
         let outcome = outcomes.into_iter().next()?;
         if let Some(err) = &outcome.error {
@@ -925,45 +952,31 @@ impl SearchState {
         self.pending_confirm = None;
     }
 
-    /// Executes Replace All after explicit user confirmation (`DawnScene.ReplaceListed`).
-    /// Open buffers are updated via `rewrite_open` so the editor keeps undo/dirty ownership.
-    pub fn confirm_replace_all<FOpen, FRewrite>(
-        &mut self,
-        open_text: FOpen,
-        rewrite_open: FRewrite,
-    ) -> Vec<ReplacedFile>
-    where
-        FOpen: FnMut(&Path) -> Option<String>,
-        FRewrite: FnMut(&Path, String),
-    {
-        self.confirm_replace_all_checked(|_| None, open_text, rewrite_open)
-    }
-
-    /// [`Self::confirm_replace_all`] that first asks `stale` about every listed file. A returned
+    /// Begins Replace All after explicit user confirmation (`DawnScene.ReplaceListed`).
+    /// Open buffers are updated via `rewrite_open` so the editor keeps undo/dirty ownership. The closed files are still to be
+    /// written with [`ReplacingAll::write`], and [`Self::finish_replace_all`] says what came of it.
+    ///
+    /// First asks `stale` about every listed file. A returned
     /// reason leaves that file entirely untouched (no write to disk, no change to a buffer) and is
     /// reported in one status line, so a file edited or changed on disk after the scan is never
     /// overwritten from out-of-date match positions. The host should search again afterwards.
-    pub fn confirm_replace_all_checked<FStale, FOpen, FRewrite>(
+    pub fn begin_replace_all<FStale, FOpen, FRewrite>(
         &mut self,
         mut stale: FStale,
         open_text: FOpen,
         rewrite_open: FRewrite,
-    ) -> Vec<ReplacedFile>
+    ) -> Option<ReplacingAll>
     where
         FStale: FnMut(&Path) -> Option<String>,
         FOpen: FnMut(&Path) -> Option<String>,
         FRewrite: FnMut(&Path, String),
     {
-        let Some((query, options)) = self.last_search.clone() else {
-            self.pending_confirm = None;
-            return Vec::new();
-        };
+        self.pending_confirm = None;
+        let (query, options) = self.last_search.clone()?;
         if self.results.is_empty() {
-            self.pending_confirm = None;
-            return Vec::new();
+            return None;
         }
         let with = self.replace_text.clone();
-        self.pending_confirm = None;
 
         let mut skipped: Vec<(String, String)> = Vec::new();
         let mut skipped_keys: HashSet<String> = HashSet::new();
@@ -1003,21 +1016,27 @@ impl SearchState {
             });
         }
 
-        let relative_of: HashMap<String, &str> = taken
+        let relative_of = taken
             .iter()
-            .map(|item| (normalize_path_key(&item.path), item.relative.as_str()))
+            .map(|item| (normalize_path_key(&item.path), item.relative.clone()))
             .collect();
-        let done = replace_in(&taken, &query, &with, options, open_text, rewrite_open);
+        let (done, closed) = replace_in_open(&taken, &query, &with, options, open_text, rewrite_open);
+        Some(ReplacingAll { done, closed, relative_of })
+    }
+
+    /// Reports a Replace All whose files have been written, every one that wasn't by its name.
+    pub fn finish_replace_all(&mut self, all: ReplacingAll) -> Vec<ReplacedFile> {
+        let ReplacingAll { done, relative_of, .. } = all;
         let mut total_replaced = 0usize;
         let mut files_changed = 0usize;
+        let mut files_failed = 0usize;
         for file in &done {
             if let Some(err) = &file.error {
+                files_failed += 1;
                 let shown = relative_of
                     .get(&normalize_path_key(&file.path))
-                    .map_or_else(
-                        || file.path.display().to_string(),
-                        |name| (*name).to_owned(),
-                    );
+                    .cloned()
+                    .unwrap_or_else(|| file.path.display().to_string());
                 self.actions.push(AppAction::StatusMessage {
                     text: format!("Could not write {shown}: {err}"),
                     is_error: true,
@@ -1029,9 +1048,14 @@ impl SearchState {
         }
         let label = hits_said(total_replaced);
         let files_label = files_said(files_changed);
+        // The status bar shows only this last one, the names are in Output.
+        let failed = match files_failed {
+            0 => String::new(),
+            _ => format!("; {} not changed, see Output", files_said(files_failed)),
+        };
         self.actions.push(AppAction::StatusMessage {
-            text: format!("Replaced {label} in {files_label}"),
-            is_error: total_replaced == 0,
+            text: format!("Replaced {label} in {files_label}{failed}"),
+            is_error: total_replaced == 0 || files_failed > 0,
         });
         // Clear replaced entries; caller should trigger `search_now` with fresh open buffers.
         self.results = Rc::default();

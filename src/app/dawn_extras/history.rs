@@ -8,6 +8,7 @@
 //! and they are read and compared off the UI thread.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -152,7 +153,7 @@ pub(in crate::app) struct Kept {
 }
 
 /// The folder of a file's snapshots.
-fn folder_of(path: &Path) -> Option<PathBuf> {
+pub(in crate::app) fn folder_of(path: &Path) -> Option<PathBuf> {
     let key = path.to_string_lossy().replace('\\', "/").to_lowercase();
     Some(data_folder("history")?.join(key_of(&key)))
 }
@@ -184,17 +185,17 @@ pub(in crate::app) fn kept_of(path: &Path) -> Vec<Kept> {
     out
 }
 
-/// Writes `text` as the newest snapshot of `path`, unless it is what the newest already holds.
+/// Writes `text` as the newest snapshot of `path`, unless it is what the newest already holds. A save goes on without one.
 fn store(path: &Path, text: &str) {
-    if text.len() > MAX_SNAPSHOT_BYTES {
-        return;
+    if text.len() <= MAX_SNAPSHOT_BYTES {
+        let _ = keep_version(path, text);
     }
-    let Some(dir) = folder_of(path) else {
-        return;
-    };
-    if fs::create_dir_all(&dir).is_err() {
-        return;
-    }
+}
+
+/// [`store`] for somebody who may only go on once the version is kept, however large it is.
+pub(in crate::app) fn keep_version(path: &Path, text: &str) -> io::Result<()> {
+    let dir = folder_of(path).ok_or_else(|| io::Error::other("no folder for data was found"))?;
+    fs::create_dir_all(&dir)?;
     let marker = dir.join("path.txt");
     if !marker.exists() {
         let _ = fs::write(marker, path.to_string_lossy().as_bytes());
@@ -204,7 +205,7 @@ fn store(path: &Path, text: &str) {
         if newest.bytes == text.len() as u64
             && fs::read_to_string(&newest.file).is_ok_and(|old| old == text)
         {
-            return;
+            return Ok(());
         }
     }
     // A save inside the same millisecond as the last one still gets its own file.
@@ -212,12 +213,16 @@ fn store(path: &Path, text: &str) {
     if let Some(newest) = existing.first() {
         when = when.max(newest.when + 1);
     }
-    if fs::write(dir.join(format!("{when}.snap")), text).is_err() {
-        return;
+    let file = dir.join(format!("{when}.snap"));
+    if let Err(why) = fs::write(&file, text) {
+        // Half of a version is none.
+        let _ = fs::remove_file(&file);
+        return Err(why);
     }
     for old in existing.iter().skip(KEEP.saturating_sub(1)) {
         let _ = fs::remove_file(&old.file);
     }
+    Ok(())
 }
 
 impl HexApp {

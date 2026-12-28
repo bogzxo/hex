@@ -67,6 +67,8 @@ mod shell;
 #[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]
+mod replace_tests;
+#[cfg(test)]
 mod focus_tests;
 #[cfg(test)]
 mod lost_work_tests;
@@ -2082,6 +2084,7 @@ impl HexApp {
         // this one. What takes a while ends in the background: the window goes as soon as this
         // returns and the app, when it is dropped, waits for the rest.
         self.single_instance = None;
+        self.nav_shutdown();
         self.vcs.borrow().close();
         for end in self.tools.endings() {
             self.farewell.run("hex-close-server", end);

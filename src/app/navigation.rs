@@ -6,8 +6,9 @@
 //! * The files of this session come before others that fit as well, the last ones first, then those of the sessions before.
 //! * The search in all files sees the open documents as they are, saved or not.
 //! * Replace in Files runs only after somebody has pressed its button for that. A file that is open is changed in its document, in one
-//!   step that can be undone, not saved and with its line endings. Every other one is written by `crate::search::replace_in_file`. A file
-//!   that was edited, closed, saved or changed on the disk since the search is left alone, and the result says so.
+//!   step that can be undone, not saved and with its line endings. Every other one is written by `crate::search::replace_in_file`, on a
+//!   thread of its own and only after the Time Machine has kept what was in it. A file that was edited, closed, saved or changed on the
+//!   disk since the search is left alone, and so is one that no version could be kept of. The result says so.
 
 mod by_name;
 mod list;
@@ -26,11 +27,12 @@ use horizon_text::TextPosition;
 use web_time::Instant;
 
 pub(super) use self::list::{NavPicker, PICKER_Z, RECENT_TAB, RECENT_TAB_BACK, list_place};
+use super::dawn_extras::keep_version;
 use crate::bridge::{AppAction, SidebarView};
 use crate::dock::SIDEBAR_ID;
 use crate::editor::{Editor, TabId};
 use crate::search::{
-    Excludes, FileArena, OpenText, QuickOpenFile, QuickOpenSymbol, SearchPanel, SymbolEntry, SymbolsLeftOut, compare_go_to_all,
+    Excludes, FileArena, OpenText, QuickOpenFile, QuickOpenSymbol, ReplacingAll, SearchPanel, SymbolEntry, SymbolsLeftOut, compare_go_to_all,
     extract_document_symbols, filter_indexed_files, fuzzy_score, go_to_all, index_files, index_symbols_in_parts, normalize_path_key,
     recency_weights, relative_to, walk_quick_open_files,
 };
@@ -213,6 +215,13 @@ struct OpenTabInfo {
     blocked: Option<String>,
 }
 
+/// A Replace All whose closed files are being written.
+struct ReplaceRun {
+    comes: Receiver<ReplacingAll>,
+    /// How many open documents it has changed.
+    changed_open: usize,
+}
+
 /// Per-instance navigation state of `HexApp`. `Default` allocates nothing and starts nothing.
 /// Add `navigation_state: navigation::NavigationState` to `HexApp` and initialise it with
 /// `NavigationState::default()`.
@@ -237,6 +246,7 @@ pub(super) struct NavigationState {
     /// The scan the listed results belong to, and the document versions it saw.
     scan_stamp: Option<SystemTime>,
     scan_versions: HashMap<String, u64>,
+    replacing: Option<ReplaceRun>,
     pending_select: Option<PendingSelect>,
     /// The repository a file without a workspace is in, and when that was found out.
     repository_of: RefCell<Option<(PathBuf, Instant, Option<PathBuf>)>>,
@@ -1002,6 +1012,7 @@ impl super::HexApp {
     /// Per-frame search view upkeep: ticks the panel with the open buffers, queues the actions it
     /// emits (opening results) and runs a confirmed Replace All.
     pub(super) fn nav_poll_search(&mut self, dt: f32) {
+        self.nav_poll_replace_all();
         let panel_id = self.search_panel;
         // Nearly every frame: no search is asked for, running or shown for the first time.
         let stamp = self.navigation_state.scan_stamp;
@@ -1080,7 +1091,7 @@ impl super::HexApp {
         }
 
         if confirmed {
-            self.nav_replace_all_confirmed(&roots);
+            self.nav_replace_all_confirmed();
         }
     }
 
@@ -1171,7 +1182,11 @@ impl super::HexApp {
 
     /// Replace All, run after the user clicked the confirmation's Replace button. See the module
     /// docs for what is and is not touched.
-    fn nav_replace_all_confirmed(&mut self, roots: &[PathBuf]) {
+    fn nav_replace_all_confirmed(&mut self) {
+        if self.navigation_state.replacing.is_some() {
+            self.set_status("Replace All is still running", true);
+            return;
+        }
         let panel_id = self.search_panel;
         let open = self.nav_open_tabs();
         let scan_versions = self.navigation_state.scan_versions.clone();
@@ -1197,10 +1212,10 @@ impl super::HexApp {
             disk_changed_since(path, scan_started)
         };
 
-        let mut actions = Vec::new();
+        let mut begun = None;
         self.with_sidebar_ui(|ui| {
             let panel = panel_id.and_then(|id| ui.get_mut::<SearchPanel>(id))?;
-            panel.state_mut().confirm_replace_all_checked(
+            begun = panel.state_mut().begin_replace_all(
                 stale,
                 |path| {
                     open.get(&normalize_path_key(path))
@@ -1208,7 +1223,6 @@ impl super::HexApp {
                 },
                 |path, text| rewrites.push((path.to_path_buf(), text)),
             );
-            actions = panel.drain_actions();
             Some(())
         });
 
@@ -1235,6 +1249,82 @@ impl super::HexApp {
             self.tabs_dirty = true;
         }
 
+        let Some(mut all) = begun else {
+            return;
+        };
+        let left = all.files_left();
+        if left == 0 {
+            self.nav_replace_all_done(Some(all), changed_open);
+            return;
+        }
+        // Hundreds of files take seconds on a slow disk, and the window goes on meanwhile.
+        self.set_status(format!("Replacing in {}...", counted(left, "file")), false);
+        let (tx, comes) = mpsc::channel();
+        self.navigation_state.replacing = Some(ReplaceRun { comes, changed_open });
+        let wake = self.tools.debug.waker();
+        run_in_background(move || {
+            all.write(|path, text| {
+                // Somebody can have saved it while the files before it were written.
+                if let Some(reason) = disk_changed_since(path, scan_started) {
+                    return Err(reason);
+                }
+                keep_version(path, text).map_err(|why| format!("Time Machine can't keep its previous version: {why}"))
+            });
+            let _ = tx.send(all);
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+    }
+
+    /// Takes what came of a Replace All once its files are written.
+    fn nav_poll_replace_all(&mut self) {
+        let Some(run) = &self.navigation_state.replacing else {
+            return;
+        };
+        let all = match run.comes.try_recv() {
+            Ok(all) => Some(all),
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => None,
+        };
+        let changed_open = run.changed_open;
+        self.navigation_state.replacing = None;
+        self.nav_replace_all_done(all, changed_open);
+    }
+
+    /// Whether the files of a Replace All are still being written.
+    pub(super) fn nav_is_replacing(&self) -> bool {
+        self.navigation_state.replacing.is_some()
+    }
+
+    /// Hex closes: every file that Replace All was confirmed for is still written.
+    pub(super) fn nav_shutdown(&mut self) {
+        if let Some(run) = self.navigation_state.replacing.take() {
+            self.farewell.run("hex-replace-all", move || drop(run.comes.recv()));
+        }
+    }
+
+    /// Says what Replace All did, `None` if its thread ended early, and looks for what is left.
+    fn nav_replace_all_done(&mut self, all: Option<ReplacingAll>, changed_open: usize) {
+        let panel_id = self.search_panel;
+        let (mut actions, mut written) = (Vec::new(), Vec::new());
+        match all {
+            Some(all) => {
+                self.with_sidebar_ui(|ui| {
+                    let panel = panel_id.and_then(|id| ui.get_mut::<SearchPanel>(id))?;
+                    for file in panel.state_mut().finish_replace_all(all) {
+                        written.push(file.path);
+                    }
+                    actions = panel.drain_actions();
+                    Some(())
+                });
+            }
+            None => self.set_status("Replace All ended early. Search again for what is left.", true),
+        }
+        for path in written {
+            self.sections_saved(&path);
+        }
+
         for action in actions {
             match action {
                 AppAction::StatusMessage { text, is_error }
@@ -1252,7 +1342,7 @@ impl super::HexApp {
         // What is left of it, looked for again with the documents as they are now.
         self.nav_refresh_buffers();
         let buffers = std::mem::take(&mut self.navigation_state.buffers.texts);
-        let roots = roots.to_vec();
+        let roots = self.nav_roots();
         let mut started = None;
         self.with_sidebar_ui(|ui| {
             if let Some(panel) = panel_id.and_then(|id| ui.get_mut::<SearchPanel>(id)) {
