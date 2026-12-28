@@ -1120,7 +1120,7 @@ pub(super) mod tests {
             "prefabs/both.prefab.hor",
             b"prefab 2d\nentity Both : \"prefabs.block\" {\n  entity child {\n    position: (2, 0),\n    Sprite2D sprite { asset: \"block.png\", tint: 0x00FF00, flip_x: true },\n  },\n}\n",
         );
-        let mut cache = ThumbCache::default();
+        let cache = ThumbCache::default();
         cache.set_root(Some(&folder.0));
         let image = ready(wait(&cache, &path));
         // Two 2x1 sprites side by side, with a 2 px rim.
@@ -1141,7 +1141,7 @@ pub(super) mod tests {
             "prefabs/dot.prefab.hor",
             b"prefab 2d\nentity Dot {\n  Sprite2D sprite { asset: \"dot.png\" },\n}\n",
         );
-        let mut cache = ThumbCache::default();
+        let cache = ThumbCache::default();
         cache.set_root(Some(&folder.0));
         assert_eq!(texel(&ready(wait(&cache, &path)), 2, 2), RED);
         let before = mtime(&picture);

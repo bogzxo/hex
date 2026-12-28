@@ -19,7 +19,7 @@ use horizon::graphics::{Card, Filter, Image};
 use horizon::Frame;
 use horizon::render3d::{Culled3D, CullingCounts, DebugView, PickAnswer, PickTicket, Settings3D, Stats3D};
 use horizon::scene::{EntityId, Transform3D, World};
-use horizon::scene_view::{CLICK, CameraInput, LOADING, SceneView, ViewCamera, join, paint_layer, wake};
+use horizon::scene_view::{CLICK, CameraInput, LOADING, SceneView, join, paint_layer, wake};
 use horizon::scene3d::Detail3D;
 use horizon_core::{Color, Rect};
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase};
@@ -2878,11 +2878,11 @@ mod tests {
         };
         let eye = |view: &mut EngineWorkspaceView| view.view3d.get_mut().as_ref().unwrap().stage.camera.clone();
         let before = eye(&mut view);
-        let place = before.at + before.ahead() * before.reach;
+        let place = before.position + before.ahead() * before.distance;
         send(&mut view, fingers(40.0, -25.0), at);
         let moved = eye(&mut view).on_screen(place, area.size()).unwrap();
         assert!(moved.distance(area.size() * 0.5 + Vec2::new(40.0, -25.0)) < 0.1, "{moved}");
-        assert_eq!(eye(&mut view).reach, before.reach);
+        assert_eq!(eye(&mut view).distance, before.distance);
 
         let turned = Event {
             time: 0.0,
@@ -2895,13 +2895,13 @@ mod tests {
         assert!(eye(&mut view).ahead().distance(ahead) > 0.01);
 
         for event in [InputEvent::Magnify(0.3), InputEvent::Scroll(horizon_input::Scroll::lines(Vec2::new(0.0, 2.0)))] {
-            let reach = eye(&mut view).reach;
+            let reach = eye(&mut view).distance;
             send(&mut view, event, at);
             let mut ctx = context();
             for _ in 0..120 {
                 view.tick_3d(&mut ctx, 1.0 / 60.0);
             }
-            let share = eye(&mut view).reach / reach;
+            let share = eye(&mut view).distance / reach;
             assert!((0.70..0.76).contains(&share), "{share}");
         }
     }
