@@ -25,6 +25,8 @@ use crate::app::engine_mode::{AskedOfGame, script_name};
 use crate::engine::publish::{Target, locate_player};
 use crate::tools::programs::{self, Started};
 
+/// How an error begins when the program isn't there any more.
+pub(super) const ENDED: &str = "The game ended.";
 /// A level that is read for the first time is cooked first, which takes a while.
 const FOR_THE_START: Duration = Duration::from_secs(900);
 /// How long one question may take.
@@ -255,13 +257,14 @@ impl Own {
         }
     }
 
+    /// An error that begins with [`ENDED`] when the program is over.
     fn has_not_ended(&mut self) -> Result<(), String> {
         if !self.link.is_closed() && !self.process.child.try_wait().is_ok_and(|ended| ended.is_some()) {
             return Ok(());
         }
         // Its last words are on their way through other pipes.
         std::thread::sleep(Duration::from_millis(200));
-        Err(format!("The game ended.{}", last_words(&self.words)))
+        Err(format!("{ENDED}{}", last_words(&self.words)))
     }
 
     /// Takes what the game says without being asked. It waits for that so long at most.

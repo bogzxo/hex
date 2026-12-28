@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::desk::Desk;
-use super::game::Game;
+use super::game::{ENDED, Game};
 use super::play::{NO_GAME, Which, held, moment, new_lines, table, wide};
 use crate::app::engine_mode::script_name;
 
@@ -290,16 +290,8 @@ impl Desk {
                 return Ok(Answer::text(said));
             }
             let seconds = asked.seconds_before.unwrap_or(3.0).clamp(0.0, 600.0);
-            {
-                let slot = self.slot();
-                let mut slot = held(&slot);
-                if let Some(fell) = self.fallen(&mut slot)? {
-                    return match asked.what {
-                        About::Read => Ok(Answer::text(fell.told(seconds))),
-                        About::TryAgain => self.play_fallen(&mut slot, &fell, cancel).map(Answer::text),
-                        About::MakeTest => Err("The program ended and no script failed. A test of the scripts can't say that it won't happen again. try_again can.".to_owned()),
-                    };
-                }
+            if let Some(said) = self.answer_fallen(asked.what, seconds, cancel)? {
+                return Ok(said);
             }
             // The tick isn't over as long as a debugger looks into it, so nothing can be played again yet.
             // A script that was repaired lets the game go on there, a moment after it was saved.
@@ -324,6 +316,8 @@ impl Desk {
                 // The game stops a moment before the debugger of Hex hears of it.
                 match answer {
                     Err(why) if is_of_the_person && why.contains(IN_A_TICK) && !is_late() => std::thread::sleep(Duration::from_millis(50)),
+                    // It ended in the moment since it was looked for above.
+                    Err(why) if why.starts_with(ENDED) => return self.answer_fallen(asked.what, seconds, cancel)?.ok_or(why),
                     Err(why) if why == NO_GAME => {
                         return Err("No game runs, neither yours nor the person's, so there is no crash to look at. Bring it about: send_input starts a game of your own and presses what the person says they pressed. If a script fails then, its answer has the place, the values and the inputs.".to_owned());
                     }
@@ -332,6 +326,19 @@ impl Desk {
             }
         };
         answer().unwrap_or_else(Answer::error)
+    }
+
+    /// Answers `crash` for a game whose program ended by itself, if there is one.
+    fn answer_fallen(&self, what: About, seconds: f64, cancel: &Cancel) -> Result<Option<Answer>, String> {
+        let slot = self.slot();
+        let mut slot = held(&slot);
+        let Some(fell) = self.fallen(&mut slot)? else { return Ok(None) };
+        let said = match what {
+            About::Read => Ok(fell.told(seconds)),
+            About::TryAgain => self.play_fallen(&mut slot, &fell, cancel),
+            About::MakeTest => Err("The program ended and no script failed. A test of the scripts can't say that it won't happen again. try_again can.".to_owned()),
+        };
+        said.map(|said| Some(Answer::text(said)))
     }
 
     fn read_crash(&self, seconds: f64, cancel: &Cancel) -> Result<Answer, String> {

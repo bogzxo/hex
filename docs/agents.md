@@ -58,6 +58,21 @@ Changing files includes making new ones and deleting them.
 
 An agent plays a game of its own, without a window. What it presses goes only into that game, never to the mouse or the keyboard of the computer. As long as it has none, it may look into the one that you play, and pause it.
 
+## What the tools can do in which language
+
+| | HIDL | Rust, C, C++, C#, F#, Python, JavaScript, TypeScript, Go | D | Java |
+|---|---|---|---|---|
+| Errors, names, references, renaming, repairs | yes | with the language server that you have set up | with its language server | with its language server |
+| Run tests | yes | yes | yes | yes |
+| Look into a program with the debugger | yes | yes | yes | no |
+| Look into a single test | yes | yes | no | no |
+| Go back in time, measure functions and lines, evaluate a line without a running program | yes | no | no | no |
+| Play the game, press its keys, take screenshots, change scenes | yes | no | no | no |
+
+A debugger or a language server that is missing is named with the way to get it, and is only fetched after your click. In any other language an agent reads, searches and edits text and runs commands.
+
+An extension of Hex can only be looked into through its tests.
+
 ## Agents that work for a chat
 
 An agent can give parts of its work to other agents. They stand below its chat in the list, each with a chat of its own that you can open, and the tab **Agents** shows what each does, how long it took and what it changed. There are two kinds.

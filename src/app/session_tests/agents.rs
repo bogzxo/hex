@@ -180,7 +180,7 @@ fn files_are_read_while_tests_run() {
             let Value::Object(asked) = json!({ "name": "a long sum" }) else { unreachable!() };
             link::call(&access.address, &access.ticket, &of, "run_tests", asked, &Cancel::default())
         });
-        let read = agent.call(window, "read_file", json!({ "path": ["scripts/Walker.hor", "scenes/*.hor", "scripts/Sum.hor"] }));
+        let read = agent.call(window, "read_file", json!({ "paths": ["scripts/Walker.hor", "scenes/*.hor", "scripts/Sum.hor"] }));
         says(&read, &[NEXT_DOOR, "Camera2D view", "a long sum"]);
         assert!(!tests.is_finished(), "the files came after the tests");
         wait(window, "the tests", |_| tests.is_finished());
@@ -249,6 +249,7 @@ fn an_agent_measures_the_scripts_of_a_running_game() {
 
         // One that stands in a script says so.
         agent.call(window, "debug", json!({ "do": "break", "path": "scripts/Walker.hor", "line": 13 }));
+        agent.call(window, "debug", json!({ "do": "attach" }));
         agent.call(window, "send_input", json!({ "events": [{ "for": 15, "action": "move_x", "value": 1.0 }], "ticks": 15 }));
         let refused = agent.asks(window, "measure", json!({ "ticks": 40 }), |_| {});
         assert!(refused.failed, "{}", refused.said());
@@ -369,7 +370,7 @@ fn a_chat_does_what_its_mode_allows_and_asks_for_the_rest() {
         // A program that has ended can't call any more.
         app(window).agent_tools_program_ended(asks.chat);
         let late = asks.asks(window, "read_file", json!({ "path": "scripts/Walker.hor" }), |_| {});
-        assert!(late.failed && late.said().contains("is over"), "{}", late.said());
+        assert!(late.failed && late.said().contains("may no longer use the tools of Hex"), "{}", late.said());
     });
 }
 

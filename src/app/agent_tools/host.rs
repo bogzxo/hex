@@ -468,9 +468,9 @@ mod tests {
     #[test]
     fn nobody_hears_anything_without_a_ticket() {
         let folder = tempfile::tempdir().expect("a folder");
-        std::fs::write(folder.path().join("a.txt"), "a secret\n").expect("written");
         let (host, _jobs) = host_with(folder.path());
-        let read = |host: &Host, ticket: &str| host.call(ticket, "read_file", arguments(serde_json::json!({ "path": "a.txt" })), &Cancel::default()).said();
+        // One of those that need no window.
+        let read = |host: &Host, ticket: &str| host.call(ticket, "docs", arguments(serde_json::json!({ "name": "T019" })), &Cancel::default()).said();
         for ticket in ["", "guessed", "7"] {
             assert_eq!(host.hello(ticket, folder.path()), Hello::default(), "{ticket:?}");
             assert_eq!(read(&host, ticket), NO_TICKET, "{ticket:?}");
@@ -479,12 +479,12 @@ mod tests {
 
         let first = host.lets_others_in(true).expect("a ticket");
         assert!(host.hello(&first, folder.path()).open && !host.hello(&first, &std::env::temp_dir()).open);
-        assert!(read(&host, &first).contains("a secret"));
+        assert!(read(&host, &first).contains("T019"));
         let write = arguments(serde_json::json!({ "path": "a.txt", "content": "x" }));
         assert_eq!(host.call(&first, "edit_file", write, &Cancel::default()).said(), OUTSIDE);
         let second = host.lets_others_in(true).expect("a ticket");
         assert_eq!(read(&host, &first), NO_TICKET);
-        assert!(read(&host, &second).contains("a secret"));
+        assert!(read(&host, &second).contains("T019"));
         let (other, _jobs) = host_with(folder.path());
         assert_eq!(read(&other, &second), NO_TICKET, "one of another start");
         let words = [first, second, other.lets_others_in(true).expect("a ticket"), other.new_ticket(7, Gate::new(Mode::Plan, true))];
