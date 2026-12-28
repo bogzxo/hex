@@ -48,7 +48,7 @@ pub(super) struct ChromeState {
     strip_expand: Option<WidgetId>,
     strip_shown: bool,
     /// What the words of the strip were last written for.
-    strip_says: Option<[usize; 7]>,
+    strip_says: Option<([usize; 7], &'static str)>,
     work_slot: Option<usize>,
     work_text: String,
     taskbar_busy: bool,
@@ -930,10 +930,11 @@ impl HexApp {
         let changes = self.vcs_changes();
         let is_mounted = usize::from(self.bottom_mounted);
         let holds = [errors, warnings, passed, failed, self.terminal_state.tasks_ended, changes, is_mounted];
-        if self.chrome.strip_says == Some(holds) {
+        let checked = self.checked().word();
+        if self.chrome.strip_says == Some((holds, checked)) {
             return;
         }
-        self.chrome.strip_says = Some(holds);
+        self.chrome.strip_says = Some((holds, checked));
         let git = self.activity_buttons.iter().find(|(view, _)| *view == SidebarView::SourceControl).map(|(_, id)| *id);
         if let Some(git) = git {
             let says = if changes == 0 { String::new() } else { changes.to_string() };
@@ -942,7 +943,7 @@ impl HexApp {
         let says = STRIP.map(|word| match word {
             StripWord::Panel(BottomTab::Problems) if errors > 0 => ((errors + warnings).to_string(), Tone::Danger),
             StripWord::Panel(BottomTab::Problems) if warnings > 0 => (warnings.to_string(), Tone::Warning),
-            StripWord::Panel(BottomTab::Problems) => ("none".to_owned(), Tone::Neutral),
+            StripWord::Panel(BottomTab::Problems) => (checked.to_owned(), Tone::Neutral),
             StripWord::Panel(BottomTab::Output) => self.terminal_state.last_task.clone().unwrap_or_default(),
             StripWord::Tests if failed > 0 => (format!("{failed} failed"), Tone::Danger),
             StripWord::Tests if passed > 0 => (format!("{passed} passed"), Tone::Success),

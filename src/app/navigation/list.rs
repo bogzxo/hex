@@ -37,7 +37,7 @@ use crate::bridge::AppAction;
 use crate::editor::TabId;
 use crate::palette::{PaletteCommand, find_commands, is_previewable};
 use crate::search::{
-    Excludes, FileArena, FindOptions, GO_TO_ALL_MOST, QuickOpenMode, QuickOpenSymbol, SymbolEntry, compare_go_to_all,
+    Excludes, FileArena, GO_TO_ALL_MOST, QuickOpenMode, QuickOpenSymbol, SearchRequest, SymbolEntry, compare_go_to_all,
     filter_indexed_files, filter_symbols_cancellable, fuzzy_score, go_to_all, normalize_path_key, parse_quick_open_query,
     recency_weights, relative_to, search_workspace,
 };
@@ -1121,7 +1121,8 @@ impl HexApp {
         let open = self.navigation_state.buffers.texts.clone();
         job.run(move |cancel, _| {
             let excludes = Excludes::new(&hidden, &skipped, use_ignore_files);
-            let found = search_workspace(&roots, &typed, FindOptions::default(), "", "", false, &excludes, &open, Some(cancel));
+            let request = SearchRequest { roots, query: typed, excludes, ..SearchRequest::default() };
+            let found = search_workspace(&request, &open, Some(cancel));
             let is_whole = !found.cancelled && found.error.is_none();
             let text = TextFound { hits: found.results.len(), files: found.files_matched, is_cut: found.truncated };
             is_whole.then_some(Found::Text(text))

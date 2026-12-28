@@ -12,6 +12,7 @@ mod caret_tests;
 mod changed_tests;
 #[cfg(test)]
 mod command_tests;
+mod checked;
 mod chrome;
 mod ci_checks;
 mod comparing;
@@ -1400,6 +1401,7 @@ impl HexApp {
         self.bottom_maximize = Some(bmaximize);
         self.terminal_panel = Some(term_w);
         self.problems_panel = Some(prob_w);
+        self.push_checked();
         self.output_panel = Some(out_w);
         self.tools_state.panel_ids.channels = Some(channels);
         self.tools_state.logs.output_is_new();
@@ -3889,6 +3891,7 @@ impl HexApp {
         if self.diagnostics_dirty || self.problems_due.is_some_and(|at| self.now_ms() >= at) {
             timed("the problems", "sort", || self.sync_diagnostics());
         }
+        self.sync_checked();
         if self.tabs_dirty {
             timed("the tools of the new tabs", "tell of them", || self.documents_tell_of_new_tabs());
             timed("the tabs", "show", || self.sync_editor_tabs());
@@ -3972,6 +3975,9 @@ impl HexApp {
         }
         if let Some(wait) = self.whole_file_due() {
             c.commands.request_redraw_after(wait.max(std::time::Duration::from_millis(1)));
+        }
+        if let Some(after) = self.checked_asks_again() {
+            c.commands.request_redraw_after(after);
         }
         // Nothing else wakes a window that rests for these three.
         let sends = self.tools.lsp.sends_at_ms();

@@ -330,6 +330,9 @@ struct OpenDocument {
     check: Option<Duration>,
     pull_at_ms: Option<u64>,
     pulls_diagnostics: bool,
+    opened: Instant,
+    /// The server has said what is wrong in it, or that nothing is.
+    is_heard: bool,
 }
 
 struct ManagedServer {
@@ -340,7 +343,25 @@ struct ManagedServer {
     failed_reported: bool,
     /// What it is at work on, for the status bar.
     work: Option<String>,
+    /// Since when it is ready and at work on nothing.
+    rests: Option<Instant>,
 }
+
+/// How far the server of a file is with looking for mistakes in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServerCheck {
+    /// It doesn't run any more.
+    Fails,
+    Starts,
+    /// It still reads the project, such as `Indexing 45%`.
+    Works(String),
+    /// It has said nothing about the file so far. Once this time is over that counts as an answer.
+    Waits(Duration),
+    Done,
+}
+
+/// Some servers say nothing about a file that is clean. This long after they have it that is what their silence means.
+const SILENCE_IS_CLEAN: Duration = Duration::from_secs(5);
 
 /// Host-callable LSP coordinator. Cheap and side-effect-free when constructed via `Default`.
 pub struct LspManager {
@@ -429,6 +450,7 @@ impl LspManager {
                     server,
                     failed_reported: false,
                     work: None,
+                    rests: None,
                 },
             );
         }
@@ -461,6 +483,8 @@ impl LspManager {
                 check: None,
                 pull_at_ms: None,
                 pulls_diagnostics: spec.pull_diagnostics,
+                opened: Instant::now(),
+                is_heard: false,
             },
         );
         key
@@ -769,6 +793,27 @@ impl LspManager {
             .get(&doc_key(path))
             .and_then(|d| self.servers.get(&d.server_key))
             .is_some_and(|m| !m.server.is_ready() && m.server.failure().is_none())
+    }
+
+    /// How far the server of a file is with it. `None` for a file that no server has.
+    pub fn check_of(&self, path: &Path) -> Option<ServerCheck> {
+        let document = self.documents.get(&doc_key(path))?;
+        let managed = self.servers.get(&document.server_key)?;
+        Some(if managed.server.failure().is_some() {
+            ServerCheck::Fails
+        } else if !managed.server.is_ready() {
+            ServerCheck::Starts
+        } else if let Some(work) = &managed.work {
+            ServerCheck::Works(work.clone())
+        } else if document.is_heard {
+            ServerCheck::Done
+        } else {
+            let since = managed.rests.map_or(document.opened, |rests| rests.max(document.opened));
+            match SILENCE_IS_CLEAN.saturating_sub(since.elapsed()) {
+                Duration::ZERO => ServerCheck::Done,
+                left => ServerCheck::Waits(left),
+            }
+        })
     }
 
     /// What the server of a file is at work on, such as `Indexing 45%`. Until that is done it may know only a part.
@@ -1336,10 +1381,11 @@ impl LspManager {
             while let Some(pub_diag) = managed.server.take_diagnostics() {
                 let p = PathBuf::from(&pub_diag.path);
                 let dk = doc_key(&p);
-                if let Some(doc) = self.documents.get_mut(&dk)
-                    && let Some(sent) = doc.sent.take()
-                {
-                    doc.check = Some(sent.elapsed());
+                if let Some(doc) = self.documents.get_mut(&dk) {
+                    doc.is_heard = true;
+                    if let Some(sent) = doc.sent.take() {
+                        doc.check = Some(sent.elapsed());
+                    }
                 }
                 if pub_diag.diagnostics.is_empty() {
                     self.diagnostics.remove(&dk);
@@ -1350,6 +1396,11 @@ impl LspManager {
                 events.push(LspEvent::Diagnostics(pub_diag));
             }
             managed.work = managed.server.progress().map(|work| work.to_string());
+            if managed.work.is_some() || !managed.server.is_ready() {
+                managed.rests = None;
+            } else {
+                managed.rests.get_or_insert_with(Instant::now);
+            }
             let server = || managed.spec.name.clone();
             let asker = || Asker(Arc::downgrade(&managed.server));
             while let Some(said) = managed.server.take_said() {
@@ -1781,7 +1832,7 @@ impl LspManager {
         assert!(server.wait_ready(Duration::from_secs(10)), "the server is there");
         let key = make_server_key(&spec.name, &root, None);
         let server = Arc::new(server);
-        let managed = ManagedServer { spec: spec.clone(), root: root.clone(), solution: None, server, failed_reported: false, work: None };
+        let managed = ManagedServer { spec: spec.clone(), root: root.clone(), solution: None, server, failed_reported: false, work: None, rests: None };
         self.servers.insert(key, managed);
         self.start_with_spec(&spec, "", &root, None, path, lines);
         ServerOverPipes(heard, may_answer)

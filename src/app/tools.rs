@@ -88,6 +88,8 @@ pub(super) struct ToolsState {
     /// What the extended LSP requests answered (colors, links, inline values, semantic tokens,
     /// resolves).
     pub(super) extras: ExtrasState,
+    /// Whether the file on screen was looked at for mistakes.
+    pub(super) checked: super::checked::CheckedState,
     /// What the language servers still need (the `⚠ Set Up` item and its dialog).
     pub(super) setup: setup::SetupState,
     /// The debugger that is being fetched and the build that F5 waits for.
@@ -916,7 +918,7 @@ impl super::HexApp {
         let host = self.workbench_host.and_then(|host| self.ui.get::<DockWorkbenchHost>(host));
         // Touching a widget lays it out again.
         let has_news = host.zip(prob_id).is_some_and(|(host, id)| {
-            host.dock_host.ensure_pane_ui(BOTTOM_ID).get::<ProblemsPanel>(id).is_some_and(ProblemsPanel::has_news)
+            host.dock_host.ensure_pane_ui(BOTTOM_ID).get::<ProblemsPanel>(id).is_some_and(|panel| panel.has_news())
         });
         if has_news
             && let Some(wb_id) = self.workbench_host
