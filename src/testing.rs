@@ -490,6 +490,8 @@ impl TestController {
             }
             return Err("The tests could not be run (no thread).".to_owned());
         }
+        // Until now it said that it looks for them, and a build can take a minute.
+        self.say("Running tests...".to_owned(), false);
         self.output.push(format!("--- Tests: {} ---", request.what));
         self.active = Some(ActiveRun {
             rx,
@@ -1332,6 +1334,7 @@ mod evidence_tests {
         until_done(&mut tests);
         tests.run_all();
         let said = until_done(&mut tests);
+        assert!(tests.take_notices().iter().any(|notice| notice.text == "Running tests..."), "the status line still says that they are looked for");
         let how = |tests: &TestController, name: &str| {
             let key = test_key(&tests.projects[0].id, &format!("scripts/Tests.hor::{name}"));
             tests.results.get(&key).map(|cases| cases[0].result.clone())
