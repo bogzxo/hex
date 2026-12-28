@@ -105,6 +105,7 @@ mod trust_tests;
 mod typed_ahead;
 #[cfg(test)]
 mod typing_tests;
+mod updates;
 mod vcs;
 mod vscode_import;
 mod whole_file;
@@ -385,6 +386,7 @@ pub struct HexApp {
     selected_chars: Option<SelectedChars>,
     /// What is still ending while Hex closes; waited for when the app is dropped.
     farewell: farewell::Farewell,
+    updates: updates::Updates,
 
     /// Window chrome the C# Hex 3 top bar, rail, panel strip, toast and work indicator keep.
     chrome: chrome::ChromeState,
@@ -590,6 +592,7 @@ impl HexApp {
             status_cache: None,
             selected_chars: None,
             farewell: farewell::Farewell::default(),
+            updates: updates::Updates::default(),
 
             chrome: chrome::ChromeState::default(),
             guidance: guidance::GuidanceState::default(),
@@ -2097,6 +2100,7 @@ impl HexApp {
         self.agentic_shutdown();
         self.ai_edit_shutdown();
         self.files_shutdown();
+        self.updates_before_exit();
         true
     }
 
@@ -3812,8 +3816,12 @@ impl HexApp {
         if let Some(wait) = self.session_tick() {
             c.commands.request_redraw_after(wait);
         }
-        if let Some(wait) = self.session_state.controller.start_tick(self.now_ms()) {
+        let start = self.session_state.controller.start_tick(self.now_ms());
+        if let Some(wait) = start {
             c.commands.request_redraw_after(std::time::Duration::from_millis(wait));
+        }
+        if let Some(wait) = self.updates_tick(c.resources.get::<horizon::WakeHandle>(), start.is_none()) {
+            c.commands.request_redraw_after(wait);
         }
         if let Some(wait) = self.saves_tick() {
             c.commands.request_redraw_after(wait);
@@ -3886,6 +3894,7 @@ impl Drop for HexApp {
         // Only a crash or a kill leaves the note that this start didn't get done.
         if !std::thread::panicking() {
             self.session_state.controller.start_is_done();
+            self.updates.hex_ends();
         }
         self.engine_stop(false);
     }
@@ -4041,6 +4050,8 @@ fn host_commands() -> Vec<CommandDescriptor> {
         ),
         make("help.hidl", "Help: HIDL Reference", "Help"),
         make("help.release_notes", "Help: New in Hex", "Help"),
+        make("help.check_updates", "Help: Check for Updates", "Help"),
+        make("help.modules", "Help: Modules and Updates...", "Help"),
         make("help.about", "Help: About Hex", "Help"),
         make("vcs.toggle_blame", "Git: Toggle Inline Blame", "Git"),
         make("hex.lightness", "Help: Performance Overview", "Help"),

@@ -42,6 +42,8 @@ pub(super) fn help() -> Vec<Row> {
         line(),
         run("New in Hex", "help.release_notes"),
         line(),
+        run("Check for Updates", "help.check_updates"),
+        run("Modules and Updates...", "help.modules"),
         run("About Hex", "help.about"),
     ]
 }

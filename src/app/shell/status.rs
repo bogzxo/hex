@@ -201,6 +201,7 @@ impl HexApp {
         self.shell_sync_extra_status_items(bar_id);
         self.shell_sync_surface_item(bar_id);
         self.shell_sync_note_item(bar_id);
+        self.updates_sync_item(bar_id);
         self.shell_sync_scene_items(bar_id);
     }
 
@@ -369,6 +370,10 @@ impl HexApp {
         let Action::Selected(index) = action else {
             return true;
         };
+        if self.updates_is_item(*index) {
+            self.updates_ask_to_restart();
+            return true;
+        }
         let slots = &self.status_slots;
         let status = &self.shell_state.status;
         let pressed = [

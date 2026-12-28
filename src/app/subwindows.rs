@@ -414,7 +414,7 @@ impl HexApp {
             "help.hidl" | "help.hidl_reference" | "help.language_reference" => {
                 self.subwindows_open_hidl_reference();
             }
-            _ => return false,
+            _ => return self.updates_run_command(id),
         }
         true
     }
