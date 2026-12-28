@@ -7,7 +7,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::UNIX_EPOCH;
 
 use horizon_graphics::Image;
-use horizon_syntax::{Highlighter, Language, SyntaxSpan};
+use horizon_syntax::{Highlighter, Language};
+use horizon_ui::start_page::CodeExcerpt;
 
 use super::notes::{Notes, ProjectNote};
 
@@ -17,37 +18,25 @@ const LARGEST: u64 = 400 << 10;
 const ABOVE: usize = 6;
 const LINES: usize = 60;
 
-/// Some lines of a file with what they are in the syntax.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Excerpt {
-    /// The number of the first one, counted from 0.
-    pub first: usize,
-    pub lines: Vec<(String, Vec<SyntaxSpan>)>,
-    /// The line somebody was at, counted from 0.
-    pub line: Option<usize>,
+/// The lines of a text around `line`, counted from 0, or the first ones.
+#[must_use]
+pub fn excerpt_of(path: &Path, text: &str, line: Option<usize>) -> CodeExcerpt {
+    let first = line.unwrap_or(0).saturating_sub(ABOVE);
+    // What a line is depends on those above it, not on those below.
+    let shown: Vec<&str> = text.lines().take(first + LINES).collect();
+    let found = Language::from_path(&path.to_string_lossy()).map(|language| Highlighter::new(language).highlight(&shown.join("\n")));
+    let spans = |at: usize| found.as_ref().and_then(|found| found.line(at)).map(<[_]>::to_vec).unwrap_or_default();
+    let lines = shown.iter().enumerate().skip(first).map(|(at, line)| (line.replace('\t', "    "), at)).map(|(line, at)| (line, spans(at)));
+    CodeExcerpt { first, lines: lines.collect(), line: line.filter(|line| *line < shown.len()) }
 }
 
-impl Excerpt {
-    /// The lines around `line`, counted from 0, or the first ones.
-    #[must_use]
-    pub fn of(path: &Path, text: &str, line: Option<usize>) -> Self {
-        let first = line.unwrap_or(0).saturating_sub(ABOVE);
-        // What a line is depends on those above it, not on those below.
-        let shown: Vec<&str> = text.lines().take(first + LINES).collect();
-        let found = Language::from_path(&path.to_string_lossy()).map(|language| Highlighter::new(language).highlight(&shown.join("\n")));
-        let spans = |at: usize| found.as_ref().and_then(|found| found.line(at)).map(<[_]>::to_vec).unwrap_or_default();
-        let lines = shown.iter().enumerate().skip(first).map(|(at, line)| (line.replace('\t', "    "), at)).map(|(line, at)| (line, spans(at)));
-        Self { first, lines: lines.collect(), line: line.filter(|line| *line < shown.len()) }
+fn read_excerpt(path: &Path, line: Option<usize>) -> Option<CodeExcerpt> {
+    if std::fs::metadata(path).ok()?.len() > LARGEST {
+        return None;
     }
-
-    fn read(path: &Path, line: Option<usize>) -> Option<Self> {
-        if std::fs::metadata(path).ok()?.len() > LARGEST {
-            return None;
-        }
-        let text = std::fs::read(path).ok()?;
-        let text = String::from_utf8(text).ok().filter(|text| !text.contains('\0') && !text.trim().is_empty())?;
-        Some(Self::of(path, &text, line))
-    }
+    let text = std::fs::read(path).ok()?;
+    let text = String::from_utf8(text).ok().filter(|text| !text.contains('\0') && !text.trim().is_empty())?;
+    Some(excerpt_of(path, &text, line))
 }
 
 /// What was found of one of them.
@@ -60,7 +49,7 @@ pub struct Seen {
     pub changed: i64,
     pub note: Option<ProjectNote>,
     pub image: Option<Image>,
-    pub excerpt: Option<Arc<Excerpt>>,
+    pub excerpt: Option<Arc<CodeExcerpt>>,
 }
 
 fn look(notes: &Notes, path: &Path) -> Seen {
@@ -70,7 +59,7 @@ fn look(notes: &Notes, path: &Path) -> Seen {
     };
     let changed = about.modified().ok().and_then(|at| at.duration_since(UNIX_EPOCH).ok()).map_or(0, |since| since.as_secs() as i64);
     if !about.is_dir() {
-        let excerpt = Excerpt::read(path, None).map(Arc::new);
+        let excerpt = read_excerpt(path, None).map(Arc::new);
         return Seen { changed, excerpt, ..Seen::default() };
     }
     let mut note = notes.read(path);
@@ -81,7 +70,7 @@ fn look(notes: &Notes, path: &Path) -> Seen {
     }
     let image = notes.read_image(path);
     let front = note.as_ref().filter(|_| image.is_none()).and_then(|note| Some((path.join(note.front.as_ref()?), note.line)));
-    let excerpt = front.and_then(|(front, line)| Excerpt::read(&front, line.checked_sub(1))).map(Arc::new);
+    let excerpt = front.and_then(|(front, line)| read_excerpt(&front, line.checked_sub(1))).map(Arc::new);
     Seen { is_folder: true, changed, note, image, excerpt, ..Seen::default() }
 }
 
