@@ -360,11 +360,7 @@ fn write_list(root: &Path, model: &str, list: &ClipList) -> Result<PathBuf, Stri
 /// Writes a file of the project as a whole or not at all. A list that is half written would take all clips from the model.
 pub(super) fn write_beside(root: &Path, inside: &str, text: &str) -> Result<PathBuf, String> {
     let path = root.join(inside);
-    let part = path.with_added_extension("part");
-    let written = std::fs::write(&part, text).and_then(|()| std::fs::rename(&part, &path));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&part);
-    }
+    let written = crate::editor::write_note(&path, text.as_bytes()).map_err(std::io::Error::from);
     written.map_err(|error| format!("Can't write {inside}: {error}"))?;
     Ok(path)
 }
@@ -898,7 +894,8 @@ mod tests {
         assert_eq!((read.clips.len(), &*read.clips[0].file), (1, "assets/animations/wave.bvh"));
         assert_eq!(read.clips[0].how.way, Way::Root);
         assert!(taken.files.contains(&project.0.join(&model)), "the model is to be made anew");
-        assert!(!list.with_added_extension("part").exists());
+        let left = std::fs::read_dir(list.parent().unwrap()).unwrap().filter(|file| file.as_ref().unwrap().file_name().to_string_lossy().starts_with(".hex-save-"));
+        assert_eq!(left.count(), 0);
     }
 
     #[test]

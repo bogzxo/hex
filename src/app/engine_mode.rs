@@ -1682,7 +1682,14 @@ impl super::HexApp {
     /// Scripts were written, perhaps by another program, or are gone, which are those without a text. The running game goes on with
     /// them, unless the editor has one that isn't saved yet, since the game has that already. One with a new name is gone and written
     /// at the same time, and the game hears of both at once, or it would have everything in it twice.
-    pub(super) fn engine_follow_scripts(&mut self, files: Vec<(PathBuf, Option<String>)>) {
+    pub(super) fn engine_follow_scripts(&mut self, mut files: Vec<(PathBuf, Option<String>)>) {
+        // The Code workspace and the Engine view look at the folder each for itself. One of them doesn't know that a script is gone
+        // if only the other one has ever seen it.
+        if !files.is_empty() && let Some(root) = self.engine_root() {
+            let sent = self.engine_state.sent_scripts.iter().filter(|(_, text)| !text.is_empty()).map(|(name, _)| root.join(name));
+            let gone: Vec<_> = sent.filter(|path| !path.exists() && !files.iter().any(|(file, _)| file == path)).collect();
+            files.extend(gone.into_iter().map(|path| (path, None)));
+        }
         let has_gone = files.iter().any(|(_, text)| text.is_none());
         let mut scripts = Vec::new();
         for (path, text) in files {
