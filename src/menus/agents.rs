@@ -10,8 +10,9 @@ pub(super) fn rows(state: &MenuState) -> Vec<Row> {
     let is_here = state.workspace == Workspace::Agentic;
     let show = on(run(if is_here { "Show Code" } else { "Show Agents" }, "agentic.toggle").named("Show Agents or Code"));
     let connect = on(run("Connect Another Program...", "agentic.connect").named("Show How to Connect Claude Code (MCP)"));
+    let skills = on(run("Add Agent Skills to Project", "agentic.add_skills")).off_unless(state.folder.is_some(), "no folder is open");
     if !agents.is_off && !agents.is_set_up && !agents.has_chats {
-        return vec![head("No agent is set up yet"), show, connect];
+        return vec![head("No agent is set up yet"), show, connect, skills];
     }
     let chat = |row: Row| on(row).off_unless(agents.has_chats, "no chats yet");
     let tab = |label: &str, side: Side| on(run(label, side.command())).checked(is_here && agents.side == side);
@@ -31,6 +32,7 @@ pub(super) fn rows(state: &MenuState) -> Vec<Row> {
         tab("Agents of This Chat", Side::Agents),
         line(),
         connect,
+        skills,
     ]
 }
 

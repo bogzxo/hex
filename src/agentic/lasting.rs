@@ -831,8 +831,9 @@ pub(super) fn about_project(folder: &str) -> String {
     let folder = Path::new(folder);
     let tools = catalog::in_short(folder.join("project.hor").is_file());
     let files = horizon_agent::files::overview(folder, MOST_OF_PROJECT);
+    let project = crate::skills::shipped().before(&files);
     format!(
-        "This part comes from Hex, not from the person. {} {} The tools of the server hex, with what they take (a question mark is behind what may be left out):\n{tools}\n\n{files}",
+        "This part comes from Hex, not from the person. {} {} The tools of the server hex, with what they take (a question mark is behind what may be left out):\n{tools}\n\n{project}",
         catalog::instructions(),
         about_tmp()
     )

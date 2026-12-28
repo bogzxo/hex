@@ -60,6 +60,7 @@ mod programs;
 mod reading;
 mod settles;
 mod shows;
+mod skills;
 mod takes_back;
 mod temps;
 mod waits;
@@ -286,6 +287,7 @@ pub(super) fn agentic_commands() -> Vec<CommandDescriptor> {
             "Agents: Show How to Connect Claude Code (MCP)",
             "",
         ),
+        cmd(skills::ADD, "Agents: Add Agent Skills to Project", ""),
     ]
 }
 
@@ -455,6 +457,7 @@ impl super::HexApp {
                 }
             }
             "agentic.connect" => self.agentic_say_connect(),
+            skills::ADD => self.agentic_add_skills(),
             permits::ASK_AGAIN => self.agentic_ask_again(),
             takes_back::TAKE_BACK => self.agentic_take_back_unsure(),
             takes_back::LEAVE => self.agentic_forget_unsure(),

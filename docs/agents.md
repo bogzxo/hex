@@ -25,6 +25,7 @@ When Hex looks for the programs, it only asks each for its version. **In a folde
 
 - **Your message**, with the names of files, declarations and entities that you put into it after `@`. That passes on the name and the place, and the agent reads the rest itself. Where an agent can't go on with an earlier conversation, such as in a copied chat, the words from before go along, at most 60,000 characters of them.
 - **How Hex's tools are meant, and an overview of the project**, once at the beginning of a session: the names of its files with how many lines each has, or how many files of each kind lie in a folder if there are many. Files that Git ignores aren't in it.
+- **The names of Hex's skills** with a sentence on when to read each, at the same time. They are texts on how to write HIDL and make games with Horizon, in the folder `skills` beside Hex. The agent reads them with the tool `docs`, and nothing is written into your project. For agents that you use without Hex, **Agents: Add Agent Skills to Project** copies them into `.agents/skills` and `.claude/skills` of the project, and asks before it replaces other versions.
 - **The mode, the model and the effort** that you chose for the chat.
 - **The answers of Hex's tools**, and only when the agent calls one. Depending on the tool that is text of your files as it stands in the editor, saved or not, errors and types, what Git knows, the results of tests and builds, values in the debugger, the content of a scene, and from a game its log, its values, what was pressed and screenshots.
 
