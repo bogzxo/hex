@@ -1310,7 +1310,21 @@ fn runs(process: u32) -> bool {
         .output();
     let said = String::from_utf8_lossy(&said.expect("the processes").stdout).into_owned();
     // One that has ended and that nobody has asked about yet is a Z.
-    said.contains(&id) && !said.contains('Z')
+    said.contains(&id) && !said.contains('Z') && !has_exit_code(&id)
+}
+
+/// A game has ended once it has an exit code. Windows lists it until the graphics driver has taken back everything, which took from
+/// half a second to more than twenty on a busy GPU.
+#[cfg(windows)]
+fn has_exit_code(process: &str) -> bool {
+    let ask = format!("(Get-Process -Id {process} -ErrorAction Ignore).HasExited");
+    let said = horizon_tooling::process::hidden("powershell").args(["-NoProfile", "-Command", &ask]).output();
+    String::from_utf8_lossy(&said.expect("PowerShell").stdout).trim() == "True"
+}
+
+#[cfg(not(windows))]
+fn has_exit_code(_: &str) -> bool {
+    false
 }
 
 fn gone(process: u32, within: Duration) -> bool {

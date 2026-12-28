@@ -69,7 +69,7 @@ const TEXT_WAITS: Duration = Duration::from_millis(350);
 const SOON: Duration = Duration::from_millis(4);
 /// How long the keys are held before the list of the open tabs comes. A short press goes back and forth between two files, and a list
 /// that flashes up each time would only be in the way.
-const TAB_LIST_AFTER: Duration = Duration::from_millis(140);
+const TAB_LIST_AFTER_MS: u64 = 140;
 
 const STILL_SEARCHING: &str = "Still searching, opens as soon as it is found";
 
@@ -305,7 +305,7 @@ pub(super) struct TabWalk {
     key: Key,
     order: Vec<TabId>,
     at: usize,
-    since: Instant,
+    since_ms: u64,
     /// The list is on screen, and what is chosen there counts.
     listed: bool,
 }
@@ -1192,7 +1192,7 @@ impl HexApp {
         }
         let at = if forward { 1 } else { order.len() - 1 };
         if let Some(key) = key {
-            self.navigation_state.walk = Some(TabWalk { key, order, at, since: Instant::now(), listed: false });
+            self.navigation_state.walk = Some(TabWalk { key, order, at, since_ms: self.now_ms(), listed: false });
             self.ui.request_redraw();
         } else {
             self.nav_list_tabs(at);
@@ -1271,8 +1271,9 @@ impl HexApp {
 
     /// Shows the list once the keys are held long enough.
     pub(super) fn nav_walk_tick(&mut self) {
+        let now = self.now_ms();
         let Some(walk) = self.navigation_state.walk.as_mut().filter(|walk| !walk.listed) else { return };
-        if walk.since.elapsed() < TAB_LIST_AFTER {
+        if now.saturating_sub(walk.since_ms) < TAB_LIST_AFTER_MS {
             self.ui.request_redraw();
             return;
         }

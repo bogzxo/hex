@@ -68,6 +68,8 @@ fn in_the_tree(window: &mut Window) -> Option<String> {
 #[test]
 fn control_tab_goes_through_the_tabs_in_the_order_of_use() {
     let (mut window, folder) = with_four_files("walk");
+    // How long the keys are held is said here, a busy computer takes longer for a short press.
+    app(&mut window).test_clock = Some(1_000);
     // A short press goes to the file before, another one back.
     for expected in ["two.rs", "three.rs"] {
         hold(&mut window, true, false);
@@ -84,7 +86,7 @@ fn control_tab_goes_through_the_tabs_in_the_order_of_use() {
     tap(&mut window, Key::Tab);
     tap(&mut window, Key::Tab);
     assert_eq!(front(&mut window), "three.rs");
-    std::thread::sleep(std::time::Duration::from_millis(160));
+    app(&mut window).test_clock = Some(1_160);
     window.frame();
     assert!(app(&mut window).nav_picker_open(), "the list is up");
     tap(&mut window, Key::Tab);
