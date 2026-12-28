@@ -171,9 +171,9 @@ fn files_are_made_renamed_and_deleted_and_never_replaced() {
     let outside = project.parent().expect("a folder").join("outside.rs");
     let up = project.join("..").join("outside.rs");
     for (step, why) in [
-        (create(&kept), "already a kept.rs"),
-        (replaced, "already a kept.rs"),
-        (rename(&renamed, &kept), "already a kept.rs"),
+        (create(&kept), "kept.rs already exists"),
+        (replaced, "kept.rs already exists"),
+        (rename(&renamed, &kept), "kept.rs already exists"),
         (create(&outside), "is outside of the open folders"),
         (create(&up), "is outside of the open folders"),
         (delete(&project), "folder not empty"),
@@ -188,7 +188,7 @@ fn files_are_made_renamed_and_deleted_and_never_replaced() {
     window.click(800.0, 300.0);
     window.types("x");
     let refusal = apply(&mut window, &[delete(&renamed)]).expect_err("it has unsaved text").to_string();
-    assert!(refusal.contains("aren't saved"), "{refusal}");
+    assert!(refusal.contains("unsaved changes"), "{refusal}");
     assert!(renamed.exists());
 }
 

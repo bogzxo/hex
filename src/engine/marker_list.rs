@@ -704,7 +704,7 @@ mod tests {
         assert!(matches!(project.faults("High")[..], [Fault::InAir(high)] if (high - 3.0).abs() < 0.01));
         assert!(project.faults("North").is_empty() && project.faults("Post / Stand").is_empty());
         let lacks = project.view().listing().lacks.clone();
-        assert_eq!(lacks["SpawnPoint"], "No SpawnPoint here has team blue");
+        assert_eq!(lacks["SpawnPoint"], "Missing SpawnPoint with team blue");
 
         for (search, wanted) in [("NIGHT", &["North", "Post / Stand", "Lamp"][..]), ("spawnp", &["North", "High", "Post / Stand"]), ("x", &[])] {
             project.view().list.search = search.into();

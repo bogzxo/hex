@@ -3758,7 +3758,7 @@ entity Yard {
     fn a_group_never_takes_another_one_of_the_same_name() {
         let input = "scene 3d\n\nentity Lamp {\n    position: (1, 0, 0),\n}\n\nentity Lamp {\n    position: (2, 0, 0),\n}\n";
         let mut document = doc(input);
-        assert!(document.group(&[1], Vec3::ZERO).unwrap_err().contains("another name"));
+        assert!(document.group(&[1], Vec3::ZERO).unwrap_err().contains("Rename one of the entities"));
         assert_eq!(document.source, input);
         assert!(document.group(&[0], Vec3::ZERO).is_ok());
     }
