@@ -85,6 +85,9 @@ pub(super) fn press(window: &mut Window, stroke: KeyStroke) {
 const TAKEN_ELSEWHERE: &[(&str, &str)] = &[
     ("edit.undo", "the text with the keyboard undoes itself"),
     ("edit.redo", "the text with the keyboard redoes itself"),
+    ("edit.cut", "the text with the keyboard cuts by itself"),
+    ("edit.copy", "the text with the keyboard copies by itself"),
+    ("edit.paste", "the text with the keyboard pastes by itself"),
     ("edit.collapse_carets", "the text closes its list first"),
     ("preview.toggle", "F7 is the preview only in Markdown"),
     ("dusk.toggle", "Dusk takes it before the terminal can"),

@@ -341,7 +341,8 @@ mod tests {
         assert_eq!(text(), before);
         assert!(foot(&mut window).contains("Save it first"), "{}", foot(&mut window));
         let value = app(&mut window).settings_window().expect("the settings").page().value_of("run.history").cloned();
-        assert_eq!(value, Some(Value::Number(70.0)), "it shows what the file says");
+        // The choice of a build for performance has set it to none in the file.
+        assert_eq!(value, Some(Value::Number(0.0)), "it shows what the file says");
         app(&mut window).session_shutdown();
         drop(window);
         let _ = fs::remove_dir_all(&folder);

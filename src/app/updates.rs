@@ -348,7 +348,8 @@ mod tests {
         let (mut window, folder) = with_a_file(name);
         let programs = Programs { installer: folder.join("setup.cmd"), hex: folder.join("start.cmd") };
         fs::write(&programs.installer, "@echo off\r\necho %*>>\"%~dp0asked.txt\"\r\ntype \"%~dp0answer.txt\"\r\n").expect("written");
-        fs::write(&programs.hex, "@echo off\r\necho %HEXRS_RESTART%>\"%~dp0started.new\"\r\nren \"%~dp0started.new\" started.txt\r\n").expect("written");
+        // The file comes first, because `echo 1>file` is an empty echo whose output number 1 goes into the file.
+        fs::write(&programs.hex, "@echo off\r\n>\"%~dp0started.new\" echo %HEXRS_RESTART%\r\nren \"%~dp0started.new\" started.txt\r\n").expect("written");
         fs::write(folder.join("answer.txt"), format!("browser is in place\r\n{status}\r\n")).expect("written");
         app(&mut window).updates.programs = Some(Some(programs));
         (window, folder)
