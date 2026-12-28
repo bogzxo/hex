@@ -214,12 +214,6 @@ impl AgenticView {
         self.menu_of = Some(menu);
     }
 
-    /// The labels of the menu that is open.
-    #[cfg(test)]
-    pub(super) fn menu_labels(&self) -> Vec<&str> {
-        self.menu.as_ref().map(|menu| menu.entries().labels()).unwrap_or_default()
-    }
-
     /// Gives the open menu an event. `true` when that is all that is to be done with it.
     pub(super) fn menu_event(&mut self, ctx: &mut EventCtx, event: &Event) -> bool {
         let Some(menu) = &mut self.menu else { return false };
