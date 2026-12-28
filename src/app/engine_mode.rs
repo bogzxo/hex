@@ -22,7 +22,6 @@ use horizon_ui::{Action, FloatingWindow, WidgetId, WindowSize};
 use serde_json::json;
 
 use super::documents::{Changed, SheetOutcome};
-use super::navigation::NavPicker;
 use super::shell::WorkspaceMode;
 use super::windows::{Mounted, mount_window};
 use self::window::{engine_ui, workspace, workspace_mut};
@@ -662,8 +661,6 @@ impl super::HexApp {
             "engine:pause" => self.engine_pause_resume(),
             "engine:step" => self.engine_step(),
             "engine:hot_reload" => self.engine_hot_reload(),
-            "engine:dock" => self.engine_dock(),
-            "engine:search" => self.nav_open_picker(NavPicker::Files),
             other if other.starts_with("engine:open_sample:") => {
                 let slug = &other["engine:open_sample:".len()..];
                 self.engine_open_sample(slug);

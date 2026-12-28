@@ -22,18 +22,22 @@ use horizon::secondary::{SecondaryWindowBounds, SecondaryWindowEvent, SecondaryW
 use horizon_core::{Origin, Rect};
 use horizon_input::InputState;
 use horizon_layout::{Fill, Style};
+use horizon_ui::controls::{Button, Shape};
 use horizon_ui::floating_window::FloatingWindow;
+use horizon_ui::look::parts::Variant;
+use horizon_ui::look::{height, space};
 use horizon_ui::panels::{StatusBar, TitleBar, window_action};
-use horizon_ui::{Action, Ui, WidgetId, WindowStack};
+use horizon_ui::{Action, Ui, Widget as _, WidgetId, WindowStack};
 
 use crate::app::HexApp;
 use crate::app::commands::{canonical_command_id, shortcut_for_command_id};
+use crate::app::navigation::NavPicker;
 use crate::app::shell::{WorkspaceMode, status_problems_text, tone_of_problems};
 use crate::app::typed_ahead::TypedAhead;
 use crate::app::windows::{Mounted, mount_window};
 use crate::bridge::{AppAction, BottomTab};
 use crate::engine::publish::PublishDialog;
-use crate::engine::bar::{Told, WindowBar};
+use crate::engine::bar::Told;
 use crate::engine::EngineWorkspaceView;
 use crate::settings::{EngineWindowPlace, WindowBounds, keys_shown};
 use crate::look::Mark;
@@ -99,10 +103,12 @@ pub(in crate::app) use {engine_ui, front_ui, picker_ui, workspace, workspace_mut
 
 /// The only window that Hex opens beside its first one.
 const TAG: u64 = 1;
-/// The row at the top of the window.
-const BAR: f32 = 48.0;
-const STATUS: f32 = 26.0;
+/// The title bar, as high as that of the first window.
+const BAR: f32 = crate::app::TITLE_BAR_H;
+const STATUS: f32 = height::STATUS;
 const MARK: f32 = 24.0;
+/// How wide the field is that opens the search, as far as there is room.
+const SEARCH: [f32; 2] = [130.0, 420.0];
 /// Below this it isn't a workspace any more.
 const LEAST: [u32; 2] = [900, 560];
 /// A window that wasn't drawn for so long, although a game runs, isn't seen by anybody.
@@ -115,6 +121,11 @@ pub(in crate::app) struct Out {
     /// Whether the list to choose from, such as the command palette, is open here.
     pub(in crate::app) has_picker: bool,
     bar: WidgetId,
+    /// The field that opens the search, and the button that puts the workspace back into the first window.
+    search: WidgetId,
+    dock: WidgetId,
+    /// The size, the room of the window's buttons and the words that the title bar was laid out for.
+    bar_shown: (Vec2, f32, String, [String; 2]),
     status: StatusRow,
     dialogs: WindowStack,
     typed_ahead: TypedAhead,
@@ -711,9 +722,6 @@ impl HexApp {
         let Some(mut out) = self.engine_state.out.take() else { return };
         let id = self.engine_mount();
         move_view(&mut out.ui, out.view, &mut self.ui, id);
-        if let Some(view) = self.ui.get_mut::<EngineWorkspaceView>(id) {
-            view.set_own_window(None);
-        }
         if out.has_picker {
             self.nav_forget_picker();
         }
@@ -847,8 +855,6 @@ impl HexApp {
             play: keys("engine.run"),
             pause: keys("engine.pause_resume"),
             save: keys("file.save"),
-            search: keys("file.quick_open"),
-            dock: keys("engine.pop_out"),
         };
         if workspace_mut!(self).is_some_and(|view| view.tell(told)) {
             engine_ui!(self).request_redraw();
@@ -862,6 +868,8 @@ impl HexApp {
         let title = self.engine_window_title();
         let project = self.primary_root().as_deref().and_then(|root| root.file_name()).map(|name| name.to_string_lossy().into_owned());
         let problems = (self.status.errors, self.status.warnings);
+        let bar_keys = ["file.quick_open", "engine.pop_out"]
+            .map(|command| shortcut_for_command_id(command, &self.keybindings.borrow()).map(keys_shown).unwrap_or_default());
         let game = match (self.engine_has_child(), self.engine_state.paused) {
             (false, _) => "Not running",
             (true, true) => "Paused",
@@ -872,16 +880,7 @@ impl HexApp {
             c.commands.set_title(title.as_str());
             out.title = title;
         }
-        let right = out.ui.get::<TitleBar>(out.bar).map_or(0.0, TitleBar::buttons_room);
-        out.lay_out(
-            c.viewport.size(),
-            WindowBar {
-                height: BAR,
-                left: 14.0 + MARK + 10.0,
-                right,
-                project: project.unwrap_or_default(),
-            },
-        );
+        out.lay_out(c.viewport.size(), project.unwrap_or_default(), bar_keys);
         out.say(problems, &self.status.message, game);
         self.engine_tell_bar();
         let Some(out) = &mut self.engine_state.out else { return };
@@ -950,6 +949,10 @@ impl HexApp {
             if matches!(action, Action::Selected(item) if *item == out.status.problems) {
                 self.queue.push(AppAction::ShowBottomTab(BottomTab::Problems));
             }
+        } else if widget == out.search {
+            self.nav_open_picker(NavPicker::Files);
+        } else if widget == out.dock {
+            self.engine_dock();
         } else if widget == out.view {
             self.engine_workspace_action(action);
         } else {
@@ -1013,6 +1016,12 @@ fn with_input<'a>(c: &'a mut SceneContext<'_>, input: &'a InputState) -> SceneCo
     }
 }
 
+/// Puts a button of the title bar there.
+fn put(ui: &mut Ui, id: WidgetId, position: Vec2, wide: f32) {
+    let size = vec2(wide, height::BUTTON);
+    ui.set_style(id, Style { anchor: Origin::TopLeft, pivot: Some(Origin::TopLeft), position, size, ..Style::default() });
+}
+
 impl Out {
     fn new(mut ui: Ui) -> Self {
         let mut bar = TitleBar::new("");
@@ -1039,11 +1048,18 @@ impl Out {
             Style {
                 anchor: Origin::TopLeft,
                 pivot: Some(Origin::TopLeft),
-                position: vec2(14.0, (BAR - MARK) * 0.5),
+                position: vec2(space::EDGE, ((BAR - MARK) * 0.5).round()),
                 size: Vec2::splat(MARK),
                 ..Style::default()
             },
         );
+        let search = ui.add(Button::tool("Search").shaped(Shape::Field));
+        ui.set_tooltip(search, Some("Search for a file or a scene"));
+        let dock = ui.add(Button::tool("Dock Back into Hex").with_variant(Variant::Secondary));
+        ui.set_tooltip(dock, Some("Put the Engine back into the window with the code. Closing this window does the same"));
+        for id in [search, dock] {
+            ui.set_z(id, 2);
+        }
         let mut row = StatusBar::new();
         let problems = row.add_item("", false, true, "Show the problems in the window with the code");
         let message = row.add("", false);
@@ -1066,6 +1082,9 @@ impl Out {
             view,
             has_picker: false,
             bar,
+            search,
+            dock,
+            bar_shown: Default::default(),
             status: StatusRow { bar: row, problems, message, scene, game, shown: (usize::MAX, 0, String::new(), ""), says: Default::default() },
             dialogs: WindowStack::new(),
             typed_ahead: TypedAhead::default(),
@@ -1079,21 +1098,48 @@ impl Out {
         }
     }
 
-    fn lay_out(&mut self, size: Vec2, bar: WindowBar) {
-        if let Some(view) = self.ui.get_mut::<EngineWorkspaceView>(self.view)
-            && view.set_own_window(Some(bar))
-        {
-            self.ui.request_redraw();
-        }
-        let wanted = vec2(size.x, (size.y - STATUS).max(1.0));
+    fn lay_out(&mut self, size: Vec2, project: String, keys: [String; 2]) {
+        let wanted = vec2(size.x, (size.y - BAR - STATUS).max(1.0));
         if self.ui.style(self.view).is_some_and(|style| style.size != wanted)
             && let Some(style) = self.ui.style_mut(self.view)
         {
             style.anchor = Origin::TopLeft;
             style.pivot = Some(Origin::TopLeft);
-            style.position = Vec2::ZERO;
+            style.position = vec2(0.0, BAR);
             style.size = wanted;
         }
+        let room = self.ui.get::<TitleBar>(self.bar).map_or(0.0, TitleBar::buttons_room);
+        let bar = (size, room, project, keys);
+        if self.bar_shown != bar {
+            self.lay_out_bar(&bar);
+            self.bar_shown = bar;
+        }
+    }
+
+    /// The search in the middle, where it is in the first window too, and the way back beside the buttons of the window.
+    fn lay_out_bar(&mut self, (size, room, project, [search_keys, dock_keys]): &(Vec2, f32, String, [String; 2])) {
+        let says = if project.is_empty() { "Search".to_owned() } else { format!("Search {project}") };
+        for (id, label, keys) in [(self.search, Some(says), search_keys), (self.dock, None, dock_keys)] {
+            if let Some(button) = self.ui.get_mut::<Button>(id) {
+                if let Some(label) = label {
+                    button.label = label;
+                }
+                button.set_keys(keys.as_str());
+            }
+        }
+        let y = ((BAR - height::BUTTON) * 0.5).round();
+        let font = self.ui.font.clone();
+        let wide = self.ui.get::<Button>(self.dock).map_or(0.0, |button| button.measure(&font, *size).x).ceil();
+        let right = size.x - room - space::GAP - wide;
+        put(&mut self.ui, self.dock, vec2(right, y), wide);
+        let left = space::EDGE + MARK + space::STEP;
+        let [least, most] = SEARCH;
+        let free = right - space::STEP - left;
+        let wide = free.clamp(0.0, most).round();
+        let x = ((size.x - wide) * 0.5).min(right - space::STEP - wide).max(left).round();
+        put(&mut self.ui, self.search, vec2(x, y), wide);
+        self.ui.set_visible(self.search, free >= least);
+        self.ui.request_redraw();
     }
 
     fn say(&mut self, (errors, warnings): (usize, usize), message: &str, game: &'static str) {

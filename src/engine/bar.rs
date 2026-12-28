@@ -1,7 +1,6 @@
 //! The row at the top of the workspace: the files that are open, the game in the middle, and what belongs to the whole project.
 //!
-//! In the first window it lies below the title bar. In a window of its own it takes the place of that bar, with the mark at its left
-//! and the buttons of the window at its right, and what lies free in it moves the window.
+//! It lies below the title bar, in the first window and in one of its own.
 
 use glam::vec2;
 
@@ -14,16 +13,6 @@ const LONGEST: f32 = 200.0;
 /// The cross at the end of a tab, or the dot in its place.
 const END: f32 = 20.0;
 
-/// What the row is told by its window.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct WindowBar {
-    pub(crate) height: f32,
-    /// Room at the left for the mark, and at the right for the buttons of the window.
-    pub(crate) left: f32,
-    pub(crate) right: f32,
-    pub(crate) project: String,
-}
-
 /// What Hex knows and the row says: the keys that do what it has, and where the debugger holds the game.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Told {
@@ -32,8 +21,6 @@ pub(crate) struct Told {
     pub(crate) play: String,
     pub(crate) pause: String,
     pub(crate) save: String,
-    pub(crate) search: String,
-    pub(crate) dock: String,
 }
 
 /// A scene, a prefab or another file that is open here.
@@ -92,13 +79,6 @@ fn fitting(widths: &[f32], shown: Option<usize>, room: f32) -> std::ops::Range<u
 }
 
 impl EngineWorkspaceView {
-    /// The workspace is in a window of its own from now on, or in the first one again. `true` when that is news.
-    pub(crate) fn set_own_window(&mut self, bar: Option<WindowBar>) -> bool {
-        let is_news = self.own_window != bar;
-        self.own_window = bar;
-        is_news
-    }
-
     /// `true` when that is news.
     pub(crate) fn tell(&mut self, told: Told) -> bool {
         let is_news = self.told != told;
@@ -110,20 +90,6 @@ impl EngineWorkspaceView {
     #[cfg(test)]
     pub(crate) fn stop_shown(&self) -> Option<&str> {
         self.told.stopped.as_deref()
-    }
-
-    /// Where the panes start.
-    pub(super) fn head(&self) -> f32 {
-        self.own_window.as_ref().map_or(height::BAR, |bar| bar.height)
-    }
-
-    /// What lies free in the row moves the window, so it isn't the workspace's.
-    pub(super) fn is_of_the_workspace(&self, bounds: Rect, point: Vec2) -> bool {
-        let Some(bar) = &self.own_window else { return true };
-        let below = point.y >= bounds.y + bar.height;
-        let of_the_window = point.x >= bounds.right() - bar.right;
-        let has_a_list = self.popup.is_some() || self.edit.is_some() || self.kind_dialog.is_some() || self.drag.is_some();
-        below || !of_the_window && (has_a_list || self.hit(point).is_some())
     }
 
     /// The files that are open, in the order in which they were opened.
@@ -158,36 +124,24 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn paint_bar(&self, ctx: &mut Paint<'_>, bounds: Rect, hits: &mut Vec<Region>) {
-        let own = self.own_window.as_ref();
-        let high = self.head();
-        if own.is_none() {
-            ctx.canvas.fill_rect(Rect::new(bounds.x, bounds.y, bounds.width, high), ctx.theme.bar());
-        }
+        let high = height::BAR;
+        ctx.canvas.fill_rect(Rect::new(bounds.x, bounds.y, bounds.width, high), ctx.theme.bar());
         let row = Rect::new(bounds.x, bounds.y + ((high - height::BUTTON) * 0.5).round(), bounds.width, height::BUTTON);
-        let left = row.x + own.map_or(space::GAP + space::HAIR, |bar| bar.left);
-        let mut right = row.right() - own.map_or(space::GAP + space::HAIR, |bar| bar.right + space::INNER);
+        let left = row.x + space::GAP + space::HAIR;
+        let mut right = row.right() - space::GAP - space::HAIR;
 
-        // From the right: back into the first window, and the game for others.
-        let mut at_the_right = |ctx: &mut Paint<'_>, face: Face<'_>, action: &'static str, hint: String, hits: &mut Vec<Region>| {
-            let wide = parts::button_width(ctx.font, face, Variant::Secondary);
-            let area = Rect::new(right - wide, row.y, wide, row.height);
-            parts::button(ctx.canvas, ctx.font, ctx.theme, area, face, Variant::Secondary, self.over(area));
-            hits.push(Region::new(area, Hit::Toolbar(action), hint));
-            right = area.x - space::NEAR;
-        };
-        if own.is_some() {
-            let hint = with_keys("Dock back into the first window", &self.told.dock);
-            at_the_right(ctx, Face::text("Dock").with_icon(Icon::DOCK), "engine:dock", hint, hits);
-        }
-        at_the_right(ctx, Face::text("Publish..."), "engine:publish_game", "Make a game of it that others can play".into(), hits);
+        // At the right the game for others.
+        let publish = Face::text("Publish...");
+        let wide = parts::button_width(ctx.font, publish, Variant::Secondary);
+        let area = Rect::new(right - wide, row.y, wide, row.height);
+        parts::button(ctx.canvas, ctx.font, ctx.theme, area, publish, Variant::Secondary, self.over(area));
+        hits.push(Region::new(area, Hit::Toolbar("engine:publish_game"), "Make a game of it that others can play"));
+        right = area.x - space::NEAR;
 
         let middle = self.paint_game(ctx, Rect::new(left, row.y, (right - left).max(0.0), row.height), bounds.center().x, hits);
         self.paint_files(ctx, Rect::new(left, row.y, (middle.x - space::GAP - left).max(0.0), row.height), hits);
         let from = middle.right() + space::GAP;
-        let mut rest = Rect::new(from, row.y, (right - space::NEAR - from).max(0.0), row.height);
-        if let Some(bar) = own {
-            rest.width -= self.paint_search(ctx, rest, bar, hits);
-        }
+        let rest = Rect::new(from, row.y, (right - space::NEAR - from).max(0.0), row.height);
         self.paint_saved(ctx, rest, hits);
     }
 
@@ -337,30 +291,6 @@ impl EngineWorkspaceView {
         if ctx.font.measure(&said, text::NAME).x <= room.width {
             parts::word_at_end(ctx.canvas, ctx.font, room, &said, text::NAME, ctx.theme.quiet());
         }
-    }
-
-    /// The field that opens the search for a file, at the right end of the room there is. Answers with how much of it that took.
-    fn paint_search(&self, ctx: &mut Paint<'_>, room: Rect, bar: &WindowBar, hits: &mut Vec<Region>) -> f32 {
-        const LEAST: f32 = 130.0;
-        const MOST: f32 = 250.0;
-        if room.width < LEAST {
-            return 0.0;
-        }
-        let t = ctx.theme;
-        let area = Rect::new(room.right() - room.width.min(MOST), room.y, room.width.min(MOST), room.height);
-        parts::field(ctx.canvas, t, area, true, self.over(area));
-        let find = Rect::new(area.x + space::INNER, area.y, icon::USUAL, area.height);
-        parts::sign(ctx.canvas, find, Icon::SEARCH, icon::USUAL, t.quiet());
-        let mut said = Rect::new(find.right() + space::INNER, area.y, (area.right() - find.right() - space::INNER * 2.0).max(0.0), area.height);
-        let keys = ctx.font.measure(&self.told.search, text::SMALL).x;
-        if said.width - keys > LEAST * 0.6 {
-            parts::word_at_end(ctx.canvas, ctx.font, said, &self.told.search, text::SMALL, t.quiet());
-            said.width -= keys + space::INNER;
-        }
-        let says = if bar.project.is_empty() { "Search".to_owned() } else { format!("Search {}", bar.project) };
-        parts::word(ctx.canvas, ctx.font, said, &says, text::NAME, t.quiet());
-        hits.push(Region::new(area, Hit::Toolbar("engine:search"), with_keys("Search for a file or a scene", &self.told.search)));
-        area.width + space::GAP
     }
 
     /// The color of the line around the view while a game runs, so that nobody edits a running game by mistake.

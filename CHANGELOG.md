@@ -67,6 +67,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Terminal: Run Last Command at Every Save** types the last command again whenever a file of the project is saved, and **Terminal: Go to First Error of Last Command** opens the file at the line the compiler named. Both are in the palette.
 - The Terminal workspace says in the status bar which shell is in front, its folder, the branch, its size and how many terminals there are. The terminals go to the edges of the window, and between two of them is only a thin line.
 - **The minimap of the terminal is off** until you switch it on in the settings. It took columns from the shell as soon as there were two screens of output.
+- **The window of the Engine has a title bar like the first one,** with the search in its middle and **Dock Back into Hex** beside the buttons of the window. The open scenes, Play and Publish have the row below it, as in the first window.
 - **The side bar stays as wide as you made it.** In a window wider than 1280 pixels it was narrower after each start, and the panel below the code lower.
 - **The panel below the code opens a little higher,** at three tenths of the window, so that a terminal in a small window has more than four rows. If you have dragged its edge before, it keeps your height.
 - **The tabs of the panel say how things stand,** such as "Problems none", "Output done in 0.4 s" and "Tests 4 passed", also while the panel is closed.

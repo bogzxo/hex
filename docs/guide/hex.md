@@ -58,7 +58,7 @@ A sign in front narrows the list: `>` to commands, `@` to the names in this file
 
 **Ctrl+F11** takes the Engine workspace out into a window of its own, so that the code is on one display and the scene or the game on the other. The button beside **Engine** at the top does the same, and so does dragging **Engine** out of the window. A right click on it chooses the display. It is still one Hex. A script that you save in the first window is in the game in the second, a click on a script or an error opens it beside the code, and where a breakpoint stops the game, the code window shows the line while the game stays in view.
 
-Ctrl+F11 again, the button **Dock** or closing the window puts the workspace back into the first window, with everything that isn't saved yet. The project remembers that it was out, and where.
+Ctrl+F11 again, the button **Dock Back into Hex** or closing the window puts the workspace back into the first window, with everything that isn't saved yet. The project remembers that it was out, and where.
 
 **F11** fills the whole screen with the window and leaves it again. While something is debugged F11 is Step Into, and **Shift+Alt+Enter** does it.
 

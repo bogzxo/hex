@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use horizon::GameEngine;
 use horizon::secondary::SecondaryWindowRequest;
 use horizon_input::Key;
+use horizon_ui::accessibility::Role;
 use horizon_ui::commands::KeyStroke;
 
 use super::args::LaunchOptions;
@@ -209,6 +210,32 @@ fn a_key_belongs_to_the_window_it_is_pressed_in() {
     press(both.engine(), OUT);
     both.frames(3);
     assert!(both.engine.is_none() && both.app().engine_active(), "Ctrl+F11 in the window with the Engine");
+    both.end();
+}
+
+/// Where a button of the title bar is, as a screen reader finds it.
+fn button(both: &mut Both, name: &str) -> (f32, f32) {
+    let app = both.app();
+    let tree = app.engine_state.out.as_ref().expect("the window with the Engine").ui.access_tree();
+    let found = tree.iter().find_map(|node| node.find(Role::Button, name)).unwrap_or_else(|| panic!("no button {name}"));
+    (found.bounds.center().x, found.bounds.center().y)
+}
+
+#[test]
+fn the_title_bar_of_the_engine_searches_and_leads_back() {
+    let mut both = Both::new("title-bar");
+    both.run("engine.pop_out");
+    let (x, y) = button(&mut both, "Search project");
+    both.engine().click(x, y);
+    both.frames(2);
+    assert!(both.app().engine_state.out.as_ref().is_some_and(|out| out.has_picker), "the search opens where it was asked for");
+    press(both.engine(), KeyStroke::new(Key::Escape, false, false, false));
+    both.frames(2);
+
+    let (x, y) = button(&mut both, "Dock Back into Hex");
+    both.engine().click(x, y);
+    both.frames(3);
+    assert!(both.engine.is_none() && both.app().engine_active(), "the workspace is in the first window again");
     both.end();
 }
 

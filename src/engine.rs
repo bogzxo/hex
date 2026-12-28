@@ -678,8 +678,6 @@ pub(crate) struct FolderNews {
 }
 
 pub(crate) struct EngineWorkspaceView {
-    /// The row at the top while the workspace has a window of its own.
-    own_window: Option<bar::WindowBar>,
     told: bar::Told,
     /// The open files as their tabs stand.
     order: RefCell<Vec<PathBuf>>,
@@ -792,7 +790,6 @@ fn same_file(a: &Path, b: &Path) -> bool {
 impl EngineWorkspaceView {
     pub(crate) fn new() -> Self {
         Self {
-            own_window: None,
             told: bar::Told::default(),
             order: RefCell::default(),
             root: None,
@@ -1685,7 +1682,7 @@ impl EngineWorkspaceView {
     }
 
     fn layout(&self, bounds: Rect) -> Regions {
-        let above = self.head();
+        let above = horizon_ui::look::height::BAR;
         let head = bounds.y + above;
         let bottom = self.widths[2].min((bounds.height - above - 135.0).max(48.0));
         let available = (bounds.width - 140.0).max(20.0);
@@ -3357,14 +3354,9 @@ impl Widget for EngineWorkspaceView {
     fn accepts_scroll(&self) -> bool {
         true
     }
-    fn contains_hit_point(&self, bounds: Rect, _: &Font, point: Vec2) -> bool {
-        self.is_of_the_workspace(bounds, point)
-    }
-
     fn paint(&self, ctx: &mut Paint<'_>) {
         let area = ctx.bounds;
-        let head = if self.own_window.is_some() { self.head() } else { 0.0 };
-        ctx.canvas.fill_rect(Rect::new(area.x, area.y + head, area.width, area.height - head), ctx.theme.window());
+        ctx.canvas.fill_rect(area, ctx.theme.window());
         let layout = self.layout(area);
         self.thumbs.poll();
         // The list of the last frame is filled again, so that a steady frame grows nothing.
