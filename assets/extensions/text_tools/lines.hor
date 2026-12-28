@@ -5,22 +5,22 @@ namespace TextTools;
 /// The lines a command works on, with both ends. The first line of a file is 1.
 struct Lines { first: int, last: int, is_file: bool = false }
 
-@command("Sort lines")
+@command("Sort Lines")
 func sort_lines() { change_lines(sorted); }
 
-@command("Sort lines, ignoring case")
+@command("Sort Lines, Ignore Case")
 func sort_lines_ignoring_case() { change_lines(lines => lines.sort_by(line => core.text.lower(line))); }
 
-@command("Reverse lines")
+@command("Reverse Lines")
 func reverse_lines() { change_lines(reversed); }
 
-@command("Unique lines")
+@command("Remove Duplicate Lines")
 func unique_lines() { change_lines(unique); }
 
-@command("Remove blank lines")
+@command("Remove Blank Lines")
 func remove_blank_lines() { change_lines(lines => lines.filter(line => core.text.trim(line) != "")); }
 
-@command("Join lines", shortcut: "Ctrl+Shift+J")
+@command("Join Lines", shortcut: "Ctrl+Shift+J")
 func join_lines() {
     let selected = hex.selection();
     if selected == null { return; }
@@ -33,9 +33,9 @@ func join_lines() {
     if lines.length > 1 { put_lines(at, lines, [joined(lines)]); }
 }
 
-@command("Align lines on...")
+@command("Align Lines...")
 func align_lines() {
-    let on = await hex.prompt("Align lines", message: "What to line the selected lines up on.", value: "=", button: "Align");
+    let on = await hex.prompt("Align Lines", message: "Text to align the lines on", value: "=", button: "Align");
     if on != null && on != "" { change_lines(lines => aligned(lines, on)); }
 }
 
@@ -57,7 +57,7 @@ func change_lines(change: func(list<text>): list<text>) {
 func put_lines(at: Lines, lines: list<text>, changed: list<text>) {
     let written = core.text.join(changed, "\n");
     if written == core.text.join(lines, "\n") {
-        hex.say("nothing to change");
+        hex.say("No changes");
         return;
     }
     let from = hex.Position { line: at.first, column: 1 };

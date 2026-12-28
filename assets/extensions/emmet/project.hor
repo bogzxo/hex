@@ -6,16 +6,16 @@ project {
     typing: strict,
     authors: "bogz",
     extension: {
-        about: "HTML abbreviations written out on Tab or Ctrl+Alt+E, ul>li.item$*3 and the rest of Emmet's shorthand.",
+        about: "Expands Emmet abbreviations such as ul>li.item$*3 to HTML on Tab or Ctrl+Alt+E.",
         settings: {
             files: {
-                title: "Files",
-                about: "The kinds of file Tab writes abbreviations out in, by their endings. Ctrl+Alt+E works in any file.",
+                title: "File Extensions",
+                about: "Files in which Tab expands abbreviations, separated by commas. Ctrl+Alt+E works in any file.",
                 default: ".html, .htm, .xhtml, .php, .vue, .svelte, .jsx, .tsx, .cshtml, .razor, .xml",
             },
             tab: {
                 title: "Expand on Tab",
-                about: "Tab writes out the abbreviation before the cursor if there is one, and indents if there isn't.",
+                about: "Tab expands the abbreviation before the cursor. When off, only Ctrl+Alt+E does.",
                 default: true,
             },
         },

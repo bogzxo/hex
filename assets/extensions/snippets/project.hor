@@ -6,11 +6,11 @@ project {
     typing: strict,
     authors: "bogz",
     extension: {
-        about: "A word and Tab written out as the code it stands for, then Tab from one place in it to the next.",
+        about: "Expands a word to a code snippet on Tab. Tab then moves between its placeholders.",
         settings: {
             file: {
-                title: "Your snippets",
-                about: "A file with your own snippets, in the same form as snippets.hor of this extension. Empty for the one that Edit my snippets makes.",
+                title: "User Snippets",
+                about: "File with user snippets, in the format of snippets.hor of this extension. Default: the file that Edit User Snippets creates.",
                 kind: path,
                 default: "",
             },
