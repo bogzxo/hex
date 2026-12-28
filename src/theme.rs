@@ -32,7 +32,7 @@ pub use frame::{
     caption_look, glass_caption, solid_caption,
 };
 pub use icons::{
-    ACTIVITY_ENTRIES, ACTIVITY_SETTINGS_ICON, ActivityEntry, file_icon_for_path, icon_char, names as icon_names,
+    ACTIVITY_ENTRIES, ActivityEntry, file_icon_for_path, icon_char, names as icon_names,
 };
 pub use palette::{TerminalAnsiPalette, WorkbenchColors, accent_fill_and_ink};
 pub use typography::{CodeFont, Typography};
@@ -225,8 +225,8 @@ impl Theme {
     }
 
     #[must_use]
-    pub const fn code_font(&self) -> CodeFont {
-        self.typography.code_font
+    pub const fn code_font(&self) -> &CodeFont {
+        &self.typography.code_font
     }
 
     /// Mark whether translucent glass/acrylic chrome is active (affects `is_flush`).

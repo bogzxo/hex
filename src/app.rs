@@ -59,8 +59,8 @@ mod rename;
 mod rooms;
 pub(crate) mod session;
 mod settings_files;
-#[cfg(test)]
 mod settings_profile;
+#[cfg(test)]
 pub(crate) mod session_tests;
 mod shell;
 #[cfg(test)]
@@ -137,7 +137,7 @@ use crate::editor::{
     ClosePromptChoice, Editor, EditorTab, ExternalChangeKind, OpenOutcome, PendingClosePrompt, SaveOutcome, TabId,
 };
 use crate::extensions::Extensions;
-use horizon_ui::controls::{Button, Shape};
+use horizon_ui::controls::{Button, Rail, RailEntry};
 use horizon_ui::look::{Icon, height, space, width};
 use crate::search::SearchPanel;
 use crate::settings::{Keybindings, RecentFiles, SHOWN_RECENT, Settings, SettingsPanelTab};
@@ -164,8 +164,6 @@ const TITLE_BAR_H: f32 = if cfg!(target_os = "macos") {
 };
 const STATUS_BAR_H: f32 = height::STATUS;
 const ACTIVITY_BAR_W: f32 = width::RAIL;
-/// Above the first icon of the activity bar and below the gear.
-const RAIL_ROOM: f32 = space::TIGHT;
 const TAB_STRIP_H: f32 = height::HEAD;
 
 /// What fills a panel below a header of this height. With an offset the lower end would be past the edge of the panel.
@@ -317,12 +315,7 @@ pub struct HexApp {
     // Top-level chrome & workbench host
     title_bar: Option<WidgetId>,
     menu_bar: Option<WidgetId>,
-    activity_panel: Option<WidgetId>,
-    activity_buttons: Vec<(SidebarView, WidgetId)>,
-    /// Every rail button but the gear, top to bottom.
-    activity_rows: Vec<WidgetId>,
-    /// Rail buttons with no sidebar view in this build yet, by `ActivityEntry::id`.
-    activity_extra: Vec<(&'static str, WidgetId)>,
+    activity_bar: Option<WidgetId>,
     workbench_host: Option<WidgetId>,
     dock_animations_ready: bool,
     status_bar: Option<WidgetId>,
@@ -423,13 +416,13 @@ fn all_commands(tools: &Tools, is_on: impl Fn(crate::modules::ModuleId) -> bool)
     if is_on(ModuleId::Hidl) {
         all.extend(hidl_build::hidl_build_commands());
         all.extend(HexApp::hidl_project_commands());
-    all.extend(HexApp::extensions_own_commands());
         all.extend(HexApp::script_runs_commands());
     }
     if is_on(ModuleId::LocalAi) {
         all.extend(ai_edit::ai_edit_commands());
     }
     all.extend(HexApp::new_project_commands());
+    all.extend(HexApp::extensions_own_commands());
     all.extend(HexApp::multibuffer_commands());
     if is_on(ModuleId::Notebooks) {
         all.extend(HexApp::notebooks_commands());
@@ -533,10 +526,7 @@ impl HexApp {
 
             title_bar: None,
             menu_bar: None,
-            activity_panel: None,
-            activity_buttons: Vec::new(),
-            activity_rows: Vec::new(),
-            activity_extra: Vec::new(),
+            activity_bar: None,
             workbench_host: None,
             dock_animations_ready: false,
             status_bar: None,
@@ -634,7 +624,7 @@ impl HexApp {
 
     /// Whether the side bar shows `view`.
     fn sidebar_shows(&self, view: SidebarView) -> bool {
-        self.sidebar_visible && self.sidebar_view == view
+        self.sidebar_visible && self.sidebar_view == view && !self.testing_sidebar_active()
     }
 
     /// Brings a view of the side bar up, also from behind a mode that hid the panels.
@@ -1491,50 +1481,14 @@ impl HexApp {
         // Hex mark, mode pills and the panel strip of the C# Hex 3 top bar
         self.chrome_build();
 
-        let activity_panel = self.ui.add(chrome::ActivityBar);
-        self.ui.set_style(
-            activity_panel,
-            Style {
-                anchor: Origin::TopLeft,
-                pivot: Some(Origin::TopLeft),
-                ..Default::default()
-            },
-        );
-        self.activity_panel = Some(activity_panel);
-
-        self.activity_buttons.clear();
-        self.activity_rows.clear();
-        self.activity_extra.clear();
-        // The views from top to bottom, then the gear.
-        let rail = crate::theme::ACTIVITY_ENTRIES
-            .iter()
-            .map(|entry| (entry.view, entry.icon, entry.tooltip, entry.id))
-            .chain(std::iter::once((
-                Some(SidebarView::Settings),
-                crate::theme::ACTIVITY_SETTINGS_ICON,
-                "Settings (Ctrl+,)",
-                "settings",
-            )));
-        for (view, icon, tooltip, id) in rail {
-            let btn = self.ui.add(Button::icon_tool(icon).shaped(Shape::Rail));
-            self.ui
-                .set_tooltip(btn, Some(&crate::settings::keys_shown(tooltip)));
-            self.ui.set_style(
-                btn,
-                Style {
-                    anchor: Origin::TopLeft,
-                    pivot: Some(Origin::TopLeft),
-                    ..Default::default()
-                },
-            );
-            match view {
-                Some(view) => self.activity_buttons.push((view, btn)),
-                None => self.activity_extra.push((id, btn)),
-            }
-            if view != Some(SidebarView::Settings) {
-                self.activity_rows.push(btn);
-            }
-        }
+        // The views from top to bottom, and the gear at the foot.
+        let entries = crate::theme::ACTIVITY_ENTRIES.iter().map(|entry| {
+            let shown = RailEntry::new(entry.icon, entry.name).with_keys(crate::settings::keys_shown(entry.keys));
+            if entry.view == Some(SidebarView::Settings) { shown.at_foot() } else { shown }
+        });
+        let bar = self.ui.add(Rail::new(entries.collect()));
+        self.ui.set_style(bar, Style { anchor: Origin::TopLeft, pivot: Some(Origin::TopLeft), ..Style::default() });
+        self.activity_bar = Some(bar);
 
         // Real DockWorkbenchHost owning sidebar, bottom dock, splitters, and center editor slot
         let wb_id = self.dock.attach_workbench_host(&mut self.ui);
@@ -3288,43 +3242,15 @@ impl HexApp {
             } else {
                 self.dusk_rail_width()
             };
-            let rail_ids: Vec<WidgetId> = self
-                .activity_panel
-                .into_iter()
-                .chain(self.activity_rows.iter().copied())
-                .chain(self.activity_buttons.iter().map(|&(_, id)| id))
-                .collect();
-            for id in rail_ids {
-                self.ui.set_visible(id, !rail_hidden);
+            if let Some(bar) = self.activity_bar {
+                self.ui.set_visible(bar, !rail_hidden);
             }
 
             // The rail ends at the status bar, whether the strip of the closed panel is beside it or not.
             let rail_h = body_h + strip_h;
-            if let Some(style) = self.activity_panel.and_then(|id| self.ui.style_mut(id)) {
+            if let Some(style) = self.activity_bar.and_then(|id| self.ui.style_mut(id)) {
                 style.position = vec2(frame.left, top_y);
                 style.size = vec2(ACTIVITY_BAR_W, rail_h);
-            }
-            // The views run down from the top, the settings gear is pinned to the bottom.
-            let gear = self
-                .activity_buttons
-                .iter()
-                .find(|&&(view, _)| view == SidebarView::Settings)
-                .map(|&(_, id)| id);
-            let placed = self
-                .activity_rows
-                .iter()
-                .copied()
-                .enumerate()
-                .map(|(row, id)| {
-                    (id, top_y + RAIL_ROOM + row as f32 * (height::RAIL + space::TIGHT))
-                })
-                .chain(gear.map(|id| (id, top_y + rail_h - RAIL_ROOM - height::RAIL)))
-                .collect::<Vec<_>>();
-            for (btn, y) in placed {
-                if let Some(style) = self.ui.style_mut(btn) {
-                    style.position = vec2(frame.left.round(), y.round());
-                    style.size = vec2(ACTIVITY_BAR_W, height::RAIL);
-                }
             }
 
             // Ensure a full-body ground layer paints behind Dawn, Engine, Agentic, and Dusk.
@@ -3492,27 +3418,16 @@ impl HexApp {
                 continue;
             }
 
-            // Activity bar buttons
-            if let Some(&(view, _)) = self.activity_buttons.iter().find(|&&(_, id)| id == widget) {
-                if matches!(action, Action::Pressed) {
-                    let shown = self.sidebar_shows(view);
-                    self.queue.push(if shown {
-                        AppAction::ToggleSidebar
-                    } else {
-                        AppAction::ShowSidebarView(view)
-                    });
-                    continue;
-                }
-            }
-
-            // Activity icons that show more than a view of the sidebar
-            if let Some(&(id, _)) = self.activity_extra.iter().find(|&&(_, w)| w == widget) {
-                if matches!(action, Action::Pressed) {
-                    if id == "testing" {
-                        self.testing_show_explorer();
+            if self.activity_bar == Some(widget) {
+                if let Action::Selected(entry) = action {
+                    match crate::theme::ACTIVITY_ENTRIES[entry].view {
+                        Some(view) if self.sidebar_shows(view) => self.queue.push(AppAction::ToggleSidebar),
+                        Some(view) => self.queue.push(AppAction::ShowSidebarView(view)),
+                        None if self.testing_sidebar_active() => self.queue.push(AppAction::ToggleSidebar),
+                        None => self.testing_show_explorer(),
                     }
-                    continue;
                 }
+                continue;
             }
 
             // DockWorkbenchHost actions

@@ -78,9 +78,10 @@ fn a_new_user_sees_what_the_sheet_shows() {
     window.frame();
     window.frame();
     let app = window.0.top_scene_mut::<HexApp>().expect("the app");
-    assert_eq!(app.activity_rows.len(), 5);
-    let shown: Vec<bool> = app.activity_rows.iter().map(|&id| app.ui.is_visible(id)).collect();
-    assert_eq!(shown, [true; 5], "files, search, Git, debugging and tests");
+    let bar = app.activity_bar.expect("the activity bar");
+    let names = app.ui.get::<horizon_ui::controls::Rail>(bar).expect("its entries").entries().iter().map(|entry| entry.name.as_str());
+    assert_eq!(names.collect::<Vec<_>>(), ["Explorer", "Search", "Source Control", "Run and Debug", "Tests", "Settings"]);
+    assert!(app.ui.is_visible(bar));
     assert!(app.outline_crumbs_height() > 0.0 && app.editor.config().minimap);
 }
 

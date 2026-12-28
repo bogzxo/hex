@@ -407,13 +407,8 @@ impl super::HexApp {
             return;
         }
         self.dusk_mode_state.chrome_hidden = hidden;
-        let mut rail: Vec<WidgetId> = Vec::new();
-        rail.extend(self.activity_panel);
-        rail.extend(self.activity_buttons.iter().map(|(_, id)| *id));
-        rail.extend(self.activity_rows.iter().copied());
-        rail.extend(self.activity_extra.iter().map(|(_, id)| *id));
-        for id in rail {
-            self.ui.set_visible(id, !hidden);
+        if let Some(bar) = self.activity_bar {
+            self.ui.set_visible(bar, !hidden);
         }
         let head = [self.bottom_tabs, self.bottom_collapse, self.bottom_maximize];
         self.with_bottom_ui(|pane_ui| {

@@ -29,7 +29,8 @@ use crate::dock::DockWorkbenchHost;
 use crate::dusk_mode::DuskFace;
 use horizon_ui::look::files::kind_of;
 use horizon_ui::look::parts::{Joins, Variant};
-use horizon_ui::controls::{Button, Shape, Tool, Toolbar};
+use horizon_ui::choices::SegmentedControl;
+use horizon_ui::controls::{Button, Rail, Shape, Tool, Toolbar};
 use horizon_ui::lists::TabStripView;
 use horizon_ui::look::{Icon, height, line, space, text};
 use horizon_ui::theme::Tone;
@@ -118,22 +119,6 @@ enum CenterItem {
     Search,
 }
 
-/// Behind the icons of the activity bar.
-pub(super) struct ActivityBar;
-
-impl horizon_ui::Widget for ActivityBar {
-    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
-        available
-    }
-
-    fn paint(&self, ctx: &mut horizon_ui::Paint<'_>) {
-        let area = ctx.bounds;
-        ctx.canvas.fill_rect(area, ctx.theme.bar());
-        let line = Rect::new(area.right() - line::THIN, area.y, line::THIN, area.height);
-        ctx.canvas.fill_rect(line, ctx.theme.line());
-    }
-}
-
 /// Paint-only workspace ground filling the body region behind all four modes (`Dawn`, `Engine`,
 /// `Agentic`, `Dusk`). Uses translucent alpha only when a live native compositor backdrop is
 /// active; otherwise stays 100% opaque so no Win32 white client rect ever bleeds through margins.
@@ -157,25 +142,12 @@ impl horizon_ui::Widget for BodyGround {
         let fill = if self.backdrop_translucent {
             let alpha = if ctx.theme.is_dark() { 0.42 } else { 0.52 };
             base.with_alpha(alpha)
-    /// Whether a scene or prefab is seen beside its text.
-    Preview,
         } else {
             base.with_alpha(1.0)
         };
         ctx.canvas.fill_rect(ctx.bounds, fill);
         if self.strip > 0.0 {
             let line = Rect::new(ctx.bounds.x, ctx.bounds.bottom() - self.strip, ctx.bounds.width, line::THIN);
-impl ToolItem {
-    /// The word on a button that is only there for the text of a scene or prefab. In a narrow row it has only its icon.
-    const fn for_scenes(self) -> Option<&'static str> {
-        match self {
-            Self::Preview => Some("Preview"),
-            Self::OpenInEngine => Some("Open in Engine"),
-            Self::Split | Self::Run | Self::RunMenu => None,
-        }
-    }
-}
-
             ctx.canvas.fill_rect(line, ctx.theme.line());
         }
     }
@@ -185,12 +157,23 @@ impl ToolItem {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ToolItem {
     Split,
+    /// Whether a scene or prefab is seen beside its text.
+    Preview,
     /// Shown for an open scene or prefab, beside Run.
-    /// The ways to look at the file, for one that has more than its text.
-    views: Option<WidgetId>,
     OpenInEngine,
     Run,
     RunMenu,
+}
+
+impl ToolItem {
+    /// The word on a button that is only there for the text of a scene or prefab. In a narrow row it has only its icon.
+    const fn for_scenes(self) -> Option<&'static str> {
+        match self {
+            Self::Preview => Some("Preview"),
+            Self::OpenInEngine => Some("Open in Engine"),
+            Self::Split | Self::Run | Self::RunMenu => None,
+        }
+    }
 }
 
 /// The Command Center and the tab toolbar: their buttons, and whether they are on show.
@@ -203,6 +186,8 @@ struct Bars {
     debug: Option<WidgetId>,
     /// The tools for a comparison. While there are any they take the place of the usual ones, to the left of the debugger's.
     compare: Option<WidgetId>,
+    /// The ways to look at the file, for one that has more than its text.
+    views: Option<WidgetId>,
     toolbar_shown: bool,
     /// The row has no room for more than their icons.
     is_narrow: bool,
@@ -293,11 +278,6 @@ impl HexApp {
     /// The Command Center on the title bar and the toolbar of the tab row, hidden until laid out.
     fn chrome_build_bars(&mut self) {
         let center = [
-            (
-                ToolItem::Preview,
-                Button::tool("Preview").with_sign(Icon::EYE),
-                "Show what this text looks like beside it",
-            ),
             (CenterItem::Back, Button::icon_tool(Icon::ARROW_LEFT), format!("Go Back ({GO_BACK})")),
             (CenterItem::Forward, Button::icon_tool(Icon::ARROW_RIGHT), format!("Go Forward ({GO_FORWARD})")),
             (
@@ -314,11 +294,14 @@ impl HexApp {
         let tools = [
             (ToolItem::Split, Button::icon_tool(Icon::SPLIT), "Split Editor (Ctrl+\\)"),
             (
+                ToolItem::Preview,
+                Button::tool("Preview").with_sign(Icon::EYE),
+                "Show what this text looks like beside it",
+            ),
+            (
                 ToolItem::OpenInEngine,
                 Button::tool("Open in Engine").with_sign(Icon::PACKAGE),
                 "Edit this scene or prefab in the Engine",
-        let views = self.ui.add(SegmentedControl::new(Vec::new()).with_name("View of the file"));
-        self.chrome.bars.views = Some(views);
             ),
             (ToolItem::Run, run, "Run (F5)"),
             (
@@ -334,6 +317,8 @@ impl HexApp {
         let [debug, compare] = [(); 2].map(|()| self.ui.add(Toolbar::default()));
         self.chrome.bars.debug = Some(debug);
         self.chrome.bars.compare = Some(compare);
+        let views = self.ui.add(SegmentedControl::new(Vec::new()).with_name("View of the file"));
+        self.chrome.bars.views = Some(views);
         let time_travel = self.ui.add(TimeTravel::new());
         self.tools_state.panel_ids.time_travel = Some(time_travel);
         for id in [debug, compare, views, time_travel] {
@@ -546,7 +531,6 @@ impl HexApp {
         let entity_open = self.module_enabled(crate::modules::ModuleId::Engine)
             && self
                 .editor
-        let views = self.chrome.bars.views.zip(tkey.2);
                 .active_tab()
                 .filter(|tab| !tab.is_diff())
                 .and_then(|tab| tab.path())
@@ -562,6 +546,7 @@ impl HexApp {
             // In a narrow row the debugger needs the room more.
             self.file_views().filter(|_| shown && !is_comparing && !(is_debugging && self.chrome.bars.is_narrow)),
         );
+        let views = self.chrome.bars.views.zip(tkey.2);
         if self.chrome.toolbar_key == Some(tkey) {
             return;
         }
@@ -577,6 +562,21 @@ impl HexApp {
             {
                 let _ = wb.set_tab_trailing_reserve(0.0);
             }
+            return;
+        }
+        let font = self.ui.font.clone();
+        let y = (tab_rect.y + (tab_rect.height - height::BUTTON) * 0.5).round();
+        let mut right = tab_rect.right() - space::GAP;
+        for id in debug.filter(|_| is_debugging).into_iter().chain(compare.filter(|_| has_compare)) {
+            let size = self.ui.get::<Toolbar>(id).map_or(Vec2::ZERO, |bar| bar.measure(&font, Vec2::INFINITY));
+            right -= size.x;
+            place(&mut self.ui, id, vec2(right.round(), y), size);
+            right -= space::EDGE;
+        }
+        for (item, id) in self.chrome.bars.toolbar.clone().into_iter().rev() {
+            if is_debugging || is_comparing || (item.for_scenes().is_some() && !entity_open) {
+                continue;
+            }
             if item == ToolItem::Preview {
                 let is_on = self.engine_side_is_on();
                 Button::select(&mut self.ui, id, is_on);
@@ -589,12 +589,12 @@ impl HexApp {
                     word.clone_into(&mut button.label);
                 }
             }
-            return;
+            let width = self.ui.get::<Button>(id).map_or(0.0, |button| button.width(&font));
+            right -= width;
+            place(&mut self.ui, id, vec2(right.round(), y), vec2(width, height::BUTTON));
+            // Run and its arrow are one piece.
+            right -= if item == ToolItem::RunMenu { space::HAIR } else { space::TIGHT };
         }
-        let font = self.ui.font.clone();
-        let y = (tab_rect.y + (tab_rect.height - height::BUTTON) * 0.5).round();
-        let mut right = tab_rect.right() - space::GAP;
-        for id in debug.filter(|_| is_debugging).into_iter().chain(compare.filter(|_| has_compare)) {
         if let Some((id, (kind, chosen))) = views {
             let is_narrow = self.chrome.bars.is_narrow;
             let mut width = 0.0;
@@ -608,21 +608,6 @@ impl HexApp {
         }
         if let Some(id) = self.chrome.bars.views {
             self.ui.set_visible(id, views.is_some());
-        }
-            let size = self.ui.get::<Toolbar>(id).map_or(Vec2::ZERO, |bar| bar.measure(&font, Vec2::INFINITY));
-            right -= size.x;
-            place(&mut self.ui, id, vec2(right.round(), y), size);
-            right -= space::EDGE;
-        }
-        for (item, id) in self.chrome.bars.toolbar.clone().into_iter().rev() {
-            if is_debugging || is_comparing || (item.for_scenes().is_some() && !entity_open) {
-                continue;
-            }
-            let width = self.ui.get::<Button>(id).map_or(0.0, |button| button.width(&font));
-            right -= width;
-            place(&mut self.ui, id, vec2(right.round(), y), vec2(width, height::BUTTON));
-            // Run and its arrow are one piece.
-            right -= if item == ToolItem::RunMenu { space::HAIR } else { space::TIGHT };
         }
         let reserve = (tab_rect.right() - right + space::INNER).max(0.0);
         if let Some(wb_id) = self.workbench_host
@@ -707,7 +692,7 @@ impl HexApp {
     /* Per frame                                                                                */
     /* ---------------------------------------------------------------------------------------- */
 
-    /// Places the full-body ground layer behind `workbench_host`, `activity_panel`, `Engine`,
+    /// Places the full-body ground layer behind `workbench_host`, `activity_bar`, `Engine`,
     /// `Agentic`, and `Dusk` so zero unpainted `alpha = 0` margins exist in any mode.
     pub(super) fn chrome_layout_body_ground(
         &mut self,
@@ -762,12 +747,6 @@ impl HexApp {
             widget.backdrop_translucent = translucent;
         }
         let color = self.ui.theme.bar();
-        if let Some(panel) = self
-            .activity_panel
-            .and_then(|id| self.ui.get_mut::<horizon_ui::panels::Panel>(id))
-        {
-            panel.color = Some(color);
-        }
         // Keep bottom status bar crisp and legible over bright wallpapers on Windows Acrylic.
         let status_color = translucent.then(|| color.with_alpha(if self.ui.theme.is_dark() { 0.80 } else { 0.82 }));
         if let Some(bar) = self
@@ -938,22 +917,14 @@ impl HexApp {
     /// Selection of the rail, the strip's counts, the work indicator and the start screen's
     /// checklist.
     pub(super) fn chrome_tick(&mut self, c: &mut SceneContext<'_>, dt: f32) {
-        // The rail highlight is mutually exclusive across all Activity Bar buttons.
-        let agents_on = self.agentic_is_active();
-        let testing_on = !agents_on && self.sidebar_visible && self.testing_sidebar_active();
-        for &(view, id) in &self.activity_buttons {
-            let selected = !testing_on
-                && !agents_on
-                && self.sidebar_visible
-                && self.sidebar_view == view;
-            Button::select(&mut self.ui, id, selected);
-        }
-        for &(entry_id, id) in &self.activity_extra {
-            let selected = match entry_id {
-                "testing" => testing_on,
-                _ => false,
-            };
-            Button::select(&mut self.ui, id, selected);
+        let is_tests = self.testing_sidebar_active();
+        let open = crate::theme::ACTIVITY_ENTRIES.iter().position(|entry| match entry.view {
+            Some(view) => self.sidebar_shows(view),
+            None => is_tests,
+        });
+        let open = open.filter(|_| !self.agentic_is_active());
+        if let Some(bar) = self.activity_bar {
+            Rail::choose(&mut self.ui, bar, open);
         }
 
         self.chrome_say_what_holds();
@@ -986,10 +957,10 @@ impl HexApp {
             return;
         }
         self.chrome.strip_says = Some(holds);
-        let git = self.activity_buttons.iter().find(|(view, _)| *view == SidebarView::SourceControl).map(|(_, id)| *id);
-        if let Some(git) = git {
+        let git = crate::theme::ACTIVITY_ENTRIES.iter().position(|entry| entry.view == Some(SidebarView::SourceControl));
+        if let Some((bar, git)) = self.activity_bar.zip(git) {
             let says = if changes == 0 { String::new() } else { changes.to_string() };
-            Button::say(&mut self.ui, git, &says, Tone::Neutral);
+            Rail::say(&mut self.ui, bar, git, &says);
         }
         let says = STRIP.map(|word| match word {
             StripWord::Panel(BottomTab::Problems) if errors > 0 => ((errors + warnings).to_string(), Tone::Danger),
@@ -1065,13 +1036,6 @@ impl HexApp {
                 self.queue.push(word.action());
             }
             return true;
-        if self.chrome.bars.views == Some(widget) {
-            let chosen = self.ui.get::<SegmentedControl>(widget).map(SegmentedControl::selected);
-            if let Some(chosen) = chosen.filter(|_| matches!(action, Action::Changed)) {
-                self.file_views_choose(chosen);
-            }
-            return true;
-        }
         }
         if self.chrome.strip_expand == Some(widget) {
             if matches!(action, Action::Pressed) {
@@ -1088,7 +1052,6 @@ impl HexApp {
         {
             if matches!(action, Action::Pressed) {
                 self.queue.push(match item {
-                    ToolItem::Preview => AppAction::RunCommand("engine.side_preview".to_owned()),
                     CenterItem::Back => AppAction::RunCommand("places.back".to_owned()),
                     CenterItem::Forward => AppAction::RunCommand("places.forward".to_owned()),
                     CenterItem::Search => AppAction::OpenQuickOpen,
@@ -1099,6 +1062,13 @@ impl HexApp {
         if self.chrome.bars.debug == Some(widget) {
             if let Action::Custom(id) = action {
                 self.debug_use_tool(id);
+            }
+            return true;
+        }
+        if self.chrome.bars.views == Some(widget) {
+            let chosen = self.ui.get::<SegmentedControl>(widget).map(SegmentedControl::selected);
+            if let Some(chosen) = chosen.filter(|_| matches!(action, Action::Changed)) {
+                self.file_views_choose(chosen);
             }
             return true;
         }
@@ -1118,6 +1088,7 @@ impl HexApp {
             if matches!(action, Action::Pressed) {
                 self.queue.push(match item {
                     ToolItem::Split => AppAction::RunCommand("editor.split".to_owned()),
+                    ToolItem::Preview => AppAction::RunCommand("engine.side_preview".to_owned()),
                     ToolItem::OpenInEngine => {
                         AppAction::RunCommand("engine.open_in_engine".to_owned())
                     }
