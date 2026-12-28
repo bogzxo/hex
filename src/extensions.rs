@@ -31,7 +31,7 @@ use crate::bridge::AppAction;
 pub use self::gate::Guarded;
 pub use self::machine::{Answer, Ask, Waits};
 pub use self::manager_view::{
-    ExtensionCardSnapshot, ExtensionFilter, ExtensionsManagerView, ManagerAction,
+    ExtensionCardSnapshot, ExtensionsManager, ExtensionsManagerView, ManagerAction,
 };
 pub use self::manifest::{
     CURRENT_HOST_ABI, ExtensionCommandInfo, ExtensionError, ExtensionManifest,
@@ -887,10 +887,11 @@ impl Extensions {
 
     /// Constructs a real Horizon.UI [`ExtensionsManagerView`] populated from this registry.
     pub fn mount_manager_view(&self) -> ExtensionsManagerView {
-        let mut view = ExtensionsManagerView::from_registry(self);
+        let mut view = ExtensionsManager::default();
+        view.sync_from(self);
         view.set_notices(self.notices.clone());
         view.set_pending_edits(self.approved_edits.pending().to_vec());
-        view
+        ExtensionsManagerView::of(view)
     }
 
     /// Refreshes an existing [`ExtensionsManagerView`] from this registry.
@@ -921,11 +922,6 @@ impl Extensions {
             }
             ManagerAction::Activate { extension_id } => {
                 self.activate(&extension_id)?;
-                Ok(None)
-            }
-            ManagerAction::Deactivate { extension_id } => {
-                self.deactivate(&extension_id);
-                self.approved_edits.clear_for_extension(&extension_id);
                 Ok(None)
             }
             // Only the window can ask.
@@ -966,12 +962,12 @@ impl Extensions {
                 self.approved_edits.reject(id);
                 Ok(None)
             }
-            ManagerAction::DismissNotice(idx) => {
-                if idx < self.notices.len() {
-                    self.notices.remove(idx);
-                }
+            ManagerAction::ForgetNotices { extension_id } => {
+                self.notices.retain(|notice| notice.is_quiet_note() || !notice.is_of(&extension_id));
                 Ok(None)
             }
+            // These are for the program and have nothing to do with a single extension.
+            ManagerAction::OpenFiles(_) | ManagerAction::OpenFolder | ManagerAction::New | ManagerAction::ShowAgents => Ok(None),
         }
     }
 

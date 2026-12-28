@@ -57,6 +57,27 @@ pub enum ExtensionNotice {
     },
 }
 
+impl ExtensionNotice {
+    /// Whose it is.
+    #[must_use]
+    pub fn is_of(&self, id: &str) -> bool {
+        let (Self::TitleNote { extension_id, .. } | Self::Say { extension_id, .. } | Self::Notify { extension_id, .. }) = self;
+        extension_id.eq_ignore_ascii_case(id)
+    }
+
+    /// It stands in the status bar and says nothing that somebody has to read.
+    #[must_use]
+    pub const fn is_quiet_note(&self) -> bool {
+        matches!(self, Self::TitleNote { .. })
+    }
+
+    #[must_use]
+    pub fn text(&self) -> &str {
+        let (Self::TitleNote { text, .. } | Self::Say { text, .. } | Self::Notify { text, .. }) = self;
+        text
+    }
+}
+
 /// 1-based editor position used by Hex's extension API (`pretty_json`, `todo`, `text_tools`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExtensionTextPos {
