@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use glam::Vec2;
 use horizon_core::Rect;
-use horizon_input::{Event, InputEvent, Modifiers, Phase};
+use horizon_input::{Event, InputEvent, Phase};
 use horizon_ui::EventCtx;
 use horizon_ui::lists::Landing;
 
@@ -57,9 +57,9 @@ impl EngineWorkspaceView {
         self.update_tree();
         self.panes.tick(ctx, dt, &mut [&mut self.tree]);
         self.grant_wishes(ctx);
-        if let Some((at, held)) = self.asset_over() {
+        if let Some(at) = self.asset_over() {
             self.tree.get_mut().scroll_at_edge(layout.tree, SceneTree::LIST, at, PAST * dt);
-            self.carry_over_tree(Some(at), held, layout.tree);
+            self.carry_over_tree(Some(at), layout.tree);
         }
     }
 
@@ -171,23 +171,18 @@ impl EngineWorkspaceView {
     }
 
     /// The asset that is dragged and could land in the tree.
-    fn asset_over(&self) -> Option<(Vec2, Modifiers)> {
-        match self.drag {
-            Some(Drag::Asset { start, .. }) => {
-                let at = self.hover.filter(|at| start.distance(*at) > 6.0 && self.tree.covers(*at))?;
-                Some((at, Modifiers::default()))
-            }
-            _ => None,
-        }
+    fn asset_over(&self) -> Option<Vec2> {
+        let Some(Drag::Asset { start, .. }) = self.drag else { return None };
+        self.hover.filter(|at| start.distance(*at) > 6.0 && self.tree.covers(*at))
     }
 
     /// Marks the line that an asset at this point would become a child of. `None` when none is held any more.
-    pub(super) fn carry_over_tree(&mut self, at: Option<Vec2>, held: Modifiers, tree: Rect) {
+    pub(super) fn carry_over_tree(&mut self, at: Option<Vec2>, tree: Rect) {
         let landing = at.and_then(|at| {
             let view = self.tree.get();
-            let over = view.over(tree, SceneTree::LIST, at, held)?;
-            view.parent_for(over.line).ok()?;
-            Some(over.line.map_or(Landing::All, Landing::Line))
+            let line = view.line_under(tree, SceneTree::LIST, at)?;
+            view.parent_for(line).ok()?;
+            Some(line.map_or(Landing::All, Landing::Line))
         });
         let is_new = self.tree.get().landing() != landing;
         if is_new {

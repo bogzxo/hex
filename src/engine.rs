@@ -3011,7 +3011,7 @@ impl EngineWorkspaceView {
             }
             Some(Drag::Asset { index, start }) => {
                 let (index, start) = (*index, *start);
-                self.carry_over_tree((start.distance(at) > 6.0).then_some(at), modifiers, layout.tree);
+                self.carry_over_tree((start.distance(at) > 6.0).then_some(at), layout.tree);
                 if self.is_3d() {
                     let path = self.dock.files.get(index).filter(|_| start.distance(at) > 6.0).cloned();
                     self.carry_3d(path.as_deref(), at, layout.view, modifiers);
@@ -3107,7 +3107,7 @@ impl EngineWorkspaceView {
     fn end_drag(&mut self, at: Vec2, bounds: Rect, event: &Event, cancel: bool) {
         self.viewport.guides = [None, None];
         self.ghost = None;
-        self.carry_over_tree(None, Default::default(), Rect::ZERO);
+        self.carry_over_tree(None, Rect::ZERO);
         self.carry_3d(None, at, bounds, event.modifiers);
         self.play.arc_before = None;
         let drag = self.drag.take();

@@ -9,7 +9,7 @@ use horizon::ui::EmptyState;
 use horizon_input::{Key, Modifiers};
 use horizon_ui::EventCtx;
 use horizon_ui::controls::Tool;
-use horizon_ui::lists::{Landing, LineInk, LinePart, LineSign, LineSource, LineTool, ListLine, Over, Side, Taken};
+use horizon_ui::lists::{Landing, LineInk, LinePart, LineSign, LineSource, LineTool, ListLine, Taken};
 use horizon_ui::look::{Icon, Ink};
 use horizon_ui::theme::Tone;
 use horizon_ui::view::{Asks, Field, Parts, Rows, Said, Spot, ViewModel};
@@ -22,6 +22,8 @@ use super::thumbs::{Thumb, ThumbCache};
 const GROUP: usize = 4;
 /// How many pixels an image beside a name needs at most, on a screen with twice as many of them.
 const SMALL_IMAGE: f32 = 32.0;
+/// How much of the height of a line at its upper and its lower edge is for what goes beside it.
+const QUARTER: f32 = 0.25;
 
 /// What an entity is, by the first of these components it has. A lamp in its case is a lamp, and a player with a hull a
 /// player.
@@ -250,8 +252,8 @@ impl LineSource for Lines {
                     strength: if *is_seen { LineInk::Full } else { LineInk::Off },
                     // Only where somebody looks, or where the state isn't the usual one.
                     tools: vec![
-                        LineTool::new(eye, see).that_stays(!is_seen),
-                        LineTool::new(Icon::LOCK, lock).that_stays(*is_locked).faint(!is_locked),
+                        LineTool::new(eye, see).on(!is_seen),
+                        LineTool::new(Icon::LOCK, lock).on(*is_locked).faint(!is_locked),
                     ],
                     ..line
                 }
@@ -647,22 +649,43 @@ impl SceneTree {
         std::iter::successors(Some(id), up).any(|id| id == holder)
     }
 
-    /// Where the entity on a line would go: its new parent, and the sibling that it would stand before.
-    fn place_over(&self, from: usize, over: Over) -> Option<(Landing, Option<usize>, Option<usize>)> {
+    /// Where the entity on a line lands when it is let go over another one, so far down in its line, or below them all.
+    fn lands_over(&self, from: usize, over: Option<(usize, f32)>) -> Option<Landing> {
         let id = self.entity_on(from)?;
-        let Some(line) = over.line else { return Some((Landing::All, None, None)) };
+        let Some((line, down)) = over else { return Some(Landing::All) };
         let Of::Entity { id: target, is_open, .. } = self.rows.get(line)?.of else { return None };
         if self.is_in(target, id) {
             return None;
         }
-        let parent = self.parents.get(target).copied().flatten();
-        let next = |parent: Option<usize>, from: usize| (from..self.parents.len()).find(|other| self.parents[*other] == parent);
-        Some(match over.side {
-            Side::Above => (Landing::Above(line), parent, Some(target)),
-            Side::On => (Landing::Line(line), Some(target), None),
+        Some(match down {
+            down if down < QUARTER => Landing::Before(line),
+            down if down <= 1.0 - QUARTER => Landing::Line(line),
             // Its children are below it already, so it comes before them.
-            Side::Below if is_open == Some(true) => (Landing::Above(line + 1), Some(target), next(Some(target), target + 1)),
-            Side::Below => (Landing::Below(line), parent, next(parent, target + 1)),
+            _ if is_open == Some(true) => Landing::Before(line + 1),
+            _ => Landing::After(line),
+        })
+    }
+
+    /// Where that is in the scene: the new parent, and the sibling that it would stand before.
+    fn place_of(&self, lands: Landing) -> Option<(Option<usize>, Option<usize>)> {
+        let entity = |line: usize| match &self.rows.get(line)?.of {
+            Of::Entity { id, .. } => Some(*id),
+            Of::Group { members, .. } => members.first().copied(),
+            Of::Remote(_) => None,
+        };
+        let parent = |id: usize| self.parents.get(id).copied().flatten();
+        Some(match lands {
+            Landing::All => (None, None),
+            Landing::Line(line) => (Some(entity(line)?), None),
+            Landing::Before(line) => {
+                let next = entity(line)?;
+                (parent(next), Some(next))
+            }
+            Landing::After(line) => {
+                let last = entity(line)?;
+                let holder = parent(last);
+                (holder, (last + 1..self.parents.len()).find(|other| self.parents[*other] == holder))
+            }
         })
     }
 
@@ -793,11 +816,10 @@ impl ViewModel for SceneTree {
                 self.wrong = None;
             }
             (TREE, Said::GaveUp) => self.wrong = None,
-            (TREE, Said::Dropped(over)) => {
-                let from = self.at.and_then(|at| self.line_of(at));
-                let to = from.and_then(|from| Some((self.entity_on(from)?, self.place_over(from, over)?)));
-                if let Some((id, (_, parent, before))) = to {
-                    self.wish(Wish::Move { id, parent, before, keeps_numbers: over.keys.alt });
+            (TREE, Said::Dropped { lands, keys, .. }) => {
+                let id = self.at.and_then(|at| self.line_of(at)).and_then(|from| self.entity_on(from));
+                if let Some((id, (parent, before))) = id.zip(self.place_of(lands)) {
+                    self.wish(Wish::Move { id, parent, before, keeps_numbers: keys.alt });
                 }
             }
             _ => {}
@@ -822,9 +844,8 @@ impl ViewModel for SceneTree {
         Some(self.rows[line].name.to_string())
     }
 
-    fn lands(&self, _list: &'static str, over: Over) -> Option<Landing> {
-        let from = self.line_of(self.at?)?;
-        Some(self.place_over(from, over)?.0)
+    fn lands_at(&self, _list: &'static str, over: Option<(usize, f32)>, _copies: bool) -> Option<Landing> {
+        self.lands_over(self.line_of(self.at?)?, over)
     }
 }
 

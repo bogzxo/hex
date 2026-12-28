@@ -89,16 +89,20 @@ fn what_is_dragged_goes_before_behind_or_into_a_line() {
     let document = document(YARD);
     let tree = tree_of(&document);
     assert_eq!(names(&tree), ["Yard", "-Wall", "-Gate", "Lamp"]);
-    let over = |line: usize, side: Side| Over { line: Some(line), side, ..Over::default() };
     let lamp = 3;
-    assert_eq!(tree.place_over(lamp, over(1, Side::On)), Some((Landing::Line(1), Some(1), None)));
-    assert_eq!(tree.place_over(lamp, over(2, Side::Above)), Some((Landing::Above(2), Some(0), Some(2))));
-    assert_eq!(tree.place_over(lamp, over(1, Side::Below)), Some((Landing::Below(1), Some(0), Some(2))));
-    assert_eq!(tree.place_over(lamp, over(2, Side::Below)), Some((Landing::Below(2), Some(0), None)), "behind the last one");
-    assert_eq!(tree.place_over(lamp, over(0, Side::Below)), Some((Landing::Above(1), Some(0), Some(1))), "before the first one in it");
-    assert_eq!(tree.place_over(2, Over::default()), Some((Landing::All, None, None)), "out of everything");
+    let goes = |from: usize, over: Option<(usize, f32)>| {
+        let lands = tree.lands_over(from, over)?;
+        let (parent, before) = tree.place_of(lands)?;
+        Some((lands, parent, before))
+    };
+    assert_eq!(goes(lamp, Some((1, 0.5))), Some((Landing::Line(1), Some(1), None)));
+    assert_eq!(goes(lamp, Some((2, 0.1))), Some((Landing::Before(2), Some(0), Some(2))));
+    assert_eq!(goes(lamp, Some((1, 0.9))), Some((Landing::After(1), Some(0), Some(2))));
+    assert_eq!(goes(lamp, Some((2, 0.9))), Some((Landing::After(2), Some(0), None)), "behind the last one");
+    assert_eq!(goes(lamp, Some((0, 0.9))), Some((Landing::Before(1), Some(0), Some(1))), "before the first one in it");
+    assert_eq!(goes(2, None), Some((Landing::All, None, None)), "out of everything");
     for line in 0..3 {
-        assert_eq!(tree.place_over(0, over(line, Side::On)), None, "not into itself");
+        assert_eq!(tree.lands_over(0, Some((line, 0.5))), None, "not into itself");
     }
 }
 
