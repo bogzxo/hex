@@ -130,7 +130,7 @@
           "opens": "scenes/Level1.scene.hor",
           "options": ["namespace"],
           "shows": "solstice",
-          "proven": ""
+          "proven": "Created, checked, run with F5, 3 tests passed. Windows 11, 28 Dec 2026."
         }
       ]
     },
@@ -168,7 +168,7 @@
           "tests": "1, CTest",
           "files": "c/library",
           "opens": "src/greeting.c",
-          "proven": ""
+          "proven": "Created, built, 1 test passed. clang 23.1.7, CMake 4.3.1. Windows 11, 28 Dec 2026."
         }
       ]
     },
@@ -424,7 +424,7 @@
           "words": ["site", "website", "html"],
           "files": "javascript/page",
           "opens": "index.html",
-          "proven": ""
+          "proven": "Created and opened in the editor. Windows 11, 28 Dec 2026."
         },
         {
           "id": "program",
@@ -436,7 +436,7 @@
           "tests": "1, npm test",
           "files": "javascript/program",
           "opens": "src/main.js",
-          "proven": ""
+          "proven": "Created, stopped at a breakpoint with F5 and ran to its end, 1 test passed. Node.js 26.12.1, js-debug 1.151.0. Windows 11, 28 Dec 2026."
         },
         {
           "id": "library",
@@ -563,7 +563,7 @@
           "later": "npm install loads TypeScript and the types of Node from registry.npmjs.org, for better hints in the editor. It runs without them.",
           "files": "typescript/program",
           "opens": "src/main.ts",
-          "proven": ""
+          "proven": "Created, stopped at a breakpoint with F5 and ran to its end, 1 test passed. Node.js 26.12.1, js-debug 1.151.0. Windows 11, 28 Dec 2026."
         },
         {
           "id": "library",
