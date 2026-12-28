@@ -10,6 +10,8 @@ use crate::tools::setup_flow::shell_command_for_exe;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Found {
     Missing,
+    /// It is there, but not the program that builds a project, which has this name.
+    Without(String),
     /// With its version, if it said one in time.
     Here(Option<String>),
 }
@@ -29,6 +31,9 @@ pub fn look_for(tool: &Tool) -> Found {
     let Some(program) = locate_in_dirs(&tool.command, &folders).filter(|found| programs::is_for_this_run(found)) else {
         return Found::Missing;
     };
+    if let Some(builder) = tool.builds_with.as_ref().filter(|name| locate_in_dirs(&name.to_lowercase(), &folders).is_none()) {
+        return Found::Without(builder.clone());
+    }
     let mut command = shell_command_for_exe(&program, &tool.args);
     command.env("PATH", &path);
     match programs::ask(command, programs::VERSION_LIMIT) {

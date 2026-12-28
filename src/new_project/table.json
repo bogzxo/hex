@@ -143,7 +143,8 @@
         "name": "clang",
         "command": "clang",
         "without": "21.0",
-        "setup": "cpp"
+        "setup": "cpp",
+        "builds_with": "CMake"
       },
       "types": [
         {
@@ -246,7 +247,8 @@
         "name": "clang",
         "command": "clang",
         "without": "21.0",
-        "setup": "cpp"
+        "setup": "cpp",
+        "builds_with": "CMake"
       },
       "types": [
         {
@@ -370,7 +372,8 @@
         "name": "Java",
         "command": "java",
         "without": "25.0",
-        "setup": "jdk"
+        "setup": "jdk",
+        "builds_with": "Gradle"
       },
       "types": [
         {
@@ -379,7 +382,7 @@
           "about": "Command-line program",
           "says": "Command-line program, built with Gradle",
           "words": ["console", "cli", "gradle"],
-          "starts": "F5 builds and runs it in the terminal",
+          "starts": "gradle run, in the terminal",
           "tests": "1, JUnit",
           "later": "The first build loads JUnit from repo.maven.apache.org.",
           "files": "java/program",

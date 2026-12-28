@@ -205,3 +205,12 @@ fn a_repository_begins_in_it_unless_there_is_one_around() {
     make(program, None, &with_git("one/inner"), &|| false).expect("a project");
     assert!(!folder.0.join("one/inner/.git").exists(), "it belongs to the one around it");
 }
+
+/// clang alone doesn't build a project of CMake, and the page has to name the program that somebody needs.
+#[test]
+fn a_missing_program_that_builds_is_named() {
+    let mut tool = table().language("rust").and_then(|rust| rust.tool.clone()).expect("the tool of Rust");
+    assert!(matches!(look_for(&tool), Found::Here(_)), "the tests run with it");
+    tool.builds_with = Some("Builder of Nothing".to_owned());
+    assert_eq!(look_for(&tool), Found::Without("Builder of Nothing".to_owned()));
+}

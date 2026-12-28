@@ -187,6 +187,12 @@ impl HexApp {
         self.new_project_state.shows_all = true;
     }
 
+    /// Opens the window with one of them chosen, by the ids that the table has.
+    pub fn new_project_tries(&mut self, language: &str, one: &str) {
+        self.new_project_shows_all();
+        self.new_project_open(Some((language, one)));
+    }
+
     fn new_project_file(&self) -> Option<PathBuf> {
         Some(self.session_state.controller.paths()?.settings_file.parent()?.join(REMEMBERED))
     }
@@ -208,6 +214,7 @@ impl HexApp {
         let found = language.tool.as_ref().and_then(|tool| Some((tool, self.new_project_state.tools.get(&tool.command)?)));
         let (state, tone) = match found {
             Some((_, Found::Missing)) => ("not installed".to_owned(), Tone::Warning),
+            Some((_, Found::Without(builder))) => (format!("{builder} not installed"), Tone::Warning),
             Some((tool, Found::Here(Some(version)))) => {
                 // Beside its own name a language doesn't say it twice.
                 let version = tool.short(version);
@@ -216,10 +223,15 @@ impl HexApp {
             Some((_, Found::Here(None))) => ("installed".to_owned(), Tone::Neutral),
             None => (language.needs.clone(), Tone::Neutral),
         };
-        let missing = found.filter(|(_, found)| **found == Found::Missing).map(|(tool, _)| MissingTool {
-            title: format!("{} isn't installed", tool.name),
-            says: format!("You can still create the project. Running it requires {}.", tool.name),
-            button: format!("Set Up {}...", tool.name),
+        let missing = found.and_then(|(tool, found)| match found {
+            Found::Missing => Some(&tool.name),
+            Found::Without(builder) => Some(builder),
+            Found::Here(_) => None,
+        });
+        let missing = missing.map(|name| MissingTool {
+            title: format!("{name} isn't installed"),
+            says: format!("You can still create the project. Running it requires {name}."),
+            button: format!("Set Up {name}..."),
         });
         let has_groups = language.types.iter().any(|one| one.group != Group::Plain);
         let group = |group: Group| match group {

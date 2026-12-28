@@ -47,6 +47,9 @@ pub struct Tool {
     pub without: String,
     /// The id of the tool or the language server whose setup gets it.
     pub setup: String,
+    /// What builds a project if that is a program of its own, such as CMake. Its command is its name in small letters.
+    #[serde(default)]
+    pub builds_with: Option<String>,
 }
 
 fn says_version() -> Vec<String> {
