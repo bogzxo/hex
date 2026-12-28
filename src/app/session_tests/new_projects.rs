@@ -90,7 +90,6 @@ fn the_test_of_a_new_library_passes() {
 
 /// It has nothing to start, so its test is what stops.
 #[test]
-#[ignore = "red: tools_debug_test debugs the project and not the test it is asked for"]
 fn the_test_of_a_new_library_stops_at_a_breakpoint() {
     alone("new_projects::the_test_of_a_new_library_stops_at_a_breakpoint", &["hidl"], |folder| {
         let mut window = start(folder, &[]);
