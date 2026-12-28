@@ -678,12 +678,9 @@ mod tests {
         let mut code = String::new();
         code_that_reads_settings(&source, &mut code);
         // As a field, or as a text that a value is asked for with.
-        let is_there = |name: &str| {
-            code.match_indices(name).any(|(at, _)| {
-                let after = code[at + name.len()..].chars().next();
-                code[..at].ends_with(['.', '"']) && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
-            })
-        };
+        let name_of = |part: &str| part.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(part.len());
+        let named: std::collections::HashSet<&str> = code.split(['.', '"']).skip(1).map(|part| &part[..name_of(part)]).collect();
+        let is_there = |name: &str| named.contains(name);
         let table = fs::read_to_string(source.join("settings/table.rs")).expect("the table of the settings");
         let is_read = |key: &str| {
             // A row names the key and the field, which are the same but for a few.

@@ -216,6 +216,12 @@ impl Publishing {
         }
     }
 
+    /// For a test that waits, and wants to say how far it got: where the game goes, each step and the result.
+    #[cfg(test)]
+    pub(crate) fn how_far(&self) -> String {
+        format!("{}, steps {:?}, result {:?}", self.options.target.id(), self.stages, self.result.as_ref().map(|result| result.as_ref().map(|_| "done")))
+    }
+
     /// What was made, a folder or a file.
     pub(crate) fn product(&self) -> Option<&Path> {
         Some(&self.result.as_ref()?.as_ref().ok()?.output)

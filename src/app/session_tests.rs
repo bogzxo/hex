@@ -509,11 +509,25 @@ fn a_game_is_published_for_the_browser_and_played_there() {
             app(&mut window).engine_enter();
             window.frame();
             app(&mut window).dispatch(AppAction::RunCommand("engine.publish_game".to_owned()));
-            wait(&mut window, "the choice of the browser", |app| app.publish_button("browser").is_some());
-            let web = app(&mut window).publish_button("browser").expect("the browser");
+            // The window moves while it opens, and a click would go beside the row.
+            let mut before = None;
+            wait(&mut window, "the choice of the browser", |app| {
+                let now = app.publish_button("browser");
+                now.is_some() && std::mem::replace(&mut before, now) == now
+            });
+            let web = before.expect("the browser");
             window.click(web.x, web.y);
+            wait(&mut window, "the browser to be chosen", |app| app.publish_how_far().starts_with("browser"));
             press(&mut window, KeyStroke::new(Key::Enter, false, false, false));
-            wait(&mut window, "the button that plays", |app| app.publish_button("play").is_some());
+            let mut far = String::new();
+            wait(&mut window, "the button that plays", |app| {
+                let now = app.publish_how_far();
+                if now != far {
+                    eprintln!("published: {now}");
+                    far = now;
+                }
+                app.publish_button("play").is_some()
+            });
             assert!(project.join("dist/Super_Solstice-web/index.html").is_file());
             let play = app(&mut window).publish_button("play").expect("the button");
             window.click(play.x, play.y);
