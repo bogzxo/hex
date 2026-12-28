@@ -1,6 +1,5 @@
 //! `agents`: a chat gives parts of its work to agents of their own. Hex runs them, each with a program and a chat of its own.
 
-use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use horizon_agent::{Cancel, code};
@@ -10,7 +9,7 @@ use serde_json::Value;
 use super::desk::Desk;
 use super::host::caller;
 use crate::agentic::model::ProviderKind;
-use crate::app::agentic::agents::{NoAgent, Wanted};
+use crate::app::agentic::agents::Wanted;
 
 /// How often a call that waits looks whether somebody is done.
 const LOOKS: Duration = Duration::from_millis(400);
@@ -73,7 +72,7 @@ impl Desk {
         let chat = self.chat.ok_or_else(|| NO_CHAT.to_owned())?;
         let waits = asked.wait.unwrap_or(true);
         if asked.what == What::Start {
-            let tasks = asked.tasks.into_iter().map(Task::wanted).collect::<Result<VecDeque<_>, _>>()?;
+            let tasks = asked.tasks.into_iter().map(Task::wanted).collect::<Result<Vec<_>, _>>()?;
             return self.start_agents(chat, tasks, waits, cancel);
         }
         let numbers = asked.agents;
@@ -106,35 +105,24 @@ impl Desk {
         }
     }
 
-    /// Starts an agent for each task. Those that are too many wait until one of the others is done.
-    fn start_agents(&self, chat: u64, mut tasks: VecDeque<Wanted>, waits: bool, cancel: &Cancel) -> Result<String, String> {
+    /// Starts an agent for each task. Those for which there is no place yet wait and begin by themselves.
+    fn start_agents(&self, chat: u64, tasks: Vec<Wanted>, waits: bool, cancel: &Cancel) -> Result<String, String> {
         if tasks.is_empty() {
             return Err("Give tasks, one for each agent.".to_owned());
         }
         let who = caller(self.chat);
         let mut started: Vec<u64> = Vec::new();
         let mut wrong: Vec<String> = Vec::new();
-        let end = Instant::now() + LONGEST;
-        while let Some(wanted) = tasks.pop_front() {
-            let again = wanted.clone();
+        // One after the other, so that the window is never held for all of them.
+        for wanted in tasks {
             let done = self.host.in_window(move |hex| {
                 let of = hex.agentic_caller(who).unwrap_or(chat);
                 hex.agentic_start_agent(of, wanted, true)
             })?;
             match done {
                 Ok(id) => started.push(id),
-                Err(NoAgent::Because(why)) if !wrong.contains(&why) => wrong.push(why),
-                Err(NoAgent::Because(_)) => {}
-                Err(NoAgent::Full) => {
-                    tasks.push_front(again);
-                    let others = self.host.in_window(move |hex| hex.agentic_agents(chat, &[]).map(|all| hex.agentic_agents_at_work(&all)))??;
-                    if !waits || others.is_empty() || Instant::now() >= end {
-                        let left: Vec<String> = tasks.drain(..).map(|task| if task.name.is_empty() { task.task.chars().take(60).collect() } else { task.name }).collect();
-                        wrong.push(format!("As many agents as may be are at work already, so these weren't started: {}. Start them when one is done.", left.join("; ")));
-                        break;
-                    }
-                    self.wait_for(&others, 1, cancel)?;
-                }
+                Err(why) if !wrong.contains(&why) => wrong.push(why),
+                Err(_) => {}
             }
         }
         if started.is_empty() {

@@ -1119,7 +1119,7 @@ impl Default for HexSettings {
             no_ai: false,
             agents_resume_after_limit: true,
             agents_auto_settle_seconds: 30,
-            agents_at_once: 4,
+            agents_at_once: 8,
             agent_data_folder: String::new(),
             mcp_hint_quiet: false,
             link: false,

@@ -5,7 +5,7 @@ use chrono::{DateTime, Local, TimeZone as _};
 use horizon_ui::theme::Tone;
 
 use super::changed;
-use super::family::Whole;
+use super::family::{Lack, Whole};
 use super::model::{Chat, ChatState, PlanState, ProviderKind, Role};
 use super::steps::{AGENTS, Step};
 use crate::words::counted;
@@ -200,7 +200,8 @@ fn does(chat: &Chat) -> Option<String> {
 }
 
 /// Whether it does nothing until its agents are done.
-fn waits_for(Whole { chat, agents, .. }: &Whole<'_>) -> bool {
+#[must_use]
+pub fn waits_for(Whole { chat, agents, .. }: &Whole<'_>) -> bool {
     let last = chat.messages.iter().rev().find(|message| matches!(message.role, Role::Tool | Role::User));
     let started = last.is_some_and(|message| message.agent.is_some() || message.step.as_ref().is_some_and(|step| step.tool == AGENTS && step.runs));
     agents.iter().any(|agent| agent.is_running()) && (!chat.is_running() || started)
@@ -241,8 +242,9 @@ pub fn note_of_agent(whole: &Whole<'_>, asks: Option<&str>, named: Option<Provid
 /// even if it is folded, with the rest behind it.
 #[must_use]
 pub fn of_agents(agents: &[&Chat]) -> (String, String, Dot, String) {
-    let count = |states: &[ChatState]| agents.iter().filter(|agent| states.contains(&agent.state)).count();
-    let [needs, failed, works, stopped] = [&[ChatState::Waiting][..], &[ChatState::Failed], &[ChatState::Working], &[ChatState::Stopped]].map(count);
+    let count = |state: ChatState| agents.iter().filter(|agent| agent.state == state && agent.lacks.is_none()).count();
+    let [needs, failed, works, stopped] = [ChatState::Waiting, ChatState::Failed, ChatState::Working, ChatState::Stopped].map(count);
+    let waits = agents.iter().filter(|agent| agent.lacks.is_some()).count();
     let mut says = Vec::new();
     if needs > 0 {
         says.push((format!("{needs} {} you", if needs == 1 { "needs" } else { "need" }), Dot::Needs));
@@ -252,6 +254,9 @@ pub fn of_agents(agents: &[&Chat]) -> (String, String, Dot, String) {
     }
     if works > 0 {
         says.push((format!("{works} at work"), Dot::Said));
+    }
+    if waits > 0 {
+        says.push((format!("{waits} {}", if waits == 1 { "waits" } else { "wait" }), Dot::Said));
     }
     if says.is_empty() {
         says.push((if stopped > 0 { format!("{stopped} stopped") } else { "done".to_owned() }, Dot::Said));
@@ -272,6 +277,7 @@ pub fn note(whole: &Whole<'_>, asks: Option<&str>) -> String {
     let last = |role: Role| chat.messages.iter().rev().find(|message| message.role == role);
     match chat.state {
         ChatState::Waiting => asks.map_or_else(|| "waits for you".to_owned(), small),
+        _ if chat.lacks.is_some() => chat.lacks.map_or("", Lack::says).to_owned(),
         _ if waits_for(whole) => "waits for its agents".to_owned(),
         ChatState::Idle => "nothing said yet".to_owned(),
         ChatState::Working => {
@@ -344,7 +350,9 @@ pub fn about(chat: &Chat, tokens: u64, now_ms: u64) -> String {
     if chat.is_helper() {
         says.push(chat.provider.title().to_owned());
     }
-    if chat.started_ms >= FIRST_MS {
+    if let Some(lacks) = chat.lacks {
+        says.push(lacks.says().to_owned());
+    } else if chat.started_ms >= FIRST_MS {
         says.push(format!("began {}", clock(chat.started_ms, now_ms)));
     }
     let worked = worked(chat, now_ms);
@@ -443,6 +451,23 @@ mod tests {
         assert_eq!(says(&[Done, Stopped]), ("2 agents, 1 stopped".to_owned(), Dot::Said));
         assert_eq!(says(&[Working, Waiting, Failed, Working]), ("4 agents, 1 needs you, 1 failed, 2 at work".to_owned(), Dot::Needs));
         assert_eq!(says(&[Failed, Done]), ("2 agents, 1 failed".to_owned(), Dot::Failed));
+
+        let mut agents = [Working, Working, Working].map(chat);
+        agents[1].lacks = Some(Lack::Place);
+        agents[2].lacks = Some(Lack::Memory);
+        let (name, first, _, more) = of_agents(&agents.iter().collect::<Vec<_>>());
+        assert_eq!([name, first, more], ["3 agents,", "1 at work", "2 wait"]);
+    }
+
+    #[test]
+    fn an_agent_that_hasn_t_begun_says_what_it_waits_for() {
+        let mut waits = chat(ChatState::Working);
+        waits.lacks = Some(Lack::Memory);
+        assert_eq!(note_of_agent(&alone(&waits), None, None), "waits for memory");
+        assert_eq!(note_of_agent(&alone(&waits), None, Some(ProviderKind::Codex)), format!("{} waits for memory", ProviderKind::Codex.title()));
+        assert_eq!(about(&waits, 0, noon()), "waits for memory");
+        waits.lacks = Some(Lack::Place);
+        assert_eq!(note(&alone(&waits), None), "waits until another one is done");
     }
 
     #[test]

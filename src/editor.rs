@@ -24,8 +24,9 @@ use std::time::Duration;
 
 use horizon_syntax::{CodeLanguage, PLAIN_TEXT};
 use horizon_text::{LineEnding, TextDocument, TextEdit, TextPosition};
-use horizon_tooling::Diagnostic;
+use horizon_tooling::{Diagnostic, PositionEncodingKind, TextEdit as FileEdit};
 use horizon_ui::editor::{CodeEditor, WhitespaceMode};
+use horizon_ui::editor_services::apply_lsp_edits;
 use web_time::Instant;
 
 use self::file_io::{read_again, read_as};
@@ -432,6 +433,40 @@ impl EditorTab {
 
     pub fn disk_text(&self) -> Option<&str> {
         self.disk_text.as_deref()
+    }
+
+    /// What was saved here last, and what another program has written into the file since.
+    pub fn both_sides(&self) -> Option<(&str, &str)> {
+        match &self.external_change {
+            ExternalChangeState::Modified { text, .. } if !self.placeholder && self.diff.is_none() => Some((&self.saved_text, text)),
+            _ => None,
+        }
+    }
+
+    /// What another program has written counts as saved from now on. The text in the tab stays, and this gives the other one.
+    fn settle_external_change(&mut self) -> Option<(Arc<str>, LineEnding)> {
+        if !matches!(self.external_change, ExternalChangeState::Modified { .. }) {
+            return None;
+        }
+        let ExternalChangeState::Modified { disk_text, text, encoding, line_ending, stamp } = std::mem::take(&mut self.external_change) else { return None };
+        self.saved_text = Arc::clone(&text);
+        self.saved_before = None;
+        self.disk_text = Some(disk_text);
+        (self.encoding, self.saved_encoding) = (encoding, encoding);
+        (self.line_ending, self.saved_line_ending) = (line_ending, line_ending);
+        self.disk_stamp = stamp;
+        Some((text, line_ending))
+    }
+
+    /// Writes `edits` into the unsaved text, which has what another program wrote as well then and stays unsaved.
+    pub fn join_external_change(&mut self, edits: &[FileEdit]) -> bool {
+        if !apply_lsp_edits(self.widget.document_mut(), edits, PositionEncodingKind::Utf8) {
+            return false;
+        }
+        if let Some((_, line_ending)) = self.settle_external_change() {
+            self.widget.document_mut().set_line_ending(line_ending);
+        }
+        true
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -2775,23 +2810,7 @@ impl Editor {
         if tab.placeholder {
             return Ok(());
         }
-        if matches!(tab.external_change, ExternalChangeState::Modified { .. })
-            && let ExternalChangeState::Modified {
-                disk_text,
-                text,
-                encoding,
-                line_ending,
-                stamp,
-            } = std::mem::take(&mut tab.external_change)
-        {
-            tab.saved_text = Arc::clone(&text);
-            tab.saved_before = None;
-            tab.disk_text = Some(disk_text);
-            tab.encoding = encoding;
-            tab.saved_encoding = encoding;
-            tab.line_ending = line_ending;
-            tab.saved_line_ending = line_ending;
-            tab.disk_stamp = stamp;
+        if let Some((text, line_ending)) = tab.settle_external_change() {
             tab.widget.document_mut().replace(&text);
             tab.widget.document_mut().set_line_ending(line_ending);
             return Ok(());

@@ -27,6 +27,26 @@ pub struct Helper {
     pub unheard: bool,
 }
 
+/// What an agent lacks that can't begin yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lack {
+    /// As many as may be work for its chat already.
+    Place,
+    /// The computer has too little that is free.
+    Memory,
+}
+
+impl Lack {
+    /// What it does, in the second line of its row.
+    #[must_use]
+    pub const fn says(self) -> &'static str {
+        match self {
+            Self::Place => "waits until another one is done",
+            Self::Memory => "waits for memory",
+        }
+    }
+}
+
 impl Chat {
     /// Whether another chat has started it.
     #[must_use]

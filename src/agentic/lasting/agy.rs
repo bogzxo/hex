@@ -15,6 +15,7 @@ use crate::app::agent_tools::{ADDRESS, TICKET};
 
 /// The name of Hex's tools there. It keeps a folder for each name, and somebody may have a server called `hex`.
 const SERVER: &str = "hex_tools";
+const NO_SERVICE: &str = "Antigravity can't reach its service, so it has no model to work with. Look whether the network works, then send your message again.";
 /// The answer of a program where nobody is signed in.
 const SIGN_IN_FIRST: i64 = -32000;
 
@@ -203,7 +204,13 @@ impl Agy {
                     out.events.push(DriverEvent::Finished { code: Some(1) });
                     return;
                 };
-                for option in line.pointer("/result/configOptions").and_then(Value::as_array).into_iter().flatten() {
+                let options = line.pointer("/result/configOptions").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+                // It has its models from its service. Without one it would answer each message with words about its own code.
+                if !options.is_empty() && !options.iter().any(|option| text(option, "/id") == Some("model")) {
+                    out.useless = Some(NO_SERVICE.to_owned());
+                    return;
+                }
+                for option in options {
                     let value = text(option, "/currentValue").unwrap_or_default().to_owned();
                     for known in ["model", "thought_level", "mode"] {
                         if text(option, "/id") == Some(known) {

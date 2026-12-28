@@ -25,14 +25,6 @@ pub(in crate::app) struct Wanted {
     pub(in crate::app) model: String,
 }
 
-/// Why there is no agent.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::app) enum NoAgent {
-    /// As many as may be are at work.
-    Full,
-    Because(String),
-}
-
 /// Chats that were taken out of the list and can still come back.
 pub(super) struct Removed {
     chats: Vec<Chat>,
@@ -67,9 +59,10 @@ impl HexApp {
 
     // -- starting ------------------------------------------------------------------------
 
-    /// Starts an agent that works for `of`, on this side of all limits. `hears` when its answer goes there, and not only to the person.
-    pub(in crate::app) fn agentic_start_agent(&mut self, of: u64, wanted: Wanted, hears: bool) -> Result<u64, NoAgent> {
-        let because = |why: &str| Err(NoAgent::Because(why.to_owned()));
+    /// Gives an agent that works for `of` its task. It begins as soon as there is a place and enough memory for it. `hears` when its
+    /// answer goes there, and not only to the person. An error says why there is no agent.
+    pub(in crate::app) fn agentic_start_agent(&mut self, of: u64, wanted: Wanted, hears: bool) -> Result<u64, String> {
+        let because = |why: &str| Err(why.to_owned());
         let task = wanted.task.trim();
         if task.is_empty() {
             return because("An agent needs a task. It knows nothing but that.");
@@ -84,7 +77,7 @@ impl HexApp {
         let missing = state.providers.iter().find(|info| info.kind == provider).and_then(|info| if let ProviderStatus::Missing(why) = &info.status { Some(why.clone()) } else { None });
         if let Some(why) = missing {
             let ready: Vec<String> = state.providers.iter().filter(|info| info.status.is_ready()).map(|info| info.kind.id().to_owned()).collect();
-            return Err(NoAgent::Because(format!("{why} These are ready: {}.", joined(&ready, "and"))));
+            return Err(format!("{why} These are ready: {}.", joined(&ready, "and")));
         }
         if provider != ProviderKind::Local && !self.tools.is_workspace_trusted() {
             return because("This folder isn't trusted, so only the local model may work in it. The person can trust it in Hex.");
@@ -96,42 +89,31 @@ impl HexApp {
         let known = self.agentic_model_options(provider);
         if !model.is_empty() && model != above.model && !known.is_empty() && !known.iter().any(|(value, _)| *value == model) {
             let names: Vec<String> = known.iter().filter(|(value, _)| !value.is_empty()).map(|(value, _)| value.clone()).collect();
-            return Err(NoAgent::Because(format!("{} has no model {model}. It has {}.", provider.title(), joined(&names, "and"))));
+            return Err(format!("{} has no model {model}. It has {}.", provider.title(), joined(&names, "and")));
         }
         let program = fleet.program_of(of);
         let turn = state.honest.journals.get(&program).map(|journal| journal.number);
         let family = fleet.agents_of(fleet.top(of));
         let of_turn = |id: &&u64| turn.is_some() && fleet.chat(**id).and_then(|chat| chat.helper.as_ref()).is_some_and(|helper| helper.turn == turn && fleet.program_of(helper.of) == program);
         if family.iter().filter(of_turn).count() >= MOST_IN_A_TURN {
-            return Err(NoAgent::Because(format!("{MOST_IN_A_TURN} agents were started in this turn already. Do the rest yourself.")));
-        }
-        if family.iter().filter(|id| fleet.chat(**id).is_some_and(Chat::is_running)).count() >= self.agentic_most_agents() {
-            return Err(NoAgent::Full);
+            return Err(format!("{MOST_IN_A_TURN} agents were started in this turn already. Do the rest yourself."));
         }
 
         let now = clock_ms();
         let mode = above.mode;
-        let task = task.to_owned();
-        let Some(id) = self.agentic_state.fleet.new_helper(of, None, &wanted.name, "", now) else { return because("The chat is gone.") };
+        let Some(id) = self.agentic_state.fleet.new_helper(of, None, &wanted.name, task, now) else { return because("The chat is gone.") };
         if let Some(chat) = self.agentic_state.fleet.chat_mut(id) {
-            if wanted.name.trim().is_empty() {
-                chat.title = title_from(&task);
-            }
+            chat.messages.iter_mut().for_each(|message| message.from = message.from.filter(|_| hears));
             (chat.provider, chat.model, chat.mode) = (provider, model, mode_for(mode, provider));
             if let Some(helper) = &mut chat.helper {
                 (helper.turn, helper.unheard) = (turn, hears);
             }
         }
-        self.agentic_send_to(id, task);
-        if !self.agentic_state.turns.contains_key(&id) {
-            // What stands in the way is in its chat, which nobody needs.
-            let why = self.agentic_state.fleet.chat(id).and_then(|chat| chat.messages.iter().rev().find(|message| message.error)).map(|message| message.text.clone());
+        if let Err(why) = self.agentic_begin_or_wait(id) {
+            // Nobody needs its chat.
             self.agentic_close(id);
             self.agentic_forget_kept(id);
-            return Err(NoAgent::Because(why.unwrap_or_else(|| "It couldn't be started. The person sees why in Hex.".to_owned())));
-        }
-        if hears {
-            self.agentic_said_by(id, of);
+            return Err(why);
         }
         let title = self.agentic_state.fleet.chat(id).map(|chat| chat.title.clone()).unwrap_or_default();
         if let Some(above) = self.agentic_state.fleet.chat_mut(of) {
@@ -143,7 +125,7 @@ impl HexApp {
     }
 
     /// The last message to `id` is from another chat and not from the person.
-    fn agentic_said_by(&mut self, id: u64, from: u64) {
+    pub(super) fn agentic_said_by(&mut self, id: u64, from: u64) {
         let chat = self.agentic_state.fleet.chat_mut(id);
         if let Some(message) = chat.and_then(|chat| chat.messages.iter_mut().rev().find(|message| message.role == Role::User)) {
             message.from = Some(from);
@@ -188,6 +170,7 @@ impl HexApp {
         let chat = its.chat;
         let how = match chat.state {
             _ if is_at_work && chat.state == ChatState::Waiting => format!("waits for the person, it {}", asks.unwrap_or_else(|| "has a question".to_owned())),
+            _ if chat.lacks.is_some() => format!("hasn't begun, it {}", rows::note(&its, None)),
             _ if is_at_work => format!("is at work: {}", rows::note(&its, None).replace('`', "")),
             ChatState::Failed => "failed".to_owned(),
             ChatState::Stopped => "was stopped".to_owned(),
@@ -233,7 +216,7 @@ impl HexApp {
         let before = chat.messages.len();
         let was_at_work = self.agentic_state.turns.contains_key(&id);
         self.agentic_send_to(id, text.to_owned());
-        let is_heard = self.agentic_state.fleet.chat(id).is_some_and(|chat| chat.messages.len() > before) && self.agentic_state.turns.contains_key(&id);
+        let is_heard = self.agentic_state.fleet.chat(id).is_some_and(|chat| chat.messages.len() > before && (chat.lacks.is_some() || self.agentic_state.turns.contains_key(&id)));
         if !is_heard {
             return Err(if was_at_work { "It can't hear this now. Wait until it is done.".to_owned() } else { "It couldn't be started again. The person sees why in Hex.".to_owned() });
         }
@@ -299,11 +282,7 @@ impl HexApp {
         match self.agentic_start_agent(of, wanted, false) {
             Ok(new) if was_shown => self.agentic_select(new),
             Ok(_) => {}
-            Err(NoAgent::Full) => {
-                let most = self.agentic_most_agents();
-                self.set_status(format!("{} for this chat already. Stop one, or wait.", if most == 1 { "An agent works".to_owned() } else { format!("{most} agents work") }), true);
-            }
-            Err(NoAgent::Because(why)) => self.set_status(why, true),
+            Err(why) => self.set_status(why, true),
         }
     }
 
@@ -348,6 +327,7 @@ impl HexApp {
         let mut chats: Vec<Chat> = fleet.chats.iter().filter(|chat| gone.contains(&chat.id)).cloned().collect();
         for chat in &mut chats {
             chat.turn_ends(now);
+            chat.lacks = None;
             if chat.is_running() {
                 chat.state = ChatState::Stopped;
             }

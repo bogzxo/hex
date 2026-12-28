@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use super::*;
 use crate::agentic::family::Whole;
 use crate::app::HexApp;
+use crate::editor::paths_equal;
 
 /// The commands of the two answers.
 pub(super) const TAKE_BACK: &str = "agentic.take_it_back";
@@ -151,6 +152,18 @@ impl HexApp {
             format!("A command wrote this while {who} {was} at work too, so a part of it may be from there.")
         };
         found.into_iter().filter(|(_, others)| !others.is_empty()).map(|(path, others)| (path, says(others))).collect()
+    }
+
+    /// The agent that has just changed a file, in words for the person.
+    pub(in crate::app) fn agentic_who_changes(&self, path: &Path) -> Option<String> {
+        /// The end of a turn may be known before the change on the disk is seen.
+        const A_MOMENT_MS: u64 = 5_000;
+        let root = self.primary_root();
+        let now = clock_ms();
+        let is_it = |change: &FileChange| paths_equal(&agent_path(root.as_deref(), &change.path), path);
+        let is_now = |chat: &Chat| self.agentic_is_at_work(chat.id) || now.saturating_sub(rows::last_ms(chat)) < A_MOMENT_MS;
+        let chat = self.agentic_state.fleet.chats.iter().rev().find(|chat| is_now(chat) && chat.changes.iter().any(is_it))?;
+        Some(format!("The agent in \u{201c}{}\u{201d}", rows::named(chat)))
     }
 
     /// The same for the chat in front.

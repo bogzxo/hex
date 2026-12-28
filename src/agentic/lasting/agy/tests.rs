@@ -134,6 +134,14 @@ fn it_waits_for_the_person_but_not_for_the_tools_of_hex() {
 }
 
 #[test]
+fn without_its_service_it_has_no_models_and_says_so() {
+    let (mut agy, _) = agy(None, ask("hello", PermissionMode::Auto));
+    let there = hears(&mut agy, r#"{"jsonrpc":"2.0","result":{"sessionId":"s-1","configOptions":[{"id":"mode","currentValue":"default"}]},"id":2}"#);
+    assert!(there.useless.is_some_and(|why| why.contains("can't reach its service")));
+    assert!(!there.signed_out && there.lines.is_empty() && there.events.is_empty());
+}
+
+#[test]
 fn nobody_signed_in_is_known_before_a_session_begins() {
     let (mut agy, _) = agy(None, ask("hello", PermissionMode::Auto));
     let there = hears(&mut agy, r#"{"jsonrpc":"2.0","error":{"code":-32000,"message":"Authentication required"},"id":2}"#);

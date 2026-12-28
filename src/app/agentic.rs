@@ -6,7 +6,7 @@
 //! person writes, `Alt+2` to `Alt+4` show the tabs at the right.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -60,6 +60,7 @@ mod settles;
 mod shows;
 mod takes_back;
 mod temps;
+mod waits;
 pub(super) mod repair;
 
 /// The command that opens the page of an agent's maker, with the id of the provider behind it.
@@ -148,8 +149,9 @@ pub(super) struct Honesty {
     closed_hints: Rc<RefCell<Vec<String>>>,
     /// The last test task Hex ran to its end.
     task_run: Option<RunReceipt>,
-    /// Claims waiting to hear whether files changed after the run.
-    checks: Vec<(u64, RunReceipt, Receiver<bool>)>,
+    /// Claims waiting to hear whether files changed after the run, with the
+    /// command of a run that the agent did itself.
+    checks: Vec<(u64, RunReceipt, Receiver<bool>, Option<String>)>,
     /// The chat whose turns the view holds.
     shown_turns: Option<u64>,
     /// The turns of that chat, while another thread still looks for them.
@@ -218,6 +220,9 @@ pub(super) struct AgenticState {
     removed: Option<agents::Removed>,
     /// Where the programs of the chats put their temporary files.
     temps: HashMap<u64, tempfile::TempDir>,
+    pub(super) waits: waits::Waits,
+    /// How many of the messages that wait in a chat were written while it was being stopped. They are the first ones.
+    after_stop: HashMap<u64, usize>,
 }
 
 impl std::fmt::Debug for AgenticState {
@@ -522,6 +527,11 @@ impl super::HexApp {
             let program = state.fleet.program_of(id);
             let Some(chat) = state.fleet.chat_mut(id).filter(|chat| chat.is_running()) else { continue };
             is_at_work = true;
+            if chat.lacks.take().is_some() {
+                chat.state = ChatState::Stopped;
+                is_stopping = true;
+                continue;
+            }
             let inside = chat.helper.as_ref().and_then(|helper| helper.inside.clone());
             is_stopping |= match (state.turns.get_mut(&program), inside) {
                 (Some(turn), None) => {
@@ -559,6 +569,9 @@ impl super::HexApp {
             self.agentic_state.calls.remove(id);
         }
         self.agentic_state.fleet.remove(id);
+        for id in &family {
+            self.agentic_state.after_stop.remove(id);
+        }
         for id in family {
             self.agentic_forget_chat(id);
         }
@@ -667,11 +680,14 @@ impl super::HexApp {
         self.agentic_poll_versions();
         self.agentic_poll_data_size();
         self.agentic_poll_turns();
-        self.agentic_poll_settled();
-        self.agentic_poll_agents();
+        timed("what a turn has changed", "settle", || self.agentic_poll_settled());
+        if timed("the agents that wait", "look after", || self.agentic_poll_waits()) {
+            c.commands.request_redraw_after(Duration::from_secs(1));
+        }
+        timed("the agents of a chat", "follow", || self.agentic_poll_agents());
         self.agentic_poll_undo();
-        self.agentic_keep_turns();
-        self.agentic_save_meanwhile(c);
+        timed("the turns", "keep", || self.agentic_keep_turns());
+        timed("the chats", "save", || self.agentic_save_meanwhile(c));
         self.agent_tools_tell();
         self.agent_tools_cards();
         self.agentic_look_after_repair();
@@ -683,23 +699,23 @@ impl super::HexApp {
         if self.agentic_poll_claims() {
             c.request_redraw();
         }
-        self.agentic_sync_hints();
+        timed("the notes in the code", "show", || self.agentic_sync_hints());
         if self.agentic_state.widget.is_none() || !self.agentic_state.active {
             return;
         }
-        self.agentic_handle_view_events();
-        self.agentic_start_ahead();
+        timed("a click in a chat", "do", || self.agentic_handle_view_events());
+        timed("the program of a chat", "start", || self.agentic_start_ahead());
         self.agentic_poll_names();
         // How long something has worked stands in the view, so it hears of it also when nothing else happens.
         let every = if self.agentic_state.turns.is_empty() { AT_REST_MS } else { AT_WORK_MS };
         let shown_for = self.now_ms().saturating_sub(self.agentic_state.shown_ms);
-        self.agentic_state.dirty |= self.agentic_poll_scenes();
+        self.agentic_state.dirty |= timed("the changed scenes", "follow", || self.agentic_poll_scenes());
         self.agentic_state.dirty |= shown_for >= every || self.agentic_state.says_more && shown_for >= SAYS_MS;
         if self.agentic_state.says_more && !self.agentic_state.dirty {
             c.commands.request_redraw_after(Duration::from_millis(SAYS_MS - shown_for));
         }
         c.commands.request_redraw_after(Duration::from_millis(every));
-        if self.agentic_push_honesty() {
+        if timed("the turns of a chat", "show", || self.agentic_push_honesty()) {
             self.ui.request_redraw();
             c.request_redraw();
         }
@@ -713,7 +729,7 @@ impl super::HexApp {
             self.ui.request_redraw();
             c.request_redraw();
         }
-        self.agentic_follow(c);
+        timed("the view of the agents", "follow", || self.agentic_follow(c));
     }
 
     fn agentic_poll_versions(&mut self) {
@@ -1244,6 +1260,18 @@ impl super::HexApp {
         if !claims {
             return;
         }
+        let state = &self.agentic_state;
+        let families = state.fleet.families();
+        let Some(whole) = families.whole(id) else { return };
+        let since = whole.chat.messages.iter().rposition(|message| message.role == Role::User).unwrap_or(0);
+        let rows = whole.chat.messages[since..].iter().filter(|message| message.role == Role::Tool).map(|message| message.text.as_str());
+        let by_itself = receipts::ran_by_itself(rows).map(str::to_owned);
+        let number = state.honest.numbers.get(&id).copied();
+        // Whoever only explains a test has nothing to prove.
+        let has_changed = whole.changes.iter().any(|(keeper, change)| *keeper != id || change.turn.is_none() || change.turn == number);
+        if !has_changed && by_itself.is_none() {
+            return;
+        }
         let run = [
             self.testing_last_receipt(),
             self.agentic_state.honest.task_run,
@@ -1252,7 +1280,7 @@ impl super::HexApp {
         .flatten()
         .max_by_key(|run| run.started);
         let Some((run, root)) = run.zip(self.primary_root()) else {
-            self.agentic_stamp(id, receipts::stamp(None, false));
+            self.agentic_stamp(id, receipts::stamp(None, false, by_itself.as_deref()));
             return;
         };
         let (send, stale) = std::sync::mpsc::channel();
@@ -1260,19 +1288,19 @@ impl super::HexApp {
             // the chat may be closed by then
             let _ = send.send(receipts::written_since(&root, run.started));
         });
-        self.agentic_state.honest.checks.push((id, run, stale));
+        self.agentic_state.honest.checks.push((id, run, stale, by_itself));
     }
 
     /// `true` while a claim is still being checked.
     fn agentic_poll_claims(&mut self) -> bool {
         let mut at = 0;
         while at < self.agentic_state.honest.checks.len() {
-            let (id, run, stale) = &self.agentic_state.honest.checks[at];
-            let (id, run) = (*id, *run);
+            let (id, run, stale, by_itself) = &self.agentic_state.honest.checks[at];
+            let (id, run, by_itself) = (*id, *run, by_itself.clone());
             match stale.try_recv() {
                 Ok(stale) => {
                     self.agentic_state.honest.checks.remove(at);
-                    self.agentic_stamp(id, receipts::stamp(Some(run), stale));
+                    self.agentic_stamp(id, receipts::stamp(Some(run), stale, by_itself.as_deref()));
                     self.agentic_save_chats();
                 }
                 Err(TryRecvError::Disconnected) => {
@@ -1467,6 +1495,9 @@ impl super::HexApp {
         if at >= chat.queued.len() {
             return;
         }
+        if let Some(many) = self.agentic_state.after_stop.get_mut(&chat.id).filter(|many| at < **many) {
+            *many -= 1;
+        }
         let mut text = chat.queued.remove(at);
         self.agentic_with_view(|view| {
             if !view.composer_text().trim().is_empty() {
@@ -1481,6 +1512,23 @@ impl super::HexApp {
     /// because it may not fit any more.
     fn agentic_send_queued(&mut self, id: u64) {
         if self.agentic_state.turns.contains_key(&id) {
+            return;
+        }
+        // What was written after the stop was meant for afterwards.
+        if let Some(many) = self.agentic_state.after_stop.remove(&id)
+            && let Some(chat) = self.agentic_state.fleet.chat_mut(id)
+        {
+            let mut texts: VecDeque<String> = chat.queued.drain(..many.min(chat.queued.len())).collect();
+            while let Some(text) = texts.pop_front() {
+                self.agentic_send_to(id, text.clone());
+                if !self.agentic_state.turns.contains_key(&id) {
+                    texts.push_front(text);
+                    break;
+                }
+            }
+            if let Some(chat) = self.agentic_state.fleet.chat_mut(id) {
+                chat.queued.splice(0..0, texts);
+            }
             return;
         }
         let ended_well = |chat: &&mut Chat| chat.state == ChatState::Done && !chat.queued.is_empty();
@@ -1525,6 +1573,12 @@ impl super::HexApp {
         }
         if self.agentic_state.turns.contains_key(&id) {
             self.agentic_say_meanwhile(id, text);
+            return;
+        }
+        if let Some(chat) = self.agentic_state.fleet.chat_mut(id).filter(|chat| chat.lacks.is_some()) {
+            // It hears that after its task, as soon as it begins.
+            chat.messages.push(Message::new(Role::User, text, clock_ms()));
+            self.agentic_state.dirty = true;
             return;
         }
         self.agentic_wait_for_providers();

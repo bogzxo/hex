@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::desk::Desk;
 use super::game::Game;
-use super::play::{NO_GAME, Which, held, moment, new_lines, wide};
+use super::play::{NO_GAME, Which, held, moment, new_lines, table, wide};
 use crate::app::engine_mode::script_name;
 
 /// Ticks that a game goes on for after a crash that didn't come again.
@@ -38,6 +38,8 @@ pub(super) const GOES_ON: &str = "The game goes on since then with other scripts
 pub(super) const PASSED: &str = " PASSED. ";
 pub(super) const NOT_REPAIRED: &str = " NOT REPAIRED. ";
 pub(super) const AFTER_A_REPAIR: &str = "Repair the script, then call crash with try_again. It plays the same inputs with your repair.";
+/// Said about an entity whose place says nothing, such as one that only has a script.
+const NOT_ITS_PLACE: &str = "Values of its components and scripts come with read, here at each tick you go to, or with play and every for many ticks.";
 const NO_MORE_TRIES: &str = "That was the last of three tries. Say what you know about the reason, and end your turn.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -65,6 +67,9 @@ pub(super) struct Travel {
     entity: Option<String>,
     pub(super) expression: Option<String>,
     name: Option<String>,
+    /// Values as they are where it stands afterwards.
+    #[serde(default)]
+    pub(super) read: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -126,11 +131,12 @@ impl Desk {
             }
             let said = self.travel_in(game, &asked, cancel)?;
             // Where it stands now, with its fault.
-            let told = game.run(Run::default(), None, cancel)?.0;
+            let told = game.run(Run { read: asked.read.clone(), ..Run::default() }, None, cancel)?.0;
             let said = match goes {
                 true => format!("{}{said}", self.told(game, &told)),
                 false => said,
             };
+            let said = said + &table(&asked.read, &told["rows"]);
             Ok((said, new_lines(&mut game.known)))
         })?;
         Ok(format!("{game}: {said}{new}"))
@@ -507,6 +513,11 @@ fn apart(a: &Value, b: &Value) -> f64 {
 
 /// A trail, with fewer places when there are many. Where something stands still only its first and last tick are named.
 fn places_of(trail: &[&Value]) -> String {
+    if let [first, .., last] = trail
+        && trail.iter().all(|pose| apart(first, pose) <= 0.001)
+    {
+        return format!("It never moved, from tick {} to {}: {}. {NOT_ITS_PLACE}", first["tick"], last["tick"], place_of(last));
+    }
     let mut turns: Vec<&Value> = Vec::new();
     for (at, pose) in trail.iter().enumerate() {
         let moves = |other: Option<&&Value>| other.is_none_or(|other| apart(other, pose) > 0.001);
@@ -623,6 +634,8 @@ mod tests {
         let trail: Vec<Value> = (0..10).map(|tick| pose(tick, 0.0)).chain((10..13).map(|tick| pose(tick, tick as f64))).chain((13..20).map(|tick| pose(tick, 12.0))).collect();
         let said = places_of(&trail.iter().collect::<Vec<_>>());
         assert_eq!(said, "tick 0: (0.00, 0.00)\ntick 9: (0.00, 0.00)\ntick 10: (10.00, 0.00)\ntick 11: (11.00, 0.00)\ntick 12: (12.00, 0.00)\ntick 19: (12.00, 0.00)");
+        let still = places_of(&trail[13..].iter().collect::<Vec<_>>());
+        assert!(still.starts_with("It never moved, from tick 13 to 19: (12.00, 0.00). Values of its components and scripts come with read"), "{still}");
         let space = json!({ "tick": 3, "space": [1.0, 2.0, 3.5] });
         assert_eq!(place_of(&space), "(1.00, 2.00, 3.50)");
         assert!((apart(&space, &json!({ "space": [1.0, 2.0, 3.0] })) - 0.5).abs() < 1e-9);

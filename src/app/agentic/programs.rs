@@ -97,6 +97,14 @@ impl HexApp {
 
     /// Says something to an agent that is still at work.
     pub(super) fn agentic_say_meanwhile(&mut self, id: u64, text: String) {
+        if let Some(chat) = self.agentic_state.fleet.chat_mut(id).filter(|chat| chat.state == ChatState::Stopped) {
+            // It goes there as soon as the program has stopped, which takes a moment.
+            let many = self.agentic_state.after_stop.entry(id).or_default();
+            chat.queued.insert((*many).min(chat.queued.len()), text);
+            *many += 1;
+            self.agentic_state.dirty = true;
+            return;
+        }
         let folder = self.primary_root().unwrap_or_else(|| PathBuf::from("."));
         let now = clock_ms();
         let heard = self.agentic_state.fleet.chat(id).is_some_and(|chat| {

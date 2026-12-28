@@ -39,6 +39,7 @@ mod hover_card;
 pub(crate) mod hidl_project;
 mod script_runs;
 mod intelligence;
+mod joined;
 mod lightness;
 mod live_edit;
 pub mod measure;

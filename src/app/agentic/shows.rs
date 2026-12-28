@@ -202,7 +202,7 @@ impl HexApp {
             says.push(format!("{} tokens, counted in the chat", rows::about_so_many(tokens)));
         }
         let most = self.agentic_most_agents();
-        let rules = format!("Up to {} for a chat at once. None may do more than the chat itself.", if most == 1 { "1 agent works".to_owned() } else { format!("{most} agents work") });
+        let rules = format!("Up to {} for a chat at once, fewer if memory is short. None may do more than the chat itself.", if most == 1 { "1 agent works".to_owned() } else { format!("{most} agents work") });
         ViewWork {
             many: agents.len(),
             says: says.join(", "),
@@ -290,7 +290,7 @@ impl HexApp {
             mode_value: selected.map_or(PermissionMode::Auto, |chat| chat.mode),
             has_commands: state.offered.contains_key(&provider),
             running: works,
-            can_stop: works || whole.is_some_and(|whole| whole.agents.iter().any(|agent| agent.is_running())),
+            can_stop: works || selected.is_some_and(|chat| chat.lacks.is_some()) || whole.is_some_and(|whole| whole.agents.iter().any(|agent| agent.is_running())),
             fleet_visible: !state.fleet_hidden,
             filter_active: !fleet.filter.trim().is_empty(),
             diagnostics: state.diagnostics.clone(),

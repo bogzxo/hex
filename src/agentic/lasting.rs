@@ -122,6 +122,8 @@ pub struct Out {
     pub events: Vec<DriverEvent>,
     /// The program says that nobody is signed in there.
     pub signed_out: bool,
+    /// Why it can't work at all as it is now. The next message starts another one.
+    pub useless: Option<String>,
     /// It began a new session because it doesn't know the old one any more, and nobody has said anything yet.
     pub forgot: bool,
     /// Its turn is over if it says nothing more for so long.
@@ -336,8 +338,8 @@ impl Talk {
         self.does(|tongue, out| tongue.say(ask, out));
     }
 
-    /// Lets the tongue do something, and sends on what comes of it. Says whether nobody is signed in.
-    fn does(&mut self, work: impl FnOnce(&mut dyn Tongue, &mut Out)) -> bool {
+    /// Lets the tongue do something, and sends on what comes of it. Says why the program has to end, if it does.
+    fn does(&mut self, work: impl FnOnce(&mut dyn Tongue, &mut Out)) -> Option<End> {
         let mut out = Out::default();
         work(self.tongue.as_mut(), &mut out);
         if let Some(pen) = &self.pen {
@@ -350,7 +352,7 @@ impl Talk {
         }
         self.forgot |= out.forgot;
         self.rests = out.rests.map(|rests| Instant::now() + rests);
-        out.signed_out
+        if out.signed_out { Some(End::SignedOut) } else { out.useless.map(End::Failed) }
     }
 
     fn tell(&mut self, event: DriverEvent) {
@@ -693,15 +695,15 @@ fn run(shared: &Arc<Shared>, request: &TurnRequest, program: &Path) -> End {
             }
         }
     }
-    let (mut gone, mut signed_out) = (false, false);
+    let (mut gone, mut ends) = (false, None);
     for line in stdout.into_iter().flat_map(lines_of) {
         if request.session.is_some() && says_session_is_gone(&line) {
             gone = true;
             break;
         }
         let Ok(value) = serde_json::from_str::<Value>(line.trim()) else { continue };
-        signed_out |= shared.talk().does(|tongue, out| tongue.hear(&value, out));
-        if signed_out {
+        ends = shared.talk().does(|tongue, out| tongue.hear(&value, out));
+        if ends.is_some() {
             shared.kill();
             break;
         }
@@ -727,8 +729,8 @@ fn run(shared: &Arc<Shared>, request: &TurnRequest, program: &Path) -> End {
     if gone || request.session.is_some() && says_session_is_gone(&errors) {
         return End::SessionGone;
     }
-    if signed_out {
-        return End::SignedOut;
+    if let Some(end) = ends {
+        return end;
     }
     if status.is_some_and(|status| status.success()) && shared.talk().turn.is_none() {
         return End::Quiet;

@@ -686,6 +686,7 @@ impl super::super::HexApp {
             );
         }
         self.tools_state.debug_panel_dirty = true;
+        self.settings_files_keep_trust();
         crate::tools::shell_help::trust(&self.tools.policy.trusted_folders);
         let paths: Vec<PathBuf> = self.editor.open_paths();
         for path in paths {
@@ -697,6 +698,7 @@ impl super::super::HexApp {
     /// Takes the trust back: stops the debug session and the servers that only trust let start.
     pub(super) fn tools_untrust_workspace(&mut self) {
         self.tools.trust_workspace(false);
+        self.settings_files_keep_trust();
         crate::tools::shell_help::trust(&self.tools.policy.trusted_folders);
         self.tools_forget_trust_question();
         self.tools.debug.stop();

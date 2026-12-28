@@ -3,6 +3,7 @@
 
 use std::fmt::Write as _;
 
+use horizon_agent::reads::only_reads;
 use serde_json::json;
 
 use super::*;
@@ -47,12 +48,15 @@ impl Desk {
         slot.stops = stops;
         let said = said?;
         let Some(debugged) = &slot.debugged else { return Ok(Some(said)) };
-        let head = match (&debugged.stand.fault, &debugged.stand.ended) {
-            (Some(_), _) => "It failed again.".to_owned(),
-            (None, Some(_)) if debugged.failed => "It ended with an error.".to_owned(),
-            (None, Some(_)) if failed_before => "The repair holds: it ran to its end and nothing failed.".to_owned(),
-            (None, Some(_)) => "It ran to its end and nothing failed.".to_owned(),
-            (None, None) => "Nothing has failed so far, and it still runs.".to_owned(),
+        let stand = &debugged.stand;
+        // The debugger of HIDL holds a program at its last statement, so that its steps can still be looked at.
+        let is_at_its_end = stand.ended.is_some() || stand.is_stopped && stand.reason.starts_with("completed");
+        let head = match &stand.fault {
+            Some(_) => "It failed again.",
+            None if stand.ended.is_some() && debugged.failed => "It ended with an error.",
+            None if is_at_its_end && failed_before => "The repair holds: it ran to its end and nothing failed.",
+            None if is_at_its_end => "It ran to its end and nothing failed.",
+            None => "Nothing has failed so far, and it still runs.",
         };
         Ok(Some(format!("{head}\n{said}")))
     }
@@ -179,7 +183,7 @@ impl Hand<'_> {
         let status = self.ask("hidl/timeline", json!({ "stepCount": 0, "heatmap": false }))?;
         let number = |key: &str| status[key].as_u64().unwrap_or(0);
         let (now, last) = (number("currentStep"), number("totalSteps").max(1));
-        Ok(match asked.what {
+        let mut said = match asked.what {
             Go::Status => {
                 let why = status["reverse"]["reason"].as_str().map(|why| format!(" It can't go back: {why}.")).unwrap_or_default();
                 format!("{} has no ticks, its steps count, one for each statement. It stands at step {now} of {last}.{why} to with tick goes to a step, back and forward go by ticks of them, and who_changed tells which line wrote a value.", self.debugged.what)
@@ -221,7 +225,13 @@ impl Hand<'_> {
             }
             Go::Replay => return Err("A program begins anew each time. crash with try_again starts it again with your present code.".to_owned()),
             Go::Trail | Go::Save | Go::Load | Go::States => return Err("Only a game has that. Here to, back, forward and who_changed work.".to_owned()),
-        })
+        };
+        for code in &asked.read {
+            // Looking at the past changes nothing, and so nothing is called here.
+            let value = if only_reads(code) { self.runs_line(code) } else { Err("read only takes values, evaluate runs a line".to_owned()) };
+            _ = write_line(&mut said, &format!("{code} = {}", value.unwrap_or_else(|why| format!("can't be read, {why}"))));
+        }
+        Ok(said)
     }
 
     fn write_said(&self, write: &CausalWrite) -> String {

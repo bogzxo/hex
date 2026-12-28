@@ -67,7 +67,7 @@ An agent can give parts of its work to other agents. They stand below its chat i
 
 **None of them may do more than the chat it works for.** The mode of the chat holds for all of them, and changing it changes theirs. What you allow in the chat holds for its agents as well, and what you allow an agent holds for that one alone. If an agent asks you something, the question says who asks, and its chat moves to **Needs you**. In a folder that you don't trust Hex starts none.
 
-At most four work for a chat at once, which the setting **Agents at Once** changes, and an agent of an agent can't start others. When you stop a chat, its agents stop too. A command that an agent of Codex has already begun runs to its end. What they use counts for the chat and is shown for both.
+At most eight work for a chat at once, which the setting **Agents at Once** changes. Fewer do if the computer has too little free memory, because 2 GB of it always stay free. An agent that can't begin yet stands in the list from the start, says what it waits for, and begins by itself. If memory is that short and an agent that is done still has its program open, Hex ends that program. You can go on writing to the agent. An agent of an agent can't start others. When you stop a chat, its agents stop too. A command that an agent of Codex has already begun runs to its end. What they use counts for the chat and is shown for both.
 
 What you write to an agent that runs inside the program of its chat goes to the chat, with the name of the agent in front, because none of the programs takes a message for one of its own agents. If the turn of a chat is over before its agents are done, it hears what they say once all of them are done, unless you have stopped it.
 
@@ -88,6 +88,7 @@ There are limits to it.
 - A file that Git ignores and that only a command changed isn't covered, nor is anything outside of the project.
 - A file over 4 MB that a command changed or deleted can't be restored. It stays as it is, and Hex says so when you undo the turn.
 - Your message waits ten seconds at most until the project has been read. If that takes longer, a change that a command makes at the very beginning may not be covered.
+- If an agent writes a file while you have unsaved text in it, the tab gets both when they are in different lines, and yours stays unsaved. For the same lines Hex asks which one to keep.
 - What another program saves during a turn, such as a second editor, counts as the agent's. What you type or save in Hex doesn't.
 - If two chats run commands at the same moment, or a chat and an agent that Hex started for it, Hex can't tell for certain which of them changed a file. Such a file is marked in the list. Before Hex takes anything back there, it names the whole path and asks you, and only the lines of this chat go, as far as Hex can tell.
 - What a command did beyond files, such as a commit, a package that it published or a program that it started, stays as it is.

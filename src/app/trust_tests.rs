@@ -41,6 +41,22 @@ fn a_language_server_starts_only_where_the_folder_is_trusted() {
     let _ = fs::remove_dir_all(&folder);
 }
 
+/// Nobody may close Hex in order any more after that.
+#[test]
+fn a_yes_and_what_is_taken_back_are_in_the_file_at_once() {
+    let (mut window, folder) = with_a_file("trust-kept");
+    let there = || {
+        let files = fs::read_dir(folder.join("data")).expect("the data folder").flatten().map(|file| file.path());
+        files.filter(|file| file.is_file()).any(|file| fs::read_to_string(file).is_ok_and(|text| text.contains("trusted")))
+    };
+    assert!(!there());
+    app(&mut window).tools_handle_command("tools.trust_workspace");
+    assert!(app(&mut window).tools.is_workspace_trusted() && there());
+    app(&mut window).tools_handle_command("tools.untrust_workspace");
+    assert!(!app(&mut window).tools.is_workspace_trusted() && !there());
+    let _ = fs::remove_dir_all(&folder);
+}
+
 #[test]
 fn a_test_run_waits_for_the_yes_and_then_goes_on() {
     let (mut window, folder) = with_a_file("trust-tests");

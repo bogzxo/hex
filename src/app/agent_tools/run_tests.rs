@@ -24,6 +24,8 @@ const MOST_FAILED: usize = 20;
 /// From here on the slowest test is named.
 const SLOW: Duration = Duration::from_secs(5);
 const MOST_LISTED: usize = 200;
+/// The most characters of the chapter that shows how a test is written.
+const MOST_ABOUT_TESTS: usize = 4_000;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -114,9 +116,23 @@ fn none_yet(project: &Path) -> String {
     }
     let (chapter, more) = if crate::engine::asked::scenes(project).is_empty() { ("Tests", "Tests with parameters") } else { ("A test that plays", "Tests in a scene") };
     if let Ok(found) = super::docs::docs(json!({ "name": chapter })) {
-        words.push_str(&format!("\n\n{}\n\ndocs has more of it in \"{more}\".", found.trim_end()));
+        words.push_str(&format!("\n\n{}\n\ndocs has more of it in \"{chapter}\" and \"{more}\".", beginning(&found)));
     }
     words
+}
+
+/// The first paragraphs of a chapter, with every piece of code whole.
+fn beginning(chapter: &str) -> &str {
+    let mut end = 0;
+    for (at, _) in chapter.match_indices("\n\n").chain([(chapter.len(), "")]) {
+        if at > MOST_ABOUT_TESTS && end > 0 {
+            break;
+        }
+        if chapter[..at].matches("```").count() % 2 == 0 {
+            end = at;
+        }
+    }
+    chapter[..end].trim_end()
 }
 
 fn listed(chosen: &[Chosen], folders: &Folders) -> String {
@@ -315,7 +331,8 @@ mod tests {
         assert_eq!(none_yet(here.path()).lines().count(), 1);
         std::fs::write(here.path().join("project.hor"), "project {}").expect("written");
         let words = none_yet(here.path());
-        assert!(words.contains("assert ") && !words.contains("input.press(") && words.len() < 8_000, "{} characters: {words}", words.len());
+        assert!(words.contains("assert ") && !words.contains("input.press(") && words.len() < 5_000, "{} characters: {words}", words.len());
+        assert_eq!(words.matches("```").count() % 2, 0, "{words}");
         std::fs::write(here.path().join("main.scene.hor"), "scene 2d").expect("written");
         let words = none_yet(here.path());
         assert!(words.contains("@scene(") && words.contains("input.press(") && words.len() < 4_000, "{} characters: {words}", words.len());

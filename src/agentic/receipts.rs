@@ -3,7 +3,10 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::SystemTime;
+
+use regex::Regex;
 
 /// A test run Hex watched to its end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,9 +77,23 @@ pub fn written_since(root: &Path, since: SystemTime) -> bool {
     false
 }
 
-/// The line put under a claim.
+/// The last of these rows of a chat in which the agent ran tests with a command of its own. Hex isn't told how such a run ends.
+pub fn ran_by_itself<'a>(rows: impl DoubleEndedIterator<Item = &'a str>) -> Option<&'a str> {
+    static TESTS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(pytest|unittest|vitest|jest|ctest|cargo (\S+ )?(test|nextest)|(npm|pnpm|yarn|bun|deno|go|dotnet|hidl|mvn|\S*gradlew?)( run)? test)\b").expect("a pattern")
+    });
+    rows.rev().filter_map(|row| row.strip_prefix("Run ")).find(|command| TESTS.is_match(command))
+}
+
+/// The line put under a claim. `by_itself` is what the agent ran, see [`ran_by_itself`].
 #[must_use]
-pub fn stamp(run: Option<RunReceipt>, stale: bool) -> String {
+pub fn stamp(run: Option<RunReceipt>, stale: bool, by_itself: Option<&str>) -> String {
+    if let Some(command) = by_itself.filter(|_| run.is_none() || stale) {
+        let command = command.lines().next().unwrap_or_default().replace('`', "'");
+        let shown: String = command.chars().take(120).collect();
+        let more = if shown.len() < command.len() { "\u{2026}" } else { "" };
+        return format!("The agent ran the tests itself with `{shown}{more}`. Hex didn't see how that ended.");
+    }
     let Some(run) = run else {
         return "Unverified: Hex saw no test run.".to_owned();
     };
@@ -114,8 +131,23 @@ mod tests {
             passed: Some(3),
             failed: 0,
         };
-        assert!(stamp(Some(run), false).starts_with('\u{2713}'));
-        assert!(stamp(Some(run), true).starts_with("Out of date"));
-        assert!(stamp(None, false).starts_with("Unverified"));
+        assert!(stamp(Some(run), false, None).starts_with('\u{2713}'));
+        assert!(stamp(Some(run), true, None).starts_with("Out of date"));
+        assert!(stamp(None, false, None).starts_with("Unverified"));
+        // What Hex has seen itself counts for more than what the agent did.
+        assert!(stamp(Some(run), false, Some("cargo test")).starts_with('\u{2713}'));
+        assert_eq!(stamp(Some(run), true, Some("cargo test")), "The agent ran the tests itself with `cargo test`. Hex didn't see how that ended.");
+    }
+
+    #[test]
+    fn a_command_that_runs_tests_is_known() {
+        let ran = |row: &str| ran_by_itself([row, "Read a.txt"].into_iter()).is_some();
+        for command in ["python -m unittest -v", "cd lib && pytest -q", "cargo +nightly test", "cargo nextest run", "npm test", "npm run test", "npx vitest run", "dotnet test", "hidl test", "./gradlew test", "go test ./..."] {
+            assert!(ran(&format!("Run {command}")), "{command}");
+        }
+        for row in ["Run cargo build", "Run cat latest.txt", "Run git status", "Read tests/pytest.ini", "Run npm run testing"] {
+            assert!(!ran(row), "{row}");
+        }
+        assert_eq!(ran_by_itself(["Run cargo test a", "Run cargo test b"].into_iter()), Some("cargo test b"));
     }
 }

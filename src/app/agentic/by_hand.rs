@@ -138,9 +138,7 @@ impl HexApp {
 
     /// Says that the person trusts the folder that is open, as the button in the question does.
     pub fn chat_trusts_folder(&mut self) {
-        if let Some(folder) = self.primary_root() {
-            self.tools.policy.set_trust(&folder, true);
-        }
+        self.tools_handle_command("tools.trust_workspace");
     }
 
     /// The programs of agents that are started from now on get no tools of Hex, to see what they do without them.
@@ -291,6 +289,9 @@ impl HexApp {
         let first_after = |at: usize, role: Role| chat.messages[at + 1..].iter().take_while(|message| message.role != Role::User).find(|message| message.role == role).map(|message| since(message.at_ms));
         let said = chat.messages.iter().enumerate().filter(|(_, message)| message.role == Role::User);
         let said: Vec<Value> = said.map(|(at, message)| json!({ "at_ms": since(message.at_ms), "first_word_ms": first_after(at, Role::Agent), "first_step_ms": first_after(at, Role::Tool) })).collect();
+        let families = self.agentic_state.fleet.families();
+        // The program of a chat counts the agents that run in it.
+        let with_agents = |of: fn(&Chat) -> u64| families.agents(id).into_iter().filter(|agent| !agent.is_inside()).chain([chat]).map(of).sum::<u64>();
         let running = chat.turn_began_ms.map_or(0, |began| clock_ms().saturating_sub(began));
         json!({
             "program": chat.provider.id(),
@@ -307,11 +308,12 @@ impl HexApp {
             },
             "tokens": { "new": chat.tokens, "read_again": chat.read_again, "context": chat.context[0], "fits": chat.context[1] },
             "cost": chat.cost,
+            "with_agents": { "new": with_agents(|chat| chat.tokens), "read_again": with_agents(|chat| chat.read_again), "cost": families.taken(id).1 },
             "steps": tools.values().sum::<usize>(),
             "steps_failed": chat.messages.iter().filter(|message| message.step.as_ref().is_some_and(Step::did_not_work)).count(),
             "tools": tools,
             "said": said,
-            "changed": self.agentic_state.fleet.families().changes(id).into_iter().map(|change| change.path.as_str()).collect::<std::collections::BTreeSet<_>>(),
+            "changed": families.changes(id).into_iter().map(|change| change.path.as_str()).collect::<std::collections::BTreeSet<_>>(),
             "rows": rows.collect::<Vec<_>>(),
             "agents": self.agentic_state.fleet.chats.iter().filter(|agent| agent.helper.as_ref().is_some_and(|helper| helper.of == id)).map(|agent| self.chat_report(agent.id)).collect::<Vec<_>>(),
             "chat": chat,

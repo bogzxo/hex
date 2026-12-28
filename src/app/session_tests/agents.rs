@@ -166,6 +166,53 @@ fn an_agent_finds_the_reason_of_a_crash_and_repairs_it() {
     });
 }
 
+/// A scene named with `run`, more ticks than a game takes at once, and values of the past, each in the one call that somebody would try.
+/// Agents ask for several things in one message, and nobody waits for a file until long tests are through.
+#[test]
+fn files_are_read_while_tests_run() {
+    alone("agents::files_are_read_while_tests_run", &["hidl"], |folder| {
+        let (mut window, project) = open(folder);
+        let window = &mut window;
+        put(&project, "scripts/Sum.hor", "namespace Runner.Sum;\n\ntest \"a long sum\" {\n    var sum = 0;\n    for i in 0..5000000 {\n        sum += i % 2;\n    }\n    assert sum == 2500000;\n}\n");
+        let agent = Agent::new(window, &project, PermissionMode::Bypass);
+        let (access, of) = (agent.access.clone(), project.clone());
+        let tests = std::thread::spawn(move || {
+            let Value::Object(asked) = json!({ "name": "a long sum" }) else { unreachable!() };
+            link::call(&access.address, &access.ticket, &of, "run_tests", asked, &Cancel::default())
+        });
+        let read = agent.call(window, "read_file", json!({ "path": ["scripts/Walker.hor", "scenes/*.hor", "scripts/Sum.hor"] }));
+        says(&read, &[NEXT_DOOR, "Camera2D view", "a long sum"]);
+        assert!(!tests.is_finished(), "the files came after the tests");
+        wait(window, "the tests", |_| tests.is_finished());
+        says(&tests.join().expect("no panic").expect("an answer").said(), &["1 passed"]);
+    });
+}
+
+#[test]
+fn an_agent_plays_a_scene_for_as_long_as_it_says() {
+    alone("agents::an_agent_plays_a_scene_for_as_long_as_it_says", &["hidl", "horizon-player"], |folder| {
+        let (mut window, project) = open(folder);
+        let window = &mut window;
+        // It never asks the person, neither for playing nor for reading.
+        let agent = Agent::new(window, &project, PermissionMode::Judged);
+        let steps = ["scene.Hero.walker.steps"];
+        let scene = "scenes/Main.scene.hor";
+        let begun = agent.call(window, "play", json!({ "do": "run", "scene": scene, "ticks": 90, "read": steps }));
+        says(&begun, &["Your game of scenes/Main.scene.hor", "tick 90", "scene.Hero.walker.steps = 0"]);
+        assert!(!begun.contains("anew"), "{begun}");
+        says(&agent.call(window, "play", json!({ "do": "run", "scene": scene, "ticks": 5 })), &["It began anew", "tick 5,"]);
+        let long = agent.call(window, "play", json!({ "do": "run", "ticks": 40_000, "every": 10_000, "read": steps }));
+        says(&long, &["tick 40005,", "\n5 | 0", "\n10005 | 0", "\n40005 | 0"]);
+        assert_eq!(long.lines().filter(|line| line.ends_with(" | 0")).count(), 5, "{long}");
+
+        let walk = json!({ "events": [{ "at": 0, "for": 15, "action": "move_x", "value": 1.0 }], "ticks": 20, "read": steps });
+        says(&agent.call(window, "send_input", walk), &["tick 40025", "= 15"]);
+        says(&agent.call(window, "time_travel", json!({ "do": "back", "ticks": 10, "read": steps })), &["tick 40015", "scene.Hero.walker.steps = 10"]);
+        says(&agent.call(window, "evaluate", json!({ "code": "[scene.Hero.walker.steps, scene.Hero.walker.passed]" })), &["[10, 1]"]);
+        says(&agent.call(window, "play", json!({ "do": "stop" })), &["over"]);
+    });
+}
+
 /// The game says that it stands at a breakpoint before its debugger does, and the next question has its answer all the same.
 #[test]
 fn an_agent_stops_its_game_at_a_line_and_reads_at_once() {

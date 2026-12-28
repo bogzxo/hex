@@ -1441,7 +1441,9 @@ impl super::HexApp {
             match kind {
                 ExternalChangeKind::Modified => {
                     if dirty {
-                        self.documents_ask_changed(Changed::Tab(id));
+                        if !self.documents_join(id) {
+                            self.documents_ask_changed(Changed::Tab(id));
+                        }
                         continue;
                     }
                     match self.with_editor(|ed| ed.accept_external_change(index)) {
@@ -2202,6 +2204,11 @@ impl super::HexApp {
             self.engine_asks_beside_the_code();
         }
         let gone = matches!(&changed, Changed::Scene(path) if !path.exists());
+        let path = match &changed {
+            Changed::Tab(id) => self.editor.tab_by_id(*id).and_then(|(_, tab)| tab.path().map(std::path::Path::to_path_buf)),
+            Changed::Scene(path) => Some(path.clone()),
+        };
+        let who = path.and_then(|path| self.agentic_who_changes(&path)).unwrap_or_else(|| "Another program".to_owned());
         let mut sheet = if gone {
             DirtyCloseSheetWidget::new(
                 "File Deleted",
@@ -2214,7 +2221,7 @@ impl super::HexApp {
             DirtyCloseSheetWidget::new(
                 "File Changed on Disk",
                 format!(
-                    "Another program changed {name},\nand it has unsaved changes here. Nothing is written yet.\n\
+                    "{who} changed {name},\nand it has unsaved changes here. Nothing is written yet.\n\
                      Ctrl+Z brings your changes back if you take the other."
                 ),
                 "Keep My Version",

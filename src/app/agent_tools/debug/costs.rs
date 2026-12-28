@@ -13,6 +13,8 @@ const MOST_ROWS: usize = 15;
 const MOST_TICKS: u32 = 3600;
 /// How often a game that goes on by itself is asked how far it is.
 const LOOKS: Duration = Duration::from_millis(100);
+/// So long a game that goes on by itself may take for its next tick.
+const FOR_A_TICK: Duration = Duration::from_secs(1);
 
 impl Desk {
     /// What the scripts of a game cost over so many ticks. Without a game the scene begins, or the first one of the project.
@@ -53,13 +55,21 @@ impl Hand<'_> {
         if self.debugged.stand.is_stopped {
             return Err(format!("It stands still in a script, and a stretch of the game is counted from tick to tick. debug with continue lets it go on.\n{}", self.told()));
         }
-        let begun = self.ask("hidl/countCosts", json!({}))?;
-        let from = begun["tick"].as_u64().unwrap_or(0);
+        let mut from = self.begin_to_count()?;
+        // A debugger that has just come to a game hears of its tick only with the next one.
+        let end = Instant::now() + FOR_A_TICK;
+        while from == 0 && !self.debugged.is_in_own_game() && Instant::now() < end {
+            std::thread::sleep(LOOKS);
+            from = self.begin_to_count()?;
+        }
+        let stood = self.tick_of_own();
         let before = self.debugged.stand.stops;
         let went = if self.debugged.is_in_own_game() { self.go_on(before, ticks) } else { self.waits_for(from + u64::from(ticks)) };
         let costs = went.and_then(|()| self.ask("hidl/functionCosts", json!({})));
         let said = costs.and_then(|costs| {
-            let counted = costs["tick"].as_u64().unwrap_or(0).saturating_sub(costs["since"].as_u64().unwrap_or(from));
+            // A game of its own says itself how many went by.
+            let now = self.tick_of_own().or_else(|| costs["tick"].as_u64()).unwrap_or(0);
+            let counted = now.saturating_sub(stood.or_else(|| costs["since"].as_u64()).unwrap_or(from));
             let mut said = self.by_function(&costs, &format!("{} over {counted} ticks", self.debugged.what), counted);
             said += &self.by_line()?;
             said += "\nIt counts the steps of the scripts, since they are the same each time. The rest of a frame, such as physics and drawing, is in measure without ticks.";
@@ -71,6 +81,16 @@ impl Hand<'_> {
         // Counting costs a little, and nobody needs it any more.
         let _ = self.ask("hidl/countCosts", json!({ "on": false }));
         said
+    }
+
+    /// Has the game count from now on, and says at which tick its debugger is.
+    fn begin_to_count(&mut self) -> Result<u64, String> {
+        Ok(self.ask("hidl/countCosts", json!({}))?["tick"].as_u64().unwrap_or(0))
+    }
+
+    /// The tick of a game of the agent's own.
+    fn tick_of_own(&self) -> Option<u64> {
+        self.game.as_ref().map(|game| game.known.tick)
     }
 
     /// Waits until a game that goes on by itself is at a tick, or stands still.

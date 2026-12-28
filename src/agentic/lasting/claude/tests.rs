@@ -1,7 +1,8 @@
 //! The lines are of Claude Code 2.1, shortened.
 
 use super::*;
-use crate::agentic::lasting::tests::{ask, events, folder, request, said};
+use crate::agentic::driver::ToolsAccess;
+use crate::agentic::lasting::tests::{ask, events, folder, request, said, tools};
 use crate::agentic::model::ProviderKind;
 
 const INIT: &str = r#"{"type":"system","subtype":"init","session_id":"s-1","permissionMode":"default"}"#;
@@ -18,6 +19,15 @@ fn replay(text: &str) -> String {
 
 fn piece(text: &str) -> String {
     json!({ "type": "stream_event", "event": { "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": text } }, "parent_tool_use_id": null }).to_string()
+}
+
+#[test]
+fn nothing_of_a_single_chat_stands_in_the_words_it_is_started_with() {
+    let of = |chat: &str| {
+        let tools = ToolsAccess { ticket: format!("ticket of {chat}"), ..tools() };
+        arguments(&TurnRequest { prompt: chat.into(), anew: chat.into(), temp: Some(folder().join(chat)), tools: Some(tools), ..request(ProviderKind::ClaudeCode) })
+    };
+    assert_eq!(of("one"), of("two"), "what comes before the task would have to be read anew for each");
 }
 
 #[test]
@@ -148,6 +158,22 @@ fn an_interruption_is_no_error() {
     claude.say(ask("count", PermissionMode::Auto), &mut out);
     events(&mut claude, &replay("count"));
     assert!(matches!(&events(&mut claude, ended)[..], [DriverEvent::Failed(_), DriverEvent::Finished { code: Some(1) }]));
+}
+
+#[test]
+fn a_request_that_failed_is_told_of_once() {
+    // As 2.1.358 says it without a network: first as if the model had said it, and then as the end of the turn.
+    let why = "API Error: Connection refused (ECONNREFUSED)";
+    let said = json!({ "type": "assistant", "error": "server_error", "message": { "model": "<synthetic>", "content": [{ "type": "text", "text": why }] } }).to_string();
+    let result = |text: &str, is_error: bool| json!({ "type": "result", "subtype": "success", "is_error": is_error, "result": text }).to_string();
+    let mut claude = claude(PermissionMode::Auto);
+    assert_eq!(events(&mut claude, &said), []);
+    assert_eq!(events(&mut claude, &result(why, true)), [DriverEvent::Failed(why.into()), DriverEvent::Finished { code: Some(1) }]);
+    // Words that the end doesn't repeat aren't lost.
+    assert_eq!(events(&mut claude, &said), []);
+    assert_eq!(events(&mut claude, &result("Something else", true)), [DriverEvent::Text(why.into()), DriverEvent::Failed("Something else".into()), DriverEvent::Finished { code: Some(1) }]);
+    assert_eq!(events(&mut claude, &said), []);
+    assert_eq!(events(&mut claude, &result("done", false)), [DriverEvent::Text(why.into()), DriverEvent::Finished { code: Some(0) }]);
 }
 
 #[test]

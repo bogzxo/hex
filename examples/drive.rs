@@ -104,8 +104,8 @@ struct Chats {
     rule: Option<Rule>,
     /// Each question with its answer.
     asked: Vec<serde_json::Value>,
-    /// What the frames since the last `tell` took, in milliseconds.
-    frames: Vec<f32>,
+    /// When each frame since the last `tell` came, in seconds, and how many milliseconds it took.
+    frames: Vec<(f32, f32)>,
     told: Option<Instant>,
     /// The time was over before the work was.
     limit: bool,
@@ -306,8 +306,8 @@ impl Hex {
             window.engine.tick(passed.as_secs_f32());
         }
         self.longest = self.longest.max(began.elapsed());
-        if self.chats.told.is_some() {
-            self.chats.frames.push(began.elapsed().as_secs_f32() * 1000.0);
+        if let Some(told) = self.chats.told {
+            self.chats.frames.push((told.elapsed().as_secs_f32(), began.elapsed().as_secs_f32() * 1000.0));
         }
         self.answer_agents();
         if let Some((_, scene)) = self.code().take_wanted() {
@@ -575,11 +575,13 @@ impl Hex {
     fn report(&mut self, path: &Path) {
         let Some(front) = self.chats.front else { panic!("no chat to report") };
         let mut report = self.code().app().chat_report(front);
-        let mut frames = self.chats.frames.clone();
+        // With their time, so that the lines of the log say what one was busy with.
+        let long: Vec<_> = self.chats.frames.iter().filter(|(_, ms)| *ms > 33.0).map(|(at, ms)| serde_json::json!({ "at_s": at, "ms": ms })).collect();
+        let mut frames: Vec<f32> = self.chats.frames.iter().map(|(_, ms)| *ms).collect();
         frames.sort_by(f32::total_cmp);
         let at = |share: f32| frames.get((frames.len() as f32 * share) as usize).or(frames.last()).copied().unwrap_or(0.0);
         report["frames"] = serde_json::json!({
-            "count": frames.len(), "median_ms": at(0.5), "within_99_percent_ms": at(0.99), "longest_ms": at(1.0), "over_33_ms": frames.iter().filter(|ms| **ms > 33.0).count(),
+            "count": frames.len(), "median_ms": at(0.5), "within_99_percent_ms": at(0.99), "longest_ms": at(1.0), "over_33_ms": long.len(), "long": long,
         });
         report["asked"] = self.chats.asked.clone().into();
         report["limit_reached"] = self.chats.limit.into();

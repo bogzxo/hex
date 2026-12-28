@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use regex::RegexBuilder;
 
-use super::family::{Families, Helper};
+use super::family::{Families, Helper, Lack};
 use super::steps::Step;
 use super::{changed, rows};
 
@@ -91,7 +91,12 @@ impl ProviderKind {
         if self == Self::Local {
             return "The local model needs no sign-in.".to_owned();
         }
-        format!("{} isn't signed in. Run {} in a terminal and sign in there, then send your message again.", self.title(), self.programs()[0])
+        let (title, program) = (self.title(), self.programs()[0]);
+        if self == Self::Antigravity {
+            // It gives the same answer when it can't ask its service whether the sign-in still counts.
+            return format!("{title} says that nobody is signed in. It says the same without a network. If yours works, run {program} in a terminal and sign in there, then send your message again.");
+        }
+        format!("{title} isn't signed in. Run {program} in a terminal and sign in there, then send your message again.")
     }
 
     pub fn id(self) -> &'static str {
@@ -374,6 +379,9 @@ pub struct Chat {
     /// For whom it works, if an agent has started it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helper: Option<Helper>,
+    /// What an agent lacks that has its task and hasn't begun. It counts as one at work, because nobody has to do anything for it.
+    #[serde(skip)]
+    pub lacks: Option<Lack>,
     pub messages: Vec<Message>,
     pub state: ChatState,
     pub unread: u32,
@@ -452,6 +460,7 @@ impl Fleet {
             mode: PermissionMode::Auto,
             parent: None,
             helper: None,
+            lacks: None,
             messages: Vec::new(),
             state: ChatState::Idle,
             unread: 0,

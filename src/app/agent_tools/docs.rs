@@ -91,6 +91,8 @@ mod tests {
         assert!(docs(json!({ "name": "OmniLigth3D" })).expect_err("a slip").contains("OmniLight3D"));
         assert!(docs(json!({ "search": "wind plants" })).expect("something").lines().count() > 1);
         assert!(docs(json!({ "nam": "x" })).is_err());
+        let said = docs(json!({ "search": "whole number division int divide rounding" })).expect("something");
+        assert!(said.contains("Two whole numbers divide to a whole number, as in C.") && said.len() < 4_000, "{} characters\n{said}", said.len());
     }
 
     #[test]

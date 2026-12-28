@@ -714,7 +714,7 @@ pub fn settings_catalog() -> Vec<UiSetting> {
             "agents_at_once",
             "Agents at Once",
             SettingKind::Whole,
-            "How many agents may work for one chat at the same time. Each of them takes tokens of its own.",
+            "How many agents may work for one chat at the same time. Each of them takes tokens of its own. Fewer begin at once while the computer has little free memory, and the others wait.",
         )
         .group(AGENTS)
         .range(1.0, 16.0),

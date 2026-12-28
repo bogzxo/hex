@@ -62,6 +62,8 @@ pub struct Claude {
     waits: bool,
     /// It was said that little is left of what the person's sign-in allows.
     said_little_is_left: bool,
+    /// What it said about a request that failed, until the end of the turn says it or something else.
+    wrong: Vec<String>,
 }
 
 /// The mode it is started in or put into. It never gets the one that asks nothing: Hex answers for the person then, so
@@ -118,6 +120,7 @@ impl Claude {
             starts: HashMap::new(),
             waits: false,
             said_little_is_left: false,
+            wrong: Vec::new(),
         }
     }
 
@@ -293,11 +296,15 @@ impl Claude {
             self.used([0, 1].map(|at| all[at].saturating_sub(self.counted[at])), out);
         }
         let failed = line.get("is_error").and_then(Value::as_bool) == Some(true) && !self.stops;
+        let why = text(line, "/result").or_else(|| text(line, "/errors/0")).unwrap_or("The agent reported an error");
+        self.pieces.end();
+        let wrong = std::mem::take(&mut self.wrong);
+        if !self.stops {
+            out.events.extend(wrong.into_iter().filter(|wrong| !failed || !why.contains(wrong.trim())).map(DriverEvent::Text));
+        }
         if failed {
-            let why = text(line, "/result").or_else(|| text(line, "/errors/0")).unwrap_or("The agent reported an error");
             out.events.push(DriverEvent::Failed(why.to_owned()));
         }
-        self.pieces.end();
         if self.unheard > 0 {
             // It takes the next message by itself. When everything is to stop that one ends as well.
             if self.stops {
@@ -423,6 +430,11 @@ impl Tongue for Claude {
             }
             Some("stream_event") if !helper => self.hears_event(line, out),
             Some("assistant") if text(line, "/error").is_some_and(|error| error.starts_with("authentication")) => out.signed_out = true,
+            // Its answer says the same words again when a request has failed.
+            Some("assistant") if !helper && self.pieces.of.is_none() && text(line, "/error").is_some() => {
+                let blocks = line.pointer("/message/content").and_then(Value::as_array).into_iter().flatten();
+                self.wrong.extend(blocks.filter_map(|block| text(block, "/text")).map(str::to_owned));
+            }
             Some("assistant") => self.hears_message(line, out),
             Some("control_request") => self.asks(line, out),
             Some("control_response") => {

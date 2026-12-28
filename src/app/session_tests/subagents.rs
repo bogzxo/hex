@@ -7,9 +7,11 @@ use super::agents::{Agent, open, says};
 use super::*;
 use crate::agentic::lasting::tests::StandIn;
 use crate::agentic::model::{Chat, ChatState, PermissionMode, ProviderInfo, ProviderKind, ProviderStatus, Role};
-use crate::app::agentic::agents::{NoAgent, Wanted};
+use crate::agentic::family::Lack;
+use crate::app::agentic::agents::Wanted;
 
 const KIND: ProviderKind = ProviderKind::ClaudeCode;
+const GB: u64 = 1 << 30;
 
 /// A chat whose program is the stand-in.
 fn chat_with(window: &mut Window, stand_in: &StandIn) -> u64 {
@@ -17,6 +19,8 @@ fn chat_with(window: &mut Window, stand_in: &StandIn) -> u64 {
     hex.agentic_state.looked = true;
     let missing = ProviderInfo { status: ProviderStatus::Missing("Codex isn't installed.".to_owned()), ..ProviderInfo::checking(ProviderKind::Codex) };
     hex.agentic_state.providers = vec![ProviderInfo { status: ProviderStatus::Ready, program: Some(stand_in.program.clone()), ..ProviderInfo::checking(KIND) }, missing];
+    // Other programs on this computer have no say in a test.
+    hex.agentic_state.waits.free = Some(64 * GB);
     hex.agentic_state.fleet.new_chat(KIND, 0)
 }
 
@@ -35,10 +39,13 @@ fn ask(window: &mut Window, chat: u64, text: &str) {
 
 fn start_agent(window: &mut Window, of: u64, task: &str) -> Result<u64, String> {
     let wanted = Wanted { task: task.to_owned(), name: format!("It does {task}"), ..Wanted::default() };
-    app(window).agentic_start_agent(of, wanted, true).map_err(|why| match why {
-        NoAgent::Full => "full".to_owned(),
-        NoAgent::Because(why) => why,
-    })
+    app(window).agentic_start_agent(of, wanted, true)
+}
+
+/// What the row of an agent says.
+fn note(window: &mut Window, id: u64) -> String {
+    let families = app(window).agentic_state.fleet.families();
+    crate::agentic::rows::note(&families.whole(id).unwrap_or_else(|| panic!("agent {id} is gone")), None)
 }
 
 /// Waits until a chat has heard its message and says so.
@@ -60,7 +67,7 @@ fn agents_work_below_their_chat_up_to_a_limit_and_stop_at_each_depth() {
         let window = &mut window;
         let stand_in = StandIn::new("family", "", true);
         let top = chat_with(window, &stand_in);
-        app(window).settings.borrow_mut().agents_at_once = 3;
+        app(window).settings.borrow_mut().agents_at_once = 2;
         ask(window, top, "hold");
         heard(window, top, "heard hold");
 
@@ -68,19 +75,26 @@ fn agents_work_below_their_chat_up_to_a_limit_and_stop_at_each_depth() {
         let below = start_agent(window, first, "hold").expect("an agent of an agent");
         says(&start_agent(window, below, "hold").expect_err("that is too deep"), &["You work for an agent yourself"]);
         let second = start_agent(window, top, "hold").expect("another agent");
-        assert_eq!(start_agent(window, top, "hold").expect_err("three work already"), "full");
+        // The first one waits for the one below it, so two are at work. One more is in the list and says that it waits.
+        let third = start_agent(window, top, "hold").expect("a third agent");
+        window.comes_to_rest();
+        assert_eq!([first, below, second, third].map(|id| chat(window, id).lacks), [None, None, None, Some(Lack::Place)]);
+        assert_eq!(note(window, third), "waits until another one is done");
+        assert!(app(window).agentic_is_at_work(third), "whoever waits for its answer goes on waiting");
+        app(window).agentic_tell_agent(top, third, "hold").expect("it hears that later");
+        says(&app(window).agentic_agent_says(third, true), &["hasn't begun, it waits until another one is done"]);
         assert!(start_agent(window, top, " ").is_err());
         let codex = Wanted { task: "one".to_owned(), program: Some(ProviderKind::Codex), ..Wanted::default() };
-        assert!(matches!(app(window).agentic_start_agent(second, codex, true), Err(NoAgent::Because(why)) if why.contains("isn't installed") && why.contains("claude_code")));
+        says(&app(window).agentic_start_agent(second, codex, true).expect_err("it isn't there"), &["isn't installed", "claude_code"]);
         for id in [first, below, second] {
             heard(window, id, "heard hold");
         }
         let fleet = &app(window).agentic_state.fleet;
-        assert_eq!((fleet.agents_of(top), fleet.line_of(below), fleet.selected), (vec![first, below, second], vec![below, first, top], Some(top)));
+        assert_eq!((fleet.agents_of(top), fleet.line_of(below), fleet.selected), (vec![first, below, second, third], vec![below, first, top], Some(top)));
         let started: Vec<Option<u64>> = chat(window, top).messages.iter().map(|message| message.agent).collect();
-        assert_eq!(started, [None, None, Some(first), Some(second)]);
+        assert_eq!(started, [None, None, Some(first), Some(second), Some(third)]);
         assert_eq!(chat(window, first).messages[0].from, Some(top), "the chat gave it the task");
-        assert_eq!(rows(window).iter().map(|row| row.0).collect::<Vec<_>>(), [0, 1, 2, 1]);
+        assert_eq!(rows(window).iter().map(|row| row.0).collect::<Vec<_>>(), [0, 1, 2, 1, 1]);
         // For the person that is one chat, and it needs them as soon as one of its agents does.
         assert_eq!(app(window).agentic_count(), [0, 1]);
         app(window).agentic_state.fleet.chat_mut(below).expect("the agent").state = ChatState::Waiting;
@@ -96,16 +110,65 @@ fn agents_work_below_their_chat_up_to_a_limit_and_stop_at_each_depth() {
         app(window).agentic_stop_agents(&[first]);
         wait(window, "the end of two agents", |app| [first, below].iter().all(|id| !app.agentic_is_at_work(*id)));
         assert_eq!([first, below, second, top].map(|id| state(window, id)), [ChatState::Stopped, ChatState::Stopped, ChatState::Working, ChatState::Working]);
-        let third = start_agent(window, top, "hold").expect("there is room again");
-        heard(window, third, "heard hold");
+        // There is a place again, so the one that waited has begun with its task and what was said to it after that.
+        let hears = |chat: &Chat| chat.messages.iter().filter(|message| message.role == Role::Agent).map(|message| message.text.matches("heard hold").count()).sum::<usize>();
+        wait(window, "both messages", |app| app.agentic_state.fleet.chat(third).is_some_and(|chat| hears(chat) == 2));
+        let said: Vec<(String, Option<u64>)> = chat(window, third).messages.into_iter().filter(|message| message.role == Role::User).map(|message| (message.text, message.from)).collect();
+        assert_eq!(said, [("hold".to_owned(), Some(top)), ("hold".to_owned(), Some(top))]);
+        let last = start_agent(window, top, "hold").expect("one that waits");
+        assert_eq!(chat(window, last).lacks, Some(Lack::Place));
         app(window).chat_stops();
-        wait(window, "the end of all", |app| [top, second, third].iter().all(|id| !app.agentic_is_at_work(*id)));
-        assert_eq!([second, third, top].map(|id| state(window, id)), [ChatState::Stopped; 3]);
+        wait(window, "the end of all", |app| [top, second, third, last].iter().all(|id| !app.agentic_is_at_work(*id)));
+        assert_eq!([second, third, last, top].map(|id| state(window, id)), [ChatState::Stopped; 4]);
         // The person has stopped them, so nobody goes on by itself.
         let before = chat(window, top).messages.len();
         window.comes_to_rest();
         let is_quiet = [top, second, third].iter().all(|id| !app(window).agentic_is_at_work(*id));
         assert_eq!((chat(window, top).messages.len(), is_quiet), (before, true));
+    });
+}
+
+/// The computer has less free memory than an agent takes. It waits and says so, whoever is done gives its memory back, and an agent for
+/// which nobody could give any back doesn't wait for ever.
+#[test]
+fn an_agent_waits_until_there_is_memory_for_it() {
+    alone("subagents::an_agent_waits_until_there_is_memory_for_it", &[], |folder| {
+        let (mut window, _) = open(folder);
+        let window = &mut window;
+        let stand_in = StandIn::new("memory", "", true);
+        let top = chat_with(window, &stand_in);
+        let answers = |app: &HexApp| app.agentic_state.fleet.chat(top).map_or(0, |chat| chat.messages.iter().filter(|message| message.role == Role::User && message.from.is_some()).count());
+        ask(window, top, "one");
+        wait(window, "the end of the turn", |app| !app.agentic_is_at_work(top));
+
+        app(window).agentic_state.waits.free = Some(2 * GB);
+        let first = start_agent(window, top, "two").expect("an agent");
+        window.comes_to_rest();
+        assert_eq!((state(window, first), note(window, first).as_str()), (ChatState::Working, "waits for memory"));
+        assert_eq!(answers(app(window)), 0, "nobody hears from one that hasn't begun");
+        app(window).agentic_state.waits.free = Some(8 * GB);
+        wait(window, "its answer", |app| answers(app) == 1 && !app.agentic_is_at_work(top));
+        assert_eq!(state(window, first), ChatState::Done);
+
+        // Its program is still there and does nothing, so it goes when the next one needs the memory. The chat keeps its own.
+        assert!(app(window).agentic_state.programs.contains_key(&first));
+        app(window).agentic_state.waits.free = Some(2 * GB);
+        app(window).agentic_state.waits.forget_test();
+        let second = start_agent(window, top, "three").expect("another agent");
+        wait(window, "the memory of the first", |app| !app.agentic_state.programs.contains_key(&first));
+        assert!(app(window).agentic_state.programs.contains_key(&top));
+        assert_eq!(note(window, second), "waits for memory");
+
+        // Nobody has any more to give.
+        let now = app(window).now_ms();
+        app(window).test_clock = Some(now + 10_000);
+        window.comes_to_rest();
+        assert_eq!(state(window, second), ChatState::Working, "it waits for a while");
+        app(window).test_clock = Some(now + 200_000);
+        wait(window, "what it says instead of an answer", |app| answers(app) == 2);
+        let said = chat(window, top).messages.into_iter().rfind(|message| message.from.is_some()).expect("the answer");
+        says(&said.text, &["\u{201c}It does three\u{201d}, claude_code, failed", "too little free memory", "2.0 GB have to stay free"]);
+        assert_eq!((state(window, second), chat(window, second).task().to_owned()), (ChatState::Failed, "three".to_owned()));
     });
 }
 
@@ -213,6 +276,53 @@ fn a_chat_starts_agents_with_the_tool_and_reads_what_they_say() {
             let answer = agent.asks(window, "agents", wrong, |_| {});
             assert!(answer.failed && answer.said().contains(why), "{}", answer.said());
         }
+    });
+}
+
+/// A service reads the beginning of a conversation only once if the next one begins with the same letters. Several agents
+/// cost little only for that reason, so nothing of a single one may stand before its task.
+#[test]
+fn agents_of_one_chat_begin_with_the_same_letters() {
+    alone("subagents::agents_of_one_chat_begin_with_the_same_letters", &[], |folder| {
+        let (mut window, project) = open(folder);
+        let window = &mut window;
+        let stand_in = StandIn::new("alike", "", true);
+        let top = chat_with(window, &stand_in);
+        let ids = ["one", "two"].map(|task| start_agent(window, top, task).expect("an agent"));
+        for (id, task) in ids.into_iter().zip(["one", "two"]) {
+            heard(window, id, &format!("heard {task}."));
+        }
+        assert!(chat(window, ids[0]).title != chat(window, ids[1]).title);
+        let hello = ids.map(|id| {
+            let access = app(window).agent_tools_access(id, PermissionMode::Auto).expect("a way to the tools");
+            horizon_agent::link::hello(&access.address, &access.ticket, &project).expect("an answer")
+        });
+        assert!(hello[0].open && hello[0].tools.len() > 20 && !hello[0].about.is_empty(), "{:?}", hello[0]);
+        assert_eq!(hello[0], hello[1], "the same tools in the same order, and the same words about the project");
+    });
+}
+
+/// A program needs a moment until it has stopped, and whoever writes in it doesn't have to do that twice.
+#[test]
+fn what_is_written_while_it_stops_is_heard_after_that() {
+    alone("subagents::what_is_written_while_it_stops_is_heard_after_that", &[], |folder| {
+        let (mut window, _) = open(folder);
+        let window = &mut window;
+        let stand_in = StandIn::new("stops", "", true);
+        let id = chat_with(window, &stand_in);
+        ask(window, id, "hold");
+        heard(window, id, "heard hold");
+        app(window).agentic_state.fleet.chat_mut(id).expect("the chat").queued.push("for later".to_owned());
+        app(window).chat_stops();
+        app(window).agentic_ask("one".to_owned());
+        app(window).agentic_ask("two".to_owned());
+        assert_eq!(chat(window, id).queued, ["one", "two", "for later"]);
+        heard(window, id, "heard one");
+        heard(window, id, "heard two");
+        // What was meant for the time after a good end comes after that one.
+        heard(window, id, "heard for later");
+        let said: Vec<String> = chat(window, id).messages.into_iter().filter(|message| message.role == Role::User).map(|message| message.text).collect();
+        assert_eq!((said, chat(window, id).queued.len()), (["hold", "one", "two", "for later"].map(str::to_owned).to_vec(), 0));
     });
 }
 
