@@ -154,26 +154,26 @@ impl HexApp {
             return false;
         };
         let Some(folder) = starter_folder() else {
-            self.set_status("No folder to keep a first program in", true);
+            self.set_status("No folder available for the program", true);
             return false;
         };
         let path = folder.join(format!("hello.{extension}"));
         if !path.exists() {
             let written = fs::create_dir_all(&folder).and_then(|()| fs::write(&path, text));
             if let Err(err) = written {
-                self.set_status(format!("Could not make {}: {err}", path.display()), true);
+                self.set_status(format!("Can't create {}: {err}", path.display()), true);
                 return false;
             }
         }
         self.open_file_at(path, Some(0), Some(0));
-        self.set_status(self.with_keys("Your program is ready. Press Run ({keys}).", "debug.continue"), false);
+        self.set_status(self.with_keys("The program is ready. Press Run ({keys}).", "debug.continue"), false);
         true
     }
 
     /// Opens the Super Solstice sample, its hero script and the game, and shows the lesson card.
     fn dawn_lesson_start(&mut self) {
         if !self.module_enabled(crate::modules::ModuleId::Engine) {
-            self.set_status("Turn the Engine module on to take this lesson", true);
+            self.set_status("Enable the module Engine to start this tutorial", true);
             return;
         }
         self.engine_open_sample(LESSON_SAMPLE);
@@ -408,7 +408,7 @@ mod tests {
         assert_eq!(says(&app).0, 1);
         (seen.buffer_value, seen.saved_value, seen.game_running) = (Some(560.0), Some(560.0), true);
         look(&mut app, seen);
-        assert_eq!(says(&app), (4, "The hero jumps higher".to_owned(), "Your First 3D Game".to_owned()));
+        assert_eq!(says(&app), (4, "The character jumps higher".to_owned(), "Your First 3D Game".to_owned()));
 
         assert!(app.dawn_onboarding_ui_action(id, &Action::Pressed));
         assert!(app.dawn_state.onboarding.card.is_none(), "the lesson is over");

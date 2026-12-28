@@ -438,7 +438,7 @@ pub fn refused_scripts(why: &str, scripts: &[String], settled: &[String], root: 
         severity: Severity::Error,
         source: String::new(),
     };
-    let why = why.strip_prefix("scripts did not compile:").unwrap_or(why);
+    let why = why.strip_prefix("script compilation failed:").unwrap_or(why);
     for line in why.lines().filter(|line| !line.trim().is_empty()) {
         let line = line.strip_prefix("reload: ").unwrap_or(line);
         let place = line.split_once(".hor:").map(|(path, said)| (&line[..path.len() + 4], said));
@@ -462,7 +462,7 @@ pub fn refused_scripts(why: &str, scripts: &[String], settled: &[String], root: 
     let settled: Vec<PathBuf> = settled.iter().map(|script| root.join(without_package(script, root))).collect();
     out.retain(|problem| !settled.contains(&problem.path));
     if out.is_empty() {
-        out.push(error(script, 0, "The game refused it".into()));
+        out.push(error(script, 0, "Rejected by the game".into()));
     }
     out
 }
@@ -545,7 +545,7 @@ mod tests {
         assert_eq!(code_after("CS1061: no member"), "no member (CS1061)");
         assert_eq!(code_after("plain message"), "plain message");
         assert_eq!(code_of("no member (CS1061)"), "CS1061");
-        assert_eq!(code_of("no member"), "");
+        assert_eq!(code_of("no editable members"), "");
     }
 
     #[test]
@@ -623,7 +623,7 @@ mod tests {
         };
         let at = |path: &str, line: usize, message: &str| (root.join(path), line, message.to_owned());
         assert_eq!(
-            found("scripts did not compile:\nscripts/A.hor:12: E001 Unknown name 'x'\n  did you mean 'y'?\nscripts/B.hor:1: nothing has this name"),
+            found("script compilation failed:\nscripts/A.hor:12: E001 Unknown name 'x'\n  did you mean 'y'?\nscripts/B.hor:1: nothing has this name"),
             [
                 at("scripts/A.hor", 11, "Unknown name 'x' (E001)\n  did you mean 'y'?"),
                 at("scripts/B.hor", 0, "nothing has this name"),
@@ -634,15 +634,15 @@ mod tests {
             [at("scripts/A.hor", 0, "a function inside 'jump' uses other variables")]
         );
         // Without a place it stands in the script that was sent.
-        assert_eq!(found("scripts did not compile:\nthe program is too large"), [at("scripts/Sent.hor", 0, "the program is too large")]);
+        assert_eq!(found("script compilation failed:\nthe program is too large"), [at("scripts/Sent.hor", 0, "the program is too large")]);
         assert_eq!(
             found("script failed: Hero in scripts/A.hor:3: no"),
             [at("scripts/Sent.hor", 0, "script failed: Hero in scripts/A.hor:3: no")]
         );
-        assert_eq!(found("scripts did not compile:\n"), [at("scripts/Sent.hor", 0, "The game refused it")]);
+        assert_eq!(found("script compilation failed:\n"), [at("scripts/Sent.hor", 0, "Rejected by the game")]);
         // The game has taken another one since, or it is gone.
         assert_eq!(found("scripts/Old.hor:3: E001 over\nscripts/A.hor:4: E002 not yet"), [at("scripts/A.hor", 3, "not yet (E002)")]);
-        assert_eq!(found("scripts/Old.hor:3: E001 over"), [at("scripts/Sent.hor", 0, "The game refused it")]);
+        assert_eq!(found("scripts/Old.hor:3: E001 over"), [at("scripts/Sent.hor", 0, "Rejected by the game")]);
     }
 
     #[test]

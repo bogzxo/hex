@@ -621,7 +621,7 @@ pub(crate) fn plan(
                 .find(|f| f.path.to_ascii_lowercase().contains("main"))
         })
         .or_else(|| scenes.first().copied())
-        .ok_or("The project has no .scene.hor to publish")?;
+        .ok_or("No .scene.hor file to publish")?;
 
     let mut found = Found::default();
     let mut missing = BTreeSet::new();

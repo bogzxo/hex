@@ -100,7 +100,7 @@ impl super::HexApp {
             command("test.watch_it_fail", "Test: Debug Failed Test", ""),
             command("test.repeat", "Test: Rerun Last Run", "Ctrl+R L"),
             command("test.refresh", "Test: Refresh Tests", ""),
-            command("test.cancel", "Test: Stop the Test Run", ""),
+            command("test.cancel", "Test: Stop Test Run", ""),
             command("test.explorer", "Test: Show Test Explorer", "Ctrl+E T"),
             command("test.filter", "Test: Filter Tests", ""),
             command("test.collapse_all", "Test: Collapse All", ""),
@@ -140,7 +140,7 @@ impl super::HexApp {
                 let controller = &self.testing_state.controller;
                 match self.editor.active_path().and_then(|path| controller.hidl_failure(path)) {
                     Some(request) => self.testing_start(request),
-                    None => self.set_status("This file has no failed HIDL test to debug.", true),
+                    None => self.set_status("No failed HIDL test in this file", true),
                 }
             }
             "test.repeat" => {
@@ -148,13 +148,13 @@ impl super::HexApp {
                     return true;
                 }
                 if !self.testing_state.controller.repeat_last() {
-                    self.set_status("There is no test run to repeat yet.", true);
+                    self.set_status("No previous test run", true);
                 }
             }
             "test.refresh" => self.testing_refresh(),
             "test.cancel" => {
                 if self.testing_state.readying.take().is_some() {
-                    self.set_status("The test isn't built for the debugger any more.", false);
+                    self.set_status("The test is no longer being built for the debugger.", false);
                 }
                 self.testing_state.controller.cancel();
             }
@@ -195,7 +195,7 @@ impl super::HexApp {
             return;
         }
         let Some(path) = self.editor.active_path().map(Path::to_path_buf) else {
-            self.testing_run_selected(debug, "Open a test file to run the tests in it.");
+            self.testing_run_selected(debug, "Open a test file to run its tests");
             return;
         };
         let caret = self.with_editor(|ed| ed.status_info().line);
@@ -205,7 +205,7 @@ impl super::HexApp {
                 request.debug = debug;
                 self.testing_start(request);
             }
-            None => self.testing_run_selected(debug, "The file on screen has no tests."),
+            None => self.testing_run_selected(debug, "No tests in the active file"),
         }
     }
 
@@ -284,7 +284,7 @@ impl super::HexApp {
         if !self.testing_state.controller.is_discovering() {
             self.testing_state.controller.discover();
         }
-        self.set_status("Looking for tests...", false);
+        self.set_status("Discovering tests...", false);
         false
     }
 

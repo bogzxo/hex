@@ -19,13 +19,13 @@ use thiserror::Error;
 /// Errors returned by explicit settings load/save operations.
 #[derive(Debug, Error)]
 pub enum SettingsError {
-    #[error("settings parse error: {0}")]
+    #[error("can't parse the settings: {0}")]
     Read(#[from] SettingsReadError),
-    #[error("settings I/O error: {0}")]
+    #[error("can't access the settings: {0}")]
     Io(#[from] io::Error),
-    #[error("could not keep the settings for next time: {0}")]
+    #[error("can't save the settings: {0}")]
     Write(String),
-    #[error("could not keep the folder's settings: {0}")]
+    #[error("can't save the settings of the folder: {0}")]
     WorkspaceWrite(String),
     #[error("{0}")]
     CredentialStore(#[from] CredentialError),

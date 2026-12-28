@@ -42,9 +42,9 @@ use horizon_ui::theme::Theme as UiTheme;
 /// Errors produced when resolving or loading a Hex theme.
 #[derive(Debug, thiserror::Error)]
 pub enum ThemeError {
-    #[error("unknown theme '{0}'")]
+    #[error("theme '{0}' not found")]
     UnknownTheme(String),
-    #[error("failed to load theme '{theme}': {source}")]
+    #[error("can't load the theme '{theme}': {source}")]
     LoadFailed {
         theme: String,
         #[source]

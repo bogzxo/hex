@@ -42,7 +42,7 @@ pub type SharedSourceControl = Rc<RefCell<SourceControl>>;
 pub type SourceControlView = View<SourceControlPanel>;
 
 /// What the panel says when somebody commits without a message.
-const NO_MESSAGE: &str = "Write what is new first";
+const NO_MESSAGE: &str = "Enter a commit message";
 
 /// The parts of the panel, from top to bottom.
 const HEAD: &str = "head";
@@ -311,10 +311,10 @@ impl SourceControlPanel {
             let push = |include_untracked| {
                 Pick::Do(SourceControlAction::StashPush { repo: repo.clone(), message: None, include_untracked })
             };
-            menu.add("Stash the Changes", push(false)).icon = "git-stash".to_owned();
-            menu.add("Stash the New Files Too", push(true)).icon = "git-stash".to_owned();
+            menu.add("Stash Changes", push(false)).icon = "git-stash".to_owned();
+            menu.add("Stash Changes and Untracked Files", push(true)).icon = "git-stash".to_owned();
             let pop = Pick::Do(SourceControlAction::PopLatestStash { repo: repo.clone() });
-            menu.add("Apply and Drop the Latest Stash", pop).icon = "git-stash-pop".to_owned();
+            menu.add("Pop Latest Stash", pop).icon = "git-stash-pop".to_owned();
             menu.add_separator();
         }
         let search = menu.add("Search", Pick::Search);
@@ -525,7 +525,7 @@ impl ViewModel for SourceControlPanel {
             let hint = "Search files, commits and stashes";
             parts.field(SEARCH, Field { hint, is_search: true, ..Field::new(vcs.filter()) });
         }
-        let empty = if vcs.filter().trim().is_empty() { "" } else { "Nothing was found" };
+        let empty = if vcs.filter().trim().is_empty() { "" } else { "No matches" };
         let made = Rc::clone(&self.made);
         parts.list(LINES, Rows::new(made).chosen(self.chosen).empty(empty).heads_apart());
         if let Some((reason, serial)) = &self.card {

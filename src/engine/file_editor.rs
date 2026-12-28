@@ -39,11 +39,11 @@ pub(super) trait FileEditor {
     }
     /// Goes on with what the file has now. One step back brings the changes made here again.
     fn take_other(&mut self) -> Result<(), String> {
-        Err("This editor can't take another file.".into())
+        Err("This editor can't open another file".into())
     }
     /// Writes what is here into another file, and goes on with what its own has now.
     fn save_as(&mut self, _target: &Path) -> Result<(), String> {
-        Err("This editor only writes its own file.".into())
+        Err("This editor only writes its own file".into())
     }
     fn history(&mut self, redo: bool);
     /// These files of the project were written, came or went, or any of them if there are none.

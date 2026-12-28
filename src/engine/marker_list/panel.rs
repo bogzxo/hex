@@ -22,7 +22,7 @@ use super::super::project_names::{Index, KindOf, Renaming, why_no_name};
 use super::{Listing, Press, Row, Show};
 use crate::words::counted;
 
-pub(in crate::engine) const SIDE: &str = "marker kinds";
+pub(in crate::engine) const SIDE: &str = "marker types";
 pub(in crate::engine) const PLACES: &str = "places";
 const SEARCH: &str = "marker search";
 const TOOLS: &str = "marker tools";
@@ -315,7 +315,7 @@ impl MarkerPanel {
     fn fill_side(&mut self) {
         let [first, kinds, tags] = &self.groups;
         let mut side = first.clone();
-        side.push((Of::Kinds, head("Kinds", self.folded[0], "New Kind")));
+        side.push((Of::Kinds, head("Marker Types", self.folded[0], "New Marker Type")));
         if !self.folded[0] {
             side.extend_from_slice(kinds);
         }
@@ -387,10 +387,10 @@ impl MarkerPanel {
             Show::Wrong if known.is[0] => "Only the open scene is checked",
             Show::Wrong if !known.is[1] => "Checking the scene\u{2026}",
             Show::Wrong => "No problems",
-            _ if self.signs.is_empty() => "No marker kinds. Create one with the + next to Kinds.",
+            _ if self.signs.is_empty() => "No marker types. Create one with + next to Types.",
             _ => "No markers. Press M in the viewport to place one.",
         };
-        let titles = [if known.is[0] { "File" } else { "Problem" }, "Kind", "Tags", "Values"];
+        let titles = [if known.is[0] { "File" } else { "Problem" }, "Type", "Tags", "Values"];
         let columns: Vec<_> = titles.into_iter().zip(COLUMNS).collect();
         let at = self.at.and_then(|at| places.picked.binary_search(&at).ok());
         let lines: Rc<dyn LineSource> = Rc::<Places>::clone(places);
@@ -635,7 +635,7 @@ impl MarkerPanel {
         }
         match self.side.get(line).filter(|_| list == SIDE) {
             Some(Of::Show(Show::Kind(kind))) => {
-                menu.add("Edit Kind\u{2026}", does(Press::EditKind(kind.clone()))).shortcut = "F2".to_owned();
+                menu.add("Edit Marker Type\u{2026}", does(Press::EditKind(kind.clone()))).shortcut = "F2".to_owned();
                 let (is_hidden, is_locked) = (known.keeps.hidden.contains(kind), known.keeps.locked.contains(kind));
                 menu.add("Hidden in Viewport", does(Press::Hide(kind.clone()))).checked = is_hidden;
                 menu.add("Selection Locked", does(Press::Lock(kind.clone()))).checked = is_locked;

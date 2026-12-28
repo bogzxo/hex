@@ -158,7 +158,7 @@ impl Lines {
         } else if let Some((says, tone)) = says_git(change).filter(|_| !is_folder) {
             line.says.push((says.to_owned(), tone));
         } else if is_folder && !row.is_expanded && !matches!(change, GitChange::None | GitChange::Ignored) {
-            line.mark = Some((Tone::Warning, "changes inside"));
+            line.mark = Some((Tone::Warning, "contains changes"));
         }
     }
 }

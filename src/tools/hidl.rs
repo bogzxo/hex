@@ -116,7 +116,7 @@ pub fn hidl_adapter(command: impl Into<String>) -> DebugAdapterSpec {
         command: command.into(),
         args: vec!["debug".to_owned()],
         extensions: vec![".hor".to_owned()],
-        install_hint: "HIDL is built into Hex (runs via `<hex-ide> hidl debug`). Override only if using an external hidl binary.".to_owned(),
+        install_hint: "HIDL is included in Hex. Set a path only to use another hidl executable.".to_owned(),
     }
 }
 
@@ -143,8 +143,7 @@ pub fn hidl_spec(command: impl Into<String>, args: Vec<String>) -> LanguageServe
         language_id: "hidl".into(),
         extensions: vec![".hor".into()],
         language_ids: BTreeMap::new(),
-        about: "HIDL, the language of Horizon's scripts, scenes and layouts. Hex brings its server along as `hidl`. \
-                Another one can be set under Editor, Language servers."
+        about: "Language of Horizon's scripts, scenes and layouts. Hex includes the language server. To use another one, set its path under Editor · Language Servers."
             .into(),
         install: None,
         update: None,
@@ -237,12 +236,12 @@ fn missing_hidl_from(
     configured: Option<&str>,
     exe_dir: Option<&Path>,
 ) -> (String, String) {
-    const SETTING: &str = "under Editor, Language servers";
+    const SETTING: &str = "under Editor · Language Servers";
     if let Some(path) = configured {
         return (
             path.to_owned(),
             format!(
-                "That is the path set {SETTING}. Correct it, or clear it to have Hex look itself."
+                "This path is set {SETTING}. Correct it, or clear it to use the included one."
             ),
         );
     }
@@ -253,14 +252,14 @@ fn missing_hidl_from(
         .chain(crate::modules::own_builds().map(Path::to_path_buf))
         .map(|dir| dir.display().to_string())
         .collect();
-    places.push("the folders on PATH".to_owned());
+    places.push("the folders in PATH".to_owned());
     let beside = match exe_dir {
         Some(dir) => format!("into {}", dir.display()),
-        None => "beside Hex".to_owned(),
+        None => "next to Hex".to_owned(),
     };
     (
         format!("{file} in {}", places.join(", ")),
-        format!("It comes with Hex. Install Hex again, put {file} {beside} or on PATH, or set its path {SETTING}."),
+        format!("It is included in Hex. Reinstall Hex, copy {file} {beside} or to a folder in PATH, or set its path {SETTING}."),
     )
 }
 
@@ -272,13 +271,13 @@ fn missing_hidl_from(
 pub fn classify_hor(association: Option<&str>) -> HorDialect {
     match association {
         Some(lang) if !lang.eq_ignore_ascii_case(HIDL_SERVER_NAME) => HorDialect::Other {
-            reason: "its language is set to something other than HIDL",
+            reason: "the selected language isn't HIDL",
         },
         Some(_) => HorDialect::Hidl {
-            reason: "its language is set to HIDL",
+            reason: "the selected language is HIDL",
         },
         None => HorDialect::Hidl {
-            reason: "every .hor file is HIDL source or typed HIDL data",
+            reason: ".hor files contain HIDL source or typed HIDL data",
         },
     }
 }

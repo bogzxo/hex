@@ -110,11 +110,11 @@ fn answer(mut command: Command) -> Result<Status, String> {
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_owned();
     if !output.status.success() {
         let why = text(&output.stderr);
-        return Err(if why.is_empty() { format!("the installer ended with {}", output.status) } else { why });
+        return Err(if why.is_empty() { format!("the installer exited with {}", output.status) } else { why });
     }
     // Loading an update writes lines about itself before the answer.
     let said = text(&output.stdout);
-    let line = said.lines().rfind(|line| line.starts_with('{')).ok_or("the installer gave no answer")?;
+    let line = said.lines().rfind(|line| line.starts_with('{')).ok_or("the installer didn't respond")?;
     serde_json::from_str(line).map_err(|error| error.to_string())
 }
 
@@ -216,7 +216,7 @@ impl HexApp {
         let answer = match receiver.try_recv() {
             Ok(answer) => answer,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err("the installer gave no answer".to_owned()),
+            Err(TryRecvError::Disconnected) => Err("the installer didn't respond".to_owned()),
         };
         self.updates.asked = None;
         match answer {
@@ -289,7 +289,7 @@ impl HexApp {
 
     fn updates_open_installer(&mut self, page: &str) {
         let Some(programs) = self.updates.programs() else {
-            self.set_status("Modules and updates require a Hex that was installed with the installer", true);
+            self.set_status("Modules and updates are only available if Hex was installed with the installer", true);
             return;
         };
         if let Err(error) = Programs::command(&programs.installer).args(["--page", page]).spawn() {
@@ -457,7 +457,7 @@ mod tests {
         answer(r#"{"version":"5.0.0","error":"no connection"}"#);
         assert_eq!(check_now(&mut window), "Can't check for updates: no connection");
         answer("");
-        assert_eq!(check_now(&mut window), "Can't check for updates: the installer gave no answer");
+        assert_eq!(check_now(&mut window), "Can't check for updates: the installer didn't respond");
         answer(r#"{"version":"5.0.0","newer":{"version":"5.0.1","load":42000001}}"#);
         check_now(&mut window);
         let asked = app(&mut window).asked().expect("a question");

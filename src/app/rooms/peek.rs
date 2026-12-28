@@ -13,7 +13,7 @@ use crate::tools::LspCompleted;
 use crate::words::counted;
 
 /// Said while a list has the keyboard.
-pub(super) const HINT: &str = "Enter goes there \u{b7} Tab goes to the code \u{b7} Escape closes";
+pub(super) const HINT: &str = "Enter: open \u{b7} Tab: focus code \u{b7} Esc: close";
 
 /// Places of one kind, as they are listed.
 #[derive(Debug, Clone)]
@@ -195,7 +195,7 @@ impl HexApp {
             None => match std::fs::read_to_string(path) {
                 Ok(text) => (text, false, None),
                 Err(_) => {
-                    self.set_status(format!("Could not read {}", path.display()), true);
+                    self.set_status(format!("Can't read {}", path.display()), true);
                     return None;
                 }
             },

@@ -301,13 +301,13 @@ pub fn new_view() -> AgenticView {
     view.composer.offers = composer::offers();
     view.start = ChatStart {
         title: "Ask the agent".to_owned(),
-        says: "Say what you want done. The agent reads and changes the project, and you see every step here.".to_owned(),
+        says: "Describe the task. The agent reads and changes the project, each step is shown here.".to_owned(),
         starters: Starter::ALL.map(|starter| (starter.icon(), starter.label().to_owned())).to_vec(),
     };
     view.words = ChatViewWords {
-        show_list: "Show the Chats".to_owned(),
+        show_list: "Show Chats".to_owned(),
         show_side: "Changes, plan and other agents".to_owned(),
-        edge: "Drag to make it wider, double-click for the usual width".to_owned(),
+        edge: "Drag to resize, double-click to reset".to_owned(),
     };
     view
 }

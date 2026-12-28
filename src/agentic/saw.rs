@@ -52,7 +52,7 @@ pub fn frames(chat: &Chat) -> Option<Frames> {
         rows.push(("Everything else".to_owned(), rest));
     }
     rows.push(("Whole frame".to_owned(), [before.map(|(whole, _)| whole), Some(whole)]));
-    let says = sentence(&last.says.replace("Measured the time", "Frame").replace('`', ""));
+    let says = sentence(&last.says.replace("Measured the frame time", "Frame").replace('`', ""));
     Some(Frames { says, rows, at_ms: chat.messages[last_at].at_ms })
 }
 
@@ -76,7 +76,7 @@ fn of_tests(result: &str) -> String {
         None if result == "it passed" => "The test passed".to_owned(),
         None => match result.strip_suffix(" failed").and_then(|rest| rest.split_once(" of ")) {
             Some((bad, all)) => format!("{bad} of {all} tests failed"),
-            None => format!("The tests didn't run, {result}"),
+            None => format!("Tests didn't run: {result}"),
         },
     }
 }
@@ -90,10 +90,10 @@ fn state_of(step: &Step) -> Option<(&'static str, bool, String)> {
         // Only the whole project counts, and only when somebody has looked at it.
         "problems" if step.says.ends_with(" in the project") && step.answer.starts_with("No problems") => Some(("problems", true, "No problems in the project".to_owned())),
         "problems" if step.says.ends_with(" in the project") && !step.did_not_work() => {
-            step.answer.lines().next().filter(|line| line.contains(" error")).map(|line| ("problems", line.starts_with("0 errors"), format!("The project has {line}")))
+            step.answer.lines().next().filter(|line| line.contains(" error")).map(|line| ("problems", line.starts_with("0 errors"), format!("Project: {line}")))
         }
-        "build" => Some(("build", good, if good { "It builds" } else { "It doesn't build" }.to_owned())),
-        "crash" => result.map(|_| ("crash", good, if good { "The same inputs don't stop the game any more" } else { "The same inputs still stop the game" }.to_owned())),
+        "build" => Some(("build", good, if good { "Build succeeded" } else { "Build failed" }.to_owned())),
+        "crash" => result.map(|_| ("crash", good, if good { "Replay of the recorded input passes" } else { "Replay of the recorded input still fails" }.to_owned())),
         _ => None,
     }
 }
@@ -103,10 +103,10 @@ fn state_of(step: &Step) -> Option<(&'static str, bool, String)> {
 pub fn runs(chat: &Chat) -> Option<&'static str> {
     let step = chat.messages.iter().rev().filter_map(|message| message.step.as_ref()).find(|step| step.runs)?;
     match step.tool.as_str() {
-        "run_tests" => Some("The tests are running"),
-        "build" => Some("It is being built"),
-        "measure" if frames(chat).is_some() => Some("The frame is being measured again"),
-        "measure" => Some("The frame is being measured"),
+        "run_tests" => Some("tests are running"),
+        "build" => Some("Building..."),
+        "measure" if frames(chat).is_some() => Some("Measuring the frame time again..."),
+        "measure" => Some("Measuring the frame time..."),
         _ => None,
     }
 }
@@ -128,7 +128,7 @@ pub fn of(chat: &Chat) -> Vec<Saw> {
     let mut seen: Vec<Saw> = seen.into_iter().map(|(_, saw)| saw).collect();
     let tested = since.iter().any(|message| message.step.as_ref().is_some_and(|step| step.tool == "run_tests" && step.result.is_some()));
     if let Some(at) = changed.filter(|_| !tested) {
-        seen.insert(0, Saw { good: None, says: "No test ran since the last change".to_owned(), at_ms: chat.messages[at].at_ms });
+        seen.insert(0, Saw { good: None, says: "No test run since the last change".to_owned(), at_ms: chat.messages[at].at_ms });
     }
     seen
 }
@@ -164,7 +164,7 @@ mod tests {
         let chat = fleet.chat_mut(id).expect("the chat");
         assert_eq!(runs(chat), None);
         chat.messages.push(Message::of_step(Step::begins(1, "run_tests", &serde_json::Map::new()), 5));
-        assert_eq!(runs(chat), Some("The tests are running"));
+        assert_eq!(runs(chat), Some("tests are running"));
         chat.messages[0] = step("run_tests", json!({}), "14 passed, 0 failed", false, 6);
         assert_eq!(runs(chat), None);
     }
@@ -174,7 +174,7 @@ mod tests {
         let tests = |at| step("run_tests", json!({}), "14 passed, 0 failed", false, at);
         let edit = |at| step("edit_file", json!({ "path": "a.hor", "edits": [{ "old": "a", "new": "b" }] }), "Changed a.hor.", false, at);
         assert_eq!(said(vec![tests(1)]), [(Some(true), "All 14 tests passed".to_owned())]);
-        let untested = (None, "No test ran since the last change".to_owned());
+        let untested = (None, "No test run since the last change".to_owned());
         assert_eq!(said(vec![tests(1), edit(2)]), [untested.clone()]);
         assert_eq!(said(vec![tests(1), Message::new(Role::Tool, "Edit scripts/a.hor", 2)]), [untested.clone()], "its program changed it itself");
         assert_eq!(said(vec![edit(1), tests(2)]), [(Some(true), "All 14 tests passed".to_owned())]);
@@ -218,8 +218,8 @@ mod tests {
         let tests = |answer: &str, at| step("run_tests", json!({}), answer, false, at);
         assert_eq!(said(vec![tests("1 passed, 2 failed", 1)]), [(Some(false), "2 of 3 tests failed".to_owned())]);
         let again = said(vec![tests("1 passed, 2 failed", 1), step("build", json!({}), "It is built.", false, 2), tests("3 passed, 0 failed", 3)]);
-        assert_eq!(again, [(Some(true), "It builds".to_owned()), (Some(true), "All 3 tests passed".to_owned())]);
+        assert_eq!(again, [(Some(true), "Build succeeded".to_owned()), (Some(true), "All 3 tests passed".to_owned())]);
         let crash = step("crash", json!({ "do": "try_again" }), "The same inputs. NOT REPAIRED. It stopped in the same tick.", false, 4);
-        assert_eq!(said(vec![crash]), [(Some(false), "The same inputs still stop the game".to_owned())]);
+        assert_eq!(said(vec![crash]), [(Some(false), "Replay of the recorded input still fails".to_owned())]);
     }
 }

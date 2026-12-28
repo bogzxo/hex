@@ -10,7 +10,7 @@ use crate::bridge::AppAction;
 pub(super) fn rows(state: &MenuState) -> Vec<Row> {
     let file = &state.file;
     let project = state.folder.as_deref().unwrap_or_default();
-    let (can_save, nothing) = state.scene.map_or((file.is_open, NO_FILE), |scene| (scene.is_open, "no scene is open"));
+    let (can_save, nothing) = state.scene.map_or((file.is_open, NO_FILE), |scene| (scene.is_open, "no open scene"));
     vec![
         run("New Scratchpad", "dawn.new_scratchpad"),
         run("New Scratchpad in...", "dawn.new_scratchpad_in"),
@@ -20,7 +20,7 @@ pub(super) fn rows(state: &MenuState) -> Vec<Row> {
         line(),
         does("Open...", AppAction::OpenFileDialog),
         does("Open Folder...", AppAction::OpenFolderDialog),
-        opens("Open Recent", recent(state)).off_unless(!(state.recent_folders.is_empty() && state.recent_files.is_empty()), "nothing yet"),
+        opens("Open Recent", recent(state)).off_unless(!(state.recent_folders.is_empty() && state.recent_files.is_empty()), "no recent items"),
         run("Clone Repository...", "vcs.clone"),
         line(),
         does("Save", AppAction::SaveActive).off_unless(can_save, nothing),
@@ -30,10 +30,10 @@ pub(super) fn rows(state: &MenuState) -> Vec<Row> {
             .off_unless(file.is_open, NO_FILE)
             .off_unless(file.is_unsaved && file.has_path, "nothing to revert"),
         line(),
-        opens("This File", this_file(state)).off_unless(file.is_open, NO_FILE),
+        opens("Current File", this_file(state)).off_unless(file.is_open, NO_FILE),
         does("Close Tab", AppAction::CloseActiveTab).off_unless(state.open_tabs > 0, NO_FILE),
         opens("Close", close(state)).off_unless(state.open_tabs > 0 || state.folder.is_some(), NO_FILE),
-        run("Reopen Closed Tab", "documents.reopen_closed").off_unless(state.can_reopen, "none was closed"),
+        run("Reopen Closed Tab", "documents.reopen_closed").off_unless(state.can_reopen, "no closed tabs"),
         line(),
         does("Settings...", AppAction::OpenSettings),
         run("Project Settings...", "hidl.project_settings").end(project).off_unless(state.folder.is_some(), super::NO_FOLDER),
@@ -73,7 +73,7 @@ fn folder_of(path: &Path) -> String {
 }
 
 fn this_file(state: &MenuState) -> Vec<Row> {
-    let on_disk = |row: Row| row.off_unless(state.file.has_path, "not saved yet");
+    let on_disk = |row: Row| row.off_unless(state.file.has_path, "unsaved");
     vec![
         on_disk(run("Copy Path", "file.copy_path")),
         on_disk(run("Copy Relative Path", "file.copy_relative_path")),
@@ -88,7 +88,7 @@ fn this_file(state: &MenuState) -> Vec<Row> {
 }
 
 fn close(state: &MenuState) -> Vec<Row> {
-    let with_others = |row: Row| row.off_unless(state.open_tabs > 1, "no other tab");
+    let with_others = |row: Row| row.off_unless(state.open_tabs > 1, "no other tabs");
     vec![
         with_others(run("Other Tabs", "documents.close_others").named("Close Other Tabs")),
         with_others(run("Tabs to the Right", "documents.close_right").named("Close Tabs to the Right")),

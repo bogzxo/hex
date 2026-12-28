@@ -113,7 +113,7 @@ impl ChatsFile {
         let Ok(bytes) = serde_json::to_vec(&payload) else { return };
         match write_atomic(path, &bytes) {
             Ok(()) => *synced = ours,
-            Err(error) => *held(&self.0.trouble) = Some(format!("[agentic] the chats are not saved: {error}")),
+            Err(error) => *held(&self.0.trouble) = Some(format!("[agentic] can't save the chats: {error}")),
         }
     }
 
@@ -171,6 +171,6 @@ mod tests {
         // A folder can't be written as a file, and whoever asks hears of it once.
         file.keep(Job { path: path.join("chats.json"), chats: fleet.chats, selected: None });
         file.finish(Duration::from_secs(20));
-        assert!(file.trouble().is_some_and(|why| why.contains("not saved")) && file.trouble().is_none());
+        assert!(file.trouble().is_some_and(|why| why.contains("unsaved")) && file.trouble().is_none());
     }
 }

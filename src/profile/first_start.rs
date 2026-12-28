@@ -45,7 +45,7 @@ pub(super) fn take_along(from: &Path, to: &Path) -> Taken {
         }
         copy_folder(from, to, &mut |file, target| copy_list(file, target, from, to), &mut left)?;
         let note = format!(
-            "The settings of an earlier Hex in {} were copied here when this one started for the first time.\nThat folder is as it was. Hex doesn't read it any more.\n",
+            "Settings of the previous Hex version were imported from {} on first start.\nThat folder was not changed. Hex no longer reads it.\n",
             from.display()
         );
         fs::write(to.join(NOTE), note)?;

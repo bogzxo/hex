@@ -12,11 +12,11 @@ pub(super) const ADD: &str = "agentic.add_skills";
 impl HexApp {
     pub(super) fn agentic_add_skills(&mut self) {
         let Some(project) = self.primary_root() else {
-            self.set_status("No folder is open. Open the project first.", true);
+            self.set_status("No folder is open. Open a project first.", true);
             return;
         };
         if skills::shipped().is_empty() {
-            self.set_status("The folder skills beside hex-ide is missing. Install Hex again.", true);
+            self.set_status("The skills are missing from the Hex folder. Reinstall Hex.", true);
             return;
         }
         if !skills::shipped().differ_in(&project) {
@@ -26,7 +26,7 @@ impl HexApp {
         let question = Question::careful(
             format!("skills {}", project.display()),
             "Replace Agent Skills?",
-            "The project has other versions of these skills. Changes made to them are lost.",
+            "The project contains different versions of these skills. Changes made to them will be lost.",
             ["Replace", "Cancel"],
         );
         self.ask_if(question, move |app| app.agentic_copy_skills(&project));
@@ -34,7 +34,7 @@ impl HexApp {
 
     fn agentic_copy_skills(&mut self, project: &Path) {
         match skills::shipped().add_to(project) {
-            Ok(()) => self.set_status("Agent skills are in .agents/skills and .claude/skills", false),
+            Ok(()) => self.set_status("Added agent skills to .agents/skills and .claude/skills", false),
             Err(why) => self.set_status(format!("Can't add the agent skills: {why}"), true),
         }
     }

@@ -157,7 +157,7 @@ impl ViewModel for About {
         parts.details(PAGE, self.page());
         let tools = vec![
             Tool::new(COPY, "Copy System Info").with_tip("Copies version, system and graphics card as text"),
-            Tool::new(NEW, format!("New in {}", crate::SHORT_VERSION)),
+            Tool::new(NEW, format!("What's New in {}", crate::SHORT_VERSION)),
         ];
         parts.foot(FOOT, "", tools);
     }

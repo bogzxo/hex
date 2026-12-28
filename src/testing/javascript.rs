@@ -187,10 +187,10 @@ pub fn commands(project: &TestProject, names: Option<&[String]>, reports: &Path)
 pub fn debugged(project: &TestProject, test: &TestCase) -> Result<LaunchOptions, String> {
     let root = project.root.as_path();
     let runner = runner_of(root, project)?;
-    let (file, name) = test.full_name.split_once("::").ok_or("The test has no file.")?;
+    let (file, name) = test.full_name.split_once("::").ok_or("The file of the test is unknown.")?;
     let pattern = only(&BTreeSet::from([name]));
     let words = |all: &[&str]| all.iter().map(|&word| word.to_owned()).collect::<Vec<_>>();
-    let program = |package: &str| node::program(root, package).ok_or_else(|| format!("{package} isn't installed here."));
+    let program = |package: &str| node::program(root, package).ok_or_else(|| format!("{package} is not installed."));
     let folder = root.to_string_lossy();
     let mut options = match runner {
         Runner::Vitest => {
@@ -231,7 +231,7 @@ fn runner_of(root: &Path, project: &TestProject) -> Result<Runner, String> {
     let about = node::package(root).unwrap_or_default();
     let names = |package: &str| ["devDependencies", "dependencies"].iter().any(|kind| about.get(kind).and_then(|all| all.get(package)).is_some());
     if let Some((_, package)) = INSTALLED.iter().find(|(_, package)| names(package)) {
-        return Err(format!("{package} isn't installed in {}. Run `{} install` there first.", project.name, node::manager(root)));
+        return Err(format!("{package} is not installed in {}. Run `{} install` there first.", project.name, node::manager(root)));
     }
     Ok(Runner::Node)
 }
@@ -274,7 +274,7 @@ pub fn read_jest(text: &str, root: &Path) -> Vec<ParsedResult> {
             let mut result = TestResult::new(TestOutcome::Failed);
             result.message = without_stack(message);
             result.frames = frames(message, root);
-            results.push(ParsedResult { name: format!("{name}::(the file)"), result });
+            results.push(ParsedResult { name: format!("{name}::(entire file)"), result });
         }
         for test in tests {
             let groups = test["ancestorTitles"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|title| !title.is_empty());
@@ -412,7 +412,7 @@ mod tests {
         assert_eq!(read[0].result.message, "Error: expect(received).toBe(expected)\n\nExpected: 3\nReceived: 2");
         assert_eq!((read[0].result.frames.len(), read[0].result.frames[0].line), (1, 3));
         assert_eq!((read[1].result.outcome, read[1].result.duration), (TestOutcome::Passed, Some(Duration::from_millis(2))));
-        assert_eq!((read[2].name.as_str(), read[2].result.outcome), ("src/broken.test.ts::(the file)", TestOutcome::Failed));
+        assert_eq!((read[2].name.as_str(), read[2].result.outcome), ("src/broken.test.ts::(entire file)", TestOutcome::Failed));
 
         let mocha = r#"{"tests":[{"title":"adds","fullTitle":"cart adds","file":"E:\\shop\\src\\cart.test.ts","duration":1,"err":{"message":"2 == 3","stack":"AssertionError: 2 == 3\n    at Context.<anonymous> (src\\cart.test.ts:4:58)"}},
             {"title":"new","fullTitle":"cart new","file":"E:\\shop\\src\\cart.test.ts","err":{}}],

@@ -139,22 +139,22 @@ impl Look {
         match self {
             Self::Served { server, check } => match check {
                 ServerCheck::Done => Checked::Yes,
-                ServerCheck::Fails => no(format!("{} doesn't run", the_program(server)), Some(Help::SetUp)),
+                ServerCheck::Fails => no(format!("{} doesn't start", the_program(server)), Some(Help::SetUp)),
                 ServerCheck::Starts => Checked::Soon(format!("{} is starting", the(server))),
-                ServerCheck::Works(at) => Checked::Soon(format!("{} is at work, {at}", the(server))),
-                ServerCheck::Waits(_) => Checked::Soon(format!("{} looks at it", the(server))),
+                ServerCheck::Works(at) => Checked::Soon(format!("{} is busy: {at}", the(server))),
+                ServerCheck::Waits(_) => Checked::Soon(format!("{} is analyzing the file", the(server))),
             },
             Self::Unserved(why) => match why {
-                Unserved::NeedsTrust(server) => no(format!("{} waits until this folder is trusted", the(server)), Some(Help::Trust)),
-                Unserved::Broken(server) => no(format!("{} doesn't run", the_program(server)), Some(Help::SetUp)),
+                Unserved::NeedsTrust(server) => no(format!("{} is blocked until you trust this folder", the(server)), Some(Help::Trust)),
+                Unserved::Broken(server) => no(format!("{} doesn't start", the_program(server)), Some(Help::SetUp)),
                 Unserved::Missing(server) => no(format!("{} is not installed", the_program(server)), Some(Help::SetUp)),
-                Unserved::SwitchedOff(server) => no(format!("{} is switched off in the settings", the(server)), None),
-                Unserved::NoProject(server) => no(format!("{} needs a project, and this file belongs to none", the(server)), None),
-                Unserved::Asking(server) => Checked::Soon(format!("Asking whether the {} is installed", name(server))),
-                Unserved::NothingChecks => no("There is nothing in Hex that checks files of this kind".to_owned(), None),
+                Unserved::SwitchedOff(server) => no(format!("{} is disabled in the settings", the(server)), None),
+                Unserved::NoProject(server) => no(format!("{} requires a project, and this file isn't part of one", the(server)), None),
+                Unserved::Asking(server) => Checked::Soon(format!("Checking whether the {} is installed", name(server))),
+                Unserved::NothingChecks => no("No language server is available for this file type".to_owned(), None),
             },
             Self::HeldUp(why) => no(why.clone(), None),
-            Self::Unknown => no("No language server has it yet".to_owned(), None),
+            Self::Unknown => no("The file isn't open in a language server yet".to_owned(), None),
         }
     }
 }
@@ -185,7 +185,7 @@ mod tests {
     /// Green is only for a file that something has looked at.
     #[test]
     fn a_file_that_nothing_has_looked_at_is_not_called_clean() {
-        let no = Checked::No { why: "pyright is not installed".to_owned(), helps: Some(Help::SetUp) };
+        let no = Checked::No { why: "pyright isn't installed".to_owned(), helps: Some(Help::SetUp) };
         let of = |checked: &Checked, errors, warnings| {
             let (says, tone) = checked.words(errors, warnings);
             (says, tone == Tone::Success)
@@ -207,9 +207,9 @@ mod tests {
         assert!(matches!(outcome, DocumentLifecycleOutcome::SkippedNoServer), "{outcome:?}");
         assert_eq!(tools.look_at(notes), Look::Unserved(Unserved::NothingChecks));
         let (why, helps) = said(&tools.look_at(notes));
-        assert_eq!((why.as_str(), helps), ("There is nothing in Hex that checks files of this kind", None));
+        assert_eq!((why.as_str(), helps), ("No language server is available for this file type", None));
         tools.on_document_closed(notes);
-        assert_eq!(said(&tools.look_at(notes)).0, "No language server has it yet");
+        assert_eq!(said(&tools.look_at(notes)).0, "The file isn't open in a language server yet");
     }
 
     /// Its server is through with it and has nothing against it, and yet nothing has looked at its types.
@@ -237,9 +237,9 @@ mod tests {
     #[test]
     fn a_server_has_the_name_that_people_know_and_the_help_that_helps() {
         let of = |why: fn(String) -> Unserved| said(&Look::Unserved(why("python".to_owned())));
-        let trust = "The Python language server waits until this folder is trusted".to_owned();
+        let trust = "The Python language server is blocked until you trust this folder".to_owned();
         assert_eq!(of(Unserved::NeedsTrust), (trust, Some(Help::Trust)));
-        let missing = "The Python language server (pyright-langserver) is not installed".to_owned();
+        let missing = "The Python language server (pyright-langserver) isn't installed".to_owned();
         assert_eq!(of(Unserved::Missing), (missing, Some(Help::SetUp)));
         assert_eq!(of(Unserved::SwitchedOff).1, None);
     }

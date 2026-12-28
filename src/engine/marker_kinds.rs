@@ -31,7 +31,7 @@ const RULES: [&str; 4] = [
     include_str!("markers/Checkpoint.hor"),
 ];
 /// What two of them have in common. It stands in the script once.
-const SHARED: &str = "/// The checkpoint that whoever plays has passed last.\nvar last_checkpoint: Entity? = null;\n\n";
+const SHARED: &str = "/// Last checkpoint the player passed\nvar last_checkpoint: Entity? = null;\n\n";
 /// The tag of whoever plays, which these scripts ask for.
 const PLAYER: &str = "player";
 
@@ -206,21 +206,21 @@ impl Kind {
         };
         match which {
             0 => {
-                let who = Value::new("who", Type::File("prefab"), "", "What begins here with the scene. Empty if a script decides.");
-                let values = vec![one_of("team", "red, blue", "Whose place it is."), Value { role: "who", ..who }];
-                Self { each: Some(0), ..kind("PlayerStart", "Where somebody starts, and which way they look.", "person", 0, Shape::Figure, values) }
+                let who = Value::new("who", Type::File("prefab"), "", "What starts here with the scene. Empty: a script decides.");
+                let values = vec![one_of("team", "red, blue", "Team that owns this marker"), Value { role: "who", ..who }];
+                Self { each: Some(0), ..kind("PlayerStart", "Player spawn position and facing direction", "person", 0, Shape::Figure, values) }
             }
-            1 => kind("KillZone", "Whoever comes in here is out.", "danger", 2, Shape::Volume, vec![]),
+            1 => kind("KillZone", "Kills characters that enter", "danger", 2, Shape::Volume, vec![]),
             2 => {
-                let every = ranged("every", Type::Number, "8", ("1", "600"), "About how many seconds until it is heard again.");
-                let file = Value::new("file", Type::File("sound"), "", "What is heard here.");
+                let every = ranged("every", Type::Number, "8", ("1", "600"), "Average seconds between playbacks");
+                let file = Value::new("file", Type::File("sound"), "", "Audio clip to play");
                 let values = vec![Value { role: "file", ..file }, Value { role: "every", ..every }];
-                kind("SoundPlace", "Where a sound is heard now and then.", "sound", 6, Shape::Point, values)
+                kind("SoundPlace", "Plays a sound at random intervals", "sound", 6, Shape::Point, values)
             }
             _ => {
-                let order = ranged("order", Type::Whole, "1", ("1", "99"), "They are passed in this order.");
+                let order = ranged("order", Type::Whole, "1", ("1", "99"), "Order of the checkpoints");
                 let values = vec![Value { role: "order", ..order }];
-                kind("Checkpoint", "Where one goes on after losing.", "signpost", 3, Shape::Volume, values)
+                kind("Checkpoint", "Respawn position after death", "signpost", 3, Shape::Volume, values)
             }
         }
     }
@@ -607,7 +607,7 @@ impl Draft {
     fn name_is_wrong(&self) -> Option<String> {
         let name = &self.kind.name;
         let is_large = name.starts_with(|first: char| first.is_ascii_uppercase());
-        why_no_name(name).or_else(|| (!is_large).then(|| "The name of a kind begins with a capital letter.".into()))
+        why_no_name(name).or_else(|| (!is_large).then(|| "Type names start with a capital letter".into()))
     }
 
     /// Brings what follows from the values up to date: each enum gets its name, the one it has or that of its value.
@@ -633,20 +633,20 @@ impl Draft {
 
     /// The first thing that is wrong, as a sentence.
     fn wrong(&self) -> Option<String> {
-        let why = |name: &str, what: &str| why_no_name(name).map(|why| if name.is_empty() { format!("{what} needs a name.") } else { why });
+        let why = |name: &str, what: &str| why_no_name(name).map(|why| if name.is_empty() { format!("{what} requires a name") } else { why });
         if self.kind.name.is_empty() {
-            return Some("The kind needs a name.".into());
+            return Some("The type requires a name".into());
         }
         if let Some(why) = self.name_is_wrong() {
             return Some(why);
         }
         for (at, value) in self.kind.values.iter().enumerate() {
-            if let Some(why) = why(&value.name, "Every value") {
+            if let Some(why) = why(&value.name, "Each property") {
                 return Some(why);
             }
             let name = &value.name;
             if self.kind.values[..at].iter().any(|other| other.name == *name) {
-                return Some(format!("There are two values called {name}."));
+                return Some(format!("Duplicate property {name}"));
             }
             let usual = value.usual.trim();
             let number = |text: &str| match value.ty {
@@ -655,36 +655,36 @@ impl Draft {
             };
             if value.ty.is_number() {
                 if !usual.is_empty() && number(usual).is_none() {
-                    return Some(format!("{usual} is no {} for {name}.", if value.ty == Type::Whole { "whole number" } else { "number" }));
+                    return Some(format!("{usual} isn't a valid {} for {name}", if value.ty == Type::Whole { "integer" } else { "number" }));
                 }
                 match (value.low.trim(), value.high.trim()) {
                     ("", "") => {}
                     (low, high) => match (number(low), number(high)) {
                         (Some(low), Some(high)) if low < high => {
                             if !(low..=high).contains(&number(usual).unwrap_or(0.0)) {
-                                return Some(format!("{name} is usually outside of what it may be."));
+                                return Some(format!("The default of {name} is outside its range"));
                             }
                         }
-                        _ => return Some(format!("{name} goes from a smaller to a larger number.")),
+                        _ => return Some(format!("The minimum of {name} must be less than the maximum")),
                     },
                 }
             }
             if value.ty == Type::Color {
                 let digits = usual.trim_start_matches("0x");
                 if !usual.is_empty() && !(matches!(digits.len(), 6 | 8) && digits.chars().all(|digit| digit.is_ascii_hexdigit())) {
-                    return Some(format!("The color of {name} has six digits, as in 0x5AA9E6."));
+                    return Some(format!("The color of {name} requires six digits, for example 0x5AA9E6"));
                 }
             }
             if value.ty == Type::OneOf {
                 let words = value.words();
                 if words.is_empty() {
-                    return Some(format!("{name} needs words to choose from, with commas between them."));
+                    return Some(format!("{name} requires choices, separated by commas"));
                 }
                 if let Some(why) = words.iter().find_map(|word| why_no_name(word)) {
                     return Some(why);
                 }
                 if !usual.is_empty() && !words.iter().any(|word| word == usual) {
-                    return Some(format!("{usual} is none of the words of {name}."));
+                    return Some(format!("{usual} isn't one of the choices of {name}"));
                 }
             }
         }
@@ -709,7 +709,7 @@ impl Draft {
     fn script(&self, before: &str) -> Result<String, String> {
         match &self.old {
             Some((old, _, _)) => {
-                patched(before, old, &self.kind, &self.enums).ok_or_else(|| "The script can't be changed here. Open it as text.".into())
+                patched(before, old, &self.kind, &self.enums).ok_or_else(|| "Can't edit the script here. Open it as text.".into())
             }
             None => {
                 let gap = if before.trim().is_empty() { "" } else if before.ends_with('\n') { "\n" } else { "\n\n" };
@@ -750,7 +750,7 @@ impl EngineWorkspaceView {
     pub(crate) fn new_kind(&mut self) {
         (self.popup, self.edit, self.popover) = (None, None, None);
         if self.root.is_none() {
-            self.result(Err("Open the folder of a project first.".into()));
+            self.result(Err("Open a project folder first".into()));
             return;
         }
         let draft = Draft::new(Kind::empty(), None, self.all_enums());
@@ -770,7 +770,7 @@ impl EngineWorkspaceView {
                 self.ask_for_kind(KindCard::of(draft, shown));
             }
             None => {
-                self.push_console(format!("{name} can't be shown as a card, so its script is open"), false);
+                self.push_console(format!("{name} has no visual editor, its script was opened"), false);
                 self.files_to_open.push((file, None));
             }
         }
@@ -819,10 +819,10 @@ impl EngineWorkspaceView {
         let given = entities.filter(|mark| mark.kind == kind.name && mark.fields.iter().any(|(field, _)| field == name)).count();
         let says = match given {
             0 => return None,
-            1 => "One place gives".to_owned(),
-            _ => format!("{given} places give"),
+            1 => "1 marker sets".to_owned(),
+            _ => format!("{given} markers set"),
         };
-        Some(format!("{says} {} a value, so it can't go yet. Take it out there first.", value.name))
+        Some(format!("{says} {}. Remove the value there before you remove the property.", value.name))
     }
 
     /// Writes the script, and with other names every file that says them. What is wrong comes back as a sentence.
@@ -848,19 +848,19 @@ impl EngineWorkspaceView {
         let is_other = draft.old.as_ref().is_none_or(|(old, ..)| old.name != name);
         let is_there = self.inspector.scripts.contains_key(&name) || horizon_components(&name);
         if is_other && is_there {
-            return Err(format!("There is something called {name} already."));
+            return Err(format!("{name} already exists"));
         }
         let rule = draft.rule();
         if rule.is_some() && self.inspector.scripts.contains_key(&format!("{name}Rule")) {
-            return Err(format!("There is something called {name}Rule already. Take another name, or leave the script out."));
+            return Err(format!("{name}Rule already exists. Choose another name, or turn off the behaviour script."));
         }
         let path = draft.old.as_ref().map_or_else(|| root.join(FILE), |(_, path, _)| path.clone());
         let before = match std::fs::read_to_string(&path) {
             Err(why) if is_new && why.kind() == std::io::ErrorKind::NotFound => String::new(),
-            text => text.map_err(|why| format!("The script can't be read, {why}"))?,
+            text => text.map_err(|why| format!("Can't read the script: {why}"))?,
         };
         if draft.old.as_ref().is_some_and(|(.., text)| *text != before) {
-            return Err("The script has changed in the meantime. Open the kind again.".into());
+            return Err("The script was changed in the meantime. Open the type again.".into());
         }
         // An enum of another file belongs to others too.
         let own: Vec<_> = script_enums(&before).into_iter().map(|(name, _)| name).collect();
@@ -868,7 +868,7 @@ impl EngineWorkspaceView {
             value.ty == Type::OneOf && !own.contains(&value.of) && draft.enums.get(&value.of).is_some_and(|words| *words != value.words())
         });
         if let Some(value) = strange {
-            return Err(format!("The words of {} are in another script, as {}. Change them there.", value.name, value.of));
+            return Err(format!("The choices of {} are defined in another script, as {}. Edit them there.", value.name, value.of));
         }
         let after = draft.script(&before)?;
         let names = draft.renamed();
@@ -877,7 +877,7 @@ impl EngineWorkspaceView {
         }
         let parsed = hidl_syntax::parse(&after, Default::default());
         if let Some(error) = parsed.errors.first().filter(|_| hidl_syntax::parse(&before, Default::default()).errors.is_empty()) {
-            return Err(format!("That would break the script: {}", error.message));
+            return Err(format!("The change would break the script: {}", error.message));
         }
         self.is_free(&path)?;
         let script = FileChange { path, before, after };
@@ -894,7 +894,7 @@ impl EngineWorkspaceView {
             self.write_with_files(changes, |_| Ok(()))?;
         } else {
             if self.is_preview() {
-                return Err("Keep Changes or stop the preview first.".into());
+                return Err("Stop the preview or use Keep Changes first".into());
             }
             let shown = self.document.as_ref().map(|document| (document.path.clone(), document.source.clone()));
             let script = Some(script).filter(|script| script.before != script.after);
@@ -1040,22 +1040,22 @@ mod tests {
             Draft::new(kind, None, BTreeMap::new()).wrong()
         };
         assert_eq!(says(&|_| {}), None);
-        assert_eq!(says(&|kind| kind.name.clear()).unwrap(), "The kind needs a name.");
+        assert_eq!(says(&|kind| kind.name.clear()).unwrap(), "The type requires a name");
         assert!(says(&|kind| kind.name = "gate".into()).unwrap().contains("capital"));
         for (ty, usual, low, high, choices, wanted) in [
-            (Type::Number, "a", "", "", "", "a is no number"),
+            (Type::Number, "a", "", "", "", "Not a number: a"),
             (Type::Whole, "1.5", "", "", "", "no whole number"),
-            (Type::Number, "1", "3", "2", "", "from a smaller to a larger"),
+            (Type::Number, "1", "3", "2", "", "must be less than the maximum"),
             (Type::Number, "9", "0", "2", "", "outside"),
-            (Type::OneOf, "", "", "", "", "needs words"),
-            (Type::OneOf, "red", "", "", "blue, green", "none of the words"),
-            (Type::Color, "blue", "", "", "", "six digits"),
+            (Type::OneOf, "", "", "", "", "requires choices"),
+            (Type::OneOf, "red", "", "", "blue, green", "isn't one of the choices"),
+            (Type::Color, "blue", "", "", "", "must have 6 digits"),
         ] {
             let value = Value { low: low.into(), high: high.into(), choices: choices.into(), ..Value::new("a", ty, usual, "") };
             let found = says(&|kind| kind.values = vec![value.clone()]).unwrap_or_default();
             assert!(found.contains(wanted), "{found} for {wanted}");
         }
-        assert!(says(&|kind| kind.values = vec![Value::new("a", Type::Text, "", ""); 2]).unwrap().contains("two values"));
+        assert!(says(&|kind| kind.values = vec![Value::new("a", Type::Text, "", ""); 2]).unwrap().contains("Duplicate property"));
     }
 
     #[test]

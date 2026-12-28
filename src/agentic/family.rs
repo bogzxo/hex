@@ -41,8 +41,8 @@ impl Lack {
     #[must_use]
     pub const fn says(self) -> &'static str {
         match self {
-            Self::Place => "waits until another one is done",
-            Self::Memory => "waits for memory",
+            Self::Place => "waiting for another agent to finish",
+            Self::Memory => "waiting for memory",
         }
     }
 }

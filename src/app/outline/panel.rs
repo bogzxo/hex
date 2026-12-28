@@ -35,7 +35,7 @@ pub(super) enum Order {
 
 impl Order {
     const ALL: [Self; 3] = [Self::Position, Self::Name, Self::Kind];
-    const LABELS: [&str; 3] = ["In order", "By name", "By kind"];
+    const LABELS: [&str; 3] = ["By position", "By name", "By kind"];
 
     const fn label(self) -> &'static str {
         Self::LABELS[self as usize]
@@ -184,10 +184,10 @@ impl ViewModel for Outline {
     type Pick = ();
 
     fn build(&self, parts: &mut Parts) {
-        let order = Tool::new(ORDER, self.order.label()).with_tip("As in the file, by name or by kind").among(&Order::LABELS);
-        parts.field(NAME, Field { hint: "Search names", is_search: true, tools: vec![order], ..Field::new(&self.looked_for) });
+        let order = Tool::new(ORDER, self.order.label()).with_tip("Sort by position, name or kind").among(&Order::LABELS);
+        parts.field(NAME, Field { hint: "Filter symbols", is_search: true, tools: vec![order], ..Field::new(&self.looked_for) });
         let names = Rc::clone(&self.names) as Rc<dyn LineSource>;
-        let empty = if self.looked_for.is_empty() { "Nothing in this file has a name" } else { "No name has that in it" };
+        let empty = if self.looked_for.is_empty() { "No symbols in this file" } else { "No matching symbols" };
         parts.list(LIST, Rows::new(names).chosen(self.lit).empty(empty));
     }
 

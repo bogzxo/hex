@@ -61,8 +61,8 @@ impl HexApp {
     /// Says where the mistake is, with a button that goes there.
     pub(super) fn settings_files_say(&mut self, mistake: &FileMistake) {
         let rest = match mistake.line {
-            0 => "Hex doesn't write into it until that is repaired.",
-            _ => "Hex uses what it can read of it, and doesn't write into it until that is repaired.",
+            0 => "The file is read-only for Hex until the error is fixed.",
+            _ => "Valid entries are applied. The file is read-only for Hex until the error is fixed.",
         };
         self.settings_files_notice(mistake, format!("{mistake}. {rest}"));
     }
@@ -80,10 +80,10 @@ impl HexApp {
             None => Vec::new(),
         };
         if mistakes.is_empty() {
-            self.set_status(format!("Could not save settings: {message}"), true);
+            self.set_status(format!("Can't save the settings: {message}"), true);
         }
         for mistake in mistakes {
-            let text = format!("Your change counts now, but it is only saved once {} is repaired. {mistake}.", mistake.name());
+            let text = format!("Change applied but not saved. Fix the error in {} first. {mistake}.", mistake.name());
             self.settings_files_notice(&mistake, text);
         }
     }
@@ -281,8 +281,8 @@ let keys = {
         assert_eq!(key_of(&mut window, "file.save").as_deref(), Some("Ctrl+Alt+F11"));
         assert_eq!(key_of(&mut window, "file.save_all").as_deref(), Some("Ctrl+Alt+F12"));
         let said = app(&mut window).shell_said();
-        assert!(said.contains("settings.hor has an error in line 6: "), "{said}");
-        assert!(said.contains("dawn_keys.hor has an error in line 4: "), "{said}");
+        assert!(said.contains("settings.hor, line 6: "), "{said}");
+        assert!(said.contains("dawn_keys.hor, line 4: "), "{said}");
 
         // Changes in the Settings window count at once, and neither file is written.
         enter(&mut window, "wrap_code", Value::Bool(true));
@@ -299,11 +299,11 @@ let keys = {
         assert_eq!(fs::read_to_string(&settings).expect("the settings"), SETTINGS);
         assert_eq!(fs::read_to_string(&keys).expect("the keys"), KEYS);
         let said = app(&mut window).shell_said();
-        assert!(said.contains("it is only saved once settings.hor is repaired"), "{said}");
-        assert!(said.contains("it is only saved once dawn_keys.hor is repaired"), "{said}");
+        assert!(said.contains("not saved. Fix the error in settings.hor first"), "{said}");
+        assert!(said.contains("not saved. Fix the error in dawn_keys.hor first"), "{said}");
         // Each file has one card.
         let cards = app(&mut window).shell_cards();
-        assert_eq!(cards.iter().filter(|card| card.contains("has an error")).count(), 2, "{cards:?}");
+        assert_eq!(cards.iter().filter(|card| card.contains(", line ")).count(), 2, "{cards:?}");
 
         // Repaired in the editor, the files get what was changed meanwhile, and lose nothing that was in them.
         repair(&mut window, &settings, 6);
@@ -320,7 +320,7 @@ let keys = {
         assert_eq!(app(&mut window).settings.borrow().tab_size, 2);
         assert_eq!(key_of(&mut window, all).as_deref(), Some("Ctrl+Alt+F10"));
         let cards = app(&mut window).shell_cards();
-        assert!(!cards.iter().any(|card| card.contains("has an error")), "{cards:?}");
+        assert!(!cards.iter().any(|card| card.contains(", line ")), "{cards:?}");
         drop(window);
 
         let mut again = start(&folder);
@@ -423,7 +423,7 @@ let keys = {
         assert_eq!(fs::read_to_string(&keys).expect("the keys"), after);
         // The mistake in it is told as ever.
         let said = app(&mut window).shell_said();
-        assert!(said.contains("dawn_keys.hor has an error in line 7: "), "{said}");
+        assert!(said.contains("dawn_keys.hor, line 7: "), "{said}");
         drop(window);
 
         // From then on a label is only a name that no command has.
@@ -468,7 +468,7 @@ let keys = {
                 let mut window = start(&folder);
                 assert_eq!(app(&mut window).settings.borrow().tab_size, tab_size, "{text}");
                 let said = app(&mut window).shell_said();
-                assert!(said.contains(&format!("settings.hor has an error in line {line}: ")), "{said}");
+                assert!(said.contains(&format!("settings.hor, line {line}: ")), "{said}");
                 app(&mut window).session_shutdown();
                 assert_eq!(fs::read_to_string(&settings).expect("the settings"), text);
             }
@@ -486,7 +486,7 @@ let keys = {
         window.frame();
         assert!(!app(&mut window).settings.borrow().insert_spaces);
         let said = app(&mut window).shell_said();
-        assert!(said.contains(".hex/settings.hor has an error in line 4: "), "{said}");
+        assert!(said.contains(".hex/settings.hor, line 4: "), "{said}");
 
         // A change for the project waits, and what is repaired by hand stays.
         let storage = app(&mut window).session_state.storage.clone().expect("a disk");

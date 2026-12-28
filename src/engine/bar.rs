@@ -259,7 +259,7 @@ impl EngineWorkspaceView {
         let wide = parts::button_width(ctx.font, publish, Variant::Secondary);
         let area = Rect::new(right - wide, row.y, wide, row.height);
         parts::button(ctx.canvas, ctx.font, ctx.theme, area, publish, Variant::Secondary, self.over(area));
-        hits.push(Region::new(area, Hit::Toolbar("engine:publish_game"), "Make a game of it that others can play"));
+        hits.push(Region::new(area, Hit::Toolbar("engine:publish_game"), "Export a standalone build of the game"));
         right = area.x - space::NEAR;
 
         let middle = self.paint_game(ctx, Rect::new(left, row.y, (right - left).max(0.0), row.height), bounds.center().x, hits);
@@ -285,8 +285,8 @@ impl EngineWorkspaceView {
         let mut says = None;
         if !self.running {
             let play = Face { keys: &keys.play, ..Face::text("Play").with_icon(Icon::PLAY) }.joined(Joins::Right);
-            pieces.push(Piece { face: play, weight: Variant::Go, hit: toolbar("engine:run"), hint: with_keys("Play the scene that is open", &keys.play) });
-            pieces.push(piece(Face::text("").that_opens().joined(Joins::Left), Variant::Go, Hit::PlayMenu, "Other ways to play".into()));
+            pieces.push(Piece { face: play, weight: Variant::Go, hit: toolbar("engine:run"), hint: with_keys("Play the open scene", &keys.play) });
+            pieces.push(piece(Face::text("").that_opens().joined(Joins::Left), Variant::Go, Hit::PlayMenu, "More Play Options".into()));
         } else {
             let is_held = stopped.is_some() || self.paused;
             says = Some(match (stopped, is_held) {
@@ -297,10 +297,10 @@ impl EngineWorkspaceView {
             if is_held {
                 let (action, keys) = if stopped.is_some() { ("engine:continue", &keys.play) } else { ("engine:pause", &keys.pause) };
                 let face = Face { keys, ..Face::text("Continue").with_icon(Icon::CONTINUE) };
-                pieces.push(Piece { face, weight: Variant::Go, hit: toolbar(action), hint: with_keys("Let the game go on", keys) });
+                pieces.push(Piece { face, weight: Variant::Go, hit: toolbar(action), hint: with_keys("Resume the game", keys) });
                 if stopped.is_none() {
-                    pieces.push(piece(Face::icon(Icon::BACK), Variant::Secondary, toolbar("engine:back"), "One tick back (,)".into()));
-                    pieces.push(piece(Face::icon(Icon::STEP), Variant::Secondary, toolbar("engine:step"), "One tick on (.)".into()));
+                    pieces.push(piece(Face::icon(Icon::BACK), Variant::Secondary, toolbar("engine:back"), "Step Back One Tick (,)".into()));
+                    pieces.push(piece(Face::icon(Icon::STEP), Variant::Secondary, toolbar("engine:step"), "Step Forward One Tick (.)".into()));
                 }
             } else {
                 pieces.push(piece(Face::icon(Icon::PAUSE), Variant::Secondary, toolbar("engine:pause"), with_keys("Pause", &keys.pause)));
@@ -309,10 +309,10 @@ impl EngineWorkspaceView {
             // A 3D game doesn't take the editor's camera, so the button would do nothing there.
             if !self.is_3d() {
                 let weight = if self.eject { Variant::Chosen } else { Variant::Ghost };
-                let hint = if self.eject { "Back to the camera of the game" } else { "Leave the camera of the game and fly through the scene" };
-                pieces.push(piece(Face::text("Fly Around"), weight, toolbar("eject"), hint.into()));
+                let hint = if self.eject { "Return to the game camera" } else { "Detach from the game camera and fly through the scene" };
+                pieces.push(piece(Face::text("Free Camera"), weight, toolbar("eject"), hint.into()));
             }
-            pieces.push(piece(Face::icon(Icon::MORE), Variant::Ghost, Hit::PlayMenu, "Snapshots, and what stays of this run".into()));
+            pieces.push(piece(Face::icon(Icon::MORE), Variant::Ghost, Hit::PlayMenu, "Snapshots, keep changes of this run".into()));
         }
         let width = |piece: &Piece<'_>| parts::button_width(ctx.font, piece.face, piece.weight);
         let total = |pieces: &[Piece<'_>]| pieces.iter().map(|piece| width(piece) + piece.gap()).sum::<f32>() - pieces.last().map_or(0.0, Piece::gap);
@@ -331,7 +331,7 @@ impl EngineWorkspaceView {
             let area = Rect::new(x, room.y, words - space::GAP, room.height);
             parts::word_at_end(ctx.canvas, ctx.font, area, &said, text::NAME, ink);
             if stopped.is_some() {
-                hits.push(Region::new(area, toolbar("engine:show_stop"), "Show the line in the code"));
+                hits.push(Region::new(area, toolbar("engine:show_stop"), "Show line in the code"));
             }
             x += words;
         }
@@ -375,7 +375,7 @@ impl EngineWorkspaceView {
             parts::word(ctx.canvas, ctx.font, name, &file.name, text::NAME, ink);
             let mut hint = self.short_path(&file.path);
             if file.is_unsaved {
-                hint.push_str(", not saved");
+                hint.push_str(", unsaved");
             }
             hits.push(Region::new(area, Hit::FileTab(file.path.clone()), hint));
             if state == State::Over {
@@ -391,7 +391,7 @@ impl EngineWorkspaceView {
         if more.right() <= room.right() + space::GAP {
             let weight = if matches!(self.popup, Some(Popup::Scenes)) { Variant::Chosen } else { Variant::Ghost };
             parts::button(ctx.canvas, ctx.font, t, more, Face::icon(Icon::ADD), weight, self.over(more));
-            hits.push(Region::new(more, Hit::SceneMenu, "Open or make a scene or a prefab"));
+            hits.push(Region::new(more, Hit::SceneMenu, "Open or create a scene or prefab"));
         }
     }
 
@@ -405,7 +405,7 @@ impl EngineWorkspaceView {
             if wide <= room.width {
                 let area = Rect::new(room.right() - wide, room.y, wide, room.height);
                 parts::button(ctx.canvas, ctx.font, ctx.theme, area, face, Variant::Ghost, self.over(area));
-                hits.push(Region::new(area, Hit::Toolbar("save"), with_keys("Write it into its file", &self.told.save)));
+                hits.push(Region::new(area, Hit::Toolbar("save"), with_keys("Save to file", &self.told.save)));
             }
             return;
         }
@@ -432,11 +432,11 @@ impl EngineWorkspaceView {
         if self.running {
             menu.push(("Save Snapshot".into(), Hit::Toolbar("engine:save_state")));
             menu.push(("Load Snapshot...".into(), Hit::StatesMenu));
-            menu.push(("Keep the Changes of This Run".into(), Hit::Toolbar("keep")));
+            menu.push(("Keep Changes of This Run".into(), Hit::Toolbar("keep")));
         } else if let Some(first) = self.play_first_label() {
             menu.push((first, Hit::Toolbar("engine:run_game")));
         }
-        menu.push(("How Scripts Run...".into(), Hit::Toolbar("engine:script_runs")));
+        menu.push(("Script Execution Settings...".into(), Hit::Toolbar("engine:script_runs")));
         menu
     }
 
@@ -444,7 +444,7 @@ impl EngineWorkspaceView {
     pub(super) fn closing_menu(&self, path: &Path) -> Vec<(String, Hit)> {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         vec![
-            heading(&format!("{name} has changes that aren't saved")),
+            heading(&format!("{name} has unsaved changes")),
             ("Save and Close".into(), Hit::CloseNow(path.to_owned(), true)),
             ("Close without Saving".into(), Hit::CloseNow(path.to_owned(), false)),
         ]
@@ -453,7 +453,7 @@ impl EngineWorkspaceView {
     /// Shows a file that is open.
     pub(super) fn show_open_file(&mut self, path: PathBuf) {
         if self.editors.is_open(&path) {
-            self.open_editor(&path, |_| Err("It isn't open any more.".into()));
+            self.open_editor(&path, |_| Err("No longer open".into()));
         } else {
             self.load(path);
         }
@@ -472,7 +472,7 @@ impl EngineWorkspaceView {
     pub(super) fn close_now(&mut self, path: &Path, save: bool) {
         let is_shown = self.document.as_ref().is_some_and(|document| document.path == path);
         if self.running && is_shown {
-            self.push_console("Stop the game before closing the scene it runs.".into(), true);
+            self.push_console("Stop the game before closing its scene".into(), true);
             return;
         }
         if save && !self.save_open_file(path) {

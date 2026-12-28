@@ -28,7 +28,7 @@ pub fn debug_tools(tools: &Tools, is_heat_on: bool, is_narrow: bool, keys: &dyn 
         let go = tool("debug.continue", Icon::CONTINUE, "Continue", "F5").with_variant(Variant::Go);
         Tool { text: "Continue".to_owned(), keys: keys("debug.continue", "F5"), ..go }
     } else {
-        let why_not = if debug.state() == Some(DapState::Running) { "" } else { "The program is about to start" };
+        let why_not = if debug.state() == Some(DapState::Running) { "" } else { "The program is starting" };
         let pause = tool("debug.pause", Icon::PAUSE, "Pause", "").with_variant(Variant::Secondary).off_because(why_not);
         Tool { text: "Pause".to_owned(), ..pause }
     };
@@ -36,7 +36,7 @@ pub fn debug_tools(tools: &Tools, is_heat_on: bool, is_narrow: bool, keys: &dyn 
         first.text.clear();
         first.keys.clear();
     }
-    let runs = if is_stopped { "" } else { "The program runs. It has to stop at a line first" };
+    let runs = if is_stopped { "" } else { "The program is running. Pause it first" };
     let mut row = vec![
         first,
         tool("debug.step_over", Icon::STEP, "Step Over", "F10").off_because(runs),
@@ -45,15 +45,15 @@ pub fn debug_tools(tools: &Tools, is_heat_on: bool, is_narrow: bool, keys: &dyn 
     ];
     // Few debuggers can go back in time.
     if debug.is_hidl() || debug.can_step_back() {
-        let why_not = if is_stopped { debug.reverse_unavailable_reason().unwrap_or("There is nothing before this") } else { runs };
+        let why_not = if is_stopped { debug.reverse_unavailable_reason().unwrap_or("No earlier state recorded") } else { runs };
         let back = |tool: Tool, can: bool| tool.off_because(if can { "" } else { why_not });
         let step = tool("debug.step_back", Icon::BACK, "Step Back", "Alt+F10").apart();
-        let reverse = tool("debug.reverse_continue", Icon::REVERSE, "Run Back to the Last Stop", "Alt+F5");
+        let reverse = tool("debug.reverse_continue", Icon::REVERSE, "Reverse Continue", "Alt+F5");
         row.extend([back(step, debug.can_step_back()), back(reverse, debug.can_reverse_continue())]);
     }
     let shows_heat = debug.is_hidl() || is_heat_on;
     if shows_heat {
-        row.push(tool(HEAT, Icon::HEAT, "How Often Each Line Ran", "F7").chosen(is_heat_on).apart());
+        row.push(tool(HEAT, Icon::HEAT, "Line Execution Counts", "F7").chosen(is_heat_on).apart());
     }
     let again = tool("debug.restart", Icon::AGAIN, "Restart", "Ctrl+Shift+F5");
     row.extend([

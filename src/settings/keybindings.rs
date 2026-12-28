@@ -19,11 +19,11 @@ use thiserror::Error;
 /// Errors returned by explicit keybinding file operations.
 #[derive(Debug, Error)]
 pub enum KeybindingsError {
-    #[error("keys parse error: {0}")]
+    #[error("can't parse the key bindings: {0}")]
     Parse(String),
     #[error("{0}")]
     Mistake(FileMistake),
-    #[error("keys I/O error: {0}")]
+    #[error("can't access the key bindings: {0}")]
     Io(#[from] io::Error),
 }
 
@@ -795,7 +795,7 @@ fn read_some_keys(text: &str) -> (Vec<(String, String)>, Option<SettingsReadErro
     let (globals, wrong) = read_some_declarations("keys", text);
     let mut wrong = wrong.map(|wrong| SettingsReadError { message: wrong.message, line: wrong.line, column: wrong.column });
     let Some(Value::Object(entries)) = globals.into_iter().find(|(name, _)| name == "keys").map(|(_, value)| value) else {
-        let nothing = || SettingsReadError { message: "it needs `let keys = { ... };`".to_owned(), line: 0, column: 0 };
+        let nothing = || SettingsReadError { message: "missing declaration `let keys = { ... };`".to_owned(), line: 0, column: 0 };
         return (Vec::new(), Some(wrong.unwrap_or_else(nothing)));
     };
     let mut keys = Vec::with_capacity(entries.len());
@@ -806,7 +806,7 @@ fn read_some_keys(text: &str) -> (Vec<(String, String)>, Option<SettingsReadErro
             let quoted = format!("\"{command}\"");
             let has_it = |line: &str| line.contains(&quoted) || line.trim_start().starts_with(command.as_str());
             let line = text.lines().position(has_it).map_or(0, |line| line + 1);
-            let message = format!("the key of {command} has to stand in quotes");
+            let message = format!("the key of {command} must be a quoted string");
             wrong = Some(SettingsReadError { message, line, column: usize::from(line > 0) });
         }
     }
@@ -858,8 +858,8 @@ pub fn write_keys_hor(hand_keys: &[(String, String)]) -> Result<String, Keybindi
         keys = keys.add(command, key.as_str());
     }
     HidlDocument::new()
-        .comment("Keyboard shortcuts changed from the defaults, a command by its id and the key it is on, \"\" for none.")
-        .comment("The Keyboard Shortcuts page writes this, and it can be edited by hand. It shows the id of the selected command, and Ctrl+Shift+C there copies it.")
+        .comment("Custom keyboard shortcuts, command ID and key, \"\" for none.")
+        .comment("Written by the Keyboard Shortcuts page, can also be edited by hand. Ctrl+Shift+C on that page copies the ID of the selected command.")
         .declare("keys", keys, None)
         .write()
         .map_err(|e| KeybindingsError::Parse(e.to_string()))

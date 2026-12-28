@@ -79,10 +79,10 @@ fn agents_work_below_their_chat_up_to_a_limit_and_stop_at_each_depth() {
         let third = start_agent(window, top, "hold").expect("a third agent");
         window.comes_to_rest();
         assert_eq!([first, below, second, third].map(|id| chat(window, id).lacks), [None, None, None, Some(Lack::Place)]);
-        assert_eq!(note(window, third), "waits until another one is done");
+        assert_eq!(note(window, third), "waiting for another agent to finish");
         assert!(app(window).agentic_is_at_work(third), "whoever waits for its answer goes on waiting");
         app(window).agentic_tell_agent(top, third, "hold").expect("it hears that later");
-        says(&app(window).agentic_agent_says(third, true), &["hasn't begun, it waits until another one is done"]);
+        says(&app(window).agentic_agent_says(third, true), &["hasn't begun, it waiting for another agent to finish"]);
         assert!(start_agent(window, top, " ").is_err());
         let codex = Wanted { task: "one".to_owned(), program: Some(ProviderKind::Codex), ..Wanted::default() };
         says(&app(window).agentic_start_agent(second, codex, true).expect_err("it isn't there"), &["isn't installed", "claude_code"]);
@@ -144,7 +144,7 @@ fn an_agent_waits_until_there_is_memory_for_it() {
         app(window).agentic_state.waits.free = Some(2 * GB);
         let first = start_agent(window, top, "two").expect("an agent");
         window.comes_to_rest();
-        assert_eq!((state(window, first), note(window, first).as_str()), (ChatState::Working, "waits for memory"));
+        assert_eq!((state(window, first), note(window, first).as_str()), (ChatState::Working, "waiting for memory"));
         assert_eq!(answers(app(window)), 0, "nobody hears from one that hasn't begun");
         app(window).agentic_state.waits.free = Some(8 * GB);
         wait(window, "its answer", |app| answers(app) == 1 && !app.agentic_is_at_work(top));
@@ -157,7 +157,7 @@ fn an_agent_waits_until_there_is_memory_for_it() {
         let second = start_agent(window, top, "three").expect("another agent");
         wait(window, "the memory of the first", |app| !app.agentic_state.programs.contains_key(&first));
         assert!(app(window).agentic_state.programs.contains_key(&top));
-        assert_eq!(note(window, second), "waits for memory");
+        assert_eq!(note(window, second), "waiting for memory");
 
         // Nobody has any more to give.
         let now = app(window).now_ms();
@@ -203,7 +203,7 @@ fn a_chat_that_is_done_hears_what_its_agents_say_once_all_of_them_are_done() {
         let there = rows(window);
         assert_eq!(there.len(), 4);
         app(window).agentic_delete(&[top]);
-        assert!(app(window).shell_open_cards_test().contains(&vec!["Bring Them Back".to_owned()]), "{:?}", app(window).shell_open_cards_test());
+        assert!(app(window).shell_open_cards_test().contains(&vec!["Restore".to_owned()]), "{:?}", app(window).shell_open_cards_test());
         assert!(rows(window).is_empty());
         app(window).dispatch(AppAction::RunCommand("agentic.bring_back".to_owned()));
         assert_eq!(rows(window), there);
@@ -264,7 +264,7 @@ fn a_chat_starts_agents_with_the_tool_and_reads_what_they_say() {
         shows(window, "Started 2 agents");
 
         let going = agent.call(window, "agents", json!({ "tasks": [{ "task": "hold" }], "wait": false }));
-        says(&going, &["is at work", "do wait"]);
+        says(&going, &["still running", "do wait"]);
         let last = app(window).agentic_state.fleet.agents_of(agent.chat)[2];
         heard(window, last, "heard hold");
         says(&agent.call(window, "agents", json!({ "do": "stop", "agents": [last] })), &["was stopped"]);
@@ -357,13 +357,13 @@ fn two_chats_that_write_one_file_lose_nothing_of_each_other() {
 
         app(window).chat_in_front(two);
         let says = app(window).agentic_unsure_test();
-        assert!(says.len() == 1 && says[0].0 == "both.txt" && says[0].1.starts_with("A command wrote this while \u{201c}put first and go on\u{201d} was at work too"), "{says:?}");
+        assert!(says.len() == 1 && says[0].0 == "both.txt" && says[0].1.starts_with("Written by a command while \u{201c}put first and go on\u{201d} was running too"), "{says:?}");
         app(window).chat_rejects_all();
         // A card comes with the next frame.
         window.comes_to_rest();
         let whole = file.display().to_string();
         let card = app(window).shell_cards().into_iter().find(|card| card.contains(&whole)).unwrap_or_else(|| panic!("no card names {whole}"));
-        assert_eq!(app(window).shell_open_cards_test().last(), Some(&vec!["Leave It".to_owned(), "Take It Back".to_owned()]), "{card}");
+        assert_eq!(app(window).shell_open_cards_test().last(), Some(&vec!["Dismiss".to_owned(), "Revert".to_owned()]), "{card}");
         assert!(there().ends_with("last\n"), "nothing is taken back before the answer");
         app(window).dispatch(AppAction::RunCommand("agentic.leave_it".to_owned()));
         window.comes_to_rest();

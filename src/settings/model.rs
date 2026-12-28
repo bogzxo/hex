@@ -439,11 +439,11 @@ impl PredictionTuning {
 /// Errors from platform credential protection (never contain secret material).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CredentialError {
-    #[error("platform credential store is unavailable; unprotected API key was not written")]
+    #[error("no credential store available. The API key wasn't saved")]
     Unavailable,
-    #[error("protected credential record could not be read")]
+    #[error("can't read the encrypted API key")]
     Unreadable,
-    #[error("credential store rejected protection request: {0}")]
+    #[error("the credential store refused to encrypt the API key: {0}")]
     Rejected(&'static str),
 }
 

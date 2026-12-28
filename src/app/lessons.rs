@@ -32,11 +32,11 @@ impl LessonStep {
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
-            Self::OpenScript => "Open the script of the hero",
-            Self::ChangeJump => "Make jump_velocity bigger",
-            Self::Save => "Save it with Ctrl+S",
-            Self::Play => "Play, and jump with Space",
-            Self::Done => "The hero jumps higher",
+            Self::OpenScript => "Open the script of the player character",
+            Self::ChangeJump => "Increase jump_velocity",
+            Self::Save => "Save with Ctrl+S",
+            Self::Play => "Press Play, then jump with Space",
+            Self::Done => "The character jumps higher",
         }
     }
 
@@ -44,11 +44,11 @@ impl LessonStep {
     #[must_use]
     pub const fn hint(self) -> &'static str {
         match self {
-            Self::OpenScript => "It is scripts/HeroController.hor in the Explorer.",
-            Self::ChangeJump => "Change 420 to 560 or so, in the line that is marked.",
-            Self::Save => "A game that runs takes the change over by itself.",
-            Self::Play => "The button below starts the game.",
-            Self::Done => "You changed how a game behaves while it ran. The numbers at the top of a behaviour all work like that, and they stand in the Inspector too.",
+            Self::OpenScript => "scripts/HeroController.hor in the Explorer",
+            Self::ChangeJump => "Change 420 to 560 in the highlighted line",
+            Self::Save => "The running game reloads the script automatically",
+            Self::Play => "The button below starts the game",
+            Self::Done => "You changed the behavior of a game at run time. Parameters of a behaviour can be tuned like this, also in the Inspector.",
         }
     }
 }

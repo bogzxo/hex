@@ -27,18 +27,18 @@ pub fn of_editor(state: &MenuState, keys_of: KeysOf<'_, AppAction>) -> MenuEntri
         run("Paste", "edit.paste").keys("Ctrl+V"),
         line(),
         run("Toggle Breakpoint", "debug.toggle_breakpoint").only_if(file.has_symbols && file.has_path),
-        run("Run Tests Here", "test.run_here").only_if(file.has_symbols && file.has_path && !state.tests.is_running),
+        run("Run Test at Cursor", "test.run_here").only_if(file.has_symbols && file.has_path && !state.tests.is_running),
         line(),
         opens(
             "AI",
             vec![
                 ai("Edit...", "ai.edit"),
                 line(),
-                ai("Fix Problems Here", "ai.action_fix"),
+                ai("Fix Problems", "ai.action_fix"),
                 ai("Add Documentation Comments", "ai.action_document"),
                 ai("Simplify", "ai.action_simplify"),
                 ai("Add Error Handling", "ai.action_errors"),
-                ai("Make It Faster", "ai.action_faster"),
+                ai("Optimize", "ai.action_faster"),
             ],
         )
         .only_if(!state.ai_edits_off),
@@ -112,17 +112,17 @@ pub struct TabMenuFacts {
 #[must_use]
 pub fn of_tab(facts: TabMenuFacts, keys_of: KeysOf<'_, TabMenuAction>) -> MenuEntries<TabMenuAction> {
     use TabMenuAction as Do;
-    let on_disk = |row: Row<Do>| row.off_unless(facts.has_path, "not saved yet");
+    let on_disk = |row: Row<Do>| row.off_unless(facts.has_path, "unsaved");
     let rows = vec![
         does("Close", Do::Close),
-        does("Close Others", Do::CloseOthers).off_unless(facts.has_others, "no other tab"),
-        does("Close to the Right", Do::CloseRight).off_unless(facts.has_right, "it is the last one"),
-        does("Close Saved", Do::CloseSaved).off_unless(facts.has_saved, "none is saved"),
+        does("Close Others", Do::CloseOthers).off_unless(facts.has_others, "no other tabs"),
+        does("Close to the Right", Do::CloseRight).off_unless(facts.has_right, "last tab"),
+        does("Close Saved", Do::CloseSaved).off_unless(facts.has_saved, "no saved tabs"),
         does("Close All", Do::CloseAll),
         line(),
         does("Keep Open", Do::KeepOpen).only_if(facts.preview),
         does(if facts.pinned { "Unpin" } else { "Pin" }, Do::TogglePin),
-        does("Open to the Side", Do::OpenToSide).off_unless(facts.can_open_to_side, "it is there already"),
+        does("Open to the Side", Do::OpenToSide).off_unless(facts.can_open_to_side, "already open to the side"),
         line(),
         on_disk(does("Copy Path", Do::CopyPath)),
         on_disk(does("Copy Relative Path", Do::CopyRelativePath)),

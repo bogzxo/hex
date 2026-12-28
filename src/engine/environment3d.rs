@@ -36,7 +36,7 @@ pub(super) const FOLDS: usize = 20_000;
 pub(super) fn title(group: &str) -> &str {
     match group {
         "sky" => "Sky",
-        "gi" => "Global illumination",
+        "gi" => "Global Illumination",
         "fog" => "Fog",
         "wind" => "Wind",
         "weather" => "Weather",
@@ -73,18 +73,18 @@ const fn group(name: &'static str, title: &'static str, folded: bool) -> Section
 const TIME: &str = "time_of_day";
 const DAY: [&str; 2] = [TIME, "day_length"];
 
-const GRADING: &str = "Color grading";
+const GRADING: &str = "Color Grading";
 
 const SECTIONS: &[Section] = &[
-    Section { title: "Day and night", kind: ENVIRONMENT, of: Of::Named(&DAY), folded: true },
+    Section { title: "Day and Night", kind: ENVIRONMENT, of: Of::Named(&DAY), folded: true },
     Section {
-        title: "Clouds and wind",
+        title: "Clouds and Wind",
         kind: ENVIRONMENT,
         of: Of::Named(&["weather.clouds", "wind.strength", "wind.direction", "wind.gusts"]),
         folded: false,
     },
     Section {
-        title: "Rain and snow",
+        title: "Rain and Snow",
         kind: ENVIRONMENT,
         of: Of::Named(&[
             "weather.rain",
@@ -99,12 +99,12 @@ const SECTIONS: &[Section] = &[
     group("fog", "Fog", true),
     Section { title: "Sun", kind: SUN, of: Of::Named(&["rotation", "color", "illuminance"]), folded: true },
     group("sky", "Sky", true),
-    group("gi", "Global illumination", true),
+    group("gi", "Global Illumination", true),
     group("exposure", "Exposure", true),
     group("bloom", "Bloom", true),
     group("grading", GRADING, true),
     Section {
-        title: "Camera lens",
+        title: "Camera Lens",
         kind: CAMERA,
         of: Of::Named(&[
             "focal_length",
@@ -170,7 +170,7 @@ pub(super) const WEATHERS: &[(&str, &[(&str, &str)])] = &[
 ];
 
 /// The heading of the volumes in the menu for new entities.
-pub(super) const VOLUME_MENU: &str = "Environment volume";
+pub(super) const VOLUME_MENU: &str = "Environment Volume";
 
 /// A place with fog and colors of its own to begin with.
 pub(super) struct ReadyVolume {
@@ -197,10 +197,10 @@ macro_rules! volume {
 }
 
 pub(super) const VOLUMES: [ReadyVolume; 4] = [
-    volume!("Dark cellar", "dark_cellar", [10.0, 4.0, 10.0], 1.5),
-    volume!("Misty hollow", "misty_hollow", [24.0, 4.0, 24.0], 6.0),
-    volume!("Warm hall", "warm_hall", [14.0, 6.0, 10.0], 2.0),
-    volume!("Ice cave", "ice_cave", [16.0, 8.0, 16.0], 3.0),
+    volume!("Dark Cellar", "dark_cellar", [10.0, 4.0, 10.0], 1.5),
+    volume!("Misty Hollow", "misty_hollow", [24.0, 4.0, 24.0], 6.0),
+    volume!("Warm Hall", "warm_hall", [14.0, 6.0, 10.0], 2.0),
+    volume!("Ice Cave", "ice_cave", [16.0, 8.0, 16.0], 3.0),
 ];
 
 /// What a look sets, in the order of the numbers in [`LOOKS`].
@@ -325,7 +325,7 @@ impl Control {
                 canvas.stroke_rect(new, corner::BUTTON, line::THIN, t.line());
                 parts::sign(canvas, new, Icon::ADD, icon::USUAL, if state == State::Over { t.ink() } else { t.quiet() });
                 parts::word_in_middle(canvas, font, below(new), "Save", text::SMALL, t.quiet());
-                press(new, Press::SavePreset, "Makes a preset of the environment that the scene has now. Scripts can go over to it");
+                press(new, Press::SavePreset, "Saves the current environment as a preset. Scripts can blend to it.");
                 for (at, chip) in chips.iter().enumerate() {
                     let sky = card(at);
                     let whole = Rect { height: PRESET.1 + height::BADGE, ..sky };
@@ -356,16 +356,16 @@ impl Control {
             }
             Self::Time(hours) => {
                 parts::rule(canvas, t, clip.x, area.y, clip.width);
-                let end = parts::word(canvas, font, head, "Time of day", text::NAME, t.ink());
+                let end = parts::word(canvas, font, head, "Time of Day", text::NAME, t.ink());
                 let time = Rect::new(head.right() - CLOCK, head.center().y - height::CHIP * 0.5, CLOCK, height::CHIP);
                 if let Some(hours) = hours {
                     parts::field(canvas, t, time, true, State::Rest);
                     parts::word_in_middle(canvas, font, time, &clock(f64::from(hours)), text::NAME, t.ink());
                     let none = Rect::new(time.x - height::BUTTON, head.y, height::BUTTON, height::BUTTON);
                     parts::sign(canvas, none, Icon::CLOSE, icon::USUAL, if over(none) == State::Over { t.ink() } else { t.quiet() });
-                    press(none, Press::NoTime, "Takes the time of day out. The scene's DirectionalLight3D is its sun again");
+                    press(none, Press::NoTime, "Remove the time of day. The DirectionalLight3D of the scene is the sun again.");
                 } else {
-                    parts::word_at_end(canvas, font, Rect::new(end, head.y, head.right() - end, head.height), "Not set", text::SIDE, t.quiet());
+                    parts::word_at_end(canvas, font, Rect::new(end, head.y, head.right() - end, head.height), "Not Set", text::SIDE, t.quiet());
                 }
                 let bar = Rect::new(area.x, head.bottom() + space::NEAR, area.width, HOURS);
                 const PARTS: usize = 48;
@@ -387,7 +387,7 @@ impl Control {
                     let x = bar.x + (bar.width - font.measure(&name, text::SMALL).x) * hour as f32 / 24.0;
                     canvas.text(font, &name, Vec2::new(x, bar.bottom() + space::NEAR), text::SMALL, t.quiet());
                 }
-                press(bar, Press::Time, "Puts sun, moon and stars where they are at that hour");
+                press(bar, Press::Time, "Positions sun, moon and stars for this time");
             }
             Self::Weather(share, is_one_of_it) => {
                 parts::rule(canvas, t, clip.x, area.y, clip.width);
@@ -404,7 +404,7 @@ impl Control {
                 let track = Rect::new(area.x, head.bottom() + space::TIGHT, area.width, height::BUTTON - line::MARK);
                 let names = STATIONS.map(|(name, _)| name);
                 parts::segments(canvas, font, t, track, &names, is_one_of_it.then_some(along.round() as usize), pointer);
-                let hint = "From a clear day to a storm: wind, clouds, rain and thunder together. Pull for what is in between. Below 0 \u{b0}C it snows";
+                let hint = "Weather intensity from clear to storm: wind, clouds, rain and thunder. Below 0 \u{b0}C it snows.";
                 press(track, Press::Weather, hint);
             }
             Self::Looks(now) => {
@@ -417,7 +417,7 @@ impl Control {
                 }
             }
             Self::Add => {
-                parts::word(canvas, font, head, "This scene has no environment", text::NAME, t.quiet());
+                parts::word(canvas, font, head, "No environment in this scene", text::NAME, t.quiet());
                 let button = Rect::new(area.x, area.y + height::HEAD, area.width, height::BUTTON);
                 parts::button(canvas, font, t, button, Face::text("Add Environment"), Variant::Primary, over(button));
                 press(button, Press::Add, "Adds an entity with an Environment3D");
@@ -601,8 +601,8 @@ impl EnvironmentTab {
             let title = preset.title();
             let hint = match (&preset.wrong, &preset.path) {
                 (Some(why), _) => why.clone(),
-                (None, Some(_)) => format!("{title}. {}\n\nOf this project. Click to give it to the scene.", preset.about),
-                (None, None) => format!("{title}. {}\n\nClick to give it to the scene.", preset.about),
+                (None, Some(_)) => format!("{title}. {}\n\nProject preset. Click to apply.", preset.about),
+                (None, None) => format!("{title}. {}\n\nClick to apply.", preset.about),
             };
             Chip { title, hint: hint.into(), sky: preset.wrong.is_none().then(|| preset.sky()) }
         };
@@ -738,7 +738,7 @@ impl EngineWorkspaceView {
         let row = Rect::new(bounds.x + space::EDGE, clip.bottom() + space::EDGE, bounds.width - space::EDGE * 2.0, height::BUTTON);
         let lines = self.environment.lines(doc);
         let (text, ink) = match &*lines {
-            [] => ("Change something to see its line for a script".to_owned(), t.quiet()),
+            [] => ("Change a value to see the script code for it".to_owned(), t.quiet()),
             [line] => (line.clone(), t.ink()),
             [line, more @ ..] => (format!("{line} (+{})", more.len()), t.ink()),
         };
@@ -748,7 +748,7 @@ impl EngineWorkspaceView {
         parts::word(ctx.canvas, ctx.font, inside, &text, text::SIDE, ink);
         if !lines.is_empty() {
             let is_missing = self.preset_to_bring().is_some();
-            let more = if is_missing { "Click to copy. The preset goes into the project with it." } else { "Click to copy." };
+            let more = if is_missing { "Click to copy. The preset is added to the project." } else { "Click to copy." };
             hits.push(Region::new(row, Hit::Environment(Press::Copy), format!("{}\n\n{more}", lines.join("\n"))));
         }
     }
@@ -766,7 +766,7 @@ impl EngineWorkspaceView {
 
     /// The button at the right of the titles, and the search below them while there is one.
     fn paint_find(&self, ctx: &mut Paint<'_>, head: Rect, hits: &mut Vec<Region>) {
-        const HINT: &str = "Search the values by their names";
+        const HINT: &str = "Search Properties";
         if !self.shows_environment() && self.selected().is_none() && !self.finds_values() {
             return;
         }
@@ -776,7 +776,7 @@ impl EngineWorkspaceView {
             let said = (&*self.inspector.filter, "Search properties", true);
             let (typed, close) = parts::search(ctx.canvas, ctx.font, t, field, said, self.pointer());
             hits.push(Region::new(typed, Hit::FindValues, HINT));
-            hits.extend(close.map(|close| Region::new(close, Hit::EndFindValues, "End the search")));
+            hits.extend(close.map(|close| Region::new(close, Hit::EndFindValues, "Clear search")));
             return;
         }
         let find = Rect::new(head.right() - height::BUTTON - space::NEAR, head.center().y - height::BUTTON * 0.5, height::BUTTON, height::BUTTON);
@@ -799,8 +799,8 @@ impl EngineWorkspaceView {
         parts::rule(ctx.canvas, t, head.x, head.bottom() - line::THIN, head.width);
         let in_front = self.shows_environment();
         for (name, is_environment, hint) in [
-            ("Inspector", false, "What is selected"),
-            ("Environment", true, "Weather, light, wind, fog, exposure and the look of the camera of the whole scene"),
+            ("Inspector", false, "Properties of the selection"),
+            ("Environment", true, "Environment of the scene: weather, lighting, wind, fog, exposure, post-processing"),
         ] {
             let tab = Rect::new(x, head.y, parts::tab_width(name), head.height);
             let state = State::over(self.pointer().is_some_and(|point| tab.contains(point)));
@@ -875,7 +875,7 @@ impl EngineWorkspaceView {
             return Err(why);
         }
         let Some(doc) = &mut self.document else { return Ok(()) };
-        let place = find(doc, ENVIRONMENT).ok_or("This scene has no environment")?;
+        let place = find(doc, ENVIRONMENT).ok_or("No environment in this scene")?;
         let is_new = |(name, value): &(String, String)| raw(doc, place, name).is_none_or(|now| now != *value);
         let fields: Vec<_> = preset.fields.into_iter().filter(is_new).collect();
         if !fields.is_empty() {
@@ -900,8 +900,8 @@ impl EngineWorkspaceView {
         if let Some(why) = why_no_name(&name) {
             return Err(why);
         }
-        let doc = self.document.as_ref().ok_or("There is no scene.")?;
-        let place = find(doc, ENVIRONMENT).ok_or("This scene has no environment.")?;
+        let doc = self.document.as_ref().ok_or("No open scene")?;
+        let place = find(doc, ENVIRONMENT).ok_or("No environment in this scene")?;
         let written = doc.entities[place.0].components[place.1].fields.iter().map(|field| field.name.clone());
         let mut keys: Vec<_> = presets3d::always().collect();
         for key in written.filter(|key| presets3d::can_have(key)) {
@@ -932,13 +932,13 @@ impl EngineWorkspaceView {
 
     /// Its preset comes into the project in the same step. One that the project has already stays as it is.
     fn make_volume(&mut self, ready: &ReadyVolume, at: Vec3) -> Result<usize, String> {
-        let root = self.root.as_ref().ok_or("The fog and the colors of a volume are a file of a project, and none is open.")?;
+        let root = self.root.as_ref().ok_or("Volume presets are saved in a project. Open a project first.")?;
         let there = self.names.index.presets.iter().find(|preset| preset.name == ready.preset).and_then(|preset| preset.path.clone());
         let path = there.unwrap_or_else(|| root.join(presets3d::FOLDER).join(format!("{}{}", ready.preset, presets3d::ENDING)));
         let file = quoted(&self.reference(&path));
         let is_new = !path.exists();
         let changes = is_new.then(|| FileChange { path, before: String::new(), after: ready.text.replace("\r\n", "\n") });
-        let document = self.document.as_ref().ok_or("There is no scene.")?;
+        let document = self.document.as_ref().ok_or("No open scene")?;
         // In a prefab it is below the root.
         let under = document.place_for(None);
         let name = document.free_name(under, ready.name);
@@ -950,12 +950,12 @@ impl EngineWorkspaceView {
             self.refresh_files();
         }
         let entities = self.document.iter().flat_map(|document| document.entities.iter());
-        entities.into_iter().position(|node| node.parent == under && node.name == name).ok_or_else(|| "The volume isn't there.".to_owned())
+        entities.into_iter().position(|node| node.parent == under && node.name == name).ok_or_else(|| "Volume not found".to_owned())
     }
 
     /// Writes the file of a preset, as a step that can be undone.
     fn write_preset(&mut self, name: &str, after: String) -> Result<(), String> {
-        let root = self.root.clone().ok_or("A preset is a file of a project, and none is open.")?;
+        let root = self.root.clone().ok_or("Presets are saved in a project. Open a project first.")?;
         let there = self.names.index.presets.iter().find(|preset| preset.name == name).and_then(|preset| preset.path.clone());
         let path = there.unwrap_or_else(|| root.join(presets3d::FOLDER).join(format!("{name}{}", presets3d::ENDING)));
         let before = std::fs::read_to_string(&path).unwrap_or_default();
@@ -987,7 +987,7 @@ impl EngineWorkspaceView {
     /// Gives fields of the environment numbers. One that has its number already isn't written.
     fn write_environment(&mut self, values: Vec<(&str, f32)>, record: bool) -> Result<(), String> {
         let Some(doc) = &mut self.document else { return Ok(()) };
-        let place = find(doc, ENVIRONMENT).ok_or("This scene has no environment")?;
+        let place = find(doc, ENVIRONMENT).ok_or("No environment in this scene")?;
         let is_new = |(key, value): &(&str, f32)| numbers(doc, place, [*key])[0] != *value;
         let fields: Vec<_> = values.into_iter().filter(is_new).map(|(key, value)| (key.to_owned(), value.to_string())).collect();
         if fields.is_empty() {
@@ -1374,7 +1374,7 @@ mod tests {
             shown.view_mut().names.read_now(&root, &files);
             shown.frame();
         };
-        assert!(shown.view_mut().create_blocks("Environment volume: Dark cellar"));
+        assert!(shown.view_mut().create_blocks("Environment Volume: Dark Cellar"));
         let path = root.join("environments/dark_cellar.environment.hor");
         assert!(path.exists());
         let source = shown.source().to_owned();
@@ -1385,7 +1385,7 @@ mod tests {
         let own = std::fs::read_to_string(&path).unwrap().replace("density: 0.02", "density: 0.05");
         std::fs::write(&path, &own).unwrap();
         read(&mut shown);
-        assert!(shown.view_mut().create_blocks("Environment volume: Dark cellar"));
+        assert!(shown.view_mut().create_blocks("Environment Volume: Dark Cellar"));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), own);
         assert_eq!(shown.source().matches("EnvironmentVolume3D").count(), 2);
 

@@ -570,7 +570,7 @@ impl super::HexApp {
     /// and it is saved with the rest. Returns whether the theme was applied.
     pub(super) fn preferences_select_theme(&mut self, key: &str) -> bool {
         let Some(canonical) = resolve_exact(key) else {
-            self.set_status(format!("Cannot switch theme: unknown theme '{key}'"), true);
+            self.set_status(format!("Can't change the theme: unknown theme '{key}'"), true);
             return false;
         };
         self.preferences_pick_theme(canonical);
@@ -1000,7 +1000,7 @@ impl super::HexApp {
         let mut theme = match HexTheme::resolve(&family, mode, system_dark) {
             Ok(theme) => theme,
             Err(err) => {
-                self.set_status(format!("Theme '{family}' unavailable: {err}"), true);
+                self.set_status(format!("Can't load the theme '{family}': {err}"), true);
                 return;
             }
         };
@@ -1098,7 +1098,7 @@ impl super::HexApp {
                 SettingsPanelEvent::SettingsChanged => settings_changed = true,
                 SettingsPanelEvent::KeybindingsChanged => keys_changed = true,
                 SettingsPanelEvent::KeyNotKept => {
-                    self.set_status("The API key counts until Hex ends. This system has no safe place to keep it", true);
+                    self.set_status("The API key is kept until Hex is closed. Hex has no secure storage for it yet.", true);
                 }
                 SettingsPanelEvent::SaveFailed { message } => self.settings_files_save_failed(&message),
                 SettingsPanelEvent::CanTakeBack { message } => self.preferences_say_with_undo(message, "settings.take_back"),
@@ -1296,7 +1296,7 @@ impl super::HexApp {
             .find(|preset| preset.name.eq_ignore_ascii_case(name.trim()))
         else {
             self.set_status(
-                format!("There is no appearance preset named '{name}'."),
+                format!("No appearance preset named '{name}'"),
                 true,
             );
             return false;
@@ -1312,7 +1312,7 @@ impl super::HexApp {
         };
         self.preferences_state.preset_undo = Some(undo);
         self.preferences_after_appearance_change();
-        self.preferences_say_with_undo(format!("Hex looks like the preset {} now", preset.name), "appearance.undo_preset");
+        self.preferences_say_with_undo(format!("Preset applied: {}", preset.name), "appearance.undo_preset");
         true
     }
 
@@ -1320,7 +1320,7 @@ impl super::HexApp {
     /// applied changed. Returns whether there was one.
     pub(super) fn preferences_undo_preset(&mut self) -> bool {
         let Some(undo) = self.preferences_state.preset_undo.take() else {
-            self.set_status("There is no preset change to undo.", false);
+            self.set_status("No preset change to undo", false);
             return false;
         };
         {
@@ -1330,7 +1330,7 @@ impl super::HexApp {
         }
         self.preferences_after_appearance_change();
         self.set_status(
-            format!("Undid the appearance preset {}.", undo.applied),
+            format!("Preset reverted: {}", undo.applied),
             false,
         );
         true
@@ -1347,16 +1347,16 @@ impl super::HexApp {
             Ok(kept) => {
                 self.session_state.controller.mark_dirty();
                 self.preferences_refresh_panel();
-                self.set_status(format!("Saved the appearance preset {kept}."), false);
+                self.set_status(format!("Preset saved: {kept}"), false);
                 true
             }
             Err(appearance::PresetError::Empty) => {
-                self.set_status("Give the preset a name.", true);
+                self.set_status("Enter a name for the preset", true);
                 false
             }
             Err(appearance::PresetError::BuiltIn) => {
                 self.set_status(
-                    format!("{name} is a preset Hex comes with; pick another name."),
+                    format!("{name} is a built-in preset. Choose another name."),
                     true,
                 );
                 false
@@ -1370,9 +1370,9 @@ impl super::HexApp {
         if removed {
             self.session_state.controller.mark_dirty();
             self.preferences_refresh_panel();
-            self.set_status(format!("Deleted the appearance preset {name}."), false);
+            self.set_status(format!("Preset deleted: {name}"), false);
         } else {
-            self.set_status(format!("There is no saved preset named '{name}'."), true);
+            self.set_status(format!("No saved preset named '{name}'"), true);
         }
         removed
     }

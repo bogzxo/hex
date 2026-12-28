@@ -32,7 +32,7 @@ pub(super) fn rows(state: &MenuState) -> Vec<Row> {
         line(),
         run("Split Right", "editor.split").named("Split Editor").off_unless(state.file.is_open, NO_FILE),
         run("Split Down", "editor.split_down").named("Split Editor Down").off_unless(state.file.is_open, NO_FILE),
-        opens("In the Editor", in_the_editor(state)),
+        opens("Editor", in_the_editor(state)),
         line(),
         opens("Workspace", workspaces(state)).end(state.workspace.title()),
         opens("Theme", themes(state)).end(theme_title(&state.theme)),
@@ -69,7 +69,7 @@ fn workspaces(state: &MenuState) -> Vec<Row> {
         row(Workspace::Agentic, "shell.mode.agentic").only_if(there.agentic),
         row(Workspace::Terminal, "shell.mode.dusk").only_if(there.terminal),
         line(),
-        run("Engine in Its Own Window", "engine.pop_out").checked(there.engine_is_out).only_if(there.engine),
+        run("Engine in Separate Window", "engine.pop_out").checked(there.engine_is_out).only_if(there.engine),
     ]
 }
 

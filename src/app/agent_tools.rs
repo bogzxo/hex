@@ -122,8 +122,8 @@ fn no() -> Choice {
 
 /// How a question of an agent's program stands in the chat: what it asks, the command it is about, and what it says about that.
 fn asks_about(question: &Question) -> [String; 3] {
-    let (says, because) = question.says.split_once(". It says: ").unwrap_or((&question.says, ""));
-    let because = if because.is_empty() { String::new() } else { format!("It says: {because}") };
+    let (says, because) = question.says.split_once(". Reason: ").unwrap_or((&question.says, ""));
+    let because = if because.is_empty() { String::new() } else { format!("Reason: {because}") };
     match &question.about {
         About::Command(command) => ["May it run this command?".to_owned(), command.clone(), because],
         About::Begin => ["It has a plan. May it begin?".to_owned(), String::new(), "It asks before it changes or runs something.".to_owned()],
@@ -801,7 +801,7 @@ mod tests {
         let labels: Vec<String> = hex.agent_tools_asks(chat)[0].answers.iter().map(|(label, _)| label.clone()).collect();
         assert_eq!(labels, ["Allow", "Allow the Tests for This Agent", "No"]);
         window.frame();
-        assert_eq!(app(&mut window).shell_open_cards_test(), [["Allow", "Show the Chat", "No"]]);
+        assert_eq!(app(&mut window).shell_open_cards_test(), [["Allow", "Show Chat", "No"]]);
         app(&mut window).dispatch(AppAction::RunCommand("notifications.accept".to_owned()));
         window.frame();
         assert!(said.try_recv().is_err(), "one stroke is no answer");

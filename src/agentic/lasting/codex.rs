@@ -325,7 +325,7 @@ impl Codex {
                     }
                     self.begin_thread(out);
                 }
-                (None, why) => self.failed(why.unwrap_or("Codex began no conversation."), out),
+                (None, why) => self.failed(why.unwrap_or("Codex didn't start a conversation"), out),
             },
             Sent::Turn => match error {
                 Some(why) => self.failed(why, out),
@@ -372,7 +372,7 @@ impl Codex {
             (Some("mcpToolCall"), true) => out.events.push(DriverEvent::Tool(text(item, "/tool").unwrap_or("tool").to_owned())),
             (Some("webSearch"), true) => out.events.push(DriverEvent::Tool(format!("WebSearch {}", text(item, "/query").unwrap_or_default()).trim().to_owned())),
             (Some("contextCompaction"), true) => {
-                out.events.push(DriverEvent::Notice("The conversation is long, so its older part is summed up now.".to_owned()));
+                out.events.push(DriverEvent::Notice("Context limit approaching, compacting the conversation...".to_owned()));
             }
             _ => {}
         }
@@ -440,11 +440,11 @@ impl Codex {
     }
 
     fn asks(&mut self, id: Value, method: &str, params: &Value, out: &mut Out) {
-        let because = text(params, "/reason").map(|reason| format!(". It says: {reason}")).unwrap_or_default();
+        let because = text(params, "/reason").map(|reason| format!(". Reason: {reason}")).unwrap_or_default();
         let (says, about, asked) = match method {
             "item/commandExecution/requestApproval" => {
                 if let Some(host) = text(params, "/networkApprovalContext/host") {
-                    (format!("wants to reach {host}{because}"), About::Once, Asked::Decision)
+                    (format!("wants to connect to {host}{because}"), About::Once, Asked::Decision)
                 } else {
                     let command = command_of(params);
                     (format!("wants to run {}{because}", quoted(&command)), About::Command(command), Asked::Decision)
@@ -458,7 +458,7 @@ impl Codex {
             }
             "item/permissions/requestApproval" => {
                 let rights = params.get("permissions").cloned().unwrap_or_else(|| json!({}));
-                (format!("wants more rights for this turn, {rights}{because}"), About::Once, Asked::Rights(rights))
+                (format!("requests additional permissions for this turn: {rights}{because}"), About::Once, Asked::Rights(rights))
             }
             "item/tool/requestUserInput" => {
                 let questions = params.get("questions").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
@@ -478,7 +478,7 @@ impl Codex {
             // A server of the person's own wants to know something. Hex has no form for that, only a yes.
             "mcpServer/elicitation/request" if params.pointer("/requestedSchema/properties").and_then(Value::as_object).is_none_or(Map::is_empty) => {
                 let words = text(params, "/message").unwrap_or("something");
-                (format!("has a question of its server {}: {words}", text(params, "/serverName").unwrap_or_default()), About::Once, Asked::Server)
+                (format!("forwards a question from its MCP server {}: {words}", text(params, "/serverName").unwrap_or_default()), About::Once, Asked::Server)
             }
             "mcpServer/elicitation/request" => {
                 out.lines.push(json!({ "id": id, "result": { "action": "decline" } }));
@@ -569,7 +569,7 @@ impl Tongue for Codex {
     fn mode(&mut self, mode: PermissionMode, out: &mut Out) {
         if self.turn.is_some() && self.mode != mode {
             self.mode = mode;
-            out.events.push(DriverEvent::Notice("Codex works by the new mode from your next message on. Stop it if that is too late.".to_owned()));
+            out.events.push(DriverEvent::Notice("The new mode takes effect with your next message to Codex. Stop the agent to apply it now.".to_owned()));
         }
     }
 

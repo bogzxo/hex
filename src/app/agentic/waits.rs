@@ -141,7 +141,7 @@ impl HexApp {
         let provider = chat.provider;
         (chat.lacks, chat.state) = (None, ChatState::Idle);
         if provider != ProviderKind::Local && !is_trusted {
-            return Err("This folder isn't trusted any more, so only the local model may work in it.".to_owned());
+            return Err("This folder is no longer trusted, so only local models can be used here.".to_owned());
         }
         let said = std::mem::take(&mut chat.messages);
         for message in &said {

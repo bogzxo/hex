@@ -61,7 +61,7 @@ impl HexApp {
             }
             let ui = engine_ui!(self);
             if let Some(view) = ui.get_mut::<KindView>(open.view) {
-                view.refuse("Save this kind or cancel it before you open another one.".to_owned());
+                view.refuse("Save or cancel the current kind before you edit another one".to_owned());
             }
             ui.set_focus(Some(open.view));
             return;

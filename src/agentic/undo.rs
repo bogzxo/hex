@@ -522,7 +522,7 @@ pub fn undo_text(
 ) -> Result<Option<Held>, &'static str> {
     const CHANGED: &str = "the same lines were changed since";
     let before = match before {
-        Before::Unknown => return Err("what it replaced wasn't recorded"),
+        Before::Unknown => return Err("the previous content wasn't recorded"),
         Before::Absent => None,
         Before::Held(held) => Some(held),
     };
@@ -545,7 +545,7 @@ pub fn undo_text(
     let since_before = line_diff::diff(&old, &now);
     let is_as_before = |change: &GitHunk| !since_before.iter().any(|user| overlaps(user, change.old_start, change.old_start + change.old_count));
     let mut wanted: Vec<&GitHunk> = match hunk {
-        Some(at) => vec![agent.get(at).ok_or("that change is gone")?],
+        Some(at) => vec![agent.get(at).ok_or("the change no longer exists")?],
         None => agent.iter().collect(),
     };
     // from the bottom up, so the places above stay where they are

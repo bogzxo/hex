@@ -117,7 +117,7 @@ fn words_of(note: &ProjectNote) -> [String; 2] {
     } else {
         String::new()
     };
-    let open = if front.is_empty() { String::new() } else { format!("{front} is open") };
+    let open = if front.is_empty() { String::new() } else { format!("{front} open") };
     let git = match (note.changes, note.branch.as_str()) {
         (_, "") => String::new(),
         (0, branch) => format!("no changes on {branch}"),
@@ -132,8 +132,8 @@ fn card_of(path: &Path, seen: &Seen, has_engine: bool) -> Card {
     let mut does = Vec::new();
     let (says, says_large);
     if known.is_gone {
-        says = "isn't there any more".to_owned();
-        says_large = format!("{} isn't there any more", path.display());
+        says = "not found".to_owned();
+        says_large = format!("{} not found", path.display());
         does.push(AppAction::OpenFile(path.to_path_buf()));
     } else if let Some(note) = &known.note {
         [says, says_large] = words_of(note);
@@ -163,7 +163,7 @@ fn card_of(path: &Path, seen: &Seen, has_engine: bool) -> Card {
         name: name_of(path),
         says,
         says_large,
-        button: if known.is_folder { "Go On" } else { "Open" }.to_owned(),
+        button: if known.is_folder { "Continue" } else { "Open" }.to_owned(),
         art,
         tip: path.display().to_string(),
         does: Wish::Do(does),
@@ -189,18 +189,18 @@ fn first_cards(has_engine: bool) -> Vec<Card> {
     // The number that the lesson is about, as it stands in the game that it opens.
     if has_engine && let Some(lesson) = text_of(LESSON_SAMPLE, LESSON_SCRIPT) {
         cards.push(card(
-            "Make it jump higher",
-            ["one number in a small game", "Change one number in a small game and watch what becomes of it, in about a minute"],
+            "Tutorial",
+            ["change a running game", "Change one value of a running game, about 1 min"],
             "Start",
             code(LESSON_SCRIPT, &lesson, find_field(lesson.lines(), LESSON_FIELD).map(|field| field.line)),
             run("welcome.step.lesson"),
         ));
     }
-    let write = ["Python, C, C# or HIDL", "A file with a few lines that run, in Python, C, C# or HIDL"];
-    cards.push(card("Write code", write, "Begin", code("hello.py", FIRST_PROGRAM, None), run("welcome.write")));
-    let new = ["a game, an app or a library", "A game, an app, a program for the terminal or a library"];
-    cards.push(card("New project", new, "Begin", StartArt::Sign(Icon::ADD, Family::Other), run("project.new")));
-    let folder = ["with its languages, Git and tasks", "Hex finds its languages, Git and its tasks"];
+    let write = ["Python, C, C# or HIDL", "Creates a small runnable file in Python, C, C# or HIDL"];
+    cards.push(card("New program", write, "Create", code("hello.py", FIRST_PROGRAM, None), run("welcome.write")));
+    let new = ["game, app or library", "Game, desktop app, console app or library"];
+    cards.push(card("New project", new, "Create", StartArt::Sign(Icon::ADD, Family::Other), run("project.new")));
+    let folder = ["detects languages, Git and tasks", "Detects languages, Git repository and tasks"];
     cards.push(card("Open a folder", folder, "Open", StartArt::Sign(Icon::FOLDER, Family::Other), AppAction::OpenFolderDialog.into()));
     cards
 }
@@ -238,30 +238,30 @@ impl HexApp {
         let has_look = !settings.preset.is_empty() && settings.preset != crate::theme::USUAL_LOOK;
         let has_agents = self.module_enabled(ModuleId::Agentic);
         let steps = [
-            ("run", true, self.dawn_ran_program(), "Run a first program", "Three lines that are there already, and the button that runs them"),
+            ("run", true, self.dawn_ran_program(), "Run a program", "A small example file with the Run button"),
             (
                 "lesson",
                 self.module_enabled(ModuleId::Engine),
                 marked("lesson"),
-                "Change one number, watch the jump go higher",
-                "A small game that takes what you type while it runs",
+                "Tutorial: change a game at run time",
+                "A sample game with hot reload of scripts",
             ),
-            ("look", true, marked("look") || has_look, "Choose how Hex looks", "Theme, material and size"),
-            ("servers", true, marked("servers"), "Set up your languages", "Which of them are ready, and what the others need"),
-            ("agents", has_agents, marked("agents"), "Meet the agents", "Start a chat with one, or leave them off"),
+            ("look", true, marked("look") || has_look, "Customize the appearance", "Theme, material and size"),
+            ("servers", true, marked("servers"), "Set up languages", "Shows which toolchains are installed and what is missing"),
+            ("agents", has_agents, marked("agents"), "Configure AI agents", "Start a chat, or turn agents off"),
         ];
         let steps: Vec<_> = steps.into_iter().filter(|(_, is_there, ..)| *is_there).collect();
         let done = steps.iter().filter(|(_, _, is_done, ..)| *is_done).count();
         let (id, _, _, next, tip) = *steps.iter().find(|(_, _, is_done, ..)| !is_done)?;
         let command = if id == "run" { "welcome.run_first".to_owned() } else { format!("welcome.step.{id}") };
         Some(Steps {
-            title: "First steps".to_owned(),
+            title: "Getting Started".to_owned(),
             done,
             of: steps.len(),
             next: next.to_owned(),
             tip: tip.to_owned(),
             does: AppAction::RunCommand(command).into(),
-            hide: Some(("Hide First Steps".to_owned(), Wish::HideSteps)),
+            hide: Some(("Hide Getting Started".to_owned(), Wish::HideSteps)),
         })
     }
 
@@ -333,8 +333,8 @@ impl HexApp {
             let seen = |path| Some((path, self.start.seen.get(path)?));
             told.shown.iter().filter_map(seen).map(|(path, seen)| card_of(path, seen, has_engine)).collect()
         };
-        let all = Line::new(Icon::FOLDER, format!("{} in all", counted(told.projects, "project")), run("file.open_recent"));
-        let news = format!("New in {}", crate::SHORT_VERSION);
+        let all = Line::new(Icon::FOLDER, format!("{} total", counted(told.projects, "project")), run("file.open_recent"));
+        let news = format!("What's New in {}", crate::SHORT_VERSION);
         let modules = told.has_installer.then(|| Line::new(Icon::REFRESH, "Modules and Updates...", run("help.modules")));
         Page {
             brand: StartBrand {
@@ -377,7 +377,7 @@ impl HexApp {
                 Wish::HideSteps => {
                     self.settings.borrow_mut().welcome_checklist_hidden = true;
                     self.welcome_save();
-                    self.set_status("The first steps are hidden. The guide in the menu Help has them too.", false);
+                    self.set_status("First steps hidden. They are also in Help > Getting Started with Hex.", false);
                 }
                 Wish::Forget(path) => {
                     self.session_state.controller.forget_recent(&path);
@@ -396,7 +396,7 @@ impl HexApp {
             (Choice::new("", name), DawnPick::Run(format!("welcome.write.{extension}")))
         };
         let rows = vec![row("Python", "py"), row("C", "c"), row("C#", "cs"), row("HIDL", "hor")];
-        self.dawn_pick("Select a language to begin with", rows);
+        self.dawn_pick("Select a language", rows);
     }
 
     /// The screen that comes back shows what was closed a moment ago, and not what there was to show before.

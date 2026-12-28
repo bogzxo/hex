@@ -298,7 +298,7 @@ impl super::HexApp {
             return;
         }
         if !self.module_enabled(crate::modules::ModuleId::Dusk) {
-            self.set_status("Terminal module is disabled.", true);
+            self.set_status("The module Terminal is disabled", true);
             return;
         }
         self.ensure_bottom_mounted();
@@ -799,7 +799,7 @@ mod tests {
         assert!(!run(&mut window, 0));
         app(&mut window).dispatch(AppAction::RunCommand("terminal.ask_agent".to_owned()));
         let said = app(&mut window).status.message.clone();
-        assert!(said.contains("hasn't failed") || said.contains("nobody to ask"), "{said}");
+        assert!(said.contains("didn't fail") || said.contains("Agents are disabled"), "{said}");
         // Its rows have the keys that count while the keyboard is in the terminal.
         let (own, others) = (app(&mut window).terminal_menu_keys(), app(&mut window).shell_menu_keys());
         let keys = |id: &str| keys_with_own(&own, &AppAction::RunCommand(id.to_owned()), &others);

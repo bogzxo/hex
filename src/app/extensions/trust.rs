@@ -10,9 +10,7 @@ use crate::extensions::{ASK_FOR_TRUST, ExtensionError, ExtensionSettingKind, Loo
 
 const YES: &str = "Trust and Start";
 const NO: &str = "Don't Trust";
-const WHAT_IT_MAY: &str = "It can read and change files in the folders you have open and the text on screen, put text on the \
-                           clipboard, and show menus and questions. It can't start programs itself, but it can change \
-                           files that other programs run.";
+const WHAT_IT_MAY: &str = "It gets read and write access to the open folders and the active editor. It can write to the clipboard and show menus and dialogs. It can't start processes, but it can modify files that other programs execute.";
 const WIDTH: f32 = 520.0;
 /// A name is written by whoever made the extension, so it must not look like a sentence of Hex.
 const LONGEST_NAME: usize = 60;
@@ -36,19 +34,19 @@ impl HexApp {
         let name = on_one_line(&look.manifest.name);
         let folder = dunce::canonicalize(look.files.folder()).unwrap_or_else(|_| look.files.folder().to_path_buf());
         let (heading, before) = match look.was_trusted {
-            true => (format!("\"{name}\" has changed"), "You trusted it, but its files are others now, so Hex hasn't started it. "),
-            false => (format!("Trust \"{name}\"?"), "Only trust an extension if you know who made it. "),
+            true => (format!("Files of \"{name}\" have changed"), "You trusted this extension, but its files have changed since, so it wasn't started. "),
+            false => (format!("Trust \"{name}\"?"), "Only trust extensions from a source you know. "),
         };
         // It may have written these itself while they were a plain text, so somebody has to see where they lead.
         let paths = look.manifest.settings.iter().filter(|setting| setting.kind == ExtensionSettingKind::Path);
         let kept = paths.filter_map(|setting| {
             let value = self.extensions.setting_value(id, &setting.key).filter(|value| *value != setting.default)?;
             let path = value.as_str().filter(|path| !path.trim().is_empty())?;
-            Some(format!("\n\nIt also reaches {}, which is what its setting \"{}\" says.", shown(path), on_one_line(&setting.title)))
+            Some(format!("\n\nIt also gets access to {}, set in \"{}\".", shown(path), on_one_line(&setting.title)))
         });
         let kept: String = kept.collect();
         let message = format!(
-            "{before}It is in {}.\n\n{WHAT_IT_MAY}{kept}\n\nIf you trust it, it starts with Hex until one of its files changes.",
+            "{before}Location: {}.\n\n{WHAT_IT_MAY}{kept}\n\nIf you trust it, it starts with Hex until one of its files changes.",
             shown(&folder.to_string_lossy()),
         );
         // The first choice is marked, so that Enter and Space say no.
@@ -83,7 +81,7 @@ impl HexApp {
             let started = self.extensions.trust(question.look);
             self.drain_extension_effects();
             match started {
-                Ok(()) => self.set_status(format!("{name} is trusted and runs."), false),
+                Ok(()) => self.set_status(format!("{name} is trusted and running"), false),
                 Err(why) => self.set_status(why.to_string(), true),
             }
             self.preferences_sync_extension_keys();
@@ -100,7 +98,7 @@ impl HexApp {
         let name = self.extensions.get(id).map_or_else(|| id.to_owned(), |entry| on_one_line(entry.name()));
         self.shell_ask(
             NoticeSeverity::Warning,
-            format!("The extension \"{name}\" has changed since you trusted it, so it isn't running."),
+            format!("The extension \"{name}\" has changed since you trusted it and isn't running."),
             vec![NoticeAction::new("Show Details...", AppAction::RunCommand(format!("{ASK_FOR_TRUST}{id}")))],
             None,
         );

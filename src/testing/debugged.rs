@@ -45,17 +45,17 @@ pub fn ready(project: &TestProject, test: &TestCase, seed: Option<u64>, stop: &d
         TestKind::CTest => ctest(project, test, stop),
         TestKind::JavaScript => javascript::debugged(project, test).map(|options| Ready::Program { adapter: "js-debug", options }),
         TestKind::Go => go(project, test),
-        TestKind::Java => Err("Tests of Java can't be debugged in Hex yet. run_tests runs them.".to_owned()),
-        TestKind::D => Err("dub builds all tests of a package into one program, so a single one can't be debugged. Debug the program instead.".to_owned()),
+        TestKind::Java => Err("Hex can't debug Java tests yet. Run them instead.".to_owned()),
+        TestKind::D => Err("dub builds all tests of a package into one program, so a single test can't be debugged. Debug the program instead.".to_owned()),
     }
 }
 
 /// Runs a program to its end and gives what it wrote, first what stood on the standard output.
 fn said_by(folder: &Path, program: &str, args: &[&str], limit: Duration, stop: &dyn Fn() -> bool) -> Result<(bool, String, String), String> {
-    let path = locate_on_path(program).ok_or_else(|| format!("{program} isn't installed here, or isn't on the PATH."))?;
+    let path = locate_on_path(program).ok_or_else(|| format!("{program} is not installed or not on the PATH."))?;
     let mut command = horizon_tooling::process::hidden(path);
     command.args(args).current_dir(folder).env("NO_COLOR", "1").env("CARGO_TERM_COLOR", "never");
-    let said = programs::ask_until(command, limit, stop).ok_or_else(|| if stop() { "Stopped.".to_owned() } else { format!("{program} didn't answer in time.") })?;
+    let said = programs::ask_until(command, limit, stop).ok_or_else(|| if stop() { "Stopped".to_owned() } else { format!("{program} timed out.") })?;
     Ok((said.ok, said.out, said.err))
 }
 
@@ -74,7 +74,7 @@ fn options(program: impl Into<String>, args: Vec<String>, folder: &Path) -> Laun
 // ---------------------------------------------------------------------------------------------
 
 fn hidl(project: &TestProject, test: &TestCase, seed: Option<u64>, stop: &dyn Fn() -> bool) -> Result<Ready, String> {
-    let file = test.file.as_deref().ok_or("The file of the test isn't known.")?;
+    let file = test.file.as_deref().ok_or("The file of the test is unknown.")?;
     let name = dunce::simplified(file).to_string_lossy();
     if test.scene.is_none() {
         let mut options = options(name, Vec::new(), dunce::simplified(&project.root));
@@ -87,7 +87,7 @@ fn hidl(project: &TestProject, test: &TestCase, seed: Option<u64>, stop: &dyn Fn
     let (_, out, err) = said_by(&project.root, &hidl_program(), &args, TO_BUILD, stop)?;
     let scene = out.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find(|it| it["test"] == test.name.as_str());
     let scene = scene.and_then(|it| Some(it["scene"].as_str()?.to_owned()));
-    let scene = scene.ok_or_else(|| format!("The scene of {} isn't found.\n{}{}", test.name, end_of(&out), end_of(&err)))?;
+    let scene = scene.ok_or_else(|| format!("Scene of {} not found.\n{}{}", test.name, end_of(&out), end_of(&err)))?;
     Ok(Ready::Scene { root: project.root.clone(), scene, test: test.name.clone() })
 }
 
@@ -126,7 +126,7 @@ fn rust(project: &TestProject, test: &TestCase, stop: &dyn Fn() -> bool) -> Resu
     let (ok, out, err) = said_by(&project.root, "cargo", &args, TO_BUILD, stop)?;
     let (mut built, errors) = built_by_cargo(&out);
     if !ok {
-        return Err(format!("The test doesn't build.\n{}", end_of(if errors.is_empty() { &err } else { &errors })));
+        return Err(format!("The test build failed.\n{}", end_of(if errors.is_empty() { &err } else { &errors })));
     }
     // A file below `tests` is a program of its own. The others are parts of a library or a program, and only that knows which.
     let same = |one: &Path, other: &Path| crate::workspace::paths_same(one, other);
@@ -143,7 +143,7 @@ fn rust(project: &TestProject, test: &TestCase, stop: &dyn Fn() -> bool) -> Resu
             return Ok(Ready::Program { adapter: "lldb-dap", options });
         }
     }
-    Err(format!("No program that Cargo has built has a test {}.", test.full_name))
+    Err(format!("No program built by Cargo contains the test {}.", test.full_name))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -156,7 +156,7 @@ fn dotted(node: &str) -> String {
 }
 
 fn python(project: &TestProject, test: &TestCase) -> Result<Ready, String> {
-    let python = find_python().ok_or("Python isn't installed here.")?;
+    let python = find_python().ok_or("Python is not installed.")?;
     let has = |module: &str| {
         let look = format!("import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('{module}') else 3)");
         let mut command = horizon_tooling::process::hidden(&python);
@@ -164,7 +164,7 @@ fn python(project: &TestProject, test: &TestCase) -> Result<Ready, String> {
         programs::ask(command, TO_LIST).is_some_and(|said| said.ok)
     };
     if !has("debugpy") {
-        return Err(format!("{python} has no debugpy, which debugs Python. `{python} -m pip install debugpy` brings it."));
+        return Err(format!("debugpy is not installed for {python}. Run `{python} -m pip install debugpy`."));
     }
     let (module, args) = if has("pytest") {
         ("pytest", vec!["-p".to_owned(), "no:cacheprovider".to_owned(), "--color=no".to_owned(), test.full_name.clone()])
@@ -186,13 +186,13 @@ fn waiting_process(line: &str) -> Option<u32> {
 }
 
 fn dotnet(project: &TestProject, test: &TestCase, stop: &dyn Fn() -> bool) -> Result<Ready, String> {
-    let program = locate_on_path("dotnet").ok_or("The .NET SDK isn't installed here.")?;
+    let program = locate_on_path("dotnet").ok_or("The .NET SDK is not installed.")?;
     let mut command: Command = horizon_tooling::process::hidden(program);
     let name = std::slice::from_ref(&test.full_name);
     command.arg("test").arg(&project.manifest).args(["--nologo", "--filter", &super::runners::dotnet_filter(name)]);
     command.current_dir(&project.root).env("VSTEST_HOST_DEBUG", "1").env("DOTNET_CLI_UI_LANGUAGE", "en").env("DOTNET_NOLOGO", "1");
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut runner = programs::start(command).map_err(|why| format!("dotnet didn't start: {why}"))?;
+    let mut runner = programs::start(command).map_err(|why| format!("Can't start dotnet: {why}"))?;
     let (send, said) = mpsc::channel();
     lines_of(runner.child.stdout.take(), send.clone());
     lines_of(runner.child.stderr.take(), send);
@@ -210,10 +210,10 @@ fn dotnet(project: &TestProject, test: &TestCase, stop: &dyn Fn() -> bool) -> Re
                 all.push('\n');
             }
             Err(RecvTimeoutError::Disconnected) => {
-                return Err(format!("The test host didn't start, and only the test hosts of VSTest wait for a debugger.\n{}", end_of(&all)));
+                return Err(format!("The test host didn't start. Only VSTest test hosts can wait for a debugger.\n{}", end_of(&all)));
             }
-            Err(RecvTimeoutError::Timeout) if stop() => return Err("Stopped.".to_owned()),
-            Err(RecvTimeoutError::Timeout) if Instant::now() > end => return Err("The test host didn't start in time.".to_owned()),
+            Err(RecvTimeoutError::Timeout) if stop() => return Err("Stopped".to_owned()),
+            Err(RecvTimeoutError::Timeout) if Instant::now() > end => return Err("The test host timed out on start.".to_owned()),
             Err(RecvTimeoutError::Timeout) => {}
         }
     }
@@ -240,15 +240,15 @@ fn ctest(project: &TestProject, test: &TestCase, stop: &dyn Fn() -> bool) -> Res
     if is_new {
         let (ok, out, err) = said_by(root, "cmake", &["-S", ".", "-B", &into, "-DCMAKE_BUILD_TYPE=Debug"], TO_BUILD, stop)?;
         if !ok {
-            return Err(format!("CMake can't prepare the build.\n{}", end_of(&(out + &err))));
+            return Err(format!("CMake configure failed.\n{}", end_of(&(out + &err))));
         }
     }
     let (ok, out, err) = said_by(root, "cmake", &["--build", &into, "--config", "Debug"], TO_BUILD, stop)?;
     if !ok {
-        return Err(format!("The test doesn't build.\n{}", end_of(&(out + &err))));
+        return Err(format!("The test build failed.\n{}", end_of(&(out + &err))));
     }
     let (_, out, err) = said_by(root, "ctest", &["--test-dir", &into, "-C", "Debug", "--show-only=json-v1"], TO_LIST, stop)?;
-    let options = from_ctest(&out, &test.full_name, Path::new(&into)).ok_or_else(|| format!("CTest knows no test {}.\n{}", test.full_name, end_of(&err)))?;
+    let options = from_ctest(&out, &test.full_name, Path::new(&into)).ok_or_else(|| format!("CTest has no test {}.\n{}", test.full_name, end_of(&err)))?;
     Ok(Ready::Program { adapter: "lldb-dap", options })
 }
 

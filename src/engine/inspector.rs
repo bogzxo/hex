@@ -35,7 +35,7 @@ static NOTHING_SELECTED: LazyLock<EmptyState> = LazyLock::new(|| {
     EmptyState::new(
         "inspect",
         "Nothing selected",
-        "Select an entity in the view or the scene tree.",
+        "Select an entity in the viewport or the scene tree",
     )
 });
 
@@ -388,18 +388,18 @@ fn missing(doc: &Document, target: Option<&str>) -> Missing {
     let is_for = |name: &str| target.and_then(|target| target.strip_prefix("scenes.")) == Some(name);
     match scene {
         None => Missing {
-            text: "Given later",
-            more: "The behaviour has no value of its own for this. Write one here, or give it with `spawn` or in the scene.",
+            text: "Set at spawn",
+            more: "The behaviour has no default for this property. Enter a value, or set it with `spawn` or in the scene.",
             is_wrong: false,
         },
         Some(scene) if is_for(scene) => Missing {
             text: "From change_scene",
-            more: "The behaviour has no value of its own for this. `change_scene` gives it, or write one here.",
+            more: "The behaviour has no default for this property. `change_scene` provides it, or enter a value.",
             is_wrong: false,
         },
         Some(_) => Missing {
-            text: "Needs a value",
-            more: "The behaviour has no value of its own for this, so the game stops here. Write one.",
+            text: "Value required",
+            more: "The behaviour has no default for this property. The game stops here without a value.",
             is_wrong: true,
         },
     }
@@ -413,10 +413,10 @@ pub(super) fn is_open(property: &Property, raw: &str) -> bool {
 /// What holds in place of a number that is open. The help of the field says more.
 fn left_open(key: &str) -> Missing {
     let text = match last(key) {
-        "time_of_day" => "Sun of the scene",
-        "lod_error" | "triangle_budget" | "lod_distance" => "From quality",
+        "time_of_day" => "From the scene's sun",
+        "lod_error" | "triangle_budget" | "lod_distance" => "From quality preset",
         "focal_length" => "From field of view",
-        "aperture" => "All is sharp",
+        "aperture" => "No depth of field",
         _ => "Not set",
     };
     Missing { text, more: "", is_wrong: false }
@@ -597,7 +597,7 @@ impl Inspector {
                 " \u{b7} drag to adjust, double-click to enter"
             }
             Kind::Color => " \u{b7} click to pick, double-click to enter hex",
-            Kind::Curve => " \u{b7} click or F9 to shape, double-click to enter",
+            Kind::Curve => " \u{b7} click or F9 to edit, double-click to enter",
             _ => "",
         };
         let picture = (property.kind == Kind::Reference)
@@ -763,7 +763,7 @@ impl Inspector {
                         Some(0) => {}
                         Some(found) => {
                             (*picture, *missing, *mixed) = (None, None, found);
-                            let [has, differs] = [&**raw, "different values"].map(|now| format!("{}: {now}", property.key));
+                            let [has, differs] = [&**raw, "multiple values"].map(|now| format!("{}: {now}", property.key));
                             *hint = hint.replacen(&has, &differs, 1).into();
                         }
                     }
@@ -940,7 +940,7 @@ impl Inspector {
                     continue;
                 }
                 let fold = INHERITED + pi;
-                items.push(section(fold, &pcomp.kind, "of the prefab", None));
+                items.push(section(fold, &pcomp.kind, "from the prefab", None));
                 let start = items.len();
                 let prefix = pcomp.name.as_str();
                 let key_of = |name: &str| format!("{prefix}.{name}");
@@ -1004,7 +1004,7 @@ pub(super) fn leave_found(items: &mut Vec<Item>, filter: &str) {
         }
     }
     if found.is_empty() {
-        found.push(Item::Note { text: "Nothing here has that name", more: "The search goes through the names of the values and of their parts." });
+        found.push(Item::Note { text: "No matching properties", more: "The search covers property names and their components." });
     }
     *items = found;
 }
@@ -1313,13 +1313,13 @@ fn wrong_layers(node: &Entity, source: &str) -> Option<(&'static str, &'static s
     let mut parts: Vec<_> =
         layers.map(|layer| field_value(&layer.fields, source, &["paint"]).map_or("base", |part| part.trim_matches('"'))).collect();
     if !parts.contains(&"base") {
-        return Some(("No layer lies on the base", "Without one the ground is grey where nothing is painted."));
+        return Some(("The terrain has only a base layer", "Unpainted areas are gray without a second layer"));
     }
     let count = parts.len();
     parts.sort_unstable();
     parts.dedup();
     let twice = parts.len() < count;
-    twice.then_some(("Two layers have the same paint", "Only the first of them is drawn. Choose another paint for the other."))
+    twice.then_some(("Two layers use the same mask channel", "Only the first one is rendered. Select another channel for the second."))
 }
 
 #[cfg(test)]

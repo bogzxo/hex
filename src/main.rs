@@ -25,7 +25,7 @@ fn run_external_hidl(args: impl IntoIterator<Item = std::ffi::OsString>) -> i32 
     match horizon_tooling::process::hidden(bin).args(args).status() {
         Ok(status) => status.code().unwrap_or(1),
         Err(err) => {
-            eprintln!("hex-ide: failed to launch hidl module: {err}");
+            eprintln!("hex-ide: can't start the HIDL module: {err}");
             1
         }
     }
@@ -81,7 +81,7 @@ fn main() -> Result<(), horizon::RunError> {
         registry.apply_cli_overrides(&options.module_overrides);
         registry.apply_raw_args(&raw_args);
         registry.discover();
-        println!("The modules of Hex {}:", env!("CARGO_PKG_VERSION"));
+        println!("Modules of Hex {}:", env!("CARGO_PKG_VERSION"));
         println!("  {:<12} {:<10} INSTALLED", "ID", "ENABLED");
         let said = |is_so| if is_so { "yes" } else { "no" };
         for id in ModuleId::ALL {

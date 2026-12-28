@@ -351,7 +351,7 @@ fn turn(request: &TurnRequest, tell: &Teller, talk: &Talk) -> Result<(), String>
             Err(why) if talk.stop.is_stopped() => return Err(why),
             // A server that was started without what tools need still answers.
             Err(why) if !tools.is_empty() && why.contains("jinja") => {
-                tell.tell(DriverEvent::Notice("The server was started without --jinja, so the model works without the tools of Hex.".to_owned()));
+                tell.tell(DriverEvent::Notice("The server runs without --jinja. The model can't use the tools of Hex.".to_owned()));
                 tools.clear();
                 messages[0] = json!({ "role": "system", "content": first_words(request, &tools, room) });
                 continue;
@@ -369,7 +369,7 @@ fn turn(request: &TurnRequest, tell: &Teller, talk: &Talk) -> Result<(), String>
             tell.tell(DriverEvent::Used(Used { fits: model.fits, ..used }));
         }
         if heard.finish == "length" {
-            tell.tell(DriverEvent::Notice("The answer ends here because the model has no more room. A new chat, or a larger context in Local AI, gives it some.".to_owned()));
+            tell.tell(DriverEvent::Notice("Response truncated: context limit of the model reached. Start a new chat, or increase Context in Local AI.".to_owned()));
         }
         let mut calls = heard.calls;
         for (at, call) in calls.iter_mut().enumerate().filter(|(_, call)| call.id.is_empty()) {
@@ -378,7 +378,7 @@ fn turn(request: &TurnRequest, tell: &Teller, talk: &Talk) -> Result<(), String>
         messages.push(said_by_model(&heard.text, &heard.thought, &calls));
         let Some(access) = access.filter(|_| !calls.is_empty()) else {
             if heard.text.trim().is_empty() && heard.finish != "length" {
-                return Err("Llama.cpp stopped: the model answered nothing.".to_owned());
+                return Err("Llama.cpp stopped: empty response from the model.".to_owned());
             }
             let more = talk.heard_or_over();
             if more.is_empty() {
@@ -416,7 +416,7 @@ fn turn(request: &TurnRequest, tell: &Teller, talk: &Talk) -> Result<(), String>
         }
         messages.extend(talk.heard().into_iter().map(|text| json!({ "role": "user", "content": text })));
     }
-    tell.tell(DriverEvent::Notice(format!("The model has called tools {MOST_ROUNDS} times without an end, so Hex has stopped it. Say what it should do next.")));
+    tell.tell(DriverEvent::Notice(format!("Stopped after {MOST_ROUNDS} consecutive tool calls without a result. Send a message with new instructions.")));
     Ok(())
 }
 
@@ -502,7 +502,7 @@ impl Read for Patient<'_> {
 fn pieces(port: u16, body: &str, stop: &AtomicBool, each: &mut dyn FnMut(&Value) -> Result<(), String>) -> Result<(), String> {
     let said = |why: io::Error| why.to_string();
     let address = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).map_err(|why| format!("it can't be reached on port {port}, {why}"))?;
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).map_err(|why| format!("can't connect to port {port}: {why}"))?;
     stream.set_read_timeout(Some(Duration::from_millis(200))).map_err(said)?;
     let head = format!("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
     stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(body.as_bytes())).map_err(said)?;
@@ -510,7 +510,7 @@ fn pieces(port: u16, body: &str, stop: &AtomicBool, each: &mut dyn FnMut(&Value)
     let mut answer = BufReader::new(Patient { stream, stop });
     let mut line = String::new();
     answer.read_line(&mut line).map_err(said)?;
-    let status: u16 = line.split_whitespace().nth(1).and_then(|status| status.parse().ok()).ok_or("it closed the connection without an answer")?;
+    let status: u16 = line.split_whitespace().nth(1).and_then(|status| status.parse().ok()).ok_or("connection closed without a response")?;
     let mut in_chunks = false;
     loop {
         line.clear();
@@ -526,7 +526,7 @@ fn pieces(port: u16, body: &str, stop: &AtomicBool, each: &mut dyn FnMut(&Value)
         // What came until it broke off says enough.
         let _ = answer.take(64 * 1024).read_to_string(&mut whole);
         let error = serde_json::from_str::<Value>(&whole).ok().and_then(|whole| whole.get("error").map(error_words));
-        return Err(error.unwrap_or_else(|| format!("the server answered {status}, {}", short(&whole, 200))));
+        return Err(error.unwrap_or_else(|| format!("server error {status}: {}", short(&whole, 200))));
     }
     loop {
         line.clear();

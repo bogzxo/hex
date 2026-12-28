@@ -27,10 +27,10 @@ pub(super) fn rows(state: &MenuState) -> Vec<Row> {
     }
     rows.extend([
         does("Show Changes", AppAction::ShowSidebarView(SidebarView::SourceControl)).only_here(),
-        here(run("Commit...", "vcs.commit")).off_unless(git.changed > 0, "nothing changed").end(changes),
+        here(run("Commit...", "vcs.commit")).off_unless(git.changed > 0, "no changes").end(changes),
         line(),
-        remote(run("Pull", "vcs.pull")).end(commits(git.behind, "nothing new")),
-        remote(run("Push", "vcs.push")).end_in(commits(git.ahead, "nothing new"), to_push),
+        remote(run("Pull", "vcs.pull")).end(commits(git.behind, "up to date")),
+        remote(run("Push", "vcs.push")).end_in(commits(git.ahead, "up to date"), to_push),
         remote(run("Sync", "vcs.sync").named("Sync (Pull then Push)")),
         remote(run("Fetch", "vcs.fetch")),
         line(),
@@ -38,7 +38,7 @@ pub(super) fn rows(state: &MenuState) -> Vec<Row> {
         here(run("New Branch...", "vcs.new_branch")),
         here(opens("Branches", branches())),
         line(),
-        here(opens("This File", this_file(state)).off_unless(state.file.has_path, NO_FILE)),
+        here(opens("Current File", this_file(state)).off_unless(state.file.has_path, NO_FILE)),
         here(opens("Last Commit", last_commit())),
         here(opens("Stashes", stashes(git))).end(if git.stashes == 0 { String::new() } else { git.stashes.to_string() }),
         here(opens("Tags", tags())),
@@ -49,7 +49,7 @@ pub(super) fn rows(state: &MenuState) -> Vec<Row> {
 /// What Git is in the middle of. These rows are only there while it is.
 fn underway(git: &GitState) -> Vec<Row> {
     let left = git.conflicts;
-    let conflict = |row: Row| row.off_unless(left > 0, "none is left");
+    let conflict = |row: Row| row.off_unless(left > 0, "no conflicts");
     let what = match git.operation {
         GitOperation::Merging => "Merge",
         GitOperation::Rebasing => "Rebase",
@@ -58,7 +58,7 @@ fn underway(git: &GitState) -> Vec<Row> {
         GitOperation::None => "",
     };
     let of = git.other.as_deref().map_or_else(String::new, |other| format!(" of {}", other.replace('&', "&&")));
-    let stands = if left == 0 { "no conflicts left".to_owned() } else { format!("{} left", counted(left, "conflict")) };
+    let stands = if left == 0 { "no unresolved conflicts".to_owned() } else { format!("{} left", counted(left, "conflict")) };
     vec![
         head(format!("{what}{of}, {stands}")),
         conflict(run("Next Conflict", "vcs.merge.next")),
@@ -67,7 +67,7 @@ fn underway(git: &GitState) -> Vec<Row> {
         conflict(run("Accept Incoming Change", "vcs.merge.accept_incoming").keys("Alt+2")),
         conflict(run("Accept Both Changes", "vcs.merge.accept_both").keys("Alt+3")),
         run("Open Merge Editor", "vcs.show_merge"),
-        run(git.operation.continue_label(), "vcs.continue").named("Continue Merge or Rebase").off_unless(left == 0, "conflicts are left"),
+        run(git.operation.continue_label(), "vcs.continue").named("Continue Merge or Rebase").off_unless(left == 0, "unresolved conflicts"),
         run(git.operation.abort_label(), "vcs.abort").named("Abort Merge or Rebase").risky(),
         line(),
     ]
@@ -88,7 +88,7 @@ fn this_file(state: &MenuState) -> Vec<Row> {
     vec![
         run("History", "vcs.file_history").named("Show File History"),
         run("Blame", "vcs.toggle_blame").named("Toggle Inline Blame").checked(state.shows.blame),
-        run("Commit of This Line", "vcs.show_line_commit").named("Show Commit of Current Line"),
+        run("Commit of Current Line", "vcs.show_line_commit").named("Show Commit of Current Line"),
         line(),
         run("Stage Change at Cursor", "vcs.stage_change"),
         run("Revert Change at Cursor", "vcs.revert_change"),
@@ -107,8 +107,8 @@ fn last_commit() -> Vec<Row> {
 
 fn stashes(git: &GitState) -> Vec<Row> {
     vec![
-        run("Stash Changes", "vcs.stash_push").off_unless(git.changed > 0, "nothing changed"),
-        run("Pop Latest Stash", "vcs.stash_pop").off_unless(git.stashes > 0, "nothing is stashed"),
+        run("Stash Changes", "vcs.stash_push").off_unless(git.changed > 0, "no changes"),
+        run("Pop Latest Stash", "vcs.stash_pop").off_unless(git.stashes > 0, "no stashes"),
     ]
 }
 

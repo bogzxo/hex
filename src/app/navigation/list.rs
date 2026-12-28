@@ -71,7 +71,7 @@ const SOON: Duration = Duration::from_millis(4);
 /// that flashes up each time would only be in the way.
 const TAB_LIST_AFTER_MS: u64 = 140;
 
-const STILL_SEARCHING: &str = "Still searching, opens as soon as it is found";
+const STILL_SEARCHING: &str = "Still searching. Opens when found.";
 
 /// The commands that go through the open tabs in the order of use.
 pub(in crate::app) const RECENT_TAB: &str = "go.recent_tab";
@@ -101,8 +101,8 @@ impl NavPicker {
     /// The words of the empty line.
     const fn hint(self) -> &'static str {
         match self {
-            Self::OpenTabs => "Open tab",
-            _ => "A command, a file, or @ # : ?",
+            Self::OpenTabs => "Open tabs",
+            _ => "Commands, files, or @ # : ?",
         }
     }
 
@@ -338,7 +338,7 @@ fn add_part(list: &mut Vec<NavRow>, head: &str, rows: impl IntoIterator<Item = N
 
 fn time_said(took: Duration) -> String {
     match took.as_millis() {
-        0 => "under 1 ms".to_owned(),
+        0 => "< 1 ms".to_owned(),
         ms => format!("{ms} ms"),
     }
 }
@@ -633,7 +633,7 @@ impl HexApp {
             let rows = self.nav_tab_rows(typed.trim(), &self.nav_roots());
             self.mount_active_editor();
             let says = counted(rows.len(), "open tab");
-            self.nav_show(rows, None, says, "No open tab has that name");
+            self.nav_show(rows, None, says, "No matching tab");
             return;
         }
         let roots = self.nav_roots();
@@ -642,13 +642,13 @@ impl HexApp {
         match typed.chars().next() {
             Some(':') => {
                 let (rows, says) = self.nav_line_rows(rest(':'));
-                let empty = if says.is_empty() { "Open a file to go to a line in it" } else { "No line has that" };
+                let empty = if says.is_empty() { "Open a file to go to a line" } else { "No line with this number" };
                 self.nav_show(rows, None, says, empty);
             }
             Some('@') => {
                 let (rows, says) = self.nav_outline_rows(rest('@'), &roots);
                 let around = rest('@').is_empty().then(|| self.nav_row_around(&rows));
-                let empty = if says.is_empty() { "Open a file to go to a name in it" } else { "No name in this file fits" };
+                let empty = if says.is_empty() { "Open a file to search its symbols" } else { "No matching symbol in this file" };
                 self.nav_show(rows, None, says, empty);
                 if let Some(row) = around {
                     self.nav_light_quietly(row);
@@ -658,7 +658,7 @@ impl HexApp {
             Some('?') => self.nav_show(sign_rows(), None, String::new(), ""),
             Some('>') => self.nav_list_commands(rest('>')),
             // The card gives the answer by itself.
-            Some('=') => self.nav_show(Vec::new(), None, String::new(), "Type something to calculate"),
+            Some('=') => self.nav_show(Vec::new(), None, String::new(), "Enter an expression to calculate"),
             _ => self.nav_look_everywhere(typed.trim(), &roots),
         }
     }
@@ -716,7 +716,7 @@ impl HexApp {
             return;
         }
         let rows: Vec<_> = found.iter().map(|found| command_row(&sources.commands[found.at], found, typed)).collect();
-        self.nav_show(rows, Some(found.len()), String::new(), "No command fits");
+        self.nav_show(rows, Some(found.len()), String::new(), "No matching commands");
     }
 
     /// The names of the project, those of the open documents as they are now.
@@ -737,7 +737,7 @@ impl HexApp {
         self.nav_ensure_symbol_index(false);
         if typed.is_empty() {
             let says = self.nav_reading(roots).unwrap_or_default();
-            self.nav_show(Vec::new(), None, says, "Type a name, its initials or Container.Name");
+            self.nav_show(Vec::new(), None, says, "Enter a name, its initials or Container.Name");
             return;
         }
         let names = self.nav_names(roots);
@@ -820,7 +820,7 @@ impl HexApp {
         let rows: Vec<_> = recent.map(|path| known_file_row(roots, path, (None, None), "").0).collect();
         add_part(&mut list, LAST_USED, rows);
         if !list.is_empty() {
-            let more = [sign_row("Commands", ">", Icon::LIST), sign_row("What the Signs Do", "?", Icon::HINT)];
+            let more = [sign_row("Commands", ">", Icon::LIST), sign_row("Prefixes", "?", Icon::HINT)];
             add_part(&mut list, "More", more);
         }
         (list, self.nav_reading(roots).unwrap_or_default())
@@ -837,9 +837,9 @@ impl HexApp {
         if self.editor.active_tab().is_some() && !self.engine_state.windows.at_work && !self.mode_covers_workbench() {
             let named = |id: &&str| all.iter().find(|found| found.is_on && sources.commands[found.at].id == **id);
             let fits = FOR_THIS_FILE.iter().filter_map(named).filter(|found| last.iter().all(|last| last.at != found.at));
-            add_part(list, "For this file", fits.map(row));
+            add_part(list, "Current File", fits.map(row));
         }
-        let more = [sign_row("All Commands", ">", Icon::LIST), sign_row("What the Signs Do", "?", Icon::HINT)];
+        let more = [sign_row("All Commands", ">", Icon::LIST), sign_row("Prefixes", "?", Icon::HINT)];
         add_part(list, "More", more);
         counted(all.len(), "command")
     }
@@ -856,7 +856,7 @@ impl HexApp {
             let relative = tab.path().map(|path| relative_to(roots, path));
             let folder = relative.as_deref().map(folder_of).unwrap_or_default();
             let fits = query.is_empty() || is_ascii_fuzzy_match(&name, query) || is_ascii_fuzzy_match(folder, query);
-            let unsaved = if tab.is_dirty() { "not saved" } else { "" };
+            let unsaved = if tab.is_dirty() { "unsaved" } else { "" };
             let errors = match tab.diagnostic_counts().0 {
                 0 => String::new(),
                 many => counted(many, "error"),
@@ -975,7 +975,7 @@ impl HexApp {
         let rows = one_list(&picker.groups, &picker.whole, &text);
         let many = how_many(&picker.groups);
         let says = reading.unwrap_or_else(|| picker.says.clone());
-        let empty = if roots.is_empty() { "Nothing fits. Open a folder to look through its files as well" } else { "Nothing fits" };
+        let empty = if roots.is_empty() { "No matches. Open a folder to search its files too." } else { "No matches" };
         self.nav_show(rows, Some(many), says, empty);
     }
 
@@ -997,17 +997,17 @@ impl HexApp {
         let does = match &target {
             None => "take",
             Some(NavTarget::File { .. } | NavTarget::Tab(_)) => "open",
-            Some(NavTarget::Line { .. }) => "go there",
+            Some(NavTarget::Line { .. }) => "go to",
             Some(NavTarget::Command(_)) => "run",
             Some(NavTarget::Setting(_)) => "change",
             Some(NavTarget::Search(_) | NavTarget::LargeFiles) => "search",
             Some(NavTarget::Sign(_)) => "choose",
-            Some(NavTarget::More(_)) => "show them",
+            Some(NavTarget::More(_)) => "show all",
         };
         let mut keys = vec![("\u{2191}\u{2193}", "move"), ("Enter", does)];
         let can_be_beside = matches!(target, Some(NavTarget::File { .. } | NavTarget::Tab(_) | NavTarget::Line { .. }));
         if can_be_beside && !self.mode_covers_workbench() {
-            keys.push(("Ctrl+Enter", "open beside"));
+            keys.push(("Ctrl+Enter", "open to the side"));
         }
         let says = self.navigation_state.picker.as_ref().map(|picker| picker.says.clone()).unwrap_or_default();
         if let Some(card) = self.nav_card_mut() {
@@ -1083,7 +1083,7 @@ impl HexApp {
         match found {
             Found::Names(mut rows, took) => {
                 let says = self.nav_reading(&roots).unwrap_or_else(|| time_said(took));
-                let empty = if roots.is_empty() { "Open a folder to look for the names in its files" } else { "No name fits" };
+                let empty = if roots.is_empty() { "Open a folder to search its symbols" } else { "No matching symbols" };
                 let many = rows.len();
                 let names = &self.navigation_state.symbols;
                 let left_out = left_out_rows(&names.left_out, names.reads_large);
@@ -1187,7 +1187,7 @@ impl HexApp {
         let order = self.with_editor(|ed| ed.tabs_by_use());
         self.mount_active_editor();
         if order.len() < 2 {
-            self.set_status("No other file is open.", false);
+            self.set_status("No other files open", false);
             return;
         }
         let at = if forward { 1 } else { order.len() - 1 };

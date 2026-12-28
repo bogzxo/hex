@@ -167,7 +167,7 @@ impl Languages {
         others.sort_by_key(|(_, language, _)| language.name.to_lowercase());
         let mut lines = Vec::new();
         let mut stand_for = Vec::new();
-        for (name, group) in [("In this folder", &here), ("Others", &others)] {
+        for (name, group) in [("In This Folder", &here), ("Other", &others)] {
             if group.is_empty() {
                 continue;
             }
@@ -199,7 +199,7 @@ impl Languages {
         let is_of_folder = |part: &&Part| matches!(part.slot, Slot::Folder(_));
         page.blocks.extend(parts.iter().filter(|part| !is_of_folder(part)).map(|part| Block::Row(self.row(part))));
         if parts.iter().any(|part| is_of_folder(&part)) {
-            page.blocks.push(Block::section("For this folder"));
+            page.blocks.push(Block::section("This Folder"));
             page.blocks.extend(parts.iter().filter(is_of_folder).map(|part| Block::Row(self.row(part))));
         }
         page
@@ -214,22 +214,22 @@ impl Languages {
             return self.install_row(install, &value);
         }
         let mut row = match &part.state {
-            State::Looking => value("looking...", Some(Tone::Neutral), ""),
-            State::OfHex => value(&part.name, None, "a part of Hex"),
+            State::Looking => value("checking...", Some(Tone::Neutral), ""),
+            State::OfHex => value(&part.name, None, "Hex"),
             State::Here { place } => value(&part.name, None, place),
             State::NotYet => value(&part.name, Some(Tone::Neutral), ""),
-            State::ComesWith => value(&format!("comes with {}", part.name), Some(Tone::Neutral), ""),
+            State::ComesWith => value(&format!("included in {}", part.name), Some(Tone::Neutral), ""),
             State::Off => {
                 let row = value("off", Some(Tone::Neutral), "");
                 let Some(Changes::Server(server)) = &part.can_change else { return row };
                 return row.with_tool(Tool::new(format!("{TURN_ON}{server}"), "Turn On"));
             }
             State::WaitsForTrust => {
-                let row = value("waits, this folder isn't trusted", Some(Tone::Warning), "").with_below(vec![Block::words(&*part.good_for)]);
-                return row.with_tool(Tool::new(format!("{TRUST}{id}"), "Trust the Folder...").with_variant(Variant::Secondary));
+                let row = value("blocked, folder not trusted", Some(Tone::Warning), "").with_below(vec![Block::words(&*part.good_for)]);
+                return row.with_tool(Tool::new(format!("{TRUST}{id}"), "Trust Folder...").with_variant(Variant::Secondary));
             }
-            State::TooOld { at_least } => value(&format!("{} is too old, it takes {at_least} or later", part.name), Some(Tone::Warning), ""),
-            State::DoesNotRun => value(&format!("{} is there and doesn't run", part.name), Some(Tone::Warning), ""),
+            State::TooOld { at_least } => value(&format!("{} is too old. Version {at_least} or later is required.", part.name), Some(Tone::Warning), ""),
+            State::DoesNotRun => value(&format!("{} is installed but doesn't start", part.name), Some(Tone::Warning), ""),
             State::Missing if matches!(part.slot, Slot::Folder(_)) => value(&part.name, Some(Tone::Warning), ""),
             State::Missing => value("missing", Some(Tone::Warning), ""),
             State::CouldBeHere => value(&part.name, Some(Tone::Neutral), ""),
@@ -239,9 +239,9 @@ impl Languages {
         }
         if let Some(changes) = &part.can_change {
             let is_by_hand = self.shown.chosen_by_hand.contains(changes);
-            row = row.changed(is_by_hand).with_tool(Tool::new(format!("{CHANGE}{id}"), "Change..."));
+            row = row.changed(is_by_hand).with_tool(Tool::new(format!("{CHANGE}{id}"), "Edit..."));
             if is_by_hand {
-                row = row.with_tool(Tool::new(format!("{USUAL}{id}"), "Use the Usual One"));
+                row = row.with_tool(Tool::new(format!("{USUAL}{id}"), "Reset to Default"));
             }
         }
         row
@@ -262,7 +262,7 @@ impl Languages {
         }
         blocks.extend(install.map(|install| Block::Tools(vec![install])));
         if let Some(page) = &part.page {
-            blocks.push(Block::quiet("Hex can't install it on this computer. Its page says how."));
+            blocks.push(Block::quiet("Hex can't install this tool on this machine. See its website for instructions."));
             blocks.push(Block::Tools(vec![Tool::link(format!("{PAGE_OF}{page}"), &**page)]));
         }
         blocks
@@ -278,7 +278,7 @@ impl Languages {
         match &install.how {
             How::Waits => {
                 let first = self.shown.installs.iter().find(|install| install.how == How::AtWork).map(Install::at_work);
-                value("waits until the other installation is done", Some(Tone::Neutral), &first.unwrap_or_default()).with_tool(cancel())
+                value("waiting for another installation", Some(Tone::Neutral), &first.unwrap_or_default()).with_tool(cancel())
             }
             How::AtWork => {
                 let (says, share) = install.progress().map_or_else(|| (String::new(), None), |(says, share)| (says, Some(share)));
@@ -291,14 +291,14 @@ impl Languages {
             How::Failed(_) => {
                 let mut below = vec![Block::words(install.why())];
                 below.extend(output(LINES * 2));
-                let again = Tool::new(format!("{INSTALL}{id}"), "Try Again").with_variant(Variant::Secondary);
-                let close = Tool::new(format!("{STOP}{id}"), "Leave It");
+                let again = Tool::new(format!("{INSTALL}{id}"), "Retry").with_variant(Variant::Secondary);
+                let close = Tool::new(format!("{STOP}{id}"), "Dismiss");
                 let line = install.steps.get(install.at).and_then(Step::line);
                 match line {
                     Some(line) => below.push(Block::Command { text: line.to_owned(), tools: vec![copies(id, line), close, again] }),
                     None => below.push(Block::Tools(vec![again, close])),
                 }
-                value("could not be installed", Some(Tone::Danger), "").with_below(below)
+                value("installation failed", Some(Tone::Danger), "").with_below(below)
             }
         }
     }
@@ -353,12 +353,12 @@ impl ViewModel for Languages {
     type Pick = ();
 
     fn build(&self, parts: &mut Parts) {
-        parts.field(SEARCH, Field { hint: "Search the languages", is_search: true, ..Field::new(&self.query) });
+        parts.field(SEARCH, Field { hint: "Search languages", is_search: true, ..Field::new(&self.query) });
         let at = self.stand_for.iter().position(|one| one.is_some() && *one == self.chosen);
-        parts.list(LIST, Rows::new(Rc::clone(&self.lines) as _).chosen(at).empty("No language goes with that"));
+        parts.list(LIST, Rows::new(Rc::clone(&self.lines) as _).chosen(at).empty("No matching languages"));
         parts.beside(LEFT);
         parts.details(PAGE, self.page());
-        parts.foot(FOOT, "Nothing is installed without your click", Vec::new());
+        parts.foot(FOOT, "Nothing is installed until you click Install", Vec::new());
     }
 
     fn heard(&mut self, part: &'static str, said: Said, _ctx: &mut EventCtx) {

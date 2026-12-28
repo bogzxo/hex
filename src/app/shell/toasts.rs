@@ -466,7 +466,7 @@ impl HexApp {
         let width = TOAST_W.min((viewport.width - MARGIN * 2.0).max(200.0));
         let mut from_bottom = self.chrome_float_floor() + MARGIN;
         let keys = self.keybindings.borrow().shortcut_of("notifications.accept").map(keys_shown);
-        let hint = keys.map(|keys| format!("{keys} to answer")).unwrap_or_default();
+        let hint = keys.map(|keys| format!("{keys} to respond")).unwrap_or_default();
         let less_motion = self.ui.appearance().reduce_motion;
 
         let question = self.shell_question();
@@ -548,7 +548,7 @@ impl HexApp {
             Some((card, false)) => {
                 self.shell_route_toast_action(card, &Pressed::Choice(0).action());
             }
-            None => self.set_status("There is no notification with a button.", false),
+            None => self.set_status("No notification with an action", false),
         }
     }
 
@@ -573,7 +573,7 @@ impl HexApp {
     pub(super) fn shell_open_notification_history(&mut self) {
         let history = self.shell_state.toasts.history.clone();
         if history.is_empty() {
-            self.set_status("There is nothing in the notification history yet.", false);
+            self.set_status("No notifications", false);
             return;
         }
         let now = self.shell_now();
@@ -586,7 +586,7 @@ impl HexApp {
             row.icon = notice.severity.icon().to_owned();
             rows.push(row);
         }
-        self.dawn_pick_command("Notifications, the newest first", rows);
+        self.dawn_pick_command("Notifications, newest first", rows);
     }
 
     /// Says history entry `index` again as the status message, without making it a new notice.

@@ -156,11 +156,11 @@ impl HexApp {
         match outcome {
             Ok(SaveOutcome::Saved(path)) => self.after_quiet_save(&path),
             Ok(SaveOutcome::ExternalConflict(path)) => {
-                let text = format!("Auto-save skipped: {} changed on disk. Save manually to choose.", path.display());
+                let text = format!("Auto Save skipped: {} has changed on disk. Save manually to resolve.", path.display());
                 self.set_status(text, true);
             }
             Ok(_) => {}
-            Err(err) => self.set_status(format!("Auto-save failed: {err}"), true),
+            Err(err) => self.set_status(format!("Auto Save failed: {err}"), true),
         }
     }
 }

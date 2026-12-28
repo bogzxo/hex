@@ -89,7 +89,7 @@ impl crate::app::HexApp {
         };
         let text = self.tools.debug.kept_stops().write();
         if let Err(err) = storage.write(&file, &text) {
-            self.log_output(format!("[session] breakpoints not saved: {err}"));
+            self.log_output(format!("[session] can't save the breakpoints: {err}"));
         }
     }
 

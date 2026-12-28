@@ -246,9 +246,9 @@ fn a_row_that_is_off_says_why() {
         }
     }
     let nothing = MenuState::default();
-    assert_eq!(row(&menu(&nothing, "File"), "Save").why, "no file is open");
+    assert_eq!(row(&menu(&nothing, "File"), "Save").why, "no open file");
     assert_eq!(row(&menu(&nothing, "Edit"), "Find in Files...").why, "no folder is open");
-    assert_eq!(row(&menu(&nothing, "Git"), "Pull").why, "no repository");
+    assert_eq!(row(&menu(&nothing, "Git"), "Pull").why, "No repository found");
     assert_eq!(row(&menu(&busy(), "Edit"), "Undo").why, "");
 }
 
@@ -260,7 +260,7 @@ fn the_workspace_of_the_terminal_has_the_menus_of_the_others() {
     assert_eq!(titles_of(&terminal), titles_of(&code));
     assert_eq!(titles_of(&terminal), ["File", "Edit", "View", "Go", "Run", "Test", "Terminal", "Git", "Agents", "Help"]);
     for (title, label) in [("File", "Save"), ("File", "Close Tab"), ("Edit", "Format Document"), ("Go", "Go to Definition"), ("View", "Split Right"), ("View", "Panel")] {
-        assert_eq!(row(&menu(&terminal, title), label).why, "in Code only", "{title} > {label}");
+        assert_eq!(row(&menu(&terminal, title), label).why, "Code workspace only", "{title} > {label}");
     }
     // What a terminal can do works on it.
     let picks = |state: &MenuState, label: &str| {
@@ -275,37 +275,37 @@ fn the_workspace_of_the_terminal_has_the_menus_of_the_others() {
     }
     let empty = MenuState { terminal: TerminalState::default(), ..in_the_terminal() };
     let edit = menu(&empty, "Edit");
-    assert_eq!((row(&edit, "Copy").why.as_str(), row(&edit, "Paste").why.as_str()), ("no terminal is open", "no terminal is open"));
+    assert_eq!((row(&edit, "Copy").why.as_str(), row(&edit, "Paste").why.as_str()), ("no terminal open", "no terminal open"));
 }
 
 /// The button below a command that failed is only there with agents, so a menu has to say why it isn't.
 #[test]
 fn a_menu_says_why_no_agent_can_be_asked() {
-    let ask = |state: &MenuState| row(&menu(state, "Terminal"), "Ask Agent About the Error").why.clone();
+    let ask = |state: &MenuState| row(&menu(state, "Terminal"), "Ask Agent About Error").why.clone();
     assert_eq!(ask(&busy()), "");
     let mut passed = busy();
     passed.terminal.has_failed = false;
-    assert_eq!(ask(&passed), "nothing has failed");
+    assert_eq!(ask(&passed), "no failed command");
     let mut off = busy();
     off.agents.is_off = true;
-    assert_eq!(ask(&off), "agents are off");
+    assert_eq!(ask(&off), "agents are disabled");
     let mut without = busy();
     without.workspaces.agentic = false;
-    assert_eq!(ask(&without), "agents are off");
+    assert_eq!(ask(&without), "agents are disabled");
     let of_a_click = |has_agents| of_terminal(Some(busy().terminal), has_agents, &no_keys).into_parts().0;
-    assert_eq!(row(&of_a_click(false), "Ask Agent About the Error").why, "agents are off");
-    assert!(row(&of_a_click(true), "Ask Agent About the Error").enabled);
+    assert_eq!(row(&of_a_click(false), "Ask Agent About Error").why, "agents are disabled");
+    assert!(row(&of_a_click(true), "Ask Agent About Error").enabled);
 }
 
 #[test]
 fn the_menus_say_how_things_are() {
     let git = menu(&busy(), "Git");
-    assert_eq!((row(&git, "Push").end.as_str(), row(&git, "Pull").end.as_str()), ("2 commits", "nothing new"));
+    assert_eq!((row(&git, "Push").end.as_str(), row(&git, "Pull").end.as_str()), ("2 commits", "up to date"));
     assert_eq!((row(&git, "Commit...").end.as_str(), row(&git, "Switch Branch...").end.as_str()), ("1 staged", "main"));
     assert!(!git.items[0].is_head, "no merge is underway");
     let git = menu(&merging(2), "Git");
     assert_eq!((git.items[0].is_head, git.items[0].label.as_str()), (true, "Merge of gate, 2 conflicts left"));
-    assert_eq!(row(&git, GitOperation::Merging.continue_label()).why, "conflicts are left");
+    assert_eq!(row(&git, GitOperation::Merging.continue_label()).why, "unresolved conflicts");
     assert!(row(&git, GitOperation::Merging.abort_label()).is_destructive);
     assert!(row(&menu(&merging(0), "Git"), GitOperation::Merging.continue_label()).enabled);
 

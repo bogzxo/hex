@@ -108,7 +108,7 @@ impl HexApp {
         encoding: PositionEncodingKind,
     ) -> Result<Edited, IntelligenceRefusal> {
         if edit.invalid {
-            return Err(unusable("the server sent a malformed edit"));
+            return Err(unusable("malformed edit from the server"));
         }
         self.tools_edit_is_current(edit)?;
         let texts = edit.edits.keys().map(|path| WorkspaceStep::Text(path.clone()));
@@ -123,7 +123,7 @@ impl HexApp {
                 }
                 WorkspaceStep::Resource { index, ignore } => match edit.operations.get(*index) {
                     Some(operation) => self.tools_change_on_disk(operation, *ignore),
-                    None => Err(unusable("the server sent a malformed edit")),
+                    None => Err(unusable("malformed edit from the server")),
                 },
             };
             match done {
@@ -162,7 +162,7 @@ impl HexApp {
             let is_unsaved = self.with_editor(|editor| tab_of(editor, path).is_some_and(EditorTab::is_dirty));
             if is_unsaved && self.tools.lsp.document_server_key(path).is_none() {
                 let name = name_of(path);
-                return Err(unusable(format!("{name} has changes that the server doesn't know, save it first")));
+                return Err(unusable(format!("{name} has changes that aren't synchronized with the server. Save it first")));
             }
         }
         self.mount_active_editor();
@@ -184,7 +184,7 @@ impl HexApp {
             let opened = there.is_none();
             let tab = there
                 .or_else(|| editor.open_background(path))
-                .ok_or_else(|| unusable(format!("{} can't be opened as text", name_of(path))))?;
+                .ok_or_else(|| unusable(format!("{} isn't a text file", name_of(path))))?;
             let text = editor.tab_by_id_mut(tab).filter(|tab| !tab.is_diff() && !tab.is_placeholder());
             let version = text.and_then(|text| {
                 let fits = apply_lsp_edits(text.document_mut(), edits, encoding);
@@ -194,7 +194,7 @@ impl HexApp {
                 if opened && let Some((index, _)) = editor.tab_by_id(tab) {
                     editor.close_tab(index);
                 }
-                return Err(unusable(format!("it doesn't fit the text of {}", name_of(path))));
+                return Err(unusable(format!("an edit doesn't match the content of {}", name_of(path))));
             };
             Ok(Some(Step::Text { tab, version, opened }))
         })
@@ -212,10 +212,10 @@ impl HexApp {
             let is_plain = |path: &PathBuf| !path.components().any(|part| part == Component::ParentDir);
             path.filter(is_plain)
                 .filter(|path| folders.iter().any(|open| lies_in(path, open)))
-                .ok_or_else(|| unusable(format!("{uri} isn't in an open folder")))
+                .ok_or_else(|| unusable(format!("{uri} is outside of the open folders")))
         };
         let is_there = |path: &Path| path.symlink_metadata().is_ok();
-        let taken = |path: &Path| unusable(format!("there is already a {}", name_of(path)));
+        let taken = |path: &Path| unusable(format!("{} already exists", name_of(path)));
         match operation {
             ResourceOperation::Create { uri, .. } => {
                 let path = place(uri)?;
@@ -234,15 +234,15 @@ impl HexApp {
             ResourceOperation::Delete { uri, recursive } => {
                 let path = place(uri)?;
                 if !is_there(&path) {
-                    return if ignore { Ok(None) } else { Err(unusable(format!("there is no {}", name_of(&path)))) };
+                    return if ignore { Ok(None) } else { Err(unusable(format!("{} doesn't exist", name_of(&path)))) };
                 }
                 if path.is_dir() && !recursive && path.read_dir().is_ok_and(|mut inside| inside.next().is_some()) {
-                    return Err(unusable(format!("the folder {} isn't empty", name_of(&path))));
+                    return Err(unusable(format!("folder not empty: {}", name_of(&path))));
                 }
                 let is_unsaved = |tab: &&EditorTab| tab.is_dirty() && tab.path().is_some_and(|it| lies_in(it, &path));
                 let unsaved = self.with_editor(|editor| editor.tabs().iter().find(is_unsaved).map(|tab| tab.name().to_owned()));
                 if let Some(name) = unsaved {
-                    return Err(unusable(format!("it deletes {name}, which has changes that aren't saved")));
+                    return Err(unusable(format!("it would delete {name}, which has unsaved changes")));
                 }
                 self.tools_on_disk(|files| delete_into_own_trash(files, &path))
             }
@@ -351,9 +351,9 @@ impl HexApp {
         }
         let mut buttons = vec![NoticeAction::new("Undo", AppAction::UndoWorkspaceEdit)];
         if opened > 0 {
-            text += if opened == 1 { " 1 file was opened for it and isn't saved yet." } else { "" };
+            text += if opened == 1 { " 1 file was opened and has unsaved changes." } else { "" };
             if opened > 1 {
-                text += &format!(" {opened} files were opened for it and aren't saved yet.");
+                text += &format!(" {opened} files were opened and have unsaved changes.");
             }
             buttons.push(NoticeAction::new("Save All", AppAction::SaveAll));
         }
@@ -364,7 +364,7 @@ impl HexApp {
     /// Takes the last edit across files back as a whole, or says why it can't be.
     pub(in crate::app) fn tools_undo_workspace_edit(&mut self) {
         let Some(edited) = self.tools_state.intelligence.last_edit.take() else {
-            self.set_status("There is no change across files to undo.", false);
+            self.set_status("No multi-file change to undo", false);
             return;
         };
         let written = self.with_editor(|editor| {
@@ -388,7 +388,7 @@ impl HexApp {
         });
         self.mount_active_editor();
         if written || !(entries.is_empty() || is_last.flatten() == Some(true)) {
-            let why = "Some of these files were changed or closed since. Undo in each of them takes its part back.";
+            let why = "Some of the files have been changed or closed since. Undo the change in each file.";
             self.set_status(why, true);
             return;
         }

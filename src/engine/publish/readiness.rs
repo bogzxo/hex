@@ -144,7 +144,7 @@ impl Readiness {
 
     pub(crate) fn coverage(&self) -> String {
         format!(
-            "{} of {} functions can be native code \u{b7} {} of them run in every frame \u{b7} {} steps have to look up a type",
+            "{} of {} functions support native code \u{b7} {} run every frame \u{b7} {} operations need a dynamic type check",
             self.native, self.functions, self.hot, self.dynamic_ops
         )
     }
@@ -152,10 +152,10 @@ impl Readiness {
     pub(crate) fn summary(&self) -> String {
         if self.performance == 0 {
             return format!(
-                "Nothing slow was found \u{b7} {} errors, {} warnings",
+                "No performance issues \u{b7} {} errors, {} warnings",
                 self.errors, self.warnings
             );
         }
-        format!("{} places could be faster. The first of them:", self.performance)
+        format!("{} performance issues, first ones:", self.performance)
     }
 }

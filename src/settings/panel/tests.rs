@@ -100,11 +100,11 @@ fn word(said: &str) -> Value {
 #[test]
 fn a_change_counts_at_once_and_is_in_the_file() {
     let mut shown = Shown::new("change");
-    assert_eq!(shown.foot(), "settings.hor, saved");
+    assert_eq!(shown.foot(), "Saved to settings.hor");
     shown.enter("tab_size", Value::Number(3.0));
     assert_eq!(shown.panel().settings.borrow().tab_size, 3);
     assert!(shown.file("settings.hor").contains("tab_size: 3"), "{}", shown.file("settings.hor"));
-    assert_eq!(shown.foot(), "settings.hor, saved");
+    assert_eq!(shown.foot(), "Saved to settings.hor");
     assert_eq!(shown.panel().take_events(), [SettingsPanelEvent::SettingsChanged]);
     // Nothing was asked for since.
     shown.frame();
@@ -130,20 +130,20 @@ fn a_project_has_settings_of_its_own() {
     assert!(shown.panel().page().scopes().0.is_empty(), "without a project there is nothing to choose");
     shown.open_project();
     let names: Vec<_> = shown.panel().page().scopes().0.to_vec();
-    assert_eq!(names, ["For Me", "For yard"]);
+    assert_eq!(names, ["User", "Project: yard"]);
     shown.panel().set_scope(SettingsScope::Workspace);
     shown.enter("tab_size", Value::Number(8.0));
     assert!(shown.file("yard/.hex/settings.hor").contains("tab_size: 8"));
     assert!(!shown.file("settings.hor").contains("tab_size"));
-    assert_eq!(shown.foot(), ".hex/settings.hor, saved");
+    assert_eq!(shown.foot(), "Saved to .hex/settings.hor");
     assert!(shown.panel().page().setting("module_hidl").is_none(), "a project has no say in what is installed");
 
     // For oneself it can be another one, and the page says which counts.
     shown.panel().set_scope(SettingsScope::User);
     shown.enter("tab_size", Value::Number(2.0));
-    assert_eq!(shown.foot(), "Changed for you, but yard has its own, and that one counts in it");
+    assert_eq!(shown.foot(), "User setting changed, but yard overrides it");
     let note = shown.panel().page().note_of.as_ref().expect("notes")("tab_size");
-    assert_eq!(note.as_deref(), Some("yard has its own"));
+    assert_eq!(note.as_deref(), Some("Overridden in yard"));
 
     // Without the project its page has nothing to show.
     shown.panel().set_scope(SettingsScope::Workspace);
@@ -161,7 +161,7 @@ fn everything_that_went_back_to_its_default_can_come_back() {
     shown.panel().take_events();
     shown.panel().reset_all();
     assert_eq!(shown.panel().settings.borrow().tab_size, HexSettings::default().tab_size);
-    let said = SettingsPanelEvent::CanTakeBack { message: "2 settings are back to their defaults".to_owned() };
+    let said = SettingsPanelEvent::CanTakeBack { message: "2 settings reset to their defaults".to_owned() };
     assert_eq!(shown.panel().take_events(), [said]);
     shown.panel().take_back();
     let panel = shown.panel();
@@ -188,7 +188,7 @@ fn ai_that_was_turned_off_stays_off_when_all_settings_are_reset() {
     };
     assert_eq!(settings(&mut shown), (true, HexSettings::default().tab_size));
     assert_eq!(shown.value("no_ai"), Value::Bool(true));
-    let said = SettingsPanelEvent::CanTakeBack { message: "1 setting is back to its default. AI features stay off.".to_owned() };
+    let said = SettingsPanelEvent::CanTakeBack { message: "1 setting reset to its default. AI features stay off.".to_owned() };
     assert!(shown.panel().take_events().contains(&said));
     assert!(shown.file("settings.hor").contains("no_ai: true"));
     shown.panel().take_back();
@@ -217,13 +217,13 @@ fn a_look_of_ones_own_can_become_a_preset() {
     assert_eq!(shown.value(looks::PRESET), usual);
     shown.enter("caret_glide", Value::Number(0.3));
     assert_eq!(shown.value(looks::PRESET), word("Custom"));
-    assert_eq!(row(&mut shown).buttons, ["Save as My Own"]);
+    assert_eq!(row(&mut shown).buttons, ["Save as Preset"]);
     let command = looks::pressed(&shown.panel().settings.borrow());
-    assert_eq!(command, "appearance.save_preset:My Preset 1");
-    let saved = appearance::save_preset(&mut shown.panel().settings.borrow_mut(), "My Preset 1", "match");
+    assert_eq!(command, "appearance.save_preset:Custom Preset 1");
+    let saved = appearance::save_preset(&mut shown.panel().settings.borrow_mut(), "Custom Preset 1", "match");
     assert!(saved.is_ok());
     shown.panel().refresh();
-    assert_eq!(shown.value(looks::PRESET), word("My Preset 1"));
+    assert_eq!(shown.value(looks::PRESET), word("Custom Preset 1"));
     assert_eq!(row(&mut shown).buttons, ["Delete"]);
 
     // Hex does the rest, so that it can be undone.
@@ -315,7 +315,7 @@ fn keys_go_to_another_command_after_a_question() {
     shown.panel().take_events();
     shown.panel().put_back_all();
     assert_eq!(key(&mut shown, "file.save"), "Ctrl+S");
-    let said = SettingsPanelEvent::CanTakeBack { message: "2 commands have their usual keys again".to_owned() };
+    let said = SettingsPanelEvent::CanTakeBack { message: "2 shortcuts reset to their defaults".to_owned() };
     assert!(shown.panel().take_events().contains(&said));
     shown.panel().take_back();
     assert_eq!(key(&mut shown, "file.save_as"), "Ctrl+S");
@@ -338,7 +338,7 @@ fn the_rows_say_whose_keys_they_are_and_where_they_count() {
     assert_eq!(of("menus.command_palette").place, "");
     assert_eq!(of("code_server.format_document").keys, ["Shift+Alt+F", "Ctrl+K Ctrl+D"]);
     let added = of("Vim/Leave Insert Mode");
-    assert_eq!(added.fixed.as_deref(), Some("Vim sets these itself"));
+    assert_eq!(added.fixed.as_deref(), Some("Defined by the extension Vim"));
 }
 
 #[test]
@@ -362,7 +362,7 @@ fn ctrl_s_saves_the_settings_and_not_the_file_behind_them() {
     input.push(InputEvent::key(Key::S, true));
     shown.input(&input);
     assert_eq!(shown.panel().page().search_text(), "");
-    assert_eq!(shown.foot(), "settings.hor, saved");
+    assert_eq!(shown.foot(), "Saved to settings.hor");
 }
 
 fn press(shown: &mut Shown, row: &str, button: &str) {
@@ -394,7 +394,7 @@ fn a_search_finds_what_is_set_on_other_pages() {
     shown.panel().take_events();
     shown.panel().page_mut().set_search("export");
     shown.frame();
-    press(&mut shown, "Move Settings", "Import...");
+    press(&mut shown, "Export and Import", "Import...");
     assert_eq!(shown.panel().take_events(), [SettingsPanelEvent::Run("settings.import".to_owned())]);
 }
 
@@ -422,9 +422,9 @@ fn a_profile_is_looked_at_before_it_changes_anything_and_can_be_taken_back() {
     let changes = to.panel().changes_by(&profile);
     let says: Vec<_> = changes.says.iter().map(|(name, says)| format!("{name}: {says}")).collect();
     // These settings are the ones without a file, which are dark. Only a new profile follows the system.
-    assert!(says.contains(&"Looks \u{b7} Theme Mode: Dark \u{2192} Light".to_owned()), "{says:?}");
+    assert!(says.contains(&"Appearance \u{b7} Theme Mode: Dark \u{2192} Light".to_owned()), "{says:?}");
     assert!(says.contains(&"Editor \u{b7} Tab Size: 8 columns \u{2192} 2 columns".to_owned()), "{says:?}");
-    assert!(says.contains(&"Terminal \u{b7} Bell: Flash \u{2192} Nothing".to_owned()), "{says:?}");
+    assert!(says.contains(&"Terminal \u{b7} Bell: Flash \u{2192} None".to_owned()), "{says:?}");
     assert!(says.iter().any(|says| says.contains("Ctrl+S \u{2192} Ctrl+Alt+S")), "{says:?}");
     assert_eq!((changes.settings.len(), changes.keys.len(), says.len()), (3, 1, 4));
     assert_eq!(to.value("tab_size"), Value::Number(8.0), "looking changes nothing");
@@ -439,7 +439,7 @@ fn a_profile_is_looked_at_before_it_changes_anything_and_can_be_taken_back() {
         SettingsPanelEvent::CanTakeBack { message } => Some(message),
         _ => None,
     });
-    assert_eq!(said.as_deref(), Some("3 settings and 1 shortcut come from hex-profile.hor now"));
+    assert_eq!(said.as_deref(), Some("3 settings and 1 shortcut imported from hex-profile.hor"));
     assert!(to.panel().changes_by(&profile).is_empty(), "a second time there is nothing left to do");
 
     to.panel().take_back();
@@ -496,18 +496,18 @@ fn the_page_of_a_project_has_the_rows_that_do_something_for_it() {
     assert_eq!(parts[..2], ["Project", "Scripts"]);
     assert_eq!(shown.panel().page().current_group(), Some(project::WORK));
     let sections = |shown: &mut Shown| shown.panel().page().sections().to_vec();
-    assert!(sections(&mut shown).iter().any(|section| section.ends_with("In the Finished Game")));
+    assert!(sections(&mut shown).iter().any(|section| section.ends_with("Published Game")));
     assert!(sections(&mut shown).iter().any(|section| section == project::MAY));
     let limits = |shown: &mut Shown| shown.panel().page().settings().iter().any(|row| row.key == "project.limits");
     assert!(!limits(&mut shown), "a game has no choice but the one switch");
     // Performance but for the snapshots.
-    assert_eq!(shown.value("run.how"), word("Your Own"));
-    assert_eq!(shown.panel().page().disabled_reason("run.history_memory").as_deref(), Some("nothing is kept"));
+    assert_eq!(shown.value("run.how"), word("Custom"));
+    assert_eq!(shown.panel().page().disabled_reason("run.history_memory").as_deref(), Some("recording is off"));
 
     let program = GAME.replace("entry_scene: \"scenes/Main.scene.hor\"", "entry: Yard.main").replace("0s", "30s");
     shown.panel().show_project(Some(program), vec![]);
     shown.frame();
-    assert!(sections(&mut shown).iter().any(|section| section.ends_with("In the Finished Program")), "{:?}", sections(&mut shown));
+    assert!(sections(&mut shown).iter().any(|section| section.ends_with("Published Program")), "{:?}", sections(&mut shown));
     assert!(limits(&mut shown));
     let said = |setting: &horizon_ui::settings::UiSetting| format!("{} {}", setting.title, setting.help);
     let texts = shown.panel().page().settings().iter().filter(|one| project::is_key(&one.key)).map(said).collect::<Vec<_>>();
@@ -604,10 +604,10 @@ fn a_game_has_one_switch_for_servers() {
 #[test]
 fn the_foot_is_about_the_file_that_is_shown_and_mends_it() {
     let mut shown = shown_project("project-foot", GAME);
-    assert_eq!(shown.foot(), "project.hor, saved, for everybody who works on yard");
+    assert_eq!(shown.foot(), "Saved in project.hor, shared with everyone working on yard");
     shown.panel().page_mut().go_to("Editor · Text");
     shown.frame();
-    assert_eq!(shown.foot(), ".hex/settings.hor, saved");
+    assert_eq!(shown.foot(), "Saved to .hex/settings.hor");
     shown.panel().open_project(Place::Run);
     shown.panel().show_project(Some(GAME.replace("history", "histroy")), vec![]);
     shown.frame();

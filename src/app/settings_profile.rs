@@ -20,7 +20,7 @@ impl HexApp {
     pub(super) fn profile_export(&mut self) {
         self.subwindows_open_settings(SettingsPanelTab::Preferences);
         if self.settings_window().is_none_or(|panel| panel.profile().is_empty()) {
-            self.set_status("Every setting and every shortcut is as it comes, so there is nothing to export", false);
+            self.set_status("Nothing to export, all settings and shortcuts have their default values", false);
             return;
         }
         let request = FileDialogRequest::save("Export Settings", start(), PROFILE_FILE);
@@ -31,8 +31,8 @@ impl HexApp {
         let Some(profile) = self.settings_window().map(|panel| panel.profile()) else { return };
         let written = profile.write().and_then(|text| DiskStorage.write(path, &text).map_err(|error| error.to_string()));
         match written {
-            Ok(()) => self.set_status(format!("{} are in {}", Profile::count(profile.settings.len(), profile.keys.len()), path.display()), false),
-            Err(error) => self.set_status(format!("The settings can't be written to {}: {error}", path.display()), true),
+            Ok(()) => self.set_status(format!("{} exported to {}", Profile::count(profile.settings.len(), profile.keys.len()), path.display()), false),
+            Err(error) => self.set_status(format!("Can't write the settings to {}: {error}", path.display()), true),
         }
     }
 
@@ -53,14 +53,14 @@ impl HexApp {
         let profile = match read.and_then(|text| Profile::read(&text).map_err(|error| error.to_string())) {
             Ok(profile) => profile,
             Err(error) => {
-                self.set_status(format!("{} can't be read as settings: {error}", path.display()), true);
+                self.set_status(format!("Can't read settings from {}: {error}", path.display()), true);
                 return;
             }
         };
         let Some(changes) = self.settings_window().map(|panel| panel.changes_by(&profile)) else { return };
         let not_here = match changes.not_here.as_slice() {
             [] => String::new(),
-            names => format!("\nThis computer can't have the same for {}.", names.join(", ")),
+            names => format!("\nNot available on this machine: {}.", names.join(", ")),
         };
         let name = name_of(&path);
         if changes.is_empty() && changes.turns_ai_on.is_some() {
@@ -68,11 +68,11 @@ impl HexApp {
             return;
         }
         if changes.is_empty() {
-            self.set_status(format!("Nothing in {name} would change anything here.{}", not_here.replace('\n', " ")), false);
+            self.set_status(format!("{name} contains no changes.{}", not_here.replace('\n', " ")), false);
             return;
         }
         let count = Profile::count(changes.settings.len(), changes.keys.len());
-        let says = format!("From {name}. What isn't listed stays as it is.{not_here}");
+        let says = format!("Source: {name}. Settings not listed are unchanged.{not_here}");
         let question = Question::new("settings.import", format!("Import {count}?"), says, ["Import", "Cancel"]).with_facts(changes.says.clone());
         self.ask_if(question, move |app| app.profile_take_in(changes, name));
     }

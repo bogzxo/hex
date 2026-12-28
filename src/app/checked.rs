@@ -93,7 +93,7 @@ mod tests {
         let hex = app(&mut window);
         let (says, color, tip) = said(hex);
         assert_eq!((says.as_str(), color), ("Not checked", Some(hex.ui.theme.ink_of(Tone::Neutral))));
-        assert!(tip.starts_with("There is nothing in Hex that checks files of this kind."), "{tip}");
+        assert!(tip.starts_with("No language server is available for this file type."), "{tip}");
 
         for command in ["file.close_tab", "file.close_tab", "file.close_folder"] {
             app(&mut window).dispatch(AppAction::RunCommand(command.to_owned()));

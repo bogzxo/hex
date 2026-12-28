@@ -64,11 +64,11 @@ impl Offer {
 
     fn button(self) -> Button {
         let (text, variant, tip) = match self {
-            Self::Start => ("Start Debugging", Variant::Go, "Start the program and stop at the breakpoints (F5)"),
-            Self::Run => ("Run Without Debugging", Variant::Secondary, "Start the program without the debugger (Ctrl+F5)"),
-            Self::Fix => ("Fix and Resume", Variant::Go, "Take the text of the editor into the program and run it again (Ctrl+S)"),
-            Self::Patch => ("Go On With a Value...", Variant::Secondary, "Give the failed expression a value and go on from there"),
-            Self::Abandon => ("Abandon", Variant::Secondary, "Leave what was running when it failed and go on after it"),
+            Self::Start => ("Start Debugging", Variant::Go, "Starts the program and breaks at breakpoints (F5)"),
+            Self::Run => ("Run Without Debugging", Variant::Secondary, "Starts the program without the debugger (Ctrl+F5)"),
+            Self::Fix => ("Fix and Resume", Variant::Go, "Applies the code in the editor to the program and runs the failed call again (Ctrl+S)"),
+            Self::Patch => ("Continue with Value...", Variant::Secondary, "Replaces the result of the failed expression and continues"),
+            Self::Abandon => ("Skip Failed Call", Variant::Secondary, "Ends the failed call and continues with the next one"),
         };
         Button::new(self.id(), text).with_variant(variant).with_tip(keys_shown(tip))
     }
@@ -352,9 +352,9 @@ impl Debugger {
                 menu.add("Copy Value", "copy", "Ctrl+C", Does::Copy);
                 menu.add("Watch", "add", "", Does::Watch);
                 if self.seen.is_hidl {
-                    menu.add("Stop When It Changes", "debug-breakpoint-data", "", Does::StopAtChanges);
+                    menu.add("Break When Value Changes", "debug-breakpoint-data", "", Does::StopAtChanges);
                     menu.entries.add_separator();
-                    menu.add(&format!("Why Is {} This?", value.name), "question", "", Does::Why);
+                    menu.add(&format!("Why Is {} This Value?", value.name), "question", "", Does::Why);
                     menu.add("Pin Graph", "pinned", "", Does::Pin);
                 }
             }
@@ -363,7 +363,7 @@ impl Debugger {
                 menu.add("Pin Graph", "pinned", "", Does::Pin);
             }
             Row::Watch { .. } => {
-                menu.add("Change...", "edit", "F2", Does::Edit);
+                menu.add("Edit...", "edit", "F2", Does::Edit);
                 menu.add("Copy Value", "copy", "Ctrl+C", Does::Copy);
                 menu.add("Remove", "close", "Delete", Does::Remove);
                 menu.add("Remove All", "", "", Does::RemoveWatches);
@@ -489,7 +489,7 @@ impl ViewModel for Debugger {
         }
         if self.seen.is_stopped() {
             menu.entries.add_separator();
-            menu.add(if self.seen.is_hex { "Show Numbers in Decimal" } else { "Show Numbers in Hexadecimal" }, "", "", Does::Hex);
+            menu.add(if self.seen.is_hex { "Show Decimal Values" } else { "Show Hexadecimal Values" }, "", "", Does::Hex);
         }
         menu.entries
     }

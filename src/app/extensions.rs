@@ -242,7 +242,7 @@ impl super::HexApp {
         if let Some(folder) = &data_dir
             && let Some(why) = self.extensions.read_trusted(folder.join(TRUST_FILE))
         {
-            let text = format!("Hex can't read which of your extensions it may run, so none of them runs. {why}");
+            let text = format!("Can't read the list of trusted extensions. No extension is started. {why}");
             self.shell_notify(NoticeSeverity::Warning, text, vec![]);
         }
         self.discover_extensions(built_in.as_deref(), user.as_deref())
@@ -305,7 +305,7 @@ impl super::HexApp {
                 .name("hex-extensions".to_owned())
                 .spawn(read)
             {
-                self.set_status(format!("The extensions can't be started: {err}"), true);
+                self.set_status(format!("Can't start the extensions: {err}"), true);
             }
         }
         self.extensions_state.manager_dirty = true;
@@ -331,7 +331,7 @@ impl super::HexApp {
         if let Some(Err(err)) = self.extensions.activate_prepared(prepared)
             && !self.extension_has_changed(&id, &err)
         {
-            self.set_status(format!("Extension '{id}' failed to start: {err}"), true);
+            self.set_status(format!("Can't start the extension '{id}': {err}"), true);
         }
         self.drain_extension_effects();
         self.extensions_state.manager_dirty = true;
@@ -648,7 +648,7 @@ impl super::HexApp {
         {
             Ok(view) => view,
             Err(err) => {
-                self.set_status(format!("Cannot open extension view: {err}"), true);
+                self.set_status(format!("Can't open the extension view: {err}"), true);
                 return false;
             }
         };
@@ -825,7 +825,7 @@ impl super::HexApp {
 
         self.with_editor(|ed| {
             let Some(tab) = ed.active_tab_mut() else {
-                status_err = Some("Cannot apply extension edit: no active document".to_owned());
+                status_err = Some("Can't apply the extension's edit: no active document".to_owned());
                 return;
             };
             match edit {
@@ -850,12 +850,12 @@ impl super::HexApp {
                     ..
                 } => {
                     if tab.is_diff() {
-                        status_err = Some("Cannot apply extension edit to a diff view".to_owned());
+                        status_err = Some("Can't apply the extension's edit in a diff view".to_owned());
                         return;
                     }
                     if tab.is_read_only() {
                         status_err =
-                            Some("Cannot apply extension edit to a read-only document".to_owned());
+                            Some("Can't apply the extension's edit: the document is read-only".to_owned());
                         return;
                     }
                     let (start, end) = {

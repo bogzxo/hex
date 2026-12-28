@@ -143,15 +143,15 @@ fn changes_are_staged_committed_and_discarded_from_the_palette() {
         });
     };
     let last = || git(&project, &["log", "-1", "--format=%s"]);
-    assert_eq!(run(&mut window, "vcs.stage_all"), "There are no changes that aren't staged.");
-    assert_eq!(run(&mut window, "vcs.open_changes"), "main.rs has no changes.");
+    assert_eq!(run(&mut window, "vcs.stage_all"), "No unstaged changes");
+    assert_eq!(run(&mut window, "vcs.open_changes"), "No changes in main.rs");
 
     fs::write(&main, "changed\n").unwrap();
     fs::write(project.join("new.rs"), "new\n").unwrap();
     knows(&mut window, 0, 2);
     assert_eq!(run(&mut window, "vcs.stage_file"), "Staged main.rs");
     knows(&mut window, 1, 1);
-    assert_eq!(run(&mut window, "vcs.stage_file"), "main.rs has no changes that aren't staged.");
+    assert_eq!(run(&mut window, "vcs.stage_file"), "No unstaged changes in main.rs");
     assert_eq!(run(&mut window, "vcs.unstage_all"), "Unstaged 1 file");
     knows(&mut window, 0, 2);
 
@@ -243,7 +243,7 @@ fn what_git_refuses_comes_with_a_way_to_go_on() {
     let (card, about) = (offer.widget, offer.about.as_ref().unwrap().0);
     let dialog = hex.ui.get::<Dialog>(card).unwrap();
     assert_eq!(dialog.heading(), "Can't switch to other");
-    assert_eq!(dialog.message(), "This file has changes that aren't committed. Switching would overwrite them.");
+    assert_eq!(dialog.message(), "This file has uncommitted changes. Switching would overwrite them.");
     let said = |hex: &HexApp| hex.ui.get::<RichText>(about).unwrap().plain_text();
     assert_eq!(said(hex), "main.rs\nShow Details");
     assert!(hex.vcs_offer_answered(about, &Action::Custom("details".to_owned())));
@@ -267,8 +267,8 @@ fn what_git_refuses_comes_with_a_way_to_go_on() {
     answers(&mut window, "Cancel");
     assert_eq!(git(&project, &["branch", "--list", "main"]), "main", "its commit is nowhere else");
     picks(&mut window, "vcs.delete_branch", "main");
-    answers(&mut window, "Delete It and Lose Its Commits");
-    until(&mut window, |app| app.status_info().message.contains("Deleted branch main"));
+    answers(&mut window, "Force Delete Branch");
+    until(&mut window, |app| app.status_info().message.contains("Branch deleted: main"));
     assert_eq!(git(&project, &["branch", "--list", "main"]), "");
     drop(window);
     let _ = fs::remove_dir_all(folder);
@@ -280,7 +280,7 @@ fn changes_that_go_along_and_do_not_fit_stay_in_a_stash_that_the_card_names() {
     fs::write(project.join("new.rs"), "new\n").unwrap();
     fs::write(project.join("main.rs"), "mine\n").unwrap();
     picks(&mut window, "vcs.switch_branch", "other");
-    answers(&mut window, "Take Changes Along");
+    answers(&mut window, "Switch with Changes");
     // The line is another one there, so they don't fit.
     until(&mut window, |app| app.vcs_state.offer.is_some());
     let failure = app(&mut window).vcs.borrow().last_failure().cloned().unwrap();
@@ -288,7 +288,7 @@ fn changes_that_go_along_and_do_not_fit_stay_in_a_stash_that_the_card_names() {
     assert_eq!(failure.actions.len(), 1, "a second stash is not offered, {:?}", failure.actions);
     assert_eq!(git(&project, &["show", "stash@{0}:main.rs"]), "mine");
     assert_eq!(git(&project, &["show", "stash@{0}^3:new.rs"]), "new");
-    answers(&mut window, "Show the Stash");
+    answers(&mut window, "Show Stash");
     let end = Instant::now() + Duration::from_secs(60);
     while !window.text().starts_with("stash@{0}\n") {
         assert!(Instant::now() < end, "the stash is not shown");
@@ -316,7 +316,7 @@ fn changes_that_fit_come_along() {
     let action = SourceControlAction::StashAndSwitch { repo: project.clone(), name: "other".to_owned(), kind: RefKind::Branch, brings: true };
     app(&mut window).vcs_do(action);
     is_on(&mut window, "other");
-    until(&mut window, |app| app.status_info().message.contains("came along"));
+    until(&mut window, |app| app.status_info().message.contains("stashed changes restored"));
     assert_eq!(git(&project, &["status", "--short"]), "A  other.rs");
     assert_eq!(git(&project, &["stash", "list"]), "");
     drop(window);
@@ -334,7 +334,7 @@ fn a_merge_that_stops_can_be_aborted_and_finished() {
     let is_warned = |app: &mut HexApp| app.vcs.borrow().last_notice().is_some_and(|notice| notice.kind == NoticeKind::Warning);
     until(&mut window, is_warned);
     let said = app(&mut window).vcs.borrow().last_notice().unwrap().text.clone();
-    assert_eq!(said, "git merge stopped on 1 conflicted file. Resolve it in Source Control, then continue or abort.");
+    assert_eq!(said, "git merge stopped: 1 conflicted file. Resolve it in Source Control, then continue or abort.");
 
     assert!(app(&mut window).vcs_run_command("vcs.abort"));
     answers(&mut window, "Cancel");
@@ -403,7 +403,7 @@ fn a_commit_of_the_graph_gets_a_tag_and_a_merge_offers_no_cherry_pick() {
     window.key(Key::Escape, None);
 
     picks(&mut window, "vcs.delete_tag", "v1");
-    until(&mut window, |app| app.status_info().message.contains("Deleted tag v1"));
+    until(&mut window, |app| app.status_info().message.contains("Tag deleted: v1"));
     assert_eq!(git(&project, &["tag"]), "");
     drop(window);
     let _ = fs::remove_dir_all(folder);
@@ -504,9 +504,9 @@ fn a_repository_is_cloned_into_a_new_folder_and_opened_from_the_card() {
     // Only one at a time.
     assert!(hex.vcs_run_command("vcs.clone"));
     assert!(!hex.terminal_prompt_open());
-    assert!(hex.shell_said().contains("project is still being cloned."));
+    assert!(hex.shell_said().contains("Still cloning project"));
     let has_card = |window: &mut Window, text: &str| until(window, |app| app.shell_cards().iter().any(|card| card.contains(text)));
-    has_card(&mut window, "project was cloned into");
+    has_card(&mut window, "Cloned project into");
     assert!(app(&mut window).vcs_cloning().is_none());
     assert_eq!(fs::read_to_string(beside.join("project/main.rs")).unwrap().trim(), "ours");
     // The card that it was being cloned is gone.
@@ -517,14 +517,14 @@ fn a_repository_is_cloned_into_a_new_folder_and_opened_from_the_card() {
     // The folder that is there stays what it is.
     app(&mut window).shell_clear_cards_test();
     app(&mut window).vcs_clone_into(&from, &beside);
-    has_card(&mut window, "project-2 was cloned into");
+    has_card(&mut window, "Cloned project-2 into");
     assert!(beside.join("project-2/.git").is_dir());
 
     app(&mut window).shell_clear_cards_test();
     app(&mut window).vcs_clone_into(&folder.join("nowhere").display().to_string(), &beside);
-    has_card(&mut window, "nowhere couldn't be cloned.");
+    has_card(&mut window, "Can't clone nowhere");
     assert!(!beside.join("nowhere").exists());
-    app(&mut window).shell_press_card(Some("Try Again"));
+    app(&mut window).shell_press_card(Some("Retry"));
     until(&mut window, |app| app.terminal_prompt_open());
     drop(window);
     let _ = fs::remove_dir_all(folder);
@@ -749,7 +749,7 @@ fn a_comparison_says_what_it_shows_and_has_its_tools_beside_the_tabs() {
     until(&mut window, |app| sides(app).is_some_and(|[before, _]| before.1.starts_with("three lines, ")));
     let [before, now] = sides(app(&mut window)).expect("a comparison");
     assert_eq!((before.0.as_str(), before.1.as_str()), ("Before", "three lines, just now"));
-    assert_eq!((now.0.as_str(), now.1.as_str()), ("Now", "saved just now"));
+    assert_eq!((now.0.as_str(), now.1.as_str()), ("Current", "saved just now"));
     let tab = app(&mut window).editor.active_tab().map(|tab| (tab.name().to_owned(), tab.note(), tab.long_name()));
     assert_eq!(tab, Some(("main.rs".to_owned(), "changes", "main.rs (changes)".to_owned())));
     // All of that is looked at in every frame, and none of it wakes the window for ever.

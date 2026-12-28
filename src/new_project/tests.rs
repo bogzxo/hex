@@ -57,7 +57,7 @@ fn the_table_is_whole() {
     let setups: HashSet<_> = default_tool_requirements().into_iter().map(|tool| tool.id).chain(default_server_catalog().into_iter().map(|it| it.name)).collect();
     for language in &table().languages {
         if !ids.insert(language.id.clone()) {
-            wrong.push(format!("{} is there twice", language.id));
+            wrong.push(format!("duplicate file {}", language.id));
         }
         if let Some(tool) = language.tool.as_ref().filter(|tool| !setups.contains(&tool.setup)) {
             wrong.push(format!("nothing sets up {}", tool.setup));

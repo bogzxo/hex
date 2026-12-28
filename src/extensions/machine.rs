@@ -179,7 +179,7 @@ impl Machine {
         // The time counts and not the steps, which say little about how long something takes.
         let limits = Limits { steps: u64::MAX, ..Limits::default() };
         let mut vm = Vm::from_shared(built.program, limits).map_err(|error| error.to_string())?;
-        let told = |error: Error| format!("its library isn't there: {error:?}");
+        let told = |error: Error| format!("can't install the standard library: {error:?}");
         hidl_std::install(&mut vm, hidl_std::Capabilities::sandboxed()).map_err(told)?;
         vm.bindings_mut().install_math().map_err(told)?;
         let seed = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_nanos() as i64);
@@ -280,7 +280,7 @@ impl Machine {
         }
         listeners.retain(|it| it.number != number);
         timers.retain(|it| it.number != number);
-        (said, wrong.map(|why| format!("{why}. It failed {MOST_FAILURES} times in a row and is left alone until the extension starts again")))
+        (said, wrong.map(|why| format!("{why}. Disabled after {MOST_FAILURES} consecutive failures until the extension is restarted")))
     }
 
     fn enter(
@@ -306,7 +306,7 @@ impl Machine {
             let file = file.map_or(String::new(), |file| format!("{}, line {}, ", told(&file.path), fault.line));
             let why = match &fault.reason {
                 hidl_runtime::vm::Reason::Cancelled => {
-                    format!("it took longer than {} and was stopped", spoken(most))
+                    format!("stopped after exceeding the time limit of {}", spoken(most))
                 }
                 hidl_runtime::vm::Reason::Host { error: Error::Failed(why), .. } => why.clone(),
                 reason => reason.to_string(),
@@ -440,7 +440,7 @@ impl Machine {
 
 fn spoken(time: Duration) -> String {
     match time.as_millis() {
-        1000 => "a second".to_owned(),
+        1000 => "1 second".to_owned(),
         millis if millis < 1000 => format!("{millis} ms"),
         millis => format!("{} seconds", millis / 1000),
     }
@@ -449,7 +449,7 @@ fn spoken(time: Duration) -> String {
 impl Host {
     fn ask(&mut self, ask: Ask) -> Given<V> {
         if self.asks.len() >= MOST_ASKS {
-            return Err(Error::Failed("it asks Hex for too much at once".to_owned()));
+            return Err(Error::Failed("too many pending requests to Hex".to_owned()));
         }
         self.asks.push(ask);
         Ok(V::Null)
@@ -510,7 +510,7 @@ impl Host {
         gate.may_write(&place).map_err(Error::Failed)?;
         let folder = place.real.parent().map_or(Ok(()), std::fs::create_dir_all);
         let written = folder.and_then(|()| std::fs::write(&place.real, content));
-        written.map(|()| V::Null).map_err(|error| Error::Failed(format!("{raw} can't be written: {error}")))
+        written.map(|()| V::Null).map_err(|error| Error::Failed(format!("Can't write {raw}: {error}")))
     }
 
     fn may_type(&mut self) -> Result<(), String> {
@@ -528,7 +528,7 @@ impl Host {
         let file = {
             let mut screen = self.screen.borrow_mut();
             if screen.snapshot.caret.is_none() {
-                return Err(Error::Failed("there is no file on screen".to_owned()));
+                return Err(Error::Failed("no open file".to_owned()));
             }
             screen.replace(from, to, &written, caret);
             screen.snapshot.file_path.clone()
@@ -540,7 +540,7 @@ impl Host {
         let file = {
             let mut screen = self.screen.borrow_mut();
             if screen.snapshot.caret.is_none() {
-                return Err(Error::Failed("there is no file on screen".to_owned()));
+                return Err(Error::Failed("no open file".to_owned()));
             }
             screen.select(from, to);
             screen.snapshot.file_path.clone()
@@ -653,7 +653,7 @@ fn time(value: &V) -> Given<Duration> {
         V::Milliseconds(time) => time / 1000.0,
         _ => return Err(Error::WrongKind),
     };
-    Duration::try_from_secs_f64(seconds).map_err(|_| Error::Failed("that is no time to wait for".to_owned()))
+    Duration::try_from_secs_f64(seconds).map_err(|_| Error::Failed("invalid duration".to_owned()))
 }
 
 fn field<'h>(heap: &'h Heap, value: &V, name: &'static str) -> Given<&'h V> {
@@ -714,7 +714,7 @@ fn kept(value: &V) -> Given<Value> {
         V::F32(number) => Value::Number(f64::from(*number)),
         V::F64(number) => Value::Number(*number),
         V::Text(text) => Value::String(text.to_string()),
-        _ => return Err(Error::Failed("a setting is a text, a number or true and false".to_owned())),
+        _ => return Err(Error::Failed("a setting is a string, a number or a boolean".to_owned())),
     })
 }
 
@@ -733,7 +733,7 @@ fn read_data(heap: &mut Heap, value: &data::Value<'_>) -> Given<V> {
                 "deg" => V::Degrees(read),
                 "%" => V::Percent(read),
                 "px" => V::Px(read),
-                unit => return Err(Error::Failed(format!("an extension can't read a number with '{unit}'"))),
+                unit => return Err(Error::Failed(format!("extensions can't read numbers with the unit '{unit}'"))),
             }
         }
         data::Value::Text(text) => V::Text(text.as_str().into()),
@@ -772,7 +772,7 @@ fn install(vm: &mut Vm, host: &Rc<RefCell<Host>>) -> Given<()> {
     give("__hex_version", &[], |_, _, _| Ok(V::Text(env!("CARGO_PKG_VERSION").into())))?;
     give("__hex_folder", &[], |host, _, _| Ok(V::Text(spoken_path(&host.folder).into())))?;
     give("__hex_kept_folder", &[], |host, _, _| {
-        let folder = host.kept.as_ref().ok_or_else(|| Error::Failed("Hex has no folder to keep files in".to_owned()))?;
+        let folder = host.kept.as_ref().ok_or_else(|| Error::Failed("Hex has no data folder".to_owned()))?;
         std::fs::create_dir_all(folder).map_err(|error| Error::Failed(format!("{}: {error}", folder.display())))?;
         Ok(V::Text(spoken_path(folder).into()))
     })?;
@@ -788,7 +788,7 @@ fn install(vm: &mut Vm, host: &Rc<RefCell<Host>>) -> Given<()> {
     give("__hex_setting", &[("name", "text")], |host, _, given_to| {
         let name = text(&given_to[0])?;
         let found = host.settings.iter().find(|(setting, _)| setting.key == name);
-        let (setting, value) = found.ok_or_else(|| Error::Failed(format!("there is no setting '{name}'")))?;
+        let (setting, value) = found.ok_or_else(|| Error::Failed(format!("no setting '{name}'")))?;
         Ok(given(setting, value))
     })?;
     give("__hex_set_setting", &[("name", "text"), ("value", "dynamic")], |host, _, given| {
@@ -796,7 +796,7 @@ fn install(vm: &mut Vm, host: &Rc<RefCell<Host>>) -> Given<()> {
         // A path lets the extension reach a file, so only the user picks one.
         let is_path = |of: &(ExtensionSetting, Value)| of.0.key == name && of.0.kind == ExtensionSettingKind::Path;
         if host.settings.iter().any(|of| is_path(of) && of.0.default != value && of.1 != value) {
-            return Err(Error::Failed(format!("only the user can pick the path in '{name}'")));
+            return Err(Error::Failed(format!("only the user can change the path in '{name}'")));
         }
         // The script reads the new value from now on. Who listens hears of it when this function is done.
         match host.set_setting(&name, &value) {
@@ -805,7 +805,7 @@ fn install(vm: &mut Vm, host: &Rc<RefCell<Host>>) -> Given<()> {
                 let value = host.setting(&name).cloned().unwrap_or(value);
                 host.ask(Ask::SetSetting { name, value })
             }
-            None => Err(Error::Failed(format!("the setting '{name}' isn't there or can't have this value"))),
+            None => Err(Error::Failed(format!("setting '{name}' doesn't exist or doesn't accept this value"))),
         }
     })?;
 
@@ -932,14 +932,14 @@ fn install(vm: &mut Vm, host: &Rc<RefCell<Host>>) -> Given<()> {
         let V::Int(number) = given[0] else { return Err(Error::WrongKind) };
         let every = time(&given[1])?.max(SHORTEST_TIMER);
         let due = Instant::now().checked_add(every);
-        let due = due.ok_or_else(|| Error::Failed("that is too long to wait for".to_owned()))?;
+        let due = due.ok_or_else(|| Error::Failed("duration exceeds the limit".to_owned()))?;
         host.timers.push(Timer { number, every, due, repeats: given[2] == V::Bool(true), failures: 0 });
         Ok(V::Null)
     })?;
     give("__hex_listen", &[("event", "text"), ("number", "int"), ("path", "text?")], |host, _, given| {
         let V::Int(number) = given[1] else { return Err(Error::WrongKind) };
         let name = text(&given[0])?;
-        let event = Event::of(&name).ok_or_else(|| Error::Failed(format!("nothing in Hex is called '{name}'")))?;
+        let event = Event::of(&name).ok_or_else(|| Error::Failed(format!("Hex has no event '{name}'")))?;
         let path = maybe(&given[2], text)?.map(|path| host.reach(&path)).transpose()?;
         let watched = path.map(|place| Watched {
             stamp: file_stamp(&place.real),

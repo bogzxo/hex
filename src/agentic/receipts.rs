@@ -92,23 +92,23 @@ pub fn stamp(run: Option<RunReceipt>, stale: bool, by_itself: Option<&str>) -> S
         let command = command.lines().next().unwrap_or_default().replace('`', "'");
         let shown: String = command.chars().take(120).collect();
         let more = if shown.len() < command.len() { "\u{2026}" } else { "" };
-        return format!("The agent ran the tests itself with `{shown}{more}`. Hex didn't see how that ended.");
+        return format!("The agent ran the tests with `{shown}{more}`. Hex can't verify the result.");
     }
     let Some(run) = run else {
-        return "Unverified: Hex saw no test run.".to_owned();
+        return "Unverified: no test run recorded by Hex.".to_owned();
     };
     if stale {
-        return "Out of date: files changed after Hex's last test run began.".to_owned();
+        return "Outdated: files changed after the last test run of Hex started.".to_owned();
     }
     if run.failed > 0 {
         return format!(
-            "\u{2717} Not so: Hex's last run had {} failing.",
+            "\u{2717} Incorrect: {} failed in the last test run of Hex.",
             run.failed
         );
     }
     match run.passed {
-        Some(passed) => format!("\u{2713} {passed} tests \u{b7} verified by Hex after last edit"),
-        None => "\u{2713} Test task passed \u{b7} verified by Hex after last edit".to_owned(),
+        Some(passed) => format!("\u{2713} {passed} tests \u{b7} verified by Hex after the last edit"),
+        None => "\u{2713} Test task passed \u{b7} verified by Hex after the last edit".to_owned(),
     }
 }
 
@@ -132,11 +132,11 @@ mod tests {
             failed: 0,
         };
         assert!(stamp(Some(run), false, None).starts_with('\u{2713}'));
-        assert!(stamp(Some(run), true, None).starts_with("Out of date"));
+        assert!(stamp(Some(run), true, None).starts_with("Outdated"));
         assert!(stamp(None, false, None).starts_with("Unverified"));
         // What Hex has seen itself counts for more than what the agent did.
         assert!(stamp(Some(run), false, Some("cargo test")).starts_with('\u{2713}'));
-        assert_eq!(stamp(Some(run), true, Some("cargo test")), "The agent ran the tests itself with `cargo test`. Hex didn't see how that ended.");
+        assert_eq!(stamp(Some(run), true, Some("cargo test")), "The agent ran the tests with `cargo test`. Hex can't verify the result.");
     }
 
     #[test]

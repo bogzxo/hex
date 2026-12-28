@@ -145,9 +145,9 @@ impl Looked {
 
 fn tools(knows_why: bool) -> Vec<Tool> {
     let tool = |id, icon, tip| Tool::new(id, "").with_icon(Icon::named(icon)).with_tip(tip);
-    let mut tools = vec![tool(WATCH, "eye", "Watch it")];
+    let mut tools = vec![tool(WATCH, "eye", "Add to Watch")];
     if knows_why {
-        tools.push(tool(WHY, "history", "Which statement gave it this value?"));
+        tools.push(tool(WHY, "history", "Show the statement that set this value"));
     }
     tools
 }

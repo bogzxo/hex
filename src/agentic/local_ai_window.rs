@@ -13,7 +13,7 @@ use horizon_ui::view::{Asks, Parts, Rows, Said, View, ViewModel};
 /// The numbers of tokens that can be chosen, each twice the one before.
 const CONTEXT: [u32; 8] = [2048, 4096, 8192, 16_384, 32_768, 65_536, 131_072, 262_144];
 /// Where the parts of a model can be, in the words of the settings and as the page calls them.
-pub const PLACES: [(&str, &str); 4] = [("auto", "What fits"), ("gpu", "GPU"), ("hybrid", "Both"), ("cpu", "CPU")];
+pub const PLACES: [(&str, &str); 4] = [("auto", "Automatic"), ("gpu", "GPU"), ("hybrid", "Both"), ("cpu", "CPU")];
 
 const STATE: &str = "state";
 const PROGRAM: &str = "program";
@@ -95,10 +95,10 @@ impl LocalAiPage {
     fn says(&self) -> (String, Tone, Option<&'static str>) {
         let port = self.snap.port;
         match &self.snap.state {
-            LocalState::Off => ("It isn't running. It starts by itself when a chat or AI Edit asks it something.".to_owned(), Tone::Neutral, Some("Start")),
-            LocalState::Starts => ("It loads the model. That takes a while.".to_owned(), Tone::Info, Some("Stop")),
-            LocalState::Runs { ours: true } => (format!("It runs, on port {port}. Changes below count when it is started again."), Tone::Success, Some("Stop")),
-            LocalState::Runs { ours: false } => (format!("Another program has started it on port {port}, so Hex uses it as it is."), Tone::Success, None),
+            LocalState::Off => ("Not running. Starts automatically when a chat or AI edit needs it.".to_owned(), Tone::Neutral, Some("Start")),
+            LocalState::Starts => ("Loading the model...".to_owned(), Tone::Info, Some("Stop")),
+            LocalState::Runs { ours: true } => (format!("Running on port {port}. Changes take effect after a restart."), Tone::Success, Some("Stop")),
+            LocalState::Runs { ours: false } => (format!("Uses a llama-server on port {port} that was started by another program."), Tone::Success, None),
             LocalState::Broken(why) => (why.clone(), Tone::Danger, None),
         }
     }
@@ -112,16 +112,16 @@ impl ViewModel for LocalAiPage {
         let variant = |does: &str| if does == "Start" { Variant::Primary } else { Variant::Secondary };
         parts.words_with(STATE, says, tone, does.into_iter().map(|does| Tool::new(does, does).with_variant(variant(does))).collect());
         parts.rule("rule");
-        let program = if self.snap.program.is_empty() { "llama-server, wherever the PATH has it" } else { &self.snap.program };
-        let model = if self.snap.model.is_empty() { "None is chosen, it is a file that ends in .gguf" } else { &self.snap.model };
+        let program = if self.snap.program.is_empty() { "llama-server from PATH" } else { &self.snap.program };
+        let model = if self.snap.model.is_empty() { "No model selected (.gguf)" } else { &self.snap.model };
         for (part, name, value) in [(PROGRAM, "Program", program), (MODEL, "Model", model)] {
             parts.words_with(part, format!("{name}: {value}"), Tone::Neutral, vec![Tool::new(name, "Choose\u{2026}").with_variant(Variant::Secondary)]);
         }
         let sizes = CONTEXT.iter().map(|size| Tool::choice(size.to_string(), format!("{}K", size / 1024), *size == self.snap.context).with_tip(format!("{size} tokens")));
         parts.tools(SIZES, std::iter::once(Tool::words("Context")).chain(sizes).collect());
         let places = PLACES.iter().enumerate().map(|(at, (word, name))| Tool::choice(*word, *name, at == self.snap.place));
-        parts.tools(WHERE, std::iter::once(Tool::words("Runs on the")).chain(places).collect());
-        parts.list(LOG, Rows::new(Rc::clone(&self.log) as _).empty("What happens to the server stands here."));
+        parts.tools(WHERE, std::iter::once(Tool::words("Run on")).chain(places).collect());
+        parts.list(LOG, Rows::new(Rc::clone(&self.log) as _).empty("Server output appears here"));
     }
 
     fn heard(&mut self, part: &'static str, said: Said, _ctx: &mut EventCtx) {
@@ -178,7 +178,7 @@ mod tests {
         assert_eq!(does(LocalState::Runs { ours: true }), Some(("Stop", LocalAiEvent::Stop)));
         // What Hex didn't start it doesn't end.
         assert_eq!(does(LocalState::Runs { ours: false }), None);
-        assert_eq!(does(LocalState::Broken("No model".into())), None);
+        assert_eq!(does(LocalState::Broken("No Model".into())), None);
     }
 
     #[test]

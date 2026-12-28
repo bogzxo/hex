@@ -140,8 +140,8 @@ pub(super) fn read_over(heights: &mut Heights, folder: &Path) -> Result<(), Stri
     for file in fs::read_dir(folder).into_iter().flatten().flatten() {
         let name = file.file_name();
         let Some(at) = name.to_str().and_then(tile_of_name) else { continue };
-        let bytes = fs::read(file.path()).map_err(|error| format!("{} can't be read: {error}", file.path().display()))?;
-        heights.put_tile(at, read_tile(&bytes).map_err(|error| format!("{} can't be read: {error}", file.path().display()))?);
+        let bytes = fs::read(file.path()).map_err(|error| format!("Can't read {}: {error}", file.path().display()))?;
+        heights.put_tile(at, read_tile(&bytes).map_err(|error| format!("Can't read {}: {error}", file.path().display()))?);
     }
     Ok(())
 }

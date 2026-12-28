@@ -20,19 +20,19 @@ use crate::palette::PaletteCommand;
 use horizon_text::LineEnding;
 
 /// What the tooltip of each pressable item says (C# `status_bar.*_tip`).
-const BRANCH_TIP: &str = "The branch checked out, click to switch to another";
+const BRANCH_TIP: &str = "Current branch, click to switch";
 const MESSAGE_TIP: &str = "Last message, click for all notifications";
-const CARET_TIP: &str = "Go to a line ({keys})";
+const CARET_TIP: &str = "Go to Line ({keys})";
 const LANGUAGE_TIP: &str = "Select Language Mode";
-const ENCODING_TIP: &str = "How the lines end and what the file is saved in, click to change";
+const ENCODING_TIP: &str = "Line endings and encoding, click to change";
 const PROBLEMS_TIP: &str = "Errors and warnings, click for the Problems panel";
-const INDENT_TIP: &str = "How the file is indented, click for Editor, Text in the settings";
-const COLUMNS_TIP: &str = "Dragging selects the same columns of every line, click to switch it off";
-const TAB_TIP: &str = "Tab goes to the next control instead of indenting, click to switch it off";
-const CHAT_NEEDS_TIP: &str = "An agent asks something, click for its chat";
-const CHATS_WORK_TIP: &str = "Chats in which an agent works, click for all of them";
-const EXECUTION_TIP: &str = "The program that is debugged, click for Run and Debug";
-const BELL_TIP: &str = "Notifications, click for all of them";
+const INDENT_TIP: &str = "Indentation, click for settings";
+const COLUMNS_TIP: &str = "Column selection is on, click to turn it off";
+const TAB_TIP: &str = "Tab moves focus is on, click to turn it off";
+const CHAT_NEEDS_TIP: &str = "An agent has a question. Click to open its chat";
+const CHATS_WORK_TIP: &str = "Chats with running agents. Click to list them";
+const EXECUTION_TIP: &str = "Debug session, click for Run and Debug";
+const BELL_TIP: &str = "Notifications";
 
 /// The room the caret item keeps so the items after it do not shuffle as a number grows a digit.
 const CARET_MIN_WIDTH: f32 = 136.0;
@@ -62,7 +62,7 @@ impl Execution {
         match self {
             Self::Running => ("Running", Tone::Success),
             Self::Paused => ("Paused", Tone::Warning),
-            Self::Past => ("In the past", Tone::Info),
+            Self::Past => ("In history", Tone::Info),
             Self::Fault => ("Error", Tone::Danger),
         }
     }
@@ -188,9 +188,9 @@ impl HexApp {
         if !is_shown {
             let checked = self.checked().clone();
             let tip = match &checked {
-                Checked::No { why, helps: Some(Help::SetUp) } => format!("{why}. Click for the Problems panel, which has a button to set it up"),
-                Checked::No { why, helps: Some(Help::Trust) } => format!("{why}. Click for the Problems panel, which has a button for that"),
-                Checked::No { why, .. } | Checked::Soon(why) => format!("{why}. Click for the Problems panel"),
+                Checked::No { why, helps: Some(Help::SetUp) } => format!("{why}. Click for setup in the Problems panel."),
+                Checked::No { why, helps: Some(Help::Trust) } => format!("{why}. Click for options in the Problems panel."),
+                Checked::No { why, .. } | Checked::Soon(why) => format!("{why}. Click for the Problems panel."),
                 Checked::NoFile | Checked::Yes => PROBLEMS_TIP.to_owned(),
             };
             self.shell_state.status.problems_shown = Some((checked, ink));
@@ -227,7 +227,7 @@ impl HexApp {
             return;
         }
         let [needs, works] = now;
-        let says = [if needs == 1 { "1 chat needs you".to_owned() } else { format!("{needs} chats need you") }, format!("{works} at work")];
+        let says = [if needs == 1 { "1 chat needs input".to_owned() } else { format!("{needs} chats need input") }, format!("{works} running")];
         let items = self.shell_state.status.agents;
         if let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id) {
             for ((index, count), text) in items.into_iter().zip(now).zip(says) {
@@ -346,7 +346,7 @@ impl HexApp {
         if self.shell_state.status.indent_shown != Some(now) {
             let text = match now {
                 Indent::None => String::new(),
-                Indent::Tabs(width) => format!("Tabs of {width}"),
+                Indent::Tabs(width) => format!("Tab Size: {width}"),
                 Indent::Spaces(width) => counted(width, "space"),
             };
             if let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id) {
@@ -496,7 +496,7 @@ impl HexApp {
         let mut row = PaletteCommand::new(
             "line_ending.swap",
             format!(
-                "Swap Line Endings: {} to {}",
+                "Convert Line Endings: {} to {}",
                 line_ending_label(ending),
                 line_ending_label(other)
             ),
@@ -510,7 +510,7 @@ impl HexApp {
             row.detail = encoding.label().to_owned();
             rows.push(row);
         }
-        self.dawn_pick_command("Line endings and encoding", rows);
+        self.dawn_pick_command("Select line endings or encoding", rows);
     }
 
     /// The encodings, to read the file again in one of them or to save it in one from now on.
@@ -520,7 +520,7 @@ impl HexApp {
         self.mount_active_editor();
         let Some((now, unsaved)) = now else { return };
         if reopen && unsaved {
-            self.set_status("Save the file first. What isn't saved would be lost when it is read again.", true);
+            self.set_status("The file has unsaved changes, which would be lost. Save it before reopening with another encoding.", true);
             return;
         }
         let old = legacy::all().map(TextEncoding::Legacy);
@@ -536,7 +536,7 @@ impl HexApp {
             row
         };
         let rows = unicode.chain(old).map(row).collect();
-        self.dawn_pick_command(if reopen { "Reopen with an encoding" } else { "Save with an encoding" }, rows);
+        self.dawn_pick_command(if reopen { "Select an encoding for reopening" } else { "Select an encoding for saving" }, rows);
     }
 
     /// Runs the picker rows and the status bar's own commands: `language.auto`,
@@ -580,7 +580,7 @@ impl HexApp {
         if done {
             self.set_status(format!("Language mode: {label}"), false);
         } else {
-            self.set_status("This file's language cannot be changed.", true);
+            self.set_status("The language of this file can't be changed", true);
         }
     }
 
@@ -606,7 +606,7 @@ impl HexApp {
                 LineEnding::CrLf => "\\r\\n (CRLF)",
             };
             self.set_status(
-                format!("{name} is saved with its lines ended {ending} from now on, save it to keep that"),
+                format!("Line endings of {name} changed to {ending}. Save to apply."),
                 false,
             );
         }
@@ -623,11 +623,11 @@ impl HexApp {
         self.mount_active_editor();
         self.tabs_dirty = true;
         let (text, is_error) = match read {
-            (name, Ok(true)) => (format!("{name} is read as {}", encoding.label()), false),
+            (name, Ok(true)) => (format!("{name} reopened as {}", encoding.label()), false),
             (name, Ok(false)) => {
-                (format!("Not all of {name} can be read as {}, so it can't be saved like this", encoding.label()), true)
+                (format!("{name} contains invalid characters for {}, saving in this encoding is disabled", encoding.label()), true)
             }
-            (name, Err(error)) => (format!("Could not read {name} again: {error}"), true),
+            (name, Err(error)) => (format!("Can't reopen {name}: {error}"), true),
         };
         self.set_status(text, is_error);
     }
@@ -642,7 +642,7 @@ impl HexApp {
         if done {
             self.set_status(
                 format!(
-                    "Saved as {} from now on, save the file to keep that",
+                    "Encoding changed to {}. Save to apply.",
                     encoding.label()
                 ),
                 false,
@@ -697,7 +697,7 @@ impl SurfaceStatus {
     const fn tip(&self) -> &'static str {
         match self {
             Self::None => "",
-            Self::Code { .. } => "The selection and the zoom of the code",
+            Self::Code { .. } => "Cursor position and zoom",
         }
     }
 }
@@ -770,7 +770,7 @@ mod indent_tests {
         let (mut window, folder) = with_a_file("indent");
         for (name, text, said) in [
             ("two.ts", "function a() {\n  if (b) {\n    c();\n  }\n}\n", "2 spaces"),
-            ("tabs.go", "func a() {\n\tif b {\n\t\tc()\n\t}\n}\n", "Tabs of 4"),
+            ("tabs.go", "func a() {\n\tif b {\n\t\tc()\n\t}\n}\n", "Tab Size: 4"),
             ("four.rs", "fn a() {\n    if b {\n        c();\n    }\n}\n", "4 spaces"),
         ] {
             let file = folder.join("project").join(name);
@@ -881,12 +881,12 @@ mod encoding_tests {
         // What isn't saved would be lost.
         window.types("y");
         let (said, failed) = run(&mut window, "encoding.reopen");
-        assert!(failed && said.starts_with("Save the file first."), "{said}");
+        assert!(failed && said.starts_with("The file has unsaved changes"), "{said}");
         save(&mut window);
 
         // Bytes that are nothing in it can't be written back.
         let (said, failed) = run(&mut window, "encoding.open:UTF-8");
-        assert!(failed && said.starts_with("Not all of old.c can be read as UTF-8"), "{said}");
+        assert!(failed && said.starts_with("old.c contains invalid characters for UTF-8"), "{said}");
         window.types("z");
         save(&mut window);
         assert_eq!(fs::read(&file).unwrap(), [b"xy", WESTERN].concat());

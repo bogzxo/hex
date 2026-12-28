@@ -73,7 +73,7 @@ pub fn load_quicklook(path: &Path) -> (String, QuickLookContent) {
         Err(err) => {
             return (
                 "Unavailable".to_owned(),
-                QuickLookContent::Error(format!("Cannot read file: {err}")),
+                QuickLookContent::Error(format!("Can't read the file: {err}")),
             );
         }
     };
@@ -105,7 +105,7 @@ pub fn load_quicklook(path: &Path) -> (String, QuickLookContent) {
         Err(err) => {
             return (
                 size_label,
-                QuickLookContent::Error(format!("Cannot open file: {err}")),
+                QuickLookContent::Error(format!("Can't open the file: {err}")),
             );
         }
     };
@@ -251,11 +251,11 @@ impl QuickLook {
         self.says = match content {
             QuickLookContent::Text { lines, truncated } => {
                 self.code = Some(Rc::new(Code::new(&path, lines)));
-                if truncated { "This is only its beginning.".to_owned() } else { String::new() }
+                if truncated { "Preview truncated".to_owned() } else { String::new() }
             }
             QuickLookContent::Image => String::new(),
             QuickLookContent::Binary { summary } => summary,
-            QuickLookContent::Directory { entries } => format!("Folder with {}", counted(entries, "item")),
+            QuickLookContent::Directory { entries } => format!("Folder, {}", counted(entries, "item")),
             QuickLookContent::Error(why) => {
                 self.is_wrong = true;
                 why
@@ -327,13 +327,13 @@ impl ViewModel for QuickLook {
         let tools = vec![
             tool(ABOVE, Icon::ARROW_UP, "The file above, with the Up key"),
             tool(BELOW, Icon::ARROW_DOWN, "The file below, with the Down key"),
-            tool(OPEN, Icon::OPEN, "Open it").with_keys("Enter"),
+            tool(OPEN, Icon::OPEN, "Open").with_keys("Enter"),
             tool(CLOSE, Icon::CLOSE, "Close").with_keys("Escape"),
         ];
         parts.head(HEAD, name, tools);
         parts.words(FACTS, self.facts.as_str(), Tone::Neutral);
         if let Some(code) = &self.code {
-            parts.list(LINES, Rows::new(Rc::clone(code) as Rc<dyn LineSource>).empty("There is nothing in it"));
+            parts.list(LINES, Rows::new(Rc::clone(code) as Rc<dyn LineSource>).empty("Empty"));
         }
         if let Some(image) = &self.image {
             let change = |view: &mut ImageView| {

@@ -38,7 +38,7 @@ const TO_STOP: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 /// How long it has to end by itself once nobody speaks to it any more.
 const TO_END: Duration = Duration::from_secs(2);
 /// How a line ends that says that a program asks its maker's service once more.
-pub const AGAIN: &str = "It tries again.";
+pub const AGAIN: &str = "Retrying.";
 /// How many milliseconds Claude Code holds back the first message for the person's own servers of tools. A program that brings a server
 /// of its own, as Hex does, makes it wait for all others too, half a minute at most. Without that wait they join as soon as they are
 /// there, and Claude Code waits for the server of Hex all the same.
@@ -598,7 +598,7 @@ fn live(shared: &Arc<Shared>, mut request: TurnRequest) {
                     again.append(&mut talk.early);
                     talk.early = again;
                 }
-                End::SessionGone => break Some(DriverEvent::Failed(format!("{} doesn't know its session any more.", provider.title()))),
+                End::SessionGone => break Some(DriverEvent::Failed(format!("{} no longer knows this session", provider.title()))),
                 End::Failed(why) => break Some(DriverEvent::Failed(why)),
                 End::SignedOut => break Some(DriverEvent::SignedOut),
                 End::Quiet => break None,
@@ -657,7 +657,7 @@ fn run(shared: &Arc<Shared>, request: &TurnRequest, program: &Path) -> End {
     let mut child = match start(request, program) {
         Ok(child) => child,
         Err(why) if why.kind() == std::io::ErrorKind::NotFound => return End::Failed(request.provider.not_installed()),
-        Err(why) => return End::Failed(format!("{name} couldn't be started, {why}")),
+        Err(why) => return End::Failed(format!("Can't start {name}: {why}")),
     };
     // When Hex is gone without a word, nobody could stop the agent any more, so it ends as well.
     let bound = Bound::to_hex(&child);

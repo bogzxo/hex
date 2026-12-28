@@ -324,7 +324,7 @@ impl super::HexApp {
             "lsp.document_symbols" => {
                 if let Some(loc) = self.active_location() {
                     if self.tools.request_document_symbols(&loc.path).is_none() {
-                        self.tools_notify_no_server(&loc.path, "The list of symbols");
+                        self.tools_notify_no_server(&loc.path, "Go to Symbol");
                     }
                 }
                 true
@@ -340,7 +340,7 @@ impl super::HexApp {
             "debug.copy_call_stack" => {
                 if let Some(text) = self.tools.copy_call_stack() {
                     self.tools_state.pending_clipboard = Some(text);
-                    self.set_status("Copied call stack to clipboard", false);
+                    self.set_status("Call stack copied", false);
                 } else {
                     self.set_status("No call stack to copy", false);
                 }
@@ -479,7 +479,7 @@ impl super::HexApp {
             .request_hover(&mark.path, mark.lsp.line, mark.lsp.character);
         match id {
             Some(_) => self.tools_keep_mark(id, mark),
-            None => self.tools_notify_no_server(&mark.path, "The hover tooltip"),
+            None => self.tools_notify_no_server(&mark.path, "Hover information"),
         }
     }
 
@@ -614,7 +614,7 @@ impl super::HexApp {
                     self.tools_state.pending_task_plan = Some(plan);
                     return;
                 } else {
-                    self.set_status("No build task yet. Configure Tasks in the Run menu sets one up.", false);
+                    self.set_status("No build task. Create one with Run > Configure Tasks.", false);
                 }
                 self.queue
                     .push(AppAction::RevealBottomTab(BottomTab::Output));
@@ -622,7 +622,7 @@ impl super::HexApp {
             Err(err) => {
                 self.tools.output.append_line(
                     OutputChannelId::Tasks,
-                    format!("Build task resolution failed: {err}"),
+                    format!("Can't resolve the build task: {err}"),
                     OutputStream::Stderr,
                     true,
                 );
@@ -647,7 +647,7 @@ impl super::HexApp {
                             *open == path.as_path() || debug_source_identity(open) == canonical
                         });
                 if tab_path.is_none() && canonical.try_exists().is_ok_and(|there| !there) {
-                    let says = format!("The debugger names line {} of {}, but Hex finds no such file", *line + 1, canonical.display());
+                    let says = format!("The debugger reports line {} of {}, but the file wasn't found", *line + 1, canonical.display());
                     self.set_status(says, true);
                     continue;
                 }
@@ -938,7 +938,7 @@ impl super::HexApp {
                 self.tools.output.append_line(
                     OutputChannelId::LanguageServers,
                     format!(
-                        "Project files changed for '{server_name}' in {}. Restart requested.",
+                        "Project files changed for '{server_name}' in {}. Restarting.",
                         root.display()
                     ),
                     OutputStream::System,
@@ -952,7 +952,7 @@ impl super::HexApp {
                         path: path.map(Path::to_path_buf).unwrap_or_default(),
                         server_name: spec.name.clone(),
                         language_id: spec.language_id.clone(),
-                        message: format!("{command} doesn't run. {reason}"),
+                        message: format!("Can't start {command}: {reason}"),
                         command,
                         install_hint: spec.install.clone(),
                         can_quiet: true,
@@ -1017,7 +1017,7 @@ impl super::HexApp {
                 }
             }
             (_, Answer::Failed(err)) => {
-                self.set_status(format!("LSP error: {err}"), true);
+                self.set_status(format!("Language server error: {err}"), true);
             }
             (LspRequestKind::Completion, Answer::Completions(list)) => {
                 let mut list = list.unwrap_or_default();
@@ -1036,7 +1036,7 @@ impl super::HexApp {
                         });
                 }
                 if count == 0 {
-                    self.set_status("Nothing fits here", false);
+                    self.set_status("No suggestions", false);
                 }
             }
             (LspRequestKind::Hover, Answer::Hover(Some(text))) => {
@@ -1099,7 +1099,7 @@ impl super::HexApp {
                     let count = places.len();
                     self.tools.output.append_line(
                         OutputChannelId::LanguageServers,
-                        format!("Found {count} places:"),
+                        format!("{count} results:"),
                         OutputStream::System,
                         false,
                     );
@@ -1133,22 +1133,22 @@ impl super::HexApp {
             (kind @ (LspRequestKind::Format | LspRequestKind::FormatRange), Answer::Edits(Some(edits))) => {
                 let done_to = if kind == LspRequestKind::Format { "document" } else { "selection" };
                 if stale {
-                    self.set_status("Document changed while formatting; format again", true);
+                    self.set_status("The document changed during formatting. Format again.", true);
                 } else if let Some(path) = done.path {
                     match self.tools_apply_text_edits(&path, &edits) {
                         Ok(()) => self.set_status(format!("Formatted {done_to}"), false),
-                        Err(refusal) => self.set_status(format!("Format: {refusal}"), true),
+                        Err(refusal) => self.set_status(format!("Can't format: {refusal}"), true),
                     }
                 }
             }
             (LspRequestKind::Rename, Answer::Rename(Some(edit))) => {
                 if stale {
-                    self.set_status("Document changed while renaming; rename again", true);
+                    self.set_status("The document changed during the rename. Rename again.", true);
                 } else {
                     let encoding = done.path.as_deref().map(|path| self.tools.lsp.position_encoding_of(path));
                     match self.tools_apply_workspace_edit(&edit, encoding.unwrap_or(PositionEncodingKind::Utf16)) {
                         Ok(edited) => self.tools_say_edited(format!("Renamed {}", edited.extent()), edited),
-                        Err(refusal) => self.set_status(format!("Rename: {refusal}"), true),
+                        Err(refusal) => self.set_status(format!("Can't rename: {refusal}"), true),
                     }
                 }
             }
@@ -1164,7 +1164,7 @@ impl super::HexApp {
                     }
                     self.set_status(
                         if placeholder.is_empty() {
-                            "Symbol can be renamed".into()
+                            "The symbol can be renamed".into()
                         } else {
                             format!("Ready to rename '{placeholder}'")
                         },
@@ -1172,7 +1172,7 @@ impl super::HexApp {
                     );
                 }
                 (Some(_), _) => {}
-                (None, _) => self.set_status("Symbol cannot be renamed", false),
+                (None, _) => self.set_status("The symbol can't be renamed", false),
             },
             (LspRequestKind::CodeActions, Answer::Actions(actions)) => {
                 let count = actions.len();
@@ -1224,7 +1224,7 @@ impl super::HexApp {
     pub(super) fn tools_hidl_update_knowledge(&mut self) {
         let results = self.tools.hidl_update_knowledge(None);
         if let Some(Err(refusal)) = results.into_iter().find(Result::is_err) {
-            self.set_status(format!("HIDL knowledge: {refusal}"), true);
+            self.set_status(format!("HIDL reference: {refusal}"), true);
         }
     }
 
@@ -1274,31 +1274,31 @@ impl super::HexApp {
         let title = |server: &str| self.tools_server_title(server);
         let what = match self.tools.select_server_for_document(path, None) {
             ServerSelection::NoServer if hidl && !hidl_is_on => {
-                "the HIDL language server, which is turned off in the settings".to_owned()
+                "the HIDL language server, which is turned off in Settings".to_owned()
             }
-            ServerSelection::NoServer if hidl => "a language server, and this .hor file isn't HIDL".to_owned(),
-            ServerSelection::NoServer => "a language server, and there is none for this kind of file".to_owned(),
+            ServerSelection::NoServer if hidl => "a language server, but this .hor file isn't HIDL".to_owned(),
+            ServerSelection::NoServer => "a language server, but none is available for this file type".to_owned(),
             ServerSelection::Disabled { server_name } => {
-                format!("the {}, which is turned off in the settings", title(&server_name))
+                format!("the {}, which is turned off in Settings", title(&server_name))
             }
             ServerSelection::Selected { spec, needs_satisfied: false, .. } => {
-                format!("the {}, and that needs a project file", title(&spec.name))
+                format!("the {}, which requires a project file", title(&spec.name))
             }
             ServerSelection::Selected { spec, located: None, .. } => {
                 format!("the {}, which isn't installed", title(&spec.name))
             }
             ServerSelection::Selected { spec, trusted: false, .. } => {
-                format!("the {}, which waits until this folder is trusted", title(&spec.name))
+                format!("the {}, which is blocked until you trust this folder", title(&spec.name))
             }
             ServerSelection::Selected { spec, .. } if self.tools.lsp.serves(path) => {
                 let action = action.strip_prefix("The ").map_or_else(|| action.to_owned(), |rest| format!("the {rest}"));
-                return format!("The {} has nothing for {action}.", title(&spec.name));
+                return format!("The {} doesn't support {action}.", title(&spec.name));
             }
             ServerSelection::Selected { spec, .. } => {
-                format!("the {}, which doesn't run for this file", title(&spec.name))
+                format!("the {}, which isn't running for this file", title(&spec.name))
             }
         };
-        format!("{action} needs {what}.")
+        format!("{action} requires {what}.")
     }
 }
 

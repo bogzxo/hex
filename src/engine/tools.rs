@@ -183,7 +183,7 @@ impl EngineWorkspaceView {
         let file = self.reference(path);
         match self.files_for(id, property, &now) {
             Some((wanted, what)) if Category::path(path) != Some(wanted) || self.dock().is_animation(path) => {
-                self.push_console(format!("{file} is no file for this field, which takes {what}"), true);
+                self.push_console(format!("{file} doesn't match this field. Expected: {what}"), true);
             }
             _ => {
                 self.write_property(id, property, &quoted(&file));
@@ -217,7 +217,7 @@ impl EngineWorkspaceView {
     /// Gives the clip to the `Sprite2D` of the selection.
     pub(super) fn apply_clip(&mut self) {
         let Some(id) = self.selected() else {
-            self.push_console("Select an entity to give the clip to.".into(), true);
+            self.push_console("Select an entity to assign the clip to".into(), true);
             return;
         };
         let Some((path, clip)) = self.save_clip() else {

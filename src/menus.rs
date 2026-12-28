@@ -26,10 +26,10 @@ pub use context::{TabMenuAction, TabMenuFacts, of_editor, of_tab, of_terminal};
 pub use row::KeysOf;
 pub use state::{AgentState, EditorShows, FileState, GitState, MenuState, RunState, SceneState, TerminalState, TestState, Workspace, Workspaces};
 
-const NO_FILE: &str = "no file is open";
+const NO_FILE: &str = "no open file";
 /// In place of it where a scene or a terminal is on screen, since the text it is about may well be open behind it.
-const IN_CODE: &str = "in Code only";
+const IN_CODE: &str = "Code workspace only";
 const NO_FOLDER: &str = "no folder is open";
 const NO_REPOSITORY: &str = "no repository";
-const NO_TERMINAL: &str = "no terminal is open";
-const NO_SELECTION: &str = "nothing is selected";
+const NO_TERMINAL: &str = "no terminal open";
+const NO_SELECTION: &str = "no selection";

@@ -346,7 +346,7 @@ fn question_of(line: &Value, asked: &Asked, folder: &str, out: &mut Out) -> Opti
             if let Some(plan) = text(input, "/plan") {
                 out.events.push(DriverEvent::Text(plan.to_owned()));
             }
-            ("has a plan and wants to begin. It asks before it changes something".to_owned(), About::Begin)
+            ("has completed its plan and wants to start. Changes still require your approval".to_owned(), About::Begin)
         }
         "AskUserQuestion" => {
             let questions = input.get("questions").and_then(Value::as_array)?;
@@ -410,18 +410,18 @@ impl Tongue for Claude {
                 if text(line, "/subtype") == Some("api_retry") {
                     let number = |key: &str| line.get(key).and_then(Value::as_u64);
                     let why = match (text(line, "/error"), number("error_status")) {
-                        (Some("rate_limit"), _) => "Claude Code has asked its service too often",
-                        (Some("overloaded"), _) => "The service of Claude Code is overloaded",
-                        (Some("server_error"), _) => "The service of Claude Code has an error",
+                        (Some("rate_limit"), _) => "Claude Code: rate limit of the service exceeded",
+                        (Some("overloaded"), _) => "Claude Code: the service is overloaded",
+                        (Some("server_error"), _) => "Claude Code: the service returned an error",
                         (_, None) => "Claude Code can't reach its service",
-                        _ => "The service of Claude Code didn't answer",
+                        _ => "Claude Code: no response from the service",
                     };
                     let until = line.pointer("/usage_limit/resets_at").and_then(Value::as_u64).map(at_time);
-                    let why = until.map_or_else(|| why.to_owned(), |until| format!("The limit of this sign-in is used up until {until}"));
+                    let why = until.map_or_else(|| why.to_owned(), |until| format!("Usage limit of this account reached. Resets at {until}"));
                     out.events.push(asks_again(&why, number("attempt").zip(number("max_retries"))));
                 }
                 if text(line, "/status") == Some("compacting") {
-                    out.events.push(DriverEvent::Notice("The conversation is long, so its older part is summed up now.".to_owned()));
+                    out.events.push(DriverEvent::Notice("Context limit approaching, compacting the conversation...".to_owned()));
                 }
             }
             Some("user") if line.get("isReplay").and_then(Value::as_bool) == Some(true) => {
@@ -458,8 +458,8 @@ impl Tongue for Claude {
             Some("rate_limit_event") if text(line, "/rate_limit_info/status") == Some("allowed_warning") && !self.said_little_is_left => {
                 self.said_little_is_left = true;
                 let until = line.pointer("/rate_limit_info/resetsAt").and_then(Value::as_u64).map(at_time);
-                let until = until.map(|until| format!(" It begins again at {until}.")).unwrap_or_default();
-                out.events.push(DriverEvent::Notice(format!("Little is left of what this sign-in may use.{until}")));
+                let until = until.map(|until| format!(" Resets at {until}.")).unwrap_or_default();
+                out.events.push(DriverEvent::Notice(format!("Usage limit of this account almost reached.{until}")));
             }
             Some("result") => self.hears_result(line, out),
             _ => {}

@@ -11,7 +11,7 @@ use crate::words::joined;
 
 const COMMANDS: Kind = Kind {
     word: "commands_of_agents",
-    about: "// The commands that agents run in a folder without asking first.\n",
+    about: "// Commands that agents may run in a folder without asking\n",
 };
 
 /// Programs of which a yes to one command says nothing about the next one: they run what stands behind them, take something away or
@@ -153,8 +153,8 @@ impl HexApp {
         let given: Result<(), String> = families.iter().try_for_each(|family| give(record, key(&folder, family)));
         let all = joined(&families, "and");
         match given {
-            Ok(()) => self.set_status(format!("Agents run {all} in {} without asking. \"Agents: Ask Again Before Commands in This Project\" takes that back.", folder.display()), false),
-            Err(why) => self.set_status(format!("It is allowed until Hex is closed, because it couldn't be kept: {why}"), true),
+            Ok(()) => self.set_status(format!("Agents can now run {all} in {} without asking. To revoke: \"Agents: Revoke Allowed Commands in This Project\".", folder.display()), false),
+            Err(why) => self.set_status(format!("Allowed until Hex is closed. The permission can't be saved: {why}"), true),
         }
     }
 
@@ -165,9 +165,9 @@ impl HexApp {
             self.agentic_take_back(permit);
         }
         if commands.is_empty() {
-            self.set_status("No command is allowed for good in this project.", false);
+            self.set_status("No commands are permanently allowed in this project", false);
         } else {
-            self.set_status(format!("Hex asks again before {} in this project.", crate::words::counted(commands.len(), "command")), false);
+            self.set_status(format!("Permission revoked for {} in this project. Hex asks again.", crate::words::counted(commands.len(), "command")), false);
         }
     }
 
@@ -175,13 +175,13 @@ impl HexApp {
     pub(crate) fn agentic_permits(&mut self) -> Vec<Permit> {
         let repairs = self.agentic_state.repairs.by_itself().keys().map(|folder| Permit {
             folder: PathBuf::from(folder),
-            says: "Repairs a game that stopped".to_owned(),
+            says: "Repair stopped games automatically".to_owned(),
             what: What::Repairs,
         });
         let mut all: Vec<Permit> = repairs.collect();
         all.extend(kept(COMMANDS, &mut self.agentic_state.commands).keys().filter_map(|key| {
             let (folder, command) = key.rsplit_once('|')?;
-            Some(Permit { folder: PathBuf::from(folder), says: format!("Runs `{command}`"), what: What::Command(command.to_owned()) })
+            Some(Permit { folder: PathBuf::from(folder), says: format!("Run `{command}`"), what: What::Command(command.to_owned()) })
         }));
         all.sort_by(|one, other| (&one.folder, &one.says).cmp(&(&other.folder, &other.says)));
         all
@@ -194,7 +194,7 @@ impl HexApp {
             What::Command(command) => kept(COMMANDS, &mut self.agentic_state.commands).take_back(&key(&permit.folder, command)),
         };
         if let Err(why) = taken {
-            self.set_status(format!("It is asked again until Hex is closed, but this couldn't be kept: {why}"), true);
+            self.set_status(format!("Revoked until Hex is closed. This can't be saved: {why}"), true);
         }
     }
 }

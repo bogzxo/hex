@@ -32,7 +32,7 @@ impl Drop for Readying {
 
 /// The player as the debugger of the scripts in one of its scenes.
 fn player() -> Result<DebugAdapterSpec, String> {
-    let player = locate_player(Target::host()).map_err(|why| format!("The program that runs games isn't here. {why}"))?;
+    let player = locate_player(Target::host()).map_err(|why| format!("The program that runs games wasn't found. {why}"))?;
     Ok(DebugAdapterSpec {
         id: "horizon-player".to_owned(),
         display_name: "Horizon Player".to_owned(),
@@ -47,7 +47,7 @@ fn player() -> Result<DebugAdapterSpec, String> {
 impl HexApp {
     pub(super) fn testing_debug(&mut self, request: &RunRequest) {
         let Some(project) = self.testing_state.controller.project_of(request) else {
-            self.set_status("That test project is gone, Refresh finds the tests again.", true);
+            self.set_status("Test project not found. Refresh Tests updates the list.", true);
             return;
         };
         let test = match request.names.as_deref() {
@@ -57,11 +57,11 @@ impl HexApp {
         let seed = test.as_ref().and_then(|test| self.testing_state.controller.seed_of(&project.id, &test.full_name));
         let project = TestProject { tests: Vec::new(), ..project.clone() };
         let Some(test) = test else {
-            self.set_status("Hex debugs one test at a time. Put the caret into one, or pick one in the list.", true);
+            self.set_status("Hex debugs one test at a time. Put the caret in a test, or select one in the list.", true);
             return;
         };
         if self.tools_debug_session_active() {
-            self.set_status(self.with_keys("The debugger is at work already. Stop it first ({keys}).", "debug.stop"), true);
+            self.set_status(self.with_keys("The debugger is already running. Stop it first ({keys}).", "debug.stop"), true);
             return;
         }
         self.save_all_now();
@@ -74,7 +74,7 @@ impl HexApp {
                 woken();
             }
         });
-        self.set_status(format!("Making {} ready for the debugger...", test.name), false);
+        self.set_status(format!("Building {} for the debugger...", test.name), false);
         self.testing_state.readying = Some(Readying { test, said, stop });
     }
 
@@ -84,12 +84,12 @@ impl HexApp {
         let ready = match readying.said.try_recv() {
             Ok(ready) => ready,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err("Something went wrong while the test was built.".to_owned()),
+            Err(TryRecvError::Disconnected) => Err("The test build failed.".to_owned()),
         };
         let test = readying.test.clone();
         self.testing_state.readying = None;
         let begun = match ready {
-            _ if self.tools_debug_session_active() => Err(format!("Something else is debugged by now, so {} wasn't started.", test.name)),
+            _ if self.tools_debug_session_active() => Err(format!("{} wasn't started: another program is being debugged.", test.name)),
             Ok(ready) => self.testing_begin_session(&test, ready),
             Err(why) => Err(why),
         };
@@ -137,8 +137,8 @@ impl HexApp {
     fn testing_debugger(&mut self, id: &str) -> Result<Option<DebugAdapterSpec>, String> {
         match self.tools.resolve_adapter(id) {
             Ok(adapter) => Ok(Some(adapter)),
-            Err(LaunchRefusal::AdapterMissing { id, .. }) if self.debug_offers(&id, "The test is ready, but not what debugs it.") => {
-                self.set_status("The test wasn't started, because its debugger is missing.", false);
+            Err(LaunchRefusal::AdapterMissing { id, .. }) if self.debug_offers(&id, "The test is built, but its debugger is missing.") => {
+                self.set_status("The test wasn't started: its debugger is missing.", false);
                 Ok(None)
             }
             Err(refusal) => Err(refusal.to_string()),

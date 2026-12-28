@@ -523,10 +523,10 @@ impl Explorer {
         let name = file_name_str(&path);
         match self.workspace.delete_to_trash(&path) {
             Ok(record) if record.in_system_trash() => {
-                self.push_notice(format!("{name} is in the Recycle Bin"), false);
+                self.push_notice(format!("Moved {name} to the Recycle Bin"), false);
             }
-            Ok(_) => self.push_notice(format!("{name} is in the trash"), false),
-            Err(err) => self.push_notice(format!("couldn't delete {name}, {err}"), true),
+            Ok(_) => self.push_notice(format!("Moved {name} to the trash"), false),
+            Err(err) => self.push_notice(format!("Can't delete {name}: {err}"), true),
         }
     }
 
@@ -565,12 +565,12 @@ impl Explorer {
     /// `WorkspaceSwitched` event comes out of [`Self::take_events`].
     pub fn add_folder(&mut self, folder: &Path) -> bool {
         if !folder.is_dir() {
-            self.push_notice(format!("there is no folder {}", folder.display()), true);
+            self.push_notice(format!("Folder not found: {}", folder.display()), true);
             return false;
         }
         if !self.workspace.add_folder(folder) {
             self.push_notice(
-                format!("{} is in the workspace already", folder.display()),
+                format!("{} is already in the workspace", folder.display()),
                 false,
             );
             return false;
@@ -579,7 +579,7 @@ impl Explorer {
         let count = self.workspace.folders().len();
         self.push_notice(
             format!(
-                "added {}, the workspace has {count} folder{}",
+                "Added {}. The workspace has {count} folder{}.",
                 file_name_str(&full_path(folder)),
                 if count == 1 { "" } else { "s" }
             ),
@@ -598,11 +598,11 @@ impl Explorer {
         };
         match self.workspace.save_as(&target) {
             Ok(saved) => {
-                self.push_notice(format!("saved the workspace as {}", saved.display()), false);
+                self.push_notice(format!("Workspace saved as {}", saved.display()), false);
                 Some(saved)
             }
             Err(err) => {
-                self.push_notice(format!("couldn't save the workspace, {err}"), true);
+                self.push_notice(format!("Can't save the workspace: {err}"), true);
                 None
             }
         }
@@ -641,7 +641,7 @@ impl Explorer {
         if let Some(why) = results.iter().find_map(|r| {
             r.error
                 .as_deref()
-                .map(|e| format!("couldn't copy {}, {e}", file_name_str(&r.from)))
+                .map(|e| format!("Can't copy {}: {e}", file_name_str(&r.from)))
         }) {
             self.push_notice(why, true);
         }
@@ -655,9 +655,9 @@ impl Explorer {
         };
         let into = file_name_str(&full_path(folder));
         let said = if copy {
-            format!("copied {name} into {into}")
+            format!("Copied {name} to {into}")
         } else {
-            format!("moved {name} into {into}")
+            format!("Moved {name} to {into}")
         };
         self.push_notice(said, false);
     }
@@ -706,7 +706,7 @@ impl Explorer {
                 self.push_notice(format!("Copied relative path: {text}"), false);
             }
             MenuCommand::SelectForCompare(path) => {
-                self.push_notice(format!("{} is selected for a comparison", file_name_str(&path)), false);
+                self.push_notice(format!("Selected {} for comparison", file_name_str(&path)), false);
                 self.compares = Some(path);
             }
             MenuCommand::ToggleTag(path, tag) => {
@@ -741,7 +741,7 @@ impl Explorer {
         match self.workspace.undo_last_action() {
             Ok(Some(entry)) => self.push_notice(format!("Undid {}", entry.label()), false),
             Ok(None) => {}
-            Err(err) => self.push_notice(format!("Undo failed: {err}"), true),
+            Err(err) => self.push_notice(format!("Can't undo: {err}"), true),
         }
     }
     // --- What somebody does with the view ---
@@ -769,21 +769,21 @@ impl Explorer {
         }
         let tool = |id, icon, tip| Tool::new(id, "").with_icon(Some(icon)).with_tip(tip);
         vec![
-            tool(MORE, Icon::MORE, "Collapse, refresh and what else there is for the whole tree").shy(),
-            tool(SEARCH, Icon::SEARCH, "Search for a file by its name"),
-            tool(ADD, Icon::ADD, "New file or folder"),
+            tool(MORE, Icon::MORE, "More Actions").shy(),
+            tool(SEARCH, Icon::SEARCH, "Search Files by Name"),
+            tool(ADD, Icon::ADD, "New File or Folder"),
         ]
     }
 
     /// What it says without a row.
     fn nothing(&self) -> EmptyState {
         if self.workspace.is_empty() {
-            return EmptyState::new("files", "No folder open", "Open one to see its files here.").with_button("Open Folder");
+            return EmptyState::new("files", "No folder open", "Open a folder to see its files").with_button("Open Folder");
         }
         if !self.workspace.filter().is_empty() {
-            return EmptyState::new("search", "No file has that in its name", "Look for text in files with Ctrl+Shift+F.");
+            return EmptyState::new("search", "No matching files", "Ctrl+Shift+F searches file contents");
         }
-        let says = EmptyState::new("group", "Nothing in this folder yet", "Begin with a file or a folder.");
+        let says = EmptyState::new("group", "Empty folder", "Create a file or a folder");
         says.with_button("New File").with_button("New Folder")
     }
 
@@ -935,7 +935,7 @@ impl ViewModel for Explorer {
         if let Some(path) = &self.pending_trash {
             let place = if self.workspace.system_trash() { "Recycle Bin" } else { "trash" };
             let button = |id, text| Tool::new(id, text).with_variant(Variant::Secondary);
-            let says = format!("Delete {}? It goes in the {place}.", file_name_str(path));
+            let says = format!("Delete {}? It is moved to the {place}.", file_name_str(path));
             parts.card(TRASH, says, vec![button(DELETE, "Delete"), button(CANCEL, "Cancel")]);
         }
     }

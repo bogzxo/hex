@@ -386,7 +386,7 @@ mod tests {
     #[test]
     fn beside_a_ramp_on_the_terrain_a_block_stands_on_the_terrain() {
         let mut view = looking("scene 3d\n", Vec3::new(0.0, 10.0, 8.0), Vec3::new(0.0, 2.0, 0.0));
-        assert!(view.create_blocks("Terrain: Yard terrain, 128 m"));
+        assert!(view.create_blocks("Terrain: Small Terrain, 128 m"));
         let area = Area::new(IVec2::splat(-128), IVec2::splat(129));
         let mut land = Heights::new(0.5);
         land.write(area, &vec![2.0; area.count()]);
@@ -407,7 +407,7 @@ mod tests {
     #[test]
     fn a_river_lies_on_the_terrain_with_all_its_points() {
         let mut view = looking("scene 3d\n", Vec3::new(20.0, 60.0, 30.0), Vec3::new(20.0, 30.0, 0.0));
-        assert!(view.create_blocks("Terrain: Yard terrain, 128 m"));
+        assert!(view.create_blocks("Terrain: Small Terrain, 128 m"));
         // It rises to one side, and a little to the other one. A new terrain has its heights half a metre apart.
         let area = Area::new(IVec2::splat(-128), IVec2::splat(129));
         let mut hill = Heights::new(0.5);
@@ -442,7 +442,7 @@ mod tests {
     #[test]
     fn a_brook_over_a_block_that_is_shorter_lies_on_the_terrain() {
         let mut view = looking("scene 3d\n", Vec3::new(0.0, 10.0, 8.0), Vec3::new(0.0, 2.0, 0.0));
-        assert!(view.create_blocks("Terrain: Yard terrain, 128 m"));
+        assert!(view.create_blocks("Terrain: Small Terrain, 128 m"));
         let area = Area::new(IVec2::splat(-128), IVec2::splat(129));
         let mut land = Heights::new(0.5);
         land.write(area, &vec![2.0; area.count()]);

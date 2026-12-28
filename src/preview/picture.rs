@@ -42,20 +42,20 @@ pub fn is_picture_path(path: &Path) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PictureError {
     /// The extension is not one of [`PICTURE_EXTENSIONS`].
-    #[error("'{0}' is not an image the viewer can show")]
+    #[error("unsupported image format: '{0}'")]
     NotAPicture(String),
     /// The file is outside the document's folder and the authorised roots.
-    #[error("'{0}' is outside the opened folders")]
+    #[error("'{0}' is outside of the open folders")]
     Outside(String),
     /// The file is bigger than [`MAX_PICTURE_BYTES`].
-    #[error("'{name}' is {bytes} bytes, more than the {limit} the viewer reads")]
+    #[error("'{name}' has {bytes} bytes, the limit is {limit}")]
     TooLarge {
         name: String,
         bytes: u64,
         limit: u64,
     },
     /// The file could not be read or decoded.
-    #[error("'{name}' could not be read: {problem}")]
+    #[error("can't read '{name}': {problem}")]
     Unreadable { name: String, problem: String },
 }
 

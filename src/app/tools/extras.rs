@@ -405,7 +405,7 @@ impl super::super::HexApp {
     /// fault with the old code.
     pub(super) fn tools_debug_fix_and_resume(&mut self) {
         let Some(path) = self.editor.active_path().map(Path::to_path_buf) else {
-            self.set_status("Open the file that holds the fix first", true);
+            self.set_status("Open the file that contains the fix", true);
             return;
         };
         let text = self.with_editor(|ed| {
@@ -416,11 +416,11 @@ impl super::super::HexApp {
             Some(tab.document().lines().to_vec().join("\n"))
         });
         let Some(text) = text else {
-            self.set_status("The active file is not open", true);
+            self.set_status("The active file isn't open", true);
             return;
         };
         match self.tools.debug.fix_and_resume(&path, &text) {
-            Ok(_) => self.set_status("Applying the fix to the stopped session...", false),
+            Ok(_) => self.set_status("Applying the fix to the paused session...", false),
             Err(err) => self.set_status(err, true),
         }
         self.tools_state.debug_panel_dirty = true;
@@ -516,7 +516,7 @@ impl super::super::HexApp {
                     let _ = self.tools.hidl_live_values(None);
                 }
                 if !self.tools_show_values() {
-                    self.set_status("The HIDL values pane is not mounted yet", true);
+                    self.set_status("The variables view isn't available yet", true);
                 }
                 true
             }
@@ -543,9 +543,9 @@ impl super::super::HexApp {
                 }
                 self.set_status(
                     if next {
-                        "HIDL inline live values enabled"
+                        "Inline live values on"
                     } else {
-                        "HIDL inline live values disabled"
+                        "Inline live values off"
                     },
                     false,
                 );
@@ -566,7 +566,7 @@ impl super::super::HexApp {
                     .is_none()
                 {
                     self.set_status(
-                        "Inline values need a stopped debugger and a server that offers them",
+                        "Inline values require a paused debugger and a language server that supports them",
                         false,
                     );
                 }
@@ -579,7 +579,7 @@ impl super::super::HexApp {
                             self.set_status(why_not, true);
                         }
                     }
-                    None => self.set_status("Put the cursor on a variable first", false),
+                    None => self.set_status("Place the cursor on a variable", false),
                 }
                 true
             }
@@ -600,7 +600,7 @@ impl super::super::HexApp {
             "debug.pin_value" => {
                 match self.tools_word_at_caret() {
                     Some(name) => self.tools_pin_value(&name),
-                    None => self.set_status("Put the cursor on a variable first", false),
+                    None => self.set_status("Place the cursor on a variable", false),
                 }
                 true
             }
@@ -658,7 +658,7 @@ impl super::super::HexApp {
         let tasks = self.tools.refresh_tasks(active.as_deref(), None);
         let entries = TaskEntry::listed(tasks, &self.tools.tasks);
         let mut configure = Choice::new("", "Configure Tasks...");
-        configure.detail = if entries.is_empty() { "This folder has no tasks yet" } else { "" }.to_owned();
+        configure.detail = if entries.is_empty() { "No tasks in this folder" } else { "" }.to_owned();
         configure.icon = "settings_gear".to_owned();
         configure.pinned = true;
         let mut rows = Vec::with_capacity(entries.len() + 6);
@@ -682,7 +682,7 @@ impl super::super::HexApp {
         let active = self.editor.active_path().map(Path::to_path_buf);
         let tasks = self.tools.refresh_tasks(active.as_deref(), None);
         let Some(task) = task_for_run_command(cmd_id, &tasks).cloned() else {
-            self.set_status("That task is no longer in tasks.hor", true);
+            self.set_status("The task is no longer in tasks.hor", true);
             return;
         };
         match self.tools.tasks.build_plan(&tasks, &task, cfg!(windows)) {
@@ -693,7 +693,7 @@ impl super::super::HexApp {
             Err(err) => {
                 self.tools.output.append_line(
                     OutputChannelId::Tasks,
-                    format!("Task '{}' could not be planned: {err}", task.name),
+                    format!("Can't resolve the task '{}': {err}", task.name),
                     OutputStream::Stderr,
                     true,
                 );
@@ -808,7 +808,7 @@ impl super::super::HexApp {
             .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("hor")))
             .map(Path::to_path_buf)
         else {
-            self.set_status("Open a .hor file first to run HIDL replay", true);
+            self.set_status("Open a .hor file to use HIDL replay", true);
             return;
         };
         if !self.tools_may_run("The replay", &path, move |app| app.tools_hidl_replay(verify)) {
@@ -816,7 +816,7 @@ impl super::super::HexApp {
         }
         let Some(hidl_bin) = crate::tools::hidl::resolve_hidl_binary(None) else {
             self.set_status(
-                "Could not locate standalone hidl executable for HIDL replay",
+                "hidl executable for HIDL replay not found",
                 true,
             );
             return;
@@ -828,7 +828,7 @@ impl super::super::HexApp {
             if !recording.is_file() {
                 self.set_status(
                     format!(
-                        "No replay recording found at {} (run HIDL: Replay Record first)",
+                        "No replay recording at {}. Create one with \"Record Replay\".",
                         recording.display()
                     ),
                     true,
@@ -879,7 +879,7 @@ impl super::super::HexApp {
                     );
                 }
             }
-            Err(err) => self.set_status(format!("Failed to launch HIDL replay: {err}"), true),
+            Err(err) => self.set_status(format!("Can't start the HIDL replay: {err}"), true),
         }
     }
 

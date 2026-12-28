@@ -71,9 +71,9 @@ impl WorkspaceMode {
     pub(super) const fn tooltip(self) -> &'static str {
         match self {
             Self::Dawn => "Code and layouts",
-            Self::Engine => "The game engine workspace",
-            Self::Agentic => "Work with agents",
-            Self::Dusk => "The terminal workspace",
+            Self::Engine => "Game engine",
+            Self::Agentic => "AI agents",
+            Self::Dusk => "Terminal",
         }
     }
 }
@@ -446,9 +446,9 @@ impl HexApp {
         self.shell_state.modes.menu_placed_for = None;
         self.set_status(
             if on {
-                "Compact title bar enabled."
+                "Compact title bar on"
             } else {
-                "Classic menu bar restored."
+                "Compact title bar off"
             },
             false,
         );
@@ -478,7 +478,7 @@ impl HexApp {
     /// one at a time), then the pill's own workspace is entered.
     pub(in crate::app) fn shell_switch_mode(&mut self, mode: WorkspaceMode) {
         if mode == WorkspaceMode::Engine && !self.module_enabled(crate::modules::ModuleId::Engine) {
-            self.set_status("Engine module is disabled.", true);
+            self.set_status("The module Engine is disabled", true);
             return;
         }
         if mode == WorkspaceMode::Engine && self.engine_state.out.is_some() {
@@ -492,7 +492,7 @@ impl HexApp {
             return;
         }
         if mode == WorkspaceMode::Dusk && !self.module_enabled(crate::modules::ModuleId::Dusk) {
-            self.set_status("Terminal module is disabled.", true);
+            self.set_status("The module Terminal is disabled", true);
             return;
         }
         if mode != WorkspaceMode::Dusk && self.dusk_active() {

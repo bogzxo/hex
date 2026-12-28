@@ -79,7 +79,7 @@ impl TaskEntry {
             TaskRunState::Idle => String::new(),
             TaskRunState::Running => "running".to_owned(),
             TaskRunState::Succeeded(_) => "succeeded".to_owned(),
-            TaskRunState::Failed(code) => format!("failed with {code}"),
+            TaskRunState::Failed(code) => format!("failed with exit code {code}"),
         };
         let folder = match self.task.folder.as_str() {
             "" | "." => String::new(),
@@ -158,7 +158,7 @@ mod tests {
         let details: Vec<_> = listed.iter().map(TaskEntry::detail).collect();
         assert_eq!(details, ["default  cargo check", "cargo doc  in tools", "cargo test", "cargo watch -x test"]);
         listed[2].state = TaskRunState::Failed(101);
-        assert_eq!((listed[2].detail().as_str(), listed[2].icon()), ("failed with 101  cargo test", "error"));
+        assert_eq!((listed[2].detail().as_str(), listed[2].icon()), ("failed with exit code 101  cargo test", "error"));
         for entry in &listed {
             assert_eq!(task_for_run_command(&entry.run_command(), &tasks), Some(&entry.task));
         }

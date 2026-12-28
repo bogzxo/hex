@@ -121,7 +121,7 @@ impl FileStamp {
 /// Errors produced when reading, decoding, encoding, or saving documents.
 #[derive(Debug, Error)]
 pub enum EditorError {
-    #[error("file does not exist: {0}")]
+    #[error("file not found: {0}")]
     NotFound(PathBuf),
     #[error("I/O error on '{path}': {source}")]
     Io {
@@ -129,32 +129,32 @@ pub enum EditorError {
         #[source]
         source: std::io::Error,
     },
-    #[error("invalid {encoding} bytes in '{path}': {reason}")]
+    #[error("'{path}' isn't valid {encoding}: {reason}")]
     Decode {
         path: PathBuf,
         encoding: &'static str,
         reason: String,
     },
-    #[error("file '{path}' contains NUL bytes and appears to be binary")]
+    #[error("'{path}' is a binary file (contains NUL bytes)")]
     BinaryFile {
         path: PathBuf,
         encoding: TextEncoding,
     },
-    #[error("{encoding} has no '{character}', which is in line {line}. Choose another encoding in the status bar")]
+    #[error("{encoding} can't encode '{character}' in line {line}. Select another encoding in the status bar")]
     NoSuchCharacter {
         encoding: &'static str,
         character: char,
         line: usize,
     },
-    #[error("'{0}' was changed by another program")]
+    #[error("'{0}' was modified by another program")]
     Changed(PathBuf),
-    #[error("nothing was written to '{0}', its text is open in a pane that Hex didn't ask. Save it from there")]
+    #[error("'{0}' wasn't saved, its text is open in another pane. Save it there")]
     TextIsOut(String),
-    #[error("nothing was written to '{0}', the text here is empty and nobody emptied it")]
+    #[error("'{0}' wasn't saved, because the editor is empty but no edit emptied it")]
     NobodyEmptied(PathBuf),
-    #[error("document '{0}' is read-only")]
+    #[error("'{0}' is read-only")]
     ReadOnly(String),
-    #[error("no file path specified for save")]
+    #[error("the file has no path yet")]
     MissingPath,
     #[error("invalid tab index {0}")]
     InvalidTab(usize),
@@ -264,7 +264,7 @@ pub fn decode_bytes(bytes: &[u8], path: &Path) -> Result<(String, TextEncoding),
                 return Err(EditorError::Decode {
                     path: path.to_path_buf(),
                     encoding: encoding.label(),
-                    reason: "byte count is not a multiple of 4 for UTF-32".to_owned(),
+                    reason: "the byte count isn't a multiple of 4 (UTF-32)".to_owned(),
                 });
             }
             let mut out = String::with_capacity(payload.len() / 4);
@@ -649,7 +649,7 @@ fn write_and_put(path: &Path, bytes: &[u8], flush: bool) -> Result<(), EditorErr
 fn parent_of(target: &Path) -> Result<&Path, EditorError> {
     target.parent().ok_or_else(|| EditorError::Io {
         path: target.to_path_buf(),
-        source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no parent folder"),
+        source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "the path has no parent folder"),
     })
 }
 

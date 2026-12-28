@@ -92,7 +92,7 @@ fn where_label(roots: &[PathBuf]) -> String {
 }
 
 fn hits_said(count: usize) -> String {
-    counted(count, "hit")
+    counted(count, "match")
 }
 
 fn files_said(count: usize) -> String {
@@ -109,14 +109,14 @@ impl ReplaceConfirmation {
             self.replacement
         );
         if self.is_part {
-            asks += &format!(" There are more hits than the {MOST_FOUND} that a search lists, and those stay as they are.");
+            asks += &format!(" The search is limited to {MOST_FOUND} matches. Matches beyond that aren't replaced.");
         }
         asks
     }
 }
 
 /// What the line under the fields says before anything was looked for.
-pub const SEARCH_HINT: &str = "Looks through every file of the project. References to a name are listed here too.";
+pub const SEARCH_HINT: &str = "Searches all project files. References are listed here too.";
 
 /// How many matches are listed while a search still goes on. Each frame that brings some lists them all anew.
 const MOST_ARRIVING: usize = 2_000;
@@ -552,7 +552,7 @@ impl SearchState {
                 .push(AppAction::RunCommand(OPEN_MULTIBUFFER_COMMAND.to_owned()));
         } else {
             self.actions.push(AppAction::StatusMessage {
-                text: "No search results to open in Multibuffer.".to_owned(),
+                text: "No search results to open in a multibuffer".to_owned(),
                 is_error: true,
             });
         }
@@ -898,7 +898,7 @@ impl SearchState {
         let item = self.results.get(index)?.clone();
         if let Some(reason) = stale(&item.path) {
             self.actions.push(AppAction::StatusMessage {
-                text: format!("Not replaced in {}: {reason}", item.relative),
+                text: format!("Nothing replaced in {}: {reason}", item.relative),
                 is_error: true,
             });
             return None;
@@ -915,7 +915,7 @@ impl SearchState {
         let outcome = outcomes.into_iter().next()?;
         if let Some(err) = &outcome.error {
             self.actions.push(AppAction::StatusMessage {
-                text: format!("Could not write {}: {err}", item.relative),
+                text: format!("Can't write {}: {err}", item.relative),
                 is_error: true,
             });
         } else if outcome.count > 0 {
@@ -1003,7 +1003,7 @@ impl SearchState {
             let more = skipped.len().saturating_sub(shown.len());
             self.actions.push(AppAction::StatusMessage {
                 text: format!(
-                    "Left {} alone: {}{}",
+                    "Skipped {}: {}{}",
                     crate::words::counted(skipped.len(), "file"),
                     shown.join(", "),
                     if more > 0 {
@@ -1038,7 +1038,7 @@ impl SearchState {
                     .cloned()
                     .unwrap_or_else(|| file.path.display().to_string());
                 self.actions.push(AppAction::StatusMessage {
-                    text: format!("Could not write {shown}: {err}"),
+                    text: format!("Can't write {shown}: {err}"),
                     is_error: true,
                 });
             } else if file.count > 0 {
@@ -1095,12 +1095,12 @@ impl SearchState {
             return SEARCH_HINT.to_owned();
         }
         if self.results.is_empty() && self.only_open {
-            return "No hits in the files that are open.".to_owned();
+            return "No matches in open files".to_owned();
         }
         if self.results.is_empty() {
-            return "No hits. The fields for files and the setting search_exclude can leave some out.".to_owned();
+            return "No matches. Files can be excluded by the fields above and by the setting search_exclude.".to_owned();
         }
-        let more = if self.truncated { ", and there are more" } else { "" };
+        let more = if self.truncated { ", result limit reached" } else { "" };
         let files = counted(self.groups.len(), if self.only_open { "open file" } else { "file" });
         format!("{} in {files}{more}", hits_said(self.results.len()))
     }

@@ -341,7 +341,7 @@ fn a_program_that_was_started_ahead_and_forgot_its_session_hears_the_words_befor
 fn a_program_that_could_not_be_started_ahead_says_so_with_the_first_message() {
     let stand_in = StandIn::new("ahead-nobody", "", false);
     let ahead = Lasting::ahead(&stand_in.request(""), None);
-    until("nobody is signed in", || ahead.is_over());
+    until("no account signed in", || ahead.is_over());
     let mut program = Some(ahead);
     let seen = all(&mut driver::start_turn(stand_in.request("hello"), &mut program, None));
     assert_eq!(seen, [DriverEvent::SignedOut, DriverEvent::Finished { code: Some(1) }]);

@@ -22,18 +22,18 @@ pub(super) enum FileViews {
 type View = (&'static str, &'static str, &'static str);
 
 const MARKDOWN: &[(View, PreviewMode)] = &[
-    (("Text", "code", "Edit the text ({keys})"), PreviewMode::Source),
-    (("Both", "split_horizontal", "The text and its preview beside each other, scrolling together"), PreviewMode::SideBySide),
-    (("Preview", "preview", "Read it as a page ({keys})"), PreviewMode::Preview),
+    (("Text", "code", "Edit as text ({keys})"), PreviewMode::Source),
+    (("Both", "split_horizontal", "Text and preview side by side, scrolling in sync"), PreviewMode::SideBySide),
+    (("Preview", "preview", "Open the preview ({keys})"), PreviewMode::Preview),
 ];
 const LAYOUT: &[(View, Mode)] = &[
     (("Code", "code", "Edit the code (F7)"), Mode::Code),
-    (("Both", "split_horizontal", "The code and the design beside each other (F7)"), Mode::Both),
+    (("Both", "split_horizontal", "Code and design side by side (F7)"), Mode::Both),
     (("Design", "layout", "Edit it on the canvas (F7)"), Mode::Design),
 ];
 const TABLE: &[View] = &[
-    ("Text", "code", "Edit the text of the file ({keys})"),
-    ("Table", "table", "Edit the values in rows and columns ({keys})"),
+    ("Text", "code", "Edit as text ({keys})"),
+    ("Table", "table", "Edit as a table ({keys})"),
 ];
 
 impl FileViews {

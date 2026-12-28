@@ -383,7 +383,7 @@ impl GitRepository {
         if !res.ok() {
             // A file that another program holds stops git after the stash is made, with a part of the files gone.
             if self.stash_list().is_ok_and(|now| now.len() > before) {
-                return Err(format!("{IN_THE_STASH}stash@{{0}}, but git could not finish.\n\n{}", res.said()));
+                return Err(format!("{IN_THE_STASH}stash@{{0}}, but Git couldn't finish.\n\n{}", res.said()));
             }
             return Err(res.said());
         }
@@ -408,10 +408,10 @@ impl GitRepository {
     /// stays in the stash and the error names it.
     pub fn stash_bring_back(&self, message: &str) -> Result<(), String> {
         let entries = self.stash_list().map_err(|error| {
-            format!("{IN_THE_STASH}stash@{{0}} \"{message}\", since git could not list the stashes.\n\n{error}")
+            format!("{IN_THE_STASH}stash@{{0}} \"{message}\", because Git can't list the stashes.\n\n{error}")
         })?;
         let Some(entry) = entries.iter().find(|entry| entry.short_message() == message.trim()) else {
-            return Err(format!("The stash \"{message}\" is not in the list any more, something else has taken it."));
+            return Err(format!("The stash \"{message}\" no longer exists."));
         };
         let name = format!("stash@{{{}}}", entry.index);
         let mut res = process::run(&self.root, &["stash", "pop", "--index", "--quiet", &name], None, DEFAULT_TIMEOUT);
@@ -422,7 +422,7 @@ impl GitRepository {
         if res.ok() {
             return Ok(());
         }
-        Err(format!("{IN_THE_STASH}{name} \"{message}\", since they did not come back cleanly.\n\n{}", res.said()))
+        Err(format!("{IN_THE_STASH}{name} \"{message}\", because they can't be applied without conflicts.\n\n{}", res.said()))
     }
 
     /// Whether a file in this stash was staged in a version that is neither the committed one nor the one on disk.
@@ -470,7 +470,7 @@ impl GitRepository {
     ) -> Result<(), String> {
         let rel = self.relative(path);
         let patch = build_patch_for_line_range(&rel, before, after, start_line, end_line, false)
-            .ok_or_else(|| "No changed lines in selection.".to_owned())?;
+            .ok_or_else(|| "The selection contains no changed lines.".to_owned())?;
         self.stage_patch(&patch)
     }
 
@@ -485,7 +485,7 @@ impl GitRepository {
     ) -> Result<(), String> {
         let rel = self.relative(path);
         let patch = build_patch_for_line_range(&rel, before, after, start_line, end_line, true)
-            .ok_or_else(|| "No changed lines in selection.".to_owned())?;
+            .ok_or_else(|| "The selection contains no changed lines.".to_owned())?;
         self.unstage_patch(&patch)
     }
 
@@ -500,7 +500,7 @@ impl GitRepository {
     ) -> Result<(), String> {
         let rel = self.relative(path);
         let patch = build_patch_for_line_range(&rel, before, after, start_line, end_line, true)
-            .ok_or_else(|| "No changed lines in selection.".to_owned())?;
+            .ok_or_else(|| "The selection contains no changed lines.".to_owned())?;
         self.revert_patch(&patch)
     }
 
@@ -588,7 +588,7 @@ impl GitRepository {
     /// Commits staged changes with `message` using `--cleanup=whitespace` (preserves `#` headings).
     pub fn commit(&self, message: &str, no_verify: bool, sign_off: bool) -> Result<(), String> {
         if message.trim().is_empty() {
-            return Err("Commit message cannot be empty.".to_owned());
+            return Err("The commit message is empty.".to_owned());
         }
         let mut args = vec!["commit", "--file=-", "--cleanup=whitespace"];
         if no_verify {
@@ -610,14 +610,14 @@ impl GitRepository {
         }
         let status = run(&["status", "--porcelain"]);
         let clean = status.ok() && status.output.trim().is_empty();
-        if clean { "There are no changes to commit." } else { "Nothing is staged. Stage the changes to commit first." }
+        if clean { "No changes to commit." } else { "No staged changes. Stage changes to commit them." }
             .to_owned()
     }
 
     /// Amends HEAD with `message` and any currently staged changes.
     pub fn amend(&self, message: &str) -> Result<(), String> {
         if message.trim().is_empty() {
-            return Err("Commit message cannot be empty.".to_owned());
+            return Err("The commit message is empty.".to_owned());
         }
         let res = process::run(
             &self.root,
@@ -631,7 +631,7 @@ impl GitRepository {
     /// Undoes HEAD via `git reset --soft HEAD~1`, refusing unborn or initial commits.
     pub fn undo_last_commit(&self) -> Result<(), String> {
         if !self.has_commit() {
-            return Err("There's no commit to undo yet.".to_owned());
+            return Err("No commit to undo.".to_owned());
         }
         let has_parent = process::run(
             &self.root,
@@ -641,7 +641,7 @@ impl GitRepository {
         )
         .ok();
         if !has_parent {
-            return Err("That's the first commit; there's nothing before it to go back to.".to_owned());
+            return Err("The first commit can't be undone.".to_owned());
         }
         let res = process::run(
             &self.root,
@@ -766,7 +766,7 @@ impl GitRepository {
                 || st.mine.as_ref().is_some_and(|s| s.is_unsupported_mode())
                 || st.theirs.as_ref().is_some_and(|s| s.is_unsupported_mode())
             {
-                return Err("Resolve this symbolic link, folder, or submodule with Git.".to_owned());
+                return Err("Resolve this symbolic link, folder or submodule in the terminal.".to_owned());
             }
             let base = match &st.base {
                 Some(b) => self.read_blob(&b.object_id)?,
@@ -807,10 +807,10 @@ impl GitRepository {
             len: raw.len() as u64,
             ..disk
         };
-        let (text, enc) = super::merge::text_of(&raw, None).ok_or_else(|| "It isn't a text file.".to_owned())?;
+        let (text, enc) = super::merge::text_of(&raw, None).ok_or_else(|| "Not a text file.".to_owned())?;
         let file = MergeFile::from_markers(&text, enc);
         if file.texts().is_none_or(|texts| texts.conflict_count() == 0) {
-            return Err("No merge conflict markers found in file.".to_owned());
+            return Err("No conflict markers found in the file.".to_owned());
         }
         Ok(MergeSessionData {
             repo: Some(self.root.clone()),
@@ -856,7 +856,7 @@ impl GitRepository {
             return Err(MergeRefusal::new(
                 MergeRefusalKind::WrongPath,
                 format!(
-                    "{} is not a file inside repository {}; nothing was changed.",
+                    "{} isn't a file in the repository {}. Nothing was changed.",
                     path.display(),
                     self.root.display()
                 ),
@@ -867,7 +867,7 @@ impl GitRepository {
                 return Err(MergeRefusal::new(
                     MergeRefusalKind::WrongPath,
                     format!(
-                        "This merge session is for {} but the save targets {rel}; nothing was changed.",
+                        "This merge session is for {}, but the save is for {rel}. Nothing was changed.",
                         expected.path
                     ),
                 ));
@@ -876,7 +876,7 @@ impl GitRepository {
         let current = self.read_unmerged_stages(path).map_err(|error| {
             MergeRefusal::new(
                 MergeRefusalKind::Git,
-                format!("Could not read the Git index for {name}: {error}"),
+                format!("Can't read the Git index for {name}: {error}"),
             )
         })?;
         match (expected_stages, current.as_ref()) {
@@ -884,9 +884,7 @@ impl GitRepository {
                 return Err(MergeRefusal::new(
                     MergeRefusalKind::IndexResolved,
                     format!(
-                        "{name} is no longer conflicted in the Git index (it was resolved, or the \
-                         merge/rebase ended, outside this editor). Nothing was saved. Your choices \
-                         stay in this editor; copy what you need, then refresh Source Control."
+                        "{name} no longer has a conflict in the Git index. It was resolved, or the merge or rebase ended outside this editor. Nothing was saved. Copy what you need from this editor, then refresh Source Control."
                     ),
                 ));
             }
@@ -894,9 +892,7 @@ impl GitRepository {
                 return Err(MergeRefusal::new(
                     MergeRefusalKind::IndexChanged,
                     format!(
-                        "The Git conflict stages for {name} changed since the merge editor opened \
-                         (another merge, rebase step, or checkout). Nothing was saved. Reopen the \
-                         merge editor from Source Control; your merge result stays here until you close it."
+                        "The conflict in {name} has changed since this editor was opened, for example through another merge, rebase step or checkout. Nothing was saved. Reopen the merge editor from Source Control. Your result stays here until you close it."
                     ),
                 ));
             }
@@ -914,14 +910,14 @@ impl GitRepository {
         let now = DiskStamp::capture(path).map_err(|error| {
             MergeRefusal::new(
                 MergeRefusalKind::DiskUnreadable,
-                format!("Could not read {name} to check it before saving: {error}"),
+                format!("Can't read {name} before saving: {error}"),
             )
         })?;
         if !matches!(now.kind, DiskKind::File | DiskKind::Missing) {
             return Err(MergeRefusal::new(
                 MergeRefusalKind::DiskChanged,
                 format!(
-                    "{name} is now {} on disk; refusing to write through it. Nothing was saved.",
+                    "{name} is now {} on disk. Hex doesn't write through it. Nothing was saved.",
                     now.kind.label()
                 ),
             ));
@@ -930,9 +926,7 @@ impl GitRepository {
             return Err(MergeRefusal::new(
                 MergeRefusalKind::DiskChanged,
                 format!(
-                    "{name} was changed outside the merge editor ({}). Nothing was saved. Close this \
-                     editor and reopen the conflict to merge against the current file; your choices \
-                     stay here until you close it.",
+                    "{name} was changed outside the merge editor ({}). Nothing was saved. Close this editor and reopen the conflict to merge with the current file. Your choices stay here until you close it.",
                     now.difference_from(expected_disk)
                 ),
             ));
@@ -961,7 +955,7 @@ impl GitRepository {
         if !res.ok() {
             return Err(MergeRefusal::new(
                 MergeRefusalKind::Git,
-                format!("git add failed for {rel}: {}", res.said()),
+                format!("Can't stage {rel} (git add): {}", res.said()),
             ));
         }
         match self.read_unmerged_stages(path) {
@@ -972,7 +966,7 @@ impl GitRepository {
             )),
             Err(error) => Err(MergeRefusal::new(
                 MergeRefusalKind::Git,
-                format!("Staged {rel} but could not confirm the index: {error}"),
+                format!("{rel} is staged, but the index can't be verified: {error}"),
             )),
         }
     }
@@ -996,7 +990,7 @@ impl GitRepository {
 
     fn apply_patch(&self, patch: &str, args: &[&str]) -> Result<(), String> {
         if patch.is_empty() {
-            return Err("Empty patch.".to_owned());
+            return Err("The patch is empty.".to_owned());
         }
         let index = args.contains(&"--cached");
         let bytes = bytes_of_patch(patch, |name| self.form_to_write(&self.root.join(name), index))?;
@@ -1216,7 +1210,7 @@ pub(super) fn explain_network(said: String) -> String {
     ];
     if signs_in.iter().any(|sign| lower.contains(sign)) {
         format!(
-            "{said}\n\nHex runs git without a terminal, so it cannot ask for a password here. Sign in once from a terminal with Git Credential Manager (or use an SSH key), then try again."
+            "{said}\n\nHex runs Git without a terminal, so Git can't ask for a password. Sign in once in a terminal with Git Credential Manager, or use an SSH key, then try again."
         )
     } else {
         said

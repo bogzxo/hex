@@ -242,12 +242,12 @@ impl LineSource for Lines {
                     _ => None,
                 });
                 let (eye, see) = if *is_seen { (Icon::EYE, "Hide") } else { (Icon::EYE_OFF, "Show") };
-                let lock = if *is_locked { "Unlock" } else { "Lock, so that a click in the view doesn't choose it" };
+                let lock = if *is_locked { "Unlock" } else { "Lock: not selectable in the viewport" };
                 ListLine {
                     sign: Some(LineSign::Icon(*sign, quiet)),
                     picture,
                     opens: *is_open,
-                    mark: differs.then_some((Tone::Accent, "says something else than its prefab")),
+                    mark: differs.then_some((Tone::Accent, "differs from its prefab")),
                     is_selected: self.chosen.contains(id),
                     strength: if *is_seen { LineInk::Full } else { LineInk::Off },
                     // Only where somebody looks, or where the state isn't the usual one.
@@ -698,8 +698,8 @@ impl SceneTree {
         let icon = |id, icon, tip| Tool::new(id, "").with_icon(Some(icon)).with_tip(tip);
         let mut tools = Vec::new();
         if self.is_running {
-            tools.push(Tool::choice(REMOTE, "Remote", self.is_remote).with_tip("The entities of the running game"));
-            tools.push(Tool::choice(LOCAL, "Local", !self.is_remote).with_tip("The entities of the scene file"));
+            tools.push(Tool::choice(REMOTE, "Remote", self.is_remote).with_tip("Entities of the running game"));
+            tools.push(Tool::choice(LOCAL, "Local", !self.is_remote).with_tip("Entities of the scene file"));
         }
         tools.push(icon(FIND, Icon::SEARCH, "Search by name, t:Component or tag:value"));
         tools.push(icon(ADD, Icon::ADD, "Add an entity"));
@@ -753,15 +753,15 @@ impl ViewModel for SceneTree {
             let says = || {
                 EmptyState::new(
                     "symbol-class",
-                    "Nothing is in this scene yet",
-                    "Drag an asset into the viewport, or add something with the plus above.",
+                    "Empty scene",
+                    "Drag an asset into the viewport, or add an entity with +",
                 )
             };
             return parts.own(NOTHING, None, says, |_| ());
         }
         let lines: Rc<dyn LineSource> = Rc::<Lines>::clone(&self.lines);
         let empty = match (self.is_remote, self.filter.is_empty()) {
-            (_, false) => "Nothing is called that",
+            (_, false) => "No matching entities",
             (true, true) => "Waiting for the game",
             (false, true) => "",
         };
@@ -808,7 +808,7 @@ impl ViewModel for SceneTree {
                     self.wish(if which == 0 { Wish::Show(id) } else { Wish::Lock(id) });
                 }
             }
-            (TREE, Said::Writing(name)) => self.wrong = name.trim().is_empty().then(|| "An entity needs a name".to_owned()),
+            (TREE, Said::Writing(name)) => self.wrong = name.trim().is_empty().then(|| "Entity name required".to_owned()),
             (TREE, Said::Wrote(line, name)) => {
                 if let Some(id) = self.entity_on(line) {
                     self.wish(Wish::Rename(id, name));

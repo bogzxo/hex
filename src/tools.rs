@@ -374,7 +374,7 @@ impl Tools {
             ExtensionRoute::Document(path) => {
                 let Some(name) = self.lsp.server_name_of_document(path) else {
                     return vec![Err(gone(format!(
-                        "no language server is running for {}",
+                        "no language server running for {}",
                         path.display()
                     )))];
                 };
@@ -395,7 +395,7 @@ impl Tools {
                     .find(|s| s.key == *key)
                     .map(|s| s.name)
                 else {
-                    return vec![Err(gone(format!("language server '{key}' is not running")))];
+                    return vec![Err(gone(format!("language server '{key}' isn't running")))];
                 };
                 if let Err(refusal) = self.extension_gate(&name) {
                     return vec![Err(refusal)];
@@ -623,7 +623,7 @@ impl Tools {
                             server_name: spec.name.clone(),
                             language_id: spec.language_id.clone(),
                             command,
-                            message: format!("'{}' can run code that is in {}, which is not trusted yet.", spec.name, root.display()),
+                            message: format!("'{}' can run code from {}, and this folder isn't trusted", spec.name, root.display()),
                             install_hint: None,
                             can_quiet: false,
                             needs_trust: true,
@@ -761,24 +761,22 @@ impl Tools {
         let install = hint.as_ref().map_or_else(String::new, |hint| format!(" Install: {hint}"));
         let msg = match &hint {
             _ if stand_in == Some(&Real::NoAnswer) => format!(
-                "Whether the {} language server '{command}' is installed is not known, since rustup gave no answer.",
+                "Can't check whether the {} language server '{command}' is installed: rustup didn't respond.",
                 spec.language_id
             ),
             _ if stand_in.is_some() => format!(
-                "The {} language server '{command}' is not installed. Only the stand-in that rustup puts in its place \
-                 is there, which can't do its work.{install}",
+                "The {} language server '{command}' isn't installed. Only the rustup proxy is present.{install}",
                 spec.language_id
             ),
             _ if spec.name == HIDL_SERVER_NAME => format!(
-                "HIDL language server '{command}' was not found next to Hex or on PATH. It comes with Hex. \
-                 Install Hex again, put it next to Hex or on PATH, or set its path under Editor, Language servers."
+                "HIDL language server '{command}' not found next to Hex or on PATH. Reinstall Hex, or set its path in Settings > Editor > Language Servers."
             ),
             Some(h) => format!(
-                "{} language server '{}' was not found. Install: {h}",
+                "{} language server '{}' not found. Install: {h}",
                 spec.language_id, command
             ),
             None => format!(
-                "{} language server '{}' was not found on PATH.",
+                "{} language server '{}' not found on PATH.",
                 spec.language_id, command
             ),
         };
@@ -797,7 +795,7 @@ impl Tools {
             install_hint: hint,
             can_quiet: true,
             needs_trust: false,
-            failure: (stand_in == Some(&Real::NoAnswer)).then(|| "rustup gave no answer when it was asked for it.".to_owned()),
+            failure: (stand_in == Some(&Real::NoAnswer)).then(|| "rustup didn't respond".to_owned()),
         };
         self.missing_notices.push(notice.clone());
         DocumentLifecycleOutcome::Missing(notice)
@@ -1009,7 +1007,7 @@ impl Tools {
             None => Vec::new(),
             Some(Ok(_)) => vec![AppAction::StatusMessage {
                 text: format!(
-                    "Applying {} to the stopped debug session...",
+                    "Applying {} to the paused debug session...",
                     path.file_name()
                         .and_then(|n| n.to_str())
                         .unwrap_or("the file")
@@ -1171,10 +1169,10 @@ impl Tools {
                 }
                 DebugManagerEvent::SessionEvent(sev) if sev.kind == DapEventKind::Ended => {
                     let text = if sev.text.trim().is_empty() {
-                        format!("Debug session ended (exit code {}).", sev.exit_code)
+                        format!("Debug session ended (exit code {})", sev.exit_code)
                     } else {
                         format!(
-                            "Debug session ended: {} (exit code {}).",
+                            "Debug session ended: {} (exit code {})",
                             sev.text.trim(),
                             sev.exit_code
                         )
@@ -1267,7 +1265,7 @@ impl Tools {
             },
             CommandDescriptor {
                 id: "run.select_target",
-                label: "Select Launch Configuration (Next)",
+                label: "Select Next Launch Configuration",
                 category: "Run",
                 shortcut: "",
                 action: AppAction::RunCommand("run.select_target".into()),
@@ -1295,14 +1293,14 @@ impl Tools {
             },
             CommandDescriptor {
                 id: "tools.start_language_server",
-                label: "Start Language Server for This File",
+                label: "Start Language Server for Current File",
                 category: "Language",
                 shortcut: "",
                 action: AppAction::RunCommand("tools.start_language_server".into()),
             },
             CommandDescriptor {
                 id: "tools.stop_language_server",
-                label: "Stop Language Server for This File",
+                label: "Stop Language Server for Current File",
                 category: "Language",
                 shortcut: "",
                 action: AppAction::RunCommand("tools.stop_language_server".into()),
@@ -1330,7 +1328,7 @@ impl Tools {
             },
             CommandDescriptor {
                 id: "debug.toggle_breakpoint_enabled",
-                label: "Enable/Disable Breakpoint",
+                label: "Toggle Breakpoint Enabled",
                 category: "Run",
                 shortcut: "Ctrl+F9",
                 action: AppAction::RunCommand("debug.toggle_breakpoint_enabled".into()),
@@ -1513,13 +1511,13 @@ impl Tools {
                     Ok(tick) => {
                         if self.debug.jump_to_tick(tick).is_none() {
                             actions.push(say(
-                                "Only a HIDL debug session can go to a tick.".into(),
+                                "Going to a tick requires a HIDL debug session.".into(),
                                 true,
                             ));
                         }
                     }
                     Err(_) => {
-                        actions.push(say(format!("'{argument}' is not a tick number."), true))
+                        actions.push(say(format!("'{argument}' isn't a tick number"), true))
                     }
                 },
                 "debug.patch_fault" => {
@@ -1542,7 +1540,7 @@ impl Tools {
                     let why = self
                         .debug
                         .reverse_unavailable_reason()
-                        .unwrap_or("This debug session cannot step back.")
+                        .unwrap_or("This debug session can't step back")
                         .to_owned();
                     actions.push(say(why, true));
                 }
@@ -1552,7 +1550,7 @@ impl Tools {
                     let why = self
                         .debug
                         .reverse_unavailable_reason()
-                        .unwrap_or("This debug session cannot run backwards.")
+                        .unwrap_or("This debug session can't run in reverse")
                         .to_owned();
                     actions.push(say(why, true));
                 }
@@ -1567,7 +1565,7 @@ impl Tools {
                             }
                         }
                         Err(err) => actions.push(say(
-                            format!("Cannot read {}: {err}", loc.path.display()),
+                            format!("Can't read {}: {err}", loc.path.display()),
                             true,
                         )),
                     }
@@ -1589,13 +1587,13 @@ impl Tools {
                     self.refresh_hidl_values();
                 } else if self.hidl_live_values(path).is_none() {
                     self.hidl_values
-                        .mark_unavailable("the HIDL language server is not running");
-                    actions.push(say("The HIDL language server is not running.".into(), true));
+                        .mark_unavailable("the HIDL language server isn't running");
+                    actions.push(say("The HIDL language server isn't running".into(), true));
                 }
             }
             "hidl.capabilities" => {
                 if self.hidl_capabilities_request().is_none() {
-                    actions.push(say("The HIDL language server is not running.".into(), true));
+                    actions.push(say("The HIDL language server isn't running".into(), true));
                 }
             }
             "lsp.document_colors" => {
@@ -1603,7 +1601,7 @@ impl Tools {
                     && self.request_document_colors(&loc.path).is_none()
                 {
                     actions.push(say(
-                        "This language server has no document colors.".into(),
+                        "This language server doesn't provide document colors".into(),
                         false,
                     ));
                 }
@@ -1613,7 +1611,7 @@ impl Tools {
                     && self.request_document_links(&loc.path).is_none()
                 {
                     actions.push(say(
-                        "This language server has no document links.".into(),
+                        "This language server doesn't provide document links".into(),
                         false,
                     ));
                 }
@@ -1675,7 +1673,7 @@ impl Tools {
             "debug.copy_call_stack" => {
                 if self.copy_call_stack().is_some() {
                     actions.push(AppAction::StatusMessage {
-                        text: "Copied call stack to clipboard".into(),
+                        text: "Call stack copied".into(),
                         is_error: false,
                     });
                 } else {
@@ -1875,7 +1873,7 @@ impl Tools {
             LspExtra::LiveValues(Err(error)) => {
                 if is_no_session(error) {
                     self.hidl_values
-                        .mark_unavailable("the server has no debug session attached");
+                        .mark_unavailable("no debug session attached");
                 } else {
                     self.hidl_values.mark_unavailable(format!("{error}"));
                 }
@@ -1936,7 +1934,7 @@ fn debug_extra_commands() -> Vec<CommandDescriptor> {
         cmd("debug.step_back", "Step Back", "Run", "Alt+F10"),
         cmd(
             "debug.reverse_continue",
-            "Reverse Continue (Rewind)",
+            "Reverse Continue",
             "Run",
             "Alt+F5",
         ),
@@ -1944,22 +1942,22 @@ fn debug_extra_commands() -> Vec<CommandDescriptor> {
         cmd("debug.fix_and_resume", "Fix and Resume", "Run", ""),
         cmd(
             "debug.abandon_entry",
-            "Skip the Failed Call",
+            "Skip Failed Call",
             "Run",
             "",
         ),
         cmd(
             "debug.patch_fault",
-            "Continue with a Value...",
+            "Continue with Value...",
             "Run",
             "",
         ),
         cmd("debug.why", "Show Value History", "Run", ""),
-        cmd("debug.why_back", "Value History: Previous Write", "Run", ""),
+        cmd("debug.why_back", "Value History: Go to Previous Write", "Run", ""),
         cmd("debug.why_jump", "Value History: Go to Write", "Run", ""),
         cmd("debug.close_why", "Value History: Close", "Run", ""),
         cmd("debug.pin_value", "Pin Value to Timeline", "Run", ""),
-        cmd("debug.next_hot_spot", "Go to Next Hot Spot", "Run", ""),
+        cmd("debug.next_hot_spot", "Go to Next Hot Line", "Run", ""),
         cmd("debug.add_watch", "Add Watch...", "Run", ""),
         cmd("debug.clear_watches", "Remove All Watches", "Run", ""),
         cmd(
@@ -1991,7 +1989,7 @@ fn debug_extra_commands() -> Vec<CommandDescriptor> {
         ),
         cmd(
             "hidl.capabilities",
-            "Ask the HIDL Server What It Can Do",
+            "Show HIDL Language Server Capabilities",
             "Language",
             "",
         ),
@@ -2007,7 +2005,7 @@ fn debug_extra_commands() -> Vec<CommandDescriptor> {
             "Language",
             "",
         ),
-        cmd("lsp.document_links", "Find Document Links", "Language", ""),
+        cmd("lsp.document_links", "Show Document Links", "Language", ""),
         cmd(
             "lsp.semantic_tokens",
             "Refresh Semantic Highlighting",

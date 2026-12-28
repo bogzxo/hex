@@ -265,7 +265,7 @@ impl Extensions {
     pub fn trust(&mut self, look: Look) -> Result<(), ExtensionError> {
         let given = self.trusted.give(&look.files);
         if let (Err(why), Some(index)) = (given, self.find_index(&look.manifest.id)) {
-            self.note(index, format!("It runs now, but Hex will ask again at its next start. {why}"));
+            self.note(index, format!("Running. The trust decision can't be saved, so Hex asks again at the next start. {why}"));
         }
         self.start_looked_at(look)
     }
@@ -295,7 +295,7 @@ impl Extensions {
         entry.trust = Trust::Missing;
         let folder = entry.manifest.folder.clone();
         if let Err(why) = self.trusted.take_back(&folder) {
-            self.note(index, format!("It is stopped, but Hex couldn't write that down and will start it again. {why}"));
+            self.note(index, format!("Stopped. This can't be saved, so the extension starts again with Hex. {why}"));
         }
         Ok(())
     }
@@ -983,7 +983,7 @@ impl Extensions {
         let Some(contrib) = rec.views().into_iter().find(|v| v.id == view_id) else {
             return Err(ExtensionError::InvalidManifest {
                 path: rec.manifest.manifest_path.clone(),
-                reason: format!("view '{view_id}' is not registered by '{extension_id}'"),
+                reason: format!("view '{view_id}' isn't registered by '{extension_id}'"),
             });
         };
         let mut view = ExtensionContributedView::new(
@@ -1060,7 +1060,7 @@ impl Extensions {
                 let err = ExtensionError::InvalidManifest {
                     path: entry.manifest.manifest_path.clone(),
                     reason: format!(
-                        "incompatible host ABI '{}' (expected '{CURRENT_HOST_ABI}')",
+                        "incompatible host ABI '{}', expected '{CURRENT_HOST_ABI}'",
                         module.host_abi
                     ),
                 };

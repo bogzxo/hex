@@ -201,11 +201,11 @@ impl Editor {
     pub fn asks(&self) -> &str {
         match &self.kind {
             Edit::Values => "Search properties",
-            Edit::Component => "Find a component",
-            Edit::New => "Find what to make",
-            Edit::File => "Find a file",
-            Edit::State(_) => "New name of the snapshot",
-            Edit::Tag => "Find or make a tag",
+            Edit::Component => "Search components",
+            Edit::New => "Search entity types",
+            Edit::File => "Search files",
+            Edit::State(_) => "Snapshot name",
+            Edit::Tag => "Find or create a tag",
             Edit::Preset => "New preset",
             Edit::Field(_, property) => &property.key,
         }
@@ -255,7 +255,7 @@ impl EngineWorkspaceView {
 
     /// The field with what is typed in it.
     pub(super) fn paint_typed(&self, ctx: &mut Paint<'_>, editor: &Editor, field: Rect) {
-        let hint = if editor.differs { "Different" } else { editor.asks() };
+        let hint = if editor.differs { "Mixed" } else { editor.asks() };
         let looks = Looks { hint, searches: editor.searches(), is_wrong: editor.fault.is_some() };
         self.typed.set(Some(editor.field.paint((&mut *ctx.canvas, ctx.font, ctx.theme), field, looks, self.typed.get())));
     }

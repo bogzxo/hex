@@ -54,9 +54,9 @@ impl HexApp {
         }
         self.set_status(
             if on {
-                "This scratchpad now runs as you type. It runs real Python with your rights."
+                "Live execution on. The scratchpad runs in Python with your user rights while you type."
             } else {
-                "This scratchpad no longer runs by itself"
+                "Live execution off"
             },
             false,
         );

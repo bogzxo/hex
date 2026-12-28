@@ -49,8 +49,8 @@ pub(super) fn bring(from: &Path, root: &Path) -> Result<(), String> {
     let files: Vec<String> = GROUNDS.iter().flat_map(|ground| MAPS.map(|(_, map)| file(ground, map))).collect();
     // All or nothing, or a layer would name a texture that nobody has.
     if let Some(missing) = files.iter().find(|name| !from.join(name).is_file()) {
-        let plain = "so the new terrain has plain colors. Set HEX_GROUNDS to the folder with the ground textures";
-        return Err(format!("{} isn't there, {plain}", from.join(missing).display()));
+        let plain = "new terrains use plain colors. Set HEX_GROUNDS to the folder of the ground textures.";
+        return Err(format!("{} not found, {plain}", from.join(missing).display()));
     }
     let to = root.join(IN_PROJECT);
     let copy = || -> std::io::Result<()> {
@@ -67,7 +67,7 @@ pub(super) fn bring(from: &Path, root: &Path) -> Result<(), String> {
         }
         Ok(())
     };
-    copy().map_err(|why| format!("The ground textures can't be copied to {}: {why}. The new terrain has plain colors", to.display()))
+    copy().map_err(|why| format!("Can't copy the ground textures to {}: {why}. The new terrain uses plain colors.", to.display()))
 }
 
 /// The head and the fields of each layer.

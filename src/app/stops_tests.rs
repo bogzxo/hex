@@ -102,7 +102,7 @@ fn a_file_that_only_the_debugger_names_is_not_called_gone() {
     app(&mut window).tools_queue_debug_actions(at(&wrong));
     window.frame();
     let says = app(&mut window).status.message.clone();
-    assert!(says.starts_with("The debugger names line 2 of ") && says.ends_with("but Hex finds no such file"), "{says}");
+    assert!(says.starts_with("The debugger reports line 2 of ") && says.ends_with("but the file wasn't found"), "{says}");
 
     // The one that is there opens, and one that nobody ever opened isn't said to be gone.
     app(&mut window).tools_queue_debug_actions(at(&project.join("main.rs")));
@@ -111,7 +111,7 @@ fn a_file_that_only_the_debugger_names_is_not_called_gone() {
     assert_eq!(line, Some(1));
     app(&mut window).open_file_at(wrong.clone(), None, None);
     let says = app(&mut window).status.message.clone();
-    assert_eq!(says, format!("There is no file {}", wrong.display()));
+    assert_eq!(says, format!("File not found: {}", wrong.display()));
     drop(window);
     let _ = std::fs::remove_dir_all(folder);
 }

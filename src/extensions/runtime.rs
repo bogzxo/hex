@@ -265,13 +265,13 @@ impl HostValue for HexHostValue {
                 let name = args
                     .first()
                     .and_then(Value::as_str)
-                    .ok_or_else(|| "hex.command expects a command name string".to_owned())?
+                    .ok_or_else(|| "hex.command expects a command name (string)".to_owned())?
                     .to_owned();
                 let func = args
                     .get(1)
                     .filter(|v| matches!(v, Value::Function(_)))
                     .cloned()
-                    .ok_or_else(|| "hex.command expects a callable function".to_owned())?;
+                    .ok_or_else(|| "hex.command expects a function".to_owned())?;
                 let shortcut = args
                     .get(2)
                     .and_then(Value::as_str)
@@ -289,11 +289,11 @@ impl HostValue for HexHostValue {
                 let view_id = spec
                     .get("id")
                     .and_then(Value::as_str)
-                    .ok_or_else(|| "a view needs an id".to_owned())?;
+                    .ok_or_else(|| "the view has no id".to_owned())?;
                 let layout = spec
                     .get("layout")
                     .and_then(Value::as_str)
-                    .ok_or_else(|| "a view needs a layout".to_owned())?;
+                    .ok_or_else(|| "the view has no layout".to_owned())?;
                 let full_id = format!("{ext_id}.{view_id}");
                 let contrib = ExtensionViewContribution {
                     extension_id: ext_id.clone(),
@@ -338,12 +338,12 @@ impl HostValue for HexHostValue {
                     let key = args
                         .first()
                         .and_then(Value::as_str)
-                        .ok_or_else(|| "hex.set_setting expects a key string".to_owned())?
+                        .ok_or_else(|| "hex.set_setting expects a key (string)".to_owned())?
                         .to_owned();
                     let raw = args.get(1).cloned().unwrap_or(Value::Null);
                     let value = if let Some(decl) = schema.iter().find(|s| s.key == key) {
                         decl.fitted(&raw)
-                            .ok_or_else(|| format!("value is not valid for setting '{key}'"))?
+                            .ok_or_else(|| format!("invalid value for setting '{key}'"))?
                     } else {
                         raw
                     };
@@ -372,7 +372,7 @@ impl HostValue for HexHostValue {
                         eff.right_side_shown = shown;
                         Ok(HostData::Value(Value::Null))
                     }
-                    _ => Err("the sides are \"left\" and \"right\"".to_owned()),
+                    _ => Err("the side must be \"left\" or \"right\"".to_owned()),
                 }
             }),
             "side_shown" => self.fn_plain(move |args| {
@@ -441,9 +441,9 @@ impl HostValue for HexHostValue {
                 gate.may_write(&place)?;
                 if let Some(parent) = place.real.parent() {
                     fs::create_dir_all(parent)
-                        .map_err(|e| format!("failed to write '{raw}': {e}"))?;
+                        .map_err(|e| format!("can't write '{raw}': {e}"))?;
                 }
-                fs::write(&place.real, text).map_err(|e| format!("failed to write '{raw}': {e}"))?;
+                fs::write(&place.real, text).map_err(|e| format!("can't write '{raw}': {e}"))?;
                 Ok(HostData::Value(Value::Null))
             }),
             "find_up" => self.fn_plain(move |args| {
@@ -523,7 +523,7 @@ impl HostValue for HexHostValue {
                         .get(1)
                         .filter(|v| matches!(v, Value::Function(_)))
                         .cloned()
-                        .ok_or_else(|| "a timer needs a function to call".to_owned())?;
+                        .ok_or_else(|| "the timer has no function".to_owned())?;
                     let every = if seconds.is_finite() {
                         // A year at the most, a longer wait is no timer and would overflow the clock.
                         Duration::from_secs_f64(seconds.clamp(0.0, 31_536_000.0)).max(SHORTEST_TIMER)
@@ -594,7 +594,7 @@ impl HostValue for HexHostValue {
                 effects.borrow_mut().notices.push(ExtensionNotice::Notify {
                     extension_id: ext_id.clone(),
                     extension_name: ext_name.clone(),
-                    text: "process launching is disabled in this host".to_owned(),
+                    text: "extensions can't start processes".to_owned(),
                     is_error: true,
                 });
                 Ok(HostData::Value(Value::Bool(false)))
@@ -705,7 +705,7 @@ impl HostValue for HexHostValue {
                         Some(p) => p,
                         None => {
                             return Ok(HostData::Value(Value::String(
-                                "the file on screen has never been saved, its problems have nowhere to go"
+                                "the open file isn't saved, so problems can't be assigned to it"
                                     .to_owned(),
                             )));
                         }
@@ -713,7 +713,7 @@ impl HostValue for HexHostValue {
                 };
                 let Some(items) = args.get(1).and_then(Value::as_array) else {
                     return Ok(HostData::Value(Value::String(
-                        "hex.problems takes a list of problems".to_owned(),
+                        "hex.problems expects a list of problems".to_owned(),
                     )));
                 };
                 let mut diags = Vec::new();
@@ -724,7 +724,7 @@ impl HostValue for HexHostValue {
                     let msg = item
                         .get("message")
                         .and_then(Value::as_str)
-                        .unwrap_or("something's wrong");
+                        .unwrap_or("unknown problem");
                     let warning = item.get("warning").and_then(Value::as_bool).unwrap_or(false);
                     let line = item
                         .get("line")
@@ -929,7 +929,7 @@ impl ActiveExtension {
                     return Ok(text.clone());
                 }
                 let target = resolve_confined_path(&folder, &normalized)?;
-                fs::read_to_string(&target).map_err(|e| format!("failed to read '{rel}': {e}"))
+                fs::read_to_string(&target).map_err(|e| format!("can't read '{rel}': {e}"))
             },
         );
 
@@ -1192,9 +1192,9 @@ fn read_confined(
     }
     fs::read_to_string(&place.real).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            format!("There is no '{raw}' to read.")
+            format!("file not found: '{raw}'")
         } else {
-            format!("failed to read '{raw}': {e}")
+            format!("can't read '{raw}': {e}")
         }
     })
 }

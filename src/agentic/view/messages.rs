@@ -144,7 +144,7 @@ fn together(messages: &[Message]) -> usize {
 fn entry_of(messages: &[Message], row: Option<&ViewRow>) -> ChatEntry {
     let message = &messages[0];
     if message.error {
-        return ChatEntry::Trouble { says: shown(&message.text), button: "Try Again".to_owned() };
+        return ChatEntry::Trouble { says: shown(&message.text), button: "Retry".to_owned() };
     }
     if messages.len() > 1 {
         let steps: Vec<Step> = messages.iter().filter_map(step_of).map(Cow::into_owned).collect();
@@ -194,7 +194,7 @@ fn row_of(step: &Step) -> ChatStep {
         has_change: step.has_change,
         shots: step.images.iter().map(|shot| ChatShot { file: shot.file.clone(), size: shot.size }).collect(),
         about: about(step),
-        button: if step.look.is_some() { "Look From Here".to_owned() } else { String::new() },
+        button: if step.look.is_some() { "View from Here".to_owned() } else { String::new() },
         leads_to: None,
     }
 }
@@ -223,7 +223,7 @@ fn shown(text: &str) -> String {
     let ends = if is_in_code(head) { "\n```" } else { "" };
     let begins = if is_in_code(&text[..text.len() - tail.len()]) { "```\n" } else { "" };
     let out = crate::words::size_of((text.len() - head.len() - tail.len()) as u64);
-    format!("{head}{ends}\n\n*{out} are left out here. Copy Transcript as Markdown has all of it.*\n\n{begins}{tail}")
+    format!("{head}{ends}\n\n*{out} omitted. Copy Transcript as Markdown contains everything.*\n\n{begins}{tail}")
 }
 
 #[cfg(test)]
@@ -283,8 +283,8 @@ mod tests {
         };
         let before = show("works");
         assert!(matches!(&before[0], ChatEntry::Own { above, .. } if above == "The chat wrote this"));
-        let after = show("is over");
-        assert!(matches!(&after[1], ChatEntry::Step(step) if step.says == "is over" && step.leads_to == Some(7)));
+        let after = show("already finished");
+        assert!(matches!(&after[1], ChatEntry::Step(step) if step.says == "already finished" && step.leads_to == Some(7)));
         assert_eq!((&before[0], &before[2]), (&after[0], &after[2]));
     }
 
@@ -303,7 +303,7 @@ mod tests {
         assert_eq!((says.as_str(), named.len()), ("Look at gate.hor and Gate", 2));
         assert_eq!([named[0].sign, named[1].sign], [ChatSign::File, ChatSign::Icon("symbol-method")]);
         let ChatEntry::Step(row) = &view.entries()[1] else { panic!("the screenshot") };
-        assert_eq!((row.about.join(", ").as_str(), row.button.as_str()), ("Gate, 1920 \u{d7} 1080, Lit", "Look From Here"));
+        assert_eq!((row.about.join(", ").as_str(), row.button.as_str()), ("Gate, 1920 \u{d7} 1080, Lit", "View from Here"));
 
         let named = said.wants(ChatTranscriptEvent::Named(0, 1));
         assert!(matches!(named, Some(AgenticEvent::OpenNamed(Mention { line: Some(2), .. }))));
@@ -318,7 +318,7 @@ mod tests {
         let long = format!("begin\n```rs\n{}```\nthe end", "let \u{fc} = 1;\n".repeat(400_000));
         let seen = shown(&long);
         assert!(seen.len() < MOST_SHOWN + 200 && seen.starts_with("begin\n```rs\n") && seen.ends_with("```\nthe end"));
-        assert!(seen.contains("\n```\n\n*4.5 MB are left out here."), "the code before it ends: {}", &seen[MOST_SHOWN / 2 - 40..MOST_SHOWN / 2 + 160]);
+        assert!(seen.contains("\n```\n\n*4.5 MB omitted."), "the code before it ends: {}", &seen[MOST_SHOWN / 2 - 40..MOST_SHOWN / 2 + 160]);
         assert_eq!(seen.matches("```").count(), 4);
         assert!(shown(&"\u{fc}".repeat(MOST_SHOWN)).len() < MOST_SHOWN + 200, "without a line end too");
     }

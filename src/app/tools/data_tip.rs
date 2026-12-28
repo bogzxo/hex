@@ -138,7 +138,7 @@ impl HexApp {
                     if !debug.watches().iter().any(|watch| watch.expression == expression) {
                         debug.add_watch(&expression);
                     }
-                    self.set_status(format!("{expression} is in the watches of the debug panel"), false);
+                    self.set_status(format!("{expression} added to Watch"), false);
                     Ok(())
                 }
                 TipAction::Why(expression) => debug.ask_why(&expression),

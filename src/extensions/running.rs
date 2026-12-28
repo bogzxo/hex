@@ -160,8 +160,8 @@ impl Extensions {
                 let id = self.entries[index].manifest.id.clone();
                 self.approved_edits.clear_for_extension(&id);
                 let why = wrong.as_ref().map_or_else(
-                    || "The trust in it was taken back in another window of Hex, so it is stopped.".to_owned(),
-                    |why| format!("Hex can't read any more which of your extensions it may run, so it is stopped. {why}"),
+                    || "Stopped: trust was revoked in another window of Hex".to_owned(),
+                    |why| format!("Stopped: Hex can't read the list of trusted extensions. {why}"),
                 );
                 self.note(index, why);
             }
@@ -243,7 +243,7 @@ impl Extensions {
                 self.settings_values.entry(id.to_ascii_lowercase()).or_default().insert(setting.clone(), value);
                 self.running.new_values.insert((id.clone(), setting.clone()));
                 if rounds > MOST_ROUNDS {
-                    failed.push(format!("its setting '{setting}' changes again and again when it hears of a change"));
+                    failed.push(format!("setting '{setting}' changes itself in an endless loop"));
                 } else if let Some(runs) = &mut self.entries[index].runs {
                     failed.extend(runs.machine.raise(&mut self.running.limit, Event::Setting, &setting));
                 }
@@ -464,7 +464,7 @@ pub(super) fn manifest_of(known: &ExtensionManifest, files: &OwnFiles) -> Result
         let path = known.folder.join(PROJECT_FILE);
         ExtensionError::InvalidManifest { path, reason: reason.to_owned() }
     };
-    let text = files.text(PROJECT_FILE).ok_or_else(|| wrong("it isn't there or can't be read"))?;
+    let text = files.text(PROJECT_FILE).ok_or_else(|| wrong("missing or unreadable"))?;
     let read = read_manifest(&known.folder, known.source, text)?;
-    read.ok_or_else(|| wrong("it has no 'extension' any more"))
+    read.ok_or_else(|| wrong("'extension' is missing"))
 }

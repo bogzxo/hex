@@ -394,7 +394,7 @@ fn state(window: &mut Window) -> (String, (TextPosition, TextPosition)) {
 }
 
 fn ask(window: &mut Window) {
-    app(window).ask(Question::new("held", "Keep it?", "", ["Yes", "No"]), |_, _| {});
+    app(window).ask(Question::new("held", "Keep them?", "", ["Yes", "No"]), |_, _| {});
 }
 
 /// The pointer goes on over the code without a button and changes nothing, and the button that comes up late doesn't

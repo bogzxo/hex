@@ -90,14 +90,14 @@ impl ModuleId {
     #[must_use]
     pub const fn description(self) -> &'static str {
         match self {
-            Self::Hidl => "The language of Horizon. Its server, its debugger, and comparisons of its files by what is in them.",
-            Self::Engine => "Scenes and games of Horizon. Playing and publishing them.",
-            Self::Agentic => "Agents that work in the project, and the tools of Hex for them.",
-            Self::LocalAi => "Models on this computer, for suggestions and edits.",
-            Self::Dusk => "Terminals over the whole window, and one that comes down from the top.",
-            Self::Designer => "Layouts in HIDL drawn as they look, with the properties of every part.",
-            Self::Notebooks => "Notebooks with cells to run, and tables.",
-            Self::Photos => "Images in tabs of their own, and comparisons of two.",
+            Self::Hidl => "HIDL language support: language server, debugger, semantic diff",
+            Self::Engine => "Scene editor, play mode and publishing for Horizon projects",
+            Self::Agentic => "Coding agents in the project and the MCP tools of Hex",
+            Self::LocalAi => "Edit predictions and AI edits with models on this machine",
+            Self::Dusk => "Full-window terminals and a drop-down terminal",
+            Self::Designer => "Visual designer for HIDL layouts with a property inspector",
+            Self::Notebooks => "Notebooks with executable cells, data tables",
+            Self::Photos => "Image viewer with image comparison",
         }
     }
 
