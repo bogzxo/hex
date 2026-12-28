@@ -294,6 +294,15 @@ pub(super) fn own_hooks(folder: &Path) -> Vec<String> {
     found(folder, true).map_or_else(|_| Vec::new(), |found| found.own_hooks.clone())
 }
 
+/// The entries of the repository's own config, as git writes them and in its order. `None` where only git can say what
+/// holds now: when a file is taken in, when something changed in between, and with a git that can't tell the scope.
+pub(super) fn own_entries(folder: &Path) -> Option<Vec<Vec<u8>>> {
+    let found = found(folder, true).ok()?;
+    // What is kept is looked at again with every question.
+    let is_kept = held(&KEPT).get(&found.place.root).is_some_and(|(_, kept)| Arc::ptr_eq(kept, &found));
+    found.own_entries.clone().filter(|_| is_kept)
+}
+
 pub(super) fn is_of_another_git(git: &mut Command) {
     for name in OF_ANOTHER_GIT {
         git.env_remove(name);
@@ -505,6 +514,8 @@ struct Found {
     push_mode: Option<&'static str>,
     /// Whether there is a remote to fetch from or to push to.
     has_remote: bool,
+    /// What git wrote of the repository's own entries, if it said of each entry where it counts.
+    own_entries: Option<Vec<Vec<u8>>>,
 }
 
 impl Found {
@@ -709,7 +720,7 @@ fn read(place: Place, seen: &Seen) -> Result<Found, String> {
     let has_include = seen.mentions("include");
     // Git goes to every folder that is named there, so a path to another computer has to be found before.
     let taken_in = if has_include || seen.mentions("worktree") { taken_in(&place, &files)? } else { Vec::new() };
-    let lines = settings_in(&place.root)?;
+    let (lines, has_scopes) = settings_in(&place.root)?;
 
     let own: Vec<&Line> = lines.iter().filter(|line| line.is_own).collect();
     let of_file = |line: &Line| real(&place.root.join(&line.setting.origin));
@@ -722,7 +733,8 @@ fn read(place: Place, seen: &Seen) -> Result<Found, String> {
     if own.is_empty() && seen.says_something() {
         return Err(why_not_read(&place.root)?);
     }
-    judge(place, seen, &lines, &taken_in)
+    let own_entries = has_scopes.then(|| own.iter().map(|line| line.raw.clone()).collect());
+    Ok(Found { own_entries, ..judge(place, seen, &lines, &taken_in)? })
 }
 
 /// Compares what stands in the settings and lies beside them with what is harmless.
@@ -836,7 +848,7 @@ fn judge(place: Place, seen: &Seen, lines: &[Line], taken_in: &[TakenIn]) -> Res
         let what = setting.key.strip_prefix("remote.").and_then(|key| key.rsplit_once('.')).map(|(_, what)| what);
         matches!(what, Some("url" | "pushurl" | "vcs")) && setting.value.as_ref().is_some_and(|value| !value.is_empty())
     });
-    Ok(Found { place, shown, keys, sum, hooks_path, own_hooks, addresses, at_home, recurses, push_mode, has_remote })
+    Ok(Found { place, shown, keys, sum, hooks_path, own_hooks, addresses, at_home, recurses, push_mode, has_remote, own_entries: None })
 }
 
 /// A file that others take in: where it really is, what is in it, and its entries.
@@ -904,8 +916,8 @@ fn settings_of_file(file: &Path) -> Result<Vec<Line>, String> {
     Ok(entries.map(|entry| line_of(entry, String::new(), true)).collect())
 }
 
-/// Every entry that counts in `root`, in the order in which git reads them.
-fn settings_in(root: &Path) -> Result<Vec<Line>, String> {
+/// Every entry that counts in `root`, in the order in which git reads them, and whether git said of each where it counts.
+fn settings_in(root: &Path) -> Result<(Vec<Line>, bool), String> {
     let ask = |scope: &[&str]| {
         let mut git = hidden_git();
         git.current_dir(root).args(["config", "--list", "--show-origin", "-z"]).args(scope);
@@ -922,7 +934,7 @@ fn settings_in(root: &Path) -> Result<Vec<Line>, String> {
                     lines.push(line_of(entry, origin_of(origin), !scope.is_empty()));
                 }
             }
-            return Ok(as_own_where_known(lines));
+            return Ok((as_own_where_known(lines), false));
         }
         said => said?,
     };
@@ -932,7 +944,7 @@ fn settings_in(root: &Path) -> Result<Vec<Line>, String> {
         let is_own = ![b"system".as_slice(), b"global", b"command"].contains(&scope);
         lines.push(line_of(entry, origin_of(origin), is_own));
     }
-    Ok(lines)
+    Ok((lines, true))
 }
 
 /// From one list of the repository's own entries and one of all, the second with what is its own marked. What is only
