@@ -88,7 +88,7 @@ mod tests {
     use crate::bridge::AppAction;
     use crate::dock::{DockWorkbenchHost, SIDEBAR_ID};
     use crate::editor::{DiffKind, TabSummary};
-    use crate::workspace::ExplorerPanel;
+    use crate::workspace::{ExplorerPanel, place_of};
 
     /// `main.rs` is open, and `one.rs`, `two.rs` and `three.rs` are beside it in the folder.
     fn with_more_files(name: &str) -> (Window, PathBuf) {
@@ -255,14 +255,14 @@ mod tests {
         let (mut window, project) = with_more_files("look-tree");
         let hex = app(&mut window);
         let panel = hex.explorer_panel.expect("the tree");
-        hex.with_sidebar_ui(|ui| ui.get_mut::<ExplorerPanel>(panel).map(ExplorerPanel::check_changes_now));
+        hex.with_sidebar_ui(|ui| ui.get_mut::<ExplorerPanel>(panel).map(|panel| panel.check_changes_now()));
         window.frame();
         window.frame();
         let click = |window: &mut Window, file: &str| {
             let file = project.join(file);
             let at = app(window).with_sidebar_ui(|ui| {
                 let bounds = ui.bounds(panel).expect("the tree is on show");
-                ui.get::<ExplorerPanel>(panel)?.place_of(bounds, &file)
+                place_of(ui.get::<ExplorerPanel>(panel)?, bounds, &file)
             });
             let at = at.flatten().expect("the row of the file");
             window.click(at.x, at.y);

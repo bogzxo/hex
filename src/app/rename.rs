@@ -1,168 +1,242 @@
 //! The box for a new name, at the name itself, and every place the name is used beneath it, as it
-//! will read afterwards.
+//! will read afterwards. A breakpoint asks for its condition in the same box.
 
 use std::ops::Range;
 use std::path::Path;
+use std::rc::Rc;
 
 use glam::{Vec2, vec2};
-use horizon::layout::Style;
-use horizon::ui::controls::TextBox;
-use horizon::ui::editor::{CodeEditor, CodeLensItem, RangeHighlight};
 use horizon_core::{Origin, Rect};
-use horizon_graphics::Font;
-use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
+use horizon_input::{Key, Modifiers};
+use horizon_layout::Style;
+use horizon_syntax::{Highlighter, LineState};
 use horizon_tooling::{Place, PositionEncodingKind};
-use horizon_ui::look::{height, parts, space, text};
-use horizon_ui::{Action, EventCtx, Paint, Widget, WidgetId};
-
-use crate::words::counted;
+use horizon_ui::lists::{LineNumber, LineSign, LineSource, ListLine};
+use horizon_ui::look::files::kind_of;
+use horizon_ui::look::space;
+use horizon_ui::theme::Tone;
+use horizon_ui::view::{Asks, Field, Parts, Rows, Said, Spot, View, ViewModel};
+use horizon_ui::{Action, EventCtx, WidgetId};
 
 use super::HexApp;
 use super::rooms::{Reference, ReferenceLines};
+use crate::words::counted;
 
 const WIDTH: f32 = 460.0;
 const LIST_WIDTH: f32 = 640.0;
-const PAD: f32 = space::INNER;
-const BOX_HEIGHT: f32 = height::BUTTON;
-const HINT_HEIGHT: f32 = height::STATUS;
-/// The most of the list that is in view, and one line of it.
+/// The most of the list that is in view.
 const LIST_ROWS: usize = 10;
-const ROW_HEIGHT: f32 = 23.0;
 /// Between the card and the line of the name.
 const GAP: f32 = space::TIGHT;
 
-/// The card behind the text box and the list.
-pub(super) struct RenameCard {
-    hint: String,
-    /// Over the name instead of beneath it, with the text box at its foot.
-    above: bool,
-}
+const NAME: &str = "name";
+const HINT: &str = "hint";
+const PLACES: &str = "places";
 
-impl RenameCard {
-    fn hint_rect(&self, bounds: Rect) -> Rect {
-        let y = if self.above {
-            bounds.bottom() - PAD - BOX_HEIGHT - HINT_HEIGHT
-        } else {
-            bounds.y + PAD + BOX_HEIGHT
-        };
-        Rect::new(bounds.x + PAD, y, bounds.width - PAD * 2.0, HINT_HEIGHT)
-    }
-}
+/// What the card says when it is left without an answer.
+pub(super) const DISMISS: &str = "dismiss";
 
-impl Widget for RenameCard {
-    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
-        available
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        parts::popup(ctx.canvas, ctx.theme, ctx.bounds);
-        let mut place = self.hint_rect(ctx.bounds);
-        place.x += space::TIGHT;
-        place.width -= space::TIGHT;
-        parts::word(ctx.canvas, ctx.font, place, &self.hint, text::SIDE, ctx.theme.quiet());
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        let gives_up = match &event.event {
-            InputEvent::Key {
-                key: Key::Escape,
-                down: true,
-                ..
-            } => true,
-            InputEvent::Pointer(p) if p.phase == Phase::Down && p.button == MouseButton::Left => {
-                !ctx.bounds.contains(p.position)
-            }
-            InputEvent::Key {
-                key: key @ (Key::Up | Key::Down),
-                down: true,
-                ..
-            } => {
-                ctx.emit(Action::Custom(
-                    if *key == Key::Up { "up" } else { "down" }.to_owned(),
-                ));
-                ctx.consume();
-                false
-            }
-            _ => false,
-        };
-        if gives_up {
-            ctx.emit(Action::Custom("dismiss".to_owned()));
-            ctx.consume();
-        }
-    }
+/// A line of code with a name in it, or the file that the ones below it are in.
+enum Row {
+    File(String),
+    Line { number: usize, code: String, names: Vec<Range<usize>> },
 }
 
 /// The places of a name with the lines they are on, a line once however often it has the name.
-pub(super) struct RenameList {
-    rows: Vec<(String, Vec<Range<usize>>)>,
-    numbers: Vec<u32>,
-    files: Vec<(usize, String)>,
+struct RenameList {
+    rows: Vec<Row>,
+    /// The largest number of a line.
+    most: usize,
+    files: usize,
     places: usize,
 }
 
 impl RenameList {
     fn new(lines: ReferenceLines) -> Self {
-        let mut list = Self {
-            rows: Vec::new(),
-            numbers: Vec::new(),
-            files: Vec::new(),
-            places: lines.names.len(),
-        };
+        let places = lines.names.len();
+        let mut rows: Vec<Row> = Vec::new();
         let mut files = lines.files.into_iter().peekable();
-        let of = lines.text.split('\n').zip(lines.numbers).zip(lines.names);
-        for ((text, number), (row, start, length)) in of {
-            let name = start..start + length;
+        let (mut many, mut most) = (0, 0);
+        for ((code, number), (row, start, length)) in lines.text.split('\n').zip(lines.numbers).zip(lines.names) {
+            let (name, now) = (start..start + length, number as usize);
+            most = most.max(now);
             if let Some((_, title)) = files.next_if(|(at, _)| *at == row) {
-                list.files.push((list.rows.len(), title));
-            } else if list.numbers.last() == Some(&number)
-                && let Some((_, names)) = list.rows.last_mut()
+                many += 1;
+                rows.push(Row::File(title));
+            } else if let Some(Row::Line { number, names, .. }) = rows.last_mut()
+                && *number == now
             {
                 names.push(name);
                 continue;
             }
-            list.rows.push((text.to_owned(), vec![name]));
-            list.numbers.push(number);
+            rows.push(Row::Line { number: now, code: code.to_owned(), names: vec![name] });
         }
-        list
-    }
-
-    /// The lines with `name` in every place, and where it is in them.
-    fn with_name(&self, name: &str) -> (String, Vec<(usize, usize)>) {
-        let mut text = String::new();
-        let mut names = Vec::new();
-        for (row, (line, places)) in self.rows.iter().enumerate() {
-            if row > 0 {
-                text.push('\n');
-            }
-            let start = text.len();
-            let mut from = 0;
-            for place in places {
-                text.push_str(&line[from..place.start]);
-                names.push((row, text.len() - start));
-                text.push_str(name);
-                from = place.end;
-            }
-            text.push_str(&line[from..]);
-        }
-        (text, names)
+        Self { rows, most, files: many, places }
     }
 
     fn hint(&self) -> String {
         let places = counted(self.places, "place");
-        let files = counted(self.files.len(), "file");
+        let files = counted(self.files, "file");
         format!("{places} in {files} \u{b7} Enter renames \u{b7} Escape cancels")
     }
+}
 
-    fn height(&self) -> f32 {
-        (self.rows.len() + self.files.len()).min(LIST_ROWS) as f32 * ROW_HEIGHT + PAD
+/// `code` with `name` in every one of its places, and where it is then.
+fn with_name(code: &str, places: &[Range<usize>], name: &str) -> (String, Vec<Range<usize>>) {
+    let mut text = String::new();
+    let mut from = 0;
+    let mut names = Vec::new();
+    for place in places {
+        text.push_str(&code[from..place.start]);
+        names.push(text.len()..text.len() + name.len());
+        text.push_str(name);
+        from = place.end;
+    }
+    text.push_str(&code[from..]);
+    (text, names)
+}
+
+/// The list with the name as it was typed so far.
+struct Renamed {
+    list: Rc<RenameList>,
+    name: String,
+    /// The colors of the language that the name is in.
+    reader: Option<Highlighter>,
+}
+
+impl LineSource for Renamed {
+    fn count(&self) -> usize {
+        self.list.rows.len()
+    }
+
+    fn line(&self, at: usize) -> ListLine {
+        match &self.list.rows[at] {
+            Row::File(title) => ListLine {
+                sign: Some(LineSign::File(kind_of(Path::new(title)).0)),
+                name: title.clone(),
+                is_bold: true,
+                ..ListLine::default()
+            },
+            Row::Line { number, code, names } => {
+                let (name, mut places) = with_name(code, names, &self.name);
+                let read = |reader: &Highlighter| reader.highlight_line(&name, &LineState::default()).spans;
+                ListLine {
+                    number: Some(LineNumber { now: *number, most: self.list.most }),
+                    is_code: true,
+                    spans: self.reader.as_ref().map(read).unwrap_or_default(),
+                    marked: places.remove(0),
+                    also_marked: places,
+                    name,
+                    ..ListLine::default()
+                }
+            }
+        }
+    }
+
+    fn is_head(&self, _at: usize) -> bool {
+        false
+    }
+
+    /// It stays where it is while the name is typed.
+    fn id(&self, at: usize) -> Option<u64> {
+        Some(at as u64)
+    }
+
+    fn parent(&self, _at: usize) -> Option<usize> {
+        None
+    }
+}
+
+pub(super) type RenameCard = View<NewName>;
+
+/// What is typed in place of `original`, and what that does.
+pub(super) struct NewName {
+    original: String,
+    typed: String,
+    hint: String,
+    /// It stands over the name instead of beneath it, with the field at its foot.
+    is_above: bool,
+    list: Option<Rc<Renamed>>,
+    asks: Asks,
+}
+
+impl NewName {
+    fn new(original: String, is_above: bool) -> Self {
+        let mut asks = Asks::default();
+        asks.keyboard(NAME);
+        Self { typed: original.clone(), original, hint: "Looking for the places\u{2026}".to_owned(), is_above, list: None, asks }
+    }
+
+    fn set_list(&mut self, list: RenameList, reader: Option<Highlighter>) {
+        self.hint = list.hint();
+        self.list = Some(Rc::new(Renamed { list: Rc::new(list), name: self.name().to_owned(), reader }));
+    }
+
+    /// What the places are called now, the old name while there is no other.
+    fn name(&self) -> &str {
+        Some(self.typed.trim()).filter(|typed| !typed.is_empty()).unwrap_or(&self.original)
+    }
+
+    fn types(&mut self, typed: String) {
+        self.typed = typed;
+        if let Some(before) = &self.list {
+            let (list, reader) = (Rc::clone(&before.list), before.reader.clone());
+            self.list = Some(Rc::new(Renamed { list, name: self.name().to_owned(), reader }));
+        }
+    }
+}
+
+impl ViewModel for NewName {
+    type Pick = ();
+
+    fn build(&self, parts: &mut Parts) {
+        parts.stands_over_the_rest();
+        let field = |parts: &mut Parts| parts.field(NAME, Field { hint: "New name", ..Field::new(&self.typed) });
+        if !self.is_above {
+            field(parts);
+            parts.words(HINT, self.hint.as_str(), Tone::Neutral);
+        }
+        if let Some(list) = &self.list {
+            parts.list(PLACES, Rows::new(Rc::clone(list) as Rc<dyn LineSource>));
+        }
+        if self.is_above {
+            parts.words(HINT, self.hint.as_str(), Tone::Neutral);
+            field(parts);
+        }
+    }
+
+    fn heard(&mut self, part: &'static str, said: Said, ctx: &mut EventCtx) {
+        match (part, said) {
+            (NAME, Said::Typed(typed)) => self.types(typed),
+            (NAME, Said::Entered) => ctx.emit(Action::Submitted(self.typed.clone())),
+            _ => {}
+        }
+    }
+
+    fn asks(&mut self) -> &mut Asks {
+        &mut self.asks
+    }
+
+    /// The arrow keys move the list while the name keeps the keyboard.
+    fn key(&mut self, spot: Spot, key: Key, _mods: Modifiers, ctx: &mut EventCtx) -> bool {
+        match key {
+            Key::Escape => ctx.emit(Action::Custom(DISMISS.to_owned())),
+            Key::Up if spot == Spot::Field(NAME) => self.asks.scroll(PLACES, -1.0),
+            Key::Down if spot == Spot::Field(NAME) => self.asks.scroll(PLACES, 1.0),
+            _ => return false,
+        }
+        true
+    }
+
+    fn pressed_beside(&mut self, ctx: &mut EventCtx) -> bool {
+        ctx.emit(Action::Custom(DISMISS.to_owned()));
+        true
     }
 }
 
 /// What is on the screen while a new name is typed.
 pub(super) struct RenamePrompt {
     pub(super) card: WidgetId,
-    pub(super) input: WidgetId,
-    list: Option<(WidgetId, RenameList)>,
     /// The name on the screen, from which the card hangs.
     name_at: Rect,
     pub(super) previous_focus: Option<WidgetId>,
@@ -175,29 +249,18 @@ impl HexApp {
     pub(super) fn rename_open(&mut self, original: String, name_at: Rect) -> RenamePrompt {
         let previous_focus = self.ui.focused();
         let viewport = self.ui.viewport();
+        let mut card = RenameCard::of(NewName::new(original.clone(), false));
         // Where all of the list would fit, whether there will be one or not: the card must not jump.
-        let most = PAD * 3.0 + BOX_HEIGHT + HINT_HEIGHT + LIST_ROWS as f32 * ROW_HEIGHT;
+        let most = card.height_with(LIST_WIDTH, 0) + LIST_ROWS as f32 * self.ui.theme.rows().list;
         let beneath = viewport.bottom() - name_at.bottom() - GAP;
-        let card = self.ui.add(RenameCard {
-            hint: "Looking for the places\u{2026}".to_owned(),
-            above: beneath < most && name_at.y > beneath,
-        });
-        let mut input = TextBox::new(original.clone());
-        input.set_max_length(512);
-        input.select(0, usize::MAX);
-        let input = self.ui.add_child(card, input);
+        card.is_above = beneath < most && name_at.y > beneath;
+        card.set_code_font(&self.theme.code_font_face());
+        let card = self.ui.add(card);
         let z = self.popup_next_z();
         self.ui.set_z(card, z);
         self.ui.set_modal(card, true);
-        self.ui.set_keyboard_focus(Some(input));
-        let prompt = RenamePrompt {
-            card,
-            input,
-            list: None,
-            name_at,
-            previous_focus,
-            original,
-        };
+        self.ui.set_keyboard_focus(Some(card));
+        let prompt = RenamePrompt { card, name_at, previous_focus, original };
         self.rename_place(&prompt);
         prompt
     }
@@ -209,44 +272,19 @@ impl HexApp {
         }
     }
 
-    /// Hangs the card from the name and puts its parts where they belong.
+    /// Hangs the card from the name.
     pub(super) fn rename_place(&mut self, prompt: &RenamePrompt) {
         let viewport = self.ui.viewport();
-        let above = self
-            .ui
-            .get::<RenameCard>(prompt.card)
-            .is_some_and(|card| card.above);
-        let at = prompt.name_at;
-        let list = prompt.list.as_ref().map_or(0.0, |(_, list)| list.height());
-        let room = if above {
-            at.y - viewport.y
-        } else {
-            viewport.bottom() - at.bottom()
-        };
-        let fixed = PAD + BOX_HEIGHT + HINT_HEIGHT;
-        let height = (fixed + list + if list > 0.0 { PAD } else { 0.0 })
-            .min(room - GAP * 2.0)
-            .max(fixed);
-        let width = if list > 0.0 { LIST_WIDTH } else { WIDTH };
+        let Some(card) = self.ui.get::<RenameCard>(prompt.card) else { return };
+        let (at, is_above) = (prompt.name_at, card.is_above);
+        let room = if is_above { at.y - viewport.y } else { viewport.bottom() - at.bottom() };
+        let width = if card.list.is_some() { LIST_WIDTH } else { WIDTH };
         let width = width.min(viewport.width - GAP * 2.0);
+        let height = card.height_with(width, LIST_ROWS).min(room - GAP * 2.0).max(card.height_with(width, 0));
         // The new name stands right beneath the old one.
-        let x = (at.x - PAD - 10.0)
-            .min(viewport.right() - width - GAP)
-            .max(viewport.x + GAP);
-        let y = if above {
-            at.y - GAP - height
-        } else {
-            at.bottom() + GAP
-        };
+        let x = (at.x - space::EDGE - space::NEAR).min(viewport.right() - width - GAP).max(viewport.x + GAP);
+        let y = if is_above { at.y - GAP - height } else { at.bottom() + GAP };
         self.rename_put(prompt.card, vec2(x, y), vec2(width, height));
-        let foot = height - PAD - BOX_HEIGHT;
-        let input = vec2(PAD, if above { foot } else { PAD });
-        self.rename_put(prompt.input, input, vec2(width - PAD * 2.0, BOX_HEIGHT));
-        if let Some((editor, _)) = &prompt.list {
-            let top = if above { PAD } else { fixed };
-            let size = vec2(width - PAD * 2.0, height - fixed - PAD);
-            self.rename_put(*editor, vec2(PAD, top), size);
-        }
     }
 
     fn rename_put(&mut self, id: WidgetId, position: Vec2, size: Vec2) {
@@ -269,7 +307,7 @@ impl HexApp {
     /// Shows the places a server found, or that it did not say.
     pub(super) fn rename_take_places(
         &mut self,
-        prompt: &mut RenamePrompt,
+        prompt: &RenamePrompt,
         places: &[Place],
         encoding: PositionEncodingKind,
         from: &Path,
@@ -279,79 +317,52 @@ impl HexApp {
             .filter(|place| place.range.start.line == place.range.end.line)
             .map(Reference::from)
             .collect();
-        let hint;
-        if references.is_empty() {
-            hint = "Enter renames \u{b7} Escape cancels".to_owned();
-        } else {
-            let lines = self.rooms_reference_lines(&mut references, encoding, from);
-            let list = RenameList::new(lines);
-            hint = list.hint();
-            let mut editor = self.rooms_text("");
-            editor.set_file_path(&from.to_string_lossy());
-            editor.set_word_wrap(false);
-            editor.sticky_scroll = false;
-            editor.line_numbers = true;
-            let editor = self.ui.add_child(prompt.card, editor);
-            let face = self.theme.code_font_face();
-            self.ui.set_font(editor, Some(face));
-            prompt.list = Some((editor, list));
-            self.rename_show_name(prompt);
-        }
+        let list = (!references.is_empty()).then(|| RenameList::new(self.rooms_reference_lines(&mut references, encoding, from)));
         if let Some(card) = self.ui.get_mut::<RenameCard>(prompt.card) {
-            card.hint = hint;
+            let ending = from.extension().and_then(|ending| ending.to_str()).unwrap_or_default();
+            match list {
+                Some(list) => card.set_list(list, Highlighter::for_extension(ending)),
+                None => "Enter renames \u{b7} Escape cancels".clone_into(&mut card.hint),
+            }
         }
         self.rename_place(prompt);
     }
 
-    /// Writes the name typed so far into the list.
-    pub(super) fn rename_show_name(&mut self, prompt: &RenamePrompt) {
-        let Some((editor, list)) = &prompt.list else {
-            return;
-        };
-        let typed = self.ui.get::<TextBox>(prompt.input).map(TextBox::text);
-        let typed = typed.map(str::trim).filter(|typed| !typed.is_empty());
-        let name = typed.unwrap_or(&prompt.original).to_owned();
-        let (text, names) = list.with_name(&name);
-        let color = self.theme.colors().accent.with_alpha(0.28);
-        let Some(editor) = self.ui.get_mut::<CodeEditor>(*editor) else {
-            return;
-        };
-        let scroll = editor.scroll_offset();
-        editor.set_text(text);
-        editor.set_diff_line_numbers(Some((Vec::new(), list.numbers.clone())));
-        let highlights = names.into_iter().map(|(line, column)| RangeHighlight {
-            line,
-            column,
-            length: name.len(),
-            color,
-        });
-        editor.set_range_highlights(highlights.collect());
-        let files = list.files.iter().map(|(line, title)| CodeLensItem {
-            line: *line,
-            title: title.clone(),
-            above: true,
-            command: String::new(),
-        });
-        editor.set_lenses(files.collect());
-        editor.set_scroll_offset(scroll);
-    }
-
     #[cfg(test)]
     pub(super) fn rename_list_text(&self, prompt: &RenamePrompt) -> String {
-        let (editor, _) = prompt.list.as_ref().expect("the list");
-        let editor = self.ui.get::<CodeEditor>(*editor);
-        editor.expect("its editor").document().text()
+        let card = self.ui.get::<RenameCard>(prompt.card).expect("the card");
+        let list = card.list.as_ref().expect("the list");
+        let lines = (0..list.count()).map(|at| list.line(at)).filter(|line| line.is_code);
+        lines.map(|line| line.name).collect::<Vec<_>>().join("\n")
     }
+}
 
-    /// Moves the list by a line, the keys stay with the name.
-    pub(super) fn rename_scroll(&mut self, prompt: &RenamePrompt, down: bool) {
-        let Some((editor, _)) = &prompt.list else {
-            return;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_replaced_in_all_of_its_places_in_a_line() {
+        let list = RenameList::new(ReferenceLines {
+            text: "run(run(1))\nrun(run(1))\nrun()".to_owned(),
+            numbers: vec![4, 4, 2],
+            names: vec![(0, 0, 3), (1, 4, 3), (2, 0, 3)],
+            files: vec![(0, "a.rs".to_owned()), (2, "b.rs".to_owned())],
+        });
+        assert_eq!(list.hint(), "3 places in 2 files \u{b7} Enter renames \u{b7} Escape cancels");
+        let mut name = NewName::new("run".to_owned(), false);
+        name.set_list(list, None);
+        name.types("start".to_owned());
+        let lines = |name: &NewName| -> Vec<ListLine> {
+            let list = name.list.as_ref().expect("the list");
+            (0..list.count()).map(|at| list.line(at)).collect()
         };
-        if let Some(editor) = self.ui.get_mut::<CodeEditor>(*editor) {
-            let by = vec2(0.0, if down { ROW_HEIGHT } else { -ROW_HEIGHT });
-            let at = (editor.scroll_offset() + by).max(Vec2::ZERO);
-            editor.set_scroll_offset(at.min(editor.max_scroll_offset()));
-        }
+        let seen = lines(&name);
+        let names: Vec<_> = seen.iter().map(|line| line.name.as_str()).collect();
+        assert_eq!(names, ["a.rs", "start(start(1))", "b.rs", "start()"]);
+        assert_eq!((seen[1].marked.clone(), seen[1].also_marked.clone()), (0..5, vec![6..11]));
+        // Without a name it reads as before.
+        name.types(" ".to_owned());
+        assert_eq!(lines(&name)[3].name, "run()");
     }
 }

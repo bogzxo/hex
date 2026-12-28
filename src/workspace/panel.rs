@@ -233,6 +233,12 @@ impl Explorer {
         self.pending_events.extend(self.workspace.take_events());
     }
 
+    /// The tree again, and all that Hex knows about the folder.
+    fn refresh_all(&mut self) {
+        self.refresh();
+        self.actions.push(AppAction::RefreshWorkspace);
+    }
+
     /// Mark open files that currently have unsaved editor buffers so external change
     /// notifications carry `unsaved: true` and do not prompt silent clobbering.
     pub fn set_unsaved_files(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
@@ -766,13 +772,13 @@ impl Explorer {
     /// What it says without a row.
     fn nothing(&self) -> EmptyState {
         if self.workspace.is_empty() {
-            return EmptyState::new("files", "No folder open", "Open one to see its files here.").with_action("Open Folder");
+            return EmptyState::new("files", "No folder open", "Open one to see its files here.").with_button("Open Folder");
         }
         if !self.workspace.filter().is_empty() {
             return EmptyState::new("search", "No file has that in its name", "Look for text in files with Ctrl+Shift+F.");
         }
         let says = EmptyState::new("group", "Nothing in this folder yet", "Begin with a file or a folder.");
-        says.with_action("New File").with_second("New Folder")
+        says.with_button("New File").with_button("New Folder")
     }
 
     /// A row was chosen with the pointer or taken with Enter.
@@ -909,9 +915,8 @@ impl ViewModel for Explorer {
         let lines = self.lines();
         if lines.is_empty() {
             let says = self.nothing();
-            let is_other = |shown: &EmptyState| shown.title != says.title;
             parts.own(EMPTY, None, EmptyState::default, |shown| {
-                if is_other(shown) {
+                if shown.title != says.title {
                     *shown = says;
                 }
             });
@@ -961,8 +966,8 @@ impl ViewModel for Explorer {
                     self.drop_paths(&paths, &folder, copies);
                 }
             }
-            (EMPTY, Said::Own(Action::Pressed)) => self.begin_new_file(),
-            (EMPTY, Said::Own(Action::Command(_))) => self.begin_new_folder(),
+            (EMPTY, Said::Own(Action::Selected(0))) => self.begin_new_file(),
+            (EMPTY, Said::Own(Action::Selected(_))) => self.begin_new_folder(),
             (TRASH, Said::Pressed(id)) => {
                 if id == DELETE {
                     self.confirm_trash();
@@ -1048,7 +1053,7 @@ pub fn folder_at(panel: &mut ExplorerPanel, bounds: Rect, pos: Vec2, files: &[Pa
         None if is_beside() => return None,
         None => None,
     };
-    let over = line.and_then(|line| panel.row(line)?.path);
+    let over = line.and_then(|line| Explorer::row(panel, line)?.path);
     panel.workspace.drop_target(files, over.as_deref())
 }
 
@@ -1186,9 +1191,9 @@ mod tests {
     fn several_files_go_with_the_pointer_and_a_folder_that_is_dragged_stays_as_it_was() {
         let mut shown = Shown::new("drag", &["deep"], &["a.txt", "b.txt", "c.txt"]);
         shown.click("a.txt");
-        shown.input.set_modifiers(Modifiers { shift: true, ..Modifiers::default() });
+        shown.input.modifiers = Modifiers { shift: true, ..Modifiers::default() };
         shown.click("b.txt");
-        shown.input.set_modifiers(Modifiers::default());
+        shown.input.modifiers = Modifiers::default();
         assert_eq!(shown.selected(), ["a.txt", "b.txt"]);
         // The press on one of them chooses it alone, and what follows shows that both were meant.
         let (from, to) = (shown.row("b.txt"), shown.row("deep"));
@@ -1263,13 +1268,13 @@ mod tests {
     fn with_shift_the_arrow_keys_select_as_well() {
         let mut shown = Shown::new("keys", &[], &["a.txt", "b.txt", "c.txt"]);
         shown.click("a.txt");
-        shown.input.set_modifiers(Modifiers { shift: true, ..Modifiers::default() });
+        shown.input.modifiers = Modifiers { shift: true, ..Modifiers::default() };
         shown.key(Key::Down);
         shown.key(Key::Down);
         assert_eq!(shown.selected(), ["a.txt", "b.txt", "c.txt"]);
         shown.key(Key::Up);
         assert_eq!(shown.selected(), ["a.txt", "b.txt"]);
-        shown.input.set_modifiers(Modifiers::default());
+        shown.input.modifiers = Modifiers::default();
         shown.key(Key::Down);
         assert_eq!(shown.selected(), ["c.txt"]);
     }

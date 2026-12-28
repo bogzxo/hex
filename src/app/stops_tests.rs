@@ -81,7 +81,7 @@ fn a_right_click_beside_a_line_has_the_menu_of_its_breakpoint() {
         app.dispatch(action.expect("the entry"));
     };
     run(app, "condition");
-    let input = app.tools_state.stop_prompt.as_ref().expect("the box").input();
+    let input = app.tools_state.stop_prompt.as_ref().expect("the box").card();
     app.stop_handle_ui_action(input, &Action::Submitted("x > 2".to_owned()));
     assert!(app.tools_state.stop_prompt.is_none());
     let stop = app.tools.debug.all_breakpoints()[0].clone();

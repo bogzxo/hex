@@ -13,7 +13,7 @@ use crate::app::shortcut_tests::{app, press, with_a_file};
 use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
 use crate::dock::DockWorkbenchHost;
-use crate::workspace::ExplorerPanel;
+use crate::workspace::{ExplorerPanel, is_at_its_top};
 
 /// `main.rs`, `one.rs`, `two.rs` and `deep/three.rs`, opened in this order.
 fn with_four_files(name: &str) -> (Window, PathBuf) {
@@ -164,13 +164,11 @@ fn the_tree_shows_the_file_in_front() {
     assert_eq!(in_the_tree(&mut window).as_deref(), Some("three.rs"));
     let app_ = app(&mut window);
     let panel = app_.explorer_panel.expect("the tree");
-    let scrolled =
-        app_.with_sidebar_ui(|ui| ui.get::<ExplorerPanel>(panel).map(ExplorerPanel::scroll_y));
-    assert_eq!(
-        scrolled,
-        Some(Some(0.0)),
-        "all of it fits, so it does not move"
-    );
+    let is_at_top = app_.with_sidebar_ui(|ui| {
+        let bounds = ui.bounds(panel)?;
+        ui.get::<ExplorerPanel>(panel).map(|tree| is_at_its_top(tree, bounds))
+    });
+    assert_eq!(is_at_top.flatten(), Some(true), "all of it fits, so it does not move");
     hold(&mut window, true, false);
     tap(&mut window, Key::Tab);
     hold(&mut window, false, false);

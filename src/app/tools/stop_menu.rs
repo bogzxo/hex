@@ -11,7 +11,7 @@ use horizon::ui::{Action, WidgetId};
 use horizon_text::TextPosition;
 
 use crate::app::HexApp;
-use crate::app::rename::RenamePrompt;
+use crate::app::rename::{DISMISS, RenamePrompt};
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::tools::debug::{BreakpointSpec, StopField};
 
@@ -29,8 +29,8 @@ pub(in crate::app) struct StopPrompt {
 
 #[cfg(test)]
 impl StopPrompt {
-    pub(in crate::app) fn input(&self) -> WidgetId {
-        self.prompt.input
+    pub(in crate::app) fn card(&self) -> WidgetId {
+        self.prompt.card
     }
 }
 
@@ -161,12 +161,12 @@ impl HexApp {
     /// Takes what the box says. True when `widget` is a part of it.
     pub(in crate::app) fn stop_handle_ui_action(&mut self, widget: WidgetId, action: &Action) -> bool {
         let open = self.tools_state.stop_prompt.as_ref();
-        if !open.is_some_and(|open| widget == open.prompt.card || widget == open.prompt.input) {
+        if !open.is_some_and(|open| widget == open.prompt.card) {
             return false;
         }
         let text = match action {
             Action::Submitted(text) => Some(text.trim().to_owned()),
-            Action::Custom(name) if name == "dismiss" => None,
+            Action::Custom(name) if name == DISMISS => None,
             _ => return true,
         };
         if let Some(open) = self.tools_state.stop_prompt.take() {

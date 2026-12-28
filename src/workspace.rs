@@ -14,7 +14,7 @@ mod format;
 mod ops;
 mod panel;
 mod paths;
-mod quicklook;
+pub(crate) mod quicklook;
 mod solution;
 mod tags;
 mod tree;
@@ -40,9 +40,7 @@ pub use ops::{
 pub use panel::{Explorer, ExplorerFolderRequest, ExplorerPanel, MenuCommand, folder_at};
 #[cfg(test)]
 pub(crate) use panel::{is_at_its_top, place_of};
-pub use quicklook::{
-    QUICKLOOK_HEIGHT, QUICKLOOK_WIDTH, QuickLookContent, QuickLookView, load_quicklook,
-};
+pub use quicklook::{QUICKLOOK_HEIGHT, QUICKLOOK_WIDTH, QuickLookView};
 pub use solution::{
     CargoPackageInfo, SolutionFolder, SolutionPackage, SolutionProject, SolutionProjectFile,
     SolutionTree, build_target_in, is_sdk_project, only_solution_in, project_of, projects_in,

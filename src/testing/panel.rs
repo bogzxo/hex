@@ -464,7 +464,7 @@ impl TestExplorer {
         let is_group = matches!(target, Target::Part(_) | Target::Project(_) | Target::Suite(..));
         match how {
             Taken::Pressed | Taken::Twice if is_group => self.toggle(row),
-            Taken::Pressed => self.open(row),
+            Taken::Pressed | Taken::Also | Taken::UpTo => self.open(row),
             Taken::Twice | Taken::Entered => self.runs(row, false),
             Taken::Beside if !self.status.running => {
                 // One that the debugger can't run says so to whoever asks for it with the keys.
