@@ -163,7 +163,7 @@ pub fn may_be_the_latest(version: &Name, folder: &Path) -> io::Result<()> {
     let refused = |why: String| Err(io::Error::new(io::ErrorKind::InvalidInput, why));
     match tag(version) {
         None => refused(format!("{version} isn't three plain numbers")),
-        Some(_) if !missing.is_empty() => refused(format!("{} isn't there", missing.join(", "))),
+        Some(_) if !missing.is_empty() => refused(format!("{} not found", missing.join(", "))),
         Some(_) => Ok(()),
     }
 }

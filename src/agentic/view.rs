@@ -352,7 +352,7 @@ impl Shown {
         timed("the changes of a chat", "fill", || self.beside.fill(&mut view.side, &snap, &said.changes));
         let at = |side: Side| Side::ALL.iter().position(|one| *one == side);
         view.set_tabs(side::tabs(&snap, self.beside.files()), at(snap.side).unwrap_or_default(), at(Side::Agents));
-        let stop = Tool::new(STOP_ALL, "Stop All").with_variant(Variant::Secondary).with_tip("Stop all agents of this chat");
+        let stop = Tool::new(STOP_ALL, "Stop All").with_variant(Variant::Secondary).with_tip("Stop all agents in this chat");
         view.work.set_head(&snap.work.says, if snap.work.can_stop { vec![stop] } else { Vec::new() });
         view.work.set(snap.work.cards.clone(), snap.selected_chat.filter(|_| snap.agent.is_some()), &snap.work.foot);
         self.snap = snap;
