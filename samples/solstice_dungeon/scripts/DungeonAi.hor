@@ -31,19 +31,7 @@ behaviour StalkerAi(
         this.repath_ticks -= 1;
         if (this.repath_ticks <= 0) {
             this.repath_ticks = 20;
-            let grid: frozen list<int> = [
-                0, 0, 0, 0, 0, 0, 0, 0,
-                0, 0, 1, 0, 0, 0, 0, 0,
-                0, 0, 0, 0, 0, 1, 0, 0,
-                0, 0, 0, 0, 0, 0, 0, 0,
-            ];
-            let sx = clamp((me.pose.position.x + 128.0) / 32.0, 0, 7) as int;
-            let sy = clamp((me.pose.position.y + 64.0) / 32.0, 0, 3) as int;
-            let gx = clamp((hero.pose.position.x + 128.0) / 32.0, 0, 7) as int;
-            let gy = clamp((hero.pose.position.y + 64.0) / 32.0, 0, 3) as int;
-            let next_path = try await find_dungeon_path(grid, 8, sx, sy, gx, gy) within 30fr else [];
-            this.active_path = next_path;
-            this.path_index = 0;
+            this.find_path();
         }
 
         if (this.path_index < this.active_path.length) {
@@ -66,6 +54,23 @@ behaviour StalkerAi(
             let d = max(1.0, sqrt(dist_sq));
             hero.controller.apply_damage(1, dx / d, dy / d);
         }
+    }
+
+    async func find_path() {
+        let hero = scene.Hero;
+        let grid: frozen list<int> = [
+            0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 1, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 1, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        let sx = clamp((me.pose.position.x + 128.0) / 32.0, 0, 7) as int;
+        let sy = clamp((me.pose.position.y + 64.0) / 32.0, 0, 3) as int;
+        let gx = clamp((hero.pose.position.x + 128.0) / 32.0, 0, 7) as int;
+        let gy = clamp((hero.pose.position.y + 64.0) / 32.0, 0, 3) as int;
+        let next_path = try await find_dungeon_path(grid, 8, sx, sy, gx, gy) within 30fr else [];
+        this.active_path = next_path;
+        this.path_index = 0;
     }
 }
 

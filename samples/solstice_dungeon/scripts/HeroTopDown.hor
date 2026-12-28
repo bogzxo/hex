@@ -61,12 +61,7 @@ behaviour HeroTopDown(
 
         // Dash burst with 8fr invulnerability and 18fr cooldown.
         if (input.pressed(dash) && !this.dashing && this.dash_cooldown == 0) {
-            this.dashing = true;
-            this.invuln_frames = 10;
-            this.dash_cooldown = 18;
-            me.body.velocity = (this.facing_x * this.dash_speed, this.facing_y * this.dash_speed);
-            await 8fr;
-            this.dashing = false;
+            this.dash();
         }
 
         if (!this.dashing) {
@@ -141,6 +136,15 @@ behaviour HeroTopDown(
                 }
             }
         }
+    }
+
+    async func dash() {
+        this.dashing = true;
+        this.invuln_frames = 10;
+        this.dash_cooldown = 18;
+        me.body.velocity = (this.facing_x * this.dash_speed, this.facing_y * this.dash_speed);
+        await 8fr;
+        this.dashing = false;
     }
 
     func collect_key() {
