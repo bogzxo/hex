@@ -13,7 +13,6 @@ use glam::Vec2;
 use horizon::graphics::{Filter, Image};
 use horizon::ui::FloatingWindow;
 use horizon::ui::file_browser::FileDialogRequest;
-use horizon::ui::platform::PlatformDialogs;
 use horizon_ui::look::files::kind_of;
 use horizon_ui::new_project::{
     MissingTool, NewProject, OptionValue, PlaceSays, ProjectFact, ProjectForm, ProjectFormEvent, ProjectLanguage, ProjectOption,
@@ -505,12 +504,12 @@ impl HexApp {
     fn new_project_browse(&mut self) {
         let start = self.new_project_folder().and_then(|folder| folder.parent().map(Path::to_path_buf)).unwrap_or_default();
         let request = FileDialogRequest::folder("Folder for the New Project", start.to_string_lossy().into_owned());
-        if let Some(folder) = PlatformDialogs::open_folder(&request)
-            && let Some(form) = self.new_project_form()
-        {
-            form.set_parent(&folder);
-            self.ui.request_redraw();
-        }
+        self.pick(&request, |app, folder| {
+            if let Some(form) = app.new_project_form() {
+                form.set_parent(&folder);
+                app.ui.request_redraw();
+            }
+        });
     }
 
     fn new_project_make(&mut self, wanted: NewProject) {

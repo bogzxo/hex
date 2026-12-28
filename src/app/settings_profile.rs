@@ -3,7 +3,6 @@ use super::HexApp;
 use super::ask::Question;
 use crate::settings::{PROFILE_FILE, Profile, ProfileChanges, SettingsPanelTab};
 use horizon::ui::file_browser::FileDialogRequest;
-use horizon::ui::platform::PlatformDialogs;
 use horizon_ui::settings::{DiskStorage, SettingsStorage};
 use std::path::{Path, PathBuf};
 
@@ -25,9 +24,7 @@ impl HexApp {
             return;
         }
         let request = FileDialogRequest::save("Export Settings", start(), PROFILE_FILE);
-        if let Some(path) = PlatformDialogs::save_file(&request) {
-            self.profile_export_to(Path::new(&path));
-        }
+        self.pick(&request, |app, path| app.profile_export_to(Path::new(&path)));
     }
 
     pub(super) fn profile_export_to(&mut self, path: &Path) {
@@ -41,9 +38,9 @@ impl HexApp {
 
     pub(super) fn profile_import(&mut self) {
         self.subwindows_open_settings(SettingsPanelTab::Preferences);
-        if let Some(path) = PlatformDialogs::open_file(&FileDialogRequest::open("Import Settings", start())) {
-            self.preferences_state.profile = Some(PathBuf::from(path));
-        }
+        self.pick(&FileDialogRequest::open("Import Settings", start()), |app, path| {
+            app.preferences_state.profile = Some(PathBuf::from(path));
+        });
     }
 
     /// Asks about a profile that was picked, once it is known which fonts and shells are here.

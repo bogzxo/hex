@@ -8,7 +8,6 @@ use horizon::ui::commands::Choice;
 use horizon::ui::controls::Tool;
 use horizon::ui::file_browser::FileDialogRequest;
 use horizon::ui::look::{Icon, height, space};
-use horizon::ui::platform::PlatformDialogs;
 
 use super::dawn_extras::DawnPick;
 use super::{AppAction, HexApp};
@@ -165,10 +164,11 @@ impl HexApp {
             return;
         }
         let start = this.path.parent().map(|folder| folder.display().to_string()).unwrap_or_default();
-        let picked = PlatformDialogs::open_file(&FileDialogRequest::open("Compare With", start));
-        if let Some(other) = picked.and_then(|path| self.compare_side_of(&PathBuf::from(path))) {
-            self.compare_sides(this, other);
-        }
+        self.pick(&FileDialogRequest::open("Compare With", start), |app, picked| {
+            if let Some(other) = app.compare_side_of(&PathBuf::from(picked)) {
+                app.compare_sides(this, other);
+            }
+        });
     }
 
     /// Compares two files, with what was typed into them if they are open.

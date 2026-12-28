@@ -13,7 +13,6 @@ use std::path::{Component, Path, PathBuf};
 
 use horizon::ui::file_browser::FileDialogRequest;
 use horizon::ui::panels::TitleBar;
-use horizon::ui::platform::PlatformDialogs;
 use horizon_core::Origin;
 use horizon_layout::Style;
 use horizon_tooling::FileChange;
@@ -430,7 +429,7 @@ impl super::HexApp {
             ExplorerFolderRequest::AddFolderDialog => self.workspace_add_folder_dialog(),
             ExplorerFolderRequest::OpenWorkspaceDialog => self.workspace_open_workspace_dialog(),
             ExplorerFolderRequest::SaveWorkspace { save_as } => {
-                let _ = self.workspace_save(save_as);
+                self.workspace_save(save_as);
             }
             ExplorerFolderRequest::CloseWorkspace => {
                 self.workspace_close();
@@ -458,9 +457,9 @@ impl super::HexApp {
     pub(super) fn workspace_add_folder_dialog(&mut self) {
         let req =
             FileDialogRequest::folder("Add Folder to Workspace", self.workspace_dialog_start());
-        if let Some(picked) = PlatformDialogs::open_folder(&req) {
-            self.workspace_add_folder(PathBuf::from(picked));
-        }
+        self.pick(&req, |app, picked| {
+            app.workspace_add_folder(PathBuf::from(picked));
+        });
     }
 
     /// Adds a folder to the workspace (the Explorer says why when it cannot) and lets Tools,
@@ -490,16 +489,16 @@ impl super::HexApp {
     /// (unsaved merge choices are asked about first).
     pub(super) fn workspace_open_workspace_dialog(&mut self) {
         let req = FileDialogRequest::open("Open Workspace", self.workspace_dialog_start());
-        if let Some(picked) = PlatformDialogs::open_file(&req) {
-            if self.workspace_open_path(PathBuf::from(picked)) {
-                self.reveal_explorer_sidebar();
+        self.pick(&req, |app, picked| {
+            if app.workspace_open_path(PathBuf::from(picked)) {
+                app.reveal_explorer_sidebar();
             }
-        }
+        });
     }
 
     /// "Save Workspace" saves to the file the workspace has, "Save Workspace As..." (and a
     /// workspace without a file) asks for one. What is open in tabs is saved with it.
-    pub(super) fn workspace_save(&mut self, save_as: bool) -> Option<PathBuf> {
+    pub(super) fn workspace_save(&mut self, save_as: bool) {
         let open_files: Vec<PathBuf> = self
             .editor
             .tabs()
@@ -509,7 +508,7 @@ impl super::HexApp {
         let exp_id = self.explorer_panel;
         // Where it is saved already, and what a new file would be called, asked of the Explorer first
         // so the dialog (if any) runs with no UI borrowed.
-        let (has_file, default_name) = self
+        let known = self
             .with_sidebar_ui(|pane_ui| {
                 let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
                 if panel.workspace().is_empty() {
@@ -521,24 +520,32 @@ impl super::HexApp {
                     format!("{}{WORKSPACE_EXTENSION}", panel.workspace().name()),
                 ))
             })
-            .flatten()?;
-
-        let target = if !save_as && has_file {
-            None
-        } else {
-            let req = FileDialogRequest::save(
-                "Save Workspace As",
-                self.workspace_dialog_start(),
-                default_name,
-            );
-            Some(PathBuf::from(PlatformDialogs::save_file(&req)?))
+            .flatten();
+        let Some((has_file, default_name)) = known else {
+            return;
         };
+        if !save_as && has_file {
+            self.workspace_save_in(None);
+            return;
+        }
+        let req = FileDialogRequest::save(
+            "Save Workspace As",
+            self.workspace_dialog_start(),
+            default_name,
+        );
+        self.pick(&req, |app, picked| app.workspace_save_in(Some(Path::new(&picked))));
+    }
 
+    /// Saves the workspace in `target`, or in the file that it has. One without a folder isn't saved.
+    fn workspace_save_in(&mut self, target: Option<&Path>) {
+        let exp_id = self.explorer_panel;
         self.with_sidebar_ui(|pane_ui| {
             let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
-            panel.save_workspace(target.as_deref())
-        })
-        .flatten()
+            if panel.workspace().is_empty() {
+                return None;
+            }
+            panel.save_workspace(target)
+        });
     }
 
     /// "Close Folder" and "Close Workspace": no folders, the Explorer empty; asks about unsaved merge choices first.
@@ -581,15 +588,16 @@ impl super::HexApp {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| self.workspace_dialog_start());
         let req = FileDialogRequest::folder("Move To", start);
-        let Some(picked) = PlatformDialogs::open_folder(&req) else {
-            return;
-        };
-        let folder = PathBuf::from(picked);
+        let paths = paths.to_vec();
+        self.pick(&req, move |app, picked| app.workspace_move_to(&paths, &PathBuf::from(picked)));
+    }
+
+    fn workspace_move_to(&mut self, paths: &[PathBuf], folder: &Path) {
         let exp_id = self.explorer_panel;
         let events = self
             .with_sidebar_ui(|pane_ui| {
                 let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
-                panel.move_paths_to(paths, &folder);
+                panel.move_paths_to(paths, folder);
                 Some(panel.take_events())
             })
             .flatten();

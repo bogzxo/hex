@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use glam::Vec2;
 use horizon_ui::file_browser::FileDialogRequest;
 use horizon_ui::floating_window::WINDOW_CLOSING;
-use horizon_ui::platform::PlatformDialogs;
 use horizon_ui::publish::{PublishEvent, PublishForm};
 use horizon_ui::{Action, FloatingWindow, WidgetId, WindowSize};
 
@@ -186,9 +185,11 @@ impl HexApp {
             PublishEvent::Stop => publishing.stop(),
             PublishEvent::Browse => {
                 let request = FileDialogRequest::folder("Folder to Publish Into", publishing.whole_folder().to_string_lossy().into_owned());
-                if let Some(folder) = PlatformDialogs::open_folder(&request) {
-                    publishing.set_folder(&folder);
-                }
+                self.pick(&request, |app, folder| {
+                    if let Some(publishing) = &mut app.engine_state.publishing {
+                        publishing.set_folder(&folder);
+                    }
+                });
             }
             PublishEvent::Press(id) if id == SHOW => {
                 if let Some(product) = publishing.product().map(Path::to_path_buf) {

@@ -71,7 +71,6 @@ use crate::tools::problems::refused_scripts;
 use crate::tools::ribbon::MarkKind;
 use horizon::bridge::{BridgeControlAction, BridgeMessage, debug};
 use horizon::ui::file_browser::FileDialogRequest;
-use horizon::ui::platform::PlatformDialogs;
 
 /// How long after files were let go the pointer is asked for its place.
 const DROP_SETTLES: std::time::Duration = std::time::Duration::from_millis(120);
@@ -943,11 +942,13 @@ impl super::HexApp {
         let free = (2..).map(|number| format!("{stem} {number}.{ending}"));
         let free = free.into_iter().find(|name| !path.with_file_name(name).exists()).unwrap_or_default();
         let request = FileDialogRequest::save("Save File As", folder, free);
-        let Some(target) = PlatformDialogs::save_file(&request) else { return };
-        if let Some(view) = workspace_mut!(self) {
-            view.save_as(path, Path::new(&target));
-        }
-        engine_ui!(self).request_redraw();
+        let path = path.to_path_buf();
+        self.pick(&request, move |app, target| {
+            if let Some(view) = workspace_mut!(app) {
+                view.save_as(&path, Path::new(&target));
+            }
+            engine_ui!(app).request_redraw();
+        });
     }
 
     /// The running game's `(oldest, newest, current)` tick, when it records its history.

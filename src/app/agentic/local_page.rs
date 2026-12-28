@@ -10,7 +10,6 @@ use std::time::Duration;
 use horizon::prelude::SceneContext;
 use horizon::ui::dialogs::FileFilter;
 use horizon::ui::file_browser::FileDialogRequest;
-use horizon::ui::platform::PlatformDialogs;
 use horizon::ui::{FloatingWindow, WindowSize};
 
 use super::{AT_WORK_MS, clock_ms, rows};
@@ -157,9 +156,11 @@ impl HexApp {
             LocalAiEvent::ChooseProgram => {
                 let name = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
                 let from = self.settings.borrow().llamacpp_folder.trim().to_owned();
-                if let Some(picked) = pick("Pick llama-server (from a llama.cpp release)", from, FileFilter::new("llama-server", name)) {
-                    self.settings.borrow_mut().llamacpp_server = picked;
-                }
+                let request = request("Pick llama-server (from a llama.cpp release)", from, FileFilter::new("llama-server", name));
+                self.pick(&request, |app, picked| {
+                    app.settings.borrow_mut().llamacpp_server = picked;
+                    app.agentic_state.local.asked_ms = None;
+                });
             }
             LocalAiEvent::ChooseModel => self.agentic_choose_model(),
             LocalAiEvent::Context(tokens) => self.settings.borrow_mut().llamacpp_context = i32::try_from(tokens).unwrap_or(i32::MAX),
@@ -177,13 +178,16 @@ impl HexApp {
             let last = Path::new(settings.llamacpp_model.trim()).parent().map(|folder| folder.to_string_lossy().into_owned());
             last.filter(|folder| !folder.is_empty()).unwrap_or_else(|| settings.llamacpp_models.trim().to_owned())
         };
-        let Some(picked) = pick("Pick the model file (.gguf)", from, FileFilter::new("GGUF models", "*.gguf")) else { return };
-        let mut settings = self.settings.borrow_mut();
-        if let Some(folder) = Path::new(&picked).parent() {
-            settings.llamacpp_models = folder.to_string_lossy().into_owned();
-        }
-        settings.llamacpp_model = picked;
-        LOCAL_AI_LLAMACPP.clone_into(&mut settings.local_ai_engine);
+        let request = request("Pick the model file (.gguf)", from, FileFilter::new("GGUF models", "*.gguf"));
+        self.pick(&request, |app, picked| {
+            let mut settings = app.settings.borrow_mut();
+            if let Some(folder) = Path::new(&picked).parent() {
+                settings.llamacpp_models = folder.to_string_lossy().into_owned();
+            }
+            settings.llamacpp_model = picked;
+            LOCAL_AI_LLAMACPP.clone_into(&mut settings.local_ai_engine);
+            app.agentic_state.local.asked_ms = None;
+        });
     }
 
     fn agentic_start_local(&mut self) {
@@ -259,8 +263,8 @@ fn here(says: &str) -> String {
     letters.next().map(|first| first.to_uppercase().chain(letters).collect::<String>() + end).unwrap_or_default()
 }
 
-fn pick(title: &str, folder: String, kind: FileFilter) -> Option<String> {
-    PlatformDialogs::open_file(&FileDialogRequest::open(title, folder).with_filters(vec![kind, FileFilter::all()]))
+fn request(title: &str, folder: String, kind: FileFilter) -> FileDialogRequest {
+    FileDialogRequest::open(title, folder).with_filters(vec![kind, FileFilter::all()])
 }
 
 #[cfg(test)]

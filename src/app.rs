@@ -132,7 +132,7 @@ use horizon::ui::editor::CodeEditor;
 use horizon::ui::file_browser::FileDialogRequest;
 use horizon::ui::lists::TabStripView;
 use horizon::ui::panels::{StatusBar, TitleBar, window_action};
-use horizon::ui::platform::{PlatformAppearance, PlatformDialogs};
+use horizon::ui::platform::PlatformAppearance;
 use horizon::ui::{Action, Ui, WidgetId};
 use horizon_input::{InputEvent, InputState, Phase};
 use horizon_text::TextPosition;
@@ -144,7 +144,7 @@ use crate::bridge::{
 };
 use crate::dock::{ActionOrigin, BOTTOM_ID, Dock, DockWorkbenchHost, RoutedAction, SIDEBAR_ID};
 use crate::editor::{
-    ClosePromptChoice, Editor, EditorTab, ExternalChangeKind, OpenOutcome, PendingClosePrompt, SaveOutcome, TabId,
+    ClosePromptChoice, Editor, EditorError, EditorTab, ExternalChangeKind, OpenOutcome, PendingClosePrompt, SaveOutcome, TabId,
 };
 use crate::extensions::Extensions;
 use horizon_ui::controls::{Button, Rail, RailEntry, Toolbar};
@@ -2239,9 +2239,7 @@ impl HexApp {
 
     /// `tidy` does to the text what the settings want done when it's saved.
     fn save_active_with(&mut self, ask_path: bool, tidy: bool) {
-        let before = self.tab_identity(None);
-        let needs_dialog = ask_path || self.editor.active_path().is_none();
-        let outcome = if needs_dialog {
+        if ask_path || self.editor.active_path().is_none() {
             let start_dir = self
                 .primary_root()
                 .map(|p| p.to_string_lossy().into_owned())
@@ -2252,16 +2250,36 @@ impl HexApp {
                 .map(|t| t.name().to_owned())
                 .unwrap_or_else(|| "Untitled.txt".to_owned());
             let req = FileDialogRequest::save("Save File As", start_dir, default_name);
-            let Some(picked) = PlatformDialogs::save_file(&req) else {
+            let tab = self.editor.active_tab().map(EditorTab::id);
+            self.pick(&req, move |app, picked| app.save_tab_as(tab, &PathBuf::from(picked), tidy));
+        } else {
+            let before = self.tab_identity(None);
+            let outcome = self.with_editor(|ed| ed.save_active_aside(tidy));
+            self.after_save_of_active(before, outcome);
+        }
+    }
+
+    /// Saves `tab`, which was in front when its new file was asked for, in that file.
+    fn save_tab_as(&mut self, tab: Option<TabId>, target: &Path, tidy: bool) {
+        if self.editor.active_tab().map(EditorTab::id) != tab {
+            let Some((index, _)) = tab.and_then(|tab| self.editor.tab_by_id(tab)) else {
+                self.set_status("Not saved: the tab was closed while the file dialog was open", true);
                 return;
             };
-            let target = PathBuf::from(picked);
-            self.session_keep_copies();
-            self.with_editor(|ed| ed.save_active_as(&target))
-        } else {
-            self.with_editor(|ed| ed.save_active_aside(tidy))
-        };
-        let has_new_file = needs_dialog && tidy && matches!(outcome, Ok(SaveOutcome::Saved(_)));
+            self.select_tab(index);
+        }
+        let before = self.tab_identity(None);
+        self.session_keep_copies();
+        let outcome = self.with_editor(|ed| ed.save_active_as(target));
+        let has_new_file = tidy && matches!(outcome, Ok(SaveOutcome::Saved(_)));
+        self.after_save_of_active(before, outcome);
+        if has_new_file {
+            self.whole_file_after_save_as();
+        }
+    }
+
+    /// Says what became of the save of the tab in front.
+    fn after_save_of_active(&mut self, before: Option<(Option<PathBuf>, String, bool)>, outcome: Result<SaveOutcome, EditorError>) {
 
         match outcome {
             Ok(SaveOutcome::Saved(p)) => {
@@ -2297,9 +2315,6 @@ impl HexApp {
             }
         }
         self.mount_active_editor();
-        if has_new_file {
-            self.whole_file_after_save_as();
-        }
     }
 
     /// Saves everything for something that needs the files themselves, as a build or a run does.
@@ -2403,9 +2418,7 @@ impl HexApp {
                     .map(|p| p.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 let req = FileDialogRequest::open("Open File", start);
-                if let Some(picked) = PlatformDialogs::open_file(&req) {
-                    self.open_file_at(PathBuf::from(picked), None, None);
-                }
+                self.pick(&req, |app, picked| app.open_file_at(PathBuf::from(picked), None, None));
             }
             AppAction::OpenFolder(path) => {
                 self.open_folder(path);
@@ -2417,9 +2430,9 @@ impl HexApp {
                     .map(|p| p.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 let req = FileDialogRequest::folder("Open Folder", start);
-                if let Some(picked) = PlatformDialogs::open_folder(&req) {
-                    self.open_folder(PathBuf::from(picked));
-                }
+                self.pick(&req, |app, picked| {
+                    app.open_folder(PathBuf::from(picked));
+                });
             }
             AppAction::SaveActive => {
                 if self.vcs_merge_visible() {
