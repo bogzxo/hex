@@ -5,8 +5,8 @@
 use glam::vec2;
 
 use super::*;
-use horizon_ui::look::parts::{self, Face, Variant};
-use horizon_ui::look::{Icon, State, control, corner, height, icon, space, text};
+use horizon_ui::look::parts::{self, Face, Joins, Variant};
+use horizon_ui::look::{Icon, State, control, corner, height, icon, line, space, text};
 
 /// How long the name of a file gets before it is cut.
 const LONGEST: f32 = 200.0;
@@ -38,6 +38,13 @@ struct Piece<'a> {
     weight: Variant,
     hit: Hit,
     hint: String,
+}
+
+impl Piece<'_> {
+    /// The room behind it. The two halves of Play are one button.
+    fn gap(&self) -> f32 {
+        if self.face.joins == Joins::Right { line::THIN } else { space::TIGHT }
+    }
 }
 
 fn with_keys(text: &str, keys: &str) -> String {
@@ -160,9 +167,9 @@ impl EngineWorkspaceView {
         let mut pieces = Vec::with_capacity(6);
         let mut says = None;
         if !self.running {
-            let play = Face { keys: &keys.play, ..Face::text("Play").with_icon(Icon::PLAY) };
+            let play = Face { keys: &keys.play, ..Face::text("Play").with_icon(Icon::PLAY) }.joined(Joins::Right);
             pieces.push(Piece { face: play, weight: Variant::Go, hit: toolbar("engine:run"), hint: with_keys("Play the scene that is open", &keys.play) });
-            pieces.push(piece(Face::text("").that_opens(), Variant::Go, Hit::PlayMenu, "Other ways to play".into()));
+            pieces.push(piece(Face::text("").that_opens().joined(Joins::Left), Variant::Go, Hit::PlayMenu, "Other ways to play".into()));
         } else {
             let is_held = stopped.is_some() || self.paused;
             says = Some(match (stopped, is_held) {
@@ -191,7 +198,7 @@ impl EngineWorkspaceView {
             pieces.push(piece(Face::icon(Icon::MORE), Variant::Ghost, Hit::PlayMenu, "Snapshots, and what stays of this run".into()));
         }
         let width = |piece: &Piece<'_>| parts::button_width(ctx.font, piece.face, piece.weight);
-        let total = |pieces: &[Piece<'_>]| pieces.iter().map(|piece| width(piece) + space::TIGHT).sum::<f32>() - space::TIGHT;
+        let total = |pieces: &[Piece<'_>]| pieces.iter().map(|piece| width(piece) + piece.gap()).sum::<f32>() - pieces.last().map_or(0.0, Piece::gap);
         let words = says.as_ref().map_or(0.0, |(said, _)| steady_width(ctx.font, said) + space::GAP);
         // The file that is open keeps some room, and what the game does now is worth more than how it is looked at.
         let least = LONGEST * 0.6;
@@ -213,12 +220,11 @@ impl EngineWorkspaceView {
         }
         for piece in pieces {
             let area = Rect::new(x, room.y, parts::button_width(ctx.font, piece.face, piece.weight), room.height);
-            // The two halves of Play belong together.
             let is_open = matches!(self.popup, Some(Popup::Play | Popup::States)) && piece.hit == Hit::PlayMenu;
             let weight = if is_open && piece.weight == Variant::Ghost { Variant::Chosen } else { piece.weight };
             parts::button(ctx.canvas, ctx.font, ctx.theme, area, piece.face, weight, self.over(area));
+            x = area.right() + piece.gap();
             hits.push(Region::new(area, piece.hit, piece.hint));
-            x = area.right() + space::TIGHT;
         }
         whole
     }
