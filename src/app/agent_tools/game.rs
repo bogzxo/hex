@@ -5,7 +5,6 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead as _, BufReader, Read};
-use std::net::{Shutdown, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -14,8 +13,9 @@ use std::time::{Duration, Instant};
 
 use horizon::bridge::drive::{Drive, Film, Run};
 use horizon::bridge::debug;
-use horizon::bridge::{BridgeConnection, BridgeMessage, HelloAck, MemoryLink, PROTOCOL_VERSION, PumpHandle, spawn_pump};
+use horizon::bridge::{BridgeMessage, HelloAck, MemoryLink, PROTOCOL_VERSION, PumpHandle};
 use horizon_agent::{Cancel, Project as _};
+use horizon_bridge::editor::{Caller, GameDoor};
 use serde_json::{Value, json};
 
 use super::desk::Desk;
@@ -193,11 +193,11 @@ impl Own {
             let source = desk.text(scene)?;
             std::fs::write(texts.join(&name), around(&inside(root, scene).unwrap_or_default(), &source)).map_err(|why| why.to_string())?;
         }
-        let listener = TcpListener::bind(("127.0.0.1", 0)).and_then(|listener| listener.set_nonblocking(true).map(|()| listener)).map_err(|why| why.to_string())?;
-        let endpoint = format!("tcp:{}", listener.local_addr().map_err(|why| why.to_string())?);
+        let mut door = GameDoor::open().map_err(|why| why.to_string())?;
         let mut command = horizon_tooling::process::hidden(player);
-        command.arg("--project").arg(root).args(["--scene", &name, "--bridge", &endpoint, "--no-window"]).arg("--unsaved").arg(&texts);
+        command.arg("--project").arg(root).args(["--scene", &name, "--bridge", door.endpoint(), "--no-window"]).arg("--unsaved").arg(&texts);
         command.arg("--keep-inputs").arg(folder.path().join(INPUTS));
+        door.let_in(&mut command);
         if let Some(inputs) = inputs {
             command.arg("--play-inputs").arg(inputs);
         }
@@ -210,12 +210,9 @@ impl Own {
         keep_last(process.child.stdout.take(), &words, false);
         keep_last(process.child.stderr.take(), &words, true);
         let end = Instant::now() + FOR_THE_START;
-        let stream = loop {
-            match listener.accept() {
-                Ok((stream, from)) if from.ip().is_loopback() => break stream,
-                Ok(_) => {}
-                Err(why) if why.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(10)),
-                Err(why) => return Err(why.to_string()),
+        let Caller { link, pump, hello } = loop {
+            if let Some(caller) = door.game() {
+                break caller;
             }
             if cancel.is_stopped() {
                 return Err("Stopped.".to_owned());
@@ -223,20 +220,10 @@ impl Own {
             if process.child.try_wait().is_ok_and(|ended| ended.is_some()) || Instant::now() > end {
                 return Err(format!("The game didn't start.{}", last_words(&words)));
             }
+            std::thread::sleep(Duration::from_millis(10));
         };
-        let connect = || -> std::io::Result<_> {
-            stream.set_nonblocking(false)?;
-            stream.set_nodelay(true)?;
-            let (read, closer) = (stream.try_clone()?, stream.try_clone()?);
-            spawn_pump(BridgeConnection::from_halves(read, stream).with_closer(move || _ = closer.shutdown(Shutdown::Both)))
-        };
-        let (link, pump) = connect().map_err(|why| why.to_string())?;
         let mut own = Self { process, link, _pump: pump, words, request: 0, folder, stamp, compiled: Vec::new(), debugger: None };
-        let hello = own.read(end, cancel, |message| match message {
-            BridgeMessage::Hello(hello) => Some(hello.protocol_version),
-            _ => None,
-        })?;
-        let accepted = hello == PROTOCOL_VERSION;
+        let accepted = hello.protocol_version == PROTOCOL_VERSION;
         let ack = HelloAck { protocol_version: PROTOCOL_VERSION, accepted, width: None, height: None, scale: None, transport: None, hdr: None };
         let _ = own.link.send(&BridgeMessage::HelloAck(ack));
         if accepted { Ok(own) } else { Err("The program that runs games is from another version than Hex.".to_owned()) }

@@ -1553,6 +1553,7 @@ dependencies = [
  "hidl-syntax",
  "horizon",
  "horizon-agent",
+ "horizon-bridge",
  "horizon-core",
  "horizon-docking",
  "horizon-graphics",
@@ -1773,12 +1774,15 @@ dependencies = [
 name = "horizon-bridge"
 version = "0.1.0"
 dependencies = [
+ "getrandom",
  "glam 0.34.3",
  "horizon-graphics",
  "horizon-input",
+ "interprocess",
  "serde",
  "serde_json",
  "tokio",
+ "widestring",
 ]
 
 [[package]]
@@ -2260,8 +2264,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3224ab05fe77e9d2dc7bb73963d0f6fdcac2df6cbc2f40d4fae55920193a7e3b"
 dependencies = [
  "doctest-file",
+ "futures-core",
  "libc",
  "recvmsg",
+ "tokio",
  "widestring",
  "windows-sys 0.61.2",
 ]
