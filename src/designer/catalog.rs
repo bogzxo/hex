@@ -115,6 +115,7 @@ pub fn describe_kind(kind: &str) -> &'static str {
         "sparks" => "Sparkline of recent values",
         "code" => "Read-only code with syntax highlighting",
         "code_editor" => "Code editor with line numbers and syntax highlighting",
+        "text_area" => "Text field with several lines",
         "drawing" => "Canvas for custom drawing",
         _ => "",
     }
@@ -124,7 +125,7 @@ pub fn describe_kind(kind: &str) -> &'static str {
 pub fn kind_look(kind: &str) -> (Icon, Family) {
     match kind {
         "image" | "symbol" => (Icon::SPRITE, Family::Other),
-        "label" | "readout" | "badge" | "code" | "code_editor" => (Icon::SCRIPT, Family::Scene),
+        "label" | "readout" | "badge" | "code" | "code_editor" | "text_area" => (Icon::SCRIPT, Family::Scene),
         _ if is_container(kind) && kind != "button" => (Icon::GROUP, Family::Model),
         _ => (Icon::MESH, Family::Script),
     }
