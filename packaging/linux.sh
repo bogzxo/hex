@@ -4,10 +4,10 @@
 #   bash packaging/linux.sh \
 #     --programs <dir> --hex <hex-repo> --horizon <horizon-repo> --hidl <hidl-repo> \
 #     --licences <dir> --version <ver> --out <dir> \
-#     [--grounds <dir>] [--samples <dir>] [--web <dir>] [--max-glibc 2.35]
+#     [--grounds <dir>] [--samples <dir>] [--web <dir>] [--max-glibc 2.35] [--trial yes]
 #
-# Produces <out>/hexrs-<version>-linux-x86_64.tar.gz and its .sha256 checksum.
-# Signing and publishing belong to PC Setup.
+# Produces <out>/HexRS-<version>-linux-x64.tar.gz and its .sha256 checksum. A trial takes programs with folders of
+# whoever built them, and says trial in its name.
 set -euo pipefail
 
 PROGRAMS=""
@@ -21,6 +21,7 @@ GROUNDS=""
 SAMPLES=""
 WEB=""
 MAX_GLIBC="2.35"
+TRIAL=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -35,6 +36,7 @@ while [ $# -gt 0 ]; do
     --samples)   SAMPLES=$2; shift 2 ;;
     --web)       WEB=$2; shift 2 ;;
     --max-glibc) MAX_GLIBC=$2; shift 2 ;;
+    --trial)     TRIAL=$2; shift 2 ;;
     *) echo "unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -68,8 +70,9 @@ for bin in hex-ide hidl horizon-player horizon-app; do
       fi
     fi
   fi
-  if grep -qEa '/home/hex/|/mnt/[a-z]/|C:\\Users\\' "$path"; then
-    echo "warning: $bin contains a build machine path string" >&2
+  if grep -qFa "$HOME/" "$path"; then
+    echo "$bin has the folder $HOME in it" >&2
+    [ -n "$TRIAL" ] || exit 1
   fi
 done
 
@@ -78,7 +81,7 @@ STAGE_PARENT=$(mktemp -d)
 cleanup() { [ -n "$STAGE_PARENT" ] && [ -d "$STAGE_PARENT" ] && find "$STAGE_PARENT" -mindepth 1 -delete && rmdir "$STAGE_PARENT"; }
 trap cleanup EXIT
 
-NAME="hexrs-${VERSION}-linux-x86_64"
+NAME="HexRS-${VERSION}-linux-x64${TRIAL:+-trial}"
 STAGE="$STAGE_PARENT/$NAME"
 mkdir -p "$STAGE/Assets/hex" "$STAGE/share" "$STAGE/skills" "$STAGE/licences"
 
@@ -116,124 +119,17 @@ if [ -n "$WEB" ] && [ -d "$WEB" ]; then
   cp -r "$WEB/." "$STAGE/targets/web/"
 fi
 
-# User-only install / uninstall script (~/.local, no root).
-cat > "$STAGE/install.sh" <<'INSTALL_EOF'
-#!/usr/bin/env bash
-# Installs or removes HexRS in the current user's ~/.local folders. Never uses root.
-#
-#   ./install.sh            Install HexRS into ~/.local/share/hexrs, menu entry, icon, MIME type, hex & hidl commands
-#   ./install.sh --uninstall Remove what install.sh added (keeps your Hex settings and projects)
-set -euo pipefail
-
-if [ "$(id -u)" -eq 0 ]; then
-  echo "Do not run install.sh as root. It installs only under your home folder." >&2
-  exit 1
-fi
-[ -n "${HOME:-}" ] && [ -d "$HOME" ] || { echo "HOME is not set" >&2; exit 1; }
-
-DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
-BIN_DIR="$HOME/.local/bin"
-APP_DIR="$DATA_HOME/hexrs"
-DESKTOP_FILE="$DATA_HOME/applications/hex-ide.desktop"
-ICON_FILE="$DATA_HOME/icons/hicolor/scalable/apps/hex-ide.svg"
-MIME_FILE="$DATA_HOME/mime/packages/hex-ide.xml"
-
-refresh_desktop() {
-  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$DATA_HOME/applications" 2>/dev/null || true
-  command -v update-mime-database >/dev/null 2>&1 && update-mime-database "$DATA_HOME/mime" 2>/dev/null || true
-  command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "$DATA_HOME/icons/hicolor" 2>/dev/null || true
-}
-
-if [ "${1:-}" = "--uninstall" ]; then
-  rm -f "$DESKTOP_FILE" "$ICON_FILE" "$MIME_FILE" "$BIN_DIR/hex" "$BIN_DIR/hidl"
-  case "$APP_DIR" in
-    "$HOME"/*/hexrs)
-      [ -d "$APP_DIR" ] && [ ! -L "$APP_DIR" ] && find "$APP_DIR" -mindepth 1 -delete && rmdir "$APP_DIR"
-      ;;
-  esac
-  refresh_desktop
-  echo "HexRS removed from $DATA_HOME and $BIN_DIR. Your settings and projects were kept."
-  exit 0
-fi
-
-if [ $# -ne 0 ]; then
-  echo "Usage: ./install.sh [--uninstall]" >&2
-  exit 1
-fi
-
-SRC_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-for req in hex-ide hidl horizon-player horizon-app share/hex-ide.svg; do
-  [ -f "$SRC_DIR/$req" ] || { echo "missing $req next to install.sh" >&2; exit 1; }
-done
-
-mkdir -p "$DATA_HOME/applications" "$DATA_HOME/icons/hicolor/scalable/apps" "$DATA_HOME/mime/packages" "$BIN_DIR"
-
-case "$APP_DIR" in
-  "$HOME"/*/hexrs)
-    [ -d "$APP_DIR" ] && [ ! -L "$APP_DIR" ] && find "$APP_DIR" -mindepth 1 -delete && rmdir "$APP_DIR"
-    ;;
-  *)
-    echo "refusing to install outside HOME: $APP_DIR" >&2
-    exit 1
-    ;;
-esac
-
-mkdir -p "$APP_DIR"
-cp -a "$SRC_DIR/." "$APP_DIR/"
-chmod 0755 "$APP_DIR/hex-ide" "$APP_DIR/hidl" "$APP_DIR/horizon-player" "$APP_DIR/horizon-app" "$APP_DIR/install.sh"
-
-ln -sfn "$APP_DIR/hex-ide" "$BIN_DIR/hex"
-ln -sfn "$APP_DIR/hidl" "$BIN_DIR/hidl"
-
-cp "$APP_DIR/share/hex-ide.svg" "$ICON_FILE"
-
-cat > "$DESKTOP_FILE" <<DESKTOP_EOF
-[Desktop Entry]
-Version=1.0
-Type=Application
-Name=HexRS
-GenericName=Code Editor and Game Engine
-Comment=Code editor, terminal, and Horizon game engine
-Exec="$APP_DIR/hex-ide" %F
-Icon=hex-ide
-Terminal=false
-Categories=Development;IDE;
-MimeType=text/x-hidl;text/plain;inode/directory;
-StartupNotify=true
-StartupWMClass=hex-ide
-DESKTOP_EOF
-
-cat > "$MIME_FILE" <<'MIME_EOF'
-<?xml version="1.0" encoding="UTF-8"?>
-<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
-  <mime-type type="text/x-hidl">
-    <comment>HIDL source or Horizon file</comment>
-    <sub-class-of type="text/plain"/>
-    <glob pattern="*.hor"/>
-  </mime-type>
-</mime-info>
-MIME_EOF
-
-refresh_desktop
-
-echo "HexRS installed to $APP_DIR"
-echo "  Menu entry: $DESKTOP_FILE"
-echo "  Commands:   $BIN_DIR/hex, $BIN_DIR/hidl"
-case ":$PATH:" in
-  *":$BIN_DIR:"*) ;;
-  *) echo "Note: add $BIN_DIR to your PATH to run 'hex' and 'hidl' from a terminal." ;;
-esac
-INSTALL_EOF
+# Installs for one user. It deletes only what this list names, and the list comes last, when everything else is there.
+cp "$HEX/packaging/linux_install.sh" "$STAGE/install.sh"
 chmod 0755 "$STAGE/install.sh"
+(cd "$STAGE" && find . -type f -printf '%P\n' | LC_ALL=C sort > "$STAGE_PARENT/files.txt")
+mv "$STAGE_PARENT/files.txt" "$STAGE/installed_files.txt"
 
 ARCHIVE="$OUT/$NAME.tar.gz"
 [ ! -e "$ARCHIVE" ] || { echo "$ARCHIVE already exists" >&2; exit 1; }
 
-TAR_FLAGS=(--sort=name --owner=0 --group=0 --numeric-owner)
-if tar --help 2>/dev/null | grep -q -- '--mtime'; then
-  TAR_FLAGS+=(--mtime='2027-01-01 00:00:00Z')
-fi
-tar "${TAR_FLAGS[@]}" -czf "$ARCHIVE" -C "$STAGE_PARENT" "$NAME"
+# The time of the commit for every file, so that the same files always make the same archive.
+tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git -C "$HEX" log -1 --format=%ct)" -cf - -C "$STAGE_PARENT" "$NAME" | gzip -9n > "$ARCHIVE"
 
 (cd "$OUT" && sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256")
 size=$(stat -c %s "$ARCHIVE" 2>/dev/null || wc -c < "$ARCHIVE")
