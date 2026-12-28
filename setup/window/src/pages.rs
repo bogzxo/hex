@@ -428,6 +428,8 @@ impl Setup {
             (Help::Room, _) => "Not enough disk space",
             (Help::Connection, _) => "No connection",
             (Help::Folder, _) => "Can't use this folder",
+            // The exit code of `Fault::OtherInstaller`.
+            (Help::Close, _) if trouble.code == 25 => "Another installer is open",
             (Help::Close, _) => "Hex is in use",
             (_, Some(What::Uninstall)) => "Can't uninstall Hex",
             (_, Some(What::Update)) => "Can't update Hex",
