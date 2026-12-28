@@ -40,7 +40,7 @@ behaviour EnemyPatrol(
         me.body.velocity = (this.dir * this.speed, me.body.velocity.y);
     }
 
-    func squash() {
+    async func squash() {
         if (this.squashed) return;
         this.squashed = true;
         me.pose.scale = (1.25, 0.4);
@@ -68,7 +68,7 @@ behaviour QuestionBlock(
         this.rest_y = me.pose.position.y;
     }
 
-    func bump_from_below() {
+    async func bump_from_below() {
         if (this.bumping || this.remaining <= 0) return;
         this.bumping = true;
         this.remaining -= 1;
