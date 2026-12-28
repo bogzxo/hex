@@ -13,7 +13,11 @@ Documents which external processes Hex launches for the Agentic workspace, what 
 
 - **External CLIs:** Hex never installs or modifies `claude` ([Claude Code](https://code.claude.com/docs/en/setup)), `codex` ([Codex](https://learn.chatgpt.com/docs/codex/cli)), or `agy` ([Antigravity](https://antigravity.google/docs/install/?tab=cli)); if missing, Hex links to the vendor page. You install them under the vendor's terms and use your own login, plan, or API key.
 - **No credential access:** Hex has no sign-in for these providers, never asks for their passwords or keys, and never reads their credential files. To check login state, Hex runs `claude auth status` (checking exit status only); Codex and Antigravity report auth status on startup. If unsigned, Hex offers to open the CLI unaltered in the terminal so you handle its prompts directly before any session begins.
-- **Process lifecycle:** Hex pre-starts the agent CLI in the project directory when you begin typing (`claude` JSON stdio, `codex app-server`, or `agy acp`; for Claude Code, Hex sets `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` unless already configured so slow user MCP servers don't stall messages). **Nothing you type is sent until you submit.** Processes stay alive with the chat, exit after 10 minutes idle (or earlier when >4 idle processes exist), and terminate immediately (with child processes) when the chat or Hex closes—even on forced exit. Subsequent messages resume the session.
+- **Pre-start:** Hex starts the agent CLI in the project directory when you begin typing (`claude` with JSON stdio, `codex app-server`, or `agy acp`).
+- **Claude MCP startup:** Hex sets `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` unless already configured, so slow MCP servers don't stall messages.
+- **No draft transmission:** **Nothing you type is sent until you submit.**
+- **Idle timeout:** the process stays alive with the chat and exits after 10 minutes idle, or earlier if more than 4 idle processes are open.
+- **Shutdown:** closing the chat or Hex terminates the process and its children immediately, even on forced exit; the next message resumes the session.
 - **Local models:** Hex drives `llama-server` on loopback (localhost-only, or reuses an already running local instance) for up to 60 tool rounds per turn, passing the same tools and trusted-folder `AGENTS.md`/`CLAUDE.md` instructions as context allows.
 - **Untrusted folders:** Discovery checks CLI versions only. **Hex never starts `claude`, `codex`, or `agy` in an untrusted folder without asking first** (critical because `claude` skips its own folder-trust prompt when launched non-interactively).
 
@@ -38,13 +42,24 @@ External agent CLIs forward this context—plus any files they read or command o
 | **Approval by Model** | Yes | Yes | Yes |
 | **Never Ask** | Yes | Yes | Yes |
 
-Hex forwards the active mode to the CLI's own tools as well. Pending approval prompts appear inline and as corner cards (**No** is always last and bound to **Enter**). Session grants (**Allow All Changes in This Chat**, **Allow the Tests in This Chat**, **Allow the Game in This Chat**; **for This Agent** when a subagent asks) exclude hidden folders like `.git`, last until the chat is cleared/closed or Hex exits, and are never written to CLI config files. Editing includes creating and deleting files.
-
-- **Approval by Model (Claude Code and Codex):** a second provider model evaluates shell commands before execution. **That model can make mistakes—use only in a recoverable project.** Never enabled by default; unresolved commands and debugger evaluations still prompt you. Other modes disable provider auto-judging.
-- **Read-only commands (trusted folders):** Hex auto-approves known project-local read-only commands (`ls`, `rg left scripts | head`, `Get-Content project.hor`, read-only loops). Any path outside the project, variable expansion, or unknown command prompts.
-- **Persistent project command allowlist (trusted folders only):** **Always Run `<cmd>` Here** allows commands starting with those tokens across all chats in that project until revoked via `Agents: Revoke Allowed Commands in This Project`. Chained commands evaluate every segment (`cargo fmt && cargo test` names both). **If any segment is destructive, irreversible, writes files, reads outside the project, publishes/sends data (`git push`, `cargo publish`, `npm run deploy`, `rm`, `curl`), or runs a Python/Node/shell script, only Run It Once and No are offered.** **Plan Only** restricts execution to read-only commands.
-- **Never Ask:** auto-approves all actions and **disables Codex's sandbox—use only where nothing can be lost.**
-- **Game isolation:** agents launch their own headless game instance and never touch the OS mouse or keyboard. When no agent instance is running, an agent may inspect and pause your active play session.
+- Hex forwards the active mode to the CLI's own tools as well.
+- Pending approval prompts appear inline and as corner cards; **No** is always last and bound to **Enter**.
+- Session grants (**Allow All Changes in This Chat**, **Allow the Tests in This Chat**, **Allow the Game in This Chat**) apply until the chat is cleared or closed, or Hex exits.
+- When a subagent prompts, the button says **for This Agent** and applies only to that subagent.
+- Session grants exclude hidden folders such as `.git` and are never written to CLI config files.
+- Editing files includes creating and deleting them.
+- **Approval by Model** (Claude Code and Codex) asks a second provider model to evaluate shell commands before execution.
+- **That model can make mistakes—use Approval by Model only in a recoverable project.**
+- Approval by Model is never enabled by default; unresolved commands and debugger evaluations still prompt you, and all other modes disable provider auto-judging.
+- In trusted folders, Hex auto-approves known project-local read-only commands (`ls`, `rg left scripts | head`, `Get-Content project.hor`, and read-only loops).
+- Any command using a path outside the project, a variable, or an unknown executable prompts you.
+- In trusted folders, **Always Run `<cmd>` Here** allows commands starting with those tokens across all chats in that project until revoked via `Agents: Revoke Allowed Commands in This Project`.
+- Chained commands evaluate every segment (`cargo fmt && cargo test` names and allows both).
+- **If any segment writes or deletes files, reads outside the project, sends or publishes data (`git push`, `cargo publish`, `npm run deploy`, `rm`, `curl`), or runs a Python, Node, or shell script, only Run It Once and No are offered.**
+- In **Plan Only**, only read-only commands can run.
+- In **Never Ask**, Hex auto-approves all actions and **disables Codex's sandbox—use only where nothing can be lost.**
+- Agents launch their own headless game instance and never touch the OS mouse or keyboard.
+- When an agent has no game instance of its own, it may inspect and pause your active play session.
 
 ## Tool Capabilities by Language
 
