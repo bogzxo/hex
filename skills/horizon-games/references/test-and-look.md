@@ -58,6 +58,11 @@ test "both coins are there at the start" {
 - Positions aren't exact. Compare with a tolerance.
 - A test fails on a false `assert`, an error in any script of the scene, after its `limit` (60 s), and when the scene changes before its end.
 - **The scene needs a `Camera3D` for models, ragdolls and chunks to be loaded before the test starts.**
+- The chunks of a `Breakable3D` are made beside the game, and until then a blow breaks nothing. Repeat it:
+  `while wall.breaks.broken == 0 { wall.breaks.shatter(); await 1s; }`, with `limit: 3600s` for a busy computer.
+- `input.pointer()` is the middle of the view in a test. Give a function that aims the point as a parameter.
+- To follow a game through several scenes, copy the project, add a behaviour that calls `on_pressed` and prints with `println`, and run it with
+  `--headless-ticks 2000`.
 - To test a restart, let it reset the state in place. `change_scene` ends the test.
 - Move the player to the place of interest instead of walking there for a minute.
 - `hidl test . --only coins` runs the tests with this word in their name.
@@ -68,10 +73,11 @@ test "both coins are there at the start" {
 horizon-player --project . --render shots --frames 1 --after 2s --size 1280x720
 ```
 
-writes `shots/frame_00000.png` and the sound as `shots/sound.wav`. No window opens. The first start of a 3D game takes about half a minute.
+writes `shots/frame_00000.png` and the sound as `shots/sound.wav`. No window opens. With `--frames 1` the sound has the
+length of one frame, `--frames 60 --fps 30` gives two seconds. The first start of a 3D game takes about half a minute.
 
 - `--scene scenes/Cave.scene.hor` renders another scene, `--from StartNorth` lets the entity with the tag `player` start at that entity.
-- `--frames 60 --fps 10` makes a series. Look at a few of them to judge a movement.
+- `--frames 60 --fps 10` makes a series. `--fps` goes from 5 to 1000. Look at a few of them to judge a movement.
 - To look from another place, add a scene for it: `scenes/Look.scene.hor` with the prefabs in question, a light and a camera.
 - To see the middle or the end of a game, add such a scene with one more entity, whose behaviour sets the state in `on ready`: `scene.Game.game.points = 990;`.
 - An animation or an effect needs its time: choose `--after` so that it is on screen.
@@ -85,7 +91,7 @@ What to check in an image: Is the subject in view and lit? Do feet touch the flo
 | Only the sky | The camera looks too high. For a view from above it needs a negative first number in `rotation` |
 | An entity is missing | Model still loading, `enabled: false`, below the floor, or the `asset` is wrong |
 | The hero is gone | It fell: no collider below it, or the layers of the colliders don't meet |
-| No HUD | The `CanvasLayer` isn't in this scene, or its entity is off |
+| No HUD | The `CanvasLayer` isn't in this scene, or its entity is off. Read the output: a wrong line in a layout is reported there |
 
 ## Finding an error
 
