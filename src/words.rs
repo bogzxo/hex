@@ -56,6 +56,18 @@ pub(crate) fn counted(count: usize, what: &str) -> String {
     format!("{count} {what}{s}")
 }
 
+/// A size as somebody reads it, such as 1.5 KB.
+pub(crate) fn size_of(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut size = bytes as f64;
+    let mut unit = 0;
+    while size >= 1024.0 && unit + 1 < UNITS.len() {
+        size /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 { format!("{bytes} B") } else { format!("{size:.1} {}", UNITS[unit]) }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -145,5 +157,12 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "only the title is HexRS, say Hex here:\n{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn sizes_are_said_in_the_largest_fitting_unit() {
+        assert_eq!(super::size_of(512), "512 B");
+        assert_eq!(super::size_of(1536), "1.5 KB");
+        assert_eq!(super::size_of(5 * 1024 * 1024), "5.0 MB");
     }
 }

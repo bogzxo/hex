@@ -132,9 +132,9 @@ impl HexApp {
 
     fn agentic_show_local_page(&mut self) {
         let Some(id) = self.agentic_state.local.window.map(|window| window.body) else { return };
-        let Some(events) = self.ui.get_mut::<LocalAiWindow>(id).map(LocalAiWindow::take_events) else { return };
-        for event in events {
-            self.agentic_local_event(event);
+        if self.ui.get::<LocalAiWindow>(id).is_some_and(|page| page.has_events()) {
+            let events = self.ui.get_mut::<LocalAiWindow>(id).map(|page| page.take_events()).unwrap_or_default();
+            events.into_iter().for_each(|event| self.agentic_local_event(event));
         }
         let setup = self.agentic_local_setup();
         let local = &self.agentic_state.local;
@@ -147,8 +147,10 @@ impl HexApp {
             model: setup.model,
             log: local.log.clone(),
         };
-        if self.ui.get_mut::<LocalAiWindow>(id).is_some_and(|page| page.set_snapshot(snap)) {
-            self.ui.request_redraw();
+        if !self.ui.get::<LocalAiWindow>(id).is_none_or(|page| page.is_shown(&snap))
+            && let Some(page) = self.ui.get_mut::<LocalAiWindow>(id)
+        {
+            page.show(snap);
         }
     }
 

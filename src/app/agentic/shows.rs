@@ -221,7 +221,8 @@ impl HexApp {
         let trouble = self.agentic_trouble();
         let provider = self.agentic_provider();
         let state = &self.agentic_state;
-        let fleet = &state.fleet;
+        // What was said is lent to the view, while the rest of the state is written to.
+        let fleet = &self.agentic_state.fleet;
         let families = fleet.families();
         let selected = fleet.selected_chat();
         let whole = selected.and_then(|chat| families.whole(chat.id));
@@ -235,19 +236,15 @@ impl HexApp {
         let above = selected.into_iter().flat_map(|chat| fleet.line_of(chat.id).into_iter().skip(1));
         let mut above: Vec<(u64, String)> = above.filter_map(|id| Some((id, title_of(fleet.chat(id)?)))).collect();
         above.reverse();
-        let of_message = |chat: &Chat, at: usize| {
-            let message = &chat.messages[at];
-            let agent = message.agent.and_then(|agent| families.whole(agent));
-            ViewMessage {
-                role: message.role,
-                text: shown(&message.text),
-                error: message.error,
-                step: agent.as_ref().map(|agent| row_of_agent(agent, self.agent_tools_wants(agent.chat.id).as_deref(), self.agentic_when(agent, now))).or_else(|| message.step.clone()),
-                agent: agent.map(|agent| agent.chat.id),
-                above: who_said(chat, at, fleet, now),
-            }
+        let of_agent = |agent: Whole<'_>| (agent.chat.id, row_of_agent(&agent, self.agent_tools_wants(agent.chat.id).as_deref(), self.agentic_when(&agent, now)));
+        let row = |chat: &Chat, at: usize| ViewRow { agent: chat.messages[at].agent.and_then(|agent| families.whole(agent)).map(of_agent), above: who_said(chat, at, fleet, now) };
+        let has_row = |message: &Message| message.agent.is_some() || message.from.is_some() && message.role == Role::User;
+        let with_row = selected.into_iter().flat_map(|chat| chat.messages.iter().enumerate().filter(|(_, message)| has_row(message)).map(move |(at, _)| (chat, at)));
+        let said = ViewSaid {
+            messages: selected.map(|chat| chat.messages.as_slice()).unwrap_or_default(),
+            rows: with_row.map(|(chat, at)| (at, row(chat, at))).collect(),
+            changes: whole.iter().flat_map(|whole| &whole.changes).map(|(_, change)| *change).collect(),
         };
-        let messages = selected.into_iter().flat_map(|chat| (0..chat.messages.len()).map(move |at| (chat, at))).map(|(chat, at)| of_message(chat, at));
         let seen = selected.map(saw::of).unwrap_or_default().into_iter().map(|saw| ViewSaw { good: saw.good, runs: false, when: rows::clock(saw.at_ms, now), says: saw.says });
         let looks = selected.and_then(saw::runs).map(|says| ViewSaw { good: None, runs: true, says: says.to_owned(), when: "now".to_owned() });
 
@@ -268,12 +265,10 @@ impl HexApp {
             title: selected.map(title_of).unwrap_or_default(),
             about: selected.map(|chat| rows::about(chat, families.taken(chat.id).0, now)).unwrap_or_default(),
             trouble,
-            messages: messages.collect(),
             asks: selected.map(|chat| self.agent_tools_asks(chat.id)).unwrap_or_default(),
             queued: selected.map(|chat| chat.queued.clone()).unwrap_or_default(),
             side: state.side,
             preview,
-            changes: whole.iter().flat_map(|whole| &whole.changes).map(|(_, change)| (*change).clone()).collect(),
             scenes: state.scenes.found.clone(),
             unsure: whole.as_ref().map(|whole| self.agentic_unsure(whole)).unwrap_or_default(),
             plan: selected.map(|chat| chat.plan.clone()).unwrap_or_default(),
@@ -293,10 +288,9 @@ impl HexApp {
             can_stop: works || selected.is_some_and(|chat| chat.lacks.is_some()) || whole.is_some_and(|whole| whole.agents.iter().any(|agent| agent.is_running())),
             fleet_visible: !state.fleet_hidden,
             filter_active: !fleet.filter.trim().is_empty(),
-            diagnostics: state.diagnostics.clone(),
         };
         if let Some(view) = self.ui.get_mut::<AgenticView>(id) {
-            view.set_snapshot(snapshot);
+            self.agentic_state.shown.fill(view, snapshot, &said);
         }
     }
 }

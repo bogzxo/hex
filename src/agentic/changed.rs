@@ -1,31 +1,13 @@
 //! The files that a chat has changed, each once with all its changes, line by line and in the colors of its language.
 
 use std::path::Path;
+use std::rc::Rc;
 
 use horizon_syntax::{Highlighter, SyntaxSpan};
+use horizon_ui::chat::{ChatFile, ChatLine};
 
 use super::model::FileChange;
 use crate::vcs::diff::{diff_lines, split_diff_lines};
-
-/// A line that was put in or taken out.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ChangedLine {
-    pub is_new: bool,
-    /// Which line of the file it is, counted from 1, where that is known.
-    pub number: Option<usize>,
-    pub text: String,
-    pub spans: Vec<SyntaxSpan>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Changed {
-    /// As the agent wrote it, which is how a change is accepted or taken back.
-    pub path: String,
-    pub name: String,
-    pub added: usize,
-    pub removed: usize,
-    pub lines: Vec<ChangedLine>,
-}
 
 /// The lines of a text without the empty one behind its last end of line.
 fn lines_of(text: &str) -> Vec<&str> {
@@ -36,23 +18,17 @@ fn lines_of(text: &str) -> Vec<&str> {
     lines
 }
 
-/// The changed files in the order in which they were changed first.
-#[must_use]
-pub fn of(changes: &[FileChange]) -> Vec<Changed> {
-    let mut files = Vec::new();
-    add(&mut files, changes);
-    files
-}
-
-/// Puts more changes to those that are there. A long turn has hundreds, and each one only has to be compared once.
-pub fn add(files: &mut Vec<Changed>, changes: &[FileChange]) {
+/// Puts more changes to the files that are there, which stand in the order in which they were changed first. A long turn has
+/// hundreds of changes, and each one only has to be compared once.
+pub fn add<'a>(files: &mut Vec<Rc<ChatFile>>, changes: impl IntoIterator<Item = &'a FileChange>) {
     for change in changes {
         let at = files.iter().position(|file| file.path == change.path).unwrap_or_else(|| {
             let name = Path::new(&change.path).file_name().map_or_else(|| change.path.clone(), |name| name.to_string_lossy().into_owned());
-            files.push(Changed { path: change.path.clone(), name, added: 0, removed: 0, lines: Vec::new() });
+            // It is known by its path as the agent wrote it, which is how a change is accepted or taken back.
+            files.push(Rc::new(ChatFile { path: change.path.clone(), name, ..ChatFile::default() }));
             files.len() - 1
         });
-        let file = &mut files[at];
+        let file = Rc::make_mut(&mut files[at]);
         let reader = Path::new(&change.path).extension().and_then(|kind| Highlighter::for_extension(&kind.to_string_lossy()));
         let (before, after) = (lines_of(&change.old), lines_of(&change.new));
         let colors = |lines: &[&str]| reader.as_ref().map(|reader| reader.highlight_lines(lines));
@@ -63,7 +39,7 @@ pub fn add(files: &mut Vec<Changed>, changes: &[FileChange]) {
                     let spans = looks[usize::from(is_new)].as_ref().and_then(|look| look.line(line)).map(<[SyntaxSpan]>::to_vec).unwrap_or_default();
                     // Both begin at the same line of the file.
                     let number = change.line.map(|first| first as usize + line);
-                    file.lines.push(ChangedLine { is_new, number, text: lines[line].replace('\t', "    "), spans });
+                    file.lines.push(ChatLine { is_new, number, text: lines[line].replace('\t', "    "), spans });
                 }
             }
             file.added += hunk.new_count;
@@ -102,6 +78,12 @@ pub fn line_in(text: &str, part: &str) -> Option<u32> {
 mod tests {
     use super::*;
 
+    fn of(changes: &[FileChange]) -> Vec<Rc<ChatFile>> {
+        let mut files = Vec::new();
+        add(&mut files, changes);
+        files
+    }
+
     fn change(path: &str, old: &str, new: &str, line: Option<u32>) -> FileChange {
         FileChange { path: path.into(), tool: "Edit".into(), old: old.into(), new: new.into(), line, ..FileChange::default() }
     }
@@ -125,8 +107,7 @@ mod tests {
         // One after the other gives the same as all at once.
         let mut one_by_one = Vec::new();
         changes.iter().for_each(|change| add(&mut one_by_one, std::slice::from_ref(change)));
-        let shown = |files: &[Changed]| files.iter().map(|file| (file.path.clone(), file.added, file.lines.iter().map(|line| line.text.clone()).collect::<Vec<_>>())).collect::<Vec<_>>();
-        assert_eq!(shown(&one_by_one), shown(&files));
+        assert_eq!(one_by_one, files);
     }
 
     #[test]

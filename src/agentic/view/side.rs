@@ -1,23 +1,16 @@
-//! The column at the right of a chat: what it has changed and its plan. The cards of its agents are a part of Horizon UI.
+//! The column beside a chat: what it has changed, its plan, and what Hex saw itself, as pieces for the view.
 
-use horizon_graphics::{Canvas, Font};
-use horizon_ui::look::{Icon, State, control, corner, files, height, icon, line, parts, space, text};
+use std::rc::Rc;
 
-use super::{AgenticEvent, AgenticView, Hit, Paint, Rect, Theme, wrap};
-use crate::agentic::changed::Changed;
-use crate::agentic::model::{EntityChange, How, PlanState, Side};
+use horizon_ui::chat::{ChatButton, ChatFile, ChatFilePart, ChatPiece, ChatPlanned, ChatPreview, ChatShot, ChatSide, ChatSideEvent};
+use horizon_ui::theme::Tone;
+
+use super::{AgenticEvent, ViewSnapshot};
+use crate::agentic::changed;
+use crate::agentic::mentions::Mention;
+use crate::agentic::model::{EntityChange, FileChange, How, PlanState, Side};
+use crate::agentic::steps::{LookFrom, Shot};
 use crate::words::counted;
-
-/// The line of a file that changed.
-const FILE: f32 = 36.0;
-/// A line of code.
-const CODE: f32 = 20.0;
-/// A file with more lines than this is folded until somebody opens it.
-const FOLDED_FROM: usize = 14;
-/// How many entities of a scene are shown. Its lines have them all.
-const ENTITIES: usize = 60;
-/// How many lines an open file shows at once.
-const LINES: usize = 400;
 
 /// One thing that Hex saw itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,377 +31,248 @@ pub struct ViewFrames {
     pub is_slower: bool,
 }
 
-/// What stands in the column, from the top.
-#[derive(Debug, Clone, PartialEq)]
-enum Block {
-    /// The image of a scene.
-    Preview,
-    /// Reject All and Accept All.
-    Answers,
-    File(usize),
-    /// The lines of a file.
-    Lines(usize),
-    /// An entity of a scene or prefab.
-    Entity(usize, usize),
-    /// Turns from the entities to the lines and back.
-    AsLines(usize),
-    /// The name of a part, with a line above it if something is there.
-    Head(&'static str),
-    Saw(usize),
-    /// A row of the times of a frame.
-    Frame(usize),
-    Repairs,
-    Plan(usize, Vec<String>),
-    Words(Vec<String>),
-    /// That a file may be of somebody else in part.
-    Unsure(Vec<String>),
-    /// Free room.
-    Room(f32),
+/// What the scene looks like that the agent works on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewPreview {
+    /// The newest image, and from where it was made. Before the first one there is only the switch.
+    pub shot: Option<(Shot, LookFrom)>,
+    /// Hex makes one itself when the agent has changed the scene.
+    pub follows: bool,
 }
 
-impl AgenticView {
-    /// Whether a file shows its lines or entities.
-    fn is_unfolded(&self, file: &Changed) -> bool {
-        let rows = match self.entities_of(&file.path).len() {
-            0 => file.lines.len(),
-            _ if self.as_lines.contains(&file.path) => file.lines.len(),
-            entities => entities,
+/// What the column shows. The files are kept, so that a change is compared line by line only once.
+#[derive(Default)]
+pub(super) struct Beside {
+    chat: Option<u64>,
+    tab: Side,
+    changes: Vec<FileChange>,
+    files: Vec<Rc<ChatFile>>,
+}
+
+/// Whether two changes put the same into a file. Who made them and in which turn doesn't matter here.
+fn is_same(one: &FileChange, other: &FileChange) -> bool {
+    one.path == other.path && one.line == other.line && one.old == other.old && one.new == other.new
+}
+
+impl Beside {
+    pub(super) fn fill(&mut self, view: &mut ChatSide, snap: &ViewSnapshot, changes: &[&FileChange]) {
+        self.follow(snap, changes);
+        if self.tab != snap.side {
+            self.tab = snap.side;
+            view.go_to_top();
+        }
+        let pieces = match snap.side {
+            Side::Changes => self.pieces_of_changes(snap),
+            Side::Plan => pieces_of_plan(snap),
+            // The cards of the agents are in the place of the pieces.
+            Side::Agents => Vec::new(),
         };
-        (rows <= FOLDED_FROM) != self.turned_files.contains(&file.path)
+        view.set(snap.selected_chat, pieces);
     }
 
-    /// The entities that differ in a scene or prefab. Other files have none.
-    pub(super) fn entities_of(&self, path: &str) -> &[EntityChange] {
-        self.snap.scenes.iter().find(|(scene, _)| scene == path).map(|(_, entities)| entities.as_slice()).unwrap_or_default()
+    pub(super) const fn files(&self) -> usize {
+        self.files.len()
     }
 
-    /// The tabs at the top with their places.
-    fn side_tabs(side: Rect, counts: [String; 3], font: &Font) -> [(Rect, Side, String); 3] {
-        let mut x = side.x + space::EDGE;
-        let mut counts = counts.into_iter();
-        Side::ALL.map(|tab| {
-            let count = counts.next().unwrap_or_default();
-            let behind = if count.is_empty() { 0.0 } else { font.measure(&count, text::NAME).x + space::TIGHT };
-            let place = Rect::new(x, side.y, parts::tab_width(tab.name()) + behind, height::HEAD);
-            x = place.right() + space::STEP;
-            (place, tab, count)
-        })
-    }
-
-    fn side_counts(&self) -> [String; 3] {
-        let done = self.snap.plan.iter().filter(|item| item.state == PlanState::Done).count();
-        let plan = if self.snap.plan.is_empty() { String::new() } else { format!("{done} of {}", self.snap.plan.len()) };
-        let files = if self.files.is_empty() { String::new() } else { counted(self.files.len(), "file") };
-        let agents = self.snap.work.many;
-        [files, plan, if agents == 0 { String::new() } else { agents.to_string() }]
-    }
-
-    fn side_blocks(&self, font: &Font, wide: f32) -> Vec<Block> {
-        let room = (wide - space::EDGE * 2.0).max(1.0);
-        let words = |said: &str| Block::Words(wrap(font, said, text::SIDE, room));
-        let mut blocks = Vec::new();
-        match self.snap.side {
-            Side::Changes => {
-                if self.snap.preview.is_some() {
-                    blocks.push(Block::Preview);
-                }
-                if self.files.is_empty() {
-                    blocks.extend([Block::Room(space::GAP), words("Nothing has changed. Files that the agent changes stand here, with what was taken out and what was put in.")]);
-                } else {
-                    blocks.push(Block::Answers);
-                    for (at, file) in self.files.iter().enumerate() {
-                        blocks.push(Block::File(at));
-                        if let Some((_, says)) = self.snap.unsure.iter().find(|(path, _)| *path == file.path) {
-                            blocks.push(Block::Unsure(wrap(font, says, text::SIDE, room)));
-                        }
-                        if !self.is_unfolded(file) {
-                            continue;
-                        }
-                        let entities = self.entities_of(&file.path).len();
-                        if entities == 0 || self.as_lines.contains(&file.path) {
-                            blocks.push(Block::Lines(at));
-                        } else {
-                            blocks.extend((0..entities.min(ENTITIES)).map(|row| Block::Entity(at, row)));
-                        }
-                        if entities > 0 {
-                            blocks.push(Block::AsLines(at));
-                        }
-                    }
-                }
-                let times = self.snap.frames.as_ref().map_or(0, |frames| frames.rows.len());
-                if !self.snap.saw.is_empty() || times > 0 {
-                    blocks.push(Block::Head("What Hex saw itself"));
-                    blocks.extend((0..self.snap.saw.len()).map(Block::Saw));
-                    blocks.extend((0..times).map(Block::Frame));
-                }
-                if self.snap.repairs.is_some() {
-                    blocks.extend([
-                        Block::Head("When the game stops"),
-                        Block::Repairs,
-                        words("In this project, at most three tries for each crash. Off means that Hex asks first."),
-                    ]);
-                }
-            }
-            Side::Plan => {
-                blocks.push(Block::Room(space::GAP));
-                if self.snap.plan.is_empty() {
-                    blocks.push(words("No plan yet. When the agent makes one, its steps stand here and are ticked off as it goes."));
-                }
-                let mark = icon::USUAL + space::INNER;
-                let steps = self.snap.plan.iter().enumerate();
-                blocks.extend(steps.map(|(at, item)| Block::Plan(at, wrap(font, &item.text, text::NAME, (room - mark).max(1.0)))));
-            }
-            // The cards fill it.
-            Side::Agents => return blocks,
+    /// Takes the changes over that are new.
+    fn follow(&mut self, snap: &ViewSnapshot, changes: &[&FileChange]) {
+        let goes_on = self.chat == snap.selected_chat && self.changes.len() <= changes.len() && self.changes.iter().zip(changes).all(|(kept, now)| is_same(kept, now));
+        if !goes_on {
+            self.chat = snap.selected_chat;
+            self.changes.clear();
+            self.files.clear();
         }
-        blocks.push(Block::Room(space::EDGE));
-        blocks
-    }
-
-    fn high_of(&self, t: &Theme, block: &Block, wide: f32) -> f32 {
-        match block {
-            Block::Preview => self.preview_high(wide),
-            Block::Answers => height::FOOT - space::TIGHT,
-            Block::File(_) => FILE,
-            Block::Lines(at) => {
-                let lines = self.files[*at].lines.len();
-                (lines.min(LINES) + usize::from(lines > LINES)) as f32 * CODE + space::INNER
+        let new = &changes[self.changes.len()..];
+        changed::add(&mut self.files, new.iter().copied());
+        self.changes.extend(new.iter().map(|change| (*change).clone()));
+        for file in &mut self.files {
+            let warning = snap.unsure.iter().find(|(path, _)| *path == file.path).map_or("", |(_, says)| says);
+            if file.warning != warning {
+                warning.clone_into(&mut Rc::make_mut(file).warning);
             }
-            Block::Head(_) => height::HEAD + space::INNER,
-            Block::Saw(_) => t.rows().line + line::MARK,
-            Block::Repairs | Block::Frame(_) | Block::Entity(..) => t.rows().line,
-            Block::AsLines(_) => t.rows().line + space::NEAR,
-            Block::Plan(_, lines) => lines.len() as f32 * CODE + space::INNER,
-            Block::Words(lines) | Block::Unsure(lines) => lines.len() as f32 * height::BADGE + space::INNER,
-            Block::Room(high) => *high,
+            let parts: Vec<ChatFilePart> = entities_of(snap, &file.path).iter().map(part_of).collect();
+            if file.parts != parts {
+                Rc::make_mut(file).parts = parts;
+            }
         }
     }
 
-    /// Below the tabs, where the column scrolls.
-    pub(super) fn side_body(side: Rect) -> Rect {
-        Rect::new(side.x, side.y + height::HEAD, side.width, (side.height - height::HEAD).max(0.0))
+    fn pieces_of_changes(&self, snap: &ViewSnapshot) -> Vec<ChatPiece> {
+        let mut pieces = Vec::new();
+        pieces.extend(snap.preview.as_ref().map(|preview| ChatPiece::Preview(preview_of(preview, snap.selected_chat))));
+        if self.files.is_empty() {
+            pieces.push(ChatPiece::Words("Nothing has changed. Files that the agent changes stand here, with what was taken out and what was put in.".to_owned()));
+        } else {
+            pieces.push(ChatPiece::Answers {
+                says: "Your files have them already".to_owned(),
+                accept: button("Accept All", "All changes stay, and the list is empty"),
+                reject: button("Reject All", "Every file is as it was before the agent"),
+            });
+            pieces.extend(self.files.iter().cloned().map(ChatPiece::File));
+        }
+        let times = snap.frames.as_ref().map_or(0, |frames| frames.rows.len());
+        if !snap.saw.is_empty() || times > 0 {
+            pieces.push(ChatPiece::Head("What Hex saw itself".to_owned()));
+        }
+        pieces.extend(snap.saw.iter().map(|saw| ChatPiece::Seen { good: saw.good, runs: saw.runs, says: saw.says.clone(), when: saw.when.clone() }));
+        for (at, (name, values)) in snap.frames.iter().flat_map(|frames| frames.rows.iter().enumerate()) {
+            let is_slower = at + 1 == times && snap.frames.as_ref().is_some_and(|frames| frames.is_slower);
+            let tone = if is_slower { Tone::Warning } else { Tone::Neutral };
+            pieces.push(ChatPiece::Values { name: name.clone(), values: values.clone(), is_head: at == 0, tone });
+        }
+        if let Some(is_on) = snap.repairs {
+            pieces.push(ChatPiece::Head("When the game stops".to_owned()));
+            pieces.push(ChatPiece::Switch { says: "Repair it by itself".to_owned(), is_on });
+            pieces.push(ChatPiece::Words("In this project, at most three tries for each crash. Off means that Hex asks first.".to_owned()));
+        }
+        pieces
+    }
+}
+
+fn button(name: &str, tip: &str) -> ChatButton {
+    ChatButton { name: name.to_owned(), tip: tip.to_owned() }
+}
+
+/// The entities that differ in a scene or prefab. Other files have none.
+fn entities_of<'a>(snap: &'a ViewSnapshot, path: &str) -> &'a [EntityChange] {
+    snap.scenes.iter().find(|(scene, _)| scene == path).map(|(_, entities)| entities.as_slice()).unwrap_or_default()
+}
+
+fn part_of(entity: &EntityChange) -> ChatFilePart {
+    let how = match entity.how {
+        How::Same => Tone::Neutral,
+        How::New => Tone::Success,
+        How::Changed => Tone::Accent,
+        How::Gone => Tone::Danger,
+    };
+    ChatFilePart { name: entity.name.clone(), says: entity.says.clone(), depth: entity.depth, how, is_there: entity.line.is_some() }
+}
+
+fn preview_of(preview: &ViewPreview, chat: Option<u64>) -> ChatPreview {
+    ChatPreview {
+        shot: preview.shot.as_ref().map(|(shot, _)| ChatShot { file: shot.file.clone(), size: shot.size }),
+        of: chat.unwrap_or_default(),
+        switch: button("Follow the agent", "When the agent has changed a scene, Hex makes a screenshot of it"),
+        is_on: preview.follows,
+        button: button("Open in Engine", "Look at the scene from here"),
+        about: preview.shot.as_ref().and_then(|(_, look)| look.entity.clone()).unwrap_or_default(),
+    }
+}
+
+fn pieces_of_plan(snap: &ViewSnapshot) -> Vec<ChatPiece> {
+    if snap.plan.is_empty() {
+        return vec![ChatPiece::Words("No plan yet. When the agent makes one, its steps stand here and are ticked off as it goes.".to_owned())];
+    }
+    let steps = snap.plan.iter().map(|item| {
+        let how = match item.state {
+            PlanState::Pending => ChatPlanned::Later,
+            PlanState::Active => ChatPlanned::Now,
+            PlanState::Done => ChatPlanned::Done,
+        };
+        ChatPiece::Planned { says: item.text.clone(), how }
+    });
+    steps.collect()
+}
+
+/// The tabs above the column, each with how much is in it.
+pub(super) fn tabs(snap: &ViewSnapshot, files: usize) -> Vec<ChatButton> {
+    let done = snap.plan.iter().filter(|item| item.state == PlanState::Done).count();
+    let unless = |is_empty: bool, says: String| if is_empty { String::new() } else { says };
+    let count = |tab: Side| match tab {
+        Side::Changes => unless(files == 0, counted(files, "file")),
+        Side::Plan => unless(snap.plan.is_empty(), format!("{done} of {}", snap.plan.len())),
+        Side::Agents => unless(snap.work.many == 0, snap.work.many.to_string()),
+    };
+    Side::ALL.map(|tab| button(tab.name(), &count(tab))).to_vec()
+}
+
+/// What the person wants with a piece.
+pub(super) fn wants(pieces: &[ChatPiece], snap: &ViewSnapshot, event: ChatSideEvent) -> Option<AgenticEvent> {
+    let path = |at: usize| match pieces.get(at) {
+        Some(ChatPiece::File(file)) => Some(file.path.clone()),
+        _ => None,
+    };
+    match event {
+        ChatSideEvent::AcceptAll => Some(AgenticEvent::AcceptAll),
+        ChatSideEvent::RejectAll => Some(AgenticEvent::RejectAll),
+        ChatSideEvent::OpenFile(at) => path(at).map(AgenticEvent::OpenFile),
+        ChatSideEvent::Accept(at) => path(at).map(AgenticEvent::AcceptChange),
+        ChatSideEvent::Reject(at) => path(at).map(AgenticEvent::RejectChange),
+        ChatSideEvent::OpenPart(at, part) => {
+            let path = path(at)?;
+            let entity = entities_of(snap, &path).get(part)?;
+            Some(AgenticEvent::OpenNamed(Mention { name: entity.name.clone(), line: Some(entity.line?), path, is_entity: true }))
+        }
+        ChatSideEvent::Switch(at) => Some(if matches!(pieces.get(at)?, ChatPiece::Preview(_)) { AgenticEvent::Follow } else { AgenticEvent::Repairs }),
+        ChatSideEvent::Button(_) => snap.preview.as_ref()?.shot.as_ref().map(|(_, look)| AgenticEvent::LookFrom(look.clone())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agentic::model::PlanItem;
+
+    fn change(path: &str, old: &str, new: &str) -> FileChange {
+        FileChange { path: path.into(), old: old.into(), new: new.into(), ..FileChange::default() }
     }
 
-    pub(super) fn paint_side(&self, ctx: &mut Paint<'_>, side: Rect) {
-        self.side_most.set(0.0);
-        if side.is_empty() {
-            return;
-        }
-        let (t, font) = (*ctx.theme, ctx.font.clone());
-        ctx.canvas.fill_rect(side, t.panel());
-        parts::rule(ctx.canvas, &t, side.x, side.y + height::HEAD - line::THIN, side.width);
-        for (place, tab, count) in Self::side_tabs(side, self.side_counts(), &font) {
-            let hit = Hit::Side(tab);
-            let is_it = self.snap.side == tab;
-            // The count belongs to the tab, but only the name is bold.
-            parts::tab(ctx.canvas, &font, &t, place, "", is_it, true, self.state(hit));
-            let ink = if is_it || self.hover == Some(hit) { t.ink() } else { t.quiet() };
-            let end = parts::word(ctx.canvas, if is_it { parts::bold() } else { &font }, place, tab.name(), text::NAME, ink);
-            let rest = Rect::new(end + space::TIGHT, place.y, (place.right() - end - space::TIGHT + line::THIN).max(0.0), place.height);
-            parts::word(ctx.canvas, &font, rest, &count, text::NAME, t.quiet());
-            self.push_hit(place, hit);
-        }
-        let body = Self::side_body(side);
-        let blocks = self.side_blocks(&font, side.width);
-        let all: f32 = blocks.iter().map(|block| self.high_of(&t, block, side.width)).sum();
-        let most = (all - body.height).max(0.0);
-        self.side_most.set(most);
-        self.side_scroll.set(self.side_scroll.get().min(most));
-        let mono = self.mono.clone();
-        let mut hits: Vec<(Rect, Hit)> = Vec::new();
-        ctx.canvas.clipped(body, |canvas| {
-            let mut y = body.y - self.side_scroll.get();
-            for block in &blocks {
-                let area = Rect::new(side.x, y, side.width, self.high_of(&t, block, side.width));
-                y = area.bottom();
-                if area.bottom() >= body.y && area.y <= body.bottom() {
-                    self.paint_block(canvas, (&font, &mono), &t, (area, body), block, &mut hits);
-                }
-            }
-        });
-        // What is scrolled out of sight can't be pressed.
-        hits.into_iter().filter_map(|(place, hit)| Some((place.intersection(body)?, hit))).for_each(|(place, hit)| self.push_hit(place, hit));
-        self.paint_thumb(ctx, body, self.side_scroll.get(), most);
+    fn fill(beside: &mut Beside, view: &mut ChatSide, snap: &ViewSnapshot, changes: &[FileChange]) {
+        beside.fill(view, snap, &changes.iter().collect::<Vec<_>>());
     }
 
-    fn paint_block(&self, canvas: &mut Canvas, (font, mono): (&Font, &Font), t: &Theme, (area, body): (Rect, Rect), block: &Block, hits: &mut Vec<(Rect, Hit)>) {
-        let room = Rect::new(area.x + space::EDGE, area.y, (area.width - space::EDGE * 2.0).max(0.0), area.height);
-        match block {
-            Block::Preview => self.paint_preview(canvas, font, t, area, hits),
-            Block::Answers => {
-                let mut rest = room;
-                for (said, hit, variant) in [("Accept All", Hit::AcceptAll, parts::Variant::Primary), ("Reject All", Hit::RejectAll, parts::Variant::Secondary)] {
-                    let face = parts::Face::text(said);
-                    let place = parts::at_end(&mut rest, parts::button_width(font, face, variant));
-                    parts::button(canvas, font, t, place, face, variant, self.state(hit));
-                    hits.push((place, hit));
-                }
-                parts::word(canvas, font, rest, "Your files have them already", text::SIDE, t.quiet());
-                parts::rule(canvas, t, area.x, area.bottom() - line::THIN, area.width);
-            }
-            Block::File(at) => self.paint_file(canvas, font, t, area, *at, hits),
-            Block::Lines(at) => {
-                let file = &self.files[*at];
-                let ground = Rect::new(room.x, room.y, room.width, room.height - space::INNER);
-                parts::lifted(canvas, t, ground, t.radius(corner::FIELD), t.background, horizon_ui::theme::Elevation::Flat);
-                let digits = file.lines.iter().filter_map(|line| line.number).max().unwrap_or(0).to_string().len().max(3);
-                let numbers = mono.measure(&"0".repeat(digits), text::SIDE).x + space::EDGE;
-                let first = ((body.y - ground.y) / CODE).floor().max(0.0) as usize;
-                for (index, line) in file.lines.iter().take(LINES).enumerate().skip(first) {
-                    let row = Rect::new(ground.x, ground.y + index as f32 * CODE, ground.width, CODE);
-                    if row.y > body.bottom() {
-                        break;
-                    }
-                    canvas.fill_rect(row, if line.is_new { t.diff_add() } else { t.diff_remove() });
-                    let ink = if line.is_new { t.success } else { t.danger };
-                    let sign = line.number.map_or_else(|| if line.is_new { "+" } else { "\u{2212}" }.to_owned(), |number| number.to_string());
-                    parts::word_at_end(canvas, mono, Rect { width: numbers, ..row }, &sign, text::SIDE, ink);
-                    let x = row.x + numbers + space::EDGE;
-                    parts::code(canvas, mono, t, Rect::new(x, row.y, (row.right() - x - space::TIGHT).max(0.0), CODE), &line.text, &line.spans, text::SIDE);
-                }
-                if file.lines.len() > LINES {
-                    let row = Rect::new(ground.x + space::EDGE, ground.bottom() - CODE, ground.width - space::EDGE, CODE);
-                    parts::word(canvas, font, row, &format!("{} more, the file has them", counted(file.lines.len() - LINES, "line")), text::SIDE, t.quiet());
-                }
-            }
-            Block::Entity(file, row) => {
-                let entity = &self.entities_of(&self.files[*file].path)[*row];
-                let hit = Hit::Entity(*file, *row);
-                let is_there = entity.line.is_some();
-                if is_there {
-                    canvas.fill_rect(area, if self.hover == Some(hit) { t.card() } else { t.panel() });
-                    hits.push((area, hit));
-                }
-                let x = room.x + icon::ARROW + space::INNER + (entity.depth as f32 * space::STEP).min(room.width * 0.4);
-                let sign = Rect::new(x, room.y, icon::USUAL, room.height);
-                let inside = self.entities_of(&self.files[*file].path).get(row + 1).is_some_and(|next| next.depth > entity.depth);
-                parts::codicon(canvas, sign, if inside { "symbol-namespace" } else { "symbol-object" }, icon::USUAL, t.quiet());
-                let ink = match entity.how {
-                    How::Same => t.quiet(),
-                    How::New => t.success,
-                    How::Changed => t.ink(),
-                    How::Gone => t.danger,
-                };
-                let x = sign.right() + space::INNER;
-                let end = parts::word(canvas, font, Rect::new(x, room.y, (room.right() - x).max(0.0), room.height), &entity.name, text::NAME, ink) + space::GAP;
-                parts::word_at_end(canvas, font, Rect::new(end, room.y, (room.right() - end).max(0.0), room.height), &entity.says, text::SIDE, t.quiet());
-            }
-            Block::AsLines(at) => {
-                let hit = Hit::AsLines(*at);
-                let path = &self.files[*at].path;
-                let more = self.entities_of(path).len().saturating_sub(ENTITIES);
-                let says = match (self.as_lines.contains(path), more) {
-                    (true, _) => "Show the entities".to_owned(),
-                    (false, 0) => "Show the lines".to_owned(),
-                    (false, more) => format!("Show the lines, they have {more} more"),
-                };
-                let ink = if self.hover == Some(hit) { t.ink() } else { t.quiet() };
-                let x = room.x + icon::ARROW + space::INNER;
-                let words = Rect::new(x, room.y, (room.right() - x).max(0.0), t.rows().line);
-                let end = parts::word(canvas, font, words, &says, text::SIDE, ink);
-                hits.push((Rect { width: end - x, ..words }, hit));
-            }
-            Block::Head(name) => {
-                parts::rule(canvas, t, area.x, area.y, area.width);
-                parts::word(canvas, parts::bold(), Rect::new(room.x, room.y + space::INNER, room.width, room.height - space::INNER), name, text::NAME, t.ink());
-            }
-            Block::Saw(at) => {
-                let saw = &self.snap.saw[*at];
-                let mark = Rect::new(room.x, room.y, icon::USUAL, room.height);
-                match saw.good {
-                    Some(true) => parts::sign(canvas, mark, Icon::CHECK, icon::USUAL, t.success),
-                    Some(false) => parts::sign(canvas, mark, Icon::CLOSE, icon::USUAL, t.danger),
-                    None => canvas.circle(mark.center(), control::POINT, if saw.runs { t.info() } else { t.quiet() }),
-                }
-                let end = parts::word_at_end(canvas, font, room, &saw.when, text::SIDE, t.quiet());
-                let x = mark.right() + space::GAP;
-                parts::word(canvas, font, Rect::new(x, room.y, (end - x - space::GAP).max(0.0), room.height), &saw.says, text::NAME, t.ink());
-            }
-            Block::Frame(at) => {
-                let Some(frames) = &self.snap.frames else { return };
-                let (name, times) = &frames.rows[*at];
-                let is_head = *at == 0;
-                let is_whole = at + 1 == frames.rows.len();
-                let (px, ink) = if is_head { (text::SIDE, t.quiet()) } else { (text::NAME, t.ink()) };
-                let now = if is_whole && frames.is_slower { t.warning() } else { ink };
-                parts::word_at_end(canvas, font, room, &times[1], px, now);
-                let before = Rect { width: (room.width - height::FOOT - space::GAP).max(0.0), ..room };
-                parts::word_at_end(canvas, font, before, &times[0], px, ink);
-                parts::word(canvas, font, Rect { width: (before.width - height::FOOT - space::GAP).max(0.0), ..room }, name, px, ink);
-            }
-            Block::Repairs => {
-                let switch = parts::switch(canvas, t, room, self.snap.repairs, self.state(Hit::Repairs));
-                parts::word(canvas, font, Rect { width: (switch.x - room.x - space::GAP).max(0.0), ..room }, "Repair it by itself", text::NAME, t.ink());
-                hits.push((area, Hit::Repairs));
-            }
-            Block::Plan(at, lines) => {
-                let item = &self.snap.plan[*at];
-                let mark = Rect::new(room.x, room.y, icon::USUAL, CODE);
-                let ink = match item.state {
-                    PlanState::Done => {
-                        parts::sign(canvas, mark, Icon::CHECK, icon::USUAL, t.success);
-                        t.quiet()
-                    }
-                    PlanState::Active => {
-                        parts::point(canvas, mark.center(), t.info(), true);
-                        t.ink()
-                    }
-                    PlanState::Pending => {
-                        parts::point(canvas, mark.center(), t.quiet(), false);
-                        t.ink()
-                    }
-                };
-                let x = mark.right() + space::INNER;
-                for (index, said) in lines.iter().enumerate() {
-                    parts::word(canvas, font, Rect::new(x, room.y + index as f32 * CODE, (room.right() - x + line::THIN).max(0.0), CODE), said, text::NAME, ink);
-                }
-            }
-            Block::Words(lines) | Block::Unsure(lines) => {
-                let ink = if matches!(block, Block::Unsure(_)) { t.warning() } else { t.quiet() };
-                for (index, said) in lines.iter().enumerate() {
-                    let row = Rect::new(room.x, room.y + index as f32 * height::BADGE, room.width + line::THIN, height::BADGE);
-                    parts::word(canvas, font, row, said, text::SIDE, ink);
-                }
-            }
-            Block::Room(_) => {}
-        }
+    fn file(view: &ChatSide, at: usize) -> Rc<ChatFile> {
+        let mut files = view.pieces().iter().filter_map(|piece| if let ChatPiece::File(file) = piece { Some(file.clone()) } else { None });
+        files.nth(at).expect("a file")
     }
 
-    /// A file that changed: it folds, opens, and is accepted or taken back at its end.
-    fn paint_file(&self, canvas: &mut Canvas, font: &Font, t: &Theme, area: Rect, at: usize, hits: &mut Vec<(Rect, Hit)>) {
-        let file = &self.files[at];
-        if at > 0 {
-            parts::rule(canvas, t, area.x, area.y, area.width);
-        }
-        let room = Rect::new(area.x + space::EDGE, area.y, (area.width - space::EDGE * 2.0).max(0.0), area.height);
-        hits.push((area, Hit::FoldFile(at)));
-        parts::fold(canvas, t, Rect { width: icon::ARROW, ..room }, self.is_unfolded(file));
-        let mut end = room.right() + space::NEAR;
-        for (hit, sign) in [(Hit::RejectChange(at), Icon::CLOSE), (Hit::AcceptChange(at), Icon::CHECK)] {
-            end -= height::BUTTON;
-            let place = Rect::new(end, area.center().y - height::BUTTON * 0.5, height::BUTTON, height::BUTTON);
-            parts::button(canvas, font, t, place, parts::Face::icon(sign), parts::Variant::Ghost, self.state(hit));
-            hits.push((place, hit));
-            end -= space::TIGHT;
-        }
-        for (count, sign, ink) in [(file.removed, '\u{2212}', t.danger), (file.added, '+', t.success)] {
-            if count > 0 {
-                end = parts::word_at_end(canvas, font, Rect::new(room.x, room.y, end - room.x, room.height), &format!("{sign}{count}"), text::SIDE, ink) - space::NEAR;
-            }
-        }
-        let kind = Rect::new(room.x + icon::ARROW + space::INNER, room.y, icon::USUAL, room.height);
-        let (of, _) = files::kind_of(std::path::Path::new(&file.path));
-        of.paint(canvas, kind, icon::USUAL, of.color(t));
-        let x = kind.right() + space::INNER;
-        let hit = Hit::OpenChange(at);
-        let name = Rect::new(x, room.y, (end - x - space::GAP).max(0.0), room.height);
-        let to = parts::word(canvas, font, name, &file.name, text::NAME, if self.state(hit) == State::Rest { t.ink() } else { t.chosen_ink() });
-        hits.push((Rect::new(x, room.y, (to - x).max(0.0), room.height), hit));
+    #[test]
+    fn a_new_change_leaves_the_other_files_as_they_are() {
+        let mut changes = vec![change("a.hor", "one\n", "two\n"), change("b.hor", "", "new\n")];
+        let snap = ViewSnapshot { selected_chat: Some(1), ..ViewSnapshot::default() };
+        let (mut beside, mut view) = (Beside::default(), ChatSide::new());
+        fill(&mut beside, &mut view, &snap, &changes);
+        let before = [file(&view, 0), file(&view, 1)];
+        changes.push(change("b.hor", "", "more\n"));
+        // The turn is over, which every change learns.
+        changes.iter_mut().for_each(|change| change.turn = Some(3));
+        fill(&mut beside, &mut view, &snap, &changes);
+        assert!(Rc::ptr_eq(&before[0], &file(&view, 0)));
+        assert_eq!((file(&view, 1).added, before[1].added, beside.files()), (2, 1, 2));
+        // One that was taken back isn't there any more.
+        fill(&mut beside, &mut view, &snap, &changes[1..]);
+        assert_eq!((beside.files(), file(&view, 0).path.as_str()), (1, "b.hor"));
+        fill(&mut beside, &mut view, &snap, &[]);
+        assert!(matches!(view.pieces(), [ChatPiece::Words(_)]));
     }
 
-    /// Shows a tab of the column, and the column with it.
-    pub fn show_side(&mut self, side: Side) {
-        self.side_open = true;
-        self.events.push(AgenticEvent::Side(side));
+    #[test]
+    fn a_scene_has_its_entities_and_each_opens_where_it_stands() {
+        let entity = |name: &str, how, line| EntityChange { name: name.into(), depth: 0, how, says: String::new(), line };
+        let scenes = vec![("yard.scene.hor".to_owned(), vec![entity("Gate", How::Changed, Some(4)), entity("Wall", How::Gone, None)])];
+        let unsure = vec![("yard.scene.hor".to_owned(), "Somebody else wrote here too".to_owned())];
+        let snap = ViewSnapshot { scenes, unsure, repairs: Some(false), ..ViewSnapshot::default() };
+        let (mut beside, mut view) = (Beside::default(), ChatSide::new());
+        fill(&mut beside, &mut view, &snap, &[change("yard.scene.hor", "a\n", "b\n")]);
+        let scene = file(&view, 0);
+        assert_eq!((scene.warning.as_str(), scene.parts.iter().map(|part| (part.how, part.is_there)).collect::<Vec<_>>()), ("Somebody else wrote here too", vec![(Tone::Accent, true), (Tone::Danger, false)]));
+        let wants = |event| wants(view.pieces(), &snap, event);
+        assert_eq!(wants(ChatSideEvent::OpenPart(1, 0)), Some(AgenticEvent::OpenNamed(Mention { name: "Gate".into(), path: "yard.scene.hor".into(), line: Some(4), is_entity: true })));
+        assert_eq!(wants(ChatSideEvent::OpenPart(1, 1)), None);
+        assert_eq!(wants(ChatSideEvent::Reject(1)), Some(AgenticEvent::RejectChange("yard.scene.hor".into())));
+        let switch = view.pieces().iter().position(|piece| matches!(piece, ChatPiece::Switch { .. })).expect("the switch");
+        assert_eq!(wants(ChatSideEvent::Switch(switch)), Some(AgenticEvent::Repairs));
+    }
+
+    #[test]
+    fn the_tabs_say_how_much_is_in_them() {
+        let step = |state| PlanItem { text: "Step".into(), state };
+        let mut snap = ViewSnapshot { side: Side::Plan, plan: vec![step(PlanState::Done), step(PlanState::Active)], ..ViewSnapshot::default() };
+        snap.work.many = 3;
+        let says: Vec<String> = tabs(&snap, 1).into_iter().map(|tab| format!("{} {}", tab.name, tab.tip)).collect();
+        assert_eq!(says, ["Changes 1 file", "Plan 1 of 2", "Agents 3"]);
+        let (mut beside, mut view) = (Beside::default(), ChatSide::new());
+        fill(&mut beside, &mut view, &snap, &[]);
+        assert!(matches!(view.pieces(), [ChatPiece::Planned { how: ChatPlanned::Done, .. }, ChatPiece::Planned { how: ChatPlanned::Now, .. }]));
     }
 }

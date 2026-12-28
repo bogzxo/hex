@@ -1,8 +1,6 @@
 # The widgets that are still written in Hex and not in Horizon UI. No new ones come, and the file goes when it's empty. See tests.rs.
-AgenticView, the workspace for agents
 EngineWorkspaceView, the workspace for scenes
 ExtensionContributedView, what an extension draws
-LocalAiWindow, the models on this computer that Hex can write with
 MorphPicture, a picture that travels from the assets to the scene
 SettingsPanel, the settings of Hex
 SidePreview, a scene beside its text
