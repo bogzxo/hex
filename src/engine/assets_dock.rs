@@ -1,64 +1,68 @@
-//! The dock below the viewport: the files of the project, what the game says and where its time goes. The tab with the markers and
-//! the one with the animations of sprites are painted elsewhere.
+//! The dock below the viewport: the files of the project, its markers, the frames of a sprite sheet, what the game says and where its
+//! time goes.
 //!
-//! Here is what the tabs know. How they look is in the files beside this one.
+//! Here is what the tabs know. How they are shown is in the files beside this one.
 
-use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::cell::{Cell, Ref, RefCell};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use glam::Vec2;
 use horizon::assets3d::thumbnails::{ModelThumbnail, ModelThumbnails};
-use horizon_core::Rect;
-use horizon_ui::Paint;
+use horizon::bridge::Metrics;
+use horizon_input::Modifiers;
+use horizon_ui::lists::CardLayout;
+use horizon_ui::log_view::LogFeed;
+use horizon_ui::look::files::{self, Kind};
+use horizon_ui::view::Asks;
 
+use self::cards::{About, Seen};
 use self::clip_files::{ClipFiles, Clips};
+use self::profiler::FrameTimes;
+pub(super) use self::view::{CARDS, Pick};
 use super::anim_editor::AnimEditor;
 use super::listing::{Stamp, stamp};
+use super::marker_list::Press;
+use super::marker_list::panel::MarkerPanel;
 use super::runtime::WorkerTaskSpan;
 use super::thumbs::{self, Performer, ThumbCache};
-use super::{Hit, Region};
-use horizon_ui::lists::CardLayout;
-use horizon_ui::look::files::{self, Kind};
-use horizon_ui::look::parts;
-use horizon_ui::look::{Density, Rows, State, height, space};
 
 mod cards;
 mod clip_files;
 mod console;
 mod profiler;
+mod view;
+
+/// The most lines of the console, of which the oldest go first.
+const MOST_LINES: usize = 500;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Tab {
     #[default]
     Assets,
-    /// The view paints this one itself.
+    /// See [`MarkerPanel`].
     Markers,
     Animation,
     Console,
     Profiler,
 }
 
-const TABS: [(Tab, &str); 5] = [
-    (Tab::Assets, "Assets"),
-    (Tab::Markers, "Markers"),
-    (Tab::Animation, "Sprite & Anim"),
-    (Tab::Console, "Console"),
-    (Tab::Profiler, "Profiler"),
-];
-
-/// What the dock is painted with.
-pub(super) struct Around<'a> {
-    pub thumbs: &'a ThumbCache,
-    pub frame_ms: f32,
-    pub pointer: Option<Vec2>,
-}
-
-impl Around<'_> {
-    fn is_over(&self, area: Rect) -> bool {
-        self.pointer.is_some_and(|point| area.contains(point))
-    }
+/// What the workspace does for the dock.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Wish {
+    /// Opens a file as what it is: a scene, a script, the rig of a model.
+    Open(PathBuf),
+    /// Opens a file in the text editor, perhaps at a line and a column.
+    OpenAt(PathBuf, Option<(usize, usize)>),
+    /// A file was let go outside of the dock.
+    Drop { file: usize, at: Vec2, keys: Modifiers },
+    /// Writes the sprite sheet of the clip beside its image.
+    SaveClip,
+    /// The same, and gives it to the entity that is chosen.
+    ApplyClip,
+    /// Something in the tab Markers.
+    Mark(Press),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -121,54 +125,11 @@ impl Category {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Severity {
-    #[default]
-    Info,
-    Warn,
-    Error,
-}
-
-pub(super) struct Line {
-    pub text: String,
-    pub severity: Severity,
-}
-
-fn severity(text: &str, stderr: bool) -> Severity {
-    let lower = text.to_ascii_lowercase();
-    if lower.contains("error") || lower.starts_with("panic") || stderr && lower.contains("failed") {
-        Severity::Error
-    } else if stderr || lower.contains("warn") {
-        Severity::Warn
-    } else {
-        Severity::Info
-    }
-}
-
-/// A line as the console shows it.
-fn clean(line: &str) -> String {
-    line.replace('\t', "    ").chars().filter(|letter| !letter.is_control()).collect()
-}
-
-pub(super) fn location(line: &str) -> Option<(PathBuf, usize, usize)> {
-    for word in line.split_whitespace() {
-        let word = word.trim_matches(['(', ')', ',', '"', '\'']);
-        if let Some((path, coords)) = word.split_once(".hor:") {
-            let mut parts = coords.trim_end_matches(':').split(':');
-            if let (Some(row), Some(col)) = (parts.next(), parts.next())
-                && let (Ok(row), Ok(col)) = (row.parse(), col.parse())
-            {
-                return Some((PathBuf::from(format!("{path}.hor")), row, col));
-            }
-        }
-    }
-    None
-}
-
 /// The texture maps of a sprite, by the ending of their file name, and their badge.
 const MAP_ENDINGS: [(&str, &str); 3] = [("_n", "N"), ("_orm", "ORM"), ("_e", "E")];
 
 /// What a card or row shows of a file, made once when the file list changes.
+#[derive(Clone)]
 struct Row {
     /// What the file is by its ending, and its name without that.
     kind: Kind,
@@ -183,6 +144,8 @@ struct Row {
     base: Option<usize>,
     /// The textures of this model, which are folded below its card.
     textures: Vec<usize>,
+    /// What a file with nothing but animations says of itself.
+    clips: Option<Rc<str>>,
 }
 
 /// The name of the surface if the name of a picture says what a surface takes from it, as the exporters of models write
@@ -253,6 +216,7 @@ fn rows(root: Option<&Path>, files: &[PathBuf]) -> Vec<Row> {
                 maps: 0,
                 base: None,
                 textures: Vec::new(),
+                clips: None,
             }
         })
         .collect();
@@ -296,14 +260,12 @@ struct Shown {
     search: String,
     folder: String,
     is_deep: bool,
-    cards: Rc<[Card]>,
-    /// Whether every model among them has its thumbnail.
-    is_full: Cell<bool>,
+    entries: Rc<[Entry]>,
 }
 
-/// What is on show.
+/// What a card is about.
 #[derive(Clone, Debug, PartialEq)]
-enum Card {
+enum Entry {
     /// A folder by its way from the project on, and how many files are in it and below it.
     Folder { path: Rc<str>, count: usize },
     File {
@@ -320,95 +282,134 @@ pub(super) struct AssetsDock {
     /// The folder that is shown, by its way from that of the project on, and what that one is called.
     folder: String,
     project: String,
+    root: Option<PathBuf>,
     /// Whether the files of the folders below it stand there as well.
     pub is_deep: bool,
     pub chosen_folder: Option<Rc<str>>,
     /// How large the cards are, from 0 to 1.
-    pub size: f32,
-    /// How high rows were when they were painted.
-    rows_now: Cell<Rows>,
-    pub offset: f32,
-    pub files: Vec<PathBuf>,
-    rows: Vec<Row>,
+    size: f32,
+    pub files: Rc<[PathBuf]>,
+    rows: Rc<Vec<Row>>,
     shown: RefCell<Option<Shown>>,
     /// The models whose textures are unfolded.
     unfolded: HashSet<PathBuf>,
     pub selected: Option<usize>,
-    pub severity: Option<Severity>,
-    pub console: VecDeque<Line>,
-    /// How many lines have left the console at its beginning, and the numbers of the lines that go on, of stdout and stderr.
-    gone: usize,
-    unfinished: [Option<usize>; 2],
-    pub metrics: Option<horizon::bridge::Metrics>,
-    pub worker_count: usize,
-    pub worker_tasks: Vec<WorkerTaskSpan>,
+    log: RefCell<LogFeed>,
+    times: RefCell<FrameTimes>,
+    /// The game said something, or there are other times. Only the tab that shows them is drawn again for that.
+    is_told: Cell<bool>,
     pub anim: AnimEditor,
+    pub marks: MarkerPanel,
     /// The card under the pointer, and its frames if it has any to act out.
     hovered_card: Option<PathBuf>,
-    performer: Option<Performer>,
-    /// What there is to say about a file beside its kind.
-    notes: HashMap<PathBuf, Rc<str>>,
-    /// Why a file can't be shown.
-    reasons: HashMap<PathBuf, Rc<str>>,
+    performer: Rc<RefCell<Option<Performer>>>,
+    /// Which of these frames is on show.
+    frame: Option<usize>,
+    /// The file that somebody drags.
+    lifted: Option<usize>,
+    about: Rc<RefCell<About>>,
     clips: ClipFiles,
+    thumbs: Rc<ThumbCache>,
+    /// Which thumbnails the cards were drawn with.
+    turn: u64,
+    /// How long ago somebody looked whether they were written, in seconds.
+    since: f32,
     /// The thumbnails of the models of the project, from its folder on.
     models: Option<(PathBuf, ModelThumbnails)>,
+    /// The cards that were drawn last.
+    seen: Rc<RefCell<Seen>>,
     /// The models without a thumbnail that are on show, or if all of those have one, the next ones of the folder.
-    bare: RefCell<Vec<PathBuf>>,
-    /// How far the list of markers can be scrolled.
-    pub over: Cell<f32>,
+    bare: Vec<PathBuf>,
+    /// Every model that is shown has its thumbnail.
+    is_full: bool,
+    /// There is no room for the slider.
+    is_narrow: bool,
+    wishes: Vec<Wish>,
+    asks: Asks,
 }
 
 impl Default for AssetsDock {
     fn default() -> Self {
-        let row = Density::default().row();
+        Self::new(Rc::default())
+    }
+}
+
+impl AssetsDock {
+    pub fn new(thumbs: Rc<ThumbCache>) -> Self {
         Self {
             tab: Tab::default(),
             category: Category::default(),
             search: String::new(),
             folder: String::new(),
             project: String::new(),
+            root: None,
             is_deep: false,
             chosen_folder: None,
             size: CardLayout::USUAL,
-            rows_now: Cell::new(Rows { line: row, field: row, list: row, part: row }),
-            offset: 0.0,
-            files: Vec::new(),
-            rows: Vec::new(),
+            files: Rc::default(),
+            rows: Rc::default(),
             shown: RefCell::default(),
             unfolded: HashSet::new(),
             selected: None,
-            severity: None,
-            console: VecDeque::new(),
-            gone: 0,
-            unfinished: [None; 2],
-            metrics: None,
-            worker_count: 0,
-            worker_tasks: Vec::new(),
+            log: RefCell::new(LogFeed::new(MOST_LINES)),
+            times: RefCell::default(),
+            is_told: Cell::default(),
             anim: AnimEditor::default(),
+            marks: MarkerPanel::default(),
             hovered_card: None,
-            performer: None,
-            notes: HashMap::new(),
-            reasons: HashMap::new(),
+            performer: Rc::default(),
+            frame: None,
+            lifted: None,
+            about: Rc::default(),
             clips: ClipFiles::default(),
+            turn: thumbs.turn(),
+            thumbs,
+            since: 0.0,
             models: None,
-            bare: RefCell::default(),
-            over: Cell::default(),
+            seen: Rc::default(),
+            bare: Vec::new(),
+            is_full: false,
+            is_narrow: false,
+            wishes: Vec::new(),
+            asks: Asks::default(),
         }
     }
-}
 
-impl AssetsDock {
+    fn wish(&mut self, wish: Wish) {
+        // A press on another line says that it is chosen, and then that it was taken.
+        if self.wishes.last() != Some(&wish) {
+            self.wishes.push(wish);
+        }
+    }
+
+    pub fn has_wishes(&self) -> bool {
+        !self.wishes.is_empty()
+    }
+
+    pub fn take_wishes(&mut self) -> Vec<Wish> {
+        std::mem::take(&mut self.wishes)
+    }
+
+    /// The file whose card somebody drags.
+    pub fn lifted(&self) -> Option<usize> {
+        self.lifted
+    }
+
+    pub fn log(&self) -> Ref<'_, LogFeed> {
+        self.log.borrow()
+    }
+
     /// Puts a line on the card of a file, in place of its kind.
     pub fn say(&mut self, file: PathBuf, text: &str) {
-        self.reasons.remove(&file);
-        self.notes.insert(file, text.into());
+        let mut about = self.about.borrow_mut();
+        about.reasons.remove(&file);
+        about.notes.insert(file, text.into());
     }
 
     /// Says on the card of a file that it can't be shown, and why to whoever rests the pointer on it.
     pub fn cannot_show(&mut self, file: PathBuf, why: &str) {
         self.say(file.clone(), "Can't be shown");
-        self.reasons.insert(file, format!("Can't be shown: {why}").into());
+        self.about.borrow_mut().reasons.insert(file, format!("Can't be shown: {why}").into());
     }
 
     /// Whether a file holds nothing but animations, which are for a character and not for a scene.
@@ -430,22 +431,26 @@ impl AssetsDock {
         (is_new, self.clips.is_looking())
     }
 
-    /// Gives `thumbs` those of models that are new, and writes on the cards what there is to say about them. Whether anything is new, and
-    /// whether more is on its way.
-    pub fn poll_models(&mut self, thumbs: &ThumbCache) -> (bool, bool) {
+    /// Takes the thumbnails of models that are new, and writes on the cards what there is to say about them. Whether anything is new,
+    /// and whether more is on its way.
+    fn poll_models(&mut self) -> (bool, bool) {
+        self.look_ahead();
         let Some((_, models)) = &mut self.models else { return (false, false) };
         let mut news = Vec::new();
-        let more = models.show(self.bare.get_mut(), &mut news);
+        let more = models.show(&self.bare, &mut news);
         let is_new = !news.is_empty();
         for (file, about) in news {
             match about {
-                ModelThumbnail::Drawn(picture, says) => {
+                ModelThumbnail::Drawn(image, says) => {
                     self.say(file.clone(), &says);
-                    thumbs.give(file, picture);
+                    self.thumbs.give(file, image);
                 }
                 ModelThumbnail::Says(says) => self.say(file, &says),
                 ModelThumbnail::Broken(why) => self.cannot_show(file, &why),
             }
+        }
+        if is_new {
+            self.bare.clear();
         }
         (is_new, more)
     }
@@ -455,15 +460,18 @@ impl AssetsDock {
         if let Some((_, models)) = &mut self.models {
             models.look_again(files);
         }
+        self.is_full = false;
     }
 
     fn sort_clips(&mut self) {
-        for (row, file) in self.rows.iter_mut().zip(&self.files) {
-            match (row.category, self.clips.of(file)) {
+        for (row, file) in Rc::make_mut(&mut self.rows).iter_mut().zip(&*self.files) {
+            let clips = self.clips.of(file);
+            match (row.category, clips) {
                 (Some(Category::Models), Some(_)) => row.category = Some(Category::Animations),
                 (Some(Category::Animations), None) => row.category = Some(Category::Models),
                 _ => {}
             }
+            row.clips = clips.map(|clips| Clips::says(clips).into());
         }
         self.sort_textures();
         *self.shown.get_mut() = None;
@@ -472,10 +480,10 @@ impl AssetsDock {
     /// Puts every texture below the models that name it.
     fn sort_textures(&mut self) {
         let is_texture = |row: &Row| row.category == Some(Category::Textures) && row.base.is_none();
-        let files = self.files.iter().map(PathBuf::as_path).zip(&self.rows).enumerate();
+        let files = self.files.iter().map(PathBuf::as_path).zip(&*self.rows).enumerate();
         let places: HashMap<&Path, usize> =
             files.filter(|(_, (_, row))| is_texture(row)).map(|(index, (file, _))| (file, index)).collect();
-        for (row, file) in self.rows.iter_mut().zip(&self.files) {
+        for (row, file) in Rc::make_mut(&mut self.rows).iter_mut().zip(&*self.files) {
             row.textures.clear();
             if row.category == Some(Category::Models) {
                 let named = self.clips.textures(file).iter();
@@ -549,39 +557,33 @@ impl AssetsDock {
         files
     }
 
-    /// Follows the pointer over the cards, so that the one under it performs.
-    pub fn hover_card(&mut self, card: Option<usize>, root: Option<&Path>) -> bool {
-        let path = card
-            .filter(|_| self.tab == Tab::Assets)
-            .and_then(|card| self.files.get(card));
-        if self.hovered_card.as_ref() == path {
-            return false;
+    /// The card of a file is under the pointer, or none is. It acts out its frames.
+    fn hover_card(&mut self, file: Option<usize>) {
+        let path = file.and_then(|file| self.files.get(file));
+        if self.hovered_card.as_ref() != path {
+            self.hovered_card = path.cloned();
+            let acts = self.hovered_card.as_deref().and_then(|path| Performer::new(path, self.root.as_deref()));
+            *self.performer.borrow_mut() = acts;
         }
-        self.hovered_card = path.cloned();
-        let was = self.performer.is_some();
-        self.performer = self
-            .hovered_card
-            .as_deref()
-            .and_then(|path| Performer::new(path, root));
-        was || self.performer.is_some()
     }
 
     pub fn set_files(&mut self, root: Option<&Path>, files: Vec<PathBuf>) {
         self.hovered_card = None;
-        self.performer = None;
-        self.rows = rows(root, &files);
+        self.performer.borrow_mut().take();
+        self.root = root.map(Path::to_owned);
+        self.rows = Rc::new(rows(root, &files));
         self.project = root.and_then(Path::file_name).map_or_else(|| "project".into(), |name| name.to_string_lossy().into_owned());
         // A folder without a file in it is gone, or it is that of another project.
         while !self.folder.is_empty() && !self.rows.iter().any(|row| below(&row.relative, &self.folder).is_some()) {
             self.folder.truncate(self.folder.rfind('/').unwrap_or(0));
-            self.offset = 0.0;
+            self.asks.top(CARDS);
         }
         self.chosen_folder = None;
-        self.files = files;
+        self.files = files.into();
+        self.is_full = false;
         if self.models.as_ref().map(|(of, _)| of.as_path()) != root {
             self.models = root.map(|root| (root.to_owned(), ModelThumbnails::new(root, thumbs::LARGE, thumbs::kept())));
-            self.notes.clear();
-            self.reasons.clear();
+            *self.about.borrow_mut() = About::default();
         }
         self.clips.look(&self.files);
         self.sort_clips();
@@ -590,7 +592,8 @@ impl AssetsDock {
     /// Shows the files of a folder, by its way from that of the project on.
     pub fn go_to(&mut self, folder: &str) {
         folder.clone_into(&mut self.folder);
-        (self.chosen_folder, self.offset) = (None, 0.0);
+        self.chosen_folder = None;
+        self.asks.top(CARDS);
     }
 
     /// Whether files of several folders stand together. Who looks for a name or a kind doesn't know the folder.
@@ -600,7 +603,7 @@ impl AssetsDock {
 
     /// What the folder, the kind and the search leave. A texture map stays folded into its sprite unless the search names the
     /// map and not the sprite, and a texture below its model in the same way, except where only textures are on show.
-    fn shown(&self) -> Rc<[Card]> {
+    fn shown(&self) -> Rc<[Entry]> {
         let mut shown = self.shown.borrow_mut();
         if let Some(shown) = shown.as_ref()
             && shown.category == self.category
@@ -608,7 +611,7 @@ impl AssetsDock {
             && shown.folder == self.folder
             && shown.is_deep == self.is_deep
         {
-            return Rc::clone(&shown.cards);
+            return Rc::clone(&shown.entries);
         }
         let needle = self.search.to_ascii_lowercase().replace('\\', "/");
         let is_flat = self.is_flat();
@@ -621,7 +624,7 @@ impl AssetsDock {
             Category::Textures => HashSet::new(),
             _ => self.rows.iter().filter(|row| is_found(row)).flat_map(|row| row.textures.iter().copied()).collect(),
         };
-        let mut cards = if is_flat { Vec::new() } else { self.folders() };
+        let mut entries = if is_flat { Vec::new() } else { self.folders() };
         for (file, row) in self.rows.iter().enumerate() {
             let is_shown = (self.category == Category::All || row.category == Some(self.category))
                 && is_found(row)
@@ -630,41 +633,32 @@ impl AssetsDock {
             if !is_shown {
                 continue;
             }
-            cards.push(Card::File { file, is_below: false });
+            entries.push(Entry::File { file, is_below: false });
             if self.unfolded.contains(&self.files[file]) {
-                cards.extend(row.textures.iter().map(|&file| Card::File { file, is_below: true }));
+                entries.extend(row.textures.iter().map(|&file| Entry::File { file, is_below: true }));
             }
         }
-        let cards: Rc<[Card]> = cards.into();
+        let entries: Rc<[Entry]> = entries.into();
         *shown = Some(Shown {
             category: self.category,
             search: self.search.clone(),
             folder: self.folder.clone(),
             is_deep: self.is_deep,
-            cards: Rc::clone(&cards),
-            is_full: Cell::default(),
+            entries: Rc::clone(&entries),
         });
-        cards
+        entries
     }
 
     /// The folders in the one that is shown, by their names.
-    fn folders(&self) -> Vec<Card> {
+    fn folders(&self) -> Vec<Entry> {
         let mut counts: BTreeMap<String, (&str, usize)> = BTreeMap::new();
-        for row in &self.rows {
+        for row in &*self.rows {
             if let Some((name, _)) = below(&row.relative, &self.folder).and_then(|rest| rest.split_once('/')) {
                 counts.entry(name.to_lowercase()).or_insert((name, 0)).1 += 1;
             }
         }
         let way = |name: &str| if self.folder.is_empty() { name.into() } else { format!("{}/{name}", self.folder).into() };
-        counts.into_values().map(|(name, count)| Card::Folder { path: way(name), count }).collect()
-    }
-
-    /// The kinds of files that the project has, each with how many, and whether the folders below count.
-    pub fn kinds_menu(&self) -> Vec<(String, Hit)> {
-        let offered = |category| category == Category::All || category == self.category || self.count_of(category) > 0;
-        let kinds = Category::ALL.into_iter().filter(|(category, _)| offered(*category));
-        let kinds = kinds.map(|(category, name)| (name.to_owned(), Hit::AssetCategory(category)));
-        kinds.chain([("Files of All Folders Below".to_owned(), Hit::AssetDeep)]).collect()
+        counts.into_values().map(|(name, count)| Entry::Folder { path: way(name), count }).collect()
     }
 
     /// How many files there are of a type, or of all.
@@ -673,145 +667,38 @@ impl AssetsDock {
         self.rows.iter().filter(counts).count()
     }
 
-    pub fn push(&mut self, text: String, stderr: bool) {
-        let severity = severity(&text, stderr);
-        for part in text.split(['\n', '\r']).filter(|part| !part.is_empty()) {
-            self.push_line(clean(part), severity);
-        }
+    /// The game runs no longer.
+    pub fn forget_times(&self) {
+        self.times.take();
+        self.is_told.set(true);
     }
 
-    fn push_line(&mut self, text: String, severity: Severity) {
-        if self.console.len() >= 500 {
-            self.console.pop_front();
-            self.gone += 1;
-        }
-        self.console.push_back(Line { text, severity });
+    pub fn tell_metrics(&self, metrics: Metrics) {
+        self.times.borrow_mut().metrics = Some(metrics);
+        self.is_told.set(true);
     }
 
-    /// Adds to the line that the game writes just now, which begins with its first letter and ends with `ends`.
-    pub fn grow(&mut self, text: &str, stderr: bool, ends: bool) {
-        for (at, part) in text.split(['\n', '\r']).enumerate() {
-            let unfinished = &mut self.unfinished[usize::from(stderr)];
-            if at > 0 {
-                *unfinished = None;
-            }
-            if part.is_empty() {
-                continue;
-            }
-            let line = (*unfinished).and_then(|number| self.console.get_mut(number.checked_sub(self.gone)?));
-            if let Some(line) = line {
-                line.text.push_str(&clean(part));
-                line.severity = severity(&line.text, stderr);
-            } else {
-                self.push_line(clean(part), severity(part, stderr));
-                self.unfinished[usize::from(stderr)] = Some(self.gone + self.console.len() - 1);
-            }
+    pub fn tell_workers(&self, count: Option<usize>, tasks: Option<Vec<WorkerTaskSpan>>) {
+        let mut times = self.times.borrow_mut();
+        times.workers = count.unwrap_or(times.workers);
+        if let Some(tasks) = tasks {
+            times.tasks = tasks;
         }
-        if ends {
-            self.unfinished[usize::from(stderr)] = None;
-        }
-    }
-
-    /// The part of the dock under its tabs.
-    pub fn body(bounds: Rect) -> Rect {
-        Rect::new(bounds.x, bounds.y + height::HEAD, bounds.width, (bounds.height - height::HEAD).max(0.0))
-    }
-
-    /// The part of it that things stand in.
-    pub fn inside(bounds: Rect) -> Rect {
-        let body = Self::body(bounds);
-        Rect::new(body.x + space::EDGE, body.y + space::NEAR, (body.width - space::EDGE * 2.0).max(0.0), (body.height - space::NEAR).max(0.0))
-    }
-
-    pub fn max_scroll(&self, bounds: Rect) -> f32 {
-        let (body, rows) = (Self::inside(bounds), self.rows_now.get());
-        match self.tab {
-            Tab::Markers => self.over.get(),
-            Tab::Assets => {
-                let count = self.shown().len();
-                CardLayout::new(self.size, count, body.size(), rows.list).overflow(count, body.height)
-            }
-            Tab::Console => self.console_overflow(rows, body.height),
-            Tab::Profiler => self.profiler_overflow(rows, body.height),
-            Tab::Animation => 0.0,
-        }
-    }
-
-    /// What the tabs leave of their line.
-    pub fn tools(bounds: Rect) -> Rect {
-        let tabs = TABS.iter().map(|(_, title)| parts::tab_width(title) + space::STEP).sum::<f32>();
-        let x = bounds.x + space::EDGE + tabs;
-        Rect::new(x, bounds.y, (bounds.right() - space::EDGE - x).max(0.0), height::HEAD)
-    }
-
-    pub fn paint(&self, ctx: &mut Paint<'_>, bounds: Rect, around: &Around<'_>, hits: &mut Vec<Region>) {
-        let t = ctx.theme;
-        self.rows_now.set(t.rows());
-        ctx.canvas.fill_rect(bounds, t.panel());
-        let mut x = bounds.x + space::EDGE;
-        for (tab, title) in TABS {
-            let place = Rect::new(x, bounds.y, parts::tab_width(title), height::HEAD);
-            let press = Rect::new(place.x - space::INNER, place.y, place.width + space::INNER * 2.0, place.height);
-            parts::tab(ctx.canvas, ctx.font, t, place, title, self.tab == tab, true, State::over(around.is_over(press)));
-            hits.push(Region::new(press, Hit::DockTab(tab), title));
-            x = place.right() + space::STEP;
-        }
-        let tools = Self::tools(bounds);
-        let body = Self::inside(bounds);
-        match self.tab {
-            Tab::Markers => {}
-            Tab::Assets => {
-                self.paint_asset_tools(ctx, tools, around, hits);
-                self.paint_assets(ctx, body, around, hits);
-            }
-            Tab::Console => {
-                self.paint_console_tools(ctx, tools, around, hits);
-                self.paint_console(ctx, body, around, hits);
-            }
-            Tab::Profiler => {
-                self.paint_profiler_tools(ctx, tools, around);
-                self.paint_profiler(ctx, body, hits);
-            }
-            Tab::Animation => {
-                let selected = self.selected.and_then(|at| self.files.get(at));
-                let sprite = selected.filter(|path| Category::path(path) == Some(Category::Sprites));
-                self.anim.paint(ctx, (tools, body), sprite.map(PathBuf::as_path), around.pointer, hits);
-            }
-        }
+        self.is_told.set(true);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use horizon_ui::view::ViewModel;
+
     use super::*;
-
-    #[test]
-    fn what_a_game_prints_without_an_end_grows_in_one_line() {
-        let mut dock = AssetsDock::default();
-        dock.grow("hp ", false, false);
-        dock.grow("a warning", true, true);
-        dock.grow("7", false, false);
-        dock.push("Saved".into(), false);
-        dock.grow("", false, true);
-        dock.grow("next", false, true);
-        let lines = |dock: &AssetsDock| dock.console.iter().map(|line| line.text.clone()).collect::<Vec<_>>();
-        assert_eq!(lines(&dock), ["hp 7", "a warning", "Saved", "next"]);
-        assert_eq!(dock.console[1].severity, Severity::Warn);
-
-        // A line that has left the console begins again.
-        dock.grow("old", false, false);
-        for number in 0..500 {
-            dock.push(number.to_string(), false);
-        }
-        dock.grow("er", false, true);
-        assert_eq!((dock.console.len(), dock.console[499].text.as_str()), (500, "er"));
-    }
 
     /// The names of what is on show, a folder with how many files it has.
     fn names(dock: &AssetsDock) -> Vec<String> {
-        let name = |card: &Card| match card {
-            Card::Folder { path, count } => format!("{path}/ {count}"),
-            Card::File { file, .. } => dock.rows[*file].relative.to_string(),
+        let name = |entry: &Entry| match entry {
+            Entry::Folder { path, count } => format!("{path}/ {count}"),
+            Entry::File { file, .. } => dock.rows[*file].relative.to_string(),
         };
         dock.shown().iter().map(name).collect()
     }
@@ -867,8 +754,7 @@ mod tests {
     fn only_kinds_that_the_project_has_are_offered() {
         let mut dock = AssetsDock::default();
         dock.set_files(Some(Path::new("game")), ["game/a.wav", "game/b.wav", "game/C.hor"].map(PathBuf::from).to_vec());
-        let menu: Vec<_> = dock.kinds_menu().into_iter().map(|(name, _)| name).collect();
-        assert_eq!(menu, ["All types", "Scripts", "Audio", "Files of All Folders Below"]);
+        assert_eq!(dock.menu(view::KIND, Some(0)).labels(), ["All types", "Scripts", "Audio", "Include Subfolders"]);
         assert_eq!([Category::All, Category::Scripts, Category::Audio].map(|kind| dock.count_of(kind)), [3, 1, 2]);
     }
 
@@ -936,9 +822,11 @@ mod tests {
 
         // What a card can't show says why, until there is something else to say.
         dock.cannot_show(files[0].clone(), "it is empty");
-        assert_eq!((&*dock.notes[&files[0]], &*dock.reasons[&files[0]]), ("Can't be shown", "Can't be shown: it is empty"));
+        let about = Rc::clone(&dock.about);
+        let says = |of: &HashMap<PathBuf, Rc<str>>| of.get(&files[0]).map(ToString::to_string).unwrap_or_default();
+        assert_eq!((says(&about.borrow().notes), says(&about.borrow().reasons)), ("Can't be shown".to_owned(), "Can't be shown: it is empty".to_owned()));
         dock.say(files[0].clone(), "12 triangles");
-        assert!(dock.reasons.is_empty());
+        assert!(about.borrow().reasons.is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 

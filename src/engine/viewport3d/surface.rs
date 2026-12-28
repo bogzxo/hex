@@ -153,7 +153,7 @@ impl EngineWorkspaceView {
                 return;
             }
         };
-        let (maps, left) = maps_of(path, &self.dock.files);
+        let (maps, left) = maps_of(path, &self.files());
         let fields: Vec<_> = maps.iter().map(|(field, path)| (*field, document::quoted(&self.reference(path)))).collect();
         let Some(document) = &mut self.document else { return };
         if document.entities.get(index).is_none_or(|node| node.locked(&document.source)) {

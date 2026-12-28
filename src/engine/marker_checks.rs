@@ -2,6 +2,7 @@
 //! place, a trigger that nobody listens to, and a value that `@needs` asks for and no marker has.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use glam::{Vec2, Vec3};
@@ -205,7 +206,7 @@ pub(super) struct Checks {
     made_of: Option<((u64, u64), Instant)>,
     work: Option<(Work, Vec<EntityId>)>,
     is_done: bool,
-    faults: HashMap<EntityId, Vec<Fault>>,
+    faults: Rc<HashMap<EntityId, Vec<Fault>>>,
     /// Another number for each result.
     pub revision: u64,
 }
@@ -215,6 +216,11 @@ impl Checks {
         self.faults.get(&id).map_or(&[], |faults| &**faults)
     }
 
+    pub fn all(&self) -> Rc<HashMap<EntityId, Vec<Fault>>> {
+        Rc::clone(&self.faults)
+    }
+
+    #[cfg(test)]
     pub fn count(&self) -> usize {
         self.faults.len()
     }
@@ -306,7 +312,7 @@ impl EngineWorkspaceView {
             }
         }
         faults.retain(|_, faults| !faults.is_empty());
-        (checks.faults, checks.work, checks.is_done) = (faults, None, true);
+        (checks.faults, checks.work, checks.is_done) = (Rc::new(faults), None, true);
         checks.revision += 1;
         false
     }

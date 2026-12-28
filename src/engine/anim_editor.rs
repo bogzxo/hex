@@ -1,139 +1,68 @@
 //! The "Sprite & Anim" tab of the dock: slices a sprite sheet into a grid of frames, plays a run
 //! of them, and writes the run down as a clip of a `.hor` sprite sheet the engine loads.
 
-use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-use glam::Vec2;
-use horizon_core::{Color, Rect};
 use horizon_graphics::{Filter, Image};
-use horizon_ui::Paint;
+use horizon_ui::EventCtx;
+use horizon_ui::controls::Tool;
+use horizon_ui::details::{Block, Holds, Page, PageRow};
+use horizon_ui::look::Icon;
+use horizon_ui::look::parts::Variant;
+use horizon_ui::sprite_sheet::{SheetClip, SpriteSheetView};
+use horizon_ui::units::Unit;
+use horizon_ui::view::Parts;
 
-use super::{Hit, Region, thumbs};
-use horizon_ui::look::parts::{self, Face, Variant};
-use horizon_ui::look::{Icon, OFF, State as Touch, corner, line, space, text};
 use crate::words::counted;
 
-/// How much of the width the playing frame takes at most, and the least that it and the sheet have.
-const PREVIEW_SHARE: f32 = 0.24;
-const PREVIEW: f32 = 48.0;
-const SHEET: f32 = 120.0;
-/// A number with its name, and how much of that is the name.
-const NUMBER: f32 = 190.0;
-const NAME_SHARE: f32 = 0.45;
-/// How many numbers stand below each other.
-const IN_A_COLUMN: usize = 4;
-/// How strongly the frames of the clip are colored, and the one that is shown.
-const IN_CLIP: f32 = OFF * 0.35;
-const NOW: f32 = OFF;
+pub(super) const TOOLS: &str = "clip tools";
+pub(super) const SHEET: &str = "sheet";
+/// The numbers at the left and at the right of the sheet.
+pub(super) const GRID: &str = "grid";
+pub(super) const RUN: &str = "run";
+/// The buttons.
+pub(super) const PLAY: &str = "play";
+pub(super) const LOOP: &str = "loop";
+pub(super) const COPY: &str = "copy";
+pub(super) const SAVE: &str = "save";
+pub(super) const APPLY: &str = "apply";
+
+/// How wide the numbers are at each side.
+const NUMBERS: f32 = 216.0;
+/// The largest file that is opened, and the most frames in a second.
+const LARGEST: u64 = 32 * 1024 * 1024;
+const FASTEST: u32 = 60;
+/// How soon to look again whether an image was read, in seconds.
+const LOOKS: f32 = 0.02;
 
 /// The first line of a sheet this editor wrote; only such a file is written over.
 const HEADER: &str = "// Written by the Hex clip editor.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Control {
-    CellW,
-    CellH,
+enum Control {
+    CellWidth,
+    CellHeight,
     Columns,
     Rows,
     First,
     Count,
-    Fps,
+    Speed,
 }
 
 impl Control {
+    /// What the page calls it, which is its name there as well.
     const ALL: [(Self, &str); 7] = [
-        (Self::CellW, "Cell width"),
-        (Self::CellH, "Cell height"),
+        (Self::CellWidth, "Cell width"),
+        (Self::CellHeight, "Cell height"),
         (Self::Columns, "Columns"),
         (Self::Rows, "Rows"),
         (Self::First, "First frame"),
         (Self::Count, "Frames"),
-        (Self::Fps, "FPS"),
+        (Self::Speed, "FPS"),
     ];
-}
-
-#[derive(Default)]
-struct State {
-    path: Option<PathBuf>,
-    image: Option<Image>,
-    cell: (u32, u32),
-    first: u32,
-    count: u32,
-    fps: u32,
-    looped: bool,
-    paused: bool,
-    /// The frame a paused preview holds.
-    held: u32,
-    started: Option<Instant>,
-    /// The shown number of each control, made when one changes.
-    values: [String; 7],
-    size: String,
-}
-
-impl State {
-    fn image_size(&self) -> (u32, u32) {
-        self.image
-            .as_ref()
-            .map_or((1, 1), |image| (image.width(), image.height()))
-    }
-
-    fn grid(&self) -> (u32, u32) {
-        let (width, height) = self.image_size();
-        (
-            (width / self.cell.0.max(1)).max(1),
-            (height / self.cell.1.max(1)).max(1),
-        )
-    }
-
-    fn value(&self, control: Control) -> u32 {
-        match control {
-            Control::CellW => self.cell.0,
-            Control::CellH => self.cell.1,
-            Control::Columns => self.grid().0,
-            Control::Rows => self.grid().1,
-            Control::First => self.first,
-            Control::Count => self.count,
-            Control::Fps => self.fps,
-        }
-    }
-
-    /// Brings every number inside what the picture allows and makes the shown text again.
-    fn settle(&mut self) {
-        let (width, height) = self.image_size();
-        self.cell = (self.cell.0.clamp(1, width), self.cell.1.clamp(1, height));
-        let (columns, rows) = self.grid();
-        let total = columns * rows;
-        self.first = self.first.min(total.saturating_sub(1));
-        self.count = self.count.clamp(1, total - self.first);
-        self.fps = self.fps.clamp(1, 60);
-        for (slot, (control, _)) in Control::ALL.iter().enumerate() {
-            let value = self.value(*control).to_string();
-            self.values[slot] = value;
-        }
-        self.size = format!("{width} \u{d7} {height} px \u{b7} {}", counted(total as usize, "cell"));
-    }
-
-    /// Where frame `index` of the sheet starts, in texels.
-    fn origin(&self, index: u32) -> (u32, u32) {
-        let columns = self.grid().0;
-        (index % columns * self.cell.0, index / columns * self.cell.1)
-    }
-
-    fn frame(&self) -> u32 {
-        if self.paused {
-            return self.held.min(self.count.saturating_sub(1));
-        }
-        let steps = self.started.map_or(0, |at| {
-            (at.elapsed().as_secs_f32() * self.fps as f32) as u32
-        });
-        if self.looped {
-            steps % self.count.max(1)
-        } else {
-            steps.min(self.count.saturating_sub(1))
-        }
-    }
+    /// So many of them are about the grid, and the others about the frames that play.
+    const OF_GRID: usize = 4;
 }
 
 /// A name as a `.hor` object key can have it.
@@ -148,112 +77,162 @@ fn identifier(name: &str) -> String {
     out
 }
 
+/// An image that is read beside the interface. `None` comes back for one that can't be shown.
+type Reading = Receiver<Option<Image>>;
+
+fn read(path: PathBuf) -> Option<Reading> {
+    let (tell, image) = channel();
+    let work = move || {
+        let is_small = std::fs::metadata(&path).is_ok_and(|file| file.len() <= LARGEST);
+        // Nobody listens any more when another one was chosen meanwhile.
+        let _ = tell.send(is_small.then(|| Image::load(&path, Filter::Nearest).ok()).flatten());
+    };
+    std::thread::Builder::new().name("sprite sheet".into()).spawn(work).ok().map(|_| image)
+}
+
 #[derive(Default)]
 pub(super) struct AnimEditor {
-    state: RefCell<State>,
+    path: Option<PathBuf>,
+    image: Option<Image>,
+    reading: Option<Reading>,
+    clip: SheetClip,
+    is_paused: bool,
 }
 
 impl AnimEditor {
-    /// Shows `path`, sliced into square frames when it is a strip of them.
-    fn open(&self, path: &Path) {
-        let mut state = self.state.borrow_mut();
-        if state.path.as_deref() == Some(path) {
-            return;
+    /// Follows the sprite that is chosen, and takes its image once it is read. Whether there is something else to show.
+    pub fn follow(&mut self, sprite: Option<&Path>, ctx: &mut EventCtx) -> bool {
+        let is_other = self.path.as_deref() != sprite;
+        if is_other {
+            *self = Self { path: sprite.map(Path::to_owned), reading: sprite.and_then(|path| read(path.to_owned())), ..Self::default() };
         }
-        let image = std::fs::metadata(path)
-            .ok()
-            .filter(|file| file.len() <= 32 * 1024 * 1024)
-            .and_then(|_| Image::load(path, Filter::Nearest).ok());
-        let (width, height) = image
-            .as_ref()
-            .map_or((1, 1), |image| (image.width(), image.height()));
-        // A strip of square frames is the usual sheet.
-        let strip = width >= height * 2 && width % height == 0;
-        let cell = (if strip { height } else { width }, height);
-        state.path = Some(path.to_owned());
-        state.image = image;
-        state.cell = cell;
-        state.first = 0;
-        state.count = u32::MAX;
-        state.fps = 8;
-        state.looped = true;
-        state.paused = false;
-        state.held = 0;
-        state.started = Some(Instant::now());
-        state.settle();
+        let Some(reading) = &self.reading else { return is_other };
+        match reading.try_recv() {
+            Err(TryRecvError::Empty) => {
+                ctx.redraw_after(LOOKS);
+                return is_other;
+            }
+            image => {
+                self.reading = None;
+                self.show(image.ok().flatten());
+            }
+        }
+        true
     }
 
-    /// Changes a number by `by` steps.
-    pub fn step(&self, control: Control, by: i32) {
-        let mut state = self.state.borrow_mut();
-        let next = |value: u32| value.saturating_add_signed(by);
-        let (width, height) = state.image_size();
+    /// Slices an image into square frames when it is a strip of them, which is the usual sheet.
+    fn show(&mut self, image: Option<Image>) {
+        self.image = image;
+        let [width, height] = self.size();
+        let is_strip = width >= height * 2 && width % height == 0;
+        let cell = [if is_strip { height } else { width }, height];
+        self.clip = SheetClip { cell, count: u32::MAX, ..SheetClip::default() };
+        self.settle();
+    }
+
+    fn size(&self) -> [u32; 2] {
+        self.image.as_ref().map_or([1, 1], |image| [image.width(), image.height()])
+    }
+
+    fn cells(&self) -> u32 {
+        let [columns, rows] = self.clip.grid(self.size());
+        columns * rows
+    }
+
+    /// Brings every number inside what the image allows.
+    fn settle(&mut self) {
+        let size = self.size();
+        for (cell, most) in self.clip.cell.iter_mut().zip(size) {
+            *cell = (*cell).clamp(1, most);
+        }
+        let cells = self.cells();
+        self.clip.first = self.clip.first.min(cells.saturating_sub(1));
+        self.clip.count = self.clip.count.clamp(1, cells - self.clip.first);
+        self.clip.speed = self.clip.speed.clamp(1.0, FASTEST as f32);
+    }
+
+    /// What a number is, and what it is at the least and at the most.
+    fn number(&self, control: Control) -> [u32; 3] {
+        let ([width, height], cells) = (self.size(), self.cells());
+        let [columns, rows] = self.clip.grid([width, height]);
         match control {
-            Control::CellW => state.cell.0 = next(state.cell.0),
-            Control::CellH => state.cell.1 = next(state.cell.1),
-            Control::Columns => {
-                let columns = next(state.grid().0).clamp(1, width);
-                state.cell.0 = width / columns;
-            }
-            Control::Rows => {
-                let rows = next(state.grid().1).clamp(1, height);
-                state.cell.1 = height / rows;
-            }
-            Control::First => state.first = next(state.first),
-            Control::Count => state.count = next(state.count),
-            Control::Fps => state.fps = next(state.fps),
+            Control::CellWidth => [self.clip.cell[0], 1, width],
+            Control::CellHeight => [self.clip.cell[1], 1, height],
+            Control::Columns => [columns, 1, width],
+            Control::Rows => [rows, 1, height],
+            Control::First => [self.clip.first, 0, cells - 1],
+            Control::Count => [self.clip.count, 1, cells - self.clip.first],
+            Control::Speed => [self.clip.speed as u32, 1, FASTEST],
         }
-        state.started = Some(Instant::now());
-        state.settle();
     }
 
-    pub fn toggle_loop(&self) {
-        let mut state = self.state.borrow_mut();
-        state.looped = !state.looped;
-        state.started = Some(Instant::now());
+    /// Somebody wrote another number.
+    pub fn set(&mut self, name: &str, value: f64) {
+        let Some((control, _)) = Control::ALL.iter().find(|(_, own)| *own == name) else { return };
+        let [_, least, most] = self.number(*control);
+        let value = (value.max(0.0) as u32).clamp(least, most);
+        let [width, height] = self.size();
+        match control {
+            Control::CellWidth => self.clip.cell[0] = value,
+            Control::CellHeight => self.clip.cell[1] = value,
+            Control::Columns => self.clip.cell[0] = width / value,
+            Control::Rows => self.clip.cell[1] = height / value,
+            Control::First => self.clip.first = value,
+            Control::Count => self.clip.count = value,
+            Control::Speed => self.clip.speed = value as f32,
+        }
+        self.settle();
     }
 
-    pub fn toggle_play(&self) {
-        let mut state = self.state.borrow_mut();
-        if state.paused {
-            state.paused = false;
-            state.started = Some(Instant::now());
-        } else {
-            state.held = state.frame();
-            state.paused = true;
-        }
+    /// The clip begins with this cell of the sheet.
+    pub fn begin_at(&mut self, cell: usize) {
+        self.clip.first = cell as u32;
+        self.settle();
+    }
+
+    /// It ends with this one.
+    pub fn end_at(&mut self, cell: usize) {
+        self.clip.count = (cell as u32 + 1).saturating_sub(self.clip.first);
+        self.settle();
+    }
+
+    pub fn toggle_loop(&mut self) {
+        self.clip.repeats = !self.clip.repeats;
+    }
+
+    pub fn toggle_play(&mut self) {
+        self.is_paused = !self.is_paused;
     }
 
     /// The clip as a sprite sheet, with the name its sprite has.
     fn sheet(&self) -> Option<(String, String)> {
-        let state = self.state.borrow();
-        let path = state.path.as_deref()?;
-        state.image.as_ref()?;
+        let path = self.path.as_deref()?;
+        self.image.as_ref()?;
         let file = path.file_name()?.to_str()?;
         let stem = identifier(path.file_stem()?.to_str()?);
-        let clip = format!("{stem}_clip");
-        let (width, height) = state.cell;
-        let (columns, _) = state.grid();
-        let (column, row) = (state.first % columns, state.first / columns);
+        let name = format!("{stem}_clip");
+        let (clip, size) = (&self.clip, self.size());
+        let ([width, height], [columns, _]) = (clip.cell, clip.grid(size));
+        let (column, row) = (clip.first % columns, clip.first / columns);
         // Frames of one row are a step apart; others are listed one by one.
-        let steps = if column + state.count <= columns {
-            format!("step: ({width}, 0), frames: {}", state.count)
+        let steps = if column + clip.count <= columns {
+            format!("step: ({width}, 0), frames: {}", clip.count)
         } else {
-            let listed: Vec<String> = (state.first + 1..state.first + state.count)
-                .map(|index| {
-                    let (x, y) = state.origin(index);
+            let listed: Vec<String> = (clip.first + 1..clip.first + clip.count)
+                .map(|frame| {
+                    let [x, y] = clip.origin(frame, size);
                     format!("({x}, {y})")
                 })
                 .collect();
             format!("frames: [{}]", listed.join(", "))
         };
         let source = format!(
-            "{HEADER}\nlet sheet = {{\n    images: {{\n        {stem}: {{\n            file: {},\n            cell: ({width}, {height}),\n            sprites: {{\n                {clip}: {{ cell: ({column}, {row}), {steps}, time: {}, repeat: {} }},\n            }},\n        }},\n    }},\n}};\n",
+            "{HEADER}\nlet sheet = {{\n    images: {{\n        {stem}: {{\n            file: {},\n            cell: ({width}, {height}),\n            sprites: {{\n                {name}: {{ cell: ({column}, {row}), {steps}, time: {}, repeat: {} }},\n            }},\n        }},\n    }},\n}};\n",
             super::document::quoted(file),
-            1.0 / state.fps as f32,
-            u8::from(!state.looped),
+            1.0 / clip.speed,
+            u8::from(!clip.repeats),
         );
-        Some((clip, source))
+        Some((name, source))
     }
 
     /// The text to copy: the sheet with this clip.
@@ -261,159 +240,112 @@ impl AnimEditor {
         self.sheet().map(|(_, source)| source)
     }
 
-    /// Writes `<picture>.sheet.hor` beside the picture, and says where and what the sprite is
+    /// Writes `<image>.sheet.hor` beside the image, and says where and what the sprite is
     /// called. A file someone else wrote is left alone.
     pub fn save_sheet(&self) -> Result<(PathBuf, String), String> {
-        let (clip, source) = self.sheet().ok_or("Select a sprite in Assets first")?;
-        let picture = self.state.borrow().path.clone().ok_or("No image")?;
-        let path = picture.with_extension("sheet.hor");
+        let (name, source) = self.sheet().ok_or("No sprite selected in Assets")?;
+        let path = self.path.as_ref().ok_or("No image")?.with_extension("sheet.hor");
         match std::fs::read_to_string(&path) {
             Ok(existing) if !existing.starts_with(HEADER) => {
                 return Err(format!(
-                    "{} was not written by this editor; copy the clip into it instead",
+                    "Can't overwrite {}: not written by the clip editor. Copy the clip into it instead.",
                     path.display()
                 ));
             }
             _ => {}
         }
         std::fs::write(&path, source).map_err(|error| error.to_string())?;
-        Ok((path, clip))
+        Ok((path, name))
     }
 
-    /// `line` is what the tabs leave of their line.
-    pub fn paint(
-        &self,
-        ctx: &mut Paint<'_>,
-        (line, body): (Rect, Rect),
-        path: Option<&Path>,
-        pointer: Option<Vec2>,
-        hits: &mut Vec<Region>,
-    ) {
-        let t = ctx.theme;
-        let says = |ctx: &mut Paint<'_>, said: &str| {
-            let row = Rect::new(body.x, body.y, body.width, t.rows().list);
-            parts::word(ctx.canvas, ctx.font, row, said, text::NAME, t.quiet());
+    /// Some of the numbers as a small page.
+    fn page(&self, id: &str, controls: &[(Control, &str)]) -> Page {
+        let row = |(control, name): &(Control, &str)| {
+            let [value, least, most] = self.number(*control).map(f64::from);
+            let holds = Holds::Number { value, range: [least, most], step: 1.0, unit: Unit::NONE, has_slider: false, is_whole: true };
+            Block::Row(PageRow::new(*name, *name, holds))
         };
-        let Some(path) = path else { return says(ctx, "Select a sprite in Assets") };
-        self.open(path);
-        let state = self.state.borrow();
-        let Some(image) = &state.image else { return says(ctx, "This file can't be shown as frames") };
-        paint_tools(ctx, line, &state, pointer, hits);
+        Page { is_small: true, blocks: controls.iter().map(row).collect(), ..Page::new(id, "", "") }
+    }
 
-        let cell = Vec2::new(state.cell.0 as f32, state.cell.1 as f32);
-        // The playing frame.
-        let side = body.height.min(body.width * PREVIEW_SHARE).max(PREVIEW);
-        let preview = Rect::new(body.x, body.y, side, side);
-        thumbs::checkerboard(ctx.canvas, t, preview);
-        let frame = state.frame();
-        let (x, y) = state.origin(state.first + frame);
-        let source = Rect::from_min_size(Vec2::new(x as f32, y as f32), cell);
-        ctx.canvas.sprite(image, source, thumbs::fit(preview, cell), Color::WHITE);
-        ctx.canvas.stroke_rect(preview, 0.0, line::THIN, t.line());
-
-        // The whole sheet with its grid. The frames of the clip are colored.
-        let numbers = NUMBER * 2.0 + space::STEP;
-        let room = Rect::new(
-            preview.right() + space::STEP,
-            body.y,
-            (body.width - side - numbers - space::STEP * 2.0).max(SHEET),
-            body.height,
-        );
-        let size = image.size();
-        let scale = (room.width / size.x).min(room.height / size.y);
-        let sheet = Rect::from_min_size(room.min(), size * scale);
-        thumbs::checkerboard(ctx.canvas, t, sheet);
-        ctx.canvas.image(image, sheet, Color::WHITE);
-        let (columns, rows) = state.grid();
-        let shown = cell * scale;
-        ctx.canvas.clipped(sheet, |canvas| {
-            for index in state.first..state.first + state.count.min(512) {
-                let (x, y) = state.origin(index);
-                let min = sheet.min() + Vec2::new(x as f32, y as f32) * scale;
-                let strength = if index == state.first + frame { NOW } else { IN_CLIP };
-                canvas.fill_rect(Rect::from_min_size(min, shown), t.accent.with_alpha(strength));
-            }
-            if shown.min_element() >= space::TIGHT {
-                for column in 1..=columns.min(128) {
-                    let x = sheet.x + column as f32 * shown.x;
-                    canvas.line(Vec2::new(x, sheet.y), Vec2::new(x, sheet.bottom()), line::THIN, t.line());
-                }
-                for row in 1..=rows.min(128) {
-                    let y = sheet.y + row as f32 * shown.y;
-                    canvas.line(Vec2::new(sheet.x, y), Vec2::new(sheet.right(), y), line::THIN, t.line());
-                }
-            }
+    pub fn build(&self, parts: &mut Parts<'_>) {
+        let has_image = self.image.is_some();
+        if has_image {
+            let play = if self.is_paused { ("Play", Icon::PLAY) } else { ("Pause", Icon::PAUSE) };
+            parts.along();
+            parts.tools(
+                TOOLS,
+                vec![
+                    Tool::new(PLAY, play.0).with_icon(Some(play.1)).among(&["Play", "Pause"]),
+                    Tool::new(LOOP, "Loop").chosen(self.clip.repeats).with_tip("Repeat the clip"),
+                    Tool::new(COPY, "Copy").with_tip("Copy the source of the sprite sheet").apart(),
+                    Tool::new(SAVE, "Save Sheet").with_variant(Variant::Secondary).with_tip("Write <image>.sheet.hor next to the image"),
+                    Tool::new(APPLY, "Apply to Entity")
+                        .with_variant(Variant::Secondary)
+                        .with_tip("Save the sheet and assign it to the Sprite2D of the selected entity"),
+                ],
+            );
+        }
+        parts.below();
+        if has_image {
+            parts.details(GRID, self.page(GRID, &Control::ALL[..Control::OF_GRID]));
+            parts.beside(NUMBERS);
+        }
+        let empty = match (&self.path, &self.reading) {
+            (None, _) => "Select a sprite in Assets",
+            (_, Some(_)) => "",
+            _ => "Can't read this image",
+        };
+        parts.own(SHEET, None, SpriteSheetView::new, |view| {
+            view.set_empty(empty);
+            view.show(self.image.as_ref(), self.clip, self.is_paused);
         });
-        ctx.canvas.stroke_rect(sheet, 0.0, line::THIN, t.line());
-
-        // The numbers, in two columns.
-        let rows = t.rows();
-        let left = (body.right() - numbers).max(room.x + SHEET + space::STEP);
-        for (slot, (control, title)) in Control::ALL.into_iter().enumerate() {
-            let [column, row] = [slot / IN_A_COLUMN, slot % IN_A_COLUMN].map(|at| at as f32);
-            let place = Rect::new(left + column * (NUMBER + space::STEP), body.y + row * rows.line, NUMBER, rows.line);
-            paint_number(ctx, place, (control, title, &state.values[slot]), pointer, hits);
-        }
-        let below = Rect::new(left, body.y + IN_A_COLUMN as f32 * rows.line, numbers, rows.line);
-        parts::word(ctx.canvas, ctx.font, below, &state.size, text::SIDE, t.quiet());
-        if !state.paused && state.count > 1 {
-            let elapsed =
-                state.started.map_or(0.0, |at| at.elapsed().as_secs_f32()) * state.fps as f32;
-            // A clip that plays once stops asking at its last frame.
-            if state.looped || (elapsed as u32) < state.count {
-                ctx.redraw_after((1.0 - elapsed.fract()) / state.fps as f32);
-            }
+        if has_image {
+            let [width, height] = self.size();
+            let mut page = self.page(RUN, &Control::ALL[Control::OF_GRID..]);
+            page.blocks.push(Block::quiet(format!("{width} \u{d7} {height} px, {}", counted(self.cells() as usize, "cell"))));
+            parts.aside(NUMBERS);
+            parts.details(RUN, page);
         }
     }
 }
 
-/// Play and Loop for the preview, and what is done with the clip.
-fn paint_tools(ctx: &mut Paint<'_>, mut line: Rect, state: &State, pointer: Option<Vec2>, hits: &mut Vec<Region>) {
-    let play = if state.paused { ("Play", Icon::PLAY) } else { ("Pause", Icon::PAUSE) };
-    let looped = if state.looped { Variant::Chosen } else { Variant::Ghost };
-    for (hit, face, weight, hint) in [
-        (Hit::ClipApply, Face::text("Apply to Entity"), Variant::Secondary, "Save the sheet and give it to the selected entity's Sprite2D"),
-        (Hit::ClipSave, Face::text("Save Sheet"), Variant::Secondary, "Write <image>.sheet.hor beside the image"),
-        (Hit::ClipCopy, Face::text("Copy"), Variant::Ghost, "Copy the sprite sheet with this clip"),
-        (Hit::ClipLoop, Face::text("Loop"), looped, "Repeat the clip"),
-        (Hit::ClipPlay, Face::text(play.0).with_icon(play.1), Variant::Ghost, "Play or pause the preview"),
-    ] {
-        let wide = parts::button_width(ctx.font, face, weight);
-        if wide > line.width {
-            return;
-        }
-        let place = parts::at_end(&mut line, wide);
-        let state = Touch::over(pointer.is_some_and(|point| place.contains(point)));
-        parts::button(ctx.canvas, ctx.font, ctx.theme, place, face, weight, state);
-        hits.push(Region::new(place, hit, hint));
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// A number with its name before it, and a button at each end of its field.
-fn paint_number(
-    ctx: &mut Paint<'_>,
-    row: Rect,
-    (control, title, value): (Control, &str, &str),
-    pointer: Option<Vec2>,
-    hits: &mut Vec<Region>,
-) {
-    let (t, font) = (ctx.theme, ctx.font);
-    let high = t.rows().field;
-    let names = Rect::new(row.x, row.y, row.width * NAME_SHARE, row.height);
-    parts::word(ctx.canvas, font, names, title, text::NAME, t.quiet());
-    let field = Rect::new(names.right(), row.center().y - high * 0.5, row.width - names.width, high);
-    parts::field(ctx.canvas, t, field, true, Touch::Rest);
-    parts::word_in_middle(ctx.canvas, font, field, value, text::NAME, t.ink());
-    for (x, sign, by, hint) in [
-        (field.x, "\u{2212}", -1, "Less (Shift: by 8)"),
-        (field.right() - high, "+", 1, "More (Shift: by 8)"),
-    ] {
-        let place = Rect::new(x, field.y, high, high);
-        let is_over = pointer.is_some_and(|point| place.contains(point));
-        if is_over {
-            ctx.canvas.rounded_rect(place, corner::FIELD, t.filled());
-        }
-        parts::word_in_middle(ctx.canvas, font, place, sign, text::NAME, if is_over { t.ink() } else { t.quiet() });
-        hits.push(Region::new(place, Hit::ClipStep(control, by), hint));
+    fn editor(width: u32, height: u32) -> AnimEditor {
+        let mut editor = AnimEditor { path: Some("art/walk cycle.png".into()), ..AnimEditor::default() };
+        editor.show(Image::from_rgba(width, height, vec![255; (width * height * 4) as usize], Filter::Nearest).ok());
+        editor
+    }
+
+    #[test]
+    fn a_strip_is_sliced_into_squares_and_numbers_stay_inside_the_image() {
+        let mut editor = editor(64, 16);
+        assert_eq!((editor.clip.cell, editor.clip.count), ([16, 16], 4));
+        editor.set("Columns", 8.0);
+        assert_eq!((editor.clip.cell, editor.clip.count), ([8, 16], 4));
+        editor.set("First frame", 6.0);
+        assert_eq!((editor.clip.first, editor.clip.count), (6, 2), "there are only two after it");
+        editor.set("Frames", 90.0);
+        editor.set("FPS", 0.0);
+        assert_eq!((editor.clip.count, editor.clip.speed), (2, 1.0));
+        editor.begin_at(1);
+        editor.end_at(3);
+        assert_eq!((editor.clip.first, editor.clip.count), (1, 3));
+    }
+
+    #[test]
+    fn the_sheet_says_where_each_frame_is() {
+        let mut editor = editor(64, 32);
+        editor.set("Cell width", 16.0);
+        editor.set("Cell height", 16.0);
+        editor.begin_at(1);
+        editor.end_at(2);
+        let source = editor.snippet().unwrap();
+        assert!(source.contains("walk_cycle_clip: { cell: (1, 0), step: (16, 0), frames: 2, time: 0.125, repeat: 0 }"), "{source}");
+        editor.end_at(4);
+        assert!(editor.snippet().unwrap().contains("frames: [(32, 0), (48, 0), (0, 16)]"));
     }
 }

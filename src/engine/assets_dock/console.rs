@@ -1,95 +1,83 @@
-//! The tab Console: what the game and the editor say, the newest at the bottom, with a choice of how serious it is.
+//! The tab Console: what the game and the editor say, with how serious each line is.
 
-use horizon_core::Rect;
-use horizon_ui::Paint;
+use horizon_ui::controls::Tool;
+use horizon_ui::log_view::LogView;
+use horizon_ui::look::Icon;
+use horizon_ui::theme::Tone;
+use horizon_ui::view::Parts;
 
-use super::super::{Hit, Region};
-use super::{Around, AssetsDock, Severity, location};
-use horizon_ui::look::parts::{self, Face, Variant};
-use horizon_ui::look::{Icon, Rows, State, height, icon, space, text};
+use super::AssetsDock;
 
-/// What the choice of a kind of line says, and how wide each of them is.
-const KINDS: [(Option<Severity>, &str); 4] =
-    [(None, "All"), (Some(Severity::Info), "Info"), (Some(Severity::Warn), "Warnings"), (Some(Severity::Error), "Errors")];
-const KIND: f32 = 96.0;
+pub(super) const TOOLS: &str = "console tools";
+pub(super) const LOG: &str = "console";
+pub(super) const CLEAR: &str = "clear";
 
-/// A line of the console is as high as a field, closer together than what is pressed.
-const fn line_height(rows: Rows) -> f32 {
-    rows.field
+/// Which lines are shown, and what the choice is called.
+pub(super) const KINDS: [(Option<Tone>, &str); 4] =
+    [(None, "All"), (Some(Tone::Neutral), "Info"), (Some(Tone::Warning), "Warnings"), (Some(Tone::Danger), "Errors")];
+
+/// What a line means by its words, and by where it was written to.
+fn tone_of(line: &str, is_error: bool) -> Tone {
+    let lower = line.to_ascii_lowercase();
+    if lower.contains("error") || lower.starts_with("panic") || is_error && lower.contains("failed") {
+        Tone::Danger
+    } else if is_error || lower.contains("warn") {
+        Tone::Warning
+    } else {
+        Tone::Neutral
+    }
+}
+
+/// A line as the console shows it.
+fn clean(line: &str) -> String {
+    line.replace('\t', "    ").chars().filter(|letter| !letter.is_control()).collect()
 }
 
 impl AssetsDock {
-    pub(super) fn console_overflow(&self, rows: Rows, body: f32) -> f32 {
-        let count = self.console.iter().filter(|line| self.severity.is_none_or(|kind| kind == line.severity)).count();
-        (count as f32 * line_height(rows) - body).max(0.0)
-    }
-
-    pub(in crate::engine) fn clear_console(&mut self) {
-        // The game may be in the middle of a line, and goes on with a new one.
-        self.gone += self.console.len();
-        self.console.clear();
-        self.offset = 0.0;
-    }
-
-    pub(super) fn paint_console_tools(&self, ctx: &mut Paint<'_>, area: Rect, around: &Around<'_>, hits: &mut Vec<Region>) {
-        let (t, font) = (ctx.theme, ctx.font);
-        let clear = Face::text("Clear").with_icon(Icon::TRASH);
-        let wide = parts::button_width(font, clear, Variant::Ghost);
-        let button = Rect::new(area.right() - wide, area.center().y - height::BUTTON * 0.5, wide, height::BUTTON);
-        let state = State::over(around.is_over(button)).unless_off(self.console.is_empty());
-        parts::button(ctx.canvas, font, t, button, clear, Variant::Ghost, state);
-        hits.push(Region::new(button, Hit::ClearConsole, "Take away every line"));
-
-        let one = KIND.min((button.x - space::GAP - area.x).max(0.0) / KINDS.len() as f32);
-        let all = Rect::new(button.x - space::GAP - one * KINDS.len() as f32, button.y, one * KINDS.len() as f32, height::BUTTON);
-        let count = |kind: Severity| self.console.iter().filter(|line| line.severity == kind).count();
-        let names = KINDS.map(|(kind, name)| match kind.filter(|kind| *kind != Severity::Info).map(count) {
-            None | Some(0) => name.to_owned(),
-            Some(count) => format!("{name} {count}"),
-        });
-        let names = names.each_ref().map(String::as_str);
-        let at = KINDS.iter().position(|(kind, _)| *kind == self.severity);
-        parts::segments(ctx.canvas, font, t, all, &names, at, around.pointer);
-        for (at, (kind, name)) in KINDS.into_iter().enumerate() {
-            hits.push(Region::new(Rect::new(all.x + at as f32 * one, all.y, one, all.height), Hit::Severity(kind), name));
+    pub fn push(&self, text: &str, is_error: bool) {
+        let tone = tone_of(text, is_error);
+        let mut log = self.log.borrow_mut();
+        for line in text.split(['\n', '\r']).filter(|line| !line.is_empty()) {
+            log.push(clean(line), tone);
         }
+        self.is_told.set(true);
     }
 
-    pub(super) fn paint_console(&self, ctx: &mut Paint<'_>, body: Rect, around: &Around<'_>, hits: &mut Vec<Region>) {
-        let (t, font) = (ctx.theme, ctx.font);
-        let high = line_height(t.rows());
-        let lines: Vec<_> =
-            self.console.iter().enumerate().filter(|(_, line)| self.severity.is_none_or(|kind| line.severity == kind)).collect();
-        if lines.is_empty() {
-            let said = if self.console.is_empty() { "What the game prints is shown here, and what goes wrong" } else { "There is no line of that kind" };
-            parts::word(ctx.canvas, font, Rect::new(body.x, body.y, body.width, height::BUTTON), said, text::NAME, t.quiet());
-            return;
-        }
-        // It counts from the newest line up, so that a new one doesn't move what somebody reads.
-        let over = (lines.len() as f32 * high - body.height).max(0.0);
-        let top = body.y - over + self.offset.min(over);
-        ctx.canvas.clipped(body, |canvas| {
-            for (at, (index, line)) in lines.into_iter().enumerate() {
-                let row = Rect::new(body.x, top + at as f32 * high, body.width, high);
-                let Some(visible) = row.intersection(body) else { continue };
-                let place = location(&line.text);
-                parts::row(canvas, t, row, false, if place.is_some() && around.is_over(visible) { 1.0 } else { 0.0 });
-                let (sign, ink) = match line.severity {
-                    Severity::Info => (None, t.ink()),
-                    Severity::Warn => (Some(Icon::WARNING), t.held()),
-                    Severity::Error => (Some(Icon::ERROR), t.wrong()),
-                };
-                if let Some(sign) = sign {
-                    parts::sign(canvas, Rect::new(row.x + space::TIGHT, row.y, icon::USUAL, row.height), sign, icon::USUAL, ink);
-                }
-                let from = row.x + space::TIGHT + icon::USUAL + space::INNER;
-                let words = Rect::new(from, row.y, (row.right() - space::TIGHT - from).max(0.0), row.height);
-                parts::word(canvas, font, words, &line.text, text::SIDE, ink);
-                if let Some((file, line, _)) = place {
-                    let name = file.file_name().unwrap_or_default().to_string_lossy();
-                    hits.push(Region::new(visible, Hit::ConsoleLocation(index), format!("Open {name} at line {line}")));
-                }
+    /// Adds to the line that the game writes just now, which begins with its first letter and ends with `ends`.
+    pub fn grow(&self, text: &str, is_error: bool, ends: bool) {
+        let mut log = self.log.borrow_mut();
+        let stream = usize::from(is_error);
+        for (at, part) in text.split(['\n', '\r']).enumerate() {
+            if at > 0 {
+                log.end(stream);
             }
+            if !part.is_empty() {
+                log.grow(stream, &clean(part), false, |line| tone_of(line, is_error));
+            }
+        }
+        if ends {
+            log.end(stream);
+        }
+        self.is_told.set(true);
+    }
+
+    pub(super) fn console(&self, parts: &mut Parts<'_>) {
+        let log = self.log.borrow();
+        let kind = |(tone, name): (Option<Tone>, &str)| {
+            let count = tone.filter(|tone| *tone != Tone::Neutral).map_or(0, |tone| log.count_of(tone));
+            let says = if count > 0 { format!("{name} {count}") } else { name.to_owned() };
+            Tool::choice(name, says, log.only() == tone)
+        };
+        let mut tools = KINDS.map(kind).to_vec();
+        let clear = Tool::new(CLEAR, "Clear").with_icon(Some(Icon::TRASH)).with_tip("Clear the console");
+        tools.push(clear.off(log.is_empty()).apart());
+        parts.along();
+        parts.tools(TOOLS, tools);
+        parts.below();
+        let folder = self.root.as_ref().map(|root| root.to_string_lossy().into_owned());
+        parts.own(LOG, None, || LogView::new("No output").with_signs().that_clears(), |view| {
+            view.set_folders(folder.into_iter().collect());
+            view.show(&log);
         });
     }
 }
@@ -98,15 +86,39 @@ impl AssetsDock {
 mod tests {
     use super::*;
 
+    fn lines(dock: &AssetsDock) -> Vec<String> {
+        dock.log().lines().map(|line| line.says.clone()).collect()
+    }
+
+    #[test]
+    fn what_a_game_prints_without_an_end_grows_in_one_line() {
+        let dock = AssetsDock::default();
+        dock.grow("hp ", false, false);
+        dock.grow("a warning", true, true);
+        dock.grow("7", false, false);
+        dock.push("Saved", false);
+        dock.grow("", false, true);
+        dock.grow("next", false, true);
+        assert_eq!(lines(&dock), ["hp 7", "a warning", "Saved", "next"]);
+        assert_eq!(dock.log().lines().nth(1).unwrap().tone, Tone::Warning);
+
+        // A line that has left the console begins again.
+        dock.grow("old", false, false);
+        for number in 0..500 {
+            dock.push(&number.to_string(), false);
+        }
+        dock.grow("er", false, true);
+        assert_eq!((dock.log().len(), lines(&dock).last().unwrap().as_str()), (500, "er"));
+    }
+
     #[test]
     fn a_console_that_was_cleared_goes_on_with_a_new_line() {
-        let mut dock = AssetsDock::default();
-        dock.push("one".into(), false);
+        let dock = AssetsDock::default();
+        dock.push("one", false);
         dock.grow("half of ", false, false);
-        dock.clear_console();
+        dock.log.borrow_mut().clear();
         dock.grow("a line", false, false);
         dock.grow(" and its end", false, true);
-        let lines: Vec<_> = dock.console.iter().map(|line| &*line.text).collect();
-        assert_eq!(lines, ["a line and its end"]);
+        assert_eq!(lines(&dock), ["a line and its end"]);
     }
 }

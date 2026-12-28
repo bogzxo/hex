@@ -116,8 +116,8 @@ impl EngineWorkspaceView {
 
     /// The asset that is dragged and could land in the tree.
     pub(super) fn asset_over(&self) -> Option<Vec2> {
-        let Some(Drag::Asset { start, .. }) = self.drag else { return None };
-        self.hover.filter(|at| start.distance(*at) > 6.0 && self.children.tree.covers(*at))
+        let Some(Drag::Asset(_)) = self.drag else { return None };
+        self.hover.filter(|at| self.children.tree.covers(*at))
     }
 
     /// Marks the line that an asset at this point would become a child of. `None` when none is held any more.

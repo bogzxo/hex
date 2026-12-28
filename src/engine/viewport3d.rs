@@ -1598,18 +1598,6 @@ impl EngineWorkspaceView {
         self.library3d.library(root)
     }
 
-    /// Goes on with what the cards among the assets say and show: which models hold only animations, and how the others look.
-    pub(super) fn tick_cards(&mut self, ctx: &mut EventCtx) {
-        let (is_sorted, more_clips) = self.dock.poll_clips();
-        let (is_drawn, more_models) = self.dock.poll_models(&self.thumbs);
-        if is_sorted || is_drawn {
-            ctx.redraw();
-        }
-        if more_clips || more_models {
-            ctx.redraw_after(LOADING);
-        }
-    }
-
     /// Goes on with the models of the scene, tells their cards what is new about them, and returns why some can't be shown.
     /// Whichever editor is in front calls it in its tick.
     pub(super) fn tick_models(&mut self, ctx: &mut EventCtx) -> Vec<String> {
@@ -1622,8 +1610,8 @@ impl EngineWorkspaceView {
         }
         for news in news {
             match news {
-                News::Says(file, text) => self.dock.say(file, &text),
-                News::CannotShow(file, why) => self.dock.cannot_show(file, &why),
+                News::Says(file, text) => self.children.dock.get_mut().say(file, &text),
+                News::CannotShow(file, why) => self.children.dock.get_mut().cannot_show(file, &why),
                 News::Picture(file, picture) => self.thumbs.give(file, picture),
                 News::Problem(problem) => problems.push(problem),
             }
@@ -1838,9 +1826,9 @@ impl EngineWorkspaceView {
     pub(super) fn models_changed(&mut self, files: &[PathBuf]) {
         // A new list of files has looked at all of them already.
         if !files.is_empty() {
-            self.dock.look_for_clips();
+            self.dock_mut().look_for_clips();
         }
-        self.dock.models_changed(files);
+        self.dock_mut().models_changed(files);
         if let Some(library) = self.library3d.there() {
             library.models.borrow_mut().changed(files);
         }
@@ -2104,7 +2092,7 @@ impl EngineWorkspaceView {
     /// Something from the assets was let go over the picture. It lands on the surface there, on the grid. Shift
     /// aligns it to the surface, Ctrl leaves the grid.
     pub(super) fn drop_3d(&mut self, path: PathBuf, at: Vec2, area: Rect, held: Modifiers) {
-        if self.dock.is_animation(&path) {
+        if self.dock().is_animation(&path) {
             return self.try_clips(path);
         }
         if let Some(view) = self.view3d.get_mut() {
@@ -2116,7 +2104,7 @@ impl EngineWorkspaceView {
     /// over the picture, or is nothing a scene can show.
     pub(super) fn carry_3d(&mut self, path: Option<&Path>, at: Vec2, area: Rect, held: Modifiers) {
         let shows = path.is_some_and(|path| {
-            matches!(Category::path(path), Some(Category::Models | Category::Prefabs)) && !self.dock.is_animation(path)
+            matches!(Category::path(path), Some(Category::Models | Category::Prefabs)) && !self.dock().is_animation(path)
         });
         let Some(view) = self.view3d.get_mut() else { return };
         if shows && area.contains(at) {
@@ -2128,7 +2116,7 @@ impl EngineWorkspaceView {
 
     /// Adds what a file holds, as far as it is something for a 3D scene.
     pub(super) fn spawn_3d(&mut self, path: &Path, parent: Option<usize>, at: Option<Vec3>) {
-        if self.dock.is_animation(path) {
+        if self.dock().is_animation(path) {
             return self.try_clips(path.to_owned());
         }
         let relative = self.reference(path);
@@ -3241,9 +3229,9 @@ mod tests {
         std::fs::write(&file, r#"{"asset":{"version":"2.0"},"animations":[{}]}"#).unwrap();
         let mut view = view();
         view.project = Some(root.clone());
-        view.dock.set_files(Some(&root), vec![file.clone()]);
+        view.dock_mut().set_files(Some(&root), vec![file.clone()]);
         let started = Instant::now();
-        while view.dock.poll_clips().1 {
+        while view.dock_mut().poll_clips().1 {
             assert!(started.elapsed().as_secs() < 20, "the file is never read");
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -3251,7 +3239,7 @@ mod tests {
         view.spawn_3d(&file, None, Some(Vec3::ZERO));
         view.drop_3d(file, Vec2::ZERO, Rect::new(0.0, 0.0, 100.0, 100.0), Modifiers::default());
         assert_eq!(view.document.as_ref().unwrap().source, before);
-        let said = view.dock.console.iter().filter(|line| line.text.contains("wave.gltf contains animation clips")).count();
+        let said = view.said().iter().filter(|line| line.contains("wave.gltf contains animation clips")).count();
         assert_eq!(said, 2);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -3468,7 +3456,7 @@ mod tests {
         view.document = Some(Document::parse(root.join("Test.scene.hor"), "scene 3d\n".into()).unwrap());
         view.add_character();
         assert!(view.files_to_open.is_empty(), "Ctrl+S would mean the script and the scene would stay unsaved");
-        let said = view.dock.console.iter().any(|line| line.text.contains("script is scripts/PlayerController.hor."));
+        let said = view.said().iter().any(|line| line.contains("script is scripts/PlayerController.hor."));
         assert!(said && root.join("scripts/PlayerController.hor").is_file());
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -3554,7 +3542,7 @@ mod tests {
         view.selected = None;
         assert!(view.create_blocks("Block: Cut"));
         assert_eq!(view.document.as_ref().unwrap().entities[0].parent, None);
-        assert!(view.dock.console.back().is_some_and(|line| line.text.contains("Drag it onto a block")));
+        assert!(view.said().last().is_some_and(|line| line.contains("Drag it onto a block")));
     }
 
     #[test]

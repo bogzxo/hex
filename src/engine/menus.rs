@@ -89,7 +89,6 @@ impl EngineWorkspaceView {
                     row.with_end(AXES[*axis])
                 }
                 Hit::View3D(chip) => row.with_end(self.end_3d(*chip)),
-                Hit::AssetCategory(category) => row.with_end(self.dock.count_of(*category).to_string()),
                 Hit::State(at, _) => {
                     let why = self.play.states.get(*at).and_then(|state| state.why.as_ref());
                     let buttons = STATE_BUTTONS.iter().map(|(_, icon, what)| (*icon, *what)).collect();

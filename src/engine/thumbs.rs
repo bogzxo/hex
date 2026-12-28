@@ -677,10 +677,14 @@ impl Performer {
         })
     }
 
-    pub fn paint(&self, canvas: &mut Canvas, area: Rect) {
-        let at = (self.started.elapsed().as_secs_f32() * PERFORM_FPS) as usize % self.frames.len();
-        let (image, source) = &self.frames[at];
-        canvas.sprite(image, *source, fit(area, source.size()), Color::WHITE);
+    /// Which of its frames is on show.
+    pub fn at(&self) -> usize {
+        (self.started.elapsed().as_secs_f32() * PERFORM_FPS) as usize % self.frames.len()
+    }
+
+    /// The image with the frame that is on show, and the texels of it.
+    pub fn now(&self) -> &(Image, Rect) {
+        &self.frames[self.at()]
     }
 
     /// Seconds until the next frame.

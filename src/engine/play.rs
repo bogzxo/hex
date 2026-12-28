@@ -712,6 +712,15 @@ impl EngineWorkspaceView {
         ));
     }
 
+    /// A press on the timeline goes there, and on with the pointer.
+    pub(super) fn press_timeline(&mut self, point: Vec2, ctx: &mut EventCtx) {
+        let area = self.hits.borrow().iter().rfind(|region| region.hit == Hit::Timeline).map(|region| region.area);
+        let Some(area) = area else { return };
+        self.drag = Some(Drag::Timeline { area });
+        self.scrub_timeline(point.x, area);
+        self.ask_rewind(ctx);
+    }
+
     /// Goes to the tick under `x` on the timeline whose hit area is `area`.
     pub(super) fn scrub_timeline(&mut self, x: f32, area: Rect) {
         let Some(mut history) = self.play.history else {
