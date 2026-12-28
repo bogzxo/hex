@@ -551,17 +551,14 @@ fn a_change_of_the_project_is_told_and_what_makes_no_sense_is_not() {
     assert_eq!(shown.value("run.history"), Value::Number(120.0));
     shown.enter("project.authors", word("Ada \"the\" first"));
     assert_eq!(changes(&mut shown), [r#"Project authors "Ada \"the\" first""#]);
-    for (key, typed, stays, why) in
-        [("project.version", "one", "0.1.0", "three numbers"), ("project.name", "Ada's Yard", "Yard", "letters from a to z")]
-    {
-        shown.enter(key, word(typed));
-        assert_eq!(changes(&mut shown), Vec::<String>::new());
-        assert_eq!(shown.value(key), word(stays));
-        shown.frame();
-        assert!(shown.foot().contains(why), "{}", shown.foot());
-    }
-    shown.enter("project.name", word("Back Yard"));
-    assert_eq!(changes(&mut shown), [r#"Project name "Back Yard""#]);
+    shown.enter("project.version", word("one"));
+    assert_eq!(changes(&mut shown), Vec::<String>::new());
+    assert_eq!(shown.value("project.version"), word("0.1.0"));
+    shown.frame();
+    assert!(shown.foot().contains("three numbers"), "{}", shown.foot());
+    // A project may have any name.
+    shown.enter("project.name", word("Ada's Yard"));
+    assert_eq!(changes(&mut shown), [r#"Project name "Ada's Yard""#]);
     assert!(shown.foot().contains("saved"), "{}", shown.foot());
     // Going back to what is usual takes it out of the file.
     assert!(shown.panel().page_mut().reset("run.history"));
