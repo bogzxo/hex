@@ -76,6 +76,16 @@ mod tests {
         }
     }
 
+    /// It changes the environment, which nobody may read meanwhile. So it comes before anything that could start a thread.
+    #[test]
+    fn the_vector_width_for_linux_is_set_first() {
+        let main = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs")).expect("the source").replace('\r', "");
+        let (_, main) = main.split_once("\nfn main() -> Result<(), horizon::RunError> {").expect("the program");
+        let mut lines = main.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with("//"));
+        assert_eq!(lines.next(), Some("#[cfg(target_os = \"linux\")]"));
+        assert_eq!(lines.next(), Some("horizon::graphics::cpu_vulkan::limit_vector_width();"));
+    }
+
     /// On Windows a program for the console flashes up a window unless it is started with
     /// `horizon_tooling::process::hidden`. These are the starts that go around it.
     #[test]
