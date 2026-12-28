@@ -4,6 +4,8 @@
 //!
 //! The shell is asked for its `PATH`, and the program goes on with that in the home folder. An interactive shell can
 //! take a second to say it, so the answer is kept for the next start and asked for again in the background.
+//!
+//! A start from the menu of a Linux desktop is much the same. What stands in `.bashrc`, such as nvm, isn't known there.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -21,6 +23,7 @@ const PATIENCE: Duration = Duration::from_secs(2);
 const MARK: &str = "--hex-path--";
 
 /// Whether these are the system's folders and no others.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 fn is_bare(path: &OsStr) -> bool {
     std::env::split_paths(path).all(|folder| BARE.iter().any(|bare| folder == Path::new(bare)))
 }
@@ -50,10 +53,12 @@ fn completed(path: Option<String>, home: Option<&Path>) -> OsString {
 
 /// Asks an interactive login shell, as a terminal window would start one.
 fn ask(shell: &OsStr, patience: Duration) -> Option<String> {
+    // On Linux some distributions only add to what the desktop has given.
+    let begins_with = std::env::var_os("PATH").filter(|_| cfg!(target_os = "linux")).unwrap_or_else(|| BARE.join(":").into());
     let mut child = Command::new(shell)
         .args(["-l", "-i", "-c"])
         .arg(format!("echo {MARK}; /usr/bin/printenv PATH; echo {MARK}"))
-        .env("PATH", BARE.join(":"))
+        .env("PATH", begins_with)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -87,7 +92,8 @@ fn ask(shell: &OsStr, patience: Duration) -> Option<String> {
 }
 
 fn shell() -> OsString {
-    std::env::var_os("SHELL").filter(|shell| !shell.is_empty()).unwrap_or_else(|| "/bin/zsh".into())
+    let usual = if cfg!(target_os = "linux") { "/bin/sh" } else { "/bin/zsh" };
+    std::env::var_os("SHELL").filter(|shell| !shell.is_empty()).unwrap_or_else(|| usual.into())
 }
 
 fn keep(file: &Path, path: &str) {
@@ -100,13 +106,78 @@ fn keep(file: &Path, path: &str) {
     let _ = std::fs::write(file, path);
 }
 
+fn kept_in(file: Option<&Path>) -> Option<String> {
+    std::fs::read_to_string(file?).ok().filter(|path| path.starts_with('/'))
+}
+
+/// Asks once more in the background, for the next start.
+fn ask_again(file: PathBuf) {
+    std::thread::spawn(move || {
+        if let Some(path) = ask(&shell(), Duration::from_secs(20)) {
+            keep(&file, &path);
+        }
+    });
+}
+
+/// Whether a Linux desktop has given these, with nothing in them that somebody has set up.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn is_of_a_desktop(path: &OsStr, home: Option<&Path>) -> bool {
+    const OF_THE_SYSTEM: [&str; 5] = ["/usr/local/bin", "/usr/local/sbin", "/usr/games", "/usr/local/games", "/snap/bin"];
+    std::env::split_paths(path).all(|folder| {
+        BARE.iter().chain(&OF_THE_SYSTEM).any(|own| folder == Path::new(own))
+            || home.is_some_and(|home| folder.strip_prefix(home).is_ok_and(|rest| ["bin", ".local/bin"].iter().any(|own| rest == Path::new(own))))
+    })
+}
+
+/// To be called first of all, before anything else runs beside it. Nothing may change the `PATH` of a program that runs, so it
+/// is started again in its own place with the right one.
+#[cfg(target_os = "linux")]
+pub fn put_right() {
+    use std::io::IsTerminal;
+    use std::os::unix::process::CommandExt;
+
+    let now = std::env::var_os("PATH").unwrap_or_default();
+    let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_dir());
+    let file = crate::app::data_root_dir().map(|root| root.join(KEPT));
+    let kept = kept_in(file.as_deref());
+    // This is the second time, or a window that another Hex has opened.
+    if let (Some(file), Some(kept)) = (&file, &kept)
+        && completed(Some(kept.clone()), home.as_deref()) == now
+    {
+        return ask_again(file.clone());
+    }
+    // An interactive shell would take the terminal away from the one that Hex was started in, which has the right PATH anyway.
+    let in_terminal = std::io::stdin().is_terminal() || std::io::stdout().is_terminal() || std::io::stderr().is_terminal();
+    if in_terminal || !is_of_a_desktop(&now, home.as_deref()) {
+        return;
+    }
+    let path = kept.or_else(|| {
+        let path = ask(&shell(), PATIENCE)?;
+        if let Some(file) = &file {
+            keep(file, &path);
+        }
+        Some(path)
+    });
+    let path = completed(path.or_else(|| now.to_str().map(str::to_owned)), home.as_deref());
+    if path == now {
+        return;
+    }
+    if let Ok(program) = std::env::current_exe() {
+        let mut args = std::env::args_os();
+        let name = args.next().unwrap_or_else(|| program.clone().into());
+        // It only comes back if that went wrong, and then Hex goes on with what it has.
+        let _ = Command::new(program).arg0(name).args(args).env("PATH", path).exec();
+    }
+}
+
 /// To be called first of all, before anything else runs beside it.
+#[cfg(not(target_os = "linux"))]
 pub fn put_right() {
     if !cfg!(target_os = "macos") || !std::env::var_os("PATH").is_none_or(|path| is_bare(&path)) {
         return;
     }
     let file = crate::app::data_root_dir().map(|root| root.join(KEPT));
-    let kept = file.as_ref().and_then(|file| std::fs::read_to_string(file).ok()).filter(|path| path.starts_with('/'));
+    let kept = kept_in(file.as_deref());
     let known = kept.is_some();
     let path = kept.or_else(|| {
         let path = ask(&shell(), PATIENCE)?;
@@ -125,11 +196,7 @@ pub fn put_right() {
         let _ = std::env::set_current_dir(home);
     }
     if let Some(file) = file.filter(|_| known) {
-        std::thread::spawn(move || {
-            if let Some(path) = ask(&shell(), Duration::from_secs(20)) {
-                keep(&file, &path);
-            }
-        });
+        ask_again(file);
     }
 }
 
@@ -151,6 +218,21 @@ mod tests {
             assert_eq!(folders.iter().filter(|folder| *folder == Path::new(bare)).count(), 1);
         }
         assert!(!is_bare(&path));
+    }
+
+    #[test]
+    fn what_a_linux_desktop_gives_is_known_from_what_somebody_has_set_up() {
+        if cfg!(windows) {
+            return;
+        }
+        let home = Some(Path::new("/home/ada"));
+        let given = "/home/ada/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/snap/bin";
+        assert!(is_of_a_desktop(OsStr::new(given), home));
+        assert!(!is_of_a_desktop(OsStr::new(given), Some(Path::new("/home/bob"))));
+        assert!(!is_of_a_desktop(OsStr::new("/home/ada/.nvm/versions/node/v22/bin:/usr/bin"), home));
+        // The second start finds what the first one has made of it.
+        let path = completed(Some("/one:/usr/bin".into()), None);
+        assert_eq!(completed(Some("/one:/usr/bin".into()), None), path);
     }
 
     #[test]
