@@ -117,6 +117,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - The activity bar says at Git how many files are changed.
 - **Tooltips have a name, its keys and a line only where the name doesn't say it.** A button that can't be used now says why, in amber. The next tooltip comes at once as you go along a row of icons, and **View: Show Tooltip** (Ctrl+K Ctrl+I) shows the one of what has the keyboard.
 - **A color is picked beside its value,** in the Inspector and in code, and what you look at stays in view. The card has the colors that the scene or the file already uses, and you can type the code, the opacity and how much brighter than white it is. Every change is seen at once and all of it is one step of undo. Esc brings the old color back, Enter or a press beside the card keeps the new one.
+- **A kind of marker is made in a card beside the scene.** You can look around in the scene while it is open, and it stays when you go to the code and back. It says what is wrong with a name or a value while you type, and **Show the Script** has the component that is written. A value that markers in your scenes still give can't be taken out, and it says how many do.
 - **Configure Tasks** writes the tasks for the project that is in the folder at once. It asks only in a folder that has none or several, in the palette.
 - A click on a change in Git always opens its diff. When Git was asked for something else at the same moment, nothing came and nothing was said.
 - The Engine workspace reaches the edges of the window.
@@ -242,7 +243,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 
 ### New
 
-- **Markers:** M in the 3D viewport puts down a place that a game needs and nobody sees, such as a start, a checkpoint, a kill zone or a place for a sound. These four work without a script. A dialog makes further kinds, with an icon, a colour, a shape and values. The panel Markers at the bottom lists all of them, for the open scene or the whole project, and says which ones stand in a wall, below the ground or in the air, and puts them right.
+- **Markers:** M in the 3D viewport puts down a place that a game needs and nobody sees, such as a start, a checkpoint, a kill zone or a place for a sound. These four work without a script. Further kinds have an icon, a color, a shape and values of their own. The panel Markers at the bottom lists all of them, for the open scene or the whole project, and says which ones stand in a wall, below the ground or in the air, and puts them right.
 - **Play From Here** in the menu of an entity, or Ctrl+F5, begins the game with the player at that place. Nothing is written into the scene.
 - **Tags** are shown as chips in the Inspector. A new name for a tag goes through all scenes, prefabs and scripts, and one Undo takes it back.
 - **What scripts and scenes of release 15 have** is in the Add menu, the Inspector and the suggestions: things that break, figures that walk and find their path by themselves, cutscenes, the lens of a camera and the colours of a scene.

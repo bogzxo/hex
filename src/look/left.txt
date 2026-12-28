@@ -52,7 +52,6 @@
 0 0 5 engine/inspector.rs
 0 0 35 engine/inspector/rows.rs
 0 0 5 engine/loading3d.rs
-0 0 31 engine/marker_kinds.rs
 0 0 37 engine/marker_list.rs
 6 0 29 engine/markers3d.rs
 0 0 2 engine/menus.rs

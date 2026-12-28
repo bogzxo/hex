@@ -671,6 +671,7 @@ impl HexApp {
             return;
         }
         self.engine_color_close();
+        self.engine_kind_put_back();
         let id = self.engine_mount();
         let had_shown = self.engine_state.active;
         if !had_shown {
@@ -707,6 +708,7 @@ impl HexApp {
     /// The window is gone, and the view of the workspace with all it has goes back into the first one.
     fn engine_comes_back(&mut self) {
         self.engine_color_close();
+        self.engine_kind_put_back();
         let Some(mut out) = self.engine_state.out.take() else { return };
         let id = self.engine_mount();
         move_view(&mut out.ui, out.view, &mut self.ui, id);
@@ -887,6 +889,7 @@ impl HexApp {
             self.engine_window_action(c, widget, &action);
         }
         self.engine_color_tick();
+        self.engine_kind_tick();
         if let Some(out) = &mut self.engine_state.out
             && !out.dialogs.is_empty()
         {
@@ -953,6 +956,7 @@ impl HexApp {
         } else {
             let _ = self.engine_publish_action(widget, action)
                 || self.engine_color_action(widget, action)
+                || self.engine_kind_action(widget, action)
                 || self.ask_answered(widget, action)
                 || self.nav_handle_ui_action(widget, action);
         }

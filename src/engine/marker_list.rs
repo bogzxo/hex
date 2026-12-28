@@ -970,6 +970,15 @@ mod tests {
             self.shown.frame();
         }
 
+        /// What the card does when somebody begins with a kill zone and adds it.
+        fn adds_a_kill_zone(&mut self) {
+            let view = self.view();
+            view.new_kind();
+            let (mut card, _) = view.take_kind_card().expect("a card is asked for");
+            card.begin_with(1);
+            view.write_kind(&mut card).unwrap();
+        }
+
         fn on_disk(&self) -> Vec<String> {
             FILES.iter().map(|(file, _)| std::fs::read_to_string(self.root.join(file)).unwrap()).collect()
         }
@@ -1118,16 +1127,13 @@ mod tests {
     fn a_ready_kind_comes_with_what_it_does() {
         use glam::Vec3;
 
-        use super::super::marker_kinds::Press as Kinds;
         let mut project = Project::new("ready");
         let script = project.root.join("scripts/Markers.hor");
         // The project has no tag for who plays yet, and the behaviour asks for it.
         std::fs::write(project.root.join("project.hor"), MANIFEST.replace("player, ", "")).unwrap();
         let files = project.on_disk();
-        project.view().new_kind();
-        project.view().press_kind(Kinds::Ready(1));
-        project.view().press_kind(Kinds::Write);
-        assert!(project.view().kind_dialog.is_none(), "it is written");
+        project.adds_a_kill_zone();
+        assert!(!project.view().has_kind(), "it is written");
         project.settle();
         assert!(std::fs::read_to_string(&script).unwrap().contains("behaviour KillZoneRule()"));
         assert!(project.on_disk()[0].contains("night, player]"));
@@ -1150,11 +1156,8 @@ mod tests {
 
     #[test]
     fn a_marker_right_after_its_kind_was_made_has_all_that_belongs_to_it() {
-        use super::super::marker_kinds::Press as Kinds;
         let mut project = Project::new("at-once");
-        project.view().new_kind();
-        project.view().press_kind(Kinds::Ready(1));
-        project.view().press_kind(Kinds::Write);
+        project.adds_a_kill_zone();
         project.view().put_mark("KillZone", glam::Vec3::new(4.0, 0.0, 9.0), None);
         project.settle();
         let placed = project.shown.source().split("entity ").last().unwrap().to_owned();

@@ -302,7 +302,7 @@ fn large(text: &str) -> String {
 }
 
 /// Lines of HIDL in the colors that the editor gives them.
-fn colored(lines: &[String]) -> Vec<CodeLine> {
+pub(crate) fn colored(lines: &[String]) -> Vec<CodeLine> {
     let spans = Highlighter::for_extension("hor").map(|reader| reader.highlight_lines(lines).lines).unwrap_or_default();
     let mut spans = spans.into_iter();
     lines.iter().map(|line| CodeLine::new(line.clone(), spans.next().unwrap_or_default())).collect()

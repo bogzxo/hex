@@ -148,6 +148,8 @@ pub(super) struct EngineState {
     publishing: Option<Publishing>,
     /// The card with the colors beside a field of the Inspector.
     pub(super) color: Option<super::color_card::ColorCard>,
+    /// The card with a kind of marker.
+    pub(super) kind: Option<super::kind_card::OpenKind>,
     /// When a replay with a dragged number was last asked for.
     override_asked: Option<Instant>,
     /// The scene or prefab Dawn has on show and the 0-based line its caret is on: the Engine
@@ -586,6 +588,7 @@ impl super::HexApp {
             || self.engine_state.out.is_none()
                 && (self.engine_publish_action(widget, action)
                     || self.engine_color_action(widget, action)
+                    || self.engine_kind_action(widget, action)
                     || self.engine_state.widget == Some(widget) && self.engine_workspace_action(action))
     }
 
@@ -1447,6 +1450,7 @@ impl super::HexApp {
     /// Back to the code workspace. A game that is running keeps running.
     pub(super) fn engine_leave(&mut self) {
         if self.engine_state.active {
+            self.engine_kind_put_back();
             self.engine_state.active = false;
             self.engine_carry_back();
             if let Some(id) = self.engine_state.widget {

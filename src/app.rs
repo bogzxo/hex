@@ -37,6 +37,7 @@ mod formatting;
 mod guidance;
 pub(crate) mod help;
 mod hover_card;
+mod kind_card;
 mod project_page;
 mod intelligence;
 mod lightness;
@@ -3687,6 +3688,7 @@ impl HexApp {
         self.live_edit_frame(c.input);
         if self.engine_state.out.is_none() {
             self.engine_color_tick();
+            self.engine_kind_tick();
         }
         if c.input.scroll.y != 0.0 || c.input.gestures().magnify() != 0.0 {
             self.preferences_take_wheel_zoom();

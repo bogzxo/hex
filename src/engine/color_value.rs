@@ -25,14 +25,14 @@ enum Form {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Written {
+pub(super) struct Written {
     form: Form,
     /// Whether the file gave it an opacity.
     has_alpha: bool,
 }
 
 impl Written {
-    fn of(raw: &str) -> Self {
+    pub(super) fn of(raw: &str) -> Self {
         let raw = raw.trim();
         let plain = raw.trim_matches('"');
         let form = match plain.as_bytes().first() {
@@ -45,7 +45,7 @@ impl Written {
         Self { form, has_alpha }
     }
 
-    fn write(self, color: Color) -> String {
+    pub(super) fn write(self, color: Color) -> String {
         let has_alpha = self.has_alpha || byte(color.a) != 255;
         // Two digits can't say that something is brighter than white.
         if self.form == Form::Channels || color.r.max(color.g).max(color.b) > 1.001 {
