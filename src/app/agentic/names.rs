@@ -86,7 +86,7 @@ fn together(files: Vec<QuickOpenFile>, symbols: Vec<QuickOpenSymbol>) -> Vec<Nam
         let whole = if entry.container.is_empty() { entry.name.clone() } else { format!("{}.{}", entry.container, entry.name) };
         Named {
             says: entry.detail(),
-            icon: crate::app::navigation::symbol_icon(entry.kind),
+            icon: crate::app::outline::sign_of(entry.kind).0,
             puts: mentions::place(&whole, &entry.relative, entry.line, entry.kind == SymbolKind::Entity),
             name: entry.name,
         }

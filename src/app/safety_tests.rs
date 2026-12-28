@@ -11,7 +11,7 @@ use horizon_text::TextPosition;
 use horizon_ui::commands::KeyStroke;
 
 use crate::app::commands::{CommandContext, resolve_command_action};
-use crate::app::shortcut_tests::{LEAVE_ALONE, TEXT, app, begin_again, press, with_a_file};
+use crate::app::shortcut_tests::{LEAVE_ALONE, TEXT, app, begin_again, list_answers, press, with_a_file};
 use crate::app::tools::sessions::RenameSession;
 use crate::app::typing_tests::Window;
 use crate::bridge::{AppAction, SidebarView};
@@ -382,6 +382,7 @@ pub(super) fn go_to(window: &mut Window, folder: &Path, place: &Place) {
     let typed = if place.name == "command palette" { "zqzq" } else { "two" };
     window.0.push_input(InputEvent::Text(typed.to_owned()));
     window.frame();
+    list_answers(window);
 }
 
 /// Every key in one of the places. The commands they start are only listened to, what those do to the
@@ -408,6 +409,7 @@ fn keys_in(place: &Place, part: Part) -> Vec<String> {
             app(&mut window).shell_state.heard = Some(Vec::new());
         }
         press(&mut window, stroke);
+        list_answers(&mut window);
         let now = text(&mut window);
         if now.as_deref() != Some(TEXT) {
             wrong.push(format!("{}: {stroke:?} makes it {now:?}", place.name));

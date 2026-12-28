@@ -146,6 +146,7 @@ fn a_hex_to_be_killed() {
                 window.frame();
                 app(&mut window)
                     .with_mounted_editor(|code| code.document_mut().move_to(MOVED, false));
+                println!("moved");
             }
         }
         window.frame();
@@ -243,7 +244,10 @@ impl Running {
 
     /// Waits until it has typed so many letters, which on a busy machine takes longer than any fixed time.
     fn has_typed(&mut self, count: usize) {
-        let last = format!("typed {count}");
+        self.has_said(&format!("typed {count}"));
+    }
+
+    fn has_said(&mut self, last: &str) {
         while self.said.next().expect("it lives").expect("a line") != last {}
     }
 
@@ -347,10 +351,18 @@ fn kills_before_the_next_letter(part: Part) {
     }
 }
 
+/// Twenty letters, and then the caret goes somewhere else. The time counts from there: beside two builds the letters alone
+/// can take longer than any time that is given for all of it.
+fn killed_after_the_caret_moved(folder: &Folder) {
+    let mut running = Running::start("moved", folder);
+    running.has_said("moved");
+    let _ = running.kill_after(Duration::from_secs(6));
+}
+
 #[test]
 fn a_caret_that_moved_on_after_typing_is_back_there() {
     let folder = Folder::new("moved");
-    let _ = Running::start("moved", &folder).kill_after(Duration::from_secs(9));
+    killed_after_the_caret_moved(&folder);
     let mut next = hex(&folder.0);
     assert_eq!(tabs(&mut next)[0].1.len(), TEXT.len() + 20);
     assert_eq!(caret(&mut next), MOVED);
@@ -360,7 +372,7 @@ fn a_caret_that_moved_on_after_typing_is_back_there() {
 #[test]
 fn the_caret_is_the_one_of_the_copy_when_the_session_is_of_a_later_text() {
     let folder = Folder::new("older-copy");
-    let _ = Running::start("moved", &folder).kill_after(Duration::from_secs(9));
+    killed_after_the_caret_moved(&folder);
     let copy = copies(&folder.backups()).pop().expect("a copy");
     let written = fs::metadata(&copy).and_then(|data| data.modified());
     let text = fs::read_to_string(&copy).expect("its text");

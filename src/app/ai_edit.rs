@@ -479,7 +479,7 @@ impl super::HexApp {
             lines,
             if lines == 1 { "" } else { "s" }
         );
-        self.shell_close_command_palette();
+        self.nav_close_picker();
         let previous_focus = self.ui.focused();
         let mut dialog = Dialog::new(
             "AI Edit",

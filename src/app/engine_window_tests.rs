@@ -243,11 +243,11 @@ fn a_list_to_choose_from_opens_in_the_window_that_asks() {
 
     // The palette of the one closes for the palette of the other.
     press(both.engine(), PALETTE);
-    assert!(in_the_engine(&mut both) && !both.app().shell_command_palette_open());
+    assert!(in_the_engine(&mut both) && !both.app().nav_picker_open());
     press(&mut both.code, PALETTE);
-    assert!(!in_the_engine(&mut both) && both.app().shell_command_palette_open());
+    assert!(!in_the_engine(&mut both) && both.app().nav_picker_open());
     press(&mut both.code, PALETTE);
-    assert!(!both.app().shell_command_palette_open());
+    assert!(!both.app().nav_picker_open());
 
     // A window that closes with an open list takes it along, and the next one opens as ever.
     press(both.engine(), SEARCH);

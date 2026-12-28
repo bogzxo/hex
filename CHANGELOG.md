@@ -22,6 +22,10 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **"No problems" is only said of a file that was checked.** Problems tells whether a language server has looked at the file, is about to, or can't, with the reason and a button that sets one up.
 - **The start screen shows what you worked on last.** The large card is your last project, with its scene or the lines you were at, what was open and how many changes Git had, and Enter goes on with it. The next three stand below it. Hex keeps one small image and a few words for each of the last projects in its own folder, and **Remove from Recent** in the menu of a card takes them away.
 - **The first steps show one at a time,** the next one that isn't done. A right click hides them. Interface size, the keys of Visual Studio and the background process are chosen in the settings. The button **New Layout** did nothing and is gone.
+- **One list finds everything.** Ctrl+Shift+P looks through commands, names in the code, files and settings at once and says how often what you typed stands in the text of the files. Ctrl+P opens the same list with files first. While nothing is typed it has what you used last, the open files and what fits this file. Of each kind the best few are shown, and **35 more commands** or the like opens the rest in its place. A setting that is chosen opens in Settings. The signs `>`, `@`, `#`, `:` and `?` narrow the list as before, and a calculation begins with `=`.
+- **Rename Symbol comes first while the caret is at a name,** before Rename Branch and others that fit as well. "Refactor" finds the code actions, and "call hierarchy" finds the calls that come in and go out.
+- **A theme shows itself once you go to its row** with the arrow keys or the pointer, and Escape brings the old one back. It used to change with each letter that was typed.
+- Lists of languages, encodings, line endings, themes, branches and notifications, and the questions of the terminal, look and work the same. The row that is set now says **current**, and the list opens at it. Ctrl+Up and Ctrl+Down go from one group to the next.
 - **A folder of models fills with thumbnails by itself.** They are drawn from the files as they are, those on show first, so they no longer wait until each model is prepared for the renderer, nor until the scene is loaded. Hex keeps them in its own folder, and the next time they are there at once. The project gets no files for it.
 - **The numbers of a 3D scene have their units,** such as m, m/s, degrees and percent, and most of them a slider that goes over the range that makes sense. A value can be typed beyond it, and in another unit of the same kind, such as `40 cm`. The time of day is a clock.
 - **The viewport says what a scene is waiting for:** meshes, textures or shaders, how many are left and about how long it takes.
@@ -61,7 +65,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **The tabs of the panel say how things stand,** such as "Problems none", "Output done in 0.4 s" and "Tests 4 passed", also while the panel is closed.
 - **The values behind a line are short while a program is debugged,** such as 0.0167, and those that have changed since the last stop are amber. The panel and the tooltip have all digits.
 - **A file that another program or the Engine workspace writes is noticed in a few seconds also while a scene loads.** It could take 20 times as long as the loading held the window up.
-- **Git Bash no longer loses the first letter.** When the terminal had just got another size, because you moved its edge or the minimap came up, the next key was often lost, and `true` ran as `rue`.
+- **Git Bash loses the first letter less often.** When the terminal had just got another size, because you moved its edge or the minimap came up, the next key was nearly always lost, and `true` ran as `rue`. It still happens now and then.
 - **Ctrl+click goes to a definition also right after a click on the same word.** It used to choose the word when you were quick.
 - **Hex no longer stands still while a language server or a shell starts.** On a busy computer Windows can take seconds for that. A shell or a task that can't be started says why in its terminal.
 - The commits in Source Control are without those that Git keeps for each stash. The stashes have a part of their own.
@@ -81,6 +85,10 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **The Explorer leaves out `.hex`,** where Hex keeps its cache and the settings of a project, as it does `.git`. **Show Hidden Files** in the menu of the tree, in the settings and in the palette shows both.
 - The panels at the sides keep their width when the window gets another size, and also at the next start. The side bar is a little wider at first, but never takes more than about a quarter of the window.
 - **Hair keeps its color in the sun.** Hair, brows and lashes made of flat strands with holes were taken for leaves, and the light that came through made them grey. Now a material with hair, lash, brow, beard or fur in its name lets none through. What the file itself or `translucency` of a `Material3D` says still counts first.
+
+### Known faults
+
+- In Git Bash the first key after the terminal got another size can still be lost, at the prompt and in a program such as vim. It happens in a console of Windows without Hex too. In our tests PowerShell and the Command Prompt never lost one.
 
 ## Release 17
 

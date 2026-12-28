@@ -1321,7 +1321,7 @@ impl super::super::HexApp {
 
     /// Opens the floating `GuidedSetupWindow` (`Overview` | `<Language>` | `All Languages`).
     pub(in crate::app) fn tools_open_server_setup(&mut self) {
-        self.shell_close_command_palette();
+        self.nav_close_picker();
         let active_path = self.editor.active_path().map(Path::to_path_buf);
         let initial_tab = active_path
             .as_deref()

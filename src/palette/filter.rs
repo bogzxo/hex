@@ -1,31 +1,34 @@
-//! Pure filtering, ranking, recents serialization, and match-span helpers
-//! built directly on `horizon_ui::commands`.
+//! Which commands fit to what is typed, the best ones first.
 
 use std::collections::HashSet;
 
-use horizon_ui::commands::{Choice, RecentList, is_exact_match, match_spans, rank_match};
+use horizon_ui::commands::{is_exact_match, match_spans, rank_match};
 
 use super::model::PaletteCommand;
 
-/// Default cap for recently executed command IDs (matching `ChooserState`).
-pub const DEFAULT_MAX_RECENTS: usize = 20;
+/// A match worse than this has the letters only somewhere in the name, in their order.
+const LOOSE: i32 = 5;
 
-/// One ranked command row ready for display or headless inspection.
+/// A command that fits.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FilteredRow {
-    pub command_index: usize,
-    pub choice: Choice,
-    pub is_recent: bool,
-    pub enabled: bool,
+pub struct FoundCommand {
+    /// Which of the commands it is.
+    pub at: usize,
+    /// How well it fits, 0 is best.
     pub rank: i32,
+    pub is_recent: bool,
+    /// It can run now.
+    pub is_on: bool,
+    /// The words it was found by, if they aren't in its name.
+    pub other_name: Option<&'static str>,
 }
 
-/// Output of filtering and ranking a command list for a typed query.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct FilteredList {
-    pub rows: Vec<FilteredRow>,
-    /// Number of leading rows that belong to the Recent section (for drawing a divider).
-    pub recent_count: usize,
+impl FoundCommand {
+    /// Whether the letters are only somewhere in its name.
+    #[must_use]
+    pub const fn is_a_guess(&self) -> bool {
+        self.rank >= LOOSE
+    }
 }
 
 /// A query of several words matches when every word does, in any order: "new hidl project" finds
@@ -44,137 +47,56 @@ fn rank_words(text: &str, query: &str) -> Option<i32> {
 
 /// A command is still found by the name it had before and by other words for it, behind those that have the query in their
 /// name now.
-fn rank_other_words(id: &str, query: &str) -> Option<i32> {
+fn rank_other_words(id: &str, query: &str) -> Option<(i32, &'static str)> {
     let rank = |words| rank_match(words, query).or_else(|| rank_words(words, query));
-    super::old_names::of(id).filter_map(rank).min().map(|rank| rank.max(4))
+    let ranked = super::old_names::of(id).filter_map(|words| Some((rank(words)?.max(4), words)));
+    ranked.min_by_key(|(rank, _)| *rank)
 }
 
-/// Filter and rank `commands` against `query`, reusing [`horizon_ui::commands::rank_match`].
-///
-/// - Empty query: recents float to the top in MRU order (`recent_count` tracks the split),
-///   followed by remaining commands in catalog order.
-/// - Non-empty query: rank-first (exact prefix > word start > substring > category > initials
-///   > loose runs), breaking ties by recent position, then the shorter name, of which the query is
-///   the larger part, then catalog order. Loose rank-5 matches are dropped whenever stronger
-///   matches exist.
-/// - Enabled rows always precede unavailable rows when `show_disabled` is true.
+/// The commands that fit to `typed`, those of `recent` before others that fit as well. While nothing is typed all of them do, the
+/// recent ones first and then in their own order. Those in `not_now` come last. The ones in `near` are about what somebody is at and
+/// come before others that fit as well. What has the letters only somewhere is left out as soon as there is anything better.
 #[must_use]
-pub fn filter_and_rank(
+pub fn find_commands(
     commands: &[PaletteCommand],
-    disabled_ids: &HashSet<String>,
-    query: &str,
-    recents: &RecentList,
-    show_disabled: bool,
-) -> FilteredList {
-    let trimmed = query.trim();
-    let empty = trimmed.is_empty();
-    let recent_items = recents.items();
-
-    let mut ranked: Vec<(FilteredRow, Option<usize>, usize)> = Vec::with_capacity(commands.len());
-    let mut best_rank = i32::MAX;
-
-    for (idx, cmd) in commands.iter().enumerate() {
-        let enabled = cmd.enabled && !disabled_ids.contains(&cmd.id);
-        if !enabled && !show_disabled {
-            continue;
-        }
-        let choice = cmd.to_choice();
-        let rank = if empty {
-            0
-        } else {
-            let full = choice.display_text();
-            let best_label = rank_match(&choice.text, trimmed);
-            let best_full = rank_match(&full, trimmed);
-            let now = best_label.into_iter().chain(best_full).min().or_else(|| rank_words(&full, trimmed));
+    not_now: &HashSet<String>,
+    near: &[&str],
+    typed: &str,
+    recent: &[String],
+) -> Vec<FoundCommand> {
+    let typed = typed.trim();
+    let mut found = Vec::with_capacity(commands.len());
+    for (at, command) in commands.iter().enumerate() {
+        let (mut rank, mut other_name, mut is_exact, mut long) = (0, None, false, 0);
+        if !typed.is_empty() {
+            let whole = command.display_label();
+            let now = rank_match(&command.label, typed).into_iter().chain(rank_match(&whole, typed)).min();
+            let now = now.or_else(|| rank_words(&whole, typed));
             // Letters that are only somewhere in the new name say less than the old name itself.
-            let before = if now.is_some_and(|rank| rank < 5) { None } else { rank_other_words(&cmd.id, trimmed) };
-            match now.into_iter().chain(before).min() {
-                Some(rank) => rank,
-                None => continue,
-            }
-        };
-        if rank < best_rank {
-            best_rank = rank;
+            let before = if now.is_some_and(|rank| rank < LOOSE) { None } else { rank_other_words(&command.id, typed) };
+            (rank, other_name) = match (now, before) {
+                (Some(now), Some((before, words))) if before < now => (before, Some(words)),
+                (Some(now), _) => (now, None),
+                (None, Some((before, words))) => (before, Some(words)),
+                (None, None) => continue,
+            };
+            (is_exact, long) = (is_exact_match(&whole, typed), whole.chars().count());
         }
-        let recent_slot = recent_items.iter().position(|id| id == &cmd.id);
-        ranked.push((
-            FilteredRow {
-                command_index: idx,
-                choice,
-                is_recent: recent_slot.is_some(),
-                enabled,
-                rank,
-            },
-            recent_slot,
-            idx,
-        ));
+        let place = recent.iter().position(|id| *id == command.id);
+        let is_on = command.enabled && !not_now.contains(&command.id);
+        let is_near = !typed.is_empty() && near.contains(&command.id.as_str());
+        let order = (!is_on, rank, !is_exact, !is_near, place.unwrap_or(usize::MAX), long, at);
+        found.push((order, FoundCommand { at, rank, is_recent: place.is_some(), is_on, other_name }));
     }
-
-    if best_rank == i32::MAX {
-        best_rank = 0;
+    if found.iter().any(|(_, command)| !command.is_a_guess()) {
+        found.retain(|(_, command)| !command.is_a_guess());
     }
-    if !empty {
-        ranked.retain(|(row, _, _)| row.rank < 5 || best_rank >= 5);
-    }
-
-    if empty {
-        ranked.sort_by_key(|(row, recent_slot, orig)| {
-            (
-                !row.enabled,
-                recent_slot.is_none(),
-                recent_slot.unwrap_or(usize::MAX),
-                *orig,
-            )
-        });
-    } else {
-        ranked.sort_by_key(|(row, recent_slot, orig)| {
-            (
-                !row.enabled,
-                row.rank,
-                !is_exact_match(&row.choice.display_text(), trimmed),
-                recent_slot.unwrap_or(usize::MAX),
-                row.choice.display_text().chars().count(),
-                *orig,
-            )
-        });
-    }
-
-    let recent_count = if empty {
-        ranked
-            .iter()
-            .take_while(|(row, _, _)| row.enabled && row.is_recent)
-            .count()
-    } else {
-        0
-    };
-
-    FilteredList {
-        rows: ranked.into_iter().map(|(row, _, _)| row).collect(),
-        recent_count,
-    }
+    found.sort_by_key(|(order, _)| *order);
+    found.into_iter().map(|(_, command)| command).collect()
 }
 
-/// Byte highlight spans `(start, len)` for `query` inside `text`, guaranteed to lie on UTF-8
-/// character boundaries so drawing never panics on non-ASCII labels.
-#[must_use]
-pub fn label_match_spans(text: &str, query: &str) -> Vec<(usize, usize)> {
-    let trimmed = query.trim();
-    if trimmed.is_empty() || text.is_empty() {
-        return Vec::new();
-    }
-    match_spans(text, trimmed)
-        .into_iter()
-        .filter(|&(start, len)| {
-            len > 0
-                && start + len <= text.len()
-                && text.is_char_boundary(start)
-                && text.is_char_boundary(start + len)
-        })
-        .collect()
-}
-
-/// The spans for a row a host chose itself: a word of the query as it is written, else its letters in
-/// their order. What comes before the last `/` is about the folder and not about the name.
+/// Which bytes of a name of a file or a declaration were typed: a word of the query as it is written, else its letters in their
+/// order. What comes before the last `/` is about the folder and not about the name.
 #[must_use]
 pub fn chosen_match_spans(text: &str, query: &str) -> Vec<(usize, usize)> {
     let query = query.trim_start_matches(['@', '#', ':', ' ']);
@@ -184,7 +106,7 @@ pub fn chosen_match_spans(text: &str, query: &str) -> Vec<(usize, usize)> {
         _ => query,
     };
     let name = query.rsplit(['/', '\\']).next().unwrap_or(query).trim();
-    let spans = label_match_spans(text, name);
+    let spans = match_spans(text, name);
     if !spans.is_empty() || name.is_empty() {
         return spans;
     }
@@ -205,25 +127,50 @@ pub fn chosen_match_spans(text: &str, query: &str) -> Vec<(usize, usize)> {
     spans
 }
 
-/// Serialize a [`RecentList`] to compact JSON without performing any file I/O.
-#[must_use]
-pub fn encode_recents_json(recents: &RecentList) -> String {
-    serde_json::to_string(recents.items()).unwrap_or_else(|_| "[]".to_owned())
-}
-
-/// Deserialize a [`RecentList`] from JSON, returning an empty list on invalid input.
-#[must_use]
-pub fn decode_recents_json(raw: &str, max_items: usize) -> RecentList {
-    let mut list = RecentList::new(max_items);
-    if let Ok(items) = serde_json::from_str::<Vec<String>>(raw) {
-        list.set_items(items);
-    }
-    list
-}
-
 #[cfg(test)]
-mod chosen_tests {
-    use super::chosen_match_spans;
+mod tests {
+    use super::*;
+    use crate::bridge::AppAction;
+
+    fn commands(named: &[(&str, &str, &str)]) -> Vec<PaletteCommand> {
+        let command = |&(id, category, label): &(&str, &str, &str)| {
+            PaletteCommand::new(id, label, AppAction::RunCommand(id.to_owned())).with_category(category)
+        };
+        named.iter().map(command).collect()
+    }
+
+    fn ids<'a>(commands: &'a [PaletteCommand], near: &[&str], typed: &str, recent: &[&str]) -> Vec<&'a str> {
+        let recent: Vec<String> = recent.iter().map(|id| (*id).to_owned()).collect();
+        let not_now = HashSet::from(["off".to_owned()]);
+        let found = find_commands(commands, &not_now, near, typed, &recent);
+        found.iter().map(|found| commands[found.at].id.as_str()).collect()
+    }
+
+    #[test]
+    fn what_was_used_and_what_somebody_is_at_comes_first() {
+        let all = commands(&[
+            ("vcs.rename_branch", "Git", "Rename Branch..."),
+            ("off", "File", "Rename File..."),
+            ("lsp.rename", "Edit", "Rename Symbol..."),
+        ]);
+        assert_eq!(ids(&all, &[], "", &["lsp.rename"]), ["lsp.rename", "vcs.rename_branch", "off"], "what can't run is last");
+        assert_eq!(ids(&all, &[], "rename", &["vcs.rename_branch"])[0], "vcs.rename_branch");
+        assert_eq!(ids(&all, &["lsp.rename"], "rename", &["vcs.rename_branch"])[0], "lsp.rename", "the caret is at a name");
+        assert_eq!(ids(&all, &["lsp.rename"], "rename branch", &[])[0], "vcs.rename_branch", "a name that is typed says more");
+    }
+
+    #[test]
+    fn a_command_is_found_by_other_words_for_it() {
+        let all = commands(&[
+            ("lsp.code_actions", "Code", "Show Code Actions"),
+            ("editor.callers", "Go", "Show Incoming Calls"),
+            ("editor.called", "Go", "Show Outgoing Calls"),
+        ]);
+        assert_eq!(ids(&all, &[], "refactor", &[]), ["lsp.code_actions"]);
+        assert_eq!(ids(&all, &[], "call hierarchy", &[]), ["editor.callers", "editor.called"]);
+        let found = find_commands(&all, &HashSet::new(), &[], "refactor", &[]);
+        assert_eq!(found[0].other_name, Some("Refactor"));
+    }
 
     #[test]
     fn the_letters_of_a_chosen_row_are_marked() {
