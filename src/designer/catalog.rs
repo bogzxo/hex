@@ -388,8 +388,10 @@ mod table_tests {
         }
         if property == "ink_role" {
             // Any text is taken, and the help has the ones that mean something.
-            let list = describe_property(kind, property)
-                .split_once('(')
+            let help = describe_property(kind, property);
+            let list = help
+                .split_once(':')
+                .or_else(|| help.split_once('('))
                 .map_or("", |(_, rest)| rest);
             return (
                 "text",
@@ -398,6 +400,9 @@ mod table_tests {
         }
         let odd = refusal(kind, property, "{ nothing: 1 }").unwrap_or_default();
         let wrong = refusal(kind, property, "\"zzz\"").unwrap_or_default();
+        if matches!(property, "label" | "error") && wrong.contains("has no property") {
+            return ("text", vec![]);
+        }
         // What the look of a part is made of says more about a text than about an object.
         let said = if wrong.contains(" takes ") {
             &wrong
@@ -406,15 +411,20 @@ mod table_tests {
         };
         let ty = [
             ("true or false", "bool"),
+            ("r, g, b", "color"),
             ("r,g,b", "color"),
             ("left, top, right, bottom", "insets"),
             ("expects a number", "number"),
+            ("takes a number", "number"),
             ("pair", "vec2"),
         ];
         match words(&wrong) {
             words if words == ["true", "false"] => return ("bool", vec![]),
             words if words.len() > 1 => return ("text", words),
             _ => {}
+        }
+        if wrong.contains("true, false") {
+            return ("bool", vec![]);
         }
         if let Some((_, ty)) = ty.iter().find(|(part, _)| said.contains(part)) {
             return (ty, vec![]);
