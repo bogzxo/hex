@@ -4,6 +4,8 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// What starts the Python of the computer. Debian, Ubuntu and Fedora have no `python` without a package of its own.
+pub const PROGRAM: &str = if cfg!(target_os = "linux") { "python3" } else { "python" };
 /// How an environment is mostly called.
 const NAMES: [&str; 3] = [".venv", "venv", "env"];
 const REQUIREMENTS: &str = "requirements.txt";

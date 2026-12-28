@@ -63,6 +63,7 @@ impl TasksOf {
                 ("test", "dotnet test", ""),
                 ("run", "dotnet run", "build"),
             ],
+            Self::Python if cfg!(target_os = "linux") => &[("test", "python3 -m pytest", ""), ("run", "python3 main.py", "")],
             Self::Python => &[("test", "python -m pytest", ""), ("run", "python main.py", "")],
             Self::Dlang => &[("build", "dub build", ""), ("test", "dub test", ""), ("run", "dub run", "build")],
             Self::Cpp => &[
@@ -199,6 +200,13 @@ mod tests {
     use super::TasksOf;
     use crate::tools::{TaskGroup, TaskManager, parse_tasks_hor};
     use std::path::Path;
+
+    #[test]
+    fn the_tasks_of_python_start_the_python_of_this_system() {
+        for (name, command, _) in TasksOf::Python.tasks() {
+            assert_eq!(command.split(' ').next(), Some(crate::tools::python::PROGRAM), "{name}");
+        }
+    }
 
     /// The files used to have a form that Hex reads as no tasks at all.
     #[test]

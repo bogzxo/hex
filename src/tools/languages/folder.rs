@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::{Part, State};
 use crate::tools::catalog::ServerCatalog;
-use crate::tools::python::{Environment, Packages};
+use crate::tools::python::{self, Environment, Packages};
 use crate::tools::setup_flow::{Does, Step};
 use crate::words::counted;
 
@@ -191,7 +191,7 @@ fn of_python(root: &Path, python: Option<&Environment>) -> Vec<Fact> {
             good_for: "In an environment of its own the packages of this project don't get in the way of those of others. Without one they go \
                        into the Python of this computer."
                 .to_owned(),
-            command: "python -m venv .venv".to_owned(),
+            command: format!("{} -m venv .venv", python::PROGRAM),
             folder: root.to_path_buf(),
             is_optional: true,
             runs_its_code: false,
