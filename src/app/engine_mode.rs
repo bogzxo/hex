@@ -2121,7 +2121,8 @@ impl super::HexApp {
         }
     }
 
-    /// When the next frame is owed to the running game. `None` while none runs.
+    /// When the next frame is owed to the running game or to files that are being taken into the project. `None` without either.
+    /// What the folder of the project has to say wakes the window by itself.
     pub(super) fn engine_poll_delay(&self) -> Option<std::time::Duration> {
         if self.engine_state.play_waiting || self.engine_state.last_lines.is_some() {
             return Some(POLL_SHOWN);
@@ -2131,13 +2132,11 @@ impl super::HexApp {
             self.engine_has_keys(),
             self.engine_state.paused,
         );
-        // Without a game the window still comes back for what was found in the project's folder.
         let view = workspace!(self).filter(|_| self.engine_has_keys());
-        let folder = view.and_then(EngineWorkspaceView::folder_delay);
-        let code = self.engine_state.project_files.delay();
         let taking = view.is_some_and(EngineWorkspaceView::is_taking_files);
         let files = (taking || !self.engine_state.dropped.is_empty()).then_some(DROP_SETTLES / 4);
-        game.into_iter().chain(folder).chain(code).chain(files).min()
+        let unsure = view.and_then(EngineWorkspaceView::files_delay);
+        game.into_iter().chain(files).chain(unsure).min()
     }
 
     /// Whether the last stopped game still has its files.
@@ -2428,6 +2427,11 @@ impl super::HexApp {
         self.engine_follow_refusal();
         if !self.engine_on_show() && self.engine_state.child.is_none() {
             self.engine_state.last_frame_at = None;
+            if workspace!(self).is_some_and(EngineWorkspaceView::follows_folder)
+                && let Some(view) = workspace_mut!(self)
+            {
+                view.leave_folder();
+            }
             return;
         }
         if self.engine_has_keys() {
@@ -2559,9 +2563,9 @@ impl super::HexApp {
                 wrote |= view.follow_incoming(bounds);
             }
             view.unsaved_tabs = unsaved;
-            wrote |= view.follow_files();
+            // The folder first, for it says when the open documents are to be looked at.
             let news = view.follow_folder();
-            wrote |= news.redraw;
+            wrote |= news.redraw | view.follow_files();
             (rewritten, renamed) = (news.scripts, news.moved);
             if let Some(runtime) = self.engine_state.runtime.as_mut().filter(|runtime| runtime.connected()) {
                 for path in news.assets {
@@ -3002,6 +3006,7 @@ mod large_scene_tests {
             window.frame();
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        assert_eq!(app(&mut window).engine_poll_delay(), None, "without a game nothing wakes the window by the clock");
         let script = scene.with_file_name("Markers.hor");
         fs::write(&script, "component Start {}\n").expect("written");
         window.frame();

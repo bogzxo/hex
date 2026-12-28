@@ -16,11 +16,13 @@ use horizon_input::Key;
 use horizon_ui::commands::KeyStroke;
 use horizon_ui::costs;
 
+use super::engine_mode::window::workspace;
 use super::shortcut_tests::{TEXT, app, press, with_a_file};
 use super::typing_tests::Window;
 use crate::HexApp;
 use crate::answers::WAKES;
 use crate::bridge::{AppAction, BottomTab, SidebarView};
+use crate::engine::EngineWorkspaceView;
 use crate::search::SearchPanel;
 use crate::workspace::ExplorerPanel;
 
@@ -273,6 +275,68 @@ fn a_window_at_rest_shows_the_end_of_a_search_and_puts_a_message_away() {
     window.frame();
     assert!(app(&mut window).shell_message_ends_ms().is_some(), "it goes away by itself");
     sleeps_until(&mut window, "that the message is gone", |hex| hex.shell_message_ends_ms().is_none());
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+/// What the Engine workspace says of itself.
+fn in_engine<T>(hex: &HexApp, asks: impl Fn(&EngineWorkspaceView) -> T) -> Option<T> {
+    workspace!(hex).map(asks)
+}
+
+const FLAT: &str = "scene 2d\nentity A {\n    position: (1, 0),\n}\n";
+const DEEP: &str = "scene 3d\nentity A {\n    position: (1, 0, 0),\n}\n";
+
+/// The view of a 3D scene asks for its frames itself, but only from its first one on. Nobody touches anything here after the
+/// scene was opened, once with the workspace closed before and once with another scene on show.
+#[test]
+fn a_scene_that_is_opened_gets_its_first_frame_without_anybody_touching_anything() {
+    let (mut window, folder) = with_a_file("rest-first-frame");
+    let scene = |name: &str, text: &str| {
+        let path = folder.join("project").join(name);
+        fs::write(&path, text).expect("a scene");
+        path
+    };
+    let (deep, flat, other) = (scene("Deep.scene.hor", DEEP), scene("Flat.scene.hor", FLAT), scene("Other.scene.hor", DEEP));
+    let begun = |hex: &mut HexApp| in_engine(hex, EngineWorkspaceView::has_begun_3d) == Some(true);
+    assert_eq!(rests(&mut window), Ok(()));
+    assert!(app(&mut window).engine_open_at(&deep, 0), "it is on show");
+    sleeps_until(&mut window, "the first frame of a scene", begun);
+    assert!(app(&mut window).engine_open_at(&flat, 0), "it is on show");
+    assert_eq!(rests(&mut window), Ok(()), "a flat scene");
+    assert!(app(&mut window).engine_open_at(&other, 0), "it is on show");
+    sleeps_until(&mut window, "the first frame of another scene", begun);
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+/// A thread looks at the folder of the project and wakes the window, which has no clock of its own for it.
+#[test]
+fn the_engine_workspace_at_rest_shows_what_another_program_does_to_the_project() {
+    let (mut window, folder) = with_a_file("rest-engine-disk");
+    let project = folder.join("project");
+    let scene = project.join("Flat.scene.hor");
+    fs::write(&scene, FLAT).expect("a scene");
+    assert!(app(&mut window).engine_open_at(&scene, 0), "it is on show");
+    sleeps_until(&mut window, "the files of the project", |hex| in_engine(hex, |view| view.lists_file("Flat.scene.hor")) == Some(true));
+    assert_eq!(rests(&mut window), Ok(()));
+    assert_eq!(app(&mut window).engine_poll_delay(), None, "nothing wakes it by the clock");
+
+    let lists = |hex: &mut HexApp| in_engine(hex, |view| view.lists_file("Later.scene.hor")) == Some(true);
+    fs::write(project.join("Later.scene.hor"), FLAT).expect("a scene");
+    sleeps_until(&mut window, "a new file", lists);
+    assert_eq!(rests(&mut window), Ok(()));
+
+    let written = FLAT.replace("(1, 0)", "(25, 0)");
+    fs::write(&scene, &written).expect("written");
+    let reads = |hex: &mut HexApp| in_engine(hex, |view| view.document_text() == Some(written.as_str())) == Some(true);
+    sleeps_until(&mut window, "the scene that another program wrote", reads);
+    assert_eq!(rests(&mut window), Ok(()));
+
+    fs::remove_file(project.join("Later.scene.hor")).expect("deleted");
+    sleeps_until(&mut window, "that the file is gone", |hex| !lists(hex));
+    assert_eq!(rests(&mut window), Ok(()));
+    assert_eq!(app(&mut window).engine_poll_delay(), None, "nothing wakes it by the clock");
     drop(window);
     let _ = fs::remove_dir_all(folder);
 }

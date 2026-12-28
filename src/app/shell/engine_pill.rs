@@ -181,7 +181,53 @@ impl HexApp {
 
 #[cfg(test)]
 mod tests {
-    use super::entries;
+    use std::fs;
+
+    use horizon::GameEngine;
+    use horizon_input::{InputEvent, MouseButton, Phase, Pointer};
+
+    use super::{WorkspaceMode, entries};
+    use crate::app::shortcut_tests::{TEXT, app};
+    use crate::app::typing_tests::Window;
+    use crate::{HexApp, LaunchOptions};
+
+    /// Once over the start page and once over a file.
+    #[test]
+    fn a_click_within_one_frame_opens_the_engine() {
+        let folder = std::env::temp_dir().join(format!("hex-quick-click-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let project = folder.join("project");
+        fs::create_dir_all(&project).expect("a temporary folder");
+        let file = project.join("main.rs");
+        fs::write(&file, TEXT).expect("a file");
+        let mut hex = HexApp::new(LaunchOptions::default());
+        hex.test_data_dir = Some(folder.join("data"));
+        let mut window = Window(GameEngine::new(Default::default()));
+        window.0.set_scene(hex);
+        window.frame();
+        app(&mut window).open_folder(project);
+        for over in ["the start page", "a file"] {
+            if over == "a file" {
+                app(&mut window).engine_leave();
+                app(&mut window).open_file_at(file.clone(), None, None);
+            }
+            window.comes_to_rest();
+            let hex = app(&mut window);
+            assert!(!hex.engine_active(), "{over}");
+            let tab = hex.shell_mode_pill(WorkspaceMode::Engine).expect("the tab");
+            let at = hex.ui.bounds(tab).expect("its place").center();
+            assert_eq!(hex.ui.hit_test(at), Some(tab), "{over}");
+            for phase in [Phase::Move, Phase::Down, Phase::Up] {
+                window.0.push_input(InputEvent::Pointer(Pointer::mouse(phase, at, MouseButton::Left)));
+            }
+            window.frame();
+            assert!(app(&mut window).engine_active(), "over {over}");
+            window.comes_to_rest();
+            assert!(app(&mut window).engine_active(), "it stays open over {over}");
+        }
+        drop(window);
+        let _ = fs::remove_dir_all(folder);
+    }
 
     #[test]
     fn the_menu_names_the_displays_that_dont_have_the_window() {

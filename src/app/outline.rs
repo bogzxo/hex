@@ -14,6 +14,7 @@
 mod panel;
 
 use std::path::Path;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use horizon::prelude::*;
 use horizon_core::Insets;
@@ -33,7 +34,7 @@ use horizon_ui::look::{height, space};
 use horizon_ui::theme::Tone;
 use crate::tools::output::count_diagnostics;
 use crate::words::counted;
-use crate::search::{SymbolKind, first_document_symbols};
+use crate::search::{SymbolEntry, SymbolKind, first_document_symbols};
 
 /// How long the typing has to stop before the outline is worked out again.
 const SETTLE_SECS: f32 = 0.3;
@@ -43,6 +44,8 @@ pub(super) const CRUMB_H: f32 = height::CHIP + space::NEAR;
 const MOST_ITEMS: usize = 3000;
 /// Longer files show their outline a moment after their text.
 const LONG_LINES: usize = 20_000;
+/// The declarations of a longer file are read on a thread.
+const READ_AT_ONCE: usize = 2_000;
 
 /// The breadcrumbs of one editor group, and what a press on each of its words is for.
 #[derive(Default)]
@@ -71,6 +74,19 @@ pub(super) struct OutlineState {
     /// The room above the text as it is laid out.
     slot_margin: f32,
     crumb_probe: Option<CrumbProbe>,
+    reading: Option<Reading>,
+}
+
+/// The declarations of a long file on their way from a thread, and which text they are of.
+struct Reading {
+    tab: TabId,
+    version: u64,
+    symbols: Receiver<Vec<SymbolEntry>>,
+}
+
+/// Where the language of a tab's text is seen, its file or only its name.
+fn from_path(tab: &EditorTab) -> &Path {
+    tab.path().unwrap_or_else(|| Path::new(tab.name()))
 }
 
 /// What the breadcrumbs were last read for.
@@ -202,17 +218,14 @@ impl HexApp {
         if settled {
             st.dirty = false;
         }
-        if settled {
-            if crumbs_wanted {
-                let symbols = self.read_active_editor(|tab, widget| {
-                    let from = tab.path().unwrap_or_else(|| Path::new(tab.name()));
-                    let lines = widget.document().lines();
-                    first_document_symbols(from, tab.name(), lines, MOST_ITEMS)
-                });
-                self.outline_set_items(symbols.unwrap_or_default());
-            } else {
-                self.outline_set_items(Vec::new());
-            }
+        let symbols = match settled {
+            true if crumbs_wanted => self.outline_read_symbols(id, version),
+            true => Some(Vec::new()),
+            false => self.outline_symbols_read(id, version),
+        };
+        let settled = symbols.is_some();
+        if let Some(symbols) = symbols {
+            self.outline_set_items(symbols);
         }
 
         if caret_moved || settled {
@@ -238,6 +251,48 @@ impl HexApp {
         }
     }
 
+    /// The declarations of the active document. Those of a long one come later, see
+    /// [`outline_symbols_read`](Self::outline_symbols_read).
+    fn outline_read_symbols(&mut self, id: TabId, version: u64) -> Option<Vec<SymbolEntry>> {
+        self.outline_state.reading = None;
+        let read = self.read_active_editor(|tab, widget| {
+            let (from, name) = (from_path(tab), tab.name());
+            let document = widget.document();
+            if document.line_count() <= READ_AT_ONCE {
+                return Ok(first_document_symbols(from, name, document.lines(), MOST_ITEMS));
+            }
+            let (from, name, text) = (from.to_path_buf(), name.to_owned(), document.text());
+            let (answer, symbols) = crate::answers::channel();
+            let work = move || {
+                let lines: Vec<&str> = text.split('\n').collect();
+                // Nobody listens any more when the text changed in the meantime.
+                let _ = answer.send(first_document_symbols(&from, &name, &lines, MOST_ITEMS));
+            };
+            match std::thread::Builder::new().name("outline".to_owned()).spawn(work) {
+                Ok(_) => Err(symbols),
+                Err(_) => Ok(first_document_symbols(from_path(tab), tab.name(), document.lines(), MOST_ITEMS)),
+            }
+        });
+        match read? {
+            Ok(symbols) => Some(symbols),
+            Err(symbols) => {
+                self.outline_state.reading = Some(Reading { tab: id, version, symbols });
+                None
+            }
+        }
+    }
+
+    /// The declarations from the thread, once they are there. Those of an older text are thrown away.
+    fn outline_symbols_read(&mut self, id: TabId, version: u64) -> Option<Vec<SymbolEntry>> {
+        drop(self.outline_state.reading.take_if(|reading| (reading.tab, reading.version) != (id, version)));
+        let symbols = self.outline_state.reading.as_ref()?.symbols.try_recv();
+        if matches!(symbols, Err(TryRecvError::Empty)) {
+            return None;
+        }
+        self.outline_state.reading = None;
+        symbols.ok()
+    }
+
     /// The side bar is there now, and the outline in it is empty.
     pub(super) fn outline_read_again(&mut self) {
         (self.outline_state.dirty, self.outline_state.settle) = (true, SETTLE_SECS);
@@ -245,6 +300,7 @@ impl HexApp {
 
     fn outline_forget(&mut self) {
         self.outline_state.crumb_probe = None;
+        self.outline_state.reading = None;
         if self.outline_state.tab.take().is_some() || self.outline_read(|outline| outline.items().is_empty()) == Some(false) {
             self.outline_with(|outline| {
                 outline.set_items(Vec::new());
@@ -253,10 +309,10 @@ impl HexApp {
         }
     }
 
-    fn outline_set_items(&mut self, symbols: Vec<crate::search::SymbolEntry>) {
+    fn outline_set_items(&mut self, symbols: Vec<SymbolEntry>) {
         let group = self.editor.group_in_use();
-        let depth = |symbol: &crate::search::SymbolEntry| usize::from(!symbol.container.is_empty());
-        let crumb = |symbol: &crate::search::SymbolEntry| OutlineCrumb {
+        let depth = |symbol: &SymbolEntry| usize::from(!symbol.container.is_empty());
+        let crumb = |symbol: &SymbolEntry| OutlineCrumb {
             name: symbol.name.clone(),
             line: symbol.line,
             column: symbol.column,
@@ -641,6 +697,37 @@ mod tests {
             drop(window);
             let _ = std::fs::remove_dir_all(folder);
         }
+    }
+
+    /// A long file has its declarations read on a thread, and those of the text from before an edit are never shown.
+    #[test]
+    fn the_outline_of_a_long_file_comes_from_a_thread() {
+        let (mut window, folder) = with_a_file("outline-long");
+        let hex = app(&mut window);
+        let many: String = (0..super::READ_AT_ONCE + 10).map(|number| format!("fn number_{number}() {{}}\n")).collect();
+        hex.with_mounted_editor(|code| code.document_mut().set_text(many));
+        let place = |hex: &mut crate::HexApp| {
+            hex.read_active_editor(|tab, code| (tab.id(), code.document().version())).expect("the file")
+        };
+        let (tab, version) = place(hex);
+        assert!(hex.outline_read_symbols(tab, version).is_none(), "it isn't read on this thread");
+        hex.with_mounted_editor(|code| code.insert_text("fn first() {}\n"));
+        let (tab, changed) = place(hex);
+        assert!(hex.outline_symbols_read(tab, changed).is_none() && hex.outline_state.reading.is_none(), "the text is another one");
+
+        assert!(hex.outline_read_symbols(tab, changed).is_none());
+        let end = Instant::now() + Duration::from_secs(20);
+        let symbols = loop {
+            if let Some(symbols) = hex.outline_symbols_read(tab, changed) {
+                break symbols;
+            }
+            assert!(hex.outline_state.reading.is_some() && Instant::now() < end, "the thread says nothing");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(symbols.len(), super::READ_AT_ONCE + 11);
+        assert!(symbols.iter().any(|symbol| symbol.name == "first"));
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]
