@@ -69,7 +69,26 @@ fn until(window: &mut Window, what: &str, mut is_so: impl FnMut(&mut HexApp) -> 
 }
 
 /// Runs a line and gives what it wrote and the code it ended with, both as the shell said them.
+///
+/// Git Bash can lose the first key after its terminal got another size, which is among the known faults, and here the minimap
+/// changes the size. A line that has lost its first letter there is typed once more, up to three times. Nothing else may differ,
+/// and the other shells lose nothing.
 fn run(window: &mut Window, line: &str) -> (String, Option<i32>) {
+    for _ in 0..3 {
+        let (command, output, exit) = run_once(window, line);
+        let is_git_bash = terminal(window, |terminal| terminal.active_pane()?.profile_id().map(str::to_owned)).as_deref() == Some("git_bash");
+        if is_git_bash && line.get(1..) == Some(command.as_str()) {
+            println!("known fault, Git Bash lost the first letter of {line}");
+            continue;
+        }
+        assert_eq!(command, line);
+        return (output, exit);
+    }
+    panic!("Git Bash lost the first letter of {line} three times in a row");
+}
+
+/// The command as the shell has it, what it wrote and the code it ended with.
+fn run_once(window: &mut Window, line: &str) -> (String, String, Option<i32>) {
     let runs = |app: &mut HexApp| {
         app.terminal_with(|terminal| {
             let pane = terminal.active_pane()?;
@@ -83,8 +102,7 @@ fn run(window: &mut Window, line: &str) -> (String, Option<i32>) {
     terminal(window, |terminal| {
         let pane = terminal.active_pane().expect("a pane");
         let block = pane.last_run().expect("a command that ran");
-        assert_eq!(pane.command_of(&block).trim(), line);
-        (pane.output_of(&block).trim().to_owned(), block.exit)
+        (pane.command_of(&block).trim().to_owned(), pane.output_of(&block).trim().to_owned(), block.exit)
     })
 }
 
@@ -134,8 +152,9 @@ fn says_what_ran(part: Part) {
         assert_eq!(terminal.match_shortcut(Key::R, ctrl), None);
         terminal.recent_commands()
     });
-    assert_eq!(ran.last().map(String::as_str), Some("echo hello"), "{ran:?}");
-    assert!(ran.iter().any(|line| line == "cd \"100% new\""), "{ran:?}");
+    // The newest is first. Git Bash can have a line between them that lost its first letter.
+    let place_of = |line: &str| ran.iter().position(|ran| ran == line).unwrap_or_else(|| panic!("{line} in {ran:?}"));
+    assert!(place_of("cd \"100% new\"") < place_of("echo hello"), "{ran:?}");
     terminal(&mut window, |terminal| {
         let pane = terminal.active_pane().expect("a pane");
         assert!(pane.colours_line());
