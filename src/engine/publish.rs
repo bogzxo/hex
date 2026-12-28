@@ -680,6 +680,8 @@ pub(crate) fn player_candidates(exe: &Path, target: Target) -> Vec<PathBuf> {
             folders.push(folder.join("targets").join(triple));
             folders.push(folder.join("bin").join("targets").join(triple));
             folders.push(folder.join("..").join("targets").join(triple));
+            // In the app on macOS only programs are beside Hex.
+            folders.push(folder.join("..").join("Resources").join("targets").join(triple));
         }
         _ => {
             folders.push(folder.to_owned());
@@ -1049,7 +1051,6 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
                     &name,
                     &options.version,
                     player,
-                    scene,
                     &pack_path,
                 )
                 .map_err(|e| e.to_string())?;
@@ -1087,6 +1088,12 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
             if licenses > 0 {
                 emit(Event::Log(format!("{licenses} license text(s) of its models go with it, in the folder licenses")));
             }
+        }
+        if options.target == Target::MacApp && cfg!(target_os = "macos") {
+            emit(Event::Log(match package::sign_mac(&product) {
+                Ok(()) => "Signed ad hoc. Without a Developer ID from Apple, another Mac asks before the first start".into(),
+                Err(error) => format!("Can't sign the app: {error}"),
+            }));
         }
         emit(Event::Log(format!("Wrote {}", product.display())));
         Ok(Some(product))
@@ -1417,7 +1424,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn the_mac_bundle_has_the_standard_layout_and_an_executable_launcher() {
+    fn the_mac_bundle_has_the_standard_layout_and_the_player_under_its_name() {
         use std::os::unix::fs::PermissionsExt;
         let root = project();
         let player = root.join("horizon-player");
@@ -1430,24 +1437,12 @@ mod tests {
         let plist = fs::read_to_string(app.join("Contents/Info.plist")).unwrap();
         assert!(plist.contains("<key>CFBundleExecutable</key><string>Dash</string>"));
         assert!(plist.contains("<string>1.2.3</string>"));
-        let launcher = app.join("Contents/MacOS/Dash");
-        assert_eq!(
-            fs::metadata(&launcher).unwrap().permissions().mode() & 0o777,
-            0o755
-        );
-        assert_eq!(
-            fs::metadata(app.join("Contents/MacOS/horizon-player"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o755
-        );
+        let program = app.join("Contents/MacOS/Dash");
+        assert_eq!(fs::metadata(&program).unwrap().permissions().mode() & 0o777, 0o755);
+        assert_eq!(fs::read_dir(app.join("Contents/MacOS")).unwrap().count(), 1, "one program");
         let pack = fs::read(app.join("Contents/Resources/game.hpak")).unwrap();
         assert!(package::read_pack(&pack).is_ok());
         assert!(!app.join("Contents/Resources/project").exists(), "everything is there once");
-        let launcher = fs::read_to_string(&launcher).unwrap();
-        assert!(launcher.contains("--pack \"$base/../Resources/game.hpak\" --scene 'scenes/Main.scene.hor'"), "{launcher}");
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1879,6 +1874,8 @@ mod tests {
                 .join("bin")
                 .join(executable_name(Target::host()))
         ));
+        let web = player_candidates(Path::new("/x/HexRS.app/Contents/MacOS/hex-ide"), Target::Web);
+        assert!(web.iter().any(|p| p.starts_with("/x/HexRS.app/Contents/MacOS/../Resources/targets")), "{web:?}");
         let windows = player_candidates(Path::new("/opt/hex/hex-ide"), Target::Windows);
         assert!(
             windows

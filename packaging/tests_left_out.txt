@@ -1,0 +1,1 @@
+# Tests that packaging/tests.sh leaves out, one in each line: Linux or Darwin, project, the name or how names begin, and the reason.

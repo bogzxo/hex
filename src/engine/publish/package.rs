@@ -199,30 +199,23 @@ fn shell_arg(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// The player has the name of the game and finds `game.hpak` in `Contents/Resources` itself. A script in its place would
+/// make a Mac ask for Rosetta, and has no signature that survives a copy.
 pub(super) fn bundle_mac(
     bundle: &Path,
     name: &str,
     version: &str,
     player: &Path,
-    scene: &str,
     pack: &Path,
 ) -> io::Result<()> {
     let bin = bundle.join("Contents/MacOS");
     let resources = bundle.join("Contents/Resources");
     fs::create_dir_all(&bin)?;
     fs::create_dir_all(&resources)?;
-    let player_destination = bin.join("horizon-player");
-    fs::copy(player, &player_destination)?;
-    executable(&player_destination)?;
-    let launcher = bin.join(name);
-    fs::write(
-        &launcher,
-        format!(
-            "#!/bin/sh\nset -eu\nbase=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nexec \"$base/horizon-player\" --pack \"$base/../Resources/game.hpak\" --scene {} \"$@\"\n",
-            shell_arg(scene)
-        ),
-    )?;
-    executable(&launcher)?;
+    let program = bin.join(name);
+    // Only what is in it. A copy would also take along that Hex was downloaded.
+    io::copy(&mut fs::File::open(player)?, &mut fs::File::create(&program)?)?;
+    executable(&program)?;
     put_pack(pack, &resources.join("game.hpak"))?;
     let id: String = name
         .to_ascii_lowercase()
@@ -249,6 +242,14 @@ pub(super) fn bundle_mac(
 "#
         ),
     )
+}
+
+/// Seals the finished app with a signature that names nobody. Without one a Mac that has downloaded the app calls it damaged.
+/// `codesign` belongs to macOS.
+pub(super) fn sign_mac(bundle: &Path) -> Result<(), String> {
+    let output = std::process::Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(bundle).output();
+    let output = output.map_err(|error| format!("codesign: {error}"))?;
+    if output.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()) }
 }
 
 /// The shader compiler that DX12 needs for mesh shaders, with its licence.

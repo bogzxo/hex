@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Builds programs of a release on a Mac with Apple silicon.
+#
+#   bash packaging/macos_programs.sh SOURCES TARGET PROGRAMS [NAME ...]
+#
+# SOURCES has hex, horizon and hidl side by side, each clean at its commit of the release. TARGET is the folder for the builds, empty for
+# a public release. PROGRAMS receives the programs. Without a NAME it builds hidl, horizon-app, horizon-player and hex-ide.
+#
+# PROFILE=fast builds in a fraction of the time, for a trial of the packages. Such programs are slow and never published.
+set -euo pipefail
+[ $# -ge 3 ] || { echo "Usage: bash packaging/macos_programs.sh SOURCES TARGET PROGRAMS [NAME ...]" >&2; exit 1; }
+[ "$(uname -sm)" = "Darwin arm64" ] || { echo "This needs a Mac with Apple silicon" >&2; exit 1; }
+mkdir -p "$2" "$3"
+S=$(cd "$1" && pwd -P) T=$(cd "$2" && pwd -P) P=$(cd "$3" && pwd -P) profile=${PROFILE:-release}
+shift 3
+[ $# -gt 0 ] || set -- hidl horizon-app horizon-player hex-ide
+
+export CARGO_TARGET_DIR="$T" CARGO_BUILD_INCREMENTAL=false
+# The same number as LSMinimumSystemVersion in Info.plist.
+MACOSX_DEPLOYMENT_TARGET=$(plutil -extract LSMinimumSystemVersion raw "$S/hex/packaging/macos/Info.plist")
+export MACOSX_DEPLOYMENT_TARGET
+export RUSTFLAGS="--remap-path-prefix=$S=src --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo --remap-path-prefix=$(rustc --print sysroot)/lib/rustlib/src/rust=rust"
+HEXRS_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$S/hex/Cargo.toml" | head -1)
+export HEXRS_VERSION
+for repo in hex horizon hidl; do
+  [ -z "$(git -C "$S/$repo" status --porcelain --untracked-files=no)" ] || { echo "$repo has uncommitted changes" >&2; exit 1; }
+  echo "$repo $(git -C "$S/$repo" rev-parse HEAD)"
+done
+
+for name in "$@"; do
+  more=()
+  case $name in
+    # HIDL has no profile of this name of its own.
+    hidl)           folder=hidl/rust    more=(--package hidl-cli --config 'profile.fast.inherits="dev"' --config profile.fast.opt-level=1) ;;
+    horizon-app)    folder=horizon/rust more=(--package horizon-app) ;;
+    horizon-player) folder=horizon/rust more=(--package horizon --features scripting,nanite,assets,tools) ;;
+    hex-ide)        folder=hex          more=(--package hex-ide) ;;
+    *) echo "unknown program: $name" >&2; exit 1 ;;
+  esac
+  begun=$(date +%s)
+  (cd "$S/$folder" && cargo build --profile "$profile" --locked --bin "$name" "${more[@]}")
+  cp "$T/$profile/$name" "$P/$name"
+  echo "== $name built in $(($(date +%s) - begun)) s"
+done
