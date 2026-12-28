@@ -223,7 +223,33 @@ fn no_file_draws_or_writes_a_color_or_a_distance_more_often_than_the_list_says()
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// The other half of the same. `widgets.txt` has the widgets that are still written here. It only gets shorter too.
+/// The control in which something changes asks to be drawn again, with `ctx.redraw()` in its event or tick, so that only what it
+/// covers has to be drawn. `redraws.txt` has the files that still ask for the whole window, and how often. It only gets shorter.
+#[test]
+fn no_file_asks_for_the_whole_window_more_often_than_the_list_says() {
+    let list = include_str!("redraws.txt").lines().filter(|line| !line.starts_with('#') && !line.is_empty());
+    let left: BTreeMap<String, usize> = list
+        .map(|line| line.split_once(' ').expect("how often and a name"))
+        .map(|(often, name)| (name.to_owned(), often.parse().expect("a number")))
+        .collect();
+    let asks = |source: &str| lines_of(source).map(|line| line.matches("request_redraw(").count()).sum::<usize>();
+    let found = sources().into_iter().map(|(name, source)| (name, asks(&source)));
+    let found: BTreeMap<String, usize> = found.filter(|(_, often)| *often > 0).collect();
+    let mut wrong = vec![];
+    for name in left.keys().chain(found.keys()).collect::<BTreeSet<_>>() {
+        let [had, has] = [&left, &found].map(|counts| counts.get(name).copied().unwrap_or_default());
+        if has > had {
+            wrong.push(format!(
+                "{name} asks for the whole window {has} times and did {had} times. Let the control ask with `ctx.redraw()`."
+            ));
+        } else if has < had {
+            wrong.push(format!("{name} is down from {had} times to {has}. Write that into src/look/redraws.txt."));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// `widgets.txt` has the widgets that are still written here. It only gets shorter too.
 #[test]
 fn no_new_widget_is_written_here() {
     let list = include_str!("widgets.txt").lines().filter(|line| !line.starts_with('#') && !line.is_empty());

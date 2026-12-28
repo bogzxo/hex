@@ -5,7 +5,6 @@ BodyGround, the ground behind the workspaces
 DesignerView, the designer for layouts
 EngineWorkspaceView, the workspace for scenes
 ExtensionContributedView, what an extension draws
-FrameDecoration, the frame of the program's own window
 HidlBuildCenterWindow, builds of a HIDL project
 HidlProjectConfigWindow, the settings of a HIDL project
 HidlRefWindow, the reference of HIDL

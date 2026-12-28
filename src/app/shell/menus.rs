@@ -359,8 +359,9 @@ mod tests {
         assert_eq!(hex.ui.tooltip(field), Some("Quick Open (Ctrl+Shift+Alt+J)"));
         assert_eq!(hex.ui.get::<horizon_ui::controls::Button>(field).map(|button| button.keys()), Some("Ctrl+Shift+Alt+J"));
         // Nothing stands for keys that there aren't.
-        hex.dawn_bookmark_step(true);
-        assert_eq!(hex.status_info().message, "No bookmarks");
+        hex.dispatch(AppAction::RunCommand("dawn.bookmark_next".to_owned()));
+        window.frame();
+        assert_eq!(app(&mut window).status_info().message, "No bookmarks");
         drop(window);
         let _ = std::fs::remove_dir_all(folder);
     }

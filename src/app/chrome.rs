@@ -737,7 +737,7 @@ impl HexApp {
                     backdrop_translucent: self.theme.backdrop_translucent(),
                     strip: 0.0,
                 });
-                // Above Aero FrameDecoration (-100), below all mode widgets and activity rail (0).
+                // Above the frame of the theme Windows Aero (-100), below all mode widgets and activity rail (0).
                 self.ui.set_z(id, -50);
                 self.chrome.body_ground = Some(id);
                 id

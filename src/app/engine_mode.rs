@@ -2527,13 +2527,11 @@ impl super::HexApp {
                 } else {
                     OutputStream::Stdout
                 };
-                if let Some(whole) = &line.whole {
-                    self.tools.output.append_line(OutputChannelId::Tasks, whole.clone(), stream, false);
-                    if line.stderr {
-                        note_fault(&mut self.engine_state.last_fault, whole);
-                        note_words(&mut self.engine_state.last_words, whole);
-                        failed = failed.or_else(|| script_fault(whole));
-                    }
+                self.tools.output.channel_mut(OutputChannelId::Tasks).grow(&line.text, stream, line.whole.is_some());
+                if let Some(whole) = line.whole.as_ref().filter(|_| line.stderr) {
+                    note_fault(&mut self.engine_state.last_fault, whole);
+                    note_words(&mut self.engine_state.last_words, whole);
+                    failed = failed.or_else(|| script_fault(whole));
                 }
                 collected.push(line);
                 wrote = true;

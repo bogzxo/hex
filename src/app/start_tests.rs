@@ -75,7 +75,8 @@ fn somebody_new_gets_something_to_begin_with() {
     let cards = first_cards(true);
     let Art::Code(lesson) = &cards[0].art else { panic!("it shows code") };
     let marked = lesson.line.expect("a line") - lesson.first;
-    assert!(lesson.lines[marked].0.contains("jump_velocity: f32 = 420"), "{:?}", lesson.lines[marked]);
+    // Numbers have had their range behind the type since the tests and ranges of HIDL became part of the language.
+    assert!(lesson.lines[marked].0.contains("jump_velocity: f32 in 240 to 620 = 420"), "{:?}", lesson.lines[marked]);
 }
 
 /// The names on the cards of the start screen.
