@@ -569,7 +569,7 @@ fn what_a_command_of_an_agent_changed_is_listed_and_taken_back() {
         window.comes_to_rest();
         assert_eq!(changed(window).len(), 5);
         drop(disk);
-        wait(window, "the undo", |app| app.status.message == "Undid 5 files.");
+        wait(window, "the undo", |app| app.status.message == "Reverted 5 files.");
         assert_eq!(everything(&project), before);
         assert!(changed(window).is_empty());
 
@@ -619,8 +619,9 @@ fn what_the_person_types_beside_an_agent_stays() {
         wait(window, "the end of the turn", |app| !app.chat_runs(chat));
         assert!(fs::read_to_string(&script).expect("the script").contains("=> 1"), "the agent has changed it on the disk");
         window.comes_to_rest();
-        assert_eq!(window.text(), typed);
-        assert_eq!(app(window).chat_undoes(), "Undid 5 files.");
+        // It changed another line than the person, so the open text has both.
+        assert_eq!(window.text(), typed.replace("=> 0", "=> 1"));
+        assert_eq!(app(window).chat_undoes(), "Reverted 5 files.");
         window.comes_to_rest();
         assert_eq!(everything(&project), before);
         assert_eq!(window.text(), typed);

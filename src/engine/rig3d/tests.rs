@@ -921,7 +921,7 @@ fn a_model_is_seen_from_the_front_and_walks_in_the_corner() {
     // Whatever can be clicked in the panels says what it does, and the viewport has no tooltip.
     paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
     let save = tab.spots.iter().find(|spot| spot.press == Press::Save).expect("the button to save").area.center();
-    assert!(tab.tooltip_at(WINDOW, save).is_some_and(|help| help.starts_with("Writing")));
+    assert!(tab.tooltip_at(WINDOW, save).is_some_and(|help| help.starts_with("Save the differences")));
     assert_eq!(tab.tooltip_at(WINDOW, view.center()), None);
 
     // Without a foot nobody walks, and undo brings the walk back. Nothing is saved for that.

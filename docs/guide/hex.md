@@ -37,7 +37,7 @@ All workspaces share the same project. When you save a script in Code, the game 
 | F12 | Go to definition. On the definition itself, list the references |
 | Ctrl+click | Go to definition. Also opens URLs in the browser and follows Markdown links |
 | Shift+F12 | Find all references |
-| F7, Shift+F7 | Next and previous reference in this file. In HIDL, F7 toggles the execution heatmap, in Markdown the preview, in CSV files the table, in layouts the design |
+| F7, Shift+F7 | Next and previous reference in this file. In HIDL scripts, F7 toggles the execution heatmap, in Markdown the preview, in CSV files the table. In layouts, it switches between code, both and design |
 | Alt+Left, Alt+Right | Go back and forward |
 | Ctrl+K Ctrl+Q | Go to the last edit. Repeat for earlier ones |
 | Ctrl+Alt+Left, Ctrl+Alt+Right | Move by word part, for example in `oneTwo` or `one_two` |
@@ -243,7 +243,7 @@ Tests with parameters run with many values. A failure is reported with the simpl
 
 **Ctrl+Alt+A** opens the Agentic workspace. Available agents are Claude Code, Codex and Antigravity, if they are installed and signed in, and local models. Describe the task, and use `@` to reference files, functions or entities. Agents use the tools of Hex: they can edit code and scenes, run tests, play your game, pause it at a line and step back in time.
 
-Select the permissions of an agent below the message. **Ask Before Commands** allows it to edit files, but asks before it runs commands. **Plan Only** doesn't allow any changes. Questions appear at the end of the chat and in the lower right corner.
+Select the permissions of an agent below the message. **Ask First** asks before every change and command. **Ask Before Commands** allows it to edit files, but asks before it runs commands. **Plan Only** doesn't allow any changes. Questions appear at the end of the chat and in the lower right corner.
 
 **Changes** on the right shows the edits line by line. You can revert a single change, a file or a whole turn. Your own edits are kept. Agents can start other agents for parts of a task, which are listed below their chat. **Ctrl+Alt+.** goes to the next chat that requires your input.
 

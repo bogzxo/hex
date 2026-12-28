@@ -132,7 +132,7 @@ fn a_scene_goes_on_under_another_name() {
     fs::write(&open.scene, a_scene(7)).expect("another program");
     // Nobody has to know what a scene file ends in.
     let mine = open.scene.with_file_name("Mine.scene.hor");
-    dialogs.push_save_file(Some(open.scene.with_file_name("Current").to_string_lossy().into_owned()));
+    dialogs.push_save_file(Some(open.scene.with_file_name("Mine").to_string_lossy().into_owned()));
     open.answer("Save As...");
     assert_eq!((open.on_disk(), fs::read_to_string(&mine).expect("a new file")), (a_scene(7), a_scene(2)));
     assert_eq!((open.view(|view| view.shown_path()), open.unsaved()), (Some(mine.clone()), vec![]));
@@ -143,7 +143,7 @@ fn a_scene_goes_on_under_another_name() {
     app(&mut open.window).dispatch(AppAction::RunCommand("engine.save_document_as".into()));
     assert_eq!(fs::read_to_string(&again).expect("a new file"), a_scene(2));
     // A file that is there and wasn't chosen by its whole name stays.
-    dialogs.push_save_file(Some(open.scene.with_file_name("Current").to_string_lossy().into_owned()));
+    dialogs.push_save_file(Some(open.scene.with_file_name("Mine").to_string_lossy().into_owned()));
     app(&mut open.window).dispatch(AppAction::RunCommand("engine.save_document_as".into()));
     open.until_said("Mine.scene.hor already exists");
     assert_eq!(open.view(|view| view.shown_path()), Some(again));

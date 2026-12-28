@@ -364,7 +364,7 @@ mod tests {
         app(&mut window).dispatch(AppAction::RunCommand(SCRIPTS.to_owned()));
         window.frame();
         assert!(!app(&mut window).subwindows_settings_is_open());
-        assert!(app(&mut window).status.message.contains("no project.hor"), "{}", app(&mut window).status.message);
+        assert!(app(&mut window).status.message.contains("No project.hor"), "{}", app(&mut window).status.message);
         app(&mut window).session_shutdown();
         drop(window);
         let _ = fs::remove_dir_all(&folder);

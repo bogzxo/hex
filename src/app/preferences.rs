@@ -1035,6 +1035,8 @@ impl super::HexApp {
             self.theme.typography().ui_font(),
         ));
         self.preferences_sync_center_face();
+        let menus = self.theme.typography().ui_font();
+        self.with_center_ui(|center| center.set_menu_font(Some(menus)));
 
         // Terminal: the monospace face and a palette from the new theme.
         let term_id = self.terminal_panel;

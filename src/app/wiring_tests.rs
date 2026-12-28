@@ -337,7 +337,7 @@ fn a_model_in_the_explorer_opens_no_box() {
     app.dispatch(AppAction::OpenFile(model));
     assert_eq!(app.asked(), None);
     assert!(app.editor.active_path().is_none(), "it is no text");
-    assert!(app.status.message.starts_with("chair.glb is a model"), "{}", app.status.message);
+    assert!(app.status.message.starts_with("chair.glb is a 3D model"), "{}", app.status.message);
 }
 
 /// The names of the tabs, and of the one in front its path, text and whether it counts as changed.

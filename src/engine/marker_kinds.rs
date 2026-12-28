@@ -1043,13 +1043,13 @@ mod tests {
         assert_eq!(says(&|kind| kind.name.clear()).unwrap(), "The type requires a name");
         assert!(says(&|kind| kind.name = "gate".into()).unwrap().contains("capital"));
         for (ty, usual, low, high, choices, wanted) in [
-            (Type::Number, "a", "", "", "", "Not a number: a"),
-            (Type::Whole, "1.5", "", "", "", "no whole number"),
+            (Type::Number, "a", "", "", "", "a isn't a valid number"),
+            (Type::Whole, "1.5", "", "", "", "1.5 isn't a valid integer"),
             (Type::Number, "1", "3", "2", "", "must be less than the maximum"),
             (Type::Number, "9", "0", "2", "", "outside"),
             (Type::OneOf, "", "", "", "", "requires choices"),
             (Type::OneOf, "red", "", "", "blue, green", "isn't one of the choices"),
-            (Type::Color, "blue", "", "", "", "must have 6 digits"),
+            (Type::Color, "blue", "", "", "", "requires six digits"),
         ] {
             let value = Value { low: low.into(), high: high.into(), choices: choices.into(), ..Value::new("a", ty, usual, "") };
             let found = says(&|kind| kind.values = vec![value.clone()]).unwrap_or_default();

@@ -28,9 +28,9 @@ const RELEASES_URL: &str = "https://github.com/bogzxo/hex/releases";
 
 fn linux_update_message(page: &str) -> String {
     if page == "modules" {
-        format!("All modules are included in the Linux archive. Download updates from {RELEASES_URL}")
+        format!("The Linux archive includes all modules. New versions are at {RELEASES_URL}")
     } else {
-        format!("Hex {} — download updates from {RELEASES_URL}", crate::VERSION)
+        format!("This is Hex {}. New versions are at {RELEASES_URL}", crate::VERSION)
     }
 }
 

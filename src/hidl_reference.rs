@@ -476,7 +476,7 @@ impl<'a> Reads<'a> {
         }
         let Some(cells) = self.cells else {
             let named = |names: &[&str]| written.iter().position(|cell| names.contains(&&**cell));
-            self.cells = Some(Cells { ty: named(&["Type", "Gives"]), usual: named(&["Without it"]), is_keys: named(&["Keys"]).is_some() });
+            self.cells = Some(Cells { ty: named(&["Type", "Returns"]), usual: named(&["Without it"]), is_keys: named(&["Keys"]).is_some() });
             return;
         };
         let cell = |at: Option<usize>| at.and_then(|at| written.get(at)).map(String::as_str).unwrap_or_default();

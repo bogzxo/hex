@@ -147,7 +147,7 @@ impl Look {
             Self::Unserved(why) => match why {
                 Unserved::NeedsTrust(server) => no(format!("{} is blocked until you trust this folder", the(server)), Some(Help::Trust)),
                 Unserved::Broken(server) => no(format!("{} doesn't start", the_program(server)), Some(Help::SetUp)),
-                Unserved::Missing(server) => no(format!("{} is not installed", the_program(server)), Some(Help::SetUp)),
+                Unserved::Missing(server) => no(format!("{} isn't installed", the_program(server)), Some(Help::SetUp)),
                 Unserved::SwitchedOff(server) => no(format!("{} is disabled in the settings", the(server)), None),
                 Unserved::NoProject(server) => no(format!("{} requires a project, and this file isn't part of one", the(server)), None),
                 Unserved::Asking(server) => Checked::Soon(format!("Checking whether the {} is installed", name(server))),

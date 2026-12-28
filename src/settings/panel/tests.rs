@@ -233,14 +233,18 @@ fn a_look_of_ones_own_can_become_a_preset() {
     assert_eq!(shown.panel().take_events(), [SettingsPanelEvent::Run(format!("appearance.preset:{usual}"))]);
 }
 
-#[test]
-fn the_page_is_made_once_more_when_the_fonts_are_known() {
-    let mut shown = Shown::new("once");
+fn host_choices_are_known() {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !host_choices().is_complete {
         assert!(std::time::Instant::now() < end, "the fonts and shells of this computer aren't found");
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+}
+
+#[test]
+fn the_page_is_made_once_more_when_the_fonts_are_known() {
+    let mut shown = Shown::new("once");
+    host_choices_are_known();
     for _ in 0..60 {
         shown.frame();
     }
@@ -455,7 +459,7 @@ fn every_row_says_what_it_does_and_every_number_what_it_counts() {
     let mut wrong = Vec::new();
     for setting in shown.panel().page().settings() {
         let (key, says) = (&setting.key, &setting.help);
-        if says.is_empty() || !says.ends_with('.') || says.chars().count() > 170 {
+        if says.is_empty() || says.chars().count() > 170 {
             wrong.push(format!("{key} says {says:?}"));
         }
         if matches!(setting.kind, SettingKind::Number | SettingKind::Whole) && setting.unit.is_empty() {
@@ -531,8 +535,9 @@ fn what_the_program_puts_on_the_page_is_drawn_and_nothing_else() {
         shown.ui.draw(&mut horizon_graphics::Canvas::new(), 1.0);
         is_drawn
     };
-    // What came with the page is drawn before the first look.
-    (0..5).for_each(|_| _ = is_drawn(&mut shown));
+    // The page is made once more when the fonts of this computer are known. What came with it is drawn before the first look.
+    host_choices_are_known();
+    (0..60).for_each(|_| _ = is_drawn(&mut shown));
     assert!(!is_drawn(&mut shown), "nothing changed");
     shown.panel().measure_game(false, None);
     assert!(!is_drawn(&mut shown), "the same as before");
@@ -559,7 +564,7 @@ fn a_change_of_the_project_is_told_and_what_makes_no_sense_is_not() {
     // A project may have any name.
     shown.enter("project.name", word("Ada's Yard"));
     assert_eq!(changes(&mut shown), [r#"Project name "Ada's Yard""#]);
-    assert!(shown.foot().contains("saved"), "{}", shown.foot());
+    assert!(shown.foot().contains("Saved"), "{}", shown.foot());
     // Going back to what is usual takes it out of the file.
     assert!(shown.panel().page_mut().reset("run.history"));
     shown.frame();

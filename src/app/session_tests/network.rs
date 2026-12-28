@@ -24,7 +24,7 @@ fn with_the_network(folder: &Path) -> PathBuf {
 /// The question is there, says what it is about and where, and neither answer stands out.
 fn asks(hex: &mut HexApp, project: &Path, how: &str) {
     let asked = hex.asked().unwrap_or_else(|| panic!("{how} asks nothing, {}", hex.shell_said()));
-    assert!(asked.starts_with("This game may use the network\n"), "{how}: {asked}");
+    assert!(asked.starts_with("This game can access the network\n"), "{how}: {asked}");
     assert!(asked.contains(&project.display().to_string()), "{how}: {asked}");
     assert!(!hex.engine_has_child(), "{how}");
 }

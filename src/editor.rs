@@ -1462,6 +1462,15 @@ impl Editor {
         self.ask_to_close(dirty_ids, true)
     }
 
+    /// As [`Self::request_close_all`], but as long as one tab has changes none is closed, for whoever may still say no.
+    pub fn request_exit(&mut self) -> Option<PendingClosePrompt> {
+        let dirty_ids: Vec<TabId> = self.tabs.iter().filter(|tab| tab.is_dirty()).map(|tab| tab.id).collect();
+        if dirty_ids.is_empty() {
+            return self.request_close_all(false);
+        }
+        self.ask_to_close(dirty_ids, true)
+    }
+
     fn ask_to_close(&mut self, dirty_ids: Vec<TabId>, closing_all: bool) -> Option<PendingClosePrompt> {
         if dirty_ids.is_empty() {
             return None;

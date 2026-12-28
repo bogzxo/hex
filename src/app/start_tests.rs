@@ -69,8 +69,8 @@ fn a_file_opens_as_a_file_before_the_disk_has_answered() {
 #[test]
 fn somebody_new_gets_something_to_begin_with() {
     let names = |has_engine| first_cards(has_engine).into_iter().map(|card| card.name).collect::<Vec<_>>();
-    assert_eq!(names(true), ["Tutorial", "New program", "New project", "No folder open"]);
-    assert_eq!(names(false), ["New program", "New project", "No folder open"]);
+    assert_eq!(names(true), ["Tutorial", "New program", "New project", "Open a folder"]);
+    assert_eq!(names(false), ["New program", "New project", "Open a folder"]);
     // The line that the lesson is about is the one that is marked.
     let cards = first_cards(true);
     let StartArt::Code(lesson) = &cards[0].art else { panic!("it shows code") };

@@ -593,7 +593,7 @@ mod tests {
         for row in rows(Makes::Game).iter().filter(|row| row.usual.is_some()) {
             assert_eq!(row.kind.read(&row.kind.written(&row.value)).as_ref(), Some(&row.value), "{}", row.name);
         }
-        let packages = Value::Object(vec![("Editing".into(), Value::String("1.2.0".into())), ("Maps".into(), Value::String("0.1.0".into()))]);
+        let packages = Value::Object(vec![("Shapes".into(), Value::String("1.2.0".into())), ("Maps".into(), Value::String("0.1.0".into()))]);
         for (kind, value, text) in [
             (Kind::Text, Value::String("Ada \"the\" first".into()), r#""Ada \"the\" first""#),
             (Kind::Name, Value::String("Back Yard".into()), r#""Back Yard""#),

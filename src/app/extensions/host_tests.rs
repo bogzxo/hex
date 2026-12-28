@@ -261,7 +261,7 @@ fn a_script_that_never_ends_is_stopped_and_the_others_go_on() {
     command(&mut window, "hangs", "Hang");
     assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
     let wrong = mistakes(app(&mut window));
-    assert!(wrong.len() == 1 && wrong[0].contains(": main.hor, line ") && wrong[0].contains("longer than"), "{wrong:?}");
+    assert!(wrong.len() == 1 && wrong[0].contains(": main.hor, line ") && wrong[0].contains("exceeding the time limit"), "{wrong:?}");
     // It is no reason to end all of the extension.
     command(&mut window, "hangs", "Write");
     assert_eq!(window.text(), "xb\na\n");
@@ -466,7 +466,7 @@ fn files_elsewhere_are_out_of_reach() {
          @command(\"Peek\")\nfunc peek() {{ hex.title_note(hex.read(\"{outside}\") ?? \"nothing\"); }}\nfunc main() {{}}"
     );
     made(&mut window, &folder, "files", "", &script).unwrap();
-    command(&mut window, "files", "Keep Changes");
+    command(&mut window, "files", "Keep");
     assert_eq!(fs::read_to_string(folder.join("data/extension_files/files/one.txt")).unwrap(), "kept");
     command(&mut window, "files", "Peek");
     let app = app(&mut window);

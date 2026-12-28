@@ -297,7 +297,7 @@ mod tests {
         let mut repository = RepositoryState::new("yard".into());
         repository.has_remote = true;
         let mut status = GitStatus::empty("yard");
-        assert_eq!(distance(&repository, &status), "No commits for");
+        assert_eq!(distance(&repository, &status), "no commits yet");
         status.commit = Some("1".to_owned());
         assert_eq!(distance(&repository, &status), "not on a branch");
         status.branch = Some("main".to_owned());

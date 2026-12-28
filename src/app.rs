@@ -2183,11 +2183,12 @@ impl HexApp {
     }
 
     fn confirm_close_all_for_exit(&mut self) -> bool {
-        let prompt = self.with_editor(|ed| ed.request_close_all(false));
-        match prompt {
-            None => true,
-            Some(p) => self.resolve_dirty_prompt(p, |app| app.dispatch(AppAction::Quit)),
+        if let Some(prompt) = self.with_editor(Editor::request_exit)
+            && !self.resolve_dirty_prompt(prompt, |app| app.dispatch(AppAction::Quit))
+        {
+            return false;
         }
+        self.with_editor(|ed| ed.close_all(false)).is_empty()
     }
 
     /// Notify Tools (LSP didSave, `tasks.hor` refresh), the session (drop crash-recovery backup)

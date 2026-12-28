@@ -128,7 +128,7 @@ fn reaches_nothing(folder: &Path, code: &str) {
         frames(&mut window, 60);
         assert!(!mark.exists(), "{code}: {} in the viewport", one.name);
         play(&mut window);
-        let refused = format!("A game has no `{}`", one.name);
+        let refused = format!("`{}` isn't available in games", one.name);
         wait(&mut window, &refused, |app| said_by_the_game(app).contains(&refused));
         wait(&mut window, "the end of the game", |app| !app.engine_has_child());
         assert!(!mark.exists(), "{code}: {}", one.name);

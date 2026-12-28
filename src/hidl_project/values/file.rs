@@ -319,7 +319,7 @@ mod tests {
         let source = "// Mine.\r\nproject {\r\n    name: \"Yard\", // the name\r\n    namespace: Yard,\r\n    version: 1.0.0,\r\n    typing: checked,\r\n    \
             lints: { unused: deny },\r\n    uses: [fs],\r\n    dependencies: { Shapes: 1.2.0 },\r\n}\r\n\r\nfunc build() { let project = 1; }\r\n";
         assert_eq!(value(source, Place::Project, "uses"), Value::Array(vec![Value::String("fs".into())]));
-        assert_eq!(value(source, Place::Project, "dependencies"), Value::Object(vec![("Editing".into(), Value::String("1.2.0".into()))]));
+        assert_eq!(value(source, Place::Project, "dependencies"), Value::Object(vec![("Shapes".into(), Value::String("1.2.0".into()))]));
         let text = put(source, &[change(Place::Project, "typing", Some("strict")), change(Place::Project, "uses", Some("[fs, net]"))]);
         assert_eq!(text.as_deref(), Ok(source.replace("typing: checked", "typing: strict").replace("[fs]", "[fs, net]").as_str()));
     }

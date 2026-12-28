@@ -81,7 +81,7 @@ fn its_words_tools_and_changes_arrive_and_two_prompts_are_one_turn() {
     assert!(matches!(&there[..], [DriverEvent::Tool(_), DriverEvent::Change { path, old, new, .. }] if path.ends_with("a.txt") && old == "hello" && new == "bye"));
     assert_eq!(events(&mut agy, &says("Done.")), [DriverEvent::Text("Done.".into())]);
     let tool = call("call_mcp_tool", "execute", "MCP Tool problems", &json!({ "ServerName": SERVER, "ToolName": "problems", "Arguments": {} }));
-    assert_eq!(events(&mut agy, &update(&tool)), [DriverEvent::HexTool { tool: "problems".into(), says: "Looks for problems in the project".into() }]);
+    assert_eq!(events(&mut agy, &update(&tool)), [DriverEvent::HexTool { tool: "problems".into(), says: "Looking for problems in the project".into() }]);
     let mut out = Out::default();
     agy.say(ask("and that", PermissionMode::Auto), &mut out);
     // It ends the first prompt at once and answers both in the second.

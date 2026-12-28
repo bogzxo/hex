@@ -256,7 +256,7 @@ mod tests {
         let colored = app(&mut window).with_mounted_editor(|code| code.line_highlights().len());
         assert_eq!(colored, Some(0));
         run(&mut window, "vcs.merge.accept_current");
-        assert!(app(&mut window).status.message.contains("no conflict"), "{}", app(&mut window).status.message);
+        assert!(app(&mut window).status.message.contains("No conflict in this file"), "{}", app(&mut window).status.message);
         drop(window);
         let _ = fs::remove_dir_all(folder);
     }

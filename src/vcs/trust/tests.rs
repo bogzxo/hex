@@ -751,7 +751,7 @@ fn git_waits_for_an_answer_and_asks_again_when_something_changes() {
     assert!(asked.can_be_trusted());
     // It is said once in the panel, and beside it only in the status bar.
     assert!(vcs.last_notice().is_none());
-    assert!(vcs.take_news().is_some_and(|news| news.contains("Git is blocked for")) && vcs.take_news().is_none());
+    assert!(vcs.take_news().is_some_and(|news| news.contains("Git is blocked in")) && vcs.take_news().is_none());
     vcs.set_amend(true);
     assert!(!vcs.is_amending() && !vcs.can_amend(), "there is no git that could");
     vcs.dispatch(SourceControlAction::TrustRepository { repo: root.clone() });

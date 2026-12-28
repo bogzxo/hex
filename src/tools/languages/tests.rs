@@ -59,7 +59,7 @@ fn a_part_that_is_missing_says_what_it_is_good_for_and_what_puts_it_there() {
     assert_eq!(says(&parts), "Runs, live diagnostics, no debugger installed");
     let debugs = part(&parts, Slot::Debugs);
     assert_eq!(debugs.state, State::Missing);
-    assert_eq!(debugs.good_for, "With debugpy, breakpoints, stepping and variables when you start with F5. 3 MB from pypi.org.");
+    assert_eq!(debugs.good_for, "debugpy adds breakpoints, stepping and variables when you start with F5. 3 MB from pypi.org.");
     assert!(lines(debugs)[0].ends_with(" -m pip install debugpy"), "{:?}", debugs.steps);
     assert_eq!(part(&parts, Slot::Runs).name, "Python 30.1");
     assert_eq!(part(&parts, Slot::Formats).state, State::NotYet);
@@ -99,7 +99,7 @@ fn what_something_needs_comes_before_it() {
         let checks = part(&python, Slot::Checks);
         let names: Vec<_> = checks.steps.iter().map(|step| step.name.as_str()).collect();
         assert_eq!(names, ["Node.js", "Pyright"]);
-        assert!(checks.good_for.ends_with("20 MB from npmjs.com. Node.js installed first, Pyright requires it."), "{}", checks.good_for);
+        assert!(checks.good_for.ends_with("20 MB from npmjs.com. Node.js is installed first, Pyright requires it."), "{}", checks.good_for);
         let rust = parts_of("rust", &found);
         assert_eq!(lines(part(&rust, Slot::Runs)).last(), Some(&"rustup default stable"));
         assert_eq!(part(&rust, Slot::Runs).steps.len(), 2);
@@ -133,7 +133,7 @@ fn a_server_waits_only_in_a_folder_that_nobody_trusts_and_that_has_its_language(
     let rust = parts_of("rust", &found);
     let checks = part(&rust, Slot::Checks);
     assert_eq!(checks.state, State::WaitsForTrust);
-    assert_eq!(checks.good_for, "rust-analyzer executes code from the project, so it only starts in a folder you trust.");
+    assert_eq!(checks.good_for, "rust-analyzer can run code of the project, so it only starts in a folder you trust.");
     assert_eq!(says(&rust), "Runs, diagnostics blocked until you trust the folder, debugging");
     assert!(part(&parts_of("go", &found), Slot::Checks).state.works());
     // Hex reads HIDL itself and runs nothing for it.

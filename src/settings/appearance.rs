@@ -565,24 +565,24 @@ mod tests {
         );
         settings.material = "glass".to_owned();
         assert_eq!(
-            save_preset(&mut settings, "Current", "match"),
-            Ok("Current".to_owned())
+            save_preset(&mut settings, "Mine", "match"),
+            Ok("Mine".to_owned())
         );
         settings.material = "solid".to_owned();
         assert_eq!(
             save_preset(&mut settings, "mine", "match"),
-            Ok("Current".to_owned())
+            Ok("Mine".to_owned())
         );
         assert_eq!(settings.presets.len(), 1);
         let all = all_presets(&settings, false);
-        let mine = all.iter().find(|p| p.name == "Current").expect("mine");
+        let mine = all.iter().find(|p| p.name == "Mine").expect("mine");
         assert!(!mine.built_in);
         assert_eq!(
             mine.values.get("material"),
             Some(&Value::String("solid".to_owned()))
         );
         assert!(delete_preset(&mut settings, "MINE"));
-        assert!(!delete_preset(&mut settings, "Current"));
+        assert!(!delete_preset(&mut settings, "Mine"));
         assert!(settings.preset.is_empty());
     }
 

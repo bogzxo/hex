@@ -3615,7 +3615,7 @@ mod script_saved_tests {
         let second = map(layer(view, 1));
         view.name_file(&second, &root.join("models/chair.glb"));
         assert!(!view.document.as_ref().unwrap().source.contains("chair"));
-        assert!(view.said().last().is_some_and(|line| line.contains("takes a picture")));
+        assert!(view.said().last().is_some_and(|line| line.contains("doesn't match this field")));
         view.name_file(&second, &root.join("maps/cobbles.png"));
         assert!(view.document.as_ref().unwrap().source.contains("base_color_map: \"maps/cobbles.png\""));
     }

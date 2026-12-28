@@ -622,7 +622,7 @@ pub(super) mod tests {
         let button = |shown: &mut Shown| shown.panel().buttons(LEFT_OUT).first().map(|tool| tool.text.to_string());
         shown.panel().state_mut().left_out = LeftOut { large: 1, binary: 0, unreadable: 0 };
         shown.frame();
-        assert_eq!(button(&mut shown).as_deref(), Some("Search Current File"));
+        assert_eq!(button(&mut shown).as_deref(), Some("Search This File"));
         shown.panel().state_mut().left_out = LeftOut { large: 2, binary: 1, unreadable: 0 };
         shown.frame();
         assert_eq!(shown.panel().says(LEFT_OUT), "2 files over 4 MB not searched, 1 file with binary content not searched");

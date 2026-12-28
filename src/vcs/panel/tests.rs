@@ -367,7 +367,7 @@ fn nothing_that_loses_work_goes_without_a_question() {
     shown.reads("Changes 1 file, +1 \u{2212}1");
     shown.press_line("one");
     shown.key(Key::Delete);
-    assert_eq!(shown.card().as_deref(), Some("Discard the changes in one?"));
+    assert_eq!(shown.card().as_deref(), Some("Discard changes in one?"));
     shown.key(Key::Enter);
     assert_eq!(shown.card(), None, "Enter says no to what can't be undone");
     assert_eq!(std::fs::read_to_string(shown.at("one")).unwrap(), "2\n");
@@ -403,7 +403,7 @@ fn all_changes_are_discarded_and_new_files_stay() {
     // The icons are at the end of the line, the last one first.
     let from_end = tools.len() - which;
     shown.click(Vec2::new(place.right() - from_end as f32 * 22.0 + 9.0, place.center().y));
-    assert_eq!(shown.card().as_deref(), Some("Discard the changes in 2 files?"));
+    assert_eq!(shown.card().as_deref(), Some("Discard changes in 2 files?"));
     shown.key(Key::Left);
     shown.key(Key::Enter);
     shown.until("the files are back", |shown| std::fs::read_to_string(shown.at("two")).is_ok_and(|text| text.trim() == "2"));
@@ -515,7 +515,7 @@ fn a_merge_says_what_it_brings_and_how_it_goes_on() {
     shown.until("the merge editor is halfway", |shown| shown.said()[1] == "one 1 of 2 left");
     shown.vcs.borrow_mut().set_open_merge(Some((path, 0, 2)));
     shown.until("the merge editor is through", |shown| shown.said()[1] == "one resolved, not saved");
-    assert_eq!(head(&shown).1, "Conflicts resolved, file unsaved");
+    assert_eq!(head(&shown).1, "Conflicts resolved, file not saved");
     shown.vcs.borrow_mut().set_open_merge(None);
     shown.press_line("one");
     assert_eq!(shown.heard(), [format!("vcs:open_merge:{}", shown.at("one").display())]);

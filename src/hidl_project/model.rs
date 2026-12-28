@@ -122,7 +122,7 @@ impl ProjectTemplate {
     #[must_use]
     pub const fn entry_file(self) -> &'static str {
         match self {
-            Self::DesktopApp => "src/app.hor",
+            Self::DesktopApp => "scripts/Main.hor",
             Self::Scene2d | Self::Scene3d => "scenes/Main.scene.hor",
             Self::CliScript => "src/main.hor",
             Self::Library => "src/lib.hor",
@@ -201,6 +201,27 @@ fn project_source(name: &str, namespace: &str, has_entry: bool, typing: TypingMo
     format!("project {{\n    name: {name},\n    namespace: {namespace},\n    version: 0.1.0,\n{entry}    typing: {typing},\n}}\n")
 }
 
+/// The app that `hidl new --app` begins with, so that there is one of them to keep right. It calls itself `Starter` there.
+const APP: [(&str, &str); 3] = [
+    ("scripts/Main.hor", include_str!("../../../hidl/rust/crates/hidl-services/templates/app/scripts/Main.hor")),
+    ("scripts/Tests.hor", include_str!("../../../hidl/rust/crates/hidl-services/templates/app/scripts/Tests.hor")),
+    ("layouts/main.layout.hor", include_str!("../../../hidl/rust/crates/hidl-services/templates/app/layouts/main.layout.hor")),
+];
+
+fn desktop_app(root: PathBuf, name: &str, namespace: &str, typing: TypingMode) -> Result<(PathBuf, PathBuf), String> {
+    let quoted = horizon_hidl::write_value(&horizon_hidl::Value::String(name.to_owned()));
+    let own = |text: &str| text.split("\"Starter\"").map(|part| part.replace("Starter", namespace)).collect::<Vec<_>>().join(&quoted);
+    let project = ("project.hor", project_source(name, namespace, true, typing));
+    for (path, text) in std::iter::once(project).chain(APP.map(|(path, text)| (path, own(text)))) {
+        let path = root.join(path);
+        let failed = |error: std::io::Error| format!("Failed to write {}: {error}", path.display());
+        path.parent().map_or(Ok(()), fs::create_dir_all).map_err(failed)?;
+        fs::write(&path, text).map_err(failed)?;
+    }
+    let opens = root.join(ProjectTemplate::DesktopApp.entry_file());
+    Ok((root, opens))
+}
+
 /// Writes a new project into the folder `root`, which has nothing in it yet. Gives the folder and the file to begin with.
 pub fn scaffold_project(
     template: ProjectTemplate,
@@ -235,6 +256,9 @@ pub fn scaffold_project(
             _ => game2d::scaffold(&root, clean_name, namespace, typing),
         };
     }
+    if template == ProjectTemplate::DesktopApp {
+        return desktop_app(root, clean_name, &normalize_namespace(namespace), typing);
+    }
     fs::create_dir_all(root.join("src"))
         .map_err(|e| format!("Failed to create {}: {e}", root.display()))?;
 
@@ -244,43 +268,9 @@ pub fn scaffold_project(
         .map_err(|e| format!("Failed to write project.hor: {e}"))?;
 
     match template {
-        ProjectTemplate::DesktopApp => {
-            fs::create_dir_all(root.join("layouts")).ok();
-            let app_src = format!(
-                r#"namespace {ns};
-
-func main(args: list<text>): int {{
-    let root = core.ui.stack(new {{
-        id: "root",
-        direction: "vertical",
-        spacing: 12,
-        padding: 20,
-        children: [
-            core.ui.label(new {{ text: "{clean_name} — Horizon.UI App", bold: true }}),
-            core.ui.button(new {{ id: "inc_btn", text: "Increment" }}),
-        ],
-    }});
-    let win = core.ui.window(new {{
-        title: "{clean_name}",
-        width: 1024,
-        height: 680,
-        resizable: true,
-        root: root,
-    }});
-    core.ui.run(win)
-}}
-"#
-            );
-            fs::write(root.join("src/app.hor"), app_src)
-                .map_err(|e| format!("Failed to write src/app.hor: {e}"))?;
-            fs::write(
-                root.join("layouts/main.hor"),
-                format!("namespace {ns}.Layouts;\n\nstruct MainLayout {{\n    padding: int = 20,\n    gap: int = 12,\n}}\n"),
-            )
-            .ok();
-        }
-        // Scaffolded above by `game2d`, `game3d` and `samples`.
-        ProjectTemplate::Scene2d
+        // Scaffolded above, by `game2d`, `game3d` and `samples` too.
+        ProjectTemplate::DesktopApp
+        | ProjectTemplate::Scene2d
         | ProjectTemplate::Scene3d
         | ProjectTemplate::SampleSuperSolstice
         | ProjectTemplate::SampleRadHorizonRacer

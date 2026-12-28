@@ -132,7 +132,7 @@ mod tests {
         hex.preferences_refresh_panel();
         hex.preferences_state.profile = Some(file.clone());
         let question = asked(&mut window).expect("a question");
-        assert!(question.starts_with("Import 1 setting and 1 shortcut?\nFrom mine.hor."), "{question}");
+        assert!(question.starts_with("Import 1 setting and 1 shortcut?\nSource: mine.hor."), "{question}");
         assert!(question.contains("Editor \u{b7} Tab Size: 7 columns \u{2192} 2 columns"), "{question}");
         assert_eq!(app(&mut window).settings.borrow().tab_size, 7, "nothing happens before the answer");
         app(&mut window).answer("Cancel");

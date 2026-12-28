@@ -213,7 +213,7 @@ mod tests {
         ask(&mut window, (1, 3), false);
         assert_eq!(place(&mut window), (project.join("b.lua"), "Line 2, column 10".to_owned()));
         let said = app(&mut window).status.message.clone();
-        assert!(said.starts_with("Found harbour by name only. Go to Definition needs "), "{said}");
+        assert!(said.starts_with("Found harbour by name only. Go to Definition requires a language server"), "{said}");
 
         // Its peek leaves the file in front, and so does a name that two files declare.
         for (line, peek) in [(1, true), (2, false)] {

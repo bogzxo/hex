@@ -191,7 +191,7 @@ impl PermissionMode {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Auto => "Asks for confirmation",
+            Self::Auto => "Ask First",
             Self::AcceptEdits => "Ask Before Commands",
             Self::Judged => "Approval by Model",
             Self::Plan => "Plan Only",
@@ -694,7 +694,7 @@ mod tests {
         chat.tokens = 900;
         let again: Chat = serde_json::from_str(&serde_json::to_string(&chat).expect("JSON")).expect("a chat");
         let row = again.messages[1].step.as_ref().expect("the call");
-        assert_eq!((row.says.as_str(), row.runs, again.tokens), ("Reads the outline of the project", false, 0));
+        assert_eq!((row.says.as_str(), row.runs, again.tokens), ("Reading the outline of the project", false, 0));
     }
 
     #[test]

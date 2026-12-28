@@ -241,9 +241,13 @@ fn a_new_project_opens_without_errors() {
 #[test]
 fn a_missing_program_that_builds_is_named() {
     let mut tool = table().language("rust").and_then(|rust| rust.tool.clone()).expect("the tool of Rust");
-    assert!(matches!(look_for(&tool), Found::Here(_)), "the tests run with it");
+    // Only a program in the folder for temporary files counts in a test. It does nothing, so it has no version either.
+    let folder = Folder::new("builder");
+    let path = folder.0.as_os_str();
+    assert_eq!(tools::look_in(&tool, path), Found::Missing);
+    fs::write(folder.0.join(format!("cargo{}", std::env::consts::EXE_SUFFIX)), "").expect("a program");
     tool.builds_with = Some("Builder of Nothing".to_owned());
-    assert_eq!(look_for(&tool), Found::Without("Builder of Nothing".to_owned()));
+    assert_eq!(tools::look_in(&tool, path), Found::Without("Builder of Nothing".to_owned()));
 }
 
 /// macOS, Debian, Ubuntu and Fedora have a `python3` and no `python`.

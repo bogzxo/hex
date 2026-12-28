@@ -588,7 +588,7 @@ impl HexApp {
             asked.on_card = true;
             let answer = |answer| AppAction::AnswerAgent { question: asked.number, answer };
             let button = |at: usize| NoticeAction::new(asked.view.answers[at].0.clone(), answer(Some(at)));
-            let show = asked.by.map(|_| NoticeAction::new("Show the Chat", AppAction::RunCommand(format!("{SHOW_QUESTION}{}", asked.number))));
+            let show = asked.by.map(|_| NoticeAction::new("Show Chat", AppAction::RunCommand(format!("{SHOW_QUESTION}{}", asked.number))));
             let last = asked.answers.len() - 1;
             let actions: Vec<NoticeAction> = if asked.view.has_no {
                 [button(0)].into_iter().chain(show).chain([button(last)]).collect()

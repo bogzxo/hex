@@ -90,7 +90,7 @@ mod tests {
         let nothing = Nothing::new(Some(root), None, Some((2, &main)));
         assert_eq!(buttons(&nothing), ["Open Main", "New 3D Scene", "New 2D Scene"]);
         assert_eq!(nothing.does[0].0, Hit::Scene(2));
-        assert!(nothing.says.description.starts_with("Main.scene.hor"));
+        assert!(nothing.says.description.ends_with("Main.scene.hor"));
         assert_eq!(buttons(&Nothing::new(Some(root), None, None)), ["New 3D Scene", "New 2D Scene"]);
     }
 

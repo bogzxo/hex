@@ -885,10 +885,15 @@ impl super::super::HexApp {
     }
 
     /// What `F7` does other than the preview, which it has in Markdown. While something is debugged and in HIDL it is
-    /// the execution heatmap, and in other code the next place of the symbol at the caret.
+    /// the execution heatmap, in a layout the way between the code and the designer, and in other code the next place of the
+    /// symbol at the caret.
     pub(in crate::app) fn tools_f7_command(&self) -> Option<&'static str> {
         let path = self.editor.active_path();
-        if self.tools_debug_session_active() || path.is_some_and(is_hor) {
+        let is_debugging = self.tools_debug_session_active();
+        if !is_debugging && self.designer_mode().is_some() {
+            return Some("dawn.switch_view");
+        }
+        if is_debugging || path.is_some_and(is_hor) {
             return Some("hidl.toggle_heatmap");
         }
         if self.table_is_possible() {

@@ -28,7 +28,7 @@ const PLACES: usize = 24;
 /// So long a game may take to go on after its script was repaired.
 const TO_GO_ON: Duration = Duration::from_secs(4);
 /// What the game says when it is asked for another tick while it stands in one.
-const IN_A_TICK: &str = "stopped in the middle of a tick";
+const IN_A_TICK: &str = "paused in the middle of a tick";
 
 /// Hex finds this and the next words again in these answers, to know how a repair went. An answer begins like this while the
 /// person's debugger still holds their game.

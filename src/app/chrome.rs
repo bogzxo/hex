@@ -502,6 +502,13 @@ impl HexApp {
         self.chrome.bars.center_shown = true;
     }
 
+    /// Where the switch between the views of a file is, if it's shown.
+    #[cfg(test)]
+    pub(super) fn chrome_views_place(&self) -> Option<Rect> {
+        let views = self.chrome.bars.views.filter(|id| self.ui.is_shown(*id))?;
+        self.ui.bounds(views)
+    }
+
     fn chrome_layout_toolbar(&mut self, tab_rect: Rect) {
         let tab_bar_on = self
             .workbench_host
@@ -519,7 +526,6 @@ impl HexApp {
         let shown = tab_bar_on
             && !self.dawn_chrome_hidden()
             && !self.mode_covers_workbench()
-            && !self.designer_covers_editor()
             && tab_rect.height > 8.0
             && tab_rect.width >= least;
         let entity_open = self.module_enabled(crate::modules::ModuleId::Engine)

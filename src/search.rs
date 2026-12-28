@@ -1135,7 +1135,7 @@ mod arriving_tests {
         tell.send(SearchSaid::Found(vec![(7, vec![hit("h.rs", 1), hit("h.rs", 4)])])).unwrap();
         assert!(state.poll_results());
         assert!(state.is_scanning() && !state.can_replace());
-        assert_eq!(state.summary_text(), "2 hits in 1 file so far...");
+        assert_eq!(state.summary_text(), "2 matches in 1 file so far...");
         state.select_index(1);
 
         tell.send(SearchSaid::Found(vec![(2, vec![hit("c.rs", 9)])])).unwrap();

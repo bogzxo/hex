@@ -3938,7 +3938,7 @@ entity Yard {
             ("angle", "0deg"),
             ("duration", "0s"),
             ("frames", "0fr"),
-            ("Type", ""),
+            ("Kind", ""),
             ("text", "\"\""),
             ("list", "[]"),
             ("quat", "(0, 0, 0, 1)"),
@@ -3947,7 +3947,7 @@ entity Yard {
         assert!(found[0].fields.iter().all(|field| field.is_needed));
         let enums = script_enums("enum Kind { small, large }\nenum Loop {\n    always,\n    held,\n}\nlet a = 1;");
         let words = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
-        assert_eq!(enums, [("Type".to_owned(), words(&["small", "large"])), ("Loop".to_owned(), words(&["always", "held"]))]);
+        assert_eq!(enums, [("Kind".to_owned(), words(&["small", "large"])), ("Loop".to_owned(), words(&["always", "held"]))]);
     }
 
     #[test]

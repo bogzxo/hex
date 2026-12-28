@@ -262,7 +262,7 @@ mod tests {
         }
         let permits = app.agentic_permits();
         let said: Vec<_> = permits.iter().map(|permit| (permit.folder.display().to_string(), permit.says.as_str())).collect();
-        assert_eq!(said, [("/bakery".to_owned(), "Runs `cargo test`"), ("/yard".to_owned(), "Runs `hidl test`")]);
+        assert_eq!(said, [("/bakery".to_owned(), "Run `cargo test`"), ("/yard".to_owned(), "Run `hidl test`")]);
         app.agentic_take_back(&permits[1]);
         assert_eq!(app.agentic_permits(), permits[..1]);
         assert!(!app.agentic_may_run("cargo test"), "no folder is open here");

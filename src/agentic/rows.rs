@@ -524,7 +524,7 @@ mod tests {
         assert_eq!(about(&chat, 0, noon()), "began 11:00, 13 s runtime");
         chat.worked_ms = 3 * 60_000;
         chat.context = [32_000, 200_000];
-        assert_eq!(about(&chat, 31_234, noon()), "began 11:00, 3 min runtime, 31\u{202f}200 tokens, context 16 % full");
+        assert_eq!(about(&chat, 31_234, noon()), "began 11:00, 3 min runtime, 31\u{202f}200 tokens, context 16% used");
         chat.messages.clear();
         assert_eq!(about(&chat, 0, noon()), "");
     }

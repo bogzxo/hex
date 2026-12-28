@@ -3137,7 +3137,7 @@ mod tests {
 
     #[test]
     fn a_model_in_centimetres_is_noticed() {
-        assert!(oddly_sized("Fox", Vec3::new(25.0, 79.0, 155.0)).unwrap().contains("Fox is 155 m large"));
+        assert!(oddly_sized("Fox", Vec3::new(25.0, 79.0, 155.0)).unwrap().contains("Fox is 155 m in size"));
         assert!(oddly_sized("Bolt", Vec3::splat(0.018)).unwrap().contains("1.8 cm"));
         assert_eq!(oddly_sized("Figure", Vec3::new(0.6, 1.8, 0.4)), None);
         assert_eq!(oddly_sized("Nothing", Vec3::ZERO), None);

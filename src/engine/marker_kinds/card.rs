@@ -463,7 +463,7 @@ mod tests {
         // The first letter is a capital, and so the whole name.
         typed(&mut card, NAME, "g");
         typed(&mut card, NAME, "Gate");
-        typed(&mut card, ABOUT, "Spawn position of a team");
+        typed(&mut card, ABOUT, "Where a team begins");
         card.pressed(ADD);
         typed(&mut card, "value 0 name", "side");
         let choice = TYPES.iter().position(|(ty, _)| *ty == Type::OneOf).unwrap();

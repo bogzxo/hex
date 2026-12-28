@@ -264,7 +264,7 @@ fn a_chat_starts_agents_with_the_tool_and_reads_what_they_say() {
         shows(window, "Started 2 agents");
 
         let going = agent.call(window, "agents", json!({ "tasks": [{ "task": "hold" }], "wait": false }));
-        says(&going, &["still running", "do wait"]);
+        says(&going, &["is at work", "do wait"]);
         let last = app(window).agentic_state.fleet.agents_of(agent.chat)[2];
         heard(window, last, "heard hold");
         says(&agent.call(window, "agents", json!({ "do": "stop", "agents": [last] })), &["was stopped"]);
@@ -363,7 +363,7 @@ fn two_chats_that_write_one_file_lose_nothing_of_each_other() {
         window.comes_to_rest();
         let whole = file.display().to_string();
         let card = app(window).shell_cards().into_iter().find(|card| card.contains(&whole)).unwrap_or_else(|| panic!("no card names {whole}"));
-        assert_eq!(app(window).shell_open_cards_test().last(), Some(&vec!["Dismiss".to_owned(), "Revert".to_owned()]), "{card}");
+        assert_eq!(app(window).shell_open_cards_test().last(), Some(&vec!["Keep".to_owned(), "Revert".to_owned()]), "{card}");
         assert!(there().ends_with("last\n"), "nothing is taken back before the answer");
         app(window).dispatch(AppAction::RunCommand("agentic.leave_it".to_owned()));
         window.comes_to_rest();

@@ -177,5 +177,13 @@ mod tests {
         app(&mut window).file_views_choose(2);
         window.comes_to_rest();
         assert!(app(&mut window).designer_covers_editor());
+        // The row with the views stays, or nobody would find the way back.
+        let place = app(&mut window).chrome_views_place().expect("the switch between the views");
+        window.click(place.x + place.width / 6.0, place.center().y);
+        window.comes_to_rest();
+        assert_eq!(app(&mut window).file_views(), Some((FileViews::Layout, 0)));
+        assert!(!app(&mut window).designer_active());
+        // F7 is that way too, and no heatmap.
+        assert_eq!(app(&mut window).tools_f7_command(), Some("dawn.switch_view"));
     }
 }

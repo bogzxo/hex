@@ -206,7 +206,7 @@ fn an_extension_that_has_changed_is_asked_about_again() {
         assert!(!runs(&mut window, "marks"), "{what}");
         assert_eq!(trust_in(&mut window, "marks"), Trust::Changed, "{what}");
         let said = app(&mut window).shell_said();
-        assert!(said.contains("Files of \"marks\" have changed since you trusted it"), "{what}: {said}");
+        assert!(said.contains("The extension \"marks\" has changed since you trusted it"), "{what}: {said}");
         let question = ask(&mut window, "marks");
         assert!(question.contains("Files of \"marks\" have changed"), "{what}: {question}");
         say_yes(&mut window);
@@ -324,7 +324,7 @@ fn an_extension_cannot_trust_itself_or_change_another() {
     assert_eq!(files.each_ref().map(|file| fs::read(file).unwrap()), before);
     assert!(!place.own("sly").join("new.hor").exists());
     assert_eq!(app(&mut window).extensions.setting_value("sly", "file"), Some(Value::String(String::new())));
-    command(&mut window, "sly", "Unchanged:");
+    command(&mut window, "sly", "Kept");
     assert_eq!(fs::read_to_string(place.data().join("extension_files/sly/one.txt")).unwrap(), "x");
 }
 
@@ -418,7 +418,7 @@ fn the_question_says_what_it_can_do_and_where_its_settings_lead() {
     let home = Value::String("C:/Users/somebody".to_owned());
     app(&mut window).extensions.set_setting_value("marks", "file", home).unwrap();
     let question = ask(&mut window, "marks");
-    assert!(question.contains("reaches C:/Users/somebody") && question.contains("\"Word list\""), "{question}");
+    assert!(question.contains("gets access to C:/Users/somebody") && question.contains("\"Word list\""), "{question}");
 
     // Nothing in a name or a path turns the letters round or begins a line of its own.
     assert_eq!(super::trust::shown("C:/a\u{202e}b\nc"), "C:/a\u{fffd}b\u{fffd}c");

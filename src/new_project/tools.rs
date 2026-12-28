@@ -1,5 +1,6 @@
 //! Whether the program that a language needs is there, and which version.
 
+use std::ffi::OsStr;
 use std::path::PathBuf;
 
 use super::table::Tool;
@@ -27,8 +28,12 @@ impl Found {
 /// Looks for the program and asks for its version, which takes as long as that program does. Not for the thread of the window.
 #[must_use]
 pub fn look_for(tool: &Tool) -> Found {
-    let path = refreshed_process_path();
-    let folders: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    look_in(tool, &refreshed_process_path())
+}
+
+/// The same with the folders of a `PATH`.
+pub(super) fn look_in(tool: &Tool, path: &OsStr) -> Found {
+    let folders: Vec<PathBuf> = std::env::split_paths(path).collect();
     let Some(program) = tool.names().iter().find_map(|name| locate_in_dirs(name, &folders)).filter(|found| programs::is_for_this_run(found)) else {
         return Found::Missing;
     };
@@ -36,7 +41,7 @@ pub fn look_for(tool: &Tool) -> Found {
         return Found::Without(builder.clone());
     }
     let mut command = shell_command_for_exe(&program, &tool.args);
-    command.env("PATH", &path);
+    command.env("PATH", path);
     match programs::ask(command, programs::VERSION_LIMIT) {
         None => Found::Here(None),
         // Windows has programs called python and python3 that only lead to its store, and rustup has some for tools that it can get.

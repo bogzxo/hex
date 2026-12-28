@@ -343,7 +343,7 @@ mod missing_tests {
         let (looked, hint) = missing_hidl_from(None, Some(&beside));
         assert!(looked.contains(&beside.display().to_string()) && looked.contains("PATH"), "{looked}");
         assert!(hint.contains(&beside.display().to_string()), "{hint}");
-        assert!(hint.contains("Language servers"), "{hint}");
+        assert!(hint.contains("Language Servers"), "{hint}");
         // Windows' file names and drives stay on Windows.
         assert_eq!(looked.contains("hidl.exe"), cfg!(windows), "{looked}");
 

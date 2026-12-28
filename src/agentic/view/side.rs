@@ -104,7 +104,7 @@ impl Beside {
             pieces.push(ChatPiece::Words("No changes. Files changed by the agent are listed here with added and removed lines.".to_owned()));
         } else {
             pieces.push(ChatPiece::Answers {
-                says: "Your files already contain these changes".to_owned(),
+                says: "Already in your files".to_owned(),
                 accept: button("Accept All", "Keep all changes and clear the list"),
                 reject: button("Reject All", "Restore all files to their state before the agent"),
             });

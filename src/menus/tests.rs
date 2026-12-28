@@ -249,7 +249,7 @@ fn a_row_that_is_off_says_why() {
     let nothing = MenuState::default();
     assert_eq!(row(&menu(&nothing, "File"), "Save").why, "no open file");
     assert_eq!(row(&menu(&nothing, "Edit"), "Find in Files...").why, "no folder is open");
-    assert_eq!(row(&menu(&nothing, "Git"), "Pull").why, "No repository found");
+    assert_eq!(row(&menu(&nothing, "Git"), "Pull").why, "no repository");
     assert_eq!(row(&menu(&busy(), "Edit"), "Undo").why, "");
 }
 

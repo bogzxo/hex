@@ -234,7 +234,7 @@ mod tests {
             let view = compare(Path::new("a.txt"), title, kind, "a", "b");
             view.sides().clone().map(|side| if side.says.is_empty() { side.name } else { format!("{}, {}", side.name, side.says) })
         };
-        assert_eq!(names(DiffKind::Staged, "a.txt"), ["Before, the last commit", "Now, staged"]);
+        assert_eq!(names(DiffKind::Staged, "a.txt"), ["Before, the last commit", "Current, staged"]);
         assert_eq!(names(DiffKind::Compare, "one.txt \u{2194} two.txt"), ["one.txt", "two.txt"]);
         assert_eq!(names(DiffKind::Compare, "a.txt"), ["Before", "Current"]);
     }

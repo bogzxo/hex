@@ -381,7 +381,7 @@ fn a_commit_of_the_graph_gets_a_tag_and_a_merge_offers_no_cherry_pick() {
     until(&mut window, |app| app.terminal_prompt_open());
     window.types("v1");
     window.key(Key::Enter, None);
-    until(&mut window, |app| app.status_info().message.contains("as v1"));
+    until(&mut window, |app| app.status_info().message.contains("Tag v1 created"));
     assert_eq!(git(&project, &["rev-parse", "v1"]), first);
 
     // A tag is switched to without a branch, and the branch of the same name isn't meant.

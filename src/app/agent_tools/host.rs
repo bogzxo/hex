@@ -461,7 +461,7 @@ mod tests {
         assert_eq!(host.take_calls(), 1, "what was turned away at the door isn't a call");
         // Only what a chat calls becomes a row, and that at its beginning and at its end.
         let rows: Vec<(u64, bool, String)> = host.take_steps().into_iter().map(|(chat, step)| (chat, step.runs, step.line())).collect();
-        assert_eq!(rows[0], (7, true, "Writes a.txt".to_owned()));
+        assert_eq!(rows[0], (7, true, "Writing a.txt".to_owned()));
         assert!(rows.len() == 2 && !rows[1].1 && rows[1].2.starts_with("Wrote a.txt, ") && rows[1].2.contains("only plans"), "{rows:?}");
     }
 

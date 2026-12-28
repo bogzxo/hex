@@ -508,7 +508,8 @@ impl EngineWorkspaceView {
         let held = self.view3d.borrow();
         let Some(view) = &*held else { return };
         let marks = self.marks.get_mut();
-        if marks.look_behind(&view.sight(), area.size()) {
+        // Before its first frame the renderer has no answer, and the scene asks for that one itself.
+        if view.stage.extractor.was_drawn() && marks.look_behind(&view.sight(), area.size()) {
             ctx.redraw_after(0.03);
         }
         let mut done = None;

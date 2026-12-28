@@ -171,6 +171,6 @@ mod tests {
         // A folder can't be written as a file, and whoever asks hears of it once.
         file.keep(Job { path: path.join("chats.json"), chats: fleet.chats, selected: None });
         file.finish(Duration::from_secs(20));
-        assert!(file.trouble().is_some_and(|why| why.contains("unsaved")) && file.trouble().is_none());
+        assert!(file.trouble().is_some_and(|why| why.contains("can't save the chats")) && file.trouble().is_none());
     }
 }

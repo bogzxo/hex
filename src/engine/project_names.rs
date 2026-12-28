@@ -859,7 +859,7 @@ mod tests {
         assert_eq!(renaming.says(), "4 places in 4 files");
         assert!(texts.rename(What::Tag, "night", "player").unwrap_err().contains("already"));
         assert!(texts.rename(What::Tag, "night", "very dark").is_err());
-        assert!(texts.rename(What::Tag, "day", "dark").unwrap_err().contains("no tag day"));
+        assert!(texts.rename(What::Tag, "day", "dark").unwrap_err().contains("day not found"));
     }
 
     #[test]
@@ -922,7 +922,7 @@ mod tests {
             behaviour Hers() for prefabs.hero { expects { zone: Zone } }\n\
             behaviour Alone() { }\n";
         let expects = [("zone", "Zone"), ("hull", "Collider3D")].map(|(name, ty)| (name.to_owned(), ty.to_owned()));
-        assert_eq!(rules(&parsed(script)), [Rule { name: "Moving".into(), expects: expects.into() }]);
+        assert_eq!(rules(&parsed(script)), [Rule { name: "Goes".into(), expects: expects.into() }]);
     }
 
     #[test]

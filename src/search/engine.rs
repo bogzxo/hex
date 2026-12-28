@@ -1661,7 +1661,7 @@ impl SearchRunner {
         self.cancel();
         let cancel = Arc::new(AtomicBool::new(false));
         self.active_cancel = Some(Arc::clone(&cancel));
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = crate::answers::channel();
         self.rx = Some(rx);
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -2215,7 +2215,7 @@ mod tests {
         let (files, left_out) = search(false);
         assert_eq!(files, [".prettierrc", "Justfile", "main.zig", "small.rs"]);
         assert_eq!(left_out, LeftOut { large: 1, binary: 1, unreadable: 0 });
-        assert_eq!(left_out.says(MAX_READ_BYTES, "not indexed"), "1 file over 4 MB not searched, 1 file with binary content not searched");
+        assert_eq!(left_out.says(MAX_READ_BYTES, "not searched"), "1 file over 4 MB not searched, 1 file with binary content not searched");
         let (files, left_out) = search(true);
         assert_eq!(files, [".prettierrc", "Justfile", "large.rs", "main.zig", "small.rs"]);
         assert_eq!(left_out, LeftOut { binary: 1, ..LeftOut::default() });

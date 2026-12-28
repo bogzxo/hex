@@ -1380,7 +1380,8 @@ pub(super) fn shortcut_for_command_id<'a>(command_id: &str, keybindings: &'a Key
 }
 
 impl HexApp {
-    /// `text` with the keys that `command` has now in place of `{keys}`. If it has none, the brackets they stand in go too.
+    /// `text` with the keys that `command` has now in place of `{keys}`. If it has none, the brackets or the sentence they stand in
+    /// go too.
     pub(super) fn with_keys(&self, text: &str, command: &str) -> String {
         let keybindings = self.keybindings.borrow();
         let keys = shortcut_for_command_id(command, &keybindings).filter(|keys| !keys.is_empty());
@@ -1393,9 +1394,15 @@ fn said_with_keys(text: &str, keys: Option<&str>) -> String {
     if let Some(keys) = keys {
         return format!("{before}{keys}{after}");
     }
-    let before = before.rsplit_once(" (").map_or(before, |(before, _)| before);
-    let after = after.split_once(')').map_or(after, |(_, after)| after);
-    format!("{before}{after}")
+    if let (Some((before, _)), Some((_, after))) = (before.rsplit_once(" ("), after.split_once(')')) {
+        return format!("{before}{after}");
+    }
+    // Without its keys the sentence says nothing.
+    let after = after.find(". ").map_or("", |at| &after[at + 1..]);
+    match before.rfind([',', '.', ':']) {
+        Some(at) => format!("{}{after}", &before[..at]),
+        None => after.trim_start().to_owned(),
+    }
 }
 
 fn menu_command_id(menu_id: u64) -> Option<&'static str> {

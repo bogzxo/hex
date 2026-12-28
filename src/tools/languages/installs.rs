@@ -234,7 +234,7 @@ mod tests {
         };
         assert!(why("npm error code EACCES").starts_with("Access denied"));
         assert!(why("npm error getaddrinfo ENOTFOUND registry.npmjs.org").starts_with("Can't connect to the download server"));
-        assert!(why("'npm' is not recognized as an internal or external command,").contains("isn't there"));
+        assert!(why("'npm' is not recognized as an internal or external command,").starts_with("Installer not found"));
         assert_eq!(why("Something else"), "The installer failed with exit code 1.");
     }
 }

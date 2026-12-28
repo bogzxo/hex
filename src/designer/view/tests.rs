@@ -110,7 +110,11 @@ fn locked_components_are_remembered_with_the_view() {
 fn a_narrow_view_reaches_what_a_wide_one_does() {
     let mut view = read();
     view.choose(vec!["a".to_owned()]);
-    let ids = |view: &Designer| view.bar().iter().map(|tool| tool.id.clone()).collect::<Vec<_>>();
+    let ids = |view: &Designer| {
+        let nameless = |tool: &Tool| tool.text.is_empty() && tool.icon.is_none();
+        view.bar().iter().for_each(|tool| assert!(!nameless(tool), "{} is an empty button", tool.id));
+        view.bar().iter().map(|tool| tool.id.clone()).collect::<Vec<_>>()
+    };
     let wide = ids(&view);
     assert!(view.sized(Vec2::new(700.0, 500.0)) && view.is_narrow);
     let narrow = ids(&view);

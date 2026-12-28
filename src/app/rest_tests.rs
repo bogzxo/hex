@@ -127,14 +127,11 @@ fn every_window_over_the_code_rests() {
 #[test]
 fn every_workspace_rests() {
     let (mut window, folder) = with_a_file("rest-workspaces");
-    let scenes = [("Flat", "scene 2d\nentity A {\n    position: (1, 0),\n}\n"), ("Deep", "scene 3d\nentity A {\n    position: (1, 0, 0),\n}\n")];
-    let mut opens = Vec::new();
-    for (name, text) in scenes {
-        let scene = folder.join("project").join(format!("{name}.scene.hor"));
-        fs::write(&scene, text).expect("a scene");
-        opens.push(AppAction::OpenFile(scene));
-        opens.extend(commands(&["engine.enter", "engine.leave"]));
-    }
+    // No scene in 3D, which asks for frames until a renderer has drawn it, and there is none here.
+    let scene = folder.join("project/Flat.scene.hor");
+    fs::write(&scene, FLAT).expect("a scene");
+    let mut opens = vec![AppAction::OpenFile(scene)];
+    opens.extend(commands(&["engine.enter", "engine.leave"]));
     opens.extend(commands(&["agentic.toggle", "agentic.toggle", "dusk.enter"]));
     all_rest(&mut window, opens, false);
     drop(window);
@@ -150,6 +147,8 @@ fn a_look_finds_nothing_in_a_window_at_rest_and_draws_nothing() {
     const NEAR: f32 = 0.02;
     let (mut window, folder) = with_a_file("rest-looks");
     assert_eq!(rests(&mut window), Ok(()));
+    // What the last frame asked for was read there already, and it is said only once.
+    window.frame();
     let (mut frames, mut looks, mut found) = (0, 0, Vec::new());
     let mut until_frame = window.0.take_next_frame().map_or(f32::INFINITY, |wait| wait.as_secs_f32());
     while looks < 1200 {
@@ -267,6 +266,9 @@ fn a_window_at_rest_shows_the_end_of_a_search_and_puts_a_message_away() {
     app(&mut window).dispatch(AppAction::OpenFindInFiles);
     assert_eq!(rests(&mut window), Ok(()));
     window.types("three");
+    let asked = |ui: &horizon_ui::Ui, panel: Option<horizon_ui::WidgetId>| Some(ui.get::<SearchPanel>(panel?)?.state().query().to_owned());
+    let hex = app(&mut window);
+    assert_eq!(hex.read_sidebar_ui(|ui| asked(ui, hex.search_panel)).flatten().as_deref(), Some("three"));
     let found = |hex: &mut HexApp| {
         let panel = hex.search_panel;
         let has = |ui: &horizon_ui::Ui| panel.and_then(|id| ui.get::<SearchPanel>(id)).is_some_and(|panel| !panel.state().results().is_empty());

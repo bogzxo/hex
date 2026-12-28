@@ -106,7 +106,7 @@ impl Designer {
         let add = Tool::opens(ADD, "Add").with_icon(Some(Icon::ADD));
         let add = if self.is_narrow { add.apart() } else { add };
         tools.push(if self.is_broken() { add.off_because("Unavailable until the syntax error is fixed") } else { add });
-        tools.push(button(UNDO, "undo", &undo).apart().off(!can_undo));
+        tools.push(button(UNDO, "discard", &undo).apart().off(!can_undo));
         tools.push(button(REDO, "redo", "Redo, Ctrl+Y").off(!self.session.can_redo()));
         if !self.is_narrow {
             let name = match chosen {

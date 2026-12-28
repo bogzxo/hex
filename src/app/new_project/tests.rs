@@ -125,14 +125,14 @@ fn a_project_is_made_and_opened_with_the_keyboard_alone() {
     assert_eq!(desk.app().editor.active_path(), Some(opens.as_path()));
     assert!(work.join("tides/.git").exists());
 
-    // The next one goes beside it, and its language is the first.
+    // The next one goes beside it, and HIDL is the first language again whatever was used last.
     desk.open();
     let form = desk.form();
     assert!(form.chosen_language().is_none(), "the language is asked for each time");
     assert_eq!(form.folder(), work.join("my_project").to_string_lossy());
     desk.press(Key::Down);
     desk.press(Key::Enter);
-    assert_eq!(desk.form().chosen_language().map(|one| one.id.as_str()), Some("python"));
+    assert_eq!(desk.form().chosen_language().map(|one| one.id.as_str()), Some("hidl"));
 }
 
 /// A game begins with its scene in the Engine workspace, also when that was open already, and a program with its code.

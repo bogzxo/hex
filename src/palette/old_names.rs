@@ -51,7 +51,7 @@ pub(crate) const OLD_NAMES: &[(&str, &str)] = &[
     ("go.recent_tab", "Go: Last Used Tab"),
     ("go.recent_tab_back", "Go: Tab Used Longest Ago"),
     ("help.guide", "Help: Finding Your Way Around Hex"),
-    ("help.release_notes", "Help: Release Notes"),
+    ("help.release_notes", "Help: New in Hex"),
     ("hex.lightness", "Help: Proof of Lightness"),
     ("hidl.project_settings", "HIDL: Project Configuration"),
     ("hidl.values", "Show HIDL Values"),
@@ -101,7 +101,7 @@ pub(crate) const OLD_NAMES: &[(&str, &str)] = &[
 const OTHER_WORDS: &[(&str, &str)] = &[
     ("editor.called", "Call Hierarchy"),
     ("editor.callers", "Call Hierarchy"),
-    ("engine.pop_out", "Dock, Undock, Pop Out, Detach, Second Window, Display, Monitor, Screen"),
+    ("engine.pop_out", "Dock, Undock, Pop Out, Detach, Own Window, Second Window, Display, Monitor, Screen"),
     ("lsp.code_actions", "Refactor"),
 ];
 

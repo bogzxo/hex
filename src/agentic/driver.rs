@@ -254,7 +254,7 @@ impl Drop for Turn {
 
 impl std::fmt::Debug for Turn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Rotate")
+        f.debug_struct("Turn")
             .field("done", &self.done)
             .finish_non_exhaustive()
     }
