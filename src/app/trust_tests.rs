@@ -52,7 +52,7 @@ fn a_file_whose_server_waits_for_trust_is_helped_with_trust() {
     let file = folder.join("project/main.rs");
     let notice = MissingServerNotice {
         path: file.clone(),
-        server_name: "rust-analyzer".to_owned(),
+        server_name: "rust".to_owned(),
         language_id: "rust".to_owned(),
         command: "rust-analyzer".to_owned(),
         message: String::new(),

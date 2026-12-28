@@ -65,9 +65,10 @@ impl Shown {
 
     fn press(&mut self, at: Vec2) -> Vec<DebugViewAction> {
         self.after(InputEvent::moved(at));
-        let down = self.after(InputEvent::Pointer(Pointer::mouse(Phase::Down, at, MouseButton::Left)));
-        self.after(InputEvent::Pointer(Pointer::mouse(Phase::Up, at, MouseButton::Left)));
-        down
+        // A line does what it does as it goes down, a button when it is let go.
+        let mut done = self.after(InputEvent::Pointer(Pointer::mouse(Phase::Down, at, MouseButton::Left)));
+        done.extend(self.after(InputEvent::Pointer(Pointer::mouse(Phase::Up, at, MouseButton::Left))));
+        done
     }
 
     fn key(&mut self, key: Key) -> Vec<DebugViewAction> {

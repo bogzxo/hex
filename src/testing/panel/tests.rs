@@ -270,15 +270,14 @@ fn what_somebody_reads_stays_when_tests_come_in_above() {
         vec![project(&[(DOORS, &tests)])]
     };
     let mut shown = Shown::new(with(0), true);
-    let at = shown.row("40");
-    shown.click(at);
-    for _ in 0..12 {
-        shown.key(Key::Down);
+    shown.key(Key::End);
+    for _ in 0..8 {
+        shown.key(Key::Up);
     }
-    let before = shown.row("50").y;
-    assert!(shown.list_place().contains(Vec2::new(10.0, before)));
+    let before = shown.row("50");
+    assert!(shown.list_place().contains(before));
     shown.told(with(5), true);
-    assert_eq!(shown.row("50").y, before);
+    assert_eq!(shown.row("50"), before);
 }
 
 #[test]
