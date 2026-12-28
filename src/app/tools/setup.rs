@@ -1224,7 +1224,7 @@ impl super::super::HexApp {
                 notice.command
             );
             let set_up = NoticeAction::new(format!("Set Up {language}"), AppAction::RunCommand("lsp.set_up".to_owned()));
-            self.shell_notify(NoticeSeverity::Info, text, vec![set_up]);
+            self.shell_notify(NoticeSeverity::Warning, text, vec![set_up]);
         }
     }
 
@@ -1645,6 +1645,7 @@ mod failed_server_tests {
     use std::time::{Duration, Instant};
 
     use super::{GuidedSetupWindow, MissingServerNotice, WindowEvent};
+    use crate::app::shell::NoticeSeverity;
     use crate::app::shortcut_tests::{app, with_a_file};
 
     #[test]
@@ -1726,6 +1727,7 @@ mod failed_server_tests {
             window.frame();
             let cards = app(&mut window).shell_cards();
             assert!(cards.len() == 1 && cards[0].contains("no-such-server-of-hex is not installed"), "{cards:?}");
+            assert_eq!(app(&mut window).shell_card_severity(), NoticeSeverity::Warning, "nothing went well, so no green check");
         }
         drop(window);
         let _ = std::fs::remove_dir_all(&folder);

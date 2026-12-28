@@ -1257,7 +1257,7 @@ impl Inspector {
         let t = ctx.theme;
         ctx.canvas.fill_rect(bounds, t.panel());
         let (Some(doc), Some(id)) = (doc, selected) else {
-            NOTHING_SELECTED.paint_at(ctx.canvas, ctx.font, t, below, State::Rest);
+            NOTHING_SELECTED.paint_at(ctx.canvas, ctx.font, t, below, |_| State::Rest);
             return;
         };
         let items = self.items(doc, id, also, root);

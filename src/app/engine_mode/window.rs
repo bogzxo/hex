@@ -24,6 +24,7 @@ use horizon_input::InputState;
 use horizon_layout::{Fill, Style};
 use horizon_ui::floating_window::FloatingWindow;
 use horizon_ui::panels::{StatusBar, TitleBar, window_action};
+use horizon_ui::publish::PublishForm;
 use horizon_ui::{Action, Ui, WidgetId, WindowStack};
 
 use crate::app::HexApp;
@@ -32,7 +33,6 @@ use crate::app::shell::{WorkspaceMode, status_problems_text, tone_of_problems};
 use crate::app::typed_ahead::TypedAhead;
 use crate::app::windows::{Mounted, mount_window};
 use crate::bridge::{AppAction, BottomTab};
-use crate::engine::publish::PublishDialog;
 use crate::engine::bar::{Told, WindowBar};
 use crate::engine::EngineWorkspaceView;
 use crate::settings::{EngineWindowPlace, WindowBounds, keys_shown};
@@ -744,7 +744,7 @@ impl HexApp {
         self.engine_note_place();
     }
 
-    /// The dialogs of the workspace go with it. One that publishes a game has a run that must not end with a window.
+    /// The dialogs of the workspace go with it, with all that was chosen and written in them.
     fn engine_carry_dialogs(&mut self, out: &mut Out, back: bool) {
         if back {
             self.script_runs_window_is_gone();
@@ -752,8 +752,8 @@ impl HexApp {
         let (from, to) = if back { (&mut out.ui, &mut self.ui) } else { (&mut self.ui, &mut out.ui) };
         let Some(old) = self.engine_state.publish.take() else { return };
         let is_open = from.get::<FloatingWindow>(old.frame).is_some_and(FloatingWindow::is_open);
-        let new = mount_window(to, Self::engine_publish_frame(), PublishDialog::empty());
-        if let (Some(old), Some(new)) = (from.get_mut::<PublishDialog>(old.body), to.get_mut::<PublishDialog>(new.body)) {
+        let new = mount_window(to, Self::engine_publish_frame(), PublishForm::new());
+        if let (Some(old), Some(new)) = (from.get_mut::<PublishForm>(old.body), to.get_mut::<PublishForm>(new.body)) {
             std::mem::swap(old, new);
         }
         from.remove(old.frame);

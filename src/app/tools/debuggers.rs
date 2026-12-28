@@ -329,7 +329,7 @@ impl crate::app::HexApp {
                 format!("Install {title}"),
                 AppAction::RunCommand(format!("{INSTALL}{adapter}")),
             );
-            self.shell_notify(NoticeSeverity::Info, text, vec![install]);
+            self.shell_notify(NoticeSeverity::Warning, text, vec![install]);
             self.tools_state.debuggers.offered_for = None;
             return;
         }
