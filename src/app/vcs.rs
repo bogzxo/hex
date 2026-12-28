@@ -902,15 +902,8 @@ impl super::HexApp {
         let Some(id) = self.vcs_state.rebase_widget else {
             return;
         };
-        let w = 680.0_f32.min((viewport.width - 40.0).max(320.0));
-        let h = 460.0_f32.min((viewport.height - 40.0).max(220.0));
-        if let Some(style) = self.ui.style_mut(id) {
-            style.position = glam::vec2(
-                viewport.x + (viewport.width - w) * 0.5,
-                viewport.y + (viewport.height - h) * 0.5,
-            );
-            style.size = glam::vec2(w, h);
-        }
+        let (size, least) = (glam::vec2(680.0, 460.0), glam::vec2(320.0, 220.0));
+        super::workspace::in_the_middle(&mut self.ui, id, viewport, size, least);
     }
 
     #[allow(dead_code)] // for action routing in `app.rs`
