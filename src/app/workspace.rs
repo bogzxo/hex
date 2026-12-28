@@ -357,6 +357,7 @@ impl super::HexApp {
             self.workspace_on_window_focus();
             self.external_poll = 1.5;
             self.with_editor(Editor::poll_external_next);
+            self.vcs.borrow_mut().files_changed();
         }
     }
 

@@ -613,6 +613,8 @@ pub struct RepositoryState {
     pub merge_message: Option<String>,
     pub undone_message: Option<String>,
     pub loading: bool,
+    /// Files changed while git was reading the status, so it is read once more afterwards.
+    pub is_stale: bool,
     /// Whether the repository has a remote at all.
     pub has_remote: bool,
     /// What git is in the middle of (merge, rebase, cherry-pick, revert).
@@ -646,6 +648,7 @@ impl RepositoryState {
             merge_message: None,
             undone_message: None,
             loading: false,
+            is_stale: false,
             has_remote: false,
             operation: GitOperation::None,
             merge_commits: None,
