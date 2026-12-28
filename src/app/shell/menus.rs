@@ -303,6 +303,7 @@ mod tests {
     use crate::app::shortcut_tests::{app, press, with_a_file};
     use crate::app::typing_tests::Window;
     use crate::bridge::AppAction;
+    use crate::settings::keys_shown;
 
     const fn alt(key: Key) -> KeyStroke {
         KeyStroke { key, control: false, shift: false, alt: true, raw_control: false }
@@ -330,7 +331,7 @@ mod tests {
         assert!(is_open(&mut window), "Alt+F opens File");
         let save = row(&mut window, "File", "Save All");
         assert!(save.enabled, "{}", save.why);
-        assert_eq!(row(&mut window, "File", "Save").shortcut, "Ctrl+Shift+Alt+J");
+        assert_eq!(row(&mut window, "File", "Save").shortcut, keys_shown("Ctrl+Shift+Alt+J"));
         // The letter of a row does what the row does.
         press(&mut window, KeyStroke { alt: false, ..alt(Key::S) });
         window.frame();
@@ -354,12 +355,12 @@ mod tests {
         let (mut window, folder) = with_a_file("button-keys");
         let hex = app(&mut window);
         let field = hex.chrome_search_button();
-        assert_eq!(hex.ui.tooltip(field), Some("Quick Open (Ctrl+P)"));
+        assert_eq!(hex.ui.tooltip(field), Some(&*keys_shown("Quick Open (Ctrl+P)")));
         assert!(hex.keybindings.borrow_mut().rebind("view.quick_open", "Ctrl+Alt+Shift+J", false));
         assert!(hex.keybindings.borrow_mut().rebind("dawn.bookmark_toggle", "", false));
         hex.preferences_on_keybindings_changed();
-        assert_eq!(hex.ui.tooltip(field), Some("Quick Open (Ctrl+Shift+Alt+J)"));
-        assert_eq!(hex.ui.get::<horizon_ui::controls::Button>(field).map(|button| button.keys()), Some("Ctrl+Shift+Alt+J"));
+        assert_eq!(hex.ui.tooltip(field), Some(&*keys_shown("Quick Open (Ctrl+Shift+Alt+J)")));
+        assert_eq!(hex.ui.get::<horizon_ui::controls::Button>(field).map(|button| button.keys()), Some(&*keys_shown("Ctrl+Shift+Alt+J")));
         // Nothing stands for keys that there aren't.
         hex.dispatch(AppAction::RunCommand("dawn.bookmark_next".to_owned()));
         window.frame();

@@ -240,13 +240,48 @@ fn try_keys(window: &mut Window, written: &str, wanted: &AppAction) -> Result<()
     }
 }
 
+/// Keys as Hex writes them, from the way that a Mac's menu says them. All others stay as they are.
+fn as_written(shown: &str) -> String {
+    const HELD: [(char, &str); 4] = [('⌃', "RawCtrl+"), ('⌥', "Alt+"), ('⇧', "Shift+"), ('⌘', "Ctrl+")];
+    const NAMED: [(&str, &str); 13] = [
+        ("↩", "Enter"), ("⌫", "Backspace"), ("⌦", "Delete"), ("⎋", "Escape"), ("⇥", "Tab"), ("←", "Left"), ("→", "Right"),
+        ("↑", "Up"), ("↓", "Down"), ("⇞", "PageUp"), ("⇟", "PageDown"), ("↖", "Home"), ("↘", "End"),
+    ];
+    let stroke = |stroke: &str| {
+        let key = stroke.trim_start_matches(HELD.map(|(sign, _)| sign));
+        let held: String = HELD.iter().filter(|(sign, _)| stroke[..stroke.len() - key.len()].contains(*sign)).map(|(_, name)| *name).collect();
+        held + NAMED.iter().find(|(sign, _)| *sign == key).map_or(key, |(_, name)| name)
+    };
+    shown.split(' ').map(stroke).collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn the_keys_of_a_mac_are_read_as_they_were_written() {
+    let (mut window, folder) = with_a_file("mac-keys");
+    let mut keys = app(&mut window).keybindings.borrow_mut();
+    let mut seen = 0;
+    for is_layer_on in [false, true] {
+        keys.apply_layer(is_layer_on, true);
+        for written in keys.entries().iter().map(|entry| entry.shortcut.as_str()).filter(|written| !written.is_empty()) {
+            let shown = horizon_ui::display::shortcut_shown(written, true);
+            assert_eq!(parse_chord(&as_written(&shown)), parse_chord(written), "{written} is {shown}");
+            assert_eq!(parse_chord(&as_written(written)), parse_chord(written), "{written}");
+            seen += 1;
+        }
+    }
+    assert!(seen > 150, "{seen}");
+    drop(keys);
+    drop(window);
+    let _ = fs::remove_dir_all(&folder);
+}
+
 /// The entries with a shortcut in a menu and the ones below it.
 fn entries_of(menu: &MenuModel, out: &mut Vec<(String, String, u64)>) {
     for item in &menu.items {
         if let Some(below) = &item.submenu {
             entries_of(below, out);
         } else if let Some(id) = item.id.filter(|_| !item.shortcut.is_empty()) {
-            out.push((item.label.clone(), item.shortcut.clone(), id));
+            out.push((item.label.clone(), as_written(&item.shortcut), id));
         }
     }
 }
@@ -765,7 +800,7 @@ fn the_palette_has_what_the_menus_offer() {
         assert!(rows.iter().any(|row| row.id == *id), "{id} has left the menus and isn't in the palette");
     }
     let keyboard = rows.iter().find(|row| row.label.starts_with("Keyboard Shortcuts")).expect("the shortcuts");
-    assert!(keyboard.enabled && keyboard.shortcut == "Ctrl+K Ctrl+S", "{keyboard:?}");
+    assert!(keyboard.enabled && keyboard.shortcut == crate::settings::keys_shown("Ctrl+K Ctrl+S"), "{keyboard:?}");
     // None of them stands there twice.
     let mut names: Vec<_> = rows.iter().map(|row| (row.category.as_str(), row.label.trim_end_matches('.'))).collect();
     names.sort_unstable();

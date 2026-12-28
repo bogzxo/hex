@@ -688,7 +688,11 @@ mod tests {
         shown.send(InputEvent::key(Key::Enter, true));
         assert!(matches!(&shown.panel().drain_app_actions()[..], [AppAction::OpenFileAt { line: 5, .. }]));
 
-        shown.send(InputEvent::Modifiers(horizon_input::Modifiers { control: true, ..Default::default() }));
+        shown.send(InputEvent::Modifiers(horizon_input::Modifiers {
+            control: !horizon_ui::display::PRIMARY_IS_COMMAND,
+            super_key: horizon_ui::display::PRIMARY_IS_COMMAND,
+            ..Default::default()
+        }));
         shown.send(InputEvent::key(Key::C, true));
         let copied = shown.ui.take_clipboard().expect("a copy");
         assert!(copied.ends_with("Gate.hor:6:4: error: unknown name (R001)"), "{copied}");

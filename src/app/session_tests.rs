@@ -47,8 +47,9 @@ const SANDBOX: &str = "HEX_TEST_SESSION";
 const OPENED: &str = "opened.txt";
 const TEXT: &str = "fn main() {\n    one();\n    two();\n}\n";
 /// Only for what never happens. A game is there within a few seconds. It is less than what nextest gives a test, which would end it
-/// before it could say what it waited for.
-const LONG: Duration = Duration::from_secs(45);
+/// before it could say what it waited for. A machine without a graphics card of its own makes the pipelines of a 3D game for longer
+/// than that, so `packaging/tests.sh` has four times as much for both.
+const LONG: Duration = Duration::from_secs(if option_env!("HEX_TEST_SLOW").is_some() { 180 } else { 45 });
 
 /// Runs `body` in a process of its own, with a folder that is its whole world.
 fn alone(test: &str, programs: &[&str], body: fn(&Path)) {
@@ -195,7 +196,9 @@ fn wait(window: &mut Window, what: &str, mut done: impl FnMut(&mut HexApp) -> bo
     let until = Instant::now() + LONG;
     while !done(app(window)) {
         let said = app(window).shell_said() + "\nGAME " + &said_by_the_game(app(window));
-        assert!(Instant::now() < until, "waited for {what}; Hex says {said}");
+        let chat = app(window).agentic_state.fleet.chats.last();
+        let chat: Vec<_> = chat.iter().flat_map(|chat| &chat.messages).map(|message| message.text.as_str()).collect();
+        assert!(Instant::now() < until, "waited for {what}; Hex says {said}\nCHAT {}", chat.join("\n"));
         window.frame();
         std::thread::sleep(Duration::from_millis(5));
     }

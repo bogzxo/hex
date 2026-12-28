@@ -19,7 +19,7 @@ use crate::bridge::AppAction;
 use crate::editor::{Editor, EditorTab, TabId};
 use crate::tools::lifecycle::lies_in;
 use crate::tools::lsp::Asker;
-use crate::workspace::{ExplorerPanel, UndoEntry, Workspace, paths_same};
+use crate::workspace::{ExplorerPanel, UndoEntry, Workspace, is_same_entry, paths_same};
 use crate::words::counted;
 
 /// A step of an edit that was carried out, with what it takes to go back.
@@ -226,7 +226,7 @@ impl HexApp {
             }
             ResourceOperation::Rename { old_uri, new_uri, .. } => {
                 let (from, to) = (place(old_uri)?, place(new_uri)?);
-                if is_there(&to) && !paths_same(&from, &to) {
+                if is_there(&to) && !is_same_entry(&from, &to) {
                     return if ignore { Ok(None) } else { Err(taken(&to)) };
                 }
                 self.tools_on_disk(|files| files.move_to(&from, &to).map(drop))

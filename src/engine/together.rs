@@ -660,7 +660,7 @@ mod tests {
     use horizon_input::{InputEvent, Key, MouseButton};
 
     use super::super::Hit;
-    use super::super::script_saved_tests::Shown;
+    use super::super::script_saved_tests::{COMMAND, Shown};
     use super::*;
 
     const LAMPS: &str = "scene 3d
@@ -904,12 +904,12 @@ entity C {
         let [a, b, c] = [0, 1, 2].map(|id| on_screen(&shown, id));
         shown.click(b);
         assert_eq!(shown.view().chosen(), [1]);
-        shown.send(InputEvent::key(Key::ControlLeft, true));
+        shown.send(InputEvent::key(COMMAND, true));
         shown.click(c);
         assert_eq!(shown.view().chosen(), [1, 2]);
         shown.click(b);
         assert_eq!(shown.view().chosen(), [2]);
-        shown.send(InputEvent::key(Key::ControlLeft, false));
+        shown.send(InputEvent::key(COMMAND, false));
 
         // A frame around two of them, drawn from bare ground.
         let (low, high) = (a.min(b) - Vec2::splat(60.0), a.max(b) + Vec2::splat(60.0));

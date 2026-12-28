@@ -12,7 +12,7 @@ S=$(cd "$1" && pwd -P) what=$2
 case $what in
   hidl)    folder=$S/hidl/rust    more=() ;;
   horizon) folder=$S/horizon/rust more=(--features horizon/nanite,horizon/tool-controls) ;;
-  hex)     folder=$S/hex          more=() ;;
+  hex)     folder=$S/hex          more=(--profile slow); export HEX_TEST_SLOW=1 ;;
   *) echo "unknown project: $what" >&2; exit 1 ;;
 esac
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$S/target}" HORIZON_WINDOW=background HORIZON_AUDIO=off

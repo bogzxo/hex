@@ -510,7 +510,7 @@ fn a_letter_typed_after_unsaved_text_came_back_is_added_to_it() {
 /// macOS puts its three buttons at the left of the bar, everywhere else Hex draws its own at the right.
 #[test]
 fn the_title_bar_has_the_buttons_of_the_system() {
-    use horizon::desktop::DesktopSnapshot;
+    use horizon::desktop::{DesktopSnapshot, FrameInsets};
     use horizon_ui::panels::TitleBar;
 
     let folder = std::env::temp_dir().join(format!("hex-typing-bar-{}", std::process::id()));
@@ -535,7 +535,8 @@ fn the_title_bar_has_the_buttons_of_the_system() {
     let (own, left) = bar(false);
     assert_eq!(own, !mac);
     // The mark has a square of the bar for itself, and the bar is 44 high now.
-    assert_eq!(left, if mac { 114.0 } else { 44.0 });
+    let buttons = if mac { FrameInsets::MACOS_TRAFFIC_LIGHTS.leading } else { 0.0 };
+    assert_eq!(left, 44.0 + buttons);
     // In full screen the system takes its buttons away.
     assert_eq!(bar(true).1, 44.0);
     assert_eq!(bar(false).1, left);
