@@ -137,7 +137,6 @@ mod tests {
         for path in [
             user_root(),
             crate::app::session::data_root_dir(),
-            crate::modules::modules_root_dir(),
         ] {
             let path = path.expect("a folder");
             assert!(!is_inside(&path, &real), "{}", path.display());

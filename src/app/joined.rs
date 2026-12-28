@@ -125,7 +125,7 @@ mod tests {
             window.frame();
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(app(&mut window).documents_question().is_none());
+        assert!(app(&mut window).asked().is_none());
         assert!(app(&mut window).shell_said().contains("Another program changed lines.rs in other lines than you"), "{}", app(&mut window).shell_said());
         window.types("!");
         assert_eq!(text(&mut window), ("zero\none\ntwo\nthree mine!\nfour\nFIVE\n".to_owned(), true));
@@ -133,7 +133,7 @@ mod tests {
         crate::app::shortcut_tests::press(&mut window, horizon_ui::commands::KeyStroke::new(horizon_input::Key::S, true, false, false));
         window.comes_to_rest();
         assert_eq!(fs::read_to_string(&file).expect("the file"), "zero\none\ntwo\nthree mine!\nfour\nFIVE\n");
-        assert!(app(&mut window).documents_question().is_none());
+        assert!(app(&mut window).asked().is_none());
         let _ = fs::remove_dir_all(&folder);
     }
 }
