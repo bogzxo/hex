@@ -22,9 +22,12 @@ def is_licence(name):
     return bool(LICENCE.match(name)) and not CODE.search(name)
 
 
-def crates_of(manifest, package, *more):
+def crates_of(manifest, package, target, offline, *more):
     """The packages that this one is made of, without those that only build or test it."""
-    line = ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", TARGET, "--manifest-path", str(manifest), *more]
+    line = ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target, "--manifest-path", str(manifest)]
+    if offline:
+        line.append("--offline")
+    line.extend(more)
     known = json.loads(subprocess.run(line, check=True, capture_output=True, encoding="utf-8").stdout)
     packages = {entry["id"]: entry for entry in known["packages"]}
     needs = {node["id"]: [need["pkg"] for need in node["deps"] if any(kind["kind"] is None for kind in need["dep_kinds"])] for node in known["resolve"]["nodes"]}
@@ -44,6 +47,8 @@ def main():
     ask = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     for name in ("hex", "horizon", "hidl", "out"):
         ask.add_argument(f"--{name}", type=Path, required=True)
+    ask.add_argument("--target", default=TARGET)
+    ask.add_argument("--offline", action="store_true")
     given = ask.parse_args()
     if given.out.exists() and any(given.out.iterdir()):
         sys.exit(f"{given.out} isn't empty")
@@ -56,15 +61,19 @@ def main():
             shutil.copyfile(folder / file, to)
 
     crates = {}
-    for manifest, package, *more in (
+    targets = [
         (given.hex / "Cargo.toml", "hex-ide"),
-        (given.hex / "setup/Cargo.toml", "hexrs-setup"),
-        (given.hex / "setup/window/Cargo.toml", "hexrs-setup-window"),
         (given.horizon / "rust/Cargo.toml", "horizon", "--features", "nanite"),
         (given.horizon / "rust/Cargo.toml", "horizon-app"),
         (given.hidl / "rust/Cargo.toml", "hidl-cli"),
-    ):
-        for crate in crates_of(manifest, package, *more):
+    ]
+    if "windows" in given.target:
+        targets.extend([
+            (given.hex / "setup/Cargo.toml", "hexrs-setup"),
+            (given.hex / "setup/window/Cargo.toml", "hexrs-setup-window"),
+        ])
+    for manifest, package, *more in targets:
+        for crate in crates_of(manifest, package, given.target, given.offline, *more):
             # What isn't from a registry is ours, or lies in one of the repositories with its licence.
             if crate["source"]:
                 crates[crate["name"], crate["version"]] = crate

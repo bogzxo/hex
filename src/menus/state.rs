@@ -79,6 +79,8 @@ pub struct MenuState {
     pub has_layout: bool,
     /// The same for a notebook.
     pub has_notebook: bool,
+    /// Hex was installed with the installer, so Modules and Updates is available.
+    pub has_installer: bool,
 }
 
 /// The file on screen.

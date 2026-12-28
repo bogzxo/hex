@@ -114,6 +114,7 @@ fn busy() -> MenuState {
         agents: AgentState { is_set_up: true, is_running: true, has_chats: true, ..AgentState::default() },
         has_layout: true,
         has_notebook: true,
+        has_installer: true,
         ..MenuState::default()
     }
 }
@@ -358,4 +359,13 @@ fn the_palette_has_every_command_once_under_a_name_that_says_enough() {
     for said in ["All", "Line", "Word", "More", "Next", "List", "Undo Last Commit", "History"] {
         assert_eq!(names.iter().any(|name| name == said), said == "Undo Last Commit", "{said}");
     }
+}
+
+#[test]
+fn help_hides_modules_without_an_installer() {
+    let installed = menu(&busy(), "Help");
+    assert!(installed.items.iter().any(|item| item.label == "Modules and Updates..."));
+    let plain = menu(&MenuState { has_installer: false, ..busy() }, "Help");
+    assert!(plain.items.iter().any(|item| item.label == "Check for Updates"));
+    assert!(!plain.items.iter().any(|item| item.label == "Modules and Updates..."));
 }
