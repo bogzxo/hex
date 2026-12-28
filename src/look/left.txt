@@ -87,6 +87,5 @@
 0 1 0 preview/split.rs
 0 3 0 settings/model.rs
 0 2 0 settings/session.rs
-0 1 36 start_screen/draw.rs
 1 0 0 workspace/panel/rows.rs
 0 2 0 workspace/quicklook.rs
