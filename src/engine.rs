@@ -7,6 +7,7 @@ mod assets_dock;
 pub(crate) mod bar;
 mod beside;
 mod biomes3d;
+mod children;
 mod clips;
 mod color_value;
 mod conditions;
@@ -86,8 +87,6 @@ use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Draw2D, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use horizon_ui::accessibility::{AccessNode, Role};
-use horizon_ui::pane::{Panes, UiPane};
-use horizon_ui::view::View;
 use horizon_ui::{Action, ContextMenuEntry, Cursor, EventCtx, Paint, Widget};
 
 use horizon_ui::look::parts;
@@ -100,7 +99,7 @@ use gizmos::{Handle, Pull, Tool};
 use inspector::{Inspector, Kind, Property};
 use listing::{Lister, Listing};
 use play::PlayState;
-use scene_tree::SceneTree;
+use children::Children;
 use selection::AlongFlat;
 use thumbs::ThumbCache;
 use together::Bases;
@@ -691,9 +690,7 @@ pub(crate) struct EngineWorkspaceView {
     selected: Option<usize>,
     /// What is chosen beside it, and how many entities the document had then.
     also: (Vec<usize>, usize),
-    tree: UiPane<View<SceneTree>>,
-    /// Which of the panes has the keyboard and the pointer.
-    panes: Panes,
+    children: Children,
     /// When the files of the images in the tree were looked at last.
     looked_at: Instant,
     viewport: Viewport,
@@ -815,8 +812,7 @@ impl EngineWorkspaceView {
             scenes: Vec::new(),
             selected: None,
             also: Default::default(),
-            tree: UiPane::new(View::of(SceneTree::new(Rc::clone(&thumbs)))),
-            panes: Panes::new(),
+            children: Children::new(&thumbs),
             looked_at: Instant::now(),
             viewport: Viewport::default(),
             view3d: Default::default(),
@@ -897,7 +893,7 @@ impl EngineWorkspaceView {
             self.open_documents.insert(document.path.clone(), document);
         }
         self.selected = None;
-        self.tree.get_mut().begin_anew();
+        self.children.tree.get_mut().begin_anew();
         self.inspector = Inspector::default();
         self.viewport.reset_assets();
         self.play_document = None;
@@ -1182,8 +1178,8 @@ impl EngineWorkspaceView {
             }
             self.live = None;
             self.eject = false;
-            self.tree.get_mut().show_local();
-            self.tree.get_mut().set_remote(Vec::new());
+            self.children.tree.get_mut().show_local();
+            self.children.tree.get_mut().set_remote(Vec::new());
             self.dock.metrics = None;
             self.dock.worker_tasks.clear();
             self.dock.worker_count = 0;
@@ -1336,7 +1332,7 @@ impl EngineWorkspaceView {
             return;
         }
         self.play.begin();
-        self.tree.get_mut().set_remote(Vec::new());
+        self.children.tree.get_mut().set_remote(Vec::new());
         // The game read the file, which may be behind the document. The next look sends what differs.
         self.live = if is_open { Document::load(&path).ok() } else { None };
         self.elsewhere = (!is_open).then(|| scene.to_owned());
@@ -1380,7 +1376,7 @@ impl EngineWorkspaceView {
             self.play.states = states;
         }
         if let Some(rows) = sample.rows {
-            self.tree.get_mut().set_remote(rows);
+            self.children.tree.get_mut().set_remote(rows);
         }
         if let Some(metrics) = sample.metrics {
             self.dock.metrics = Some(metrics);
@@ -1549,7 +1545,7 @@ impl EngineWorkspaceView {
                     self.open_documents.insert(previous.path.clone(), previous);
                 }
                 self.selected = (!document.entities.is_empty()).then_some(0);
-                self.tree.get_mut().begin_anew();
+                self.children.tree.get_mut().begin_anew();
                 self.inspector.scroll = 0.0;
                 self.inspector.collapsed.clear();
                 self.project = prefabs::base_dir(self.root.as_deref(), &document.path);
@@ -2124,7 +2120,7 @@ impl EngineWorkspaceView {
         // It may be hidden in the tree, where its name is typed.
         self.reveal(id);
         self.update_tree();
-        self.tree.get_mut().begin_rename(id);
+        self.children.tree.get_mut().begin_rename(id);
     }
 
     /// Opens the list with what can be added, or closes it.
@@ -2493,7 +2489,7 @@ impl EngineWorkspaceView {
     ) {
         let selected = self.selected();
         let doc = self.document.as_ref();
-        self.panes.paint(ctx, &[&self.tree]);
+        self.children.paint(ctx);
         // The list with what can be added opens below its button.
         hits.extend(self.add_button(layout.tree).map(|button| Region::new(button, Hit::AddEntity, "Add an entity")));
         let arc = self.predicted_arc();
@@ -2565,8 +2561,8 @@ impl EngineWorkspaceView {
 
 impl Widget for EngineWorkspaceView {
     fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
-        let tree = AccessNode::new(Role::Group, "Scene Tree", self.tree.area()).with_children(self.tree.access_nodes());
-        let tree = self.tree.is_shown().then_some(tree);
+        let tree = AccessNode::new(Role::Group, "Scene Tree", self.children.tree.area()).with_children(self.children.tree.access_nodes());
+        let tree = self.children.tree.is_shown().then_some(tree);
         Some(AccessNode::new(Role::Group, "Engine", bounds).with_children(tree).with_children(self.menu_node()))
     }
 
@@ -2577,12 +2573,12 @@ impl Widget for EngineWorkspaceView {
         true
     }
     fn accepts_text(&self) -> bool {
-        self.edit.is_some() || self.panes.accepts_text(&[&self.tree])
+        self.edit.is_some() || self.children.accepts_text()
     }
     fn wants_tab(&self) -> bool {
         // One of several numbers, where it goes to the next.
         let is_typed = self.edit.as_ref().is_some_and(|editor| editor.axis.is_some());
-        is_typed || self.panes.keyboard().is_some()
+        is_typed || self.children.have_keyboard()
     }
     fn accepts_scroll(&self) -> bool {
         true
@@ -2710,7 +2706,7 @@ impl Widget for EngineWorkspaceView {
         if self.edit.is_some() && self.typed.get().is_some_and(|typed| typed.field.contains(point)) {
             return Some(Cursor::Text);
         }
-        if let Some(cursor) = self.panes.cursor(&[&self.tree]) {
+        if let Some(cursor) = self.children.cursor() {
             return Some(cursor);
         }
         match self.drag {
@@ -2733,9 +2729,9 @@ impl Widget for EngineWorkspaceView {
         if self.drag.is_some() || !bounds.contains(point) {
             return None;
         }
-        if self.panes.over().is_some() {
+        if self.children.are_under_pointer() {
             let is_opener = matches!(self.popup, Some(Popup::Create)) && self.hit(point) == Some(Hit::AddEntity);
-            return self.panes.tooltip_at(point, &[&self.tree]).filter(|_| !is_opener);
+            return self.children.tooltip_at(point).filter(|_| !is_opener);
         }
         let hits = self.hits.borrow();
         let Some(region) = hits.iter().rfind(|region| region.area.contains(point)) else {
@@ -2749,16 +2745,16 @@ impl Widget for EngineWorkspaceView {
     }
 
     fn can_autoscroll_at(&self, bounds: Rect, point: Vec2) -> (bool, bool) {
-        if self.tree.covers(point) && self.drag.is_none() {
-            return self.tree.get().can_autoscroll_at(self.tree.area(), point);
+        if self.children.tree.covers(point) && self.drag.is_none() {
+            return self.children.tree.get().can_autoscroll_at(self.children.tree.area(), point);
         }
         (false, self.scroll_pane(bounds, point).is_some())
     }
 
     fn autoscroll_at(&mut self, bounds: Rect, anchor: Vec2, delta: Vec2) -> bool {
-        if self.tree.covers(anchor) {
-            let area = self.tree.area();
-            return self.tree.get_mut().autoscroll_at(area, anchor, delta);
+        if self.children.tree.covers(anchor) {
+            let area = self.children.tree.area();
+            return self.children.tree.get_mut().autoscroll_at(area, anchor, delta);
         }
         let Some(pane) = self.scroll_pane(bounds, anchor) else {
             return false;
@@ -2835,7 +2831,7 @@ impl Widget for EngineWorkspaceView {
         let id = if self.is_bare(layout.view, point) {
             // The click has chosen what it is about.
             self.selected()
-        } else if layout.tree.contains(point) && !self.tree.get().is_remote() {
+        } else if layout.tree.contains(point) && !self.children.tree.get().is_remote() {
             let id = self.entity_in_tree(layout.tree, point);
             self.context.set(Some(id.unwrap_or(usize::MAX)));
             id

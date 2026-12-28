@@ -193,7 +193,7 @@ impl EngineWorkspaceView {
     /// Opens the folds that hide `id` in the tree and scrolls to it.
     pub(super) fn reveal(&mut self, id: usize) {
         if let Some(doc) = &self.document {
-            self.tree.get_mut().reveal(doc, id);
+            self.children.tree.get_mut().reveal(doc, id);
         }
     }
 
