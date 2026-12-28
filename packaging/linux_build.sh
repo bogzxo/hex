@@ -1,21 +1,24 @@
 #!/usr/bin/env bash
-# Builds the four Linux x86-64 release programs (--release --locked) and packs the tar.gz archive.
+# Builds the four Linux x86-64 release programs (--release --locked) and packs both downloads.
 #
-#   bash packaging/linux_build.sh SOURCES TARGET PROGRAMS OUT
+#   bash packaging/linux_build.sh SOURCES TARGET PROGRAMS WEB OUT
 #
 # SOURCES has hex, horizon and hidl side by side, each clean at its release commit.
 # TARGET is the cargo target directory (empty for a public release).
 # PROGRAMS receives hex-ide, hidl, horizon-player and horizon-app.
-# OUT receives HexRS-<version>-linux-x64.tar.gz and .sha256.
+# WEB is the page for games in a browser, targets/web of the Windows release.
+# OUT receives HexRS-<version>-linux-x64.tar.gz and hidl-<version>-linux-x64.tar.gz, each with its .sha256.
 # Run on Ubuntu 22.04 (glibc 2.35) so the binaries run on older and newer distributions alike.
 set -euo pipefail
 unset SCCACHE_BASEDIRS SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS
 
-[ $# -eq 4 ] || { echo "Usage: bash packaging/linux_build.sh SOURCES TARGET PROGRAMS OUT" >&2; exit 1; }
+[ $# -eq 5 ] || { echo "Usage: bash packaging/linux_build.sh SOURCES TARGET PROGRAMS WEB OUT" >&2; exit 1; }
 S=$(CDPATH= cd -- "$1" && pwd)
 T=$2
 P=$3
-O=$4
+W=$4
+O=$5
+[ -s "$W/horizon-page_bg.wasm" ] || { echo "$W has no page" >&2; exit 1; }
 
 export CARGO_TARGET_DIR="$T"
 export CARGO_BUILD_INCREMENTAL=false
@@ -66,4 +69,5 @@ python3 "$S/hex/packaging/licences.py" \
 bash "$S/hex/packaging/linux.sh" \
   --programs "$P" \
   --hex "$S/hex" --horizon "$S/horizon" --hidl "$S/hidl" \
-  --licences "$LICENCES" --version "$version" --out "$O"
+  --licences "$LICENCES" --web "$W" --version "$version" --out "$O"
+python3 "$S/hex/packaging/hidl_alone.py" --programs "$P" --licences "$LICENCES" --version "$version" --platform linux-x64 --out "$O"
