@@ -47,6 +47,7 @@ pub(crate) const OLD_NAMES: &[(&str, &str)] = &[
     ("help.release_notes", "Help: Release Notes"),
     ("hex.lightness", "Help: Proof of Lightness"),
     ("hidl.values", "Show HIDL Values"),
+    ("lsp.set_up", "Set Up Language Server"),
     ("multibuffer.close", "Multibuffer: Close"),
     ("multibuffer.open_search", "Edit: Open Search Results in Multibuffer"),
     ("multibuffer.open_source", "Multibuffer: Open the Source of This Line"),

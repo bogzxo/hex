@@ -18,7 +18,7 @@ use super::data_folder;
 const SETTLE_SECS: f32 = 0.8;
 const SIZE: Vec2 = Vec2::new(368.0, 264.0);
 const LEAST: Vec2 = Vec2::new(260.0, 160.0);
-const NOTE_Z: i32 = 72;
+pub(in crate::app) const NOTE_Z: i32 = 72;
 /// The row of buttons below the text.
 const FOOT: f32 = height::BUTTON + space::INNER * 2.0;
 const CITE: &str = "Cite This Line";
@@ -127,6 +127,11 @@ impl HexApp {
         if let Some(w) = self.dawn_state.note.widgets.as_mut() {
             w.places = places;
         }
+    }
+
+    /// How wide it is while it is open, for what stands beside it.
+    pub(in crate::app) fn dawn_note_width(&self) -> Option<f32> {
+        self.dawn_state.note.shown.then(|| self.dawn_note_size().x)
     }
 
     /// As large as somebody made it, but never larger than the window.

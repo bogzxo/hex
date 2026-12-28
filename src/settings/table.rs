@@ -7,10 +7,25 @@
 use super::model::*;
 use horizon_hidl::Value;
 use horizon_ui::look::Density;
-use std::{collections::BTreeMap, path::Path, sync::OnceLock};
+use std::{collections::BTreeMap, sync::OnceLock};
 
-/// Legacy keys recognized so saving doesn't treat them as unknown user keys.
-const ONCE_KEYS: &[&str] = &["extension_settings", OLD_MOTION_SPEED];
+/// What was a setting once. A save leaves it out, where it keeps a key that it doesn't know.
+const ONCE_KEYS: &[&str] = &[
+    "extension_settings",
+    OLD_MOTION_SPEED,
+    // Linking computers isn't part of Hex now.
+    "module_link",
+    "link",
+    "link_port",
+    "link_name",
+    "link_colour",
+    "link_discoverable",
+    "link_allow_public",
+    "link_map_public_port",
+    "link_talk_open_on_message",
+    "link_invite_rights",
+    "link_system_file_folders",
+];
 /// Motions had a speed before they had a time.
 const OLD_MOTION_SPEED: &str = "ui_animation";
 
@@ -318,19 +333,6 @@ fn json_to_value(json: &serde_json::Value) -> Value {
     }
 }
 
-fn is_fully_qualified_path(p: &str) -> bool {
-    let path = Path::new(p);
-    if path.is_absolute() {
-        return true;
-    }
-    // Also recognize Windows drive-rooted paths on non-Windows hosts during cross-platform roundtrips.
-    let bytes = p.as_bytes();
-    bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && (bytes[2] == b'\\' || bytes[2] == b'/')
-}
-
 fn build_rows() -> Vec<SettingRow> {
     vec![
         // ---- Appearance ----
@@ -474,7 +476,6 @@ fn build_rows() -> Vec<SettingRow> {
         flag_row!("mcp_server", mcp_server),
         flag_row!("no_ai", no_ai),
         // ---- Built-in module flags ----
-        module_flag_row!("module_link", "link"),
         module_flag_row!("module_local_ai", "local_ai"),
         module_flag_row!("module_agentic", "agentic"),
         module_flag_row!("module_notebooks", "notebooks"),
@@ -500,42 +501,6 @@ fn build_rows() -> Vec<SettingRow> {
             write: |s| Value::String(portable_path_str(&s.agent_data_folder)),
         },
         flag_row!("mcp_hint_quiet", mcp_hint_quiet),
-        // ---- Link ----
-        flag_row!("link", link),
-        whole_row!("link_port", link_port, 1024.0, 65535.0),
-        text_trim_row!("link_name", link_name),
-        text_trim_row!("link_colour", link_colour),
-        flag_row!("link_discoverable", link_discoverable),
-        flag_row!("link_allow_public", link_allow_public),
-        flag_row!("link_map_public_port", link_map_public_port),
-        flag_row!("link_talk_open_on_message", link_talk_open_on_message),
-        choice_row!(
-            "link_invite_rights",
-            link_invite_rights,
-            ["work_together", "use_agents"]
-        ),
-        SettingRow {
-            key: "link_system_file_folders",
-            least: None,
-            most: None,
-            read: |s, values| {
-                if let Some(Value::Array(items)) = values.get("link_system_file_folders") {
-                    s.link_system_file_folders = clean_patterns(items)
-                        .into_iter()
-                        .filter(|p| is_fully_qualified_path(p))
-                        .collect();
-                }
-            },
-            write: |s| {
-                Value::Array(
-                    s.link_system_file_folders
-                        .iter()
-                        .cloned()
-                        .map(Value::String)
-                        .collect(),
-                )
-            },
-        },
         // ---- Git ----
         flag_row!("git_enabled", git_enabled),
         flag_row!("git_autofetch", git_autofetch),
@@ -763,7 +728,7 @@ fn build_rows() -> Vec<SettingRow> {
         choice_row!(
             "edit_predictions_provider",
             edit_predictions_provider,
-            ["ollama", "openai", LLAMACPP, "link"]
+            ["ollama", "openai", LLAMACPP]
         ),
         text_trim_row!("edit_predictions_api_url", edit_predictions_api_url),
         SettingRow {
@@ -1163,12 +1128,17 @@ pub fn usual_values() -> &'static BTreeMap<String, Value> {
     })
 }
 
+/// Whether this was a setting once. It is no longer written.
+pub fn is_gone(key: &str) -> bool {
+    ONCE_KEYS.contains(&key)
+}
+
 /// Whether a key is known by this version of Hex (current row, migration key, or retired key).
 pub fn is_known(key: &str) -> bool {
     row_of(key).is_some()
         || key == APPEARANCE_VERSION_KEY
         || appearance_migration::renamed_to(key).is_some()
-        || ONCE_KEYS.contains(&key)
+        || is_gone(key)
 }
 
 /// Whether a serialized value matches the setting's default value.

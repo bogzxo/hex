@@ -41,9 +41,6 @@ pub struct LaunchOptions {
     pub mcp: bool,
     /// `--no-ai`: this run without any of the agents.
     pub no_ai: bool,
-    /// `--link` / `--link-port <n>`: Hex Link on for this run, and the port it listens on.
-    pub link: bool,
-    pub link_port: Option<u16>,
     /// `--workspace <folder>`: where layouts go when nobody says otherwise (not a folder to open).
     pub layouts_folder: Option<PathBuf>,
     /// `--cwd <folder>`: the folder the first terminal starts in.
@@ -80,8 +77,6 @@ impl Default for LaunchOptions {
             face: None,
             mcp: false,
             no_ai: false,
-            link: false,
-            link_port: None,
             layouts_folder: None,
             terminal_cwd: None,
             exit_after: false,
@@ -120,8 +115,6 @@ OPTIONS:
   --scale <FACTOR>        How big the UI is drawn, 1 as it comes
   --no-ai                 This run without any of the agents
   --mcp                   MCP server up for agents
-  --link                  Hex Link on for this run
-  --link-port <N>         The port Link listens on for this run
   --enable-module <ID[,...]>  Enable optional modules for this run
   --no-module <ID[,...]>  Disable optional modules for this run (alias: --disable-module)
   --modules               List the optional modules and exit
@@ -130,8 +123,8 @@ OPTIONS:
 ";
 
 /// The optional modules of C# Hex (`HexModuleId`), for `--modules`.
-pub const MODULE_IDS: [&str; 8] = [
-    "link", "local_ai", "agentic", "notebooks", "designer", "photos", "horizon", "graphics",
+pub const MODULE_IDS: [&str; 7] = [
+    "local_ai", "agentic", "notebooks", "designer", "photos", "horizon", "graphics",
 ];
 
 // The options that take the one argument after them and nothing else of ours.
@@ -146,7 +139,6 @@ const WITH_VALUE: &[&str] = &[
     "--goto",
     "-g",
     "--cwd",
-    "--link-port",
     "--workspace-file",
     "--face",
     "--enable-module",
@@ -195,7 +187,6 @@ where
             "--fresh" => opts.fresh = true,
             "--mcp" => opts.mcp = true,
             "--no-ai" => opts.no_ai = true,
-            "--link" => opts.link = true,
             "--exit" => opts.exit_after = true,
             "--folder" => {
                 let value = take_value(&args, &mut i, arg)?;
@@ -268,13 +259,6 @@ where
                 if let Some(value) = optional_value(&args, &mut i) {
                     opts.face = Some(value);
                 }
-            }
-            "--link-port" => {
-                let value = take_value(&args, &mut i, arg)?;
-                opts.link_port = value
-                    .parse::<u16>()
-                    .ok()
-                    .filter(|&port| port > 0);
             }
             "--enable-module" | "--no-module" | "--disable-module" => {
                 let enable = lower == "--enable-module";
@@ -425,7 +409,7 @@ mod tests {
 
     #[test]
     fn option_values_are_not_files() {
-        let opts = parse(&["--view", "table", "--face", "engine", "--no-module", "link,photos", "a.rs"]);
+        let opts = parse(&["--view", "table", "--face", "engine", "--no-module", "notebooks,photos", "a.rs"]);
         assert_eq!(opts.files.len(), 1);
         assert_eq!(opts.view.as_deref(), Some("table"));
         assert_eq!(opts.face.as_deref(), Some("engine"));

@@ -8,7 +8,7 @@ use super::trust::{on_one_line, shown};
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::extensions::{ExtensionManifest, ExtensionSource, PROJECT_FILE, read_manifest};
 
-const OPEN_FOLDER: &str = "extensions.open_folder";
+pub(super) const OPEN_FOLDER: &str = "extensions.open_folder";
 
 impl HexApp {
     pub(in crate::app) fn extensions_own_commands() -> Vec<CommandDescriptor> {
@@ -39,6 +39,23 @@ impl HexApp {
         #[cfg(test)]
         let data_dir = self.test_data_dir.clone().or(data_dir);
         data_dir.map(|root| root.join("extensions"))
+    }
+
+    /// Opens the scripts of an extension in tabs, its manifest in front, so that somebody can read them before they trust it.
+    pub(super) fn extensions_open_files_of(&mut self, folder: &Path) {
+        const MOST: usize = 12;
+        let files = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
+        let is_script = |file: &PathBuf| file.is_file() && file.extension().is_some_and(|end| end == "hor");
+        let mut files: Vec<_> = files.filter(is_script).collect();
+        // The one that is opened last is in front.
+        files.sort_by_key(|file| (file.file_name().is_some_and(|name| name == PROJECT_FILE), file.clone()));
+        if files.is_empty() {
+            self.set_status(format!("No script is in {}", shown(&folder.to_string_lossy())), true);
+            return;
+        }
+        let first = files.len().saturating_sub(MOST);
+        self.close_extensions_manager();
+        self.queue.extend(files.drain(first..).map(AppAction::OpenFile));
     }
 
     /// F5 and Ctrl+F5 in the project of an extension start it in this Hex, with its files as they are now. `false` if the

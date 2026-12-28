@@ -2,16 +2,12 @@
 AboutWindow, what is known about this copy of the program
 AgenticView, the workspace for agents
 DesignerView, the designer for layouts
-DevicesWindow, the devices a game is sent to
 EngineWorkspaceView, the workspace for scenes
 ExtensionContributedView, what an extension draws
-ExtensionsManagerView, the extensions and what they may do
 FrameDecoration, the frame of the program's own window
-GuidedSetupWindow, the first steps for a tool that is missing
 HidlBuildCenterWindow, builds of a HIDL project
 HidlProjectConfigWindow, the settings of a HIDL project
 HidlRefWindow, the reference of HIDL
-LightnessCard, what the program itself takes in memory and time
 LocalAiWindow, the models on this computer that Hex can write with
 Mark, the mark of Hex
 MorphPicture, a picture that travels from the assets to the scene

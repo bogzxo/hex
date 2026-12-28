@@ -21,7 +21,6 @@ pub enum CommandSource {
     Extension,
     Settings,
     Terminal,
-    Link,
     Task,
     Custom,
 }
@@ -36,7 +35,6 @@ impl CommandSource {
             Self::Extension => "Extension",
             Self::Settings => "Settings",
             Self::Terminal => "Terminal",
-            Self::Link => "Link",
             Self::Task => "Task",
             Self::Custom => "Custom",
         }
@@ -50,7 +48,6 @@ impl CommandSource {
             Self::Extension => "Extensions",
             Self::Settings => "Preferences",
             Self::Terminal => "Terminal",
-            Self::Link => "Link",
             Self::Task => "Tasks",
         }
     }
@@ -63,7 +60,6 @@ impl CommandSource {
             Self::Extension => "extensions",
             Self::Settings => "settings_gear",
             Self::Terminal => "terminal",
-            Self::Link => "link",
             Self::Task => "play",
         }
     }
@@ -441,9 +437,6 @@ pub fn infer_command_icon(id: &str, category: &str, source: CommandSource) -> &'
     if id.starts_with("settings.") {
         return "settings_gear";
     }
-    if id.starts_with("link.") {
-        return "link";
-    }
 
     match category.to_ascii_lowercase().as_str() {
         "file" => "files",
@@ -457,7 +450,6 @@ pub fn infer_command_icon(id: &str, category: &str, source: CommandSource) -> &'
         "language" => "file_code",
         "preferences" | "settings" => "settings_gear",
         "extensions" => "extensions",
-        "link" => "link",
         _ => source.default_icon(),
     }
 }

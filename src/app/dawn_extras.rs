@@ -31,6 +31,7 @@ mod live;
 mod live_scratch;
 mod macros;
 mod note;
+pub(super) use self::note::NOTE_Z;
 pub(in crate::app) mod onboarding;
 mod picker;
 mod scratch;

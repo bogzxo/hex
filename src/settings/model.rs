@@ -61,7 +61,6 @@ pub const LEAST_STRETCH: f32 = 0.25;
 pub const MOST_STRETCH: f32 = 4.0;
 pub const LEAST_HDR_HEADROOM_CAP: f32 = 1.0;
 pub const MOST_HDR_HEADROOM_CAP: f32 = 4.0;
-pub const DEFAULT_LINK_PORT: i32 = 47833;
 pub const DEFAULT_CARET_GLIDE: f32 = 0.08;
 pub const DEFAULT_WRAP_FLOW: f32 = 12.0;
 pub const GLASS_CLEAR_BLUR: f32 = 16.0;
@@ -147,7 +146,6 @@ pub const USUAL_EDIT_PREDICTIONS_DISABLED_LANGUAGES: &[&str] = &["plaintext", "m
 
 pub const BUILT_IN_MODULE_IDS: &[&str] = &[
     "hidl",
-    "link",
     "local_ai",
     "agentic",
     "dusk",
@@ -160,7 +158,6 @@ pub const BUILT_IN_MODULE_IDS: &[&str] = &[
 /// Built-in module descriptors mapping module id -> (setting_key, default_enabled).
 pub const BUILT_IN_MODULES: &[(&str, &str, bool)] = &[
     ("hidl", "module_hidl", true),
-    ("link", "module_link", true),
     ("local_ai", "module_local_ai", true),
     ("agentic", "module_agentic", true),
     ("dusk", "module_dusk", true),
@@ -822,23 +819,13 @@ pub struct HexSettings {
     pub welcome_checklist_hidden: bool,
     pub agents_list_folds: String,
 
-    // ---- Agents, MCP & Link ----
+    // ---- Agents and MCP ----
     pub mcp_server: bool,
     pub no_ai: bool,
     pub agents_resume_after_limit: bool,
     pub agents_auto_settle_seconds: i32,
     pub agent_data_folder: String,
     pub mcp_hint_quiet: bool,
-    pub link: bool,
-    pub link_port: i32,
-    pub link_name: String,
-    pub link_colour: String,
-    pub link_discoverable: bool,
-    pub link_allow_public: bool,
-    pub link_map_public_port: bool,
-    pub link_talk_open_on_message: bool,
-    pub link_invite_rights: String,
-    pub link_system_file_folders: Vec<String>,
 
     // ---- Git ----
     pub git_enabled: bool,
@@ -1132,16 +1119,6 @@ impl Default for HexSettings {
             agents_auto_settle_seconds: 30,
             agent_data_folder: String::new(),
             mcp_hint_quiet: false,
-            link: false,
-            link_port: DEFAULT_LINK_PORT,
-            link_name: String::new(),
-            link_colour: String::new(),
-            link_discoverable: true,
-            link_allow_public: false,
-            link_map_public_port: false,
-            link_talk_open_on_message: true,
-            link_invite_rights: "work_together".to_string(),
-            link_system_file_folders: Vec::new(),
 
             git_enabled: true,
             git_blame: false,

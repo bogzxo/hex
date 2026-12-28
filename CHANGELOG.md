@@ -9,6 +9,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Hex has a new title, HexRS, and a new mark,** a sun over the water. You see it at the top of the window and in the start menu. Everywhere else Hex is still Hex, and the program file is still `hex-ide`.
 - **Your settings come along by themselves.** At its first start this release copies what an earlier Hex kept, that is settings, keys, open files, unsaved text, notes, extensions and installed tools, from `%LOCALAPPDATA%\HexRust` to `%LOCALAPPDATA%\HexRS`. On macOS and Linux the folders have the same names in their usual place. The old folder stays as it is, and an earlier Hex goes on using it.
 - **Help: Release Notes** is **New in Hex** and shows this page.
+- Devices isn't part of 5.0, linking computers comes back once it is built with real pairing and encryption.
 
 ### New
 
@@ -58,6 +59,10 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - The script of the player in the sample Super Solstice is called `HeroController` now, and its scene `Level1`.
 - **The first lesson has one script from the start to the end.** The start screen, the card with its steps and the game itself all name the same number, `jump_velocity`.
 - A missing language server or debugger is no longer said with a green check.
+- **Extensions say what they are for before what they may do.** The list has yours, those of the folder and those that come with Hex, and the page beside it has the settings, the commands with their keys, the tools for agents and, in plain words, what the extension may do. Each part of one can be switched off for itself. What belongs to another place is named there, so a search for "claude" leads to the agents in the settings.
+- **Languages and Tools is one window for all languages,** in the palette and at "Not checked" in the status bar. For each language it says what runs, checks, debugs and formats it, which version is there, and what is missing, with the command that installs it. You can copy that command or let Hex run it, see what it writes, and stop it. Several wait in a line. It replaces the window that only set up a language server.
+- **Python uses the environment of the folder.** If there is a `.venv`, F5 runs the Python in it once you trust the folder, and what belongs to the project, such as debugpy, is installed there and not for the whole computer.
+- **Performance Overview is a small card in the lower right corner** that stays open while you work, until you close it or press the mark in the title bar again. It shows the last 70 frames with the line of 16.7 ms, the slowest of them, and what Hex and each program it started hold in memory.
 - **"This computer" and "Windows" were the same place in Publish** and are one now, called Windows, Linux or macOS after the system you are on.
 - **The first steps show one at a time,** the next one that isn't done. A right click hides them. Interface size, the keys of Visual Studio and the background process are chosen in the settings. The button **New Layout** did nothing and is gone.
 - **One list finds everything.** Ctrl+Shift+P looks through commands, names in the code, files and settings at once and says how often what you typed stands in the text of the files. Ctrl+P opens the same list with files first. While nothing is typed it has what you used last, the open files and what fits this file. Of each kind the best few are shown, and **35 more commands** or the like opens the rest in its place. A setting that is chosen opens in Settings. The signs `>`, `@`, `#`, `:` and `?` narrow the list as before, and a calculation begins with `=`.

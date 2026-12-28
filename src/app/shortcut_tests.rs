@@ -356,7 +356,6 @@ pub(super) const LEAVE_ALONE: &[&str] = &[
     "file.reveal",
     "help.",
     "hidl.build",
-    "link.",
     "lsp.set_up",
     "modules.",
     "preferences.import",

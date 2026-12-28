@@ -6,7 +6,7 @@
 
 use super::shared::{Entries, FileMistake, common_after, merged, taken_from};
 use super::model::*;
-use super::table::{is_known, is_usual, usual_values};
+use super::table::{is_gone, is_known, is_usual, usual_values};
 use horizon_hidl::Value;
 use horizon_ui::settings::{OnMalformed, SettingsReadError, SettingsSections, SettingsStorage};
 use std::{
@@ -461,7 +461,9 @@ pub fn save_to_with_store(
         let mut same = true;
         for (name, entries) in &mut sections {
             let then = then.iter().find(|(of, _)| of == name).map_or(&[][..], |(_, then)| then);
-            let in_file = SettingsSections::section(&file, name);
+            let mut in_file = SettingsSections::section(&file, name);
+            // What was a setting once isn't kept.
+            in_file.retain(|(key, _)| *name != SettingsSections::EDITOR || !is_gone(key));
             let merged = merged(&plain(entries), then, &in_file);
             same &= merged.len() == in_file.len() && merged.iter().all(|entry| in_file.contains(entry));
             let help = |name: &str| entries.iter().find(|(key, ..)| key == name).and_then(|(.., help)| help.clone());
@@ -719,6 +721,25 @@ mod tests {
         keyed.clear_edit_predictions_api_key();
         save_to(&DiskStorage, &file, &keyed).expect("saved");
         assert!(!std::fs::read_to_string(&file).expect("the file").contains("secret"));
+        std::fs::remove_dir_all(folder).expect("removed");
+    }
+
+    /// An older Hex could link computers. What it wrote about that goes with the next save, without a word.
+    #[test]
+    fn the_settings_of_linked_computers_go_with_the_next_save() {
+        let folder = std::env::temp_dir().join(format!("hex-link-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let file = folder.join("settings.hor");
+        let old = "let editor = {\n    tab_size: 7,\n    link: true,\n    link_port: 47833,\n    link_name: \"tower\",\n    module_link: false,\n    of_somebody: 1,\n};\n";
+        std::fs::write(&file, old).expect("written");
+        let mut settings = load_from(&DiskStorage, &file).settings;
+        assert!(settings.load_error.is_none(), "{:?}", settings.load_error);
+        settings.tab_size = 5;
+        save_to(&DiskStorage, &file, &settings).expect("saved");
+        let text = std::fs::read_to_string(&file).expect("the file");
+        assert!(text.contains("tab_size: 5") && text.contains("of_somebody"), "{text}");
+        assert!(!text.contains("link"), "{text}");
         std::fs::remove_dir_all(folder).expect("removed");
     }
 
