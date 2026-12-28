@@ -560,8 +560,8 @@ fn a_commit_has_a_tab_with_its_name_that_the_next_one_takes_over() {
     let before = names(&mut window);
     let shows = |window: &mut Window, revision, stays| shows_commit(window, &project, revision, stays);
     shows(&mut window, "main", false);
-    let tab = app(&mut window).editor.active_tab().expect("the commit");
-    assert!(tab.is_preview() && tab.is_read_only() && !tab.is_dirty());
+    let is_so = app(&mut window).read_active_editor(|tab, code| (tab.is_preview(), code.read_only, tab.is_dirty_in(code)));
+    assert_eq!(is_so, Some((true, true, false)), "one to look at, that nobody writes in");
     let first = shows(&mut window, "main~1", false);
     assert_eq!(names(&mut window), [before.clone(), vec![first.clone()]].concat());
 

@@ -444,7 +444,7 @@ fn a_search_goes_through_all_parts_and_escape_ends_it() {
     shown.key(Key::Delete);
     shown.types("on");
     assert_eq!(shown.vcs.borrow().filter(), "on");
-    assert_eq!(shown.said(), ["Changes 1 of 2 files, +1 \u{2212}1", "one +1 \u{2212}1"]);
+    assert_eq!(shown.said(), ["Changes 1 of 2 files, +1 \u{2212}1", "one +1 \u{2212}1", "History none of 1 commit"]);
     assert_eq!(shown.draft(), "", "it isn't the message");
     // Escape empties the field, and goes with the second press.
     shown.key(Key::Escape);
@@ -614,10 +614,10 @@ fn the_history_says_how_far_back_it_goes_and_goes_further() {
     // What isn't among them can be older.
     shown.with_primary(Key::F);
     shown.types("Begin a");
-    assert_eq!(shown.said(), ["History none in the newest 350", "Search Older Commits Too"]);
+    assert_eq!(shown.said(), ["Changes none", "History none in the newest 350", "Search Older Commits Too"]);
     shown.press_line("Search Older Commits Too");
     shown.until("the older ones", is_said("History 1 of 361 commits"));
-    assert_eq!(shown.said().len(), 2, "{:?}", shown.said());
+    assert_eq!(shown.said().len(), 3, "{:?}", shown.said());
     shown.line("Begin a");
 
     // A look at git doesn't take them away again.
@@ -626,7 +626,7 @@ fn the_history_says_how_far_back_it_goes_and_goes_further() {
     assert_eq!(head(&shown).as_deref(), Some("History 1 of 361 commits"));
     shown.vcs.borrow_mut().set_filter("Nothing is called so".to_owned());
     shown.frame();
-    assert_eq!(shown.said(), ["History none of 361 commits"]);
+    assert_eq!(shown.said(), ["Changes none", "History none of 361 commits"]);
     shown.vcs.borrow_mut().set_filter(String::new());
     shown.frame();
     assert_eq!(head(&shown).as_deref(), Some("History 361 commits"));
@@ -659,7 +659,7 @@ fn a_hash_is_looked_up_in_all_of_the_history() {
     let hash = shown.git(&["rev-parse", "main~360"]);
     for wanted in [&hash[..9], &hash.to_uppercase()] {
         shown.vcs.borrow_mut().set_filter(wanted.to_owned());
-        shown.until("the first commit", |shown| shown.said().first().is_some_and(|said| said == "History 1 found"));
+        shown.until("the first commit", |shown| shown.said().iter().any(|said| said == "History 1 found"));
         assert_eq!(shown.view().made.0.iter().filter(|made| made.line.name == "Begin a").count(), 1, "{:?}", shown.said());
         shown.heard();
         shown.press_line("Begin a");
