@@ -108,7 +108,7 @@ pub(super) fn menus_of(state: &MenuState) -> Vec<(&'static str, Vec<Row>)> {
         ("Terminal", running::terminal(state)),
         ("Git", git::rows(state)),
         ("Agents", agents::rows(state)),
-        ("Help", agents::help()),
+        ("Help", agents::help(state)),
     ]);
     if state.scene.is_some() || state.workspace == Workspace::Terminal {
         menus.iter_mut().flat_map(|(_, rows)| rows).for_each(|row| row.say_instead(NO_FILE, IN_CODE));

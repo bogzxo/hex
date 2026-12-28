@@ -190,6 +190,7 @@ impl HexApp {
             ai_edits_off: !self.module_enabled(ModuleId::LocalAi),
             has_layout: self.designer_active() && is_code,
             has_notebook: self.notebooks_is_active() && is_code,
+            has_installer: self.updates.has_installer(),
         }
     }
 

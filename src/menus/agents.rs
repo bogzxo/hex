@@ -36,8 +36,8 @@ pub(super) fn rows(state: &MenuState) -> Vec<Row> {
     ]
 }
 
-pub(super) fn help() -> Vec<Row> {
-    vec![
+pub(super) fn help(state: &MenuState) -> Vec<Row> {
+    let mut rows = vec![
         run("Guide", "help.guide").named("Getting Started with Hex"),
         run("HIDL Reference", "help.hidl"),
         run("Keyboard Shortcuts", "open_shortcuts").only_here(),
@@ -45,7 +45,10 @@ pub(super) fn help() -> Vec<Row> {
         run("Release Notes", "help.release_notes"),
         line(),
         run("Check for Updates", "help.check_updates"),
-        run("Modules and Updates...", "help.modules"),
-        run("About Hex", "help.about"),
-    ]
+    ];
+    if state.has_installer {
+        rows.push(run("Modules and Updates...", "help.modules"));
+    }
+    rows.push(run("About Hex", "help.about"));
+    rows
 }

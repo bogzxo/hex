@@ -23,6 +23,16 @@ use crate::settings::START_DONE_AFTER;
 const ASK_AGAIN: u64 = 6 * 3_600_000;
 /// Says to the program that starts Hex that this one is still ending.
 const RESTART: &str = "HEXRS_RESTART";
+/// Where releases are published when no installer manages updates.
+const RELEASES_URL: &str = "https://github.com/bogzxo/hex/releases";
+
+fn linux_update_message(page: &str) -> String {
+    if page == "modules" {
+        format!("All modules are included in the Linux archive. Download updates from {RELEASES_URL}")
+    } else {
+        format!("Hex {} — download updates from {RELEASES_URL}", crate::VERSION)
+    }
+}
 
 /// What the installer answers, in one line of JSON.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -141,7 +151,15 @@ impl Updates {
     }
 
     fn programs(&mut self) -> Option<&Programs> {
-        self.programs.get_or_insert_with(|| Programs::around(&std::env::current_exe().ok()?)).as_ref()
+        self.programs
+            .get_or_insert_with(|| {
+                if cfg!(target_os = "linux") {
+                    None
+                } else {
+                    Programs::around(&std::env::current_exe().ok()?)
+                }
+            })
+            .as_ref()
     }
 
     /// What the item in the status bar says, and its tooltip.
@@ -288,6 +306,10 @@ impl HexApp {
     }
 
     fn updates_open_installer(&mut self, page: &str) {
+        if cfg!(target_os = "linux") {
+            self.set_status(linux_update_message(page), false);
+            return;
+        }
         let Some(programs) = self.updates.programs() else {
             self.set_status("Modules and updates are only available if Hex was installed with the installer", true);
             return;
@@ -485,5 +507,35 @@ mod tests {
         assert!(app(&mut window).updates.asked.is_none());
         drop(window);
         let _ = fs::remove_dir_all(folder);
+    }
+}
+
+#[cfg(test)]
+mod linux_tests {
+    use super::*;
+
+    #[test]
+    fn linux_update_messages_point_to_releases() {
+        let update = linux_update_message("update");
+        assert!(update.contains(crate::VERSION) && update.contains(RELEASES_URL), "{update}");
+        let modules = linux_update_message("modules");
+        assert!(modules.contains("Linux archive") && modules.contains(RELEASES_URL), "{modules}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_never_claims_an_installer_or_fails_update_commands() {
+        let mut updates = Updates::default();
+        assert!(!updates.has_installer());
+        let (mut window, folder) = crate::app::shortcut_tests::with_a_file("updates-linux");
+        for command in ["help.check_updates", "help.modules"] {
+            crate::app::shortcut_tests::app(&mut window).status.message.clear();
+            crate::app::shortcut_tests::app(&mut window).dispatch(AppAction::RunCommand(command.to_owned()));
+            let hex = crate::app::shortcut_tests::app(&mut window);
+            assert!(hex.status.message.contains(RELEASES_URL), "{command}: {}", hex.status.message);
+            assert!(!hex.status.message_is_error, "{command} should not set an error status");
+        }
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
     }
 }
