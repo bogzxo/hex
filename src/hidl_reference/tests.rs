@@ -134,6 +134,10 @@ fn the_name_at_the_cursor_is_found_in_scripts_and_in_scenes() {
     assert_eq!(found(scene, "asset").as_deref(), Some("Sprite2D.asset"));
     assert_eq!(found(scene, "Sprite2D").as_deref(), Some("Sprite2D"));
     assert_eq!(found(scene, "position").as_deref(), Some("position"), "what an entity has besides its components");
+    let layout = "layout\n\nstack hud {\n    anchor: top,\n    label coins {\n        text_scale: 2,\n        pos: (0, 0),\n    },\n}\n";
+    assert_eq!(found(layout, "stack").as_deref(), Some("layout.stack"));
+    assert_eq!(found(layout, "anchor").as_deref(), Some("layout.anchor"), "every part has it");
+    assert_eq!(found(layout, "text_scale").as_deref(), Some("layout.label.text_scale"));
     let all = Reference::get();
     assert_eq!(all.at("", 0, 0), None);
     assert_eq!(all.at("let", 7, 3), None);
