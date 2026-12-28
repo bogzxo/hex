@@ -11,10 +11,7 @@
 //! - the top bar: the Hex mark and `Terminal  View  Help` on the left, `folder  - Dusk` centred,
 //!   `[</> Dawn] [Engine] [Agentic] [>_ Dusk]` (the active one with a purple border) and the
 //!   window buttons on the right;
-//! - the tab row under it, `[>_ tab x]` pills, `+` and `v` at the right end (the terminal
-//!   widget's own tab bar);
-//! - an edge-to-edge terminal, no activity rail and no side panes;
-//! - the status bar, right-aligned: `Solstice Dusk   175 x 51   folder`.
+//! - an edge-to-edge terminal with the row of its tabs, no activity rail and no side panes.
 
 pub mod menu;
 pub mod status;
@@ -22,7 +19,7 @@ pub mod status;
 use crate::bridge::{BottomTab, SidebarView};
 
 pub use menu::{DuskMenu, DuskMenuEntry, menus};
-pub use status::{DuskStatus, size_text, theme_title};
+pub use status::DuskStatus;
 
 /// Switches Dawn and Dusk in the one window (`Ctrl+Alt+Shift+D`, C# `dawn_mode`).
 pub const MODE_SHORTCUT: &str = "Ctrl+Alt+Shift+D";

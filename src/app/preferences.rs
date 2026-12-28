@@ -36,7 +36,7 @@ use crate::settings::{
     Settings, SettingsPanel, SettingsPanelEvent,
     editorconfig_for_path, mode_of,
 };
-use crate::terminal::Terminal;
+use horizon_ui::terminal_tabs::TerminalTabs;
 use crate::theme::{CodeFont, Theme as HexTheme, ThemeMode, resolve_exact, resolve_variant};
 use crate::tools::{AddedServerSpec, DebugPanel};
 use crate::vcs::{SmartCommitMode, SourceControlView};
@@ -926,7 +926,7 @@ impl super::HexApp {
         self.preferences_state.trust_root = root;
     }
 
-    /// Puts the terminal store on the dock and its panes (`Terminal::apply_settings`), and the
+    /// Puts the terminal store on the dock and its panes (`TerminalTabs::apply_settings`), and the
     /// text size when `text_scale` moved off the usual 0.16 or was edited. Never starts, restarts
     /// or closes a shell.
     pub(super) fn preferences_apply_terminal(
@@ -940,12 +940,19 @@ impl super::HexApp {
         let resize = scale_changed || (first && (zoom - 1.0).abs() > 1e-3);
         let face = self.theme.terminal_font_face();
         let px = resize.then(|| self.theme.typography().terminal_px(&face, zoom));
+        let has_agents = self.terminal_has_agents();
         self.terminal_with(|term| {
             term.apply_settings(settings);
+            term.set_offers_agent(has_agents);
             if let Some(px) = px {
                 term.set_font_size(px);
             }
         });
+    }
+
+    /// Whether a command that failed offers to be given to an agent.
+    pub(super) fn terminal_has_agents(&self) -> bool {
+        !self.options.no_ai && self.module_enabled(crate::modules::ModuleId::Agentic)
     }
 
     /// Resolves the theme the settings ask for and puts it on the UI, the code font, the
@@ -1005,7 +1012,7 @@ impl super::HexApp {
         let face = self.theme.terminal_font_face();
         let ui_theme = *self.theme.ui_theme();
         self.with_bottom_ui(|ui| {
-            if let Some(term) = term_id.and_then(|id| ui.get_mut::<Terminal>(id)) {
+            if let Some(term) = term_id.and_then(|id| ui.get_mut::<TerminalTabs>(id)) {
                 term.set_font(face);
                 term.set_theme(&ui_theme);
             }

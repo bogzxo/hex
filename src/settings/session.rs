@@ -20,7 +20,7 @@ use super::persistence::{load_with_legacy, save_to_with_store};
 use super::shared::FileMistake;
 use super::text::load_texts;
 use crate::bridge::{AppSnapshot, BottomTab, SidebarView};
-use crate::dock::Dock;
+use crate::dock::{DEFAULT_BOTTOM_RATIO, Dock};
 use crate::editor::{Editor, EditorError, TabId};
 use horizon_hidl::{HidlDocument, HidlObject, Value, run_with_host};
 use horizon_text::{TextDocument, TextPosition};
@@ -404,7 +404,7 @@ impl DockSnapshot {
         let bottom_ratio = if self.bottom_height > 0.0 {
             (self.bottom_height / safe_h).clamp(0.10, 0.55)
         } else {
-            0.225
+            DEFAULT_BOTTOM_RATIO
         };
         (sidebar_ratio, props_ratio, bottom_ratio)
     }
@@ -473,7 +473,7 @@ impl DockSnapshot {
             _ => 0.0,
         };
         let bottom_height = match bottom_ratio {
-            Some(r) if (0.0..0.95).contains(&r) && (r - 0.225).abs() > 0.002 => {
+            Some(r) if (0.0..0.95).contains(&r) && (r - DEFAULT_BOTTOM_RATIO).abs() > 0.002 => {
                 (r * safe_h).clamp(MIN_PANEL, MAX_PANEL)
             }
             _ => 0.0,

@@ -45,11 +45,16 @@ use std::time::Instant;
 use glam::Vec2;
 use horizon::prelude::*;
 use horizon::ui::commands::Choice;
+use horizon::ui::controls::Toolbar;
 use horizon::ui::lists::TabStripView;
+use horizon::ui::look::space;
 use horizon::ui::palette::{CommandPalette, PaletteRow};
 use horizon::ui::platform::{ConfirmAlertRequest, PlatformDialogs};
-use horizon::ui::{Action, WidgetId};
+use horizon::ui::terminal_tabs::{TerminalEvent, TerminalTabId, TerminalTabs, same_path};
+use horizon::ui::{Action, Widget as _, WidgetId};
+use horizon_terminal::commands::TerminalCommands;
 use horizon_terminal::intellisense::is_on_another_machine;
+use horizon_terminal::line_syntax::{ShellKind, shell_kind_of};
 use horizon_terminal::problems::links::TerminalLink;
 use horizon_terminal::split_tree::SplitOrientation;
 
@@ -62,9 +67,6 @@ use crate::dock::BOTTOM_ID;
 use horizon_ui::theme::Tone;
 use crate::search::normalize_path_key;
 use crate::testing::format_duration;
-use crate::terminal::{
-    ASK_AGENT_ACTION, Terminal, TerminalEvent, TerminalTabId, same_path, shell_kind_of,
-};
 use crate::theme::{TerminalMenu, build_terminal_menu};
 use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::launch::ProgramCall;
@@ -93,10 +95,38 @@ pub(super) const TERMINAL_COMMANDS: &[(&str, &str)] = &[
     ("terminal.select_output", "Terminal: Select Output of Last Command"),
     ("terminal.copy_output", "Terminal: Copy Output of Last Command"),
     ("terminal.rerun", "Terminal: Run Last Command Again"),
+    ("terminal.rerun_on_save", "Terminal: Run Last Command at Every Save"),
+    ("terminal.first_error", "Terminal: Go to First Error of Last Command"),
     ("terminal.history_search", "Terminal: Run Recent Command..."),
     ("terminal.scroll_top", "Terminal: Scroll to Top"),
     ("terminal.scroll_bottom", "Terminal: Scroll to Bottom"),
 ];
+
+/// The commands of Hex that keep their keys while the keyboard is in the terminal. They come back as
+/// [`TerminalEvent::CommandTriggered`].
+const HEX_COMMANDS: &[(&str, &str, &str)] = &[
+    ("hex_panel", "Toggle Panel", "Ctrl+J"),
+    ("hex_terminal", "Toggle Terminal", ""),
+    ("hex_next_part", "Focus Next Part", "F6"),
+    ("hex_previous_part", "Focus Previous Part", "Shift+F6"),
+    ("hex_terminal_focus", "Focus Terminal", "Ctrl+`"),
+    ("hex_new_terminal", "New Terminal", "Ctrl+Shift+`"),
+    ("hex_run", "Run", "F5"),
+    ("hex_stop", "Stop Debugging", "Shift+F5"),
+    ("hex_palette", "Command Palette", "F1"),
+    ("hex_run_to_terminal", "Run in Terminal", ""),
+];
+
+const NO_COMMAND: &str = "No command to go to, or this shell doesn't tell where its commands begin";
+
+/// The name of the button that asks an agent about a command that failed.
+const ASK_AGENT: &str = "ask_agent_to_fix";
+
+fn register_hex_commands(commands: &mut TerminalCommands) {
+    for &(name, title, key) in HEX_COMMANDS {
+        commands.register(name, title, || {}, key, None);
+    }
+}
 
 /// Largest clipboard payload a terminal (OSC 52 / copy) may hand to the OS clipboard.
 const MAX_CLIPBOARD_BYTES: usize = 1 << 20;
@@ -205,10 +235,48 @@ impl super::HexApp {
     /* ---------------------------------------------------------------------------------------- */
 
     /// Runs `f` against the mounted terminal dock, `None` before the UI is built.
-    pub(super) fn terminal_with<R>(&mut self, f: impl FnOnce(&mut Terminal) -> R) -> Option<R> {
+    pub(super) fn terminal_with<R>(&mut self, f: impl FnOnce(&mut TerminalTabs) -> R) -> Option<R> {
         let id = self.terminal_panel?;
-        self.with_bottom_ui(|ui| ui.get_mut::<Terminal>(id).map(f))
+        self.with_bottom_ui(|ui| ui.get_mut::<TerminalTabs>(id).map(f))
             .flatten()
+    }
+
+    /// Only looks at the terminals, which draws nothing again.
+    pub(super) fn terminal_read<R>(&self, f: impl FnOnce(&TerminalTabs) -> R) -> Option<R> {
+        self.read_bottom_ui(|ui| self.terminal_panel.and_then(|id| ui.get::<TerminalTabs>(id)).map(f)).flatten()
+    }
+
+    /// The buttons of the terminal in the head of the panel, while the terminal is what it shows. In the Terminal workspace they
+    /// are in the row of the tabs.
+    pub(super) fn terminal_show_tools(&mut self) {
+        let is_shown = self.bottom_visible && self.bottom_tab == BottomTab::Terminal && !self.dusk_active();
+        let (Some(bar), Some(strip)) = (self.bottom_tools, self.bottom_tabs) else {
+            return;
+        };
+        let tools = if is_shown { self.terminal_read(TerminalTabs::tools).unwrap_or_default() } else { Vec::new() };
+        let is_the_same = |ui: &horizon_ui::Ui| ui.get::<Toolbar>(bar).is_none_or(|bar| bar.tools() == tools);
+        if self.read_bottom_ui(is_the_same).unwrap_or(true) {
+            return;
+        }
+        let bar_width = Toolbar::new(tools.clone()).measure(&horizon_graphics::Font::ui(), Vec2::MAX).x;
+        self.with_bottom_ui(|ui| {
+            if let Some(bar) = ui.get_mut::<Toolbar>(bar) {
+                bar.set_tools(tools);
+            }
+            if let Some(style) = ui.style_mut(strip) {
+                style.margin.right = super::PANEL_BUTTONS_W + bar_width;
+            }
+        });
+        self.layout_dirty = true;
+        self.ui.request_redraw();
+    }
+
+    /// One of these buttons was pressed.
+    pub(super) fn terminal_press_tool(&mut self, tool: &str) {
+        let place = self.bottom_tools.and_then(|bar| self.read_bottom_ui(|ui| ui.bounds(bar)).flatten()).unwrap_or_default();
+        self.terminal_with(|term| term.press_tool(tool, vec2(place.right(), place.bottom() + space::HAIR)));
+        // The press took the keyboard from the terminal.
+        self.terminal_take_keyboard();
     }
 
     /// One-time wiring right after `build_ui` mounts the terminal: the settings, which were read before there was a
@@ -218,7 +286,13 @@ impl super::HexApp {
         self.preferences_apply_terminal(&settings, true, false);
         let folder = self.terminal_user_folder();
         let own = Rc::clone(&self.terminal_state.own_folders);
+        let (began, has_the_window) = (Instant::now(), self.dusk_active());
         self.terminal_with(|term| {
+            register_hex_commands(term.commands_mut());
+            Self::dusk_dress_tabs(term, has_the_window);
+            term.set_time(move || began.elapsed().as_secs_f64(), crate::words::time_of_day);
+            #[cfg(not(target_arch = "wasm32"))]
+            term.set_find_program(crate::tools::catalog::locate_on_path);
             term.set_shell_folder(folder);
             term.set_file_exists(move |path| may_look_for(path, &own.borrow()) && Path::new(path).is_file());
         });
@@ -521,7 +595,7 @@ impl super::HexApp {
 
     /// Closes every terminal tab and its PTY (call on exit; `Terminal` also does this on drop).
     pub(super) fn terminal_shutdown(&mut self) {
-        self.terminal_with(Terminal::close_all_tabs);
+        self.terminal_with(TerminalTabs::close_all_tabs);
         self.terminal_state.seen_panes.clear();
     }
 
@@ -576,7 +650,7 @@ impl super::HexApp {
     /// and leaves the keyboard in the pane; `Enter`/`F3` and `Shift+Enter`/`Shift+F3` step.
     pub(super) fn terminal_find(&mut self) {
         self.terminal_show();
-        self.terminal_with(Terminal::begin_find);
+        self.terminal_with(TerminalTabs::begin_find);
     }
 
     /// Runs the selected text in a shell, or the line with the caret when nothing is selected. The keyboard stays in the
@@ -624,6 +698,10 @@ impl super::HexApp {
             return true;
         }
         self.terminal_show();
+        if name == "rerun_on_save" {
+            self.terminal_toggle_on_save();
+            return true;
+        }
         if name == "paste" {
             if let Some(tab) = self.terminal_with(|term| term.active_tab_id()).flatten() {
                 self.shell_ask_clipboard(ClipboardFor::Terminal(tab));
@@ -635,14 +713,29 @@ impl super::HexApp {
                 "copy" => "Nothing is selected in the terminal",
                 "find_next" | "find_previous" => "Nothing found in the terminal",
                 "next_tab" | "previous_tab" => "There is only this one terminal",
-                "previous_command" | "next_command" | "select_output" | "copy_output" | "rerun" => {
-                    "No command to go to, or this shell doesn't tell where its commands begin"
-                }
+                "previous_command" | "next_command" | "select_output" | "copy_output" | "rerun" => NO_COMMAND,
+                "first_error" => "There is no error with a place in a file in the output of the last command",
                 _ => "The terminal can't do that now",
             };
             self.set_status(said, false);
         }
         true
+    }
+
+    /// The last command runs again at every save, or no longer.
+    fn terminal_toggle_on_save(&mut self) {
+        let outcome = self.terminal_with(|term| {
+            let tab = term.active_tab_id()?;
+            let before = term.on_save_in(tab).map(str::to_owned);
+            let is_on = term.toggle_on_save(tab)?;
+            let command = if is_on { term.on_save_in(tab).map(str::to_owned) } else { before };
+            Some((is_on, one_line(&command.unwrap_or_default())))
+        });
+        match outcome.flatten() {
+            Some((true, command)) => self.set_status(format!("{command} runs at every save now"), false),
+            Some((false, command)) => self.set_status(format!("{command} no longer runs at every save"), false),
+            None => self.set_status(NO_COMMAND, false),
+        }
     }
 
     fn terminal_open_menu(&mut self, at: Vec2, of_tab: bool) {
@@ -678,7 +771,7 @@ impl super::HexApp {
 
     /// Kills the active terminal tab and the shell in it (C# tab menu "Kill").
     pub(super) fn terminal_kill_active(&mut self) -> bool {
-        self.terminal_with(Terminal::close_active_tab)
+        self.terminal_with(TerminalTabs::close_active_tab)
             .unwrap_or(false)
     }
 
@@ -775,7 +868,7 @@ impl super::HexApp {
                 .usual_profile()
                 .cloned()
                 .unwrap_or_else(default_task_shell);
-            shell_kind_of(&profile) == "powershell"
+            shell_kind_of(&profile) == ShellKind::PowerShell
         })
         .unwrap_or(cfg!(windows))
     }
@@ -974,7 +1067,7 @@ impl super::HexApp {
         }
 
         let events = self
-            .terminal_with(Terminal::take_events)
+            .terminal_with(TerminalTabs::take_events)
             .unwrap_or_default();
         if !events.is_empty() {
             self.terminal_route_events(events);
@@ -1030,10 +1123,6 @@ impl super::HexApp {
     pub(super) fn terminal_handle_actions(&mut self, raw: Vec<String>) {
         let mut events = Vec::new();
         for action in raw {
-            if action == "terminal.new-tab" {
-                self.terminal_open_empty_tab();
-                continue;
-            }
             if let Some(Some(event)) = self.terminal_with(|term| term.handle_action(&action)) {
                 events.push(event);
             }
@@ -1155,6 +1244,8 @@ impl super::HexApp {
                         self.set_status("No folder is available for the terminal's keys.hor", true);
                     }
                 }
+                TerminalEvent::NewRequested => self.terminal_new_tab(None),
+                TerminalEvent::SplitRequested => self.terminal_split(SplitOrientation::Horizontal),
                 TerminalEvent::BlockAction { tab, action } => {
                     self.terminal_block_action(tab, &action);
                 }
@@ -1187,7 +1278,7 @@ impl super::HexApp {
             None => (action, None),
         };
         match name {
-            ASK_AGENT_ACTION => {
+            ASK_AGENT => {
                 let report = self
                     .terminal_with(|term| term.failure_report(tab, row))
                     .flatten();
@@ -1205,7 +1296,7 @@ impl super::HexApp {
         }
     }
 
-    /// A file of the workspace was written: the commands set to run on save are typed again.
+    /// A file of the workspace was written: the commands that run at every save are typed again.
     pub(super) fn terminal_rerun_on_save(&mut self, path: &Path) {
         if !self
             .workspace_folders()
@@ -1214,11 +1305,11 @@ impl super::HexApp {
         {
             return;
         }
-        let Some((typed, waiting)) = self.terminal_with(Terminal::rerun_saved_blocks) else {
+        let Some((typed, waiting)) = self.terminal_with(TerminalTabs::run_on_save) else {
             return;
         };
         if typed == 0 && waiting > 0 {
-            self.set_status("Rerun on save waits for an empty terminal prompt", false);
+            self.set_status("What runs at every save waits for an empty prompt in its terminal", false);
         }
     }
 
@@ -1233,6 +1324,7 @@ impl super::HexApp {
             "hex_new_terminal" => routed.push(AppAction::NewTerminal),
             "hex_run" => routed.push(AppAction::RunCommand("debug.continue".to_owned())),
             "hex_stop" => routed.push(AppAction::RunCommand("debug.stop".to_owned())),
+            "hex_palette" => routed.push(AppAction::ToggleCommandPalette),
             "hex_run_to_terminal" => {
                 self.terminal_run_group(TaskGroup::Run);
             }
@@ -1542,7 +1634,7 @@ enum Runner {
 /// Returns `(tab, pane_count, command_line, result)`.
 #[cfg(not(target_arch = "wasm32"))]
 fn launch_task(
-    term: &mut Terminal,
+    term: &mut TerminalTabs,
     key: &str,
     name: String,
     folder: &str,
@@ -1554,7 +1646,7 @@ fn launch_task(
     // Re-join the dependency chain for the shell that will actually parse it.
     let command = match &runner {
         Runner::Program(run) => run.call.line(cfg!(windows)),
-        _ => chain_command_line(chain, shell_kind_of(&profile) == "powershell"),
+        _ => chain_command_line(chain, shell_kind_of(&profile) == ShellKind::PowerShell),
     };
     let tab = term.task_tab(key, name, folder, None);
     let panes = term.tab(tab).map_or(1, |t| t.pane_count());
@@ -1581,7 +1673,7 @@ fn launch_task(
 
 #[cfg(target_arch = "wasm32")]
 fn launch_task(
-    _term: &mut Terminal,
+    _term: &mut TerminalTabs,
     _key: &str,
     _name: String,
     _folder: &str,
@@ -1598,7 +1690,7 @@ fn launch_task(
 
 /// Starts the shell of `tab` again in the tab's folder.
 #[cfg(not(target_arch = "wasm32"))]
-fn restart_in_tab(term: &mut Terminal, tab: TerminalTabId) -> Option<Result<(), String>> {
+fn restart_in_tab(term: &mut TerminalTabs, tab: TerminalTabId) -> Option<Result<(), String>> {
     term.select_tab(tab);
     let profile = term.profile_of(tab).or_else(|| term.usual_profile()).cloned()?;
     let cwd = term.tab(tab).and_then(|t| t.active_cwd());
@@ -1609,14 +1701,14 @@ fn restart_in_tab(term: &mut Terminal, tab: TerminalTabId) -> Option<Result<(), 
 }
 
 #[cfg(target_arch = "wasm32")]
-fn restart_in_tab(_term: &mut Terminal, _tab: TerminalTabId) -> Option<Result<(), String>> {
+fn restart_in_tab(_term: &mut TerminalTabs, _tab: TerminalTabId) -> Option<Result<(), String>> {
     None
 }
 
 /// Starts `profile` (or the usual one) in tab `id`'s active pane.
 #[cfg(not(target_arch = "wasm32"))]
 fn start_in_tab(
-    term: &mut Terminal,
+    term: &mut TerminalTabs,
     id: TerminalTabId,
     profile: Option<horizon_terminal::profiles::TerminalProfile>,
     cwd: Option<String>,
@@ -1630,7 +1722,7 @@ fn start_in_tab(
 
 #[cfg(target_arch = "wasm32")]
 fn start_in_tab(
-    _term: &mut Terminal,
+    _term: &mut TerminalTabs,
     _id: TerminalTabId,
     _profile: Option<horizon_terminal::profiles::TerminalProfile>,
     _cwd: Option<String>,
@@ -1641,7 +1733,7 @@ fn start_in_tab(
 /// Starts a shell in the active pane unless one is attached.
 #[cfg(not(target_arch = "wasm32"))]
 fn start_active(
-    term: &mut Terminal,
+    term: &mut TerminalTabs,
     profile: Option<horizon_terminal::profiles::TerminalProfile>,
     cwd: Option<String>,
 ) -> Result<(), String> {
@@ -1652,7 +1744,7 @@ fn start_active(
 
 #[cfg(target_arch = "wasm32")]
 fn start_active(
-    _term: &mut Terminal,
+    _term: &mut TerminalTabs,
     _profile: Option<horizon_terminal::profiles::TerminalProfile>,
     _cwd: Option<String>,
 ) -> Result<(), String> {
@@ -1676,7 +1768,7 @@ mod tests {
     use crate::app::pointer_tests::pointer;
     use crate::app::shortcut_tests::{app, with_a_file};
     use crate::app::tab_tests::tap;
-    use crate::terminal::TerminalEvent;
+    use horizon_ui::terminal_tabs::TerminalEvent;
     use crate::theme::{TerminalMenu, build_terminal_menu};
 
     #[test]

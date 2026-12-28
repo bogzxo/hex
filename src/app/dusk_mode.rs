@@ -28,21 +28,18 @@ use horizon_core::Rect;
 use horizon_input::{InputEvent, InputState, Key};
 use horizon_ui::WidgetId;
 use horizon_ui::panels::StatusBar;
-use horizon_ui::terminal_widget::TerminalSource;
+use horizon_ui::look::height;
+use horizon_ui::terminal_tabs::{StripShown, TerminalTabs};
 
 use super::shell::WorkspaceMode;
 use crate::bridge::{AppAction, BottomTab, CommandDescriptor};
 use crate::dusk_mode::{
-    DawnLayout, DuskPage, DuskStatus, MODE_SHORTCUT, PAGE_SHORTCUT, command, size_text,
-    status::{look_label, tab_label},
-    wants_dusk,
+    DawnLayout, DuskPage, DuskStatus, MODE_SHORTCUT, PAGE_SHORTCUT, command, wants_dusk,
 };
 use horizon_terminal::split_tree::SplitOrientation;
 
 /// Space the Quake dropdown keeps from the window's left and right edges.
 const QUAKE_SIDE_MARGIN: f32 = 12.0;
-/// The same for the full-window terminal.
-const DUSK_SIDE_MARGIN: f32 = 12.0;
 
 /// Per-instance Dusk state held by `HexApp` as `dusk_mode_state`.
 #[derive(Default)]
@@ -61,7 +58,7 @@ pub(super) struct DuskModeState {
     /// Dawn's rail and the bottom tab strip are hidden.
     chrome_hidden: bool,
     /// What the status bar was last written as, so it is written when it changes.
-    shown_status: Option<[String; 7]>,
+    shown_status: Option<Vec<(usize, String)>>,
 }
 
 #[allow(dead_code)] // wired into `app.rs` by the host (see the hooks above)
@@ -134,15 +131,7 @@ impl super::HexApp {
                 (body_rect.height * 0.45).max(160.0),
             )
         } else {
-            // The full-window terminal keeps 12px off the left and right of the window: its tab
-            // row and its first column start clear of the edge.
-            let inset = DUSK_SIDE_MARGIN.min(body_rect.width * 0.25);
-            Rect::new(
-                body_rect.x + inset,
-                body_rect.y,
-                body_rect.width - 2.0 * inset,
-                body_rect.height,
-            )
+            body_rect
         };
         let mut changed = false;
         if let Some(wb) = self.workbench_host {
@@ -391,7 +380,9 @@ impl super::HexApp {
             let safe_focus = saved_focus.filter(|&id| Some(id) != self.workbench_host);
             self.ui.set_keyboard_focus(safe_focus);
         }
-        // The status bar is written again from the editor's own state.
+        let own = self.status_slots.terminal.map(|slot| (slot, String::new()));
+        self.dusk_write_status(&own);
+        // The rest of the status bar is written again from the editor's own state.
         for shown in &mut self.shown_status {
             shown.clear();
         }
@@ -407,6 +398,7 @@ impl super::HexApp {
             return;
         }
         self.dusk_mode_state.chrome_hidden = hidden;
+        self.terminal_with(|term| Self::dusk_dress_tabs(term, hidden));
         let mut rail: Vec<WidgetId> = Vec::new();
         rail.extend(self.activity_panel);
         rail.extend(self.activity_buttons.iter().map(|(_, id)| *id));
@@ -421,6 +413,17 @@ impl super::HexApp {
                 pane_ui.set_visible(widget, !hidden);
             }
         });
+    }
+
+    /// The workspace has the row with the tabs and the buttons over the terminal. The panel of Code has it only for several
+    /// terminals, and the buttons in its head.
+    pub(super) fn dusk_dress_tabs(term: &mut TerminalTabs, has_the_window: bool) {
+        let (shown, height) = if has_the_window {
+            (StripShown::Always, height::BAR)
+        } else {
+            (StripShown::WhenSeveral, height::STRIP)
+        };
+        term.set_strip(shown, height);
     }
 
     // ---------------------------------------------------------------------------------------
@@ -555,77 +558,44 @@ impl super::HexApp {
     // Status bar
     // ---------------------------------------------------------------------------------------
 
-    /// What Dusk's status bar says: the theme, the focused terminal's size and its folder.
-    fn dusk_status(&mut self) -> DuskStatus {
-        let (columns, rows) = self
-            .terminal_with(|term| {
-                term.active_pane().and_then(|pane| {
-                    pane.emulator()
-                        .map(|emu| (TerminalSource::columns(emu), TerminalSource::rows(emu)))
-                })
-            })
-            .flatten()
-            .unwrap_or((0, 0));
-        let folder = self
-            .terminal_with(|term| term.active_cwd())
-            .flatten()
-            .or_else(|| {
-                self.primary_root()
-                    .map(|p| p.to_string_lossy().into_owned())
-            })
-            .map(|cwd| {
-                std::path::Path::new(&cwd)
-                    .file_name()
-                    .map_or(cwd.clone(), |name| name.to_string_lossy().into_owned())
-            })
-            .unwrap_or_default();
-        DuskStatus {
-            theme: look_label(self.theme.title()),
-            size: size_text(columns, rows),
-            folder: tab_label(&folder),
-        }
-    }
-
-    /// In Dusk the status bar is Dusk's: `Solstice Dusk   175 x 51   folder` at the right end and
-    /// nothing of the editor's. True when it did (the host skips its own status sync).
+    /// In Dusk the status bar has the shell, its folder and the branch on the left, and the size and the number of terminals on the
+    /// right. True when it did (the host skips its own status sync).
     pub(super) fn dusk_sync_status(&mut self) -> bool {
         if !self.dusk_mode_state.active {
             return false;
         }
-        let status = self.dusk_status();
-        let [theme, size, folder] = status.items();
-        let slots = [
-            self.status_slots.workspace,
-            self.status_slots.branch,
-            self.status_slots.message,
-            self.status_slots.cursor,
-            self.status_slots.language,
-            self.status_slots.encoding,
-            self.status_slots.diagnostics,
-        ];
-        let wanted: [String; 7] = [
-            String::new(),
-            String::new(),
-            self.status.message.clone(),
-            String::new(),
-            theme.to_owned(),
-            size.to_owned(),
-            folder.to_owned(),
-        ];
-        if self.dusk_mode_state.shown_status.as_ref() == Some(&wanted) {
-            return true;
+        let mut says = self.terminal_read(|term| DuskStatus::of(&term.status())).unwrap_or_default();
+        if says.folder.is_empty() {
+            says.folder = self.primary_root().map(|root| root.to_string_lossy().into_owned()).unwrap_or_default();
         }
-        if let Some(bar) = self
-            .status_bar
-            .and_then(|id| self.ui.get_mut::<StatusBar>(id))
-        {
-            for (slot, text) in slots.into_iter().zip(wanted.iter()) {
-                bar.set_text(slot, text);
+        let slots = &self.status_slots;
+        let [shell, size, terminals] = slots.terminal;
+        let wanted = vec![
+            (shell, says.shell),
+            (slots.workspace, says.folder),
+            (slots.branch, self.vcs_branch_label()),
+            (slots.message, self.status.message.clone()),
+            (size, says.size),
+            (terminals, says.terminals),
+            (slots.cursor, String::new()),
+            (slots.language, String::new()),
+            (slots.encoding, String::new()),
+            (slots.diagnostics, String::new()),
+        ];
+        if self.dusk_mode_state.shown_status.as_ref() != Some(&wanted) {
+            self.dusk_write_status(&wanted);
+            self.dusk_mode_state.shown_status = Some(wanted);
+        }
+        true
+    }
+
+    fn dusk_write_status(&mut self, texts: &[(usize, String)]) {
+        if let Some(bar) = self.status_bar.and_then(|id| self.ui.get_mut::<StatusBar>(id)) {
+            for (slot, text) in texts {
+                bar.set_text(*slot, text);
             }
         }
-        self.dusk_mode_state.shown_status = Some(wanted);
         self.ui.request_redraw();
-        true
     }
 }
 
@@ -635,7 +605,7 @@ mod tests {
     use crate::app::shortcut_tests::{app, with_a_file};
 
     #[test]
-    fn next_theme_goes_through_all_themes_and_the_status_bar_names_them() {
+    fn next_theme_goes_through_all_themes() {
         let (mut window, _) = with_a_file("dusk-theme");
         let hex = app(&mut window);
         hex.dusk_mode_state.active = true;
@@ -647,10 +617,39 @@ mod tests {
             window.frame();
             let hex = app(&mut window);
             let title = hex.theme.title().to_owned();
-            assert!(hex.dusk_status().theme.ends_with(&title), "{title}");
             assert!(seen.insert(hex.theme.key().to_owned()), "{title} came twice");
         }
         assert_eq!(app(&mut window).theme.key(), first, "it comes round");
+    }
+
+    #[test]
+    fn the_status_bar_says_which_terminal_is_in_front() {
+        let (mut window, _) = with_a_file("dusk-status");
+        let hex = app(&mut window);
+        hex.ensure_bottom_mounted();
+        // Without a shell, which the words don't need.
+        hex.terminal_with(|term| term.open_tab(None, Some("C:/yard"), false));
+        window.frame();
+        let before = texts(app(&mut window));
+        app(&mut window).dusk_mode_state.active = true;
+        // The panel gets the whole window at the end of a frame, and the terminal learns how large it is in the next one.
+        window.comes_to_rest();
+        let hex = app(&mut window);
+        let [shell, size, terminals] = hex.status_slots.terminal;
+        let (folder, line) = (hex.status_slots.workspace, hex.status_slots.cursor);
+        let says = texts(hex);
+        let columns = hex.terminal_read(|term| term.status().size).flatten().expect("a terminal").0;
+        assert_eq!((says[shell].as_str(), says[folder].as_str(), says[line].as_str()), ("", "C:/yard", ""));
+        assert!(says[size].starts_with(&columns.to_string()), "{}", says[size]);
+        assert_eq!(says[terminals], "1 terminal");
+        hex.dusk_leave();
+        window.frame();
+        assert_eq!(texts(app(&mut window)), before, "the editor's own words are back");
+    }
+
+    fn texts(hex: &crate::HexApp) -> Vec<String> {
+        let bar = hex.status_bar.and_then(|id| hex.ui.get::<horizon_ui::panels::StatusBar>(id));
+        bar.expect("the status bar").items().iter().map(|item| item.text.clone()).collect()
     }
 
     #[test]

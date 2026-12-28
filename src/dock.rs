@@ -19,10 +19,11 @@ use serde::{Deserialize, Serialize};
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 
 pub use host::{ActionOrigin, DockWorkbenchHost, RoutedAction, SecondRow};
+pub(crate) use layout::DEFAULT_BOTTOM_RATIO;
 pub use layout::{BOTTOM_ID, COLLAPSED_BOTTOM_STRIP_HEIGHT, DockSnapshot, HexSide, PROPERTIES_ID, SIDEBAR_ID};
 
 use layout::{
-    DEFAULT_BOTTOM_RATIO, DEFAULT_PROPERTIES_RATIO, DEFAULT_REF_HEIGHT, DEFAULT_REF_WIDTH, MAX_PANEL_HEIGHT,
+    DEFAULT_PROPERTIES_RATIO, DEFAULT_REF_HEIGHT, DEFAULT_REF_WIDTH, MAX_PANEL_HEIGHT,
     MAX_SIDE_WIDTH, MIN_CENTER_WIDTH, MIN_PANEL_HEIGHT, MIN_SIDE_WIDTH, SIDE_DRAG_LEAST, build_layout_state,
     maximize_bottom_in_layout, placed_bottom_height, placed_pane_width, read_layout_state, usual_sidebar_ratio,
 };

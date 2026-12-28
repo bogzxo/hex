@@ -856,7 +856,7 @@ fn the_palette_runs_the_commands_of_the_terminal() {
     assert!(!app(&mut window).bottom_visible, "and none is opened for it");
 
     run(&mut window, "terminal.find");
-    assert_eq!(app(&mut window).terminal_with(|terminal| terminal.find_open()), Some(true));
+    assert_eq!(app(&mut window).terminal_with(|terminal| terminal.is_finding()), Some(true));
     let panes = |window: &mut Window| {
         app(window).terminal_with(|terminal| terminal.active_tab().map_or(0, |tab| tab.splits.panes().len()))
     };
@@ -943,7 +943,7 @@ fn quick_open_works_from_the_terminal_and_gives_it_back() {
     // Its search has the key of every search, the one in all files comes from there too.
     press(&mut window, stroke("Ctrl+F"));
     let searches = |window: &mut Window| {
-        let search = app(window).terminal_with(|terminal| terminal.find_open());
+        let search = app(window).terminal_with(|terminal| terminal.is_finding());
         search == Some(true)
     };
     assert!(searches(&mut window));

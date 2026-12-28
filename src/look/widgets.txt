@@ -37,6 +37,5 @@ SidePreview, a scene beside its text
 SourceControlView, the changes of a repository
 StartScreen, what Hex shows while no file is open
 TaskPickerPanel, the tasks of a project
-Terminal, the tabs and panes around the terminal of Horizon UI
 TestExplorerPanel, the tests of a project
 TimeTravel, the head over a graph of Horizon UI, with what the debugger knows of the ticks of a game

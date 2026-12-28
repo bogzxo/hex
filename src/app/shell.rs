@@ -47,7 +47,7 @@ use crate::dock::{BOTTOM_ID, DockWorkbenchHost, SIDEBAR_ID};
 use crate::extensions::{ExtensionCommandInfo, Extensions};
 use crate::palette::{CommandCatalog, CommandSource, PaletteCommand, PaletteContext};
 use crate::settings::{Keybindings, SettingsPanelTab, THEME};
-use crate::terminal::{Terminal, TerminalTabId};
+use horizon_ui::terminal_tabs::{TerminalTabId, TerminalTabs};
 use crate::theme::{EditorShows, MainMenuController, MenuState};
 
 /// What the text of the clipboard is wanted for. It comes a little after it was asked for.
@@ -201,7 +201,7 @@ impl HexApp {
         let has_terminal = self
             .with_bottom_ui(|ui| {
                 term_id
-                    .and_then(|id| ui.get::<Terminal>(id))
+                    .and_then(|id| ui.get::<TerminalTabs>(id))
                     .is_some_and(|t| !t.tabs().is_empty())
             })
             .unwrap_or(false);
@@ -692,7 +692,7 @@ impl HexApp {
         let has_terminal = self
             .with_bottom_ui(|ui| {
                 term_id
-                    .and_then(|id| ui.get::<Terminal>(id))
+                    .and_then(|id| ui.get::<TerminalTabs>(id))
                     .is_some_and(|t| !t.tabs().is_empty())
             })
             .unwrap_or(false);
@@ -877,7 +877,7 @@ impl HexApp {
         let terminal_commands = self
             .with_bottom_ui(|ui| {
                 terminal_id
-                    .and_then(|id| ui.get::<Terminal>(id))
+                    .and_then(|id| ui.get::<TerminalTabs>(id))
                     .map(|t| PaletteCommand::from_terminal_commands(t.commands().all()))
             })
             .flatten()
@@ -1091,7 +1091,7 @@ impl HexApp {
         let ran = self
             .with_bottom_ui(|ui| {
                 terminal_id
-                    .and_then(|id| ui.get_mut::<Terminal>(id))
+                    .and_then(|id| ui.get_mut::<TerminalTabs>(id))
                     .map(|t| t.commands_mut().run(name))
             })
             .flatten()

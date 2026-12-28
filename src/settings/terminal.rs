@@ -9,7 +9,7 @@
 //!   values in the file are kept as they are, like every key this port doesn't know.
 //! * Windows-only rows (`wsl`) are shown only on Windows.
 //! * Nothing here touches the disk or the terminal widget: the host applies the settings it reads
-//!   (`Terminal::apply_settings`) after a change.
+//!   (`TerminalTabs::apply_settings`) after a change.
 
 use std::cell::RefCell;
 use std::collections::HashSet;

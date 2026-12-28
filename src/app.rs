@@ -135,11 +135,11 @@ use crate::editor::{
     ClosePromptChoice, Editor, EditorTab, ExternalChangeKind, OpenOutcome, PendingClosePrompt, SaveOutcome, TabId,
 };
 use crate::extensions::Extensions;
-use horizon_ui::controls::{Button, Shape};
+use horizon_ui::controls::{Button, Shape, Toolbar};
 use horizon_ui::look::{Icon, height, space, width};
+use horizon_ui::terminal_tabs::TerminalTabs;
 use crate::search::SearchPanel;
 use crate::settings::{Keybindings, RecentFiles, SHOWN_RECENT, Settings, SettingsPanelTab};
-use crate::terminal::Terminal;
 use crate::start_screen::WelcomeView;
 use crate::theme::Theme as HexTheme;
 use crate::tools::output::{OutputChannelId, OutputStream};
@@ -166,6 +166,8 @@ const ACTIVITY_BAR_W: f32 = width::RAIL;
 /// Above the first icon of the activity bar and below the gear.
 const RAIL_ROOM: f32 = space::TIGHT;
 const TAB_STRIP_H: f32 = height::HEAD;
+/// The two buttons that make the bottom panel large and put it away.
+const PANEL_BUTTONS_W: f32 = space::NEAR + height::BUTTON * 2.0;
 
 /// What fills a panel below a header of this height. With an offset the lower end would be past the edge of the panel.
 fn below_header(height: f32) -> Style {
@@ -221,6 +223,8 @@ struct StatusSlots {
     diagnostics: usize,
     /// What is chosen in the scene of the Engine workspace, and how many entities there are.
     scene: [usize; 2],
+    /// The shell, its size and the number of terminals, in the Terminal workspace.
+    terminal: [usize; 3],
 }
 
 /// Interactive Hex IDE application scene coordinating all workbench modules.
@@ -337,6 +341,8 @@ pub struct HexApp {
     bottom_tabs: Option<WidgetId>,
     bottom_collapse: Option<WidgetId>,
     bottom_maximize: Option<WidgetId>,
+    /// The buttons of the terminal in the head of the panel.
+    bottom_tools: Option<WidgetId>,
     /// The button is dressed for a panel that has the place of the editor too.
     bottom_large: bool,
     terminal_panel: Option<WidgetId>,
@@ -545,6 +551,7 @@ impl HexApp {
                 encoding: 7,
                 diagnostics: 8,
                 scene: [9, 10],
+                terminal: [11, 12, 13],
             },
             palette: None,
 
@@ -556,6 +563,7 @@ impl HexApp {
             bottom_tabs: None,
             bottom_collapse: None,
             bottom_maximize: None,
+            bottom_tools: None,
             bottom_large: false,
             terminal_panel: None,
             problems_panel: None,
@@ -611,6 +619,13 @@ impl HexApp {
     fn read_sidebar_ui<R>(&self, f: impl FnOnce(&Ui) -> R) -> Option<R> {
         let host = self.ui.get::<DockWorkbenchHost>(self.workbench_host?)?;
         let pane_ui = host.dock_host.ensure_pane_ui(SIDEBAR_ID);
+        Some(f(&pane_ui))
+    }
+
+    /// Only looks at what is in the bottom panel.
+    fn read_bottom_ui<R>(&self, f: impl FnOnce(&Ui) -> R) -> Option<R> {
+        let host = self.ui.get::<DockWorkbenchHost>(self.workbench_host?)?;
+        let pane_ui = host.dock_host.ensure_pane_ui(BOTTOM_ID);
         Some(f(&pane_ui))
     }
 
@@ -1213,6 +1228,8 @@ impl HexApp {
         if changed {
             self.shell_sync_mode_pills();
             self.layout_dirty = true;
+            let has_agents = self.terminal_has_agents();
+            self.terminal_with(|term| term.set_offers_agent(has_agents));
         }
         for id in to_install {
             self.module_install_binary(id);
@@ -1348,7 +1365,7 @@ impl HexApp {
             return;
         }
         let face = self.theme.code_font_face();
-        let Some((btabs, bcollapse, bmaximize, term_w, prob_w, out_w, channels)) = self.with_bottom_ui(|pane_ui| {
+        let Some((btabs, bcollapse, bmaximize, btools, term_w, prob_w, out_w, channels)) = self.with_bottom_ui(|pane_ui| {
             let mut tabs = TabStripView::from_labels(chrome::STRIP.map(chrome::StripWord::label));
             tabs.strip.set_face(horizon_ui::look::tabs::WORDS);
             let btabs = pane_ui.add(tabs);
@@ -1359,7 +1376,7 @@ impl HexApp {
                     pivot: Some(Origin::TopLeft),
                     fill: Fill::Horizontal,
                     size: vec2(0.0, TAB_STRIP_H),
-                    margin: horizon_core::Insets::new(space::GAP, 0.0, space::NEAR + height::BUTTON * 2.0, 0.0),
+                    margin: horizon_core::Insets::new(space::GAP, 0.0, PANEL_BUTTONS_W, 0.0),
                     ..Default::default()
                 },
             );
@@ -1381,13 +1398,24 @@ impl HexApp {
             };
             let bcollapse = add_button(Icon::DOWN, &crate::settings::keys_shown("Hide Panel (Ctrl+J)"), space::NEAR);
             let bmaximize = add_button(Icon::WHOLE, "Maximize Panel", space::NEAR + height::BUTTON);
-            let term_w = pane_ui.add(Terminal::new());
+            let btools = pane_ui.add(Toolbar::default());
+            pane_ui.set_z(btools, 2);
+            pane_ui.set_style(
+                btools,
+                Style {
+                    anchor: Origin::TopRight,
+                    pivot: Some(Origin::TopRight),
+                    position: vec2(-PANEL_BUTTONS_W, (TAB_STRIP_H - height::BUTTON) * 0.5),
+                    ..Default::default()
+                },
+            );
+            let term_w = pane_ui.add(TerminalTabs::new());
             let prob_w = pane_ui.add(ProblemsPanel::new());
             for w in [term_w, prob_w] {
                 pane_ui.set_style(w, below_header(TAB_STRIP_H));
             }
             let (out_w, channels) = mount_output(pane_ui, face);
-            (btabs, bcollapse, bmaximize, term_w, prob_w, out_w, channels)
+            (btabs, bcollapse, bmaximize, btools, term_w, prob_w, out_w, channels)
         }) else {
             return;
         };
@@ -1399,6 +1427,7 @@ impl HexApp {
         self.diagnostics_dirty = true;
         self.bottom_collapse = Some(bcollapse);
         self.bottom_maximize = Some(bmaximize);
+        self.bottom_tools = Some(btools);
         self.terminal_panel = Some(term_w);
         self.problems_panel = Some(prob_w);
         self.push_checked();
@@ -1567,6 +1596,7 @@ impl HexApp {
         let execution_slot = bar.add("", false);
         let diagnostics_slot = bar.add(shell::status_problems_text(0, 0), false);
         self.chrome_add_work_item(&mut bar);
+        let shell_slot = bar.add("", false);
         let workspace_slot = bar.add("No Folder", false);
         let branch_slot = bar.add("", false);
         let message_slot = bar.add("", false);
@@ -1575,6 +1605,7 @@ impl HexApp {
         let encoding_slot = bar.add("", true);
         let language_slot = bar.add("", true);
         let scene_slots = [bar.add("", true), bar.add("", true)];
+        let terminal_slots = [shell_slot, bar.add("", true), bar.add("", true)];
         self.status_slots = StatusSlots {
             execution: execution_slot,
             workspace: workspace_slot,
@@ -1586,6 +1617,7 @@ impl HexApp {
             encoding: encoding_slot,
             diagnostics: diagnostics_slot,
             scene: scene_slots,
+            terminal: terminal_slots,
         };
         let status_bar = self.ui.add(bar);
         self.ui.set_style(
@@ -3528,6 +3560,7 @@ impl HexApp {
         let btabs = self.bottom_tabs;
         let bcollapse = self.bottom_collapse;
         let bmaximize = self.bottom_maximize;
+        let btools = self.bottom_tools;
         let term_id = self.terminal_panel;
         let mut bottom_routed = Vec::new();
         let mut terminal_raw: Vec<String> = Vec::new();
@@ -3551,6 +3584,10 @@ impl HexApp {
                         bottom_routed.push(AppAction::ToggleBottomPanel);
                     } else if bmaximize == Some(widget) && matches!(action, Action::Pressed) {
                         bottom_routed.push(AppAction::ToggleMaximizedPanel);
+                    } else if btools == Some(widget) {
+                        if let Action::Custom(tool) = action {
+                            self.terminal_press_tool(&tool);
+                        }
                     } else if term_id == Some(widget) {
                         if let Action::Custom(raw) = action {
                             if raw.starts_with("terminal.") {
@@ -3789,6 +3826,7 @@ impl HexApp {
         timed("what works in the background", "ask", || self.poll_background_modules(c, dt));
         if self.bottom_mounted && self.terminal_panel.is_some() {
             timed("the terminal", "follow", || self.terminal_poll(c));
+            self.terminal_show_tools();
         }
         self.terminal_next_prompt();
         for text in self
