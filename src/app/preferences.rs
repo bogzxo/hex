@@ -1102,6 +1102,8 @@ impl super::HexApp {
                 }
                 SettingsPanelEvent::SaveFailed { message } => self.settings_files_save_failed(&message),
                 SettingsPanelEvent::CanTakeBack { message } => self.preferences_say_with_undo(message, "settings.take_back"),
+                SettingsPanelEvent::Project(changes) => self.project_page_change(&changes),
+                SettingsPanelEvent::MendProject(help) => self.project_page_mend(help),
                 SettingsPanelEvent::Run(command) => self.queue.push(AppAction::RunCommand(command)),
                 SettingsPanelEvent::CloseRequested => {
                     self.subwindows_close_settings();

@@ -86,6 +86,122 @@ fn fitting(widths: &[f32], shown: Option<usize>, room: f32) -> std::ops::Range<u
 }
 
 impl EngineWorkspaceView {
+    /// Does what a button of the bar, a tab or a plate is for. Gives back what is none.
+    pub(super) fn press_bar(&mut self, hit: Hit, bounds: Rect, ctx: &mut EventCtx) -> Option<Hit> {
+        match hit {
+            Hit::Toolbar(action) => match action {
+                // Shown disabled until a game runs.
+                "engine:pause" | "engine:step" | "engine:back" | "eject" if !self.running => {}
+                "save" => {
+                    self.save_aside();
+                }
+                "engine:save_state" => self.save_state(ctx),
+                "zoom" => self.viewport.reset(self.layout(bounds).view),
+                "overlays" => {
+                    self.popup = match self.popup {
+                        Some(Popup::Overlays) => None,
+                        _ => Some(Popup::Overlays),
+                    };
+                }
+                "grid" => self.viewport.grid = !self.viewport.grid,
+                "colliders" => self.viewport.colliders = !self.viewport.colliders,
+                "hitboxes" => self.viewport.hitboxes = !self.viewport.hitboxes,
+                "cameras" => self.viewport.cameras = !self.viewport.cameras,
+                "gizmos" => self.viewport.gizmos = !self.viewport.gizmos,
+                "drawings" => self.viewport.drawings = !self.viewport.drawings,
+                "snap" => {
+                    self.viewport.snap = match self.viewport.snap {
+                        Some(1.0) => Some(8.0),
+                        Some(8.0) => Some(16.0),
+                        Some(16.0) => Some(32.0),
+                        Some(_) => None,
+                        None => Some(1.0),
+                    }
+                }
+                "refused" => {
+                    let place = self.refused.as_ref().map(|(_, why)| (why.path.clone(), Some((why.line, why.column))));
+                    self.files_to_open.extend(place);
+                }
+                "eject" => {
+                    self.eject = !self.eject;
+                    ctx.emit(Action::Custom(
+                        if self.eject {
+                            "engine:eject"
+                        } else {
+                            "engine:return"
+                        }
+                        .into(),
+                    ));
+                }
+                "keep" => {
+                    let before = self.play_keep;
+                    self.play_keep = true;
+                    if !self.save_aside() {
+                        self.play_keep = before;
+                    }
+                }
+                _ => ctx.emit(Action::Custom(action.to_owned())),
+            },
+            Hit::SceneMenu => {
+                self.popup = match self.popup {
+                    Some(Popup::Scenes) => None,
+                    _ => Some(Popup::Scenes),
+                };
+            }
+            Hit::StatesMenu => {
+                self.popup = match self.popup {
+                    Some(Popup::States) => None,
+                    _ => Some(Popup::States),
+                };
+            }
+            Hit::State(at, what) => self.press_state(at, what, ctx),
+            Hit::PlayMenu => {
+                let is_open = matches!(self.popup, Some(Popup::Play | Popup::States));
+                self.popup = (!is_open).then_some(Popup::Play);
+            }
+            Hit::FileTab(path) => {
+                self.popup = None;
+                self.show_open_file(path);
+            }
+            Hit::CloseFile(path) => self.close_file(path),
+            Hit::CloseNow(path, save) => {
+                self.popup = None;
+                self.close_now(&path, save);
+            }
+            Hit::PipelineMenu => {
+                self.popup = match self.popup {
+                    Some(Popup::Pipeline) => None,
+                    _ => Some(Popup::Pipeline),
+                };
+            }
+            Hit::Preset(word) => {
+                self.set_preset(word);
+                self.popup = None;
+            }
+            Hit::OpenSample(slug) => {
+                self.popup = None;
+                ctx.emit(Action::Custom(format!("engine:open_sample:{slug}")));
+            }
+            Hit::Scene(i) => {
+                if let Some(path) = self.scenes.get(i).cloned() {
+                    if let Some(parent) = self.prefab_target.take() {
+                        self.spawn_asset(path, parent, Vec2::ZERO);
+                    } else {
+                        self.load(path);
+                    }
+                }
+                self.popup = None;
+            }
+            Hit::OpenAsText(path) => self.files_to_open.push((path, None)),
+            Hit::NewFile { prefab, solid } => {
+                self.create_document(prefab, solid);
+                self.popup = None;
+            }
+            other => return Some(other),
+        }
+        None
+    }
+
     /// `true` when that is news.
     pub(crate) fn tell(&mut self, told: Told) -> bool {
         let is_news = self.told != told;

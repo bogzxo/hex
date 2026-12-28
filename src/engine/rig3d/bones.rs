@@ -1,18 +1,8 @@
-//! The bones of a model, as they are drawn over it in the viewport and clicked there. Plain arithmetic like the gizmos, so it is
-//! tested without a window.
+//! The bones of a model, as they are drawn over it in the viewport and clicked there.
 
-use glam::{Affine3A, Vec2, Vec3};
+use glam::{Affine3A, Vec3};
 use horizon::render3d::nanite::mesh3d::rig::Rig;
-use horizon_core::{Color, Rect};
-use horizon_graphics::Canvas;
-
-use super::super::camera3d::Eye;
-
-/// Logical pixels from a bone within which a click means it, and within which two of them are equally near.
-const NEAR: f32 = 14.0;
-const SAME: f32 = 5.0;
-/// Around its joint a bone comes before the one that ends there.
-const JOINT: f32 = 6.0;
+use horizon_ui::overlay::Form;
 
 /// A line of a bone in the space of the model at rest: from its joint to one that hangs on it, or to the end of its skin.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -20,6 +10,13 @@ pub(super) struct Line {
     pub joint: u32,
     pub from: Vec3,
     pub to: Vec3,
+}
+
+impl Line {
+    /// What it is in the world, where the model stands at `world`.
+    pub fn form(&self, world: &Affine3A) -> Form {
+        Form::Bone { from: world.transform_point3(self.from), to: world.transform_point3(self.to) }
+    }
 }
 
 /// All lines of the bones that move a part of the skin. What lies above the hips is only there to hold them.
@@ -54,82 +51,4 @@ pub(super) fn lines(rig: &Rig, hips: Option<usize>) -> Vec<Line> {
         lines.extend(ends.into_iter().filter(long).map(|to| Line { joint: joint as u32, from, to }));
     }
     lines
-}
-
-/// The bones under a point of the viewport. The one that a click means comes first, then those behind it.
-pub(super) fn under(lines: &[Line], world: &Affine3A, eye: &Eye, size: Vec2, point: Vec2) -> Vec<u32> {
-    let near = |line: &Line| {
-        let ends = [line.from, line.to].map(|end| world.transform_point3(end));
-        let (from, to) = (eye.on_screen(ends[0], size)?, eye.on_screen(ends[1], size)?);
-        let along = to - from;
-        let share = ((point - from).dot(along) / along.length_squared().max(1.0e-6)).clamp(0.0, 1.0);
-        let away = point.distance(from + along * share);
-        if away > NEAR {
-            return None;
-        }
-        let place = ends[0].lerp(ends[1], share);
-        let first = if point.distance(from) < JOINT { eye.metres_per_pixel(place, size) * JOINT } else { 0.0 };
-        let deep = (place - eye.at).dot(eye.ahead()) - first;
-        // Whether the pointer is on it, or how far beside it.
-        Some((line.joint, (away - SAME).max(0.0), deep))
-    };
-    let mut found: Vec<_> = lines.iter().filter_map(near).collect();
-    found.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)));
-    let mut joints = vec![];
-    for (joint, ..) in found {
-        if !joints.contains(&joint) {
-            joints.push(joint);
-        }
-    }
-    joints
-}
-
-/// Goes on to what lies behind when somebody clicks the same spot again.
-#[derive(Debug, Default)]
-pub(super) struct Clicks {
-    last: Option<(Vec2, Vec<u32>, usize)>,
-}
-
-impl Clicks {
-    pub fn choose(&mut self, point: Vec2, found: Vec<u32>) -> Option<u32> {
-        let at = match &self.last {
-            Some((before, same, at)) if before.distance(point) < 4.0 && *same == found && !found.is_empty() => (at + 1) % found.len(),
-            _ => 0,
-        };
-        let chosen = found.get(at).copied();
-        self.last = Some((point, found, at));
-        chosen
-    }
-}
-
-/// How a bone is drawn.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Look {
-    pub fill: Color,
-    /// Drawn around it where it is selected or under the pointer.
-    pub edge: Option<Color>,
-}
-
-/// Draws bones over the model, those with an edge last.
-pub(super) fn paint(canvas: &mut Canvas, lines: &[Line], world: &Affine3A, eye: &Eye, view: Rect, look: impl Fn(u32) -> Look) {
-    let seen = |place: Vec3| Some(view.min() + eye.on_screen(world.transform_point3(place), view.size())?);
-    for on_top in [false, true] {
-        for line in lines {
-            let Look { fill, edge } = look(line.joint);
-            let (Some(from), Some(to)) = (seen(line.from), seen(line.to)) else { continue };
-            if edge.is_some() != on_top {
-                continue;
-            }
-            let long = from.distance(to);
-            let along = (to - from).normalize_or_zero();
-            let waist = from + along * long * 0.15;
-            let side = along.perp() * (long * 0.08).clamp(1.5, 8.0);
-            let points = [from, waist + side, to, waist - side];
-            canvas.fill_convex_polygon(&points, fill);
-            canvas.circle(from, 2.5, fill.with_alpha(1.0));
-            if let Some(edge) = edge {
-                canvas.stroke_polyline(&points, 1.5, edge, true);
-            }
-        }
-    }
 }

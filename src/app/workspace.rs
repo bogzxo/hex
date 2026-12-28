@@ -14,6 +14,8 @@ use std::path::{Component, Path, PathBuf};
 use horizon::ui::file_browser::FileDialogRequest;
 use horizon::ui::panels::TitleBar;
 use horizon::ui::platform::PlatformDialogs;
+use horizon_core::Origin;
+use horizon_layout::Style;
 use horizon_tooling::FileChange;
 
 use crate::bridge::{AppAction, BottomTab, SidebarView};
@@ -55,6 +57,20 @@ pub(super) struct WorkspaceState {
     /// What had the keyboard when it opened.
     before_quicklook: Option<horizon::ui::WidgetId>,
     pub(super) quicklook_open: bool,
+}
+
+/// Puts a card in the middle of the window, smaller than `size` where that has no room but never below `least`.
+pub(super) fn in_the_middle(ui: &mut horizon::ui::Ui, id: horizon::ui::WidgetId, window: horizon_core::Rect, size: glam::Vec2, least: glam::Vec2) {
+    let size = size.min((window.size() - glam::Vec2::splat(40.0)).max(least));
+    let place = Style {
+        anchor: Origin::TopLeft,
+        position: (window.min() + (window.size() - size) * 0.5).round(),
+        size,
+        ..Style::default()
+    };
+    if ui.style(id) != Some(&place) {
+        ui.set_style(id, place);
+    }
 }
 
 impl super::HexApp {
@@ -114,15 +130,8 @@ impl super::HexApp {
         let Some(id) = self.workspace_state.quicklook_widget else {
             return;
         };
-        let w = QUICKLOOK_WIDTH.min((viewport.width - 40.0).max(240.0));
-        let h = QUICKLOOK_HEIGHT.min((viewport.height - 40.0).max(180.0));
-        if let Some(style) = self.ui.style_mut(id) {
-            style.position = glam::vec2(
-                viewport.x + (viewport.width - w) * 0.5,
-                viewport.y + (viewport.height - h) * 0.5,
-            );
-            style.size = glam::vec2(w, h);
-        }
+        let size = glam::vec2(QUICKLOOK_WIDTH, QUICKLOOK_HEIGHT);
+        in_the_middle(&mut self.ui, id, viewport, size, glam::vec2(240.0, 180.0));
     }
 
     #[allow(dead_code)]

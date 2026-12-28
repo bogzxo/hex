@@ -8,7 +8,7 @@ use horizon::GameEngine;
 use horizon_input::Key;
 use horizon_text::TextPosition;
 use horizon_ui::Action;
-use horizon_ui::commands::parse_chord;
+use horizon_ui::commands::{KeyStroke, parse_chord};
 use horizon_ui::panels::StatusBar;
 use horizon_ui::recalled::Recalled;
 
@@ -231,6 +231,32 @@ fn a_snippet_is_picked_from_a_list() {
         .expect("an editor");
     assert!(line.starts_with("print();"), "{line}");
     assert_eq!(caret, TextPosition::new(0, 6));
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+/// Hex asks what the tasks are for only where the folder doesn't say it, or says more than one.
+#[test]
+fn the_kind_of_a_folder_is_asked_only_if_it_is_unsure() {
+    let (mut window, folder) = with_a_file("configure-tasks");
+    let root = folder.join("project");
+    run(&mut window, "tasks.configure_tasks");
+    let rows = app(&mut window).dawn_picker_rows();
+    assert_eq!((rows.len(), rows[0].as_str()), (8, "Cargo (Rust)"));
+    app(&mut window).dawn_close_picker(true);
+    assert!(!root.join(".hex/tasks.hor").exists());
+
+    fs::write(root.join("go.mod"), "module lamp\n").expect("a project");
+    fs::write(root.join("package.json"), "{ \"name\": \"lamp\" }\n").expect("another one");
+    run(&mut window, "tasks.configure_tasks");
+    let rows = app(&mut window).dawn_picker_rows();
+    assert_eq!((rows[0].as_str(), rows[3].as_str(), rows.len()), ("In This Folder", "Others", 10));
+    assert!(rows[1..3].contains(&"Go".to_owned()) && rows[1..3].contains(&"TypeScript / Node.js".to_owned()), "{rows:?}");
+    window.types("dub");
+    press(&mut window, KeyStroke::new(Key::Enter, false, false, false));
+    window.frame();
+    let text = fs::read_to_string(root.join(".hex/tasks.hor")).expect("the file");
+    assert!(text.contains("command: \"dub build\""), "{text}");
     drop(window);
     let _ = fs::remove_dir_all(folder);
 }
@@ -499,12 +525,37 @@ fn the_shortcuts_taken_from_vs_code_belong_to_one_command_each() {
         ("edit.unfold_regions", "Ctrl+K Ctrl+9"),
         ("edit.fold_comments", "Ctrl+K Ctrl+/"),
         ("edit.fold_selection", "Ctrl+K Ctrl+,"),
+        ("view.show_tip", "Ctrl+K Ctrl+I"),
     ] {
         let chord = parse_chord(keys);
         assert!(chord.is_some(), "{keys}");
         let with = app.commands.iter().filter(|one| parse_chord(one.shortcut) == chord);
         assert_eq!(with.map(|one| one.id).collect::<Vec<_>>(), [command], "{keys}");
     }
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+/// Without a pointer on an icon nothing said what it is.
+#[test]
+fn the_tooltip_of_what_has_the_keyboard_is_shown_with_the_keys() {
+    let (mut window, folder) = with_a_file("tip-keys");
+    // From the text to the next control that says something of itself.
+    window.click(800.0, 300.0);
+    app(&mut window).ui.focus_first();
+    let mut said = None;
+    for _ in 0..40 {
+        chord(&mut window, "Ctrl+K Ctrl+I");
+        said = app(&mut window).ui.tip_shown().map(str::to_owned);
+        if said.is_some() {
+            break;
+        }
+        app(&mut window).ui.focus_next();
+    }
+    assert!(said.is_some_and(|said| !said.trim().is_empty()), "no control says what it is");
+    press(&mut window, KeyStroke::new(Key::Escape, false, false, false));
+    window.frame();
+    assert_eq!(app(&mut window).ui.tip_shown(), None, "it goes with the next key");
     drop(window);
     let _ = fs::remove_dir_all(folder);
 }

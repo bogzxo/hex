@@ -36,7 +36,7 @@ const OF_RELEASE_17: &[&str] = &[
     "editor.supertypes", "engine.open_in_engine", "engine.publish_game", "extensions.manager", "file.clear_recent",
     "file.close_folder", "file.close_tab", "file.copy_path", "file.copy_relative_path", "file.new_window", "file.open_recent",
     "file.reveal", "help.about", "help.extensions", "help.first_3d_game", "help.guide", "help.hidl", "help.release_notes",
-    "hidl.build_center", "hidl.build_exe", "debug.fix_and_resume", "project.new", "hidl.project_settings", "hidl.replay_record",
+    "debug.fix_and_resume", "project.new", "hidl.project_settings", "hidl.replay_record",
     "hidl.replay_verify", "debug.reverse_continue", "debug.step_back", "hidl.toggle_heatmap", "hidl.toggle_live_values",
     "lsp.code_actions", "lsp.fix_all", "lsp.go_to_declaration", "lsp.go_to_implementation", "lsp.go_to_type_definition",
     "lsp.hover", "lsp.organize_imports", "lsp.rename", "notebook.add_code", "notebook.add_code_above", "notebook.add_markdown",
@@ -62,7 +62,7 @@ const OF_RELEASE_17: &[&str] = &[
 
 /// Commands of release 17's menus that no menu has any more. The palette has them, which a test of the running program looks at.
 pub(crate) const ONLY_IN_THE_PALETTE: &[&str] = &[
-    "engine.open_in_engine", "help.extensions", "help.first_3d_game", "hidl.build_exe", "run.select_target", "test.debug_context",
+    "engine.open_in_engine", "help.extensions", "help.first_3d_game", "run.select_target", "test.debug_context",
     "vcs.pull_rebase",
 ];
 

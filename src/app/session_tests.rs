@@ -46,8 +46,9 @@ const SANDBOX: &str = "HEX_TEST_SESSION";
 /// Where the browser of a test writes the address it was started with.
 const OPENED: &str = "opened.txt";
 const TEXT: &str = "fn main() {\n    one();\n    two();\n}\n";
-/// Only for what never happens. A game is there within a few seconds.
-const LONG: Duration = Duration::from_secs(60);
+/// Only for what never happens. A game is there within a few seconds. It is less than what nextest gives a test, which would end it
+/// before it could say what it waited for.
+const LONG: Duration = Duration::from_secs(45);
 
 /// Runs `body` in a process of its own, with a folder that is its whole world.
 fn alone(test: &str, programs: &[&str], body: fn(&Path)) {
@@ -639,7 +640,7 @@ fn a_script_is_told_when_its_prefab_is_right_again() {
         &["hidl"],
         |folder| {
             use crate::hidl_project::{ProjectTemplate, TypingMode, scaffold_project};
-            let made = scaffold_project(ProjectTemplate::Scene3d, &folder.join("yard"), "yard", "Yard", TypingMode::Gradual, "");
+            let made = scaffold_project(ProjectTemplate::Scene3d, &folder.join("yard"), "yard", "Yard", TypingMode::Checked);
             let (project, _) = made.expect("a project");
             let prefab = project.join("prefabs/coin.prefab.hor");
             let right = std::fs::read_to_string(&prefab).expect("the prefab");

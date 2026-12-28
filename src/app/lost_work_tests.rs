@@ -357,22 +357,25 @@ fn a_notebook_is_saved_as_one_and_not_over_another_change() {
 }
 
 #[test]
-fn the_project_window_changes_only_its_own_fields() {
+fn the_page_of_a_project_changes_only_the_field_that_was_changed() {
     let mut open = Open::new("lost-project");
     let text = "// Mine.\nproject {\n    name: \"Yard\",\n    namespace: Yard,\n    version: 0.1.0,\n    typing: checked, // for now\n    \
         lints: { unused: deny },\n    save_folder: \"yard\",\n}\n\nfunc build() {}\n";
     let file = open.write("project.hor", text);
     open.command("hidl.project_settings");
-    app(&mut open.window).hidl_project_config_test(|config| {
-        config.manifest.typing = crate::hidl_project::TypingMode::Strict;
-    });
-    // Somebody adds a field while the window is open.
+    let enter = |open: &mut Open, typing: &str| {
+        let value = horizon_hidl::Value::String(typing.to_owned());
+        app(&mut open.window).settings_window().expect("the settings").page_mut().enter("project.typing", value);
+        open.window.frame();
+        open.window.frame();
+    };
+    // Somebody adds a field while the page is open.
     let since = text.replace("    save_folder", "    tags: [player],\n    save_folder");
     fs::write(&file, &since).expect("written");
-    app(&mut open.window).hidl_project_save_config();
+    enter(&mut open, "strict");
     assert_eq!(fs::read_to_string(&file).expect("the project"), since.replace("typing: checked", "typing: strict"));
     fs::write(&file, "project {").expect("written");
-    app(&mut open.window).hidl_project_save_config();
+    enter(&mut open, "loose");
     assert_eq!(fs::read_to_string(&file).expect("the project"), "project {");
 }
 
@@ -446,16 +449,15 @@ fn configuring_the_tasks_writes_a_file_once_and_opens_it_after_that() {
     let root = app(&mut open.window).primary_root().expect("a folder is open");
     fs::write(root.join("go.mod"), "module lamp\n").expect("a project");
     open.command("tasks.configure_tasks");
-    press(&mut open.window, KeyStroke::new(Key::Enter, false, false, false));
     let file = root.join(".hex/tasks.hor");
     let text = fs::read_to_string(&file).expect("the file with the tasks");
-    assert!(text.contains("command: \"go build ./...\""), "the card of the project was chosen: {text}");
+    assert!(text.contains("command: \"go build ./...\""), "the folder says what it is: {text}");
     assert!(open.tabs().iter().any(|tab| tab.0 == "tasks.hor"), "{:?}", open.tabs());
 
     let mine = text.replace("go test ./...", "go test -race ./...");
     fs::write(&file, &mine).expect("written");
     open.command("tasks.configure_tasks");
-    press(&mut open.window, KeyStroke::new(Key::Enter, false, false, false));
+    assert!(!app(&mut open.window).dawn_picker_open(), "nothing is asked");
     assert_eq!(fs::read_to_string(&file).expect("the file"), mine);
 }
 

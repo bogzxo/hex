@@ -46,7 +46,7 @@ pub(super) enum Show {
 pub(super) enum Press {
     Show(Show),
     /// Shows a kind in the view, or no longer.
-    Eye(String),
+    ViewCamera(String),
     /// Lets clicks through a kind, or no longer.
     Lock(String),
     EditKind(String),
@@ -345,7 +345,7 @@ impl EngineWorkspaceView {
             let lock = if is_locked { "Let clicks choose them" } else { "Let clicks go through them" };
             let buttons = vec![
                 (Icon::LOCK, is_locked, Press::Lock(name.clone()), lock.to_owned()),
-                (eye.0, is_hidden, Press::Eye(name.clone()), eye.1.to_owned()),
+                (eye.0, is_hidden, Press::ViewCamera(name.clone()), eye.1.to_owned()),
                 (Icon::EDIT, false, Press::EditKind(name.clone()), format!("Change {name}")),
             ];
             let count = listing.of_kind.get(name).copied().unwrap_or(0);
@@ -611,7 +611,7 @@ impl EngineWorkspaceView {
                 self.list.show = show;
                 self.dock.offset = 0.0;
             }
-            Press::Eye(kind) => self.keep_kind(kind, |keeps| &mut keeps.hidden),
+            Press::ViewCamera(kind) => self.keep_kind(kind, |keeps| &mut keeps.hidden),
             Press::Lock(kind) => self.keep_kind(kind, |keeps| &mut keeps.locked),
             Press::EditKind(kind) => self.edit_kind(&kind),
             Press::RenameTag(tag) => self.rename_tag(tag),
@@ -721,7 +721,7 @@ impl EngineWorkspaceView {
             // A figure is seen as a whole, and a bit of what is around it.
             Some(at) => {
                 let middle = glam::Vec3::from(at) + glam::Vec3::Y * 0.9;
-                view.stage.eye.frame(middle - glam::Vec3::splat(1.6), middle + glam::Vec3::splat(1.6), area.size());
+                view.stage.camera.frame(middle - glam::Vec3::splat(1.6), middle + glam::Vec3::splat(1.6), area.size());
             }
             None => view.frame(Some(index), area.size()),
         }
@@ -961,13 +961,22 @@ mod tests {
 
         fn press(&mut self, press: Press) {
             match &press {
-                Press::Eye(kind) | Press::Lock(kind) | Press::EditKind(kind) => self.goes_over(Show::Kind(kind.clone())),
+                Press::ViewCamera(kind) | Press::Lock(kind) | Press::EditKind(kind) => self.goes_over(Show::Kind(kind.clone())),
                 Press::RenameTag(tag) | Press::DropTag(tag) => self.goes_over(Show::Tag(tag.clone())),
                 _ => {}
             }
             let area = self.shown.area(|hit| *hit == Hit::Listed(press.clone()));
             self.shown.click(area.center());
             self.shown.frame();
+        }
+
+        /// What the card does when somebody begins with a kill zone and adds it.
+        fn adds_a_kill_zone(&mut self) {
+            let view = self.view();
+            view.new_kind();
+            let (mut card, _) = view.take_kind_card().expect("a card is asked for");
+            card.begin_with(1);
+            view.write_kind(&mut card).unwrap();
         }
 
         fn on_disk(&self) -> Vec<String> {
@@ -1085,7 +1094,7 @@ mod tests {
     fn a_kind_gets_another_name_where_it_is_declared_and_used() {
         let mut project = Project::new("kind");
         let before = project.on_disk();
-        project.press(Press::Eye("SpawnPoint".into()));
+        project.press(Press::ViewCamera("SpawnPoint".into()));
         project.view().look_for_name(What::Kind, "SpawnPoint", "TeamStart").unwrap();
         project.settle();
         project.press(Press::Rename);
@@ -1118,16 +1127,13 @@ mod tests {
     fn a_ready_kind_comes_with_what_it_does() {
         use glam::Vec3;
 
-        use super::super::marker_kinds::Press as Kinds;
         let mut project = Project::new("ready");
         let script = project.root.join("scripts/Markers.hor");
         // The project has no tag for who plays yet, and the behaviour asks for it.
         std::fs::write(project.root.join("project.hor"), MANIFEST.replace("player, ", "")).unwrap();
         let files = project.on_disk();
-        project.view().new_kind();
-        project.view().press_kind(Kinds::Ready(1));
-        project.view().press_kind(Kinds::Write);
-        assert!(project.view().kind_dialog.is_none(), "it is written");
+        project.adds_a_kill_zone();
+        assert!(!project.view().has_kind(), "it is written");
         project.settle();
         assert!(std::fs::read_to_string(&script).unwrap().contains("behaviour KillZoneRule()"));
         assert!(project.on_disk()[0].contains("night, player]"));
@@ -1150,11 +1156,8 @@ mod tests {
 
     #[test]
     fn a_marker_right_after_its_kind_was_made_has_all_that_belongs_to_it() {
-        use super::super::marker_kinds::Press as Kinds;
         let mut project = Project::new("at-once");
-        project.view().new_kind();
-        project.view().press_kind(Kinds::Ready(1));
-        project.view().press_kind(Kinds::Write);
+        project.adds_a_kill_zone();
         project.view().put_mark("KillZone", glam::Vec3::new(4.0, 0.0, 9.0), None);
         project.settle();
         let placed = project.shown.source().split("entity ").last().unwrap().to_owned();
@@ -1290,7 +1293,7 @@ mod tests {
             times.min().unwrap().as_secs_f64() * 1000.0
         };
         let still = quickest(&|_, _| {});
-        let turned = quickest(&|project, turn| project.view().view3d.get_mut().as_mut().unwrap().stage.eye.at.y += turn as f32 * 0.1);
+        let turned = quickest(&|project, turn| project.view().view3d.get_mut().as_mut().unwrap().stage.camera.position.y += turn as f32 * 0.1);
         let searched = quickest(&|project, turn| project.view().list.search = format!("p{turn}"));
         let moved = quickest(&|project, turn| {
             let document = project.view().document.as_mut().unwrap();

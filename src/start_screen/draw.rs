@@ -83,7 +83,7 @@ impl StartScreen {
     }
 
     fn draw_brand(&self, canvas: &mut Canvas, font: &Font, theme: &Theme, places: &Places) {
-        mark::paint(canvas, places.mark, 1.0);
+        mark::ICON.paint(canvas, places.mark, 1.0);
         let px = (places.name.height * 0.85).round();
         let end = parts::word(canvas, font, places.name, "Hex", px, theme.ink());
         let rest = Rect::from_corners(Vec2::new(end, places.name.y), places.name.max());

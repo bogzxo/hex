@@ -487,6 +487,8 @@ impl ServerCatalog {
                 summary.tsconfigs.push(path.clone());
                 push_unique(&mut summary.project_kinds, ProjectKind::NodeTypeScript);
             } else if lower == "package.json" {
+                // A project of plain JavaScript has nothing else.
+                push_unique(&mut summary.project_kinds, ProjectKind::NodeTypeScript);
                 summary.node_packages.push(path.clone());
             } else if lower == "pyproject.toml"
                 || lower == "setup.py"

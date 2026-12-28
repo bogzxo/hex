@@ -11,5 +11,3 @@
 pub mod mark;
 #[cfg(test)]
 mod tests;
-
-pub use mark::Mark;

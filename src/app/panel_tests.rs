@@ -9,6 +9,7 @@ use horizon_ui::theme::Tone;
 use super::shortcut_tests::{app, with_a_file};
 use super::typing_tests::Window;
 use crate::bridge::{AppAction, BottomTab};
+use crate::workspace::{ExplorerPanel, QuickLookView};
 
 /// A window with this scale of the screen, and the place where its status bar begins. Panels at the side and at the bottom end there.
 pub(super) fn with_an_edge(name: &str, scale: f32) -> (Window, std::path::PathBuf, f32) {
@@ -178,4 +179,27 @@ fn an_icon_of_the_activity_bar_shows_its_view_and_closes_it_the_second_time() {
     }
     drop(window);
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// It stood in the lower right corner, as its way to the middle was counted twice.
+#[test]
+fn quick_look_stands_in_the_middle_of_the_window() {
+    for scale in [1.0, 2.0] {
+        let (mut window, folder, _) = with_an_edge("middle", scale);
+        let file = folder.join("project").join("main.rs");
+        let hex = app(&mut window);
+        let panel = hex.explorer_panel.expect("the Explorer");
+        let shown = hex.with_sidebar_ui(|ui| ui.get_mut::<ExplorerPanel>(panel).map(|panel| panel.reveal_path(&file)));
+        assert_eq!(shown.flatten(), Some(true));
+        hex.workspace_toggle_quicklook();
+        window.frame();
+        let hex = app(&mut window);
+        let id = hex.workspace_state.quicklook_widget.expect("Quick Look");
+        assert_eq!(hex.ui.get::<QuickLookView>(id).and_then(|look| look.path().map(Into::into)), Some(file));
+        let card = hex.ui.bounds(id).expect("its place");
+        assert_eq!((card.width, card.height), (720.0, 520.0));
+        assert_eq!((card.center().x, card.center().y), (800.0, 500.0), "{card:?}, scale {scale}");
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
+    }
 }

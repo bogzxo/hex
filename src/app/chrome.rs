@@ -17,10 +17,9 @@ use horizon::desktop::{
     WindowBounds,
 };
 use horizon::prelude::*;
-use horizon_graphics::Font;
 use horizon_layout::{Fill, Style};
-use horizon_ui::panels::{StatusBar, TitleBar};
-use horizon_ui::{Action, Ui, Widget, WidgetId};
+use horizon_ui::panels::{Divider, Panel, StatusBar, TitleBar};
+use horizon_ui::{Action, Ui, Widget as _, WidgetId};
 
 use super::file_views::{FileViews, show_views};
 use super::{HexApp, STATUS_BAR_H};
@@ -73,6 +72,8 @@ pub(super) struct ChromeState {
     toolbar_key: Option<([u32; 4], [bool; 5], Option<(FileViews, usize)>)>,
     /// Paint-only ground layer behind all four modes (`Dawn`, `Engine`, `Agentic`, `Dusk`), so that nothing is left unpainted.
     body_ground: Option<WidgetId>,
+    /// The line above the strip of the closed panel.
+    strip_line: Option<WidgetId>,
     /// The Windows backdrop and the frame's dark mode last asked of the window: `(kind, dark)`.
     backdrop_sent: Option<(BackdropKind, bool)>,
 }
@@ -117,40 +118,6 @@ enum CenterItem {
     Back,
     Forward,
     Search,
-}
-
-/// Paint-only workspace ground filling the body region behind all four modes (`Dawn`, `Engine`,
-/// `Agentic`, `Dusk`). Uses translucent alpha only when a live native compositor backdrop is
-/// active; otherwise stays 100% opaque so no Win32 white client rect ever bleeds through margins.
-struct BodyGround {
-    backdrop_translucent: bool,
-    /// How high the strip of the closed panel is at its end, which has a line above it.
-    strip: f32,
-}
-
-impl horizon_ui::Widget for BodyGround {
-    fn hit_test_visible(&self) -> bool {
-        false
-    }
-
-    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
-        available
-    }
-
-    fn paint(&self, ctx: &mut horizon_ui::Paint<'_>) {
-        let base = ctx.theme.panel();
-        let fill = if self.backdrop_translucent {
-            let alpha = if ctx.theme.is_dark() { 0.42 } else { 0.52 };
-            base.with_alpha(alpha)
-        } else {
-            base.with_alpha(1.0)
-        };
-        ctx.canvas.fill_rect(ctx.bounds, fill);
-        if self.strip > 0.0 {
-            let line = Rect::new(ctx.bounds.x, ctx.bounds.bottom() - self.strip, ctx.bounds.width, line::THIN);
-            ctx.canvas.fill_rect(line, ctx.theme.line());
-        }
-    }
 }
 
 /// The buttons at the right end of the tab row.
@@ -733,22 +700,17 @@ impl HexApp {
         let ground = match self.chrome.body_ground {
             Some(id) => id,
             None => {
-                let id = self.ui.add(BodyGround {
-                    backdrop_translucent: self.theme.backdrop_translucent(),
-                    strip: 0.0,
-                });
+                let id = self.ui.add(Panel::new());
+                // It is only there to be seen.
+                self.ui.set_hit_test_visible(id, false);
                 // Above the frame of the theme Windows Aero (-100), below all mode widgets and activity rail (0).
                 self.ui.set_z(id, -50);
                 self.chrome.body_ground = Some(id);
+                self.chrome.strip_line = Some(self.ui.add_child(id, Divider::new()));
                 id
             }
         };
-        let translucent = self.theme.backdrop_translucent();
-        let strip = self.chrome_strip_height();
-        if let Some(widget) = self.ui.get_mut::<BodyGround>(ground) {
-            widget.backdrop_translucent = translucent;
-            widget.strip = strip;
-        }
+        self.chrome_color_body_ground();
         let width = (size.x - left - right).max(0.0);
         let height = (size.y - top - STATUS_BAR_H - bottom).max(0.0);
         let show = width > 0.0 && height > 0.0;
@@ -761,19 +723,29 @@ impl HexApp {
                 vec2(width.ceil(), height.ceil()),
             );
         }
+        // A line above the strip of the closed panel.
+        let strip = self.chrome_strip_height();
+        if let Some(line) = self.chrome.strip_line {
+            self.ui.set_visible(line, strip > 0.0);
+            place(&mut self.ui, line, vec2(0.0, height.ceil() - strip), vec2(width.ceil(), line::THIN));
+        }
+    }
+
+    /// The ground lets the desktop through where the theme does. Without that it covers every margin.
+    fn chrome_color_body_ground(&mut self) {
+        let theme = &self.ui.theme;
+        let through = if theme.is_dark() { 0.42 } else { 0.52 };
+        let color = theme.panel().with_alpha(if self.theme.backdrop_translucent() { through } else { 1.0 });
+        if let Some(ground) = self.chrome.body_ground.and_then(|id| self.ui.get_mut::<Panel>(id)) {
+            ground.color = Some(color);
+        }
     }
 
     /// The title bar, the activity bar and the line of status have one color, which lets the desktop through where the theme
     /// does.
     pub(super) fn chrome_sync_activity_surface(&mut self) {
+        self.chrome_color_body_ground();
         let translucent = self.theme.backdrop_translucent();
-        if let Some(widget) = self
-            .chrome
-            .body_ground
-            .and_then(|id| self.ui.get_mut::<BodyGround>(id))
-        {
-            widget.backdrop_translucent = translucent;
-        }
         let color = self.ui.theme.bar();
         // Keep bottom status bar crisp and legible over bright wallpapers on Windows Acrylic.
         let status_color = translucent.then(|| color.with_alpha(if self.ui.theme.is_dark() { 0.80 } else { 0.82 }));

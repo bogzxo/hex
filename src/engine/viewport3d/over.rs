@@ -106,7 +106,7 @@ impl EngineWorkspaceView {
                 "Viewport lighting: the scene's own, a day or an evening to work in",
             ),
             Item::sign(Icon::CHART, view.counts, button(Chip::Counts), "Rendering statistics"),
-            Item::sign(Icon::CAMERA, stage.eye.flat, button(Chip::Cameras), "Where the viewport looks from"),
+            Item::sign(Icon::CAMERA, stage.camera.is_orthographic, button(Chip::Cameras), "Where the viewport looks from"),
         ]
     }
 
@@ -170,7 +170,7 @@ impl EngineWorkspaceView {
             Chip::Quality(quality) => Some(stage.quality == quality),
             Chip::Detail => Some(view.sliders),
             Chip::Light(light) => Some(view.scene.light() == light),
-            Chip::Flat => Some(stage.eye.flat),
+            Chip::Flat => Some(stage.camera.is_orthographic),
             _ => None,
         }
     }
@@ -220,7 +220,7 @@ impl EngineWorkspaceView {
         if area.size().min_element() < side * 4.0 {
             return area.bottom() - plates::AWAY;
         }
-        let mut axes = ViewAxes::new(view.stage.eye.rotation());
+        let mut axes = ViewAxes::new(view.stage.camera.rotation());
         axes.over = self.hover.filter(|point| place.contains(*point) && !view.stage.is_held());
         for end in view_axes::ends(place, axes.turn) {
             // Those behind are only there while the pointer is.
@@ -245,6 +245,7 @@ impl EngineWorkspaceView {
 
 #[cfg(test)]
 mod tests {
+    use horizon::scene_view::ViewCamera;
     use horizon_input::InputEvent;
     use horizon_ui::accessibility::Role;
 
@@ -273,8 +274,8 @@ mod tests {
         shown.click(area.center());
     }
 
-    fn eye(shown: &Shown) -> super::super::super::camera3d::Eye {
-        shown.view().view3d.borrow().as_ref().unwrap().stage.eye.clone()
+    fn camera(shown: &Shown) -> ViewCamera {
+        shown.view().view3d.borrow().as_ref().unwrap().stage.camera.clone()
     }
 
     #[test]
@@ -321,21 +322,21 @@ mod tests {
             // The end of the axes is there too, and the menu lies over it.
             click(&mut shown, Chip::Look(axis, is_ahead));
             let side = if is_ahead { Vec3::AXES[axis] } else { -Vec3::AXES[axis] };
-            assert!(eye(&shown).ahead().dot(side) < -0.99, "{name}: {:?}", eye(&shown).ahead());
+            assert!(camera(&shown).ahead().dot(side) < -0.99, "{name}: {:?}", camera(&shown).ahead());
         }
         click(&mut shown, Chip::Cameras);
         click(&mut shown, Chip::Flat);
-        assert!(eye(&shown).flat && shown.view().is_ticked_3d(Chip::Flat) == Some(true));
+        assert!(camera(&shown).is_orthographic && shown.view().is_ticked_3d(Chip::Flat) == Some(true));
     }
 
     #[test]
     fn the_axes_in_the_corner_look_from_their_ends() {
         let mut shown = shown();
         click(&mut shown, Chip::Look(0, true));
-        assert!(eye(&shown).ahead().dot(Vec3::X) < -0.99);
+        assert!(camera(&shown).ahead().dot(Vec3::X) < -0.99);
         // The pointer is over them now, and the ends behind are there too.
         click(&mut shown, Chip::Look(2, false));
-        assert!(eye(&shown).ahead().dot(Vec3::Z) > 0.99);
+        assert!(camera(&shown).ahead().dot(Vec3::Z) > 0.99);
     }
 
     #[test]

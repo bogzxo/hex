@@ -62,7 +62,7 @@ mod tests {
 
     /// HexRS is the title: of the window, in the start menu, of About and of a release. In every sentence, button, menu and
     /// setting Hex calls itself Hex.
-    const TITLES: [(&str, &str); 16] = [
+    const TITLES: [(&str, &str); 18] = [
         ("CHANGELOG.md", "HexRS 5.0"),
         ("CHANGELOG.md", "new title, HexRS,"),
         ("build.rs", "\"ProductName\", \"HexRS\""),
@@ -74,7 +74,9 @@ mod tests {
         ("src/app.rs", "TitleBar::new(\"HexRS\")"),
         ("src/app/chrome.rs", "title.push_str(\"HexRS\")"),
         ("src/app/engine_mode/window.rs", "\"Engine - {}HexRS\""),
-        ("src/app/subwindows.rs", "\"HexRS {}\", crate::SHORT_VERSION"),
+        ("src/about.rs", "\"HexRS {}\", crate::SHORT_VERSION"),
+        ("src/about.rs", "\"HexRS {}\\nSystem"),
+        ("src/about.rs", "\"HexRS 5.0.0, release 18\\nSystem"),
         ("src/app/tab_tests.rs", " - HexRS\""),
         ("src/app/workspace.rs", "\"HexRS\".to_owned()"),
         ("src/app/workspace.rs", " — HexRS\""),

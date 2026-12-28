@@ -6,6 +6,7 @@ use horizon::SceneContext;
 use horizon::desktop::{DesktopSnapshot, FrameInsets};
 use horizon_core::{Insets, Origin};
 use horizon_layout::{Fill, Style};
+use horizon_ui::app_icon::AppIconView;
 use horizon_ui::menus::MenuBar;
 use horizon_ui::motion::ease_enter;
 use horizon_ui::panels::TitleBar;
@@ -14,7 +15,7 @@ use horizon_ui::{Action, WidgetId};
 use super::super::HexApp;
 use super::engine_pill;
 use horizon_ui::look::parts::{Face, Variant, button_width};
-use crate::look::Mark;
+use crate::look::mark;
 use horizon_ui::controls::Button;
 use horizon_ui::look::{Icon, height, space, time};
 
@@ -300,7 +301,7 @@ impl HexApp {
             bar.leading_inset = start + 30.0;
         }
         let y = ((height - MARK) * 0.5).max(0.0).round();
-        let id = self.ui.add(Mark { opens: true });
+        let id = self.ui.add(AppIconView::new(mark::ICON.clone(), "Hex").that_opens());
         self.guidance_take_mark(id);
         self.ui.set_style(
             id,

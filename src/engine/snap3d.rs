@@ -3,7 +3,7 @@
 
 use glam::{Vec2, Vec3};
 
-use super::camera3d::Eye;
+use horizon::scene_view::ViewCamera;
 
 /// The lowest and the highest corner of a box along the world's axes.
 pub(super) type Span = (Vec3, Vec3);
@@ -95,11 +95,11 @@ fn cut_off(shape: &[Vec3], way: Vec3, most: f32) -> Vec<Vec3> {
 
 /// The corner next to a point of the picture, within `reach` pixels. Of several in the same spot it is the nearest to
 /// the eye.
-pub(super) fn corner_at(eye: &Eye, size: Vec2, corners: &[Vec3], point: Vec2, reach: f32) -> Option<Vec3> {
+pub(super) fn corner_at(eye: &ViewCamera, size: Vec2, corners: &[Vec3], point: Vec2, reach: f32) -> Option<Vec3> {
     let seen = corners.iter().filter_map(|corner| {
         let away = eye.on_screen(*corner, size)?.distance(point);
         // Two pixels are one spot.
-        (away <= reach).then_some(((away * 0.5) as u32, corner.distance_squared(eye.at), *corner))
+        (away <= reach).then_some(((away * 0.5) as u32, corner.distance_squared(eye.position), *corner))
     });
     seen.min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))).map(|(.., corner)| corner)
 }
@@ -167,7 +167,7 @@ mod tests {
 
     #[test]
     fn the_corner_in_front_is_taken() {
-        let eye = Eye::towards(Vec3::Z * 10.0, Vec3::ZERO);
+        let eye = ViewCamera::towards(Vec3::Z * 10.0, Vec3::ZERO);
         let size = Vec2::new(800.0, 600.0);
         let corners = [Vec3::new(0.0, 0.0, -5.0), Vec3::ZERO, Vec3::X];
         let at = eye.on_screen(Vec3::ZERO, size).unwrap();

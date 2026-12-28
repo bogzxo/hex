@@ -118,6 +118,10 @@ impl Languages {
         self.list();
     }
 
+    pub const fn has_wants(&self) -> bool {
+        !self.wants.is_empty()
+    }
+
     pub fn take_wants(&mut self) -> Vec<Wants> {
         std::mem::take(&mut self.wants)
     }

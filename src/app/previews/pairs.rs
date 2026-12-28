@@ -1,20 +1,20 @@
 //! Tabs that compare two versions of an image: a change of Source Control, or two files of the Explorer. The images are
 //! read beside the window, and again when one of the versions changes.
 
-use horizon_ui::look::text;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::SystemTime;
 
 use horizon::prelude::*;
+use horizon::ui::controls::Tool;
+use horizon::ui::image_tools::{ImagePair, ImagePairView, ImageTool};
 use horizon::ui::{Ui, WidgetId};
 
-use super::{PICTURE_WATCH_SECONDS, PreviewsState, Tool, View, file_label, modified, pane_style, set_shown};
+use super::{PICTURE_WATCH_SECONDS, PreviewsState, View, file_label, modified, pane_style, set_shown};
 use crate::app::HexApp;
 use crate::editor::{DiffKind, TabId};
-use crate::preview::{PairMode, PairView, PicturePair, Version, ZOOM_STEP, checker_colors};
-use crate::theme::Theme;
+use crate::preview::Version;
 use crate::vcs::BinaryVersions;
 
 /// Where both versions come from.
@@ -31,7 +31,7 @@ pub(super) struct PairPane {
     path: PathBuf,
     source: PairSource,
     view: Option<WidgetId>,
-    reads: Option<Receiver<PicturePair>>,
+    reads: Option<Receiver<ImagePair>>,
     /// The bytes that were read last, as a number. Most looks at a repository find the same ones again.
     seen: Option<u64>,
     stamps: [Option<SystemTime>; 2],
@@ -120,9 +120,8 @@ impl HexApp {
             if let Some(p) = self.previews_parts()
                 && let Some(pane) = p.state.pairs.get_mut(&id)
             {
-                let view = p.ui.add(PairView::default());
+                let view = p.ui.add(ImagePairView::new());
                 set_shown(p.ui, view, false);
-                style(p.ui, view, p.theme);
                 pane.view = Some(view);
             }
             id
@@ -141,7 +140,7 @@ impl HexApp {
         let (done, reads) = channel();
         let wake = self.tools.debug.waker();
         let read = move || {
-            let _ = done.send(PicturePair::read(&versions()));
+            let _ = done.send(ImagePair::new(versions().map(Version::read)));
             if let Some(wake) = wake {
                 wake();
             }
@@ -192,7 +191,7 @@ impl HexApp {
             for pane in p.state.pairs.values_mut() {
                 match pane.reads.as_ref().map(Receiver::try_recv) {
                     Some(Ok(pair)) => {
-                        if let Some(view) = pane.view.and_then(|view| p.ui.get_mut::<PairView>(view)) {
+                        if let Some(view) = pane.view.and_then(|view| p.ui.get_mut::<ImagePairView>(view)) {
                             view.set_pair(pair);
                         }
                         pane.reads = None;
@@ -233,37 +232,20 @@ impl HexApp {
     pub(super) fn previews_pair_info(&mut self, id: TabId) -> Option<String> {
         let p = self.previews_parts()?;
         let pane = p.state.pairs.get(&id)?;
-        p.ui.get::<PairView>(pane.view?)?.info(pane.applied?)
+        p.ui.get::<ImagePairView>(pane.view?)?.size_line(pane.applied?)
     }
 
     /// Carries out a button of the toolbar.
-    pub(super) fn previews_run_pair_tool(&mut self, id: TabId, tool: Tool) {
-        if !Tool::PAIR.contains(&tool) {
+    pub(super) fn previews_run_pair_tool(&mut self, id: TabId, tool: ImageTool) {
+        let is_done = self.previews_parts().is_none_or(|p| {
+            let place = p.state.pairs.get(&id).and_then(|pane| pane.view.zip(pane.applied));
+            let Some((view, bounds)) = place else { return true };
+            p.ui.request_redraw();
+            p.ui.get_mut::<ImagePairView>(view).is_none_or(|view| view.press(tool, bounds))
+        });
+        if !is_done {
             self.set_status("This only works in the tab of a single image.", true);
-            return;
         }
-        let Some(p) = self.previews_parts() else {
-            return;
-        };
-        let Some((pane, bounds)) = p.state.pairs.get(&id).and_then(|pane| Some((pane, pane.applied?))) else {
-            return;
-        };
-        let Some(view) = pane.view.and_then(|view| p.ui.get_mut::<PairView>(view)) else {
-            return;
-        };
-        match tool {
-            Tool::Beside => view.set_mode(PairMode::SideBySide),
-            Tool::Swipe => view.set_mode(PairMode::Swipe),
-            Tool::Difference => view.set_mode(PairMode::Difference),
-            Tool::Fit => view.fit(),
-            Tool::Actual => view.actual(),
-            Tool::ZoomIn => view.zoom_by(bounds, ZOOM_STEP),
-            Tool::ZoomOut => view.zoom_by(bounds, 1.0 / ZOOM_STEP),
-            Tool::Checker => view.checkerboard = !view.checkerboard,
-            Tool::Grid => view.pixel_grid = !view.pixel_grid,
-            _ => {}
-        }
-        p.ui.request_redraw();
     }
 }
 
@@ -279,23 +261,9 @@ fn read_files(files: [&Path; 2]) -> impl FnOnce() -> [Version; 2] + Send + 'stat
     }
 }
 
-fn style(ui: &mut Ui, view: WidgetId, theme: &Theme) {
-    let info_px = text::SMALL;
-    if let Some(view) = ui.get_mut::<PairView>(view) {
-        view.info_px = info_px;
-        view.checker_colors = checker_colors(theme);
-    }
-}
-
 impl PreviewsState {
     pub(super) fn owns_pair(&self, widget: WidgetId) -> bool {
         self.pairs.values().any(|pane| pane.view == Some(widget))
-    }
-
-    pub(super) fn style_pairs(&self, ui: &mut Ui, theme: &Theme) {
-        for view in self.pairs.values().filter_map(|pane| pane.view) {
-            style(ui, view, theme);
-        }
     }
 
     pub(super) fn drop_pair(&mut self, ui: &mut Ui, id: TabId) {
@@ -319,22 +287,9 @@ impl PreviewsState {
         }
     }
 
-    /// Whether there is something to compare in the tab.
-    pub(super) fn has_two(&self, ui: &Ui, id: TabId) -> bool {
-        self.pairs.get(&id).and_then(|pane| ui.get::<PairView>(pane.view?)).is_some_and(PairView::has_two)
-    }
-
-    /// Whether a button of the toolbar is on.
-    pub(super) fn is_on_in_pair(&self, ui: &Ui, id: TabId, tool: Tool) -> bool {
-        let view = self.pairs.get(&id).and_then(|pane| ui.get::<PairView>(pane.view?));
-        view.is_some_and(|view| match tool {
-            Tool::Beside => view.mode() == PairMode::SideBySide,
-            Tool::Swipe => view.mode() == PairMode::Swipe,
-            Tool::Difference => view.mode() == PairMode::Difference,
-            Tool::Checker => view.checkerboard,
-            Tool::Grid => view.pixel_grid,
-            _ => false,
-        })
+    /// The buttons for the images of the tab.
+    pub(super) fn pair_tools(&self, ui: &Ui, id: TabId) -> Option<Vec<Tool>> {
+        Some(ui.get::<ImagePairView>(self.pairs.get(&id)?.view?)?.tools())
     }
 }
 
@@ -342,6 +297,8 @@ impl PreviewsState {
 mod tests {
     use std::fs;
     use std::time::{Duration, Instant};
+
+    use horizon::ui::image_tools::PairMode;
 
     use super::*;
     use crate::app::shortcut_tests::{app, with_a_file};
@@ -403,7 +360,11 @@ mod tests {
         hex.dispatch(AppAction::RunCommand("preview.compare_difference".to_owned()));
         window.frame();
         let is_marked = |app: &mut HexApp| {
-            app.previews_parts().is_some_and(|p| p.state.is_on_in_pair(p.ui, id, Tool::Difference))
+            let mode = |p: super::super::Parts<'_>| {
+                let view = p.state.pairs.get(&id).and_then(|pane| p.ui.get::<ImagePairView>(pane.view?))?;
+                Some(view.mode())
+            };
+            app.previews_parts().and_then(mode) == Some(PairMode::Difference)
         };
         assert!(is_marked(app(&mut window)));
 

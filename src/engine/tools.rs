@@ -8,10 +8,9 @@ use horizon_core::Rect;
 use horizon_ui::EventCtx;
 
 use super::assets_dock::Category;
-use super::color_popover::Popover;
+use super::curve_popover::Popover;
 use super::document::{self, quoted};
 use super::inspector::{self, Kind, Property};
-use super::scene_tree::SceneTree;
 use super::{Drag, EngineWorkspaceView, Hit};
 
 impl EngineWorkspaceView {
@@ -43,10 +42,12 @@ impl EngineWorkspaceView {
         let raw = inspector::value(doc, id, &property);
         self.popup = None;
         self.edit = None;
-        self.popover = Some(match property.kind {
-            Kind::Curve => Popover::curve(id, property, &raw, anchor),
-            _ => Popover::color(id, property, &raw, anchor),
-        });
+        if property.kind == Kind::Curve {
+            self.popover = Some(Popover::curve(id, property, &raw, anchor));
+        } else {
+            self.popover = None;
+            self.begin_pick(id, property, &raw, anchor);
+        }
     }
 
     /// `F9`: shapes the first easing of the selection. Whether it has one.
@@ -164,18 +165,7 @@ impl EngineWorkspaceView {
                 .viewport
                 .snapped(self.viewport.to_world(layout.view, at));
             self.spawn_asset(path, None, world);
-        } else if SceneTree::list(layout.tree).contains(at) && !self.tree.remote {
-            let parent = match self.hit(at) {
-                Some(Hit::Entity(id) | Hit::Visibility(id) | Hit::Lock(id) | Hit::Fold(id)) => {
-                    Some(id)
-                }
-                // Beside the members of a group.
-                Some(Hit::Group(key)) => self
-                    .document
-                    .as_ref()
-                    .and_then(|doc| self.tree.group_parent(doc, key)),
-                _ => None,
-            };
+        } else if let Some(parent) = self.parent_in_tree(layout.tree, at) {
             self.spawn_asset(path, parent, Vec2::ZERO);
         } else if layout.inspect.contains(at)
             && let Some(Hit::Property(property)) = self.hit(at)
@@ -202,13 +192,9 @@ impl EngineWorkspaceView {
 
     /// Opens the folds that hide `id` in the tree and scrolls to it.
     pub(super) fn reveal(&mut self, id: usize) {
-        let Some(doc) = &self.document else {
-            return;
-        };
-        self.tree.filter.clear();
-        self.tree.remote = false;
-        let height = SceneTree::list(self.tree_area.get()).height;
-        self.tree.reveal(doc, id, height);
+        if let Some(doc) = &self.document {
+            self.children.tree.get_mut().reveal(doc, id);
+        }
     }
 
     /// Writes the clip editor's sheet beside its picture.

@@ -436,3 +436,138 @@ fn every_row_says_what_it_does_and_every_number_what_it_counts() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+const GAME: &str = "project {\n    name: \"Yard\",\n    namespace: Yard,\n    version: 0.1.0,\n    entry_scene: \"scenes/Main.scene.hor\",\n    \
+    run: { history: 0s },\n}\n";
+
+/// The page of a project whose file says this.
+fn shown_project(name: &str, text: &str) -> Shown {
+    let mut shown = Shown::new(name);
+    shown.open_project();
+    shown.panel().show_project(Some(text.to_owned()), vec!["scenes/Main.scene.hor".to_owned()]);
+    shown.panel().open_project(Place::Run);
+    shown.frame();
+    shown
+}
+
+fn changes(shown: &mut Shown) -> Vec<String> {
+    let told = |event| if let SettingsPanelEvent::Project(changes) = event { changes } else { vec![] };
+    let all = shown.panel().take_events().into_iter().flat_map(told);
+    all.map(|change| format!("{:?} {} {}", change.place, change.name, change.text.as_deref().unwrap_or("out"))).collect()
+}
+
+#[test]
+fn the_page_of_a_project_has_the_rows_that_do_something_for_it() {
+    let mut shown = shown_project("project-rows", GAME);
+    let parts = shown.panel().page().parts();
+    assert_eq!(parts[..2], ["Project", "Scripts"]);
+    assert_eq!(shown.panel().page().current_group(), Some(project::WORK));
+    let sections = |shown: &mut Shown| shown.panel().page().sections().to_vec();
+    assert!(sections(&mut shown).iter().any(|section| section.ends_with("In the Finished Game")));
+    assert!(sections(&mut shown).iter().any(|section| section == project::MAY));
+    let limits = |shown: &mut Shown| shown.panel().page().settings().iter().any(|row| row.key == "project.limits");
+    assert!(!limits(&mut shown), "a game has no choice but the one switch");
+    // Full Speed but for the snapshots.
+    assert_eq!(shown.value("run.how"), word("Your Own"));
+    assert_eq!(shown.panel().page().disabled_reason("run.history_memory").as_deref(), Some("nothing is kept"));
+
+    let program = GAME.replace("entry_scene: \"scenes/Main.scene.hor\"", "entry: Yard.main").replace("0s", "30s");
+    shown.panel().show_project(Some(program), vec![]);
+    shown.frame();
+    assert!(sections(&mut shown).iter().any(|section| section.ends_with("In the Finished Program")), "{:?}", sections(&mut shown));
+    assert!(limits(&mut shown));
+    let said = |setting: &horizon_ui::settings::UiSetting| format!("{} {}", setting.title, setting.help);
+    let texts = shown.panel().page().settings().iter().filter(|one| project::is_key(&one.key)).map(said).collect::<Vec<_>>();
+    // The one it has written there stays to be seen.
+    let about_games: Vec<_> = texts.iter().filter(|text| text.contains("game") || text.contains("player")).collect();
+    assert!(about_games.is_empty(), "{about_games:?}");
+
+    // Without a file of its own there is only what Hex has for every folder.
+    shown.panel().show_project(None, vec![]);
+    shown.frame();
+    assert!(!shown.panel().page().parts().iter().any(|part| part == "Scripts"));
+}
+
+#[test]
+fn a_change_of_the_project_is_told_and_what_makes_no_sense_is_not() {
+    let mut shown = shown_project("project-changes", GAME);
+    shown.panel().take_events();
+    shown.enter("run.how", word("Everything"));
+    assert_eq!(changes(&mut shown), ["Run history 120s", "Run history_memory 1024"]);
+    assert_eq!(shown.value("run.history"), Value::Number(120.0));
+    shown.enter("project.authors", word("Ada \"the\" first"));
+    assert_eq!(changes(&mut shown), [r#"Project authors "Ada \"the\" first""#]);
+    for (key, typed, stays, why) in
+        [("project.version", "one", "0.1.0", "three numbers"), ("project.name", "Ada's Yard", "Yard", "letters from a to z")]
+    {
+        shown.enter(key, word(typed));
+        assert_eq!(changes(&mut shown), Vec::<String>::new());
+        assert_eq!(shown.value(key), word(stays));
+        shown.frame();
+        assert!(shown.foot().contains(why), "{}", shown.foot());
+    }
+    shown.enter("project.name", word("Back Yard"));
+    assert_eq!(changes(&mut shown), [r#"Project name "Back Yard""#]);
+    assert!(shown.foot().contains("saved"), "{}", shown.foot());
+    // Going back to what is usual takes it out of the file.
+    assert!(shown.panel().page_mut().reset("run.history"));
+    shown.frame();
+    assert_eq!(changes(&mut shown), ["Run history out"]);
+    assert!(!shown.panel().page_mut().reset("project.name"), "nobody loses the name of a project by a reset");
+}
+
+#[test]
+fn a_program_can_be_held_to_what_it_needs() {
+    let mut shown = shown_project("project-uses", &GAME.replace("entry_scene: \"scenes/Main.scene.hor\"", "entry: Yard.main"));
+    shown.panel().take_events();
+    assert_eq!(shown.value("project.limits"), word("anything"));
+    shown.enter("project.limits", word("chosen"));
+    assert_eq!(changes(&mut shown), ["Project uses [ui, clock, entropy]"]);
+    shown.enter("project.uses", Value::Array(vec![word("fs")]));
+    assert_eq!(changes(&mut shown), ["Project uses [fs]"]);
+    shown.enter("project.limits", word("anything"));
+    assert_eq!(changes(&mut shown), ["Project uses out"]);
+}
+
+/// Files, web pages and other programs don't exist in a game, so web sockets are a switch and no choice of eight.
+#[test]
+fn a_game_has_one_switch_for_servers() {
+    let mut shown = shown_project("project-net", GAME);
+    shown.panel().take_events();
+    assert_eq!(shown.value("project.uses"), Value::Bool(false));
+    shown.enter("project.uses", Value::Bool(true));
+    assert_eq!(changes(&mut shown), ["Project uses [net]"]);
+    assert_eq!(shown.value("project.uses"), Value::Bool(true));
+    assert!(shown.panel().page_mut().reset("project.uses"));
+    shown.frame();
+    assert_eq!(changes(&mut shown), ["Project uses out"]);
+
+    // What means nothing in a game stays until the person takes it out.
+    shown.panel().show_project(Some(GAME.replace("    run:", "    uses: [fs, net],\n    run:")), vec![]);
+    shown.frame();
+    assert_eq!(shown.value("project.uses"), Value::Bool(true));
+    shown.enter("project.uses", Value::Bool(false));
+    assert_eq!(changes(&mut shown), ["Project uses [fs]"]);
+}
+
+#[test]
+fn the_foot_is_about_the_file_that_is_shown_and_mends_it() {
+    let mut shown = shown_project("project-foot", GAME);
+    assert_eq!(shown.foot(), "project.hor, saved, for everybody who works on yard");
+    shown.panel().page_mut().go_to("Editor · Text");
+    shown.frame();
+    assert_eq!(shown.foot(), ".hex/settings.hor, saved");
+    shown.panel().open_project(Place::Run);
+    shown.panel().show_project(Some(GAME.replace("history", "histroy")), vec![]);
+    shown.frame();
+    assert!(shown.foot().contains("run.histroy") || shown.foot().contains("histroy"), "{}", shown.foot());
+    shown.panel().take_events();
+    let mends = shown.panel().page().foot_button(PLACE, HELPS).expect("a button that mends it");
+    shown.click(mends);
+    assert_eq!(shown.panel().take_events(), [SettingsPanelEvent::MendProject(Help::Rename)]);
+    // Nothing is shown of a file that can't be read, not even what would be usual.
+    shown.panel().show_project(Some("project {".to_owned()), vec![]);
+    shown.frame();
+    assert!(!shown.panel().page().parts().iter().any(|part| part == "Scripts"));
+    assert!(shown.foot().starts_with("project.hor: "), "{}", shown.foot());
+}

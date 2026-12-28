@@ -9,7 +9,8 @@ use horizon::components3d::{Ragdoll3D, RagdollState3D};
 use horizon_input::{Event, InputEvent, MouseButton};
 use horizon_ui::{EventCtx, Paint, Theme};
 
-use super::super::camera3d::Eye;
+use horizon::scene_view::{CameraSight, ViewCamera};
+use horizon_ui::overlay::{Form, Shape, Shapes};
 use super::super::character::plain_figure;
 use super::super::file_editor::FileEditor;
 use super::super::library3d::Library3D;
@@ -693,12 +694,16 @@ fn place() -> Affine3A {
 }
 
 /// A camera at a place that is seen from the model, which looks at a point of it.
-fn eye(from: Vec3, to: Vec3) -> Eye {
-    Eye::towards(place().transform_point3(from), place().transform_point3(to))
+fn eye(from: Vec3, to: Vec3) -> CameraSight {
+    ViewCamera::towards(place().transform_point3(from), place().transform_point3(to)).sight(Rect::from_min_size(Vec2::ZERO, SIZE))
 }
 
-fn on_screen(eye: &Eye, at: Vec3) -> Vec2 {
-    eye.on_screen(place().transform_point3(at), SIZE).unwrap()
+fn on_screen(eye: &CameraSight, at: Vec3) -> Vec2 {
+    eye.on_screen(place().transform_point3(at)).unwrap()
+}
+
+fn under(forms: impl IntoIterator<Item = (u32, Form)>, eye: &CameraSight, point: Vec2) -> Vec<u32> {
+    forms.into_iter().map(|(joint, form)| Shape::new(form).of(joint)).collect::<Shapes>().under(eye, point)
 }
 
 const FROM_AHEAD: Vec3 = vec3(1.1, 1.6, -3.0);
@@ -709,10 +714,11 @@ fn every_bone_is_found_where_it_is_drawn() {
     let rig = person(&[]);
     let lines = bones::lines(&rig, Some(0));
     let eye = eye(FROM_AHEAD, MIDDLE);
+    let bones = || lines.iter().map(|line| (line.joint, line.form(&place())));
     for line in &lines {
         let name = &rig.joints[line.joint as usize].name;
         let middle = on_screen(&eye, (line.from + line.to) * 0.5);
-        let found = bones::under(&lines, &place(), &eye, SIZE, middle);
+        let found = under(bones(), &eye, middle);
         assert!(found.contains(&line.joint), "{name}: {found:?}");
         if ["Arm", "ForeArm", "UpLeg", "Leg", "Head"].iter().any(|end| name.trim_start_matches("Left").trim_start_matches("Right") == *end) {
             assert_eq!(found[0], line.joint, "{name}: {found:?}");
@@ -726,8 +732,8 @@ fn every_bone_is_found_where_it_is_drawn() {
     // At a knee the shin comes before the thigh that ends there.
     let knee = rig.joints.iter().position(|joint| joint.name == "LeftLeg").unwrap();
     let at = rig.joints_of(&rig.rest())[knee].translation.into();
-    assert_eq!(bones::under(&lines, &place(), &eye, SIZE, on_screen(&eye, at))[0], knee as u32);
-    assert!(bones::under(&lines, &place(), &eye, SIZE, Vec2::splat(5.0)).is_empty());
+    assert_eq!(under(bones(), &eye, on_screen(&eye, at))[0], knee as u32);
+    assert!(under(bones(), &eye, Vec2::splat(5.0)).is_empty());
 }
 
 #[test]
@@ -757,20 +763,20 @@ fn the_same_spot_again_goes_to_what_lies_behind() {
     let eye = eye(vec3(-4.0, 0.7, 0.0), vec3(0.0, 0.7, 0.0));
     let at = on_screen(&eye, vec3(-0.1, 0.7, 0.0));
     for wanted in [Side::Left, Side::Right, Side::Left] {
-        editor.click_at(at, SIZE, &eye, &place());
+        editor.click_at(at, &eye, &place());
         assert_eq!(editor.part, thigh(wanted));
     }
-    editor.click_at(at + Vec2::Y * 9.0, SIZE, &eye, &place());
+    editor.click_at(at + Vec2::Y * 9.0, &eye, &place());
     assert_eq!(editor.part, thigh(Side::Left), "that is another spot");
-    assert_eq!(editor.hint_at(at, SIZE, &eye, &place()).unwrap(), "LeftUpLeg, mapped to Left Thigh");
+    assert_eq!(editor.hint_at(at, &eye, &place()).unwrap(), "LeftUpLeg, mapped to Left Thigh");
     // The same with colliders, and beside the model there is nothing.
     press(&mut editor, Press::Stage(Stage::Ragdoll));
     editor.select(None);
     for wanted in [Side::Left, Side::Right] {
-        editor.click_at(at, SIZE, &eye, &place());
+        editor.click_at(at, &eye, &place());
         assert_eq!(editor.part, thigh(wanted));
     }
-    editor.click_at(Vec2::splat(3.0), SIZE, &eye, &place());
+    editor.click_at(Vec2::splat(3.0), &eye, &place());
     assert_eq!((editor.part, editor.is_changed()), (None, false));
 }
 
@@ -783,7 +789,7 @@ fn a_collider_is_drawn_as_large_as_it_is() {
     editor.select(Some(Part::Role(Role::LowerLeg(Side::Left))));
     let shape = *editor.shape().unwrap();
     let ahead = eye(vec3(-0.1, 0.3, -3.0), vec3(-0.1, 0.3, 0.0));
-    let is_under = |eye: &Eye, at: Vec3| colliders::under(&[shape], &place(), eye, SIZE, on_screen(eye, at)) == [shape.joint];
+    let is_under = |eye: &CameraSight, at: Vec3| under([(shape.joint, colliders::form(&shape, &place()))], eye, on_screen(eye, at)) == [shape.joint];
     let middle = (shape.ends[0] + shape.ends[1]) * 0.5;
     let cap = shape.ends[0] + Vec3::Y * shape.radius;
     for (at, way) in [(middle, Vec3::X), (cap, Vec3::Y)] {
@@ -826,15 +832,15 @@ fn both_stages_are_drawn_over_the_model() {
     let folder = Folder::new("drawn");
     let mut editor = open(&folder, &person(&[]));
     let view = layout(WINDOW).view;
-    let eye = eye(FROM_AHEAD, MIDDLE);
     // One of them is inside the model, with most of it behind the camera.
-    let inside = Eye::towards(place().transform_point3(MIDDLE), place().transform_point3(MIDDLE + Vec3::Y));
+    let inside = eye(MIDDLE, MIDDLE + Vec3::Y);
+    let eye = eye(FROM_AHEAD, MIDDLE);
     for stage in Stage::ALL {
         press(&mut editor, Press::Stage(stage));
         for part in [None, Some(Part::Role(FOREARMS[0])), Some(Part::Role(Role::Head))] {
             editor.select(part);
             for eye in [&eye, &inside] {
-                paint(view, |ctx| editor.paint_view(ctx, view, eye, &place(), Some(view.center())));
+                paint(view, |ctx| editor.paint_view(ctx, eye, &place(), Some(view.center())));
             }
         }
     }
@@ -890,16 +896,16 @@ fn a_model_is_seen_from_the_front_and_walks_in_the_corner() {
     let views = &frame.world3d.as_ref().unwrap().views;
     assert_ne!(views[0].layer, views[1].layer);
     let front = tab.editor.edit().unwrap().mapping().body.front(tab.editor.rig.as_ref().unwrap()).unwrap();
-    assert!(tab.stage.eye.ahead().dot(front) < -0.5, "it is seen from behind");
+    assert!(tab.stage.camera.ahead().dot(front) < -0.5, "it is seen from behind");
 
     // A click on the head selects it, and one on the preview only stops the walk.
     let view = layout(WINDOW).view;
-    let size = view.size();
     let head = tab.editor.edit().unwrap().mapping().body.get(Role::Head).unwrap() as u32;
     let line = tab.editor.lines().into_iter().find(|line| line.joint == head).unwrap();
-    let at = view.min() + tab.stage.eye.on_screen((line.from + line.to) * 0.5, size).unwrap();
+    let sight = tab.stage.sight(view);
+    let at = sight.on_screen((line.from + line.to) * 0.5).unwrap();
     // The bones of the face are in front of it, and another click on the same spot goes on to what lies behind.
-    let bones = bones::under(&tab.editor.lines(), &Affine3A::IDENTITY, &tab.stage.eye, size, at - view.min());
+    let bones = tab.editor.under(at, &sight, &Affine3A::IDENTITY);
     let clicks = 1 + bones.iter().position(|bone| *bone == head).expect("the head is under the pointer");
     for down in [true, false].repeat(clicks) {
         send(&mut tab, InputEvent::mouse(MouseButton::Left, down, at), at);

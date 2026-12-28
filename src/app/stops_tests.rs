@@ -91,3 +91,27 @@ fn a_right_click_beside_a_line_has_the_menu_of_its_breakpoint() {
     run(app, "toggle");
     assert_eq!(app.tools.debug.breakpoint_count(), 0);
 }
+
+/// Hex said that somebody's file was gone, while the debugger had put a folder into its path that never was.
+#[test]
+fn a_file_that_only_the_debugger_names_is_not_called_gone() {
+    let (mut window, folder) = with_a_file("stop-elsewhere");
+    let project = folder.join("project");
+    let wrong = project.join("Main").join("main.rs");
+    let at = |path: &Path| vec![AppAction::OpenFileAt { path: path.to_owned(), line: 1, column: 0 }];
+    app(&mut window).tools_queue_debug_actions(at(&wrong));
+    window.frame();
+    let says = app(&mut window).status.message.clone();
+    assert!(says.starts_with("The debugger names line 2 of ") && says.ends_with("but Hex finds no such file"), "{says}");
+
+    // The one that is there opens, and one that nobody ever opened isn't said to be gone.
+    app(&mut window).tools_queue_debug_actions(at(&project.join("main.rs")));
+    window.frame();
+    let line = app(&mut window).with_mounted_editor(|editor| editor.document().caret().line);
+    assert_eq!(line, Some(1));
+    app(&mut window).open_file_at(wrong.clone(), None, None);
+    let says = app(&mut window).status.message.clone();
+    assert_eq!(says, format!("There is no file {}", wrong.display()));
+    drop(window);
+    let _ = std::fs::remove_dir_all(folder);
+}

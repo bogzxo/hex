@@ -487,7 +487,7 @@ impl ExtensionsManager {
                 self.set(&row, |setting| setting.fitted(&Value::Number(if setting.is_whole { number.round() } else { number })));
             }
             DetailsEvent::Chose(row, at) => self.set(&row, |setting| Some(Value::String(setting.choices.get(at)?.clone()))),
-            DetailsEvent::Entered(_) => {}
+            DetailsEvent::Entered(_) | DetailsEvent::Left(_) | DetailsEvent::Colored(..) | DetailsEvent::Picked(_) => {}
         }
     }
 }

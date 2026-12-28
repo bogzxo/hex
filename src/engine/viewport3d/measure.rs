@@ -10,12 +10,12 @@ use std::time::{Duration, Instant, SystemTime};
 use glam::{Affine3A, Vec3};
 use horizon::components3d::{AssetPath, Mesh3D, PrototypeBlock3D, Terrain3D, TerrainHeights3D};
 use horizon::scene::EntityId;
+use horizon::scene_view::join;
 
 use super::super::document::Document;
 use super::super::library3d::Library3D;
 use super::super::sculpt3d::Lies;
 use super::super::snap3d::{self, Span};
-use super::super::stage3d::{SCENE, join};
 use super::Viewport3D;
 use super::ground::{LEVEL, enters, meets, normal_of};
 
@@ -239,7 +239,7 @@ impl Viewport3D {
         let mut assets: Vec<String> = self.scene.world.query::<Mesh3D>().map(|(_, mesh)| mesh.asset.as_str().to_owned()).filter(|asset| models && !asset.is_empty()).collect();
         assets.sort();
         assets.dedup();
-        library.models.borrow_mut().need(SCENE, assets.clone());
+        library.models.borrow_mut().need(library.scene.get(), assets.clone());
         let end = Instant::now() + PATIENCE;
         loop {
             library.models.borrow_mut().poll(&mut vec![]);

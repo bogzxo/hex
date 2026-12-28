@@ -66,7 +66,7 @@ fn poll_delay(running: bool, shown: bool, paused: bool) -> Option<std::time::Dur
 }
 use crate::engine::runtime::Ribbon;
 use crate::tools::output::{OutputChannelId, OutputStream};
-use crate::script_runs::Place;
+use crate::hidl_project::values::Place;
 use crate::tools::problems::refused_scripts;
 use crate::tools::ribbon::MarkKind;
 use horizon::bridge::{BridgeControlAction, BridgeMessage, debug};
@@ -167,6 +167,10 @@ pub(super) struct EngineState {
     /// The window that publishes the game, once it has been opened, and what it is about.
     publish: Option<Mounted>,
     publishing: Option<Publishing>,
+    /// The card with the colors beside a field of the Inspector.
+    pub(super) color: Option<super::color_card::ColorCard>,
+    /// The card with a kind of marker.
+    pub(super) kind: Option<super::kind_card::OpenKind>,
     /// When a replay with a dragged number was last asked for.
     override_asked: Option<Instant>,
     /// The scene or prefab Dawn has on show and the 0-based line its caret is on: the Engine
@@ -440,6 +444,11 @@ fn touch_all(dir: &Path, left: &mut usize) -> usize {
 }
 
 impl super::HexApp {
+    /// Games need it and so do HIDL programs, of which each may be there without the other.
+    pub(super) fn publish_command() -> CommandDescriptor {
+        CommandDescriptor { category: "Run", ..command("engine.publish_game", "Run: Publish...", "") }
+    }
+
     /// The Engine commands for the palette and the menus.
     pub(super) fn engine_commands() -> Vec<CommandDescriptor> {
         vec![
@@ -449,7 +458,6 @@ impl super::HexApp {
             command("engine.run_game", "Engine: Play the Game from Its First Scene", ""),
             command("engine.stop", "Engine: Stop Game Preview", ""),
             command("engine.step", "Engine: Step One Frame", "."),
-            command("engine.publish_game", "Engine: Publish Game...", ""),
             command(
                 "engine.open_in_engine",
                 "Engine: Open This Scene or Prefab in the Engine",
@@ -612,6 +620,8 @@ impl super::HexApp {
         self.engine_side_action(widget, action)
             || self.engine_state.out.is_none()
                 && (self.engine_publish_action(widget, action)
+                    || self.engine_color_action(widget, action)
+                    || self.engine_kind_action(widget, action)
                     || self.engine_state.widget == Some(widget) && self.engine_workspace_action(action))
     }
 
@@ -674,7 +684,7 @@ impl super::HexApp {
             // The next tick gives the game the editor's camera, or takes it back, and a jump to
             // code opens what the view queued.
             "engine:eject" | "engine:return" | "engine:jump" => {}
-            "engine:script_runs" => self.script_runs_open(Place::Run),
+            "engine:script_runs" => self.project_page_open(Place::Run),
             other if self.engine_state_action(other) => {}
             other if other.starts_with("engine:rewind:") => {
                 if let Some(tick) = other
@@ -729,7 +739,7 @@ impl super::HexApp {
     }
 
     /// What the running game says of its history.
-    pub(super) fn engine_measured(&self) -> Option<crate::script_runs::Measured> {
+    pub(super) fn engine_measured(&self) -> Option<crate::hidl_project::values::Measured> {
         self.engine_state.runtime.as_ref()?.measured()
     }
 
@@ -1405,7 +1415,9 @@ impl super::HexApp {
                     engine_ui!(self).request_redraw();
                 }
             }
-            "engine.publish_game" => self.engine_publish_open(),
+            // Somebody may have keys of their own for the names from before both were one window.
+            "engine.publish_game" | "hidl.build_center" => self.engine_publish_open(),
+            "hidl.build_exe" => self.engine_publish_program(),
             "engine.open_in_engine" => self.engine_open_in_engine(),
             "engine.hot_reload" => self.engine_hot_reload(),
             "engine.pause_resume" => self.engine_pause_resume(),
@@ -1569,6 +1581,7 @@ impl super::HexApp {
     /// Back to the code workspace. A game that is running keeps running.
     pub(super) fn engine_leave(&mut self) {
         if self.engine_state.active {
+            self.engine_kind_put_back();
             self.engine_state.active = false;
             self.engine_carry_back();
             if let Some(id) = self.engine_state.widget {
@@ -1883,7 +1896,7 @@ impl super::HexApp {
             return;
         }
         self.engine_state.play_waiting = false;
-        if self.script_runs_refuse() {
+        if self.project_page_refuse() {
             return;
         }
         let from_first = self.engine_state.from_first;

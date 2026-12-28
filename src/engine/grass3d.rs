@@ -19,7 +19,7 @@ use horizon_graphics::Canvas;
 use horizon_input::{InputEvent, Key};
 use horizon_ui::Theme;
 
-use super::camera3d::Eye;
+use horizon::scene_view::ViewCamera;
 use super::document::{self, Document};
 use super::gizmos::Tool;
 use super::ground3d::{self, GROUND};
@@ -454,7 +454,7 @@ pub(super) fn says_at(scene: &DocumentWorld3D, index: usize, brush: &Brush, pain
 pub(super) fn paint_ring(
     canvas: &mut Canvas,
     theme: &Theme,
-    eye: &Eye,
+    eye: &ViewCamera,
     area: Rect,
     scene: &DocumentWorld3D,
     brush: &Brush,
@@ -535,7 +535,7 @@ impl EngineWorkspaceView {
     /// Begins a stroke on the land. Without any under the pointer nothing is held.
     fn begin_sculpting(&mut self, tool: terrain::Tool, point: Vec2, area: Rect, erase: bool) -> bool {
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
-        let ray = view.stage.eye.ray(point - area.min(), area.size());
+        let ray = view.stage.camera.ray(point - area.min(), area.size());
         let Some(at) = ground(&view.scene, &view.brush.canvas, true, ray) else { return false };
         let Some(lies) = view.brush.canvas.land.clone() else { return false };
         let Brush { wide: radius, strength, edge, .. } = view.brush;
@@ -558,7 +558,7 @@ impl EngineWorkspaceView {
         if !matches!(&view.brush.stroke, Some(Stroke { on: On::Land(_), .. })) {
             return false;
         }
-        let ray = view.stage.eye.ray(point - area.min(), area.size());
+        let ray = view.stage.camera.ray(point - area.min(), area.size());
         let at = ground(&view.scene, &view.brush.canvas, true, ray);
         if let Some((Stroke { on: On::Land(land), last, .. }, at)) = view.brush.stroke.as_mut().zip(at) {
             land.go(document, at, seconds);
@@ -608,7 +608,7 @@ impl EngineWorkspaceView {
         } else {
             let Some(field) = world.get::<PlantField3D>(id) else { return false };
             let (middle, height, mut size) = (place.translation.into(), paints == Paints::Height, field.size);
-            let ray = view.stage.eye.ray(point - area.min(), area.size());
+            let ray = view.stage.camera.ray(point - area.min(), area.size());
             // The view doesn't know them any more once the document has another size.
             let known = view.scene.components_of(document, index);
             // The hint at the brush says that a press outside of it does this.
@@ -691,7 +691,7 @@ impl EngineWorkspaceView {
             return;
         }
         let layer = view.brush.stroke.as_ref().is_some_and(|stroke| matches!(stroke.on, On::Ground(_) | On::Biome(_)));
-        let ray = view.stage.eye.ray(point - area.min(), area.size());
+        let ray = view.stage.camera.ray(point - area.min(), area.size());
         let Some(at) = ground(&view.scene, &view.brush.canvas, layer, ray) else { return };
         let Brush { stroke, canvas, radius, wide, .. } = &mut view.brush;
         let Some(stroke) = stroke else { return };
@@ -868,7 +868,7 @@ mod tests {
         let held = view.view3d.get_mut().as_mut().unwrap();
         held.read_now(view.document.as_ref().unwrap());
         grow(&mut held.scene, &[], true, |_| {});
-        held.stage.eye = Eye::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
+        held.stage.camera = ViewCamera::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
         held.brush.choose(paints);
         held.brush.strength = 1.0;
     }

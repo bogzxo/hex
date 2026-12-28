@@ -1596,6 +1596,13 @@ impl SessionController {
         self.dirty = true;
     }
 
+    /// Whether this file or folder was open lately.
+    #[must_use]
+    pub fn is_recent(&self, path: &Path) -> bool {
+        let mut all = self.recent_files.list().entries().iter().chain(self.recent_folders.list().entries());
+        all.any(|entry| same_path(entry, path))
+    }
+
     /// Takes a file or folder that isn't there any more out of the recent ones.
     pub fn forget_recent(&mut self, path: &Path) {
         self.recent_files.forget(path);

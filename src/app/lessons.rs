@@ -232,7 +232,7 @@ mod tests {
         let [now, higher] = numbers[..] else { panic!("{hint}") };
         assert_eq!(now, field.value);
         let range = line.split_once(" in ").and_then(|(_, rest)| rest.split_once(" = ")).expect("a range").0;
-        let most: f32 = range.split(" to ").nth(1).and_then(|most| most.parse().ok()).expect("its end");
+        let most: f32 = range.split_once(" to ").and_then(|(_, most)| most.parse().ok()).expect("its end");
         assert!(is_higher(now, higher) && higher <= most, "{higher} of {range}");
         assert!(LessonStep::ChangeJump.title().contains(LESSON_FIELD));
         assert!(LessonStep::OpenScript.hint().contains(LESSON_SCRIPT));

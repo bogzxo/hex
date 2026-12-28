@@ -11,11 +11,11 @@ use glam::{Affine2, Vec2, Vec3};
 use horizon::bridge::BridgeMessage;
 use horizon::bridge::drive::Look;
 use horizon::scene::Transform3D;
+use horizon::scene_view::ViewCamera;
 use horizon_core::Rect;
 use horizon_ui::{Action, EventCtx, LineHeat, Paint};
 use serde_json::Value;
 
-use super::camera3d::Eye;
 use super::document::{Document, field_value, vector};
 use super::world3d::Shown;
 use super::pipeline;
@@ -452,11 +452,11 @@ impl EngineWorkspaceView {
     pub(crate) fn person_looks(&self) -> Option<Look> {
         if self.document.as_ref()?.is_3d() {
             let held = self.view3d.borrow();
-            let eye = &held.as_ref()?.stage.eye;
+            let camera = &held.as_ref()?.stage.camera;
             return Some(Look {
-                from: Some(eye.at.to_array().to_vec()),
-                at: Some((eye.at + eye.ahead() * 10.0).to_array()),
-                fov: Some(eye.fov),
+                from: Some(camera.position.to_array().to_vec()),
+                at: Some((camera.position + camera.ahead() * 10.0).to_array()),
+                fov: Some(camera.fov),
                 ..Look::default()
             });
         }
@@ -502,9 +502,9 @@ impl EngineWorkspaceView {
             _ => return false,
         };
         let Some(view) = self.view3d.get_mut() else { return false };
-        let (speed, fov) = (view.stage.eye.speed, view.stage.eye.fov);
-        view.stage.eye = Eye::towards(from, to);
-        (view.stage.eye.speed, view.stage.eye.fov) = (speed, look.fov.unwrap_or(fov));
+        let (speed, fov) = (view.stage.camera.speed, view.stage.camera.fov);
+        view.stage.camera = ViewCamera::towards(from, to);
+        (view.stage.camera.speed, view.stage.camera.fov) = (speed, look.fov.unwrap_or(fov));
         view.stage.extractor.cut();
         true
     }

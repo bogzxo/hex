@@ -329,7 +329,7 @@ impl ViewModel for Search {
         }
         // It is the main thing here once somebody wants something else in place of the hits.
         let weight = if state.replace_text().is_empty() || !state.can_replace() { Variant::Secondary } else { Variant::Primary };
-        tools.push(Tool::new(REPLACE_ALL, self.says_replace()).with_variant(weight).with_tip("Asks first").off(!state.can_replace()));
+        tools.push(Tool::new(REPLACE_ALL, self.says_replace()).with_variant(weight).with_tip("Asks first").off_because(if state.can_replace() { "" } else { "Nothing was found that could be replaced" }));
         parts.field(REPLACE, Field {
             hint: "Replace with",
             is_code: true,

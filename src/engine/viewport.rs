@@ -7,9 +7,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use glam::{Affine2, Vec2};
 use horizon_core::{Color, Rect};
-use horizon_graphics::{Canvas, Image};
+use horizon_graphics::{Canvas, Draw2D, Font, Image};
 use horizon_input::{Scroll, ScrollUnit};
-use horizon_ui::Paint;
+use horizon_ui::draw_list::{PaintContext, RetainedPaint, Revision};
+use horizon_ui::{Paint, Theme};
 
 use super::document::{Document, Entity, Parts, field_value, vector};
 use super::gizmos::{self, Tool};
@@ -23,6 +24,12 @@ use super::{Region, Unread, label};
 const MAX_IMAGES: usize = 160;
 /// The closest a prefab is first shown.
 const PREFAB_ZOOM: f32 = 8.0;
+/// The most memory for a scene that stands still, drawn once and shown from there. Six thousand sprites take about 2 MB.
+const KEPT: usize = 32 << 20;
+/// How far the picture of particles and the mark of an entity without one go out from its middle.
+const SPREAD: f32 = 40.0;
+/// How far the sun of a scene goes out from its middle, in pixels.
+const SUN: f32 = 48.0;
 /// The height the tool and view buttons take at the top of the viewport.
 const CHIPS: f32 = 64.0;
 
@@ -96,9 +103,31 @@ struct ResolvedScene {
     order: Vec<usize>,
 }
 
+/// From where the scene is looked at.
+#[derive(Clone, Copy)]
+struct Sight {
+    area: Rect,
+    pan: Vec2,
+    zoom: f32,
+}
+
+/// The entities that are marked as chosen.
+struct Chosen<'a> {
+    first: Option<usize>,
+    also: &'a [usize],
+}
+
+/// The bounds of a rectangle after a matrix turned it.
+fn bounds_after(matrix: Affine2, rect: Rect) -> Rect {
+    let corners = [rect.min(), Vec2::new(rect.right(), rect.y), rect.max(), Vec2::new(rect.x, rect.bottom())];
+    let corners = corners.map(|corner| matrix.transform_point2(corner));
+    let (low, high) = corners.into_iter().fold((corners[0], corners[0]), |(low, high), at| (low.min(at), high.max(at)));
+    Rect::from_corners(low, high)
+}
+
 /// Repeats a picture at its own size over `area` from the top left, as the engine draws a tiled
 /// sprite. One with too many repeats is stretched, there as here.
-fn tile(canvas: &mut Canvas, image: &Image, area: Rect, tint: Color) {
+fn tile(canvas: &mut impl Draw2D, image: &Image, area: Rect, tint: Color) {
     let size = image.size();
     let count = (area.size() / size - 1e-3).ceil();
     if !(count.x >= 1.0 && count.y >= 1.0 && count.x * count.y <= 16384.0) {
@@ -148,6 +177,12 @@ pub(super) struct Viewport {
     pending_frame: RefCell<Option<(Vec2, f32)>>,
     /// The world transforms of the entities as last posed, kept to not allocate for them.
     worlds: RefCell<Vec<Affine2>>,
+    /// The entities as they were drawn last, for as long as nothing about them changes.
+    kept: RefCell<RetainedPaint>,
+    /// What they were drawn from, to see whether they stand still.
+    drawn_from: Cell<u64>,
+    /// Another number whenever a file of the scene became another one.
+    files: Cell<u64>,
 }
 
 impl Default for Viewport {
@@ -179,6 +214,9 @@ impl Default for Viewport {
             framed_doc: RefCell::new(None),
             pending_frame: RefCell::new(None),
             worlds: RefCell::new(Vec::new()),
+            kept: RefCell::new(RetainedPaint::with_limit(KEPT)),
+            drawn_from: Cell::new(0),
+            files: Cell::new(0),
         }
     }
 }
@@ -195,6 +233,7 @@ fn file_mtime(path: &Path) -> Option<SystemTime> {
 
 impl Viewport {
     pub fn reset_assets(&mut self) {
+        self.files.set(self.files.get() + 1);
         self.images.get_mut().clear();
         self.image_paths.get_mut().clear();
         self.prefabs.get_mut().clear();
@@ -274,7 +313,7 @@ impl Viewport {
             ScrollUnit::Lines => self.zoom_by(point, scroll.delta.y),
             // The fingers are up, and the zoom is where they left it.
             _ if zooms && scroll.glides() => {}
-            _ if zooms => self.zoom_by(point, pixels.y / (super::scene_tree::ROW * 3.0)),
+            _ if zooms => self.zoom_by(point, pixels.y / (super::ROW * 3.0)),
             _ => {
                 // A zoom that still glides would pull the scene back to where it began.
                 self.zoom_goal = self.zoom;
@@ -298,6 +337,7 @@ impl Viewport {
             *self.scene.borrow_mut() = None;
             self.checked.set(Some(Instant::now()));
             self.unchecked.set(false);
+            self.files.set(self.files.get() + 1);
         } else if self
             .checked
             .get()
@@ -344,6 +384,9 @@ impl Viewport {
         if stale || is_changed {
             *self.scene.borrow_mut() = None;
             changed = true;
+        }
+        if changed {
+            self.files.set(self.files.get() + 1);
         }
         changed
     }
@@ -803,22 +846,237 @@ impl Viewport {
         image
     }
 
-    /// Draws a child sprite of a prefab inside its instance's space, which has Y down.
-    fn paint_child(&self, canvas: &mut Canvas, child: &prefabs::Child) {
-        let Some(image) = self.image(&child.asset) else {
-            return;
-        };
+    /// The picture of a child sprite, its matrix in its instance's space, and its rectangle in that.
+    fn child_place(&self, child: &prefabs::Child) -> Option<(Image, Affine2, Rect)> {
+        let image = self.image(&child.asset)?;
         let size = prefabs::sprite_size(child.size, Some(image.size()), child.plain_size);
         let rect = y_up_to_screen_rect(Rect::from_min_size(-size * child.pivot, size));
         // The child's place is Y up; mirroring both sides of it gives the Y down one.
         let mirror = Affine2::from_scale(Vec2::new(1.0, -1.0));
-        canvas.transformed(mirror * child.world * mirror, |canvas| {
+        Some((image, mirror * child.world * mirror, rect))
+    }
+
+    /// All that an entity shows, in its own space with Y down. `own` is the rectangle of its picture.
+    fn reach(&self, look: &Look, own: Rect) -> Rect {
+        let mut all = own;
+        for child in &look.children {
+            if let Some((_, place, rect)) = self.child_place(child) {
+                all = all.union(bounds_after(place, rect));
+            }
+        }
+        if self.cameras && look.has_camera {
+            all = all.union(Rect::from_min_size(-look.camera_size * 0.5, look.camera_size));
+        }
+        for collider in look.colliders.iter().filter(|_| self.colliders || self.hitboxes) {
+            all = all.union(collider_place(collider, own));
+        }
+        // The mark of one that shows nothing stands at its place, which may be beside what was said of its size.
+        all.union(Rect::from_center_size(Vec2::ZERO, Vec2::splat(SPREAD * 2.0)))
+    }
+
+    /// Draws a child sprite of a prefab inside its instance's space, which has Y down.
+    fn paint_child(&self, canvas: &mut impl Draw2D, child: &prefabs::Child) {
+        let Some((image, place, rect)) = self.child_place(child) else {
+            return;
+        };
+        canvas.transformed(place, |canvas| {
             if child.tiled {
                 tile(canvas, &image, rect, child.tint);
             } else {
                 canvas.image(&image, rect, child.tint);
             }
         });
+    }
+
+    /// The entities from the back to the front. While nothing about them changes they are drawn once and shown from there, so
+    /// that the pointer can go over a large scene without all of it being drawn anew.
+    fn paint_scene(
+        &self,
+        ctx: &mut Paint<'_>,
+        doc: &Document,
+        scene: &ResolvedScene,
+        sight: Sight,
+        chosen: &Chosen<'_>,
+        live: Option<&HashMap<usize, Affine2>>,
+    ) {
+        let Sight { area, pan, zoom } = sight;
+        let (font, theme) = (ctx.font, ctx.theme);
+        let shown = [self.gizmos, self.cameras, self.colliders, self.hitboxes];
+        let from = [pan.x, pan.y, zoom].map(f32::to_bits);
+        let revision = Revision::new().with(&(scene.revision, self.files.get(), from, shown, chosen.first, chosen.also));
+        let context = PaintContext::new(area, ctx.scale).font(font).theme(theme).pinned();
+        // What moves is another scene in each frame, and keeping it would only cost more.
+        if live.is_some() || self.drawn_from.replace(revision) != revision {
+            ctx.canvas.clipped(area, |canvas| self.paint_entities(canvas, (font, theme), doc, scene, sight, chosen, live));
+            return;
+        }
+        self.kept.borrow_mut().paint_root(ctx.canvas, revision, &context, |list| {
+            list.clipped(area, |list| self.paint_entities(list, (font, theme), doc, scene, sight, chosen, None));
+        });
+    }
+
+    /// Every visible entity (with `.prefab.hor` inheritance & dotted overrides) in the order
+    /// of `(layer_rank, z_order, doc_index)`, so backgrounds draw behind
+    /// road strips, props, enemies, and the player. What nobody can see is left out.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_entities<D: Draw2D>(
+        &self,
+        canvas: &mut D,
+        (font, t): (&Font, &Theme),
+        doc: &Document,
+        scene: &ResolvedScene,
+        Sight { area, pan, zoom }: Sight,
+        chosen: &Chosen<'_>,
+        live: Option<&HashMap<usize, Affine2>>,
+    ) {
+        let worlds = self.worlds.borrow();
+        let mut is_chosen = vec![false; scene.entities.len()];
+        for &id in chosen.first.iter().chain(chosen.also) {
+            if let Some(is_chosen) = is_chosen.get_mut(id) {
+                *is_chosen = true;
+            }
+        }
+        for &id in &scene.order {
+            let entity = &scene.entities[id];
+            let resolved = &entity.look;
+            let node = &doc.entities[id];
+            let is_selected = is_chosen[id];
+            let rect = self.local_rect(entity);
+            let srect = y_up_to_screen_rect(rect);
+            let world = worlds[id];
+            let (wscale, wrot, wtrans) = world.to_scale_angle_translation();
+            let ent_screen = Self::to_screen_with(area, wtrans, pan, zoom);
+            let flip_scale = Vec2::new(
+                if resolved.flip_x { -1.0 } else { 1.0 },
+                if resolved.flip_y { -1.0 } else { 1.0 },
+            );
+            // Keep texture Y upright in screen space while honoring Y-up world translation and CCW rotation.
+            let affine = Affine2::from_scale_angle_translation(
+                wscale * flip_scale * zoom,
+                -wrot,
+                ent_screen,
+            );
+            let image = resolved
+                .asset_path
+                .as_deref()
+                .and_then(|path| self.image(path));
+            let screen_rect = Self::screen_bounds(area, rect, world, pan, zoom);
+            let ink = if is_selected {
+                t.accent
+            } else {
+                t.quiet()
+            };
+
+            // Thousands of others are somewhere else in a large scene.
+            if is_selected || bounds_after(affine, self.reach(resolved, srect)).intersects(area) {
+                canvas.transformed(affine, |canvas| {
+                    // Child sprites of the prefab, those behind the root first.
+                    let (behind, front) = resolved.children.split_at(entity.behind);
+                    for child in behind {
+                        self.paint_child(canvas, child);
+                    }
+                    if let Some(image) = &image {
+                        if resolved.tiled {
+                            tile(canvas, image, srect, resolved.tint);
+                        } else {
+                            canvas.image(image, srect, resolved.tint);
+                        }
+                    } else if is_selected && screen_rect.intersects(area) {
+                        canvas.fill_rect(srect, ink.with_alpha(0.10));
+                        canvas.stroke_rect(srect, 0.0, 1.5 / zoom, t.accent);
+                    } else if self.gizmos
+                        && !resolved.has_camera
+                        && resolved.lights.is_empty()
+                        && !resolved.has_particle
+                        && resolved.children.is_empty()
+                    {
+                        // Discrete origin diamond for invisible director/HUD/anchor nodes.
+                        let r = (4.0 / zoom).max(2.0);
+                        canvas.circle(Vec2::ZERO, r, t.muted.with_alpha(0.45));
+                    }
+                    for child in front {
+                        self.paint_child(canvas, child);
+                    }
+
+                    if resolved.has_tilemap {
+                        let cell = Vec2::splat(16.0);
+                        for i in 1..((srect.width / cell.x) as usize).min(128) {
+                            let x = srect.x + i as f32 * cell.x;
+                            canvas.line(
+                                Vec2::new(x, srect.y),
+                                Vec2::new(x, srect.bottom()),
+                                1.0 / zoom,
+                                t.line(),
+                            );
+                        }
+                        for i in 1..((srect.height / cell.y) as usize).min(128) {
+                            let y = srect.y + i as f32 * cell.y;
+                            canvas.line(
+                                Vec2::new(srect.x, y),
+                                Vec2::new(srect.right(), y),
+                                1.0 / zoom,
+                                t.line(),
+                            );
+                        }
+                    }
+                    if self.cameras && resolved.has_camera {
+                        let size = resolved.camera_size;
+                        canvas.stroke_rect(
+                            Rect::from_min_size(-size * 0.5, size),
+                            0.0,
+                            1.5 / zoom,
+                            t.accent,
+                        );
+                    }
+                    if resolved.has_particle {
+                        for i in 0..12 {
+                            let angle = i as f32 * 2.399;
+                            let distance = 3.0 + i as f32 * 2.0;
+                            canvas.circle(
+                                Vec2::new(angle.cos(), -angle.sin()) * distance,
+                                1.5,
+                                t.warning().with_alpha(0.7),
+                            );
+                        }
+                    }
+                    for collider in &resolved.colliders {
+                        let (shown, color) = match collider.kind.as_str() {
+                            "Collider" => (self.colliders, t.info()),
+                            "Hitbox" => (self.hitboxes, t.danger),
+                            "Hurtbox" => (self.hitboxes, t.success),
+                            _ => (false, t.info()),
+                        };
+                        if shown {
+                            canvas.stroke_rect(collider_place(collider, srect), 0.0, 2.0 / zoom, color);
+                        }
+                    }
+                });
+            }
+
+            for (_, light) in &resolved.lights {
+                let at = Self::to_screen_with(area, world.transform_point2(light.offset), pan, zoom);
+                let far = if light.kind == "directional" { SUN } else { light.range * zoom + 1.0 };
+                if Rect::from_center_size(at, Vec2::splat(far * 2.0)).intersects(area) {
+                    paint_light(canvas, light, at, turn_of(doc, id, live), zoom, t.warning());
+                }
+            }
+
+            // Only draw selection outline and name badge for the selected entity so sprites
+            // stay crisp and free of overlapping wireframe boxes / label spam.
+            if is_selected && screen_rect.intersects(area) {
+                if image.is_some() {
+                    canvas.stroke_rect(screen_rect, 0.0, 1.5, t.accent);
+                }
+                label(
+                    canvas,
+                    font,
+                    &node.name,
+                    screen_rect.x + 2.0,
+                    screen_rect.y - 17.0,
+                    t.accent,
+                );
+            }
+        }
     }
 
     fn field<'a>(entity: &'a Entity, doc: &'a Document, keys: &[&str]) -> Option<&'a str> {
@@ -916,161 +1174,20 @@ impl Viewport {
                     t.success.with_alpha(0.32),
                 );
             }
-            let Some(doc) = doc else {
+        });
+        let Some(doc) = doc else {
+            ctx.canvas.clipped(area, |canvas| {
                 Nothing::new(root, unread, first).paint(canvas, (ctx.font, t), area, pointer, hits);
-                return;
-            };
-
-            // Every visible entity (with `.prefab.hor` inheritance & dotted overrides) in the order
-            // of `(layer_rank, z_order, doc_index)`, so backgrounds draw behind
-            // road strips, props, enemies, and the player.
-            let scene = self.scene(doc, root);
-            self.pose(&scene, doc, overlay.live);
-            let worlds = self.worlds.borrow();
-            for &id in &scene.order {
-                let entity = &scene.entities[id];
-                let resolved = &entity.look;
-                let node = &doc.entities[id];
-                let is_selected = selected == Some(id) || also.contains(&id);
-                let rect = self.local_rect(entity);
-                let srect = y_up_to_screen_rect(rect);
-                let world = worlds[id];
-                let (wscale, wrot, wtrans) = world.to_scale_angle_translation();
-                let ent_screen = Self::to_screen_with(area, wtrans, view_pan, view_zoom);
-                let flip_scale = Vec2::new(
-                    if resolved.flip_x { -1.0 } else { 1.0 },
-                    if resolved.flip_y { -1.0 } else { 1.0 },
-                );
-                // Keep texture Y upright in screen space while honoring Y-up world translation and CCW rotation.
-                let affine = Affine2::from_scale_angle_translation(
-                    wscale * flip_scale * view_zoom,
-                    -wrot,
-                    ent_screen,
-                );
-                let image = resolved
-                    .asset_path
-                    .as_deref()
-                    .and_then(|path| self.image(path));
-                let screen_rect = Self::screen_bounds(area, rect, world, view_pan, view_zoom);
-                let ink = if is_selected {
-                    t.accent
-                } else {
-                    t.quiet()
-                };
-
-                canvas.transformed(affine, |canvas| {
-                    // Child sprites of the prefab, those behind the root first.
-                    let (behind, front) = resolved.children.split_at(entity.behind);
-                    for child in behind {
-                        self.paint_child(canvas, child);
-                    }
-                    if let Some(image) = &image {
-                        if resolved.tiled {
-                            tile(canvas, image, srect, resolved.tint);
-                        } else {
-                            canvas.image(image, srect, resolved.tint);
-                        }
-                    } else if is_selected && screen_rect.intersects(area) {
-                        canvas.fill_rect(srect, ink.with_alpha(0.10));
-                        canvas.stroke_rect(srect, 0.0, 1.5 / view_zoom, t.accent);
-                    } else if self.gizmos
-                        && !resolved.has_camera
-                        && resolved.lights.is_empty()
-                        && !resolved.has_particle
-                        && resolved.children.is_empty()
-                    {
-                        // Discrete origin diamond for invisible director/HUD/anchor nodes.
-                        let r = (4.0 / view_zoom).max(2.0);
-                        canvas.circle(Vec2::ZERO, r, t.muted.with_alpha(0.45));
-                    }
-                    for child in front {
-                        self.paint_child(canvas, child);
-                    }
-
-                    if resolved.has_tilemap {
-                        let cell = Vec2::splat(16.0);
-                        for i in 1..((srect.width / cell.x) as usize).min(128) {
-                            let x = srect.x + i as f32 * cell.x;
-                            canvas.line(
-                                Vec2::new(x, srect.y),
-                                Vec2::new(x, srect.bottom()),
-                                1.0 / view_zoom,
-                                t.line(),
-                            );
-                        }
-                        for i in 1..((srect.height / cell.y) as usize).min(128) {
-                            let y = srect.y + i as f32 * cell.y;
-                            canvas.line(
-                                Vec2::new(srect.x, y),
-                                Vec2::new(srect.right(), y),
-                                1.0 / view_zoom,
-                                t.line(),
-                            );
-                        }
-                    }
-                    if self.cameras && resolved.has_camera {
-                        let size = resolved.camera_size;
-                        canvas.stroke_rect(
-                            Rect::from_min_size(-size * 0.5, size),
-                            0.0,
-                            1.5 / view_zoom,
-                            t.accent,
-                        );
-                    }
-                    if resolved.has_particle {
-                        for i in 0..12 {
-                            let angle = i as f32 * 2.399;
-                            let distance = 3.0 + i as f32 * 2.0;
-                            canvas.circle(
-                                Vec2::new(angle.cos(), -angle.sin()) * distance,
-                                1.5,
-                                t.warning().with_alpha(0.7),
-                            );
-                        }
-                    }
-                    for Collider { kind, size, offset, .. } in &resolved.colliders {
-                        let (shown, color) = match kind.as_str() {
-                            "Collider" => (self.colliders, t.info()),
-                            "Hitbox" => (self.hitboxes, t.danger),
-                            "Hurtbox" => (self.hitboxes, t.success),
-                            _ => (false, t.info()),
-                        };
-                        if !shown {
-                            continue;
-                        }
-                        let sz = if *size == Vec2::ZERO {
-                            rect.size()
-                        } else {
-                            size.abs()
-                        };
-                        let screen_offset = Vec2::new(offset.x, -offset.y);
-                        let bounds = Rect::from_min_size(screen_offset - sz * 0.5, sz);
-                        canvas.stroke_rect(bounds, 0.0, 2.0 / view_zoom, color);
-                    }
-                });
-
-                for (_, light) in &resolved.lights {
-                    let at = Self::to_screen_with(area, world.transform_point2(light.offset), view_pan, view_zoom);
-                    paint_light(canvas, light, at, turn_of(doc, id, overlay.live), view_zoom, t.warning());
-                }
-
-                // Only draw selection outline and name badge for the selected entity so sprites
-                // stay crisp and free of overlapping wireframe boxes / label spam.
-                if is_selected && screen_rect.intersects(area) {
-                    if image.is_some() {
-                        canvas.stroke_rect(screen_rect, 0.0, 1.5, t.accent);
-                    }
-                    label(
-                        canvas,
-                        ctx.font,
-                        &node.name,
-                        screen_rect.x + 2.0,
-                        screen_rect.y - 17.0,
-                        t.accent,
-                    );
-                }
-            }
-
+            });
+            return;
+        };
+        let scene = self.scene(doc, root);
+        self.pose(&scene, doc, overlay.live);
+        let sight = Sight { area, pan: view_pan, zoom: view_zoom };
+        let chosen = Chosen { first: selected, also };
+        self.paint_scene(ctx, doc, &scene, sight, &chosen, overlay.live);
+        let worlds = self.worlds.borrow();
+        ctx.canvas.clipped(area, |canvas| {
             if self.gizmos
                 && !eject
                 && let Some(id) = selected.filter(|id| *id < doc.entities.len())
@@ -1169,6 +1286,12 @@ impl Viewport {
     }
 }
 
+/// Where the shape of a collider is in the space of its entity, with Y down. One without a size is as large as its picture.
+fn collider_place(collider: &Collider, own: Rect) -> Rect {
+    let size = if collider.size == Vec2::ZERO { own.size() } else { collider.size.abs() };
+    Rect::from_min_size(Vec2::new(collider.offset.x, -collider.offset.y) - size * 0.5, size)
+}
+
 /// How far an entity is turned for its light, in radians. The game adds up the turns of it and its parents, and takes no
 /// scale into it, not even one that mirrors.
 fn turn_of(doc: &Document, id: usize, live: Option<&HashMap<usize, Affine2>>) -> f32 {
@@ -1183,7 +1306,7 @@ fn turn_of(doc: &Document, id: usize, live: Option<&HashMap<usize, Affine2>>) ->
 }
 
 /// How far a light shines. A spot light shows where it points, the sun has no place and only shows its direction.
-fn paint_light(canvas: &mut Canvas, light: &Light, at: Vec2, turn: f32, zoom: f32, color: Color) {
+fn paint_light(canvas: &mut impl Draw2D, light: &Light, at: Vec2, turn: f32, zoom: f32, color: Color) {
     let (fill, line) = (color.with_alpha(0.05), color.with_alpha(0.55));
     let radius = light.range * zoom;
     // Angles go against the clock in the scene, and with it on the screen.
@@ -1218,6 +1341,7 @@ fn paint_light(canvas: &mut Canvas, light: &Light, at: Vec2, turn: f32, zoom: f3
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_ui::draw_list::Reuse;
 
     #[test]
     fn a_copy_shows_its_own_values_of_lights_and_shapes() {
@@ -1325,6 +1449,94 @@ mod tests {
         let other = look.children.iter().find(|child| child.asset == "d.png").unwrap().world;
         assert!(other.translation.distance(Vec2::new(0.0, 10.0)) < 1e-3, "{other:?}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Calls that draw something of a scene, seen from its middle in a viewport of 400 x 300.
+    fn calls(view: &Viewport, document: &Document, chosen: Option<usize>) -> usize {
+        let (font, theme) = (Font::default(), Theme::default());
+        let scene = view.scene(document, None);
+        view.pose(&scene, document, None);
+        let sight = Sight { area: Rect::new(100.0, 50.0, 400.0, 300.0), pan: view.pan, zoom: view.zoom };
+        let mut list = horizon_graphics::DrawList::new();
+        view.paint_entities(&mut list, (&font, &theme), document, &scene, sight, &Chosen { first: chosen, also: &[] }, None);
+        list.len()
+    }
+
+    #[test]
+    fn what_is_out_of_sight_is_not_drawn_and_what_reaches_into_it_is() {
+        let scene = |inside: &str| {
+            let source = format!("scene 2d\n\nentity Near {{}}\nentity Far {{\n    position: (260, 0),\n{inside}}}\n");
+            Document::parse("Main.scene.hor".into(), source).unwrap()
+        };
+        let mut view = Viewport::default();
+        let one = calls(&view, &scene(""), None);
+        assert!(one > 0, "the one in the middle is drawn");
+        // The viewport ends 200 from the middle.
+        assert_eq!(calls(&view, &scene("    Collider2D body {\n        size: (10, 10),\n    },\n"), None), one);
+        let wide = scene("    Collider2D body {\n        size: (200, 10),\n    },\n");
+        assert_eq!(calls(&view, &wide, None), one, "colliders are hidden");
+        view.colliders = true;
+        assert!(calls(&view, &wide, None) > one);
+        let lamp = |range: u32| scene(&format!("    Light2D glow {{\n        type: point,\n        range: {range},\n    }},\n"));
+        assert_eq!(calls(&view, &lamp(50), None), one);
+        assert!(calls(&view, &lamp(80), None) > one);
+        // Its handles and its name are looked for elsewhere.
+        assert!(calls(&view, &scene(""), Some(1)) >= one);
+        view.pan.x = -100.0;
+        assert_eq!(calls(&view, &scene(""), None), one * 2, "it is in sight now");
+    }
+
+    #[test]
+    fn a_scene_that_stands_still_is_drawn_once() {
+        let entities: String = (0..200).map(|i| format!("entity E{i} {{\n    position: ({}, 0),\n}}\n", i % 40)).collect();
+        let read = |text: String| Document::parse("Main.scene.hor".into(), text).unwrap();
+        let document = read(format!("scene 2d\n\n{entities}"));
+        let mut view = Viewport::default();
+        let (font, theme) = (Font::default(), Theme::default());
+        let area = Rect::new(0.0, 0.0, 400.0, 300.0);
+        let paint = |view: &Viewport, document: &Document, chosen: Option<usize>| {
+            let mut canvas = Canvas::new();
+            let mut ctx = Paint {
+                canvas: &mut canvas,
+                font: &font,
+                theme: &theme,
+                bounds: area,
+                viewport: area,
+                scale: 1.0,
+                focused: false,
+                hovered: false,
+                pressed: false,
+                enabled: true,
+            };
+            let overlay = Overlay::default();
+            view.paint(&mut ctx, area, Some(document), None, (None, None), None, chosen, &[], true, &overlay, &mut vec![]);
+            (canvas.len(), view.kept.borrow().last())
+        };
+        // The first look at a scene shows it in the middle already, and it is kept once it is drawn the same way again.
+        let (first, how) = paint(&view, &document, None);
+        assert_eq!(how, None);
+        view.tick(area, 0.1);
+        assert_eq!(paint(&view, &document, None), (first, Some(Reuse::Painted)));
+        for _ in 0..3 {
+            assert_eq!(paint(&view, &document, None), (first, Some(Reuse::Reused)), "it looks the same and isn't drawn again");
+        }
+
+        let kept = |view: &Viewport| (view.kept.borrow().is_recorded(), view.drawn_from.get());
+        let before = kept(&view);
+        paint(&view, &document, Some(3));
+        assert_ne!(kept(&view), before, "another one is chosen");
+        let before = kept(&view);
+        view.pan.x += 3.0;
+        paint(&view, &document, Some(3));
+        assert_ne!(kept(&view), before, "it is looked at from elsewhere");
+        let before = kept(&view);
+        view.files.set(view.files.get() + 1);
+        paint(&view, &document, Some(3));
+        assert_ne!(kept(&view), before, "a file of it is another one");
+        let before = kept(&view);
+        let other = read(format!("scene 2d\n\n{entities}entity More {{}}\n"));
+        let (more, _) = paint(&view, &other, Some(3));
+        assert!(more > 0 && kept(&view) != before, "it says something else");
     }
 
     #[test]

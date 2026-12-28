@@ -1,4 +1,5 @@
-//! `Publish Game...`: cooks a project into a `.hpak` and packages it with the lean player.
+//! `Publish...`: cooks a game into a `.hpak` and packages it with the lean player. [`program`] makes one file of a HIDL program that
+//! isn't a game.
 //!
 //! Six stages run on a worker thread: strict check, bake, reachability strip (D16), cook, bundle
 //! player, platform package. The IDE binary is never part of a package: the player is the
@@ -11,6 +12,7 @@
 
 mod cook3d;
 mod package;
+pub(crate) mod program;
 mod reach;
 mod readiness;
 pub(crate) mod run;
@@ -29,9 +31,10 @@ use std::time::Instant;
 
 use horizon::assets3d::CACHE_DIRECTORY;
 use package::{Entries, Files, META};
+use program::Program;
 use reach::{Inventory, Kind};
 
-use crate::script_runs::file::nameless;
+use crate::hidl_project::values::file::nameless;
 
 /// A game for a browser with a pack this large is refused, because the page holds all of it in memory.
 const MOST_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -222,6 +225,8 @@ pub(crate) struct Options {
     pub output: PathBuf,
     /// The entry scene when `project.hor` names none.
     pub scene: Option<String>,
+    /// What is published if it isn't a game.
+    pub program: Option<Program>,
     /// The player to ship; found beside the IDE when not given.
     pub player: Option<PathBuf>,
     /// An executable that answers `hidl check` and `hidl build` (the IDE itself).
@@ -248,12 +253,27 @@ impl Options {
             tier: Tier::Bytecode,
             output: root.join("dist"),
             scene: None,
+            program: None,
             player: None,
             hidl: crate::modules::resolve_module_binary(crate::modules::ModuleId::Hidl, "hidl"),
             light: true,
             squeezed: true,
             cancel: None,
         }
+    }
+
+    /// What to publish if it isn't a game. A script without a project is called as its file is.
+    pub fn for_program(program: Program) -> Self {
+        let mut options = Self::for_project(program.folder());
+        if program.folder() != program.source {
+            options.name = program.source.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        }
+        Self { program: Some(program), ..options }
+    }
+
+    /// What is done one after the other.
+    pub const fn steps(&self) -> &'static [&'static str] {
+        if self.program.is_some() { &program::STEPS } else { &STAGES }
     }
 
     /// The name used for files: no separators or anything a shell would read.
@@ -273,16 +293,16 @@ impl Options {
             .collect();
         let clean = clean.trim_matches(['-', '_']);
         if clean.is_empty() {
-            "Game".into()
+            if self.program.is_some() { "Program" } else { "Game" }.into()
         } else {
             clean.to_owned()
         }
     }
 
-    /// Where the game ends up.
+    /// Where the game or the program ends up.
     pub fn product(&self) -> PathBuf {
-        self.output
-            .join(format!("{}{}", self.file_name(), self.target.suffix()))
+        let end = if self.program.is_some() { std::env::consts::EXE_SUFFIX } else { self.target.suffix() };
+        self.output.join(format!("{}{end}", self.file_name()))
     }
 }
 
@@ -309,10 +329,14 @@ pub(crate) enum Event {
     Done(Result<Report, String>),
 }
 
-/// What publishing `root` would ship, without writing anything.
-pub(crate) fn preview(root: &Path, scene: Option<&str>) -> Result<Manifest, String> {
+/// What `options` would ship, without writing anything.
+pub(crate) fn preview(options: &Options) -> Result<Manifest, String> {
+    if let Some(program) = &options.program {
+        return program::preview(program, &options.output);
+    }
+    let root = &options.root;
     let inventory = Inventory::scan(root, &[root.join("dist")]).map_err(|e| e.to_string())?;
-    reach::plan(root, &inventory, scene).map(|plan| plan.manifest)
+    reach::plan(root, &inventory, options.scene.as_deref()).map(|plan| plan.manifest)
 }
 
 /// Has the window draw a frame, since nothing else does while a thread works.
@@ -378,7 +402,7 @@ fn step<T>(
         }
         Err(error) => {
             emit(Event::Stage(index, Stage::Failed));
-            Err(format!("{}: {error}", STAGES[index]))
+            Err(format!("{}: {error}", options.steps()[index]))
         }
     }
 }
@@ -414,7 +438,16 @@ struct Run {
 /// Runs `<exe> <args>` (standalone `hidl.exe`) or `<exe> hidl <args>` (IDE self-reexec), reading
 /// both streams to the end.
 fn run_hidl(exe: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<Run, String> {
-    let mut command = Command::new(exe);
+    let mut command = hidl_command(exe, args);
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    run(command)
+}
+
+/// `exe` is HIDL itself or this program, which has it built in.
+fn hidl_command(exe: &Path, args: &[&str]) -> Command {
+    let mut command = horizon_tooling::process::hidden(exe);
     let is_standalone_hidl = exe
         .file_stem()
         .is_some_and(|s| s.eq_ignore_ascii_case("hidl"));
@@ -422,10 +455,7 @@ fn run_hidl(exe: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<Run, Str
         command.arg("hidl");
     }
     command.args(args);
-    for (key, value) in env {
-        command.env(key, value);
-    }
-    run(command)
+    command
 }
 
 /// Runs `command` without a window or input, reading both streams to the end.
@@ -505,10 +535,14 @@ struct Checked {
     other: Vec<String>,
 }
 
-fn check_modules(exe: &Path, stage: &Path) -> Result<Checked, String> {
-    let folder = stage.to_string_lossy();
-    // The copy has none of the images, sounds and models, which are looked for when the pack is made.
-    let run = run_hidl(exe, &["check", "--message-format=json", "--perf-report", "--sources-only", &folder], &[])?;
+/// A copy for [`check_modules`] has none of the images, sounds and models, which are looked for when the pack is made.
+const OF_A_COPY: &[&str] = &["--sources-only"];
+
+/// Checks `source`, a folder or a script. The places in what it says are written from the folder `stage`.
+fn check_modules(exe: &Path, stage: &Path, source: &Path, options: &[&str]) -> Result<Checked, String> {
+    let source = source.to_string_lossy();
+    let args: Vec<_> = ["check", "--message-format=json", "--perf-report"].iter().chain(options).copied().chain([&*source]).collect();
+    let run = run_hidl(exe, &args, &[])?;
     let output = format!("{}\n{}", run.out, run.err);
     let diagnostics = readiness::diagnostics(&output, stage);
     let mut readiness = Readiness::of(&diagnostics, &run.out, stage);
@@ -537,13 +571,42 @@ fn check_modules(exe: &Path, stage: &Path) -> Result<Checked, String> {
     })
 }
 
-/// The readiness of `root` before anything is published; `None` when it has no modules or they
-/// cannot be checked.
-pub(crate) fn analyse(root: &Path, hidl: &Path) -> Option<Readiness> {
+/// Writes what a check found. The scripts can go along if there is no error.
+fn tell_checked(checked: Checked, emit: &mut dyn FnMut(Event)) -> Result<(), String> {
+    for diagnostic in checked.diagnostics.iter().take(MOST_DIAGNOSTICS) {
+        emit(Event::Log(readiness::describe(diagnostic)));
+        if let Some(help) = &diagnostic.help {
+            emit(Event::Log(format!("  help: {help}")));
+        }
+    }
+    let unshown = checked.diagnostics.len().saturating_sub(MOST_DIAGNOSTICS);
+    if unshown > 0 {
+        emit(Event::Log(format!("... and {unshown} more diagnostic(s)")));
+    }
+    for line in checked.other.iter().take(MOST_DIAGNOSTICS) {
+        emit(Event::Log(line.clone()));
+    }
+    let readiness = checked.readiness;
+    emit(Event::Readiness(Box::new(readiness.clone())));
+    if let Some(failure) = &readiness.failure {
+        return Err(failure.clone());
+    }
+    emit(Event::Log(format!("hidl check passed: {}", readiness.coverage())));
+    emit(Event::Log(readiness.summary()));
+    Ok(())
+}
+
+/// The readiness of what `options` name before anything is published; `None` when there are no
+/// modules or they cannot be checked.
+pub(crate) fn analyse(options: &Options) -> Option<Readiness> {
+    let (root, hidl) = (options.root.as_path(), options.hidl.as_deref()?);
+    if let Some(program) = &options.program {
+        return program::analyse(program, hidl);
+    }
     let work = Work::new().ok()?;
     let inventory = Inventory::scan(root, &[root.join("dist")]).ok()?;
     let stage = stage_modules(&work, root, &inventory).ok()??;
-    check_modules(hidl, &stage).ok().map(|c| c.readiness)
+    check_modules(hidl, &stage, &stage, OF_A_COPY).ok().map(|c| c.readiness)
 }
 
 /// Has the player compile the scripts of the `baked` documents to a NativeAOT image for this
@@ -731,8 +794,11 @@ fn dir_size(path: &Path) -> u64 {
     }
 }
 
-/// Cooks and packages `options.root`.
+/// Cooks and packages the game in `options.root`, or builds its program.
 pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<Report, String> {
+    if let Some(program) = &options.program {
+        return program::publish(options, program, emit);
+    }
     let started = Instant::now();
     let root = options.root.as_path();
     if let Some(why) = fs::read_to_string(root.join("project.hor")).ok().as_deref().and_then(nameless) {
@@ -773,30 +839,7 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
         }
         let staged = stage_modules(&work, root, &inventory)?;
         if let (Some(exe), Some(stage)) = (&options.hidl, &staged) {
-            let checked = check_modules(exe, stage)?;
-            for diagnostic in checked.diagnostics.iter().take(MOST_DIAGNOSTICS) {
-                emit(Event::Log(readiness::describe(diagnostic)));
-                if let Some(help) = &diagnostic.help {
-                    emit(Event::Log(format!("  help: {help}")));
-                }
-            }
-            let unshown = checked.diagnostics.len().saturating_sub(MOST_DIAGNOSTICS);
-            if unshown > 0 {
-                emit(Event::Log(format!("... and {unshown} more diagnostic(s)")));
-            }
-            for line in checked.other.iter().take(MOST_DIAGNOSTICS) {
-                emit(Event::Log(line.clone()));
-            }
-            let readiness = checked.readiness;
-            emit(Event::Readiness(Box::new(readiness.clone())));
-            if let Some(failure) = &readiness.failure {
-                return Err(failure.clone());
-            }
-            emit(Event::Log(format!(
-                "hidl check passed: {}",
-                readiness.coverage()
-            )));
-            emit(Event::Log(readiness.summary()));
+            tell_checked(check_modules(exe, stage, stage, OF_A_COPY)?, emit)?;
         } else if staged.is_none() {
             emit(Event::Log("hidl check skipped (no project.hor)".into()));
         } else {
@@ -1126,7 +1169,7 @@ mod tests {
     #[test]
     fn reachability_keeps_referenced_and_transitive_assets_and_strips_the_rest() {
         let root = project();
-        let manifest = preview(&root, None).unwrap();
+        let manifest = preview(&options(&root, Target::host())).unwrap();
         assert_eq!(manifest.entry_scene, "scenes/Main.scene.hor");
         assert_eq!(
             (manifest.scenes, manifest.prefabs, manifest.assets),
@@ -1585,7 +1628,7 @@ mod tests {
     #[test]
     fn the_manifest_names_the_aot_image_or_the_bytecode() {
         let root = project();
-        let cooked = preview(&root, None).unwrap();
+        let cooked = preview(&options(&root, Target::host())).unwrap();
         let options = options(&root, Target::PackOnly);
         let cooked = Manifest {
             scripts: 1,

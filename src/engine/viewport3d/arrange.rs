@@ -6,7 +6,7 @@ use glam::{Affine3A, Vec3};
 use super::super::document::{Document, Place3};
 use super::super::{EngineWorkspaceView, Hit, Popup};
 use super::selection;
-use super::super::camera3d::Eye;
+use horizon::scene_view::ViewCamera;
 use super::{Span, Viewport3D, join};
 
 /// One entry of the menu "Arrange". The numbers are axes of the world.
@@ -229,7 +229,7 @@ impl EngineWorkspaceView {
             return;
         }
         let was = node.place(&document.source);
-        let seen = Affine3A::from_rotation_translation(view.stage.eye.rotation(), view.stage.eye.at);
+        let seen = Affine3A::from_rotation_translation(view.stage.camera.rotation(), view.stage.camera.position);
         let place = Place3 { scale: was.scale, ..Place3::of(parent.inverse() * seen) };
         let result = document.set_place(index, place, true);
         self.result(result);
@@ -241,9 +241,9 @@ impl EngineWorkspaceView {
         let world = document.world3(index);
         let ahead = world.transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Z);
         let at = Vec3::from(world.translation);
-        let (speed, reach) = (view.stage.eye.speed, view.stage.eye.reach);
-        view.stage.eye = Eye::towards(at, at + ahead);
-        (view.stage.eye.speed, view.stage.eye.reach) = (speed, reach);
+        let (speed, reach) = (view.stage.camera.speed, view.stage.camera.distance);
+        view.stage.camera = ViewCamera::towards(at, at + ahead);
+        (view.stage.camera.speed, view.stage.camera.distance) = (speed, reach);
         view.stage.extractor.cut();
     }
 }

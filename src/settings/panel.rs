@@ -7,6 +7,7 @@ mod links;
 mod looks;
 mod modules;
 mod profile;
+mod project;
 #[cfg(test)]
 mod tests;
 
@@ -21,6 +22,7 @@ use super::persistence::save_to_with_store;
 use super::terminal::TerminalSettingsSource;
 use super::ui::{BUILT_IN_PARTS, HexSettingsSource};
 use super::workspace::{ScopeNote, is_workspace_key};
+use crate::hidl_project::values::{Change, Help, Measured, Place};
 use crate::modules::ModuleRegistry;
 use glam::Vec2;
 use horizon_core::Rect;
@@ -40,6 +42,8 @@ const LOOKS_AGAIN: f32 = 0.25;
 /// The buttons at the foot of the settings.
 const AS_A_FILE: usize = 0;
 const SHORTCUTS: usize = 1;
+/// From here on are those that mend `project.hor`.
+const HELPS: usize = 2;
 
 /// Which page is there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -72,6 +76,10 @@ pub enum SettingsPanelEvent {
     CanTakeBack {
         message: String,
     },
+    /// What was changed of `project.hor`, which Hex writes.
+    Project(Vec<Change>),
+    /// What mends the mistake in `project.hor`, or leads to it.
+    MendProject(Help),
     /// A command of Hex by its id.
     Run(String),
     CloseRequested,
@@ -97,6 +105,12 @@ pub struct SettingsPanel {
     /// The shortcuts were opened from the settings, so closing them leads back there.
     is_over_settings: bool,
     scope: SettingsScope,
+    /// What `project.hor` of the open folder says.
+    project_file: Rc<RefCell<project::ProjectFile>>,
+    /// It may have other rows now, which the page gets as soon as nobody types in it.
+    is_project_new: bool,
+    /// Whether the foot is about `project.hor` and not about the settings beside it.
+    is_foot_of_project: bool,
     page: SettingsPage,
     shortcuts: ShortcutsPage,
     theme: Option<Theme>,
@@ -128,6 +142,9 @@ impl SettingsPanel {
             tab: SettingsPanelTab::default(),
             is_over_settings: false,
             scope: SettingsScope::User,
+            project_file: Rc::default(),
+            is_project_new: false,
+            is_foot_of_project: false,
             page: SettingsPage::new(),
             shortcuts,
             theme: None,
@@ -163,8 +180,44 @@ impl SettingsPanel {
     pub fn set_scope(&mut self, scope: SettingsScope) {
         if self.scope != scope && (scope == SettingsScope::User || self.project().is_some()) {
             self.scope = scope;
+            self.project_file.borrow_mut().forget_refused();
             self.build_page_again();
         }
+    }
+
+    /// Opens the page of the project at what it is, at how its scripts run while somebody works on it, or in a finished build.
+    pub fn open_project(&mut self, place: Place) {
+        self.tab = SettingsPanelTab::Preferences;
+        self.set_scope(SettingsScope::Workspace);
+        self.page.set_search("");
+        let section = self.project_file.borrow().section_of(place);
+        self.page.go_to(section);
+        self.say_whether_saved(None);
+    }
+
+    /// What `project.hor` says now, nothing if the folder has none. `scenes` are those a game can begin with.
+    pub fn show_project(&mut self, text: Option<String>, scenes: Vec<String>) {
+        if self.project_file.borrow_mut().show(text, scenes) && self.scope == SettingsScope::Workspace {
+            self.page.refresh();
+            self.is_project_new = true;
+            self.say_whether_saved(None);
+            self.say_what_is_beside_rows();
+        }
+    }
+
+    /// `project.hor` couldn't be changed, and why.
+    pub fn say_project_stays(&mut self, why: &str) {
+        self.page.say_in_foot(&format!("project.hor stays as it is: {why}"), Tone::Danger);
+    }
+
+    /// What the running game says of its history. Returns whether that is news for the page.
+    pub fn measure_game(&mut self, is_running: bool, measured: Option<Measured>) -> bool {
+        let is_news = self.project_file.borrow_mut().measure(is_running, measured) && self.scope == SettingsScope::Workspace;
+        if is_news {
+            self.say_what_is_beside_rows();
+            self.page.refresh();
+        }
+        is_news
     }
 
     pub fn page(&self) -> &SettingsPage {
@@ -215,7 +268,7 @@ impl SettingsPanel {
     pub fn set_system(&mut self, system: OsAccessibility) {
         if self.system != system {
             self.system = system;
-            self.say_what_the_system_wants();
+            self.say_what_is_beside_rows();
             self.page.refresh();
         }
     }
@@ -269,6 +322,8 @@ impl SettingsPanel {
         let is_mine = self.scope == SettingsScope::User;
         if is_mine {
             page.add_source(Box::new(looks::LooksSource::new(settings())));
+        } else {
+            page.add_source(Box::new(project::ProjectSource::new(Rc::clone(&self.project_file))));
         }
         let storage = self.files.as_ref().map(|files| Rc::clone(&files.storage));
         page.add_source(Box::new(HexSettingsSource::new(settings(), self.scope, storage)));
@@ -319,18 +374,36 @@ impl SettingsPanel {
         }
     }
 
-    /// The names of the scopes, the foot and what the system wants.
+    /// The rows that `project.hor` has now, which are others for a game and as long as the values are none of the choices.
+    fn look_at_project(&mut self) {
+        self.is_project_new = false;
+        let rows = self.project_file.borrow().settings();
+        let shown = self.page.settings().iter().filter(|setting| project::is_key(&setting.key));
+        if self.scope == SettingsScope::Workspace && !shown.eq(rows.iter()) {
+            self.build_page_again();
+        }
+    }
+
+    /// Whether what is shown is of `project.hor` and not of the settings that Hex has for the project.
+    fn is_in_project_file(&self) -> bool {
+        let file = self.project_file.borrow();
+        let is_in = |group: &str| [project::PROJECT, project::FILES, project::PACKAGES, project::WORK, project::MAY].contains(&group)
+            || group == file.section_of(Place::Build);
+        // While it can't be read there is nothing of it on the page but the reason.
+        self.scope == SettingsScope::Workspace
+            && file.is_there()
+            && (file.trouble().is_some_and(|trouble| trouble.is_locked) || self.page.current_group().is_some_and(is_in))
+    }
+
+    /// The names of the scopes, the foot and what stands beside the rows.
     fn dress_page_again(&mut self) {
         let names = match self.project() {
             Some(project) => vec!["For Me".to_owned(), format!("For {project}")],
             None => Vec::new(),
         };
         self.page.set_scopes(names, usize::from(self.scope == SettingsScope::Workspace));
-        let buttons = [("Open as a File", "The same settings as text"), ("Keyboard Shortcuts", "Which keys do what")];
-        let buttons = buttons.map(|(text, tip)| PageButton::new(text).with_tip(tip));
-        self.page.set_foot("", buttons.into());
         self.say_whether_saved(None);
-        self.say_what_the_system_wants();
+        self.say_what_is_beside_rows();
     }
 
     /// The file that a change goes into, as people call it.
@@ -347,6 +420,26 @@ impl SettingsPanel {
 
     /// The foot says whether what is shown is in the file, and what is wrong if it isn't.
     fn say_whether_saved(&mut self, trouble: Option<&str>) {
+        let buttons = [("Open as a File", "The same settings as text"), ("Keyboard Shortcuts", "Which keys do what")];
+        let mut buttons: Vec<_> = buttons.map(|(text, tip)| PageButton::new(text).with_tip(tip)).into();
+        self.is_foot_of_project = self.is_in_project_file();
+        if self.is_foot_of_project {
+            let file = self.project_file.borrow();
+            let helps = file.trouble().map(|trouble| self.helps().map(|help| PageButton::new(help.label(trouble))).collect::<Vec<_>>());
+            buttons.extend(helps.unwrap_or_default());
+            let (says, tone) = match (file.trouble(), file.refused()) {
+                (Some(trouble), _) => (format!("project.hor: {}", trouble.what), Tone::Danger),
+                (None, Some(why)) => (why.to_owned(), Tone::Warning),
+                (None, None) => {
+                    let project = self.project().unwrap_or_default();
+                    (format!("project.hor, saved, for everybody who works on {project}"), Tone::Neutral)
+                }
+            };
+            self.page.set_foot("", buttons);
+            self.page.say_in_foot(&says, tone);
+            return;
+        }
+        self.page.set_foot("", buttons);
         let of_the_file = self.settings.borrow().load_error().map(str::to_owned);
         let trouble = trouble.map(str::to_owned).or(of_the_file.filter(|_| self.scope == SettingsScope::User));
         match (trouble, &self.files) {
@@ -359,17 +452,47 @@ impl SettingsPanel {
         }
     }
 
-    fn say_what_the_system_wants(&mut self) {
+    /// The lines under rows: what the system wants instead, what is wrong with a value, and what the running game says.
+    fn say_what_is_beside_rows(&mut self) {
         let settings = Rc::clone(&self.settings);
         let system = self.system;
-        // Rows with a line of their own cost more, so there is none while the system wants nothing.
-        self.page.status_of = (system != OsAccessibility::default()).then(|| {
+        let project = (self.scope == SettingsScope::Workspace).then(|| Rc::clone(&self.project_file));
+        let wants = system != OsAccessibility::default();
+        let of_project = project.clone().filter(|file| file.borrow().has_status());
+        // Rows with a line of their own cost more, so there is none while nothing has to be said.
+        self.page.status_of = (wants || of_project.is_some()).then(|| {
             let says: Box<dyn Fn(&str) -> Option<String>> = Box::new(move |key| {
+                if let Some(said) = of_project.as_ref().and_then(|file| file.borrow().status(key)) {
+                    return Some(said);
+                }
                 let wants = appearance::os_overrides(&settings.borrow(), system);
                 wants.into_iter().find(|want| want.kind.setting_key().unwrap_or("theme") == key).map(|want| want.message)
             });
             says
         });
+        self.page.disabled_reason_of = project.map(|file| {
+            let says: Box<dyn Fn(&str) -> Option<String>> = Box::new(move |key| file.borrow().is_off(key));
+            says
+        });
+    }
+
+    /// What mends `project.hor`, in the order of the buttons.
+    fn helps(&self) -> impl Iterator<Item = Help> + use<> {
+        let file = self.project_file.borrow();
+        let helps: Vec<_> = file.trouble().into_iter().flat_map(|trouble| trouble.helps()).filter(|help| *help != Help::OpenFile).collect();
+        helps.into_iter()
+    }
+
+    /// Tells what was changed of `project.hor`, and what can't be written there.
+    fn follow_project(&mut self) {
+        let changes = self.project_file.borrow_mut().take_changes();
+        if !changes.is_empty() {
+            self.events.push(SettingsPanelEvent::Project(changes));
+        }
+        // One row can set others, and what couldn't be written is shown as it was.
+        self.page.refresh();
+        self.is_project_new = true;
+        self.say_whether_saved(None);
     }
 
     /// Does what somebody changed or pressed on the page of settings.
@@ -378,6 +501,11 @@ impl SettingsPanel {
         let mut note = None;
         for event in self.page.take_events() {
             match event {
+                SettingsEvent::Changed { key, .. } | SettingsEvent::Reset { key }
+                    if self.scope == SettingsScope::Workspace && project::is_key(&key) =>
+                {
+                    self.follow_project();
+                }
                 SettingsEvent::Changed { key, value } if key == looks::PRESET => {
                     self.events.extend(looks::chosen(&value).map(SettingsPanelEvent::Run));
                 }
@@ -404,6 +532,12 @@ impl SettingsPanel {
                 }
                 SettingsEvent::Scope(which) => {
                     self.set_scope(if which == 0 { SettingsScope::User } else { SettingsScope::Workspace });
+                }
+                SettingsEvent::Foot(AS_A_FILE) if self.is_foot_of_project => {
+                    self.events.push(SettingsPanelEvent::MendProject(Help::OpenFile));
+                }
+                SettingsEvent::Foot(which) if which >= HELPS => {
+                    self.events.extend(self.helps().nth(which - HELPS).map(SettingsPanelEvent::MendProject));
                 }
                 SettingsEvent::Foot(AS_A_FILE) => {
                     let file = match self.scope {
@@ -450,6 +584,7 @@ impl SettingsPanel {
         let count = keys.iter().filter(|key| self.page.reset(key)).count();
         // What each of them says is known.
         self.page.take_events();
+        self.follow_project();
         if count > 0 {
             self.before = Some(Before { scope: self.scope, values, keys: None });
             let message = match count {
@@ -524,6 +659,11 @@ impl SettingsPanel {
     fn follow(&mut self, ctx: &mut EventCtx) {
         self.follow_page();
         self.follow_shortcuts();
+        // Scrolled to the settings of the other file, the foot is about that one.
+        if self.is_foot_of_project != self.is_in_project_file() {
+            self.say_whether_saved(None);
+            ctx.redraw();
+        }
         if !self.events.is_empty() {
             ctx.emit(Action::Changed);
             ctx.redraw();
@@ -570,6 +710,10 @@ impl Widget for SettingsPanel {
         if self.is_look_changed && !self.page.is_busy() {
             self.is_look_changed = false;
             self.look_at_presets();
+            ctx.redraw();
+        }
+        if self.is_project_new && !self.page.is_busy() {
+            self.look_at_project();
             ctx.redraw();
         }
         self.shown_mut().tick(ctx, dt);

@@ -32,7 +32,7 @@ pub const AI: &str = "AI · Local AI";
 pub const GIT_ENABLED: &str = "git_enabled";
 
 /// The parts in their order. The ones of others come after them.
-pub const BUILT_IN_PARTS: &[&str] = &["Looks", "Editor", "Terminal", "Hex", "AI", "Extensions"];
+pub const BUILT_IN_PARTS: &[&str] = &["Project", "Scripts", "Looks", "Editor", "Terminal", "Hex", "AI", "Extensions"];
 
 /// Further words that find a setting, for people who look for it under the name of the section it was in or by what it does.
 fn further_words(key: &str) -> &'static str {

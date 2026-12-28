@@ -17,7 +17,7 @@ use horizon_ui::look::parts;
 use horizon_ui::{EventCtx, Paint};
 use hidl_compiler::markers::{self, Shape};
 
-use super::camera3d::Eye;
+use horizon::scene_view::ViewCamera;
 use super::document::{Document, Place3, instance_name};
 use super::environment3d::VOLUME;
 use super::project_names::{Index, ProjectNames, Rule};
@@ -101,7 +101,7 @@ pub(super) struct Mark {
 
 /// What the view lends for a moment.
 pub(super) struct Sight<'a> {
-    pub eye: &'a Eye,
+    pub eye: &'a ViewCamera,
     pub scene: &'a DocumentWorld3D,
     pub extractor: &'a Extractor3D,
     /// The size of the viewport in real pixels.
@@ -211,7 +211,7 @@ impl Marks {
             self.places.clear();
             self.places.extend(self.marks.iter().map(place));
         }
-        let from = (sight.eye.at, sight.eye.rotation());
+        let from = (sight.eye.position, sight.eye.rotation());
         if self.seen_from != Some(from) {
             self.seen_from = Some(from);
             self.forget_behind();
@@ -236,7 +236,7 @@ impl Marks {
             PickAnswer::Nothing => behind.insert(*id, false).is_some() && false,
             PickAnswer::Hit(hit) => {
                 // What a mark itself stands on isn't before it.
-                behind.insert(*id, hit.position.distance(sight.eye.at) < away - 0.35);
+                behind.insert(*id, hit.position.distance(sight.eye.position) < away - 0.35);
                 false
             }
         });
@@ -277,8 +277,8 @@ impl Marks {
         let chosen: HashSet<usize> = chosen.iter().copied().take(MOST_CHOSEN).collect();
         for (number, (mark, place)) in self.marks.iter().zip(&self.places).enumerate() {
             let at = Vec3::from(place.translation) + Vec3::Y * if mark.shape == Shape::Figure { TALL + 0.25 } else { 0.0 };
-            let away = (at - eye.at).dot(ahead);
-            if away <= 0.05 && !eye.flat {
+            let away = (at - eye.position).dot(ahead);
+            if away <= 0.05 && !eye.is_orthographic {
                 continue;
             }
             if mark.kind.as_ref().is_some_and(|kind| self.keeps.hidden.contains(kind)) {
@@ -313,7 +313,7 @@ impl Marks {
         self.near.clear();
         for (number, point, _) in shown.iter().rev().take(ASKED) {
             let place = Vec3::from(self.places[*number].translation);
-            self.near.push((self.marks[*number].id, *point, place.distance(eye.at)));
+            self.near.push((self.marks[*number].id, *point, place.distance(eye.position)));
         }
         ctx.canvas.clipped(area, |canvas| {
             for (number, point, away) in shown {
@@ -386,7 +386,7 @@ pub(super) fn paint_glyph(canvas: &mut Canvas, font: &horizon_graphics::Font, ar
 }
 
 /// Somebody of [`TALL`] metres who stands there, for whether there is room for one.
-fn paint_figure(canvas: &mut Canvas, eye: &Eye, area: Rect, place: Affine3A, color: Color) {
+fn paint_figure(canvas: &mut Canvas, eye: &ViewCamera, area: Rect, place: Affine3A, color: Color) {
     let foot = Vec3::from(place.translation);
     let (Some(low), Some(high)) = (eye.on_screen(foot, area.size()), eye.on_screen(foot + Vec3::Y * TALL, area.size())) else {
         return;
@@ -411,7 +411,7 @@ fn paint_figure(canvas: &mut Canvas, eye: &Eye, area: Rect, place: Affine3A, col
 }
 
 /// Which way it looks: a line on the ground with a tip.
-fn paint_way(canvas: &mut Canvas, eye: &Eye, area: Rect, place: Affine3A, color: Color) {
+fn paint_way(canvas: &mut Canvas, eye: &ViewCamera, area: Rect, place: Affine3A, color: Color) {
     let foot = Vec3::from(place.translation);
     let ahead = place.transform_vector3(Vec3::NEG_Z).normalize_or_zero();
     let side = place.transform_vector3(Vec3::X).normalize_or_zero();
@@ -428,7 +428,7 @@ fn paint_way(canvas: &mut Canvas, eye: &Eye, area: Rect, place: Affine3A, color:
 #[allow(clippy::too_many_arguments)]
 fn paint_volume(
     canvas: &mut Canvas,
-    eye: &Eye,
+    eye: &ViewCamera,
     area: Rect,
     sight: &Sight<'_>,
     mark: &Mark,
@@ -712,7 +712,7 @@ mod tests {
         (root, names, document, world)
     }
 
-    fn sight<'a>(eye: &'a Eye, scene: &'a DocumentWorld3D, extractor: &'a Extractor3D) -> Sight<'a> {
+    fn sight<'a>(eye: &'a ViewCamera, scene: &'a DocumentWorld3D, extractor: &'a Extractor3D) -> Sight<'a> {
         Sight { eye, scene, extractor, extent: [1000, 700], moves: false }
     }
 
@@ -751,7 +751,7 @@ mod tests {
             .map(|i| format!("entity P{i} {{\n    position: ({}, 0, {}),\n    SpawnPoint spawn {{}},\n}}\n", i % 100, -(i / 100)))
             .collect();
         let (root, names, document, world) = project("many", &format!("scene 3d\n{entities}"));
-        let (eye, extractor) = (Eye::default(), Extractor3D::default());
+        let (eye, extractor) = (ViewCamera::default(), Extractor3D::default());
         let sight = sight(&eye, &world, &extractor);
         let (mut marks, area) = (Marks::default(), Rect::new(0.0, 0.0, 1000.0, 700.0));
         let (font, theme) = (Font::default(), horizon_ui::Theme::default());

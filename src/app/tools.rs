@@ -35,7 +35,7 @@ mod renamed_files;
 mod run;
 pub(in crate::app) mod sessions;
 mod setup;
-mod setup_f5;
+mod task_files;
 pub(in crate::app) mod stop_menu;
 mod workspace_edits;
 #[cfg(test)]
@@ -102,8 +102,6 @@ pub(super) struct ToolsState {
     pub(super) stop_prompt: Option<stop_menu::StopPrompt>,
     /// Which project the breakpoints are of, and when they are written.
     pub(super) stops: kept_stops::StopsState,
-    /// The window of "Configure Tasks" (`app/tools/setup_f5.rs`).
-    pub(super) setup_f5: setup_f5::SetupF5State,
 }
 
 impl super::HexApp {
@@ -355,11 +353,6 @@ impl super::HexApp {
                 self.tools_state.last_gutter_path = None;
                 self.tools_sync_active_editor_gutter();
                 self.tools_state.debug_panel_dirty = true;
-                true
-            }
-            "hidl.build_exe" => {
-                self.hidl_build_open();
-                self.hidl_build_start();
                 true
             }
             "debug.continue" => {
@@ -642,11 +635,12 @@ impl super::HexApp {
         }
     }
 
-    fn tools_queue_debug_actions(&mut self, actions: Vec<AppAction>) {
+    /// Goes where the debugger says. A file that it names and that isn't there is no fault of somebody's project.
+    pub(in crate::app) fn tools_queue_debug_actions(&mut self, actions: Vec<AppAction>) {
         use crate::tools::debug::debug_source_identity;
 
         for mut action in actions {
-            if let AppAction::OpenFileAt { path, .. } = &mut action {
+            if let AppAction::OpenFileAt { path, line, .. } = &mut action {
                 let canonical = debug_source_identity(path);
                 let tab_path =
                     self.editor
@@ -656,6 +650,11 @@ impl super::HexApp {
                         .find(|open| {
                             *open == path.as_path() || debug_source_identity(open) == canonical
                         });
+                if tab_path.is_none() && canonical.try_exists().is_ok_and(|there| !there) {
+                    let says = format!("The debugger names line {} of {}, but Hex finds no such file", *line + 1, canonical.display());
+                    self.set_status(says, true);
+                    continue;
+                }
                 *path = tab_path.map_or(canonical, Path::to_path_buf);
             }
             self.queue.push(action);
@@ -734,7 +733,6 @@ impl super::HexApp {
         let at = if c.input.is_pointer_away() { horizon_core::Vec2::splat(-1.0e9) } else { c.input.mouse };
         self.intelligence_note_pointer(at);
         self.tools_setup_frame();
-        self.tools_poll_setup_f5();
         self.stops_follow_typing();
         self.debug_poll_install();
         self.debug_poll_python();
