@@ -270,6 +270,8 @@ fn what_somebody_reads_stays_when_tests_come_in_above() {
         vec![project(&[(DOORS, &tests)])]
     };
     let mut shown = Shown::new(with(0), true);
+    // From the field for the filter, which is there with so many, into the list.
+    shown.key(Key::Down);
     shown.key(Key::End);
     while !shown.reads().iter().any(|row| row.strip_prefix('*').is_some_and(|row| row.trim_start().starts_with("50"))) {
         assert!(shown.panel().list(LIST).expect("the list").chosen() > Some(0), "{:?}", shown.reads());
