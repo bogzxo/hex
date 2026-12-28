@@ -77,6 +77,8 @@ mod names_tests;
 #[cfg(test)]
 mod notice_tests;
 #[cfg(test)]
+mod old_project_tests;
+#[cfg(test)]
 mod safety_tests;
 #[cfg(test)]
 mod panel_tests;
