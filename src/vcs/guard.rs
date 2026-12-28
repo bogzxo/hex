@@ -9,6 +9,9 @@ use std::cell::Cell;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::{Mutex, PoisonError};
+
+use regex::bytes::{Regex, RegexBuilder};
 
 use super::process::{DEFAULT_TIMEOUT, finish};
 use super::refs::{git_folders, is_whole};
@@ -372,17 +375,44 @@ fn mentions(folder: &Path, words: &[&str]) -> bool {
     texts.iter().any(|text| text.contains("include") || words.iter().any(|word| text.contains(word)))
 }
 
+/// Whether the name of an entry fits `wanted` as git compares them in the language `C`.
+fn fits(name: &[u8], wanted: &str) -> bool {
+    static KNOWN: Mutex<Vec<(String, Regex)>> = Mutex::new(Vec::new());
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, regex)) = known.iter().find(|(text, _)| text == wanted) {
+        return regex.is_match(name);
+    }
+    let regex = RegexBuilder::new(wanted).unicode(false).dot_matches_new_line(true).build();
+    let regex = regex.expect("the names that Hex looks for are written right");
+    let is_match = regex.is_match(name);
+    known.push((wanted.to_owned(), regex));
+    is_match
+}
+
 /// One line of a config.
+#[derive(Debug, PartialEq)]
 struct Entry {
+    /// The key as it stands there.
+    name: Vec<u8>,
     key: String,
     value: String,
     /// Whether the key is as it stands there. Git takes any bytes for a name, and only text can be given back to it.
     is_text: bool,
 }
 
-/// The entries whose names fit `wanted` and that the user's own config doesn't have. Git reads them, with every file
-/// that the config takes in, and starts nothing for that.
+/// The entries whose names fit `wanted` and that the user's own config doesn't have. Git isn't asked again while the
+/// config stays as it is, because starting it takes far longer on Windows than the rest of a question.
 fn own_config(folder: &Path, wanted: &str) -> Result<Vec<Entry>, String> {
+    if !mentions(folder, &[])
+        && let Some(entries) = trust::own_entries(folder)
+    {
+        return Ok(entries.iter().map(|entry| entry_of(entry)).filter(|entry| fits(&entry.name, wanted)).collect());
+    }
+    asked_config(folder, wanted)
+}
+
+/// The same, from git. It reads every file that the config takes in and starts nothing for that.
+fn asked_config(folder: &Path, wanted: &str) -> Result<Vec<Entry>, String> {
     let ask = |scope: &[&str]| {
         let mut git = horizon_tooling::process::hidden("git");
         trust::is_of_another_git(&mut git);
@@ -416,7 +446,7 @@ fn entry_of(entry: &[u8]) -> Entry {
     let end = entry.iter().position(|byte| *byte == b'\n').unwrap_or(entry.len());
     let (key, value) = (&entry[..end], entry.get(end + 1..).unwrap_or_default());
     let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
-    Entry { key: text(key), value: text(value), is_text: std::str::from_utf8(key).is_ok() }
+    Entry { name: key.to_vec(), key: text(key), value: text(value), is_text: std::str::from_utf8(key).is_ok() }
 }
 
 #[cfg(test)]
@@ -702,6 +732,42 @@ mod tests {
         scratch.look(&scratch.root);
         assert!(!scratch.ran());
         assert!(GitRepository::new(&scratch.root).status().is_ok());
+    }
+
+    /// What is kept of a config has to be what git would say, and only for as long as it says that.
+    #[test]
+    fn a_config_that_stays_as_it_is_is_read_once() {
+        let started = || crate::vcs::process::STARTED.get();
+        let scratch = Scratch::new("once");
+        let root = &scratch.root;
+        scratch.write(b"[FILTER \"With = Sign\"]\n\tClean = a; b # c\n\tsmudge\n\tprocess = \"two\\nlines\"\n[filter \"x\"]\n\tclean = cat\n\tclean = tac\n");
+        scratch.write(b"[filter \"\xff\"]\n\tclean = \xfc\n[lfs \"extension.Foo\"]\n\tclean = y\n[hook \"One.Two\"]\n\tcommand = z\n[hooks]\n\tcommand = no\n");
+        scratch.write(b"[Core]\n\tsshCommand = ssh -i ~/.ssh/work\n\tFSMonitor\n[remote \"-x\"]\n\turl = a\n[Credential \"https://a.b\"]\n\tHELPER = store\n");
+        scratch.write(b"[alias]\n\tST = status\n[protocol]\n\tversion = 2\n[diff]\n\texternal = d\n[diff \"X\"]\n\ttextConv = e\n");
+        scratch.config("extensions.worktreeConfig", "true");
+        fs::write(root.join(".git/config.worktree"), "[filter \"of-tree\"]\n\tclean = f\n").unwrap();
+        for (wanted, least) in [(PROGRAMS, 9), (NETWORK, 6), (SEEN, 8)] {
+            let said = asked_config(root, wanted).unwrap();
+            assert!(said.len() >= least, "{wanted}: {said:?}");
+            let known = trust::own_entries(root).expect("nothing is taken in").len();
+            let before = started();
+            assert_eq!(own_config(root, wanted).unwrap(), said, "{wanted}");
+            assert_eq!(started(), before, "{wanted}: git wasn't asked again, {known} entries are known");
+        }
+
+        // Another config is another answer, also in the file of the work tree.
+        scratch.write(b"[filter \"later\"]\n\tclean = g\n");
+        let has = |key: &str| own_config(root, PROGRAMS).unwrap().iter().any(|entry| entry.key == key);
+        assert!(has("filter.later.clean") && has("filter.of-tree.clean"));
+        fs::write(root.join(".git/config.worktree"), "[filter \"of-now\"]\n\tclean = f\n").unwrap();
+        assert!(has("filter.of-now.clean") && !has("filter.of-tree.clean"));
+
+        // What another file says can change without a trace in the config, so git is asked each time.
+        fs::write(root.join(".git/more"), "[filter \"more\"]\n\tclean = h\n").unwrap();
+        scratch.config("include.path", "more");
+        assert!(has("filter.more.clean"));
+        fs::write(root.join(".git/more"), "[filter \"other\"]\n\tclean = h\n").unwrap();
+        assert!(has("filter.other.clean") && !has("filter.more.clean"));
     }
 
     #[test]
