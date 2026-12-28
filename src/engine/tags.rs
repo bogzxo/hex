@@ -179,9 +179,9 @@ impl EngineWorkspaceView {
         // What is typed as a whole comes first, since Enter takes the first line.
         out.sort_by_key(|(name, _)| *name != typed);
         if !typed.is_empty() && !names.iter().any(|name| name == typed) {
-            out.push((format!("New tag {typed}"), Hit::NewTag(typed.to_owned())));
+            out.push((format!("New Tag {typed}"), Hit::NewTag(typed.to_owned())));
         }
-        out.push(("Manage tags\u{2026}".into(), Hit::ManageTags));
+        out.push(("Manage Tags...".into(), Hit::ManageTags));
         out
     }
 
