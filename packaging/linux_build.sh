@@ -6,7 +6,7 @@
 # SOURCES has hex, horizon and hidl side by side, each clean at its release commit.
 # TARGET is the cargo target directory (empty for a public release).
 # PROGRAMS receives hex-ide, hidl, horizon-player and horizon-app.
-# OUT receives hexrs-<version>-linux-x86_64.tar.gz and .sha256.
+# OUT receives HexRS-<version>-linux-x64.tar.gz and .sha256.
 # Run on Ubuntu 22.04 (glibc 2.35) so the binaries run on older and newer distributions alike.
 set -euo pipefail
 unset SCCACHE_BASEDIRS SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS
