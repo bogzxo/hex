@@ -192,6 +192,23 @@ pub(crate) fn paths_same(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Whether `b` is what stands at `a` already, written the same or in other cases. A disk of macOS finds `readme.md` under
+/// `README.md` too, and one that tells them apart can have both, so the file itself says it.
+pub(crate) fn is_same_entry(a: &Path, b: &Path) -> bool {
+    if paths_same(a, b) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let entry = |path: &Path| path.symlink_metadata().ok().map(|entry| (entry.dev(), entry.ino()));
+        let lower = |path: &Path| full_path(path).to_string_lossy().to_lowercase();
+        lower(a) == lower(b) && entry(a).is_some_and(|it| entry(b) == Some(it))
+    }
+    #[cfg(not(unix))]
+    false
+}
+
 /// Canonical lookup key for sets/maps keyed by path.
 pub(crate) fn path_key(path: &Path) -> String {
     let normalized = trim_trailing_sep(&full_path(path));
@@ -441,7 +458,7 @@ pub(crate) fn name_problem(
         target.push(part);
     }
     let target = full_path(&target);
-    let same_as_current = current.is_some_and(|cur| paths_same(&target, cur));
+    let same_as_current = current.is_some_and(|cur| is_same_entry(&target, cur));
     if !same_as_current && target.exists() {
         return Some(format!(
             "'{}' already exists",
@@ -455,6 +472,21 @@ pub(crate) fn name_problem(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_in_other_cases_is_the_same_entry_only_where_the_disk_says_so() {
+        let folder = std::env::temp_dir().join(format!("hex-same-entry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let (lower, upper, other) = (folder.join("old.rs"), folder.join("Old.rs"), folder.join("new.rs"));
+        for path in [&lower, &upper, &other] {
+            std::fs::write(path, "").expect("written");
+        }
+        let has_both = std::fs::read_dir(&folder).expect("the folder").count() == 3;
+        assert_eq!(is_same_entry(&lower, &upper), !has_both);
+        assert!(is_same_entry(&lower, &lower) && !is_same_entry(&lower, &other));
+        let _ = std::fs::remove_dir_all(folder);
+    }
 
     #[test]
     fn a_name_can_have_any_letters_before_its_ending() {

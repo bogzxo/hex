@@ -12,6 +12,12 @@ leak-timeout = "5s"
 status-level = "leak"
 final-status-level = "slow"
 
+# For a machine that has no graphics card of its own, as `packaging/tests.sh` starts them. The rest is as above.
+[profile.slow]
+[[profile.slow.overrides]]
+filter = "test(/^app::session_tests::/)"
+slow-timeout = { period = "60s", terminate-after = 10 }
+
 # These start a language server, a game or a second Hex beside their own. With as many of them at once as the processor has
 # threads, each takes four times as long.
 [[profile.default.overrides]]

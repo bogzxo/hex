@@ -423,6 +423,14 @@ mod tests {
         look.show_path(folder.join("c.png"));
         wait_for_the_image(&mut look);
         assert!(look.is_wrong && look.image.is_none() && look.says.contains("c.png"), "{}", look.says);
+        // Nothing is wrong with these.
+        let others: [(&str, &[u8], &str); 3] = [("d.gif", b"GIF89a\x01\0\x01\0", "GIF"), ("e.webp", b"RIFF\x04\0\0\0WEBP", "WebP"), ("f.tga", &[0; 40], "TGA")];
+        for (name, bytes, format) in others {
+            fs::write(folder.join(name), bytes).expect("a file");
+            look.show_path(folder.join(name));
+            wait_for_the_image(&mut look);
+            assert_eq!(look.says, format!("Hex can't display {format} images yet."));
+        }
         let _ = fs::remove_dir_all(&folder);
     }
 

@@ -803,10 +803,11 @@ mod tests {
         // Its rows have the keys that count while the keyboard is in the terminal.
         let (own, others) = (app(&mut window).terminal_menu_keys(), app(&mut window).shell_menu_keys());
         let keys = |id: &str| keys_with_own(&own, &AppAction::RunCommand(id.to_owned()), &others);
-        assert_eq!(keys("terminal.paste").as_deref(), Some("Ctrl+Shift+V"));
+        let paste = Some(crate::settings::keys_shown("Ctrl+Shift+V"));
+        assert_eq!(keys("terminal.paste"), paste);
         // Elsewhere these are the keys of the history, and no two rows can have the same.
         let history = "dawn.clipboard_history";
-        assert_eq!((others(&AppAction::RunCommand(history.to_owned())).as_deref(), keys(history)), (Some("Ctrl+Shift+V"), None));
+        assert_eq!((others(&AppAction::RunCommand(history.to_owned())), keys(history)), (paste, None));
         drop(window);
         let _ = std::fs::remove_dir_all(folder);
     }

@@ -3198,6 +3198,9 @@ mod script_saved_tests {
 
     use super::*;
 
+    /// The key that is held for a shortcut, Command on macOS.
+    pub(super) const COMMAND: Key = if horizon_ui::display::PRIMARY_IS_COMMAND { Key::SuperLeft } else { Key::ControlLeft };
+
     fn hop(jump: u32) -> String {
         format!("behaviour Hop(jump_velocity: f32 = {jump}) {{\n}}\n")
     }

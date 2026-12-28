@@ -70,7 +70,7 @@ PicturePreview::new() -> Self
 .fit(&mut Ui)  .actual_size(&mut Ui)  .zoom_steps(&mut Ui, i32)
 PictureSummary { name, width, height, bytes }.status() -> String     // "{name}, {w} by {h}"
 LoadedPicture::open(&Path, max_edge: Option<u32>) / open_in_scope(&Path, &PreviewScope, Option<u32>)
-PictureError::{NotAPicture, Outside, TooLarge, Unreadable}
+PictureError::{NotAPicture, Outside, TooLarge, NoReader, Unreadable}
 ```
 
 What is shown is an `ImageInspector` of `horizon_ui::image_tools`, which says its keys in its documentation. Two versions of an

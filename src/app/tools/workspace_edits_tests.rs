@@ -158,7 +158,7 @@ fn files_are_made_renamed_and_deleted_and_never_replaced() {
     assert_eq!([&old, &gone].map(|path| read(path)), ["old\n", "gone\n"]);
     assert!(!new.exists() && !renamed_to.exists());
 
-    // Windows finds the file under the new name already.
+    // Windows and macOS find the file under the new name already.
     apply(&mut window, &[rename(&old, &renamed)]).expect("only the case of a letter changes");
     let names = fs::read_dir(&project).expect("the folder").map(|entry| entry.expect("a file").file_name());
     let names: Vec<_> = names.collect();

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::workspace::paths::{
-    file_name_str, file_stem_dotnet, free_name, full_path, is_fs_root, is_plain_name, is_under,
+    file_name_str, file_stem_dotnet, free_name, full_path, is_fs_root, is_plain_name, is_same_entry, is_under,
     path_key, paths_same, trim_trailing_sep,
 };
 
@@ -519,8 +519,8 @@ pub(crate) fn move_on_disk(from: &Path, to: &Path) -> io::Result<()> {
             format!("{} doesn't exist", from.display()),
         ));
     }
-    // `readme.md` becomes `README.md` though Windows finds it under both names.
-    let is_itself = paths_same(from, to);
+    // `readme.md` becomes `README.md` though Windows and macOS find it under both names.
+    let is_itself = is_same_entry(from, to);
     if to.exists() && !is_itself {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,

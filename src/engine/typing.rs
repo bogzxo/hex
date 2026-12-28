@@ -330,7 +330,7 @@ mod tests {
     use glam::Vec2;
 
     use super::*;
-    use crate::engine::script_saved_tests::Shown;
+    use crate::engine::script_saved_tests::{COMMAND, Shown};
 
     const SCENE: &str = "scene 2d\nentity A {\n  position: (1234, 2)\n}\n";
 
@@ -375,10 +375,10 @@ mod tests {
     #[test]
     fn what_was_there_comes_back_and_then_nothing_is_written() {
         let mut shown = opened();
-        press(&mut shown, &[Key::ControlLeft, Key::C]);
+        press(&mut shown, &[COMMAND, Key::C]);
         assert_eq!(shown.ui.clipboard_text(), Some("1234"), "all of it is marked when a field opens");
         shown.type_in("7");
-        press(&mut shown, &[Key::ControlLeft, Key::Z]);
+        press(&mut shown, &[COMMAND, Key::Z]);
         assert_eq!(text_of(&shown), "1234");
         let tree = shown.view().layout(Shown::BOUNDS).tree;
         shown.click(Vec2::new(tree.center().x, tree.bottom() - 4.0));

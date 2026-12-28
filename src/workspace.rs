@@ -61,7 +61,7 @@ use ops::{
     restore_from_trash,
 };
 pub(crate) use ops::transfer_paths;
-pub(crate) use paths::{full_path, paths_same};
+pub(crate) use paths::{full_path, is_same_entry, paths_same};
 use paths::{
     file_name_str, file_stem_dotnet, folder_name, free_name, is_fs_root,
     is_hex_workspace_file, is_project_file, is_solution_file, is_under, name_problem, path_key,

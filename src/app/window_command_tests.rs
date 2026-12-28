@@ -220,7 +220,7 @@ fn full_screen_has_two_keys_and_says_how_to_leave_it() {
     for step in ["F11", "Shift+Alt+Enter"] {
         app(&mut window).set_status("", false);
         keys(&mut window, step);
-        assert_eq!(app(&mut window).status.message, "Shift+Alt+Enter exits full screen", "{step}");
+        assert_eq!(app(&mut window).status.message, crate::settings::keys_shown("Shift+Alt+Enter exits full screen"), "{step}");
     }
     assert_eq!(window.text(), TEXT);
     drop(window);
