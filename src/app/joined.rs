@@ -104,7 +104,8 @@ mod tests {
     #[test]
     fn both_changes_come_together_when_the_explorer_sees_the_file_first() {
         let (mut window, folder) = with_a_file("joined-explorer");
-        let file = folder.join("project/lines.rs");
+        // As the Explorer names it, with the separators of the system in all of it.
+        let file = folder.join("project").join("lines.rs");
         fs::write(&file, BASE).expect("a file");
         app(&mut window).open_file_at(file.clone(), None, None);
         window.comes_to_rest();
