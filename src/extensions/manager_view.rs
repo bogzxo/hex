@@ -12,7 +12,7 @@ use horizon_ui::lists::ListLine;
 use horizon_ui::theme::Tone;
 use horizon_ui::units::Unit;
 use horizon_ui::view::{Asks, Field, Parts, Rows, Said, Spot, View, ViewModel};
-use horizon_ui::{Action, EmptyState, EventCtx};
+use horizon_ui::EventCtx;
 
 use crate::extensions::Extensions;
 use crate::extensions::manifest::{
@@ -26,7 +26,6 @@ use crate::extensions::view_host::PendingExtensionEdit;
 const SEARCH: &str = "search";
 const LIST: &str = "list";
 const PAGE: &str = "page";
-const EMPTY: &str = "empty";
 const FOOT: &str = "foot";
 
 /// How wide the list is.
@@ -50,14 +49,16 @@ const VIEW: &str = "view:";
 const ALLOW: &str = "allow:";
 const REFUSE: &str = "refuse:";
 
-const OWN_TITLE: &str = "Your own extensions stand here";
-const OWN: &str = "An extension is a folder with a project.hor and your scripts. Put it into the extensions folder, and it stands in this list \
-                   at once. It runs as soon as you have said that you trust it.";
-const NOT_YET: &str = "Trust it only if you know who made it. It could read and change the files in the folders you have open, the text on \
-                       screen and the clipboard.";
-const HAS_CHANGED: &str = "You trusted it, but its files are others now, so Hex hasn't started it. It could read and change the files in \
-                           the folders you have open, the text on screen and the clipboard.";
-const MAY: &str = "It reads and changes files in the folders you have open, the text on screen and the clipboard. It can't start programs.";
+const OWN: &str = "Creates a project with a command and a test. An extension runs once you trust it.";
+const PUT: &str = "To install an extension, copy its folder in here";
+const NOT_YET: &str = "Only trust extensions from a source you know. This one gets read and write access to the open folders and the \
+                       active editor, and it can write to the clipboard. It can't start processes itself, but it can change files that \
+                       other programs run.";
+const HAS_CHANGED: &str = "Its files have changed since you trusted it, so it wasn't started. It gets read and write access to the open \
+                           folders and the active editor, and it can write to the clipboard. It can't start processes itself, but it can \
+                           change files that other programs run.";
+const MAY: &str = "Read and write access to the open folders and the active editor, can write to the clipboard. Can't start processes itself, but \
+                   can change files that other programs run.";
 
 /// Whoever looks for one of these here finds where they are. They aren't extensions.
 const KNOWN_AGENTS: [&str; 3] = ["Antigravity", "Claude Code", "Codex"];
@@ -99,13 +100,13 @@ impl ExtensionCardSnapshot {
         if self.failed.is_some() {
             Some(("failed", Tone::Danger))
         } else if self.made_for.is_some() {
-            Some(("for another Hex", Tone::Danger))
+            Some(("incompatible", Tone::Danger))
         } else if self.trust == Trust::Missing {
             Some(("not trusted", Tone::Warning))
         } else if self.trust == Trust::Changed {
             Some(("changed", Tone::Warning))
         } else if asks {
-            Some(("asks", Tone::Warning))
+            Some(("request pending", Tone::Warning))
         } else {
             (!self.enabled).then_some(("off", Tone::Neutral))
         }
@@ -122,14 +123,14 @@ impl ExtensionCardSnapshot {
         kept.map_or_else(|| setting.default.clone(), |(_, value)| value.clone())
     }
 
-    /// `2.0.0, by bogz, comes with Hex`.
+    /// `2.0.0, by bogz, built-in`.
     fn says(&self) -> String {
         let by = match (self.author.trim(), self.waits_for_trust()) {
-            ("", true) => "by somebody Hex doesn't know".to_owned(),
+            ("", true) => "unknown author".to_owned(),
             ("", false) => String::new(),
             (author, _) => format!("by {author}"),
         };
-        let from = if self.is_own() { "" } else { "comes with Hex" };
+        let from = if self.is_own() { "" } else { "built-in" };
         let all = [self.version.trim(), &by, from];
         all.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ")
     }
@@ -161,8 +162,6 @@ pub enum ManagerAction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Chosen {
     Label,
-    /// The line that says that there is none of somebody's own.
-    Own,
     Extension(String),
     Agent(&'static str),
 }
@@ -264,8 +263,7 @@ impl ExtensionsManager {
     fn list(&mut self) {
         let mut lines: Vec<(ListLine, Chosen)> = Vec::new();
         let label = |name: &str| (ListLine { name: name.to_owned(), is_label: true, ..ListLine::default() }, Chosen::Label);
-        let is_searching = !self.query.trim().is_empty();
-        for (is_own, name) in [(true, "Yours"), (false, "Come with Hex")] {
+        for (is_own, name) in [(true, "Installed"), (false, "Built-in")] {
             let mut cards: Vec<_> = self.cards.iter().filter(|card| card.is_own() == is_own).collect();
             cards.sort_by_cached_key(|card| card.name.to_lowercase());
             let of_these = cards.into_iter().filter_map(|card| {
@@ -277,9 +275,6 @@ impl ExtensionsManager {
                 })
             });
             let mut of_these: Vec<_> = of_these.collect();
-            if of_these.is_empty() && is_own && !is_searching {
-                of_these.push((ListLine { name: "None yet".to_owned(), ..ListLine::default() }, Chosen::Own));
-            }
             if !of_these.is_empty() {
                 lines.push(label(name));
                 lines.append(&mut of_these);
@@ -290,7 +285,7 @@ impl ExtensionsManager {
         let agents: Vec<_> = KNOWN_AGENTS.iter().filter(is_agent).collect();
         if !agents.is_empty() {
             lines.push(label("Agents"));
-            let line = |name: &str| ListLine { name: name.to_owned(), says: vec![("in the settings".to_owned(), Tone::Neutral)], ..ListLine::default() };
+            let line = |name: &str| ListLine { name: name.to_owned(), says: vec![("in Settings".to_owned(), Tone::Neutral)], ..ListLine::default() };
             lines.extend(agents.into_iter().map(|name| (line(name), Chosen::Agent(name))));
         }
         let (lines, stand_for): (Vec<_>, Vec<_>) = lines.into_iter().unzip();
@@ -303,17 +298,22 @@ impl ExtensionsManager {
 
     fn foot(&self) -> String {
         let (all, off) = (self.cards.len(), self.cards.iter().filter(|card| !card.enabled).count());
-        let all = if all == 1 { "1 extension".to_owned() } else { format!("{all} extensions") };
+        let own = self.cards.iter().any(ExtensionCardSnapshot::is_own);
+        let all = match all {
+            all if !own => format!("{all} built-in, none installed"),
+            1 => "1 extension".to_owned(),
+            all => format!("{all} extensions"),
+        };
         if off == 0 { all } else { format!("{all}, {off} off") }
     }
 
     fn page(&self, card: &ExtensionCardSnapshot) -> Page {
         let mut page = Page::new(&*card.id, &*card.name, card.says());
         if card.is_own() {
-            page.tools.push(Tool::new(FILES, "Open Its Files").with_variant(horizon_ui::Variant::Secondary));
+            page.tools.push(Tool::new(FILES, "Open Folder").with_variant(horizon_ui::Variant::Secondary));
         }
         if !card.waits_for_trust() {
-            page.tools.push(Tool::switch(IS_ON, "", card.enabled).with_tip(if card.enabled { "Turn It Off" } else { "Turn It On" }));
+            page.tools.push(Tool::switch(IS_ON, "", card.enabled).with_tip(if card.enabled { "Disable" } else { "Enable" }));
         }
         let blocks = &mut page.blocks;
         if !card.description.trim().is_empty() {
@@ -325,8 +325,8 @@ impl ExtensionsManager {
             let many = card.settings.len();
             let note = match changed {
                 0 => String::new(),
-                1 => format!("1 of {many} differs from the default"),
-                _ => format!("{changed} of {many} differ from the default"),
+                1 => format!("1 of {many} modified"),
+                _ => format!("{changed} of {many} modified"),
             };
             blocks.push(Block::noted("Settings", note));
             blocks.extend(card.settings.iter().map(|setting| Block::Row(row_of(setting, &card.value_for(setting)))));
@@ -351,18 +351,18 @@ impl ExtensionsManager {
         let of_it = self.notices.iter().filter(|notice| notice.is_of(&card.id) && !notice.is_quiet_note());
         let said: Vec<&str> = of_it.map(ExtensionNotice::text).collect();
         if !said.is_empty() {
-            blocks.push(Block::section("What it said"));
+            blocks.push(Block::section("Output"));
             blocks.push(Block::Output(said[said.len().saturating_sub(MOST_SAID)..].join("\n")));
             blocks.push(Block::Tools(vec![Tool::new(FORGET, "Clear")]));
         }
         if !card.waits_for_trust() {
-            blocks.push(Block::section("What it may do"));
+            blocks.push(Block::section("Permissions"));
             blocks.push(Block::words(MAY));
         }
         if card.is_own() && card.trust == Trust::Given {
-            blocks.push(Block::quiet("You trust it. It starts with Hex until one of its files changes."));
+            blocks.push(Block::quiet("Trusted. Starts with Hex until one of its files changes."));
             blocks.push(Block::Tools(vec![
-                Tool::new(NO_TRUST, "Don't Trust It Any More").with_variant(horizon_ui::Variant::Secondary),
+                Tool::new(NO_TRUST, "Revoke Trust").with_variant(horizon_ui::Variant::Secondary),
             ]));
         }
         page
@@ -374,7 +374,7 @@ impl ExtensionsManager {
         let mut cards = Vec::new();
         if card.waits_for_trust() {
             let (title, says) =
-                if card.trust == Trust::Changed { ("It has changed", HAS_CHANGED) } else { ("It has not run yet", NOT_YET) };
+                if card.trust == Trust::Changed { ("Files changed", HAS_CHANGED) } else { ("Not trusted yet", NOT_YET) };
             cards.push(Block::Card {
                 title: title.to_owned(),
                 tone: Tone::Warning,
@@ -385,27 +385,27 @@ impl ExtensionsManager {
         }
         if let Some(why) = &card.failed {
             cards.push(Block::Card {
-                title: "It doesn't run".to_owned(),
+                title: "Failed to start".to_owned(),
                 tone: Tone::Danger,
                 says: why.clone(),
                 path: String::new(),
-                tools: if card.waits_for_trust() { Vec::new() } else { vec![button(AGAIN.to_owned(), "Try Again")] },
+                tools: if card.waits_for_trust() { Vec::new() } else { vec![button(AGAIN.to_owned(), "Retry")] },
             });
         }
         if let Some(other) = &card.made_for {
             cards.push(Block::Card {
-                title: "It is made for another Hex".to_owned(),
+                title: "Incompatible version".to_owned(),
                 tone: Tone::Danger,
-                says: format!("It needs version {other} of what Hex offers to extensions, and this Hex has {CURRENT_HOST_ABI}. Somebody has to build it again."),
+                says: format!("Requires extension API {other}, this Hex has {CURRENT_HOST_ABI}. Rebuild the extension."),
                 path: String::new(),
                 tools: Vec::new(),
             });
         }
         cards.extend(self.edits_of(&card.id).map(|edit| {
             let (title, says) = match &edit.request {
-                ExtensionEditRequest::Select { .. } => ("It wants to choose other text", String::new()),
+                ExtensionEditRequest::Select { .. } => ("Requests a new selection", String::new()),
                 ExtensionEditRequest::ReplaceText { from, text, .. } => {
-                    ("It wants to change the text on screen", format!("In line {} it would write:\n{}", from.line, start_of(text)))
+                    ("Requests an edit in the active file", format!("Line {}, new text:\n{}", from.line, start_of(text)))
                 }
             };
             Block::Card {
@@ -413,17 +413,17 @@ impl ExtensionsManager {
                 tone: Tone::Warning,
                 says,
                 path: String::new(),
-                tools: vec![button(format!("{ALLOW}{}", edit.id), "Allow"), button(format!("{REFUSE}{}", edit.id), "Don't Allow")],
+                tools: vec![button(format!("{ALLOW}{}", edit.id), "Allow"), button(format!("{REFUSE}{}", edit.id), "Deny")],
             }
         }));
         cards
     }
 
     fn agent_page(name: &str) -> Page {
-        let mut page = Page::new(name, name, "An agent, not an extension");
+        let mut page = Page::new(name, name, "Agent, not an extension");
         page.blocks = vec![
-            Block::words("Agents are a part of Hex. Which of them you use, with which model and what they may do is in the settings."),
-            Block::Tools(vec![Tool::new(AGENTS, "Open the Settings of Agents").with_variant(horizon_ui::Variant::Secondary)]),
+            Block::words("Agents are built into Hex. Select agents, models and permissions in Settings."),
+            Block::Tools(vec![Tool::new(AGENTS, "Agent Settings").with_variant(horizon_ui::Variant::Secondary)]),
         ];
         page
     }
@@ -553,22 +553,16 @@ impl ViewModel for ExtensionsManager {
     type Pick = ();
 
     fn build(&self, parts: &mut Parts) {
-        parts.field(SEARCH, Field { hint: "Search the extensions", is_search: true, ..Field::new(&self.query) });
+        parts.field(SEARCH, Field { hint: "Search extensions", is_search: true, ..Field::new(&self.query) });
         let at = self.chosen.as_ref().and_then(|chosen| self.stand_for.iter().position(|one| one == chosen));
-        parts.list(LIST, Rows::new(Rc::clone(&self.lines) as _).chosen(at).empty("No extension goes with that"));
+        parts.list(LIST, Rows::new(Rc::clone(&self.lines) as _).chosen(at).empty("No matching extensions"));
         parts.beside(LEFT);
         match &self.chosen {
-            Some(Chosen::Own) => parts.own(
-                EMPTY,
-                None,
-                || EmptyState::new("extensions", OWN_TITLE, OWN).with_button("New Extension...").with_button("Open Extensions Folder"),
-                |_| {},
-            ),
             Some(Chosen::Agent(name)) => parts.details(PAGE, Self::agent_page(name)),
             _ => parts.details(PAGE, self.card().map(|card| self.page(card)).unwrap_or_default()),
         }
-        let button = |id, name| Tool::new(id, name).with_variant(horizon_ui::Variant::Secondary);
-        parts.foot(FOOT, self.foot(), vec![button(FOLDER, "Open Extensions Folder"), button(NEW, "New Extension...")]);
+        let button = |id, name, tip| Tool::new(id, name).with_variant(horizon_ui::Variant::Secondary).with_tip(tip);
+        parts.foot(FOOT, self.foot(), vec![button(FOLDER, "Open Extensions Folder", PUT), button(NEW, "New Extension...", OWN)]);
     }
 
     fn heard(&mut self, part: &'static str, said: Said, _ctx: &mut EventCtx) {
@@ -578,7 +572,6 @@ impl ViewModel for ExtensionsManager {
                 self.chosen = self.stand_for.get(at).filter(|one| **one != Chosen::Label).cloned().or(self.chosen.take());
             }
             (PAGE, Said::Details(event)) => self.on_page(event),
-            (EMPTY, Said::Own(Action::Selected(at))) => self.pressed(if at == 0 { NEW } else { FOLDER }),
             (FOOT, Said::Pressed(button)) => self.pressed(&button),
             _ => {}
         }
@@ -695,10 +688,11 @@ mod tests {
     }
 
     #[test]
-    fn without_one_of_somebodys_own_it_says_how_to_make_one() {
+    fn without_one_of_somebodys_own_it_shows_the_first_that_comes_with_hex() {
         let mut window = Window::new(vec![card("Todo", ExtensionSource::BuiltIn)]);
-        assert_eq!(names(window.view()), ["Yours", "None yet", "Come with Hex", "Todo"]);
-        assert!(window.said().contains(OWN_TITLE), "{}", window.said());
+        assert_eq!(names(window.view()), ["Built-in", "Todo"]);
+        assert_eq!(window.view().selected_id(), Some("todo"));
+        assert!(window.said().contains("1 built-in, none installed"), "{}", window.said());
         window.press(Role::Button, "Open Extensions Folder");
         assert_eq!(window.view().take_actions(), [ManagerAction::OpenFolder]);
     }
@@ -714,7 +708,7 @@ mod tests {
         let view = window.view();
         let page = view.page(view.card().expect("it is there"));
         assert!(page.blocks.iter().any(|block| matches!(block, Block::Card { path, .. } if *path == folder)), "{page:?}");
-        assert_eq!(page.says, "2.0.0, by somebody Hex doesn't know");
+        assert_eq!(page.says, "2.0.0, unknown author");
         assert!(!page.tools.iter().any(|tool| tool.id == IS_ON), "it can't be switched on around the question");
         assert!(!page.blocks.contains(&Block::section("Settings")));
         window.press(Role::Button, "Trust and Start...");
@@ -733,7 +727,7 @@ mod tests {
         assert_eq!(window.view().foot(), "3 extensions, 1 off");
         // What a row says finds it too.
         window.view().set_query("off");
-        assert_eq!(names(window.view()), ["Come with Hex", "Emmet"]);
+        assert_eq!(names(window.view()), ["Built-in", "Emmet"]);
         assert_eq!(window.view().selected_id(), Some("emmet"));
     }
 
@@ -744,10 +738,10 @@ mod tests {
         window.view().set_query("claude");
         window.frame();
         assert_eq!(names(window.view()), ["Agents", "Claude Code"]);
-        window.press(Role::Button, "Open the Settings of Agents");
+        window.press(Role::Button, "Agent Settings");
         assert_eq!(window.view().take_actions(), [ManagerAction::ShowAgents]);
         window.view().set_query("");
-        assert_eq!(names(window.view()), ["Yours", "None yet", "Come with Hex", "Todo"]);
+        assert_eq!(names(window.view()), ["Built-in", "Todo"]);
     }
 
     #[test]
@@ -764,7 +758,7 @@ mod tests {
         window.press(Role::Switch, "loud");
         let set = |key: &str, value| ManagerAction::SetSetting { extension_id: "todo".to_owned(), key: key.to_owned(), value };
         assert_eq!(window.view().take_actions(), [set("loud", Value::Bool(true))]);
-        assert!(window.said().contains("1 of 3 differs from the default"), "{}", window.said());
+        assert!(window.said().contains("1 of 3 modified"), "{}", window.said());
         window.view().on_page(DetailsEvent::Chose(format!("{SETTING}how"), 1));
         window.view().on_page(DetailsEvent::Number(format!("{SETTING}most"), 40.0));
         // It is that already.
@@ -786,9 +780,9 @@ mod tests {
         window.view().set_pending_edits(vec![PendingExtensionEdit { id: 7, request }]);
         window.view().select("todo");
         window.frame();
-        assert_eq!(window.view().lines.last().expect("the row").says[0].0, "asks");
-        assert!(window.said().contains("In line 4 it would write"), "{}", window.said());
-        window.press(Role::Button, "Don't Allow");
+        assert_eq!(window.view().lines.last().expect("the row").says[0].0, "request pending");
+        assert!(window.said().contains("Line 4, new text"), "{}", window.said());
+        window.press(Role::Button, "Deny");
         assert_eq!(window.view().take_actions(), [ManagerAction::RejectEdit(7)]);
     }
 

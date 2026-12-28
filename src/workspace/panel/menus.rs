@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use horizon_ui::menus::MenuEntries;
 
 use super::{Explorer, ExplorerFolderRequest};
-use crate::theme::icon_names;
+use crate::menus::row::{Row, does, entries_of, line, opens};
 use crate::workspace::tags::FinderTags;
 use crate::workspace::tree::{ExplorerViewMode, NodeKind, TreeRow};
 
@@ -42,432 +42,187 @@ pub enum MenuCommand {
 
 pub(super) type Entries = MenuEntries<MenuCommand>;
 
-fn menu_item(entries: &mut Entries, label: &str, shortcut: &str, icon: &str, is_enabled: bool, command: MenuCommand) {
-    let item = entries.add(label, command);
-    item.shortcut = shortcut.to_owned();
-    item.icon = icon.to_owned();
-    item.enabled = is_enabled;
+/// The Explorer says its keys itself, since they only mean this while it has the keyboard.
+fn entries(rows: Vec<Row<MenuCommand>>) -> Entries {
+    entries_of(rows, &|_| None)
+}
+
+fn asks(label: &str, request: ExplorerFolderRequest) -> Row<MenuCommand> {
+    does(label, MenuCommand::Request(request))
+}
+
+/// Where else a file or a folder can be looked at. `folder` is the one that a terminal starts in.
+fn show_in(paths: Vec<PathBuf>, folder: PathBuf) -> Row<MenuCommand> {
+    let system = if cfg!(target_os = "macos") { "Finder" } else { "File Explorer" };
+    opens(
+        "Show In",
+        vec![
+            asks(system, ExplorerFolderRequest::Reveal(paths)),
+            asks("Terminal", ExplorerFolderRequest::OpenInTerminal(folder)),
+        ],
+    )
+}
+
+fn copy_path(path: &Path) -> Row<MenuCommand> {
+    opens(
+        "Copy Path",
+        vec![
+            does("Absolute Path", MenuCommand::CopyPath(path.to_owned())),
+            does("Relative Path", MenuCommand::CopyRelativePath(path.to_owned())),
+        ],
+    )
 }
 
 impl Explorer {
     /// What compares the file of a row, or the two files that are selected.
-    fn push_compare_entries(&self, entries: &mut Entries, row: &TreeRow, path: &Path, selected: &[PathBuf]) {
-        let compare = |entries: &mut Entries, label: &str, first: &Path, second: &Path| {
-            let request = ExplorerFolderRequest::Compare { first: first.to_owned(), second: second.to_owned() };
-            menu_item(entries, label, "", "diff", true, MenuCommand::Request(request));
+    fn compare_row(&self, row: &TreeRow, path: &Path, selected: &[PathBuf]) -> Option<Row<MenuCommand>> {
+        let compare = |label: String, first: &Path, second: &Path| {
+            asks(&label, ExplorerFolderRequest::Compare { first: first.to_owned(), second: second.to_owned() })
         };
         if !row.kind.is_file() || selected.len() > 2 {
-            return;
+            return None;
         }
         if let [first, second] = selected {
-            if first.is_file() && second.is_file() {
-                compare(entries, "Compare Selected", first, second);
-            }
-            return;
+            let are_files = first.is_file() && second.is_file();
+            return are_files.then(|| compare("Compare the Two".to_owned(), first, second));
         }
-        menu_item(entries, "Select for Compare", "", "", true, MenuCommand::SelectForCompare(path.to_owned()));
-        if let Some(first) = self.compares.as_deref().filter(|first| *first != path && first.is_file()) {
-            compare(entries, "Compare with Selected", first, path);
-        }
+        let kept = self.compares.as_deref().filter(|first| *first != path && first.is_file());
+        let with = kept.map(|first| {
+            let name = first.file_name().unwrap_or_default().to_string_lossy();
+            compare(format!("With {name}"), first, path)
+        });
+        let keep = does("Select for Compare", MenuCommand::SelectForCompare(path.to_owned()));
+        Some(opens("Compare", with.into_iter().chain([keep]).collect()))
     }
 
     /// The colors a file can be marked with.
-    fn tag_entries(&self, path: &Path) -> Entries {
+    fn tags_row(&self, path: &Path) -> Row<MenuCommand> {
         let marked = self.workspace.tags_of(path);
-        let mut entries = Entries::new();
-        for tag in FinderTags::ALL {
-            let item = entries.add(tag.display_name(), MenuCommand::ToggleTag(path.to_owned(), tag));
-            item.dot = Some([0, 1, 2].map(|part| (tag.color()[part] * 255.0).round() as u8));
-            item.checked = marked.contains(tag);
-        }
-        entries.add_separator();
-        menu_item(&mut entries, "Clear Tags", "", "close", !marked.is_empty(), MenuCommand::ClearTags(path.to_owned()));
-        entries
+        let tag = |tag: FinderTags| {
+            let color = tag.color();
+            does(tag.display_name(), MenuCommand::ToggleTag(path.to_owned(), tag))
+                .dot([0, 1, 2].map(|part| (color[part] * 255.0).round() as u8))
+                .checked(marked.contains(tag))
+        };
+        let clear = does("Clear Tags", MenuCommand::ClearTags(path.to_owned())).off_unless(!marked.is_empty(), "it has none");
+        opens("Tags", FinderTags::ALL.into_iter().map(tag).chain([line(), clear]).collect())
+    }
+
+    fn undo_row(&self) -> Row<MenuCommand> {
+        let last = self.workspace.undo_stack().last().map_or("Last Action", |undo| undo.label());
+        does(format!("Undo {last}"), MenuCommand::Undo).keys("Ctrl+Z").only_if(self.workspace.can_undo())
+    }
+
+    fn paste_row(&self, folder: PathBuf) -> Row<MenuCommand> {
+        does("Paste", MenuCommand::Paste(folder)).keys("Ctrl+V").off_unless(self.workspace.can_paste(), "nothing was copied")
+    }
+
+    fn find_row(&self, folder: PathBuf) -> Row<MenuCommand> {
+        asks("Find in Folder...", ExplorerFolderRequest::FindInFolder { scope: self.workspace.scope_of(&folder), folder })
     }
 
     /// What can be done with a row, and with those that are selected together with it.
     pub(super) fn row_entries(&self, row: &TreeRow) -> Entries {
+        let Some(path) = row.path.clone() else { return entries(vec![self.undo_row()]) };
         let selected = self.workspace.selected_paths();
-        let target_paths = if self.workspace.selected().contains(&row.key) && !selected.is_empty() {
-            selected
-        } else {
-            row.path.clone().into_iter().collect()
-        };
+        let is_one_of_them = self.workspace.selected().contains(&row.key) && !selected.is_empty();
+        let targets = if is_one_of_them { selected } else { vec![path.clone()] };
+        let is_folder = row.kind.is_folder() && path.is_dir();
+        let folder = if is_folder { path.clone() } else { path.parent().unwrap_or(&path).to_owned() };
+        let opens_here = row.kind.is_file() || row.kind == NodeKind::ProjectReference;
+        // A folder that is open can be closed from here, and is moved or deleted from outside.
+        let movable = |entry: Row<MenuCommand>| entry.only_if(!row.is_root);
+        let is_of_workspace = row.is_root && row.kind == NodeKind::WorkspaceRoot;
 
-        let mut entries = Entries::new();
-        if let Some(path) = row.path.clone() {
-            let folder = if row.kind.is_folder() && path.is_dir() {
-                path.clone()
-            } else {
-                path.parent()
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(|| path.clone())
-            };
-            let movable = !row.is_root && !target_paths.is_empty();
-
-            if row.kind.is_file() || row.kind == NodeKind::ProjectReference {
-                menu_item(
-                    &mut entries,
-                    "Open",
-                    "Enter",
-                    "go-to-file",
-                    true,
-                    MenuCommand::Open(path.clone()),
-                );
-                menu_item(
-                    &mut entries,
-                    "Open to the Side",
-                    "Ctrl+Enter",
-                    "split-horizontal",
-                    true,
-                    MenuCommand::OpenBeside(path.clone()),
-                );
-            }
-
-            menu_item(
-                &mut entries,
-                "New File...",
-                "",
-                "new-file",
-                true,
-                MenuCommand::NewFile(folder.clone()),
-            );
-            menu_item(
-                &mut entries,
-                "New Folder...",
-                "",
-                "new-folder",
-                true,
-                MenuCommand::NewFolder(folder.clone()),
-            );
-            entries.add_separator();
-
-            menu_item(
-                &mut entries,
-                "Open in Terminal",
-                "",
-                "terminal",
-                true,
-                MenuCommand::Request(ExplorerFolderRequest::OpenInTerminal(folder.clone())),
-            );
-            menu_item(
-                &mut entries,
-                "Find in Folder...",
-                "",
-                "search",
-                true,
-                MenuCommand::Request(ExplorerFolderRequest::FindInFolder {
-                    scope: self.workspace.scope_of(&folder),
-                    folder: folder.clone(),
-                }),
-            );
-            entries.add_separator();
-
-            self.push_compare_entries(&mut entries, row, &path, &target_paths);
-            entries.add_separator();
-
-            menu_item(
-                &mut entries,
-                "Cut",
-                "Ctrl+X",
-                "diff-removed",
-                movable,
-                MenuCommand::Cut(target_paths.clone()),
-            );
-            menu_item(
-                &mut entries,
-                "Copy",
-                "Ctrl+C",
-                "copy",
-                movable,
-                MenuCommand::Copy(target_paths.clone()),
-            );
-            menu_item(
-                &mut entries,
-                "Paste",
-                "Ctrl+V",
-                "clippy",
-                self.workspace.can_paste(),
-                MenuCommand::Paste(folder),
-            );
-            menu_item(
-                &mut entries,
-                "Move To\u{2026}",
-                "",
-                "folder-opened",
-                movable,
-                MenuCommand::Request(ExplorerFolderRequest::MoveTo(target_paths.clone())),
-            );
-            menu_item(
-                &mut entries,
-                "Duplicate",
-                "",
-                "clone",
-                !row.is_root,
-                MenuCommand::Duplicate(path.clone()),
-            );
-            entries.add_separator();
-
-            menu_item(
-                &mut entries,
-                "Rename...",
-                "F2",
-                "edit",
-                !row.is_root,
-                MenuCommand::Rename(path.clone()),
-            );
-            menu_item(
-                &mut entries,
-                if cfg!(target_os = "macos") {
-                    "Reveal in Finder"
-                } else {
-                    "Reveal in File Explorer"
-                },
-                "",
-                "link-external",
-                true,
-                MenuCommand::Request(ExplorerFolderRequest::Reveal(if target_paths.is_empty() {
-                    vec![path.clone()]
-                } else {
-                    target_paths.clone()
-                })),
-            );
-            menu_item(
-                &mut entries,
-                "Delete...",
-                "Del",
-                "trash",
-                !row.is_root,
-                MenuCommand::RequestTrash(path.clone()),
-            );
-            entries.add_separator();
-
-            menu_item(
-                &mut entries,
-                "Copy Path",
-                "",
-                "link",
-                true,
-                MenuCommand::CopyPath(path.clone()),
-            );
-            menu_item(
-                &mut entries,
-                "Copy Relative Path",
-                "",
-                "file-symlink-file",
-                true,
-                MenuCommand::CopyRelativePath(path.clone()),
-            );
-
-            if row.is_root && row.kind == NodeKind::WorkspaceRoot {
-                entries.add_separator();
-                menu_item(
-                    &mut entries,
-                    "Remove Folder from Workspace",
-                    "",
-                    "remove",
-                    true,
-                    MenuCommand::RemoveRoot(path.clone()),
-                );
-                self.push_workspace_entries(&mut entries, false);
-            }
-
-            entries.add_separator();
-            entries.add_menu("Tags", self.tag_entries(&path)).icon = "tag".to_owned();
-
+        let mut rows = vec![
+            does("Open", MenuCommand::Open(path.clone())).keys("Enter").only_if(opens_here),
+            does("Open to the Side", MenuCommand::OpenBeside(path.clone())).keys("Ctrl+Enter").only_if(opens_here),
+            line(),
+            does("New File...", MenuCommand::NewFile(folder.clone())),
+            does("New Folder...", MenuCommand::NewFolder(folder.clone())),
+            line(),
+            movable(does("Cut", MenuCommand::Cut(targets.clone())).keys("Ctrl+X")),
+            movable(does("Copy", MenuCommand::Copy(targets.clone())).keys("Ctrl+C")),
+            self.paste_row(folder.clone()),
+            movable(asks("Move To...", ExplorerFolderRequest::MoveTo(targets.clone()))),
+            movable(does("Duplicate", MenuCommand::Duplicate(path.clone()))),
+            movable(does("Rename...", MenuCommand::Rename(path.clone())).keys("F2")),
+            movable(does("Delete...", MenuCommand::RequestTrash(path.clone())).keys("Del").risky()),
+            line(),
+            self.undo_row(),
+            line(),
+        ];
+        rows.extend(self.compare_row(row, &path, &targets));
+        rows.extend([
+            self.find_row(folder.clone()),
+            copy_path(&path),
+            show_in(targets, folder),
+            self.tags_row(&path),
+            line(),
+            does("Remove Folder from Workspace", MenuCommand::RemoveRoot(path.clone())).only_if(is_of_workspace),
+            self.workspace_row().only_if(is_of_workspace),
+            line(),
             // Last, where Windows and Visual Studio have it.
-            entries.add_separator();
-            menu_item(
-                &mut entries,
-                "Properties",
-                "Alt+Enter",
-                "info",
-                true,
-                MenuCommand::Properties(path),
-            );
-        }
-
-        if self.workspace.can_undo() {
-            entries.add_separator();
-            menu_item(
-                &mut entries,
-                &format!(
-                    "Undo {}",
-                    self.workspace
-                        .undo_stack()
-                        .last()
-                        .map(|u| u.label())
-                        .unwrap_or("Last Action")
-                ),
-                "Ctrl+Z",
-                "discard",
-                true,
-                MenuCommand::Undo,
-            );
-        }
-
-        entries
+            does("Properties", MenuCommand::Properties(path)).keys("Alt+Enter"),
+        ]);
+        entries(rows)
     }
 
-    /// The workspace-file items (C# File menu, "workspace" group), shown on a root row and in the
-    /// empty space of the tree: add a folder, open, save, save as, close.
-    fn push_workspace_entries(&self, entries: &mut Entries, with_open: bool) {
-        let has_folders = !self.workspace.is_empty();
-        entries.add_separator();
-        menu_item(
-            entries,
-            "Add Folder to Workspace...",
-            "",
-            "new-folder",
-            true,
-            MenuCommand::Request(ExplorerFolderRequest::AddFolderDialog),
-        );
-        if with_open {
-            menu_item(
-                entries,
-                "Open Workspace...",
-                "",
-                "folder-library",
-                true,
-                MenuCommand::Request(ExplorerFolderRequest::OpenWorkspaceDialog),
-            );
-        }
-        menu_item(
-            entries,
-            "Save Workspace",
-            "",
-            "save",
-            has_folders,
-            MenuCommand::Request(ExplorerFolderRequest::SaveWorkspace { save_as: false }),
-        );
-        menu_item(
-            entries,
-            "Save Workspace As...",
-            "",
-            "save-as",
-            has_folders,
-            MenuCommand::Request(ExplorerFolderRequest::SaveWorkspace { save_as: true }),
-        );
-        menu_item(
-            entries,
-            "Close Workspace",
-            "",
-            "close",
-            has_folders,
-            MenuCommand::Request(ExplorerFolderRequest::CloseWorkspace),
-        );
+    /// What can be done with the folders that are open together.
+    fn workspace_row(&self) -> Row<MenuCommand> {
+        let with_folders = |row: Row<MenuCommand>| row.off_unless(!self.workspace.is_empty(), "no folder is open");
+        opens(
+            "Workspace",
+            vec![
+                asks("Add Folder...", ExplorerFolderRequest::AddFolderDialog),
+                asks("Open...", ExplorerFolderRequest::OpenWorkspaceDialog),
+                line(),
+                with_folders(asks("Save", ExplorerFolderRequest::SaveWorkspace { save_as: false })),
+                with_folders(asks("Save As...", ExplorerFolderRequest::SaveWorkspace { save_as: true })),
+                with_folders(asks("Close", ExplorerFolderRequest::CloseWorkspace)),
+            ],
+        )
     }
 
     /// What the button with the plus offers.
     pub(super) fn add_entries(&self) -> Entries {
-        let mut entries = Entries::new();
-        let Some(folder) = self.target_folder() else { return entries };
-        menu_item(&mut entries, "New File...", "", "new-file", true, MenuCommand::NewFile(folder.clone()));
-        menu_item(&mut entries, "New Folder...", "", "new-folder", true, MenuCommand::NewFolder(folder));
-        entries.add_separator();
-        let add = MenuCommand::Request(ExplorerFolderRequest::AddFolderDialog);
-        menu_item(&mut entries, "Add Folder to Workspace...", "", "root-folder", true, add);
-        entries
-    }
-
-    /// What the row of the only folder would offer, as it has none.
-    fn push_only_folder_entries(&self, entries: &mut Entries) {
-        let [only] = self.workspace.folders() else { return };
-        let reveal = if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Reveal in File Explorer" };
-        let find = ExplorerFolderRequest::FindInFolder { scope: self.workspace.scope_of(only), folder: only.clone() };
-        entries.add_separator();
-        for (label, shortcut, icon, command) in [
-            ("Open in Terminal", "", "terminal", MenuCommand::Request(ExplorerFolderRequest::OpenInTerminal(only.clone()))),
-            ("Find in Folder...", "", "search", MenuCommand::Request(find)),
-            (reveal, "", "link-external", MenuCommand::Request(ExplorerFolderRequest::Reveal(vec![only.clone()]))),
-            ("Copy Path", "", "link", MenuCommand::CopyPath(only.clone())),
-            ("Properties", "Alt+Enter", "info", MenuCommand::Properties(only.clone())),
-        ] {
-            menu_item(entries, label, shortcut, icon, true, command);
-        }
+        let Some(folder) = self.target_folder() else { return Entries::new() };
+        entries(vec![
+            does("New File...", MenuCommand::NewFile(folder.clone())),
+            does("New Folder...", MenuCommand::NewFolder(folder)),
+            line(),
+            asks("Add Folder to Workspace...", ExplorerFolderRequest::AddFolderDialog),
+        ])
     }
 
     /// The menu of the whole tree, from the head and from the room below the rows.
     pub(super) fn tree_entries(&self) -> Entries {
-        let mut entries = Entries::new();
-        if let Some(folder) = self.target_folder() {
-            menu_item(
-                &mut entries,
-                "New File...",
-                "",
-                "new-file",
-                true,
-                MenuCommand::NewFile(folder.clone()),
-            );
-            menu_item(
-                &mut entries,
-                "New Folder...",
-                "",
-                "new-folder",
-                true,
-                MenuCommand::NewFolder(folder.clone()),
-            );
-            menu_item(
-                &mut entries,
-                "Paste",
-                "Ctrl+V",
-                "clippy",
-                self.workspace.can_paste(),
-                MenuCommand::Paste(folder),
-            );
-            entries.add_separator();
-            menu_item(
-                &mut entries,
-                "Refresh",
-                "F5",
-                icon_names::REFRESH,
-                true,
-                MenuCommand::Refresh,
-            );
-            menu_item(
-                &mut entries,
-                "Collapse All",
-                "",
-                "collapse-all",
-                true,
-                MenuCommand::CollapseAll,
-            );
-            let (label, icon) =
-                if self.workspace.show_hidden() { ("Hide Hidden Files", "eye-closed") } else { ("Show Hidden Files", "eye") };
-            menu_item(&mut entries, label, "", icon, true, MenuCommand::ShowHidden);
-            if self.workspace.solution_tree().is_some() {
-                let (label, icon) = match self.workspace.view_mode() {
-                    ExplorerViewMode::Solution => ("Show Folders", "files"),
-                    ExplorerViewMode::Folders => ("Show Solution", "project"),
-                };
-                menu_item(&mut entries, label, "", icon, true, MenuCommand::ToggleView);
-            }
-            self.push_only_folder_entries(&mut entries);
-        } else {
-            menu_item(
-                &mut entries,
-                "Open Folder...",
-                "",
-                icon_names::FOLDER,
-                true,
-                MenuCommand::OpenFolderDialog,
-            );
+        let Some(folder) = self.target_folder() else {
+            return entries(vec![does("Open Folder...", MenuCommand::OpenFolderDialog), line(), self.workspace_row(), line(), self.undo_row()]);
+        };
+        let is_solution = self.workspace.view_mode() == ExplorerViewMode::Solution;
+        let mut rows = vec![
+            does("New File...", MenuCommand::NewFile(folder.clone())),
+            does("New Folder...", MenuCommand::NewFolder(folder.clone())),
+            self.paste_row(folder),
+            line(),
+            self.undo_row(),
+            line(),
+            does("Refresh", MenuCommand::Refresh).keys("F5"),
+            does("Collapse All", MenuCommand::CollapseAll),
+            does("Hidden Files", MenuCommand::ShowHidden).checked(self.workspace.show_hidden()),
+            does("As a Solution", MenuCommand::ToggleView).checked(is_solution).only_if(self.workspace.solution_tree().is_some()),
+            line(),
+        ];
+        // What the row of the only folder would offer, as it has none.
+        if let [only] = self.workspace.folders() {
+            rows.extend([self.find_row(only.clone()), copy_path(only), show_in(vec![only.clone()], only.clone())]);
         }
-        self.push_workspace_entries(&mut entries, true);
-
-        if self.workspace.can_undo() {
-            entries.add_separator();
-            menu_item(
-                &mut entries,
-                "Undo Last Action",
-                "Ctrl+Z",
-                "discard",
-                true,
-                MenuCommand::Undo,
-            );
+        rows.extend([line(), self.workspace_row(), line()]);
+        if let [only] = self.workspace.folders() {
+            rows.push(does("Properties", MenuCommand::Properties(only.clone())).keys("Alt+Enter"));
         }
-
-        entries
+        entries(rows)
     }
 }
 
@@ -494,21 +249,43 @@ mod tests {
         let offered = |panel: &Explorer, name: &str, selected: &[PathBuf]| {
             let row = row(panel, name);
             let path = row.path.clone().expect("a path");
-            let mut entries = Entries::new();
-            panel.push_compare_entries(&mut entries, &row, &path, selected);
-            entries.labels().into_iter().map(str::to_owned).collect::<Vec<_>>()
+            let (menu, _) = entries(panel.compare_row(&row, &path, selected).into_iter().collect()).into_parts();
+            let inside = menu.items.iter().flat_map(|item| item.submenu.iter().flat_map(|menu| &menu.items));
+            menu.items.iter().chain(inside).map(|item| item.label.clone()).collect::<Vec<_>>()
         };
-        assert_eq!(offered(&panel, "a.txt", &[]), ["Select for Compare"]);
+        assert_eq!(offered(&panel, "a.txt", &[]), ["Compare", "Select for Compare"]);
         assert!(offered(&panel, "deep", &[]).is_empty());
         let (first, second) = (folder.join("a.txt"), folder.join("b.txt"));
-        assert_eq!(offered(&panel, "a.txt", &[first.clone(), second.clone()]), ["Compare Selected"]);
+        assert_eq!(offered(&panel, "a.txt", &[first.clone(), second.clone()]), ["Compare the Two"]);
         assert!(offered(&panel, "a.txt", &[first.clone(), folder.join("deep")]).is_empty());
         panel.compares = row(&panel, "a.txt").path;
-        assert_eq!(offered(&panel, "a.txt", &[]), ["Select for Compare"]);
-        assert_eq!(offered(&panel, "b.txt", &[]), ["Select for Compare", "Compare with Selected"]);
+        assert_eq!(offered(&panel, "a.txt", &[]), ["Compare", "Select for Compare"]);
+        assert_eq!(offered(&panel, "b.txt", &[]), ["Compare", "With a.txt", "Select for Compare"]);
         // A file that is gone isn't offered.
         fs::remove_file(&first).expect("a file");
-        assert_eq!(offered(&panel, "b.txt", &[]), ["Select for Compare"]);
+        assert_eq!(offered(&panel, "b.txt", &[]), ["Compare", "Select for Compare"]);
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn no_menu_of_the_tree_is_longer_than_eighteen_rows() {
+        let folder = std::env::temp_dir().join(format!("hex-tree-menus-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(folder.join("deep")).expect("a folder");
+        fs::write(folder.join("a.txt"), "a").expect("a file");
+        let mut panel = Explorer::default();
+        assert!(panel.add_folder(&folder));
+        let rows = panel.workspace.visible_rows().to_vec();
+        let menus = rows.iter().map(|row| panel.row_entries(row)).chain([panel.tree_entries(), panel.add_entries()]);
+        for menu in menus {
+            let (menu, _) = menu.into_parts();
+            let names: Vec<_> = menu.items.iter().filter(|item| !item.is_separator).map(|item| item.label.as_str()).collect();
+            assert!(!names.is_empty() && names.len() <= 18, "{names:?}");
+            assert!(menu.items.iter().all(|item| item.icon.is_empty()), "{names:?}");
+            // Deleting is the only thing that is red, and it has other rows on both sides of its line.
+            let risky: Vec<_> = menu.items.iter().filter(|item| item.is_destructive).map(|item| item.label.as_str()).collect();
+            assert!(risky.is_empty() || risky == ["Delete..."], "{risky:?}");
+        }
         let _ = fs::remove_dir_all(&folder);
     }
 }

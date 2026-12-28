@@ -256,14 +256,19 @@ impl Reference {
             return Some(Found::Entry(at));
         }
         let last = path.rsplit('.').next().unwrap_or(path);
+        let is_layout = lines.iter().any(|line| line.trim() == LAYOUT);
         // A key of a document belongs to what is around it.
         if letters[end..].iter().find(|letter| !letter.is_whitespace()) == Some(&':') {
             let indent = indent_of(written);
             let around = lines[..line].iter().rev().filter(|line| !line.trim().is_empty() && indent_of(line) < indent);
             let around = around.map(|line| line.trim_start().split(|letter: char| !(letter.is_alphanumeric() || letter == '_')).next().unwrap_or_default());
-            if let Some(at) = around.take(2).find_map(|owner| self.find(&format!("{owner}.{last}"), is_3d)) {
+            let of = |owner: &str| if is_layout { format!("{LAYOUT}.{owner}.{last}") } else { format!("{owner}.{last}") };
+            if let Some(at) = around.take(2).find_map(|owner| self.find(&of(owner), is_3d)) {
                 return Some(Found::Entry(at));
             }
+        }
+        if let Some(at) = is_layout.then(|| self.find(&format!("{LAYOUT}.{last}"), is_3d)).flatten() {
+            return Some(Found::Entry(at));
         }
         let known = self.find(path, is_3d).or_else(|| self.find(&format!("me.{}", path.strip_prefix("this.")?), is_3d));
         if let Some(at) = known.or_else(|| self.find(last, is_3d)) {
@@ -283,6 +288,10 @@ pub enum Found {
 const COMPONENTS: &str = "components";
 /// The heading over the types of the library, which are names although they don't look like code.
 const LIBRARY_TYPES: &str = "Types of the library";
+
+/// What the parts of a layout stand under, and the heading over what all of them have.
+const LAYOUT: &str = "layout";
+const EVERY_PART: &str = "What every part has";
 
 /// Which cell of a table is what.
 #[derive(Clone, Copy)]
@@ -430,6 +439,13 @@ impl<'a> Reads<'a> {
         } else if self.chapter == "types of the library" {
             name = Some(title);
         }
+        // What a layout is made of belongs to it, or hundreds of names would stand beside those of scripts.
+        let of_layout = (self.path == ENGINE).then(|| match title.strip_suffix("` in a layout").and_then(|title| title.strip_prefix('`')) {
+            Some(part) => Some(format!("{LAYOUT}.{part}")),
+            None => (title == EVERY_PART).then(|| LAYOUT.to_owned()),
+        });
+        let of_layout = of_layout.flatten();
+        let name = of_layout.as_deref().or(name);
         self.group = if name.is_some() || level == 2 { self.chapter.clone() } else { small(&plain(title)) };
         if let Some(name) = name {
             // A group of a component belongs to it.

@@ -3647,6 +3647,10 @@ impl HexApp {
         }
         self.forget_press(c.input);
         self.shell_drag_engine_out(c.input);
+        if self.startup_frames >= 2 && self.module_enabled(crate::modules::ModuleId::Hidl) {
+            let _slow = SlowRender::scope("the page of the project", "follow");
+            self.project_page_tick();
+        }
         {
             let _slow = SlowRender::scope("the interface of Hex", "take what was pressed");
             c.update_ui(&mut self.ui, dt);
@@ -3683,7 +3687,6 @@ impl HexApp {
         if after_first_frame && self.module_enabled(crate::modules::ModuleId::Hidl) {
             let _slow = SlowRender::scope("the HIDL project", "follow");
             self.engine_publish_tick();
-            self.project_page_tick();
         }
         timed("a new project", "follow", || self.new_project_tick());
         timed("a question", "follow", || self.ask_tick());
@@ -3859,7 +3862,7 @@ impl HexApp {
         // painting clears the flag, so without asking here an animation stops half way until the
         // mouse moves. The ticks above only touch the Ui when something changed, so an idle window
         // still sleeps.
-        if self.panes_move() || self.ui.needs_redraw() {
+        if self.panes_move() || self.help_waits() || self.ui.needs_redraw() {
             c.request_redraw();
         }
         self.quiet_bottom_tabs();

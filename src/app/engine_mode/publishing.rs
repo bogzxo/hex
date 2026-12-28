@@ -53,8 +53,8 @@ impl HexApp {
     pub(super) fn engine_publish_open(&mut self) {
         let Some(options) = self.engine_publish_what() else {
             let says = match self.primary_root() {
-                Some(_) => "Publish makes games and HIDL programs, and this folder has neither. Run Task has the builds of other projects.",
-                None => "Open the folder of a game or of a HIDL program first",
+                Some(_) => "Publish supports Horizon games and HIDL programs. Use Run Task for other builds.",
+                None => "Open a Horizon game or a HIDL program first",
             };
             self.set_status(says, true);
             return;
@@ -62,7 +62,7 @@ impl HexApp {
         if let Some(view) = workspace_mut!(self)
             && !view.save()
         {
-            self.set_status("Save the Engine document before publishing", true);
+            self.set_status("Can't publish: the open scene isn't saved", true);
             return;
         }
         if self.primary_root().as_ref() == Some(&options.root) && self.project_page_refuse() {
@@ -174,7 +174,7 @@ impl HexApp {
         match event {
             PublishEvent::Close => {
                 if publishing.is_running() {
-                    let says = format!("{} is still being published. Publish shows how far it is.", publishing.name());
+                    let says = format!("Already publishing {}", publishing.name());
                     self.set_status(says, false);
                 }
                 self.engine_dialog_hide(window);
@@ -185,7 +185,7 @@ impl HexApp {
             PublishEvent::Publish => self.engine_publish_start(),
             PublishEvent::Stop => publishing.stop(),
             PublishEvent::Browse => {
-                let request = FileDialogRequest::folder("Folder to Publish Into", publishing.whole_folder().to_string_lossy().into_owned());
+                let request = FileDialogRequest::folder("Select Output Folder", publishing.whole_folder().to_string_lossy().into_owned());
                 if let Some(folder) = PlatformDialogs::open_folder(&request) {
                     publishing.set_folder(&folder);
                 }
@@ -214,8 +214,8 @@ impl HexApp {
             PublishEvent::Press(id) if id == PLAY => {
                 let played = publishing.serve().and_then(|address| open_external_url(&address).map(|()| address));
                 match played {
-                    Ok(address) => self.set_status(format!("The game is at {address} as long as Hex is open"), false),
-                    Err(why) => self.set_status(format!("The game can't be opened in the browser. {why}"), true),
+                    Ok(address) => self.set_status(format!("Serving the game at {address} until Hex closes"), false),
+                    Err(why) => self.set_status(format!("Can't open the game in the browser: {why}"), true),
                 }
             }
             PublishEvent::Press(id) => {
@@ -281,9 +281,9 @@ mod tests {
         let hex = app(&mut window);
         fs::write(folder.join("project/project.hor"), PROJECT).expect("a project");
         assert!(hex.engine_run_command("hidl.build_center"));
-        for tests in ["Run Them First", "Leave Them Out"] {
+        for tests in ["Run", "Skip"] {
             let publishing = hex.engine_state.publishing.as_mut().expect("the window is open");
-            publishing.set_choice("tests", usize::from(tests == "Leave Them Out"));
+            publishing.set_choice("tests", usize::from(tests == "Skip"));
             hex.tools_state.after_trust = None;
             hex.engine_publish_start();
             assert!(hex.tools_state.after_trust.is_some(), "{tests}");

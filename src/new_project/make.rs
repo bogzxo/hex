@@ -5,8 +5,8 @@ use std::path::{Component, Path, PathBuf};
 
 use include_dir::{Dir, include_dir};
 
+use super::names::{Names, wrong_name, wrong_word};
 use super::table::{ProjectType, Tool};
-use crate::hidl_project::values::wrong_name;
 use crate::hidl_project::{ProjectTemplate, TypingMode, scaffold_project};
 use crate::vcs::repository::GitRepository;
 
@@ -20,6 +20,8 @@ const COUNTED: usize = 1000;
 #[derive(Debug, Clone)]
 pub struct Order {
     pub name: String,
+    /// What the files and the code call it. Without one it is made from the name.
+    pub word: String,
     /// The folder of the project itself. It may be there already if nothing is in it.
     pub folder: PathBuf,
     /// The version of the language's tool, if it is there.
@@ -67,7 +69,7 @@ impl Place {
             },
             Err(_) if folder.is_file() => Self::AFile,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => match folder.ancestors().last() {
-                Some(drive) if !drive.exists() => Self::Unreadable(format!("There is no {}.", drive.display())),
+                Some(drive) if !drive.exists() => Self::Unreadable(format!("{} doesn't exist", drive.display())),
                 _ => Self::Free,
             },
             Err(error) => Self::Unreadable(error.to_string()),
@@ -79,13 +81,13 @@ impl Place {
     pub fn refusal(&self) -> Option<String> {
         Some(match self {
             Self::Free => return None,
-            Self::Taken(1, _) => "There is something in it. Hex never writes over it.".to_owned(),
+            Self::Taken(1, _) => "Folder not empty. Existing files are never overwritten.".to_owned(),
             Self::Taken(count, more) => {
                 let more = if *more { "more than " } else { "" };
-                format!("There are {more}{count} files in it. Hex never writes over them.")
+                format!("Folder contains {more}{count} files. Existing files are never overwritten.")
             }
-            Self::AFile => "There is a file with this name.".to_owned(),
-            Self::NotWhole => "The folder has to be written from the beginning, such as D:\\Code\\my_project.".to_owned(),
+            Self::AFile => "A file with this name exists".to_owned(),
+            Self::NotWhole => "Enter an absolute path, such as D:\\Code\\my_project".to_owned(),
             Self::Unreadable(why) => why.clone(),
         })
     }
@@ -98,90 +100,6 @@ pub fn free_beside(folder: &Path) -> Option<PathBuf> {
     (2..100).map(|number| folder.with_file_name(format!("{name}_{number}"))).find(|other| Place::of(other) == Place::Free)
 }
 
-/// The words of a name, in small letters and only with those that every language takes.
-fn words_of(name: &str) -> Vec<String> {
-    let words = name.split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| !word.is_empty());
-    words.map(str::to_ascii_lowercase).collect()
-}
-
-/// Names that a language, its library or its build tool keeps for itself, or that the templates use.
-const TAKEN: &[&str] = &[
-    "abstract", "alignas", "all", "as", "assert", "async", "auto", "aux", "await", "base", "bool", "break", "build", "byte", "case",
-    "catch", "char", "class", "clean", "con", "console", "const", "continue", "core", "crate", "def", "default", "deps", "do",
-    "double", "dyn", "else", "enum", "examples", "extern", "false", "final", "float", "fn", "for", "func", "go", "goto", "greeting",
-    "help", "hex", "if", "impl", "import", "in", "incremental", "install", "int", "interface", "is", "java", "let", "long", "loop", "main",
-    "match", "microsoft", "mod", "module", "move", "mut", "namespace", "new", "nil", "none", "nul", "null", "object", "operator",
-    "override", "package", "private", "prn", "proc", "program", "public", "ref", "return", "self", "short", "signed", "sizeof",
-    "static", "std", "string", "struct", "super", "switch", "system", "template", "test", "tests", "this", "throw", "trait", "true",
-    "try", "type", "typeof", "union", "unsafe", "unsigned", "use", "using", "var", "virtual", "void", "volatile", "where", "while",
-    "xunit", "yield",
-];
-
-/// `my first game` as the languages write it, for the places in a template that ask for it.
-struct Names {
-    name: String,
-    words: Vec<String>,
-}
-
-impl Names {
-    fn of(name: &str) -> Self {
-        let mut words = words_of(name);
-        let starts_right = words.first().is_some_and(|word| word.starts_with(|c: char| c.is_ascii_alphabetic()));
-        if !starts_right {
-            words.insert(0, "my".to_owned());
-        }
-        if words.len() == 1 && TAKEN.contains(&words[0].as_str()) {
-            words.insert(0, "my".to_owned());
-        }
-        Self { name: name.trim().to_owned(), words }
-    }
-
-    fn pascal(&self) -> String {
-        self.words.iter().map(|word| word[..1].to_ascii_uppercase() + &word[1..]).collect()
-    }
-
-    /// The name itself where it may be one of a project of HIDL, or its words.
-    fn title(&self) -> String {
-        let is_fine = words_of(&self.name) == self.words
-            && self.name.starts_with(|c: char| c.is_ascii_alphanumeric())
-            && self.name.chars().all(|c| c.is_ascii_alphanumeric() || " -_".contains(c));
-        if is_fine { self.name.clone() } else { self.words.join(" ") }
-    }
-
-    fn get(&self, what: &str, tool_version: &str) -> Option<String> {
-        Some(match what {
-            "name" => self.name.clone(),
-            "kebab" => self.words.join("-"),
-            "ident" => self.words.join("_"),
-            "flat" => self.words.concat(),
-            "pascal" => self.pascal(),
-            "title" => self.title(),
-            "tool_version" => tool_version.to_owned(),
-            _ => return None,
-        })
-    }
-
-    /// `text` with what belongs between its double braces.
-    fn fill(&self, text: &str, tool_version: &str) -> String {
-        let mut parts = text.split("{{");
-        let mut out = parts.next().unwrap_or_default().to_owned();
-        for part in parts {
-            let given = part.split_once("}}").and_then(|(what, rest)| Some((self.get(what, tool_version)?, rest)));
-            match given {
-                Some((given, rest)) => out.extend([given.as_str(), rest]),
-                None => out.extend(["{{", part]),
-            }
-        }
-        out
-    }
-}
-
-/// The namespace that a project of HIDL gets from its name.
-#[must_use]
-pub fn namespace_of(name: &str) -> String {
-    Names::of(name).pascal()
-}
-
 /// `10.0` of `10.0.402`, which is what a project is written for.
 fn short(version: &str) -> String {
     version.split('.').take(2).collect::<Vec<_>>().join(".")
@@ -189,8 +107,8 @@ fn short(version: &str) -> String {
 
 /// The paths of what a type is written from, as they will be called.
 #[must_use]
-pub fn files_of(one: &ProjectType, name: &str) -> Vec<String> {
-    let names = Names::of(name);
+pub fn files_of(one: &ProjectType, name: &str, word: &str) -> Vec<String> {
+    let names = Names::of(name, word);
     let mut paths: Vec<_> = templates(one).into_iter().map(|(path, _)| names.fill(path, "")).collect();
     paths.sort();
     paths
@@ -223,7 +141,7 @@ impl Traces {
     fn folder(&mut self, folder: &Path) -> Result<(), String> {
         let missing: Vec<_> = folder.ancestors().take_while(|one| !one.exists()).map(Path::to_path_buf).collect();
         for one in missing.into_iter().rev() {
-            fs::create_dir(&one).map_err(|error| format!("{} can't be made: {error}", one.display()))?;
+            fs::create_dir(&one).map_err(|error| format!("Can't create {}: {error}", one.display()))?;
             self.folders.push(one);
         }
         Ok(())
@@ -233,7 +151,7 @@ impl Traces {
         if let Some(folder) = path.parent() {
             self.folder(folder)?;
         }
-        let failed = |error: std::io::Error| format!("{} can't be written: {error}", path.display());
+        let failed = |error: std::io::Error| format!("Can't write {}: {error}", path.display());
         let mut file = fs::File::create_new(&path).map_err(failed)?;
         self.files.push(path.clone());
         std::io::Write::write_all(&mut file, text.as_bytes()).map_err(failed)
@@ -282,37 +200,26 @@ pub fn repository_around(folder: &Path) -> Option<PathBuf> {
     folder.ancestors().skip(1).find(|one| one.join(".git").exists()).map(Path::to_path_buf)
 }
 
-/// Why a project of the type `one` can't be called `name`.
-#[must_use]
-pub fn wrong_with(one: Option<&ProjectType>, name: &str) -> Option<String> {
-    if name.trim().is_empty() {
-        return Some("The project needs a name.".to_owned());
-    }
-    let Some(wrong) = name.chars().find(|c| c.is_control() || r#"/\:*?"<>|{}"#.contains(*c)) else {
-        return one.filter(|one| one.hidl.is_some()).and_then(|_| wrong_name(name.trim()));
-    };
-    Some(if wrong.is_control() { "There is something in the name that can't be seen.".to_owned() } else { format!("A name can't have {wrong} in it.") })
-}
-
 /// What [`make`] says when it was told to stop.
-pub const STOPPED: &str = "It was stopped.";
+pub const STOPPED: &str = "Canceled";
 
 /// Makes the project. If it can't be made whole, or `is_stopped` says so before it is, nothing of it is left behind.
 pub fn make(one: &ProjectType, tool: Option<&Tool>, order: &Order, is_stopped: &dyn Fn() -> bool) -> Result<Made, String> {
     let name = order.name.trim();
-    if let Some(wrong) = wrong_with(Some(one), name) {
+    let word = order.word.trim();
+    if let Some(wrong) = wrong_name(name).or_else(|| wrong_word(word).filter(|_| !word.is_empty())) {
         return Err(wrong);
     }
     if let Some(refusal) = Place::of(&order.folder).refusal() {
         return Err(refusal);
     }
-    let names = Names::of(name);
+    let names = Names::of(name, word);
     let version = order.tool_version.as_deref().or(tool.map(|tool| tool.without.as_str())).unwrap_or_default();
     let version = short(version);
     let mut traces = Traces::default();
     let made = traces.folder(&order.folder).and_then(|()| {
         if let Some(hidl) = &one.hidl {
-            let template = template_of(hidl).ok_or_else(|| format!("There is no template {hidl}."))?;
+            let template = template_of(hidl).ok_or_else(|| format!("Template {hidl} not found"))?;
             let namespace = if order.namespace.trim().is_empty() { names.pascal() } else { order.namespace.trim().to_owned() };
             scaffold_project(template, &order.folder, name, &namespace, order.typing)?;
             return Ok(());
@@ -333,5 +240,5 @@ pub fn make(one: &ProjectType, tool: Option<&Tool>, order: &Order, is_stopped: &
     let git = order.git && repository_around(&order.folder).is_none();
     let but = git.then(|| GitRepository::init(&order.folder).err()).flatten();
     let opens = (!one.opens.is_empty()).then(|| order.folder.join(names.fill(&one.opens, &version)));
-    Ok(Made { folder: order.folder.clone(), opens, but: but.map(|why| format!("Git didn't start in it: {why}")) })
+    Ok(Made { folder: order.folder.clone(), opens, but: but.map(|why| format!("git init failed: {why}")) })
 }

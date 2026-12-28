@@ -109,6 +109,8 @@ pub struct SettingsPanel {
     project_file: Rc<RefCell<project::ProjectFile>>,
     /// It may have other rows now, which the page gets as soon as nobody types in it.
     is_project_new: bool,
+    /// The program has put something else on the page, and the next tick has it drawn.
+    is_page_new: bool,
     /// Whether the foot is about `project.hor` and not about the settings beside it.
     is_foot_of_project: bool,
     page: SettingsPage,
@@ -144,6 +146,7 @@ impl SettingsPanel {
             scope: SettingsScope::User,
             project_file: Rc::default(),
             is_project_new: false,
+            is_page_new: false,
             is_foot_of_project: false,
             page: SettingsPage::new(),
             shortcuts,
@@ -193,6 +196,7 @@ impl SettingsPanel {
         let section = self.project_file.borrow().section_of(place);
         self.page.go_to(section);
         self.say_whether_saved(None);
+        self.is_page_new = true;
     }
 
     /// What `project.hor` says now, nothing if the folder has none. `scenes` are those a game can begin with.
@@ -200,6 +204,7 @@ impl SettingsPanel {
         if self.project_file.borrow_mut().show(text, scenes) && self.scope == SettingsScope::Workspace {
             self.page.refresh();
             self.is_project_new = true;
+            self.is_page_new = true;
             self.say_whether_saved(None);
             self.say_what_is_beside_rows();
         }
@@ -207,17 +212,19 @@ impl SettingsPanel {
 
     /// `project.hor` couldn't be changed, and why.
     pub fn say_project_stays(&mut self, why: &str) {
-        self.page.say_in_foot(&format!("project.hor stays as it is: {why}"), Tone::Danger);
+        self.project_file.borrow_mut().refuse(format!("project.hor stays as it is: {why}"));
+        self.say_whether_saved(None);
+        self.is_page_new = true;
     }
 
-    /// What the running game says of its history. Returns whether that is news for the page.
-    pub fn measure_game(&mut self, is_running: bool, measured: Option<Measured>) -> bool {
+    /// What the running game says of its history.
+    pub fn measure_game(&mut self, is_running: bool, measured: Option<Measured>) {
         let is_news = self.project_file.borrow_mut().measure(is_running, measured) && self.scope == SettingsScope::Workspace;
         if is_news {
             self.say_what_is_beside_rows();
             self.page.refresh();
+            self.is_page_new = true;
         }
-        is_news
     }
 
     pub fn page(&self) -> &SettingsPage {
@@ -707,6 +714,9 @@ impl Widget for SettingsPanel {
 
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
         self.look_for_choices(ctx, dt);
+        if std::mem::take(&mut self.is_page_new) {
+            ctx.redraw();
+        }
         if self.is_look_changed && !self.page.is_busy() {
             self.is_look_changed = false;
             self.look_at_presets();

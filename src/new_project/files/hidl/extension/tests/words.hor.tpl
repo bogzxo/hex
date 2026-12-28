@@ -2,4 +2,6 @@ namespace {{pascal}}.Tests;
 
 using {{pascal}};
 
-test "several blanks part words once" { assert words_in(["  coins and   stars ", ""]) == 3; }
+test "several spaces separate two words once" {
+    assert words_in(["  coins and   stars ", ""]) == 3;
+}

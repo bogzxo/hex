@@ -16,10 +16,10 @@ use crate::hidl_project::values::Makes;
 use crate::hidl_project::values::file::makes;
 use crate::words::counted;
 
-pub(crate) const STEPS: [&str; 3] = ["Check the scripts", "Run the tests", "Build the program"];
+pub(crate) const STEPS: [&str; 3] = ["Check scripts", "Run tests", "Build executable"];
 pub(crate) const TESTS: usize = 1;
 
-const NO_HIDL: &str = "The module HIDL isn't on this computer, and it makes the program";
+const NO_HIDL: &str = "Building the program requires the module HIDL, which isn't installed";
 /// How long nobody notices that a run shall stop.
 const LOOK_EVERY: Duration = Duration::from_millis(100);
 
@@ -259,7 +259,7 @@ mod tests {
     #[test]
     fn a_program_runs_alone_and_only_if_its_tests_pass() {
         let hidl = built("hidl");
-        let root = folder("runs", "func test_greeting(): bool => greeting() == \"Good morning\";\n");
+        let root = folder("runs", "test \"it greets\" { assert greeting() == \"Good morning\"; }\n");
         let mut options = Options::for_program(Program::of_project(&root).expect("a program"));
         options.hidl = Some(hidl);
         let (result, stages, lines) = made(&options);
@@ -274,7 +274,7 @@ mod tests {
         let said = std::process::Command::new(&alone).output().expect("it starts");
         assert_eq!(String::from_utf8_lossy(&said.stdout).trim(), "Good morning");
 
-        fs::write(root.join("main.hor"), format!("{MAIN}\nfunc test_greeting(): bool => greeting() == \"Good night\";\n")).expect("a script");
+        fs::write(root.join("main.hor"), format!("{MAIN}\ntest \"it greets\" {{ assert greeting() == \"Good night\"; }}\n")).expect("a script");
         let (result, stages, _) = made(&options);
         let why = result.expect_err("a test fails");
         assert!(why.starts_with("Run the tests: 1 of 1 test failed. The first one is "), "{why}");
@@ -300,7 +300,7 @@ mod tests {
     #[test]
     fn a_run_ends_as_soon_as_somebody_stops_it() {
         let hidl = built("hidl");
-        let root = folder("stops", "func test_forever(): bool {\n    while (true) {}\n    true\n}\n");
+        let root = folder("stops", "test \"it never ends\" {\n    while true {}\n}\n");
         let mut options = Options::for_program(Program::of_project(&root).expect("a program"));
         let stop = Arc::new(AtomicBool::new(false));
         (options.hidl, options.cancel) = (Some(hidl), Some(Arc::clone(&stop)));

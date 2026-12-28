@@ -467,7 +467,7 @@ fn the_page_of_a_project_has_the_rows_that_do_something_for_it() {
     assert!(sections(&mut shown).iter().any(|section| section == project::MAY));
     let limits = |shown: &mut Shown| shown.panel().page().settings().iter().any(|row| row.key == "project.limits");
     assert!(!limits(&mut shown), "a game has no choice but the one switch");
-    // Full Speed but for the snapshots.
+    // Performance but for the snapshots.
     assert_eq!(shown.value("run.how"), word("Your Own"));
     assert_eq!(shown.panel().page().disabled_reason("run.history_memory").as_deref(), Some("nothing is kept"));
 
@@ -488,11 +488,32 @@ fn the_page_of_a_project_has_the_rows_that_do_something_for_it() {
     assert!(!shown.panel().page().parts().iter().any(|part| part == "Scripts"));
 }
 
+/// The program asks for no frame of its own when it gives the page something else.
+#[test]
+fn what_the_program_puts_on_the_page_is_drawn_and_nothing_else() {
+    let mut shown = shown_project("draws", GAME);
+    let is_drawn = |shown: &mut Shown| {
+        shown.frame();
+        let is_drawn = shown.ui.needs_redraw();
+        shown.ui.draw(&mut horizon_graphics::Canvas::new(), 1.0);
+        is_drawn
+    };
+    // What came with the page is drawn before the first look.
+    (0..5).for_each(|_| _ = is_drawn(&mut shown));
+    assert!(!is_drawn(&mut shown), "nothing changed");
+    shown.panel().measure_game(false, None);
+    assert!(!is_drawn(&mut shown), "the same as before");
+    shown.panel().measure_game(true, None);
+    assert!(is_drawn(&mut shown), "a game runs now");
+    shown.panel().open_project(Place::Project);
+    assert!(is_drawn(&mut shown), "another place of the page");
+}
+
 #[test]
 fn a_change_of_the_project_is_told_and_what_makes_no_sense_is_not() {
     let mut shown = shown_project("project-changes", GAME);
     shown.panel().take_events();
-    shown.enter("run.how", word("Everything"));
+    shown.enter("run.how", word("Full History"));
     assert_eq!(changes(&mut shown), ["Run history 120s", "Run history_memory 1024"]);
     assert_eq!(shown.value("run.history"), Value::Number(120.0));
     shown.enter("project.authors", word("Ada \"the\" first"));

@@ -767,6 +767,7 @@ impl super::HexApp {
                 has_selection: pane.is_some_and(|pane| pane.has_selection()),
                 panes: tab.pane_count(),
                 has_failed: pane.and_then(|pane| pane.last_run()).is_some_and(|block| block.failed()),
+                runs_on_save: term.on_save_in(tab.id).is_some(),
                 is_dropped_down: false,
             }
         };

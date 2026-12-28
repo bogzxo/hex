@@ -2,6 +2,7 @@
 //! run. What the table of New Project says was proven is what passes here.
 
 use super::*;
+use crate::engine::publish::{Event, Options, publish};
 
 /// The finished games to take apart: the type, a script and a line of it that runs in every step.
 const FINISHED: [(&str, &str, &str); 3] = [
@@ -12,6 +13,11 @@ const FINISHED: [(&str, &str, &str); 3] = [
 
 /// Makes a project of `one` in the window and returns its folder.
 fn made(window: &mut Window, folder: &Path, one: &str) -> PathBuf {
+    named(window, folder, one, "Tide Table", "TideTable")
+}
+
+/// The same with a name, and the word that its folder has from it.
+fn named(window: &mut Window, folder: &Path, one: &str, name: &str, word: &str) -> PathBuf {
     let parent = folder.join("work");
     fs::create_dir_all(&parent).expect("a folder for it");
     let hex = app(window);
@@ -20,11 +26,11 @@ fn made(window: &mut Window, folder: &Path, one: &str) -> PathBuf {
     window.frame();
     let form = app(window).new_project_form().expect("the form");
     assert_eq!(form.chosen_type().map(|chosen| chosen.id.as_str()), Some(one));
-    form.begin("Tide Table", &parent.display().to_string());
+    form.begin(name, &parent.display().to_string());
     form.open_at("hidl", Some(one));
-    wait(window, "the look at the folder", |app| app.new_project_form().is_some_and(|form| form.place().says == "is free"));
+    wait(window, "the look at the folder", |app| app.new_project_form().is_some_and(|form| form.place().says == "available"));
     keys(window, "Enter");
-    let project = parent.join("Tide Table");
+    let project = parent.join(word);
     wait(window, "the project", |app| {
         let failed = app.new_project_form().and_then(|form| form.failure()).map(|(why, _)| why.to_owned());
         assert_eq!(failed, None);
@@ -42,6 +48,8 @@ fn stops_with_f5(window: &mut Window, file: &Path, text: &str) {
     let line = window.text().lines().position(|line| line.contains(text)).unwrap_or_else(|| panic!("no line has {text}")) as u32;
     app(window).tools.debug.toggle_breakpoint(file, line);
     keys(window, "F5");
+    // How long the game takes until its first tick is a question of the computer. From then on it stops at once.
+    wait(window, "its answer to the debugger", |app| app.tools.debug.is_running() || app.tools.debug.is_stopped());
     wait(window, "the stop", |app| {
         let debug = &app.tools.debug;
         debug.is_stopped() && debug.active_location().is_some_and(|at| at.line == line as usize)
@@ -136,6 +144,27 @@ fn the_finished_games_stop_at_a_breakpoint() {
             // Each in a folder of its own. The language server works in the one that is open, which can't be moved meanwhile.
             let project = made(&mut window, &folder.join(one), one);
             stops_with_f5(&mut window, &project.join(script), text);
+        }
+        end(window);
+    });
+}
+
+/// The name is a text for people, and what has to be a word is made from it. From New Project to the first Play, and as a finished
+/// game.
+#[test]
+fn a_game_has_any_name_that_somebody_gives_it() {
+    alone("new_projects::a_game_has_any_name_that_somebody_gives_it", &["hidl", "horizon-player"], |folder| {
+        let mut window = start(folder, &[]);
+        for (name, word) in [("Ada's Yard", "AdasYard"), ("My First Game", "MyFirstGame"), ("Caf\u{e9} Solstice", "CafeSolstice"), ("\u{65e5}\u{672c}\u{306e}\u{5ead}", "MyProject")] {
+            let project = named(&mut window, folder, "game_2d", name, word);
+            let manifest = fs::read_to_string(project.join("project.hor")).expect("its project.hor");
+            assert!(manifest.contains(&format!("name: \"{name}\",")) && manifest.contains(&format!("namespace: {word},")), "{manifest}");
+            stops_with_f5(&mut window, &project.join("scripts/PlayerController.hor"), "let walk = input.axis");
+            let options = Options { light: false, ..Options::for_project(&project) };
+            let mut said = Vec::new();
+            let report = publish(&options, &mut |event| if let Event::Log(line) = event { said.push(line) });
+            let finished = report.unwrap_or_else(|why| panic!("{name}, {why}\n{}", said.join("\n"))).output;
+            assert!(finished.exists() && finished.file_name().is_some_and(|file| file.to_string_lossy().starts_with(word)), "{}", finished.display());
         }
         end(window);
     });

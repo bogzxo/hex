@@ -107,9 +107,9 @@ pub fn of_comparison(facts: &ComparisonMenu, keys_of: KeysOf<'_, AppAction>) -> 
         run("Previous Change", "diff.prev_change"),
         run("Next Change", "diff.next_change"),
         line(),
-        typed(selected(run("Cut", "edit.cut"))),
-        selected(run("Copy", "edit.copy")),
-        typed(run("Paste", "edit.paste")),
+        typed(selected(run("Cut", "edit.cut").keys("Ctrl+X"))),
+        selected(run("Copy", "edit.copy").keys("Ctrl+C")),
+        typed(run("Paste", "edit.paste").keys("Ctrl+V")),
         run("Select All", "edit.select_all"),
         line(),
     ]);

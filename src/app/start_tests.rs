@@ -1,7 +1,7 @@
 use super::*;
+use horizon_ui::start_page::LineEnd;
 use crate::app::shortcut_tests::{app, with_a_file};
 use crate::app::typing_tests::Window;
-use crate::start_screen::Behind;
 
 fn note() -> ProjectNote {
     ProjectNote {
@@ -37,17 +37,17 @@ fn a_card_goes_to_the_place_and_to_the_engine_only_if_that_is_there() {
     let front = AppAction::OpenFileAt { path: path.join("scenes/Main.scene.hor"), line: 0, column: 0 };
     let engine = AppAction::RunCommand("engine.open_in_engine".to_owned());
     let folder = AppAction::OpenFolder(path.to_path_buf());
-    assert_eq!(card_of(path, &seen, true).does, [folder.clone(), front.clone(), engine]);
-    assert_eq!(card_of(path, &seen, false).does, [folder.clone(), front]);
+    assert_eq!(card_of(path, &seen, true).does, Wish::Do(vec![folder.clone(), front.clone(), engine]));
+    assert_eq!(card_of(path, &seen, false).does, Wish::Do(vec![folder.clone(), front]));
 
     let code = ProjectNote { front: Some("a.rs".into()), line: 12, in_engine: false, ..note() };
     let seen = Seen { note: Some(code), ..seen };
     let place = AppAction::OpenFileAt { path: path.join("a.rs"), line: 11, column: 0 };
-    assert_eq!(card_of(path, &seen, true).does, [folder.clone(), place]);
+    assert_eq!(card_of(path, &seen, true).does, Wish::Do(vec![folder.clone(), place]));
 
     // Nothing more is known of it yet, or it isn't there.
     let card = card_of(path, &Seen { is_folder: true, ..Seen::default() }, true);
-    assert_eq!((card.does, card.button), (vec![folder], "Go On"));
+    assert_eq!((card.does, card.button.as_str()), (Wish::Do(vec![folder]), "Go On"));
     let gone = card_of(path, &Seen { is_gone: true, ..Seen::default() }, true);
     assert_eq!(gone.says, "isn't there any more");
 }
@@ -60,7 +60,7 @@ fn a_file_opens_as_a_file_before_the_disk_has_answered() {
     hex.start.seen.clear();
     hex.start_look(std::slice::from_ref(&file));
     let card = card_of(&file, &hex.start.seen[&file], true);
-    assert_eq!((card.does, card.button), (vec![AppAction::OpenFile(file.clone())], "Open"));
+    assert_eq!((card.does, card.button.as_str()), (Wish::Do(vec![AppAction::OpenFile(file.clone())]), "Open"));
     assert_eq!(card.says, folder_of(&file), "when it was changed isn't known yet");
     drop(window);
     let _ = std::fs::remove_dir_all(&folder);
@@ -73,7 +73,7 @@ fn somebody_new_gets_something_to_begin_with() {
     assert_eq!(names(false), ["Write code", "New project", "Open a folder"]);
     // The line that the lesson is about is the one that is marked.
     let cards = first_cards(true);
-    let Art::Code(lesson) = &cards[0].art else { panic!("it shows code") };
+    let StartArt::Code(lesson) = &cards[0].art else { panic!("it shows code") };
     let marked = lesson.line.expect("a line") - lesson.first;
     // Numbers have had their range behind the type since the tests and ranges of HIDL became part of the language.
     assert!(lesson.lines[marked].0.contains("jump_velocity: f32 in 240 to 620 = 420"), "{:?}", lesson.lines[marked]);
@@ -122,10 +122,10 @@ fn a_line_of_the_screen_says_the_keys_that_its_command_has() {
     let page = hex.ui.get::<StartScreen>(root).expect("the start screen").page();
     let keys = |name: &str| {
         let line = page.things.iter().chain(&page.more).find(|line| line.name == name).expect(name);
-        line.behind.clone()
+        line.end.clone()
     };
     for (name, wanted) in [("Open Folder...", "Ctrl+Alt+O"), ("Open File...", "Ctrl+O"), ("Settings", "Ctrl+,")] {
-        assert_eq!(keys(name), Behind::Keys(crate::settings::keys_shown(wanted)), "{name}");
+        assert_eq!(keys(name), LineEnd::Keys(crate::settings::keys_shown(wanted)), "{name}");
     }
     drop(window);
     let _ = std::fs::remove_dir_all(&folder);

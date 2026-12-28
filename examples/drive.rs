@@ -156,6 +156,9 @@ impl Window {
         });
         let mut engine = GameEngine::new(EngineConfig::new("Hex", size[0], size[1]).application());
         engine.resize(pixels, scale);
+        if let Some(gpu) = gpu {
+            engine.resources.insert(horizon::graphics::Card::of(&gpu.adapter));
+        }
         engine.set_scene(scene);
         engine.push_input(InputEvent::Focus(true));
         Self { engine, screen, scale, at: Vec2::ZERO, held: Modifiers::default() }
@@ -615,8 +618,11 @@ impl Hex {
         let left = MouseButton::Left;
         match step {
             "open" => {
+                // The colon of `C:/` doesn't end the path.
+                let whole = rest.get(1..3).is_some_and(|start| matches!(start, ":/" | ":\\"));
+                let (drive, rest) = rest.split_at(if whole { 2 } else { 0 });
                 let mut parts = rest.split(':');
-                let path = folder.join(parts.next().unwrap_or(""));
+                let path = folder.join(format!("{drive}{}", parts.next().unwrap_or("")));
                 let mut place = || {
                     parts
                         .next()

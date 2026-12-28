@@ -254,7 +254,7 @@ impl Languages {
         let last = part.steps.len().saturating_sub(1);
         for (at, step) in part.steps.iter().enumerate() {
             let Some(line) = step.line() else { continue };
-            let mut tools = vec![Tool::new(format!("{COPY}{line}"), "Copy")];
+            let mut tools = vec![copies(&part.id, line)];
             if at == last {
                 tools.extend(install.take());
             }
@@ -295,7 +295,7 @@ impl Languages {
                 let close = Tool::new(format!("{STOP}{id}"), "Leave It");
                 let line = install.steps.get(install.at).and_then(Step::line);
                 match line {
-                    Some(line) => below.push(Block::Command { text: line.to_owned(), tools: vec![Tool::new(format!("{COPY}{line}"), "Copy"), close, again] }),
+                    Some(line) => below.push(Block::Command { text: line.to_owned(), tools: vec![copies(id, line), close, again] }),
                     None => below.push(Block::Tools(vec![again, close])),
                 }
                 value("could not be installed", Some(Tone::Danger), "").with_below(below)
@@ -324,7 +324,7 @@ impl Languages {
                 Wants::Install { part: id.to_owned(), steps: steps.or_else(|| Some(self.part(id)?.steps.clone()))? }
             }
             STOP => Wants::Stop(id.to_owned()),
-            COPY => Wants::Copy(id.to_owned()),
+            COPY => Wants::Copy(id.split_once('\n')?.1.to_owned()),
             PAGE_OF => Wants::OpenPage(id.to_owned()),
             CHANGE => Wants::Change(self.part(id)?.can_change.clone()?),
             USUAL => Wants::TakeUsual(self.part(id)?.can_change.clone()?),
@@ -342,6 +342,11 @@ impl Languages {
         self.list();
         self.asks.top(LIST);
     }
+}
+
+/// Copies a command. Several parts can need the same one, so the part is in the name of the button too.
+fn copies(part: &str, line: &str) -> Tool {
+    Tool::new(format!("{COPY}{part}\n{line}"), "Copy")
 }
 
 impl ViewModel for Languages {

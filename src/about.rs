@@ -14,7 +14,7 @@ const FOOT: &str = "foot";
 const LICENSES: &str = "licenses";
 const COPY: &str = "copy";
 const NEW: &str = "new";
-const UNKNOWN: &str = "not known yet";
+const UNKNOWN: &str = "Detecting...";
 
 /// What a button of the window wants, for the program to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,11 +59,11 @@ fn version() -> String {
     release.map_or_else(|| format!("{}{build}", crate::VERSION), |release| format!("{}, {}{build}", crate::VERSION, release.trim()))
 }
 
-/// `Windows 11, build 26300, 64 bit`.
+/// `Windows 11, build 26300, x64`.
 fn system() -> String {
     let kind = match std::env::consts::ARCH {
-        "x86_64" => "64 bit",
-        "aarch64" => "ARM, 64 bit",
+        "x86_64" => "x64",
+        "aarch64" => "ARM64",
         other => other,
     };
     format!("{}, {kind}", system_name())
@@ -136,7 +136,7 @@ impl About {
     }
 
     fn page(&self) -> Page {
-        let mut page = Page::new("about", format!("HexRS {}", crate::SHORT_VERSION), "For every language, and for games with Horizon");
+        let mut page = Page::new("about", format!("HexRS {}", crate::SHORT_VERSION), "IDE for all languages, with the Horizon game engine");
         let pixels = (icon::MARK * self.scale.max(1.0)).round() as u32;
         page.image = mark::ICON.drawing(pixels).map(|image| PageImage { image, side: icon::MARK });
         let row = |name: &str, says: &str| Block::Row(PageRow::value(name, says));
@@ -144,7 +144,7 @@ impl About {
             row("Version", &self.facts.version),
             row("System", &self.facts.system),
             row("Graphics", &self.facts.graphics),
-            Block::Row(PageRow::value("License", "MIT, free and open source").with_tool(Tool::new(LICENSES, "Licenses of Others"))),
+            Block::Row(PageRow::value("License", "MIT").with_tool(Tool::new(LICENSES, "Third-Party Licenses"))),
         ];
         page
     }
@@ -156,7 +156,7 @@ impl ViewModel for About {
     fn build(&self, parts: &mut Parts) {
         parts.details(PAGE, self.page());
         let tools = vec![
-            Tool::new(COPY, "Copy for a Report").with_tip("The version, the system and the graphics card as text"),
+            Tool::new(COPY, "Copy System Info").with_tip("Copies version, system and graphics card as text"),
             Tool::new(NEW, format!("New in {}", crate::SHORT_VERSION)),
         ];
         parts.foot(FOOT, "", tools);

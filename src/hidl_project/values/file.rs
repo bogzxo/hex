@@ -224,7 +224,7 @@ mod tests {
         assert_eq!(value(PROJECT, Place::Run, "history"), Value::Number(90.0));
         assert_eq!(value(PROJECT, Place::Run, "options.cheats"), Value::Bool(true));
         assert_eq!(value(PROJECT, Place::Build, "options.cheats"), Value::Bool(false));
-        assert_eq!(value(PROJECT, Place::Build, "history"), Value::Number(0.0));
+        assert_eq!(value(PROJECT, Place::Build, "debug"), Value::Bool(false));
         assert_eq!(value(PROJECT, Place::Project, "typing"), Value::String("checked".into()));
         assert!(rows.iter().any(|row| *row.what == *"Opens every door."), "what the project says of its option");
         for row in &rows {
@@ -245,7 +245,7 @@ mod tests {
         let back = back.expect("written");
         assert!(!back.contains("build"), "an empty block goes with its last value: {back}");
         assert_eq!(value(&back, Place::Run, "history"), Value::Number(90.0));
-        assert_eq!(changed(&back, &[change(Place::Build, "snapshots", None)]).as_ref(), Ok(&back), "it wasn't there");
+        assert_eq!(changed(&back, &[change(Place::Build, "deny_warnings", None)]).as_ref(), Ok(&back), "it wasn't there");
     }
 
     #[test]

@@ -13,7 +13,7 @@ mod edit;
 mod file;
 mod git;
 mod go;
-mod row;
+pub(crate) mod row;
 mod run;
 mod state;
 #[cfg(test)]
