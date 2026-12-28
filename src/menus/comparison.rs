@@ -50,13 +50,13 @@ pub struct MergeOptions {
 fn look(look: CompareLook, with_unified: bool) -> [Row; 3] {
     [
         run("Unified View", "diff.toggle_mode").checked(look.unified).only_if(with_unified),
-        run("Ignore Whitespace at Line Ends", "diff.toggle_whitespace").checked(look.ignore_space),
+        run("Ignore Leading/Trailing Whitespace", "diff.toggle_whitespace").checked(look.ignore_space),
         run("Collapse Unchanged Lines", "diff.toggle_unchanged").checked(look.hide_unchanged),
     ]
 }
 
 fn open_file(has_file: bool) -> Row {
-    run("Open File", "diff.open_file").off_unless(has_file, "it has no file")
+    run("Open File", "diff.open_file").off_unless(has_file, "no file")
 }
 
 #[must_use]
@@ -73,17 +73,17 @@ pub fn of_comparison_options(facts: &ComparisonOptions, keys_of: KeysOf<'_, AppA
 #[must_use]
 pub fn of_merge_options(facts: &MergeOptions, keys_of: KeysOf<'_, AppAction>) -> MenuEntries<AppAction> {
     let [mine, theirs] = &facts.sides;
-    let rest = |side: &str, id: &str| run(format!("Take {side} for the Rest"), id).off_unless(facts.open > 0, "no conflicts left");
+    let rest = |side: &str, id: &str| run(format!("Accept {side} for Remaining Conflicts"), id).off_unless(facts.open > 0, "no unresolved conflicts");
     let rows = vec![
         run("Show Base", "vcs.merge.base").checked(facts.shows_base).only_if(facts.is_narrow),
         line(),
-        run(format!("Both, {mine} First"), "vcs.merge.accept_both").keys("Alt+3"),
-        run(format!("Both, {theirs} First"), "vcs.merge.accept_both_theirs_first").keys("Alt+4"),
-        run("Start This Conflict Over", "vcs.merge.reset"),
+        run(format!("Both ({mine} First)"), "vcs.merge.accept_both").keys("Alt+3"),
+        run(format!("Both ({theirs} First)"), "vcs.merge.accept_both_theirs_first").keys("Alt+4"),
+        run("Reset Conflict", "vcs.merge.reset"),
         line(),
         rest(mine, "vcs.merge.rest_current"),
         rest(theirs, "vcs.merge.rest_incoming"),
-        run("Start the File Over", "vcs.merge.start_over").off_unless(facts.has_changes, "nothing is decided yet"),
+        run("Reset File", "vcs.merge.start_over").off_unless(facts.has_changes, "no conflicts resolved"),
         line(),
         does("Open File", AppAction::OpenFile(facts.file.clone())),
     ];
@@ -92,15 +92,15 @@ pub fn of_merge_options(facts: &MergeOptions, keys_of: KeysOf<'_, AppAction>) ->
 
 #[must_use]
 pub fn of_comparison(facts: &ComparisonMenu, keys_of: KeysOf<'_, AppAction>) -> MenuEntries<AppAction> {
-    let selected = |row: Row| row.off_unless(facts.has_selection, "nothing is selected");
-    let typed = |row: Row| row.off_unless(facts.can_type, "this side can't be changed");
+    let selected = |row: Row| row.off_unless(facts.has_selection, "no selection");
+    let typed = |row: Row| row.off_unless(facts.can_type, "read-only");
     let mut rows: Vec<_> = facts.actions.iter().map(|action| {
         let (label, command) = match action {
             ChangeAction::Stage => ("Stage Change", "vcs.stage_change"),
             ChangeAction::Unstage => ("Unstage Change", "vcs.unstage_change"),
             ChangeAction::Revert => ("Revert Change", "vcs.revert_change"),
         };
-        run(label, command).off_unless(facts.on_change, "there is no change here")
+        run(label, command).off_unless(facts.on_change, "no change at cursor")
     }).collect();
     rows.extend([
         line(),

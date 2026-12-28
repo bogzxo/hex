@@ -29,7 +29,7 @@ const WRONG: &str = "wrong";
 const BUTTONS: &str = "buttons";
 
 /// The icons at the end of a line, in their order.
-const TOOLS: [(Icon, &str); 3] = [(Icon::MORE, "What Becomes of It"), (Icon::ARROW_UP, "Move Up"), (Icon::ARROW_DOWN, "Move Down")];
+const TOOLS: [(Icon, &str); 3] = [(Icon::MORE, "Action"), (Icon::ARROW_UP, "Move Up"), (Icon::ARROW_DOWN, "Move Down")];
 
 /// The commits as they are applied, the oldest first.
 struct Lines(Vec<RebaseCommit>);
@@ -65,11 +65,11 @@ const fn tone_of(action: RebaseAction) -> Tone {
 /// What an entry of the menu says. The letters in front are the keys, which are those of git's own list.
 const fn entry_of(action: RebaseAction) -> (&'static str, &'static str) {
     match action {
-        RebaseAction::Pick => ("P", "Pick, It Stays as It Is"),
-        RebaseAction::Reword => ("R", "Reword, With Another Message"),
-        RebaseAction::Squash => ("S", "Squash, Into the One Above"),
-        RebaseAction::Fixup => ("F", "Fixup, the Same Without Its Message"),
-        RebaseAction::Drop => ("D", "Drop, Its Changes Are Lost"),
+        RebaseAction::Pick => ("P", "Pick: Keep Commit"),
+        RebaseAction::Reword => ("R", "Reword: Edit Message"),
+        RebaseAction::Squash => ("S", "Squash: Combine With Previous Commit"),
+        RebaseAction::Fixup => ("F", "Fixup: Combine and Discard Message"),
+        RebaseAction::Drop => ("D", "Drop: Remove Commit and Its Changes"),
     }
 }
 
@@ -137,8 +137,8 @@ impl ViewModel for RebasePlanner {
         let close = Tool::new(CANCEL, "").with_icon(Some(Icon::CLOSE)).with_tip("Cancel");
         parts.head(HEAD, "Interactive Rebase", vec![close]);
         let commits = &self.plan.commits;
-        let base = self.plan.base.as_ref().map_or_else(|| "from the first one of all".to_owned(), |base| format!("after {base}"));
-        let about = format!("{} {base}, the oldest first", counted(commits.len(), "commit"));
+        let base = self.plan.base.as_ref().map_or_else(|| "from the first commit".to_owned(), |base| format!("after {base}"));
+        let about = format!("{} {base}, oldest first", counted(commits.len(), "commit"));
         parts.words(ABOUT, about, Tone::Neutral);
         parts.list(COMMITS, Rows::new(Rc::new(Lines(commits.clone()))).chosen(self.chosen));
         if let Some(message) = self.chosen.and_then(|at| commits.get(at)?.message.as_deref()) {

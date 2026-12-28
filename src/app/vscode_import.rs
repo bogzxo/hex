@@ -662,7 +662,7 @@ impl HexApp {
         let keys_file = vscode_file("keybindings.json");
         if settings_file.is_none() && keys_file.is_none() {
             self.set_status(
-                "No VS Code settings found (looked in Code, Code - Insiders and VSCodium)",
+                "No VS Code settings found (searched Code, Code - Insiders and VSCodium)",
                 true,
             );
             return;
@@ -688,11 +688,11 @@ impl HexApp {
                     }
                 }
                 Ok(_) => {
-                    self.set_status(format!("{} is not a settings object", path.display()), true);
+                    self.set_status(format!("{} isn't a settings object", path.display()), true);
                     return;
                 }
                 Err(e) => {
-                    self.set_status(format!("{} does not read: {e}", path.display()), true);
+                    self.set_status(format!("Can't read {}: {e}", path.display()), true);
                     return;
                 }
             }
@@ -717,7 +717,7 @@ impl HexApp {
             said.push_str(&format!(", {} of snippets", counted(snippets, "file")));
         }
         if report.left > 0 {
-            said.push_str(&format!(", {} left (Hex has no match)", report.left));
+            said.push_str(&format!(", {} skipped (no equivalent in Hex)", report.left));
         }
         self.set_status(said, false);
     }
@@ -733,7 +733,7 @@ impl HexApp {
         };
         let saved = save_to(storage.as_ref(), &path, &self.settings.borrow());
         if let Err(err) = saved {
-            self.set_status(format!("Could not save settings: {err}"), true);
+            self.set_status(format!("Can't save the settings: {err}"), true);
             return;
         }
         if keys {

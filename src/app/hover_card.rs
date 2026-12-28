@@ -429,7 +429,7 @@ mod tests {
     fn only_a_code_is_taken_off_a_message() {
         assert_eq!(without_code("unused variable: `x` (unused_variables)"), ("unused variable: `x`", "unused_variables"));
         assert_eq!(without_code("call it with (a, b)"), ("call it with (a, b)", ""));
-        assert_eq!(without_code("nothing here"), ("nothing here", ""));
+        assert_eq!(without_code("no lines"), ("no lines", ""));
         assert_eq!(without_code("()"), ("()", ""));
     }
 
@@ -481,7 +481,7 @@ mod tests {
             let (caret, card) = shown.expect("the editor");
             if let Some(problem) = card.and_then(|card| card.problem) {
                 // In plain words first, and what the compiler says below.
-                assert_eq!((problem.title.as_str(), caret), ("The value here is not of the type that is expected.", TextPosition::new(1, 4)));
+                assert_eq!((problem.title.as_str(), caret), ("Mismatched types", TextPosition::new(1, 4)));
                 assert_eq!(problem.says, "mismatched types · E0308");
                 break;
             }
@@ -574,7 +574,7 @@ mod tests {
         let (card, _) = rest(&mut window, "the problem", |card| card.problem.is_some());
         let problem = card.problem.expect("the problem");
         // What Hex knows about it in plain words stands first, and what the compiler says below.
-        assert_eq!((problem.title.as_str(), card.source.as_str(), card.action.as_str()), ("The value here is not of the type that is expected.", "rustc", ""));
+        assert_eq!((problem.title.as_str(), card.source.as_str(), card.action.as_str()), ("Mismatched types", "rustc", ""));
         assert!(problem.says.starts_with("mismatched types"), "{}", problem.says);
 
         // The answer of a server that has a fix for it.

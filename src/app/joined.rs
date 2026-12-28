@@ -49,7 +49,7 @@ impl HexApp {
             self.tools.on_document_edited(&path, text.split('\n').map(ToOwned::to_owned).collect(), now);
             self.engine_follow_script(&path, &text);
             let who = self.agentic_who_changes(&path).unwrap_or_else(|| "Another program".to_owned());
-            self.set_status(format!("{who} changed {name} in other lines than you. The tab has both now, and yours isn't saved yet."), false);
+            self.set_status(format!("{who} changed other lines of {name}. Both changes are merged in the tab and not saved yet."), false);
         }
         true
     }
@@ -126,7 +126,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(app(&mut window).asked().is_none());
-        assert!(app(&mut window).shell_said().contains("Another program changed lines.rs in other lines than you"), "{}", app(&mut window).shell_said());
+        assert!(app(&mut window).shell_said().contains("Another program changed other lines of lines.rs"), "{}", app(&mut window).shell_said());
         window.types("!");
         assert_eq!(text(&mut window), ("zero\none\ntwo\nthree mine!\nfour\nFIVE\n".to_owned(), true));
         // Saving asks nothing any more, because it is known what the file holds.

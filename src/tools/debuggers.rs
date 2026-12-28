@@ -199,7 +199,7 @@ pub fn fetch(
 ) -> Receiver<Result<PathBuf, String>> {
     let (tx, rx) = channel();
     let work = move || {
-        let _ = tx.send(folder().ok_or_else(|| "Hex has no folder for it".to_owned()).and_then(|folder| {
+        let _ = tx.send(folder().ok_or_else(|| "Hex has no data folder".to_owned()).and_then(|folder| {
             fs::create_dir_all(&folder).map_err(|err| err.to_string())?;
             let file = folder.join(download.file);
             let address = format!(
@@ -209,7 +209,7 @@ pub fn fetch(
             download_to(&file, &address, STANDS_STILL_SECONDS)?;
             if !is_that_file(&file, download.sha256) {
                 let _ = fs::remove_file(&file);
-                return Err(format!("what came isn't {} as it was published, so it was deleted", download.title));
+                return Err(format!("the downloaded file doesn't match the published checksum of {}. It was deleted", download.title));
             }
             let unpacked = unpack(&file, &folder.join(download.adapter), download.program);
             let _ = fs::remove_file(&file);
@@ -251,7 +251,7 @@ fn run(
     with: impl FnOnce(&mut std::process::Command) -> &mut std::process::Command,
 ) -> Result<(), String> {
     let mut cmd = horizon_tooling::process::hidden(program);
-    let said = with(&mut cmd).output().map_err(|err| format!("{program} can't be started: {err}"))?;
+    let said = with(&mut cmd).output().map_err(|err| format!("can't start {program}: {err}"))?;
     if said.status.success() {
         return Ok(());
     }
@@ -276,7 +276,7 @@ fn unpack(file: &Path, to: &Path, program: &str) -> Result<PathBuf, String> {
         run(&tar.to_string_lossy(), |cmd| cmd.arg("-xf").arg(file).arg("-C").arg(&part))?;
     }
     if !part.join(program).is_file() {
-        return Err(format!("{program} isn't in it"));
+        return Err(format!("the download doesn't contain {program}"));
     }
     if to.exists() {
         fs::remove_dir_all(to).map_err(said)?;

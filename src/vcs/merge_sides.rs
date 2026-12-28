@@ -74,7 +74,7 @@ impl GitRepository {
         let (mine, theirs) = match standing.operation {
             GitOperation::Merging => {
                 let named = standing.merge_message.as_deref().and_then(merged_name).map(str::to_owned);
-                let name = named.or_else(|| hash("MERGE_HEAD").map(|hash| short(&hash))).unwrap_or_else(|| "the other branch".to_owned());
+                let name = named.or_else(|| hash("MERGE_HEAD").map(|hash| short(&hash))).unwrap_or_else(|| "other branch".to_owned());
                 (
                     CompareSide::new(here, with("yours", self.title_of("MERGE_HEAD..HEAD", file))),
                     CompareSide::new(name, with("theirs", self.title_of("HEAD..MERGE_HEAD", file))),
@@ -88,28 +88,28 @@ impl GitRepository {
                 let topic = ["rebase-merge/head-name", "rebase-apply/head-name"].into_iter().find_map(hash);
                 let topic = topic.map_or_else(|| "your branch".to_owned(), |name| branch(&name).to_owned());
                 (
-                    CompareSide::new(onto.unwrap_or(here), with("where yours are put", self.title_of("HEAD", file))),
+                    CompareSide::new(onto.unwrap_or(here), with("rebase target", self.title_of("HEAD", file))),
                     CompareSide::new(topic, with("yours", self.title_of("REBASE_HEAD", file))),
                 )
             }
             GitOperation::CherryPicking => {
-                let name = hash("CHERRY_PICK_HEAD").map_or_else(|| "the commit".to_owned(), |hash| short(&hash));
+                let name = hash("CHERRY_PICK_HEAD").map_or_else(|| "commit".to_owned(), |hash| short(&hash));
                 (
                     CompareSide::new(here, with("yours", self.title_of("HEAD", file))),
-                    CompareSide::new(name, with("the commit", self.title_of("CHERRY_PICK_HEAD", file))),
+                    CompareSide::new(name, with("commit", self.title_of("CHERRY_PICK_HEAD", file))),
                 )
             }
             GitOperation::Reverting => {
-                let title = self.title_of("REVERT_HEAD", file).unwrap_or_else(|| "the commit".to_owned());
+                let title = self.title_of("REVERT_HEAD", file).unwrap_or_else(|| "commit".to_owned());
                 (
                     CompareSide::new(here, with("yours", self.title_of("HEAD", file))),
                     CompareSide::new("Before", format!("without \"{title}\"")),
                 )
             }
             // A stash that was put back, for instance.
-            GitOperation::None => (CompareSide::new(here, "yours"), CompareSide::new("Incoming", "what was put on top")),
+            GitOperation::None => (CompareSide::new(here, "yours"), CompareSide::new("Incoming", "stashed changes")),
         };
-        [mine, theirs, CompareSide::new("Before", "what both began with")]
+        [mine, theirs, CompareSide::new("Before", "common ancestor")]
     }
 
     /// The commits that each side of a merge has and the other one hasn't, for the commit `head` that is checked out. `None` while
@@ -192,13 +192,13 @@ mod tests {
         abort(GitOperation::Merging);
         stops(&["cherry-pick", "other~1"]);
         let [mine, theirs] = both(&hex);
-        assert_eq!((&*mine.name, &*theirs.says), ("main", "the commit \u{b7} The gate sinks deeper"));
+        assert_eq!((&*mine.name, &*theirs.says), ("main", "commit \u{b7} The gate sinks deeper"));
         assert_eq!(theirs.name.len(), 7, "{theirs:?}");
         abort(GitOperation::CherryPicking);
         stops(&["rebase", "-q", "other"]);
         let [mine, theirs] = both(&hex);
         assert_eq!(theirs, side("main", "yours \u{b7} The gate takes longer"));
-        assert_eq!(mine.says, "where yours are put \u{b7} The gate sinks deeper");
+        assert_eq!(mine.says, "rebase target \u{b7} The gate sinks deeper");
         abort(GitOperation::Rebasing);
         let _ = fs::remove_dir_all(folder);
     }

@@ -59,9 +59,9 @@ impl Reason {
         match self {
             Self::Trust { repo, asked } => {
                 let trust = SourceControlAction::TrustRepository { repo: repo.clone() };
-                let trust = asked.can_be_trusted().then(|| ("Trust This Repository".to_owned(), Then::Do(trust)));
-                let show = |file: &PathBuf| ("Show the Settings".to_owned(), Then::Try(SourceControlAction::OpenFile { path: file.clone() }));
-                let again = ("Look Again".to_owned(), Then::Try(SourceControlAction::Refresh { repo: repo.clone() }));
+                let trust = asked.can_be_trusted().then(|| ("Trust Repository".to_owned(), Then::Do(trust)));
+                let show = |file: &PathBuf| ("Show Settings".to_owned(), Then::Try(SourceControlAction::OpenFile { path: file.clone() }));
+                let again = ("Check Again".to_owned(), Then::Try(SourceControlAction::Refresh { repo: repo.clone() }));
                 trust.into_iter().chain(asked.file.as_ref().map(show)).chain([again]).collect()
             }
             Self::Question(action) => {
@@ -115,7 +115,7 @@ impl Reason {
 
 fn trust_words(asked: &Asked) -> Words {
     let why = asked.why.clone().unwrap_or_else(|| {
-        "This repository has settings or files in .git that Hex doesn't know as harmless. They can start programs.".to_owned()
+        "This repository contains settings or files in .git that Hex can't verify as safe. They can start programs.".to_owned()
     });
     let mut reason = vec![why];
     reason.extend(asked.shown.iter().take(SHOWN).cloned());
@@ -123,10 +123,10 @@ fn trust_words(asked: &Asked) -> Words {
         reason.push(format!("and {more} more"));
     }
     if asked.can_be_trusted() {
-        reason.push("If you trust it, programs of this project may run. It holds until one of these changes.".to_owned());
+        reason.push("If you trust it, programs of this project can run. Trust ends when any of this changes.".to_owned());
     }
     Words {
-        title: "Hex doesn't run git here yet".to_owned(),
+        title: "Git is blocked for this repository".to_owned(),
         place: asked.folder.display().to_string(),
         reason: reason.join("\n"),
     }
@@ -140,7 +140,7 @@ fn failure_words(failure: &Failure) -> Words {
     if let Some(more) = failure.files.len().checked_sub(NAMED).filter(|more| *more > 0) {
         reason.push_str(&format!("\nand {more} more"));
     }
-    let title = failure.title.clone().unwrap_or_else(|| format!("{} didn't work", failure.doing));
+    let title = failure.title.clone().unwrap_or_else(|| format!("{} failed", failure.doing));
     Words { title, place: String::new(), reason }
 }
 
@@ -152,21 +152,21 @@ pub(super) fn question_before(action: &SourceControlAction) -> Option<(String, S
                 [path] => path.file_name().map_or_else(|| "the file".to_owned(), |name| name.to_string_lossy().into_owned()),
                 _ => counted(paths.len(), "file"),
             };
-            (format!("Discard the changes in {what}?\nThis can't be undone."), "Discard")
+            (format!("Discard changes in {what}?\nThis can't be undone."), "Discard")
         }
         SourceControlAction::DiscardLines { .. } => {
-            ("Discard these changed lines?\nThey go back to what is staged or committed. This can't be undone.".to_owned(), "Discard")
+            ("Discard the selected lines?\nThey are reset to the staged or committed version. This can't be undone.".to_owned(), "Discard")
         }
         SourceControlAction::StashDrop { index, .. } => (format!("Drop stash@{{{index}}}?\nIts changes are lost."), "Drop"),
         SourceControlAction::AbortOperation { operation, .. } => {
             (format!("{}?\n{}", operation.abort_label(), operation.abort_warning()), "Abort")
         }
         SourceControlAction::DeleteBranch { name, force: true, .. } => {
-            (format!("Delete {name}?\nThe commits that are only on it are lost."), "Delete")
+            (format!("Delete {name}?\nCommits that exist only on this branch are lost."), "Delete")
         }
         SourceControlAction::CommitAll { paths, .. } => {
             let what = if paths.len() == 1 { "the change".to_owned() } else { format!("all {}", counted(paths.len(), "change")) };
-            (format!("Commit {what}?\nNothing is staged."), "Commit All")
+            (format!("Commit {what}?\nNo changes are staged."), "Commit All")
         }
         _ => return None,
     };

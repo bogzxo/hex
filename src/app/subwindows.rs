@@ -121,7 +121,7 @@ impl HexApp {
         if !path.exists() {
             let saved = self.session_state.storage.clone().map(|storage| save_to(storage.as_ref(), &path, &self.settings.borrow()));
             if let Some(Err(error)) = saved {
-                self.set_status(format!("The settings can't be opened: {error}"), true);
+                self.set_status(format!("Can't open Settings: {error}"), true);
                 return;
             }
         }
@@ -131,13 +131,13 @@ impl HexApp {
     /// Opens the settings of the project as text.
     fn subwindows_open_project_settings_file(&mut self) {
         let Some(path) = self.settings.borrow().workspace_path().map(Path::to_path_buf) else {
-            self.set_status("Open a folder first. Its settings are in the folder", true);
+            self.set_status("No folder open. Project settings are stored in the project folder.", true);
             return;
         };
         if !path.exists() {
-            let empty = "// The settings of this project, in place of those of whoever opens it.\nlet settings = {\n};\n";
+            let empty = "// Settings of this project. They override user settings.\nlet settings = {\n};\n";
             if let Err(error) = DiskStorage.write(&path, empty) {
-                self.set_status(format!("The settings of the project can't be opened: {error}"), true);
+                self.set_status(format!("Can't open the project settings: {error}"), true);
                 return;
             }
         }
@@ -152,7 +152,7 @@ impl HexApp {
         if !path.exists() {
             let empty = write_keys_hor(&[]).map_err(|error| error.to_string());
             if let Err(error) = empty.and_then(|text| DiskStorage.write(&path, &text).map_err(|error| error.to_string())) {
-                self.set_status(format!("The keyboard shortcuts can't be opened: {error}"), true);
+                self.set_status(format!("Can't open the keyboard shortcuts: {error}"), true);
                 return;
             }
         }

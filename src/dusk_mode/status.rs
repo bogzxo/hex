@@ -25,8 +25,8 @@ impl DuskStatus {
             size: status.size.map(|(columns, rows)| format!("{columns} \u{d7} {rows}")).unwrap_or_default(),
             terminals: match status.running_tabs {
                 0 => count,
-                1 => format!("{count}, 1 runs"),
-                running => format!("{count}, {running} run"),
+                1 => format!("{count}, 1 running"),
+                running => format!("{count}, {running} running"),
             },
         }
     }
@@ -52,8 +52,8 @@ mod tests {
         };
         assert_eq!(says(&status), ["PowerShell", "E:\\yard", "148 \u{d7} 44", "3 terminals"]);
         status.running_tabs = 1;
-        assert_eq!(says(&status)[3], "3 terminals, 1 runs");
+        assert_eq!(says(&status)[3], "3 terminals, 1 running");
         status.running_tabs = 2;
-        assert_eq!(says(&status)[3], "3 terminals, 2 run");
+        assert_eq!(says(&status)[3], "3 terminals, 2 running");
     }
 }

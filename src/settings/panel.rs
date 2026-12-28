@@ -212,7 +212,7 @@ impl SettingsPanel {
 
     /// `project.hor` couldn't be changed, and why.
     pub fn say_project_stays(&mut self, why: &str) {
-        self.project_file.borrow_mut().refuse(format!("project.hor stays as it is: {why}"));
+        self.project_file.borrow_mut().refuse(format!("Can't change project.hor: {why}"));
         self.say_whether_saved(None);
         self.is_page_new = true;
     }
@@ -357,8 +357,8 @@ impl SettingsPanel {
                 return Some("not installed".to_owned());
             }
             Some(match settings.borrow().scope_note(key, scope)? {
-                ScopeNote::SetByWorkspace { .. } => format!("{project} has its own"),
-                ScopeNote::AlsoInUser { .. } => "changed for you".to_owned(),
+                ScopeNote::SetByWorkspace { .. } => format!("Overridden in {project}"),
+                ScopeNote::AlsoInUser { .. } => "Also set for User".to_owned(),
             })
         })
     }
@@ -405,7 +405,7 @@ impl SettingsPanel {
     /// The names of the scopes, the foot and what stands beside the rows.
     fn dress_page_again(&mut self) {
         let names = match self.project() {
-            Some(project) => vec!["For Me".to_owned(), format!("For {project}")],
+            Some(project) => vec!["User".to_owned(), format!("Project: {project}")],
             None => Vec::new(),
         };
         self.page.set_scopes(names, usize::from(self.scope == SettingsScope::Workspace));
@@ -427,7 +427,7 @@ impl SettingsPanel {
 
     /// The foot says whether what is shown is in the file, and what is wrong if it isn't.
     fn say_whether_saved(&mut self, trouble: Option<&str>) {
-        let buttons = [("Open as a File", "The same settings as text"), ("Keyboard Shortcuts", "Which keys do what")];
+        let buttons = [("Open Settings File", "Edit the settings as text"), ("Keyboard Shortcuts", "View and change keyboard shortcuts")];
         let mut buttons: Vec<_> = buttons.map(|(text, tip)| PageButton::new(text).with_tip(tip)).into();
         self.is_foot_of_project = self.is_in_project_file();
         if self.is_foot_of_project {
@@ -439,7 +439,7 @@ impl SettingsPanel {
                 (None, Some(why)) => (why.to_owned(), Tone::Warning),
                 (None, None) => {
                     let project = self.project().unwrap_or_default();
-                    (format!("project.hor, saved, for everybody who works on {project}"), Tone::Neutral)
+                    (format!("Saved in project.hor, shared with everyone working on {project}"), Tone::Neutral)
                 }
             };
             self.page.set_foot("", buttons);
@@ -452,10 +452,10 @@ impl SettingsPanel {
         match (trouble, &self.files) {
             (Some(trouble), _) => self.page.say_in_foot(&trouble, Tone::Danger),
             (None, Some(_)) => {
-                let says = format!("{}, saved", self.name_of_the_file());
+                let says = format!("Saved to {}", self.name_of_the_file());
                 self.page.say_in_foot(&says, Tone::Neutral);
             }
-            (None, None) => self.page.say_in_foot("Only until Hex ends", Tone::Warning),
+            (None, None) => self.page.say_in_foot("Not saved to a file. Changes are lost when Hex is closed.", Tone::Warning),
         }
     }
 
@@ -523,7 +523,7 @@ impl SettingsPanel {
                         && is_workspace_key(&key)
                         && self.settings.borrow().is_overridden(&key);
                     if is_hidden && let Some(project) = self.project() {
-                        note = Some(format!("Changed for you, but {project} has its own, and that one counts in it"));
+                        note = Some(format!("User setting changed, but {project} overrides it"));
                     }
                 }
                 SettingsEvent::Reset { key } => {
@@ -598,8 +598,8 @@ impl SettingsPanel {
         if count > 0 {
             self.before = Some(Before { scope: self.scope, values, keys: None });
             let message = match count {
-                1 => "1 setting is back to its default".to_owned(),
-                _ => format!("{count} settings are back to their defaults"),
+                1 => "1 setting reset to its default".to_owned(),
+                _ => format!("{count} settings reset to their defaults"),
             };
             let message = if stays_off { format!("{message}. AI features stay off.") } else { message };
             self.events.push(SettingsPanelEvent::CanTakeBack { message });
@@ -609,7 +609,7 @@ impl SettingsPanel {
 
     fn save_settings(&mut self) -> Result<(), String> {
         let Some(files) = self.files.clone() else {
-            return Err("there is no file for the settings".to_owned());
+            return Err("no settings file is available".to_owned());
         };
         let storage = files.storage.as_ref();
         let saved = save_to_with_store(storage, &files.settings, &self.settings.borrow(), OnMalformed::Refuse, files.secrets.as_ref());

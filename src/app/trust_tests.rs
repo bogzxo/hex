@@ -81,7 +81,7 @@ fn a_file_whose_server_waits_for_trust_is_helped_with_trust() {
     window.comes_to_rest();
     let hex = app(&mut window);
     let Checked::No { why, helps } = hex.checked().clone() else { panic!("{:?}", hex.checked()) };
-    assert_eq!((why.as_str(), helps), ("The Rust language server waits until this folder is trusted", Some(Help::Trust)));
+    assert_eq!((why.as_str(), helps), ("The Rust language server is blocked until you trust this folder", Some(Help::Trust)));
     let bar = hex.ui.get::<StatusBar>(hex.status_bar.expect("a status bar")).expect("the status bar");
     let item = &bar.items()[hex.status_slots.diagnostics];
     assert_eq!(item.text, "Not checked");

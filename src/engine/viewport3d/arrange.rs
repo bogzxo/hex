@@ -107,13 +107,13 @@ impl EngineWorkspaceView {
         if several > 2 {
             entries.extend(SPREADS);
         }
-        entries.push((Arrange::SetDown, "Snap to Floor"));
+        entries.push((Arrange::SetDown, "Snap to Ground"));
         entries.push((Arrange::Group, "Group"));
         if chosen.iter().any(|index| document.is_group(*index)) {
             entries.push((Arrange::Ungroup, "Ungroup"));
         }
         if self.view3d.borrow().as_ref().is_some_and(|view| view.copied.is_some()) {
-            entries.push((Arrange::Again, "Duplicate with the Last Offset"));
+            entries.push((Arrange::Again, "Duplicate with Last Offset"));
         }
         entries.push((Arrange::ToView, "Align with View"));
         entries.push((Arrange::FromView, "Align View to Selection"));

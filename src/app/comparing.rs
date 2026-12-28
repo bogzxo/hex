@@ -53,9 +53,9 @@ const OPTIONS: &str = "diff.options";
 fn compare_tools(diff: &SideBySideDiff, is_narrow: bool, keys: &dyn Fn(&str, &str) -> String) -> Vec<Tool> {
     let step = |id: &str, usual: &str, icon, tip: &str| {
         let tool = Tool::new(id, "").with_icon(Some(icon)).with_tip(format!("{tip} ({})", keys(id, usual)));
-        tool.off_because(if diff.hunks().is_empty() { "Both sides are the same" } else { "" })
+        tool.off_because(if diff.hunks().is_empty() { "The files are identical" } else { "" })
     };
-    let options = Tool::new(OPTIONS, "").with_icon(Some(Icon::MORE)).with_tip("How files are compared");
+    let options = Tool::new(OPTIONS, "").with_icon(Some(Icon::MORE)).with_tip("Comparison mode");
     let mut tools = vec![
         step("diff.prev_change", "Shift+Alt+F5", Icon::ARROW_UP, "Previous change"),
         step("diff.next_change", "Alt+F5", Icon::ARROW_DOWN, "Next change"),
@@ -67,7 +67,7 @@ fn compare_tools(diff: &SideBySideDiff, is_narrow: bool, keys: &dyn Fn(&str, &st
         tools.push(Tool::choice(UNIFIED, "Unified", !values && unified));
         if !diff.value_changes().is_empty() {
             let meaning = Tool::choice(MEANING, "Values", values);
-            tools.push(meaning.with_tip("The values that differ, by entity and property"));
+            tools.push(meaning.with_tip("Differing values by entity and property"));
         }
     }
     tools.push(options);
@@ -130,7 +130,7 @@ impl HexApp {
         });
         self.mount_active_editor();
         if !is_text {
-            self.set_status("There is no text on screen to compare.", true);
+            self.set_status("No text to compare", true);
             return;
         }
         if others.is_empty() {
@@ -190,7 +190,7 @@ impl HexApp {
         let this = self.with_editor(|ed| ed.active_tab().and_then(Side::of));
         self.mount_active_editor();
         let Some(this) = this else {
-            self.set_status("There is no text on screen to compare.", true);
+            self.set_status("No text to compare", true);
             return;
         };
         let text = text.replace("\r\n", "\n");
@@ -210,12 +210,12 @@ impl HexApp {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         match read_document_file(path) {
             Ok(file) if file.contains_nul => {
-                self.set_status(format!("{name} isn't a text, so it can't be compared."), true);
+                self.set_status(format!("Can't compare {name}: not a text file"), true);
                 None
             }
             Ok(file) => Some(Side { path: path.to_owned(), name, text: file.text.to_string() }),
             Err(err) => {
-                self.set_status(format!("{name} can't be compared: {err}"), true);
+                self.set_status(format!("Can't compare {name}: {err}"), true);
                 None
             }
         }
@@ -228,7 +228,7 @@ impl HexApp {
             (first.name, second.name)
         };
         if first.text == second.text {
-            self.set_status(format!("{} and {} are the same.", names.0, names.1), false);
+            self.set_status(format!("{} and {} are identical", names.0, names.1), false);
             return;
         }
         let title = format!("{} ↔ {}", names.0, names.1);

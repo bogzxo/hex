@@ -50,11 +50,20 @@ pub(crate) fn joined(words: &[String], last: &str) -> String {
     }
 }
 
-/// `1 file`, `3 files`.
+/// `1 file`, `3 files`, `3 matches`.
 pub(crate) fn counted(count: usize, what: &str) -> String {
-    let s = if count == 1 { "" } else { "s" };
+    let s = if count == 1 {
+        ""
+    } else if what.ends_with("ch") {
+        "es"
+    } else {
+        "s"
+    };
     format!("{count} {what}{s}")
 }
+
+#[cfg(test)]
+mod tone_tests;
 
 #[cfg(test)]
 mod tests {
@@ -62,9 +71,8 @@ mod tests {
 
     /// HexRS is the title: of the window, in the start menu, of About and of a release. In every sentence, button, menu and
     /// setting Hex calls itself Hex.
-    const TITLES: [(&str, &str); 18] = [
+    const TITLES: [(&str, &str); 17] = [
         ("CHANGELOG.md", "HexRS 5.0"),
-        ("CHANGELOG.md", "new title, HexRS,"),
         ("build.rs", "\"ProductName\", \"HexRS\""),
         ("build.rs", "\"FileDescription\", \"HexRS\""),
         ("packaging/macos/Info.plist", "<string>HexRS</string>"),

@@ -507,7 +507,7 @@ pub fn merge_hor_three_way(base: &str, ours: &str, theirs: &str) -> MergeOutcome
 #[must_use]
 pub fn format_hor_merge_status(outcome: &MergeOutcome) -> String {
     if outcome.is_clean() {
-        "Structural .hor merge succeeded cleanly with 0 conflicts.".to_owned()
+        "Structural .hor merge completed without conflicts.".to_owned()
     } else {
         let names: Vec<&str> = outcome
             .conflicts
@@ -518,14 +518,14 @@ pub fn format_hor_merge_status(outcome: &MergeOutcome) -> String {
         let more = outcome.conflicts.len().saturating_sub(names.len());
         if more > 0 {
             format!(
-                "Structural .hor merge left {}: {} (+{} more).",
+                "Structural .hor merge completed with {}: {} (+{} more).",
                 counted(outcome.conflicts.len(), "conflict"),
                 names.join(", "),
                 more
             )
         } else {
             format!(
-                "Structural .hor merge left {}: {}.",
+                "Structural .hor merge completed with {}: {}.",
                 counted(outcome.conflicts.len(), "conflict"),
                 names.join(", ")
             )

@@ -36,9 +36,9 @@ pub(super) struct EnginePill {
 /// Every place the workspace can go to from here, as the menu shows it. `None` is a line between two groups.
 fn entries(is_out: bool, displays: &[(usize, bool)]) -> Vec<Option<(String, String)>> {
     let mut entries = if is_out {
-        vec![Some(("Bring to the Front".to_owned(), TO_FRONT.to_owned())), Some(("Dock into This Window".to_owned(), OUT.to_owned()))]
+        vec![Some(("Bring to Front".to_owned(), TO_FRONT.to_owned())), Some(("Dock in This Window".to_owned(), OUT.to_owned()))]
     } else {
-        vec![Some(("Open in Its Own Window".to_owned(), OUT.to_owned()))]
+        vec![Some(("Open in Separate Window".to_owned(), OUT.to_owned()))]
     };
     if displays.len() > 1 {
         entries.push(None);
@@ -75,9 +75,9 @@ impl HexApp {
         );
         let keys = shortcut_for_command_id(OUT, &self.keybindings.borrow()).map(|keys| format!("({})", keys_shown(keys))).unwrap_or_default();
         let (of_engine, of_button) = if is_out {
-            ("The Engine Workspace Is in Its Own Window\nA click brings it to the front".to_owned(), "Bring Its Window to the Front".to_owned())
+            ("The Engine workspace is open in a separate window\nClick to bring it to the front".to_owned(), "Bring Window to Front".to_owned())
         } else {
-            (WorkspaceMode::Engine.tooltip().to_owned(), format!("Open in Its Own Window {keys}"))
+            (WorkspaceMode::Engine.tooltip().to_owned(), format!("Open in Separate Window {keys}"))
         };
         self.ui.set_tooltip(engine, Some(&of_engine));
         self.ui.set_tooltip(button, Some(of_button.trim_end()));
@@ -150,7 +150,7 @@ impl HexApp {
                         && from.distance(at) > DRAGS_FROM
                     {
                         *drags = true;
-                        self.set_status("Let go outside of the window to open the Engine there", false);
+                        self.set_status("Release outside of the window to open the Engine workspace there", false);
                     }
                 }
                 Phase::Up | Phase::Cancel => {
@@ -188,8 +188,8 @@ mod tests {
         let labels = |is_out, displays: &[(usize, bool)]| {
             entries(is_out, displays).into_iter().map(|entry| entry.map_or("-".to_owned(), |(label, _)| label)).collect::<Vec<_>>()
         };
-        assert_eq!(labels(false, &[(1, true)]), ["Open in Its Own Window"]);
-        assert_eq!(labels(true, &[(1, false), (2, true)]), ["Bring to the Front", "Dock into This Window", "-", "Move to Display 1"]);
-        assert_eq!(labels(false, &[(1, true), (2, false)]), ["Open in Its Own Window", "-", "Open on Display 2"]);
+        assert_eq!(labels(false, &[(1, true)]), ["Open in Separate Window"]);
+        assert_eq!(labels(true, &[(1, false), (2, true)]), ["Bring to Front", "Dock in This Window", "-", "Move to Display 1"]);
+        assert_eq!(labels(false, &[(1, true), (2, false)]), ["Open in Separate Window", "-", "Open on Display 2"]);
     }
 }

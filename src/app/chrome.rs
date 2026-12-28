@@ -263,18 +263,18 @@ impl HexApp {
             (
                 ToolItem::Preview,
                 Button::tool("Preview").with_sign(Icon::EYE),
-                "Show what this text looks like beside it",
+                "Open preview to the side",
             ),
             (
                 ToolItem::OpenInEngine,
                 Button::tool("Open in Engine").with_sign(Icon::PACKAGE),
-                "Edit this scene or prefab in the Engine",
+                "Edit this scene or prefab in the Engine workspace",
             ),
             (ToolItem::Run, run, "Run"),
             (
                 ToolItem::RunMenu,
                 Button::default().that_opens().with_variant(Variant::Go).joined(Joins::Left),
-                "Run and Debug options",
+                "Run and debug options",
             ),
         ];
         for (item, button, tip) in tools {
@@ -625,7 +625,7 @@ impl HexApp {
     /// Adds the work indicator to the status bar being built (left cluster, hidden until a task
     /// runs) and remembers its slot.
     pub(super) fn chrome_add_work_item(&mut self, bar: &mut StatusBar) {
-        let slot = bar.add_item("", false, false, "Hex works on this in the background");
+        let slot = bar.add_item("", false, false, "Running in the background");
         if let Some(item) = bar.item_mut(slot) {
             item.visible = false;
         }
@@ -856,7 +856,7 @@ impl HexApp {
         if on {
             let keys = self.keybindings.borrow().shortcut_of("view.full_screen").unwrap_or_default().to_owned();
             if !keys.is_empty() {
-                self.set_status(format!("{keys} leaves full screen"), false);
+                self.set_status(format!("{keys} exits full screen"), false);
             }
         }
         self.ui.request_redraw();
@@ -1124,14 +1124,14 @@ impl HexApp {
                     if self.module_enabled(crate::modules::ModuleId::Engine) {
                         self.engine_enter();
                     } else {
-                        self.set_status("Engine module is disabled.", true);
+                        self.set_status("The module Engine is disabled", true);
                     }
                 }
                 Some(DuskFace::Dusk) => {
                     if self.module_enabled(crate::modules::ModuleId::Dusk) {
                         self.dusk_enter();
                     } else {
-                        self.set_status("Terminal module is disabled.", true);
+                        self.set_status("The module Terminal is disabled", true);
                     }
                 }
                 Some(DuskFace::Agentic) => {
@@ -1141,7 +1141,7 @@ impl HexApp {
                         self.set_status(self.module_off_says(crate::modules::ModuleId::Agentic), true);
                     }
                 }
-                None => self.set_status(format!("--face knows no '{face}', it takes code, engine, agentic or terminal"), true),
+                None => self.set_status(format!("unknown value for --face: '{face}' (expected code, engine, agentic or terminal)"), true),
             }
         }
     }
@@ -1171,7 +1171,7 @@ impl HexApp {
                 self.layout_dirty = true;
             }
             (Err(err), _) | (_, Err(err)) => {
-                self.set_status(format!("Cannot compare: {err}"), true);
+                self.set_status(format!("Can't compare: {err}"), true);
             }
         }
     }

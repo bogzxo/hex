@@ -77,8 +77,8 @@ impl HexApp {
 
     fn dawn_focus_message(&self, mode: Mode) -> String {
         match mode {
-            Mode::Zen => self.with_keys("Zen Mode ({keys} or Esc leaves it)", "dawn.zen"),
-            Mode::Stage => self.with_keys("Full Focus Mode ({keys} or Esc leaves it)", "dawn.focus"),
+            Mode::Zen => self.with_keys("Zen Mode. Press {keys} or Esc to exit", "dawn.zen"),
+            Mode::Stage => self.with_keys("Full Focus Mode. Press {keys} or Esc to exit", "dawn.focus"),
         }
     }
 
@@ -102,7 +102,7 @@ impl HexApp {
             self.dawn_focus_apply(saved.sidebar, saved.bottom, saved.properties);
         }
         self.dawn_focus_show_tab_bar();
-        self.set_status("Panels are back", false);
+        self.set_status("Panels restored", false);
     }
 
     /// Leaves the mode and leaves the panels as they are (a side bar view was shown on purpose).

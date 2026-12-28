@@ -417,14 +417,14 @@ fn work_3d(jobs: &Receiver<Job>, done: &SyncSender<Done>) {
         let mut files = vec![job.path.to_path_buf()];
         let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let root = prefabs::base_dir(job.root.as_deref(), &job.path);
-            let root = root.as_deref().or(job.path.parent()).ok_or("The prefab has no directory")?;
+            let root = root.as_deref().or(job.path.parent()).ok_or("The prefab has no folder")?;
             prefab_picture::draw(root, &job.path, &mut files)
         }));
         let thumb = match drawn {
             Ok(Ok(Some(picture))) => Thumb::Ready(Shot::new(picture)),
             Ok(Ok(None)) => Thumb::Icon,
             Ok(Err(why)) => missing(why),
-            Err(_) => missing("The prefab could not be drawn"),
+            Err(_) => missing("Can't render the prefab"),
         };
         let stamps = files.into_iter().map(|file| (mtime(&file), file)).map(|(time, file)| (file, time)).collect();
         if done.send(Done { path: job.path, built: Some((thumb, stamps)) }).is_err() {
@@ -451,11 +451,11 @@ fn work(jobs: &Receiver<Job>, done: &SyncSender<Done>) {
                 // There is room for every job that can be on its way, so this thread never waits for the other.
                 let (send, jobs) = sync_channel(CAPACITY * 2);
                 let done = done.clone();
-                _ = std::thread::Builder::new().name("prefab pictures".into()).spawn(move || work_3d(&jobs, &done));
+                _ = std::thread::Builder::new().name("prefab thumbnails".into()).spawn(move || work_3d(&jobs, &done));
                 send
             });
             if let Err(error) = slow.send(job) {
-                let built = Some((missing("The prefab could not be drawn"), Arc::from([])));
+                let built = Some((missing("Can't render the prefab"), Arc::from([])));
                 if done.send(Done { path: error.0.path, built }).is_err() {
                     break;
                 }
@@ -465,7 +465,7 @@ fn work(jobs: &Receiver<Job>, done: &SyncSender<Done>) {
         let built = (!unchanged).then(|| {
             // A broken file must not take the worker with it.
             std::panic::catch_unwind(|| build(&job.path, job.root.as_deref()))
-                .unwrap_or_else(|_| (missing("The file could not be drawn"), Arc::from([])))
+                .unwrap_or_else(|_| (missing("Can't render the file"), Arc::from([])))
         });
         if done
             .send(Done {
@@ -554,7 +554,7 @@ fn read_sheet(path: &Path) -> Result<SheetClip, String> {
         .map_err(|error| format!("{name}: {error}"))?
         .len();
     if size > 1024 * 1024 {
-        return Err(format!("{name} is larger than 1 MiB"));
+        return Err(format!("{name} exceeds 1 MiB"));
     }
     let source: String = std::fs::read_to_string(path)
         .map_err(|error| format!("{name}: {error}"))?
@@ -566,7 +566,7 @@ fn read_sheet(path: &Path) -> Result<SheetClip, String> {
         .and_then(|rest| rest.strip_prefix('"'))
         .and_then(|rest| rest.split_once('"'))
         .map(|(file, _)| file)
-        .ok_or_else(|| format!("{name} names no image"))?;
+        .ok_or_else(|| format!("{name} doesn't reference an image"))?;
     let picture = path.parent().unwrap_or(Path::new("")).join(file);
     let (image_part, sprites) = source
         .find("sprites")
@@ -798,7 +798,7 @@ fn load_file(path: &Path) -> Result<Image, String> {
         .map_err(|error| format!("{name}: {error}"))?
         .len();
     if size > MAX_FILE {
-        return Err(format!("{name} is larger than 32 MiB"));
+        return Err(format!("{name} exceeds 32 MiB"));
     }
     Image::load(path, Filter::Nearest).map_err(|error| format!("{name}: {error}"))
 }
@@ -820,7 +820,7 @@ fn composite(path: &Path, root: Option<&Path>, stamps: &mut Vec<Stamp>) -> Resul
     // A prefab's references start from its own project, which may be nested in the workspace.
     let project = prefabs::base_dir(root, path)
         .or_else(|| path.parent().map(Path::to_path_buf))
-        .ok_or("The prefab has no directory")?;
+        .ok_or("The prefab has no folder")?;
     let root = project.as_path();
     let doc = Document::load(path)?;
     if doc.entities.is_empty() {
@@ -904,7 +904,7 @@ fn composite(path: &Path, root: Option<&Path>, stamps: &mut Vec<Stamp>) -> Resul
             let watched = root.join(&sprite.asset);
             stamps.push((watched.clone(), mtime(&watched)));
             if found.is_none() {
-                return Err(format!("There is no image '{}'", sprite.asset));
+                return Err(format!("Image not found: '{}'", sprite.asset));
             }
             load_picture(&watched).map(|image| {
                 let pixels = image.rgba();

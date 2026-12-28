@@ -80,10 +80,10 @@ pub(super) enum Mode {
 
 impl Mode {
     pub const ALL: [(Self, &str, &str); 4] = [
-        (Self::Biomes, "Biomes", "Paints whole places, the ground and all that grows and lies on it"),
-        (Self::Sculpt, "Sculpt", "Raises, lowers and smooths the terrain"),
-        (Self::Paint, "Paint", "Paints the layers of the ground, such as a path"),
-        (Self::Foliage, "Foliage", "Paints grass and single kinds of plants"),
+        (Self::Biomes, "Biomes", "Paint ground, vegetation and props of a biome"),
+        (Self::Sculpt, "Sculpt", "Raise, lower and smooth the terrain"),
+        (Self::Paint, "Paint", "Paint the terrain layers, for example paths"),
+        (Self::Foliage, "Foliage", "Paint grass and single plant types"),
     ];
     /// The first one of these that there is something for is open until somebody has chosen one.
     const FIRST: [Self; 4] = [Self::Biomes, Self::Foliage, Self::Sculpt, Self::Paint];
@@ -259,12 +259,12 @@ impl Brush {
     /// What Ctrl does with it.
     pub fn undoes(paints: Paints) -> &'static str {
         match paints {
-            Paints::Layer(_) => "brings the base back",
-            Paints::Density => "takes grass away",
-            Paints::Everything | Paints::Kind(_) => "takes plants away",
-            Paints::Height => "lets it grow again",
+            Paints::Layer(_) => "restores the base layer",
+            Paints::Density => "removes grass",
+            Paints::Everything | Paints::Kind(_) => "removes plants",
+            Paints::Height => "restores the height",
             Paints::Land(tool) => sculpt3d::undoes(tool),
-            Paints::Biome(_) => "clears the place",
+            Paints::Biome(_) => "clears the area",
         }
     }
 }
@@ -274,7 +274,7 @@ impl Brush {
 pub(super) fn rows(document: &Document, index: usize, scene: &DocumentWorld3D) -> Vec<Vec<Tab>> {
     let node = &document.entities[index];
     let has = |kind: &str| node.components.iter().any(|component| component.kind == kind);
-    let tab = |paints, name: &str| Tab { paints, name: name.into(), says: "What the brush paints".into() };
+    let tab = |paints, name: &str| Tab { paints, name: name.into(), says: "Paint target".into() };
     let mut rows = vec![];
     let terrain = scene.id_of(index).and_then(|id| scene.world.get::<Terrain3D>(id));
     if has(GROUND) && terrain.is_some_and(|terrain| !terrain.heights.is_empty() && !terrain.vertex_colors) {
@@ -291,8 +291,8 @@ pub(super) fn rows(document: &Document, index: usize, scene: &DocumentWorld3D) -
         let named = models.iter().map(|(model, own)| if is_twice(model) && !own.is_empty() { own.as_str() } else { model.as_str() });
         let kinds: Vec<Tab> = named.enumerate().map(|(at, name)| tab(Paints::Kind(at), name)).collect();
         if !kinds.is_empty() {
-            let says = "The blades and every kind of plant at once, each by its own share".into();
-            rows.push(vec![Tab { paints: Paints::Everything, name: "All plants".into(), says }]);
+            let says = "Grass blades and all plant types together, in their relative density".into();
+            rows.push(vec![Tab { paints: Paints::Everything, name: "All Plants".into(), says }]);
         }
         rows.push(vec![tab(Paints::Density, "Blades"), tab(Paints::Height, "Height")]);
         let mut kinds = kinds.into_iter().peekable();
@@ -326,7 +326,7 @@ pub(super) fn rows(document: &Document, index: usize, scene: &DocumentWorld3D) -
 fn name_of(asset: &str) -> String {
     let name = asset.rsplit(['/', '#']).next().unwrap_or_default();
     let name = name.split_once('.').filter(|_| !asset.contains('#')).map_or(name, |(name, _)| name);
-    if name.is_empty() { "No model".into() } else { name.into() }
+    if name.is_empty() { "No Model".into() } else { name.into() }
 }
 
 /// Brings the ground up to date when something in the scene has changed, and lets the plants on it grow by a frame.
@@ -442,9 +442,9 @@ pub(super) fn says_at(scene: &DocumentWorld3D, index: usize, brush: &Brush, pain
     let field = scene.world.get::<PlantField3D>(id)?;
     let ends = ends_before(field.size, scene.world.world_matrix(id)?.translation.into(), at);
     ends.then_some(if brush.is_painting() || paints == Paints::Height {
-        "The field ends here"
+        "End of the plant field"
     } else {
-        "The field ends here. Click to make it larger"
+        "End of the plant field. Click to extend it."
     })
 }
 
@@ -615,8 +615,8 @@ impl EngineWorkspaceView {
                 let text = painted.unwrap_or_default();
                 let shown = world.resources.get::<Plants3D>();
                 let paint = shown.map_or_else(|| PlantPaint::read(&text).map(Arc::new), |shown| shown.read(&text));
-                let paint = paint.ok_or("What was painted in this field can't be read, so it isn't painted over".to_owned())?;
-                let id = known[component].ok_or("The view doesn't show these plants")?;
+                let paint = paint.ok_or("Can't read the painted data of this field. It isn't overwritten.".to_owned())?;
+                let id = known[component].ok_or("These plants aren't visible in this view")?;
                 let usual = world.component::<PlantKind3D>(id).map_or(field.density, |kind| kind.density);
                 Ok::<_, String>(Painted { component, id, paint, usual })
             };
@@ -803,7 +803,7 @@ mod tests {
     fn a_kind_of_plant_is_called_after_its_model() {
         assert_eq!(name_of("assets/plants/fern.glb"), "fern");
         assert_eq!(name_of("plants.glb#Fern.001"), "Fern.001");
-        assert_eq!(name_of(""), "No model");
+        assert_eq!(name_of(""), "No Model");
     }
 
     /// Whole places come first and wait until somebody chooses one. Each mode knows what was painted in it last, and one that there is

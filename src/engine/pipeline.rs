@@ -18,13 +18,13 @@ pub(super) const PRESETS: &[(&str, &str)] = &[
     ("Unlit", "unlit"),
     ("Direct 2D", "direct"),
     ("2D PBR", "pbr"),
-    ("2D PBR, Bounced Light", "pathtraced"),
+    ("2D PBR + GI", "pathtraced"),
     ("Cinematic", "cinematic"),
 ];
 
 /// The same for what lights the sprites.
 const LIGHTING_MODES: &[(&str, &str)] =
-    &[("Unlit", "unlit"), ("Direct", "direct"), ("PBR", "pbr"), ("PBR, Bounced Light", "pathtraced")];
+    &[("Unlit", "unlit"), ("Direct", "direct"), ("PBR", "pbr"), ("PBR + GI", "pathtraced")];
 
 const TONE_MAPS: &[&str] = &["none", "reinhard", "aces", "agx"];
 
@@ -148,7 +148,7 @@ pub(super) fn set_preset(doc: &mut Document, word: &str) -> Result<usize, String
     let preset = PipelinePreset2D::parse(word).ok_or("Unknown render preset")?;
     let Some((id, index)) = find(doc) else {
         if doc.format.prefab() {
-            return Err("A prefab is rendered as the scene it is in. Open the scene.".into());
+            return Err("Render settings of a prefab come from the scene that uses it. Open the scene.".into());
         }
         let taken = |name: &str| doc.entities.iter().any(|entity| entity.name == name);
         let name = (1..)
@@ -164,7 +164,7 @@ pub(super) fn set_preset(doc: &mut Document, word: &str) -> Result<usize, String
             .entities
             .iter()
             .position(|entity| entity.name == name)
-            .ok_or_else(|| "The render settings weren't created".into());
+            .ok_or_else(|| "Can't create the render settings".into());
     };
     let mut values = vec![("preset".to_owned(), preset.name().to_owned())];
     for field in &doc.entities[id].components[index].fields {
@@ -627,7 +627,7 @@ entity Hero: prefabs.Hero { position: (4, 0, 0) }
         assert_eq!(label(&now), None);
         let was = now.clone();
         let id = set_preset(&mut now, "pathtraced").unwrap();
-        assert_eq!(label(&now), Some("2D PBR, Bounced Light"));
+        assert_eq!(label(&now), Some("2D PBR + GI"));
         assert!(is_component(&now, id, Some(0)));
         let edits = told(&news(&was, &now));
         assert_eq!(edits.len(), 1);

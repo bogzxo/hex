@@ -1555,7 +1555,7 @@ impl Editor {
         if let Some(index) = existing.filter(|&index| self.tabs[index].is_dirty()) {
             // Another view would drop what was typed into this one.
             self.actions.push(AppAction::StatusMessage {
-                text: format!("'{}' has unsaved changes, so it still shows them", self.tabs[index].name),
+                text: format!("'{}' has unsaved changes and wasn't reloaded", self.tabs[index].name),
                 is_error: false,
             });
             self.select_tab(index);

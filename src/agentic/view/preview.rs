@@ -7,7 +7,7 @@ use horizon_ui::look::{control, height, line, parts, space, text};
 use super::{AgenticView, Hit, Rect, Theme};
 use crate::agentic::steps::{LookFrom, Shot};
 
-const FOLLOW: &str = "Follow the agent";
+const FOLLOW: &str = "Follow Agent";
 const OPEN: &str = "Open in Engine";
 /// How high the image is at most, as a part of its width.
 const TALLEST: f32 = 0.75;

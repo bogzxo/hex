@@ -160,7 +160,7 @@ pub fn apply_debug_actions(
             }
             DebugViewAction::PinValue(name) => {
                 if !tools.debug.pin_value(&name) {
-                    say(app_out, format!("'{name}' is already pinned, or the pins are full."), false);
+                    say(app_out, format!("'{name}' is already pinned, or the maximum number of pins is reached."), false);
                 }
             }
             DebugViewAction::StepBack => {
@@ -168,7 +168,7 @@ pub fn apply_debug_actions(
                     let why = tools
                         .debug
                         .reverse_unavailable_reason()
-                        .unwrap_or("this debug session cannot step back")
+                        .unwrap_or("this debugger doesn't support stepping back")
                         .to_owned();
                     say(app_out, why, true);
                 }
@@ -178,14 +178,14 @@ pub fn apply_debug_actions(
                     let why = tools
                         .debug
                         .reverse_unavailable_reason()
-                        .unwrap_or("this debug session cannot run backwards")
+                        .unwrap_or("this debugger doesn't support running back")
                         .to_owned();
                     say(app_out, why, true);
                 }
             }
             DebugViewAction::JumpToTick(tick) => {
                 if tools.debug.jump_to_tick(tick).is_none() {
-                    say(app_out, "Only a HIDL debug session can go to a tick.", true);
+                    say(app_out, "Going to a tick requires a HIDL debug session.", true);
                 }
             }
             DebugViewAction::FixAndResume => {

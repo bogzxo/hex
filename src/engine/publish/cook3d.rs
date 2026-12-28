@@ -55,24 +55,24 @@ pub(super) fn cook(
         }
         !stopped()
     });
-    let mut game = game.ok_or("Cancelled")?;
+    let mut game = game.ok_or("Canceled")?;
     for problem in game.problems.iter().take(20) {
-        emit(Event::Log(format!("Not cooked, the game gets the file itself: {problem}")));
+        emit(Event::Log(format!("Not cooked, the source file is included instead: {problem}")));
     }
     if light {
         let mut said: Option<Instant> = None;
         let found = finish_light(&documents, service, &mut |at| {
             if said.is_none_or(|said| said.elapsed() > Duration::from_secs(5)) {
                 said = Some(Instant::now());
-                emit(Event::Log(format!("Baking the light of {}, scene {} of {}: {}", at.scene, at.number + 1, at.scenes, how_far(at.share, at.left))));
+                emit(Event::Log(format!("Baking lighting of {}, scene {} of {}: {}", at.scene, at.number + 1, at.scenes, how_far(at.share, at.left))));
             }
             !stopped()
         });
         if stopped() {
-            return Err("Cancelled".into());
+            return Err("Canceled".into());
         }
         for (scene, why) in &found.unlit {
-            emit(Event::Log(format!("The light of {scene} isn't baked, so its first players see it build up: {why}")));
+            emit(Event::Log(format!("Lighting of {scene} isn't baked and converges at run time after the first launch: {why}")));
         }
         game.take_light(&found);
     }
@@ -82,7 +82,7 @@ pub(super) fn cook(
     let (path, index) = game.index;
     entries.insert(path, index);
     emit(Event::Log(format!(
-        "Cooked {} file(s) for 3D, {}. {} of source models and textures aren't shipped",
+        "Cooked {} 3D file(s), {}. {} of source models and textures excluded.",
         game.files.len(),
         reach::bytes(size),
         reach::bytes(saved)
@@ -97,9 +97,9 @@ fn how_far(share: f32, left: Option<Duration>) -> String {
     match left.map(|left| left.as_secs()) {
         _ if share <= 0.0 => "loading".into(),
         None => percent,
-        Some(0..=59) => format!("{percent}, less than a minute left"),
-        Some(60..=119) => format!("{percent}, about a minute left"),
-        Some(seconds) => format!("{percent}, about {} minutes left", seconds / 60),
+        Some(0..=59) => format!("{percent}, less than 1 min left"),
+        Some(60..=119) => format!("{percent}, about 1 min left"),
+        Some(seconds) => format!("{percent}, about {} min left", seconds / 60),
     }
 }
 
@@ -116,7 +116,7 @@ pub(super) fn can_run_in_a_browser(entries: &Entries, assets: &[&str], plan: &Pl
         return Ok(());
     }
     Err(format!(
-        "A browser can't cook models, and these are not cooked: {}. Give each of them an entity in a scene or a prefab. A script can show a model that one of these has",
+        "These models aren't cooked, and web builds can't cook at run time: {}. Reference each one from an entity in a scene or prefab",
         raw.join(", ")
     ))
 }
@@ -129,8 +129,8 @@ mod tests {
     fn the_log_says_how_long_the_light_still_takes() {
         assert_eq!(how_far(0.0, None), "loading");
         assert_eq!(how_far(0.015, None), "1 %");
-        assert_eq!(how_far(0.4, Some(Duration::from_secs(20))), "40 %, less than a minute left");
-        assert_eq!(how_far(0.4, Some(Duration::from_secs(90))), "40 %, about a minute left");
-        assert_eq!(how_far(0.999, Some(Duration::from_secs(185))), "99 %, about 3 minutes left");
+        assert_eq!(how_far(0.4, Some(Duration::from_secs(20))), "40 %, less than 1 min left");
+        assert_eq!(how_far(0.4, Some(Duration::from_secs(90))), "40 %, about 1 min left");
+        assert_eq!(how_far(0.999, Some(Duration::from_secs(185))), "99 %, about 3 min left");
     }
 }

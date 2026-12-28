@@ -195,7 +195,7 @@ impl LeftOut {
         let of = |many: usize, what: String| (many > 0).then(|| format!("{} {what}", counted(many, "file")));
         let all = [
             of(self.large, format!("over {} MB {not_done}", most_read >> 20)),
-            of(self.binary, format!("without text {not_done}")),
+            of(self.binary, format!("with binary content {not_done}")),
             of(self.unreadable, "can't be read".to_owned()),
         ];
         all.into_iter().flatten().collect::<Vec<_>>().join(", ")
@@ -681,7 +681,7 @@ pub fn replace_in_file(
     // Bytes that no text has were replaced when it was read, and would stay so in the file.
     let whole = encode_text_bytes(&bytes[..bom_len], encoding, &text).is_ok_and(|same| same == bytes);
     if !whole {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "not all of it can be read as text, so nothing was replaced"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "the file contains bytes that aren't valid text. Nothing was replaced"));
     }
     let encoded = encode_text_bytes(&bytes[..bom_len], encoding, &swapped)?;
     keep(path, &text).map_err(io::Error::other)?;
@@ -1831,7 +1831,7 @@ fn encode_text_bytes(bom: &[u8], encoding: TextEncoding, text: &str) -> io::Resu
         TextEncoding::Legacy(encoding) => {
             let bytes = legacy::encode(text, encoding).map_err(|ch| {
                 let name = legacy::label(encoding);
-                io::Error::new(io::ErrorKind::InvalidData, format!("it is in {name}, which has no {ch}. Save it as UTF-8 first"))
+                io::Error::new(io::ErrorKind::InvalidData, format!("encoding {name} can't represent {ch}. Save as UTF-8 first"))
             })?;
             out.extend_from_slice(&bytes);
         }
@@ -2215,7 +2215,7 @@ mod tests {
         let (files, left_out) = search(false);
         assert_eq!(files, [".prettierrc", "Justfile", "main.zig", "small.rs"]);
         assert_eq!(left_out, LeftOut { large: 1, binary: 1, unreadable: 0 });
-        assert_eq!(left_out.says(MAX_READ_BYTES, "not searched"), "1 file over 4 MB not searched, 1 file without text not searched");
+        assert_eq!(left_out.says(MAX_READ_BYTES, "not indexed"), "1 file over 4 MB not searched, 1 file with binary content not searched");
         let (files, left_out) = search(true);
         assert_eq!(files, [".prettierrc", "Justfile", "large.rs", "main.zig", "small.rs"]);
         assert_eq!(left_out, LeftOut { binary: 1, ..LeftOut::default() });

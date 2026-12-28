@@ -15,7 +15,7 @@ use crate::app::agent_tools::{ADDRESS, TICKET};
 
 /// The name of Hex's tools there. It keeps a folder for each name, and somebody may have a server called `hex`.
 const SERVER: &str = "hex_tools";
-const NO_SERVICE: &str = "Antigravity can't reach its service, so it has no model to work with. Look whether the network works, then send your message again.";
+const NO_SERVICE: &str = "Antigravity can't reach its service. Check the network connection, then send the message again.";
 /// The answer of a program where nobody is signed in.
 const SIGN_IN_FIRST: i64 = -32000;
 
@@ -200,7 +200,7 @@ impl Agy {
                 }
                 let Some(session) = self.session.clone() else {
                     self.waiting.clear();
-                    out.events.push(DriverEvent::Failed(why.unwrap_or("Antigravity began no conversation.").to_owned()));
+                    out.events.push(DriverEvent::Failed(why.unwrap_or("Antigravity didn't start a conversation").to_owned()));
                     out.events.push(DriverEvent::Finished { code: Some(1) });
                     return;
                 };
@@ -235,7 +235,7 @@ impl Agy {
                 self.prompts = self.prompts.saturating_sub(1);
                 if self.prompts == 0 {
                     if std::mem::take(&mut self.refused) && !self.stops {
-                        out.events.push(DriverEvent::Notice("Antigravity stops when you say no. Write what it should do instead.".to_owned()));
+                        out.events.push(DriverEvent::Notice("Antigravity stops when a request is denied. Send a message with new instructions.".to_owned()));
                     }
                     self.helpers_end(out);
                     let code = if self.stops { None } else { Some(i32::from(self.failed)) };
@@ -257,7 +257,7 @@ impl Agy {
         if text(update, "/sessionUpdate") == Some("tool_call_update") {
             // The person said no to it, and knows that.
             if text(update, "/status") == Some("failed") && !self.refused {
-                let why = text(update, "/content/0/content/text").or_else(|| text(update, "/rawOutput")).unwrap_or("it failed");
+                let why = text(update, "/content/0/content/text").or_else(|| text(update, "/rawOutput")).unwrap_or("failed");
                 out.events.push(DriverEvent::Notice(format!("{}: {}", tool_words(update), why.lines().next().unwrap_or(why))));
             }
             return;

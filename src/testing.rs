@@ -277,7 +277,7 @@ impl TestController {
         if spawned.is_err() {
             self.discovering = false;
             self.discover_rx = None;
-            self.say("The tests could not be looked for (no thread).", true);
+            self.say("Can't start test discovery: no thread available", true);
         }
         self.bump();
     }
@@ -317,12 +317,12 @@ impl TestController {
             .map(|p| RunRequest {
                 project: p.id.clone(),
                 names: None,
-                what: format!("All of {}", p.name),
+                what: format!("All tests in {}", p.name),
                 debug: false,
             })
             .collect();
         if requests.is_empty() {
-            self.say("No tests were found in this workspace.", true);
+            self.say("No tests found in this workspace", true);
             return;
         }
         self.queue.extend(requests.into_iter().map(Queued::from));
@@ -352,7 +352,7 @@ impl TestController {
                 requests.push(RunRequest {
                     project: project.id.clone(),
                     names: Some(names),
-                    what: format!("The failed of {}", project.name),
+                    what: format!("Failed tests in {}", project.name),
                     debug: false,
                 });
             }
@@ -365,7 +365,7 @@ impl TestController {
         self.last_run = Some(LastRun::Failed);
         let requests = self.failed();
         if requests.is_empty() {
-            self.say("No test has failed.", false);
+            self.say("No failed tests", false);
             return;
         }
         self.queue.extend(requests.into_iter().map(Queued::from));
@@ -434,7 +434,7 @@ impl TestController {
     /// Starts a run, or says why it can't.
     fn begin(&mut self, request: RunRequest, order: Option<Order>) -> Result<(), String> {
         let project = self.projects.iter().find(|p| p.id == request.project).cloned();
-        let project = project.ok_or("That test project is gone, Refresh finds the tests again.")?;
+        let project = project.ok_or("Test project not found. Refresh Tests updates the list.")?;
         let reports = std::env::temp_dir().join("hex-tests");
         let _ = std::fs::create_dir_all(&reports);
         let python = if project.kind == TestKind::Python {
@@ -443,7 +443,7 @@ impl TestController {
             None
         };
         if project.kind == TestKind::Python && python.is_none() {
-            return Err("Python is required to run these tests.".to_owned());
+            return Err("Python is required to run these tests".to_owned());
         }
         // One that failed is asked for again to see whether it fails still, so it gets the values that it failed with.
         let seeds = request.names.iter().flatten().filter_map(|name| Some((name.clone(), self.seed_of(&project.id, name)?))).collect();
@@ -488,7 +488,7 @@ impl TestController {
             for key in &waiting {
                 self.waiting.remove(key);
             }
-            return Err("The tests could not be run (no thread).".to_owned());
+            return Err("Can't start the test run: no thread available".to_owned());
         }
         self.output.push(format!("--- Tests: {} ---", request.what));
         self.active = Some(ActiveRun {
@@ -576,7 +576,7 @@ impl TestController {
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.discover_rx = None;
                 self.discovering = false;
-                self.say("Looking for tests failed.", true);
+                self.say("Test discovery failed", true);
                 self.bump();
             }
         }
@@ -596,7 +596,7 @@ impl TestController {
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => {
                         finished =
-                            Some((None, Some("The test run ended unexpectedly.".to_owned())));
+                            Some((None, Some("The test run ended unexpectedly".to_owned())));
                         break;
                     }
                 }
@@ -887,7 +887,7 @@ impl TestController {
                 results: run.seen.iter().filter_map(of).flatten().collect(),
                 output: run.said.iter().cloned().collect(),
                 exit,
-                why: error.clone().or_else(|| run.cancelled.then(|| "The run was stopped.".to_owned())),
+                why: error.clone().or_else(|| run.cancelled.then(|| "The test run was stopped.".to_owned())),
                 took: run.started.elapsed(),
             });
         }
@@ -897,14 +897,14 @@ impl TestController {
         if let Some(error) = error {
             self.say(error, true);
         } else if run.cancelled {
-            self.say(format!("Stopped {what} after {total} tests."), false);
+            self.say(format!("{what}: stopped after {total} tests"), false);
         } else if total == 0 {
             if exit == Some(0) {
-                self.say(format!("No tests ran for {what}."), false);
+                self.say(format!("{what}: no tests ran"), false);
             } else {
                 self.say(
                     format!(
-                        "{what}: nothing ran, the build or the test command failed (see Output)."
+                        "{what}: no tests ran, the build or the test command failed. See Output."
                     ),
                     true,
                 );
@@ -912,7 +912,7 @@ impl TestController {
         } else {
             self.say(
                 format!(
-                    "{what}: {} passed, {} failed, {} skipped in {took}.",
+                    "{what}: {} passed, {} failed, {} skipped ({took})",
                     run.passed, run.failed, run.skipped
                 ),
                 run.failed > 0,
@@ -1186,7 +1186,7 @@ fn execute(
                     && let Some(python) = python
                 {
                     let _ = tx.send(RunMsg::Line(
-                        "pytest is not installed, using unittest.".to_owned(),
+                        "pytest isn't installed, using unittest".to_owned(),
                     ));
                     unittest = true;
                     commands.push(runners::plan_unittest(project, names, python));
@@ -1229,7 +1229,7 @@ fn run_command(
         .env("DOTNET_CLI_UI_LANGUAGE", "en")
         .env("PYTHONUNBUFFERED", "1")
         .env("PYTHONIOENCODING", "utf-8");
-    let mut started = crate::tools::programs::start(process).map_err(|e| format!("Couldn't start {}: {e}", command.program))?;
+    let mut started = crate::tools::programs::start(process).map_err(|e| format!("Can't start {}: {e}", command.program))?;
 
     let (line_tx, line_rx) = mpsc::channel::<String>();
     if let Some(out) = started.child.stdout.take() {

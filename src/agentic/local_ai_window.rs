@@ -14,7 +14,7 @@ use horizon_ui::{Cursor, EventCtx, Paint, Theme, Widget};
 /// The least and the most tokens that can be chosen. Each step of the slider doubles them.
 const CONTEXT: [u32; 2] = [2048, 262_144];
 /// Where the parts of a model can be, in the words of the settings and as the page calls them.
-pub const PLACES: [(&str, &str); 4] = [("auto", "What fits"), ("gpu", "GPU"), ("hybrid", "Both"), ("cpu", "CPU")];
+pub const PLACES: [(&str, &str); 4] = [("auto", "Automatic"), ("gpu", "GPU"), ("hybrid", "Both"), ("cpu", "CPU")];
 /// The name of a setting stands in this much of a line.
 const NAMES: f32 = 130.0;
 /// The numbers behind the slider.
@@ -106,10 +106,10 @@ impl LocalAiWindow {
     fn says(&self) -> (String, Option<&'static str>) {
         let port = self.snap.port;
         match &self.snap.state {
-            LocalState::Off => ("It isn't running. It starts by itself when a chat or AI Edit asks it something.".to_owned(), Some("Start")),
-            LocalState::Starts => ("It loads the model. That takes a while.".to_owned(), Some("Stop")),
-            LocalState::Runs { ours: true } => (format!("It runs, on port {port}. Changes below count when it is started again."), Some("Stop")),
-            LocalState::Runs { ours: false } => (format!("Another program has started it on port {port}, so Hex uses it as it is."), None),
+            LocalState::Off => ("Not running. Starts automatically when a chat or AI edit needs it.".to_owned(), Some("Start")),
+            LocalState::Starts => ("Loading the model...".to_owned(), Some("Stop")),
+            LocalState::Runs { ours: true } => (format!("Running on port {port}. Changes take effect after a restart."), Some("Stop")),
+            LocalState::Runs { ours: false } => (format!("Uses a llama-server on port {port} that was started by another program."), None),
             LocalState::Broken(why) => (why.clone(), None),
         }
     }
@@ -183,8 +183,8 @@ impl Widget for LocalAiWindow {
 
         let mut row = Rect::new(page.x, head.bottom() + space::GAP, page.width, height::HEAD);
         parts::rule(ctx.canvas, &t, page.x, row.y - space::TIGHT, page.width);
-        let program = if self.snap.program.is_empty() { "llama-server, wherever the PATH has it" } else { &self.snap.program };
-        let model = if self.snap.model.is_empty() { "None is chosen, it is a file that ends in .gguf" } else { &self.snap.model };
+        let program = if self.snap.program.is_empty() { "llama-server from PATH" } else { &self.snap.program };
+        let model = if self.snap.model.is_empty() { "No model selected (.gguf)" } else { &self.snap.model };
         for (name, value, hit) in [("Program", program, Hit::Program), ("Model", model, Hit::Model)] {
             let mut room = Self::setting(ctx, &t, row, name);
             let face = parts::Face::text("Choose\u{2026}");
@@ -204,7 +204,7 @@ impl Widget for LocalAiWindow {
         places.push((track, Hit::Context));
         row.y += row.height;
 
-        let room = Self::setting(ctx, &t, row, "Runs on the");
+        let room = Self::setting(ctx, &t, row, "Run on");
         let choice = Rect::new(room.x, room.center().y - height::BUTTON * 0.5, height::FOOT * 4.0, height::BUTTON);
         parts::segments(ctx.canvas, &font, &t, choice, &PLACES.map(|(_, name)| name), Some(self.snap.place), self.pointer);
         places.push((choice, Hit::Place));
@@ -215,7 +215,7 @@ impl Widget for LocalAiWindow {
         let lines = ((log.height - space::GAP * 2.0) / height::BADGE).max(0.0) as usize;
         let mut at = Rect::new(log.x + space::EDGE, log.y + space::GAP, (log.width - space::EDGE * 2.0).max(0.0), height::BADGE);
         if self.snap.log.is_empty() {
-            parts::word(ctx.canvas, &font, at, "What happens to the server stands here.", text::SIDE, t.quiet());
+            parts::word(ctx.canvas, &font, at, "Server output appears here", text::SIDE, t.quiet());
         }
         for said in &self.snap.log[self.snap.log.len().saturating_sub(lines)..] {
             parts::word(ctx.canvas, &font, at, said, text::SIDE, t.ink());
@@ -290,7 +290,7 @@ mod tests {
         assert_eq!(does(LocalState::Runs { ours: true }), Some(("Stop", LocalAiEvent::Stop)));
         // What Hex didn't start it doesn't end.
         assert_eq!(does(LocalState::Runs { ours: false }), None);
-        assert_eq!(does(LocalState::Broken("No model".into())), None);
+        assert_eq!(does(LocalState::Broken("No Model".into())), None);
     }
 
     #[test]

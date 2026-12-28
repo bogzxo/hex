@@ -210,12 +210,12 @@ fn a_service_that_does_not_answer_is_said_with_the_number_of_the_try() {
         [DriverEvent::Retry(says)] => says.clone(),
         other => panic!("{other:?}"),
     };
-    assert_eq!(says(&mut claude, &retry(r#""error_status":null,"error":"unknown""#)), "Claude Code can't reach its service (2 of 10). It tries again.");
-    assert_eq!(says(&mut claude, &retry(r#""error_status":529,"error":"overloaded""#)), "The service of Claude Code is overloaded (2 of 10). It tries again.");
+    assert_eq!(says(&mut claude, &retry(r#""error_status":null,"error":"unknown""#)), "Claude Code can't reach its service (2 of 10). Retrying.");
+    assert_eq!(says(&mut claude, &retry(r#""error_status":529,"error":"overloaded""#)), "Claude Code: the service is overloaded (2 of 10). Retrying.");
     let limit = says(&mut claude, &retry(r#""error_status":429,"error":"rate_limit","usage_limit":{"resets_at":1798459200}"#));
-    assert!(limit.starts_with("The limit of this sign-in is used up until ") && limit.ends_with(super::super::AGAIN), "{limit}");
+    assert!(limit.starts_with("Usage limit of this account reached. Resets at ") && limit.ends_with(super::super::AGAIN), "{limit}");
     let warns = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1798459200}}"#;
-    assert!(matches!(&events(&mut claude, warns)[..], [DriverEvent::Notice(says)] if says.contains("It begins again at ")));
+    assert!(matches!(&events(&mut claude, warns)[..], [DriverEvent::Notice(says)] if says.contains("Resets at ")));
     assert!(events(&mut claude, warns).is_empty() && events(&mut claude, &warns.replace("_warning", "")).is_empty(), "it is said once");
 }
 

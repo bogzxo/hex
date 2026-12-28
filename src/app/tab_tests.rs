@@ -122,7 +122,7 @@ fn control_tab_goes_through_the_tabs_in_the_order_of_use() {
     let details: Vec<&str> = rows.iter().map(|row| row.shown.says.as_str()).collect();
     assert_eq!(
         details,
-        ["", "not saved", "deep", ""],
+        ["", "unsaved", "deep", ""],
         "only what was changed is not saved"
     );
     app_.mount_active_editor();

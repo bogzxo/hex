@@ -121,8 +121,8 @@ fn output_line(line: &OutputLine) -> LogLine {
 
 /// The values below a line that says of when they are.
 fn value_lines(values: &HidlValues) -> Vec<ListLine> {
-    let again = LineTool::new(Icon::AGAIN, "Ask again");
-    let copy = Icon::named("copy").map(|icon| LineTool::new(icon, "Copy all"));
+    let again = LineTool::new(Icon::AGAIN, "Evaluate Again");
+    let copy = Icon::named("copy").map(|icon| LineTool::new(icon, "Copy All"));
     let head = ListLine {
         name: values.status(),
         is_head: true,
@@ -159,7 +159,7 @@ fn channel_tools(channels: &[OutputChannelId], active: &OutputChannelId) -> Vec<
 
 /// The log of the tasks and tools, and the buttons of its channels.
 pub(in crate::app) fn mount_output(ui: &mut Ui, code: Font) -> (WidgetId, WidgetId) {
-    let mut log = LogView::new("Nothing was said yet").that_clears();
+    let mut log = LogView::new("No output yet").that_clears();
     log.set_code_font(code);
     let log = ui.add(log);
     ui.set_style(log, below_header(TAB_STRIP_H + OUTPUT_TOP));
@@ -262,7 +262,7 @@ impl HexApp {
             debug.active_location().and_then(|place| Language::from_path(&place.path.to_string_lossy()))
         };
         let (_, is_stopped) = now;
-        let hint = if is_stopped { "An expression, or :help" } else { "Expressions wait until the program stops, :help" };
+        let hint = if is_stopped { "Expression, or :help" } else { "Expressions are evaluated when the program pauses, :help" };
         let shown = &mut self.tools_state.logs.console;
         with_log(&mut self.ui, self.workbench_host, self.tools_state.panel_ids.console, |log| {
             shown.follow(log, console.first(), console.entries(), |entry| console_line(entry, language));

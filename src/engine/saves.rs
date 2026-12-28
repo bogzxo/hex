@@ -54,10 +54,10 @@ fn why_not_saved(path: &Path, error: &EditorError) -> String {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     match error {
         EditorError::Io { source, .. } if source.kind() == std::io::ErrorKind::PermissionDenied => {
-            format!("{name} is not saved. It is write-protected, or another program holds it: {source}")
+            format!("Can't save {name}: write-protected or in use by another program ({source})")
         }
-        EditorError::Io { source, .. } => format!("{name} is not saved: {source}"),
-        other => format!("{name} is not saved: {other}"),
+        EditorError::Io { source, .. } => format!("Can't save {name}: {source}"),
+        other => format!("Can't save {name}: {other}"),
     }
 }
 
@@ -65,7 +65,7 @@ fn why_not_saved(path: &Path, error: &EditorError) -> String {
 pub(crate) const CHANGED_MEANWHILE: &str = "it was changed in the meantime.";
 
 /// Why nothing is saved while a preview runs that isn't kept.
-const KEEP_OR_STOP: &str = "Keep Changes or stop the preview before saving.";
+const KEEP_OR_STOP: &str = "Stop the preview or use Keep Changes before saving";
 
 /// Gives the file at `path` this text. A step that made a file has nothing before it, so with no text the file goes again.
 fn put(path: &Path, text: &str) -> Result<(), EditorError> {
@@ -412,12 +412,12 @@ impl EngineWorkspaceView {
         let same = super::same_file(&target, path);
         // Whether to write over it was asked for the name that was chosen, not for the one it got here.
         if !same && target != chosen && target.exists() {
-            return Err(format!("{name} is there already. Choose another name."));
+            return Err(format!("{name} already exists. Choose another name."));
         }
         if !same && self.is_unsaved(&target) {
             return Err(format!("{name} is open. Choose another name."));
         }
-        let editor = self.editors.of_file(path).ok_or("Nothing is open to save")?;
+        let editor = self.editors.of_file(path).ok_or("Nothing to save")?;
         if same {
             return editor.keep_mine();
         }
@@ -430,14 +430,14 @@ impl EngineWorkspaceView {
         let name = target.file_name().unwrap_or_default().to_string_lossy().into_owned();
         // Whether to write over it was asked for the name that was chosen, not for the one it got here.
         if target != chosen && target.exists() {
-            return Err(format!("{name} is there already. Choose another name."));
+            return Err(format!("{name} already exists. Choose another name."));
         }
         let shown = self.document.as_ref().is_some_and(|document| document.path == path);
         let is_target = |document: &&Document| super::same_file(&document.path, &target);
         if self.document.iter().filter(|_| !shown).chain(self.open_documents.values().filter(|open| open.dirty())).any(|open| is_target(&open)) {
             return Err(format!("{name} is open. Choose another name."));
         }
-        let mut document = self.kept(path).1.ok_or("Nothing is open to save")?.clone();
+        let mut document = self.kept(path).1.ok_or("Nothing to save")?.clone();
         let root = self.project.clone().or(self.root.clone()).unwrap_or_default();
         document.go_to_path(target.clone(), &root);
         let text = document.source.clone();
@@ -531,11 +531,11 @@ impl EngineWorkspaceView {
         }
         let mut open = self.document.iter().chain(&self.play_document).chain(self.open_documents.values());
         if open.any(|document| document.dirty() && super::same_file(&document.path, path)) {
-            return Err(format!("{name} is open and has changes that aren't saved. Save it first."));
+            return Err(format!("{name} has unsaved changes. Save it first."));
         }
-        let mut prefab = Document::load(path).map_err(|why| format!("{name} can't be read, {why}"))?;
+        let mut prefab = Document::load(path).map_err(|why| format!("Can't read {name}: {why}"))?;
         if prefab.source != from {
-            return Err(format!("{name} has changed in the meantime."));
+            return Err(format!("{name} was changed in the meantime"));
         }
         prefab.change_text(to.to_owned())?;
         self.save_strokes_of(to)?;
@@ -558,10 +558,10 @@ impl EngineWorkspaceView {
             let name = change.path.file_name().unwrap_or_default().to_string_lossy();
             let now = match std::fs::read_to_string(&change.path) {
                 Err(why) if why.kind() == std::io::ErrorKind::NotFound && texts(change).0.is_empty() => String::new(),
-                now => now.map_err(|why| format!("{name} can't be read, {why}"))?,
+                now => now.map_err(|why| format!("Can't read {name}: {why}"))?,
             };
             if now != texts(change).0 {
-                return Err(format!("{name} has changed in the meantime."));
+                return Err(format!("{name} was changed in the meantime"));
             }
         }
         for (at, change) in changes.iter().enumerate() {
@@ -593,7 +593,7 @@ impl EngineWorkspaceView {
             return Ok(());
         }
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        Err(format!("{name} is open and has changes that aren't saved. Save it first."))
+        Err(format!("{name} has unsaved changes. Save it first."))
     }
 
     /// Saves what was painted and sculpted in the shown scene and stands in `prefab`, the text of one that is written next. Once
@@ -627,7 +627,7 @@ impl EngineWorkspaceView {
     fn ended_with(&mut self, mut errors: Vec<String>, failed: Option<&str>) -> Result<(), String> {
         let why = failed.map(|name| {
             let own = errors.iter().position(|why| why.contains(name));
-            own.map_or_else(|| format!("{name} is not saved."), |at| errors.remove(at))
+            own.map_or_else(|| format!("{name} isn't saved"), |at| errors.remove(at))
         });
         self.saves.news.retain(|news| !matches!(news, SaveNews::Failed(said) if Some(said) == why.as_ref()));
         for error in errors {
@@ -674,10 +674,10 @@ impl EngineWorkspaceView {
     pub(crate) fn change_unsaved(&mut self, path: &Path, from: &str, to: String) -> Result<(), String> {
         self.is_behind = true;
         if self.is_preview() {
-            return Err("a preview of it runs. Stop the preview first, or keep its changes.".into());
+            return Err("a preview is running. Stop the preview or keep its changes first.".into());
         }
         if self.drag.is_some() || self.edit.is_some() {
-            return Err("the person is changing it just now. Try it again in a moment.".into());
+            return Err("the user is editing it. Try again in a moment.".into());
         }
         let shown = self.document.as_ref().is_some_and(|document| super::same_file(&document.path, path));
         let chosen = if shown { self.chosen_paths() } else { Vec::new() };
@@ -704,10 +704,10 @@ impl EngineWorkspaceView {
     pub(crate) fn take_lent(&mut self, lent: Lent) -> Result<(), String> {
         self.is_behind = true;
         if self.is_preview() {
-            return Err("a preview of it runs. Stop the preview first, or keep its changes.".into());
+            return Err("a preview is running. Stop the preview or keep its changes first.".into());
         }
         if self.drag.is_some() || self.edit.is_some() {
-            return Err("the person is changing it just now. Try it again in a moment.".into());
+            return Err("the user is editing it. Try again in a moment.".into());
         }
         let (path, was_saved) = (lent.document.path.clone(), lent.was_saved);
         let shown = self.document.as_ref().is_some_and(|document| document.path == path);
@@ -723,7 +723,7 @@ impl EngineWorkspaceView {
             self.has_other_text(&chosen);
         }
         if was_saved && !self.save_open_file(&path) {
-            return Err("it was changed but couldn't be saved. The Console of the Engine workspace says why.".into());
+            return Err("it was changed, but saving failed. See the Console of the Engine workspace for details.".into());
         }
         Ok(())
     }
@@ -768,7 +768,7 @@ impl EngineWorkspaceView {
                     document.masks.open(&mask, file, paint, next_revision(), true);
                 }
                 Err(error) => {
-                    self.push_console(format!("What was painted in {mask} before the end of Hex is lost: {error}"), true);
+                    self.push_console(format!("Can't recover the unsaved painting in {mask}: {error}"), true);
                 }
             }
         }
@@ -785,7 +785,7 @@ impl EngineWorkspaceView {
                     document.lands.open(&land, folder, on_disk, Some(heights), next_revision());
                 }
                 Err(error) => {
-                    self.push_console(format!("What was sculpted in {land} before the end of Hex is lost: {error}"), true);
+                    self.push_console(format!("Can't recover the unsaved terrain edits in {land}: {error}"), true);
                 }
             }
         }

@@ -254,7 +254,7 @@ impl Drop for Turn {
 
 impl std::fmt::Debug for Turn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Turn")
+        f.debug_struct("Rotate")
             .field("done", &self.done)
             .finish_non_exhaustive()
     }
@@ -425,7 +425,7 @@ pub fn has_local() -> bool {
 
 /// Starts the server for `model`, unless the one of an earlier call is still loading on the same port.
 fn start_local(local: &LocalSetup, server: &Path, model: &Path, port: u16, cancel: &AtomicBool) -> Result<(), String> {
-    let mut held = LOCAL_SERVER.lock().map_err(|_| "Llama.cpp stopped: Hex lost track of llama-server.".to_owned())?;
+    let mut held = LOCAL_SERVER.lock().map_err(|_| "Llama.cpp stopped: lost connection to the llama-server process.".to_owned())?;
     // Asked while nobody else can end or start one, so a server never begins after it was stopped.
     if cancel.load(Ordering::SeqCst) {
         return Err("stopped".to_owned());
@@ -447,7 +447,7 @@ fn start_local(local: &LocalSetup, server: &Path, model: &Path, port: u16, cance
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("Llama.cpp stopped: llama-server couldn't be started: {e}"))?;
+        .map_err(|e| format!("Llama.cpp stopped: can't start llama-server: {e}"))?;
     *held = Some((child, port));
     Ok(())
 }
@@ -482,16 +482,16 @@ pub fn ensure_local(local: &LocalSetup, notice: &dyn Fn(String), cancel: &Atomic
         }
         if let Ok(mut held) = LOCAL_SERVER.lock() {
             let Some((child, _)) = held.as_mut() else {
-                return Err("Llama.cpp stopped: llama-server was ended while it loaded the model.".to_owned());
+                return Err("Llama.cpp stopped: llama-server was stopped while loading the model.".to_owned());
             };
             // The model is bad, or the port was taken.
             if let Ok(Some(status)) = child.try_wait() {
                 *held = None;
-                return Err(format!("Llama.cpp stopped: llama-server ended ({status}) while loading {}.", model.display()));
+                return Err(format!("Llama.cpp stopped: llama-server exited ({status}) while loading {}.", model.display()));
             }
         }
         if started.elapsed() > LOADS {
-            return Err(format!("Llama.cpp stopped: the server did not come up in {} seconds.", LOADS.as_secs()));
+            return Err(format!("Llama.cpp stopped: the server didn't start within {} seconds.", LOADS.as_secs()));
         }
         thread::sleep(Duration::from_millis(500));
     }
@@ -524,7 +524,7 @@ pub fn local_complete(
     let response = http_post_json(port, "/v1/chat/completions", &body.to_string(), cancel)
         .map_err(|why| format!("Llama.cpp stopped: {why}"))?;
     chat_completion_text(&response)
-        .ok_or_else(|| format!("Llama.cpp stopped: it answered with {}", short(&response)))
+        .ok_or_else(|| format!("Llama.cpp stopped: unexpected response: {}", short(&response)))
 }
 
 fn short(text: &str) -> String {
@@ -587,7 +587,7 @@ pub fn split_url(url: &str) -> Result<(String, u16, String), String> {
     };
     if secure {
         return Err(
-            "an https address can't be used, Hex talks plain http to a server on your network. Use the server's http address."
+            "HTTPS isn't supported. Use the HTTP address of a server on your network."
                 .to_owned(),
         );
     }
@@ -596,13 +596,13 @@ pub fn split_url(url: &str) -> Result<(String, u16, String), String> {
         None => (rest, ""),
     };
     if authority.is_empty() {
-        return Err("the server address is empty".to_owned());
+        return Err("empty server address".to_owned());
     }
     let (host, port) = match authority.rsplit_once(':') {
         Some((host, port)) => (
             host,
             port.parse::<u16>()
-                .map_err(|_| format!("`{port}` isn't a port number"))?,
+                .map_err(|_| format!("invalid port: `{port}`"))?,
         ),
         None => (authority, 80),
     };
@@ -640,11 +640,11 @@ fn post_json_to(
     use std::net::ToSocketAddrs;
     let addr = (host, port)
         .to_socket_addrs()
-        .map_err(|e| format!("{host} isn't a known address, {e}"))?
+        .map_err(|e| format!("unknown host {host}: {e}"))?
         .next()
-        .ok_or_else(|| format!("{host} isn't a known address"))?;
+        .ok_or_else(|| format!("unknown host {host}"))?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))
-        .map_err(|e| format!("it can't be reached on {host}:{port}, {e}"))?;
+        .map_err(|e| format!("can't connect to {host}:{port}: {e}"))?;
     stream
         .set_read_timeout(Some(Duration::from_millis(500)))
         .map_err(|e| e.to_string())?;
@@ -666,9 +666,9 @@ fn post_json_to(
     if status / 100 == 2 {
         Ok(text)
     } else if status == 401 || status == 403 {
-        Err(format!("the server refused the key ({status})"))
+        Err(format!("the server rejected the key ({status})"))
     } else {
-        Err(format!("the server answered {status}: {}", short(&text)))
+        Err(format!("server error {status}: {}", short(&text)))
     }
 }
 
@@ -683,7 +683,7 @@ fn read_response(stream: &mut TcpStream, cancel: &AtomicBool, most: Option<Durat
             return Err("stopped".to_owned());
         }
         if most.is_some_and(|most| began.elapsed() > most) {
-            return Err("it doesn't answer".to_owned());
+            return Err("no response".to_owned());
         }
         match stream.read(&mut buf) {
             Ok(0) => break,
@@ -699,7 +699,7 @@ fn read_response(stream: &mut TcpStream, cancel: &AtomicBool, most: Option<Durat
             Err(e) => return Err(e.to_string()),
         }
         if raw.len() > 64 * 1024 * 1024 {
-            return Err("the answer is too large".to_owned());
+            return Err("the response is too large".to_owned());
         }
     }
     parse_response(&raw)
@@ -709,14 +709,14 @@ pub fn parse_response(raw: &[u8]) -> Result<(u16, String), String> {
     let split = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| "no HTTP answer".to_owned())?;
+        .ok_or_else(|| "invalid HTTP response".to_owned())?;
     let head = String::from_utf8_lossy(&raw[..split]);
     let mut lines = head.lines();
     let status: u16 = lines
         .next()
         .and_then(|l| l.split_whitespace().nth(1))
         .and_then(|s| s.parse().ok())
-        .ok_or_else(|| "no HTTP status".to_owned())?;
+        .ok_or_else(|| "no HTTP status in the response".to_owned())?;
     let chunked = lines.any(|l| {
         let l = l.to_ascii_lowercase();
         l.starts_with("transfer-encoding:") && l.contains("chunked")
@@ -736,16 +736,16 @@ fn dechunk(mut body: &[u8]) -> Result<Vec<u8>, String> {
         let eol = body
             .windows(2)
             .position(|w| w == b"\r\n")
-            .ok_or_else(|| "bad chunk".to_owned())?;
+            .ok_or_else(|| "invalid chunk".to_owned())?;
         let size_text = String::from_utf8_lossy(&body[..eol]).into_owned();
         let size = usize::from_str_radix(size_text.split(';').next().unwrap_or("").trim(), 16)
-            .map_err(|_| "bad chunk size".to_owned())?;
+            .map_err(|_| "invalid chunk size".to_owned())?;
         body = &body[eol + 2..];
         if size == 0 {
             return Ok(out);
         }
         if body.len() < size {
-            return Err("a chunk was cut short".to_owned());
+            return Err("truncated chunk".to_owned());
         }
         out.extend_from_slice(&body[..size]);
         body = body.get(size + 2..).unwrap_or(&[]);
@@ -819,7 +819,7 @@ mod tests {
         }, &mut None, None);
         let seen = drain(&mut turn);
         assert!(seen.iter().any(|e| matches!(e, DriverEvent::Failed(why)
-            if why.starts_with("Llama.cpp stopped: The model isn't at Z:/gone/m.gguf."))));
+            if why.starts_with("Llama.cpp stopped: model not found at Z:/gone/m.gguf."))));
     }
 
     #[test]

@@ -126,8 +126,8 @@ impl Names {
     pub fn said(&self) -> String {
         let (old, new) = self.paths.iter().min().expect("there is one");
         match self.paths.len() {
-            1 => format!("{old} is {new} now"),
-            count => format!("{old} is {new} now, and {} more files have moved", count - 1),
+            1 => format!("{old} renamed to {new}"),
+            count => format!("{old} renamed to {new}, {} more files moved", count - 1),
         }
     }
 

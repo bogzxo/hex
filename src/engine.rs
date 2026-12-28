@@ -112,7 +112,7 @@ const ICON_MIN: f32 = 16.0;
 const DETAIL_HINT: &str = "How fine the 3D view is: pixel error, triangle budget and distance of full detail";
 /// The height of the line with the time below a 2D scene, and what is free above it.
 const TIME_LINE: f32 = 42.0;
-const PIPELINE_HINT: &str = "How the scene is rendered: lighting, path tracing, bloom. The preview follows";
+const PIPELINE_HINT: &str = "Render settings: lighting, path tracing, bloom. The preview updates.";
 /// How often the files of the open documents are looked at.
 const LOOK_AT_FILES: Duration = Duration::from_secs(1);
 
@@ -275,23 +275,23 @@ impl Region {
 fn place_write(doc: &Document, id: usize, key: &str, input: &str) -> Result<Write, String> {
     if doc.is_3d() {
         let mut place = doc.entities[id].place(&doc.source);
-        let value = document::vector3(input).ok_or("Enter three numbers as (x, y, z)")?;
+        let value = document::vector3(input).ok_or("Expected three numbers, for example (0, 1, 0)")?;
         match key {
             "position" => place.position = value,
             "rotation" => place.rotation = value,
             "scale" => place.scale = value,
-            _ => return Err("A 3D entity has no such field".into()),
+            _ => return Err("Not a field of a 3D transform".into()),
         }
         return Ok(Write::Place(place));
     }
     let mut transform = doc.entities[id].transform(&doc.source);
     if key == "rotation" {
         let degrees = document::measure(input).filter(|(_, unit)| matches!(*unit, "" | "deg"));
-        transform.rotation = degrees.ok_or("Enter an angle such as 90deg")?.0;
+        transform.rotation = degrees.ok_or("Expected an angle, for example 90deg")?.0;
     } else if key == "origin" {
-        transform.pivot = document::pivot_of(input).ok_or("There is no such origin")?;
+        transform.pivot = document::pivot_of(input).ok_or("Expected an origin, for example center")?;
     } else {
-        let vector = vector(input).ok_or("Enter two numbers as (x, y)")?;
+        let vector = vector(input).ok_or("Expected two numbers, for example (0, 1)")?;
         match key {
             "position" => transform.position = vector,
             "scale" => transform.scale = vector,
@@ -1310,7 +1310,7 @@ impl EngineWorkspaceView {
         // The game read the file, which may be behind the document. The next look sends what differs.
         self.live = if is_open { Document::load(&path).ok() } else { None };
         self.elsewhere = (!is_open).then(|| scene.to_owned());
-        self.push_console(format!("The game is in {scene} now."), false);
+        self.push_console(format!("Scene changed to {scene}"), false);
     }
 
     pub(crate) fn runtime_sample(&mut self, mut sample: runtime::Sample) {
@@ -1523,7 +1523,7 @@ impl EngineWorkspaceView {
             Err(error) => {
                 self.push_console(format!("{}: {error}", path.display()), true);
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
-                self.saves.unread(&path, format!("{name} can't be opened, {error}"));
+                self.saves.unread(&path, format!("Can't open {name}: {error}"));
                 self.unread = Some(Unread { written: modified(&path), path, why: error });
             }
         }
@@ -1761,7 +1761,7 @@ impl EngineWorkspaceView {
         let over = self.hover.is_some_and(|point| rect.contains(point));
         icon_button(ctx, rect, Some(("warning", "!")), text, Button::Stop, over);
         let file = refused.path.file_name().unwrap_or_default().to_string_lossy();
-        let hint = format!("{file}:{}: {}. Click to go there", refused.line + 1, refused.message);
+        let hint = format!("{file}:{}: {}. Click to open.", refused.line + 1, refused.message);
         hits.push(Region::new(rect, Hit::Toolbar("refused"), hint));
     }
 
@@ -1798,7 +1798,7 @@ impl EngineWorkspaceView {
                 };
                 let all = std::iter::once(("Empty Entity".into(), Hit::Create(None)))
                     .chain(self.block_menu())
-                    .chain([heading("With a Component")])
+                    .chain([heading("With Component")])
                     .chain(self.component_kinds().into_iter().map(|kind| (kind.clone(), Hit::Create(Some(kind)))));
                 // The headings say nothing over the few that are left.
                 best_first(all.filter(|(_, hit)| filter.is_empty() || *hit != Hit::Note), &filter)
@@ -1916,7 +1916,7 @@ impl EngineWorkspaceView {
                 let numbers = editor.axis.is_some() || matches!(property.kind, Kind::Number | Kind::Bounded);
                 let wrong = numbers && inspector::parts(&value).any(|part| document::measure(part).is_none());
                 editor.fault = if wrong {
-                    Some(format!("{} is no number", editor.text().trim()))
+                    Some(format!("Not a number: {}", editor.text().trim()))
                 } else {
                     self.write_part(id, property, &value, part)
                 };
@@ -2234,7 +2234,7 @@ impl EngineWorkspaceView {
             .open(&path)
             .map_err(|error| match error.kind() {
                 std::io::ErrorKind::AlreadyExists => {
-                    format!("There is a prefab {} already. Give the entity another name first", name.trim())
+                    format!("Prefab {} already exists. Rename the entity first.", name.trim())
                 }
                 _ => error.to_string(),
             })?;
@@ -2559,7 +2559,7 @@ impl Widget for EngineWorkspaceView {
                 Rect::new(splitter.center().x, splitter.y, width, splitter.height)
             };
             ctx.canvas.fill_rect(line, color);
-            hits.push(Region::new(splitter, Hit::Split(i), "Resize pane"));
+            hits.push(Region::new(splitter, Hit::Split(i), "Resize Pane"));
         }
         if let (
             Some(Drag::Gizmo {
@@ -2718,8 +2718,8 @@ impl Widget for EngineWorkspaceView {
             let has_line = self.line_of(&property, true).is_some();
             if has_line {
                 entries.extend([
-                    ContextMenuEntry::new("property-script-line", "Copy Line for a Script").with_icon("copy"),
-                    ContextMenuEntry::new("property-scene-line", "Copy Line for a Scene"),
+                    ContextMenuEntry::new("property-script-line", "Copy as Script Code").with_icon("copy"),
+                    ContextMenuEntry::new("property-scene-line", "Copy as Scene Code"),
                 ]);
             }
             if self.is_3d() && self.is_written(&property) {
@@ -2754,7 +2754,7 @@ impl Widget for EngineWorkspaceView {
         // What one opens the menu of a marker for comes first.
         if id.is_some() && self.place_to_play().is_some() {
             let shortcut = if cfg!(target_os = "macos") { "Cmd+F5" } else { "Ctrl+F5" };
-            entries.push(ContextMenuEntry::new("play-from", "Play From Here").with_icon("play").with_shortcut(shortcut));
+            entries.push(ContextMenuEntry::new("play-from", "Play from Here").with_icon("play").with_shortcut(shortcut));
         }
         let first = entries.len();
         entries.push(ContextMenuEntry::new("empty", "Create Empty Entity").with_icon("add").with_separator_before(first > 0));
@@ -2795,7 +2795,7 @@ impl Widget for EngineWorkspaceView {
                 .with_enabled(id.is_some()),
         ]);
         if self.is_3d() {
-            let set_down = ContextMenuEntry::new("set-down", "Snap to Floor").with_shortcut("End").with_enabled(id.is_some());
+            let set_down = ContextMenuEntry::new("set-down", "Snap to Ground").with_shortcut("End").with_enabled(id.is_some());
             let is_group = id.is_some_and(|id| self.document.as_ref().is_some_and(|document| document.is_group(id)));
             let at = entries.len() - 2;
             entries.splice(at..at, [
@@ -3352,7 +3352,7 @@ mod script_saved_tests {
                 severity: crate::bridge::Severity::Error,
                 source: String::new(),
             };
-            view.refused = Some(("Still runs the old scripts", why));
+            view.refused = Some(("Running old scripts", why));
             let is_sign = |region: &Region| region.hit == Hit::Toolbar("refused");
             shown.frame();
             assert!(!shown.view().hits.borrow().iter().any(is_sign), "no game runs");
@@ -3383,7 +3383,7 @@ mod script_saved_tests {
         // What is no number stays in the box with the reason, and what was there stays in the scene.
         shown.type_in("8x");
         shown.send(InputEvent::key(Key::Enter, true));
-        assert_eq!(shown.view().edit.as_ref().unwrap().fault.as_deref(), Some("8x is no number"));
+        assert_eq!(shown.view().edit.as_ref().unwrap().fault.as_deref(), Some("Not a number: 8x"));
         assert!(shown.source().contains("position: (1, 2)"));
         shown.send(InputEvent::key(Key::Backspace, true));
         shown.send(InputEvent::key(Key::Enter, true));
@@ -3488,8 +3488,8 @@ mod script_saved_tests {
         let shown = Shown::new("scene 3d\nentity Thing {\n    position: (0, 0, 0),\n}\n");
         let names: Vec<_> = shown.view().options(&Popup::Create).into_iter().map(|(name, _)| name).collect();
         let at = |name: &str| names.iter().position(|other| other == name).unwrap_or_else(|| panic!("{name} in {names:?}"));
-        assert!(at("One block") < at("Room") && at("Room") < at("Several blocks to start with"));
-        assert!(at("Several blocks to start with") < at("Room of single walls") && at("Room of single walls") < at("With a Component"));
+        assert!(at("Block") < at("Room") && at("Room") < at("Block Presets"));
+        assert!(at("Block Presets") < at("Room with Separate Walls") && at("Room with Separate Walls") < at("With Component"));
         let count = names.len();
         let mut once = names.clone();
         once.sort();
@@ -3509,7 +3509,7 @@ mod script_saved_tests {
         let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
         assert!(view.type_text("omnil"));
         let left = names(view);
-        assert!(left.len() < all && left.contains(&"OmniLight3D".to_owned()) && !left.contains(&"One block".to_owned()), "{left:?}");
+        assert!(left.len() < all && left.contains(&"OmniLight3D".to_owned()) && !left.contains(&"Block".to_owned()), "{left:?}");
         view.take_typed();
         assert!(view.popup.is_none() && view.edit.is_none());
         let document = view.document.as_ref().unwrap();
@@ -3524,11 +3524,11 @@ mod script_saved_tests {
         for (typed, wanted) in [
             ("rain", "Rain"),
             ("wind", "Wind"),
-            ("terrain", "Yard terrain, 128 m"),
+            ("terrain", "Small Terrain, 128 m"),
             ("stairs", "Stairs"),
             // All lights fit equally well, and what fits equally well keeps its order.
             ("light", "OmniLight3D"),
-            ("wall", "Room of single walls"),
+            ("wall", "Room with Separate Walls"),
         ] {
             assert_eq!(first(view, typed).as_deref(), Some(wanted), "{typed}");
         }
@@ -3743,7 +3743,7 @@ mod script_saved_tests {
         view.edit_property(follow.clone(), Vec2::ZERO, Shown::BOUNDS, false);
         let Some(Popup::Options(_, offered)) = view.popup.take() else { panic!("a list") };
         let labels: Vec<_> = offered.iter().map(|(label, _)| &**label).collect();
-        assert_eq!(labels, ["None", "Hero", "Coin (2 have this name)"]);
+        assert_eq!(labels, ["None", "Hero", "Coin (2 with this name)"]);
         assert_eq!(offered[2].1, "\"Coin\"");
         assert_eq!(view.write_property(3, &follow, &offered[1].1), None);
         assert!(view.document.as_ref().unwrap().source.contains("follow: \"Hero\","));
@@ -3755,7 +3755,7 @@ mod script_saved_tests {
         view.edit_property(clip.clone(), Vec2::ZERO, Shown::BOUNDS, false);
         let Some(Popup::Options(_, offered)) = view.popup.take() else { panic!("a list") };
         let labels: Vec<_> = offered.iter().map(|(label, _)| &**label).collect();
-        assert_eq!(labels, ["What the sprite shows", "jog (not in the file)", "run", "rest"]);
+        assert_eq!(labels, ["Current sprite clip", "jog (not in the file)", "run", "rest"]);
     }
 
     #[test]
@@ -3918,7 +3918,7 @@ mod script_saved_tests {
         view.save_as_prefab(0).unwrap();
         assert!(root.join("prefabs/Crate.prefab.hor").is_file());
         let why = view.save_as_prefab(0).unwrap_err();
-        assert!(why.contains("a prefab Crate already"), "{why}");
+        assert!(why.contains("Prefab Crate already exists"), "{why}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

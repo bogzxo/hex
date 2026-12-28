@@ -269,7 +269,7 @@ impl HexApp {
     pub(super) fn agentic_copy_task(&mut self, id: u64) {
         if let Some(task) = self.agentic_state.fleet.chat(id).map(|chat| chat.task().to_owned()) {
             self.agentic_state.clipboard.push(task);
-            self.set_status("Copied the task", false);
+            self.set_status("Task copied", false);
         }
     }
 
@@ -290,13 +290,13 @@ impl HexApp {
         let fleet = &self.agentic_state.fleet;
         let answers: Vec<(&str, &str)> = ids.iter().filter_map(|id| fleet.chat(*id)).filter_map(|chat| Some((chat.title.as_str(), chat.answer()?))).collect();
         let text = match answers[..] {
-            [] => return self.set_status("There is no answer yet", true),
+            [] => return self.set_status("No answer yet", true),
             [(_, answer)] => answer.to_owned(),
             _ => answers.iter().map(|(title, answer)| format!("# {title}\n\n{answer}\n")).collect::<Vec<_>>().join("\n"),
         };
         let many = answers.len();
         self.agentic_state.clipboard.push(text);
-        self.set_status(if many == 1 { "Copied the answer".to_owned() } else { format!("Copied {}", counted(many, "answer")) }, false);
+        self.set_status(if many == 1 { "Answer copied".to_owned() } else { format!("{} copied", counted(many, "answer")) }, false);
     }
 
     /// Takes chats and agents out of the list with everybody who works for them. The last ones can be brought back. An agent that is
@@ -306,7 +306,7 @@ impl HexApp {
         let family = |id: u64| std::iter::once(id).chain(fleet.agents_of(id)).collect::<Vec<u64>>();
         let is_busy = |id: &u64| fleet.chat(*id).is_some_and(Chat::is_helper) && family(*id).iter().any(|id| fleet.chat(*id).is_some_and(Chat::is_running));
         if let Some(busy) = ids.iter().find(|id| is_busy(id)).and_then(|id| fleet.chat(*id)) {
-            let why = format!("\u{201c}{}\u{201d} is at work. Stop it first.", busy.title);
+            let why = format!("\u{201c}{}\u{201d} is running. Stop it first.", busy.title);
             return self.set_status(why, true);
         }
         // Whoever works for another one goes with that one.
@@ -315,11 +315,11 @@ impl HexApp {
         let gone: HashSet<u64> = tops.iter().flat_map(|id| family(*id)).collect();
         let agents = gone.len() - tops.len();
         let says = match (tops.len(), first.is_helper()) {
-            (1, true) => format!("\u{201c}{}\u{201d} was taken out of the list", first.title),
-            (1, false) if agents > 0 => format!("\u{201c}{}\u{201d} and {} were deleted", rows::named(first), if agents == 1 { "its agent".to_owned() } else { format!("its {agents} agents") }),
-            (1, false) => format!("\u{201c}{}\u{201d} was deleted", rows::named(first)),
-            (many, true) => format!("{} were taken out of the list", counted(many, "agent")),
-            (many, false) => format!("{} were deleted", counted(many, "chat")),
+            (1, true) => format!("\u{201c}{}\u{201d} removed from the list", first.title),
+            (1, false) if agents > 0 => format!("\u{201c}{}\u{201d} and {} deleted", rows::named(first), if agents == 1 { "its agent".to_owned() } else { format!("its {agents} agents") }),
+            (1, false) => format!("\u{201c}{}\u{201d} deleted", rows::named(first)),
+            (many, true) => format!("{} removed from the list", counted(many, "agent")),
+            (many, false) => format!("{} deleted", counted(many, "chat")),
         };
         // An empty one is made again with one press.
         let is_worth_it = fleet.chats.iter().any(|chat| gone.contains(&chat.id) && !chat.messages.is_empty());
@@ -341,14 +341,14 @@ impl HexApp {
         }
         self.agentic_forget_removed();
         self.agentic_state.removed = Some(Removed { chats, selected });
-        let label = if gone.len() == 1 { "Bring It Back" } else { "Bring Them Back" };
+        let label = if gone.len() == 1 { "Restore" } else { "Restore" };
         self.shell_notify(NoticeSeverity::Info, says, vec![NoticeAction::new(label, AppAction::RunCommand(BRING_BACK.to_owned()))]);
     }
 
     /// Puts the chats back that were deleted last.
     pub(super) fn agentic_bring_back(&mut self) {
         let Some(Removed { chats, selected }) = self.agentic_state.removed.take() else {
-            return self.set_status("No chat was deleted since Hex was started", false);
+            return self.set_status("No chats deleted since Hex was started", false);
         };
         let fleet = &mut self.agentic_state.fleet;
         fleet.put_back(chats);

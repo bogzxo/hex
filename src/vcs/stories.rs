@@ -192,7 +192,7 @@ fn cluster(mut files: Vec<FileFacts>) -> Vec<CommitStory> {
             format!("Rename {} to {}", pair.0, pair.1),
             &with,
             if mixed {
-                "Some of these files have other edits too."
+                "Some of these files also contain other changes."
             } else {
                 ""
             },
@@ -227,7 +227,7 @@ fn cluster(mut files: Vec<FileFacts>) -> Vec<CommitStory> {
         return stories;
     }
     if !rest.is_empty() {
-        stories.push(story("Other edits".to_owned(), &rest, ""));
+        stories.push(story("Other changes".to_owned(), &rest, ""));
     }
     stories
 }
@@ -361,7 +361,7 @@ mod tests {
             file("src/c.rs", "x\n", "x\ny\n"),
         ]);
         let titles: Vec<&str> = stories.iter().map(|s| s.title.as_str()).collect();
-        assert_eq!(titles, ["Rename hp to health", "Other edits"]);
+        assert_eq!(titles, ["Rename hp to health", "Other changes"]);
         assert_eq!(stories[0].paths.len(), 2);
     }
 

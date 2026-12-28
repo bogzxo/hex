@@ -207,7 +207,7 @@ fn companions(model: &Path) -> Result<BTreeSet<String>, String> {
     let inside = |name: &&String| Path::new(name).components().all(|part| matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir));
     match named.iter().find(|name| !inside(name)) {
         Some(name) => Err(format!(
-            "{} needs {name}, which is not in its folder. Save it as one .glb file with everything in it and drop that",
+            "{} requires {name}, which isn't in the same folder. Export the model as a single .glb file and drop that.",
             model.file_name().unwrap_or_default().to_string_lossy()
         )),
         None => Ok(named),
@@ -301,7 +301,7 @@ pub(super) fn take_in(home: &Path, file: &Path) -> Result<PathBuf, String> {
         // The model itself comes last, so that nobody reads it without the others.
         let mut all = beside.iter().map(|name| (from.join(name), folder.join(name)));
         let copied = all.try_for_each(|(from, to)| copy(&from, &to)).and_then(|()| copy(file, &to));
-        return copied.map(|()| to).map_err(|error| format!("{name} could not be copied into the project: {error}"));
+        return copied.map(|()| to).map_err(|error| format!("Can't copy {name} into the project: {error}"));
     }
     unreachable!("there is always another number")
 }
@@ -311,8 +311,8 @@ pub(super) fn bring(root: &Path, files: &[PathBuf], file: &Path) -> Result<PathB
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     match kind_of(file) {
         Some(kind) => take_in(&home(root, files, kind), file),
-        None if FOREIGN.contains(&&*ending(file)) => Err(format!("{name} can't be read. Models are .glb, .gltf or .obj, and Blender for example saves .glb.")),
-        None => Err(format!("{name} is no model, texture, sound or tilemap.")),
+        None if FOREIGN.contains(&&*ending(file)) => Err(format!("Can't read {name}. Models must be .glb, .gltf or .obj files. In Blender, export as glTF 2.0 (.glb).")),
+        None => Err(format!("{name} isn't a model, texture, sound or tilemap.")),
     }
 }
 
@@ -321,7 +321,7 @@ impl EngineWorkspaceView {
     /// shows such things.
     pub(crate) fn take_files(&mut self, mut files: Vec<PathBuf>, at: Vec2) {
         let Some(root) = self.root.clone() else {
-            return self.push_console("Open a project first, then files can be dropped into it".into(), true);
+            return self.push_console("Open a project before dropping files".into(), true);
         };
         // What a model brings along itself, when the whole folder was dropped.
         let brought: BTreeSet<PathBuf> = files
@@ -337,10 +337,10 @@ impl EngineWorkspaceView {
                 Some(kind) => jobs.push((home(&root, &self.files(), kind), file)),
                 None if has_only_clips(&file) => clips.push(file),
                 None if FOREIGN.contains(&&*ending(&file)) => self.push_console(
-                    format!("{name} can't be read. Models are .glb, .gltf or .obj, and Blender for example saves .glb"),
+                    format!("Can't import {name}. Supported model formats: .glb, .gltf, .obj."),
                     true,
                 ),
-                None => self.push_console(format!("{name} belongs to a model. Drop the .gltf or .obj file itself"), true),
+                None => self.push_console(format!("{name} is part of a model. Drop the .gltf or .obj file instead."), true),
             }
         }
         if jobs.is_empty() && clips.is_empty() {
@@ -365,7 +365,7 @@ impl EngineWorkspaceView {
         };
         match std::thread::Builder::new().name("files into the project".into()).spawn(work) {
             Ok(_) => self.incoming.push(Incoming { results, place }),
-            Err(error) => self.push_console(format!("The files could not be copied: {error}"), true),
+            Err(error) => self.push_console(format!("Can't copy the files: {error}"), true),
         }
     }
 
@@ -391,10 +391,10 @@ impl EngineWorkspaceView {
                 Ok(Arrived::Clips(file)) if place.is_some() => self.try_clips(file),
                 Ok(Arrived::Clips(file)) => {
                     let name = file.file_name().unwrap_or_default().to_string_lossy();
-                    self.push_console(format!("{name} contains animation clips. Drop it by itself to see them on a character"), true);
+                    self.push_console(format!("{name} contains animation clips. Drop it alone to preview them on a character."), true);
                 }
                 Ok(Arrived::File(file)) => {
-                    self.push_console(format!("{} is in the project", self.reference(&file)), false);
+                    self.push_console(format!("{} added to the project", self.reference(&file)), false);
                     let view = self.layout(bounds).view;
                     let shown = if self.is_3d() { Category::Models } else { Category::Sprites };
                     let Some(at) = place.filter(|at| view.contains(*at) && kind_of(&file) == Some(shown)) else { continue };

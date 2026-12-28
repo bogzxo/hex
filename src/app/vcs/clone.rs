@@ -34,7 +34,7 @@ impl HexApp {
             "vcs.clone" => self.vcs_ask_what_to_clone(),
             "vcs.cancel_clone" => match &self.vcs_state.clones.running {
                 Some(cloning) => cloning.stop(),
-                None => self.set_status("Nothing is being cloned.", false),
+                None => self.set_status("No clone in progress", false),
             },
             _ => return false,
         }
@@ -43,8 +43,8 @@ impl HexApp {
 
     pub(super) fn vcs_ask_what_to_clone(&mut self) {
         if let Some(cloning) = &self.vcs_state.clones.running {
-            let text = format!("{} is still being cloned.", cloning.name());
-            self.shell_notify(NoticeSeverity::Info, text, vec![button("Cancel Cloning", "vcs.cancel_clone")]);
+            let text = format!("Still cloning {}", cloning.name());
+            self.shell_notify(NoticeSeverity::Info, text, vec![button("Cancel Clone", "vcs.cancel_clone")]);
             return;
         }
         let typed = self.vcs_state.clones.typed.clone();
@@ -60,7 +60,7 @@ impl HexApp {
         // Projects tend to lie side by side.
         let beside = self.primary_root().and_then(|root| root.parent().map(Path::to_path_buf)).or_else(std::env::home_dir);
         let start = beside.unwrap_or_default().to_string_lossy().into_owned();
-        if let Some(folder) = PlatformDialogs::open_folder(&FileDialogRequest::folder("Choose a Folder to Clone Into", start)) {
+        if let Some(folder) = PlatformDialogs::open_folder(&FileDialogRequest::folder("Select Destination Folder", start)) {
             self.vcs_clone_into(typed, Path::new(&folder));
         }
     }
@@ -100,11 +100,11 @@ impl HexApp {
                 if self.primary_root().is_some() {
                     buttons.push(NoticeAction::new("Open in New Window", AppAction::OpenFolderInNewWindow(folder.clone())));
                 }
-                let text = format!("{} was cloned into {}", cloning.name(), folder.display());
+                let text = format!("Cloned {} into {}", cloning.name(), folder.display());
                 self.shell_ask(NoticeSeverity::Info, text, buttons, None);
             }
-            Err(_) if cloning.is_stopped() => self.set_status(format!("Cloning {} was cancelled.", cloning.name()), false),
-            Err(why) => self.vcs_clone_failed(&format!("{} couldn't be cloned.\n{why}", cloning.name())),
+            Err(_) if cloning.is_stopped() => self.set_status(format!("Clone of {} canceled", cloning.name()), false),
+            Err(why) => self.vcs_clone_failed(&format!("Can't clone {}\n{why}", cloning.name())),
         }
     }
 
@@ -117,7 +117,7 @@ impl HexApp {
             }
         }
         lines.truncate(MOST_LINES);
-        self.shell_ask(NoticeSeverity::Error, lines.join("\n"), vec![button("Try Again", "vcs.clone")], None);
+        self.shell_ask(NoticeSeverity::Error, lines.join("\n"), vec![button("Retry", "vcs.clone")], None);
     }
 
     /// Hex closes and doesn't leave half a copy behind.

@@ -1124,7 +1124,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                 wake,
                 repo,
                 "git add",
-                "Staged changes.",
+                "Changes staged",
                 None,
                 generation,
                 git.stage(&paths),
@@ -1141,7 +1141,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                 wake,
                 repo,
                 "git unstage",
-                "Unstaged changes.",
+                "Changes unstaged",
                 None,
                 generation,
                 git.unstage(&paths),
@@ -1158,7 +1158,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                 wake,
                 repo,
                 "git discard",
-                "Discarded changes.",
+                "Changes discarded",
                 None,
                 generation,
                 git.discard(&paths),
@@ -1202,7 +1202,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                 if then == CommitThen::Nothing {
                     error
                 } else {
-                    format!("The commit went in, but the remote step failed. {error}")
+                    format!("Committed, but the remote operation failed. {error}")
                 }
             });
             finish_action(
@@ -1231,7 +1231,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                 wake,
                 repo,
                 "git commit --amend",
-                "Amended last commit.",
+                "Last commit amended",
                 None,
                 generation,
                 git.amend(&message),
@@ -1247,7 +1247,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                 wake,
                 repo,
                 "git reset --soft HEAD~1",
-                "Undid last commit; changes remain staged.",
+                "Last commit undone, its changes are staged",
                 restored,
                 generation,
                 result,
@@ -1261,8 +1261,8 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
         } => {
             let git = GitRepository::new(&repo);
             let summary = match kind {
-                RefKind::Tag => format!("Switched to the tag {name}. A commit made here is in no branch until you make one."),
-                _ => format!("Switched to {name}."),
+                RefKind::Tag => format!("Switched to the tag {name}. HEAD is detached: new commits belong to no branch until you create one."),
+                _ => format!("Switched to {name}"),
             };
             finish_action(
                 tx,
@@ -1282,7 +1282,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
             generation,
         } => {
             let git = GitRepository::new(&repo);
-            let summary = format!("Created branch {name}.");
+            let summary = format!("Branch created: {name}");
             finish_action(
                 tx,
                 wake,
@@ -1301,7 +1301,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
             generation,
         } => {
             let git = GitRepository::new(&repo);
-            let summary = format!("Deleted branch {name}.");
+            let summary = format!("Branch deleted: {name}");
             finish_action(
                 tx,
                 wake,
@@ -1320,7 +1320,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
             generation,
         } => {
             let git = GitRepository::new(&repo);
-            let summary = format!("Renamed branch {from} to {to}.");
+            let summary = format!("Branch renamed: {from} to {to}");
             finish_action(
                 tx,
                 wake,
@@ -1339,7 +1339,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                 wake,
                 folder,
                 "git init",
-                "Initialized Git repository.",
+                "Repository initialized",
                 None,
                 generation,
                 result,
@@ -1476,7 +1476,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                     VcsEvent::ActionSucceeded {
                         repo,
                         action: "git stash",
-                        summary: "Stashed local changes.".to_owned(),
+                        summary: "Changes stashed".to_owned(),
                         restored_message: None,
                         generation,
                     },
@@ -1499,7 +1499,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
             generation,
         } => {
             let git = GitRepository::new(&repo);
-            let summary = format!("Applied stash@{{{index}}}.");
+            let summary = format!("Stash applied: stash@{{{index}}}");
             finish_action(
                 tx,
                 wake,
@@ -1517,7 +1517,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
             generation,
         } => {
             let git = GitRepository::new(&repo);
-            let summary = format!("Popped stash@{{{index}}}.");
+            let summary = format!("Stash popped: stash@{{{index}}}");
             finish_action(
                 tx,
                 wake,
@@ -1535,7 +1535,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
             generation,
         } => {
             let git = GitRepository::new(&repo);
-            let summary = format!("Dropped stash@{{{index}}}.");
+            let summary = format!("Stash dropped: stash@{{{index}}}");
             finish_action(
                 tx,
                 wake,
@@ -1578,7 +1578,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                 wake,
                 repo,
                 "git apply --cached",
-                "Staged selected lines.",
+                "Selected lines staged",
                 None,
                 generation,
                 git.stage_patch(&patch),
@@ -1595,7 +1595,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                 wake,
                 repo,
                 "git apply --cached -R",
-                "Unstaged selected lines.",
+                "Selected lines unstaged",
                 None,
                 generation,
                 git.unstage_patch(&patch),
@@ -1612,7 +1612,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                 wake,
                 repo,
                 "git apply -R",
-                "Reverted selected lines.",
+                "Selected lines reverted",
                 None,
                 generation,
                 git.revert_patch(&patch),
@@ -1724,14 +1724,14 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                 emit(tx, wake, VcsEvent::BackgroundFetched { repo, error });
                 return;
             }
-            started(tx, wake, &repo, "git fetch", "Fetching from the remotes...");
+            started(tx, wake, &repo, "git fetch", "Fetching...");
             let result = require_remote(&git).and_then(|()| git.fetch());
             finish_action(
                 tx,
                 wake,
                 repo,
                 "git fetch",
-                "Fetched from the remotes.",
+                "Fetch completed",
                 None,
                 generation,
                 result,
@@ -1750,7 +1750,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                 wake,
                 repo,
                 "git pull",
-                "Pulled the latest changes.",
+                "Pull completed",
                 None,
                 generation,
                 result,
@@ -1771,9 +1771,9 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
             let result =
                 require_remote(&git).and_then(|()| git.push(&plan.branch, plan.has_upstream));
             let summary = if plan.has_upstream {
-                "Pushed.".to_owned()
+                "Push completed".to_owned()
             } else {
-                format!("Published {} and set it to follow the remote.", plan.branch)
+                format!("Published {} and set its upstream branch", plan.branch)
             };
             finish_action(
                 tx, wake, repo, "git push", &summary, None, generation, result,
@@ -1794,7 +1794,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                 wake,
                 repo,
                 "git pull, git push",
-                "Synced with the remote.",
+                "Sync completed",
                 None,
                 generation,
                 result,
@@ -1812,7 +1812,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                 wake,
                 &repo,
                 "git stash, git pull, git stash pop",
-                "Stashing, pulling and bringing your changes back...",
+                "Stashing changes and pulling...",
             );
             let result = stash_around(&git, &message, true, || {
                 require_remote(&git).and_then(|()| git.pull(&plan.pull_mode))
@@ -1822,7 +1822,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                 wake,
                 repo,
                 "git stash, git pull, git stash pop",
-                "Pulled, and your stashed changes are back.",
+                "Pull completed, stashed changes restored",
                 None,
                 generation,
                 result,
@@ -1842,11 +1842,11 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                 wake,
                 &repo,
                 "git stash, git switch",
-                "Stashing your changes and switching...",
+                "Stashing changes and switching...",
             );
             let result = stash_around(&git, &message, brings, || git.switch_branch(&name, kind));
             let summary = if brings {
-                format!("Switched to {name}, and your changes came along.")
+                format!("Switched to {name}, stashed changes restored")
             } else {
                 format!("Switched to {name}. Your changes are in stash@{{0}}.")
             };
@@ -1867,7 +1867,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
             generation,
         } => {
             let git = GitRepository::new(&repo);
-            let summary = format!("Merged {name} into the current branch.");
+            let summary = format!("Merged {name} into the current branch");
             let result = git.merge_branch(&name);
             finish_branch_work(
                 tx,
@@ -1882,7 +1882,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
         }
         VcsRequest::Rebase { plan, generation } => {
             let git = GitRepository::new(&plan.repo);
-            let summary = format!("Rebased {}.", counted(plan.commits.len(), "commit"));
+            let summary = format!("Rebased {}", counted(plan.commits.len(), "commit"));
             let result = execute_rebase(&plan);
             finish_branch_work(tx, wake, &git, plan.repo, "git rebase", &summary, generation, result);
         }
@@ -1892,7 +1892,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
             generation,
         } => {
             let git = GitRepository::new(&repo);
-            let summary = format!("Rebased the current branch onto {name}.");
+            let summary = format!("Rebased the current branch onto {name}");
             let result = git.rebase_onto(&name);
             finish_branch_work(
                 tx,
@@ -1914,7 +1914,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
         } => {
             let git = GitRepository::new(&repo);
             let what = at.as_ref().map_or("HEAD".to_owned(), |hash| hash.chars().take(8).collect());
-            let summary = format!("Tagged {what} as {name}.");
+            let summary = format!("Tag {name} created on {what}");
             let result = git.create_tag(&name, message.as_deref(), at.as_deref());
             finish_action(
                 tx, wake, repo, "git tag", &summary, None, generation, result,
@@ -1926,7 +1926,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
             generation,
         } => {
             let git = GitRepository::new(&repo);
-            let summary = format!("Deleted tag {name}.");
+            let summary = format!("Tag deleted: {name}");
             let result = git.delete_tag(&name);
             finish_action(
                 tx,
@@ -1991,7 +1991,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
             let result = if git.staged_content(&path).unwrap_or_default() == was {
                 git.stage_text(&path, &text)
             } else {
-                Err("Another version of this file was staged in the meantime. Nothing was changed, try again.".to_owned())
+                Err("A different version of this file was staged in the meantime. Nothing was changed. Try again.".to_owned())
             };
             finish_action(
                 tx,
@@ -2083,7 +2083,7 @@ fn started(
 
 /// For a push from the palette, where nobody sees the line in Source Control.
 fn without_submodules(repo: &Path) -> &'static str {
-    guard::push_mode(repo).map_or("", |_| " The submodules aren't checked or pushed.")
+    guard::push_mode(repo).map_or("", |_| " Submodules aren't checked or pushed.")
 }
 
 /// Nothing to fetch from, pull from or push to without a remote.
@@ -2092,7 +2092,7 @@ fn require_remote(git: &GitRepository) -> Result<(), String> {
         Ok(())
     } else {
         Err(
-            "This repository has no remote. Add one with `git remote add origin <url>` first."
+            "This repository has no remote. Add one with `git remote add origin <url>`."
                 .to_owned(),
         )
     }
@@ -2144,7 +2144,7 @@ fn finish_branch_work(
                 1 => ("1 conflicted file".to_owned(), "it"),
                 _ => (format!("{conflicts} conflicted files"), "them"),
             };
-            let summary = format!("{action} stopped on {count}. Resolve {them} in Source Control, then continue or abort.");
+            let summary = format!("{action} stopped: {count}. Resolve {them} in Source Control, then continue or abort.");
             emit(tx, wake, VcsEvent::StoppedOnConflicts { repo, action, summary, generation });
             return;
         }
@@ -2153,9 +2153,9 @@ fn finish_branch_work(
 }
 
 const DISABLED_MERGE_REASON: &str =
-    "Source control is turned off, so the Git index cannot be checked. Nothing was saved.";
+    "Source control is turned off, so the Git index can't be checked. Nothing was saved.";
 const MISSING_GIT_MERGE_REASON: &str =
-    "Git is not installed or not on PATH, so the Git index cannot be checked. Nothing was saved.";
+    "Git isn't installed or not on PATH, so the Git index can't be verified. Nothing was saved.";
 
 /// Answers a merge verification/stage request that cannot run (Git disabled or missing) so the
 /// host never waits on a result that will not arrive.
@@ -2310,12 +2310,12 @@ mod tests {
     fn a_commit_of_nothing_says_why_and_one_of_all_takes_what_it_counts() {
         let (folder, repository, git) = with_changes("commit");
         let said = repository.commit("two", false, false).unwrap_err();
-        assert_eq!(said, "Nothing is staged. Stage the changes to commit first.");
+        assert_eq!(said, "No staged changes. Stage changes to commit them.");
         let paths = vec![folder.join("a"), folder.join("new")];
         repository.stage(&paths).and_then(|()| repository.commit("two", false, false)).unwrap();
         assert_eq!(git(&["status", "--short"]), "");
         assert_eq!(git(&["show", "--name-only", "--format=%s", "HEAD"]), "two\n\na\nnew");
-        assert_eq!(repository.commit("three", false, false).unwrap_err(), "There are no changes to commit.");
+        assert_eq!(repository.commit("three", false, false).unwrap_err(), "No changes to commit.");
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -2337,7 +2337,7 @@ mod tests {
             Err("The switch was refused".to_owned())
         };
         let said = stash_around(&repository, "Set aside", false, in_the_way).unwrap_err();
-        assert!(said.starts_with("Your changes are in stash@{1} \"Set aside\", since"), "{said}");
+        assert!(said.starts_with("Your changes are in stash@{1} \"Set aside\", because"), "{said}");
         assert!(said.ends_with("The switch was refused"), "{said}");
         assert_eq!(git(&["stash", "list", "--format=%s"]), "On main: another\nOn main: Set aside");
         assert_eq!(git(&["show", "stash@{1}:a"]), "1\n2\n3\n4\nfive");
@@ -2371,7 +2371,7 @@ mod tests {
         // Others may read and write it, but not delete it.
         let held = std::fs::OpenOptions::new().read(true).share_mode(3).open(folder.join("new")).unwrap();
         let said = stash_around(&repository, "Set aside", false, || panic!("nothing goes on after that")).unwrap_err();
-        assert!(said.starts_with("Your changes are in stash@{0}, but git could not finish."), "{said}");
+        assert!(said.starts_with("Your changes are in stash@{0}, but Git couldn't finish."), "{said}");
         assert_eq!(git(&["show", "stash@{0}^3:new"]), "mine");
         drop(held);
         let _ = std::fs::remove_dir_all(&folder);

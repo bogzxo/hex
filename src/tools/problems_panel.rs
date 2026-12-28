@@ -242,7 +242,7 @@ impl Listed {
     fn offers(&self, index: usize) -> impl Iterator<Item = (&'static str, String)> + use<> {
         let known = self.shown.explanation(index);
         let fix = known.and_then(|known| known.fix.as_ref()).map(|fix| (FIX, fix.label.clone()));
-        let other = if self.is_plain(index) { "Show the Compiler's Words" } else { "Say It in Plain Words" };
+        let other = if self.is_plain(index) { "Show Compiler Messages" } else { "Show Explanations" };
         fix.into_iter().chain(known.map(|_| (OTHER_WORDS, other.to_owned())))
     }
 }
@@ -372,9 +372,9 @@ impl ProblemsModel {
                 .with_tip(format!("{says} {}", kind.name()))
         };
         let filters = Kind::ALL.into_iter().enumerate().filter(|(at, _)| self.counts[*at] > 0).map(filter);
-        let by_file = Tool::new(BY_FILE, "").with_icon(Some(Icon::OUTLINE)).with_tip("By File").chosen(self.is_by_file).apart();
-        let copy = Tool::new(COPY_ALL, "").with_icon(Icon::named("copy")).with_tip("Copy All That Is Shown");
-        let forget = Tool::new(FORGET, "").with_icon(Icon::named("clear-all")).with_tip("Forget What the Last Build Said");
+        let by_file = Tool::new(BY_FILE, "").with_icon(Some(Icon::OUTLINE)).with_tip("Group by File").chosen(self.is_by_file).apart();
+        let copy = Tool::new(COPY_ALL, "").with_icon(Icon::named("copy")).with_tip("Copy Visible Problems");
+        let forget = Tool::new(FORGET, "").with_icon(Icon::named("clear-all")).with_tip("Clear Build Problems");
         filters.chain([by_file, copy, forget]).collect()
     }
 
@@ -384,16 +384,16 @@ impl ProblemsModel {
         let helps = if let Checked::No { helps, .. } = self.checked { helps } else { None };
         let button = helps.map(|help| match help {
             Help::SetUp => Tool::new(SET_UP, "Set Up"),
-            Help::Trust => Tool::new(TRUST, "Trust the Folder..."),
+            Help::Trust => Tool::new(TRUST, "Trust Folder..."),
         });
         let is_empty = self.shown.items.is_empty();
         let says = match &self.checked {
             // Among the problems of other files only what can be helped is worth a line.
             Checked::No { why, .. } if is_empty || helps.is_some() => format!("{file} isn't checked. {why}"),
-            Checked::Soon(why) if is_empty => format!("{file} is being checked. {why}"),
+            Checked::Soon(why) if is_empty => format!("Checking {file}. {why}"),
             Checked::Yes if is_empty => format!("No problems in {file}"),
-            Checked::NoFile if is_empty => "No file is open, and the last build has found nothing".to_owned(),
-            _ if !is_empty && self.listed.count() == 0 => "What there is isn't shown, see above".to_owned(),
+            Checked::NoFile if is_empty => "No file open, no problems in the last build".to_owned(),
+            _ if !is_empty && self.listed.count() == 0 => "All problems are hidden by the filter".to_owned(),
             _ => String::new(),
         };
         (says, button.map(|button| button.with_variant(Variant::Secondary)))
@@ -506,7 +506,7 @@ impl ViewModel for ProblemsModel {
         let Some((line, index)) = line.and_then(|line| Some((line, self.listed.problem_at(line)?))) else {
             return menu;
         };
-        let copies = [(COPY, "Copy"), (COPY_ALL, "Copy All That Is Shown")];
+        let copies = [(COPY, "Copy"), (COPY_ALL, "Copy Visible Problems")];
         let copies = copies.map(|(what, says)| (what, says.to_owned()));
         for (what, says) in self.listed.offers(index).chain(copies) {
             menu.add(says, (what, line));
@@ -658,7 +658,7 @@ mod tests {
         press(&mut shown, "0");
         press(&mut shown, "1");
         assert!(shown.says().is_empty());
-        assert_eq!(shown.panel().says(CHECKED), "What there is isn't shown, see above");
+        assert_eq!(shown.panel().says(CHECKED), "All problems are hidden by the filter");
         shown.panel().show(Problems::default());
         shown.send(InputEvent::moved(BOUNDS.max()));
         assert!(shown.tools().is_empty(), "without a problem there is nothing to filter");
@@ -703,7 +703,7 @@ mod tests {
         let mut shown = Shown::new(known.clone());
         assert_eq!(shown.says()[3], "Nothing here is called that.|hidl|line 4");
         let tips = |shown: &mut Shown| shown.lines()[3].tools.iter().map(|tool| tool.tip.clone()).collect::<Vec<_>>();
-        assert_eq!(tips(&mut shown), ["Write x", "Show the Compiler's Words"]);
+        assert_eq!(tips(&mut shown), ["Write x", "Show Compiler Messages"]);
         let mut ctx = EventCtx::new(BOUNDS, BOUNDS, true, true, false, true, Font::ui());
         assert!(shown.panel().does(OTHER_WORDS, Some(3), &mut ctx));
         shown.send(InputEvent::moved(BOUNDS.max()));
@@ -714,7 +714,7 @@ mod tests {
         known.raw_first = true;
         shown.panel().show(known);
         shown.send(InputEvent::moved(BOUNDS.max()));
-        assert_eq!(tips(&mut shown), ["Write x", "Show the Compiler's Words"], "what was turned over stays so");
+        assert_eq!(tips(&mut shown), ["Write x", "Show Compiler Messages"], "what was turned over stays so");
     }
 
     /// A list without a line doesn't say that a file is clean which nothing has looked at.
@@ -726,10 +726,10 @@ mod tests {
             shown.send(InputEvent::moved(BOUNDS.max()));
             (shown.panel().says(CHECKED).to_owned(), shown.texts(CHECKED).join(" "))
         };
-        let why = "The Python language server waits until this folder is trusted".to_owned();
+        let why = "The Python language server is blocked until you trust this folder".to_owned();
         for (help, says, id, command) in [
             (Help::SetUp, "Set Up", SET_UP, "lsp.set_up"),
-            (Help::Trust, "Trust the Folder...", TRUST, "tools.start_language_server"),
+            (Help::Trust, "Trust Folder...", TRUST, "tools.start_language_server"),
         ] {
             let (said, button) = say(&mut shown, Checked::No { why: why.clone(), helps: Some(help) });
             assert_eq!((said, button.as_str()), (format!("stats.py isn't checked. {why}"), says));
@@ -737,7 +737,7 @@ mod tests {
             assert_eq!(shown.panel().drain_app_actions(), [AppAction::RunCommand(command.to_owned())]);
         }
         let (said, button) = say(&mut shown, Checked::Soon("The Python language server is starting".to_owned()));
-        assert_eq!((said.as_str(), button.as_str()), ("stats.py is being checked. The Python language server is starting", ""));
+        assert_eq!((said.as_str(), button.as_str()), ("Checking stats.py. The Python language server is starting", ""));
         let (said, button) = say(&mut shown, Checked::Yes);
         assert_eq!((said.as_str(), button.as_str()), ("No problems in stats.py", ""));
 

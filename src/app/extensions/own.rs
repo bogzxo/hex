@@ -27,8 +27,8 @@ impl HexApp {
         }
         match self.extensions_own_root().map(|root| std::fs::create_dir_all(&root).map(|()| root)) {
             Some(Ok(root)) => self.workspace_reveal_in_system(&[root]),
-            Some(Err(why)) => self.set_status(format!("The folder of the extensions can't be made, {why}"), true),
-            None => self.set_status("This Hex keeps no files, so it has no folder for extensions.", true),
+            Some(Err(why)) => self.set_status(format!("Can't create the extensions folder: {why}"), true),
+            None => self.set_status("No extensions folder: Hex runs without a data folder", true),
         }
         true
     }
@@ -50,7 +50,7 @@ impl HexApp {
         // The one that is opened last is in front.
         files.sort_by_key(|file| (file.file_name().is_some_and(|name| name == PROJECT_FILE), file.clone()));
         if files.is_empty() {
-            self.set_status(format!("No script is in {}", shown(&folder.to_string_lossy())), true);
+            self.set_status(format!("No script found in {}", shown(&folder.to_string_lossy())), true);
             return;
         }
         let first = files.len().saturating_sub(MOST);
@@ -73,7 +73,7 @@ impl HexApp {
             let place = own_root.map(|own| format!(", {}", shown(&own.to_string_lossy()))).unwrap_or_default();
             self.shell_notify(
                 NoticeSeverity::Info,
-                format!("Hex starts an extension from the folder of the extensions{place}. Move this one there and open it again."),
+                format!("Hex loads extensions only from the extensions folder{place}. Move this folder there, then reopen it."),
                 vec![NoticeAction::new("Open Extensions Folder", AppAction::RunCommand(OPEN_FOLDER.to_owned()))],
             );
             return true;
@@ -91,14 +91,14 @@ impl HexApp {
         let name = on_one_line(&manifest.name);
         let known = self.extensions.list().iter().find(|entry| is_same(&entry.manifest.folder, &root)).map(|entry| entry.manifest.id.clone());
         let Some(id) = known else {
-            self.set_status(format!("There is another extension called {}, so this folder needs another name.", manifest.id), true);
+            self.set_status(format!("An extension named {} already exists. Rename this folder.", manifest.id), true);
             return true;
         };
         self.sync_extensions_snapshot();
         let started = self.extensions.look_at(&id).and_then(|look| self.extensions.start_for_now(look));
         self.drain_extension_effects();
         match started {
-            Ok(()) => self.set_status(format!("{name} runs until you close Hex. Its commands are in the palette."), false),
+            Ok(()) => self.set_status(format!("{name} runs until Hex closes. Its commands are in the command palette."), false),
             Err(why) => self.set_status(why.to_string(), true),
         }
         self.preferences_sync_extension_keys();

@@ -452,15 +452,15 @@ impl super::HexApp {
     /// The Engine commands for the palette and the menus.
     pub(super) fn engine_commands() -> Vec<CommandDescriptor> {
         vec![
-            command("engine.enter", "Engine: Open the Engine Workspace", ""),
-            command("engine.leave", "Engine: Back to the Code Workspace", ""),
-            command("engine.run", "Engine: Play the Open Scene", "F5"),
-            command("engine.run_game", "Engine: Play the Game from Its First Scene", ""),
+            command("engine.enter", "Engine: Show Engine Workspace", ""),
+            command("engine.leave", "Engine: Show Code Workspace", ""),
+            command("engine.run", "Engine: Play Current Scene", "F5"),
+            command("engine.run_game", "Engine: Play from Entry Scene", ""),
             command("engine.stop", "Engine: Stop Game Preview", ""),
-            command("engine.step", "Engine: Step One Frame", "."),
+            command("engine.step", "Engine: Step Frame", "."),
             command(
                 "engine.open_in_engine",
-                "Engine: Open This Scene or Prefab in the Engine",
+                "Engine: Open Scene or Prefab in Engine",
                 "",
             ),
             command("engine.save_document", "Engine: Save Scene or Prefab", ""),
@@ -473,19 +473,19 @@ impl super::HexApp {
             ),
             command(
                 "engine.pause_resume",
-                "Engine: Pause / Resume Game Preview",
+                "Engine: Pause or Resume Game Preview",
                 "F8",
             ),
-            command("engine.pop_out", "Engine: Open in Its Own Window", "Ctrl+F11"),
+            command("engine.pop_out", "Engine: Open in Separate Window", "Ctrl+F11"),
             command(
                 "engine.side_preview",
-                "Engine: Show or Hide the Preview beside a Scene",
+                "Engine: Toggle Scene Preview",
                 "",
             ),
             command("engine.edit_curve", "Engine: Edit Curve (F9)", ""),
             command(
                 "engine.duplicate_character",
-                "Engine: Add a 3D Player with Its Own Script",
+                "Engine: Add 3D Player with Script",
                 "",
             ),
             command(
@@ -674,7 +674,7 @@ impl super::HexApp {
                     .as_mut()
                     .is_some_and(Runtime::back)
                 {
-                    self.set_status("There is no step to go back to yet", false);
+                    self.set_status("No recorded step to go back to", false);
                 } else {
                     // The game holds there and doesn't say so by itself.
                     self.engine_state.paused = true;
@@ -782,11 +782,11 @@ impl super::HexApp {
         }
         let name = scene.file_name().unwrap_or_default().to_string_lossy();
         let (says, is_wrong) = if view.document_path() != Some(scene) {
-            (format!("{name} can't be shown now. The Console of the Engine says why."), true)
+            (format!("Can't show {name}. See the Console of the Engine workspace for details."), true)
         } else if view.look_as(look) {
-            (format!("You see {name} as the screenshot has it"), false)
+            (format!("Showing {name} from the camera of the screenshot"), false)
         } else {
-            (format!("{name} no longer has the camera that the screenshot was made with"), true)
+            (format!("{name} no longer contains the camera of the screenshot"), true)
         };
         self.set_status(says, is_wrong);
         self.engine_take_keyboard();
@@ -835,7 +835,7 @@ impl super::HexApp {
         }
         let question = match names.as_slice() {
             [name] => Question::save("scenes", format!("Save {name} before Hex closes?"), "", "Save"),
-            names => Question::save("scenes", format!("Save {} files of the Engine before Hex closes?", names.len()), names.join("\n"), "Save All"),
+            names => Question::save("scenes", format!("Save {} files of the Engine workspace before Hex closes?", names.len()), names.join("\n"), "Save All"),
         };
         match self.answer_to(question) {
             Some(ask::SAVE) => {}
@@ -844,7 +844,7 @@ impl super::HexApp {
         let Some(view) = workspace_mut!(self) else { return true };
         let saved = view.save_unsaved_documents();
         if let Err(error) = &saved {
-            self.set_status(format!("Could not save before closing: {error}"), true);
+            self.set_status(format!("Can't save before closing: {error}"), true);
         }
         saved.is_ok()
     }
@@ -864,7 +864,7 @@ impl super::HexApp {
     /// Gives a scene the unsaved text of a Hex before this one back.
     pub(super) fn engine_take_back(&mut self, path: &Path, text: &str) -> Result<bool, String> {
         self.engine_mount();
-        workspace_mut!(self).ok_or("No Engine workspace")?.take_back(path, text)
+        workspace_mut!(self).ok_or("The Engine workspace isn't open")?.take_back(path, text)
     }
 
     /// Every frame: what there is to say about scenes that a busy disk writes, and whether it still does.
@@ -887,7 +887,7 @@ impl super::HexApp {
                 SaveNews::Changed(path) => self.documents_ask_changed(Changed::Scene(path)),
                 SaveNews::Gone(path) => {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    self.set_status(format!("{name} was deleted. It stays open here, and Ctrl+S writes it again."), true);
+                    self.set_status(format!("{name} was deleted on disk. It stays open, Ctrl+S restores it."), true);
                 }
             }
             engine_ui!(self).request_redraw();
@@ -927,7 +927,7 @@ impl super::HexApp {
                 self.set_status(format!("Saved {}", path.display()), false);
             }
         } else if view.take_other(path) {
-            self.set_status(format!("Reloaded {name}. Ctrl+Z brings your changes back."), false);
+            self.set_status(format!("Reloaded {name}. Ctrl+Z restores your changes."), false);
         }
     }
 
@@ -976,7 +976,7 @@ impl super::HexApp {
     fn engine_load_state(&mut self, name: &str, keep_as: Option<&str>) {
         let runtime = self.engine_state.runtime.as_mut();
         if !runtime.is_some_and(|runtime| runtime.load_state(name, keep_as)) {
-            self.set_status("The game isn't there yet or has ended", true);
+            self.set_status("The game isn't running", true);
         }
     }
 
@@ -989,9 +989,9 @@ impl super::HexApp {
         }
         let question = Question::careful(
             format!("load {name}"),
-            format!("\u{201c}{name}\u{201d} was not loaded"),
-            format!("{why}\n\nIt can be loaded without keeping the game as it is now. What is going on in it is lost then."),
-            ["Load It Anyway", "Cancel"],
+            format!("Snapshot \u{201c}{name}\u{201d} not loaded"),
+            format!("{why}\n\nYou can load it without preserving the current state of the game. The current state is lost."),
+            ["Load Anyway", "Cancel"],
         );
         let name = name.to_owned();
         self.ask_if(question, move |app| app.engine_load_state(&name, None));
@@ -1000,7 +1000,7 @@ impl super::HexApp {
     fn engine_ask_state(&mut self, op: &str, args: serde_json::Value) {
         let runtime = self.engine_state.runtime.as_mut();
         if !runtime.is_some_and(|runtime| runtime.with_state(op, args)) {
-            self.set_status("The game isn't there yet or has ended", true);
+            self.set_status("The game isn't running", true);
         }
     }
 
@@ -1056,7 +1056,7 @@ impl super::HexApp {
         if !self.engine_state.side_on {
             self.engine_side_hide_view();
         } else if self.engine_side_tab().is_none() {
-            self.set_status("The preview is beside the text of a scene or prefab, so it shows once one is open", false);
+            self.set_status("Open a scene or prefab as text to show its preview", false);
         }
         self.engine_side_keep();
         self.ui.request_redraw();
@@ -1204,9 +1204,9 @@ impl super::HexApp {
         };
         let is_behind = self.ui.get::<SidePreview>(id).is_some_and(SidePreview::is_behind);
         let note = if is_behind {
-            "The text can't be read right now. This is how it was before."
+            "The file has syntax errors. Showing the last valid version."
         } else if !self.tools.is_workspace_trusted() {
-            "Drawn from the text alone. No script of it runs."
+            "Static preview, scripts aren't executed"
         } else {
             ""
         };
@@ -1407,7 +1407,7 @@ impl super::HexApp {
             "engine.edit_curve" => {
                 if !self.engine_edit_curve() {
                     self.set_status(
-                        "Select an entity with a curve field in the Engine Inspector first",
+                        "Select an entity with a curve field in the Inspector",
                         false,
                     );
                 }
@@ -1443,7 +1443,7 @@ impl super::HexApp {
                 return;
             }
             Err(err) => {
-                self.set_status(format!("Could not prepare writable sample '{}': {err}", sample.title), true);
+                self.set_status(format!("Can't create a writable copy of the sample '{}': {err}", sample.title), true);
                 return;
             }
         };
@@ -1461,7 +1461,7 @@ impl super::HexApp {
         }
         let mut said = format!("Opened sample: {} ({})", sample.title, dir.display());
         if let Some(kept) = kept {
-            said = format!("{said}. The one you changed was for an older Hex and is in {} now.", kept.display());
+            said = format!("{said}. Your modified copy was made for an older version of Hex and was moved to {}.", kept.display());
         }
         self.set_status(said, false);
     }
@@ -1469,7 +1469,7 @@ impl super::HexApp {
     /// The Engine pill: the workspace is the game's.
     pub(super) fn engine_enter(&mut self) {
         if !self.module_enabled(crate::modules::ModuleId::Engine) {
-            self.set_status("Engine module is disabled.", true);
+            self.set_status("The module Engine is disabled", true);
             return;
         }
         if self.engine_state.out.is_some() {
@@ -1495,10 +1495,10 @@ impl super::HexApp {
             self.engine_morph_start(true);
         }
         let hint = if self.engine_state.child.is_some() {
-            let text = self.with_keys("Engine workspace: the game is running ({keys} reloads assets)", "engine.hot_reload");
+            let text = self.with_keys("Engine workspace: game running. {keys} reloads assets", "engine.hot_reload");
             self.with_keys(&format!("{text}, {{keys}} pauses it"), "engine.pause_resume")
         } else {
-            self.with_keys("Engine workspace: Play ({keys}) launches the game", "engine.run")
+            self.with_keys("Engine workspace: {keys} starts the game", "engine.run")
         };
         self.set_status(hint, false);
     }
@@ -1527,7 +1527,7 @@ impl super::HexApp {
     /// Puts such a copy, or a scene that wasn't open, in its place with what was changed in it. The workspace needn't be on show.
     pub(super) fn engine_take_lent(&mut self, lent: Lent) -> Result<(), String> {
         if !self.module_enabled(crate::modules::ModuleId::Engine) {
-            return Err("the Engine workspace is switched off in the settings.".into());
+            return Err("the Engine workspace is disabled in the settings.".into());
         }
         let is_new = self.engine_state.widget.is_none();
         let id = self.engine_mount();
@@ -1643,9 +1643,9 @@ impl super::HexApp {
             if shown {
                 format!("Opened {name}")
             } else if running {
-                format!("Stop the game first, then {name} can be opened.")
+                format!("Stop the game before opening {name}")
             } else {
-                format!("{name} could not be opened. The Console of the Engine says why.")
+                format!("Can't open {name}. See the Console of the Engine workspace.")
             },
             !shown,
         );
@@ -1658,7 +1658,7 @@ impl super::HexApp {
         self.engine_track_dawn_focus();
         if !self.engine_state.active {
             if self.engine_state.dawn_focus.is_none() {
-                self.set_status("Open a .scene.hor or .prefab.hor file first", false);
+                self.set_status("Open a .scene.hor or .prefab.hor file", false);
                 return;
             }
             self.engine_enter();
@@ -1788,7 +1788,7 @@ impl super::HexApp {
 
     fn engine_step(&mut self) {
         if self.engine_state.child.is_none() {
-            self.set_status(self.with_keys("Start the game first ({keys}) to step frames.", "engine.run"), false);
+            self.set_status(self.with_keys("Start the game first ({keys}) to step ticks.", "engine.run"), false);
             return;
         }
         if self
@@ -1808,7 +1808,7 @@ impl super::HexApp {
                 .and_then(|()| std::fs::write(&file, b"step"));
         }
         self.engine_state.paused = true;
-        self.set_status("Engine: stepped one frame (paused).", false);
+        self.set_status("Advanced one frame (paused)", false);
         self.engine_sync_view();
     }
 
@@ -1868,7 +1868,7 @@ impl super::HexApp {
         }
         if self.engine_closing() {
             self.engine_state.play_waiting = true;
-            self.set_status("The game starts when the last one has closed", false);
+            self.set_status("The game starts when the previous one has closed", false);
             return;
         }
         self.engine_state.play_waiting = false;
@@ -1878,7 +1878,7 @@ impl super::HexApp {
         let from_first = self.engine_state.from_first;
         let open = workspace!(self).filter(|_| !from_first).and_then(EngineWorkspaceView::open_scene);
         let Some(root) = self.engine_root() else {
-            self.set_status("Open the game's folder first", true);
+            self.set_status("Open the folder of the game", true);
             return;
         };
         let Some(Runner {
@@ -1888,7 +1888,7 @@ impl super::HexApp {
         }) = runner_for(&root, open.clone())
         else {
             self.set_status(
-                "No Cargo.toml, project file or game project to run in this folder",
+                "Nothing to run: no Cargo.toml, project file or game project in this folder",
                 true,
             );
             return;
@@ -1904,7 +1904,7 @@ impl super::HexApp {
         if let Some(view) = workspace_mut!(self)
             && !view.save()
         {
-            self.set_status("Save the Engine document before starting preview", true);
+            self.set_status("Save the open scene before starting the preview", true);
             return;
         }
         if let Some(view) = workspace_mut!(self)
@@ -1994,7 +1994,7 @@ impl super::HexApp {
                 }
                 self.set_status("Game preview started", false);
             }
-            Err(err) => self.set_status(format!("Could not start {program}: {err}"), true),
+            Err(err) => self.set_status(format!("Can't start {program}: {err}"), true),
         }
     }
 
@@ -2029,7 +2029,7 @@ impl super::HexApp {
             return false;
         }
         self.engine_state.ends_since = Some(Instant::now());
-        self.set_status("The game is ending. Stop once more to end it at once.", false);
+        self.set_status("Stopping the game. Stop again to terminate it immediately.", false);
         true
     }
 
@@ -2067,7 +2067,7 @@ impl super::HexApp {
         let waiting = std::mem::take(&mut self.engine_state.play_waiting);
         let Some(mut child) = self.engine_state.child.take() else {
             if say {
-                let said = if waiting { "Game preview stopped" } else { "No game is running" };
+                let said = if waiting { "Game preview stopped" } else { "No game running" };
                 self.set_status(said, false);
             }
             return;
@@ -2163,7 +2163,7 @@ impl super::HexApp {
     /// `F8` in the Engine workspace.
     fn engine_pause_resume(&mut self) {
         if self.engine_state.child.is_none() {
-            self.set_status("No game is running (Engine: Run Game Preview)", false);
+            self.set_status("No game running. Start one with \"Engine: Run Game Preview\".", false);
             return;
         }
         // A script that stands at a breakpoint goes on through the debugger.
@@ -2216,7 +2216,7 @@ impl super::HexApp {
                     false,
                 );
             }
-            Err(err) => self.set_status(format!("Could not pause the game: {err}"), true),
+            Err(err) => self.set_status(format!("Can't pause the game: {err}"), true),
         }
     }
 
@@ -2224,24 +2224,24 @@ impl super::HexApp {
     fn engine_hot_reload(&mut self) {
         if !self.engine_on_show() {
             self.set_status(
-                "Hot Reload Assets works in the Engine workspace",
+                "Hot Reload Assets is only available in the Engine workspace",
                 false,
             );
             return;
         }
         let Some(root) = self.engine_root() else {
-            self.set_status("Open the game's folder first", true);
+            self.set_status("Open the folder of the game", true);
             return;
         };
         let assets = root.join("assets");
         if !assets.is_dir() {
-            self.set_status("The folder has no assets folder to reload", false);
+            self.set_status("No assets folder in this project", false);
             return;
         }
         let mut left = MOST_ASSETS;
         let touched = touch_all(&assets, &mut left);
         self.set_status(
-            format!("Hot reload: {touched} asset file(s) touched"),
+            format!("Hot reload: {touched} asset file(s) updated"),
             false,
         );
     }
@@ -2326,7 +2326,7 @@ impl super::HexApp {
         for (path, written) in written {
             match written {
                 Ok(()) => taken.push(path),
-                Err(error) => said.push((format!("{} still has the old name: {error}", path.display()), true)),
+                Err(error) => said.push((format!("Can't rename the references in {}: {error}", path.display()), true)),
             }
         }
         taken.sort();
@@ -2334,8 +2334,8 @@ impl super::HexApp {
         let first = taken.first().and_then(|path| path.file_name()).map(|name| name.to_string_lossy().into_owned());
         let what = names.said();
         match (first, taken.len()) {
-            (Some(first), 1) => said.push((format!("{what}, and {first} says so."), false)),
-            (Some(first), count) => said.push((format!("{what}, and {first} and {} other files say so.", count - 1), false)),
+            (Some(first), 1) => said.push((format!("{what}. References updated in {first}."), false)),
+            (Some(first), count) => said.push((format!("{what}. References updated in {first} and {} more files.", count - 1), false)),
             (None, _) => {}
         }
         for (text, is_error) in said {
@@ -2370,7 +2370,7 @@ impl super::HexApp {
             let said = format!("{sentence}. {name}:{}: {what}", first.line + 1);
             self.set_status(said, true);
         } else if still_runs {
-            self.set_status("The game runs the new scripts", false);
+            self.set_status("Scripts reloaded in the running game", false);
         }
         (self.engine_state.trouble, self.engine_state.refused) = (trouble, refused);
         self.diagnostics_dirty = true;
@@ -2480,7 +2480,7 @@ impl super::HexApp {
         let view = workspace_mut!(self);
         if let Some((name, new)) = view.and_then(EngineWorkspaceView::take_renamed_state) {
             if new == BEFORE_LOADING {
-                self.set_status(format!("\u{201c}{new}\u{201d} is written over whenever a snapshot is loaded. Take another name."), true);
+                self.set_status(format!("\u{201c}{new}\u{201d} is reserved for the state before loading a snapshot. Choose another name."), true);
             } else {
                 self.engine_ask_state("rename_state", json!({ "name": name, "newName": new }));
             }
@@ -2653,14 +2653,14 @@ impl super::HexApp {
             let was_asked = self.engine_state.ends_since.take().is_some();
             if let Some((root, inputs)) = self.engine_state.keeps_inputs.take().filter(|_| !status.success() && !was_asked) {
                 let words = std::mem::take(&mut self.engine_state.last_words).into();
-                let why = self.engine_state.last_fault.as_deref().map_or_else(|| format!("its program ended ({status})"), in_short);
+                let why = self.engine_state.last_fault.as_deref().map_or_else(|| format!("the process exited ({status})"), in_short);
                 self.engine_state.stopped = Some(Stopped { root: root.clone(), why, run: self.engine_state.runs });
                 self.engine_state.fallen = Some(Fallen::of_the_person(root, inputs, words, status));
             }
             let said = match self.engine_state.last_fault.take().filter(|_| !status.success()) {
                 None if was_asked && status.success() => "Game preview stopped".to_owned(),
-                Some(fault) => format!("The game stopped: {fault}"),
-                None => format!("The game ended ({status})"),
+                Some(fault) => format!("Game stopped: {fault}"),
+                None => format!("Game exited ({status})"),
             };
             self.set_status(said, !status.success());
         }
@@ -2702,10 +2702,10 @@ mod tests {
             note_fault(&mut kept, line);
         }
         assert_eq!(kept.as_deref(), Some("scripts/A.hor:16: Unknown name 'B'"));
-        for line in ["horizon-player: scripts did not compile:", "", "a.hor:47: R001 unknown name", "b.hor:3: another"] {
+        for line in ["horizon-player: script compilation failed:", "", "a.hor:47: R001 unknown name", "b.hor:3: another"] {
             note_fault(&mut kept, line);
         }
-        assert_eq!(kept.as_deref(), Some("scripts did not compile: a.hor:47: R001 unknown name"));
+        assert_eq!(kept.as_deref(), Some("script compilation failed: a.hor:47: R001 unknown name"));
     }
 
     #[test]
@@ -2719,7 +2719,7 @@ mod tests {
         hex.engine_run_game();
         // It is asked in the window where Play was pressed, so not on a card, which only the first window has.
         let asked = hex.asked().expect("a question");
-        assert!(asked.starts_with("This game runs as a program of its own") && asked.contains(&project.display().to_string()), "{asked}");
+        assert!(asked.starts_with("This game runs as a separate process") && asked.contains(&project.display().to_string()), "{asked}");
         assert!(hex.engine_state.child.is_none());
         hex.leave_question();
         assert!(!hex.tools.policy.trusts(&project));
@@ -2731,7 +2731,7 @@ mod tests {
         assert!(hex.tools.policy.trusts(&project) && hex.asked().is_none());
         assert!(hex.engine_state.child.is_none());
         let said = hex.status_info().message.clone();
-        assert!(said.contains("No Cargo.toml"), "{said}");
+        assert!(said.contains("no Cargo.toml"), "{said}");
         drop(window);
         let _ = std::fs::remove_dir_all(folder);
     }

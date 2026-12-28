@@ -143,7 +143,7 @@ impl HexApp {
         });
         self.mount_active_editor();
         let Some((path, line, preview)) = here else {
-            self.set_status("Save the file to bookmark a line in it", false);
+            self.set_status("Save the file before adding a bookmark", false);
             return;
         };
         let workspace = self.dawn_bookmark_workspace();
@@ -170,7 +170,7 @@ impl HexApp {
     pub(super) fn dawn_bookmark_step(&mut self, forward: bool) {
         let indices = self.dawn_bookmark_indices();
         if indices.is_empty() {
-            self.set_status(self.with_keys("No bookmarks ({keys} puts one on a line)", "dawn.bookmark_toggle"), false);
+            self.set_status(self.with_keys("No bookmarks. {keys} toggles one on the current line", "dawn.bookmark_toggle"), false);
             return;
         }
         let here = self.active_location().map(|l| (l.path, l.line));
@@ -205,7 +205,7 @@ impl HexApp {
     pub(super) fn dawn_bookmark_list(&mut self) {
         let indices = self.dawn_bookmark_indices();
         if indices.is_empty() {
-            self.set_status(self.with_keys("No bookmarks ({keys} puts one on a line)", "dawn.bookmark_toggle"), false);
+            self.set_status(self.with_keys("No bookmarks. {keys} toggles one on the current line", "dawn.bookmark_toggle"), false);
             return;
         }
         let roots = self.nav_roots();

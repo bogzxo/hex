@@ -73,7 +73,7 @@ impl AgenticView {
         let mut right = foot.right();
         // A message to an agent goes to it or to its chat, and none of them waits for the end of a turn.
         let sends: &[(Hit, &str, parts::Variant)] = if self.snap.running && self.snap.agent.is_none() {
-            &[(Hit::Send, "Send Now", parts::Variant::Primary), (Hit::SendLater, "After This Turn", parts::Variant::Secondary)]
+            &[(Hit::Send, "Send Now", parts::Variant::Primary), (Hit::SendLater, "Queue", parts::Variant::Secondary)]
         } else {
             &[(Hit::Send, "Send", parts::Variant::Primary)]
         };
@@ -173,7 +173,7 @@ impl AgenticView {
             parts::lifted(ctx.canvas, &t, *place, t.radius(corner::BUTTON), t.card(), horizon_ui::theme::Elevation::Flat);
             let close = Rect::new(place.right() - place.height, place.y, place.height, place.height);
             let room = Rect::new(place.x + space::EDGE, place.y, (close.x - place.x - space::EDGE - space::GAP).max(0.0), place.height);
-            let end = parts::word(ctx.canvas, &font, room, "After this turn", text::SIDE, t.quiet()) + space::GAP;
+            let end = parts::word(ctx.canvas, &font, room, "Queued", text::SIDE, t.quiet()) + space::GAP;
             parts::word(ctx.canvas, &font, Rect::new(end, room.y, (room.right() - end).max(0.0), room.height), said.lines().next().unwrap_or_default(), text::NAME, t.ink());
             parts::button(ctx.canvas, &font, &t, close, parts::Face::icon(Icon::CLOSE), parts::Variant::Ghost, self.state(Hit::TakeBack(at)));
         }
@@ -198,7 +198,7 @@ impl AgenticView {
                     let variant = if self.menu_of == Some(menu) { parts::Variant::Secondary } else { parts::Variant::Lit };
                     (parts::Face::text(said).that_opens(), variant, false)
                 }
-                Hit::SendLater => (parts::Face::text("After This Turn"), parts::Variant::Secondary, is_empty),
+                Hit::SendLater => (parts::Face::text("Queue"), parts::Variant::Secondary, is_empty),
                 _ => (parts::Face::text(if self.snap.running && self.snap.agent.is_none() { "Send Now" } else { "Send" }), parts::Variant::Primary, is_empty),
             };
             parts::button(ctx.canvas, &font, &t, place, face, variant, self.state(hit).unless_off(is_off));
@@ -213,11 +213,11 @@ impl AgenticView {
     /// What an agent may do, which is never more than its chat.
     const fn agent_may(&self) -> &'static str {
         match self.snap.mode_value {
-            PermissionMode::Auto => "It may do what its chat may, and asks before it changes or runs something",
-            PermissionMode::AcceptEdits => "It may do what its chat may, and asks before commands",
-            PermissionMode::Judged => "It may do what its chat may. A model decides about its commands for you, and it can be wrong",
-            PermissionMode::Plan => "It may do what its chat may, which is to read",
-            PermissionMode::Bypass => "It may do what its chat may, and asks nobody",
+            PermissionMode::Auto => "Permissions of its chat: asks before every change and every command",
+            PermissionMode::AcceptEdits => "Permissions of its chat: asks before commands",
+            PermissionMode::Judged => "Permissions of its chat: a model approves commands for you, it can be wrong",
+            PermissionMode::Plan => "Permissions of its chat: read-only",
+            PermissionMode::Bypass => "Permissions of its chat: never asks",
         }
     }
 
@@ -227,8 +227,8 @@ impl AgenticView {
         ctx.canvas.clipped(input, |canvas| {
             if self.composer.text.is_empty() {
                 let hint = match self.snap.agent {
-                    Some(_) => "Write to this agent".to_owned(),
-                    None => ["Write a message, @ for a file, a symbol or an entity", if self.snap.has_commands { ", / for a command" } else { "" }].concat(),
+                    Some(_) => "Message to this agent".to_owned(),
+                    None => ["Message. @ adds a file, symbol or entity", if self.snap.has_commands { ", / runs a command" } else { "" }].concat(),
                 };
                 let hint = parts::fit(&font, &hint, text::NAME, input.width);
                 canvas.text(&font, &hint, input.min(), text::NAME, t.quiet());

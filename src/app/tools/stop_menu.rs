@@ -111,7 +111,7 @@ impl HexApp {
         let at = self.active_location();
         self.mount_active_editor();
         let Some(at) = at else {
-            self.set_status("Open a file to put breakpoints in it", true);
+            self.set_status("Open a file to set breakpoints", true);
             return true;
         };
         let line = line.unwrap_or(at.line as u32);
@@ -145,7 +145,7 @@ impl HexApp {
         };
         let place = self.with_mounted_editor(|code| start(code)).flatten();
         let Some(place) = place else {
-            self.set_status("The line has to be on the screen", true);
+            self.set_status("Scroll the line into view first", true);
             return;
         };
         let stop = self.tools.debug.breakpoint_at(&path, line);

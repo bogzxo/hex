@@ -48,9 +48,9 @@ pub struct Permalink {
     pub note: Option<&'static str>,
 }
 
-const NOT_PUSHED: &str = "The page is there once the commit is pushed.";
-const CHANGED: &str = "The file has changes that aren't committed, so the lines can be others there.";
-const NOT_ALL_PUSHED: &str = "It has your newest commits once they are pushed.";
+const NOT_PUSHED: &str = "The link works after the commit is pushed.";
+const CHANGED: &str = "The file has uncommitted changes, so line numbers may differ.";
+const NOT_ALL_PUSHED: &str = "The page doesn't contain your latest commits until you push them.";
 
 /// The address of a page. It starts programs, so it isn't for the thread of the window.
 pub fn page_of(root: &Path, page: &LinkedPage) -> Result<Permalink, String> {
@@ -68,9 +68,9 @@ fn remotes_of(root: &Path) -> Result<String, String> {
 /// The remote of a branch and its pages, of what `git remote -v` says.
 fn pages_of<'a>(remotes: &'a str, upstream: Option<&str>) -> Result<(&'a str, Site), String> {
     let Some((name, url)) = remote_of(remotes, upstream) else {
-        return Err("This repository has no remote, so there is no page to link to.".to_owned());
+        return Err("This repository has no remote to link to.".to_owned());
     };
-    let site = Site::of(url).ok_or_else(|| format!("Hex doesn't know what the web pages of the remote '{name}' are called."))?;
+    let site = Site::of(url).ok_or_else(|| format!("Unknown web address for the remote '{name}'."))?;
     Ok((name, site))
 }
 
@@ -80,7 +80,7 @@ fn branch_page(root: &Path, branch: &LinkedBranch) -> Result<Permalink, String> 
     let (name, site) = pages_of(&remotes, upstream)?;
     // It can have another name there.
     let there = upstream.and_then(|upstream| upstream.strip_prefix(name)?.strip_prefix('/'));
-    let there = there.ok_or_else(|| format!("The branch '{}' isn't on '{name}' yet. Publish Branch puts it there.", branch.name))?;
+    let there = there.ok_or_else(|| format!("Branch '{}' isn't on '{name}' yet. Use Publish Branch first.", branch.name))?;
     Ok(Permalink { address: site.branch(there), note: (branch.ahead > 0).then_some(NOT_ALL_PUSHED) })
 }
 
@@ -124,7 +124,7 @@ struct Status<'a> {
 }
 
 fn read_status(said: &str) -> Result<Status<'_>, String> {
-    const NOT_COMMITTED: &str = "This file isn't committed yet, so there is no page to link to.";
+    const NOT_COMMITTED: &str = "This file isn't committed yet, so it has no page to link to.";
     let mut status = Status { commit: "", upstream: None, ahead: None, changed: false };
     for line in said.split('\0') {
         if let Some(commit) = line.strip_prefix("# branch.oid ") {

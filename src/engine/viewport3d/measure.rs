@@ -215,7 +215,7 @@ impl Measurer {
                 levels.iter().filter(|level| level.on == lowest.on).map(|level| level.height).reduce(f32::max)
             };
             let ground = ground.or_else(above).ok_or_else(|| {
-                format!("There is nothing below or above {} at ({}, {}) that it could stand on.", document.entities[*index].name, middle.x, middle.z)
+                format!("No surface above or below {} at ({}, {}).", document.entities[*index].name, middle.x, middle.z)
             })?;
             moved.push(ground - span.0.y);
         }

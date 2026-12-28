@@ -36,10 +36,10 @@ pub fn row(settings: &HexSettings) -> UiSetting {
         Some(_) => Some("Delete"),
         None => {
             names.push(CUSTOM.to_owned());
-            Some("Save as My Own")
+            Some("Save as Preset")
         }
     };
-    UiSetting::new(PRESET, "Preset", SettingKind::Choice, "A theme with its material, its fonts and its motion in one step.")
+    UiSetting::new(PRESET, "Preset", SettingKind::Choice, "Sets theme, material, fonts and motion")
         .group(THEME)
         .choices(names)
         .buttons(button)
@@ -61,7 +61,7 @@ pub fn pressed(settings: &HexSettings) -> String {
         return format!("appearance.delete_preset:{name}");
     }
     let taken = |name: &String| settings.presets.iter().any(|preset| preset.name.eq_ignore_ascii_case(name));
-    let name = (1..).map(|number| format!("My Preset {number}")).find(|name| !taken(name)).unwrap_or_default();
+    let name = (1..).map(|number| format!("Custom Preset {number}")).find(|name| !taken(name)).unwrap_or_default();
     format!("appearance.save_preset:{name}")
 }
 

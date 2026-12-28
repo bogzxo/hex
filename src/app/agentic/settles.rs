@@ -184,7 +184,7 @@ impl HexApp {
             }
             if let Some(Settled { number, kept, stored }) = settled {
                 if let Err(error) = kept {
-                    self.set_status(format!("This turn can't be undone from here, it wasn't kept: {error}"), true);
+                    self.set_status(format!("Can't undo this turn, no snapshot available: {error}"), true);
                 }
                 let AgenticState { fleet, honest, .. } = &mut self.agentic_state;
                 let family = fleet.top(id);

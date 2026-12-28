@@ -32,7 +32,7 @@ impl HexApp {
                 self.session_state.controller.clear_recent();
                 self.start_forget(None);
                 self.refresh_welcome_recents();
-                self.set_status("The lists of recent files and folders are empty", false);
+                self.set_status("No recent files or folders", false);
             }
             "file.new_window" => self.window_open_another(None),
             "file.open_folder_in_new_window" => {
@@ -78,9 +78,9 @@ impl HexApp {
             }
         }
         if all.is_empty() {
-            return self.set_status("Nothing else was opened lately", false);
+            return self.set_status("No other recent files or folders", false);
         }
-        self.dawn_pick("Select a recent folder or file to open", all);
+        self.dawn_pick("Open recent file or folder", all);
     }
 
     /// Says that a recent file or folder can't be opened since it is gone, and takes it out of the lists.
@@ -92,7 +92,7 @@ impl HexApp {
         self.session_state.controller.forget_recent(path);
         self.start_forget(Some(path));
         self.refresh_welcome_recents();
-        self.set_status(format!("{} isn't there any more", path.display()), true);
+        self.set_status(format!("{} not found", path.display()), true);
         true
     }
 
@@ -103,7 +103,7 @@ impl HexApp {
             command.spawn()
         });
         if let Err(why) = started {
-            self.set_status(format!("Hex couldn't open another window: {why}"), true);
+            self.set_status(format!("Can't open another window: {why}"), true);
         }
     }
 

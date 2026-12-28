@@ -88,26 +88,26 @@ fn move_into(folder: &Path, copy: PathBuf) -> PathBuf {
 /// own words only stand where Hex has none for it.
 pub fn no_copy(names: &[String], error: &io::Error) -> String {
     let of = match names {
-        [] => "your unsaved text".to_owned(),
-        names => format!("the unsaved text of {}", names.join(", ")),
+        [] => "unsaved changes".to_owned(),
+        names => format!("unsaved changes in {}", names.join(", ")),
     };
-    let start = format!("Hex can't keep a copy of {of}");
+    let start = format!("Can't back up {of}");
     match error.kind() {
         io::ErrorKind::StorageFull => {
-            format!("{start}, the disk is full. Save your files, or free some space.")
+            format!("{start}: disk full. Save your files or free up disk space.")
         }
         io::ErrorKind::QuotaExceeded => {
             format!(
-                "{start}, your room on the disk is used up. Save your files, or free some space."
+                "{start}: disk quota exceeded. Save your files or free up disk space."
             )
         }
         io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
             format!(
-                "{start}, it may not write to its own folder. Save your files yourself until that is changed."
+                "{start}: no write permission for the Hex data folder. Save your files manually until this is fixed."
             )
         }
         _ => format!(
-            "{start}. Save your files yourself until that works again. The system says: {error}"
+            "{start}: {error}. Save your files manually until this is fixed."
         ),
     }
 }

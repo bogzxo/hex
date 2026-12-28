@@ -105,7 +105,7 @@ fn a_scene_changed_outside_is_asked_about_and_mine_can_be_kept() {
     open.answer(None);
     assert_eq!((open.on_disk(), open.unsaved()), (a_scene(7), vec![(open.scene.clone(), a_scene(2))]));
     press(&mut open.window, SAVE);
-    open.answer("Keep Mine");
+    open.answer("Keep My Version");
     open.until("written", |open| open.unsaved().is_empty());
     assert_eq!(open.on_disk(), a_scene(2));
 }
@@ -114,7 +114,7 @@ fn a_scene_changed_outside_is_asked_about_and_mine_can_be_kept() {
 fn the_other_scene_can_be_taken_and_one_step_back_brings_mine() {
     let mut open = Open::new("changed-other");
     fs::write(&open.scene, a_scene(7)).expect("another program");
-    open.answer("Take the File");
+    open.answer("Reload from Disk");
     assert_eq!((open.on_disk(), open.unsaved()), (a_scene(7), vec![]));
     open.view(|view| view.history(false));
     assert_eq!(open.unsaved(), [(open.scene.clone(), a_scene(2))]);
@@ -132,7 +132,7 @@ fn a_scene_goes_on_under_another_name() {
     fs::write(&open.scene, a_scene(7)).expect("another program");
     // Nobody has to know what a scene file ends in.
     let mine = open.scene.with_file_name("Mine.scene.hor");
-    dialogs.push_save_file(Some(open.scene.with_file_name("Mine").to_string_lossy().into_owned()));
+    dialogs.push_save_file(Some(open.scene.with_file_name("Current").to_string_lossy().into_owned()));
     open.answer("Save As...");
     assert_eq!((open.on_disk(), fs::read_to_string(&mine).expect("a new file")), (a_scene(7), a_scene(2)));
     assert_eq!((open.view(|view| view.shown_path()), open.unsaved()), (Some(mine.clone()), vec![]));
@@ -143,9 +143,9 @@ fn a_scene_goes_on_under_another_name() {
     app(&mut open.window).dispatch(AppAction::RunCommand("engine.save_document_as".into()));
     assert_eq!(fs::read_to_string(&again).expect("a new file"), a_scene(2));
     // A file that is there and wasn't chosen by its whole name stays.
-    dialogs.push_save_file(Some(open.scene.with_file_name("Mine").to_string_lossy().into_owned()));
+    dialogs.push_save_file(Some(open.scene.with_file_name("Current").to_string_lossy().into_owned()));
     app(&mut open.window).dispatch(AppAction::RunCommand("engine.save_document_as".into()));
-    open.until_said("Mine.scene.hor is there already");
+    open.until_said("Mine.scene.hor already exists");
     assert_eq!(open.view(|view| view.shown_path()), Some(again));
 }
 
@@ -161,7 +161,7 @@ fn a_scene_that_cannot_be_written_says_so_and_stays_unsaved() {
     };
     protect(true);
     press(&mut open.window, SAVE);
-    open.until_said("Main.scene.hor is not saved. It is write-protected");
+    open.until_said("Can't save Main.scene.hor: write-protected");
     open.until("a card", |open| !app(&mut open.window).shell_cards().is_empty());
     let unsaved = open.unsaved();
     protect(false);
@@ -172,7 +172,7 @@ fn a_scene_that_cannot_be_written_says_so_and_stays_unsaved() {
     // Nothing goes on saying that it isn't.
     open.until("taken back", |open| {
         let app = app(&mut open.window);
-        app.shell_cards().is_empty() && !app.status.message.contains("is not saved")
+        app.shell_cards().is_empty() && !app.status.message.contains("Can't save")
     });
 }
 
@@ -180,7 +180,7 @@ fn a_scene_that_cannot_be_written_says_so_and_stays_unsaved() {
 fn a_script_gets_the_same_question() {
     let dialogs = Arc::new(InjectableDialogs::default());
     let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
-    for (at, button) in ["Keep Mine", "Take the File", "Save As..."].into_iter().enumerate() {
+    for (at, button) in ["Keep My Version", "Reload from Disk", "Save As..."].into_iter().enumerate() {
         let (mut window, folder) = with_a_file(&format!("changed-script-{at}"));
         let file = folder.join("project/main.rs");
         window.types("x");
@@ -206,11 +206,11 @@ fn a_script_gets_the_same_question() {
             dialogs.push_save_file(Some(other.to_string_lossy().into_owned()));
         }
         let asked = app(&mut window).asked().expect("a question");
-        assert!(asked.contains("Your text has 1 changed line, the file on the disk "), "{asked}");
+        assert!(asked.contains("Editor: 1 changed line, file on disk: "), "{asked}");
         app(&mut window).answer(button);
         window.frame();
         match button {
-            "Keep Mine" => assert_eq!((on_disk(), text(&mut window)), (mine.0.clone(), (mine.0, false))),
+            "Keep My Version" => assert_eq!((on_disk(), text(&mut window)), (mine.0.clone(), (mine.0, false))),
             "Save As..." => {
                 assert_eq!(fs::read_to_string(&other).expect("a new file"), mine.0);
                 assert_eq!((on_disk().as_str(), text(&mut window).1), ("of another program\n", false));
@@ -274,7 +274,7 @@ fn hex_stays_open_until_somebody_decides_about_a_rig_file() {
     app(&mut open.window).answer("Save");
     assert!(!app(&mut open.window).should_quit, "the other program's change is asked about first");
     assert_eq!(on_disk(), theirs);
-    open.answer("Keep Mine");
+    open.answer("Keep My Version");
     assert!(on_disk().contains("bones"), "{}", on_disk());
     assert!(app(&mut open.window).confirm_and_shutdown(), "nothing is left to ask");
 }
@@ -333,11 +333,11 @@ fn what_the_view_cannot_read_is_counted_in_the_status_bar() {
 fn a_scene_that_cannot_be_read_says_why_and_opens_once_it_is_repaired() {
     let (mut window, folder) = with_a_file("changed-cut");
     let scene = folder.join("project/Main.scene.hor");
-    for (cut, why) in [("scene 3d\nentity A {\n    position: (1, 0", "line 3: the '(' here is never closed"), ("", "the file is empty")] {
+    for (cut, why) in [("scene 3d\nentity A {\n    position: (1, 0", "line 3: unclosed '('"), ("", "the file is empty")] {
         fs::write(&scene, cut).expect("a scene that is cut off");
         app(&mut window).dispatch(AppAction::RunCommand("engine.enter".into()));
         let end = Instant::now() + Duration::from_secs(20);
-        while !app(&mut window).shell_said().contains(&format!("Main.scene.hor can't be opened, {why}")) {
+        while !app(&mut window).shell_said().contains(&format!("Can't open Main.scene.hor: {why}")) {
             assert!(Instant::now() < end, "{}", app(&mut window).shell_said());
             window.frame();
             std::thread::sleep(Duration::from_millis(10));

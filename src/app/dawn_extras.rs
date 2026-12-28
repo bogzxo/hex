@@ -299,7 +299,7 @@ impl HexApp {
         if self.shell_command_context().editor_focused {
             self.queue.push(AppAction::RunCommand("lsp.hover".to_owned()));
         } else if !self.ui.show_tip_of_focus() {
-            self.set_status("There is nothing to say about what has the keyboard", false);
+            self.set_status("No tooltip for the focused element", false);
         }
     }
 
@@ -324,7 +324,7 @@ impl HexApp {
             all
         };
         self.preferences_refresh();
-        self.set_status(if all { "Whitespace shown" } else { "Whitespace shown in what is selected" }, false);
+        self.set_status(if all { "Whitespace shown" } else { "Whitespace shown in the selection" }, false);
     }
 
     /// `Ctrl+K M`: the language of the active document, picked from all there are.
@@ -362,7 +362,7 @@ impl HexApp {
             self.previews_run_command("preview.toggle")
         };
         if !ran {
-            self.set_status("This file has no other view", false);
+            self.set_status("No other view for this file", false);
         }
     }
 

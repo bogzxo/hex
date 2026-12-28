@@ -56,7 +56,7 @@ pub fn begin() -> Option<String> {
         && let Some(old) = earlier_hex::folder()
         && let Err(why) = earlier_hex::take_settings(&old, &to)
     {
-        return Some(format!("The settings of the earlier Hex couldn't be taken along. They are still in {}. {why}", old.display()));
+        return Some(format!("Can't import the settings of the previous Hex version. They are still in {}. {why}", old.display()));
     }
     if matches!(taken, Taken::AllBut(_))
         && let Ok(Some(bounds)) = BoundsStore::new("hex-ide").load()
@@ -68,11 +68,11 @@ pub fn begin() -> Option<String> {
         Taken::Nothing => None,
         Taken::AllBut(left) if left.is_empty() => None,
         Taken::AllBut(left) => {
-            Some(format!("These files of the earlier Hex couldn't be copied. They are still there.\n{}", left.join("\n")))
+            Some(format!("Some files of the previous Hex version can't be copied and stay in the old folder:\n{}", left.join("\n")))
         }
         Taken::Failed(why) => {
             let said = format!(
-                "The settings couldn't be copied to {}, so Hex uses those in {} and tries again at the next start. {why}",
+                "Can't copy the settings to {}. Hex uses those in {} and tries again at the next start. {why}",
                 to.display(),
                 from.display()
             );

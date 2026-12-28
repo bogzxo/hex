@@ -22,7 +22,7 @@ const LINE: f32 = height::BADGE;
 const SIGN: f32 = height::CHIP;
 /// How many lines of an answer an open row shows.
 const MOST_LINES: usize = 24;
-const LOOK: &str = "Look From Here";
+const LOOK: &str = "View from Here";
 /// How high an image is at most.
 const MOST_SHOT: f32 = 420.0;
 /// How many images stay loaded.

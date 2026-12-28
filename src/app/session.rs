@@ -378,7 +378,7 @@ impl super::HexApp {
         if !self.session_say_recovered(&backups) && !report.skipped_documents.is_empty() {
             self.set_status(
                 format!(
-                    "{} of the last session couldn't be found",
+                    "{} of the last session not found",
                     crate::words::counted(report.skipped_documents.len(), "file")
                 ),
                 false,
@@ -386,12 +386,12 @@ impl super::HexApp {
         }
         match renamed {
             Ok(true) => {
-                let text = format!("Keyboard shortcuts are stored under command IDs now. The file as it was is kept as {KEYS_FILE_BEFORE}.");
+                let text = format!("Keyboard shortcuts are now stored by command ID. The previous file was kept as {KEYS_FILE_BEFORE}.");
                 self.set_status(text, false);
             }
             Ok(false) => {}
             Err(error) => {
-                self.set_status(format!("Your keyboard shortcuts don't count until Hex can write {KEYS_FILE}: {error}"), true);
+                self.set_status(format!("Keyboard shortcuts are inactive because {KEYS_FILE} can't be written: {error}"), true);
             }
         }
         for mistake in report.mistakes {
@@ -407,7 +407,7 @@ impl super::HexApp {
     fn session_show_tabs(&mut self, report: &StartupReport) {
         for path in &report.placeholders {
             if !self.previews_open_picture(path) {
-                self.log_output(format!("[session] picture '{}' was not reopened", path.display()));
+                self.log_output(format!("[session] image '{}' not reopened", path.display()));
             }
         }
         if self.options.files.is_empty()
@@ -424,11 +424,11 @@ impl super::HexApp {
             Some(folder) => {
                 let name = folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy().into_owned();
                 // The session keeps its paths with the slashes of every system.
-                (name, format!("something in {}", crate::workspace::full_path(folder).display()), "Open the Folder")
+                (name, format!("a file in {}", crate::workspace::full_path(folder).display()), "Open Folder")
             }
-            None => ("the files that were open".to_owned(), "one of them".to_owned(), "Open the Files"),
+            None => ("the previously open files".to_owned(), "one of them".to_owned(), "Open Files"),
         };
-        let text = format!("Hex opened without {without}. The last start ended before the window was ready, and {reason} can be the reason.");
+        let text = format!("Hex started without {without}. The last start failed before the window was ready, possibly because of {reason}.");
         let open = NoticeAction::new(label, AppAction::RunCommand(OPEN_LEFT_OUT.to_owned()));
         self.shell_ask(NoticeSeverity::Warning, text, vec![open], None);
         self.session_state.left_out = Some(left);
@@ -516,30 +516,30 @@ impl super::HexApp {
         let mut said = Vec::new();
         if !report.restored.is_empty() {
             said.push(format!(
-                "Unsaved text is back: {}",
+                "Unsaved changes restored: {}",
                 report.restored.join(", ")
             ));
         }
         if !report.beside.is_empty() {
             said.push(format!(
-                "Changed on disk since, unsaved text is in a tab of its own: {}",
+                "Unsaved changes restored in separate tabs, the files have changed on disk: {}",
                 report.beside.join(", ")
             ));
         }
         if !report.waiting.is_empty() {
             said.push(format!(
-                "Not saved, and back once you open its project: {}",
+                "Unsaved changes are kept until you open their project: {}",
                 report.waiting.join(", ")
             ));
         }
         for file in &report.unreadable {
             said.push(format!(
-                "A copy of unsaved text can't be read and stays in {}",
+                "A backup of unsaved changes can't be read. It remains in {}",
                 file.display()
             ));
         }
         for (name, file) in &report.not_opened {
-            said.push(format!("Hex ended at each of its last starts, so the unsaved text of {name} isn't opened and stays in {}", file.display()));
+            said.push(format!("Hex failed at each of the last starts. The unsaved text of {name} was not opened. It is kept in {}", file.display()));
         }
         // A card and not the status bar, where the next thing Hex says would take its place.
         if !said.is_empty() {
@@ -811,12 +811,12 @@ impl super::HexApp {
         let text = match storage.read(&file) {
             Ok(text) => text,
             Err(err) => {
-                self.log_output(format!("[session] terminal sessions not read: {err}"));
+                self.log_output(format!("[session] can't read the terminal sessions: {err}"));
                 return;
             }
         };
         let Some(session) = TerminalSession::read(&text) else {
-            self.log_output("[session] terminal sessions file did not read; ignored".to_owned());
+            self.log_output("[session] terminal session file is invalid and was ignored".to_owned());
             return;
         };
         // `restore_sessions` and the folder rules are the user's, applied before the dock decides.
@@ -874,7 +874,7 @@ impl super::HexApp {
         }
         match storage.write(&file, &text) {
             Ok(()) => self.session_state.terminal_written = Some(text),
-            Err(err) => self.log_output(format!("[session] terminal sessions not saved: {err}")),
+            Err(err) => self.log_output(format!("[session] can't save the terminal sessions: {err}")),
         }
     }
 
@@ -947,7 +947,7 @@ impl super::HexApp {
         let now = self.now_ms();
         let tried = self.settings.borrow_mut().retry_workspace_writes(storage.as_ref(), now, false);
         if tried.current_saved {
-            self.set_status("The folder's settings are saved now", false);
+            self.set_status("Folder settings saved", false);
         }
         tried.retry_in_seconds.map(Duration::from_secs_f64)
     }

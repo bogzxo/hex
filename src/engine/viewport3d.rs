@@ -175,7 +175,7 @@ impl Detail {
             0 => format!("Pixel error  {:.1} px", settings.threshold_px),
             1 if settings.triangle_budget == 0 => "Triangle budget  none".into(),
             1 => format!("Triangle budget  {}", short(settings.triangle_budget)),
-            _ if settings.lod_distance == 0.0 => "Full detail  everywhere".into(),
+            _ if settings.lod_distance == 0.0 => "Full detail  unlimited".into(),
             _ => format!("Full detail up to  {:.0} m", settings.lod_distance),
         }
     }
@@ -194,7 +194,7 @@ fn short(count: u32) -> String {
 fn culling_lines(left_out: &Culled3D) -> Vec<String> {
     let line = |name: &str, counts: &CullingCounts| {
         format!(
-            "{name}    {} tested    {} drawn    {} outside the view    {} occluded    {} backfacing    {} too small",
+            "{name}    {} tested    {} drawn    {} outside frustum    {} occluded    {} backfacing    {} too small",
             short(counts.tested()),
             short(counts.drawn),
             short(counts.outside),
@@ -205,7 +205,7 @@ fn culling_lines(left_out: &Culled3D) -> Vec<String> {
     };
     let objects = &left_out.objects;
     let objects = format!(
-        "Objects    {} tested    {} drawn    {} outside the view    {} occluded",
+        "Objects    {} tested    {} drawn    {} outside frustum    {} occluded",
         short(objects.tested()),
         short(objects.drawn),
         short(objects.outside),
@@ -350,16 +350,16 @@ fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brus
     }
     let count = kinds.iter().map(|row| row.len()).sum::<usize>();
     let name = match page {
-        Some(page) if pages > 1 => format!("Single plants, page {} of {pages}", page + 1),
-        _ => format!("Single plants ({count})"),
+        Some(page) if pages > 1 => format!("Plant types, page {} of {pages}", page + 1),
+        _ => format!("Plant types ({count})"),
     };
-    let (says, then) = if page.is_some() { ("Close the list", None) } else { ("Paint one kind of plant alone", Some(0)) };
+    let (says, then) = if page.is_some() { ("Close the list", None) } else { ("Paint a single plant type", Some(0)) };
     row(ctx, vec![(&name, says, false, Chip::Kinds(then))], hits);
     for tabs in open {
         row(ctx, choices(tabs, active), hits);
     }
     if let Some(page) = page.filter(|_| pages > 1) {
-        let turn = |name, to: usize| (name, "More kinds of plants", false, Chip::Kinds(Some(to % pages)));
+        let turn = |name, to: usize| (name, "More plant types", false, Chip::Kinds(Some(to % pages)));
         row(ctx, vec![turn("Previous", page + pages - 1), turn("Next", page + 1)], hits);
     }
 }
@@ -380,8 +380,8 @@ fn unreadable(path: &Path, why: &str, empty: bool) -> Notice {
     // The name is enough, the folders before it would fill the line.
     let whole = path.to_string_lossy();
     let reason = if whole.is_empty() { why.to_owned() } else { why.replace(&*whole, &name) };
-    let shown = if empty { "nothing of it is shown here" } else { "what is shown here is from before" };
-    Notice { title: format!("{name} can't be read, so {shown}."), reason, is_low: false }
+    let shown = if empty { "nothing is rendered" } else { "the viewport shows the previous version" };
+    Notice { title: format!("Can't read {name}, {shown}"), reason, is_low: false }
 }
 
 /// The ground of a panel over the picture, where a click is not meant for the scene.
@@ -530,9 +530,9 @@ impl Landing {
 fn oddly_sized(name: &str, size: Vec3) -> Option<String> {
     let most = size.max_element();
     if most > 50.0 {
-        Some(format!("{name} is {most:.0} m large. If it was made in centimetres, give it a Scale of 0.01"))
+        Some(format!("{name} is {most:.0} m in size. If it was modeled in centimeters, set Scale to 0.01."))
     } else if most > 0.0 && most < 0.05 {
-        Some(format!("{name} is only {:.1} cm large. Give it a larger Scale if it should be bigger", most * 100.0))
+        Some(format!("{name} is only {:.1} cm in size. Increase Scale if it should be larger.", most * 100.0))
     } else {
         None
     }
@@ -550,12 +550,12 @@ pub(super) const ABOVE_GROUND: f32 = 0.2;
 /// Metres above the ground at which a new lamp hangs. On it, it lights next to nothing.
 const LAMP: f32 = 2.5;
 /// The entry of the menu for new entities that makes a player.
-const PLAYER: &str = "Player with its own script";
-const WIND_HINT: &str = "Realtime preview. The selected character plays its clip, particles are simulated and plants sway. Plants need a Weather in the scene whose Wind is above 0";
+const PLAYER: &str = "Player with Own Script";
+const WIND_HINT: &str = "Realtime preview: animation of the selected character, particles, wind. Wind requires a Weather with Wind above 0 in the scene.";
 const STEPS_HINT: &str = if cfg!(target_os = "macos") {
-    "Grid snapping (G). Objects also snap to the sides of their neighbours. Hold Cmd to move without snapping"
+    "Grid snapping (G). Objects also snap to the sides of adjacent objects. Hold Cmd to disable."
 } else {
-    "Grid snapping (G). Objects also snap to the sides of their neighbours. Hold Ctrl to move without snapping"
+    "Grid snapping (G). Objects also snap to the sides of adjacent objects. Hold Ctrl to disable."
 };
 
 /// What a document was seen as when another one took its place.
@@ -1172,7 +1172,7 @@ impl Viewport3D {
             let family = self.families(&[*index]);
             let span = join(family.iter().filter_map(|id| self.box_of(*id)));
             if span.is_none() && family.iter().any(|id| self.scene.world.get::<Mesh3D>(*id).is_some()) {
-                return Err(format!("The model of {} isn't ready yet", document.entities[*index].name));
+                return Err(format!("The model of {} is still loading", document.entities[*index].name));
             }
             // A lamp or a mark has no size.
             let at = Vec3::from(document.world3(*index).translation);
@@ -1196,7 +1196,7 @@ impl Viewport3D {
             });
             let ground = snap3d::ground_under(*span, below.flatten());
             let ground = ground.or((span.0.y > 0.0).then_some(0.0));
-            let ground = ground.ok_or_else(|| format!("There is nothing below {}", document.entities[*index].name))?;
+            let ground = ground.ok_or_else(|| format!("No surface below {}", document.entities[*index].name))?;
             moved.push((*index, ground - span.0.y));
         }
         Ok(moved)
@@ -1654,12 +1654,12 @@ impl EngineWorkspaceView {
         });
         // A prefab in the scene may bring one along.
         if !active && !document.entities.iter().any(|node| node.base.is_some()) {
-            self.push_console("The scene has no Camera3D, so the game shows nothing".into(), true);
+            self.push_console("No Camera3D in this scene, the game renders nothing".into(), true);
         }
         // Of a scene that can't be read, or not all of it, nobody knows.
         let knows = |scene: &DocumentWorld3D| scene.unreadable.is_none() && scene.without.is_empty();
         if self.view3d.get_mut().as_ref().is_some_and(|view| knows(&view.scene) && !view.scene.has_light()) {
-            let why = "The scene has no light, so the game is black. This viewport only lights it to work in. Add a sun or a lamp";
+            let why = "No light in this scene, the game renders black. The viewport uses its own lighting. Add a light.";
             self.push_console(why.into(), true);
         }
     }
@@ -1678,14 +1678,14 @@ impl EngineWorkspaceView {
         let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let chosen = self.chosen();
         let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else {
-            return self.push_console(format!("{name} contains animation clips. Open a 3D scene with a character and drop it there"), true);
+            return self.push_console(format!("{name} contains animation clips. Open a 3D scene with a character and drop the file on it."), true);
         };
         match view.whom_to_try(&chosen, document.entities.len()).filter(|_| document.is_3d()) {
             Some((index, model)) => {
                 let entity = document.entities[index].name.clone();
                 view.trial = Some(clips::Trial::new(&view.library.root, file, model, index, entity));
             }
-            None => self.push_console(format!("{name} contains animation clips. Choose the character they are for, then drop it again"), true),
+            None => self.push_console(format!("{name} contains animation clips. Select the target character, then drop the file again."), true),
         }
     }
 
@@ -1693,9 +1693,9 @@ impl EngineWorkspaceView {
     fn took_clip(&mut self, trial: Option<clips::Trial>, taken: &clips::Taken) {
         let Some(trial) = trial else { return };
         if taken.is_gone {
-            return self.push_console(format!("{} no longer has the clip {}", trial.model, taken.name), false);
+            return self.push_console(format!("Removed clip {1} from {0}", trial.model, taken.name), false);
         }
-        self.push_console(format!("{} has the clip {} now", trial.model, taken.name), false);
+        self.push_console(format!("Clip {1} added to {0}", trial.model, taken.name), false);
         let Some(document) = &mut self.document else { return };
         let is_it = |node: &document::Entity| node.name == trial.entity && node.component("Mesh3D").is_some();
         if document.entities.get(trial.index).is_some_and(|node| is_it(node) && node.component("Animator3D").is_none()) {
@@ -1744,7 +1744,7 @@ impl EngineWorkspaceView {
     /// `None` without a model that is ready, and an error where each slot has one: the last one for a slot counts, so another would hide it.
     pub(super) fn material_of(&self, id: usize) -> Result<Option<Vec<(String, String)>>, String> {
         let Some(material) = self.next_material(id) else { return Ok(None) };
-        let material = material.ok_or("Each material of this model has a Material3D already")?;
+        let material = material.ok_or("Each material of this model already has a Material3D")?;
         Ok(Some(super::schema3d::changed("Material3D", material)))
     }
 
@@ -1780,11 +1780,11 @@ impl EngineWorkspaceView {
         let volumes = environment3d::VOLUMES.iter().map(|ready| makes(environment3d::VOLUME_MENU, ready.name));
         let player = (PLAYER.to_owned(), Hit::Create(Some(PLAYER.to_owned())));
         let blocks = [player, super::heading("Terrain")].into_iter().chain(lands);
-        let blocks = blocks.chain([super::heading("One block")]).chain(shapes);
-        let blocks = blocks.chain([super::heading("Several blocks to start with")]).chain(seeds);
-        let effects = blocks.chain([super::heading("Fire and smoke")]).chain(effects);
-        let everywhere = effects.chain([super::heading("Weather and water")]).chain(weathers).chain(waters);
-        everywhere.chain([super::heading("Fog and colors of one place")]).chain(volumes).collect()
+        let blocks = blocks.chain([super::heading("Block")]).chain(shapes);
+        let blocks = blocks.chain([super::heading("Block Presets")]).chain(seeds);
+        let effects = blocks.chain([super::heading("Fire and Smoke")]).chain(effects);
+        let everywhere = effects.chain([super::heading("Weather and Water")]).chain(weathers).chain(waters);
+        everywhere.chain([super::heading("Local Fog and Color")]).chain(volumes).collect()
     }
 
     /// Makes what an entry of [`block_menu`](Self::block_menu) stands for. `false` when it is none.
@@ -1933,7 +1933,7 @@ impl EngineWorkspaceView {
     pub(crate) fn add_character(&mut self) {
         self.is_behind = true;
         if self.running {
-            self.push_console("Stop the preview before adding a player.".into(), true);
+            self.push_console("Stop the preview before adding a player".into(), true);
             return;
         }
         let Some(root) = self.project.clone().or_else(|| self.root.clone()) else {
@@ -1965,7 +1965,7 @@ impl EngineWorkspaceView {
         }
         // The scene stays in front, since it is what has changed and is to be saved.
         let script = self.reference(&made.script);
-        self.push_console(format!("The player's script is {script}. A double click on it in Assets opens it."), false);
+        self.push_console(format!("Player script: {script}. Double-click it in Assets to open it."), false);
         let area = self.view_area.get();
         match at {
             None if self.view3d.get_mut().is_some() => self.drop_3d(made.prefab, area.center(), area, Modifiers::default()),
@@ -2013,7 +2013,7 @@ impl EngineWorkspaceView {
             }
             Some(Category::Models) => self.create_3d(parent, Some("Mesh3D"), Some(("asset", &relative)), at),
             // A picture or a sound is nothing by itself there.
-            _ => self.push_console(format!("{relative} is nothing a 3D scene can show by itself"), true),
+            _ => self.push_console(format!("{relative} can't be placed in a 3D scene"), true),
         }
     }
 
@@ -2061,7 +2061,7 @@ impl EngineWorkspaceView {
             }
             // One of a group that is copied as a whole has no copy of its own that could be moved.
             let whole = document.copy_all(&chosen).and_then(|copies| {
-                let last = copies.last().copied().ok_or("There is nothing to copy")?;
+                let last = copies.last().copied().ok_or("Nothing to copy")?;
                 Ok((copies, last))
             });
             match whole {
@@ -2618,8 +2618,8 @@ mod tests {
         let clusters = CullingCounts { drawn: 1200, outside: 5, occluded: 6, backfacing: 7, too_small: 8 };
         let left_out = Culled3D { objects: CullingCounts { drawn: 3, outside: 4, ..CullingCounts::default() }, clusters, ..Culled3D::default() };
         let lines = culling_lines(&left_out);
-        assert!(lines[0].contains("7 tested") && lines[0].contains("4 outside the view"), "{lines:?}");
-        assert!(["5 outside the view", "6 occluded", "7 backfacing", "8 too small"].iter().all(|words| lines[1].contains(words)), "{lines:?}");
+        assert!(lines[0].contains("7 tested") && lines[0].contains("4 outside frustum"), "{lines:?}");
+        assert!(["5 outside frustum", "6 occluded", "7 backfacing", "8 too small"].iter().all(|words| lines[1].contains(words)), "{lines:?}");
         assert!(lines[2].starts_with("Shadows"));
     }
 
@@ -3340,7 +3340,7 @@ mod tests {
         view.document = Some(Document::parse(root.join("Test.scene.hor"), "scene 3d\n".into()).unwrap());
         view.add_character();
         assert!(view.files_to_open.is_empty(), "Ctrl+S would mean the script and the scene would stay unsaved");
-        let said = view.said().iter().any(|line| line.contains("script is scripts/PlayerController.hor."));
+        let said = view.said().iter().any(|line| line.contains("Player script: scripts/PlayerController.hor."));
         assert!(said && root.join("scripts/PlayerController.hor").is_file());
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -3833,7 +3833,7 @@ mod tests {
         };
         let (inside, beside) = (Vec3::new(1.0, 0.0, 1.0), Vec3::new(7.0, 0.0, 0.0));
         assert_eq!(says(&view, inside), None);
-        assert_eq!(says(&view, beside), Some("The field ends here. Click to make it larger"));
+        assert_eq!(says(&view, beside), Some("End of the plant field. Click to extend it."));
 
         // What is inside leaves it as large as it is, and there is nothing outside that could be taken away.
         let at = on_screen(&view, inside);
@@ -4004,7 +4004,7 @@ mod tests {
         *view.view3d.get_mut() = None;
         view.set_workspace_data(Some(root.clone()), None);
         view.load(path.clone());
-        assert!(view.create_blocks("Terrain: Yard terrain, 128 m"));
+        assert!(view.create_blocks("Terrain: Small Terrain, 128 m"));
         see_land(&mut view, &root, &path);
         assert_eq!(view.paints(), None, "nobody has chosen a place yet");
         let empty = view.document.as_ref().unwrap().source.clone();
@@ -4111,7 +4111,7 @@ mod tests {
         };
         let look = |view: &mut EngineWorkspaceView| see_land(view, &root, &path);
         let mut view = open();
-        assert!(view.create_blocks("Terrain: Yard terrain, 128 m"));
+        assert!(view.create_blocks("Terrain: Small Terrain, 128 m"));
         let fresh = view.document.as_ref().unwrap().source.clone();
         assert!(fresh.contains("heights: \"terrain/Island_Terrain\"") && fresh.contains("size: (128, 128)"), "{fresh}");
         assert!(fresh.contains("TerrainLayer3D earth") && !fresh.contains("Mesh3D"), "{fresh}");

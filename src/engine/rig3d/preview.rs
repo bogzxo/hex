@@ -44,13 +44,13 @@ pub(super) struct Preview {
 /// The walk as the model would do it.
 fn make(root: &Path, model: &str, [cooked, now]: &Bones) -> Result<Clip, String> {
     let says = |error: MotionError| match error {
-        MotionError::FourLegs => "No walk preview for quadrupeds".into(),
-        MotionError::Unknown { .. } => "A walk preview needs all bones".into(),
+        MotionError::FourLegs => "Walk preview isn't available for quadrupeds".into(),
+        MotionError::Unknown { .. } => "Walk preview requires all bones to be mapped".into(),
         error => error.to_string(),
     };
     let from = motion::read("figure.glb", FIGURE, &NoFiles, &ByHand::default()).map_err(says)?;
-    let clip = from.rig.clips.iter().find(|clip| clip.name == WALK).or(from.rig.clips.first()).ok_or("There is no walk")?;
-    let cannot = |error: std::io::Error| format!("{model} can't be read: {error}");
+    let clip = from.rig.clips.iter().find(|clip| clip.name == WALK).or(from.rig.clips.first()).ok_or("Walk animation not found")?;
+    let cannot = |error: std::io::Error| format!("Can't read {model}: {error}");
     let bytes = std::fs::read(root.join(model)).map_err(cannot)?;
     let files = FolderFiles::in_project(root, model).map_err(cannot)?;
     // The joints have to come in the order that they have in the model as it is cooked.
@@ -71,7 +71,7 @@ impl Preview {
             let made = match makes.try_recv() {
                 Err(TryRecvError::Empty) => return false,
                 Ok(made) => made,
-                Err(TryRecvError::Disconnected) => Err("The walk could not be made".into()),
+                Err(TryRecvError::Disconnected) => Err("Can't create the walk animation".into()),
             };
             (self.makes, is_new) = (None, true);
             (self.clip, self.wrong) = match made {
@@ -87,7 +87,7 @@ impl Preview {
             let (root, model, failed): (PathBuf, _, _) = (root.to_owned(), model.to_owned(), send.clone());
             let work = move || drop(send.send(make(&root, &model, &bones)));
             if let Err(error) = std::thread::Builder::new().name("walk".into()).spawn(work) {
-                let _ = failed.send(Err(format!("There is no thread for it: {error}")));
+                let _ = failed.send(Err(format!("Can't start a thread: {error}")));
             }
             self.makes = Some(receive);
         }

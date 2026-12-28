@@ -109,7 +109,7 @@ impl Hits {
             says: vec![(file.matches.len().to_string(), Tone::Neutral)],
             opens: Some(!file.collapsed),
             is_head: true,
-            tools: vec![LineTool::new(Icon::CLOSE, "Leave this file out of the list")],
+            tools: vec![LineTool::new(Icon::CLOSE, "Dismiss File")],
             ..ListLine::default()
         }
     }
@@ -127,7 +127,7 @@ impl Hits {
             becomes: self.becomes.as_ref().and_then(|becomes| becomes.of(hit)),
             note: if more > 0 { format!("+{}", counted(more, "line")) } else { String::new() },
             depth: 0,
-            tools: vec![LineTool::new(Icon::CLOSE, "Leave this hit out of the list")],
+            tools: vec![LineTool::new(Icon::CLOSE, "Dismiss Match")],
             ..ListLine::default()
         }
     }

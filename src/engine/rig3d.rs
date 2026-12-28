@@ -51,7 +51,7 @@ impl Stage {
 
     fn hint(self) -> &'static str {
         match self {
-            Self::BoneMapping => "Which bone of the model is which humanoid bone",
+            Self::BoneMapping => "Map model bones to humanoid bones",
             Self::Ragdoll => "Ragdoll colliders and joint limits",
         }
     }
@@ -175,7 +175,7 @@ fn title(role: Role) -> String {
 fn read_model(root: &Path, model: &str) -> Read {
     let text = rig_text(&root.join(model))?;
     let file = rig_of_text(&root.join(model), text.as_deref())?;
-    let cannot = |error: std::io::Error| format!("{model} can't be read: {error}");
+    let cannot = |error: std::io::Error| format!("Can't read {model}: {error}");
     let bytes = std::fs::read(root.join(model)).map_err(cannot)?;
     let files = FolderFiles::in_project(root, model).map_err(cannot)?;
     let imported = import_motion(model, &bytes, &files).map_err(|error| error.to_string())?;
@@ -189,7 +189,7 @@ impl RigEditor {
         let (folder, name, failed) = (root.to_owned(), model.to_owned(), send.clone());
         let read = move || drop(send.send(read_model(&folder, &name)));
         if let Err(error) = std::thread::Builder::new().name("rig".into()).spawn(read) {
-            let _ = failed.send(Err(format!("There is no thread to read {model}: {error}")));
+            let _ = failed.send(Err(format!("Can't start a thread to read {model}: {error}")));
         }
         Self {
             root: root.to_owned(),
@@ -225,7 +225,7 @@ impl RigEditor {
                 Ok(Ok((hash, mut file, text))) => {
                     (self.disk, self.cooked) = (text, file.bones.clone());
                     if !file.skeleton_hash.is_empty() && file.skeleton_hash != hash {
-                        let says = "The model has other bones than when this rig file was saved. Look through what is mapped.";
+                        let says = "The model's skeleton has changed since the rig file was saved. Check the bone mapping.";
                         self.said = Some((says.into(), true));
                     }
                     file.skeleton_hash = hash;
@@ -234,7 +234,7 @@ impl RigEditor {
                 Ok(Err(why)) => (self.wrong, self.reads) = (Some(why), None),
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
-                    (self.wrong, self.reads) = (Some(format!("{} could not be read", self.model)), None);
+                    (self.wrong, self.reads) = (Some(format!("Can't read {}", self.model)), None);
                 }
             }
         }
@@ -253,7 +253,7 @@ impl RigEditor {
             }
             Some(None) if self.wrong.is_none() => {
                 self.boneless = true;
-                self.wrong = Some(format!("{} has no skeleton, so there is nothing to map. Blender can give it one", self.model));
+                self.wrong = Some(format!("{} has no skeleton, so there are no bones to map. Add one in a 3D application, for example Blender.", self.model));
             }
             _ => {}
         }
@@ -409,22 +409,22 @@ impl RigEditor {
         }
         let Some(edit) = &self.edit else { return (String::new(), false) };
         let says = match (self.stage, self.part) {
-            (Stage::BoneMapping, _) if edit.anatomy().four_legs => "A generic rig has no bones to map. Ragdoll shows its colliders.",
-            (Stage::BoneMapping, None) if self.to_review().is_empty() => "All humanoid bones are mapped. Select one to change it.",
-            (Stage::BoneMapping, None) => "Select a bone that needs review, or press Tab.",
+            (Stage::BoneMapping, _) if edit.anatomy().four_legs => "Generic rig, no bone mapping. The Ragdoll tab shows the colliders.",
+            (Stage::BoneMapping, None) if self.to_review().is_empty() => "All humanoid bones are mapped. Select a bone to change its mapping.",
+            (Stage::BoneMapping, None) => "Select a bone that needs review, or press Tab",
             (Stage::BoneMapping, Some(part)) => {
                 let title = self.title_of(part);
                 let says = if self.maps_a_click() {
-                    format!("Click the bone for {title} in the viewport or in the list. Esc clears the selection.")
+                    format!("Click the bone for {title} in the viewport or the list. Esc clears the selection.")
                 } else {
-                    format!("{title} is selected. Click it on the left to map it to another bone.")
+                    format!("{title} selected. Click it on the left to map it to another bone.")
                 };
                 return (says, false);
             }
-            (Stage::Ragdoll, _) if self.simulates => "The ragdoll falls with the colliders as they are now. Esc puts the model up again.",
-            (Stage::Ragdoll, None) => "Select a collider to edit it.",
-            (Stage::Ragdoll, Some(_)) if edit.is_changed() => "The next ragdoll falls with these colliders. Ctrl+S saves them beside the model.",
-            (Stage::Ragdoll, Some(_)) => "Drag a slider. Reset goes back to what fits the skin weights.",
+            (Stage::Ragdoll, _) if self.simulates => "Simulating the ragdoll with the current colliders. Esc resets the pose.",
+            (Stage::Ragdoll, None) => "Select a collider to edit it",
+            (Stage::Ragdoll, Some(_)) if edit.is_changed() => "The next simulation uses these colliders. Ctrl+S saves them next to the model.",
+            (Stage::Ragdoll, Some(_)) => "Drag a slider. Reset restores the values fitted to the skin weights.",
         };
         (says.into(), false)
     }
@@ -471,7 +471,7 @@ impl RigEditor {
                 if let Some(edit) = &mut self.edit {
                     edit.map_again();
                     self.select(None);
-                    self.say(Ok("All bones are mapped again. Undo brings your own mapping back.".into()));
+                    self.say(Ok("Bones mapped again. Undo restores your mapping.".into()));
                 }
             }
             Press::Undo | Press::Redo => self.go(press == Press::Undo),
@@ -483,7 +483,7 @@ impl RigEditor {
                 if let Some(edit) = &mut self.edit {
                     let done = edit.confirm(&roles).map_err(|error| error.to_string());
                     let left = self.to_review().len();
-                    let says = if left == 0 { "All bones are confirmed.".into() } else { format!("{left} bones still need a look.") };
+                    let says = if left == 0 { "All bones confirmed".into() } else { format!("{left} bones need review") };
                     self.say(done.map(|()| says));
                 }
             }
@@ -498,7 +498,7 @@ impl RigEditor {
             Press::Reset => {
                 if let (Some(joint), Some(edit)) = (self.joint(), &mut self.edit) {
                     let done = edit.reset(joint, self.mirror).map_err(|error| error.to_string());
-                    self.say(done.map(|()| "The collider and its joint limits fit the skin weights again.".into()));
+                    self.say(done.map(|()| "Collider and joint limits fitted to the skin weights again".into()));
                 }
             }
             Press::Simulate => self.simulates = !self.simulates && self.edit.is_some(),
@@ -527,13 +527,13 @@ impl RigEditor {
         }
         let lost = missing(edit).into_iter().find(|other| *other != role && !before.contains(other));
         let done = match joint {
-            Some(joint) => format!("{} is mapped to {}.", self.name_of(joint), title(role)),
-            None => format!("{} is not mapped now.", title(role)),
+            Some(joint) => format!("{} mapped to {}", self.name_of(joint), title(role)),
+            None => format!("Mapping of {} removed", title(role)),
         };
         match lost {
             Some(lost) => {
                 self.select(Some(Part::Role(lost)));
-                self.say(Ok(format!("{done} Next is {}, which has lost its bone.", title(lost))));
+                self.say(Ok(format!("{done}. Next: {}, its bone was reassigned.", title(lost))));
             }
             None => self.say(Ok(done)),
         }
@@ -551,7 +551,7 @@ impl RigEditor {
                 self.say(Err(says));
             }
             Ok(()) => {
-                let done = format!("{} is confirmed.", title(role));
+                let done = format!("{} confirmed", title(role));
                 self.next();
                 self.say(Ok(done));
             }
@@ -568,7 +568,7 @@ impl RigEditor {
         let next = now.map_or(0, |now| (now + 1) % parts.len());
         self.select(parts.get(next).copied());
         if parts.is_empty() {
-            self.say(Ok("No bone needs review.".into()));
+            self.say(Ok("No bones need review".into()));
         }
     }
 
@@ -587,7 +587,7 @@ impl RigEditor {
                 self.select(Some(part).filter(|part| matches!(part, Part::Role(_))));
                 self.takes_click = false;
                 if self.part.is_none() {
-                    let says = format!("{} is no humanoid bone. It follows its parent.", self.name_of(joint));
+                    let says = format!("{} isn't a humanoid bone. It follows its parent.", self.name_of(joint));
                     self.say(Ok(says));
                 }
             }
@@ -695,13 +695,13 @@ impl RigEditor {
         match &text {
             Some(text) => drop(write_beside(&self.root, &file, text)?),
             None => match std::fs::remove_file(&path) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(format!("{file} can't be removed: {error}")),
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(format!("Can't delete {file}: {error}")),
                 _ => {}
             },
         }
         edit.was_saved();
         self.cooked.clone_from(&edit.file().bones);
-        let says = if text.is_none() { "Nothing is changed any more, so there is no rig file." } else { "Saved beside the model." };
+        let says = if text.is_none() { "No changes left, rig file removed" } else { "Saved next to the model" };
         (self.disk, self.other, self.asks) = (text, None, false);
         self.say(Ok(says.into()));
         Ok(vec![path, self.root.join(&self.model)])
@@ -717,7 +717,7 @@ impl RigEditor {
             return self.take_other();
         }
         let what = if now.is_none() { "deleted" } else { "changed" };
-        self.say(Err(format!("{} was {what} by another program. Nothing is written before you decide.", self.file())));
+        self.say(Err(format!("{} was {what} by another program. Choose which version to keep before saving.", self.file())));
         (self.other, self.asks) = (Some(now), true);
         Ok(())
     }
@@ -749,7 +749,7 @@ impl RigEditor {
         edit.take(file);
         (self.disk, self.other, self.asks) = (now, None, false);
         if is_news {
-            self.say(Ok(format!("{} was changed by another program. Undo goes back.", self.file())));
+            self.say(Ok(format!("Reloaded {}, changed by another program. Undo restores your version.", self.file())));
         }
         Ok(())
     }

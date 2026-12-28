@@ -445,7 +445,7 @@ impl Widget for SidePreview {
 
     fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
         let chosen = self.document.as_ref().zip(self.selected).map(|(doc, id)| doc.entities[id].name.as_str());
-        let node = AccessNode::new(Role::Canvas, "Preview of the scene", bounds);
+        let node = AccessNode::new(Role::Canvas, "Scene preview", bounds);
         Some(node.with_value(chosen.unwrap_or_default()))
     }
 

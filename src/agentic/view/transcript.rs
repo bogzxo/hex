@@ -412,7 +412,7 @@ impl Brush<'_> {
                 parts::lifted(c, t, area, t.radius(corner::BUTTON), t.diff_remove(), Elevation::Flat);
                 let words = Rect::new(area.x + space::EDGE, area.y + space::GAP, area.width - space::EDGE * 2.0, area.height);
                 paint_lines(c, &fonts.ui, lines, words, text::NAME, t.ink());
-                let face = parts::Face::text("Try Again");
+                let face = parts::Face::text("Retry");
                 let wide = parts::button_width(&fonts.ui, face, parts::Variant::Secondary);
                 let place = Rect::new(words.x, area.bottom() - space::GAP - height::BUTTON, wide, height::BUTTON);
                 parts::button(c, &fonts.ui, t, place, face, parts::Variant::Secondary, self.state(Hit::Retry));

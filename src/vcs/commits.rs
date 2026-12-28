@@ -147,7 +147,7 @@ impl GitRepository {
         let format = "--format=%H%x00%h %s%x00%H%n%an <%ae>%n%ad%n%n%B%x00";
         let said = self.said(&["show", "--stat", "--patch", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", format, hash])?;
         let mut parts = said.splitn(4, '\0');
-        let mut next = || parts.next().ok_or_else(|| format!("Git said nothing about {hash}."));
+        let mut next = || parts.next().ok_or_else(|| format!("Git returned nothing for {hash}."));
         let (hash, name, about, patch) = (next()?, next()?, next()?, next()?);
         let text = format!("{about}{patch}");
         let files = changed_files(&text, about.lines().count());
@@ -158,7 +158,7 @@ impl GitRepository {
     pub fn stash_show(&self, index: usize) -> Result<ShownCommit, String> {
         let spec = format!("stash@{{{index}}}");
         let about = self.said(&["log", "--max-count=1", "--format=%H%x00%s", &spec, "--"])?;
-        let (hash, message) = about.trim_end().split_once('\0').ok_or_else(|| format!("There is no {spec}."))?;
+        let (hash, message) = about.trim_end().split_once('\0').ok_or_else(|| format!("{spec} not found."))?;
         let patch =
             self.said(&["stash", "show", "-p", "--no-color", "--include-untracked", "--src-prefix=a/", "--dst-prefix=b/", &spec])?;
         let text = format!("{spec}\n{message}\n\n{patch}");
@@ -194,7 +194,7 @@ impl GitRepository {
         let there = |revisions: &[&str], path: Option<&String>| {
             let Some(path) = path else { return Ok(Some(String::new())) };
             let bytes = revisions.iter().find_map(|revision| self.bytes_of(&format!("{revision}:{path}")));
-            let bytes = bytes.ok_or_else(|| format!("Git doesn't have {path} of {commit} any more."))?;
+            let bytes = bytes.ok_or_else(|| format!("{path} no longer exists in {commit}."))?;
             let text = self.text_of(&bytes, &self.root().join(Path::new(path))).0;
             Ok::<_, String>((!text.contains('\0')).then_some(text))
         };

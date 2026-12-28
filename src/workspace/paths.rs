@@ -409,21 +409,21 @@ pub(crate) fn name_problem(
     let last_owned: String;
     let mut parts: Vec<&str> = normalized.split('/').filter(|p| !p.is_empty()).collect();
     if parts.is_empty() {
-        return Some("Name cannot be empty.".to_string());
+        return Some("Name can't be empty".to_string());
     }
 
     for part in &parts {
         if *part == "." || *part == ".." {
-            return Some("Name cannot contain '.' or '..'.".to_string());
+            return Some("Name can't contain '.' or '..' as a folder".to_string());
         }
         if let Some(bad) = part.chars().find(|&c| is_invalid_filename_char(c)) {
             if (bad as u32) < 0x20 {
                 return Some(format!(
-                    "Name contains invalid control character U+{:04X}.",
+                    "Name contains control character U+{:04X}",
                     bad as u32
                 ));
             }
-            return Some(format!("Name contains invalid character '{bad}'."));
+            return Some(format!("Name contains invalid character '{bad}'"));
         }
     }
 
@@ -444,7 +444,7 @@ pub(crate) fn name_problem(
     let same_as_current = current.is_some_and(|cur| paths_same(&target, cur));
     if !same_as_current && target.exists() {
         return Some(format!(
-            "'{}' already exists.",
+            "'{}' already exists",
             parts.last().copied().unwrap_or(trimmed)
         ));
     }

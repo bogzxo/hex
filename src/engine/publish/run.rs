@@ -742,7 +742,7 @@ mod tests {
         one.stop();
         one.fill(&mut form);
         assert_eq!(form.said().len(), 2, "it says once that it stops");
-        send.send(Event::Done(Err("Cancelled".to_owned()))).expect("it listens");
+        send.send(Event::Done(Err("Canceled".to_owned()))).expect("it listens");
         assert!(one.poll());
         one.fill(&mut form);
         assert_eq!((form.run(), one.hint().as_str()), (&PublishRun::Ready, "Canceled, nothing published"));
@@ -753,9 +753,9 @@ mod tests {
         assert!(matches!(form.run(), PublishRun::Done { title, buttons, .. } if title == "Published (90 MB, 18.0 s)" && buttons.len() == 1));
         one.set_place("content");
         assert_eq!(one.hint(), "Last run: 18.0 s");
-        one.end(Err("The disk is full".to_owned()));
+        one.end(Err("Disk full".to_owned()));
         one.fill(&mut form);
-        assert!(matches!(form.run(), PublishRun::Failed { says, .. } if says == "The disk is full"));
+        assert!(matches!(form.run(), PublishRun::Failed { says, .. } if says == "Disk full"));
     }
 
     /// The same window makes a program that isn't a game, with what matters there and nothing of players and scenes.

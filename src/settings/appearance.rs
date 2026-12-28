@@ -479,21 +479,21 @@ pub fn os_overrides(settings: &HexSettings, os: OsAccessibility) -> Vec<OsOverri
     if os.reduce_motion && settings.motion == "system" {
         notices.push(OsOverride {
             kind: OverrideKind::ReduceMotion,
-            message: "The system asks for less motion, so nothing slides or fades now. On brings it back."
+            message: "Animations are off because the system requests reduced motion. Choose On to override."
                 .to_owned(),
         });
     }
     if os.reduce_transparency && settings.material != "solid" {
         notices.push(OsOverride {
             kind: OverrideKind::ReduceTransparency,
-            message: "The system asks for less transparency, so the ground is solid now whatever is chosen here."
+            message: "The window background is solid because transparency is turned off in the system settings."
                 .to_owned(),
         });
     }
     if os.increase_contrast {
         notices.push(OsOverride {
             kind: OverrideKind::IncreaseContrast,
-            message: "The system asks for more contrast, so lines and texts are stronger in every theme."
+            message: "Lines and text are stronger because the system requests increased contrast."
                 .to_owned(),
         });
     }
@@ -565,24 +565,24 @@ mod tests {
         );
         settings.material = "glass".to_owned();
         assert_eq!(
-            save_preset(&mut settings, "Mine", "match"),
-            Ok("Mine".to_owned())
+            save_preset(&mut settings, "Current", "match"),
+            Ok("Current".to_owned())
         );
         settings.material = "solid".to_owned();
         assert_eq!(
             save_preset(&mut settings, "mine", "match"),
-            Ok("Mine".to_owned())
+            Ok("Current".to_owned())
         );
         assert_eq!(settings.presets.len(), 1);
         let all = all_presets(&settings, false);
-        let mine = all.iter().find(|p| p.name == "Mine").expect("mine");
+        let mine = all.iter().find(|p| p.name == "Current").expect("mine");
         assert!(!mine.built_in);
         assert_eq!(
             mine.values.get("material"),
             Some(&Value::String("solid".to_owned()))
         );
         assert!(delete_preset(&mut settings, "MINE"));
-        assert!(!delete_preset(&mut settings, "Mine"));
+        assert!(!delete_preset(&mut settings, "Current"));
         assert!(settings.preset.is_empty());
     }
 

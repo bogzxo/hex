@@ -88,7 +88,6 @@ impl SettingsPanel {
         }
         self.look_at_presets();
         let count = Profile::count(changes.settings.len(), changes.keys.len());
-        let have = if changes.settings.len() + changes.keys.len() == 1 { "comes" } else { "come" };
-        self.events.push(SettingsPanelEvent::CanTakeBack { message: format!("{count} {have} from {from} now") });
+        self.events.push(SettingsPanelEvent::CanTakeBack { message: format!("{count} imported from {from}") });
     }
 }

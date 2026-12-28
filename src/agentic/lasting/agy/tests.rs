@@ -102,7 +102,7 @@ fn a_no_ends_its_work_and_the_chat_says_so_in_plain_words() {
     agy.answer(1, &Reply::No, &mut Out::default());
     assert_eq!(events(&mut agy, &update(&failed)), []);
     let end = events(&mut agy, &over(3));
-    assert!(matches!(&end[..], [DriverEvent::Notice(says), DriverEvent::Finished { code: Some(0) }] if says.contains("when you say no")), "{end:?}");
+    assert!(matches!(&end[..], [DriverEvent::Notice(says), DriverEvent::Finished { code: Some(0) }] if says.contains("when a request is denied")), "{end:?}");
     // One that fails by itself is told, and so is nothing at the end of the next work.
     let mut out = Out::default();
     agy.say(ask("again", PermissionMode::Auto), &mut out);

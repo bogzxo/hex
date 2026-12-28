@@ -53,7 +53,7 @@ fn select() -> Vec<Row> {
         run("Word", "edit.select_word").named("Select Word"),
         run("More", "edit.grow_selection").named("Expand Selection"),
         run("Less", "edit.shrink_selection").named("Shrink Selection"),
-        run("To the Bracket", "edit.select_to_bracket").named("Select to Bracket"),
+        run("To Bracket", "edit.select_to_bracket").named("Select to Bracket"),
     ]
 }
 

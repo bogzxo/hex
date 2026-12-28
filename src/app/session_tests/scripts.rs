@@ -61,7 +61,7 @@ fn a_running_game_hears_of_scripts_that_go_and_that_get_another_name() {
             fs::remove_file(at(new)).expect("it is there");
             wait(&mut window, "the reason", |app| !app.engine_state.refused.is_empty());
             let before = steps(app(&mut window));
-            wait(&mut window, "the old scripts", |app| steps(app) > before + 2);
+            wait(&mut window, "Running old scripts", |app| steps(app) > before + 2);
             fs::write(at(new), WORD).expect("a script");
             wait(&mut window, "it again", |app| app.engine_state.refused.is_empty());
             goes_on(&mut window, "with all of them");

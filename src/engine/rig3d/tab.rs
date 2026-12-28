@@ -61,7 +61,7 @@ pub(in super::super) struct RigTab {
 
 impl RigTab {
     pub fn new(library: Rc<Library3D>, path: &Path) -> Result<Self, String> {
-        let inside = path.strip_prefix(&library.root).map_err(|_| "the model is outside of the project")?;
+        let inside = path.strip_prefix(&library.root).map_err(|_| "the model is outside the project")?;
         let model = inside.to_string_lossy().replace('\\', "/");
         let asset = AssetPath::new(&model);
         let mut world = World::new();

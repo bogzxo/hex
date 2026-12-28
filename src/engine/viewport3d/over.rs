@@ -12,7 +12,7 @@ use super::super::plates::{self, Item, Works, tool_item};
 use super::super::{DETAIL_HINT, Popup, heading};
 use super::*;
 
-const LIGHTS: [(Light, &str); 3] = [(Light::Scene, "The Scene's Own"), (Light::Day, "Day"), (Light::Evening, "Evening")];
+const LIGHTS: [(Light, &str); 3] = [(Light::Scene, "Scene Lighting"), (Light::Day, "Day"), (Light::Evening, "Evening")];
 const QUALITIES: [(Quality3D, &str); 4] = [
     (Quality3D::Performance, "Performance"),
     (Quality3D::Balanced, "Balanced"),
@@ -71,7 +71,7 @@ fn numbers(view: &Viewport3D) -> Plate {
     }
     let mut lines = stats.left_out.as_ref().map_or(vec![], culling_lines);
     if !lines.is_empty() && !stats.gpu_ms.is_empty() {
-        lines.push(format!("Culling takes {:.2} ms of the GPU", stats.culling_ms()));
+        lines.push(format!("Culling: {:.2} ms GPU", stats.culling_ms()));
     }
     lines.push(format!(
         "{} meshes    {} triangles    {} clusters    {:.1} px error    {} pages{time}",
@@ -90,8 +90,8 @@ fn notice(view: &Viewport3D) -> Option<Notice> {
         return Some(unreadable(&view.path, why, view.scene.is_empty()));
     }
     let [why, others @ ..] = &*view.scene.without else { return None };
-    let more = if others.is_empty() { String::new() } else { format!(" {} more can't be read either.", others.len()) };
-    let title = "A prefab can't be read, so what uses it is missing here.".to_owned();
+    let more = if others.is_empty() { String::new() } else { format!(" {} more can't be read.", others.len()) };
+    let title = "Unreadable prefab. Entities that use it are missing here.".to_owned();
     // Low, so that the rest of the scene can be seen and worked in.
     Some(Notice { title, reason: format!("{why}.{more}"), is_low: true })
 }
@@ -101,13 +101,13 @@ impl EngineWorkspaceView {
     pub(super) fn tools_3d<'a>(&self, view: &Viewport3D, snap: &'a str) -> Vec<Item<'a>> {
         let works = if self.paintable().is_some() { Works::Painted } else { Works::Solid };
         let mut items: Vec<_> = Tool::ALL.into_iter().map(|(tool, ..)| tool_item(tool, self.viewport.tool, works)).collect();
-        let marks = "Put down markers (M). M again chooses the kind";
+        let marks = "Place markers (M). Press M again to select the type.";
         items.push(Item::sign(Icon::MARKER, self.places_marks(), Hit::PlaceMarks, marks));
         items.push(Item::Line);
         let face = Face::text(snap).with_icon(Icon::SNAP);
         items.push(Item::Button { face, is_on: view.grid.is_some(), hit: Hit::View3D(Chip::Grid), hint: STEPS_HINT });
         let axes = if view.own_axes { "Local" } else { "World" };
-        items.push(Item::word(axes, view.own_axes, Hit::View3D(Chip::Axes), "Gizmo orientation, local or world (X)"));
+        items.push(Item::word(axes, view.own_axes, Hit::View3D(Chip::Axes), "Gizmo space: local or world (X)"));
         if self.chosen().len() > 1 {
             let hint = "Align, distribute or group what is selected";
             items.push(Item::menu("Arrange", false, Hit::Arrange(Arrange::Menu), hint));
@@ -127,23 +127,23 @@ impl EngineWorkspaceView {
                 shown,
                 view.shows_another(),
                 button(Chip::Views),
-                "View mode, what the viewport shows in place of the lit scene",
+                "View mode",
             ),
             Item::menu(
                 name_of(view.quality(stage.quality)),
                 is_own,
                 button(Chip::Qualities),
-                "Quality of this viewport. The game keeps that of the scene",
+                "Quality of this viewport. The game uses the quality of the scene",
             ),
             Item::Line,
             Item::sign(
                 Icon::SUN,
                 is_lit,
                 button(Chip::Lights),
-                "Viewport lighting: the scene's own, a day or an evening to work in",
+                "Viewport lighting: scene, day or evening. Doesn't affect the game.",
             ),
             Item::sign(Icon::CHART, view.counts, button(Chip::Counts), "Rendering statistics"),
-            Item::sign(Icon::CAMERA, stage.camera.is_orthographic, button(Chip::Cameras), "Where the viewport looks from"),
+            Item::sign(Icon::CAMERA, stage.camera.is_orthographic, button(Chip::Cameras), "Camera and projection of the viewport"),
         ]
     }
 
@@ -158,7 +158,7 @@ impl EngineWorkspaceView {
     pub(in crate::engine) fn quality_menu(&self) -> Vec<(String, Hit)> {
         let entry = |name: &str, chip| (name.to_owned(), Hit::View3D(chip));
         let own = QUALITIES.map(|(quality, name)| entry(name, Chip::Quality(quality)));
-        let first = [entry("As the Scene Has It", Chip::AsTheScene), heading("Only in This Viewport")];
+        let first = [entry("Use Scene Quality", Chip::AsTheScene), heading("This Viewport Only")];
         first.into_iter().chain(own).chain([entry("Level of Detail...", Chip::Detail)]).collect()
     }
 
@@ -174,7 +174,7 @@ impl EngineWorkspaceView {
             entries.push(("Align View to Selection".to_owned(), Hit::Arrange(Arrange::FromView)));
             entries.push(("Align with View".to_owned(), Hit::Arrange(Arrange::ToView)));
         }
-        entries.push(heading("Look From"));
+        entries.push(heading("View"));
         entries.extend(SIDES.map(|((axis, is_ahead), name, _)| entry(name, Chip::Look(axis, is_ahead))));
         entries.push(heading("Projection"));
         entries.push(entry("Orthographic", Chip::Flat));
@@ -283,7 +283,7 @@ impl EngineWorkspaceView {
         let paints = view.brush.active(rows);
         let mut say = |says: String| over.plates.push(Plate::new(PlateCorner::BottomLeft).line(says));
         if paints.is_none() && !rows.is_empty() && self.hover.is_some_and(|point| sight.area().contains(point)) {
-            say("Choose a biome, and paint the terrain with it.".into());
+            say("Select a biome to paint the terrain".into());
         }
         let (Some(point), Some(paints), Some(index)) = (pointer, paints, self.chosen_to_paint()) else { return };
         let ring = grass3d::ring(theme, sight.ray(point), &view.scene, &view.brush, paints);
@@ -297,12 +297,12 @@ impl EngineWorkspaceView {
             say(match fault() {
                 Some(fault) => format!("{fault}."),
                 None if paints == Paints::Layer(GroundPart3D::Base) && only_base => {
-                    "The base lies everywhere. Add another TerrainLayer3D to paint it on.".into()
+                    "The base layer covers the whole terrain. Add another TerrainLayer3D to paint.".into()
                 }
                 None if ring.is_none() && !paints.is_ground() => {
-                    "Plants grow on what has a collider, and there is nothing like that here.".into()
+                    "Plants require a collider, and there is none here".into()
                 }
-                None => format!("Larger with ] and smaller with [. Ctrl {}.", Brush::undoes(paints)),
+                None => format!("[ and ] change the brush size. Ctrl {}.", Brush::undoes(paints)),
             });
         }
         if let Some((at, ring)) = ring {

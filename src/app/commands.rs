@@ -1050,7 +1050,7 @@ impl CommandRouter {
                 return CommandOutcome::Action(action);
             }
             let text = format!(
-                "{} {} does nothing here",
+                "{} {} isn't available here",
                 format_key_stroke(first),
                 format_key_stroke(stroke)
             );
@@ -1185,10 +1185,10 @@ impl KeyPlace {
             Self::Designer => "in the designer",
             Self::Notebook => "in a notebook",
             Self::Preview => "in a preview",
-            Self::Terminal => "in Terminal",
+            Self::Terminal => "in the terminal",
             Self::Debugging => "while debugging",
-            Self::Hits => "with hits of a search",
-            Self::AiEdit => "in an edit of the AI",
+            Self::Hits => "with search results",
+            Self::AiEdit => "during an AI edit",
             Self::Macro => "with a recorded macro",
         }
     }

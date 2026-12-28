@@ -89,7 +89,7 @@ fn a_question_stays_until_somebody_answers() {
     let project = folder.join("project");
     at(&mut window, START);
     app(&mut window).shell_clear_cards_test();
-    let asked = |window: &mut Window| app(window).shell_cards().iter().filter(|card| card.contains("can run code of")).count();
+    let asked = |window: &mut Window| app(window).shell_cards().iter().filter(|card| card.contains("executes code from")).count();
     let mut now = START;
     for _ in 0..2 {
         app(&mut window).testing_run_command("test.run_all");
@@ -142,7 +142,7 @@ fn a_new_question_is_not_lost_with_the_card_of_the_old_one() {
         at(&mut window, START + frame * 20);
     }
     let cards = app(&mut window).shell_cards();
-    assert_eq!(cards.iter().filter(|card| card.contains("can run code of")).count(), 1, "{cards:?}");
+    assert_eq!(cards.iter().filter(|card| card.contains("executes code from")).count(), 1, "{cards:?}");
     assert!(cards.iter().any(|card| card.contains("elsewhere")), "{cards:?}");
     assert!(app(&mut window).tools_state.after_trust.is_some());
     drop(window);

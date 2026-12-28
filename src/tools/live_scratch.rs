@@ -264,7 +264,7 @@ pub fn evaluate_hidl(source: &str, cancel: &Arc<AtomicBool>) -> Vec<LineResult> 
         printed.borrow_mut().clear();
         // Every call out of the script is refused: a scratchpad reads and changes nothing.
         let ran = runtime.run(statement, |name, _| {
-            Err(format!("'{name}' is not available in a scratchpad"))
+            Err(format!("'{name}' isn't available in a scratchpad"))
         });
         match ran {
             Ok(value) => {
@@ -394,7 +394,7 @@ fn evaluate_python(source: &str, cancel: &Arc<AtomicBool>) -> Vec<LineResult> {
     let Some(mut child) = child else {
         return vec![LineResult {
             line: 0,
-            text: "Python was not found".to_owned(),
+            text: "Python not found".to_owned(),
             error: true,
         }];
     };
@@ -430,7 +430,7 @@ fn evaluate_python(source: &str, cancel: &Arc<AtomicBool>) -> Vec<LineResult> {
     if timed_out && !cancel.load(Ordering::Relaxed) {
         results.push(LineResult {
             line: results.last().map_or(0, |r| r.line + 1),
-            text: "Stopped: it ran too long".to_owned(),
+            text: "Stopped: time limit exceeded".to_owned(),
             error: true,
         });
     }

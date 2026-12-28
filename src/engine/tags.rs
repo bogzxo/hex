@@ -261,7 +261,7 @@ impl EngineWorkspaceView {
             return self.document.as_mut().map_or(Ok(()), edit);
         }
         if self.is_preview() {
-            return Err("Keep Changes or stop the preview first.".into());
+            return Err("Stop the preview or use Keep Changes first".into());
         }
         self.write_files(&changes, true)?;
         self.names.forget();

@@ -26,31 +26,31 @@ impl Nothing {
         let name_of = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         // A scene needs a folder to be in, so without one a whole game is what can be made.
         if root.is_none() {
-            return Self::saying("folder", "No game is open", "Open the folder of a game, or begin a new one.")
-                .with("New Game...", Hit::Toolbar("engine:new_game"), "A project with a first scene that can be played")
-                .with("Open Folder...", Hit::Toolbar("engine:open_folder"), "The folder of a game that is there");
+            return Self::saying("folder", "No Project Open", "Open a project folder or create a new project")
+                .with("New Game...", Hit::Toolbar("engine:new_game"), "Create a project with a playable first scene")
+                .with("Open Folder...", Hit::Toolbar("engine:open_folder"), "Open an existing project folder");
         }
         if let Some(unread) = unread {
-            let title = format!("{} can't be opened", name_of(&unread.path));
+            let title = format!("Can't open {}", name_of(&unread.path));
             return Self::saying("warning", &title, &unread.why).with(
                 "Open as Text",
                 Hit::OpenAsText(unread.path.clone()),
-                "Shows the file as it is, to repair it",
+                "Open the file as text to repair it",
             );
         }
         let nothing = match first {
             Some((at, path)) => {
                 let name = name_of(path);
                 let short = name.strip_suffix(".scene.hor").unwrap_or(&name);
-                Self::saying("package", "No scene is open", &format!("{name} is the one the game starts with."))
-                    .with(&format!("Open {short}"), Hit::Scene(at), "Opens the scene the game starts with")
+                Self::saying("package", "No Scene Open", &format!("The game starts with {name}"))
+                    .with(&format!("Open {short}"), Hit::Scene(at), "Open the start scene of the game")
             }
-            None => Self::saying("package", "No scene is open", "A scene is a place of the game, with all that is in it."),
+            None => Self::saying("package", "No Scene Open", "A scene contains the entities of one level or screen"),
         };
         let new_scene = |solid| Hit::NewFile { prefab: false, solid };
         nothing
-            .with("New 3D Scene", new_scene(true), "Makes a file for a new 3D scene and opens it")
-            .with("New 2D Scene", new_scene(false), "Makes a file for a new 2D scene and opens it")
+            .with("New 3D Scene", new_scene(true), "Create and open a 3D scene file")
+            .with("New 2D Scene", new_scene(false), "Create and open a 2D scene file")
     }
 
     fn saying(icon: &str, title: &str, words: &str) -> Self {

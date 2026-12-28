@@ -37,10 +37,10 @@ pub(super) fn tabs(entity: &Entity, named: impl Fn(GroundPart3D) -> Option<Strin
         let picture = Path::new(picture).file_stem().map(|name| spoken(&name.to_string_lossy()));
         let picture = picture.or_else(|| named(part).filter(|name| !says_nothing(name)).map(|name| spoken(&name)));
         let says = match (&picture, part) {
-            (Some(picture), GroundPart3D::Base) => format!("Paint {picture}, the base"),
-            (Some(picture), _) => format!("Paint {picture}, where the mask is {}", color.to_lowercase()),
-            (None, GroundPart3D::Base) => "Paint the base".into(),
-            (None, _) => format!("Paint the layer where the mask is {}", color.to_lowercase()),
+            (Some(picture), GroundPart3D::Base) => format!("Paint {picture} (base layer)"),
+            (Some(picture), _) => format!("Paint {picture} (mask channel: {})", color.to_lowercase()),
+            (None, GroundPart3D::Base) => "Paint the base layer".into(),
+            (None, _) => format!("Paint the layer of mask channel {}", color.to_lowercase()),
         };
         Some(Tab { paints: Paints::Layer(part), name: picture.unwrap_or_else(|| color.into()), says })
     });
@@ -92,8 +92,8 @@ pub(super) fn begin(
         let file = root.join(&named);
         let there = !named.is_empty() && file.is_file();
         let paint = if there {
-            let bytes = std::fs::read(&file).map_err(|error| format!("{named} can't be read: {error}"))?;
-            GroundPaint::read(&bytes, metres).map_err(|error| format!("{named} can't be painted: {error}"))?
+            let bytes = std::fs::read(&file).map_err(|error| format!("Can't read {named}: {error}"))?;
+            GroundPaint::read(&bytes, metres).map_err(|error| format!("Can't paint {named}: {error}"))?
         } else {
             let pixels = (metres * FINE).round().clamp(Vec2::splat(PIXELS.0), Vec2::splat(PIXELS.1));
             GroundPaint::new(pixels.as_uvec2().to_array(), metres)
@@ -109,7 +109,7 @@ pub(super) fn begin(
     if path != named {
         document.preview_field(index, Some(component), "mask", document::quoted(&path))?;
     }
-    let old = document.masks.get(&path).ok_or("The ground has no mask")?.paint.clone();
+    let old = document.masks.get(&path).ok_or("The terrain has no mask")?.paint.clone();
     Ok(Stroke { path, frame, layer, old, changed: None })
 }
 

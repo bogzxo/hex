@@ -92,7 +92,7 @@ impl Fact {
             part.good_for.clone_from(&need.good_for);
             if need.runs_its_code && !folder.is_trusted {
                 part.state = State::WaitsForTrust;
-                part.good_for.push_str(" That can run code of the folder.");
+                part.good_for.push_str(" This can run code of the folder.");
             } else {
                 part.state = if need.is_optional { State::CouldBeHere } else { State::Missing };
                 let does = Does::Run { command: need.command.clone(), folder: Some(need.folder.clone()) };
@@ -182,14 +182,13 @@ fn of_python(root: &Path, python: Option<&Environment>) -> Vec<Fact> {
     let packages = Packages::of(root, python);
     let mut facts = Vec::new();
     if let Some(environment) = python {
-        let from = environment.version.as_ref().map(|version| format!("made from Python {version}")).unwrap_or_default();
+        let from = environment.version.as_ref().map(|version| format!("Python {version}")).unwrap_or_default();
         facts.push(Fact::new("Environment", inside(root, &environment.folder), from));
     } else if packages.is_some() || root.join("pyproject.toml").is_file() {
         let need = Need {
-            at_work: "Making the environment",
-            button: "Make One",
-            good_for: "In an environment of its own the packages of this project don't get in the way of those of others. Without one they go \
-                       into the Python of this computer."
+            at_work: "Creating the environment",
+            button: "Create Environment",
+            good_for: "A virtual environment keeps the packages of this project separate. Without one, packages are installed into the Python of this machine."
                 .to_owned(),
             command: "python -m venv .venv".to_owned(),
             folder: root.to_path_buf(),
@@ -200,7 +199,7 @@ fn of_python(root: &Path, python: Option<&Environment>) -> Vec<Fact> {
     }
     if let Some(packages) = packages {
         let all = counted(packages.count, "package");
-        let more = if python.is_some() { format!("{all}, all there") } else { all };
+        let more = if python.is_some() { format!("{all} installed") } else { all };
         let mut fact = Fact::new("Packages", "requirements.txt", more);
         if let Some(environment) = python.filter(|_| !packages.missing.is_empty()) {
             const NAMED: usize = 3;
@@ -211,9 +210,9 @@ fn of_python(root: &Path, python: Option<&Environment>) -> Vec<Fact> {
             }
             fact.says = format!("{} of {} missing", missing.len(), packages.count);
             fact.needs = Some(Need {
-                at_work: "Getting the packages",
-                button: "Get Them",
-                good_for: format!("requirements.txt names {names}, and the environment doesn't have {}.", if missing.len() == 1 { "it" } else { "them" }),
+                at_work: "Installing packages",
+                button: "Install Packages",
+                good_for: format!("requirements.txt lists {names}, but the environment doesn't contain {}.", if missing.len() == 1 { "it" } else { "them" }),
                 command: format!("{} -m pip install -r requirements.txt", quoted(&inside(root, &environment.python))),
                 folder: root.to_path_buf(),
                 is_optional: false,
@@ -234,18 +233,18 @@ fn of_dotnet(root: &Path) -> Vec<Fact> {
     let project = ends(&[".csproj", ".fsproj"]);
     let Some(first) = ends(&[".sln", ".slnx"]).or_else(|| project.clone()) else {
         // Its server reads nothing outside of a project.
-        return vec![Fact::new("Project", "none", "csharp-ls checks only files of a project or a solution")];
+        return vec![Fact::new("Project", "none", "csharp-ls only checks files that belong to a project or solution")];
     };
     let mut facts = vec![Fact::new("Project", inside(root, &first), "")];
     if let Some(folder) = project.as_deref().and_then(Path::parent) {
         let is_there = folder.join("obj/project.assets.json").is_file();
         facts.push(if is_there {
-            Fact::new("Packages", "all there", "")
+            Fact::new("Packages", "installed", "")
         } else {
             let need = Need {
-                at_work: "Getting the packages",
-                button: "Get Them",
-                good_for: "The project names packages that aren't on this computer yet, so what comes from them is unknown.".to_owned(),
+                at_work: "Installing packages",
+                button: "Install Packages",
+                good_for: "The project references packages that aren't restored on this machine, so their types are unknown.".to_owned(),
                 command: "dotnet restore".to_owned(),
                 folder: folder.to_path_buf(),
                 is_optional: false,
@@ -276,9 +275,9 @@ fn of_node(root: &Path) -> Option<Fact> {
     let managers = [("pnpm-lock.yaml", "pnpm install"), ("yarn.lock", "yarn install"), ("bun.lock", "bun install"), ("bun.lockb", "bun install")];
     let command = managers.iter().find(|(lock, _)| folder.join(lock).is_file()).map_or("npm install", |(_, command)| command);
     let need = Need {
-        at_work: "Getting the packages",
-        button: "Get Them",
-        good_for: format!("{} names {all}, and they aren't in the folder yet.", inside(root, &package)),
+        at_work: "Installing packages",
+        button: "Install Packages",
+        good_for: format!("{} lists {all}, but node_modules is missing.", inside(root, &package)),
         command: command.to_owned(),
         folder: folder.to_path_buf(),
         is_optional: false,
@@ -291,18 +290,18 @@ fn of_cmake(root: &Path) -> Option<Fact> {
     const COMMANDS: &str = "compile_commands.json";
     let found = [root.join(COMMANDS), root.join("build").join(COMMANDS)].into_iter().find(|path| path.is_file());
     if let Some(found) = found {
-        return Some(Fact::new("Compiler flags", inside(root, &found), ""));
+        return Some(Fact::new("Compiler Flags", inside(root, &found), ""));
     }
     root.join("CMakeLists.txt").is_file().then(|| {
         let need = Need {
-            at_work: "Writing the compiler flags",
-            button: "Write Them",
-            good_for: format!("CMake can write {COMMANDS}, and from that clangd knows where the headers of the project are."),
+            at_work: "Generating compiler flags",
+            button: "Generate",
+            good_for: format!("CMake generates {COMMANDS}. clangd reads the include paths of the project from it."),
             command: "cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON".to_owned(),
             folder: root.to_path_buf(),
             is_optional: false,
             runs_its_code: true,
         };
-        Fact { needs: Some(need), ..Fact::new("Compiler flags", "missing", "") }
+        Fact { needs: Some(need), ..Fact::new("Compiler Flags", "missing", "") }
     })
 }

@@ -29,7 +29,7 @@ const LINES: usize = 18;
 const LINE_HEIGHT: f32 = 20.0;
 const PADDING: f32 = 12.0;
 /// How every hint about the keys of a room ends.
-const CLOSES: &str = "Escape closes";
+const CLOSES: &str = "Esc: close";
 /// About how many letters fit a room's row, to size a room for wrapped words.
 const WRAP_GUESS: usize = 90;
 
@@ -310,12 +310,12 @@ impl HexApp {
         let line = line.unwrap_or(caret);
         let reverted = self.vcs.borrow().text_before_change(&path, &text, line);
         let Some((shown, marks)) = reverted.and_then(|old| change_text(&old, &text)) else {
-            self.set_status("There is no change on this line.", false);
+            self.set_status("No change on this line", false);
             return;
         };
         let mut room = self.rooms_text(&shown);
         room.set_line_changes(marks);
-        self.rooms_show(line, &shown, room, "Change not yet staged");
+        self.rooms_show(line, &shown, room, "Unstaged Change");
     }
 
     fn rooms_peek_problem(&mut self) {
@@ -372,9 +372,9 @@ impl HexApp {
         match self.testing_failure_report(&path, &lines, caret) {
             Some((line, text)) => {
                 let room = self.rooms_text(&text);
-                self.rooms_show(line, &text, room, "Failed test");
+                self.rooms_show(line, &text, room, "Failed Test");
             }
-            None => self.set_status("No problem or failed test on this line.", false),
+            None => self.set_status("No problem or failed test on this line", false),
         }
     }
 
@@ -585,7 +585,7 @@ impl HexApp {
         if self.editor.index_of_path(path).is_none() {
             self.editor.open_background(path);
             if self.editor.index_of_path(path).is_none() {
-                self.set_status(format!("Could not open {}", path.display()), true);
+                self.set_status(format!("Can't open {}", path.display()), true);
                 return;
             }
         }

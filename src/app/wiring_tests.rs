@@ -314,7 +314,7 @@ fn a_binary_file_on_the_command_line_is_asked_about() {
         app.dispatch(action);
     }
     let asked = app.asked().expect("a question");
-    assert!(asked.starts_with("blob.dat isn't a text file"), "{asked}");
+    assert!(asked.starts_with("blob.dat is a binary file"), "{asked}");
     app.answer("Open as Text");
     assert_eq!(app.editor.active_path(), Some(blob.as_path()));
 

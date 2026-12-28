@@ -200,7 +200,7 @@ impl Workspace {
         if !full.exists() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("workspace path does not exist: {}", full.display()),
+                format!("workspace not found: {}", full.display()),
             ));
         }
 
@@ -267,7 +267,7 @@ impl Workspace {
         Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!(
-                "unsupported workspace path '{}' (expected folder, .hex-workspace, .sln, .slnx, or .*proj)",
+                "unsupported workspace '{}'. Expected a folder, .hex-workspace, .sln, .slnx or .*proj",
                 full.display()
             ),
         ))
@@ -1255,7 +1255,7 @@ impl Workspace {
         if full.exists() {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                format!("'{}' already exists.", file_name_str(&full)),
+                format!("'{}' already exists", file_name_str(&full)),
             ));
         }
         if let Some(parent) = full.parent() {
@@ -1314,7 +1314,7 @@ impl Workspace {
         if full.exists() {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                format!("'{}' already exists.", file_name_str(&full)),
+                format!("'{}' already exists", file_name_str(&full)),
             ));
         }
         fs::create_dir_all(&full)?;
@@ -1355,7 +1355,7 @@ impl Workspace {
             return Ok(from);
         }
         let parent = from.parent().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "cannot rename filesystem root")
+            io::Error::new(io::ErrorKind::InvalidInput, "a root folder can't be renamed")
         })?;
         let mut to = parent.to_path_buf();
         for part in &parts {
@@ -1365,7 +1365,7 @@ impl Workspace {
         if parts.len() > 1 && !self.folders.iter().any(|root| is_under(&to, root)) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!("'{joined}' lands outside every workspace folder"),
+                format!("'{joined}' is outside the workspace folders"),
             ));
         }
         self.relocate_internal(&from, &to, true)
@@ -1385,7 +1385,7 @@ impl Workspace {
         if self.folders.iter().any(|root| paths_same(root, from)) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "cannot move or rename a workspace root folder",
+                "a workspace folder can't be moved or renamed",
             ));
         }
         move_on_disk(from, to)?;
@@ -1436,7 +1436,7 @@ impl Workspace {
     pub fn duplicate(&mut self, path: &Path) -> io::Result<PathBuf> {
         let full = full_path(path);
         let parent = full.parent().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "cannot duplicate root folder")
+            io::Error::new(io::ErrorKind::InvalidInput, "a workspace folder can't be duplicated")
         })?;
         let dest = free_name(parent, &file_name_str(&full));
         let made = self.copy_to(&full, &dest)?;
@@ -1589,19 +1589,19 @@ impl Workspace {
         if self.folders.iter().any(|root| paths_same(root, &full)) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "cannot delete a workspace root folder; remove it from the workspace instead",
+                "a workspace folder can't be deleted. Remove it from the workspace instead",
             ));
         }
         if is_fs_root(&full) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "cannot move a filesystem root to trash",
+                "a root folder can't be moved to the trash",
             ));
         }
         if fs::symlink_metadata(&full).is_err() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("there is no {}", full.display()),
+                format!("{} doesn't exist", full.display()),
             ));
         }
 

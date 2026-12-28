@@ -195,7 +195,7 @@ pub fn clone_sample(
     let sample = find_sample(slug).ok_or_else(|| format!("Unknown sample game '{slug}'."))?;
     let clean_name = name.trim();
     if clean_name.is_empty() {
-        return Err("Project name cannot be empty.".to_owned());
+        return Err("The project name can't be empty.".to_owned());
     }
     let files = files_of(slug).map_err(|e| e.to_string())?;
     write_files(&files, dest).map_err(|e| format!("Failed to write {}: {e}", dest.display()))?;

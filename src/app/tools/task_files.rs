@@ -107,10 +107,7 @@ impl TasksOf {
     /// The text of its `tasks.hor`.
     fn tasks_hor(self) -> String {
         let mut out = String::from(
-            "// The tasks of this folder, each a command line that runs in a terminal tab. Run Task in the Run menu picks one.\n\
-             // Ctrl+Shift+B runs the one of the group build, and Run Without Debugging the one of the group run.\n\
-             // A task waits for the one that depends_on names, and doesn't run if that one fails.\n\n\
-             let tasks = {\n",
+            "// Tasks of this folder. Each task runs a command in a terminal tab. Start one with Run > Run Task.\n// Ctrl+Shift+B runs the default task of the group build, Run Without Debugging the default task of the group run.\n// A task runs after the task in depends_on and is skipped if that fails.\n\nlet tasks = {\n",
         );
         for (name, command, before) in self.tasks() {
             out.push_str(&format!("    {name}: {{\n        command: \"{command}\",\n"));
@@ -131,7 +128,7 @@ impl super::super::HexApp {
     /// "Configure Tasks": the file with the tasks, which is written first if there is none.
     pub(in crate::app) fn tools_configure_tasks(&mut self) {
         let Some(root) = self.primary_root() else {
-            self.set_status("Open a folder first, its tasks are saved in it.", true);
+            self.set_status("Open a folder first. Tasks are stored in the folder.", true);
             return;
         };
         if let Some(file) = TaskManager::tasks_file_in(&root) {
@@ -148,7 +145,7 @@ impl super::super::HexApp {
         }
         let others: Vec<_> = TasksOf::ALL.into_iter().filter(|one| !fitting.contains(one)).collect();
         let mut rows = Vec::with_capacity(TasksOf::ALL.len() + 2);
-        for (head, ones) in [("In This Folder", &fitting), (if fitting.is_empty() { "" } else { "Others" }, &others)] {
+        for (head, ones) in [("Detected in This Folder", &fitting), (if fitting.is_empty() { "" } else { "Other" }, &others)] {
             if !head.is_empty() && !ones.is_empty() {
                 let mut heading = Choice::new("", head);
                 heading.header = true;
@@ -160,7 +157,7 @@ impl super::super::HexApp {
                 rows.push((row, DawnPick::Run(format!("{WRITE}{}", one.id()))));
             }
         }
-        self.dawn_pick("Which tasks shall the file begin with?", rows);
+        self.dawn_pick("Select a template for the tasks", rows);
     }
 
     /// Writes the file for what a row of the list was chosen for.
@@ -172,7 +169,7 @@ impl super::super::HexApp {
 
     fn tools_write_tasks(&mut self, of: TasksOf) {
         let Some(root) = self.primary_root() else {
-            self.set_status("Open a folder first, its tasks are saved in it.", true);
+            self.set_status("Open a folder first. Tasks are stored in the folder.", true);
             return;
         };
         // It may have come while the list was open.
@@ -186,10 +183,10 @@ impl super::super::HexApp {
             Ok(()) => {
                 let active = self.editor.active_path().map(Path::to_path_buf);
                 let _ = self.tools.refresh_tasks(active.as_deref(), None);
-                self.set_status(format!("Made .hex/tasks.hor with the usual tasks for {}", of.label()), false);
+                self.set_status(format!("Created .hex/tasks.hor with default tasks for {}", of.label()), false);
                 self.queue.push(crate::bridge::AppAction::OpenFileAt { path, line: 0, column: 0 });
             }
-            Err(why) => self.set_status(format!(".hex/tasks.hor can't be written. {why}"), true),
+            Err(why) => self.set_status(format!("Can't write .hex/tasks.hor. {why}"), true),
         }
     }
 }

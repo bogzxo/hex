@@ -120,13 +120,13 @@ fn read(kind: Kind, file: &Path) -> Result<BTreeMap<String, String>, String> {
     };
     let data = data::read(&text).map_err(|wrong| wrong.first().map_or_else(String::new, |one| one.message.clone()))?;
     if data.kind != kind.word {
-        return Err(format!("it begins with '{}' and not with '{}'", data.kind, kind.word));
+        return Err(format!("starts with '{}', expected '{}'", data.kind, kind.word));
     }
     let mut sums = BTreeMap::new();
     for entry in &data.entries {
         let sum = match &entry.item.value {
             data::Value::Text(sum) if sum.len() == 64 && sum.bytes().all(|byte| byte.is_ascii_hexdigit()) => sum,
-            _ => return Err(format!("what stands behind {} is no checksum", entry.key)),
+            _ => return Err(format!("the value of {} isn't a checksum", entry.key)),
         };
         sums.insert(entry.key.to_string(), sum.clone());
     }

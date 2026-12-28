@@ -51,7 +51,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     ("notebook.run_all", "Notebook: Run All Cells"),
     ("notebook.run_above", "Notebook: Run All Above"),
-    ("notebook.run_below", "Notebook: Run This and All Below"),
+    ("notebook.run_below", "Notebook: Run Cell and All Below"),
     ("notebook.add_code", "Notebook: Add Code Cell Below"),
     ("notebook.add_code_above", "Notebook: Add Code Cell Above"),
     ("notebook.add_markdown", "Notebook: Add Markdown Cell Below"),
@@ -159,7 +159,7 @@ impl HexApp {
             _ => {}
         }
         if self.notebooks_state.open.is_none() {
-            self.set_status("No notebook is open.", true);
+            self.set_status("No notebook open", true);
             return true;
         }
         self.notebooks_sync();
@@ -200,7 +200,7 @@ impl HexApp {
         let (notebook, bytes) = match read {
             Ok(read) => read,
             Err(error) => {
-                self.set_status(format!("Could not open {}: {error}", path.display()), true);
+                self.set_status(format!("Can't open {}: {error}", path.display()), true);
                 return;
             }
         };
@@ -431,10 +431,10 @@ impl HexApp {
             .map(|cell| cell.output_text())
             .unwrap_or_default();
         if text.trim().is_empty() {
-            self.set_status("This cell has no output to copy.", false);
+            self.set_status("No output in this cell", false);
         } else {
             self.tools_state.pending_clipboard = Some(text);
-            self.set_status("Copied the cell's output.", false);
+            self.set_status("Output copied", false);
         }
     }
 
@@ -453,7 +453,7 @@ impl HexApp {
         }
         let name = self.notebooks_state.open.as_ref().and_then(|open| self.editor.tab_by_id(open.tab));
         let name = name.map_or("the notebook", |(_, tab)| tab.name());
-        let question = Question::save("notebook", format!("Save {name} before it closes?"), "Hex has one notebook open at a time.", "Save");
+        let question = Question::save("notebook", format!("Save {name} before closing?"), "Only one notebook can be open at a time", "Save");
         match self.answer_to(question) {
             Some(ask::SAVE) => self.notebooks_save(),
             answer => answer == Some(ask::DONT_SAVE),
@@ -495,10 +495,10 @@ impl HexApp {
         if changed {
             let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
             let question = Question::careful(
-                "a notebook that changed",
-                format!("{name} changed outside of Hex"),
-                "Saving it writes over what the other program wrote. Save As keeps both.",
-                ["Write Over It", "Cancel"],
+                "a changed notebook",
+                format!("{name} has changed on disk"),
+                "Saving overwrites the changes on disk. Save As keeps both versions.",
+                ["Overwrite", "Cancel"],
             )
             .with_code(path.display().to_string());
             let again = |app: &mut Self| {
@@ -529,7 +529,7 @@ impl HexApp {
             path.as_mut_os_string().push(".ipynb");
             // The dialog has only asked about the name without the ending.
             if path.exists() {
-                self.set_status(format!("{} is there already. Choose it by its whole name to overwrite it.", path.display()), true);
+                self.set_status(format!("{} already exists. To overwrite it, enter the name with its extension.", path.display()), true);
                 return false;
             }
         }
@@ -545,11 +545,11 @@ impl HexApp {
             text = text.replace('\n', "\r\n");
         }
         if let Err(error) = write_atomic(&path, text.as_bytes()) {
-            self.set_status(format!("Could not save {}: {error}", path.display()), true);
+            self.set_status(format!("Can't save {}: {error}", path.display()), true);
             return false;
         }
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned());
-        self.set_status(format!("Saved {}.", path.display()), false);
+        self.set_status(format!("Saved {}", path.display()), false);
         let Some(open) = self.notebooks_state.open.as_mut() else {
             return false;
         };
@@ -630,7 +630,7 @@ impl HexApp {
             }
         }
         if ids.is_empty() {
-            self.set_status("No code cell to run.", false);
+            self.set_status("No code cells to run", false);
             return;
         }
         if !self.notebooks_ensure_kernel() {
@@ -665,7 +665,7 @@ impl HexApp {
         }
         let Some(python) = self.notebooks_state.python.clone() else {
             self.set_status(
-                "No Python found. Install Python 3 and put it on the PATH to run notebook cells.",
+                "Python not found. Install Python 3 and add it to PATH to run notebook cells.",
                 true,
             );
             return false;
@@ -684,7 +684,7 @@ impl HexApp {
                 true
             }
             Err(error) => {
-                self.set_status(format!("Could not start Python: {error}"), true);
+                self.set_status(format!("Can't start Python: {error}"), true);
                 false
             }
         }
@@ -703,11 +703,11 @@ impl HexApp {
             .map(|cell| cell.source.clone());
         let sent = match (code, self.notebooks_state.kernel.as_mut()) {
             (Some(code), Some(kernel)) => kernel.execute(&id, &code).map_err(|e| e.to_string()),
-            _ => Err("the kernel is not running".to_owned()),
+            _ => Err("the kernel isn't running".to_owned()),
         };
         if let Err(error) = sent {
             self.notebooks_state.queue.clear();
-            self.set_status(format!("Could not run the cell: {error}"), true);
+            self.set_status(format!("Can't run the cell: {error}"), true);
         }
     }
 
@@ -727,7 +727,7 @@ impl HexApp {
                 KernelEvent::Log(line) => logs.push(format!("[python] {line}")),
                 KernelEvent::Exited => {
                     self.notebooks_state.queue.clear();
-                    logs.push("[python] the kernel stopped.".to_owned());
+                    logs.push("[python] kernel stopped".to_owned());
                 }
                 _ => {}
             }
@@ -764,12 +764,12 @@ impl HexApp {
         self.notebooks_state.queue.clear();
         if interrupt {
             self.set_status(
-                "Interrupted: the kernel was stopped, so its variables are gone. The next run starts it again.",
+                "Kernel interrupted, its variables are lost. The next run restarts it.",
                 false,
             );
         } else {
             self.set_status(
-                "The kernel was stopped. The next run starts it again.",
+                "Kernel stopped. The next run restarts it.",
                 false,
             );
         }

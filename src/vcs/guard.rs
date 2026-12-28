@@ -124,17 +124,16 @@ pub(super) fn give(git: &mut Command, folder: &Path, arguments: &[&str]) -> Resu
 
 /// An error if a rebase that waits has commands among its steps. They lie in the git folder and aren't in any list.
 fn goes_on_without_commands(folder: &Path) -> Result<(), String> {
-    let (own, _) = git_folders(folder).ok_or("The rebase can't be found.")?;
+    let (own, _) = git_folders(folder).ok_or("Can't find the rebase in progress.")?;
     let steps = match fs::read(own.join("rebase-merge/git-rebase-todo")) {
         Ok(steps) => steps,
         Err(error) if super::layout::is_missing(&error) => return Ok(()),
-        Err(error) => return Err(format!("Hex can't read the steps of the rebase. {error}")),
+        Err(error) => return Err(format!("Can't read the steps of the rebase: {error}")),
     };
     let steps = String::from_utf8_lossy(&steps);
     let mut words = steps.lines().filter_map(|step| step.split_whitespace().next());
     if words.any(|word| ["exec", "x"].iter().any(|command| word.eq_ignore_ascii_case(command))) {
-        return Err("This rebase has commands among its steps, which Hex doesn't run. \
-                    Go on with `git rebase --continue` in the terminal."
+        return Err("Steps of this rebase run commands, which Hex doesn't support. Continue with `git rebase --continue` in the terminal."
             .to_owned());
     }
     Ok(())
@@ -148,7 +147,7 @@ fn hooks(git: &mut Command, folder: &Path, pushes: bool) -> Result<(), String> {
         return Err(asked.told());
     }
     if without && pushes && trust::may_push_to_itself(folder) {
-        return Err("This push can end in the project itself, where its hooks can't be left out.".to_owned());
+        return Err("Can't push without hooks. The remote may be this repository, where Hex can't disable them.".to_owned());
     }
     if without {
         git.args(NO_HOOKS);
@@ -163,7 +162,7 @@ pub(super) fn fetch_unasked(folder: &Path) -> Result<Vec<&'static str>, String> 
     let is_trusted = trust::look(folder) == Verdict::Trusted;
     let programs = if is_trusted { Vec::new() } else { network_programs(&OwnConfig::of(folder))? };
     if !programs.is_empty() {
-        return Err(format!("{} of this repository names a program for the network", listed(&programs)));
+        return Err(format!("{} of this repository starts a program for network access", listed(&programs)));
     }
     let mut arguments = NO_HOOKS.to_vec();
     arguments.extend(["-c", "gc.auto=0", "-c", "maintenance.auto=false"]);
@@ -206,8 +205,7 @@ fn without_programs(git: &mut Command, own: &OwnConfig) -> Result<(), String> {
         }
         if off.len() > before && !is_text {
             return Err(format!(
-                "The config of this repository names a program in a way that Hex can't switch off ({}), so Hex doesn't ask \
-                 git about it",
+                "Git is blocked for this repository. Its config starts a program that Hex can't disable ({})",
                 listed(&off[before..])
             ));
         }
@@ -279,12 +277,12 @@ impl LeftOut {
     /// What to know before a push, with the command that does what Hex leaves out.
     pub fn told_of_push(&self) -> Option<String> {
         let mode = self.push_mode?;
-        Some(format!("Push in Hex doesn't check or push the submodules. This does: git push --recurse-submodules={mode}"))
+        Some(format!("Hex doesn't check or push submodules. To do both, run: git push --recurse-submodules={mode}"))
     }
 
     /// The same for a switch or a pull. A commit of everything would otherwise take the submodules back unnoticed.
     pub fn told_of_switch(&self) -> Option<String> {
-        let told = "After a switch or a pull in Hex the submodules stay as they were. This brings them along: git submodule update --recursive";
+        let told = "Hex doesn't update submodules after a switch or pull. Run: git submodule update --recursive";
         self.follows.then(|| told.to_owned())
     }
 
@@ -292,14 +290,14 @@ impl LeftOut {
     pub fn told(&self, name: &str, fetches: bool) -> Option<String> {
         let mut parts = Vec::new();
         if !self.look.is_empty() {
-            parts.push(format!("Hex shows it without what its own config would start for that ({})", listed(&self.look)));
+            parts.push(format!("programs set in its config are disabled for the display ({})", listed(&self.look)));
         }
         if fetches && !self.fetch.is_empty() {
             let why = listed(&self.fetch);
-            parts.push(format!("the background fetch is off, since its own config names a program for it ({why})"));
+            parts.push(format!("Auto Fetch is off, because its config starts a program for it ({why})"));
         }
         if self.has_submodules {
-            parts.push("changes that aren't committed in a submodule are only shown in the submodule".to_owned());
+            parts.push("uncommitted changes in submodules only appear in the submodule itself".to_owned());
         }
         (!parts.is_empty()).then(|| format!("{name}: {}.", parts.join("; ")))
     }
@@ -743,7 +741,7 @@ mod tests {
         scratch.look(&scratch.root);
         assert!(!scratch.ran());
         let why = GitRepository::new(&scratch.root).status().unwrap_err();
-        assert!(why.contains("can't switch off") && why.contains("filter."), "{why}");
+        assert!(why.contains("starts a program that Hex can't disable") && why.contains("filter."), "{why}");
 
         // Bytes that name no program stop nothing.
         let scratch = Scratch::new("bytes-elsewhere");
@@ -834,7 +832,7 @@ mod tests {
         scratch.look(&sub);
         assert!(!scratch.ran(), "opened itself");
         let told = LeftOut::of(&scratch.root).told("outer", true).unwrap();
-        assert!(told.contains("only shown in the submodule"), "{told}");
+        assert!(told.contains("only appear in the submodule itself"), "{told}");
     }
 
     in_parts!(a_file_that_the_config_takes_in_counts_as_the_repositorys_own, files_taken_in, one two);
@@ -913,7 +911,7 @@ mod tests {
             scratch.look(&scratch.root);
             assert!(!scratch.ran(), "{key}");
             let told = LeftOut::of(&scratch.root);
-            assert!(told.told("repo", true).unwrap().contains("the background fetch is off"), "{key}");
+            assert!(told.told("repo", true).unwrap().contains("Auto Fetch is off"), "{key}");
             assert_eq!(told.told("repo", false), None, "{key}");
         }
     }
@@ -1099,8 +1097,7 @@ mod tests {
             scratch.config(&format!("filter.x{at}\u{202e}.clean"), "cat");
         }
         let told = LeftOut::of(&scratch.root).told("repo", true).unwrap();
-        assert_eq!(told, "repo: Hex shows it without what its own config would start for that \
-                          (filter.x0?.clean, filter.x1?.clean, filter.x2?.clean and 2 more).");
+        assert_eq!(told, "repo: programs set in its config are disabled for the display (filter.x0?.clean, filter.x1?.clean, filter.x2?.clean and 2 more).");
     }
 
     #[test]

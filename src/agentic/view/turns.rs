@@ -153,8 +153,8 @@ impl TurnsRibbon {
             let files = crate::words::counted(turn.files.len() + turn.of_agents, "file");
             let by_agents = match (turn.files.len(), turn.of_agents) {
                 (_, 0) => String::new(),
-                (0, _) => " of its agents".to_owned(),
-                (_, some) => format!(", {some} of its agents"),
+                (0, _) => " by its agents".to_owned(),
+                (_, some) => format!(", {some} by its agents"),
             };
             let open = self.expanded == Some(turn.number);
             self.rows.push(Row {

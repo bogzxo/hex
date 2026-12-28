@@ -88,15 +88,15 @@ fn menu(is_sorted: bool) -> Vec<ContextMenuEntry> {
         ContextMenuEntry::new(DELETE_COLUMN, "Delete Column"),
     ];
     if is_sorted {
-        all.push(ContextMenuEntry::new(WRITE_ORDER, "Write This Order to the File").with_separator_before(true));
+        all.push(ContextMenuEntry::new(WRITE_ORDER, "Save Sort Order to File").with_separator_before(true));
     }
     all
 }
 
 fn tools() -> Vec<Tool> {
     vec![
-        Tool::new(ROW_BELOW, "Row").with_icon(Some(Icon::ADD)).with_tip("Insert a row below the chosen cell"),
-        Tool::new(COLUMN_AFTER, "Column").with_icon(Some(Icon::ADD)).with_tip("Insert a column after the chosen cell"),
+        Tool::new(ROW_BELOW, "Row").with_icon(Some(Icon::ADD)).with_tip("Insert a row below the selected cell"),
+        Tool::new(COLUMN_AFTER, "Column").with_icon(Some(Icon::ADD)).with_tip("Insert a column after the selected cell"),
     ]
 }
 
@@ -105,7 +105,7 @@ impl HexApp {
     pub(super) fn table_commands() -> Vec<CommandDescriptor> {
         vec![CommandDescriptor {
             id: TOGGLE,
-            label: "Table: Show as Table or as Text (CSV, TSV)",
+            label: "Table: Toggle Table or Text View (CSV, TSV)",
             category: "Table",
             shortcut: "",
             action: AppAction::RunCommand(TOGGLE.to_owned()),
@@ -157,7 +157,7 @@ impl HexApp {
             return;
         }
         let Some((tab, delimiter)) = self.editor.active_tab().map(|tab| tab.id()).zip(self.table_delimiter()) else {
-            self.set_status("Only a .csv or .tsv file can be shown as a table.", false);
+            self.set_status("Only .csv and .tsv files can be shown as a table", false);
             return;
         };
         self.table_close();

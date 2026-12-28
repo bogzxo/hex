@@ -34,11 +34,11 @@ pub(super) struct WholeFile {
 }
 
 const FIX_ALL: WholeFile =
-    WholeFile { name: "Fix All", kind: "source.fixAll", nothing: "No issues in this file can be fixed automatically" };
+    WholeFile { name: "Fix All", kind: "source.fixAll", nothing: "No automatic fixes for this file" };
 const FIX_PERFORMANCE: WholeFile =
     WholeFile { name: "Fix All Performance Issues", kind: "source.fixAll.hidl", nothing: FIX_ALL.nothing };
 const ORGANIZE: WholeFile =
-    WholeFile { name: "Organize Imports", kind: "source.organizeImports", nothing: "The imports are in order" };
+    WholeFile { name: "Organize Imports", kind: "source.organizeImports", nothing: "Imports are already organized" };
 
 /// What happens to a file before it is saved, in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,7 +112,7 @@ impl HexApp {
         };
         self.mount_active_editor();
         if what == FIX_PERFORMANCE && mark.path.extension().is_none_or(|end| end != "hor") {
-            self.set_status(format!("{} works on HIDL (.hor) files", what.name), true);
+            self.set_status(format!("{} supports only HIDL files (.hor)", what.name), true);
             return true;
         }
         match self.whole_file_ask(&mark.path, what.kind) {
@@ -121,7 +121,7 @@ impl HexApp {
                 self.whole_file.asked = Some((request, what));
             }
             None if self.tools.lsp.server_key_of_document(&mark.path).is_some() => {
-                self.set_status(format!("The language server of this file has no {}", what.name), true);
+                self.set_status(format!("The language server of this file doesn't support {}", what.name), true);
             }
             None => self.tools_notify_no_server(&mark.path, what.name),
         }
@@ -146,7 +146,7 @@ impl HexApp {
         let action = match &done.answer {
             Answer::Actions(actions) => actions.first().cloned(),
             Answer::Failed(error) => {
-                self.set_status(format!("LSP error: {error}"), true);
+                self.set_status(format!("Language server error: {error}"), true);
                 return;
             }
             _ => return,
@@ -156,7 +156,7 @@ impl HexApp {
             return;
         };
         if !self.tools_mark_is_current(&mark) {
-            self.set_status(format!("The file changed, run {} again", what.name), true);
+            self.set_status(format!("The file has changed. Run {} again.", what.name), true);
             return;
         }
         self.tools_state.intelligence.code_actions = Some(CodeActionsSession { mark, actions: vec![action] });
@@ -185,7 +185,7 @@ impl HexApp {
 
     fn whole_file_prepared(&mut self, done: &LspCompleted, mut session: CodeActionsSession) {
         let Answer::ActionResolved(Some(ready)) = &done.answer else {
-            self.set_status("The language server could not prepare this fix. Request quick fixes again.", true);
+            self.set_status("The language server couldn't prepare this fix. Request quick fixes again.", true);
             return;
         };
         let action = &mut session.actions[0];
@@ -418,7 +418,7 @@ impl HexApp {
         // A save changes the file that is saved and no other.
         let own = |name: &String| paths_same(Path::new(name), path);
         if edit.invalid || !edit.operations.is_empty() || !edit.edits.keys().all(own) {
-            return Err("it would change other files too".to_owned());
+            return Err("it would also change other files".to_owned());
         }
         for edits in edit.edits.values() {
             self.tools_apply_text_edits(path, edits).map_err(|refusal| refusal.to_string())?;

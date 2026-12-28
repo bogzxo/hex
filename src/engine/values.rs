@@ -164,7 +164,7 @@ impl EngineWorkspaceView {
                 let mut came: Vec<_> = places.iter().flat_map(|(_, parts)| parts).map(|(_, kind)| kind.as_str()).collect();
                 came.sort_unstable();
                 came.dedup();
-                let said = format!("{kind} needs {}, so that came along.", came.join(", "));
+                let said = format!("{kind} requires {}, added as well", came.join(", "));
                 let result = document.add_script(kind, &places);
                 if result.is_ok() {
                     self.push_console(said, false);
@@ -233,7 +233,7 @@ impl EngineWorkspaceView {
         let inside = |path: &PathBuf| Some(path.strip_prefix(self.root.as_ref()?).ok()?.to_string_lossy().replace('\\', "/"));
         let map = self.files().iter().filter(is_map).find_map(inside);
         let Some(map) = map else {
-            self.push_console("This project has no map yet. Add a .tmx or a .tiles.hor file and choose it in the Inspector.".to_owned(), false);
+            self.push_console("No tilemap in this project. Add a .tmx or .tiles.hor file and select it in the Inspector.".to_owned(), false);
             return vec![];
         };
         vec![("asset".to_owned(), document::quoted(&map))]
@@ -334,7 +334,7 @@ impl EngineWorkspaceView {
                 if value.trim_matches('"').is_empty() {
                     return;
                 }
-                let options = vec![("Clear what was painted".to_owned(), quoted(""))];
+                let options = vec![("Clear Painted Data".to_owned(), quoted(""))];
                 self.popup = Some(Popup::Options(property, options));
                 return;
             }
@@ -345,7 +345,7 @@ impl EngineWorkspaceView {
                     match self.document.as_ref().filter(|_| is_entity).map_or(1, same) {
                         0 | 1 => name.clone(),
                         // The game takes the first it finds, which may be another one than is meant.
-                        same => format!("{name} ({same} have this name)"),
+                        same => format!("{name} ({same} with this name)"),
                     }
                 };
                 let names = self.names_for(id, &property);
@@ -353,7 +353,7 @@ impl EngineWorkspaceView {
                 let now = Some(unquote(&value)).filter(|now| !now.is_empty() && !names.contains(now));
                 let place = if is_entity { "in this scene" } else { "in the file" };
                 let missing = now.map(|now| (format!("{now} (not {place})"), quoted(&now)));
-                let none = if self.is_field_of(id, &property, "Animator2D") { "What the sprite shows" } else { "None" };
+                let none = if self.is_field_of(id, &property, "Animator2D") { "Current sprite clip" } else { "None" };
                 let names = names.into_iter().map(|name| (shown(&name), quoted(&name)));
                 std::iter::once((none.to_owned(), quoted(""))).chain(missing).chain(names).collect()
             }
@@ -406,7 +406,7 @@ impl EngineWorkspaceView {
     /// The files a field takes, and what one of them is called. `None` for one that may name any.
     pub(super) fn files_for(&self, id: usize, property: &Property, value: &str) -> Option<(Category, &'static str)> {
         if inspector::is_picture(&property.key, value) {
-            return Some((Category::Sprites, "a picture"));
+            return Some((Category::Sprites, "an image"));
         }
         if self.is_field_of(id, property, "Mesh3D")
             || &*property.key == "asset" && self.is_field_of(id, property, grass3d::KIND)
@@ -414,10 +414,10 @@ impl EngineWorkspaceView {
             return Some((Category::Models, "a model"));
         }
         if &*property.key == "preset" && self.is_field_of(id, property, environment3d::VOLUME) {
-            return Some((Category::Environments, "a preset of the environment"));
+            return Some((Category::Environments, "an environment preset"));
         }
         match property.key.rsplit('.').next()? {
-            "clip" | "audio" => Some((Category::Audio, "a sound")),
+            "clip" | "audio" => Some((Category::Audio, "an audio file")),
             "prefab" => Some((Category::Prefabs, "a prefab")),
             _ => None,
         }

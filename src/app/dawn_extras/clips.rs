@@ -120,7 +120,7 @@ impl HexApp {
     /// `Ctrl+Shift+V`: the history as a list; choosing a row pastes it. `pin` lists it for pinning.
     pub(super) fn dawn_clipboard_history(&mut self, pin: bool) {
         if self.dawn_state.clips.clips.is_empty() {
-            self.set_status("The clipboard history is empty (copy something first)", false);
+            self.set_status("The clipboard history is empty", false);
             return;
         }
         let rows: Vec<(Choice, DawnPick)> = self

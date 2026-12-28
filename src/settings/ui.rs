@@ -11,18 +11,18 @@ use std::{cell::RefCell, rc::Rc};
 
 // ---- Parts and sections -------------------------------------------------------------------------
 
-pub const THEME: &str = "Looks · Theme and Colors";
-pub const SIZE: &str = "Looks · Density and Size";
-pub const MOTION: &str = "Looks · Motion";
+pub const THEME: &str = "Appearance · Theme and Colors";
+pub const SIZE: &str = "Appearance · Density and Size";
+pub const MOTION: &str = "Appearance · Motion";
 pub const TEXT: &str = "Editor · Text";
 pub const CARET: &str = "Editor · Cursor";
 pub const COMPLETION: &str = "Editor · Completion";
-pub const SAVE: &str = "Editor · Save and Format";
+pub const SAVE: &str = "Editor · Saving and Formatting";
 pub const FILES: &str = "Editor · Files";
 pub const GIT: &str = "Editor · Git";
 pub const RUN: &str = "Editor · Run and Debug";
 pub const HIDL: &str = "Editor · HIDL";
-pub const KEYS: &str = "Editor · Keys";
+pub const KEYS: &str = "Editor · Keyboard";
 pub const MODULES: &str = "Hex · Modules";
 pub const OWN_FILES: &str = "Hex · Files";
 pub const EXTENSIONS: &str = "Extensions · Installed";
@@ -32,7 +32,7 @@ pub const AI: &str = "AI · Local AI";
 pub const GIT_ENABLED: &str = "git_enabled";
 
 /// The parts in their order. The ones of others come after them.
-pub const BUILT_IN_PARTS: &[&str] = &["Project", "Scripts", "Looks", "Editor", "Terminal", "Hex", "AI", "Extensions"];
+pub const BUILT_IN_PARTS: &[&str] = &["Project", "Scripts", "Appearance", "Editor", "Terminal", "Hex", "AI", "Extensions"];
 
 /// Further words that find a setting, for people who look for it under the name of the section it was in or by what it does.
 fn further_words(key: &str) -> &'static str {
@@ -114,33 +114,33 @@ fn choice<const N: usize>(key: &str, title: &str, help: &str, choices: [(&str, &
 
 fn looks_rows(settings: &HexSettings) -> Vec<UiSetting> {
     let themes = crate::theme::platform_themes();
-    let theme = row(SettingKind::Choice, "theme", "Theme", "The colors of Hex, of code and of the terminal.");
+    let theme = row(SettingKind::Choice, "theme", "Theme", "Colors of the interface, code and terminal");
     let materials = [("solid", "Solid"), ("glass", "Glass"), ("acrylic", "Acrylic"), ("mica", "Mica")];
     let material = row(
         SettingKind::Choice,
         "material",
         "Material",
-        "The ground of the window. Solid is the calmest, the others let some of what is behind it shine through.",
+        "Window background. Solid is opaque, the other materials are translucent.",
     );
     let materials = &materials[..if cfg!(windows) { 4 } else { 2 }];
     let known = known_choices();
     let (interface, interface_names) = interface_font_choices(&settings.interface_font, &known);
     let (code, code_names) = code_font_choices(&settings.code_font, &known);
-    let mode_help = format!("Light or dark. {SYSTEM} follows the system, also when it changes in the evening.");
-    let motion_help = format!("Whether things slide and fade. {SYSTEM} does as the system does.");
+    let mode_help = format!("Light or dark. {SYSTEM} follows the system setting.");
+    let motion_help = format!("Animates transitions. {SYSTEM} follows the system setting.");
     let aero = |of: UiSetting| of.only_with("theme", "aero");
     vec![
         theme.group(THEME).choices(themes.iter().map(|&(key, _)| key)).choice_labels(themes.iter().map(|&(_, label)| label)),
         choice("theme_mode", "Theme Mode", &mode_help, [("system", SYSTEM), ("light", "Light"), ("dark", "Dark")]).group(THEME),
         material.group(THEME).choices(materials.iter().map(|(key, _)| *key)).choice_labels(materials.iter().map(|(_, says)| *says)),
-        aero(row(SettingKind::Cards, AERO_COLOR_KEY, "Aero Color", "The color of the frame of the window with the theme Windows Aero."))
+        aero(row(SettingKind::Cards, AERO_COLOR_KEY, "Aero Color", "Color of the window frame with the Windows Aero theme"))
             .group(THEME)
             .choices(AERO_SWATCHES.iter().map(|swatch| swatch.id))
             .choice_colors(AERO_SWATCHES.iter().map(|swatch| swatch.color())),
         aero(number(
             AERO_INTENSITY_KEY,
             "Aero Intensity",
-            "How strong that color is.",
+            "Opacity of the frame color",
             [AERO_LEAST_INTENSITY as f32, AERO_MOST_INTENSITY as f32],
             1.0,
         ))
@@ -150,20 +150,20 @@ fn looks_rows(settings: &HexSettings) -> Vec<UiSetting> {
         choice(
             "row_density",
             "Row Density",
-            "Trees, lists and tables. Comfortable rows are 28 px high, compact ones 24 px.",
+            "Height of rows in trees, lists and tables: 28 px or 24 px",
             [("comfortable", "Comfortable"), ("compact", "Compact")],
         )
         .group(SIZE),
         number(
             "interface_size",
             "UI Scale",
-            "How large all of Hex is, on top of the scaling of the display. Try 110 % if texts are too small.",
+            "Scales the whole interface, in addition to the display scaling of the system",
             [LEAST_INTERFACE_SIZE, MOST_INTERFACE_SIZE],
             0.05,
         )
         .group(SIZE)
         .shown(100.0, "%"),
-        row(SettingKind::Choice, "interface_font", "Interface Font", "Menus, panels and buttons. Inter comes with Hex.")
+        row(SettingKind::Choice, "interface_font", "Interface Font", "Font of menus, panels and buttons. Inter is included with Hex.")
             .group(SIZE)
             .choices(interface)
             .choice_labels(interface_names),
@@ -171,7 +171,7 @@ fn looks_rows(settings: &HexSettings) -> Vec<UiSetting> {
             SettingKind::Choice,
             "code_font",
             "Code Font",
-            "Hack, Cascadia Mono and Inter come with Hex. Below them is what is installed, monospaced fonts first.",
+            "Hack, Cascadia Mono and Inter are included with Hex. Installed fonts follow, monospaced ones first.",
         )
         .group(SIZE)
         .choices(code)
@@ -179,7 +179,7 @@ fn looks_rows(settings: &HexSettings) -> Vec<UiSetting> {
         number(
             "code_zoom",
             "Code Font Size",
-            "Ctrl with the wheel over code changes it too. Most people like 13 to 16 px.",
+            "Font size of code. Ctrl+Mouse Wheel changes it too.",
             [0.5, 3.0],
             1.0 / CODE_PX,
         )
@@ -188,18 +188,18 @@ fn looks_rows(settings: &HexSettings) -> Vec<UiSetting> {
         number(
             "line_height",
             "Line Height",
-            "How far lines of code are apart, taken times the font size. 1.5 is roomy, 1.3 shows more lines.",
+            "Multiple of the font size, 1.3–1.5 recommended",
             [1.0, 3.0],
             0.05,
         )
         .group(SIZE)
         .unit("×"),
-        flag("minimap", "Minimap", "The whole file in small at the right of the code, with its changes and problems.").group(SIZE),
+        flag("minimap", "Minimap", "Shows an overview of the file at the right edge, with changes and problems").group(SIZE),
         choice("motion", "Motion", &motion_help, [("system", SYSTEM), ("full", "On"), ("reduced", "Off")]).group(MOTION),
         number(
             "motion_time",
-            "Motion Time",
-            "How long something takes to open or to move. 150 ms is calm, 80 ms is quick.",
+            "Animation Duration",
+            "Duration of transitions, 80–150 ms recommended",
             [LEAST_MOTION_TIME, MOST_MOTION_TIME],
             10.0,
         )
@@ -208,7 +208,7 @@ fn looks_rows(settings: &HexSettings) -> Vec<UiSetting> {
         number(
             "scroll_speed",
             "Scroll Speed",
-            "How far code goes with one notch of the mouse wheel. Lists and pages go along.",
+            "Lines per notch of the mouse wheel. Applies to code, lists and pages.",
             [0.25, 5.0],
             1.0 / WHEEL_LINES,
         )
@@ -216,8 +216,8 @@ fn looks_rows(settings: &HexSettings) -> Vec<UiSetting> {
         .shown(WHEEL_LINES, "lines"),
         number(
             "middle_scroll_speed",
-            "Middle-Button Scroll Speed",
-            "How fast a page runs after you press the wheel and move the mouse away.",
+            "Autoscroll Speed",
+            "Scroll speed after a click with the middle mouse button",
             [0.25, 5.0],
             0.25,
         )
@@ -228,62 +228,62 @@ fn looks_rows(settings: &HexSettings) -> Vec<UiSetting> {
 
 fn text_rows() -> Vec<UiSetting> {
     let text = [
-        whole("tab_size", "Tab Size", "How wide a step of indentation is. 4 is usual, and 2 for web pages.", [1.0, 16.0]).unit("columns"),
-        flag("insert_spaces", "Insert Spaces", "The Tab key writes spaces in place of a tab character."),
+        whole("tab_size", "Tab Size", "Number of columns per indentation level", [1.0, 16.0]).unit("columns"),
+        flag("insert_spaces", "Insert Spaces", "Inserts spaces when you press Tab"),
         flag(
             "detect_indentation",
             "Detect Indentation",
-            "A file keeps the indentation that it has already, whatever the two settings above say.",
+            "Uses the indentation found in the file instead of Tab Size and Insert Spaces",
         ),
         flag(
             "editorconfig",
             "Use EditorConfig",
-            "A file called .editorconfig in a project decides on indentation and on what is tidied when a file is saved.",
+            "Applies .editorconfig files of the project to indentation, trailing whitespace and the final newline",
         ),
-        flag("wrap_code", "Word Wrap", "A line that is too long goes on in the next row, so that nobody has to scroll to the side."),
-        row(SettingKind::Text, "rulers", "Rulers", "Thin vertical lines at these columns, to see which lines get too long.")
+        flag("wrap_code", "Word Wrap", "Wraps lines that are wider than the editor"),
+        row(SettingKind::Text, "rulers", "Rulers", "Vertical lines at these columns")
             .placeholder("80, 120"),
-        flag("line_numbers", "Line Numbers", "The number of each line at its left."),
-        flag("indent_guides", "Indent Guides", "Thin vertical lines that show what belongs together."),
-        flag("sticky_scroll", "Sticky Scroll", "The function and the blocks you are in stay at the top while their lines scroll by."),
-        flag("breadcrumbs", "Breadcrumbs", "A line above the code with the path of the file and what the cursor is in."),
+        flag("line_numbers", "Line Numbers", "Shows line numbers"),
+        flag("indent_guides", "Indent Guides", "Shows vertical lines for each indentation level"),
+        flag("sticky_scroll", "Sticky Scroll", "Keeps the enclosing function and blocks visible at the top while scrolling"),
+        flag("breadcrumbs", "Breadcrumbs", "Shows the file path and the symbol at the cursor above the code"),
         choice(
             "render_whitespace",
             "Render Whitespace",
-            "Small marks for spaces and tabs.",
-            [("none", "Never"), ("selection", "In the Selection"), ("boundary", "Except Single Spaces"), ("all", "All")],
+            "Shows markers for spaces and tabs",
+            [("none", "Never"), ("selection", "Selection"), ("boundary", "Boundary"), ("all", "All")],
         ),
         flag(
             "unicode_highlight",
             "Unicode Highlight",
-            "Marks characters that can't be seen or that look like another letter. Harmful code hides behind them.",
+            "Marks invisible and ambiguous characters, which can hide malicious code",
         ),
         flag(
             "semantic_highlighting",
             "Semantic Highlighting",
-            "More exact colors, as soon as the language server knows what each name stands for.",
+            "Refines syntax colors with symbol information from the language server",
         ),
-        flag("mark_symbol", "Highlight Occurrences", "Marks where else in the file the name at the cursor is used."),
-        flag("inlay_hints", "Inlay Hints", "Names of parameters and types, written small between the code."),
-        flag("code_lens_references", "Code Lens References", "How often a function or a type is used, in a line above it."),
+        flag("mark_symbol", "Highlight Occurrences", "Highlights other occurrences of the symbol at the cursor"),
+        flag("inlay_hints", "Inlay Hints", "Shows parameter names and types inline"),
+        flag("code_lens_references", "Code Lens References", "Shows the number of references above functions and types"),
         flag(
             "problems_in_lines",
             "Inline Diagnostics",
-            "What is wrong with a line stands after its text. When this is off, the whole line is tinted.",
+            "Shows error messages at the end of the line. When off, the line is tinted.",
         ),
-        flag("scroll_past_end", "Scroll Beyond Last Line", "The end of a file can be scrolled up to the top of the view."),
+        flag("scroll_past_end", "Scroll Beyond Last Line", "Allows scrolling until the last line is at the top"),
         flag(
             "column_selection",
             "Column Selection",
-            "Dragging selects a block of columns. When this is off, Shift+Alt and a drag does it.",
+            "Dragging selects a block of columns. When off, hold Shift+Alt while dragging.",
         ),
     ];
     let caret = [
-        choice("cursor_style", "Cursor Style", "The shape of the cursor in code.", [("line", "Line"), ("block", "Block"), ("underline", "Underline")]),
+        choice("cursor_style", "Cursor Style", "Shape of the cursor", [("line", "Line"), ("block", "Block"), ("underline", "Underline")]),
         number(
             "caret_glide",
             "Smooth Cursor Movement",
-            "How long the cursor takes to slide to another place. At 0 ms it jumps.",
+            "Duration of the cursor movement animation. 0 ms turns it off.",
             [0.0, 0.3],
             0.005,
         )
@@ -291,24 +291,24 @@ fn text_rows() -> Vec<UiSetting> {
         number(
             "caret_fast_after",
             "Cursor Repeat Delay",
-            "How long an arrow key is held down until the cursor goes faster.",
+            "Time an arrow key is held before the cursor accelerates",
             [0.0, 3.0],
             0.1,
         )
         .shown(1000.0, "ms"),
-        number("caret_fast_rate", "Cursor Repeat Rate", "How fast it goes then.", [30.0, 200.0], 5.0).unit("steps/s"),
+        number("caret_fast_rate", "Cursor Repeat Rate", "Speed of the cursor while an arrow key is held", [30.0, 200.0], 5.0).unit("steps/s"),
     ];
     let completion = [
         flag(
             "word_suggestions",
             "Word-Based Suggestions",
-            "Suggests words from the open files where no language server helps.",
+            "Suggests words from open files of the same language when no language server is running",
         ),
-        flag("linked_editing", "Linked Editing", "In HTML, XML and JSX the end of a tag changes together with its beginning."),
+        flag("linked_editing", "Linked Editing", "Updates the matching closing tag in HTML, XML and JSX"),
         flag(
             "continue_lines",
             "Continue Lists and Comments",
-            "Enter goes on with a list in Markdown or with a comment. Shift+Enter starts a plain line.",
+            "Enter continues Markdown lists and comments. Shift+Enter inserts a plain line.",
         ),
     ];
     let of = |group: &'static str| move |setting: UiSetting| setting.group(group);
@@ -317,40 +317,40 @@ fn text_rows() -> Vec<UiSetting> {
 
 fn file_rows() -> Vec<UiSetting> {
     let save = [
-        flag("format_on_save", "Format on Save", "The language server puts the code in order whenever you save."),
-        flag("organize_imports_on_save", "Organize Imports on Save", "Imports are sorted, and those that nothing uses go away."),
-        flag("fix_all_on_save", "Fix All on Save", "What the language server can repair without asking is repaired."),
-        flag("format_on_type", "Format on Type", "A line is put in order as soon as you finish it."),
-        flag("trim_whitespace", "Trim Trailing Whitespace", "Spaces at the end of lines go away when you save."),
-        flag("final_newline", "Insert Final Newline", "Every file ends with a line break, as Git and many tools expect it."),
-        flag("auto_save", "Auto Save", "Hex saves a file by itself when you stop typing."),
-        number("auto_save_delay", "Auto Save Delay", "How long you have to stop until it does.", [0.5, 10.0], 0.5)
+        flag("format_on_save", "Format on Save", "Formats the file with the language server when you save, but not on Auto Save"),
+        flag("organize_imports_on_save", "Organize Imports on Save", "Sorts imports and removes unused ones when you save, but not on Auto Save"),
+        flag("fix_all_on_save", "Fix All on Save", "Applies the automatic fixes of the language server when you save, but not on Auto Save"),
+        flag("format_on_type", "Format on Type", "Formats each line when you complete it"),
+        flag("trim_whitespace", "Trim Trailing Whitespace", "Removes trailing whitespace when you save, but not on Auto Save"),
+        flag("final_newline", "Insert Final Newline", "Ends the file with a line break when you save, as Git and POSIX tools expect. Not applied by Auto Save."),
+        flag("auto_save", "Auto Save", "Saves changed files after a delay, and when you switch tabs or applications"),
+        number("auto_save_delay", "Auto Save Delay", "Time without input before a file is saved", [0.5, 10.0], 0.5)
             .unit("s")
             .depends_on("auto_save"),
         flag(
             "auto_save_on_focus_change",
             "Auto Save on Focus Change",
-            "Hex also saves when you go to another tab or to another program.",
+            "Saves when the editor loses focus, for example to another tab, panel or application",
         ),
     ];
     let files = [
-        flag("reopen_last", "Reopen Last Session", "Hex starts with the project and the files that were open before."),
+        flag("reopen_last", "Reopen Last Session", "Reopens the last project and its files at startup"),
         flag(
             "preview_tabs",
             "Preview Tabs",
-            "A click shows a file in a tab that the next click uses again. An edit or a double click keeps the tab.",
+            "A click opens files in a preview tab that is reused. Editing or a double click keeps the tab open.",
         ),
         row(
             SettingKind::Pairs,
             "files_associations",
             "File Associations",
-            "Which language files with an unusual name are in, for instance *.tpl and html.",
+            "Maps file patterns to languages, such as *.tpl to html",
         ),
-        row(SettingKind::List, "files_exclude", "Files Exclude", "What the Explorer doesn't show. ** stands for any folders."),
-        flag("show_hidden_files", "Show Hidden Files", "The Explorer shows it after all, for instance .git and .hex."),
-        flag("explorer_auto_reveal", "Auto Reveal in Explorer", "The Explorer goes to the file that you are in."),
-        row(SettingKind::List, "search_exclude", "Search Exclude", "What the search and the palette leave out as well."),
-        flag("search_use_ignore_files", "Use Ignore Files", "The search leaves out what .gitignore names, mostly results of builds."),
+        row(SettingKind::List, "files_exclude", "Files Exclude", "Glob patterns hidden in the Explorer. ** matches any number of folders."),
+        flag("show_hidden_files", "Show Hidden Files", "Shows files hidden by Files Exclude, such as .git and .hex"),
+        flag("explorer_auto_reveal", "Auto Reveal in Explorer", "Selects the active file in the Explorer"),
+        row(SettingKind::List, "search_exclude", "Search Exclude", "Glob patterns excluded from search and Go to File, in addition to Files Exclude"),
+        flag("search_use_ignore_files", "Use Ignore Files", "Excludes files listed in .gitignore from search"),
     ];
     let of = |group: &'static str| move |setting: UiSetting| setting.group(group);
     save.into_iter().map(of(SAVE)).chain(files.into_iter().map(of(FILES))).collect()
@@ -358,50 +358,50 @@ fn file_rows() -> Vec<UiSetting> {
 
 fn git_rows() -> Vec<UiSetting> {
     let git = [
-        flag("git_blame", "Inline Git Blame", "Who changed the line that you are in, and when, in pale letters after it."),
+        flag("git_blame", "Inline Git Blame", "Shows author and date of the last change after the current line"),
         flag(
             "git_autofetch",
             "Auto Fetch",
-            "Hex asks the server for new commits, so that the numbers beside the branch are right. Your files stay as they are.",
+            "Fetches from the remote periodically to update the incoming and outgoing counts. Doesn't change your files.",
         ),
-        number("git_autofetch_interval", "Auto Fetch Interval", "How often it asks.", [1.0, 60.0], 1.0).unit("min"),
+        number("git_autofetch_interval", "Auto Fetch Interval", "Time between two fetches", [1.0, 60.0], 1.0).unit("min"),
         choice(
             "git_pull_mode",
             "Pull Mode",
-            "What happens to commits of your own when you pull.",
-            [("default", "As Git Is Set Up"), ("merge", "Merge"), ("rebase", "Rebase"), ("ff_only", "Fast-Forward Only")],
+            "Strategy for local commits that aren't on the remote",
+            [("default", "Git Default"), ("merge", "Merge"), ("rebase", "Rebase"), ("ff_only", "Fast-Forward Only")],
         ),
-        flag("git_confirm_sync", "Confirm Sync", "Hex asks before it pulls and pushes in one step."),
+        flag("git_confirm_sync", "Confirm Sync", "Asks before a sync pulls and pushes"),
         choice(
             "git_smart_commit",
             "Smart Commit",
-            "Whether a commit takes all changes if you staged none.",
+            "Commits all changes when none are staged",
             [("ask", "Ask"), ("always", "Always"), ("never", "Never")],
         ),
         whole(
             "git_subject_length",
             "Commit Subject Length",
-            "From here on the first line of a message is marked as too long. 50 is usual.",
+            "Marks longer subject lines. Default: 50 characters.",
             [20.0, 100.0],
         )
         .unit("characters"),
-        whole("git_line_length", "Commit Body Line Length", "The same for the lines below it. 72 is usual.", [40.0, 120.0])
+        whole("git_line_length", "Commit Body Line Length", "Marks longer lines in the commit body. Default: 72 characters.", [40.0, 120.0])
             .unit("characters"),
     ];
     let diff = [
-        flag("diff_unified", "Unified Diffs", "The old and the new lines stand below each other. When this is off, two versions are side by side."),
+        flag("diff_unified", "Unified Diffs", "Shows old and new lines in one column. When off, the versions are side by side."),
         flag(
             "diff_ignore_whitespace",
             "Ignore Whitespace in Diffs",
-            "A line isn't marked as changed if only the spaces at its start or its end are.",
+            "Ignores changes in leading and trailing whitespace",
         ),
         flag(
             "diff_hide_unchanged",
             "Collapse Unchanged Lines in Diffs",
-            "Only the changes are shown, with a few lines around them. A click opens the rest.",
+            "Folds unchanged regions. Click to expand.",
         ),
     ];
-    let is_on = flag(GIT_ENABLED, "Git Enabled", "Changes, branches and history in Hex. When this is off, Hex never runs Git.");
+    let is_on = flag(GIT_ENABLED, "Git Enabled", "Enables source control. When off, Hex never runs Git.");
     let git = git.into_iter().map(|setting| setting.depends_on(GIT_ENABLED));
     [is_on].into_iter().chain(git).chain(diff).map(|setting| setting.group(GIT)).collect()
 }
@@ -412,25 +412,25 @@ fn run_rows() -> Vec<UiSetting> {
             SettingKind::Text,
             "debugger_path",
             "C# Debugger Path",
-            "Where netcoredbg is on this computer. When this is empty, Hex looks for it.",
+            "Path of netcoredbg. When empty, Hex searches for it.",
         ),
-        flag("debug_just_my_code", "Debug Just My Code", "Step Into passes over code that isn't yours, for instance libraries."),
+        flag("debug_just_my_code", "Debug Just My Code", "Step Into skips library code. Applies to C# and Python."),
         flag(
             "debug_open_panel",
             "Open Debug Panel on Break",
-            "The call stack and the variables open in the side bar when a program stops for the first time.",
+            "Opens call stack and variables at the first breakpoint of a session",
         ),
         flag(
             "debug_time_travel",
             "Time Travel",
-            "Below the code you see what a HIDL program did before it stopped, with the values that you pinned.",
+            "Shows the timeline of a HIDL program and its pinned values below the code",
         ),
     ];
     let hidl = [
-        flag("hidl_fix_on_save", "Fix and Resume on Save", "While you debug, saving a .hor file puts the change into the running program."),
-        flag("hidl_live_values", "Inline Live Values", "The values of a running program, after the lines of its .hor files."),
+        flag("hidl_fix_on_save", "Fix and Resume on Save", "Applies a saved .hor file to a paused HIDL debug session and resumes it"),
+        flag("hidl_live_values", "Inline Live Values", "Shows variable values after the lines of .hor files while the program is paused"),
     ];
-    let keys = flag("visual_studio_keys", "Visual Studio Keymap", "The keys of Visual Studio, where VS Code has others.");
+    let keys = flag("visual_studio_keys", "Visual Studio Keymap", "Uses the shortcuts of Visual Studio where they differ from VS Code");
     let run = run.into_iter().map(|setting| setting.group(RUN));
     run.chain(hidl.into_iter().map(|setting| setting.group(HIDL))).chain([keys.group(KEYS)]).collect()
 }
@@ -440,14 +440,14 @@ fn agent_rows() -> Vec<UiSetting> {
         flag(
             "tools_for_other_programs",
             crate::app::agent_tools::LETS_OTHERS_IN,
-            "Agents started outside of Hex can read the open project. They can't change or run anything.",
+            "Agents started outside Hex can read the open project. They can't change or run anything.",
         ),
         flag(NO_AI, "Turn Off All AI Features", "Disables agents, chats, predictions and AI edits. Running agents are stopped."),
         row(
             SettingKind::Whole,
             "agents_at_once",
-            "Agents at Once",
-            "Most agents that work for one chat at the same time. Fewer start while memory is low.",
+            "Maximum Parallel Agents",
+            "Maximum number of agents that run at once in a chat. Fewer start when memory is low.",
         )
         .range(1.0, 16.0)
         .unit("agents"),
@@ -456,7 +456,7 @@ fn agent_rows() -> Vec<UiSetting> {
         SettingKind::Secret,
         PREDICTION_API_KEY,
         "Edit Prediction API Key",
-        "The key of the service that suggests your next edit. The system keeps it, so it is in no settings file.",
+        "API key of the edit prediction service. Kept until Hex is closed, never written to a file.",
     );
     let agents = agents.into_iter().map(|setting| setting.group(AGENTS));
     agents.chain([key.group(AI)]).collect()

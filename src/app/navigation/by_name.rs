@@ -36,7 +36,7 @@ impl HexApp {
         let roots = self.nav_roots();
         self.nav_ensure_file_index(&roots);
         self.nav_ensure_symbol_index(false);
-        self.set_status(format!("Looking for {name}..."), false);
+        self.set_status(format!("Searching for {name}..."), false);
         let (path, line) = (mark.path.clone(), mark.at.line);
         self.navigation_state.by_name = Some(Wanted { name, path, line, began: Instant::now() });
         true
@@ -69,7 +69,7 @@ impl HexApp {
             places.retain(|place| !here(place));
         }
         match places.as_slice() {
-            [] => self.set_status(format!("No declaration of {} was found. {without}", wanted.name), false),
+            [] => self.set_status(format!("No declaration of {} found. {without}", wanted.name), false),
             [(path, line, column)] => {
                 let (path, line, column) = (path.clone(), *line, *column);
                 let at = Reference { path: path.clone(), line, columns: column..column + wanted.name.len() };
@@ -78,7 +78,7 @@ impl HexApp {
                     self.dispatch(action);
                 }
                 // Afterwards, because opening the file has a word of its own.
-                self.set_status(format!("Found {} by its name. {without}", wanted.name), false);
+                self.set_status(format!("Found {} by name only. {without}", wanted.name), false);
             }
             several => {
                 let length = wanted.name.len();
@@ -90,7 +90,7 @@ impl HexApp {
                 let listed = listed.collect();
                 self.rooms_forget_peek();
                 self.rooms_list_places("definition", listed, PositionEncodingKind::Utf8);
-                self.set_status(format!("Found {} by its name. {without}", wanted.name), false);
+                self.set_status(format!("Found {} by name only. {without}", wanted.name), false);
             }
         }
     }
@@ -213,7 +213,7 @@ mod tests {
         ask(&mut window, (1, 3), false);
         assert_eq!(place(&mut window), (project.join("b.lua"), "Line 2, column 10".to_owned()));
         let said = app(&mut window).status.message.clone();
-        assert!(said.starts_with("Found harbour by its name. Go to Definition needs "), "{said}");
+        assert!(said.starts_with("Found harbour by name only. Go to Definition needs "), "{said}");
 
         // Its peek leaves the file in front, and so does a name that two files declare.
         for (line, peek) in [(1, true), (2, false)] {
@@ -229,7 +229,7 @@ mod tests {
         ask(&mut window, (3, 3), false);
         assert_eq!(place(&mut window).0, first);
         let said = app(&mut window).status.message.clone();
-        assert!(said.starts_with("No declaration of nowhere was found. "), "{said}");
+        assert!(said.starts_with("No declaration of nowhere found. "), "{said}");
         drop(window);
         let _ = fs::remove_dir_all(folder);
     }

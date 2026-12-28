@@ -107,7 +107,7 @@ impl AgenticView {
         }
         self.title_key = Some(key);
         let button = |id: &str, icon: Icon, tip: &str| Tool::new(id, "").with_icon(Some(icon)).with_tip(tip);
-        let before = if self.snap.fleet_visible { Vec::new() } else { vec![button(CHATS, Icon::LIST, "Show the Chats")] };
+        let before = if self.snap.fleet_visible { Vec::new() } else { vec![button(CHATS, Icon::LIST, "Show Chats")] };
         let mut behind = Vec::new();
         if self.snap.can_stop {
             behind.push(Tool::new(STOP, "Stop").with_variant(Variant::Secondary).with_tip("Stop the agent (Esc)"));

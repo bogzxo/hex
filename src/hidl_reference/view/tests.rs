@@ -55,16 +55,16 @@ fn a_search_shows_the_first_one_with_its_example_and_the_button_inserts_it() {
     let mut window = Window::new();
     window.look_for("world.query");
     let said = window.said();
-    for part in ["world.query", "2D and 3D, names in a script", "Example", "Goes with"] {
+    for part in ["world.query", "2D and 3D, names in a script", "Example", "See Also"] {
         assert!(said.contains(part), "{part} isn't in {said}");
     }
-    window.click(Role::Button, "Insert the Example");
+    window.click(Role::Button, "Insert Example");
     let wants = window.view().take_wants();
     assert!(matches!(&wants[..], [Wants::Insert(text)] if text.contains("world.query(")), "{wants:?}");
     window.click(Role::Button, "Copy");
     assert!(matches!(&window.view().take_wants()[..], [Wants::Copy(_)]));
     window.look_for("qqqq");
-    assert!(window.said().contains("HIDL has nothing with this name"));
+    assert!(window.said().contains("No matches"));
 }
 
 #[test]
@@ -82,7 +82,7 @@ fn without_a_search_there_are_the_chapters_and_every_name_that_is_part_of_nothin
     let all = Reference::get();
     assert_eq!(all.titles.len(), crate::hidl_reference::PAGES.len());
     assert!(all.titles.iter().all(|title| !title.is_empty()), "{:?}", all.titles);
-    window.click(Role::Button, "Read the Chapter");
+    window.click(Role::Button, "Open Chapter");
     assert_eq!(window.view().take_wants(), [Wants::Read { page: 0, heading: None }]);
     let view = window.view();
     let entries = view.stand_for.iter().filter(|shows| matches!(shows, Shows::Entry(_))).count();

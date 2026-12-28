@@ -178,9 +178,9 @@ fn a_model_whose_bones_have_names_needs_no_file() {
     let [mapped, review, missing, optional] = editor.counts();
     assert_eq!((review, missing), (0, 0), "{:?}", editor.rows());
     assert!(mapped >= 17 && optional == 2, "{mapped} and {optional}, only the collarbones aren't there");
-    assert_eq!(editor.status().0, "All humanoid bones are mapped. Select one to change it.");
+    assert_eq!(editor.status().0, "All humanoid bones are mapped. Select a bone to change its mapping.");
     assert!(plain(&mut editor, Key::Tab));
-    assert_eq!((editor.part, editor.status().0), (None, "No bone needs review.".into()));
+    assert_eq!((editor.part, editor.status().0), (None, "No bones need review".into()));
     assert!(!editor.is_changed());
     assert_eq!(editor.save(), Ok(vec![]));
     assert!(!folder.file().exists());
@@ -192,9 +192,9 @@ fn a_quadruped_is_told_that_there_is_nothing_to_map() {
     let folder = Folder::new("horse");
     let mut editor = open(&folder, &horse());
     assert!(editor.edit().unwrap().anatomy().four_legs);
-    assert_eq!(editor.status().0, "A generic rig has no bones to map. Ragdoll shows its colliders.");
+    assert_eq!(editor.status().0, "Generic rig, no bone mapping. The Ragdoll tab shows the colliders.");
     press(&mut editor, Press::Stage(Stage::Ragdoll));
-    assert_eq!(editor.status().0, "Select a collider to edit it.");
+    assert_eq!(editor.status().0, "Select a collider to edit it");
 }
 
 #[test]
@@ -238,7 +238,7 @@ fn bones_that_need_review_are_confirmed_one_after_the_other() {
     plain(&mut editor, Key::Tab);
     assert_eq!(editor.part, Some(Part::Role(FOREARMS[0])));
     assert!(plain(&mut editor, Key::Enter));
-    assert_eq!((editor.part, editor.status().0), (Some(Part::Role(FOREARMS[1])), "Left Forearm is confirmed.".into()));
+    assert_eq!((editor.part, editor.status().0), (Some(Part::Role(FOREARMS[1])), "Left Forearm confirmed".into()));
     click(&mut editor, Press::Confirm);
     assert_eq!((editor.part, editor.counts()[1]), (None, 0));
     assert!(editor.key(Key::Z, CTRL) && editor.key(Key::Z, CTRL));
@@ -246,7 +246,7 @@ fn bones_that_need_review_are_confirmed_one_after_the_other() {
 
     editor.select(None);
     click(&mut editor, Press::ConfirmAll);
-    assert_eq!((editor.counts()[1], editor.status().0), (0, "All bones are confirmed.".into()));
+    assert_eq!((editor.counts()[1], editor.status().0), (0, "All bones confirmed".into()));
     let files = editor.save().unwrap();
     assert_eq!(files, [folder.file(), folder.0.join(MODEL)]);
     let text = std::fs::read_to_string(folder.file()).unwrap();
@@ -278,17 +278,17 @@ fn a_bone_is_mapped_by_a_click_on_both_sides() {
     assert!(editor.maps_a_click());
     click(&mut editor, Press::Bone(None));
     assert_eq!(editor.counts()[2], 2, "both forearms are missing now");
-    assert!(editor.status().0.starts_with("Left Forearm is not mapped now. Next is Right Forearm"), "{}", editor.status().0);
+    assert!(editor.status().0.starts_with("Mapping of Left Forearm removed. Next: Right Forearm"), "{}", editor.status().0);
     editor.select(Some(Part::Role(FOREARMS[0])));
     editor.click(Some(joint("Lever")));
-    assert_eq!((editor.status().0, editor.counts()[1..3].to_vec()), ("Lever is mapped to Left Forearm.".into(), vec![0, 0]));
+    assert_eq!((editor.status().0, editor.counts()[1..3].to_vec()), ("Lever mapped to Left Forearm".into(), vec![0, 0]));
     let bones = &editor.edit().unwrap().file().bones;
     assert_eq!((&*bones[&FOREARMS[0]], &*bones[&FOREARMS[1]]), ("Lever", "Crank"));
 
     // One side alone, and a bone that is taken away from another one.
     click(&mut editor, Press::Mirror);
     editor.click(Some(joint("LeftUpLeg")));
-    assert!(editor.status().0.contains("which has lost its bone"), "{}", editor.status().0);
+    assert!(editor.status().0.contains("its bone was reassigned"), "{}", editor.status().0);
     assert_eq!(editor.part, Some(Part::Role(Role::UpperLeg(Side::Left))));
     editor.key(Key::Z, CTRL);
     click(&mut editor, Press::AutoMap);
@@ -587,7 +587,7 @@ fn a_file_with_a_mistake_is_never_written_over() {
     let rig = person(&[]);
     let mut editor = open(&folder, &rig);
     let why = editor.wrong.clone().unwrap();
-    assert!(why.contains("giant.rig.hor") && why.contains("there is no humanoid bone tail"), "{why}");
+    assert!(why.contains("giant.rig.hor") && why.contains("unknown humanoid bone tail"), "{why}");
     press(&mut editor, Press::ConfirmAll);
     assert_eq!(editor.save(), Ok(vec![]));
     assert_eq!(std::fs::read_to_string(folder.file()).unwrap(), text);
@@ -921,7 +921,7 @@ fn a_model_is_seen_from_the_front_and_walks_in_the_corner() {
     // Whatever can be clicked in the panels says what it does, and the viewport has no tooltip.
     paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
     let save = tab.spots.iter().find(|spot| spot.press == Press::Save).expect("the button to save").area.center();
-    assert!(tab.tooltip_at(WINDOW, save).is_some_and(|help| help.starts_with("Writes")));
+    assert!(tab.tooltip_at(WINDOW, save).is_some_and(|help| help.starts_with("Writing")));
     assert_eq!(tab.tooltip_at(WINDOW, view.center()), None);
 
     // Without a foot nobody walks, and undo brings the walk back. Nothing is saved for that.

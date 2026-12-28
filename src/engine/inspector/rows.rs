@@ -298,10 +298,10 @@ impl Brush<'_, '_> {
                     _ if mixed != 0 => DIFFERENT,
                     text if property.component.is_some() && &*property.key == PAINTED => {
                         said = match PlantPaint::read(text).map(|paint| paint.touched()) {
-                            _ if text.is_empty() => "Nothing painted yet".to_owned(),
+                            _ if text.is_empty() => "No painted cells".to_owned(),
                             Some(1) => "1 cell painted".to_owned(),
                             Some(count) => format!("{count} cells painted"),
-                            None => "Can't be read".to_owned(),
+                            None => "Unreadable".to_owned(),
                         };
                         &said
                     }
@@ -392,9 +392,9 @@ pub(in super::super) fn paint_items(
                     // Several can't all be opened or be what their prefab becomes.
                     let skipped = if *several { 2 } else { 0 };
                     let all = [
-                        (Hit::OpenPrefab, "Open", "Opens the prefab"),
-                        (Hit::ApplyPrefab, "Apply", "Gives the prefab what was changed here"),
-                        (Hit::RevertPrefab, "Revert", "Takes back what was changed here"),
+                        (Hit::OpenPrefab, "Open", "Open the prefab"),
+                        (Hit::ApplyPrefab, "Apply", "Apply overrides to the prefab"),
+                        (Hit::RevertPrefab, "Revert", "Revert to the prefab values"),
                     ];
                     let wide = (row.width - space::NEAR * 2.0) / 3.0;
                     for (at, (hit, name, hint)) in all.into_iter().skip(skipped).enumerate() {
@@ -479,9 +479,9 @@ pub(in super::super) fn paint_items(
                             let area = Rect::new(row.x, y, (tags_end - row.x).max(0.0), height::CHIP);
                             brush.hit(area, hit.clone(), Rc::clone(hint));
                             let (add, chips) = tags::paint(brush.canvas, font, t, area, raw, pointer);
-                            brush.hit(add, hit, "Gives it a tag, or takes one");
+                            brush.hit(add, hit, "Add or remove a tag");
                             for (cross, tag) in chips {
-                                brush.hit(cross, Hit::TakeTag(tag.clone()), format!("Take {tag} away"));
+                                brush.hit(cross, Hit::TakeTag(tag.clone()), format!("Remove tag {tag}"));
                             }
                         }
                         Spot::Line => {

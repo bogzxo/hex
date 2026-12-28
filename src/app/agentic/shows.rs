@@ -59,14 +59,14 @@ fn who_said(chat: &Chat, at: usize, fleet: &Fleet, now: u64) -> String {
     let message = &chat.messages[at];
     let Some(from) = message.from.filter(|_| message.role == Role::User) else { return String::new() };
     let clock = rows::clock(message.at_ms, now);
-    let Some(helper) = &chat.helper else { return format!("Its agents answered at {clock}") };
+    let Some(helper) = &chat.helper else { return format!("Answers from its agents, {clock}") };
     let who = match fleet.chat(from) {
         Some(above) if above.is_helper() => format!("\u{201c}{}\u{201d}", above.title),
         _ if from == helper.of || fleet.top(chat.id) == from => "The chat".to_owned(),
         _ => "Another agent".to_owned(),
     };
     let is_first = chat.messages[..at].iter().all(|message| message.role != Role::User);
-    if is_first { format!("{who} gave it this task at {clock}") } else { format!("{who} wrote this at {clock}") }
+    if is_first { format!("Task from {who}, {clock}") } else { format!("Message from {who}, {clock}") }
 }
 
 impl HexApp {
@@ -120,7 +120,7 @@ impl HexApp {
         let error = || chat.messages.iter().rev().find(|message| message.error).map(|message| beginning(&message.text));
         let (says, tone) = match chat.state {
             ChatState::Waiting => (rows::note(whole, asks.as_deref()), Tone::Warning),
-            ChatState::Failed => (error().unwrap_or_else(|| "it failed".to_owned()), Tone::Danger),
+            ChatState::Failed => (error().unwrap_or_else(|| "failed".to_owned()), Tone::Danger),
             ChatState::Working | ChatState::Idle => (rows::note(whole, None), Tone::Neutral),
             ChatState::Stopped | ChatState::Done => match chat.answer() {
                 Some(answer) => (beginning(answer), Tone::Neutral),
@@ -138,7 +138,7 @@ impl HexApp {
             notes.push(("stopped".to_owned(), quiet));
         }
         if chat.tokens > 0 {
-            let here = if chat.provider == ProviderKind::Local { " on this computer" } else { "" };
+            let here = if chat.provider == ProviderKind::Local { " (local)" } else { "" };
             notes.push((format!("{} tokens{here}", rows::about_so_many(chat.tokens)), quiet));
         }
         let paths = whole.paths();
@@ -152,7 +152,7 @@ impl HexApp {
             notes.push((format!("and {} more", paths.len() - MOST_FILES), quiet));
         } else if paths.is_empty() {
             let [files, ..] = chat.accepted;
-            notes.push((if files > 0 { format!("{} accepted", counted(files, "file")) } else { "changed nothing".to_owned() }, quiet));
+            notes.push((if files > 0 { format!("{} accepted", counted(files, "file")) } else { "no changes".to_owned() }, quiet));
         }
         let worked = rows::worked(chat, now);
         let program = chat.provider.title();
@@ -190,25 +190,25 @@ impl HexApp {
         let is_copy = |other: &&Chat| other.parent == Some(top) || fleet.chat(top).is_some_and(|chat| chat.parent == Some(other.id));
         let copies: Vec<ChatCard> = fleet.chats.iter().filter(is_copy).filter_map(|copy| card(copy, 0)).collect();
         if !copies.is_empty() {
-            cards.push(ChatCards { name: "Copies of this chat".to_owned(), cards: copies });
+            cards.push(ChatCards { name: "Copies of This Chat".to_owned(), cards: copies });
         }
         let worked: u64 = agents.iter().map(|agent| rows::worked(agent, now)).sum();
         let tokens: u64 = agents.iter().map(|agent| agent.tokens).sum();
         let mut says = Vec::new();
         if !agents.is_empty() {
-            says.push(format!("{} of work", rows::took(worked)));
+            says.push(format!("{} runtime", rows::took(worked)));
         }
         if tokens > 0 {
-            says.push(format!("{} tokens, counted in the chat", rows::about_so_many(tokens)));
+            says.push(format!("{} tokens, included in the chat", rows::about_so_many(tokens)));
         }
         let most = self.agentic_most_agents();
-        let rules = format!("Up to {} for a chat at once, fewer if memory is short. None may do more than the chat itself.", if most == 1 { "1 agent works".to_owned() } else { format!("{most} agents work") });
+        let rules = format!("{} at the same time per chat, fewer if memory is low. Agents never have more permissions than the chat.", if most == 1 { "Up to 1 agent runs".to_owned() } else { format!("Up to {most} agents run") });
         ViewWork {
             many: agents.len(),
             says: says.join(", "),
             can_stop: agents.iter().any(|agent| agent.is_running()),
             cards,
-            foot: if agents.is_empty() { format!("No agent works for this chat. It starts some when parts of its work can be done apart. {rules}") } else { rules },
+            foot: if agents.is_empty() { format!("No agents in this chat. It starts agents for tasks that can run in parallel. {rules}") } else { rules },
         }
     }
 

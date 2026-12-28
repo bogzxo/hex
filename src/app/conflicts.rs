@@ -159,7 +159,7 @@ impl super::HexApp {
             return match self.with_mounted_editor(settle).flatten() {
                 Some(true) => true,
                 Some(false) => {
-                    self.set_status("This file can't be changed here.", true);
+                    self.set_status("This file is read-only", true);
                     true
                 }
                 None => false,

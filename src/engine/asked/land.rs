@@ -431,7 +431,7 @@ mod tests {
     fn a_layer_is_painted_by_its_name_and_an_unknown_one_changes_nothing() {
         let (folder, mut lent) = yard();
         let why = doing(folder.path(), &mut lent, json!({"do": "paint", "points": [[0, 0]], "with": "lava"})).expect_err("no lava");
-        assert!(why.starts_with("Land has no lava. It has ") && why.contains("earth") && why.contains("Fir wood"), "{why}");
+        assert!(why.starts_with("Land has no lava. It has ") && why.contains("earth") && why.contains("Fir Forest"), "{why}");
         assert_eq!(lent.text(), YARD);
         let said = doing(folder.path(), &mut lent, json!({"do": "paint", "points": [[-20, 0], [20, 0]], "with": "Earth", "radius": 3})).expect("a path");
         assert_eq!(said, "Painted earth on Land, 3 m along the line.");
@@ -444,7 +444,7 @@ mod tests {
     fn a_biome_brings_what_it_needs_in_the_same_step() {
         let (folder, mut lent) = yard();
         let said = doing(folder.path(), &mut lent, json!({"do": "paint", "points": [[0, 0]], "with": "meadow", "radius": 8})).expect("a meadow");
-        assert!(said.starts_with("Painted Meadow on Land, 8 m around the point. This project has no models for Meadow yet"), "{said}");
+        assert!(said.starts_with("Painted Meadow on Land, 8 m around the point. No models for Meadow in this project"), "{said}");
         assert!(lent.text().contains("painted: "), "{}", lent.text());
         lent.document.undo();
         assert_eq!(lent.text(), YARD);

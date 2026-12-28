@@ -113,7 +113,7 @@ impl AgenticView {
                     blocks.push(Block::Preview);
                 }
                 if self.files.is_empty() {
-                    blocks.extend([Block::Room(space::GAP), words("Nothing has changed. Files that the agent changes stand here, with what was taken out and what was put in.")]);
+                    blocks.extend([Block::Room(space::GAP), words("No changes. Files changed by the agent are listed here with added and removed lines.")]);
                 } else {
                     blocks.push(Block::Answers);
                     for (at, file) in self.files.iter().enumerate() {
@@ -137,22 +137,22 @@ impl AgenticView {
                 }
                 let times = self.snap.frames.as_ref().map_or(0, |frames| frames.rows.len());
                 if !self.snap.saw.is_empty() || times > 0 {
-                    blocks.push(Block::Head("What Hex saw itself"));
+                    blocks.push(Block::Head("Verified by Hex"));
                     blocks.extend((0..self.snap.saw.len()).map(Block::Saw));
                     blocks.extend((0..times).map(Block::Frame));
                 }
                 if self.snap.repairs.is_some() {
                     blocks.extend([
-                        Block::Head("When the game stops"),
+                        Block::Head("When the Game Stops"),
                         Block::Repairs,
-                        words("In this project, at most three tries for each crash. Off means that Hex asks first."),
+                        words("This project only. At most three attempts per crash. Off: Hex asks first."),
                     ]);
                 }
             }
             Side::Plan => {
                 blocks.push(Block::Room(space::GAP));
                 if self.snap.plan.is_empty() {
-                    blocks.push(words("No plan yet. When the agent makes one, its steps stand here and are ticked off as it goes."));
+                    blocks.push(words("No plan. The steps of the agent's plan are listed here and checked off."));
                 }
                 let mark = icon::USUAL + space::INNER;
                 let steps = self.snap.plan.iter().enumerate();
@@ -243,7 +243,7 @@ impl AgenticView {
                     parts::button(canvas, font, t, place, face, variant, self.state(hit));
                     hits.push((place, hit));
                 }
-                parts::word(canvas, font, rest, "Your files have them already", text::SIDE, t.quiet());
+                parts::word(canvas, font, rest, "Your files already contain these changes", text::SIDE, t.quiet());
                 parts::rule(canvas, t, area.x, area.bottom() - line::THIN, area.width);
             }
             Block::File(at) => self.paint_file(canvas, font, t, area, *at, hits),
@@ -268,7 +268,7 @@ impl AgenticView {
                 }
                 if file.lines.len() > LINES {
                     let row = Rect::new(ground.x + space::EDGE, ground.bottom() - CODE, ground.width - space::EDGE, CODE);
-                    parts::word(canvas, font, row, &format!("{} more, the file has them", counted(file.lines.len() - LINES, "line")), text::SIDE, t.quiet());
+                    parts::word(canvas, font, row, &format!("{} more in the file", counted(file.lines.len() - LINES, "line")), text::SIDE, t.quiet());
                 }
             }
             Block::Entity(file, row) => {
@@ -298,9 +298,9 @@ impl AgenticView {
                 let path = &self.files[*at].path;
                 let more = self.entities_of(path).len().saturating_sub(ENTITIES);
                 let says = match (self.as_lines.contains(path), more) {
-                    (true, _) => "Show the entities".to_owned(),
-                    (false, 0) => "Show the lines".to_owned(),
-                    (false, more) => format!("Show the lines, they have {more} more"),
+                    (true, _) => "Show Entities".to_owned(),
+                    (false, 0) => "Show Lines".to_owned(),
+                    (false, more) => format!("Show Lines ({more} more)"),
                 };
                 let ink = if self.hover == Some(hit) { t.ink() } else { t.quiet() };
                 let x = room.x + icon::ARROW + space::INNER;
@@ -338,7 +338,7 @@ impl AgenticView {
             }
             Block::Repairs => {
                 let switch = parts::switch(canvas, t, room, self.snap.repairs, self.state(Hit::Repairs));
-                parts::word(canvas, font, Rect { width: (switch.x - room.x - space::GAP).max(0.0), ..room }, "Repair it by itself", text::NAME, t.ink());
+                parts::word(canvas, font, Rect { width: (switch.x - room.x - space::GAP).max(0.0), ..room }, "Repair automatically", text::NAME, t.ink());
                 hits.push((area, Hit::Repairs));
             }
             Block::Plan(at, lines) => {

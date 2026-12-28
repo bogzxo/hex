@@ -277,7 +277,7 @@ impl AnimEditor {
                 TOOLS,
                 vec![
                     Tool::new(PLAY, play.0).with_icon(Some(play.1)).among(&["Play", "Pause"]),
-                    Tool::new(LOOP, "Loop").chosen(self.clip.repeats).with_tip("Repeat the clip"),
+                    Tool::new(LOOP, "Loop").chosen(self.clip.repeats).with_tip("Loop the clip"),
                     Tool::new(COPY, "Copy").with_tip("Copy the source of the sprite sheet").apart(),
                     Tool::new(SAVE, "Save Sheet").with_variant(Variant::Secondary).with_tip("Write <image>.sheet.hor next to the image"),
                     Tool::new(APPLY, "Apply to Entity")

@@ -14,7 +14,7 @@ impl AgenticView {
     pub(super) fn paint_welcome(&self, ctx: &mut Paint<'_>, content: Rect) {
         let (t, font) = (*ctx.theme, ctx.font.clone());
         let wide = (content.width - space::APART * 2.0).clamp(0.0, CARD);
-        let hint = wrap(&font, "Say what you want done. The agent reads and changes the project, and you see every step here.", text::NAME, wide);
+        let hint = wrap(&font, "Describe the task. The agent reads and changes the project, each step is shown here.", text::NAME, wide);
         let high = height::HEAD + hint.len() as f32 * SAID + space::APART + Starter::ALL.len() as f32 * (height::HEAD + space::INNER);
         let mut row = Rect::new((content.center().x - wide * 0.5).round(), (content.y + ((content.height - high) * 0.4).max(space::EDGE)).round(), wide, height::HEAD);
         let title = Rect { y: row.y - space::INNER, ..row };

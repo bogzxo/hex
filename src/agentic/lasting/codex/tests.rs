@@ -133,7 +133,7 @@ fn it_waits_for_the_person() {
     assert_eq!(out.lines[0], json!({ "id": 0, "result": { "decision": "accept" } }));
     let runs = r#"{"method":"item/commandExecution/requestApproval","id":1,"params":{"threadId":"t-1","itemId":"e-1","command":"pwsh -c 'git push'","commandActions":[{"type":"unknown","command":"git push"}],"reason":"It needs the network"}}"#;
     let there = events(&mut codex, runs);
-    assert!(matches!(&there[..], [DriverEvent::Asks(Question { says, about: About::Command(command), .. })] if says == "wants to run `git push`. It says: It needs the network" && command == "git push"));
+    assert!(matches!(&there[..], [DriverEvent::Asks(Question { says, about: About::Command(command), .. })] if says == "wants to run `git push`. Reason: It needs the network" && command == "git push"));
     assert_eq!(events(&mut codex, &news("serverRequest/resolved", &json!({ "requestId": 1 }))), [DriverEvent::Withdrawn(2)]);
     // A sign-in that it would like to have from Hex isn't there.
     let there = hears(&mut codex, r#"{"method":"account/chatgptAuthTokens/refresh","id":2,"params":{"reason":"unauthorized"}}"#);
@@ -190,7 +190,7 @@ fn it_counts_what_is_new_also_of_its_helpers() {
 fn a_try_of_many_is_said_and_the_last_one_is_the_end_of_the_turn() {
     let (mut codex, _) = codex(None, ask("hello", PermissionMode::Auto));
     let error = |again: bool| news("error", &json!({ "error": { "message": "Reconnecting... 2/5" }, "willRetry": again, "turnId": "u-1" }));
-    assert_eq!(events(&mut codex, &error(true)), [DriverEvent::Retry("Reconnecting... 2/5. It tries again.".into())]);
+    assert_eq!(events(&mut codex, &error(true)), [DriverEvent::Retry("Reconnecting... 2/5. Retrying.".into())]);
     assert!(events(&mut codex, &error(false)).is_empty(), "the turn says it itself");
 }
 

@@ -7,13 +7,13 @@ use horizon_hidl::Value;
 use horizon_ui::settings::{SettingKind, SettingsSource, UiSetting};
 use std::{cell::RefCell, rc::Rc};
 
-pub const PROJECT: &str = "Project · Name and Version";
-pub const FILES: &str = "Project · Files in the Package";
+pub const PROJECT: &str = "Project · General";
+pub const FILES: &str = "Project · Packaged Files";
 pub const PACKAGES: &str = "Project · Packages";
-pub const WORK: &str = "Scripts · While You Work";
-const FINISHED_GAME: &str = "Scripts · In the Finished Game";
-const FINISHED_PROGRAM: &str = "Scripts · In the Finished Program";
-pub const MAY: &str = "Scripts · What Scripts May Do";
+pub const WORK: &str = "Scripts · Development";
+const FINISHED_GAME: &str = "Scripts · Published Game";
+const FINISHED_PROGRAM: &str = "Scripts · Published Program";
+pub const MAY: &str = "Scripts · Permissions";
 
 /// The rows that stand for several values, or for whether there is one.
 const RUN_PRESET: &str = "run.how";
@@ -25,7 +25,7 @@ const HISTORY: &str = "run.history";
 const NET: &str = "net";
 
 /// What stands beside the presets when the values are none of them.
-const OWN: &str = "Your Own";
+const OWN: &str = "Custom";
 const ANYTHING: &str = "anything";
 const CHOSEN: &str = "chosen";
 
@@ -116,11 +116,11 @@ impl ProjectFile {
         settings.extend((self.makes == Makes::Game).then(|| self.preset_row()));
         for row in self.rows.iter().filter(|row| row.is_shown()) {
             if row.kind == Kind::Abilities && self.makes != Makes::Game {
-                let help = "A program may do everything on this computer that you may do. A choice narrows it down.";
+                let help = "By default, the program runs with your user permissions (files, network, other programs). Select permissions to restrict it.";
                 settings.push(
-                    UiSetting::new(LIMITS, "It May Do", SettingKind::Choice, help)
+                    UiSetting::new(LIMITS, "Access", SettingKind::Choice, help)
                         .choices([ANYTHING, CHOSEN])
-                        .choice_labels(["Everything", "Only What You Choose"])
+                        .choice_labels(["Unrestricted", "Selected Permissions"])
                         .group(MAY)
                         .stays_here(),
                 );
@@ -131,14 +131,14 @@ impl ProjectFile {
     }
 
     fn preset_row(&self) -> UiSetting {
-        let help = "A choice sets the rows below. It counts from the next start of the game.";
+        let help = "Sets the values below. Applies from the next launch of the game.";
         let mut names: Vec<_> = PRESETS.iter().map(|preset| preset.label).collect();
         let mut helps: Vec<_> = PRESETS.iter().map(|preset| preset.what).collect();
         if preset_of(&self.rows).is_none() {
             names.push(OWN);
-            helps.push("As the rows below say.");
+            helps.push("Uses the values below");
         }
-        UiSetting::new(RUN_PRESET, "How Scripts Run", SettingKind::Choice, help)
+        UiSetting::new(RUN_PRESET, "Preset", SettingKind::Choice, help)
             .choices(names.iter().copied())
             .choice_labels(names.iter().copied())
             .choice_help(helps)
@@ -263,7 +263,7 @@ impl ProjectFile {
             return None;
         }
         let wanted = row.value.as_f64().unwrap_or_default();
-        Some(self.measured.map_or_else(|| "The running game keeps nothing. A change counts from its next start.".to_owned(), |measured| measured.said(wanted)))
+        Some(self.measured.map_or_else(|| "Not recording. Changes apply from the next launch of the game.".to_owned(), |measured| measured.said(wanted)))
     }
 
     pub fn has_status(&self) -> bool {
@@ -273,7 +273,7 @@ impl ProjectFile {
     /// Why a row does nothing now.
     pub fn is_off(&self, key: &str) -> Option<String> {
         let history = self.row(HISTORY).filter(|_| key == "run.history_memory")?;
-        (history.value == Value::Number(0.0)).then(|| "nothing is kept".to_owned())
+        (history.value == Value::Number(0.0)).then(|| "recording is off".to_owned())
     }
 }
 

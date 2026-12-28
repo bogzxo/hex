@@ -83,7 +83,7 @@ impl ViewModel for TimeMachine {
     fn build(&self, parts: &mut Parts) {
         let lit = self.lines.kept.iter().position(|kept| Some(kept.when) == self.lit);
         let lines = Rc::clone(&self.lines) as Rc<dyn LineSource>;
-        parts.list(LIST, Rows::new(lines).chosen(lit).empty("It is kept from the next save on").offer("Put Back"));
+        parts.list(LIST, Rows::new(lines).chosen(lit).empty("No history yet. It is recorded from the next save.").offer("Restore"));
     }
 
     fn heard(&mut self, _part: &'static str, said: Said, ctx: &mut EventCtx) {
@@ -102,8 +102,8 @@ impl ViewModel for TimeMachine {
     fn menu(&self, _part: &'static str, at: Option<usize>) -> MenuEntries<Pick> {
         let mut entries = MenuEntries::new();
         if let Some(at) = at {
-            entries.add("Compare with the File", Pick::Compare(at));
-            entries.add("Put Back", Pick::PutBack(at));
+            entries.add("Compare with Current", Pick::Compare(at));
+            entries.add("Restore", Pick::PutBack(at));
         }
         entries
     }

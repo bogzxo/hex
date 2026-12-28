@@ -27,22 +27,22 @@ impl SettingsPanel {
                 ShortcutsEvent::Settle { id, keys, others_keep } => {
                     let others = self.others_on(&id, &keys);
                     let says = if others_keep {
-                        format!("{} is on {} as well", self.name_of(&id), keys_shown(&keys))
+                        format!("{} is now also bound to {}", self.name_of(&id), keys_shown(&keys))
                     } else {
                         let them = if others.len() == 1 { others[0].clone() } else { format!("{} others", others.len()) };
-                        format!("{} is on {} now, {them} on nothing any more", self.name_of(&id), keys_shown(&keys))
+                        format!("{} is now bound to {}, removed from {them}", self.name_of(&id), keys_shown(&keys))
                     };
                     self.change_keys(|all| all.rebind(&id, &keys, others_keep), says);
                 }
                 ShortcutsEvent::Clear { id } => {
-                    let says = format!("{} has no keys now", self.name_of(&id));
+                    let says = format!("Shortcut of {} removed", self.name_of(&id));
                     self.change_keys(|all| all.rebind(&id, "", true), says);
                 }
                 ShortcutsEvent::PutBack { id } => {
                     let usual = self.keybindings.borrow().usual_shortcut_of(&id).map(keys_shown).unwrap_or_default();
                     let says = match usual.as_str() {
-                        "" => format!("{} has no keys again", self.name_of(&id)),
-                        usual => format!("{} is on {usual} again", self.name_of(&id)),
+                        "" => format!("Shortcut of {} reset to none", self.name_of(&id)),
+                        usual => format!("Shortcut of {} reset to {usual}", self.name_of(&id)),
                     };
                     self.change_keys(|all| all.reset_command(&id), says);
                 }
@@ -63,13 +63,13 @@ impl SettingsPanel {
             self.shortcuts.ask(id, keys, others);
             return;
         }
-        let mut says = format!("{} is on {} now", self.name_of(id), keys_shown(keys));
+        let mut says = format!("{} is now bound to {}", self.name_of(id), keys_shown(keys));
         let extension = {
             let all = self.keybindings.borrow();
             parse_chord(keys).and_then(|chord| all.extensions_on(chord).next().map(|shortcut| shortcut.display_name()))
         };
         if let Some(extension) = extension {
-            says.push_str(&format!(". The extension's {extension} doesn't hear them any more"));
+            says.push_str(&format!(". Overrides the shortcut of the extension command {extension}"));
         }
         self.change_keys(|all| all.rebind(id, keys, true), says);
     }
@@ -98,11 +98,11 @@ impl SettingsPanel {
                 all.reset_all();
                 true
             },
-            "All commands have their usual keys again".to_owned(),
+            "All shortcuts reset to their defaults".to_owned(),
         );
         let message = match count {
-            1 => "1 command has its usual keys again".to_owned(),
-            _ => format!("{count} commands have their usual keys again"),
+            1 => "1 shortcut reset to its default".to_owned(),
+            _ => format!("{count} shortcuts reset to their defaults"),
         };
         self.events.push(SettingsPanelEvent::CanTakeBack { message });
     }
@@ -123,7 +123,7 @@ impl SettingsPanel {
 
     pub(super) fn save_keys(&mut self) -> Result<(), String> {
         let Some(files) = &self.files else {
-            return Err("there is no file for the keyboard shortcuts".to_owned());
+            return Err("no file for the keyboard shortcuts".to_owned());
         };
         let saved = self.keybindings.borrow().save_to(files.storage.as_ref(), &files.keys).map(drop).map_err(|error| error.to_string());
         if let Err(message) = &saved {
@@ -172,7 +172,7 @@ pub(super) fn rows(all: &Keybindings) -> Vec<Shortcut> {
         name: shortcut.name.clone(),
         keys: vec![shortcut.key.clone()],
         from: KeysFrom::Added(shortcut.extension.clone()),
-        fixed: Some(format!("{} sets these itself", shortcut.extension)),
+        fixed: Some(format!("Defined by the extension {}", shortcut.extension)),
         ..Shortcut::default()
     });
     of_hex.chain(of_extensions).collect()

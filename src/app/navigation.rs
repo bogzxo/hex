@@ -603,7 +603,7 @@ impl super::HexApp {
         // Not being able to remember it only means it may be told once more.
         let _ = fs::create_dir_all(&folder).and_then(|()| fs::write(&file, told));
         // After the command's own message has been seen.
-        self.navigation_state.tip = Some((90, format!("Tip: {label} is {keys}")));
+        self.navigation_state.tip = Some((90, format!("Tip: {keys} runs {label}")));
     }
 
     fn nav_tell_tip(&mut self) {
@@ -1005,7 +1005,7 @@ impl super::HexApp {
             Some(ui.get_mut::<SearchPanel>(panel?)?.step(forward))
         });
         if goes.flatten() != Some(true) {
-            self.set_status("There are no search results to go through.", false);
+            self.set_status("No search results", false);
         }
     }
 
@@ -1160,7 +1160,7 @@ impl super::HexApp {
                 let blocked = if tab.is_read_only() {
                     Some("read-only".to_owned())
                 } else if tab.external_change().is_pending() {
-                    Some("changed on disk, resolve that in its tab first".to_owned())
+                    Some("changed on disk, resolve this in its tab first".to_owned())
                 } else {
                     None
                 };
@@ -1268,7 +1268,7 @@ impl super::HexApp {
                 if let Some(reason) = disk_changed_since(path, scan_started) {
                     return Err(reason);
                 }
-                keep_version(path, text).map_err(|why| format!("Time Machine can't keep its previous version: {why}"))
+                keep_version(path, text).map_err(|why| format!("Time Machine can't save the previous version: {why}"))
             });
             let _ = tx.send(all);
             if let Some(wake) = wake {
@@ -1319,7 +1319,7 @@ impl super::HexApp {
                     Some(())
                 });
             }
-            None => self.set_status("Replace All ended early. Search again for what is left.", true),
+            None => self.set_status("Replace All stopped early. Search again for the remaining matches.", true),
         }
         for path in written {
             self.sections_saved(&path);
@@ -1331,7 +1331,7 @@ impl super::HexApp {
                     if changed_open > 0 && text.starts_with("Replaced ") =>
                 {
                     self.queue.push(AppAction::StatusMessage {
-                        text: format!("{text}; open files with unsaved changes: {changed_open}"),
+                        text: format!("{text}. Open files with unsaved changes: {changed_open}"),
                         is_error,
                     });
                 }
@@ -1362,7 +1362,7 @@ fn disk_changed_since(path: &Path, scan_started: Option<SystemTime>) -> Option<S
     match fs::metadata(path).and_then(|meta| meta.modified()) {
         Ok(modified) if modified > started => Some("changed on disk since the search".to_owned()),
         Ok(_) => None,
-        Err(err) => Some(format!("cannot be read: {err}")),
+        Err(err) => Some(format!("can't be read: {err}")),
     }
 }
 

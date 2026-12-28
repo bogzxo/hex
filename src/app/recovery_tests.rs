@@ -339,7 +339,7 @@ fn kills_while_it_is_typed(part: Part) {
         assert!(unsaved);
         let back = only('a', text);
         assert!(back >= safe && back <= all, "{back} of {safe} to {all}{story}");
-        assert!(said(&mut next).contains("Unsaved text is back: main.rs"));
+        assert!(said(&mut next).contains("Unsaved changes restored: main.rs"));
 
         // One undo shows what is on the disk, and then nothing is left to come back.
         app(&mut next).dispatch(crate::bridge::AppAction::Undo);
@@ -461,7 +461,7 @@ fn after_a_start_that_was_ended_the_last_folder_waits_for_a_button() {
     let mut next = hex(&folder.0);
     assert!(app(&mut next).workspace_folders().is_empty() && tabs(&mut next).is_empty());
     let words = said(&mut next);
-    assert!(words.contains("Hex opened without project. ") && words.contains(&project.display().to_string()), "{words}");
+    assert!(words.contains("Hex started without project. ") && words.contains(&project.display().to_string()), "{words}");
 
     // The button opens the folder with its files, each where the caret was.
     app(&mut next).dispatch(crate::bridge::AppAction::RunCommand(super::session::OPEN_LEFT_OUT.to_owned()));
@@ -477,7 +477,7 @@ fn after_a_start_that_was_ended_the_last_folder_waits_for_a_button() {
     let mut again = hex(&folder.0);
     assert_eq!(app(&mut again).workspace_folders(), [project]);
     assert_eq!(caret(&mut again), INSIDE);
-    assert!(!said(&mut again).contains("Hex opened without"), "{}", said(&mut again));
+    assert!(!said(&mut again).contains("Hex started without"), "{}", said(&mut again));
 }
 
 #[test]
@@ -508,11 +508,11 @@ fn unsaved_text_that_may_end_hex_stays_in_a_file_and_hex_says_where() {
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert!(fs::read_to_string(&kept[0]).is_ok_and(|text| text.contains(&"a".repeat(20))));
     let words = said(&mut next);
-    assert!(words.contains("the unsaved text of main.rs isn't opened") && words.contains(&kept[0].display().to_string()), "{words}");
+    assert!(words.contains("The unsaved text of main.rs was not opened") && words.contains(&kept[0].display().to_string()), "{words}");
     app(&mut next).session_shutdown();
     drop(next);
     let mut again = hex(&folder.0);
-    assert!(tabs(&mut again).iter().all(|tab| !tab.2) && !said(&mut again).contains("isn't opened"));
+    assert!(tabs(&mut again).iter().all(|tab| !tab.2) && !said(&mut again).contains("was not opened"));
     assert_eq!(copies(&folder.backups()), kept);
 }
 
@@ -689,7 +689,7 @@ fn a_file_changed_on_disk_meanwhile_is_shown_beside_the_text() {
     assert_eq!(only('a', &at("Unsaved main.rs").1), 20);
     let words = said(&mut next);
     assert!(
-        words.contains("Changed on disk since") && words.contains("main.rs"),
+        words.contains("the files have changed on disk") && words.contains("main.rs"),
         "{words}"
     );
 }
@@ -754,7 +754,7 @@ fn a_copy_that_can_not_be_written_is_said_and_tried_again() {
         }
     };
     wait(&mut window, &|window| {
-        said(window).contains("Hex can't keep a copy of the unsaved text of main.rs")
+        said(window).contains("Can't back up unsaved changes in main.rs")
     });
     fs::remove_file(&mine).expect("out of the way");
     wait(&mut window, &|_| copies(&folder.backups()).len() == 1);
@@ -855,7 +855,7 @@ fn a_disk_that_is_full_at_the_start_is_asked_again() {
     fs::create_dir_all(folder.0.join("data")).expect("a folder");
     fs::write(folder.backups(), "").expect("in the way");
     let mut window = hex(&folder.0);
-    assert!(said(&mut window).contains("Hex can't keep a copy of your unsaved text"));
+    assert!(said(&mut window).contains("Can't back up unsaved changes"));
     app(&mut window).open_file_at(folder.file(), None, None);
     window.frame();
     window.frame();
@@ -884,7 +884,7 @@ fn a_busy_disk_holds_up_neither_the_window_nor_the_copies() {
     app(&mut window).save_active(false);
     assert!(started.elapsed() < Duration::from_secs(2), "the window waited");
     window.frame();
-    assert!(said(&mut window).contains("the disk is busy"), "{}", said(&mut window));
+    assert!(said(&mut window).contains("waiting for the disk"), "{}", said(&mut window));
     window.types("b");
     until_copied(&mut window, &folder, 1);
     assert_eq!(fs::read_to_string(&file).expect("the file"), TEXT);
@@ -1018,11 +1018,11 @@ fn a_full_disk_is_said_plainly() {
     );
     assert_eq!(
         crate::settings::no_copy(&[], &full),
-        "Hex can't keep a copy of your unsaved text, the disk is full. Save your files, or free some space."
+        "Can't back up unsaved changes: disk full. Save your files or free up disk space."
     );
     let names = ["main.rs".to_owned(), "lib.rs".to_owned()];
     let of_two = crate::settings::no_copy(&names, &full);
-    assert!(of_two.contains("the unsaved text of main.rs, lib.rs, the disk is full"));
+    assert!(of_two.contains("unsaved changes in main.rs, lib.rs: disk full"));
     let odd = crate::settings::no_copy(&[], &Error::other("the tape broke"));
-    assert!(odd.ends_with("The system says: the tape broke"), "{odd}");
+    assert!(odd.ends_with("the tape broke. Save your files manually until this is fixed."), "{odd}");
 }

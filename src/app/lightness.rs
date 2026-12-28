@@ -119,12 +119,12 @@ impl Lightness {
         let mut page = Page::new("performance", "", "");
         page.blocks = vec![
             row("Last frame", milliseconds(self.frame_ms)),
-            row("Slowest just now", milliseconds(self.recent.iter().copied().fold(self.frame_ms, f32::max))),
-            row("Memory", self.sample.hex_bytes.map_or_else(|| "reading\u{2026}".to_owned(), megabytes)),
-            row("Window opened in", self.window_ms.map_or_else(|| "not measured".to_owned(), |ms| format!("{ms:.0} ms"))),
+            row("Slowest frame", milliseconds(self.recent.iter().copied().fold(self.frame_ms, f32::max))),
+            row("Memory", self.sample.hex_bytes.map_or_else(|| "reading...".to_owned(), megabytes)),
+            row("Startup time", self.window_ms.map_or_else(|| "not measured".to_owned(), |ms| format!("{ms:.0} ms"))),
         ];
         if !self.sample.helpers.is_empty() {
-            page.blocks.push(Block::section("Memory of what Hex started"));
+            page.blocks.push(Block::section("Memory of child processes"));
             page.blocks.extend(self.sample.helpers.iter().map(|(name, bytes)| row(name, megabytes(*bytes))));
         }
         page

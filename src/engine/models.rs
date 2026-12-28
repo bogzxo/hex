@@ -209,7 +209,7 @@ impl Models {
                 }
                 Some(CookState::Failed(why)) => {
                     news.push(News::CannotShow(file, why.to_string()));
-                    news.push(News::Problem(format!("{path} can't be shown: {why}")));
+                    news.push(News::Problem(format!("No preview for {path}: {why}")));
                 }
                 _ => continue,
             }
@@ -232,7 +232,7 @@ impl Models {
                     }
                 }
             };
-            if std::thread::Builder::new().name("model pictures".into()).spawn(draw).is_ok() {
+            if std::thread::Builder::new().name("model thumbnails".into()).spawn(draw).is_ok() {
                 self.drawing += count;
             }
         }

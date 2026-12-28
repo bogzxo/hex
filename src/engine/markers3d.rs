@@ -44,7 +44,7 @@ pub(super) const COLORS: [(&str, u32); 8] = [
     ("Violet", 0xB58AF0),
     ("Yellow", 0xE9D35B),
     ("Teal", 0x5CCFCB),
-    ("Grey", 0xC9C4DA),
+    ("Gray", 0xC9C4DA),
 ];
 
 /// What the engine's own components without a look get, in the order that counts when an entity has several.
@@ -106,7 +106,7 @@ pub(super) struct Mark {
 impl Mark {
     /// What the pointer hears of it.
     pub fn hint(&self) -> String {
-        format!("{}  ·  {}", self.name, self.kind.as_deref().or(self.icon).unwrap_or("Only a name"))
+        format!("{}  ·  {}", self.name, self.kind.as_deref().or(self.icon).unwrap_or("Name Only"))
     }
 
     fn is_of(&self, kinds: &HashSet<String>) -> bool {
@@ -402,7 +402,7 @@ impl EngineWorkspaceView {
             }
             over.shapes.push(way(place, color));
         }
-        let says = format!("Click to put down {}, pull to turn it. Esc ends it, M shows the other kinds.", kind.kind.name);
+        let says = format!("Click to place {}, drag to rotate. Esc cancels, M shows other types.", kind.kind.name);
         let sign = Icon::named(icon_of(marker.icon)).map_or(PlateSign::Nothing, |icon| PlateSign::Icon(icon, color));
         over.plates.push(Plate::new(PlateCorner::BottomLeft).with(sign, says));
     }
@@ -461,14 +461,14 @@ impl EngineWorkspaceView {
         let Some(root) = self.root.clone() else { return };
         let written = self.marks.get_mut().keeps.write(&root);
         if let Err(error) = written {
-            self.push_console(format!("What Hex remembers of the markers is not saved: {error}"), true);
+            self.push_console(format!("Can't save the marker settings: {error}"), true);
         }
     }
 
     /// The lines of the list that M opens.
     pub(super) fn kind_menu(&self) -> Vec<(String, Hit)> {
         let kinds = self.names.index.kinds.iter().map(|kind| (kind.kind.name.clone(), Hit::PlaceKind(kind.kind.name.clone())));
-        kinds.chain([("New Kind...".into(), Hit::NewKind)]).collect()
+        kinds.chain([("New Type...".into(), Hit::NewKind)]).collect()
     }
 
     /// Begins to put one down where the pointer is. `asked` is what the view was asked about that place.

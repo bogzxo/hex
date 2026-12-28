@@ -328,9 +328,9 @@ impl HexApp {
     }
 
     fn guidance_make_card(&mut self) -> Card {
-        let mut frame = FloatingCard::new("Hex Itself");
+        let mut frame = FloatingCard::new("Performance");
         frame.sits_below = true;
-        frame.note = format!("The last {FRAMES} frames. The line is {FRAME_MS:.1} ms.");
+        frame.note = format!("Last {FRAMES} frames. The line marks {FRAME_MS:.1} ms.");
         let frame = self.ui.add(frame);
         self.ui.set_z(frame, CARD_Z);
         let mut graph = Graph::new(FRAMES);
@@ -498,7 +498,7 @@ impl HexApp {
             Some((line, text, label)) if self.replace_buffer_line(line, &text) => {
                 self.set_status(format!("Fixed: {label}"), false);
             }
-            _ => self.set_status("There is no sure fix for this problem", false),
+            _ => self.set_status("No automatic fix for this problem", false),
         }
     }
 
@@ -527,7 +527,7 @@ impl HexApp {
             .map(|(item, _)| item.clone());
         match item {
             Some(item) => self.guidance_fix(&item),
-            None => self.set_status("No sure fix for a problem on this line", false),
+            None => self.set_status("No automatic fix for the problems on this line", false),
         }
     }
 
@@ -537,16 +537,16 @@ impl HexApp {
         let message = if raw_first {
             prefs.raw_first = !prefs.raw_first;
             if prefs.raw_first {
-                "The compiler's own message is shown first"
+                "Compiler messages are shown first"
             } else {
-                "The plain explanation is shown first"
+                "Explanations are shown first"
             }
         } else {
             prefs.enabled = !prefs.enabled;
             if prefs.enabled {
-                "Errors are explained in plain words"
+                "Errors are shown with an explanation"
             } else {
-                "Errors are shown as the compiler says them"
+                "Errors are shown as reported by the compiler"
             }
         };
         let saved = self
@@ -555,7 +555,7 @@ impl HexApp {
             .as_deref()
             .map(|dir| self.guidance.prefs.save(dir));
         if let Some(Err(error)) = saved {
-            self.set_status(format!("Could not keep the choice: {error}"), true);
+            self.set_status(format!("Can't save the setting: {error}"), true);
         } else {
             self.set_status(message, false);
         }

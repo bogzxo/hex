@@ -396,7 +396,7 @@ fn every_command_is_known_to_somebody() {
         let app = app(&mut window);
         app.dispatch(command.action.clone());
         let said = app.status.message.clone();
-        if said.starts_with("Unknown command") || said.contains("has nothing to work on here") {
+        if said.starts_with("Unknown command") || said.contains("not available here") {
             nobody.push(command.id);
         }
         app.set_status("", false);
@@ -856,7 +856,7 @@ fn the_palette_runs_the_commands_of_the_terminal() {
         window.frame();
     };
     run(&mut window, "terminal.clear");
-    assert_eq!(app(&mut window).status.message, "No terminal is open");
+    assert_eq!(app(&mut window).status.message, "No terminal open");
     assert!(!app(&mut window).bottom_visible, "and none is opened for it");
 
     run(&mut window, "terminal.find");
@@ -875,7 +875,7 @@ fn the_palette_runs_the_commands_of_the_terminal() {
         window.frame();
     }
     run(&mut window, "terminal.next_tab");
-    assert_eq!(app(&mut window).status.message, "There is only this one terminal");
+    assert_eq!(app(&mut window).status.message, "No other terminal");
     run(&mut window, "terminal.close_tab");
     assert_eq!(app(&mut window).terminal_with(|terminal| terminal.tab_count()), Some(0));
     drop(window);
@@ -895,7 +895,7 @@ fn the_selected_text_is_run_in_the_terminal_and_the_keyboard_stays_in_the_code()
         window.frame();
     };
     run(&mut window, "\necho no\n");
-    assert_eq!(app(&mut window).status.message, "There is nothing to run here");
+    assert_eq!(app(&mut window).status.message, "Nothing to run");
     assert!(!app(&mut window).bottom_visible, "and no terminal is opened for it");
 
     run(&mut window, "echo of-the-code\necho no\n");

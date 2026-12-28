@@ -319,15 +319,15 @@ fn the_search_keeps_to_the_open_files_when_told_to() {
         }
     }
     // The find bar of a file calls them hits as well.
-    assert_eq!(found(&mut window, 2), "2 hits in 2 files");
+    assert_eq!(found(&mut window, 2), "2 matches in 2 files");
     window.holding(false, true);
     window.key(Key::O, None);
     window.holding(false, false);
-    assert_eq!(found(&mut window, 1), "1 hit in 1 open file");
+    assert_eq!(found(&mut window, 1), "1 match in 1 open file");
     window.holding(false, true);
     window.key(Key::O, None);
     window.holding(false, false);
-    assert_eq!(found(&mut window, 2), "2 hits in 2 files");
+    assert_eq!(found(&mut window, 2), "2 matches in 2 files");
     let _ = fs::remove_dir_all(&folder);
 }
 

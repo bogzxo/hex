@@ -79,18 +79,18 @@ impl Tool {
     /// What it says it does with one thing, or with all of a part.
     const fn tip(self, is_all: bool) -> &'static str {
         match (self, is_all) {
-            (Self::Open, _) => "Open the File",
-            (Self::Resolve, _) => "Resolve in the Merge Editor",
-            (Self::Discard, false) => "Discard the Changes",
+            (Self::Open, _) => "Open File",
+            (Self::Resolve, _) => "Resolve in Merge Editor",
+            (Self::Discard, false) => "Discard Changes",
             (Self::Discard, true) => "Discard All Changes",
             (Self::Stage, false) => "Stage",
             (Self::Stage, true) => "Stage All",
             (Self::Unstage, false) => "Unstage",
             (Self::Unstage, true) => "Unstage All",
-            (Self::Stash, _) => "Stash the Changes",
-            (Self::Apply, _) => "Apply and Keep the Stash",
-            (Self::Pop, _) => "Apply and Drop the Stash",
-            (Self::Drop, _) => "Drop the Stash",
+            (Self::Stash, _) => "Stash Changes",
+            (Self::Apply, _) => "Apply Stash",
+            (Self::Pop, _) => "Pop Stash",
+            (Self::Drop, _) => "Drop Stash",
         }
     }
 }
@@ -226,7 +226,7 @@ fn repositories(seen: &Seen, out: &mut Vec<Made>) {
     for repository in order.into_iter().map(|at| &all[at]) {
         let is_shown = shown.as_deref() == Some(path_key(&repository.root).as_str());
         let (note, says) = match (&repository.asks, &repository.status) {
-            (Some(_), _) => (String::new(), vec![("not trusted yet".to_owned(), Tone::Warning)]),
+            (Some(_), _) => (String::new(), vec![("not trusted".to_owned(), Tone::Warning)]),
             (None, None) => (String::new(), quiet("...")),
             (None, Some(status)) => {
                 let changes = count_changes(status).1;
@@ -305,8 +305,8 @@ fn both_sides(seen: &Seen, repository: &RepositoryState, out: &mut Vec<Made>) {
     let here = repository.status.as_ref().map(|status| status.branch_display()).unwrap_or_default();
     let there = repository.merge_message.as_deref().and_then(merged_name).unwrap_or("the merge");
     let sides = [
-        (MergeSide::Theirs, format!("What {there} brings"), &commits.theirs),
-        (MergeSide::Mine, format!("What {here} has since"), &commits.mine),
+        (MergeSide::Theirs, format!("Incoming From {there}"), &commits.theirs),
+        (MergeSide::Mine, format!("Commits on {here}"), &commits.mine),
     ];
     let wanted = seen.wanted();
     for (side, title, commits) in sides {
@@ -316,7 +316,7 @@ fn both_sides(seen: &Seen, repository: &RepositoryState, out: &mut Vec<Made>) {
         }
         let mut said = many(found.len(), commits.len(), !wanted.is_empty(), "commit");
         if commits.len() == SIDE_COMMITS {
-            said.insert_str(0, "the newest ");
+            said.insert_str(0, "latest ");
         }
         let (head, is_open) = seen.head(Part::Brings(side), &title, quiet(said), true);
         out.push(head);
@@ -334,9 +334,9 @@ fn both_sides(seen: &Seen, repository: &RepositoryState, out: &mut Vec<Made>) {
 fn conflicts_said(left: Option<(usize, usize)>) -> (String, Tone) {
     match left {
         None => ("conflict".to_owned(), Tone::Warning),
-        Some((0, _)) => ("decided, not saved".to_owned(), Tone::Success),
+        Some((0, _)) => ("resolved, not saved".to_owned(), Tone::Success),
         Some((left, all)) if left == all => (counted(all, "conflict"), Tone::Warning),
-        Some((left, all)) => (format!("{left} left of {all}"), Tone::Warning),
+        Some((left, all)) => (format!("{left} of {all} left"), Tone::Warning),
     }
 }
 
@@ -388,7 +388,7 @@ fn stories(seen: &Seen, out: &mut Vec<Made>) {
         return;
     }
     let says = quiet(many(found.len(), seen.stories.len(), !wanted.is_empty(), ""));
-    let (head, is_open) = seen.head(Part::Stories, "Suggested commits", says, true);
+    let (head, is_open) = seen.head(Part::Stories, "Suggested Commits", says, true);
     out.push(head);
     if is_open {
         out.extend(found.into_iter().map(|(at, story)| {
@@ -492,14 +492,14 @@ fn history(seen: &Seen, repository: &RepositoryState, out: &mut Vec<Made>) {
     let by_hash = by_hash.into_iter().flat_map(|(_, commits)| commits).filter(|commit| commit.hash.starts_with(&wanted));
     let by_hash: Vec<_> = by_hash.filter(|commit| found.iter().all(|row| row.commit.hash != commit.hash)).collect();
     let count = found.len() + by_hash.len();
-    let newest = |said: &str| format!("{said} the newest {}", rows.len());
+    let newest = |said: &str| format!("{said} the latest {}", rows.len());
     let said = match (rows.len(), is_searched) {
         _ if !is_of_it || (rows.is_empty() && graph.loading) => "...".to_owned(),
         (_, true) if !by_hash.is_empty() => format!("{count} found"),
-        (_, true) if has_older && count == 0 => newest("none in"),
+        (_, true) if has_older && count == 0 => newest("0 of"),
         (_, true) if has_older => newest(&format!("{count} in")),
-        (all, true) if count == 0 => format!("none of {}", counted(all, "commit")),
-        _ if has_older => format!("the newest {}", counted(rows.len(), "commit")),
+        (all, true) if count == 0 => format!("0 of {}", counted(all, "commit")),
+        _ if has_older => format!("latest {}", counted(rows.len(), "commit")),
         (all, _) => many(count, all, is_searched, "commit"),
     };
     // It says where it looked when it found nothing, and offers to look further back.
@@ -536,7 +536,7 @@ fn history(seen: &Seen, repository: &RepositoryState, out: &mut Vec<Made>) {
     if has_older {
         let line = ListLine {
             sign: Some(LineSign::Icon(Icon::ARROW_DOWN, Ink::default())),
-            name: if is_searched { "Search Older Commits Too" } else { "Show Older Commits" }.to_owned(),
+            name: if is_searched { "Search Older Commits" } else { "Show Older Commits" }.to_owned(),
             says: if graph.loading { quiet("...") } else { Vec::new() },
             is_quiet: true,
             ..ListLine::default()
@@ -631,11 +631,11 @@ pub(super) fn menu(vcs: &SourceControl, stories: &[CommitStory], made: &Made) ->
     let mut items = Vec::new();
     match (&made.entry, opened(vcs, &made.entry)) {
         (Entry::Repository(root), Some(show)) => {
-            items.push(item("Show This Repository", "repo", show));
+            items.push(item("Show Only This Repository", "repo", show));
             items.push(item("Refresh", "refresh", SourceControlAction::Refresh { repo: root.clone() }));
         }
-        (Entry::File(SectionKind::Staged | SectionKind::Changes, _), Some(open)) => items.push(item("Open the Changes", "diff", open)),
-        (Entry::Stash(_), Some(open)) => items.push(item("Show the Changes", "diff", open)),
+        (Entry::File(SectionKind::Staged | SectionKind::Changes, _), Some(open)) => items.push(item("Open Changes", "diff", open)),
+        (Entry::Stash(_), Some(open)) => items.push(item("Show Changes", "diff", open)),
         _ => {}
     }
     let is_all = matches!(made.entry, Entry::Head(_));

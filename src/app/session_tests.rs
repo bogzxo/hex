@@ -954,7 +954,7 @@ fn a_file_with_another_name_is_still_found_by_those_that_name_it() {
         assert!(fs::read_to_string(&closed).expect("a scene").contains("\"assets/new.png\""));
         assert!(in_tab(&mut window).contains("\"assets/new.png\""));
         assert!(fs::read_to_string(&script).expect("a script").contains("\"assets/old.png\""), "nobody has saved it");
-        wait(&mut window, "a word about it", |app| app.shell_said().contains("assets/old.png is assets/new.png now"));
+        wait(&mut window, "a word about it", |app| app.shell_said().contains("assets/old.png renamed to assets/new.png"));
 
         // By another program, a whole folder and the open scene with it.
         app(&mut window).engine_enter();
@@ -1144,7 +1144,7 @@ fn a_script_that_the_running_game_refuses_is_said_until_it_is_right() {
                 wait(&mut window, "it in the list", listed);
                 assert!(app(&mut window).engine_has_child(), "the game goes on");
                 fs::write(&script, &right).expect("a script");
-                wait(&mut window, "the new scripts", |app| app.engine_state.refused.is_empty());
+                wait(&mut window, "Scripts reloaded", |app| app.engine_state.refused.is_empty());
                 wait(&mut window, "an empty list", |app| !listed(app));
                 if is_second {
                     keys(&mut window, "Shift+F5");
@@ -1306,7 +1306,7 @@ fn a_game_never_stands_still_for_a_debugger() {
                 said.is_some_and(|said| said.joined_text().contains(what))
             };
             wait(&mut window, "the word that it waits", |app| {
-                told(app, "Still waiting for the game")
+                told(app, "Waiting for the game to connect to the debugger")
             });
             wait_for_steps(&mut window);
             assert!(app(&mut window).tools.debug.is_game());
@@ -1315,7 +1315,7 @@ fn a_game_never_stands_still_for_a_debugger() {
             app(&mut window).tools.debug.toggle_breakpoint(&script, 39);
             answers.store(true, Ordering::Relaxed);
             wait(&mut window, "the stop", |app| {
-                app.tools.debug.is_stopped() && told(app, "The game answered")
+                app.tools.debug.is_stopped() && told(app, "The game is connected to the debugger")
             });
             keys(&mut window, "Shift+F5");
         },

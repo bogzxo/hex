@@ -363,7 +363,7 @@ impl HexApp {
         let (summaries, _) = self.with_editor(|ed| (ed.tab_summaries(), ed.active_index()));
         self.mount_active_editor();
         let Some(index) = Self::shell_tab_index(&summaries, target) else {
-            self.set_status("That tab is no longer open.", true);
+            self.set_status("The tab is no longer open", true);
             return;
         };
         match action {
@@ -392,13 +392,13 @@ impl HexApp {
             TabMenuAction::OpenToSide => self.documents_open_to_side(index),
             TabMenuAction::CopyPath => {
                 if let Some(path) = summaries[index].path.as_deref() {
-                    self.shell_copy_to_clipboard(path.display().to_string(), "Copied the path.");
+                    self.shell_copy_to_clipboard(path.display().to_string(), "Path copied");
                 }
             }
             TabMenuAction::CopyRelativePath => {
                 if let Some(path) = summaries[index].path.as_deref() {
                     let relative = self.shell_relative_path(path);
-                    self.shell_copy_to_clipboard(relative, "Copied the relative path.");
+                    self.shell_copy_to_clipboard(relative, "Relative path copied");
                 }
             }
             TabMenuAction::Reveal => {
@@ -419,8 +419,8 @@ impl HexApp {
         self.mount_active_editor();
         self.tabs_dirty = true;
         match pinned {
-            Some(true) => self.set_status("Pinned tab.", false),
-            Some(false) => self.set_status("Unpinned tab.", false),
+            Some(true) => self.set_status("Tab pinned", false),
+            Some(false) => self.set_status("Tab unpinned", false),
             None => {}
         }
     }
@@ -434,16 +434,16 @@ impl HexApp {
         });
         self.mount_active_editor();
         let Some(path) = path else {
-            self.set_status("This file is not saved yet, it has no path.", true);
+            self.set_status("The file isn't saved yet and has no path", true);
             return;
         };
         match command {
             "file.copy_path" => {
-                self.shell_copy_to_clipboard(path.display().to_string(), "Copied the path.");
+                self.shell_copy_to_clipboard(path.display().to_string(), "Path copied");
             }
             "file.copy_relative_path" => {
                 let relative = self.shell_relative_path(&path);
-                self.shell_copy_to_clipboard(relative, "Copied the relative path.");
+                self.shell_copy_to_clipboard(relative, "Relative path copied");
             }
             _ => self.shell_reveal_in_explorer(&path),
         }
@@ -470,7 +470,7 @@ impl HexApp {
         self.queue
             .push(AppAction::RevealSidebarView(SidebarView::Explorer));
         if !self.workspace_reveal_path(path) {
-            self.set_status("That file is not in the workspace.", true);
+            self.set_status("The file isn't in the workspace", true);
         }
     }
 }

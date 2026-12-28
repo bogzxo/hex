@@ -93,7 +93,7 @@ impl Evidence {
     /// Takes over the places of the values beside the code.
     pub fn set_zones(&mut self, zones: Vec<ValueZone>) {
         let spot = |zone: ValueZone| {
-            let tip = format!("Why is {} like this?", zone.name);
+            let tip = format!("Why does {} have this value?", zone.name);
             (zone.name, CodeSpot { area: zone.rect, tip })
         };
         (self.names, self.spots) = zones.into_iter().map(spot).unzip();
@@ -112,10 +112,10 @@ fn answer_of(debug: &DebugManager) -> Option<CodeAnswer> {
     let name = &why.name;
     let card = match &why.outcome {
         WhyOutcome::Asking => {
-            CodeAnswer { title: format!("Why is {name} like this?"), reason: "Looking back...".to_owned(), ..CodeAnswer::default() }
+            CodeAnswer { title: format!("Why does {name} have this value?"), reason: "Searching the recording...".to_owned(), ..CodeAnswer::default() }
         }
         WhyOutcome::NotFound(reason) => {
-            CodeAnswer { title: format!("Nothing wrote {name}"), reason: reason.clone(), ..CodeAnswer::default() }
+            CodeAnswer { title: format!("No write of {name} found"), reason: reason.clone(), ..CodeAnswer::default() }
         }
         WhyOutcome::Found(write) => {
             let value = shown_value(&write.new_value, None).to_owned();
@@ -139,7 +139,7 @@ fn answer_of(debug: &DebugManager) -> Option<CodeAnswer> {
                 title: format!("Why {is} {name} {value}?"),
                 place,
                 statement: Some(Statement { code, spans, value, tip: GO_TIP.to_owned() }),
-                foot: if before.is_empty() { String::new() } else { format!("before that {before}") },
+                foot: if before.is_empty() { String::new() } else { format!("previously {before}") },
                 ..CodeAnswer::default()
             }
         }
@@ -147,18 +147,18 @@ fn answer_of(debug: &DebugManager) -> Option<CodeAnswer> {
     Some(with_buttons(card))
 }
 
-const GO_TIP: &str = "Go back to the moment this statement ran";
+const GO_TIP: &str = "Go to the time this statement ran";
 
 /// Where nothing wrote the value there is nowhere to go, but its graph can still be drawn.
 fn with_buttons(card: CodeAnswer) -> CodeAnswer {
-    let why_not = if card.statement.is_none() { "Nothing in the past that Hex has kept wrote it" } else { "" };
+    let why_not = if card.statement.is_none() { "No write in the recorded time" } else { "" };
     let button = |id: &str, text: &str, keys: &str, tip: &str| {
         Tool::new(id, text).with_variant(Variant::Secondary).with_keys(keys_shown(keys)).with_tip(tip)
     };
     let buttons = vec![
         (button(GO, "Go There", "Enter", GO_TIP).off_because(why_not), Some(Key::Enter)),
-        (button(EARLIER, "Earlier", "\u{2190}", "Which statement wrote it before that").off_because(why_not), Some(Key::Left)),
-        (button(PIN, "Pin Graph", "", "Draw it over time below the code"), None),
+        (button(EARLIER, "Previous Write", "\u{2190}", "Go to the write before this one").off_because(why_not), Some(Key::Left)),
+        (button(PIN, "Pin Graph", "", "Shows the value over time below the code"), None),
     ];
     CodeAnswer { buttons, ..card }
 }

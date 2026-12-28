@@ -164,7 +164,7 @@ impl Pair {
                 tried.joints.insert(role, number as u32);
                 if tried.is_sound(&motion.rig) {
                     let at = motion.stance.get(number).map_or(glam::Vec3::ZERO, |place| place.translation.into());
-                    offers.push((joint.name.clone(), format!("{:.2} up, {:+.2} aside", at.y, at.x)));
+                    offers.push((joint.name.clone(), format!("{:.2} vertical, {:+.2} lateral", at.y, at.x)));
                 }
             }
             Some(Ask { whose, role, offers, first: 0 })
@@ -179,7 +179,7 @@ fn name_of(file: &Path) -> String {
 /// Reads the clips of a file, wherever it lies. Bones of `rig` that hang beside the body are hung on it.
 fn read_motion(file: &Path, rig: &RigFile) -> Result<Motion, String> {
     let name = name_of(file);
-    let cannot = |error: std::io::Error| format!("{name} can't be read: {error}");
+    let cannot = |error: std::io::Error| format!("Can't read {name}: {error}");
     let folder = file.parent().unwrap_or(Path::new(""));
     let bytes = std::fs::read(file).map_err(cannot)?;
     let files = FolderFiles::new(folder).map_err(cannot)?;
@@ -201,9 +201,9 @@ pub(super) fn is_for_its_clips(file: &Path) -> bool {
 fn read_list(root: &Path, model: &str) -> Result<ClipList, String> {
     let list = list_of(model);
     match std::fs::read_to_string(root.join(&list)) {
-        Ok(text) => ClipList::read(&text).map_err(|error| format!("{list} can't be read: {error}")),
+        Ok(text) => ClipList::read(&text).map_err(|error| format!("Can't read {list}: {error}")),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(ClipList::default()),
-        Err(error) => Err(format!("{list} can't be read: {error}")),
+        Err(error) => Err(format!("Can't read {list}: {error}")),
     }
 }
 
@@ -217,13 +217,13 @@ pub(super) fn rig_text(file: &Path) -> Result<Option<String>, String> {
     match std::fs::read_to_string(&beside) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("{} can't be read: {error}", name_of(&beside))),
+        Err(error) => Err(format!("Can't read {}: {error}", name_of(&beside))),
     }
 }
 
 /// What that text says. Nothing if there is none.
 pub(super) fn rig_of_text(file: &Path, text: Option<&str>) -> Result<RigFile, String> {
-    let read = |text| RigFile::read(text).map_err(|error| format!("{} can't be read: {error}", name_of(&rig_beside(file))));
+    let read = |text| RigFile::read(text).map_err(|error| format!("Can't read {}: {error}", name_of(&rig_beside(file))));
     text.map_or(Ok(RigFile::default()), read)
 }
 
@@ -255,7 +255,7 @@ fn read_pair(root: &Path, file: &Path, model: &str) -> Result<Pair, String> {
     }
     let mut from = read_motion(file, &theirs)?;
     if from.rig.clips.is_empty() {
-        return Err(format!("{} has no clip in it", name_of(file)));
+        return Err(format!("No animation clips in {}", name_of(file)));
     }
     let own = read_rig(&root.join(model))?;
     if theirs.bones.is_empty()
@@ -266,12 +266,12 @@ fn read_pair(root: &Path, file: &Path, model: &str) -> Result<Pair, String> {
         brought.bones = alike.bones;
         from = read_motion(file, &theirs)?;
     }
-    let cannot = |error: std::io::Error| format!("{model} can't be read: {error}");
+    let cannot = |error: std::io::Error| format!("Can't read {model}: {error}");
     let bytes = std::fs::read(root.join(model)).map_err(cannot)?;
     let files = FolderFiles::in_project(root, model).map_err(cannot)?;
     let to = motion::read(model, &bytes, &files, &own.bones).map_err(|error| error.to_string())?;
     if to.rig.joints.is_empty() {
-        return Err(format!("{model} has no bones that a clip could animate"));
+        return Err(format!("{model} has no bones to animate"));
     }
     let list = read_list(root, model)?;
     Ok(Pair { from, to, rigs: [theirs, own], brought, list, place })
@@ -286,7 +286,7 @@ fn place_of(root: &Path, file: &Path) -> Option<String> {
 
 /// One clip of the file, as the figure would move by it, and which of the moved bones it can't take along.
 fn make(pair: &Pair, which: usize, how: &Carry, hand: &Hand) -> Result<(Clip, Option<String>), String> {
-    let clip = pair.from.rig.clips.get(which).ok_or("there is no such clip")?;
+    let clip = pair.from.rig.clips.get(which).ok_or("clip not found")?;
     let [body, own] = pair.bodies(&pair.rigs_with(hand));
     let made = carry_over(&pair.from, &body, clip, &pair.to, &own, how).map_err(|error| match error {
         MotionError::Unknown { missing } => {
@@ -294,7 +294,7 @@ fn make(pair: &Pair, which: usize, how: &Carry, hand: &Hand) -> Result<(Clip, Op
             let named: Vec<_> = missing.iter().take(NAMED).map(|role| role.says()).collect();
             let more = missing.len().saturating_sub(NAMED);
             let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-            format!("The bones of {whose} can't be mapped by their names. Missing: {}{more}", named.join(", "))
+            format!("Can't map the bones of {whose} by name. Missing: {}{more}", named.join(", "))
         }
         error => error.to_string(),
     })?;
@@ -365,7 +365,7 @@ pub(super) fn write_beside(root: &Path, inside: &str, text: &str) -> Result<Path
     if written.is_err() {
         let _ = std::fs::remove_file(&part);
     }
-    written.map_err(|error| format!("{inside} can't be written: {error}"))?;
+    written.map_err(|error| format!("Can't write {inside}: {error}"))?;
     Ok(path)
 }
 
@@ -394,7 +394,7 @@ fn take(
     let mut list = read_list(root, model)?;
     read_rig(&root.join(model))?;
     let there = if file.starts_with(root) { file.to_owned() } else { super::incoming::take_in(&home(root), file)? };
-    let inside = there.strip_prefix(root).map_err(|_| "the file is outside of the project".to_owned())?;
+    let inside = there.strip_prefix(root).map_err(|_| "the file is outside the project".to_owned())?;
     let inside = inside.to_string_lossy().replace('\\', "/");
     // A clip whose name says nothing is called like its file, and the copy is called otherwise if there was such a file already.
     let there_from = if there.file_stem() == file.file_stem() {
@@ -431,7 +431,7 @@ fn work<T: Send + 'static>(what: impl FnOnce() -> Result<T, String> + Send + 'st
         let _ = send.send(what());
     };
     if let Err(error) = std::thread::Builder::new().name("clips".into()).spawn(run) {
-        let _ = failed.send(Err(format!("There is no thread for it: {error}")));
+        let _ = failed.send(Err(format!("Can't start a thread: {error}")));
     }
     receive
 }
@@ -441,7 +441,7 @@ fn finished<T>(work: &mut Option<Work<T>>) -> Option<Result<T, String>> {
     let result = match work.as_ref()?.try_recv() {
         Ok(result) => result,
         Err(TryRecvError::Empty) => return None,
-        Err(TryRecvError::Disconnected) => Err("The file could not be worked through".into()),
+        Err(TryRecvError::Disconnected) => Err("Can't process the file".into()),
     };
     *work = None;
     Some(result)
@@ -653,21 +653,21 @@ impl Trial {
             return (format!("{why}."), true);
         }
         if self.is_being_taken() {
-            return ("The list of the model is written...".into(), false);
+            return ("Updating the clip list of the model...".into(), false);
         }
         if let Some(ask) = &self.ask {
             let whose = if ask.whose == 0 { name_of(&self.file) } else { self.entity.clone() };
-            let which = if ask.offers.is_empty() { "No bone can be" } else { "Which bone is" };
-            return (format!("{which} the {} of {whose}?", ask.role.says()), ask.offers.is_empty());
+            let which = if ask.offers.is_empty() { "No candidate for" } else { "Select the bone for" };
+            return (format!("{which} the {} of {whose}", ask.role.says()), ask.offers.is_empty());
         }
         match &self.shown {
             Some(clip) => {
                 let from = format!("{:.1} s, from {}", clip.seconds, name_of(&self.file));
                 let name = self.name(&clip.name);
-                let from = if name == clip.name { from } else { format!("{from}. The model calls it {name}") };
+                let from = if name == clip.name { from } else { format!("{from}. Name in the model: {name}") };
                 (self.lost.as_ref().map_or(from.clone(), |lost| format!("{from}. {lost}.")), false)
             }
-            None => (format!("Reads {}...", name_of(&self.file)), false),
+            None => (format!("Loading {}...", name_of(&self.file)), false),
         }
     }
 
@@ -709,7 +709,7 @@ pub(super) fn paint(ctx: &mut Paint<'_>, area: Rect, trial: &Trial, hits: &mut V
     paint_panel(ctx, panel, hits);
     let hit = |press| Hit::View3D(Chip::Clip(press));
     let (left, width) = (panel.x + 12.0, panel.width - 24.0);
-    let title = fit(ctx.font, &format!("A clip for {}", trial.entity), 13.0, width);
+    let title = fit(ctx.font, &format!("Clip for {}", trial.entity), 13.0, width);
     label(ctx.canvas, ctx.font, &title, left, panel.y + 10.0, ctx.theme.text);
 
     let (which, clips) = trial.clips();
@@ -735,11 +735,11 @@ pub(super) fn paint(ctx: &mut Paint<'_>, area: Rect, trial: &Trial, hits: &mut V
     let row = row + 34.0;
     let way = Rect::new(left, row, half, 26.0);
     pill(ctx, way, "Root motion", trial.goes_its_way());
-    let hint = "On, the clip moves the character over the ground, for Animator3D's root_motion. Off, it plays in place, as for a walk that a script moves";
+    let hint = "Root motion: the clip moves the character (Animator3D root_motion). Off: it plays in place, for movement by script.";
     hits.push(Region::new(way, hit(Press::Way), hint));
     let feet = Rect::new(left + half + 6.0, row, half, 26.0);
     pill(ctx, feet, "Foot locking", trial.holds_feet());
-    hits.push(Region::new(feet, hit(Press::Feet), "Keeps a planted foot in its place, although this character has other legs"));
+    hits.push(Region::new(feet, hit(Press::Feet), "Keeps planted feet in place when leg proportions differ"));
 
     let row = row + 34.0;
     for (number, line) in lines.iter().enumerate() {
@@ -755,7 +755,7 @@ pub(super) fn paint(ctx: &mut Paint<'_>, area: Rect, trial: &Trial, hits: &mut V
             label(ctx.canvas, ctx.font, place, rect.right() - wide - 6.0, rect.y + 3.0, ctx.theme.quiet());
             let name = fit(ctx.font, name, 13.0, (width - wide - 20.0).max(40.0));
             label(ctx.canvas, ctx.font, &name, left + 6.0, rect.y + 3.0, ctx.theme.text);
-            hits.push(Region::new(rect, hit(Press::Bone(number)), "This one. The numbers say where it is in its file"));
+            hits.push(Region::new(rect, hit(Press::Bone(number)), "Select this bone. The numbers show its position in the file."));
         }
         row += seen.min(count) as f32 * OFFER;
         if count > seen {
@@ -774,23 +774,23 @@ pub(super) fn paint(ctx: &mut Paint<'_>, area: Rect, trial: &Trial, hits: &mut V
     if !trial.answers.is_empty() {
         let rect = Rect::new(left, row, width, 26.0);
         pill(ctx, rect, "Undo last bone", false);
-        hits.push(Region::new(rect, hit(Press::Back), "Asks for the bone you chose last once more"));
+        hits.push(Region::new(rect, hit(Press::Back), "Select the previous bone again"));
         row += ROW;
     }
     if let Some(name) = trial.owned() {
         let rect = Rect::new(left, row, width, 26.0);
         pill(ctx, rect, &fit(ctx.font, &format!("Remove {name} from the character"), 13.0, width - 12.0), false);
-        hits.push(Region::new(rect, hit(Press::Remove), "The model has this clip already. Its file stays in the project"));
+        hits.push(Region::new(rect, hit(Press::Remove), "The model already has this clip. The file stays in the project."));
     }
 
     let row = panel.bottom() - 36.0;
     let take = Rect::new(left, row, half, 26.0);
     let look = if trial.can_be_taken() { Button::Go } else { Button::Off };
     tool_button(ctx, take, "Import clip", look, false);
-    hits.push(Region::new(take, hit(Press::Take), "Brings the file into the project and gives the model this clip"));
+    hits.push(Region::new(take, hit(Press::Take), "Copies the file into the project and adds the clip to the model"));
     let close = Rect::new(left + half + 6.0, row, half, 26.0);
     tool_button(ctx, close, "Close", Button::Plain, false);
-    hits.push(Region::new(close, hit(Press::Close), "Leaves the project as it is"));
+    hits.push(Region::new(close, hit(Press::Close), "Close without changing the project"));
 }
 
 #[cfg(test)]

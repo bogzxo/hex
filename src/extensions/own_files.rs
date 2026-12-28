@@ -32,7 +32,7 @@ impl OwnFiles {
                 let entry = entry.map_err(told)?;
                 let kind = entry.file_type().map_err(told)?;
                 let name = entry.file_name();
-                let name = name.to_str().ok_or_else(|| format!("the name of {name:?} can't be read"))?;
+                let name = name.to_str().ok_or_else(|| format!("can't read the file name {name:?}"))?;
                 let path = format!("{before}{name}");
                 if kind.is_dir() {
                     if !files::is_left_out(name) {
@@ -43,7 +43,7 @@ impl OwnFiles {
                     let length = entry.metadata().map_err(told)?.len();
                     // Looked at before it is read, and counted by what was read.
                     if length > left || it.files.len() == MOST_FILES {
-                        return Err(format!("it has more than {MOST_FILES} files or {} MB", MOST_BYTES >> 20));
+                        return Err(format!("exceeds the limit of {MOST_FILES} files or {} MB", MOST_BYTES >> 20));
                     }
                     let bytes = std::fs::read(entry.path()).map_err(told)?;
                     left = left.saturating_sub(bytes.len() as u64);

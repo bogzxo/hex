@@ -210,17 +210,15 @@ impl fmt::Display for LaunchRefusal {
         match self {
             Self::NotTrusted => write!(
                 f,
-                "This workspace is not trusted yet. Trust and Run (tools.trust_workspace) lets it start."
+                "Can't run: this folder isn't trusted. Use Trust and Run (tools.trust_workspace) to trust it and start."
             ),
             Self::NoTarget => write!(
                 f,
-                "Nothing to run: open a file Hex can run (HIDL, Python, C, C++, C#, D, Go, \
-                 JavaScript, Rust), or a folder with a project (.csproj, Cargo.toml, project.hor)."
+                "Nothing to run. Open a file that Hex can run (HIDL, Python, C, C++, C#, D, Go, JavaScript, Rust) or a folder with a project (.csproj, Cargo.toml, project.hor)."
             ),
             Self::Ambiguous(names) => write!(
                 f,
-                "Several things can be run. Pick one with Select Launch Configuration \
-                 (run.select_target): {}",
+                "Several launch configurations available. Choose one with Select Launch Configuration (run.select_target): {}",
                 names.join(", ")
             ),
             Self::NoAdapter(id) => write!(f, "No debug adapter '{id}' is registered."),
@@ -231,10 +229,10 @@ impl fmt::Display for LaunchRefusal {
                 ..
             } => write!(
                 f,
-                "Debug adapter '{adapter}' was not found (looked for '{looked_for}'). {hint}"
+                "Debug adapter '{adapter}' not found (searched for '{looked_for}'). {hint}"
             ),
             Self::NotBuilt { what, hint } => {
-                write!(f, "{what} has no build output to debug yet. {hint}")
+                write!(f, "No build output of {what} to debug. {hint}")
             }
             Self::Unsupported(why) => write!(f, "{why}"),
         }
@@ -526,7 +524,7 @@ fn python_script(config: &LaunchConfiguration) -> Result<(), LaunchRefusal> {
         Ok(())
     } else {
         Err(LaunchRefusal::Unsupported(format!(
-            "{} is a project file, not a script. Open the .py file to run or debug and press F5 / Ctrl+F5 there.",
+            "{} is a project file, not a script. Open the .py file to run or debug, then press F5 or Ctrl+F5.",
             config.entry.display()
         )))
     }
@@ -623,7 +621,7 @@ fn one_of(config: &LaunchConfiguration, mut programs: Vec<(String, PathBuf)>) ->
         Some(at) => Ok(programs.swap_remove(at).1),
         None if programs.is_empty() => Err(LaunchRefusal::NotBuilt {
             what: config.name.clone(),
-            hint: "Build it first, or see whether it has a program at all.".to_owned(),
+            hint: "Build it first, or check that the project has an executable.".to_owned(),
         }),
         None => Err(LaunchRefusal::Ambiguous(programs.into_iter().map(|(name, _)| name).collect())),
     }
@@ -743,7 +741,7 @@ fn single_file_commands(
     };
     let missing = |looked_for: &str, install: &str| {
         LaunchRefusal::Unsupported(format!(
-            "Can't run {}: no {} toolchain was found (looked for {looked_for}). {install}",
+            "Can't run {}: no {} toolchain found (searched for {looked_for}). {install}",
             file.file_name().unwrap_or_default().to_string_lossy(),
             language.label(),
         ))
@@ -829,14 +827,14 @@ fn single_file_commands(
             )
         }),
         FileLanguage::CSharp => {
-            let install = "Running one .cs file needs the .NET 10 SDK or newer.";
+            let install = "Running a single .cs file requires the .NET 10 SDK or later.";
             let dotnet = locate("dotnet").ok_or_else(|| missing("dotnet", install))?;
             let major = |v: &String| v.split('.').next().and_then(|n| n.parse::<u32>().ok());
             if let Some(sdks) = dotnet_sdks(&dotnet)
                 && !sdks.iter().filter_map(major).any(|major| major >= 10)
             {
                 return Err(LaunchRefusal::Unsupported(format!(
-                    "{install} Installed: {}. Open the folder of its .csproj instead, or update the SDK.",
+                    "{install} Installed: {}. Update the SDK, or open the folder of the .csproj instead.",
                     if sdks.is_empty() {
                         "none".to_owned()
                     } else {
@@ -1067,7 +1065,7 @@ impl Tools {
                 let (looked_for, hint) = if spec.id == HIDL_ADAPTER_ID {
                     crate::tools::hidl::missing_hidl(self.hidl_status().configured.as_deref())
                 } else if let Some(configured) = configured {
-                    let hint = "That path is the one in the settings (debugger_path). Correct it, or leave it empty for the debugger that Hex finds by itself.";
+                    let hint = "The path is set in the settings (debugger_path). Correct it, or leave it empty to use the debugger that Hex finds.";
                     (configured, hint.to_owned())
                 } else {
                     (spec.command.clone(), spec.install_hint)
@@ -1109,7 +1107,7 @@ impl Tools {
     fn debug_plan_for(&self, config: LaunchConfiguration) -> Result<DebugPlan, LaunchRefusal> {
         let adapter_id = config.adapter_id.clone().ok_or_else(|| {
             LaunchRefusal::Unsupported(format!(
-                "No debug adapter is known for {} projects. Run it with Ctrl+F5 or a task instead.",
+                "No debug adapter available for {} projects. Use Ctrl+F5 or a task instead.",
                 kind_label(config.kind)
             ))
         })?;
@@ -1128,7 +1126,7 @@ impl Tools {
                 if !program.is_file() {
                     return Err(LaunchRefusal::NotBuilt {
                         what: config.name.clone(),
-                        hint: "The compiler made no program of it.".to_owned(),
+                        hint: "The compiler didn't produce an executable.".to_owned(),
                     });
                 }
                 let mut options = LaunchOptions::new(program.to_string_lossy(), folder);
@@ -1160,17 +1158,16 @@ impl Tools {
                 if let Some(python) = self.python_of_folder(&config.entry) {
                     adapter.command = python;
                 }
-                notes.push("Python is debugged with debugpy; install it with `pip install debugpy` if the session ends at once.".to_owned());
+                notes.push("Python debugging requires debugpy. If the session ends immediately, run `pip install debugpy`.".to_owned());
                 options
             }
             ProjectKind::DotNet => {
                 let dll = built_dotnet(&config.entry).ok_or_else(|| LaunchRefusal::NotBuilt {
                     what: config.name.clone(),
-                    hint: "Build it first (Run > Run Build Task); a project whose assembly name \
-                           differs from its file name needs its .dll launched by name."
+                    hint: "Build the project first (Run > Run Build Task). If the assembly name differs from the project file name, launch the .dll by name."
                         .to_owned(),
                 })?;
-                notes.push(format!("The program is {}.", dll.display()));
+                notes.push(format!("Program: {}", dll.display()));
                 let mut options = LaunchOptions::new(dll.to_string_lossy(), folder);
                 options.kind = CORECLR.to_owned();
                 options
@@ -1178,15 +1175,15 @@ impl Tools {
             ProjectKind::Cargo => {
                 let name = cargo_package_name(&config.entry).ok_or_else(|| {
                     LaunchRefusal::Unsupported(format!(
-                        "{} has no [package]: it is a workspace manifest. Pick one of its member crates.",
+                        "{} has no [package] section, it is a workspace manifest. Open one of its member crates.",
                         config.entry.display()
                     ))
                 })?;
                 let exe = built_cargo(&config.entry, &name).ok_or_else(|| LaunchRefusal::NotBuilt {
                         what: name.clone(),
-                        hint: "Build it first (cargo build, Run > Run Build Task).".to_owned(),
+                        hint: "Build the project first (cargo build, or Run > Run Build Task).".to_owned(),
                     })?;
-                notes.push(format!("The program is {}.", exe.display()));
+                notes.push(format!("Program: {}", exe.display()));
                 let mut options = LaunchOptions::new(exe.to_string_lossy(), folder);
                 options.kind.clone_from(&adapter.dap_kind);
                 options.rust = true;
@@ -1197,14 +1194,14 @@ impl Tools {
                     Some(program) => program.clone(),
                     None => one_of(&config, built::cmake_programs(&config.working_directory))?,
                 };
-                notes.push(format!("The program is {}.", program.display()));
+                notes.push(format!("Program: {}", program.display()));
                 let mut options = LaunchOptions::new(program.to_string_lossy(), folder);
                 options.kind.clone_from(&adapter.dap_kind);
                 options
             }
             ProjectKind::Dub => {
                 let program = built::dub_program(&config.entry)
-                    .ok_or_else(|| LaunchRefusal::Unsupported(format!("{} is a library, so there is no program to debug. Its tests run with dub test.", config.name)))?;
+                    .ok_or_else(|| LaunchRefusal::Unsupported(format!("{} is a library and has no program to debug. Run its tests with dub test.", config.name)))?;
                 if !program.is_file() {
                     return Err(LaunchRefusal::NotBuilt { what: config.name.clone(), hint: "Build it first (dub build).".to_owned() });
                 }
@@ -1231,7 +1228,7 @@ impl Tools {
                 match start {
                     Some(NodeStart::File(file)) => options.program = file.to_string_lossy().into_owned(),
                     Some(NodeStart::Script { manager, name }) => {
-                        notes.push(format!("It is started with {manager} run {name}."));
+                        notes.push(format!("Start command: {manager} run {name}."));
                         options.more = vec![
                             ("program".to_owned(), serde_json::Value::Null),
                             ("runtimeExecutable".to_owned(), manager.into()),
@@ -1240,7 +1237,7 @@ impl Tools {
                     }
                     None => {
                         return Err(LaunchRefusal::Unsupported(format!(
-                            "{} has no start or dev script and no main file. Open the file that is to be debugged and press F5 there.",
+                            "{} has no start or dev script and no main file. Open the file to debug and press F5.",
                             config.name
                         )));
                     }
@@ -1294,7 +1291,7 @@ impl Tools {
         start: impl FnOnce(&mut DebugManager) -> Result<(), String>,
     ) -> Result<(), String> {
         self.output.set_active_channel(OutputChannelId::Debug);
-        self.log_launch(format!("Starting {name} under {adapter}: {line}"), false);
+        self.log_launch(format!("Starting {name} with {adapter}: {line}"), false);
         for note in notes {
             self.log_launch(note.clone(), false);
         }
@@ -1302,12 +1299,12 @@ impl Tools {
         match start(&mut self.debug) {
             Ok(()) => {
                 self.launch.pending = true;
-                self.log_launch(format!("{adapter} started; waiting for it to confirm the launch of {name}."), false);
+                self.log_launch(format!("{adapter} started, waiting for the launch of {name}"), false);
                 Ok(())
             }
             Err(error) => {
                 self.launch.pending = false;
-                self.log_launch(format!("Could not start {adapter}: {error}"), true);
+                self.log_launch(format!("Can't start {adapter}: {error}"), true);
                 Err(error)
             }
         }
@@ -1326,14 +1323,14 @@ impl Tools {
             return Err(text);
         }
         self.launch.announced = false;
-        self.log_launch("Restarting the last debug launch.", false);
+        self.log_launch("Restarting the last debug session", false);
         match self.debug.restart() {
             Ok(()) => {
                 self.launch.pending = true;
                 Ok(())
             }
             Err(error) => {
-                self.log_launch(format!("Could not restart: {error}"), true);
+                self.log_launch(format!("Can't restart: {error}"), true);
                 Err(error)
             }
         }
@@ -1414,7 +1411,7 @@ impl Tools {
             Ok(None) => {}
             Err(error) => {
                 return Err(LaunchRefusal::Unsupported(format!(
-                    "Run task could not be resolved: {error}"
+                    "Can't resolve the run task: {error}"
                 )));
             }
         }
@@ -1467,8 +1464,7 @@ impl Tools {
             }
             other => {
                 return Err(LaunchRefusal::Unsupported(format!(
-                    "No run command is known for {} projects. Add a run task to tasks.hor \
-                     (Configure Tasks) and Ctrl+F5 runs it.",
+                    "No run command available for {} projects. Add a run task to tasks.hor (Configure Tasks), then press Ctrl+F5.",
                     kind_label(other)
                 )));
             }
@@ -1513,7 +1509,7 @@ impl Tools {
             ProjectKind::DotNet => ("dotnet", vec!["build".to_owned(), entry]),
             ProjectKind::CMake => {
                 let build = built::cmake_build(&config.working_directory);
-                return build.map(Some).map_err(|why| LaunchRefusal::Unsupported(format!("The build can't be prepared: {why}")));
+                return build.map(Some).map_err(|why| LaunchRefusal::Unsupported(format!("Can't prepare the build: {why}")));
             }
             ProjectKind::Dub => ("dub", vec!["build".to_owned(), "--build=debug".to_owned(), format!("--root={}", config.working_directory.to_string_lossy())]),
             _ => return Ok(None),
@@ -1603,13 +1599,13 @@ impl Tools {
         let how = match &plan.source {
             RunSource::Hidl => "hidl run".to_owned(),
             RunSource::RunTask(name) => format!("run task '{name}'"),
-            RunSource::ProjectCommand => "the project's run command".to_owned(),
-            RunSource::SingleFile => "the file's own toolchain".to_owned(),
+            RunSource::ProjectCommand => "the run command of the project".to_owned(),
+            RunSource::SingleFile => "the toolchain of the file type".to_owned(),
         };
         self.output.append_line(
             OutputChannelId::Tasks,
             format!(
-                "Run without debugging via {how} in {}: {}",
+                "Run without debugging with {how} in {}: {}",
                 plan.task.working_folder.display(),
                 plan.task.command_line
             ),
@@ -1637,7 +1633,7 @@ impl Tools {
         match self.debug.state() {
             Some(DapState::Running | DapState::Stopped) if !self.launch.announced => {
                 self.launch.announced = true;
-                self.log_launch("Debug session is live.", false);
+                self.log_launch("Debug session started", false);
             }
             Some(DapState::Ended) | None => {
                 self.launch.pending = false;

@@ -408,8 +408,8 @@ impl AssetsDock {
 
     /// Says on the card of a file that it can't be shown, and why to whoever rests the pointer on it.
     pub fn cannot_show(&mut self, file: PathBuf, why: &str) {
-        self.say(file.clone(), "Can't be shown");
-        self.about.borrow_mut().reasons.insert(file, format!("Can't be shown: {why}").into());
+        self.say(file.clone(), "No preview available");
+        self.about.borrow_mut().reasons.insert(file, format!("No preview available: {why}").into());
     }
 
     /// Whether a file holds nothing but animations, which are for a character and not for a scene.
@@ -824,7 +824,7 @@ mod tests {
         dock.cannot_show(files[0].clone(), "it is empty");
         let about = Rc::clone(&dock.about);
         let says = |of: &HashMap<PathBuf, Rc<str>>| of.get(&files[0]).map(ToString::to_string).unwrap_or_default();
-        assert_eq!((says(&about.borrow().notes), says(&about.borrow().reasons)), ("Can't be shown".to_owned(), "Can't be shown: it is empty".to_owned()));
+        assert_eq!((says(&about.borrow().notes), says(&about.borrow().reasons)), ("No preview available".to_owned(), "No preview available: it is empty".to_owned()));
         dock.say(files[0].clone(), "12 triangles");
         assert!(about.borrow().reasons.is_empty());
         let _ = std::fs::remove_dir_all(&root);

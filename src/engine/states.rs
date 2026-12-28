@@ -63,7 +63,7 @@ impl GameState {
     /// The line of the list.
     fn told(&self, scene: Option<&str>) -> String {
         if self.is_pending {
-            return format!("{}   when the tick is over", self.name);
+            return format!("{}   pending until the end of the tick", self.name);
         }
         let megabytes = self.bytes as f64 / 1_048_576.0;
         let place = if scene.is_some_and(|scene| scene != self.scene) { format!(", {}", file_of(&self.scene)) } else { String::new() };
@@ -75,13 +75,13 @@ impl EngineWorkspaceView {
     /// The lines of the list, the last one saved first.
     pub(super) fn state_menu(&self) -> Vec<(String, Hit)> {
         if self.play.states.is_empty() {
-            return vec![("Nothing is saved yet".to_owned(), Hit::Note)];
+            return vec![("No snapshots".to_owned(), Hit::Note)];
         }
         let scene = self.play.scene.as_deref();
         let one = |(at, state): (usize, &GameState)| {
             (state.told(scene), if state.is_pending { Hit::Note } else { Hit::State(at, StateDo::Load) })
         };
-        let note = ("After loading, the game writes no saves until it is started again".to_owned(), Hit::Note);
+        let note = ("After a snapshot is loaded, the game doesn't write save files until it is restarted".to_owned(), Hit::Note);
         self.play.states.iter().enumerate().rev().map(one).chain([note]).collect()
     }
 
@@ -144,7 +144,7 @@ mod tests {
     fn the_states_are_told_as_the_game_has_them() {
         let states = parse_states(&answer()).expect("states");
         let told: Vec<_> = states.iter().map(|state| state.told(Some("scenes/Main.scene.hor"))).collect();
-        assert_eq!(told, ["Snapshot 1   tick 300, 3.0 MB", "Snapshot 3   tick 90, 0.0 MB, Cave", "boss   when the tick is over"]);
+        assert_eq!(told, ["Snapshot 1   tick 300, 3.0 MB", "Snapshot 3   tick 90, 0.0 MB, Cave", "boss   pending until the end of the tick"]);
         assert_eq!(states[1].why.as_deref(), Some("the scene has changed"));
         assert_eq!(next_name(&states), "Snapshot 2", "the first one that is free");
         assert_eq!(next_name(&[]), "Snapshot 1");

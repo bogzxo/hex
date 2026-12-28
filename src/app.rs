@@ -1754,8 +1754,8 @@ impl HexApp {
         // Nothing of it could be read as text, so there is nothing to ask.
         let kind = path.extension().and_then(|kind| kind.to_str()).map(str::to_ascii_lowercase);
         let what = match kind.as_deref() {
-            Some("glb") => Some("a model. Drag it from the assets of Engine into a 3D scene to see it."),
-            Some("ogg" | "wav" | "mp3" | "flac") => Some("a sound. A scene plays it with an audio component."),
+            Some("glb") => Some("a 3D model. Drag it from Assets in the Engine workspace into a 3D scene."),
+            Some("ogg" | "wav" | "mp3" | "flac") => Some("an audio file. Audio components play it in a scene."),
             _ => None,
         };
         if let Some(what) = what {
@@ -1791,17 +1791,17 @@ impl HexApp {
                 let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
                 let question = ask::Question::new(
                     format!("binary {}", path.display()),
-                    format!("{name} isn't a text file"),
-                    "Hex can show it as text. It can't be saved then.",
+                    format!("{name} is a binary file"),
+                    "Hex can open it as text, read-only.",
                     ["Open as Text", "Cancel"],
                 );
                 self.ask_if(question, move |app| app.open_binary_as_text(&path, line, column));
             }
             // What never was there isn't gone either.
             Err(_) if self.session_state.controller.is_recent(&path) && self.recent_is_gone(&path) => {}
-            Err(_) if path.try_exists().is_ok_and(|there| !there) => self.set_status(format!("There is no file {}", path.display()), true),
+            Err(_) if path.try_exists().is_ok_and(|there| !there) => self.set_status(format!("File not found: {}", path.display()), true),
             Err(err) => {
-                self.set_status(format!("Cannot open {}: {err}", path.display()), true);
+                self.set_status(format!("Can't open {}: {err}", path.display()), true);
             }
         }
     }
@@ -1809,7 +1809,7 @@ impl HexApp {
     /// Shows a file that is no text as if it was one, after somebody asked for that.
     fn open_binary_as_text(&mut self, path: &Path, line: Option<usize>, column: Option<usize>) {
         if let Err(err) = self.with_editor(|ed| ed.open_binary_as_text(path)) {
-            return self.set_status(format!("Cannot open {}: {err}", path.display()), true);
+            return self.set_status(format!("Can't open {}: {err}", path.display()), true);
         }
         if let Some(l) = line {
             self.with_editor(|ed| ed.go_to_position(l, column.unwrap_or(0)));
@@ -1888,7 +1888,7 @@ impl HexApp {
         match self.with_editor(|ed| ed.resolve_close_prompt(choice)) {
             Ok(closed) => closed,
             Err(err) => {
-                self.set_status(format!("Could not save before closing: {err}"), true);
+                self.set_status(format!("Can't save before closing: {err}"), true);
                 false
             }
         }
@@ -2000,9 +2000,9 @@ impl HexApp {
             .unwrap_or_else(|| path.display().to_string());
         let question = ask::Question::careful(
             KEY,
-            format!("Save {name} with {}?", counted(unresolved, "open conflict")),
-            "Nobody has decided them yet. Your own lines stand there for now.",
-            ["Save It", "Not Yet"],
+            format!("Save {name} with {}?", counted(unresolved, "unresolved conflict")),
+            "Unresolved conflicts are saved with your version of the lines.",
+            ["Save", "Cancel"],
         );
         self.ask(question, |app, answer| app.vcs_confirm_pending_merge_save(answer == Some(0)));
     }
@@ -2047,16 +2047,16 @@ impl HexApp {
         let question = if quitting {
             ask::Question::careful(
                 "the merge results at the end",
-                "Quit without the merge results?",
-                format!("What you decided in {list} isn't saved. It is lost when Hex quits."),
-                ["Quit without Them", "Keep Working"],
+                "Quit without saving the merge results?",
+                format!("The merge results for {list} aren't saved. Quitting discards them."),
+                ["Discard and Quit", "Cancel"],
             )
         } else {
             ask::Question::new(
                 "the merge results of the workspace",
-                "Leave the merge?",
-                format!("What you decided in {list} isn't saved. It stays as a draft until Hex quits."),
-                ["Leave It", "Cancel"],
+                "Close the merge?",
+                format!("The merge results for {list} aren't saved. They are kept as a draft until Hex quits."),
+                ["Dismiss", "Cancel"],
             )
         };
         if self.answer_to(question).is_some() {
@@ -2187,7 +2187,7 @@ impl HexApp {
                     self.after_path_saved(&done.path);
                     self.set_status(format!("Saved {}", done.path.display()), false);
                 }
-                Err(err) if done.quiet => self.set_status(format!("Auto-save failed: {err}"), true),
+                Err(err) if done.quiet => self.set_status(format!("Auto Save failed: {err}"), true),
                 Err(err) => self.set_status(format!("Save failed: {err}"), true),
             }
             self.tabs_dirty = true;
@@ -2287,9 +2287,9 @@ impl HexApp {
                 let lost = self.editor.active_tab().is_some_and(EditorTab::bytes_lost);
                 self.set_status(
                     if lost {
-                        "Not saved: this text does not hold the binary file's bytes. Use Save As."
+                        "Can't save: this view doesn't contain the original bytes of the binary file. Use Save As."
                     } else {
-                        "Buffer is read-only"
+                        "The file is read-only"
                     },
                     true,
                 );
@@ -2358,11 +2358,11 @@ impl HexApp {
         self.mount_active_editor();
         self.tabs_dirty = true;
         if failed > 0 {
-            self.set_status(format!("Saved {}, {failed} failed", counted(saved, "file")), true);
+            self.set_status(format!("{} saved, {failed} failed", counted(saved, "file")), true);
         } else if writing > 0 {
-            self.set_status(format!("Saving {}, the disk is busy", counted(writing, "file")), false);
+            self.set_status(format!("Saving {}, waiting for the disk", counted(writing, "file")), false);
         } else if saved == 0 {
-            self.set_status("Nothing to save", false);
+            self.set_status("No unsaved changes", false);
         } else {
             self.set_status(format!("Saved {}", counted(saved, "file")), false);
         }
@@ -2374,13 +2374,13 @@ impl HexApp {
         match res {
             Ok(true) => {
                 self.tabs_dirty = true;
-                self.set_status("Reverted active file from disk", false);
+                self.set_status("Reverted the file from disk", false);
             }
             Ok(false) => {
-                self.set_status("Cannot revert an unsaved buffer", true);
+                self.set_status("Can't revert: the file was never saved", true);
             }
             Err(err) => {
-                self.set_status(format!("Revert failed: {err}"), true);
+                self.set_status(format!("Can't revert: {err}"), true);
             }
         }
     }
@@ -2388,13 +2388,13 @@ impl HexApp {
     /// Execute an `AppAction` immediately.
     pub fn dispatch(&mut self, action: AppAction) {
         if self.mode_covers_workbench() && commands::changes_the_code(&action) {
-            self.set_status("The code is not on show, so nothing was changed in it.", false);
+            self.set_status("No code was changed: the editor isn't visible", false);
             return;
         }
         // The keys go by the window they are pressed in, and this one has no tabs.
         let of_the_tabs = matches!(action, AppAction::CloseActiveTab | AppAction::NextTab | AppAction::PrevTab);
         if self.engine_state.windows.at_work && (of_the_tabs || commands::changes_the_code(&action)) {
-            self.set_status("The keyboard is in the window of the Engine, so nothing was changed in the code.", false);
+            self.set_status("No code was changed: the keyboard focus is in the Engine window", false);
             return;
         }
         self.table_keep_typing();
@@ -2648,7 +2648,7 @@ impl HexApp {
                         .flatten();
                     match request {
                         Some((title, matches)) => self.multibuffer_open_search(&title, &matches),
-                        None => self.set_status("There are no search results to open.", true),
+                        None => self.set_status("No search results to open", true),
                     }
                     return;
                 }
@@ -2677,7 +2677,7 @@ impl HexApp {
                     if matches!(&found.action, AppAction::RunCommand(inner) if inner == &cmd) {
                         if !self.run_host_command(&cmd) {
                             self.set_status(
-                                format!("{} has nothing to work on here.", found.label),
+                                format!("{}: not available here", found.label),
                                 false,
                             );
                         }
@@ -2801,9 +2801,9 @@ impl HexApp {
                 let leaves = self.with_editor(|ed| ed.toggle_tab_moves_focus());
                 self.set_status(
                     if leaves {
-                        "Tab goes to the next control"
+                        "Tab moves the focus"
                     } else {
-                        "Tab indents the text"
+                        "Tab indents"
                     },
                     false,
                 );
@@ -4052,7 +4052,7 @@ fn host_commands() -> Vec<CommandDescriptor> {
         },
         CommandDescriptor {
             id: "view.toggle_tab_moves_focus",
-            label: "View: Tab Key Moves Focus",
+            label: "View: Toggle Tab Key Moves Focus",
             category: "View",
             shortcut: "Ctrl+M",
             action: AppAction::RunCommand("view.toggle_tab_moves_focus".to_owned()),
@@ -4083,8 +4083,8 @@ fn host_commands() -> Vec<CommandDescriptor> {
             "Preferences",
         ),
         make("help.hidl", "Help: HIDL Reference", "Help"),
-        make(help::LOOK_UP, "Help: Look Up the Name at the Caret", "Help"),
-        make("help.release_notes", "Help: New in Hex", "Help"),
+        make(help::LOOK_UP, "Help: Look Up Symbol at Cursor", "Help"),
+        make("help.release_notes", "Help: Release Notes", "Help"),
         make("help.check_updates", "Help: Check for Updates", "Help"),
         make("help.modules", "Help: Modules and Updates...", "Help"),
         make("help.about", "Help: About Hex", "Help"),
@@ -4103,7 +4103,7 @@ fn host_commands() -> Vec<CommandDescriptor> {
         ),
         make(
             "hidl.toggle_heatmap",
-            "HIDL: Toggle Execution Heatmap",
+            "HIDL: Toggle Line Execution Counts",
             "HIDL",
         ),
         make("terminal.split", "Terminal: Split Terminal", "Terminal"),
@@ -4126,5 +4126,5 @@ fn host_commands() -> Vec<CommandDescriptor> {
 
 /// Said when a save goes on behind the window.
 fn saving_words(path: &Path) -> String {
-    format!("Saving {}, the disk is busy", path.display())
+    format!("Saving {}, waiting for the disk", path.display())
 }

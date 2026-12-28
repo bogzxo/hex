@@ -38,9 +38,9 @@ struct Several {
 fn several(chats: &[&ViewChat]) -> Several {
     let because = |is_so: bool, why: &'static str| is_so.then_some(why);
     Several {
-        stop: because(!chats.iter().any(|chat| chat.running), "none is at work"),
-        copy: because(!chats.iter().any(|chat| chat.has_answer), "none is there yet"),
-        remove: because(chats.iter().any(|chat| chat.running && chat.row.of.is_some()), "one is at work"),
+        stop: because(!chats.iter().any(|chat| chat.running), "no agent is running"),
+        copy: because(!chats.iter().any(|chat| chat.has_answer), "no answer"),
+        remove: because(chats.iter().any(|chat| chat.running && chat.row.of.is_some()), "an agent is running"),
     }
 }
 
@@ -88,39 +88,39 @@ impl AgenticView {
         let says = Pick::Says;
         let mut menu = MenuEntries::new();
         add(&mut menu, "Open", says(AgenticEvent::SelectChat(id)), "Enter", None);
-        add(&mut menu, "Send a Message\u{2026}", Pick::Write(id), "", None);
-        add(&mut menu, "Stop", says(AgenticEvent::StopChats(vec![id])), "", unless(chat.running, if is_agent { "is over" } else { "isn't at work" }));
+        add(&mut menu, "Send Message\u{2026}", Pick::Write(id), "", None);
+        add(&mut menu, "Stop", says(AgenticEvent::StopChats(vec![id])), "", unless(chat.running, if is_agent { "already finished" } else { "not running" }));
         if let Some(works) = agents {
-            add(&mut menu, "Stop All Agents", says(AgenticEvent::StopAgents(id)), "", unless(works, "none is at work"));
+            add(&mut menu, "Stop All Agents", says(AgenticEvent::StopAgents(id)), "", unless(works, "no agent is running"));
         }
         if is_agent {
-            add(&mut menu, "Try Again", says(AgenticEvent::TryAgain(id)), "", unless(!chat.running, "is at work"));
+            add(&mut menu, "Retry", says(AgenticEvent::TryAgain(id)), "", unless(!chat.running, "still running"));
         }
         menu.add_separator();
-        let [show, undo] = if agents.is_some() { ["Show Changes of All", "Undo Changes of All\u{2026}"] } else { ["Show Its Changes", "Undo Its Changes\u{2026}"] };
-        add(&mut menu, show, says(AgenticEvent::ShowChanges(id)), "", unless(chat.has_changes, "has none"));
-        add(&mut menu, undo, says(AgenticEvent::UndoChat(id)), "", unless(chat.has_changes, "has none"));
+        let [show, undo] = if agents.is_some() { ["Show All Changes", "Revert All Changes\u{2026}"] } else { ["Show Changes", "Revert Changes\u{2026}"] };
+        add(&mut menu, show, says(AgenticEvent::ShowChanges(id)), "", unless(chat.has_changes, "no changes"));
+        add(&mut menu, undo, says(AgenticEvent::UndoChat(id)), "", unless(chat.has_changes, "no changes"));
         if is_agent {
-            add(&mut menu, "Copy Its Answer", says(AgenticEvent::CopyAnswers(vec![id])), "", unless(chat.has_answer, "not there yet"));
-            add(&mut menu, "Copy Its Task", says(AgenticEvent::CopyTask(id)), "", None);
+            add(&mut menu, "Copy Answer", says(AgenticEvent::CopyAnswers(vec![id])), "", unless(chat.has_answer, "no answer"));
+            add(&mut menu, "Copy Task", says(AgenticEvent::CopyTask(id)), "", None);
         } else {
-            add(&mut menu, "Copy Transcript as Markdown", says(AgenticEvent::CopyTranscript(id)), "", unless(chat.has_messages, "is empty"));
+            add(&mut menu, "Copy Transcript as Markdown", says(AgenticEvent::CopyTranscript(id)), "", unless(chat.has_messages, "no messages"));
         }
         menu.add_separator();
         add(&mut menu, "Rename\u{2026}", Pick::Rename(id), "F2", None);
         if agents.is_some() {
             let is_open = self.list.is_open(id);
-            add(&mut menu, if is_open { "Fold Its Agents" } else { "Unfold Its Agents" }, Pick::Fold(id, !is_open), if is_open { "Left" } else { "Right" }, None);
+            add(&mut menu, if is_open { "Collapse Agents" } else { "Expand Agents" }, Pick::Fold(id, !is_open), if is_open { "Left" } else { "Right" }, None);
         }
         if let Some(of) = chat.row.of {
             add(&mut menu, "Go to Parent", says(AgenticEvent::SelectChat(of)), "Left", None);
-            add(&mut menu, "Turn into a Chat of Its Own", says(AgenticEvent::DuplicateChat(id)), "", None);
+            add(&mut menu, "Duplicate as Chat", says(AgenticEvent::DuplicateChat(id)), "", None);
             menu.add_separator();
-            add(&mut menu, "Remove from the List", says(AgenticEvent::CloseChats(vec![id])), "Delete", unless(!chat.running, "is at work"));
+            add(&mut menu, "Remove from List", says(AgenticEvent::CloseChats(vec![id])), "Delete", unless(!chat.running, "still running"));
         } else {
             add(&mut menu, "Duplicate Chat", says(AgenticEvent::DuplicateChat(id)), "", None);
             menu.add_separator();
-            let why = if chat.has_messages { "is at work" } else { "is empty" };
+            let why = if chat.has_messages { "still running" } else { "no messages" };
             add(&mut menu, "Clear Chat Messages", says(AgenticEvent::ClearChat(id)), "", unless(chat.has_messages && !chat.running, why));
             add(&mut menu, "Delete Chat", says(AgenticEvent::CloseChats(vec![id])), "Delete", None);
         }
@@ -134,9 +134,9 @@ impl AgenticView {
         let are_agents = chats.iter().all(|chat| chat.row.of.is_some());
         let mut menu = MenuEntries::new();
         add(&mut menu, "Stop", Pick::Says(AgenticEvent::StopChats(ids.to_vec())), "", can.stop);
-        add(&mut menu, "Copy Their Answers", Pick::Says(AgenticEvent::CopyAnswers(ids.to_vec())), "", can.copy);
+        add(&mut menu, "Copy Answers", Pick::Says(AgenticEvent::CopyAnswers(ids.to_vec())), "", can.copy);
         menu.add_separator();
-        add(&mut menu, if are_agents { "Remove from the List" } else { "Delete Chats" }, Pick::Says(AgenticEvent::CloseChats(ids.to_vec())), "", can.remove);
+        add(&mut menu, if are_agents { "Remove from List" } else { "Delete Chats" }, Pick::Says(AgenticEvent::CloseChats(ids.to_vec())), "", can.remove);
         menu
     }
 
@@ -154,9 +154,9 @@ impl AgenticView {
         let mut menu = self.snap.selected_chat.and_then(|id| self.chat_of(id)).map_or_else(MenuEntries::new, |chat| self.chat_menu(chat));
         menu.add_separator();
         for (name, event) in [
-            (if self.snap.fleet_visible { "Hide the Chats" } else { "Show the Chats" }, AgenticEvent::ToggleFleet),
-            ("Agent Programs\u{2026}", AgenticEvent::AgentSystems),
-            ("Tools of Hex\u{2026}", AgenticEvent::HarnessCalls),
+            (if self.snap.fleet_visible { "Hide Chats" } else { "Show Chats" }, AgenticEvent::ToggleFleet),
+            ("Installed Agents\u{2026}", AgenticEvent::AgentSystems),
+            ("Hex Tools\u{2026}", AgenticEvent::HarnessCalls),
             ("Open Agent Data\u{2026}", AgenticEvent::AgentData),
             ("Settings", AgenticEvent::OpenSettings),
         ] {
@@ -281,15 +281,15 @@ mod tests {
         view.open_chats_menu(&[2], Rect::ZERO);
         let works = entries(&view);
         let all = [
-            "Open", "Send a Message\u{2026}", "Stop", "Try Again", "Show Its Changes", "Undo Its Changes\u{2026}", "Copy Its Answer", "Copy Its Task", "Rename\u{2026}", "Go to Parent", "Turn into a Chat of Its Own", "Remove from the List",
+            "Open", "Send Message\u{2026}", "Stop", "Retry", "Show Changes", "Revert Changes\u{2026}", "Copy Answer", "Copy Task", "Rename\u{2026}", "Go to Parent", "Duplicate as Chat", "Remove from List",
         ];
         assert_eq!(names(&works), all);
         let off: Vec<(&str, &str)> = works.iter().filter(|(_, why)| !why.is_empty()).map(|(name, why)| (name.as_str(), why.as_str())).collect();
-        assert_eq!(off, [("Try Again", "is at work"), ("Show Its Changes", "has none"), ("Undo Its Changes\u{2026}", "has none"), ("Copy Its Answer", "not there yet"), ("Remove from the List", "is at work")]);
+        assert_eq!(off, [("Retry", "still running"), ("Show Changes", "no changes"), ("Revert Changes\u{2026}", "no changes"), ("Copy Answer", "no response"), ("Remove from List", "still running")]);
         view.open_chats_menu(&[3], Rect::ZERO);
         let done = entries(&view);
         assert_eq!(names(&done), all);
-        assert_eq!(done.iter().filter(|(_, why)| !why.is_empty()).collect::<Vec<_>>(), [&("Stop".to_owned(), "is over".to_owned())]);
+        assert_eq!(done.iter().filter(|(_, why)| !why.is_empty()).collect::<Vec<_>>(), [&("Stop".to_owned(), "already finished".to_owned())]);
     }
 
     #[test]
@@ -297,10 +297,10 @@ mod tests {
         let mut view = view(vec![chat(1, None, false), chat(2, Some(1), true), chat(4, None, false)]);
         view.open_chats_menu(&[1], Rect::ZERO);
         let there = entries(&view);
-        for name in ["Stop All Agents", "Show Changes of All", "Undo Changes of All\u{2026}", "Fold Its Agents", "Duplicate Chat", "Delete Chat"] {
+        for name in ["Stop All Agents", "Show All Changes", "Revert All Changes\u{2026}", "Collapse Agents", "Duplicate Chat", "Delete Chat"] {
             assert!(there.iter().any(|(entry, why)| entry == name && why.is_empty()), "{name} in {there:?}");
         }
-        assert!(there.contains(&("Stop".to_owned(), "isn't at work".to_owned())));
+        assert!(there.contains(&("Stop".to_owned(), "not running".to_owned())));
         view.open_chats_menu(&[4], Rect::ZERO);
         let alone = entries(&view);
         assert!(!names(&alone).iter().any(|name| name.contains("Agents") || name.contains("of All") || name.contains("Parent")), "{alone:?}");
@@ -310,7 +310,7 @@ mod tests {
     fn the_menu_of_several_does_the_same_with_each() {
         let mut view = view(vec![chat(1, None, false), chat(2, Some(1), true), chat(3, Some(1), false)]);
         view.open_chats_menu(&[2, 3], Rect::ZERO);
-        assert_eq!(entries(&view), [("Stop".to_owned(), String::new()), ("Copy Their Answers".to_owned(), String::new()), ("Remove from the List".to_owned(), "one is at work".to_owned())]);
+        assert_eq!(entries(&view), [("Stop".to_owned(), String::new()), ("Copy Answers".to_owned(), String::new()), ("Remove from List".to_owned(), "an agent is running".to_owned())]);
         view.picked(Pick::Says(AgenticEvent::StopChats(vec![2, 3])));
         assert!(view.take_events().contains(&AgenticEvent::StopChats(vec![2, 3])));
         view.open_chats_menu(&[1, 3], Rect::ZERO);

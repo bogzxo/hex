@@ -12,26 +12,26 @@ impl AgenticView {
             return self.pane_tooltip(point);
         }
         let says = match self.hit_at(point)? {
-            Hit::FleetGrip | Hit::SideGrip => "Drag to make it wider, double-click for the usual width",
-            Hit::ComposerGrip => "Drag to make it higher",
-            Hit::Agent(_) => "Open the Agent",
-            Hit::Menu(Menu::Model) => "Which agent answers, and with which model",
-            Hit::Menu(Menu::Effort) => "How long it thinks before it answers",
+            Hit::FleetGrip | Hit::SideGrip => "Drag to resize, double-click to reset",
+            Hit::ComposerGrip => "Drag to resize",
+            Hit::Agent(_) => "Open Agent",
+            Hit::Menu(Menu::Model) => "Select agent and model",
+            Hit::Menu(Menu::Effort) => "Reasoning effort",
             Hit::Menu(Menu::Mode) => return Some(self.mode_says()),
             Hit::OpenChange(at) => return self.files.get(at).map(|file| file.path.clone()),
             Hit::AcceptChange(_) => "Accept",
-            Hit::RejectChange(_) => "Take Back",
-            Hit::AcceptAll => "All changes stay, and the list is empty",
-            Hit::RejectAll => "Every file is as it was before the agent",
+            Hit::RejectChange(_) => "Revert",
+            Hit::AcceptAll => "Keep all changes and clear the list",
+            Hit::RejectAll => "Restore all files to their state before the agent",
             Hit::Answer { ask, which } => return self.snap.asks.get(ask)?.answers.get(which).map(|(_, says)| says.clone()).filter(|says| !says.is_empty()),
-            Hit::Send if self.snap.running => "The agent hears it while it works (Enter)",
-            Hit::Send => "Enter sends, Shift+Enter begins a new line",
-            Hit::SendLater => "It is sent when this turn is over (Ctrl+Enter)",
-            Hit::TakeBack(_) => "Don't send it, write on it instead",
+            Hit::Send if self.snap.running => "Send now, while the agent is running (Enter)",
+            Hit::Send => "Enter sends, Shift+Enter inserts a line break",
+            Hit::SendLater => "Send after this turn (Ctrl+Enter)",
+            Hit::TakeBack(_) => "Remove from the queue and edit",
             Hit::CopyCode(..) => "Copy Code",
-            Hit::Retry => "Ask the same again",
-            Hit::Follow => "When the agent has changed a scene, Hex makes a screenshot of it",
-            Hit::OpenPreview => "Look at the scene from here",
+            Hit::Retry => "Send this message again",
+            Hit::Follow => "Take a screenshot when the agent has changed a scene",
+            Hit::OpenPreview => "Open this camera position in the Engine workspace",
             _ => return None,
         };
         Some(says.to_owned())
@@ -96,8 +96,8 @@ impl AgenticView {
                     item("composer-select", "Select All")
                         .with_shortcut(format!("{primary}+A"))
                         .with_enabled(populated),
-                    item("composer-open-file", "Add the Open File").with_separator_before(true),
-                    item("composer-file", "Add a File\u{2026}"),
+                    item("composer-open-file", "Add Open File").with_separator_before(true),
+                    item("composer-file", "Add File\u{2026}"),
                     item("composer-clear", "Clear").with_enabled(populated).with_separator_before(true),
                 ]
             }

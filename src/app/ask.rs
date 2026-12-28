@@ -294,7 +294,7 @@ mod tests {
         window.frame();
         window.frame();
         let asked = app(&mut window).asked().expect("a question");
-        assert!(asked.starts_with("Save main.rs before it closes?"), "{asked}");
+        assert!(asked.starts_with("Save main.rs before closing?"), "{asked}");
         assert!(asked.contains("1 line changed"), "{asked}");
         // What is typed now doesn't reach the text behind it, and Escape changes nothing.
         window.types("y");

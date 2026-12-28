@@ -61,7 +61,7 @@ impl HexApp {
             shortcut: "",
             action: AppAction::RunCommand(id.to_owned()),
         };
-        vec![one(PROJECT, "Preferences: Project Settings...", "Preferences"), one(SCRIPTS, "Run: How Scripts Run...", "Run")]
+        vec![one(PROJECT, "Preferences: Project Settings...", "Preferences"), one(SCRIPTS, "Run: Script Configuration...", "Run")]
     }
 
     pub(super) fn project_page_command(&mut self, command: &str) -> bool {
@@ -82,11 +82,11 @@ impl HexApp {
     /// Opens the settings of the open project at what it is, or at how its scripts run.
     pub(super) fn project_page_open(&mut self, place: Place) {
         let Some(root) = self.primary_root() else {
-            self.set_status("Open a folder first. Its settings are in the folder", true);
+            self.set_status("No folder open. Project settings are stored in the project folder.", true);
             return;
         };
         if place != Place::Project && !root.join("project.hor").is_file() {
-            self.set_status("This folder has no project.hor, where it stands how scripts run", true);
+            self.set_status("No project.hor in this folder. It contains the script configuration.", true);
             return;
         }
         self.engine_code_to_front();
@@ -158,7 +158,7 @@ impl HexApp {
         let is_unsaved = self.with_editor(|editor| editor.tabs().iter().any(|tab| tab.is_dirty() && tab.path() == Some(&path)));
         self.mount_active_editor();
         let written = if is_unsaved {
-            Err("it is open with changes that aren't saved. Save it first".to_owned())
+            Err("it has unsaved changes. Save it first".to_owned())
         } else {
             fs::read_to_string(&path).map_err(|error| error.to_string()).and_then(|text| {
                 let (new, said) = change(&text)?;
@@ -178,12 +178,12 @@ impl HexApp {
         if help != Help::OpenFile {
             match self.project_page_write(|text| file::mended(text, help)) {
                 Ok(said) => self.set_status(said, false),
-                Err(why) => self.set_status(format!("project.hor stays as it is: {why}"), true),
+                Err(why) => self.set_status(format!("Can't change project.hor: {why}"), true),
             }
             return;
         }
         let Some(path) = self.project_page_file().filter(|path| path.is_file()) else {
-            self.set_status("This folder has no project.hor", true);
+            self.set_status("No project.hor in this folder", true);
             return;
         };
         let trouble = fs::read_to_string(&path).ok().and_then(|text| file::trouble(&text));
@@ -321,7 +321,7 @@ mod tests {
         let foot = |window: &mut Window| app(window).settings_window().expect("the settings").page().foot_says().0.to_owned();
         enter(&mut window, "run.history", Value::Number(70.0));
         assert!(text().contains("run: { history: 70s }"), "{}", text());
-        assert_eq!(foot(&mut window), "project.hor, saved, for everybody who works on game");
+        assert_eq!(foot(&mut window), "Saved in project.hor, shared with everyone working on game");
         // A choice sets several at once.
         enter(&mut window, "run.how", Value::String("Performance".to_owned()));
         assert!(text().contains("history: 0s") && text().contains("snapshots: false"), "{}", text());
@@ -332,7 +332,7 @@ mod tests {
         assert!(foot(&mut window).contains("three numbers"), "{}", foot(&mut window));
         enter(&mut window, "project.save_folder", Value::String("a/b".to_owned()));
         assert_eq!(text(), before);
-        assert!(foot(&mut window).contains("stays as it is"), "{}", foot(&mut window));
+        assert!(foot(&mut window).contains("Can't change project.hor"), "{}", foot(&mut window));
 
         app(&mut window).dispatch(AppAction::OpenFile(file.clone()));
         window.frame();

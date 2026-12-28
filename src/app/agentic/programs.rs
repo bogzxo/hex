@@ -129,7 +129,7 @@ impl HexApp {
         });
         if !heard {
             self.agentic_say_in_composer(&text);
-            self.set_status("The agent can't hear this now. Send it when the answer is there, or stop it first.", true);
+            self.set_status("The agent can't receive messages now. Send it after the answer, or stop the agent first.", true);
         } else if let Some(chat) = self.agentic_state.fleet.chat_mut(id) {
             chat.messages.push(Message::new(Role::User, text, now));
             self.agentic_state.dirty = true;
@@ -189,7 +189,7 @@ impl HexApp {
             let Some(chat) = self.agentic_state.fleet.chat_mut(id) else { continue };
             chat.state = ChatState::Working;
             chat.turn_began_ms = Some(clock_ms());
-            self.agentic_follow_turn(id, &folder, "The agent went on by itself");
+            self.agentic_follow_turn(id, &folder, "The agent continued on its own");
             self.agentic_state.turns.insert(id, turn);
             self.agentic_state.dirty = true;
         }
@@ -242,7 +242,7 @@ impl HexApp {
     /// Says that nobody is signed in there, with a button that opens the program itself.
     pub(super) fn agentic_offer_sign_in(&mut self, kind: ProviderKind) {
         let open = AppAction::RunCommand(format!("{SIGN_IN}{}", kind.id()));
-        self.shell_ask(NoticeSeverity::Warning, kind.not_signed_in(), vec![NoticeAction::new("Open in the Terminal", open)], None);
+        self.shell_ask(NoticeSeverity::Warning, kind.not_signed_in(), vec![NoticeAction::new("Open in Terminal", open)], None);
     }
 
     /// Opens the program as it is, without a word from Hex. It asks its own first questions and shows its own terms, and

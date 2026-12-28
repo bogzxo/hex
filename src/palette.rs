@@ -42,7 +42,7 @@ fn built_in_commands() -> impl Iterator<Item = PaletteCommand> {
     let modes = [
         ("dark", "Dark"),
         ("light", "Light"),
-        ("system", "Like the System"),
+        ("system", "Use System Setting"),
     ];
     let modes = modes.map(|(mode, name)| {
         (
@@ -54,12 +54,12 @@ fn built_in_commands() -> impl Iterator<Item = PaletteCommand> {
     let others = [
         (
             "dawn.live_python".to_owned(),
-            "Run This Python Scratchpad As I Type (on / off)".to_owned(),
+            "Toggle Live Run for Python Scratchpad".to_owned(),
             "Scratchpad",
         ),
         (
             "welcome.lesson.jump".to_owned(),
-            "Make a Character Jump Higher (60 second lesson)".to_owned(),
+            "Tutorial: Increase a Character's Jump Height (60 s)".to_owned(),
             "Help",
         ),
     ];

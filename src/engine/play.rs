@@ -29,7 +29,7 @@ use super::{Drag, EngineWorkspaceView, Hit, Region, label, prefabs};
 const FARTHEST_MATCH: f32 = 256.0;
 
 /// What a game can do that didn't come out the same when it was played again.
-const FEW_TICKS: &str = "Only about one tick a second can be shown.";
+const FEW_TICKS: &str = "Only about one tick per second is available";
 
 /// A pose as the bridge writes a `transform2D`.
 struct LivePose {
@@ -298,7 +298,7 @@ impl PlayState {
 
     pub fn set_history(&mut self, history: History) {
         if self.history.and_then(|before| before.differs_at) != history.differs_at {
-            self.note = history.differs_at.map_or_else(String::new, |tick| format!("Tick {tick} came out differently when it was played again."));
+            self.note = history.differs_at.map_or_else(String::new, |tick| format!("Replay diverged at tick {tick}"));
         }
         self.history = Some(history);
         self.tick_text.clear();
@@ -704,10 +704,9 @@ impl EngineWorkspaceView {
             bar.expand(7.0),
             Hit::Timeline,
             if thin > 0.0 {
-                "Drag to rewind the game, its variables with it. A green mark is a snapshot. Where the line is thin, only \
-                 about one tick a second can be shown"
+                "Drag to rewind the game including its variables. Green: snapshot. Thin line: about one tick per second available."
             } else {
-                "Drag to rewind the game, its variables with it. A green mark is a snapshot"
+                "Drag to rewind the game including its variables. Green: snapshot."
             },
         ));
     }
@@ -821,7 +820,7 @@ impl EngineWorkspaceView {
             }
             None => {
                 self.push_console(
-                    "No script of this entity was found in the workspace.".into(),
+                    "No script of this entity found in the workspace".into(),
                     false,
                 );
                 false

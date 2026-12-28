@@ -36,11 +36,11 @@ const HITS: &str = "hits";
 
 /// The switches beside the fields: what they are called, the letters on them, the key that does the same with Alt, and what
 /// they do.
-const CASE: Switch = Switch("case", "Aa", Key::C, "Upper and lower case count (Alt+C)");
-const WORD: Switch = Switch("word", "ab", Key::W, "Whole words only (Alt+W)");
-const REGEX: Switch = Switch("regex", ".*", Key::R, "Regular expression (Alt+R)");
-const KEEP_CASE: Switch = Switch("keep case", "AB", Key::P, "Keep the capitals of what is replaced (Alt+P)");
-const OPEN_FILES: Switch = Switch("open files", "", Key::O, "Only the files that are open (Alt+O)");
+const CASE: Switch = Switch("case", "Aa", Key::C, "Match Case (Alt+C)");
+const WORD: Switch = Switch("word", "ab", Key::W, "Match Whole Word (Alt+W)");
+const REGEX: Switch = Switch("regex", ".*", Key::R, "Use Regular Expression (Alt+R)");
+const KEEP_CASE: Switch = Switch("keep case", "AB", Key::P, "Preserve Case (Alt+P)");
+const OPEN_FILES: Switch = Switch("open files", "", Key::O, "Search Open Files Only (Alt+O)");
 const SWITCHES: [Switch; 5] = [CASE, WORD, REGEX, KEEP_CASE, OPEN_FILES];
 
 // The buttons.
@@ -287,15 +287,15 @@ impl Search {
         let said = self.state.left_out_text();
         if self.state.reads_large() {
             let comma = if said.is_empty() { "" } else { ", " };
-            let leave = Tool::new(LARGE, "Leave them out").with_variant(Variant::Secondary);
-            return (format!("Files over 4 MB too{comma}{said}"), Some(leave));
+            let leave = Tool::new(LARGE, "Exclude Large Files").with_variant(Variant::Secondary);
+            return (format!("Files over 4 MB included{comma}{said}"), Some(leave));
         }
         let says = match self.state.left_out().large {
             0 => return (said, None),
-            1 => "Search it too",
-            _ => "Search them too",
+            1 => "Search This File",
+            _ => "Search These Files",
         };
-        let search = Tool::new(LARGE, says).with_variant(Variant::Secondary).with_tip("Takes longer, one file after the other");
+        let search = Tool::new(LARGE, says).with_variant(Variant::Secondary).with_tip("Slower. Files are searched one at a time.");
         (said, Some(search))
     }
 }
@@ -307,9 +307,9 @@ impl ViewModel for Search {
         let state = &self.state;
         let mut tools = Vec::new();
         if state.can_open_multibuffer() {
-            tools.push(Tool::new(ONE_TEXT, "").with_icon(Some(Icon::SPLIT)).with_tip("Open all hits in one text"));
+            tools.push(Tool::new(ONE_TEXT, "").with_icon(Some(Icon::SPLIT)).with_tip("Open Results in Multibuffer"));
         }
-        let scope = Tool::new(SCOPE, "").with_icon(Some(Icon::MORE)).with_tip("Which files are searched");
+        let scope = Tool::new(SCOPE, "").with_icon(Some(Icon::MORE)).with_tip("Files to Include and Exclude");
         tools.push(scope.chosen(state.scope_expanded()));
         parts.head(HEAD, "Search", tools);
 
@@ -329,7 +329,7 @@ impl ViewModel for Search {
         }
         // It is the main thing here once somebody wants something else in place of the hits.
         let weight = if state.replace_text().is_empty() || !state.can_replace() { Variant::Secondary } else { Variant::Primary };
-        tools.push(Tool::new(REPLACE_ALL, self.says_replace()).with_variant(weight).with_tip("Asks first").off_because(if state.can_replace() { "" } else { "Nothing was found that could be replaced" }));
+        tools.push(Tool::new(REPLACE_ALL, self.says_replace()).with_variant(weight).with_tip("Asks for confirmation").off_because(if state.can_replace() { "" } else { "No matches to replace" }));
         parts.field(REPLACE, Field {
             hint: "Replace with",
             is_code: true,
@@ -343,8 +343,8 @@ impl ViewModel for Search {
             let Switch(id, _, _, says) = OPEN_FILES;
             let open_files = Tool::new(id, "").with_icon(Some(Icon::FILES)).with_tip(says).chosen(state.only_open());
             let tools = vec![open_files];
-            parts.field(INCLUDE, Field { hint: "src/**, *.hor", label: "In", is_code: true, tools, ..Field::new(state.include_glob()) });
-            parts.field(EXCLUDE, Field { hint: "test/**, *.md", label: "Not in", is_code: true, ..Field::new(state.exclude_glob()) });
+            parts.field(INCLUDE, Field { hint: "src/**, *.hor", label: "Include", is_code: true, tools, ..Field::new(state.include_glob()) });
+            parts.field(EXCLUDE, Field { hint: "test/**, *.md", label: "Exclude", is_code: true, ..Field::new(state.exclude_glob()) });
         }
 
         parts.words(SAYS, self.says(), if state.error().is_some() { Tone::Danger } else { Tone::Neutral });
@@ -608,8 +608,8 @@ pub(super) mod tests {
             state.truncated = is_cut;
             state.request_replace_all().expect("a question").question()
         };
-        assert!(!asked(false).contains("more hits"));
-        assert!(asked(true).ends_with("There are more hits than the 20000 that a search lists, and those stay as they are."));
+        assert!(!asked(false).contains("limited to"));
+        assert!(asked(true).ends_with("The search is limited to 20000 matches. Matches beyond that aren't replaced."));
     }
 
     /// A file that wasn't searched is said, with a button that searches it too.
@@ -622,17 +622,17 @@ pub(super) mod tests {
         let button = |shown: &mut Shown| shown.panel().buttons(LEFT_OUT).first().map(|tool| tool.text.to_string());
         shown.panel().state_mut().left_out = LeftOut { large: 1, binary: 0, unreadable: 0 };
         shown.frame();
-        assert_eq!(button(&mut shown).as_deref(), Some("Search it too"));
+        assert_eq!(button(&mut shown).as_deref(), Some("Search Current File"));
         shown.panel().state_mut().left_out = LeftOut { large: 2, binary: 1, unreadable: 0 };
         shown.frame();
-        assert_eq!(shown.panel().says(LEFT_OUT), "2 files over 4 MB not searched, 1 file without text not searched");
-        assert_eq!(button(&mut shown).as_deref(), Some("Search them too"));
+        assert_eq!(shown.panel().says(LEFT_OUT), "2 files over 4 MB not searched, 1 file with binary content not searched");
+        assert_eq!(button(&mut shown).as_deref(), Some("Search These Files"));
         shown.click(LEFT_OUT, LARGE);
         let panel = shown.panel();
         assert!(panel.is_at_work() && panel.state().reads_large());
         assert_eq!(panel.state().request(&[]).most_read(), super::super::MAX_READ_BYTES_LARGE);
         shown.frame();
-        assert!(shown.panel().says(LEFT_OUT).starts_with("Files over 4 MB too"));
+        assert!(shown.panel().says(LEFT_OUT).starts_with("Files over 4 MB included"));
         shown.click(LEFT_OUT, LARGE);
         assert!(!shown.panel().state().reads_large());
     }

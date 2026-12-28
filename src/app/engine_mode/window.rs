@@ -449,7 +449,7 @@ impl HexApp {
         let Some(events) = self.engine_state.windows.queue.as_ref().map(SecondaryWindowQueue::drain_events) else { return };
         for event in events {
             if let SecondaryWindowEvent::OpenFailed { error, .. } = &event {
-                self.set_status(format!("The Engine couldn't get a window of its own: {error}"), true);
+                self.set_status(format!("Can't open a separate window for the Engine workspace: {error}"), true);
             }
             let Some(out) = &mut self.engine_state.out else { continue };
             match event {
@@ -549,9 +549,9 @@ impl HexApp {
 
     pub(in crate::app) fn engine_pop_out_to(&mut self, wanted: Wanted) {
         if !self.module_enabled(crate::modules::ModuleId::Engine) {
-            self.set_status("Engine module is disabled.", true);
+            self.set_status("The module Engine is disabled", true);
         } else if self.engine_state.windows.queue.is_none() {
-            self.set_status("There is only one window here.", true);
+            self.set_status("Only one window is open", true);
         } else {
             self.engine_state.windows.wanted = Some(wanted);
             self.ui.request_redraw();
@@ -754,7 +754,7 @@ impl HexApp {
                 desktop.bring_to_front();
             }
         } else if !self.should_quit {
-            self.set_status("The Engine workspace is back in this window", false);
+            self.set_status("Engine workspace docked in this window", false);
         }
         self.layout_dirty = true;
         self.ui.request_redraw();
@@ -1067,15 +1067,15 @@ impl Out {
             },
         );
         let search = ui.add(Button::tool("Search").shaped(Shape::Field));
-        ui.set_tooltip(search, Some("Search for a file or a scene"));
-        let dock = ui.add(Button::tool("Dock Back into Hex").with_variant(Variant::Secondary));
-        ui.set_tooltip(dock, Some("Put the Engine back into the window with the code. Closing this window does the same"));
+        ui.set_tooltip(search, Some("Search files and scenes"));
+        let dock = ui.add(Button::tool("Dock in Hex").with_variant(Variant::Secondary));
+        ui.set_tooltip(dock, Some("Dock the Engine workspace in the main window. Closing this window does the same"));
         let mut menus = MainMenu::default();
         for id in [menus.mount(&mut ui), search, dock] {
             ui.set_z(id, 2);
         }
         let mut row = StatusBar::new();
-        let problems = row.add_item("", false, true, "Show the problems in the window with the code");
+        let problems = row.add_item("", false, true, "Show Problems in the Code window");
         let message = row.add("", false);
         let scene = [row.add("", true), row.add("", true)];
         let game = row.add("", true);
