@@ -100,6 +100,8 @@ mod tests {
             // Hide the window themselves, after everything else is set.
             ("app/engine_mode.rs", 1),
             ("engine/publish.rs", 1),
+            // The signature of a game for macOS, only on a Mac.
+            ("engine/publish/package.rs", 1),
             // Without a console window by the flag that it sets itself.
             ("app/updates.rs", 1),
             // The shell on a Mac, and Hex once more on Linux. Neither is there on Windows.
