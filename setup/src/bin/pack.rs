@@ -16,6 +16,9 @@ hexrs-pack sign --to FOLDER --kept FOLDER --keys FOLDER [--name spare]
     looks for private keys in everything that was packed and signs the list. A release for the public takes only a key that is
     built in, and a trial only one that was made for tests
 
+hexrs-pack sign-file --files FILE [--files FILE]... --keys FOLDER [--name spare] [--trial yes]
+    signs downloads that no installer reads, such as the archive for Linux, each into a file beside it
+
 hexrs-pack finish --to FOLDER --installer hexrs-setup-window.exe --starter hexrs-start-window.exe
     checks the signature and makes the installers and the package for Hex up to 4.0.9
 
@@ -91,6 +94,17 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         "sign" => {
             let list = keys::sign(&path("--to")?, &path("--kept")?, &path("--keys")?, name)?;
             println!("Hex {}, number {} is signed", list.version, list.serial);
+        }
+        #[cfg(windows)]
+        "sign-file" => {
+            let files = all("--files");
+            if files.is_empty() {
+                return Err(HELP.into());
+            }
+            for file in files {
+                keys::sign_file(file.as_ref(), &path("--keys")?, name, !all("--trial").is_empty())?;
+                println!("{file} is signed");
+            }
         }
         #[cfg(windows)]
         "keys" => {
