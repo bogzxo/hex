@@ -3,8 +3,11 @@
 #
 #   bash packaging/linux.sh \
 #     --programs <dir> --hex <hex-repo> --horizon <horizon-repo> --hidl <hidl-repo> \
-#     --licences <dir> --version <ver> --out <dir> \
-#     [--grounds <dir>] [--samples <dir>] [--web <dir>] [--max-glibc 2.35] [--trial yes]
+#     --licences <dir> --web <dir> --version <ver> --out <dir> \
+#     [--max-glibc 2.35] [--trial yes]
+#
+# --web is the page for games in a browser, targets/web of the Windows release. The sample games and the terrain textures come
+# from the commit of Hex. The archive has every module, because Hex on Linux can't install one later.
 #
 # Produces <out>/HexRS-<version>-linux-x64.tar.gz and its .sha256 checksum. A trial takes programs with folders of
 # whoever built them, and says trial in its name.
@@ -17,8 +20,6 @@ HIDL=""
 LICENCES=""
 VERSION=""
 OUT=""
-GROUNDS=""
-SAMPLES=""
 WEB=""
 MAX_GLIBC="2.35"
 TRIAL=""
@@ -32,8 +33,6 @@ while [ $# -gt 0 ]; do
     --licences)  LICENCES=$2; shift 2 ;;
     --version)   VERSION=$2; shift 2 ;;
     --out)       OUT=$2; shift 2 ;;
-    --grounds)   GROUNDS=$2; shift 2 ;;
-    --samples)   SAMPLES=$2; shift 2 ;;
     --web)       WEB=$2; shift 2 ;;
     --max-glibc) MAX_GLIBC=$2; shift 2 ;;
     --trial)     TRIAL=$2; shift 2 ;;
@@ -41,7 +40,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-for req in PROGRAMS HEX HORIZON HIDL LICENCES VERSION OUT; do
+for req in PROGRAMS HEX HORIZON HIDL LICENCES WEB VERSION OUT; do
   [ -n "${!req}" ] || { echo "missing required option --$(echo "$req" | tr 'A-Z' 'a-z')" >&2; exit 1; }
 done
 
@@ -106,18 +105,16 @@ cp -r "$LICENCES/." "$STAGE/licences/"
 cp "$HEX/LICENSE" "$STAGE/LICENSE"
 cp "$HEX/THIRD_PARTY.md" "$STAGE/THIRD_PARTY.md"
 
-# Optional modules when supplied.
-if [ -n "$GROUNDS" ] && [ -d "$GROUNDS" ]; then
-  cp -r "$GROUNDS" "$STAGE/grounds"
-fi
-if [ -n "$SAMPLES" ] && [ -d "$SAMPLES" ]; then
-  mkdir -p "$STAGE/samples"
-  cp -r "$SAMPLES/." "$STAGE/samples/"
-fi
-if [ -n "$WEB" ] && [ -d "$WEB" ]; then
-  mkdir -p "$STAGE/targets/web"
-  cp -r "$WEB/." "$STAGE/targets/web/"
-fi
+# The other modules: sample games and terrain textures from the commit, and the page. A missing one ends the packing.
+git -C "$HEX" archive HEAD samples | tar -xf - -C "$STAGE"
+git -C "$HEX" archive HEAD assets/grounds | tar -xf - -C "$STAGE" --strip-components=1
+mkdir -p "$STAGE/targets/web"
+cp -r --no-preserve=mode "$WEB/." "$STAGE/targets/web/"
+for file in samples/super_solstice/project.hor samples/rad_horizon_racer/project.hor samples/solstice_dungeon/project.hor grounds/SOURCES.md \
+  targets/web/game.html targets/web/horizon-page.js targets/web/horizon-page_bg.wasm; do
+  [ -s "$STAGE/$file" ] || { echo "missing in the archive: $file" >&2; exit 1; }
+done
+[ "$(find "$STAGE/grounds" -name '*.jpg' -size +0 | wc -l)" = 16 ] || { echo "the terrain textures aren't complete" >&2; exit 1; }
 
 # Installs for one user. It deletes only what this list names, and the list comes last, when everything else is there.
 cp "$HEX/packaging/linux_install.sh" "$STAGE/install.sh"
