@@ -269,7 +269,7 @@ fn changes_that_go_along_and_do_not_fit_stay_in_a_stash_that_the_card_names() {
     assert_eq!(git(&project, &["show", "stash@{0}^3:new.rs"]), "new");
     answers(&mut window, "Show the Stash");
     let end = Instant::now() + Duration::from_secs(60);
-    while !window.text().contains("# stash@{0}") {
+    while !window.text().starts_with("stash@{0}\n") {
         assert!(Instant::now() < end, "the stash is not shown");
         std::thread::sleep(Duration::from_millis(5));
         window.frame();
@@ -560,7 +560,7 @@ fn a_commit_has_a_tab_with_its_name_that_the_next_one_takes_over() {
     let before = names(&mut window);
     let shows = |window: &mut Window, revision, stays| shows_commit(window, &project, revision, stays);
     shows(&mut window, "main", false);
-    let is_so = app(&mut window).read_active_editor(|tab, code| (tab.is_preview(), code.read_only, tab.is_dirty_in(code)));
+    let is_so = app(&mut window).with_editor(|editor| editor.active_tab().map(|tab| (tab.is_preview(), tab.is_read_only(), tab.is_dirty())));
     assert_eq!(is_so, Some((true, true, false)), "one to look at, that nobody writes in");
     let first = shows(&mut window, "main~1", false);
     assert_eq!(names(&mut window), [before.clone(), vec![first.clone()]].concat());

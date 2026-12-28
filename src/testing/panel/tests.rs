@@ -271,11 +271,12 @@ fn what_somebody_reads_stays_when_tests_come_in_above() {
     };
     let mut shown = Shown::new(with(0), true);
     shown.key(Key::End);
-    for _ in 0..8 {
+    while !shown.reads().iter().any(|row| row.strip_prefix('*').is_some_and(|row| row.trim_start().starts_with("50"))) {
+        assert!(shown.panel().list(LIST).expect("the list").chosen() > Some(0), "{:?}", shown.reads());
         shown.key(Key::Up);
     }
     let before = shown.row("50");
-    assert!(shown.list_place().contains(before));
+    assert!(shown.list_place().contains(before), "{before}");
     shown.told(with(5), true);
     assert_eq!(shown.row("50"), before);
 }

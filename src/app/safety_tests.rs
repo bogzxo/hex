@@ -229,8 +229,9 @@ fn commands_on_the_text(part: Part) {
         if main(&mut window) && text(&mut window).as_deref() != Some(given) {
             changed.push(id);
             press(&mut window, UNDO);
-            if text(&mut window).as_deref() != Some(given) {
-                wrong.push(format!("one undo does not take back {id}"));
+            let after = text(&mut window);
+            if after.as_deref() != Some(given) {
+                wrong.push(format!("one undo does not take back {id}: {after:?}"));
             }
         }
         if given != TEXT {

@@ -26,7 +26,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **The empty list of tests names every language it knows,** JavaScript among them.
 - **The card of Interactive Rebase leaves the rest of the window alone,** so you can look something up in between. Each commit has its actions in a menu and on a key, Alt with the arrow keys moves it, and **Reword** has a field for the new message.
 - **Source Control, the debugger, the tests, the Explorer and a merge can be used without a mouse.** Tab goes from part to part, the arrow keys go through the lines and Enter does what a click does. Right goes from a test that failed into its reason with the links and buttons there, and Escape goes back. In a comparison Alt+F6 goes to the other side.
-- **Run Task opens the same list as every other choice,** by group, with the command and how each task last ended. What you type finds the command and the folder too, and the last row leads to where the tasks are written.
+- **Run Task opens the same list as every other choice,** by group, with the command and how each task last ended. What you type finds the command and the folder too, and the last row leads to where the tasks are written. Tasks with a name in quotes, such as `"tests again"`, are in it too.
 - **Several files go together in the Explorer.** Shift with the arrow keys chooses them, and they are dragged into another folder at once.
 - **Quick Look shows more of a file,** up to 128 KB in the colors of its language, and it is scrolled with the arrow keys. A button opens the file.
 - **Rename says where a name is used** by file, with every place in its line marked, before anything is changed.
