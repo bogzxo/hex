@@ -2,15 +2,16 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use chrono::NaiveDateTime;
-use horizon_ui::lists::{LineSign, LineTool, ListLine};
+use horizon_ui::lists::{Lead, LineGraph, LineSign, LineSource, LineTool, ListLine, lane_ink};
 use horizon_ui::look::{Family, Icon, Ink, files};
+use horizon_ui::merge::MergeSide;
 use horizon_ui::theme::Tone;
 
-use super::lanes;
-use crate::vcs::graph::GitGraphCommit;
-use crate::vcs::merge::{GitOperation, MergeSide};
+use crate::vcs::graph::{GitGraphCommit, GitGraphRow, max_lanes};
+use crate::vcs::merge::GitOperation;
 use crate::vcs::merge_sides::{SIDE_COMMITS, merged_name};
 use crate::vcs::status::{GitChange, GitFileState, inside_of, path_key, repo_relative};
 use crate::vcs::stories::CommitStory;
@@ -43,6 +44,8 @@ pub(super) enum Entry {
     Commit(String),
     /// The same among the commits of one side of a merge.
     Brought(String),
+    /// Loads the commits before those that are there.
+    Older,
 }
 
 /// What an icon at the end of a line does.
@@ -110,6 +113,24 @@ impl Made {
         self.line.tools = tools.iter().map(|tool| LineTool::new(tool.icon(), tool.tip(is_all))).collect();
         self.tools = tools.to_vec();
         self
+    }
+}
+
+/// All lines of the panel, from top to bottom.
+#[derive(Default)]
+pub(super) struct Lines(pub(super) Vec<Made>);
+
+impl LineSource for Lines {
+    fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    fn line(&self, at: usize) -> ListLine {
+        self.0.get(at).map(|made| made.line.clone()).unwrap_or_default()
+    }
+
+    fn is_head(&self, at: usize) -> bool {
+        self.0.get(at).is_some_and(|made| made.line.is_head)
     }
 }
 
@@ -431,7 +452,7 @@ fn label(said: &str, color: usize, remote: &str) -> Option<(String, Ink)> {
         _ if said.ends_with("/HEAD") => return None,
         "HEAD" => Ink::Tone(Tone::Accent),
         _ if said.split_once('/').is_some_and(|(first, _)| first == remote || first == "origin") => Ink::Tone(Tone::Success),
-        _ => lanes::ink(color),
+        _ => lane_ink(color),
     };
     Some((said.to_owned(), ink))
 }
@@ -441,6 +462,20 @@ fn is_found(commit: &GitGraphCommit, wanted: &str) -> bool {
     said.into_iter().chain(&commit.refs).any(|said| said.to_lowercase().contains(wanted))
 }
 
+/// The part of the graph beside a commit: its point, what goes past it and what leads on to those it comes from.
+fn graph_of(row: &GitGraphRow, lanes: usize) -> LineGraph {
+    let past = row.pass_through_lanes.iter().map(|&(lane, color)| Lead { from: lane, to: lane, color });
+    let on = row.outgoing_edges.iter().map(|edge| Lead { from: edge.from_lane, to: edge.to_lane, color: edge.color_index });
+    LineGraph {
+        lanes,
+        lane: row.lane,
+        color: row.color_index,
+        is_large: row.commit.is_head,
+        is_ring: row.commit.parents.len() > 1,
+        leads: past.chain(on).collect(),
+    }
+}
+
 fn history(seen: &Seen, repository: &RepositoryState, out: &mut Vec<Made>) {
     let has_commits = repository.status.as_ref().is_some_and(|status| status.commit.is_some());
     if !has_commits {
@@ -448,19 +483,27 @@ fn history(seen: &Seen, repository: &RepositoryState, out: &mut Vec<Made>) {
     }
     let graph = seen.vcs.graph();
     let is_of_it = graph.repo.as_deref().is_some_and(|of| path_key(of) == path_key(&repository.root));
-    let rows = if is_of_it { graph.rows.as_slice() } else { &[] };
+    let (rows, has_older) = if is_of_it { (graph.rows.as_slice(), graph.has_older) } else { (&[][..], false) };
     let wanted = seen.wanted();
-    let found: Vec<_> = rows.iter().filter(|row| wanted.is_empty() || is_found(&row.commit, &wanted)).collect();
-    if !wanted.is_empty() && found.is_empty() {
-        return;
-    }
-    let said = match rows.len() {
-        0 => String::new(),
-        // There are more than those that were asked for.
-        crate::vcs::GRAPH_COMMITS => format!("the newest {}", many(found.len(), rows.len(), !wanted.is_empty(), "commit")),
-        all => many(found.len(), all, !wanted.is_empty(), "commit"),
+    let is_searched = !wanted.is_empty();
+    let found: Vec<_> = rows.iter().filter(|row| !is_searched || is_found(&row.commit, &wanted)).collect();
+    // One that is older than those is found by its hash.
+    let by_hash = graph.by_hash.as_ref().filter(|(start, _)| is_searched && has_older && wanted.starts_with(start));
+    let by_hash = by_hash.into_iter().flat_map(|(_, commits)| commits).filter(|commit| commit.hash.starts_with(&wanted));
+    let by_hash: Vec<_> = by_hash.filter(|commit| found.iter().all(|row| row.commit.hash != commit.hash)).collect();
+    let count = found.len() + by_hash.len();
+    let newest = |said: &str| format!("{said} the newest {}", rows.len());
+    let said = match (rows.len(), is_searched) {
+        _ if !is_of_it || (rows.is_empty() && graph.loading) => "...".to_owned(),
+        (_, true) if !by_hash.is_empty() => format!("{count} found"),
+        (_, true) if has_older && count == 0 => newest("none in"),
+        (_, true) if has_older => newest(&format!("{count} in")),
+        (all, true) if count == 0 => format!("none of {}", counted(all, "commit")),
+        _ if has_older => format!("the newest {}", counted(rows.len(), "commit")),
+        (all, _) => many(count, all, is_searched, "commit"),
     };
-    let (head, is_open) = seen.head(Part::History, "History", quiet(said), true);
+    // It says where it looked when it found nothing, and offers to look further back.
+    let (head, is_open) = seen.head(Part::History, "History", quiet(said), !is_searched || count > 0 || has_older);
     out.push(head);
     if !is_open {
         return;
@@ -468,18 +511,38 @@ fn history(seen: &Seen, repository: &RepositoryState, out: &mut Vec<Made>) {
     let upstream = repository.status.as_ref().and_then(|status| status.upstream.as_deref());
     let remote = upstream.and_then(|upstream| upstream.split_once('/')).map_or("origin", |(remote, _)| remote);
     // Lines between commits that aren't below each other would lead nowhere.
-    let inset = if wanted.is_empty() { lanes::width(rows) } else { 0.0 };
+    let lanes = wanted.is_empty().then(|| max_lanes(rows));
     out.extend(found.into_iter().map(|row| {
         let line = ListLine {
             labels: row.commit.refs.iter().filter_map(|said| label(said, row.color_index, remote)).collect(),
             name: row.commit.subject.clone(),
             says: quiet(when_of(row.commit.timestamp_secs, seen.now)),
-            inset,
-            keeps_room: inset == 0.0,
+            graph: lanes.map(|lanes| Rc::new(graph_of(row, lanes))),
+            keeps_room: lanes.is_none(),
             ..ListLine::default()
         };
         Made::new(Entry::Commit(row.commit.hash.clone()), line)
     }));
+    out.extend(by_hash.into_iter().map(|commit| {
+        let line = ListLine {
+            labels: commit.refs.iter().filter_map(|said| label(said, 0, remote)).collect(),
+            name: commit.subject.clone(),
+            says: quiet(when_of(commit.timestamp_secs, seen.now)),
+            keeps_room: true,
+            ..ListLine::default()
+        };
+        Made::new(Entry::Commit(commit.hash.clone()), line)
+    }));
+    if has_older {
+        let line = ListLine {
+            sign: Some(LineSign::Icon(Icon::ARROW_DOWN, Ink::default())),
+            name: if is_searched { "Search Older Commits Too" } else { "Show Older Commits" }.to_owned(),
+            says: if graph.loading { quiet("...") } else { Vec::new() },
+            is_quiet: true,
+            ..ListLine::default()
+        };
+        out.push(Made::new(Entry::Older, line));
+    }
 }
 
 fn when_of(seconds: i64, now: NaiveDateTime) -> String {
@@ -495,7 +558,7 @@ pub(super) fn date(seconds: i64) -> String {
 pub(super) fn opened(vcs: &SourceControl, entry: &Entry) -> Option<SourceControlAction> {
     let repo = active(vcs)?.root.clone();
     Some(match entry {
-        Entry::Head(_) | Entry::Story(_) => return None,
+        Entry::Head(_) | Entry::Story(_) | Entry::Older => return None,
         Entry::Repository(root) => SourceControlAction::SelectRepository { repo: root.clone() },
         Entry::File(SectionKind::Conflicts, path) => SourceControlAction::OpenMerge { repo, path: path.clone() },
         Entry::File(kind, path) => SourceControlAction::OpenDiff { repo, path: path.clone(), staged: *kind == SectionKind::Staged },
@@ -546,7 +609,8 @@ pub(super) fn done(vcs: &SourceControl, stories: &[CommitStory], entry: &Entry, 
 pub(super) fn commit<'a>(vcs: &'a SourceControl, hash: &str) -> Option<&'a GitGraphCommit> {
     let brought = active(vcs).and_then(|repository| repository.merge_commits.as_ref());
     let brought = brought.into_iter().flat_map(|commits| commits.mine.iter().chain(&commits.theirs));
-    vcs.graph().rows.iter().map(|row| &row.commit).chain(brought).find(|commit| commit.hash == hash)
+    let by_hash = vcs.graph().by_hash.iter().flat_map(|(_, commits)| commits);
+    vcs.graph().rows.iter().map(|row| &row.commit).chain(brought).chain(by_hash).find(|commit| commit.hash == hash)
 }
 
 /// What the right button offers for a line.
@@ -596,15 +660,31 @@ pub(super) fn menu(vcs: &SourceControl, stories: &[CommitStory], made: &Made) ->
 
 #[cfg(test)]
 mod tests {
+    use horizon_ui::theme::contrast_ratio;
+
     use super::*;
+
+    #[test]
+    fn the_lines_of_the_history_are_seen_in_every_theme() {
+        // What is drawn and not read needs this much by the rules.
+        const SEEN: f32 = 3.0;
+        for (key, _) in crate::theme::AVAILABLE_THEMES {
+            let theme = crate::theme::Theme::by_name(key).expect("a shipped theme loads");
+            let ui = theme.ui_theme();
+            for index in 0..6 {
+                let ratio = contrast_ratio(ui.ink_by(lane_ink(index)).with_alpha(1.0), ui.panel().with_alpha(1.0));
+                assert!(ratio >= SEEN, "{key}, line {index}: {ratio:.2}:1");
+            }
+        }
+    }
 
     #[test]
     fn a_label_says_what_it_is_by_its_color() {
         let ink = |said: &str| label(said, 0, "mine");
-        assert_eq!(ink("main"), Some(("main".to_owned(), lanes::ink(0))));
+        assert_eq!(ink("main"), Some(("main".to_owned(), lane_ink(0))));
         assert_eq!(ink("origin/main"), Some(("origin/main".to_owned(), Ink::Tone(Tone::Success))));
         assert_eq!(ink("mine/main"), Some(("mine/main".to_owned(), Ink::Tone(Tone::Success))));
-        assert_eq!(ink("sounds/gate"), Some(("sounds/gate".to_owned(), lanes::ink(0))), "a branch may have such a name too");
+        assert_eq!(ink("sounds/gate"), Some(("sounds/gate".to_owned(), lane_ink(0))), "a branch may have such a name too");
         assert_eq!(ink("tag: 0.1"), Some(("0.1".to_owned(), Ink::Kind(Family::Script))));
         assert_eq!(ink("HEAD"), Some(("HEAD".to_owned(), Ink::Tone(Tone::Accent))));
         assert_eq!(ink("origin/HEAD"), None);

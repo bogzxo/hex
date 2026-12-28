@@ -1,6 +1,6 @@
 //! Shell integration for [`HexApp`]: the main menu bar, global shortcuts and key chords, and the
-//! command palette, all wired to the real [`CommandRouter`], [`Keybindings`],
-//! [`MainMenuController`] and [`CommandCatalog`].
+//! command palette, all wired to the real [`CommandRouter`], [`Keybindings`](crate::settings::Keybindings),
+//! [`MainMenu`] and [`CommandCatalog`].
 //!
 //! Every method here is a `pub(super)` method on `impl HexApp`, so the host in `app.rs` only has to
 //! hold one [`ShellState`] (`self.shell_state`) and call the methods at the points listed in the
@@ -16,6 +16,7 @@ use std::rc::Rc;
 
 mod engine_pill;
 mod frame;
+mod menus;
 mod modes;
 mod status;
 mod tabs;
@@ -26,12 +27,10 @@ pub(super) use modes::WorkspaceMode;
 #[allow(unused_imports)]
 pub(super) use status::SurfaceStatus;
 #[allow(unused_imports)]
-pub(super) use status::{status_problems_text, tone_of_problems};
 pub(super) use toasts::{NoticeAction, NoticeSeverity};
 
 use horizon_input::{InputEvent, InputState, Key, Modifiers};
-use horizon_ui::commands::{KeyChord, KeyStroke, MenuModel, parse_chord};
-use horizon_ui::menus::MenuBar;
+use horizon_ui::commands::{KeyChord, KeyStroke, parse_chord};
 pub(super) use horizon_ui::notices::Words;
 use horizon_ui::{Action, WidgetId};
 
@@ -45,10 +44,10 @@ use super::commands::{
 use crate::bridge::{AppAction, BottomTab, CommandDescriptor};
 use crate::dock::{BOTTOM_ID, DockWorkbenchHost, SIDEBAR_ID};
 use crate::extensions::{ExtensionCommandInfo, Extensions};
+use crate::menus::MainMenu;
 use crate::palette::{CommandCatalog, CommandSource, PaletteCommand, PaletteContext};
-use crate::settings::{Keybindings, SettingsPanelTab, THEME};
+use crate::settings::{SettingsPanelTab, THEME};
 use horizon_ui::terminal_tabs::{TerminalTabId, TerminalTabs};
-use crate::theme::{EditorShows, MainMenuController, MenuState};
 
 /// What the text of the clipboard is wanted for. It comes a little after it was asked for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -65,18 +64,12 @@ pub(super) enum ClipboardFor {
 #[derive(Default)]
 pub(super) struct ShellState {
     router: CommandRouter,
-    pub(super) menus: MainMenuController,
+    pub(super) menus: MainMenu,
     pub(super) palette: CommandCatalog,
-    last_menu_state: Option<MenuState>,
-    menu_dirty: bool,
+    /// Whether Alt and a letter open a menu, as the bar was last told.
+    takes_letters: Option<bool>,
     palette_dirty: bool,
     keybindings_seeded: bool,
-    /// Cached probe signature `(tab, tabs, doc_version, undo, redo, sel)` and last exact result so
-    /// `shell_frame` does not swap the editor widget out and back in every idle frame.
-    probe_cache: Option<(
-        (Option<crate::editor::TabId>, usize, u64, bool, bool, bool),
-        EditorProbe,
-    )>,
     /// First stroke of a two-stroke extension shortcut and when it was pressed.
     ext_pending: Option<(KeyStroke, f64)>,
     /// Chord hint currently written into the status message.
@@ -107,7 +100,7 @@ pub(super) struct ShellState {
     pub(super) heard: Option<Vec<AppAction>>,
 }
 
-/// Editor state read from the tab widgets (not valid while a tab widget is mounted in the slot).
+/// How things stand with the file on screen and the others that are open.
 #[derive(Debug, Clone, Copy, Default)]
 struct EditorProbe {
     has_active_file: bool,
@@ -134,23 +127,6 @@ impl HexApp {
     // Menus
     // ---------------------------------------------------------------------------------------
 
-    /// Create the real main menu bar (File/Edit/View/Go/Run/Terminal/Help) and return its widget.
-    ///
-    /// **Replaces** in `build_ui`: `let menu_bar = self.ui.add(commands::build_menu_bar());`
-    /// with `let menu_bar = self.shell_mount_menu_bar();` (the `set_style(...)` and
-    /// `self.menu_bar = Some(menu_bar)` lines stay).
-    pub(super) fn shell_mount_menu_bar(&mut self) -> WidgetId {
-        self.shell_seed_keybindings();
-        let state = self.shell_menu_state_from(&EditorProbe::default());
-        let id = self
-            .shell_state
-            .menus
-            .mount(&mut self.ui, None, &state);
-        self.shell_state.last_menu_state = Some(state);
-        self.shell_apply_menu_shortcuts();
-        id
-    }
-
     /// Route an action emitted by the menu bar or by the editor tab's context menu. Returns `true`
     /// when the action was a menu command (already queued as an [`AppAction`]).
     ///
@@ -167,113 +143,7 @@ impl HexApp {
         if self.shell_route_tab_menu_action(widget, action) {
             return true;
         }
-        if self.shell_state.menus.widget_id() != Some(widget) {
-            return false;
-        }
-        if !matches!(action, Action::Command(_)) {
-            return false;
-        }
-        if let Some(app_action) = self.shell_state.menus.handle_action(widget, action) {
-            self.queue.push(app_action);
-        }
-        true
-    }
-
-    /// Current menu enablement/check state; feeds the editor right-click menu (`shell/tabs.rs`) with
-    /// `theme::build_editor_context_menu`.
-    pub(super) fn shell_menu_state(&mut self) -> MenuState {
-        let probe = self.shell_probe_editor();
-        let mut state = self.shell_menu_state_from(&probe);
-        // These facts only affect the editor menu, which is rebuilt when it opens.
-        state.has_selection = probe.has_selection;
-        state.has_symbol_navigation = self.editor.active_tab().is_some_and(|tab| {
-            !tab.language_id()
-                .eq_ignore_ascii_case(horizon_syntax::PLAIN_TEXT)
-                || tab
-                    .path()
-                    .is_some_and(|path| self.tools.lsp.document_server_key(path).is_some())
-        });
-        state
-    }
-
-    fn shell_menu_state_from(&mut self, probe: &EditorProbe) -> MenuState {
-        let term_id = self.terminal_panel;
-        let has_terminal = self
-            .with_bottom_ui(|ui| {
-                term_id
-                    .and_then(|id| ui.get::<TerminalTabs>(id))
-                    .is_some_and(|t| !t.tabs().is_empty())
-            })
-            .unwrap_or(false);
-        let designer_active = self.designer_active();
-        let notebook_active = self.notebooks_is_active();
-        let covered = self.mode_covers_workbench();
-        let mut state = MenuState {
-            has_active_file: probe.has_active_file,
-            has_active_path: probe.has_active_path,
-            has_dirty_files: probe.has_dirty_files,
-            has_workspace: self.primary_root().is_some(),
-            can_undo: probe.can_undo && !covered,
-            can_redo: probe.can_redo && !covered,
-            open_tab_count: probe.open_tab_count,
-            sidebar_visible: self.sidebar_visible,
-            sidebar_view: self.sidebar_view,
-            bottom_visible: self.bottom_visible,
-            bottom_tab: self.bottom_tab,
-            has_terminal,
-            is_debugging: self.tools.debug.is_debugging(),
-            game_running: self.engine_has_child(),
-            active_theme_key: self.theme.key().to_owned(),
-            code_active: probe.has_active_file && !designer_active && !notebook_active,
-            designer_active,
-            notebook_active,
-            tests_failed: self.testing_command_available("test.run_failed"),
-            tests_last_run: self.testing_command_available("test.repeat"),
-            agents_ready: !self.options.no_ai,
-            compact_title_bar: self.shell_compact_title_bar(),
-            editor_shows: self.shell_editor_shows(),
-            has_repository: self.primary_root().is_some() && {
-                let vcs = self.vcs.borrow();
-                vcs.active_repository().is_some() || !vcs.repositories().is_empty()
-            },
-            ..MenuState::default()
-        };
-        state.set_recent_files(&self.recent_files);
-        state
-    }
-
-    /// What the editor shows beside the text, for the marks in the View menu.
-    fn shell_editor_shows(&self) -> EditorShows {
-        let settings = self.settings.borrow();
-        EditorShows {
-            word_wrap: settings.wrap_code,
-            minimap: settings.minimap,
-            whitespace: settings.render_whitespace == "all",
-            sticky_scroll: settings.sticky_scroll,
-            breadcrumbs: settings.breadcrumbs,
-            time_travel: settings.debug_time_travel,
-            column_selection: settings.column_selection,
-        }
-    }
-
-    /// Show the live shortcut of every menu item from [`Keybindings`] (rebinds and the Visual
-    /// Studio layer included), matching C# `DawnScene.MarkReboundKeys`.
-    fn shell_apply_menu_shortcuts(&mut self) {
-        let Some(bar_id) = self.shell_state.menus.widget_id() else {
-            return;
-        };
-        let keybindings = Rc::clone(&self.keybindings);
-        let keybindings = keybindings.borrow();
-        let menus = &self.shell_state.menus;
-        let descriptors = &self.commands;
-        let Some(bar) = self.ui.get_mut::<MenuBar>(bar_id) else {
-            return;
-        };
-        let mut index = 0;
-        while let Some(menu) = bar.menu_mut(index) {
-            relabel_shortcuts(menu, bar_id, menus, descriptors, &keybindings);
-            index += 1;
-        }
+        self.shell_route_menu_bar(widget, action)
     }
 
     // ---------------------------------------------------------------------------------------
@@ -296,6 +166,7 @@ impl HexApp {
             self.shell_poll_tab_menu(input);
         }
         let ctx = self.shell_command_context();
+        self.shell_share_letters(ctx.terminal_focused);
 
         // The list is modal and blocks commands, so the keys that open and close it are handled here.
         if self.nav_picker_open()
@@ -519,7 +390,11 @@ impl HexApp {
         CommandContext {
             modal_open,
             palette_open: self.nav_picker_open() || in_the_code && self.dawn_picker_open(),
-            popup_open: in_the_code && (self.shell_state.menus.is_open(&self.ui) || self.shell_tab_menu_open()),
+            popup_open: if in_the_code {
+                self.shell_state.menus.is_open(&self.ui) || self.shell_tab_menu_open()
+            } else {
+                self.engine_state.out.as_ref().is_some_and(|out| out.menus.is_open(&out.ui))
+            },
             terminal_focused: focus.terminal,
             editor_focused: focus.editor,
             find_bar_focused,
@@ -639,66 +514,6 @@ impl HexApp {
         self.preferences_seed_keybindings();
     }
 
-    /// Allocation-free check whether `last_menu_state` still matches the live workbench state.
-    /// Avoids cloning `recent_files` and `active_theme_key` on every 240 Hz frame while idle.
-    fn shell_menu_state_matches(&mut self, probe: &EditorProbe) -> bool {
-        let Some(prev) = self.shell_state.last_menu_state.as_ref() else {
-            return false;
-        };
-        if prev.has_active_file != probe.has_active_file
-            || prev.has_active_path != probe.has_active_path
-            || prev.has_dirty_files != probe.has_dirty_files
-            || prev.can_undo != probe.can_undo
-            || prev.can_redo != probe.can_redo
-            || prev.open_tab_count != probe.open_tab_count
-            || prev.sidebar_visible != self.sidebar_visible
-            || prev.sidebar_view != self.sidebar_view
-            || prev.bottom_visible != self.bottom_visible
-            || prev.bottom_tab != self.bottom_tab
-            || prev.is_debugging != self.tools.debug.is_debugging()
-            || prev.game_running != self.engine_has_child()
-            || prev.active_theme_key != self.theme.key()
-            || prev.compact_title_bar != self.shell_compact_title_bar()
-            || prev.editor_shows != self.shell_editor_shows()
-            || prev.agents_ready != !self.options.no_ai
-            || prev.recent_files.as_slice() != self.recent_files.entries()
-        {
-            return false;
-        }
-        let has_workspace = self.primary_root().is_some();
-        if prev.has_workspace != has_workspace {
-            return false;
-        }
-        let designer_active = self.designer_active();
-        let notebook_active = self.notebooks_is_active();
-        let code_active = probe.has_active_file && !designer_active && !notebook_active;
-        if prev.designer_active != designer_active
-            || prev.notebook_active != notebook_active
-            || prev.code_active != code_active
-            || prev.tests_failed != self.testing_command_available("test.run_failed")
-            || prev.tests_last_run != self.testing_command_available("test.repeat")
-        {
-            return false;
-        }
-        let has_repository = has_workspace && {
-            let vcs = self.vcs.borrow();
-            vcs.active_repository().is_some() || !vcs.repositories().is_empty()
-        };
-        if prev.has_repository != has_repository {
-            return false;
-        }
-        let prev_has_terminal = prev.has_terminal;
-        let term_id = self.terminal_panel;
-        let has_terminal = self
-            .with_bottom_ui(|ui| {
-                term_id
-                    .and_then(|id| ui.get::<TerminalTabs>(id))
-                    .is_some_and(|t| !t.tabs().is_empty())
-            })
-            .unwrap_or(false);
-        prev_has_terminal == has_terminal
-    }
-
     // ---------------------------------------------------------------------------------------
     // Per-frame sync
     // ---------------------------------------------------------------------------------------
@@ -719,8 +534,7 @@ impl HexApp {
         }
     }
 
-    /// Keep the menu enablement/checkmarks, the live shortcut labels, the chord hint and an open
-    /// palette in step with the workbench.
+    /// Keep the menus, the chord hint and an open palette in step with the workbench.
     ///
     /// **Add** to `Scene::update`, right after `self.sync_status_bar();`.
     pub(super) fn shell_frame(&mut self, dt: f32, pointer: glam::Vec2) {
@@ -728,19 +542,7 @@ impl HexApp {
         self.shell_sync_chrome(dt);
         self.shell_arm_status_bar();
         self.shell_sync_toasts(pointer);
-        let menu_open = self.shell_state.menus.is_open(&self.ui);
-        if !menu_open {
-            let probe = self.shell_probe_editor();
-            if self.shell_state.menu_dirty || !self.shell_menu_state_matches(&probe) {
-                let state = self.shell_menu_state_from(&probe);
-                self.shell_state
-                    .menus
-                    .sync_state(&mut self.ui, &state);
-                self.shell_apply_menu_shortcuts();
-                self.shell_state.last_menu_state = Some(state);
-                self.shell_state.menu_dirty = false;
-            }
-        }
+        self.shell_sync_menus();
         self.shell_sync_chord_hint();
         if self.shell_state.palette_dirty && self.nav_picker_open() {
             self.shell_state.palette_dirty = false;
@@ -748,14 +550,12 @@ impl HexApp {
         }
     }
 
-    /// Clears any half-typed chord or extension chord and forces a full menu bar refresh after
-    /// switching workspace modes (e.g. Dusk -> Dawn).
+    /// Clears any half-typed chord or extension chord after switching workspace modes (e.g. Dusk -> Dawn).
     pub(super) fn shell_reset_input_after_mode_switch(&mut self) {
         self.shell_state.router.cancel_chord();
         self.shell_state.ext_pending = None;
         self.shell_state.shown_hint = None;
         self.shell_state.suppressed_hint = None;
-        self.shell_state.menu_dirty = true;
         self.shell_state.palette_dirty = true;
     }
 
@@ -810,15 +610,16 @@ impl HexApp {
     }
 
     /// Call after a key binding or the extension set changed (`preferences_on_keybindings_changed`
-    /// does): relabels the menu shortcuts and rebuilds the palette's shortcut column.
+    /// does): rebuilds the palette's shortcut column.
     pub(super) fn shell_on_keybindings_changed(&mut self) {
-        self.shell_state.menu_dirty = true;
         self.shell_state.palette_dirty = true;
+        if self.shell_state.menus.widget_id().is_some() {
+            self.shell_fill_menus();
+        }
     }
 
-    /// Call after the workbench theme changed and `Theme::apply_to_ui` ran: refreshes the menus, the palette and the layout.
+    /// Call after the workbench theme changed and `Theme::apply_to_ui` ran: refreshes the palette and the layout.
     pub(super) fn shell_on_theme_changed(&mut self) {
-        self.shell_state.menu_dirty = true;
         self.shell_state.palette_dirty = true;
         self.layout_dirty = true;
     }
@@ -863,14 +664,7 @@ impl HexApp {
         // The commands of the extensions and the contributed views that apply to this file.
         let extension_commands = self.extension_palette_commands();
         self.mount_active_editor();
-        let menu_state = self.shell_menu_state();
-        let mut offered = self.shell_state.menus.palette_commands(&menu_state);
-        offered.retain(|row| !known.iter().any(|known| commands::is_same_command(known, &row.action)));
-        for row in &mut offered {
-            if let Some(live) = commands::shortcut_for_command_id(&row.id, &self.keybindings.borrow()) {
-                row.shortcut = live.to_owned();
-            }
-        }
+        let offered = self.shell_menu_commands(&known);
         self.shell_state.palette.set_source_commands(CommandSource::Menu, offered);
         self.shell_register_notification_commands();
         let terminal_id = self.terminal_panel;
@@ -1105,69 +899,7 @@ impl HexApp {
     // Editor probe
     // ---------------------------------------------------------------------------------------
 
-    /// Drops the cached editor probe after tabs change or save.
-    pub(super) fn shell_invalidate_probe(&mut self) {
-        self.shell_state.probe_cache = None;
-    }
-
-    /// Read editor state straight from the mounted slot when unchanged, avoiding a per-frame
-    /// `swap_tab_widget` unmount/remount cycle while idle. Falls back to `with_editor` whenever
-    /// tab count, document version, undo/redo, or selection changes.
     fn shell_probe_editor(&mut self) -> EditorProbe {
-        let open_tab_count = self.editor.tabs().len();
-        let mounted = self.mounted_tab;
-        if let Some(tab_id) = mounted
-            && self
-                .editor
-                .active_tab()
-                .is_some_and(|t| t.id() == tab_id && !t.is_diff())
-        {
-            let slot_id = self.editor_slot;
-            let live = self
-                .read_center_ui(|center_ui| {
-                    let w = slot_id
-                        .and_then(|id| center_ui.get::<horizon_ui::editor::CodeEditor>(id))?;
-                    let doc = w.document();
-                    Some((
-                        doc.version(),
-                        doc.can_undo(),
-                        doc.can_redo(),
-                        doc.has_selection(),
-                    ))
-                })
-                .flatten();
-            if let Some((version, can_undo, can_redo, has_selection)) = live {
-                let key = (
-                    mounted,
-                    open_tab_count,
-                    version,
-                    can_undo,
-                    can_redo,
-                    has_selection,
-                );
-                if let Some((prev_key, probe)) = self.shell_state.probe_cache
-                    && prev_key == key
-                {
-                    return probe;
-                }
-                let probe = self.with_editor(|ed| {
-                    let tab = ed.active_tab();
-                    EditorProbe {
-                        has_active_file: tab.is_some(),
-                        has_active_path: tab.is_some_and(|t| t.path().is_some()),
-                        active_dirty: tab.is_some_and(|t| t.is_dirty()),
-                        has_dirty_files: ed.has_dirty_tabs(),
-                        can_undo: ed.can_undo(),
-                        can_redo: ed.can_redo(),
-                        has_selection: ed.has_selection(),
-                        open_tab_count: ed.tabs().len(),
-                    }
-                });
-                self.mount_active_editor();
-                self.shell_state.probe_cache = Some((key, probe));
-                return probe;
-            }
-        }
         let probe = self.with_editor(|ed| {
             let tab = ed.active_tab();
             EditorProbe {
@@ -1182,7 +914,6 @@ impl HexApp {
             }
         });
         self.mount_active_editor();
-        self.shell_state.probe_cache = None;
         probe
     }
 }
@@ -1325,33 +1056,4 @@ fn extension_chord_starts(commands: &[ExtensionCommandInfo], first: KeyStroke) -
             .and_then(parse_chord)
             .is_some_and(|chord| chord.first == first && chord.second.is_some())
     })
-}
-
-/// Rewrite each menu item's shortcut from the live binding of the catalog command it runs.
-fn relabel_shortcuts(
-    menu: &mut MenuModel,
-    bar_id: WidgetId,
-    menus: &MainMenuController,
-    descriptors: &[CommandDescriptor],
-    keybindings: &Keybindings,
-) {
-    for item in &mut menu.items {
-        if let Some(submenu) = item.submenu.as_mut() {
-            relabel_shortcuts(submenu, bar_id, menus, descriptors, keybindings);
-            continue;
-        }
-        let Some(menu_id) = item.id else {
-            continue;
-        };
-        let Some(action) = menus.handle_action(bar_id, &Action::Command(menu_id)) else {
-            continue;
-        };
-        let live = descriptors
-            .iter()
-            .filter(|desc| desc.action == action)
-            .find_map(|desc| keybindings.shortcut_of(desc.id));
-        if let Some(shortcut) = live {
-            item.shortcut = shortcut.to_owned();
-        }
-    }
 }

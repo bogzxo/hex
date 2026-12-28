@@ -164,8 +164,8 @@ fn a_new_name_is_typed_at_the_old_one_with_its_places_beneath() {
         place(&main, 1, 4, 7),
         place(&other, 1, 4, 7),
     ];
-    let mut prompt = app_.intelligence_take_prompt().expect("the prompt");
-    app_.rename_take_places(&mut prompt, &places, PositionEncodingKind::Utf16, &main);
+    let prompt = app_.intelligence_take_prompt().expect("the prompt");
+    app_.rename_take_places(&prompt, &places, PositionEncodingKind::Utf16, &main);
     app_.intelligence_put_prompt(prompt);
     window.frame();
     // All of the old name is selected, so the new one takes its place, in the list as well.

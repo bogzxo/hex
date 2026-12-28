@@ -12,8 +12,10 @@ use horizon_ui::commands::Choice;
 use horizon_ui::look::{Family, Icon};
 
 use super::HexApp;
+use super::dawn_extras::lessons::{LESSON_FIELD, LESSON_SAMPLE, LESSON_SCRIPT, find_field};
 use super::dawn_extras::{DawnPick, data_folder};
 use crate::bridge::AppAction;
+use crate::hidl_project::samples::text_of;
 use crate::modules::ModuleId;
 use crate::start_screen::looking::{Excerpt, Looking, Seen};
 use crate::start_screen::notes::{Notes, ProjectNote};
@@ -182,12 +184,13 @@ fn first_cards(has_engine: bool) -> Vec<Card> {
     };
     let code = |file: &str, text: &str, line| Art::Code(Arc::new(Excerpt::of(Path::new(file), text, line)));
     let mut cards = Vec::new();
-    if has_engine {
+    // The number that the lesson is about, as it stands in the game that it opens.
+    if has_engine && let Some(lesson) = text_of(LESSON_SAMPLE, LESSON_SCRIPT) {
         cards.push(card(
             "Make it jump higher",
             ["one number in a small game", "Change one number in a small game and watch what becomes of it, in about a minute"],
             "Start",
-            code("Hero.hor", LESSON, Some(4)),
+            code(LESSON_SCRIPT, lesson, find_field(lesson.lines(), LESSON_FIELD).map(|field| field.line)),
             run("welcome.step.lesson"),
         ));
     }
@@ -200,24 +203,6 @@ fn first_cards(has_engine: bool) -> Vec<Card> {
     cards
 }
 
-/// The number that the first lesson is about, as it stands in the game.
-const LESSON: &str = "\
-/// Walks, jumps and hits blocks.
-class Hero : Component2D {
-    @export walk_speed: float = 180.0;
-
-    @export jump_speed: float = 420.0;
-
-    func update(dt: float) {
-        let way = input.axis(\"left\", \"right\");
-        body.velocity.x = way * walk_speed;
-
-        if input.pressed(\"jump\") && body.on_ground {
-            body.velocity.y = -jump_speed;
-        }
-    }
-}
-";
 const FIRST_PROGRAM: &str = "\
 name = \"world\"
 print(f\"Hello, {name}!\")

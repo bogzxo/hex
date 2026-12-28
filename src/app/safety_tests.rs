@@ -214,10 +214,12 @@ fn commands_on_the_text(part: Part) {
             set(&mut window, given);
         }
         app(&mut window).dispatch(command.action.clone());
-        if id == "edit.paste" {
-            // The clipboard of Windows holds what somebody copied last, or nothing. The text comes from here instead.
-            assert_eq!(app(&mut window).shell_take_clipboard_requests(), 1);
-            app(&mut window).shell_clipboard_text("pasted");
+        // The clipboard of Windows holds what somebody copied last, or nothing. The text comes from here instead, and a
+        // command that asks gets its answer, or it would take the one of the next.
+        let asked = app(&mut window).shell_take_clipboard_requests();
+        assert!(id != "edit.paste" || asked == 1, "{asked}");
+        for _ in 0..asked {
+            app(&mut window).shell_clipboard_text(if id == "edit.paste" { "pasted" } else { "" });
         }
         window.frame();
         window.frame();
@@ -229,8 +231,9 @@ fn commands_on_the_text(part: Part) {
         if main(&mut window) && text(&mut window).as_deref() != Some(given) {
             changed.push(id);
             press(&mut window, UNDO);
-            if text(&mut window).as_deref() != Some(given) {
-                wrong.push(format!("one undo does not take back {id}"));
+            let after = text(&mut window);
+            if after.as_deref() != Some(given) {
+                wrong.push(format!("one undo does not take back {id}: {after:?}"));
             }
         }
         if given != TEXT {

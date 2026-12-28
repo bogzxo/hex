@@ -96,7 +96,8 @@ fn files_in(folder: &Path, before: &str, found: &mut Vec<(String, Vec<u8>)>) {
     }
 }
 
-fn run(folder: &Path, arguments: &[&str], input: &[u8]) -> Vec<u8> {
+/// Runs git in `folder` and gives what it says.
+pub(crate) fn run(folder: &Path, arguments: &[&str], input: &[u8]) -> Vec<u8> {
     let mut git = hidden("git");
     // The settings of whoever runs the tests don't count here.
     git.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", folder.join("no-such-config"));

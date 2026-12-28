@@ -2,18 +2,10 @@
 //! the values somebody pinned, all over the same time. The hand of the graph goes to a moment, in a session of the debugger
 //! that keeps its history and in a running game.
 
-use std::sync::LazyLock;
-
-use glam::Vec2;
-use horizon_core::Rect;
-use horizon_graphics::Font;
-use horizon_input::{Event, InputEvent, MouseButton, Phase};
 use horizon_syntax::SyntaxKind;
-use horizon_ui::look::parts::{self, Face, Variant};
-use horizon_ui::look::{Family, Icon, Ink, State, height, line, space, text};
+use horizon_ui::look::{Family, Ink};
 use horizon_ui::theme::Tone;
-use horizon_ui::time_graph::{TimeGraph, TimeLine, TimeMark};
-use horizon_ui::{Action, Cursor, EventCtx, Paint, Widget};
+use horizon_ui::time_graph::{TimeAsk, TimeFace, TimeGraph, TimeLine, TimeMark, TimeModel, TimePanel, TimePin};
 
 use super::debug_panel::{DebugViewAction, apply_debug_actions};
 use super::ribbon::MarkKind;
@@ -21,8 +13,6 @@ use super::timeline::MarkerKind;
 use crate::bridge::AppAction;
 use crate::tools::Tools;
 use crate::words::counted;
-
-static WORDS: LazyLock<Font> = LazyLock::new(Font::ui);
 
 /// A game has this many ticks in a second.
 const TICKS: f64 = 60.0;
@@ -61,15 +51,6 @@ struct Place {
     can_go: bool,
 }
 
-/// What is at the right end of the head.
-struct Right {
-    parts: Vec<(Part, Rect)>,
-    /// Where the words for what happened end.
-    counts: f32,
-    /// Where the room for the words at the left ends.
-    free: f32,
-}
-
 /// What the panel shows of the debugger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Seen {
@@ -97,49 +78,27 @@ impl Seen {
     }
 }
 
-/// A part of the head that can be pressed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Part {
-    /// A pinned value, which goes with a press.
-    Pin(usize),
-    Before,
-    After,
-    Close,
-}
+/// Where a program is in its history, as a panel.
+pub type TimeTravel = TimePanel<History>;
 
-/// A pinned value as the head shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Pinned {
-    name: String,
-    /// What it is now, for one that is no number and has no line.
-    says: String,
-    ink: Ink,
-}
-
-pub struct TimeTravel {
+/// The history of a program and what somebody asked for in it.
+pub struct History {
     place: Place,
     seen: Option<Seen>,
     /// The history of the running game, its oldest, newest and present tick.
     game: Option<(u64, u64, u64)>,
     graph: TimeGraph,
-    pins: Vec<Pinned>,
+    pins: Vec<TimePin>,
     /// How often it stopped, how often the script changed.
     counts: [usize; 2],
-    pointer: Option<Vec2>,
     /// What somebody asked for and nobody did yet.
     goes_to: Option<u64>,
     unpins: Vec<String>,
     is_closed: bool,
 }
 
-impl Default for TimeTravel {
+impl Default for History {
     fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl TimeTravel {
-    pub fn new() -> Self {
         Self {
             place: Place::default(),
             seen: None,
@@ -147,13 +106,14 @@ impl TimeTravel {
             graph: TimeGraph::new("tick", 0.0),
             pins: Vec::new(),
             counts: [0; 2],
-            pointer: None,
             goes_to: None,
             unpins: Vec::new(),
             is_closed: false,
         }
     }
+}
 
+impl History {
     /// Says where a running game is in its history, as its oldest, newest and present tick. The debugger of a game knows
     /// nothing of its ticks, so these stay while it holds a script of the game.
     pub fn show_game(&mut self, game: Option<(u64, u64, u64)>) {
@@ -163,16 +123,6 @@ impl TimeTravel {
     /// Whether there is a history to show: that of a game, or of a session with HIDL that stands still.
     pub fn is_there(&self) -> bool {
         self.seen.is_some_and(|seen| seen.is_there)
-    }
-
-    /// Whether the hand is dragged.
-    pub const fn is_held(&self) -> bool {
-        self.graph.is_held()
-    }
-
-    /// How high the panel is.
-    pub fn whole(&self) -> f32 {
-        height::STRIP + self.graph.whole() + space::INNER
     }
 
     pub fn has_actions(&self) -> bool {
@@ -234,7 +184,7 @@ impl TimeTravel {
         for (row, ink) in pins.rows().iter().zip(INKS.iter().cycle()) {
             let ink = Ink::Code(*ink);
             let is_number = pins.range(row).is_some();
-            self.pins.push(Pinned {
+            self.pins.push(TimePin {
                 name: row.name().to_owned(),
                 says: if is_number { String::new() } else { row.text().to_owned() },
                 ink,
@@ -258,76 +208,11 @@ impl TimeTravel {
         self.at() < self.place.newest
     }
 
-    fn go(&mut self, moment: f64) {
-        if self.place.can_go {
-            self.goes_to = Some(moment as u64);
-        }
-    }
-
-    fn head(bounds: Rect) -> Rect {
-        Rect::new(bounds.x + space::EDGE, bounds.y, (bounds.width - space::EDGE * 2.0).max(0.0), height::STRIP)
-    }
-
-    fn plot(&self, bounds: Rect) -> Rect {
-        let head = Self::head(bounds);
-        Rect::new(head.x, head.bottom(), head.width, self.graph.whole().min((bounds.bottom() - head.bottom()).max(0.0)))
-    }
-
-    fn right(&self, bounds: Rect) -> Right {
-        let mut head = Self::head(bounds);
-        head.width += space::NEAR;
-        let mut parts = Vec::new();
-        for part in [Part::Close, Part::After, Part::Before] {
-            head.width -= height::BUTTON;
-            parts.push((part, Rect::new(head.right(), head.center().y - height::BUTTON * 0.5, height::BUTTON, height::BUTTON)));
-        }
-        let counts = head.right() - space::GAP;
-        let mut right = counts;
-        for says in self.counted().iter().rev() {
-            right -= WORDS.measure(says, text::SIDE).x + space::EDGE;
-        }
-        for (index, pin) in self.pins.iter().enumerate().rev() {
-            let wide = WORDS.measure(&pin.name, text::SIDE).x + WORDS.measure(&after_name(pin), text::SIDE).x;
-            // They leave the middle of the head to what it says at the left.
-            if right - wide < head.center().x {
-                break;
-            }
-            right -= wide;
-            parts.push((Part::Pin(index), Rect::new(right, head.y, wide, head.height)));
-            right -= space::EDGE;
-        }
-        Right { parts, counts, free: right }
-    }
-
     /// What happened how often.
     fn counted(&self) -> Vec<String> {
         let names = ["breakpoints", "script changed"];
         let said = names.iter().zip(self.counts).filter(|(_, count)| *count > 0);
         said.map(|(name, count)| format!("{name} {count}")).collect()
-    }
-
-    fn part_at(&self, bounds: Rect, point: Vec2) -> Option<Part> {
-        self.right(bounds).parts.into_iter().find(|(_, area)| area.contains(point)).map(|(part, _)| part)
-    }
-
-    fn can(&self, part: Part) -> bool {
-        match part {
-            Part::Before => self.place.can_go && self.graph.next(false).is_some(),
-            Part::After => self.place.can_go && self.graph.next(true).is_some(),
-            Part::Pin(_) | Part::Close => true,
-        }
-    }
-
-    fn press(&mut self, part: Part) {
-        match part {
-            Part::Before | Part::After => {
-                if let Some(moment) = self.graph.next(part == Part::After) {
-                    self.go(moment);
-                }
-            }
-            Part::Pin(index) => self.unpins.extend(self.pins.get(index).map(|pin| pin.name.clone())),
-            Part::Close => self.is_closed = true,
-        }
     }
 
     /// Where it is, and how far that is from the newest moment.
@@ -344,11 +229,6 @@ impl TimeTravel {
         };
         (format!("{unit} {at} of {}", self.place.newest), format!("{far} before the newest"))
     }
-}
-
-/// What stands behind the name of a pinned value.
-fn after_name(pin: &Pinned) -> String {
-    if pin.says.is_empty() { " pinned".to_owned() } else { format!(" {}", pin.says) }
 }
 
 fn place_of(tools: &Tools, game: Option<(u64, u64, u64)>) -> Place {
@@ -412,127 +292,42 @@ fn marks(tools: &Tools, of: Of) -> Vec<TimeMark> {
     marks
 }
 
-impl Widget for TimeTravel {
-    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
-        Vec2::new(available.x, self.whole())
+impl TimeModel for History {
+    fn graph(&self) -> &TimeGraph {
+        &self.graph
     }
 
-    fn focusable(&self) -> bool {
+    fn graph_mut(&mut self) -> &mut TimeGraph {
+        &mut self.graph
+    }
+
+    fn face(&self) -> TimeFace {
+        let is_wrong = self.seen.is_some_and(|seen| seen.is_wrong);
+        let tone = match (is_wrong, self.is_back()) {
+            (true, false) => Tone::Danger,
+            (_, true) => Tone::Warning,
+            _ => Tone::Neutral,
+        };
+        let (at, far) = self.says();
+        TimeFace {
+            title: "Time Travel".to_owned(),
+            says: vec![(at, tone), (far, Tone::Neutral)],
+            pins: self.pins.clone(),
+            counts: self.counted(),
+            step: if self.place.of == Of::Ticks { "kept tick" } else { self.place.of.unit() }.to_owned(),
+            comes_back: "Run > Time Travel shows it again.".to_owned(),
+        }
+    }
+
+    fn can_go(&self) -> bool {
         self.place.can_go
     }
 
-    /// The code keeps the keyboard when somebody drags the hand.
-    fn leaves_focus(&self) -> bool {
-        true
-    }
-
-    fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
-        if let Some(part) = self.part_at(bounds, point) {
-            return self.can(part).then_some(Cursor::Pointer);
-        }
-        self.graph.cursor(self.plot(bounds), point).filter(|_| self.place.can_go)
-    }
-
-    fn tooltip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
-        let Some(part) = self.part_at(bounds, point) else {
-            return self.graph.tooltip_at(self.plot(bounds), point);
-        };
-        let kept = if self.place.of == Of::Ticks { "kept tick" } else { self.place.of.unit() };
-        Some(match part {
-            Part::Pin(index) => format!("Take {} out of the graph", self.pins.get(index)?.name),
-            Part::Before => format!("Previous {kept}"),
-            Part::After => format!("Next {kept}"),
-            Part::Close => "Close. Run > Time Travel shows it again.".to_owned(),
-        })
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let (t, bounds) = (ctx.theme, ctx.bounds);
-        ctx.canvas.fill_rect(bounds, t.bar());
-        ctx.canvas.fill_rect(Rect::new(bounds.x, bounds.y, bounds.width, line::THIN), t.line());
-        let head = Self::head(bounds);
-        let Right { parts, counts, free } = self.right(bounds);
-        let pointer = self.pointer.filter(|_| ctx.hovered);
-        for &(part, area) in &parts {
-            let is_over = pointer.is_some_and(|point| area.contains(point));
-            let icon = match part {
-                Part::Before => Icon::ARROW_LEFT,
-                Part::After => Icon::ARROW_RIGHT,
-                Part::Close => Icon::CLOSE,
-                Part::Pin(index) => {
-                    let pin = &self.pins[index];
-                    let end = parts::word(ctx.canvas, &WORDS, area, &pin.name, text::SIDE, t.ink_by(pin.ink));
-                    let rest = Rect::new(end, area.y, area.right() - end + 1.0, area.height);
-                    let ink = if is_over { t.ink() } else { t.quiet() };
-                    parts::word(ctx.canvas, &WORDS, rest, &after_name(pin), text::SIDE, ink);
-                    continue;
-                }
-            };
-            let state = State::over(is_over).unless_off(!self.can(part));
-            parts::button(ctx.canvas, &WORDS, t, area, Face::icon(icon), Variant::Ghost, state);
-        }
-        let mut end = counts;
-        for says in self.counted().iter().rev() {
-            let room = Rect::new(head.x, head.y, end - head.x, head.height);
-            end = parts::word_at_end(ctx.canvas, &WORDS, room, says, text::SIDE, t.quiet()) - space::EDGE;
-        }
-
-        let mut x = head.x;
-        let (says, far) = self.says();
-        let is_wrong = self.seen.is_some_and(|seen| seen.is_wrong);
-        let ink = match (is_wrong, self.is_back()) {
-            (true, false) => t.wrong(),
-            (_, true) => t.held(),
-            _ => t.quiet(),
-        };
-        let words = [("Time Travel", parts::bold(), t.ink()), (&says, &*WORDS, ink), (&far, &*WORDS, t.quiet())];
-        for (at, (said, font, ink)) in words.into_iter().enumerate() {
-            let size = if at == 0 { text::NAME } else { text::SIDE };
-            // What there is no room for is left out, the last words first.
-            if said.is_empty() || (at > 0 && x + font.measure(said, size).x > free) {
-                break;
-            }
-            let room = Rect::new(x, head.y, (free - x).max(0.0), head.height);
-            x = parts::word(ctx.canvas, font, room, said, size, ink) + space::EDGE;
-        }
-        let plot = self.plot(bounds);
-        self.graph.paint(&mut Paint { canvas: &mut *ctx.canvas, font: &WORDS, bounds: plot, ..*ctx });
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        let bounds = ctx.bounds;
-        match &event.event {
-            InputEvent::MouseMotion(point) => {
-                let under = |at: Option<Vec2>| at.and_then(|at| self.part_at(bounds, at));
-                if under(self.pointer) != under(Some(*point)) {
-                    ctx.redraw();
-                }
-                self.pointer = Some(*point);
-            }
-            InputEvent::Pointer(pointer) if pointer.phase == Phase::Down && pointer.button == MouseButton::Left => {
-                if let Some(part) = self.part_at(bounds, pointer.position) {
-                    if self.can(part) {
-                        self.press(part);
-                    }
-                    ctx.consume();
-                    ctx.redraw();
-                    return;
-                }
-                if !self.place.can_go || !self.plot(bounds).contains(pointer.position) {
-                    return;
-                }
-            }
-            InputEvent::Key { .. } if !self.place.can_go => return,
-            _ => {}
-        }
-        let plot = self.plot(bounds);
-        let mut child = ctx.nested(plot);
-        self.graph.event(&mut child, event);
-        let went = child.take_actions().contains(&Action::Changed);
-        ctx.absorb(child);
-        if went {
-            // The program follows the hand while it is dragged.
-            self.go(self.graph.at());
+    fn asked(&mut self, what: TimeAsk) {
+        match what {
+            TimeAsk::Go(moment) => self.goes_to = Some(moment as u64),
+            TimeAsk::Unpin(index) => self.unpins.extend(self.pins.get(index).map(|pin| pin.name.clone())),
+            TimeAsk::Close => self.is_closed = true,
         }
     }
 }
@@ -559,7 +354,7 @@ mod tests {
         assert!(panel.is_there(), "and stays after a step back, for the next one");
         assert_eq!(panel.graph.next(false), Some(498.0), "what Step Back asks the game for");
 
-        panel.go(300.0);
+        panel.asked(TimeAsk::Go(300.0));
         assert_eq!(panel.apply_to_tools(&mut tools), Vec::new());
         panel.sync_from_tools(&tools);
         assert_eq!((panel.at(), tools.debug.ribbon_mut().take_engine_target()), (300, Some(300)), "the game goes there");
@@ -590,21 +385,16 @@ mod tests {
         panel.sync_from_tools(&tools);
         assert!(!panel.is_behind(&tools) && panel.is_there());
         assert_eq!(panel.counted(), ["breakpoints 2", "script changed 1"]);
-        let shown: Vec<_> = panel.pins.iter().map(|pin| format!("{}{}", pin.name, after_name(pin))).collect();
-        assert_eq!(shown, ["vy pinned", "state jumping"]);
+        let shown: Vec<_> = panel.pins.iter().map(|pin| (pin.name.as_str(), pin.says.as_str())).collect();
+        assert_eq!(shown, [("vy", ""), ("state", "jumping")], "a number has a line of its own");
 
-        let bounds = Rect::new(0.0, 0.0, 1400.0, panel.whole());
-        let parts = panel.right(bounds).parts;
-        let place = |wanted| parts.iter().find(|(part, _)| *part == wanted).expect("a part").1;
-        assert!(place(Part::Pin(0)).right() < place(Part::Pin(1)).x);
-        assert!(place(Part::Pin(1)).right() < place(Part::Before).x && place(Part::Close).right() < bounds.right());
-        panel.press(Part::Pin(1));
-        panel.press(Part::After);
+        panel.asked(TimeAsk::Unpin(1));
+        assert_eq!(panel.graph.next(true), None, "there is nothing after the newest");
         panel.apply_to_tools(&mut tools);
         let left: Vec<_> = tools.debug.pins().rows().iter().map(|pin| pin.name().to_owned()).collect();
-        assert_eq!((left, tools.debug.ribbon_mut().take_engine_target()), (vec!["vy".to_owned()], None), "there is nothing after the newest");
+        assert_eq!(left, ["vy"]);
         assert!(!panel.take_closed());
-        panel.press(Part::Close);
+        panel.asked(TimeAsk::Close);
         assert!(panel.has_actions() && panel.take_closed() && !panel.has_actions());
     }
 }

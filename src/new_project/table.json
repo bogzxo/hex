@@ -1,0 +1,597 @@
+{
+  "languages": [
+    {
+      "id": "hidl",
+      "name": "HIDL",
+      "needs": "comes with Hex",
+      "file": "a.hor",
+      "about": "Games, apps and programs",
+      "words": ["horizon", "game"],
+      "types": [
+        {
+          "id": "game_3d",
+          "name": "3D Game",
+          "about": "A yard, a player, coins",
+          "says": "A yard of blocks, a player who walks and jumps, coins and a gate.",
+          "words": ["scene", "fps", "platformer"],
+          "starts": "F5 plays it, Engine shows the scene",
+          "tests": "2 that play the yard without a window",
+          "hidl": "scene_3d",
+          "opens": "scenes/Main.scene.hor",
+          "options": ["namespace", "typing"],
+          "shows": "yard",
+          "proven": ""
+        },
+        {
+          "id": "game_2d",
+          "name": "2D Game",
+          "about": "A hero, ground, coins",
+          "says": "A hero who walks and jumps, ground and coins.",
+          "words": ["sprite", "platformer", "pixel"],
+          "starts": "F5 plays it, Engine shows the scene",
+          "tests": "One that plays the scene without a window",
+          "hidl": "scene_2d",
+          "opens": "scenes/Main.scene.hor",
+          "options": ["namespace", "typing"],
+          "shows": "coins",
+          "proven": ""
+        },
+        {
+          "id": "desktop_app",
+          "name": "Desktop App",
+          "about": "A window with controls",
+          "says": "A window with buttons and text, which becomes a program of its own.",
+          "words": ["gui", "window", "ui"],
+          "starts": "F5 opens the window",
+          "hidl": "desktop_app",
+          "opens": "src/app.hor",
+          "options": ["namespace", "typing"],
+          "shows": "window",
+          "proven": ""
+        },
+        {
+          "id": "terminal",
+          "name": "Terminal Program",
+          "about": "Reads and writes text",
+          "says": "A program without a window that reads files and writes text.",
+          "words": ["cli", "console", "script", "command line"],
+          "starts": "F5 runs it in the terminal",
+          "tests": "One of a greeting, passes",
+          "hidl": "terminal",
+          "opens": "src/main.hor",
+          "options": ["namespace", "typing"],
+          "shows": ">_",
+          "proven": ""
+        },
+        {
+          "id": "library",
+          "name": "Library",
+          "about": "For other projects",
+          "says": "Code that other projects use, with tests.",
+          "words": ["module", "package"],
+          "tests": "One of a sum, passes",
+          "hidl": "library",
+          "opens": "src/lib.hor",
+          "options": ["namespace", "typing"],
+          "shows": "=> a + b",
+          "proven": ""
+        },
+        {
+          "id": "extension",
+          "name": "Extension for Hex",
+          "about": "A command of your own",
+          "says": "Gives Hex a command of your own, in the palette and on a key.",
+          "words": ["plugin", "addon", "add-on"],
+          "starts": "F5 starts it in this Hex",
+          "tests": "One of a line of text, passes",
+          "files": "hidl/extension",
+          "opens": "main.hor",
+          "goes": "extensions",
+          "shows": "@",
+          "proven": ""
+        },
+        {
+          "id": "rad_horizon_racer",
+          "name": "Rad Horizon Racer",
+          "about": "A coast road at dusk",
+          "says": "Race along the coast, over hills and past traffic, with turbo.",
+          "words": ["sample", "car"],
+          "group": "games",
+          "starts": "F5 plays it, Engine shows the scene",
+          "hidl": "rad_horizon_racer",
+          "opens": "scenes/CoastHighway.scene.hor",
+          "options": ["namespace"],
+          "shows": "racer",
+          "proven": ""
+        },
+        {
+          "id": "solstice_dungeon",
+          "name": "Solstice Dungeon",
+          "about": "Torches and combat",
+          "says": "Dash combat, torches, and enemies that find their way to you.",
+          "words": ["sample", "rpg"],
+          "group": "games",
+          "starts": "F5 plays it, Engine shows the scene",
+          "hidl": "solstice_dungeon",
+          "opens": "scenes/Dungeon1.scene.hor",
+          "options": ["namespace"],
+          "shows": "dungeon",
+          "proven": ""
+        },
+        {
+          "id": "super_solstice",
+          "name": "Super Solstice",
+          "about": "Run, jump, hit blocks",
+          "says": "Run, jump on enemies, hit blocks for coins and throw fireballs.",
+          "words": ["sample", "platformer"],
+          "group": "games",
+          "starts": "F5 plays it, Engine shows the scene",
+          "hidl": "super_solstice",
+          "opens": "scenes/Level1.scene.hor",
+          "options": ["namespace"],
+          "shows": "solstice",
+          "proven": ""
+        }
+      ]
+    },
+    {
+      "id": "c",
+      "name": "C",
+      "file": "a.c",
+      "about": "Programs and libraries",
+      "tool": {
+        "name": "clang",
+        "command": "clang",
+        "without": "21.0",
+        "setup": "cpp"
+      },
+      "types": [
+        {
+          "id": "program",
+          "name": "Program",
+          "about": "Runs in the terminal",
+          "says": "A program for the terminal, built with CMake.",
+          "words": ["console", "cli", "cmake"],
+          "starts": "F5 builds it and runs it in the terminal",
+          "tests": "One of a greeting, passes with CTest",
+          "files": "c/program",
+          "opens": "src/main.c",
+          "proven": ""
+        },
+        {
+          "id": "library",
+          "name": "Library",
+          "about": "For other programs",
+          "says": "Functions for other programs, with a header, built with CMake.",
+          "words": ["cmake"],
+          "tests": "One of a greeting, passes with CTest",
+          "files": "c/library",
+          "opens": "src/greeting.c",
+          "proven": ""
+        }
+      ]
+    },
+    {
+      "id": "csharp",
+      "name": "C#",
+      "file": "a.cs",
+      "about": "Programs, libraries, web servers",
+      "words": ["dotnet", "cs", ".net"],
+      "tool": {
+        "name": ".NET",
+        "command": "dotnet",
+        "without": "10.0",
+        "setup": "dotnet"
+      },
+      "types": [
+        {
+          "id": "console",
+          "name": "Console App",
+          "about": "Runs in the terminal",
+          "says": "A program for the terminal and a project with its tests.",
+          "words": ["cli", "program", "terminal"],
+          "starts": "F5 builds it and runs it in the terminal",
+          "tests": "xUnit, one of a greeting, passes",
+          "later": "The first build of the tests loads xUnit from nuget.org.",
+          "files": "csharp/console",
+          "opens": "{{pascal}}/Program.cs",
+          "proven": ""
+        },
+        {
+          "id": "library",
+          "name": "Class Library",
+          "about": "For other projects",
+          "says": "Classes for other projects and a project with their tests.",
+          "words": ["dll", "nuget"],
+          "tests": "xUnit, one of a greeting, passes",
+          "later": "The first build of the tests loads xUnit from nuget.org.",
+          "files": "csharp/library",
+          "opens": "{{pascal}}/Greeting.cs",
+          "proven": ""
+        },
+        {
+          "id": "web_api",
+          "name": "Web API",
+          "about": "Answers in JSON",
+          "says": "A web server that answers in JSON, and a project with its tests.",
+          "words": ["asp.net", "server", "rest", "http"],
+          "starts": "F5 opens localhost:5174",
+          "tests": "xUnit, one of a greeting, passes",
+          "later": "The first build of the tests loads xUnit from nuget.org.",
+          "files": "csharp/web_api",
+          "opens": "{{pascal}}/Program.cs",
+          "proven": ""
+        },
+        {
+          "id": "tests",
+          "name": "Tests",
+          "about": "Only xUnit tests",
+          "says": "A project with nothing but tests, for code that is somewhere else.",
+          "words": ["xunit", "unit"],
+          "tests": "xUnit, three that pass",
+          "later": "The first build of the tests loads xUnit from nuget.org.",
+          "files": "csharp/tests",
+          "opens": "FirstTests.cs",
+          "proven": ""
+        }
+      ]
+    },
+    {
+      "id": "cpp",
+      "name": "C++",
+      "file": "a.cpp",
+      "about": "Programs and libraries",
+      "words": ["cpp", "cxx"],
+      "tool": {
+        "name": "clang",
+        "command": "clang",
+        "without": "21.0",
+        "setup": "cpp"
+      },
+      "types": [
+        {
+          "id": "program",
+          "name": "Program",
+          "about": "Runs in the terminal",
+          "says": "A program for the terminal, built with CMake.",
+          "words": ["console", "cli", "cmake"],
+          "starts": "F5 builds it and runs it in the terminal",
+          "tests": "One of a greeting, passes with CTest",
+          "files": "cpp/program",
+          "opens": "src/main.cpp",
+          "proven": ""
+        },
+        {
+          "id": "library",
+          "name": "Library",
+          "about": "For other programs",
+          "says": "Functions and classes for other programs, with a header, built with CMake.",
+          "words": ["cmake"],
+          "tests": "One of a greeting, passes with CTest",
+          "files": "cpp/library",
+          "opens": "src/greeting.cpp",
+          "proven": ""
+        }
+      ]
+    },
+    {
+      "id": "d",
+      "name": "D",
+      "file": "a.d",
+      "about": "Programs with Dub",
+      "words": ["dlang", "dub"],
+      "tool": {
+        "name": "D",
+        "command": "dmd",
+        "without": "2.110",
+        "setup": "dcompiler"
+      },
+      "types": [
+        {
+          "id": "program",
+          "name": "Program",
+          "about": "Runs in the terminal",
+          "says": "A program for the terminal, built with Dub.",
+          "words": ["console", "cli", "dub"],
+          "starts": "F5 builds it and runs it in the terminal",
+          "tests": "One of a greeting, passes with dub test",
+          "files": "d/program",
+          "opens": "source/app.d",
+          "proven": ""
+        }
+      ]
+    },
+    {
+      "id": "go",
+      "name": "Go",
+      "file": "a.go",
+      "about": "Programs and modules",
+      "words": ["golang"],
+      "tool": {
+        "name": "Go",
+        "command": "go",
+        "args": ["version"],
+        "without": "1.25",
+        "setup": "go"
+      },
+      "types": [
+        {
+          "id": "program",
+          "name": "Program",
+          "about": "Runs in the terminal",
+          "says": "A program for the terminal.",
+          "words": ["console", "cli"],
+          "starts": "F5 builds it and runs it in the terminal",
+          "tests": "One of a greeting, passes",
+          "files": "go/program",
+          "opens": "main.go",
+          "proven": ""
+        },
+        {
+          "id": "module",
+          "name": "Module",
+          "about": "For other programs",
+          "says": "A package for other programs.",
+          "words": ["library", "package"],
+          "tests": "One of a greeting, passes",
+          "files": "go/module",
+          "opens": "{{flat}}.go",
+          "proven": ""
+        }
+      ]
+    },
+    {
+      "id": "html",
+      "name": "HTML and CSS",
+      "needs": "any browser",
+      "file": "a.html",
+      "about": "A page in the browser",
+      "words": ["web", "css", "site"],
+      "types": [
+        {
+          "id": "page",
+          "name": "Web Page",
+          "about": "A page in the browser",
+          "says": "A page with a style of its own and no script.",
+          "words": ["site", "website", "css"],
+          "files": "html/page",
+          "opens": "index.html",
+          "proven": ""
+        }
+      ]
+    },
+    {
+      "id": "java",
+      "name": "Java",
+      "file": "a.java",
+      "about": "Programs and libraries",
+      "words": ["jvm", "gradle"],
+      "tool": {
+        "name": "Java",
+        "command": "java",
+        "without": "25.0",
+        "setup": "jdk"
+      },
+      "types": [
+        {
+          "id": "program",
+          "name": "Program",
+          "about": "Runs in the terminal",
+          "says": "A program for the terminal, built with Gradle.",
+          "words": ["console", "cli", "gradle"],
+          "starts": "F5 builds it and runs it in the terminal",
+          "tests": "JUnit, one of a greeting, passes",
+          "later": "The first build loads JUnit from repo.maven.apache.org.",
+          "files": "java/program",
+          "opens": "src/main/java/{{flat}}/Main.java",
+          "proven": ""
+        },
+        {
+          "id": "library",
+          "name": "Library",
+          "about": "For other programs",
+          "says": "Classes for other programs, built with Gradle.",
+          "words": ["gradle", "jar"],
+          "tests": "JUnit, one of a greeting, passes",
+          "later": "The first build loads JUnit from repo.maven.apache.org.",
+          "files": "java/library",
+          "opens": "src/main/java/{{flat}}/Greeting.java",
+          "proven": ""
+        }
+      ]
+    },
+    {
+      "id": "javascript",
+      "name": "JavaScript",
+      "file": "a.js",
+      "about": "Pages and Node programs",
+      "words": ["js", "node", "web"],
+      "tool": {
+        "name": "Node",
+        "command": "node",
+        "without": "24.0",
+        "setup": "node"
+      },
+      "types": [
+        {
+          "id": "page",
+          "name": "Web Page",
+          "about": "A page in the browser",
+          "says": "A page with a style and a script. It needs nothing but a browser.",
+          "words": ["site", "website", "html"],
+          "files": "javascript/page",
+          "opens": "index.html",
+          "proven": ""
+        },
+        {
+          "id": "program",
+          "name": "Node Program",
+          "about": "Runs in the terminal",
+          "says": "A program for the terminal that runs with Node.",
+          "words": ["console", "cli", "server"],
+          "starts": "F5 runs it in the terminal",
+          "tests": "One of a greeting, passes",
+          "files": "javascript/program",
+          "opens": "src/main.js",
+          "proven": ""
+        },
+        {
+          "id": "library",
+          "name": "Library",
+          "about": "For other projects",
+          "says": "Functions for other projects, as a package of npm.",
+          "words": ["npm", "package", "module"],
+          "tests": "One of a greeting, passes",
+          "files": "javascript/library",
+          "opens": "src/index.js",
+          "proven": ""
+        }
+      ]
+    },
+    {
+      "id": "python",
+      "name": "Python",
+      "file": "a.py",
+      "about": "Programs and packages",
+      "words": ["py"],
+      "tool": {
+        "name": "Python",
+        "command": "python",
+        "without": "3.13",
+        "setup": "python"
+      },
+      "types": [
+        {
+          "id": "program",
+          "name": "Program",
+          "about": "Runs in the terminal",
+          "says": "A program for the terminal.",
+          "words": ["script", "console", "cli"],
+          "starts": "F5 runs it in the terminal",
+          "tests": "One of a greeting, passes",
+          "files": "python/program",
+          "opens": "main.py",
+          "proven": ""
+        },
+        {
+          "id": "package",
+          "name": "Package",
+          "about": "For other programs",
+          "says": "A package that others can install.",
+          "words": ["library", "module", "pypi"],
+          "tests": "One of a greeting, passes",
+          "files": "python/package",
+          "opens": "{{ident}}/__init__.py",
+          "proven": ""
+        }
+      ]
+    },
+    {
+      "id": "rust",
+      "name": "Rust",
+      "file": "a.rs",
+      "about": "Programs, libraries, workspaces",
+      "words": ["cargo", "rs"],
+      "tool": {
+        "name": "Rust",
+        "command": "cargo",
+        "without": "1.92",
+        "setup": "cargo"
+      },
+      "types": [
+        {
+          "id": "program",
+          "name": "Program",
+          "about": "Runs in the terminal",
+          "says": "A program for the terminal.",
+          "words": ["binary", "console", "cli", "crate"],
+          "starts": "F5 builds it and runs it in the terminal",
+          "tests": "One of a greeting, passes",
+          "files": "rust/program",
+          "opens": "src/main.rs",
+          "proven": ""
+        },
+        {
+          "id": "library",
+          "name": "Library",
+          "about": "For other programs",
+          "says": "A crate for other programs.",
+          "words": ["crate"],
+          "tests": "Two of a greeting, one of them in the documentation, pass",
+          "files": "rust/library",
+          "opens": "src/lib.rs",
+          "proven": ""
+        },
+        {
+          "id": "workspace",
+          "name": "Workspace",
+          "about": "A program and its library",
+          "says": "A program and the library it uses, two crates in one folder.",
+          "words": ["crates", "monorepo"],
+          "starts": "F5 builds it and runs it in the terminal",
+          "tests": "One of a greeting, passes",
+          "files": "rust/workspace",
+          "opens": "crates/{{kebab}}/src/main.rs",
+          "proven": ""
+        }
+      ]
+    },
+    {
+      "id": "typescript",
+      "name": "TypeScript",
+      "file": "a.ts",
+      "about": "Node programs and libraries",
+      "words": ["ts", "node", "web"],
+      "tool": {
+        "name": "Node",
+        "command": "node",
+        "without": "24.0",
+        "setup": "node"
+      },
+      "types": [
+        {
+          "id": "program",
+          "name": "Node Program",
+          "about": "Runs in the terminal",
+          "says": "A program for the terminal that Node runs as it is.",
+          "words": ["console", "cli", "server"],
+          "starts": "F5 runs it in the terminal",
+          "tests": "One of a greeting, passes",
+          "later": "npm install loads TypeScript and the types of Node from registry.npmjs.org, for better hints in the editor. It runs without them.",
+          "files": "typescript/program",
+          "opens": "src/main.ts",
+          "proven": ""
+        },
+        {
+          "id": "library",
+          "name": "Library",
+          "about": "For other projects",
+          "says": "Functions for other projects, as a package of npm.",
+          "words": ["npm", "package", "module"],
+          "tests": "One of a greeting, passes",
+          "later": "npm install loads TypeScript and the types of Node from registry.npmjs.org, for better hints in the editor. It runs without them.",
+          "files": "typescript/library",
+          "opens": "src/index.ts",
+          "proven": ""
+        }
+      ]
+    },
+    {
+      "id": "none",
+      "name": "Empty Folder",
+      "file": "",
+      "about": "No language, with Git if you want",
+      "words": ["nothing", "blank", "git"],
+      "types": [
+        {
+          "id": "empty",
+          "name": "Empty Folder",
+          "about": "Nothing in it",
+          "says": "A folder with nothing in it.",
+          "opens": "",
+          "proven": ""
+        }
+      ]
+    }
+  ]
+}

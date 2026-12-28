@@ -252,7 +252,7 @@ pub(super) fn bundle_mac(
 }
 
 /// The shader compiler that DX12 needs for mesh shaders, with its licence.
-const COMPILER: [&str; 3] = ["dxcompiler.dll", "LICENSE.rtf", "ThirdPartyNotices.rtf"];
+pub(super) const COMPILER: [&str; 3] = ["dxcompiler.dll", "LICENSE.rtf", "ThirdPartyNotices.rtf"];
 
 /// Whether a document is a 3D scene or prefab.
 pub(super) fn is_3d_document(bytes: &[u8]) -> bool {

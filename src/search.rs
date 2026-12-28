@@ -173,7 +173,9 @@ pub struct SearchState {
     groups: Rc<Vec<FileGroup>>,
     collapsed_keys: HashSet<String>,
     selected_index: Option<usize>,
-    /// The selected one was opened, and isn't only lit because it is the first.
+    /// Somebody went to the selected one, and it isn't only lit because it is the first.
+    is_picked: bool,
+    /// The selected one was opened.
     is_visited: bool,
     error: Option<String>,
     truncated: bool,
@@ -219,6 +221,7 @@ impl SearchState {
             groups: Rc::default(),
             collapsed_keys: HashSet::new(),
             selected_index: None,
+            is_picked: false,
             is_visited: false,
             error: None,
             truncated: false,
@@ -631,7 +634,8 @@ impl SearchState {
         true
     }
 
-    /// Lists other results. What is selected stays selected when it is still among them.
+    /// Lists other results. What somebody went to stays selected when it is still among them, else the first one is, whichever
+    /// file was read first.
     fn show(&mut self, mut results: Vec<SearchResult>) {
         if !self.dismissed.is_empty() {
             results.retain(|result| {
@@ -641,10 +645,12 @@ impl SearchState {
             });
         }
         let place = |result: &SearchResult| (result.path.clone(), result.line, result.column);
-        let selected = self.selected_index.and_then(|at| self.results.get(at)).map(place);
+        let selected = self.selected_index.filter(|_| self.is_picked || self.is_visited);
+        let selected = selected.and_then(|at| self.results.get(at)).map(place);
         self.results = Rc::new(results);
         self.rebuild_groups();
         let kept = selected.and_then(|selected| self.results.iter().position(|result| place(result) == selected));
+        self.is_picked &= kept.is_some();
         self.is_visited &= kept.is_some();
         self.selected_index = kept.or((!self.results.is_empty()).then_some(0));
     }
@@ -720,6 +726,7 @@ impl SearchState {
             return None;
         }
         self.selected_index = Some(index);
+        self.is_picked = true;
         Some(self.results[index].location())
     }
 
@@ -750,6 +757,7 @@ impl SearchState {
             next = (next + 1) % count;
         }
         self.selected_index = Some(next);
+        self.is_picked = true;
         Some(self.results[next].location())
     }
 
@@ -770,6 +778,7 @@ impl SearchState {
             prev = if prev == 0 { count - 1 } else { prev - 1 };
         }
         self.selected_index = Some(prev);
+        self.is_picked = true;
         Some(self.results[prev].location())
     }
 
@@ -1116,6 +1125,19 @@ mod arriving_tests {
         assert!(state.poll_results());
         assert!(!state.is_scanning());
         assert_eq!((state.results().len(), state.selected_index()), (4, Some(3)));
+    }
+
+    #[test]
+    fn the_first_hit_is_lit_whichever_file_was_read_first() {
+        let (tell, runner) = SearchRunner::told();
+        let mut state = SearchState { runner, ..SearchState::new() };
+        tell.send(SearchSaid::Found(vec![(7, vec![hit("h.rs", 1)])])).unwrap();
+        assert!(state.poll_results());
+        assert_eq!(state.selected_index(), Some(0));
+        let results = vec![hit("a.rs", 1), hit("h.rs", 1)];
+        tell.send(SearchSaid::Done(SearchOutcome { results, ..SearchOutcome::default() })).unwrap();
+        assert!(state.poll_results());
+        assert_eq!(state.selected_index(), Some(0), "nobody went to the one of h.rs");
     }
 
     #[test]

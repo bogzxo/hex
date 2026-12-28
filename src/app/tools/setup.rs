@@ -1224,7 +1224,7 @@ impl super::super::HexApp {
                 notice.command
             );
             let set_up = NoticeAction::new(format!("Set Up {language}"), AppAction::RunCommand("lsp.set_up".to_owned()));
-            self.shell_notify(NoticeSeverity::Info, text, vec![set_up]);
+            self.shell_notify(NoticeSeverity::Warning, text, vec![set_up]);
         }
     }
 
@@ -1321,10 +1321,14 @@ impl super::super::HexApp {
 
     /// Opens the floating `GuidedSetupWindow` (`Overview` | `<Language>` | `All Languages`).
     pub(in crate::app) fn tools_open_server_setup(&mut self) {
+        let active = self.editor.active_path().map(Path::to_path_buf);
+        self.tools_open_setup_of(active.as_deref());
+    }
+
+    /// The same at the language of a file, or with what there is about all of them.
+    pub(in crate::app) fn tools_open_setup_of(&mut self, file: Option<&Path>) {
         self.nav_close_picker();
-        let active_path = self.editor.active_path().map(Path::to_path_buf);
-        let initial_tab = active_path
-            .as_deref()
+        let initial_tab = file
             .and_then(lang_for_extension)
             .map(|(key, _)| SetupTab::Language(key.to_owned()))
             .unwrap_or(SetupTab::Overview);
@@ -1641,6 +1645,7 @@ mod failed_server_tests {
     use std::time::{Duration, Instant};
 
     use super::{GuidedSetupWindow, MissingServerNotice, WindowEvent};
+    use crate::app::shell::NoticeSeverity;
     use crate::app::shortcut_tests::{app, with_a_file};
 
     #[test]
@@ -1722,6 +1727,7 @@ mod failed_server_tests {
             window.frame();
             let cards = app(&mut window).shell_cards();
             assert!(cards.len() == 1 && cards[0].contains("no-such-server-of-hex is not installed"), "{cards:?}");
+            assert_eq!(app(&mut window).shell_card_severity(), NoticeSeverity::Warning, "nothing went well, so no green check");
         }
         drop(window);
         let _ = std::fs::remove_dir_all(&folder);

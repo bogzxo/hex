@@ -2,8 +2,10 @@
 
 use std::path::Path;
 
+use horizon_ui::compare::CompareSide;
+
 use super::graph::{GIT_GRAPH_LOG_FORMAT, GitGraphCommit, parse_graph_log};
-use super::merge::{GitOperation, MergeSideName, find_conflicts};
+use super::merge::{GitOperation, find_conflicts};
 use super::process::{self, DEFAULT_TIMEOUT};
 use super::repository::GitRepository;
 use super::trust;
@@ -61,7 +63,7 @@ impl GitRepository {
     }
 
     /// What the own side and the other one are called where a merge stopped at `file`, and what they had in common.
-    pub(super) fn sides_of(&self, file: &str) -> [MergeSideName; 3] {
+    pub(super) fn sides_of(&self, file: &str) -> [CompareSide; 3] {
         let standing = self.standing();
         let with = |said: &str, title: Option<String>| match title {
             Some(title) => format!("{said} \u{b7} {title}"),
@@ -74,8 +76,8 @@ impl GitRepository {
                 let named = standing.merge_message.as_deref().and_then(merged_name).map(str::to_owned);
                 let name = named.or_else(|| hash("MERGE_HEAD").map(|hash| short(&hash))).unwrap_or_else(|| "the other branch".to_owned());
                 (
-                    MergeSideName::new(here, with("yours", self.title_of("MERGE_HEAD..HEAD", file))),
-                    MergeSideName::new(name, with("theirs", self.title_of("HEAD..MERGE_HEAD", file))),
+                    CompareSide::new(here, with("yours", self.title_of("MERGE_HEAD..HEAD", file))),
+                    CompareSide::new(name, with("theirs", self.title_of("HEAD..MERGE_HEAD", file))),
                 )
             }
             // Git goes to where the commits are put and takes over one after the other, so its sides are the other way round.
@@ -86,28 +88,28 @@ impl GitRepository {
                 let topic = ["rebase-merge/head-name", "rebase-apply/head-name"].into_iter().find_map(hash);
                 let topic = topic.map_or_else(|| "your branch".to_owned(), |name| branch(&name).to_owned());
                 (
-                    MergeSideName::new(onto.unwrap_or(here), with("where yours are put", self.title_of("HEAD", file))),
-                    MergeSideName::new(topic, with("yours", self.title_of("REBASE_HEAD", file))),
+                    CompareSide::new(onto.unwrap_or(here), with("where yours are put", self.title_of("HEAD", file))),
+                    CompareSide::new(topic, with("yours", self.title_of("REBASE_HEAD", file))),
                 )
             }
             GitOperation::CherryPicking => {
                 let name = hash("CHERRY_PICK_HEAD").map_or_else(|| "the commit".to_owned(), |hash| short(&hash));
                 (
-                    MergeSideName::new(here, with("yours", self.title_of("HEAD", file))),
-                    MergeSideName::new(name, with("the commit", self.title_of("CHERRY_PICK_HEAD", file))),
+                    CompareSide::new(here, with("yours", self.title_of("HEAD", file))),
+                    CompareSide::new(name, with("the commit", self.title_of("CHERRY_PICK_HEAD", file))),
                 )
             }
             GitOperation::Reverting => {
                 let title = self.title_of("REVERT_HEAD", file).unwrap_or_else(|| "the commit".to_owned());
                 (
-                    MergeSideName::new(here, with("yours", self.title_of("HEAD", file))),
-                    MergeSideName::new("Before", format!("without \"{title}\"")),
+                    CompareSide::new(here, with("yours", self.title_of("HEAD", file))),
+                    CompareSide::new("Before", format!("without \"{title}\"")),
                 )
             }
             // A stash that was put back, for instance.
-            GitOperation::None => (MergeSideName::new(here, "yours"), MergeSideName::new("Incoming", "what was put on top")),
+            GitOperation::None => (CompareSide::new(here, "yours"), CompareSide::new("Incoming", "what was put on top")),
         };
-        [mine, theirs, MergeSideName::new("Before", "what both began with")]
+        [mine, theirs, CompareSide::new("Before", "what both began with")]
     }
 
     /// The commits that each side of a merge has and the other one hasn't, for the commit `head` that is checked out. `None` while
@@ -169,7 +171,7 @@ mod tests {
             let done = hidden("git").args(arguments).current_dir(&folder).output().expect("git runs");
             assert!(!done.status.success(), "git {arguments:?}: {done:?}");
         };
-        let side = |name: &str, says: &str| MergeSideName::new(name, says);
+        let side = |name: &str, says: &str| CompareSide::new(name, says);
         let both = |hex: &GitRepository| {
             let [mine, theirs, _] = hex.sides_of("a.txt");
             [mine, theirs]

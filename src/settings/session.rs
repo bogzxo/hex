@@ -164,7 +164,16 @@ pub struct EngineWindowPlace {
     pub bounds: WindowBounds,
 }
 
-/// So many projects have a place for that window. The one used longest ago gives way.
+/// How the preview beside the text of a scene was left in a project.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScenePreview {
+    pub project: PathBuf,
+    pub is_open: bool,
+    /// As large as somebody made it, `None` for as large as it comes.
+    pub size: Option<[f32; 2]>,
+}
+
+/// So many projects have a place for that window, and a preview. The one used longest ago gives way.
 const MOST_ENGINE_WINDOWS: usize = 30;
 
 // ---- Open document references (Editor owns live documents) --------------------------------------
@@ -529,6 +538,8 @@ pub struct SessionState {
     pub ui_scale: Option<f32>,
     /// Where the window of the Engine workspace is, for the projects used last. The latest is the first.
     pub engine_windows: Vec<EngineWindowPlace>,
+    /// The previews of scenes, as each project has them. The latest is the first.
+    pub scene_previews: Vec<ScenePreview>,
     /// The split editor, `None` for one pane.
     pub split: Option<SplitSnapshot>,
     pub dock: DockSnapshot,
@@ -558,6 +569,7 @@ impl Default for SessionState {
             window_bounds: None,
             ui_scale: None,
             engine_windows: Vec::new(),
+            scene_previews: Vec::new(),
             split: None,
             dock: DockSnapshot::default(),
             dock_layout_json: None,
@@ -628,6 +640,7 @@ impl SessionState {
             window_bounds: None,
             ui_scale: None,
             engine_windows: Vec::new(),
+            scene_previews: Vec::new(),
             split: None,
             dock,
             dock_layout_json: None,
@@ -717,6 +730,19 @@ impl SessionState {
                     .add("bounds", bounds_object(&window.bounds))
             })
             .collect();
+        let scene_previews: Vec<HidlObject> = self
+            .scene_previews
+            .iter()
+            .map(|preview| {
+                let object = HidlObject::new()
+                    .add("project", preview.project.to_string_lossy().as_ref())
+                    .add("is_open", preview.is_open);
+                match preview.size {
+                    Some([width, height]) => object.add("width", width).add("height", height),
+                    None => object,
+                }
+            })
+            .collect();
 
         let dock = HidlObject::new()
             .add("sidebar_on_right", self.dock.sidebar_on_right)
@@ -751,6 +777,7 @@ impl SessionState {
                 self.active_document_index.map(|i| i as i32).unwrap_or(-1),
             )
             .add("engine_windows", engine_windows)
+            .add("scene_previews", scene_previews)
             .add("dock", dock)
             .add("active_sidebar_view", sidebar_view_key(self.active_sidebar_view))
             .add("active_bottom_tab", bottom_tab_key(self.active_bottom_tab))
@@ -984,6 +1011,24 @@ impl SessionState {
             }
         }
 
+        let mut scene_previews = Vec::new();
+        if let Some(Value::Array(items)) = get("scene_previews") {
+            for item in items {
+                let Value::Object(props) = item else {
+                    continue;
+                };
+                let of = |name: &str| props.iter().find(|(key, _)| key == name).map(|(_, value)| value);
+                let long = |name: &str| of(name).and_then(Value::as_f64).map(|long| long as f32).filter(|long| *long > 0.0);
+                if let Some(project) = of("project").and_then(Value::as_str).filter(|project| !project.is_empty()) {
+                    scene_previews.push(ScenePreview {
+                        project: PathBuf::from(project),
+                        is_open: of("is_open").and_then(Value::as_bool).unwrap_or(false),
+                        size: long("width").zip(long("height")).map(|(width, height)| [width, height]),
+                    });
+                }
+            }
+        }
+
         let dock = match get("dock") {
             Some(Value::Object(d)) => {
                 let b = |k: &str, default: bool| {
@@ -1043,6 +1088,7 @@ impl SessionState {
             window_bounds,
             ui_scale,
             engine_windows,
+            scene_previews,
             split,
             dock,
             dock_layout_json,
@@ -1301,6 +1347,7 @@ pub struct SessionController {
     /// sets them with [`Self::set_picture_tabs`]).
     pictures: Vec<(TabId, PathBuf)>,
     engine_windows: Vec<EngineWindowPlace>,
+    scene_previews: Vec<ScenePreview>,
     dirty: bool,
 }
 
@@ -1330,6 +1377,7 @@ impl SessionController {
             last_saved_dock_json: None,
             pictures: Vec::new(),
             engine_windows: Vec::new(),
+            scene_previews: Vec::new(),
             dirty: false,
         }
     }
@@ -1409,6 +1457,20 @@ impl SessionController {
             self.engine_windows.retain(|kept| kept.project != window.project);
             self.engine_windows.insert(0, window);
             self.engine_windows.truncate(MOST_ENGINE_WINDOWS);
+            self.dirty = true;
+        }
+    }
+
+    /// The preview of scenes in a project, as it was left.
+    pub fn scene_preview(&self, project: &Path) -> Option<&ScenePreview> {
+        self.scene_previews.iter().find(|preview| preview.project == project)
+    }
+
+    pub fn keep_scene_preview(&mut self, preview: ScenePreview) {
+        if self.scene_preview(&preview.project) != Some(&preview) {
+            self.scene_previews.retain(|kept| kept.project != preview.project);
+            self.scene_previews.insert(0, preview);
+            self.scene_previews.truncate(MOST_ENGINE_WINDOWS);
             self.dirty = true;
         }
     }
@@ -1536,6 +1598,7 @@ impl SessionController {
             window_bounds,
             ui_scale: resolved_scale,
             engine_windows: self.engine_windows.clone(),
+            scene_previews: self.scene_previews.clone(),
             split,
             dock: dock_snap,
             dock_layout_json,
@@ -1632,6 +1695,7 @@ impl SessionController {
             match SessionState::load_from(storage.as_ref(), &paths.session_file) {
                 Ok(Some(session)) => {
                     self.engine_windows = session.engine_windows.clone();
+                    self.scene_previews = session.scene_previews.clone();
                     if self.is_beside() {
                         // Where they were is worth knowing, but they belong to the other Hex.
                         self.engine_windows.iter_mut().for_each(|window| window.is_out = false);
@@ -2075,5 +2139,25 @@ impl SessionController {
         // Another window may go on with the session now.
         self.claim.give_back();
         report
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_has_its_preview_as_it_was_left() {
+        let mut controller = SessionController::new();
+        let one = |project: &str, is_open, size| ScenePreview { project: project.into(), is_open, size };
+        controller.keep_scene_preview(one("D:/yard", true, None));
+        controller.keep_scene_preview(one("D:/hall", true, Some([520.0, 330.0])));
+        controller.keep_scene_preview(one("D:/yard", false, None));
+        assert_eq!(controller.scene_previews.len(), 2, "each project once");
+
+        let session = SessionState { scene_previews: controller.scene_previews.clone(), ..SessionState::default() };
+        let text = session.to_hidl().expect("a text");
+        let read = SessionState::from_hidl(&text).expect("what was written");
+        assert_eq!(read.scene_previews, [one("D:/yard", false, None), one("D:/hall", true, Some([520.0, 330.0]))], "{text}");
     }
 }

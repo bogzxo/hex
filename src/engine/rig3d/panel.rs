@@ -6,7 +6,7 @@ use horizon::physics3d::Bend3D;
 use horizon_core::{Color, Rect};
 use horizon_ui::{Paint, Theme};
 
-use super::super::publish::dialog::wrap;
+use horizon_ui::dialogs::wrap_lines as wrap;
 use super::super::{Button, icon, label, pill, tool_button};
 use super::humanoid::{self, Shape};
 use super::{Part, Press, RigEditor, Row, Slider, Spot, Stage, title};

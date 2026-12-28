@@ -1,7 +1,6 @@
 //! What the shell puts on the title bar: the mark and the menu at its left, and the tabs of the four workspaces in front of the
 //! buttons of the window.
 
-use horizon_ui::look::text;
 use glam::vec2;
 use horizon::SceneContext;
 use horizon::desktop::{DesktopSnapshot, FrameInsets};
@@ -18,7 +17,6 @@ use horizon_ui::look::parts::{Face, Variant, button_width};
 use crate::look::Mark;
 use horizon_ui::controls::Button;
 use horizon_ui::look::{Icon, height, space, time};
-use crate::theme::MainMenuController;
 
 const ICON_ONLY_BREAKPOINT: f32 = 1280.0;
 /// Between the last tab and the buttons of the window.
@@ -103,7 +101,7 @@ pub(super) struct ModeState {
     system_buttons: f32,
     /// The `22×22` top-left `H` brand mark rendered left of `File`.
     icon_widget: Option<WidgetId>,
-    /// The menu bar is Dusk's `Terminal  View  Help` (see `MainMenuController::set_dusk`).
+    /// The menu bar has the menus of the terminal workspace.
     dusk_bar: bool,
     /// Compact Title Bar mode: every menu lives under the `...` hamburger (C# `CompactTitleBar`).
     compact: bool,
@@ -160,8 +158,6 @@ impl HexApp {
         let dusk = self.dusk_active();
         if self.shell_state.modes.dusk_bar != dusk {
             self.shell_state.modes.dusk_bar = dusk;
-            self.shell_state.menus.set_dusk(dusk);
-            self.shell_state.menu_dirty = true;
             self.shell_state.modes.menu_placed_for = None;
             self.shell_state.modes.placed_for = None;
             self.shell_state.modes.shown_title = None;
@@ -202,11 +198,10 @@ impl HexApp {
         self.shell_state.modes.placed_for = Some(key);
 
         let font = self.ui.font.clone();
-        let px = text::NAME;
         let pills = self.shell_state.modes.pills.clone();
         let icon_only = self.last_viewport.x > 0.0 && self.last_viewport.x < ICON_ONLY_BREAKPOINT;
         // Short of room for every menu: the pills that are not active drop their words first.
-        let compact = !icon_only && !self.shell_menus_fit(bar_id, room, &font, px);
+        let compact = !icon_only && !self.shell_menus_fit(bar_id, room, &font);
         let y = ((bar_height - height::BUTTON) * 0.5).max(0.0).round();
         let mut from_right = room + TO_BUTTONS;
         self.shell_hide_engine_pill();
@@ -360,12 +355,15 @@ impl HexApp {
         else {
             return;
         };
-        self.shell_fit_menu_titles(left);
-        let Some(width) = self
-            .ui
-            .get::<MenuBar>(menu_id)
-            .map(|bar| bar.ideal_width(&font).ceil())
-        else {
+        // One button for all menus if that was asked for. The bar is only touched when it changes.
+        let is_compact = self.shell_state.modes.compact && !self.shell_state.modes.dusk_bar;
+        if self.ui.get::<MenuBar>(menu_id).is_some_and(|bar| bar.is_compact() != is_compact)
+            && let Some(bar) = self.ui.get_mut::<MenuBar>(menu_id)
+        {
+            bar.set_compact(is_compact);
+        }
+        let room = self.shell_room_for_menus(left);
+        let Some(width) = self.ui.get::<MenuBar>(menu_id).map(|bar| bar.width_in(&font, room).ceil()) else {
             return;
         };
         if self.shell_state.modes.menu_placed_for == Some((width, left)) {
@@ -394,7 +392,6 @@ impl HexApp {
         bar_id: WidgetId,
         buttons_room: f32,
         font: &horizon_graphics::Font,
-        px: f32,
     ) -> bool {
         let modes = &self.shell_state.modes;
         if modes.compact || modes.dusk_bar || self.shell_frame_decorated() {
@@ -410,13 +407,7 @@ impl HexApp {
         else {
             return true;
         };
-        let menus: f32 = self
-            .shell_state
-            .menus
-            .current_titles()
-            .into_iter()
-            .map(|title| MenuBar::title_width(font, title, px))
-            .sum();
+        let menus = self.menu_bar.and_then(|id| self.ui.get::<MenuBar>(id)).map_or(0.0, |bar| bar.ideal_width(font));
         let pills: f32 = modes
             .pills
             .iter()
@@ -427,54 +418,16 @@ impl HexApp {
         menus <= self.last_viewport.x - left - pills - buttons_room - CENTER_GROUP_MIN_W - 32.0
     }
 
-    /// Folds the menus that do not fit left of the title into `...` (C# `DawnScene.CompactTitleBar`
-    /// `BuildCompactAppMenu`), or all of them in Compact Title Bar mode. Rebuilds the bar when the
-    /// fold changes: [`MainMenuController::sync_state`] sees the new shape on the next frame.
-    fn shell_fit_menu_titles(&mut self, left: f32) {
-        let fold = if self.shell_state.modes.dusk_bar {
-            None
-        } else if self.shell_state.modes.compact {
-            Some(0)
-        } else {
-            let font = self.ui.font.clone();
-            let px = text::NAME;
-            let widths: Vec<f32> = self
-                .shell_state
-                .menus
-                .current_titles()
-                .into_iter()
-                .map(|title| MenuBar::title_width(&font, title, px))
-                .collect();
-            let more = MenuBar::title_width(&font, "...", px);
-            let caption_room = self
-                .title_bar
-                .and_then(|id| self.ui.get::<TitleBar>(id))
-                .map_or(CAPTION_RESERVE_FALLBACK, TitleBar::buttons_room);
-            let center = if self.last_viewport.x < NARROW_BREAKPOINT {
-                CENTER_GROUP_NARROW_W
-            } else {
-                CENTER_GROUP_MIN_W
-            };
-            // Computed with no latch, so widening from 1024×720 back to 1440×900 / 1920×1080
-            // unfolds the menus at once. The Command Center moves right of them when it has to.
-            let room = self.last_viewport.x
-                - left
-                - self.shell_state.modes.pills_width
-                - caption_room
-                - center
-                - 32.0;
-            if self.last_viewport.x <= 0.0 {
-                None
-            } else {
-                MainMenuController::fold_for_width(&widths, room, more)
-            }
-        };
-        if self.shell_state.menus.fold() != fold {
-            self.shell_state.menus.set_fold(fold);
-            self.shell_state.menu_dirty = true;
-            self.shell_state.modes.menu_placed_for = None;
-            self.ui.request_redraw();
+    /// How much of the title bar the menus can have. What doesn't fit goes into the button behind the last one.
+    fn shell_room_for_menus(&self, left: f32) -> f32 {
+        if self.shell_state.modes.dusk_bar || self.last_viewport.x <= 0.0 {
+            return f32::INFINITY;
         }
+        let bar = self.title_bar.and_then(|id| self.ui.get::<TitleBar>(id));
+        let buttons = bar.map_or(CAPTION_RESERVE_FALLBACK, TitleBar::buttons_room);
+        let center = if self.last_viewport.x < NARROW_BREAKPOINT { CENTER_GROUP_NARROW_W } else { CENTER_GROUP_MIN_W };
+        // The Command Center moves right of the menus when it has to.
+        self.last_viewport.x - left - self.shell_state.modes.pills_width - buttons - center - 32.0
     }
 
     /// Whether Compact Title Bar mode is on.

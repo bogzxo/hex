@@ -251,6 +251,12 @@ impl HexApp {
         cards.map(|card| card.notice.text.clone()).collect()
     }
 
+    /// How serious the newest card is.
+    #[cfg(test)]
+    pub(in crate::app) fn shell_card_severity(&self) -> NoticeSeverity {
+        self.shell_state.toasts.cards.last().expect("a card").notice.severity
+    }
+
     /// Where the newest card is.
     #[cfg(test)]
     pub(in crate::app) fn shell_card_bounds(&self) -> horizon_core::Rect {

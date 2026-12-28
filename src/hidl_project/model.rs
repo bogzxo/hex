@@ -126,7 +126,7 @@ impl ProjectTemplate {
             Self::Scene2d | Self::Scene3d => "scenes/Main.scene.hor",
             Self::CliScript => "src/main.hor",
             Self::Library => "src/lib.hor",
-            Self::SampleSuperSolstice => "scenes/World1_1.scene.hor",
+            Self::SampleSuperSolstice => "scenes/Level1.scene.hor",
             Self::SampleRadHorizonRacer => "scenes/CoastHighway.scene.hor",
             Self::SampleSolsticeDungeon => "scenes/Dungeon1.scene.hor",
         }
@@ -436,10 +436,10 @@ pub fn serialize_project_hor(m: &HidlProjectManifest) -> String {
     out + "    },\n}\n"
 }
 
-/// Scaffolds a new HIDL v1 project on disk, returning `(project_root, entry_file_path)`.
+/// Writes a new project into the folder `root`, which has nothing in it yet. Gives the folder and the file to begin with.
 pub fn scaffold_project(
     template: ProjectTemplate,
-    parent_dir: &Path,
+    root: &Path,
     name: &str,
     namespace: &str,
     typing: TypingMode,
@@ -449,16 +449,13 @@ pub fn scaffold_project(
     if clean_name.is_empty() {
         return Err("Project name cannot be empty.".to_owned());
     }
-    if let Some(c) = clean_name.chars().find(|c| c.is_control() || r#"/\:*?"<>|"#.contains(*c)) {
-        return Err(format!("A project name can't have {c} in it."));
-    }
-    let root = parent_dir.join(clean_name);
     // What is there is somebody's work.
-    if fs::read_dir(&root).is_ok_and(|mut inside| inside.next().is_some()) || root.is_file() {
-        return Err(format!("There is already a {clean_name} in that folder. Choose another name."));
+    if fs::read_dir(root).is_ok_and(|mut inside| inside.next().is_some()) || root.is_file() {
+        return Err(format!("There is already something in {}.", root.display()));
     }
+    let root = root.to_path_buf();
     if let Some(slug) = template.sample_slug() {
-        return samples::clone_sample(slug, parent_dir, clean_name, namespace);
+        return samples::clone_sample(slug, &root, clean_name, namespace);
     }
     if matches!(template, ProjectTemplate::Scene2d | ProjectTemplate::Scene3d) {
         let namespace = namespace.trim();
@@ -548,12 +545,19 @@ func main(args: list<text>): int {{
             let cli_src = format!(
                 r#"namespace {ns};
 
+// What it says is made by a function of its own, so that a test can look at it.
+func greeting(name: text): text => $"Hello, {{name}}!";
+
 func main(args: list<text>): int {{
-    let _ = args;
+    let name = args.length > 0 ? args[0] : "world";
+    println(greeting(name));
     0
 }}
 "#
             );
+            game2d::put(&root, "tests/greeting.hor", format!(
+                "namespace {ns}.Tests;\n\nusing {ns};\n\nfunc test_greeting(): bool => greeting(\"Ada\") == \"Hello, Ada!\";\n"
+            ))?;
             fs::write(root.join("src/main.hor"), cli_src)
                 .map_err(|e| format!("Failed to write src/main.hor: {e}"))?;
         }
@@ -688,7 +692,7 @@ project {
         for template in ProjectTemplate::ALL.into_iter().chain(ProjectTemplate::SAMPLES) {
             for typing in TypingMode::ALL {
                 let name = format!("{template:?} {}", typing.as_str());
-                let (root, _) = scaffold_project(template, &parent, &name, "Starter", typing, "Aero Dark").expect(&name);
+                let (root, _) = scaffold_project(template, &parent.join(&name), &name, "Starter", typing, "Aero Dark").expect(&name);
                 let mut files = vec![];
                 scripts_in(&root, &mut files);
                 assert!(files.contains(&root.join("project.hor")), "{name}");

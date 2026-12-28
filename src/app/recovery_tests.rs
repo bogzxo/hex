@@ -5,12 +5,10 @@ use std::fs;
 use std::io::{BufRead, BufReader, Lines, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Stdio};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use horizon::GameEngine;
 use horizon_text::TextPosition;
-use horizon::ui::platform::{InjectableDialogs, PlatformDialogs, SaveChoice};
 
 use crate::HexApp;
 use crate::app::args::LaunchOptions;
@@ -695,8 +693,6 @@ fn until_copied(window: &mut Window, folder: &Folder, copies_wanted: usize) {
 #[test]
 fn leaving_asks_and_what_is_thrown_away_stays_away() {
     let folder = Folder::new("leaving");
-    let dialogs = Arc::new(InjectableDialogs::default());
-    let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
     let mut window = hex(&folder.0);
     app(&mut window).open_file_at(folder.file(), None, None);
     window.frame();
@@ -705,11 +701,16 @@ fn leaving_asks_and_what_is_thrown_away_stays_away() {
     window.types("x");
 
     // The copy is on the disk while the question is up, and stays when the answer is to go on.
-    dialogs.push_save_choice(SaveChoice::Cancel);
     assert!(!app(&mut window).confirm_and_shutdown());
+    let asked = app(&mut window).asked().expect("a question");
+    assert!(asked.contains("before Hex closes?"), "{asked}");
     assert_eq!(copies(&folder.backups()).len(), 1);
-    dialogs.push_save_choice(SaveChoice::Discard);
-    assert!(app(&mut window).confirm_and_shutdown());
+    app(&mut window).answer("Cancel");
+    assert!(!app(&mut window).should_quit);
+    assert_eq!(copies(&folder.backups()).len(), 1);
+    assert!(!app(&mut window).confirm_and_shutdown());
+    app(&mut window).answer("Don't Save");
+    assert!(app(&mut window).should_quit, "it quits without being asked to once more");
     drop(window);
     assert_eq!(copies(&folder.backups()), Vec::<PathBuf>::new());
     assert_eq!(fs::read_to_string(folder.file()).expect("the file"), TEXT);
@@ -814,8 +815,7 @@ fn hex_closes_when_a_busy_disk_has_the_last_text_and_the_last_scene() {
     let scene = folder.0.join("project/Main.scene.hor");
     let at = |x: u32| format!("scene 3d\nentity A {{\n    position: ({x}, 0, 0),\n}}\n");
     fs::write(&scene, at(1)).expect("a scene");
-    // Would answer a question with Cancel, and Hex would stay.
-    let _scope = PlatformDialogs::use_on_this_thread(Arc::new(InjectableDialogs::default()));
+    // With a question Hex would stay.
     let mut window = hex(&folder.0);
     let hex = app(&mut window);
     hex.open_folder(folder.0.join("project"));

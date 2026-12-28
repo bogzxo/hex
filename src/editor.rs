@@ -25,7 +25,8 @@ use std::time::Duration;
 use horizon_syntax::{CodeLanguage, PLAIN_TEXT};
 use horizon_text::{LineEnding, TextDocument, TextEdit, TextPosition};
 use horizon_tooling::Diagnostic;
-use horizon_ui::editor::{CodeEditor, WhitespaceMode};
+use horizon_ui::compare::{ChangeStep, CompareLook};
+use horizon_ui::editor::{CodeEditor, LINE_SPACING, WhitespaceMode};
 use web_time::Instant;
 
 use self::file_io::{read_again, read_as};
@@ -37,10 +38,8 @@ pub use self::breadcrumbs::{
     Crumb, CrumbKind, CrumbTarget, OutlineCrumb, breadcrumbs, folder_names, outline_chain,
 };
 pub use self::diagnostics::{count_diagnostics, diagnostics_for_path, to_lsp_diagnostic};
-pub(crate) use self::diff::{WordMark, changed_words};
-pub use self::diff::{
-    ChangeAction, ChangeStep, DiffKind, DiffLook, DiffMode, DiffSide, DiffViewAction, SideBySideDiff,
-};
+pub(crate) use self::diff::no_comparison;
+pub use self::diff::{ChangeAction, DiffKind, DiffViewAction, SideBySideDiff, Versions};
 pub use self::file_io::{
     EditorError, FileStamp, LoadedFile, NUL_DISPLAY_CHAR, TextEncoding, decode_bytes,
     detect_encoding, detect_line_ending, encode_text, has_mixed_line_endings, line_ending_label,
@@ -203,6 +202,8 @@ impl SaveTransforms {
 #[derive(Debug, Clone, PartialEq)]
 pub struct EditorViewConfig {
     pub base_font_px: f32,
+    /// How high a line is, taken times the size of its text.
+    pub line_spacing: f32,
     pub tab_size: usize,
     pub word_wrap: bool,
     pub minimap: bool,
@@ -225,13 +226,14 @@ pub struct EditorViewConfig {
     /// A drag selects the same columns of every line.
     pub column_selection: bool,
     /// How two versions of a file are compared.
-    pub diff: DiffLook,
+    pub diff: CompareLook,
 }
 
 impl Default for EditorViewConfig {
     fn default() -> Self {
         Self {
             base_font_px: 14.0,
+            line_spacing: LINE_SPACING,
             tab_size: 4,
             word_wrap: false,
             minimap: true,
@@ -250,7 +252,7 @@ impl Default for EditorViewConfig {
             problems_in_lines: true,
             tab_moves_focus: false,
             column_selection: false,
-            diff: DiffLook::default(),
+            diff: CompareLook::default(),
         }
     }
 }
@@ -920,6 +922,23 @@ impl Editor {
         id
     }
 
+    /// Shows a text of Hex that nobody writes in, such as a commit, in a tab that is called `name`.
+    pub fn open_text(&mut self, name: &str, language: &str, text: &str) -> TabId {
+        let next = self.next_untitled;
+        let id = self.new_file();
+        // It takes no number away from a new file.
+        self.next_untitled = next;
+        if let Some(tab) = self.tab_by_id_mut(id) {
+            tab.name = name.to_owned();
+            tab.widget.set_language_id(language);
+            tab.language_override = Some(language.to_owned());
+            tab.widget.set_text(text);
+            tab.text_is_saved();
+            tab.set_read_only(true);
+        }
+        id
+    }
+
     /// Opens a path-bound, read-only placeholder tab for `path` (a picture or other custom preview
     /// the text editor does not show). The tab carries the real path and file name and is never
     /// dirty, so session restore, Copy Path, Copy Relative Path, Reveal in Explorer and rename
@@ -1508,8 +1527,8 @@ impl Editor {
             idx
         } else {
             let id = self.alloc_id();
-            let mut diff_view = SideBySideDiff::new(path, title.clone(), kind, before, after);
-            diff_view.set_view(&self.config, self.zoom);
+            let mut diff_view = diff::compare(path, &title, kind, before, after);
+            diff::dress(&mut diff_view, &self.config, self.zoom);
             if let Some(target_line) = line {
                 diff_view.jump_to_line(target_line);
             }
@@ -1548,7 +1567,8 @@ impl Editor {
 
         let tab = &mut self.tabs[tab_idx];
         if locked && let Some(diff) = tab.diff.as_deref_mut() {
-            diff.lock_right();
+            // It isn't text that can be written back.
+            diff.set_editable(false);
         }
         tab.disk_text = file.as_ref().map(|file| Arc::clone(&file.disk_text));
         tab.encoding = file.as_ref().map_or(TextEncoding::Utf8, |file| file.encoding);
@@ -1613,9 +1633,12 @@ impl Editor {
         self.active_tab_mut().and_then(EditorTab::diff_mut)
     }
 
-    pub fn toggle_active_diff_mode(&mut self) -> Option<DiffMode> {
-        let diff = self.active_diff_mut()?;
-        Some(diff.toggle_mode())
+    /// Goes between one text and two beside each other. `false` when the active tab is not a diff.
+    pub fn toggle_active_diff_mode(&mut self) -> bool {
+        let Some(diff) = self.active_diff_mut() else { return false };
+        let unified = !diff.look().unified;
+        diff.show_unified(unified);
+        true
     }
 
     /// Alt+F5 / Shift+Alt+F5 in a diff tab: the next change after the caret or the one before it,
@@ -2019,7 +2042,7 @@ impl Editor {
                 continue;
             };
             if paths_equal(diff.path(), old) {
-                diff.retarget_path(new);
+                diff::retarget(diff, new);
                 tab.path = Some(new.to_path_buf());
                 changed = true;
             }
@@ -2193,9 +2216,10 @@ impl Editor {
         tab.external_change = ExternalChangeState::Clean;
         // Preserve undo when reverting so an accidental reload can be undone.
         if let Some(diff) = tab.diff.as_deref_mut() {
-            diff.take_file(&loaded.text);
+            let is_saved = diff.kind == DiffKind::Saved;
+            diff.read_again(is_saved.then_some(&*loaded.text), &loaded.text);
             if lossy {
-                diff.lock_right();
+                diff.set_editable(false);
             }
             return;
         }
@@ -2924,7 +2948,7 @@ impl Editor {
         for tab in &mut self.tabs {
             apply_view_config(&mut tab.widget, &cfg, zoom);
             if let Some(diff) = tab.diff.as_deref_mut() {
-                diff.set_view(&cfg, zoom);
+                diff::dress(diff, &cfg, zoom);
             }
         }
     }
@@ -3378,6 +3402,7 @@ fn shared_texts(saved: &str, disk: &str) -> (Arc<str>, Arc<str>) {
 
 fn apply_view_config(widget: &mut CodeEditor, cfg: &EditorViewConfig, zoom: f32) {
     widget.set_font_size((cfg.base_font_px * zoom).clamp(6.0, 96.0));
+    widget.set_line_spacing(cfg.line_spacing);
     widget.set_tab_size(cfg.tab_size);
     widget.set_word_wrap(cfg.word_wrap);
     widget.set_minimap(cfg.minimap);

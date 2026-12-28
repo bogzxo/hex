@@ -396,7 +396,7 @@ impl HexApp {
         self.nav_close_picker();
         self.dawn_close_picker(true);
         self.list_opens_here();
-        self.shell_state.menus.dismiss(&mut self.ui);
+        self.shell_close_menus();
         if opened != NavPicker::OpenTabs {
             let roots = self.nav_roots();
             self.nav_ensure_file_index(&roots);

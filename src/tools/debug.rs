@@ -364,12 +364,6 @@ pub fn shown_value<'a>(value: &'a str, type_name: Option<&str>) -> &'a str {
     if is_unset(value, type_name) { "not set" } else { value }
 }
 
-/// How far behind the start of `name =` the value goes. A space at the end of a text has no width of its own.
-pub fn value_offset(font: &horizon_graphics::Font, size: f32, name: &str) -> f32 {
-    let width = |text: &str| font.measure(text, size).x;
-    width(name) + width("= =") - width("==")
-}
-
 /// Whether a step overtook the request, so there is no answer and nothing went wrong.
 fn overtaken(answer: &DebugAnswer) -> bool {
     matches!(answer, DebugAnswer::Failed(message) if message == "cancelled")

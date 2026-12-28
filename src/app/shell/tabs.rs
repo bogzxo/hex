@@ -1,10 +1,7 @@
-//! The right-click menu of an editor tab (C# `DawnScene.ShowTabMenu`): a real Horizon
-//! [`ContextMenu`] opened where the pointer is over a tab of the center strip, whose entries run
-//! through the existing dispatch, so closing still asks before unsaved work is dropped.
+//! The menus of a right click on a tab, on the text and in the terminal: a [`ContextMenu`] of Horizon UI where the pointer is. What is
+//! picked goes the way of every other command, so closing a tab still asks before unsaved work is dropped.
 
-use std::collections::HashMap;
 use std::path::Path;
-use std::rc::Rc;
 
 use glam::{Vec2, vec2};
 use horizon_core::{Origin, Rect};
@@ -13,16 +10,14 @@ use horizon_layout::Style;
 use horizon_text::TextPosition;
 use horizon_ui::commands::MenuModel;
 use horizon_ui::editor::CodeEditor;
-use horizon_ui::menus::ContextMenu;
+use horizon_ui::menus::{ContextMenu, MenuEntries};
 use horizon_ui::{Action, WidgetId};
 
 use super::super::HexApp;
 use crate::bridge::{AppAction, SidebarView};
 use crate::dock::DockWorkbenchHost;
 use crate::editor::{SideBySideDiff, TabId, TabSummary};
-use crate::theme::{
-    TabMenuAction, TabMenuFacts, build_comparison_menu, build_editor_context_menu, build_tab_context_menu,
-};
+use crate::menus::{TabMenuAction, TabMenuFacts, of_comparison, of_editor, of_tab};
 
 /// In front of everything the main `Ui` holds, like a popup.
 const MENU_Z: i32 = 60;
@@ -31,13 +26,14 @@ const MENU_Z: i32 = 60;
 #[derive(Default)]
 pub(super) struct TabMenuState {
     widget: Option<WidgetId>,
-    actions: HashMap<u64, TabMenuAction>,
+    /// What its rows do, by their numbers less one.
+    does: Vec<TabMenuAction>,
     /// The tab the open menu is for, by identity: its index can move while the menu is up. The group is the one whose
     /// row it was opened in.
     target: Option<(usize, TabId)>,
     /// The editor's own right-click menu (Go to Definition, Undo, Find ...).
     editor_widget: Option<WidgetId>,
-    editor_actions: HashMap<u64, AppAction>,
+    editor_does: Vec<AppAction>,
     /// The menu is the one of the terminal, which has the keyboard again afterwards.
     of_terminal: bool,
 }
@@ -168,22 +164,19 @@ impl HexApp {
             has_right: row.last().is_some_and(|last| *last != tab.index),
             has_saved: summaries.iter().any(|s| !s.dirty && !s.pinned),
         };
-        let keybindings = Rc::clone(&self.keybindings);
-        let keybindings = keybindings.borrow();
-        let (model, actions) = build_tab_context_menu(facts, &|id| {
-            keybindings.shortcut_of(id).unwrap_or_default().to_owned()
-        });
-        drop(keybindings);
+        let keys = self.shell_menu_keys();
+        let entries = of_tab(facts, &|does| keys(&AppAction::RunCommand(does.command().to_owned())));
+        let (model, does) = entries.into_parts();
 
         // Whatever else was up (the menu bar's popup) gives way.
-        self.shell_state.menus.dismiss(&mut self.ui);
-        let widget = self.shell_tab_menu_widget(&model, false);
+        self.shell_state.menus.close(&mut self.ui);
+        let widget = self.shell_tab_menu_widget(false);
         if let Some(menu) = self.ui.get_mut::<ContextMenu>(widget) {
             menu.set_menu(model);
             menu.open_at(at);
         }
         self.ui.set_focus(Some(widget));
-        self.shell_state.tabs.actions = actions;
+        self.shell_state.tabs.does = does;
         self.shell_state.tabs.target = Some((group, id));
         true
     }
@@ -199,8 +192,7 @@ impl HexApp {
         })
     }
 
-    /// Opens the editor's right-click menu where the pointer is over the code of an open file
-    /// (C# editor context menu), populated from the live [`MenuState`].
+    /// Opens the editor's right-click menu where the pointer is over the code of an open file.
     fn shell_open_editor_menu_at(&mut self, at: Vec2) {
         if self.editor.is_empty() || !self.shell_code_at(at) {
             return;
@@ -210,49 +202,44 @@ impl HexApp {
             return;
         }
         let is_diff = self.documents_with_shown_diff(|_| ()).is_some();
-        let (model, actions) = if is_diff {
+        let entries = if is_diff {
             let Some(facts) = self.documents_right_click_in_diff(at) else { return };
-            build_comparison_menu(&facts)
+            of_comparison(&facts, &self.shell_menu_keys())
         } else if let Some(menu) = self.stop_menu_at(at) {
             menu
         } else {
             self.shell_place_caret_for_right_click(at);
             let state = self.shell_menu_state();
-            self.mount_active_editor();
-            build_editor_context_menu(&state)
+            of_editor(&state, &self.shell_menu_keys())
         };
-        self.shell_open_menu_at(at, model, actions);
+        self.shell_open_menu_at(at, entries);
     }
 
     /// Opens a menu of the terminal, which gets the keyboard back when it closes.
-    pub(in crate::app) fn shell_open_terminal_menu_at(
-        &mut self,
-        at: Vec2,
-        model: MenuModel,
-        actions: HashMap<u64, AppAction>,
-    ) {
-        self.shell_open_menu_at(at, model, actions);
+    pub(in crate::app) fn shell_open_terminal_menu_at(&mut self, at: Vec2, entries: MenuEntries<AppAction>) {
+        self.shell_open_menu_at(at, entries);
         self.shell_state.tabs.of_terminal = true;
     }
 
-    pub(in crate::app) fn shell_open_menu_at(&mut self, at: Vec2, model: MenuModel, actions: HashMap<u64, AppAction>) {
-        self.shell_state.menus.dismiss(&mut self.ui);
-        let id = self.shell_tab_menu_widget(&model, true);
+    pub(in crate::app) fn shell_open_menu_at(&mut self, at: Vec2, entries: MenuEntries<AppAction>) {
+        self.shell_open_menu(entries, |menu| menu.open_at(at));
+    }
+
+    fn shell_open_menu(&mut self, entries: MenuEntries<AppAction>, open: impl FnOnce(&mut ContextMenu)) {
+        let (model, does) = entries.into_parts();
+        self.shell_state.menus.close(&mut self.ui);
+        let id = self.shell_tab_menu_widget(true);
         if let Some(menu) = self.ui.get_mut::<ContextMenu>(id) {
             menu.set_menu(model);
-            menu.open_at(at);
+            open(menu);
         }
         self.ui.set_focus(Some(id));
-        self.shell_state.tabs.editor_actions = actions;
+        self.shell_state.tabs.editor_does = does;
         self.shell_state.tabs.of_terminal = false;
     }
 
     /// Opens a menu of the code beneath its line with the caret, the first entry lit.
-    pub(in crate::app) fn shell_open_menu_at_caret(
-        &mut self,
-        model: MenuModel,
-        actions: HashMap<u64, AppAction>,
-    ) {
+    pub(in crate::app) fn shell_open_menu_at_caret(&mut self, entries: MenuEntries<AppAction>) {
         let caret = self.read_active_editor(|_, code| code.place_of(code.document().caret()));
         // The caret is out of view: at the top of the code.
         let place = caret.flatten().or_else(|| {
@@ -261,14 +248,10 @@ impl HexApp {
             Some(Rect::new(code.x + code.width * 0.5, code.y, 1.0, 1.0))
         });
         let Some(place) = place else { return };
-        self.shell_state.menus.dismiss(&mut self.ui);
-        let id = self.shell_tab_menu_widget(&model, true);
-        if let Some(menu) = self.ui.get_mut::<ContextMenu>(id) {
-            menu.set_menu(model);
+        self.shell_open_menu(entries, |menu| {
             menu.open_beside(place);
-        }
-        self.ui.set_focus(Some(id));
-        self.shell_state.tabs.editor_actions = actions;
+            menu.light_first();
+        });
     }
 
     /// A right click outside what is selected puts the caret there first, one inside leaves the
@@ -307,11 +290,7 @@ impl HexApp {
 
     /// The menu's widget, made the first time one is wanted: a point in the corner whose popup is
     /// the whole of it.
-    fn shell_tab_menu_widget(
-        &mut self,
-        model: &horizon_ui::commands::MenuModel,
-        editor: bool,
-    ) -> WidgetId {
+    fn shell_tab_menu_widget(&mut self, editor: bool) -> WidgetId {
         let slot = if editor {
             self.shell_state.tabs.editor_widget
         } else {
@@ -320,7 +299,7 @@ impl HexApp {
         if let Some(id) = slot.filter(|id| self.ui.get::<ContextMenu>(*id).is_some()) {
             return id;
         }
-        let id = self.ui.add(ContextMenu::new(model.clone()));
+        let id = self.ui.add(ContextMenu::new(MenuModel::default()));
         self.ui.set_z(id, MENU_Z);
         self.ui.set_style(
             id,
@@ -352,7 +331,7 @@ impl HexApp {
     ) -> bool {
         if self.shell_state.tabs.editor_widget == Some(widget) {
             if let Action::Command(id) = action {
-                let picked = self.shell_state.tabs.editor_actions.get(id).cloned();
+                let picked = picked(&self.shell_state.tabs.editor_does, *id);
                 self.shell_menu_gives_keys_back(widget);
                 if let Some(picked) = picked {
                     self.queue.push(picked);
@@ -366,7 +345,7 @@ impl HexApp {
         let Action::Command(id) = action else {
             return true;
         };
-        let picked = self.shell_state.tabs.actions.get(id).copied();
+        let picked = picked(&self.shell_state.tabs.does, *id);
         let target = self.shell_state.tabs.target.take();
         self.shell_menu_gives_keys_back(widget);
         if let (Some(picked), Some((group, target))) = (picked, target) {
@@ -494,6 +473,11 @@ impl HexApp {
             self.set_status("That file is not in the workspace.", true);
         }
     }
+}
+
+/// What the row with this number does. They count from one.
+fn picked<T: Clone>(does: &[T], number: u64) -> Option<T> {
+    does.get(usize::try_from(number).ok()?.checked_sub(1)?).cloned()
 }
 
 /// A press of the right button.

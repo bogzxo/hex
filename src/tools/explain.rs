@@ -1,5 +1,5 @@
 //! "Errors that teach" (`N2`): offline, plain-English explanations for the errors people hit most
-//! in Python, C and C++, C#, Rust and HIDL, with a fix that can be applied where the fix is
+//! in Python, C and C++, C# and Rust, with a fix that can be applied where the fix is
 //! certain enough to offer. No network, no model, one table.
 //!
 //! The raw message always stays available; [`ExplainPrefs`] turns the explanations off, or shows
@@ -7,14 +7,13 @@
 
 use std::path::Path;
 
-/// The languages with rules.
+/// The languages with rules. HIDL has none, as its own messages say what is wrong and what to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
     Python,
     C,
     CSharp,
     Rust,
-    Hidl,
 }
 
 impl Lang {
@@ -30,8 +29,6 @@ impl Lang {
             Some(Self::CSharp)
         } else if is("rs") {
             Some(Self::Rust)
-        } else if is("hor") {
-            Some(Self::Hidl)
         } else {
             None
         }
@@ -157,7 +154,7 @@ const fn rule(
     }
 }
 
-use Lang::{C, CSharp, Hidl, Python, Rust};
+use Lang::{C, CSharp, Python, Rust};
 use Mend::{AddMut, Align, Append, AppendAbove, DidYouMean, Import, Indent, Swap};
 
 /// More specific rules come before general ones: the first that matches is used.
@@ -869,91 +866,6 @@ static RULES: &[Rule] = &[
         "A statement is missing its semicolon.",
         Append(";"),
     ),
-    // ----- HIDL -------------------------------------------------------------------------------
-    rule(
-        Hidl,
-        "T004",
-        &["mut"],
-        "'{0}' was declared with let, so it cannot change; declare it with let mut.",
-        AddMut,
-    ),
-    rule(
-        Hidl,
-        "T004",
-        &[],
-        "The value here is not of the type the annotation asks for.",
-        Mend::None,
-    ),
-    rule(
-        Hidl,
-        "T010",
-        &[],
-        "The type checker cannot match this value with how it is used.",
-        Mend::None,
-    ),
-    rule(
-        Hidl,
-        "C003",
-        &[],
-        "'{0}' cannot be used this way here; the compiler rejects it before the program runs.",
-        Mend::None,
-    ),
-    rule(
-        Hidl,
-        "",
-        &["is not defined"],
-        "Nothing called '{0}' is defined here; check the spelling.",
-        DidYouMean,
-    ),
-    rule(
-        Hidl,
-        "",
-        &["expected ';'"],
-        "A statement is missing its semicolon.",
-        AppendAbove(";"),
-    ),
-    rule(
-        Hidl,
-        "",
-        &["expected '}'"],
-        "A '{{' is never closed.",
-        Mend::None,
-    ),
-    rule(
-        Hidl,
-        "",
-        &["expected ')'"],
-        "A parenthesis is never closed.",
-        Append(")"),
-    ),
-    rule(
-        Hidl,
-        "",
-        &["unterminated string"],
-        "A string is missing its closing quote.",
-        Mend::None,
-    ),
-    rule(
-        Hidl,
-        "",
-        &["index", "out of"],
-        "The position asked for is past the end of the list; positions start at 0.",
-        Mend::None,
-    ),
-    rule(
-        Hidl,
-        "",
-        &["cannot assign"],
-        "That name cannot be given a new value; declare it with let mut.",
-        Mend::None,
-    ),
-    rule(
-        Hidl,
-        "",
-        &["immutable"],
-        "'{0}' cannot change; declare it with let mut.",
-        AddMut,
-    ),
 ];
 
 /// Explains `problem` with the rules of `lang`. `lines` is the file as it is now, used to build
@@ -1224,7 +1136,6 @@ const fn builtins(lang: Lang) -> &'static [&'static str] {
         Rust => &[
             "println", "String", "Vec", "Some", "None", "Ok", "Err", "Option", "Result",
         ],
-        Hidl => &["print", "len", "range", "push", "true", "false", "null"],
     }
 }
 
@@ -1293,6 +1204,11 @@ mod tests {
             code: None,
             line,
         }
+    }
+
+    #[test]
+    fn what_hidl_says_stays_as_it_is() {
+        assert_eq!(Lang::of_path(Path::new("scripts/Yard.hor")), None);
     }
 
     #[test]

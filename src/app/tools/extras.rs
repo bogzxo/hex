@@ -1,7 +1,7 @@
 //! Host glue for what stands over the code while a program is debugged and for the extended LSP results: mounting the layers
-//! over the code, the debug console, the HIDL values and the task picker (`logs.rs` fills the two in the middle),
-//! fix-and-resume from the editor, the new `debug.*`, `hidl.*`, `lsp.*` and `tasks.*` commands, and what the
-//! servers answered to colors, links, inline values, semantic tokens and resolve requests.
+//! over the code, the debug console and the HIDL values (`logs.rs` fills these two), the list of tasks, fix-and-resume
+//! from the editor, the new `debug.*`, `hidl.*`, `lsp.*` and `tasks.*` commands, and what the servers answered to colors, links,
+//! inline values, semantic tokens and resolve requests.
 //!
 //! Nothing here starts a process unasked: a task runs only when the user picks it.
 
@@ -11,23 +11,22 @@ use std::time::SystemTime;
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
 use horizon::ui::WidgetId;
+use horizon::ui::commands::Choice;
 use horizon_tooling::{
     Answer, ColorInformation, DocumentLink, InlineValue, RawColorPresentation,
     SemanticSpan,
 };
 
+use crate::app::dawn_extras::DawnPick;
 use crate::app::{TAB_STRIP_H, below_header};
 use crate::bridge::{AppAction, BottomTab};
-use crate::dock::DockWorkbenchHost;
 use crate::tools::debug::DapState;
-use crate::tools::data_tip::DataTip;
+use crate::tools::data_tip::data_tip;
 use crate::tools::lsp::{LspCompleted, LspRequestKind, RequestId};
 use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::tasks::TaskGroup;
-use crate::tools::why_card::CausalLayer;
-use crate::tools::{
-    LspExtra, RUN_COMMAND_PREFIX, TaskPickerPanel, is_watch, task_for_run_command,
-};
+use crate::tools::why_card::causal_layer;
+use crate::tools::{LspExtra, RUN_COMMAND_PREFIX, TaskEntry, is_watch, task_for_run_command};
 
 /// Lines of inline values asked for each side of the line the debugger stopped on.
 const INLINE_VALUE_CONTEXT: u32 = 12;
@@ -45,10 +44,9 @@ pub(in crate::app) struct PanelIds {
     pub(in crate::app) console: Option<WidgetId>,
     /// The buttons above the Output that choose what it shows.
     pub(in crate::app) channels: Option<WidgetId>,
-    /// What covers the pages of the bottom panel.
-    pub(in crate::app) in_front: Option<BottomWidget>,
     pub(in crate::app) values: Option<WidgetId>,
-    pub(in crate::app) picker: Option<WidgetId>,
+    /// The values of HIDL cover the pages of the bottom panel.
+    pub(in crate::app) shows_values: bool,
 }
 
 /// An answer about one file, with whether the file changed after it was asked.
@@ -314,13 +312,6 @@ impl ExtrasState {
     }
 }
 
-/// Which bottom widget [`super::super::HexApp::tools_show_bottom_widget`] brings up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::app) enum BottomWidget {
-    Values,
-    Picker,
-}
-
 impl super::super::HexApp {
     // -----------------------------------------------------------------------
     // Mounting and per-frame sync
@@ -333,7 +324,7 @@ impl super::super::HexApp {
         }
         let face = self.theme.code_font_face();
         let center = self.with_center_ui(|ui| {
-            let (causal, datatip) = (ui.add(CausalLayer::new(face)), ui.add(DataTip::default()));
+            let (causal, datatip) = (ui.add(causal_layer(face)), ui.add(data_tip()));
             for id in [causal, datatip] {
                 let (at, fill) = (Origin::TopLeft, Fill::Both);
                 ui.set_style(id, Style { anchor: at, pivot: Some(at), fill, ..Default::default() });
@@ -348,7 +339,7 @@ impl super::super::HexApp {
         }
     }
 
-    /// Adds the debug console, the HIDL values pane and the task picker to the bottom pane, all hidden until
+    /// Adds the debug console and the HIDL values pane to the bottom pane, both hidden until
     /// asked for. Call once, after the panes exist (next to where `ProblemsPanel` and the Output
     /// are mounted). Does nothing the second time.
     pub(in crate::app) fn tools_mount_debug_widgets(&mut self) {
@@ -358,17 +349,15 @@ impl super::super::HexApp {
         let face = self.theme.code_font_face();
         let bottom = self.with_bottom_ui(|ui| {
             let (console, values) = super::logs::mount_console(ui, face);
-            let picker = ui.add(TaskPickerPanel::new());
-            for w in [console, values, picker] {
+            for w in [console, values] {
                 ui.set_style(w, below_header(TAB_STRIP_H));
                 ui.set_visible(w, false);
             }
-            (console, values, picker)
+            (console, values)
         });
-        if let Some((console, values, picker)) = bottom {
+        if let Some((console, values)) = bottom {
             self.tools_state.panel_ids.console = Some(console);
             self.tools_state.panel_ids.values = Some(values);
-            self.tools_state.panel_ids.picker = Some(picker);
             self.tools_state.logs.console_is_new();
         }
     }
@@ -382,62 +371,29 @@ impl super::super::HexApp {
         self.intelligence_dismiss_data_tip()
     }
 
-    /// Shows one of the bottom widgets of this module (and hides the others of it). The host's
-    /// own tab switching must hide the terminal, Problems and Output while it is shown, and call
-    /// [`Self::tools_hide_bottom_widgets`] when one of its tabs is chosen again.
-    pub(super) fn tools_show_bottom_widget(&mut self, which: BottomWidget) -> bool {
+    /// Shows the values of HIDL in front of the pages of the bottom panel, until [`Self::tools_hide_values`].
+    pub(super) fn tools_show_values(&mut self) -> bool {
         let ids = self.tools_state.panel_ids;
-        let chosen = match which {
-            BottomWidget::Values => ids.values,
-            BottomWidget::Picker => ids.picker,
-        };
-        let Some(chosen) = chosen else {
+        let Some(values) = ids.values else {
             return false;
         };
-        let host_widgets = [self.terminal_panel, self.problems_panel, self.output_panel, ids.channels, ids.console];
+        let pages = [self.terminal_panel, self.problems_panel, self.output_panel, ids.channels, ids.console];
         self.with_bottom_ui(|ui| {
-            for id in host_widgets.into_iter().flatten() {
+            for id in pages.into_iter().flatten() {
                 ui.set_visible(id, false);
             }
-            for id in [ids.values, ids.picker].into_iter().flatten() {
-                ui.set_visible(id, id == chosen);
-            }
+            ui.set_visible(values, true);
         });
-        self.tools_state.panel_ids.in_front = Some(which);
+        self.tools_state.panel_ids.shows_values = true;
         self.tools_state.debug_panel_dirty = true;
         true
     }
 
-    /// Hides the bottom widgets of this module (the host shows its own tab again).
-    pub(in crate::app) fn tools_hide_bottom_widgets(&mut self) {
-        self.tools_state.panel_ids.in_front = None;
-        let ids = self.tools_state.panel_ids;
-        self.with_bottom_ui(|ui| {
-            for id in [ids.values, ids.picker].into_iter().flatten() {
-                ui.set_visible(id, false);
-            }
-        });
-    }
-
-    /// Does what was chosen in the task picker. Costs nothing while it isn't open.
-    pub(super) fn tools_poll_picker(&mut self) {
-        let picker = self.tools_state.panel_ids.picker;
-        if self.tools_state.panel_ids.in_front != Some(BottomWidget::Picker) {
-            return;
-        }
-        let mut actions: Vec<AppAction> = Vec::new();
-        if let Some(wb_id) = self.workbench_host
-            && let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id)
-            && let Some(picker) = picker
-            && let Some(panel) = wb.dock_host.ensure_pane_ui(crate::dock::BOTTOM_ID).get_mut::<TaskPickerPanel>(picker)
-        {
-            actions = panel.drain_app_actions();
-        }
-
-        if !actions.is_empty() {
-            self.tools_state.debug_panel_dirty = true;
-            self.tools_state.last_gutter_path = None;
-            self.queue.extend(actions);
+    /// Hides the values of HIDL, as one of the pages of the bottom panel comes back.
+    pub(in crate::app) fn tools_hide_values(&mut self) {
+        self.tools_state.panel_ids.shows_values = false;
+        if let Some(values) = self.tools_state.panel_ids.values {
+            self.with_bottom_ui(|ui| ui.set_visible(values, false));
         }
     }
 
@@ -555,22 +511,9 @@ impl super::super::HexApp {
                 if self.settings.borrow().hidl_live_values {
                     let _ = self.tools.hidl_live_values(None);
                 }
-                if !self.tools_show_bottom_widget(BottomWidget::Values) {
+                if !self.tools_show_values() {
                     self.set_status("The HIDL values pane is not mounted yet", true);
                 }
-                true
-            }
-            "hidl.step_back" => {
-                self.tools.debug.step_back();
-                true
-            }
-            "hidl.reverse_continue" => {
-                self.tools.debug.reverse_continue();
-                true
-            }
-            "hidl.fix_and_resume" => {
-                self.queue
-                    .push(AppAction::RunCommand("debug.fix_and_resume".to_owned()));
                 true
             }
             "hidl.replay_record" => {
@@ -705,28 +648,29 @@ impl super::super::HexApp {
     // -----------------------------------------------------------------------
     // Tasks
 
-    /// Refreshes the task list into the picker and shows it. `false` when it is not mounted (the
-    /// caller then lists the tasks in the Output panel).
-    pub(super) fn tools_show_task_picker(&mut self) -> bool {
-        let Some(id) = self.tools_state.panel_ids.picker else {
-            return false;
-        };
+    /// Lists the tasks to choose one that runs. The last row leads to where they are written.
+    pub(super) fn tools_pick_task(&mut self) {
         let active = self.editor.active_path().map(Path::to_path_buf);
         let tasks = self.tools.refresh_tasks(active.as_deref(), None);
-        let mut set = false;
-        if let Some(wb_id) = self.workbench_host
-            && let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id)
-        {
-            let mut bottom = wb.dock_host.ensure_pane_ui(crate::dock::BOTTOM_ID);
-            if let Some(panel) = bottom.get_mut::<TaskPickerPanel>(id) {
-                panel.set_tasks(&tasks, &self.tools.tasks);
-                set = true;
+        let entries = TaskEntry::listed(tasks, &self.tools.tasks);
+        let mut configure = Choice::new("", "Configure Tasks...");
+        configure.detail = if entries.is_empty() { "This folder has no tasks yet" } else { "" }.to_owned();
+        configure.icon = "settings_gear".to_owned();
+        configure.pinned = true;
+        let mut rows = Vec::with_capacity(entries.len() + 6);
+        for (at, entry) in entries.iter().enumerate() {
+            if at == 0 || entries[at - 1].group != entry.group {
+                let mut head = Choice::new("", entry.group.label());
+                head.header = true;
+                rows.push((head, DawnPick::Nothing));
             }
+            let mut row = Choice::new("", entry.task.name.clone());
+            row.detail = entry.detail();
+            row.icon = entry.icon().to_owned();
+            rows.push((row, DawnPick::Run(entry.run_command())));
         }
-        if !set {
-            return false;
-        }
-        self.tools_show_bottom_widget(BottomWidget::Picker)
+        rows.push((configure, DawnPick::Run("tasks.configure_tasks".to_owned())));
+        self.dawn_pick("Select a task to run", rows);
     }
 
     /// Runs the task a `tasks.run:<tab id>` command names, dependencies first.
@@ -739,7 +683,7 @@ impl super::super::HexApp {
         };
         match self.tools.tasks.build_plan(&tasks, &task, cfg!(windows)) {
             Ok(plan) => {
-                self.tools_hide_bottom_widgets();
+                self.tools_hide_values();
                 self.terminal_run_task_plan(plan);
             }
             Err(err) => {

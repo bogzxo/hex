@@ -1,28 +1,18 @@
-//! Lightweight Git workspace checkpoints (`refs/hex/checkpoints/*`) and floating interactive
-//! rebase planner (`GitInteractiveRebase.cs`).
+//! Checkpoints of the working tree (`refs/hex/checkpoints/*`), and rebasing commits after a plan that somebody made.
 //!
-//! Checkpoints use `git stash create` + `git update-ref` so creating a snapshot never disturbs
-//! the working tree or index. Interactive rebase builds a `git-rebase-todo` list and runs
-//! `git rebase -i` non-interactively through `GIT_SEQUENCE_EDITOR`.
+//! A checkpoint is made with `git stash create` and `git update-ref`, which leaves the files and the index alone. For a rebase git
+//! gets the plan as its list of what to do, and no editor opens.
 
-use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use glam::{Vec2, vec2};
-use horizon_core::{Color, Rect};
-use horizon_graphics::{Canvas, Font, TextOptions};
-use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
-use horizon_ui::theme::TextRole;
-use horizon_ui::{Action, EventCtx, Paint, Widget};
-
 use super::guard;
+use super::process::{self, DEFAULT_TIMEOUT};
 
 const CHECKPOINT_REF_PREFIX: &str = "refs/hex/checkpoints/";
-const PLANNER_W: f32 = 680.0;
-const PLANNER_H: f32 = 460.0;
-const ROW_H: f32 = 28.0;
+/// How many commits a plan has for a branch that follows none.
+pub const PLANNED_COMMITS: usize = 12;
 
 /// One saved workspace checkpoint snapshot.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +35,8 @@ pub enum RebaseAction {
 }
 
 impl RebaseAction {
+    pub const ALL: [Self; 5] = [Self::Pick, Self::Reword, Self::Squash, Self::Fixup, Self::Drop];
+
     #[must_use]
     pub const fn keyword(self) -> &'static str {
         match self {
@@ -55,45 +47,48 @@ impl RebaseAction {
             Self::Drop => "drop",
         }
     }
-
-    #[must_use]
-    pub const fn next(self) -> Self {
-        match self {
-            Self::Pick => Self::Reword,
-            Self::Reword => Self::Squash,
-            Self::Squash => Self::Fixup,
-            Self::Fixup => Self::Drop,
-            Self::Drop => Self::Pick,
-        }
-    }
-
-    #[must_use]
-    pub const fn tint(self) -> Color {
-        match self {
-            Self::Pick => Color::rgb(0.36, 0.78, 0.56),
-            Self::Reword => Color::rgb(0.45, 0.72, 0.96),
-            Self::Squash => Color::rgb(0.95, 0.74, 0.30),
-            Self::Fixup => Color::rgb(0.82, 0.60, 0.96),
-            Self::Drop => Color::rgb(0.94, 0.42, 0.42),
-        }
-    }
 }
 
-/// One commit row inside the interactive rebase planner.
+/// A commit and what becomes of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RebaseCommit {
     pub oid: String,
     pub short_oid: String,
     pub subject: String,
     pub action: RebaseAction,
+    /// The first line of its message from now on, for one that gets another.
+    pub message: Option<String>,
 }
 
-/// Complete rebase plan for a repository.
-#[derive(Clone, Debug, Default)]
+impl RebaseCommit {
+    #[must_use]
+    pub fn new(oid: &str, short_oid: &str, subject: &str) -> Self {
+        let [oid, short_oid, subject] = [oid, short_oid, subject].map(str::to_owned);
+        Self { oid, short_oid, subject, action: RebaseAction::Pick, message: None }
+    }
+}
+
+/// What becomes of the commits after `base`, the oldest first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RebasePlan {
     pub repo: PathBuf,
-    pub base: String,
+    /// The commit that they come after, or nothing when the first commit of all is among them.
+    pub base: Option<String>,
     pub commits: Vec<RebaseCommit>,
+}
+
+impl RebasePlan {
+    /// Why git can't do that.
+    #[must_use]
+    pub fn why_not(&self) -> Option<&'static str> {
+        let mut kept = self.commits.iter().filter(|commit| commit.action != RebaseAction::Drop);
+        let Some(first) = kept.next() else { return Some("Nothing would be left. One commit has to stay.") };
+        if matches!(first.action, RebaseAction::Squash | RebaseAction::Fixup) {
+            return Some("The first commit has none above it to become a part of.");
+        }
+        let is_empty = |commit: &RebaseCommit| commit.message.as_ref().is_some_and(|message| message.trim().is_empty());
+        self.commits.iter().any(is_empty).then_some("A commit needs a message.")
+    }
 }
 
 fn git_cmd(repo: &Path, arguments: &[&str]) -> std::io::Result<Command> {
@@ -208,321 +203,135 @@ pub fn restore_checkpoint(repo: &Path, ref_name: Option<&str>) -> Result<GitChec
     Ok(chosen)
 }
 
-/// Loads commits ahead of upstream (or up to `limit` recent commits from `HEAD`).
+/// The commits that the branch it follows doesn't have, or the newest `limit` where it follows none.
 pub fn load_rebase_plan(repo: &Path, limit: usize) -> Result<RebasePlan, String> {
-    let limit = limit.clamp(1, 50);
-    let upstream_range = "@{u}..HEAD";
-    let (base, range) = if git_out(repo, &["rev-parse", "--verify", "@{u}"])
-        .is_ok_and(|o| o.status.success())
-    {
-        ("@{u}".to_owned(), upstream_range.to_owned())
+    let has = |revision: &str| git_out(repo, &["rev-parse", "--verify", "--quiet", revision]).is_ok_and(|said| said.status.success());
+    let before = format!("HEAD~{limit}");
+    let base = if has("@{upstream}") {
+        Some("@{upstream}".to_owned())
     } else {
-        (format!("HEAD~{limit}"), format!("HEAD~{limit}..HEAD"))
+        has(&before).then_some(before)
     };
-    let out = git_out(repo, &["log", "--reverse", "--format=%H\t%h\t%s", &range])
-        .map_err(|e| format!("git log failed: {e}"))?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let commits: Vec<RebaseCommit> = stdout
-        .lines()
-        .filter_map(|line| {
-            let mut parts = line.splitn(3, '\t');
-            Some(RebaseCommit {
-                oid: parts.next()?.to_owned(),
-                short_oid: parts.next()?.to_owned(),
-                subject: parts.next().unwrap_or_default().to_owned(),
-                action: RebaseAction::Pick,
-            })
-        })
-        .collect();
+    let range = base.as_ref().map_or_else(|| "HEAD".to_owned(), |base| format!("{base}..HEAD"));
+    // Git leaves merges out of a rebase, so they aren't in the plan either.
+    let said = git_out(repo, &["log", "--reverse", "--no-merges", "--format=%H%x00%h%x00%s", &range]);
+    let said = said.map_err(|error| format!("git log failed: {error}"))?;
+    let read = |line: &str| {
+        let mut parts = line.splitn(3, '\0');
+        Some(RebaseCommit::new(parts.next()?, parts.next()?, parts.next()?))
+    };
+    let commits: Vec<RebaseCommit> = String::from_utf8_lossy(&said.stdout).lines().filter_map(read).collect();
     if commits.is_empty() {
-        return Err("No commits available to rebase.".to_owned());
+        return Err("Every commit of this branch is pushed, so there is none to rebase.".to_owned());
     }
-    Ok(RebasePlan {
-        repo: repo.to_path_buf(),
-        base,
-        commits,
-    })
+    // It is shown under its name.
+    let base = base.map(|base| match git_out(repo, &["rev-parse", "--abbrev-ref", &base]) {
+        Ok(said) if said.status.success() => Some(String::from_utf8_lossy(&said.stdout).trim().to_owned()).filter(|name| !name.is_empty()).unwrap_or(base),
+        _ => base,
+    });
+    Ok(RebasePlan { repo: repo.to_path_buf(), base, commits })
 }
 
-/// Serializes a [`RebasePlan`] into `git-rebase-todo` format.
+/// A text as a shell takes it for one word.
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// The plan as git reads it.
 #[must_use]
 pub fn format_rebase_todo(plan: &RebasePlan) -> String {
     let mut out = String::new();
     for commit in &plan.commits {
-        out.push_str(&format!(
-            "{} {} {}\n",
-            commit.action.keyword(),
-            commit.short_oid,
-            commit.subject
-        ));
+        let (keyword, message) = match (commit.action, &commit.message) {
+            (RebaseAction::Reword, Some(message)) if message.trim() != commit.subject => ("pick", Some(message.trim())),
+            (RebaseAction::Reword, _) => ("pick", None),
+            (action, _) => (action.keyword(), None),
+        };
+        out.push_str(&format!("{keyword} {} {}\n", commit.oid, commit.subject));
+        if let Some(message) = message {
+            // Git would open an editor for it. The rest of the message stays.
+            out.push_str(&format!(
+                "exec {{ printf '%s\\n\\n' {}; git log -1 --format=%b; }} | git commit --quiet --amend --allow-empty --no-verify -F -\n",
+                quoted(message)
+            ));
+        }
     }
     out
 }
 
-/// Executes a non-interactive `git rebase -i` using `GIT_SEQUENCE_EDITOR`.
-pub fn execute_rebase(plan: &RebasePlan) -> Result<String, String> {
-    let todo = format_rebase_todo(plan);
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let temp_dir = std::env::temp_dir().join(format!("hex-rebase-{stamp}"));
-    std::fs::create_dir_all(&temp_dir).map_err(|e| format!("Cannot create temp dir: {e}"))?;
-    let todo_path = temp_dir.join("todo.txt");
-    std::fs::write(&todo_path, todo).map_err(|e| format!("Cannot write rebase todo: {e}"))?;
-
-    #[cfg(windows)]
-    let editor_value = {
-        let script = temp_dir.join("seq.cmd");
-        std::fs::write(
-            &script,
-            format!("@echo off\r\ncopy /Y \"{}\" \"%~1\" >nul\r\n", todo_path.display()),
-        )
-        .map_err(|e| format!("Cannot write sequence editor script: {e}"))?;
-        script.to_string_lossy().into_owned()
-    };
-    #[cfg(not(windows))]
-    let editor_value = {
-        let script = temp_dir.join("seq.sh");
-        std::fs::write(
-            &script,
-            format!("#!/bin/sh\ncp '{}' \"$1\"\n", todo_path.display()),
-        )
-        .map_err(|e| format!("Cannot write sequence editor script: {e}"))?;
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700));
-        script.to_string_lossy().into_owned()
-    };
-
-    let out = git_cmd(&plan.repo, &["rebase", "-i", &plan.base])
-        .and_then(|mut git| git.env("GIT_SEQUENCE_EDITOR", &editor_value).output())
-        .map_err(|e| format!("git rebase failed to launch: {e}"))?;
-    let _ = std::fs::remove_dir_all(&temp_dir);
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+/// Rebases after the plan. It can stop at a conflict, as any rebase does.
+pub fn execute_rebase(plan: &RebasePlan) -> Result<(), String> {
+    if let Some(why) = plan.why_not() {
+        return Err(why.to_owned());
     }
-    Ok(format!("Rebased {} onto {}.", crate::words::counted(plan.commits.len(), "commit"), plan.base))
-}
-
-#[derive(Clone, Copy, Debug)]
-enum RowHit {
-    CycleAction(usize),
-    MoveUp(usize),
-    MoveDown(usize),
-}
-
-/// Floating interactive rebase planner card (`RebaseView`).
-pub struct RebaseView {
-    plan: RebasePlan,
-    hits: RefCell<Vec<(Rect, RowHit)>>,
-    run_btn: RefCell<Rect>,
-    cancel_btn: RefCell<Rect>,
-}
-
-impl RebaseView {
-    #[must_use]
-    pub fn new(plan: RebasePlan) -> Self {
-        Self {
-            plan,
-            hits: RefCell::new(Vec::new()),
-            run_btn: RefCell::new(Rect::ZERO),
-            cancel_btn: RefCell::new(Rect::ZERO),
-        }
-    }
-
-    pub fn set_plan(&mut self, plan: RebasePlan) {
-        self.plan = plan;
-    }
-
-    #[must_use]
-    pub fn plan(&self) -> &RebasePlan {
-        &self.plan
-    }
-}
-
-impl Widget for RebaseView {
-    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
-        Vec2::new(
-            PLANNER_W.min(available.x.max(320.0)),
-            PLANNER_H.min(available.y.max(220.0)),
-        )
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let bounds = ctx.bounds;
-        let theme = ctx.theme;
-        let font = ctx.font;
-        let caption_px = theme.text_size(11.5, TextRole::Caption);
-        let body_px = theme.text_size(12.0, TextRole::Body);
-
-        ctx.canvas.rounded_rect(bounds, 8.0, theme.surface);
-        ctx.canvas.stroke_rect(bounds, 8.0, 1.0, theme.border);
-        draw_mid(
-            ctx.canvas,
-            font,
-            &format!("INTERACTIVE REBASE \u{b7} onto {}", self.plan.base),
-            bounds.x + 14.0,
-            bounds.y + 18.0,
-            caption_px,
-            theme.muted,
-        );
-        ctx.canvas.line(
-            vec2(bounds.x, bounds.y + 36.0),
-            vec2(bounds.right(), bounds.y + 36.0),
-            1.0,
-            theme.border.with_alpha(0.6),
-        );
-
-        let mut hits = self.hits.borrow_mut();
-        hits.clear();
-        let body = Rect::new(
-            bounds.x + 10.0,
-            bounds.y + 42.0,
-            (bounds.width - 20.0).max(0.0),
-            (bounds.height - 92.0).max(0.0),
-        );
-        ctx.canvas.clipped(body, |c| {
-            let mut y = body.y;
-            for (idx, commit) in self.plan.commits.iter().enumerate() {
-                if y + ROW_H > body.bottom() {
-                    break;
-                }
-                let row = Rect::new(body.x, y, body.width, ROW_H - 2.0);
-                c.rounded_rect(row, 4.0, theme.surface);
-                // Action cycle pill
-                let pill = Rect::new(row.x + 4.0, row.y + 3.0, 62.0, row.height - 6.0);
-                c.rounded_rect(pill, 3.0, commit.action.tint().with_alpha(0.24));
-                c.stroke_rect(pill, 3.0, 1.0, commit.action.tint());
-                draw_mid(
-                    c,
-                    font,
-                    commit.action.keyword(),
-                    pill.x + 8.0,
-                    pill.center().y,
-                    caption_px,
-                    commit.action.tint(),
-                );
-                hits.push((pill, RowHit::CycleAction(idx)));
-
-                draw_mid(
-                    c,
-                    font,
-                    &format!("{}  {}", commit.short_oid, commit.subject),
-                    pill.right() + 10.0,
-                    row.center().y,
-                    body_px,
-                    theme.text,
-                );
-
-                // Up / Down reorder controls
-                let down_rect = Rect::new(row.right() - 26.0, row.y + 3.0, 22.0, row.height - 6.0);
-                let up_rect = Rect::new(down_rect.x - 26.0, row.y + 3.0, 22.0, row.height - 6.0);
-                c.rounded_rect(up_rect, 3.0, theme.surface);
-                c.rounded_rect(down_rect, 3.0, theme.surface);
-                draw_mid(c, font, "\u{2191}", up_rect.x + 7.0, up_rect.center().y, caption_px, theme.text);
-                draw_mid(c, font, "\u{2193}", down_rect.x + 7.0, down_rect.center().y, caption_px, theme.text);
-                hits.push((up_rect, RowHit::MoveUp(idx)));
-                hits.push((down_rect, RowHit::MoveDown(idx)));
-
-                y += ROW_H;
-            }
-        });
-
-        let fy = bounds.bottom() - 40.0;
-        let run = Rect::new(bounds.right() - 134.0, fy, 120.0, 28.0);
-        let cancel = Rect::new(run.x - 86.0, fy, 78.0, 28.0);
-        ctx.canvas.rounded_rect(run, 5.0, theme.accent);
-        draw_mid(ctx.canvas, font, "Execute Rebase", run.x + 12.0, run.center().y, caption_px, Color::WHITE);
-        ctx.canvas.rounded_rect(cancel, 5.0, theme.surface);
-        ctx.canvas.stroke_rect(cancel, 5.0, 1.0, theme.border);
-        draw_mid(ctx.canvas, font, "Cancel", cancel.x + 18.0, cancel.center().y, caption_px, theme.text);
-        *self.run_btn.borrow_mut() = run;
-        *self.cancel_btn.borrow_mut() = cancel;
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        match event.event {
-            InputEvent::Pointer(p) if p.button == MouseButton::Left && p.phase == Phase::Down => {
-                let position = p.position;
-                if self.run_btn.borrow().contains(position) {
-                    ctx.emit(Action::Custom("rebase:execute".to_owned()));
-                    ctx.consume();
-                    return;
-                }
-                if self.cancel_btn.borrow().contains(position) {
-                    ctx.emit(Action::Custom("rebase:cancel".to_owned()));
-                    ctx.consume();
-                    return;
-                }
-                let hit = self
-                    .hits
-                    .borrow()
-                    .iter()
-                    .find(|(r, _)| r.contains(position))
-                    .map(|(_, h)| *h);
-                if let Some(hit) = hit {
-                    match hit {
-                        RowHit::CycleAction(idx) => {
-                            if let Some(c) = self.plan.commits.get_mut(idx) {
-                                c.action = c.action.next();
-                            }
-                        }
-                        RowHit::MoveUp(idx) if idx > 0 => {
-                            self.plan.commits.swap(idx, idx - 1);
-                        }
-                        RowHit::MoveDown(idx) if idx + 1 < self.plan.commits.len() => {
-                            self.plan.commits.swap(idx, idx + 1);
-                        }
-                        _ => {}
-                    }
-                    ctx.redraw();
-                    ctx.consume();
-                }
-            }
-            InputEvent::Key {
-                key: Key::Escape,
-                down: true,
-                repeat: false,
-            } => {
-                ctx.emit(Action::Custom("rebase:cancel".to_owned()));
-                ctx.consume();
-            }
-            _ => {}
-        }
-    }
-}
-
-fn draw_mid(canvas: &mut Canvas, font: &Font, text: &str, x: f32, cy: f32, px: f32, color: Color) {
-    let layout = font.layout_shared(text, px, &TextOptions::default());
-    canvas.draw_text(font, &layout, vec2(x, cy - layout.size.y * 0.5), px, 1.0, color);
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+    let file = std::env::temp_dir().join(format!("hex-rebase-{}-{stamp}", std::process::id()));
+    std::fs::write(&file, format_rebase_todo(plan)).map_err(|error| format!("The plan couldn't be written: {error}"))?;
+    // Git starts its editor with a shell, on Windows too, and with the name of its list, which this one replaces.
+    let editor = format!("cp {}", quoted(&file.to_string_lossy().replace('\\', "/")));
+    let base = plan.base.as_deref().unwrap_or("--root");
+    let arguments = ["-c", "core.editor=true", "rebase", "--interactive", base];
+    let said = process::run_env(&plan.repo, &arguments, None, DEFAULT_TIMEOUT, &[("GIT_EDITOR", "true"), ("GIT_SEQUENCE_EDITOR", &editor)]);
+    let _ = std::fs::remove_file(&file);
+    if said.ok() { Ok(()) } else { Err(said.said()) }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use super::super::test_repository::{make, run};
     use super::*;
 
+    fn said(root: &Path, arguments: &[&str]) -> String {
+        String::from_utf8(run(root, arguments, b"")).expect("words")
+    }
+
     #[test]
-    fn action_cycles_and_formats_todo() {
-        assert_eq!(RebaseAction::Pick.next(), RebaseAction::Reword);
-        assert_eq!(RebaseAction::Drop.next(), RebaseAction::Pick);
-        let plan = RebasePlan {
-            repo: PathBuf::new(),
-            base: "origin/main".to_owned(),
-            commits: vec![
-                RebaseCommit {
-                    oid: "aaaaaaa".to_owned(),
-                    short_oid: "aaaaaaa".to_owned(),
-                    subject: "first".to_owned(),
-                    action: RebaseAction::Pick,
-                },
-                RebaseCommit {
-                    oid: "bbbbbbb".to_owned(),
-                    short_oid: "bbbbbbb".to_owned(),
-                    subject: "second".to_owned(),
-                    action: RebaseAction::Fixup,
-                },
+    fn commits_are_joined_dropped_and_get_another_message() {
+        let root = std::env::temp_dir().join(format!("hex-rebase-plan-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("a folder");
+        make(
+            &root,
+            &[
+                ("main", "Begin", &[("a", "1\n")]),
+                ("main", "Secnd\n\nWhy it is so.", &[("b", "1\n")]),
+                ("main", "Oops", &[("b", "2\n")]),
+                ("main", "Never", &[("c", "1\n")]),
             ],
-        };
-        assert_eq!(format_rebase_todo(&plan), "pick aaaaaaa first\nfixup bbbbbbb second\n");
+        );
+        // It has fewer commits than a plan can have.
+        let mut plan = load_rebase_plan(&root, PLANNED_COMMITS).expect("a plan");
+        assert_eq!(plan.commits.iter().map(|commit| commit.subject.as_str()).collect::<Vec<_>>(), ["Begin", "Secnd", "Oops", "Never"]);
+        assert_eq!(plan.base, None);
+        plan.commits[1].action = RebaseAction::Reword;
+        plan.commits[1].message = Some("It's the \"second\" $one".to_owned());
+        plan.commits[2].action = RebaseAction::Fixup;
+        plan.commits[3].action = RebaseAction::Drop;
+        execute_rebase(&plan).expect("git rebases");
+        assert_eq!(said(&root, &["log", "--format=%s"]).lines().collect::<Vec<_>>(), ["It's the \"second\" $one", "Begin"]);
+        assert_eq!(said(&root, &["log", "-1", "--format=%b"]).trim(), "Why it is so.");
+        assert_eq!(said(&root, &["show", "HEAD:b"]), "2\n");
+        assert!(!root.join("c").exists());
+
+        // Only what comes after the one that it is told.
+        let after = load_rebase_plan(&root, 1).expect("a plan");
+        assert_eq!((after.base.as_deref(), after.commits.len()), (Some("HEAD~1"), 1));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn what_git_would_refuse_is_known_before() {
+        let commit = |action| RebaseCommit { action, ..RebaseCommit::new("a", "a", "one") };
+        let plan = |actions: &[RebaseAction]| RebasePlan { commits: actions.iter().copied().map(commit).collect(), ..RebasePlan::default() };
+        use RebaseAction::{Drop, Fixup, Pick, Squash};
+        assert_eq!(plan(&[Pick, Squash, Drop]).why_not(), None);
+        for refused in [&[Drop, Drop][..], &[Squash, Pick], &[Drop, Fixup, Pick]] {
+            assert!(plan(refused).why_not().is_some(), "{refused:?}");
+        }
+        let mut without_words = plan(&[Pick]);
+        without_words.commits[0].message = Some("  ".to_owned());
+        assert!(without_words.why_not().is_some());
     }
 }

@@ -153,6 +153,9 @@ impl super::super::HexApp {
     pub(in crate::app) fn tools_start_debugging(&mut self) {
         // It counts for this start, whatever becomes of it.
         let built = self.debug_take_built();
+        if self.extensions_start_open_one() {
+            return;
+        }
         if let Some(root) = self.game_2d_root() {
             self.save_all_now();
             if self.debug_errors_stop_the_game(&root, true) {
@@ -375,6 +378,9 @@ impl super::super::HexApp {
     /// Ctrl+F5: the selected configuration run without the debugger, in the terminal (or
     /// `horizon-player.exe` for 2D Engine game projects). Returns whether it was handed over.
     pub(super) fn tools_run_without_debugging(&mut self) -> bool {
+        if self.extensions_start_open_one() {
+            return true;
+        }
         if let Some(root) = self.game_2d_root() {
             self.save_all_now();
             if self.debug_errors_stop_the_game(&root, false) {
@@ -784,13 +790,24 @@ impl super::super::HexApp {
         self.tools_ask_for_trust(&format!("The {}", self.tools_server_title(server)), vec![folder], |_| {});
     }
 
-    /// A server as people know it, `Rust language server (rust-analyzer)`.
+    /// A server as people know it with its program, `Rust language server (rust-analyzer)`.
     pub(in crate::app) fn tools_server_title(&self, server: &str) -> String {
-        let catalog = &self.tools.catalog;
-        let Some(spec) = catalog.server(server) else { return format!("{SERVER} {server}") };
+        let name = self.tools_server_name(server);
+        if self.tools.catalog.server(server).is_none() { name } else { format!("{name} ({})", self.tools_server_program(server)) }
+    }
+
+    /// A server as people know it, `Rust language server`.
+    pub(in crate::app) fn tools_server_name(&self, server: &str) -> String {
+        let Some(spec) = self.tools.catalog.server(server) else { return format!("{SERVER} {server}") };
         let language = self.editor.name_of_language(&spec.language_id).unwrap_or_else(|| server.to_owned());
-        let program = Path::new(catalog.command_for(spec)).file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        format!("{language} {SERVER} ({program})")
+        format!("{language} {SERVER}")
+    }
+
+    /// The program of a server, `rust-analyzer`.
+    pub(in crate::app) fn tools_server_program(&self, server: &str) -> String {
+        let catalog = &self.tools.catalog;
+        let command = catalog.server(server).map_or(server, |spec| catalog.command_for(spec));
+        Path::new(command).file_stem().unwrap_or_default().to_string_lossy().into_owned()
     }
 
     /// Stops the language server serving the file on screen.

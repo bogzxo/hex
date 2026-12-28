@@ -1504,6 +1504,11 @@ impl Document {
         self.lands.rename(old, new, root);
     }
 
+    /// Whether there is a step back and one forward.
+    pub fn steps(&self) -> [bool; 2] {
+        [!self.undo.is_empty(), !self.redo.is_empty()]
+    }
+
     pub fn undo(&mut self) {
         if let Some(step) = self.undo.pop() {
             let there = self.go_to(step, true);

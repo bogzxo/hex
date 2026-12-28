@@ -181,13 +181,13 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            shown("MarioController.hor", "marctr")
+            shown("HeroController.hor", "herctr")
                 .concat()
                 .to_lowercase(),
-            "marctr"
+            "herctr"
         );
-        assert_eq!(shown("MarioController.hor", "control"), ["Control"]);
-        assert_eq!(shown("MarioController.hor", "scripts/mario:12"), ["Mario"]);
+        assert_eq!(shown("HeroController.hor", "control"), ["Control"]);
+        assert_eq!(shown("HeroController.hor", "scripts/hero:12"), ["Hero"]);
         assert_eq!(shown("jump", "@ju"), ["ju"]);
         assert!(shown("Level.hor", "xyz").is_empty());
         assert!(shown("Level.hor", "").is_empty());

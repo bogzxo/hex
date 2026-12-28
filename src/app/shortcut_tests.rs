@@ -264,15 +264,15 @@ fn press_everything(window: &mut Window) -> Vec<String> {
     }
     let mut menus = Vec::new();
     let id = app.shell_state.menus.widget_id().expect("a menu bar");
-    let bar = app.ui.get_mut::<MenuBar>(id).expect("mounted");
-    let models: Vec<_> = (0..).map_while(|at| bar.menu_mut(at).cloned()).collect();
+    let bar = app.ui.get::<MenuBar>(id).expect("mounted");
+    let models = bar.menus().to_vec();
     for menu in &models {
         entries_of(menu, &mut menus);
     }
     for (label, shortcut, id) in menus {
         let widget = app.shell_state.menus.widget_id().expect("a menu bar");
         let action = Action::Command(id);
-        let Some(action) = app.shell_state.menus.handle_action(widget, &action) else {
+        let Some(action) = app.shell_state.menus.picked(widget, &action) else {
             continue;
         };
         let known = app
@@ -750,14 +750,17 @@ fn the_palette_has_what_the_menus_offer() {
     let app = app(&mut window);
     let (rows, _) = app.shell_all_commands();
     let state = app.shell_menu_state();
-    let offered = app.shell_state.menus.palette_commands(&state);
-    assert!(offered.len() > 90, "{}", offered.len());
+    let offered = crate::menus::palette_commands(&state, &app.shell_menu_keys());
+    assert!(offered.len() > 150, "{}", offered.len());
     for entry in &offered {
         let is_it = |row: &crate::palette::PaletteCommand| {
             let known = app.commands.iter().find(|known| known.id == row.id);
             row.action == entry.action || known.is_some_and(|known| is_same_command(known, &entry.action))
         };
         assert!(rows.iter().any(is_it), "{} > {} isn't in the palette", entry.category, entry.label);
+    }
+    for id in crate::menus::tests::ONLY_IN_THE_PALETTE {
+        assert!(rows.iter().any(|row| row.id == *id), "{id} has left the menus and isn't in the palette");
     }
     let keyboard = rows.iter().find(|row| row.label.starts_with("Keyboard Shortcuts")).expect("the shortcuts");
     assert!(keyboard.enabled && keyboard.shortcut == "Ctrl+K Ctrl+S", "{keyboard:?}");
@@ -814,6 +817,8 @@ fn a_column_counts_letters_in_the_status_bar_and_in_go_to_line() {
 fn a_command_is_found_by_its_earlier_name() {
     let (mut window, folder) = with_a_file("earlier-names");
     let app = app(&mut window);
+    // The commands of the excerpts are only in the list while there are some.
+    app.multibuffer_open_search("main", &[(folder.join("project/main.rs"), 0)]);
     let (commands, _) = app.shell_all_commands();
     let found = |query: &str| find_commands(&commands, &Default::default(), &[], query, &[]);
     for (id, name) in crate::palette::OLD_NAMES {

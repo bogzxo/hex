@@ -20,7 +20,7 @@ use horizon::rig3d::{RigFile, file_of};
 use horizon_core::Rect;
 use horizon_ui::Paint;
 
-use super::publish::dialog::wrap;
+use horizon_ui::dialogs::wrap_lines as wrap;
 use horizon_ui::look::parts::fit;
 use super::viewport3d::Chip;
 use super::{Button, Hit, Region, label, pill, tool_button};

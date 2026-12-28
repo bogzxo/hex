@@ -80,7 +80,7 @@ impl SettingsPanel {
         others.into_iter().map(|other| name_and_group(other).0.to_owned()).collect()
     }
 
-    fn name_of(&self, id: &str) -> String {
+    pub(super) fn name_of(&self, id: &str) -> String {
         let all = self.keybindings.borrow();
         let entry = all.entries().iter().find(|entry| entry.command_id == id);
         entry.map_or_else(|| id.to_owned(), |entry| name_and_group(entry).0.to_owned())
@@ -92,7 +92,7 @@ impl SettingsPanel {
         if count == 0 {
             return;
         }
-        self.before = Some(Before::Keys(Box::new(before)));
+        self.before = Some(Before { scope: self.scope, values: Vec::new(), keys: Some(Box::new(before)) });
         self.change_keys(
             |all| {
                 all.reset_all();

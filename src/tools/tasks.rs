@@ -671,18 +671,23 @@ fn split_object_entries(body: &str) -> Vec<(String, String)> {
         if i >= bytes.len() {
             break;
         }
-        if skip_non_code(bytes, &mut i) {
-            continue;
-        }
         let key_start = i;
-        while i < bytes.len() && is_ident(bytes[i]) {
-            i += 1;
-        }
-        if i == key_start {
-            i += 1;
-            continue;
-        }
-        let key = body[key_start..i].to_owned();
+        // A name with a space in it stands in quotes.
+        let key = if skip_non_code(bytes, &mut i) {
+            if bytes[key_start] != b'"' {
+                continue;
+            }
+            unquote(&body[key_start..i])
+        } else {
+            while i < bytes.len() && is_ident(bytes[i]) {
+                i += 1;
+            }
+            if i == key_start {
+                i += 1;
+                continue;
+            }
+            body[key_start..i].to_owned()
+        };
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }

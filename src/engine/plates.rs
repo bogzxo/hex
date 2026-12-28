@@ -137,10 +137,10 @@ impl EngineWorkspaceView {
         [
             ("Grid", "grid", shown.grid),
             ("Colliders", "colliders", shown.colliders),
-            ("Hitboxes and hurtboxes", "hitboxes", shown.hitboxes),
+            ("Hitboxes and Hurtboxes", "hitboxes", shown.hitboxes),
             ("Cameras", "cameras", shown.cameras),
             ("Gizmos", "gizmos", shown.gizmos),
-            ("Script drawings", "drawings", shown.drawings),
+            ("Script Drawings", "drawings", shown.drawings),
         ]
     }
 
@@ -154,6 +154,7 @@ impl EngineWorkspaceView {
             }
             Hit::AssetCategory(category) => Some(self.dock.category == *category),
             Hit::AssetDeep => Some(self.dock.is_deep),
+            Hit::View3D(chip) => self.is_ticked_3d(*chip),
             _ => None,
         }
     }

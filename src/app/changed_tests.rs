@@ -5,11 +5,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use horizon::ui::platform::{InjectableDialogs, PlatformDialogs, SaveChoice};
+use horizon::ui::platform::{InjectableDialogs, PlatformDialogs};
 use horizon_input::Key;
 use horizon_ui::commands::KeyStroke;
 
-use super::documents::SheetOutcome;
 use super::shortcut_tests::{app, press, with_a_file};
 use super::typing_tests::Window;
 use crate::bridge::AppAction;
@@ -74,12 +73,16 @@ impl Open {
     }
 
     fn is_asked(&mut self) -> bool {
-        app(&mut self.window).documents_question().is_some()
+        app(&mut self.window).asked().is_some()
     }
 
-    fn answer(&mut self, outcome: SheetOutcome) {
+    /// Presses a button of the question, or Escape for `None`.
+    fn answer(&mut self, button: impl Into<Option<&'static str>>) {
         self.until("a question", Self::is_asked);
-        app(&mut self.window).documents_answer(outcome);
+        match button.into() {
+            Some(button) => app(&mut self.window).answer(button),
+            None => app(&mut self.window).leave_question(),
+        }
         self.until("the question is gone", |open| !open.is_asked());
     }
 }
@@ -95,14 +98,14 @@ fn a_scene_changed_outside_is_asked_about_and_mine_can_be_kept() {
     let mut open = Open::new("changed-mine");
     fs::write(&open.scene, a_scene(7)).expect("another program");
     open.until("noticed without saving", Open::is_asked);
-    let question = app(&mut open.window).documents_question().expect("a question");
+    let question = app(&mut open.window).asked().expect("a question");
     assert!(question.contains("Main.scene.hor"), "{question}");
     // Nothing happens before the answer, nor when there is none.
     assert_eq!((open.on_disk(), open.unsaved()), (a_scene(7), vec![(open.scene.clone(), a_scene(2))]));
-    open.answer(SheetOutcome::Cancel);
+    open.answer(None);
     assert_eq!((open.on_disk(), open.unsaved()), (a_scene(7), vec![(open.scene.clone(), a_scene(2))]));
     press(&mut open.window, SAVE);
-    open.answer(SheetOutcome::Save);
+    open.answer("Keep Mine");
     open.until("written", |open| open.unsaved().is_empty());
     assert_eq!(open.on_disk(), a_scene(2));
 }
@@ -111,7 +114,7 @@ fn a_scene_changed_outside_is_asked_about_and_mine_can_be_kept() {
 fn the_other_scene_can_be_taken_and_one_step_back_brings_mine() {
     let mut open = Open::new("changed-other");
     fs::write(&open.scene, a_scene(7)).expect("another program");
-    open.answer(SheetOutcome::DontSave);
+    open.answer("Take the File");
     assert_eq!((open.on_disk(), open.unsaved()), (a_scene(7), vec![]));
     open.view(|view| view.history(false));
     assert_eq!(open.unsaved(), [(open.scene.clone(), a_scene(2))]);
@@ -130,7 +133,7 @@ fn a_scene_goes_on_under_another_name() {
     // Nobody has to know what a scene file ends in.
     let mine = open.scene.with_file_name("Mine.scene.hor");
     dialogs.push_save_file(Some(open.scene.with_file_name("Mine").to_string_lossy().into_owned()));
-    open.answer(SheetOutcome::SaveAs);
+    open.answer("Save As...");
     assert_eq!((open.on_disk(), fs::read_to_string(&mine).expect("a new file")), (a_scene(7), a_scene(2)));
     assert_eq!((open.view(|view| view.shown_path()), open.unsaved()), (Some(mine.clone()), vec![]));
 
@@ -177,7 +180,7 @@ fn a_scene_that_cannot_be_written_says_so_and_stays_unsaved() {
 fn a_script_gets_the_same_question() {
     let dialogs = Arc::new(InjectableDialogs::default());
     let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
-    for (at, outcome) in [SheetOutcome::Save, SheetOutcome::DontSave, SheetOutcome::SaveAs].into_iter().enumerate() {
+    for (at, button) in ["Keep Mine", "Take the File", "Save As..."].into_iter().enumerate() {
         let (mut window, folder) = with_a_file(&format!("changed-script-{at}"));
         let file = folder.join("project/main.rs");
         window.types("x");
@@ -192,23 +195,23 @@ fn a_script_gets_the_same_question() {
         fs::write(&file, "of another program\n").expect("written");
         press(&mut window, SAVE);
         let end = Instant::now() + Duration::from_secs(20);
-        while app(&mut window).documents_question().is_none() {
+        while app(&mut window).asked().is_none() {
             assert!(Instant::now() < end, "{}", app(&mut window).shell_said());
             window.frame();
         }
         let on_disk = || fs::read_to_string(&file).expect("the file");
         assert_eq!((on_disk().as_str(), text(&mut window)), ("of another program\n", mine.clone()));
         let other = folder.join("project/other.rs");
-        if outcome == SheetOutcome::SaveAs {
+        if button == "Save As..." {
             dialogs.push_save_file(Some(other.to_string_lossy().into_owned()));
         }
-        app(&mut window).documents_answer(outcome);
-        while app(&mut window).documents_question().is_some() {
-            window.frame();
-        }
-        match outcome {
-            SheetOutcome::Save => assert_eq!((on_disk(), text(&mut window)), (mine.0.clone(), (mine.0, false))),
-            SheetOutcome::SaveAs => {
+        let asked = app(&mut window).asked().expect("a question");
+        assert!(asked.contains("Your text has 1 changed line, the file on the disk "), "{asked}");
+        app(&mut window).answer(button);
+        window.frame();
+        match button {
+            "Keep Mine" => assert_eq!((on_disk(), text(&mut window)), (mine.0.clone(), (mine.0, false))),
+            "Save As..." => {
                 assert_eq!(fs::read_to_string(&other).expect("a new file"), mine.0);
                 assert_eq!((on_disk().as_str(), text(&mut window).1), ("of another program\n", false));
             }
@@ -227,14 +230,14 @@ fn a_deleted_scene_is_asked_about_and_written_again() {
     let mut open = Open::new("changed-deleted");
     fs::remove_file(&open.scene).expect("another program");
     open.until("noticed without saving", Open::is_asked);
-    let question = app(&mut open.window).documents_question().expect("a question");
+    let question = app(&mut open.window).asked().expect("a question");
     assert!(question.contains("Main.scene.hor was deleted"), "{question}");
     // Without an answer everything stays as it is.
-    open.answer(SheetOutcome::DontSave);
+    open.answer("Not Now");
     assert!(!open.scene.exists());
     assert_eq!(open.unsaved(), [(open.scene.clone(), a_scene(2))]);
     press(&mut open.window, SAVE);
-    open.answer(SheetOutcome::Save);
+    open.answer("Save Again");
     open.until("written", |open| open.unsaved().is_empty());
     assert_eq!(open.on_disk(), a_scene(2));
 
@@ -262,17 +265,18 @@ fn hex_stays_open_until_somebody_decides_about_a_rig_file() {
     // The scene is saved, the rig waits for an answer.
     app(&mut open.window).dispatch(AppAction::SaveAll);
     open.until("a question", Open::is_asked);
-    let question = app(&mut open.window).documents_question().expect("a question");
+    let question = app(&mut open.window).asked().expect("a question");
     assert!(question.contains("giant.rig.hor"), "{question}");
     open.until("written", |open| open.unsaved().is_empty());
-    open.answer(SheetOutcome::Cancel);
+    open.answer(None);
     assert_eq!(on_disk(), theirs);
-    dialogs.push_save_choice(SaveChoice::Save);
-    assert!(!app(&mut open.window).confirm_engine_documents_for_exit(), "it would close");
+    assert!(!app(&mut open.window).confirm_and_shutdown(), "a question is up");
+    app(&mut open.window).answer("Save");
+    assert!(!app(&mut open.window).should_quit, "the other program's change is asked about first");
     assert_eq!(on_disk(), theirs);
-    open.answer(SheetOutcome::Save);
+    open.answer("Keep Mine");
     assert!(on_disk().contains("bones"), "{}", on_disk());
-    assert!(app(&mut open.window).confirm_engine_documents_for_exit(), "nothing is left to ask");
+    assert!(app(&mut open.window).confirm_and_shutdown(), "nothing is left to ask");
 }
 
 /// The Rig Editor looks at its file before it writes, and while the disk is busy the text of the tab isn't there yet.

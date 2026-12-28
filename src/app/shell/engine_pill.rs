@@ -1,13 +1,11 @@
 //! The way of the Engine workspace out of the window and back: the button beside "Engine" in the title bar, its menu, and
 //! dragging it out.
 
-use std::collections::HashMap;
-
 use glam::{Vec2, vec2};
 use horizon_core::Origin;
 use horizon_input::{InputEvent, InputState, MouseButton, Phase};
 use horizon_layout::Style;
-use horizon_ui::commands::{MenuItemModel, MenuModel};
+use horizon_ui::menus::MenuEntries;
 use horizon_ui::{Action, WidgetId};
 
 use super::modes::{PILL_Z, WorkspaceMode};
@@ -120,23 +118,19 @@ impl HexApp {
         if !self.shell_is_on_engine(at) {
             return false;
         }
-        let keys = shortcut_for_command_id(OUT, &self.keybindings.borrow()).map(keys_shown).unwrap_or_default();
+        let keys = self.shell_menu_keys();
         let displays = self.engine_displays();
-        let mut model = MenuModel::new("Engine");
-        let mut actions = HashMap::new();
-        for (id, entry) in (1..).zip(entries(self.engine_state.out.is_some(), &displays)) {
+        let mut menu = MenuEntries::new();
+        for entry in entries(self.engine_state.out.is_some(), &displays) {
             let Some((label, command)) = entry else {
-                model.add_separator();
+                menu.add_separator();
                 continue;
             };
-            let mut item = MenuItemModel::action(id, label);
-            if command == OUT {
-                item.shortcut.clone_from(&keys);
-            }
-            model.add_item(item);
-            actions.insert(id, AppAction::RunCommand(command));
+            let action = AppAction::RunCommand(command);
+            let keys = keys(&action).unwrap_or_default();
+            menu.add(label, action).shortcut = keys;
         }
-        self.shell_open_menu_at(at, model, actions);
+        self.shell_open_menu_at(at, menu);
         true
     }
 

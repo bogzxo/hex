@@ -8,6 +8,7 @@ use horizon_input::{InputEvent, Key, Modifiers, MouseButton, Phase, Pointer, Scr
 use horizon_text::TextPosition;
 
 use super::HexApp;
+use super::ask::Question;
 use super::shortcut_tests::{app, with_a_file};
 use super::typing_tests::Window;
 use crate::test_parts::{Part, in_parts};
@@ -392,6 +393,10 @@ fn state(window: &mut Window) -> (String, (TextPosition, TextPosition)) {
     (text, chosen(window))
 }
 
+fn ask(window: &mut Window) {
+    app(window).ask(Question::new("held", "Keep it?", "", ["Yes", "No"]), |_, _| {});
+}
+
 /// The pointer goes on over the code without a button and changes nothing, and the button that comes up late doesn't
 /// either.
 fn nothing_follows(window: &mut Window, from: Vec2, before: &(String, (TextPosition, TextPosition)), what: &str) {
@@ -427,7 +432,7 @@ fn a_question_that_opens_during_a_drag_ends_it() {
         let to = pull(&mut window, carried);
         open_while_held(&mut window, &ROWS[0]);
         let before = state(&mut window);
-        app(&mut window).documents_show_dirty_sheet("main.rs", "Keep it?");
+        ask(&mut window);
         for _ in 0..30 {
             window.frame();
         }
@@ -477,7 +482,7 @@ fn a_question_takes_the_pointer_from_the_history_too() {
     assert_eq!(app(&mut window).ui.hit_test(on), Some(time), "nothing lies over it");
     pointer(&mut window, Phase::Down, on, MouseButton::Left);
     assert!(held(&mut window));
-    app(&mut window).documents_show_dirty_sheet("main.rs", "Keep it?");
+    ask(&mut window);
     for _ in 0..30 {
         window.frame();
     }
@@ -514,7 +519,7 @@ fn only_escape_takes_a_dragged_number_back() {
             }
         }),
         ("question", true, |window, _| {
-            app(window).documents_show_dirty_sheet("main.rs", "Keep it?");
+            ask(window);
             for _ in 0..30 {
                 window.frame();
             }

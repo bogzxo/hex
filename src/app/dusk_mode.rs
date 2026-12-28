@@ -21,8 +21,8 @@
 //!   `self.dusk_rail_width()` (0 in Dusk), the bottom tab strip row is `self.dusk_hides_bottom_tabs()`.
 //! - `shell/modes.rs`: the pills call `dusk_enter` (Dusk) and `dusk_leave` (Dawn);
 //!   `shell_sync_title` uses `dusk_title()` when it is `Some`; add the Engine pill.
-//! - menus: `self.dusk_active()` swaps the menu bar's model for `crate::dusk_mode::menus()`,
-//!   an entry runs `self.dusk_run_command(command)`.
+//! - menus: `self.dusk_active()` gives the menu bar the menus of the terminal workspace, whose
+//!   rows run `self.dusk_run_command(command)`.
 
 use horizon_core::Rect;
 use horizon_input::{InputEvent, InputState, Key};
@@ -399,13 +399,8 @@ impl super::HexApp {
         }
         self.dusk_mode_state.chrome_hidden = hidden;
         self.terminal_with(|term| Self::dusk_dress_tabs(term, hidden));
-        let mut rail: Vec<WidgetId> = Vec::new();
-        rail.extend(self.activity_panel);
-        rail.extend(self.activity_buttons.iter().map(|(_, id)| *id));
-        rail.extend(self.activity_rows.iter().copied());
-        rail.extend(self.activity_extra.iter().map(|(_, id)| *id));
-        for id in rail {
-            self.ui.set_visible(id, !hidden);
+        if let Some(bar) = self.activity_bar {
+            self.ui.set_visible(bar, !hidden);
         }
         let head = [self.bottom_tabs, self.bottom_collapse, self.bottom_maximize];
         self.with_bottom_ui(|pane_ui| {

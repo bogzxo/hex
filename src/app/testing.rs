@@ -165,11 +165,11 @@ impl super::HexApp {
             "test.explorer" => self.testing_show_explorer(),
             "test.filter" => {
                 self.testing_show_explorer();
-                self.testing_with_panel(TestExplorerPanel::focus_filter);
+                self.testing_with_panel(|panel| panel.focus_filter());
                 self.sidebar_take_keyboard(self.testing_state.panel);
             }
             "test.collapse_all" => {
-                self.testing_with_panel(TestExplorerPanel::collapse_all);
+                self.testing_with_panel(|panel| panel.collapse_all());
             }
             _ => return false,
         }
@@ -555,6 +555,11 @@ impl super::HexApp {
         self.testing_state.ran.1
     }
 
+    /// A run is there that can be repeated.
+    pub(super) fn testing_has_run(&self) -> bool {
+        self.testing_state.controller.has_last_run()
+    }
+
     /// The panel says how long ago the last run was over, which changes once a minute.
     fn testing_refresh_ago(&mut self) {
         if !self.testing_explorer_visible() {
@@ -608,7 +613,7 @@ impl super::HexApp {
             return false;
         }
         let actions = self
-            .testing_with_panel(TestExplorerPanel::drain_actions)
+            .testing_with_panel(|panel| panel.drain_actions())
             .unwrap_or_default();
         for asked in actions {
             self.testing_apply_panel_action(asked);

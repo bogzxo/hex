@@ -3,6 +3,7 @@
 
 pub mod agentic;
 mod ai_edit;
+mod ask;
 mod at_work;
 mod auto_save;
 pub mod args;
@@ -30,6 +31,7 @@ mod engine_mode;
 mod engine_window_tests;
 mod extensions;
 mod farewell;
+mod file_views;
 mod formatting;
 mod guidance;
 mod hex_link;
@@ -43,6 +45,7 @@ mod live_edit;
 pub mod measure;
 mod multibuffer;
 mod navigation;
+mod new_project;
 mod notebooks;
 mod outline;
 mod sections;
@@ -57,6 +60,7 @@ mod rename;
 mod rooms;
 pub(crate) mod session;
 mod settings_files;
+mod settings_profile;
 #[cfg(test)]
 pub(crate) mod session_tests;
 mod shell;
@@ -119,9 +123,8 @@ use horizon::ui::editor::CodeEditor;
 use horizon::ui::file_browser::FileDialogRequest;
 use horizon::ui::lists::TabStripView;
 use horizon::ui::panels::{StatusBar, TitleBar, window_action};
-use horizon::ui::platform::{ConfirmAlertRequest, PlatformAppearance, PlatformDialogs, SaveChoice};
+use horizon::ui::platform::{PlatformAppearance, PlatformDialogs};
 use horizon::ui::{Action, Ui, WidgetId};
-use horizon_graphics::Font;
 use horizon_input::{InputEvent, InputState, Phase};
 use horizon_text::TextPosition;
 use web_time::Instant;
@@ -135,7 +138,7 @@ use crate::editor::{
     ClosePromptChoice, Editor, EditorTab, ExternalChangeKind, OpenOutcome, PendingClosePrompt, SaveOutcome, TabId,
 };
 use crate::extensions::Extensions;
-use horizon_ui::controls::{Button, Shape, Toolbar};
+use horizon_ui::controls::{Button, Rail, RailEntry, Toolbar};
 use horizon_ui::look::{Icon, height, space, width};
 use horizon_ui::terminal_tabs::TerminalTabs;
 use crate::search::SearchPanel;
@@ -146,14 +149,13 @@ use crate::tools::output::{OutputChannelId, OutputStream};
 pub(crate) use self::dawn_extras::key_of;
 use self::tools::logs::{CHANNELS_TOP, OUTPUT_TOP, mount_output};
 use crate::tools::{DebugPanel, Problems, ProblemsPanel, Tools};
-use crate::vcs::{SourceControl, SourceControlView};
+use crate::vcs::{MergeSession, SourceControl, SourceControlPanel, SourceControlView};
 use crate::words::counted;
 use crate::workspace::ExplorerPanel;
 
 pub use args::LaunchOptions;
 pub use engine_mode::window::{CodeWindow, EngineWindow};
 pub(crate) use session::data_root_dir;
-pub(crate) use previews::open_external_url;
 
 /// As tall as the system's own bar on macOS, whose three buttons stand in its middle.
 const TITLE_BAR_H: f32 = if cfg!(target_os = "macos") {
@@ -163,8 +165,6 @@ const TITLE_BAR_H: f32 = if cfg!(target_os = "macos") {
 };
 const STATUS_BAR_H: f32 = height::STATUS;
 const ACTIVITY_BAR_W: f32 = width::RAIL;
-/// Above the first icon of the activity bar and below the gear.
-const RAIL_ROOM: f32 = space::TIGHT;
 const TAB_STRIP_H: f32 = height::HEAD;
 /// The two buttons that make the bottom panel large and put it away.
 const PANEL_BUTTONS_W: f32 = space::NEAR + height::BUTTON * 2.0;
@@ -264,6 +264,7 @@ pub struct HexApp {
     test_clock: Option<u64>,
     extensions_state: extensions::ExtensionsState,
     vcs_state: vcs::VcsState,
+    ask_state: ask::AskState,
     tools_state: tools::ToolsState,
     snippets: snippets::SnippetsState,
     workspace_state: workspace::WorkspaceState,
@@ -290,6 +291,7 @@ pub struct HexApp {
     hex_link_state: hex_link::HexLinkState,
     hidl_build_state: hidl_build::HidlBuildState,
     hidl_project_state: hidl_project::HidlProjectState,
+    new_project_state: new_project::NewProjectState,
     script_runs: script_runs::ScriptRunsState,
     ai_edit_state: ai_edit::AiEditState,
     conflicts: conflicts::Conflicts,
@@ -318,12 +320,7 @@ pub struct HexApp {
     // Top-level chrome & workbench host
     title_bar: Option<WidgetId>,
     menu_bar: Option<WidgetId>,
-    activity_panel: Option<WidgetId>,
-    activity_buttons: Vec<(SidebarView, WidgetId)>,
-    /// Every rail button but the gear, top to bottom.
-    activity_rows: Vec<WidgetId>,
-    /// Rail buttons with no sidebar view in this build yet, by `ActivityEntry::id`.
-    activity_extra: Vec<(&'static str, WidgetId)>,
+    activity_bar: Option<WidgetId>,
     workbench_host: Option<WidgetId>,
     dock_animations_ready: bool,
     status_bar: Option<WidgetId>,
@@ -377,12 +374,11 @@ pub struct HexApp {
     external_poll: f32,
     shown_status: [String; 7],
     /// Scalar cache for `sync_status_bar` to avoid per-frame `format!`/clone churn on steady frames.
-    status_cache: Option<(Option<TabId>, usize, usize, usize, usize, usize, u32, bool)>,
+    status_cache: Option<(Option<TabId>, usize, usize, usize, usize, usize, &'static str, u32, bool)>,
     /// The characters in the selection of the mounted editor, and the selection they were counted for.
     selected_chars: Option<SelectedChars>,
     /// What is still ending while Hex closes; waited for when the app is dropped.
     farewell: farewell::Farewell,
-    ui_font: Font,
 
     /// Window chrome the C# Hex 3 top bar, rail, panel strip, toast and work indicator keep.
     chrome: chrome::ChromeState,
@@ -432,6 +428,8 @@ fn all_commands(tools: &Tools, is_on: impl Fn(crate::modules::ModuleId) -> bool)
     if is_on(ModuleId::LocalAi) {
         all.extend(ai_edit::ai_edit_commands());
     }
+    all.extend(HexApp::new_project_commands());
+    all.extend(HexApp::extensions_own_commands());
     all.extend(HexApp::multibuffer_commands());
     if is_on(ModuleId::Notebooks) {
         all.extend(HexApp::notebooks_commands());
@@ -487,6 +485,7 @@ impl HexApp {
             test_clock: None,
             extensions_state: extensions::ExtensionsState::default(),
             vcs_state: vcs::VcsState::default(),
+            ask_state: ask::AskState::default(),
             tools_state: tools::ToolsState::default(),
             snippets: snippets::SnippetsState::default(),
             workspace_state: workspace::WorkspaceState::default(),
@@ -512,6 +511,7 @@ impl HexApp {
             hex_link_state: Default::default(),
             hidl_build_state: Default::default(),
             hidl_project_state: Default::default(),
+            new_project_state: Default::default(),
             script_runs: Default::default(),
             ai_edit_state: Default::default(),
             conflicts: Default::default(),
@@ -533,10 +533,7 @@ impl HexApp {
 
             title_bar: None,
             menu_bar: None,
-            activity_panel: None,
-            activity_buttons: Vec::new(),
-            activity_rows: Vec::new(),
-            activity_extra: Vec::new(),
+            activity_bar: None,
             workbench_host: None,
             dock_animations_ready: false,
             status_bar: None,
@@ -591,7 +588,6 @@ impl HexApp {
             status_cache: None,
             selected_chars: None,
             farewell: farewell::Farewell::default(),
-            ui_font: Font::inter(),
 
             chrome: chrome::ChromeState::default(),
             guidance: guidance::GuidanceState::default(),
@@ -644,7 +640,7 @@ impl HexApp {
 
     /// Whether the side bar shows `view`.
     fn sidebar_shows(&self, view: SidebarView) -> bool {
-        self.sidebar_visible && self.sidebar_view == view
+        self.sidebar_visible && self.sidebar_view == view && !self.testing_sidebar_active()
     }
 
     /// Brings a view of the side bar up, also from behind a mode that hid the panels.
@@ -661,7 +657,7 @@ impl HexApp {
     fn reveal_bottom_tab(&mut self, tab: BottomTab) {
         self.ensure_bottom_mounted();
         // A tab is chosen: the values and the task picker give way.
-        self.tools_hide_bottom_widgets();
+        self.tools_hide_values();
         self.bottom_tab = tab;
         self.bottom_visible = true;
         self.dock.set_tool_panel_visible(BOTTOM_ID, true);
@@ -1307,8 +1303,8 @@ impl HexApp {
                 let vcs_shared = Rc::clone(&self.vcs);
                 let font = self.theme.code_font_face();
                 if let Some(w) = self.with_sidebar_ui(|pane_ui| {
-                    let mut view = SourceControlView::new(vcs_shared);
-                    view.set_code_font(font);
+                    let mut view = SourceControlView::of(SourceControlPanel::new(vcs_shared));
+                    view.set_code_font(&font);
                     let w = pane_ui.add(view);
                     pane_ui.set_style(
                         w,
@@ -1326,7 +1322,7 @@ impl HexApp {
             }
             SidebarView::Tools if self.debug_panel.is_none() => {
                 let mut panel = DebugPanel::new();
-                panel.set_code_font(self.theme.code_font_face());
+                panel.set_code_font(&self.theme.code_font_face());
                 if let Some(w) = self.with_sidebar_ui(|pane_ui| {
                     let w = pane_ui.add(panel);
                     pane_ui.set_style(
@@ -1516,50 +1512,14 @@ impl HexApp {
         // Hex mark, mode pills and the panel strip of the C# Hex 3 top bar
         self.chrome_build();
 
-        let activity_panel = self.ui.add(chrome::ActivityBar);
-        self.ui.set_style(
-            activity_panel,
-            Style {
-                anchor: Origin::TopLeft,
-                pivot: Some(Origin::TopLeft),
-                ..Default::default()
-            },
-        );
-        self.activity_panel = Some(activity_panel);
-
-        self.activity_buttons.clear();
-        self.activity_rows.clear();
-        self.activity_extra.clear();
-        // The views from top to bottom, then the gear.
-        let rail = crate::theme::ACTIVITY_ENTRIES
-            .iter()
-            .map(|entry| (entry.view, entry.icon, entry.tooltip, entry.id))
-            .chain(std::iter::once((
-                Some(SidebarView::Settings),
-                crate::theme::ACTIVITY_SETTINGS_ICON,
-                "Settings (Ctrl+,)",
-                "settings",
-            )));
-        for (view, icon, tooltip, id) in rail {
-            let btn = self.ui.add(Button::icon_tool(icon).shaped(Shape::Rail));
-            self.ui
-                .set_tooltip(btn, Some(&crate::settings::keys_shown(tooltip)));
-            self.ui.set_style(
-                btn,
-                Style {
-                    anchor: Origin::TopLeft,
-                    pivot: Some(Origin::TopLeft),
-                    ..Default::default()
-                },
-            );
-            match view {
-                Some(view) => self.activity_buttons.push((view, btn)),
-                None => self.activity_extra.push((id, btn)),
-            }
-            if view != Some(SidebarView::Settings) {
-                self.activity_rows.push(btn);
-            }
-        }
+        // The views from top to bottom, and the gear at the foot.
+        let entries = crate::theme::ACTIVITY_ENTRIES.iter().map(|entry| {
+            let shown = RailEntry::new(entry.icon, entry.name).with_keys(crate::settings::keys_shown(entry.keys));
+            if entry.view == Some(SidebarView::Settings) { shown.at_foot() } else { shown }
+        });
+        let bar = self.ui.add(Rail::new(entries.collect()));
+        self.ui.set_style(bar, Style { anchor: Origin::TopLeft, pivot: Some(Origin::TopLeft), ..Style::default() });
+        self.activity_bar = Some(bar);
 
         // Real DockWorkbenchHost owning sidebar, bottom dock, splitters, and center editor slot
         let wb_id = self.dock.attach_workbench_host(&mut self.ui);
@@ -1594,7 +1554,7 @@ impl HexApp {
         // How a debugged program is comes first, then how much is wrong, what Hex works on, the project, its branch and what was
         // said.
         let execution_slot = bar.add("", false);
-        let diagnostics_slot = bar.add(shell::status_problems_text(0, 0), false);
+        let diagnostics_slot = bar.add(String::new(), false);
         self.chrome_add_work_item(&mut bar);
         let shell_slot = bar.add("", false);
         let workspace_slot = bar.add("No Folder", false);
@@ -1681,19 +1641,22 @@ impl HexApp {
         self.start_take_keyboard();
     }
 
-    fn open_folder(&mut self, folder: PathBuf) {
+    /// Whether it is open then. It isn't while somebody is asked about unsaved files.
+    fn open_folder(&mut self, folder: PathBuf) -> bool {
         if self.recent_is_gone(&folder) {
-            return;
+            return false;
         }
         // Prompting about unsaved merge choices, the switch itself and everything that follows it
         // (merge teardown, navigation index, welcome recents, terminal root) happen in the
         // workspace host, once. Nothing project-supplied runs: a task only starts on command.
         let before = self.workspace_folders();
         self.start_keep_note();
-        if self.workspace_open_path(folder) {
+        let is_open = self.workspace_open_path(folder);
+        if is_open {
             self.leave_files_of(&before);
             self.reveal_explorer_sidebar();
         }
+        is_open
     }
 
     /// Another folder is open now. The files of those `before` go with them, or two files called Main.scene.hor would stand
@@ -1893,44 +1856,41 @@ impl HexApp {
                 self.set_status(format!("Opened {}", path.display()), false);
             }
             Ok(OpenOutcome::BinaryPrompt { path, .. }) => {
-                let req = ConfirmAlertRequest::new(
-                    "Binary File",
-                    format!(
-                        "{} isn't a text file. Open it as text anyway? It can't be saved then.",
-                        path.display()
-                    ),
-                )
-                .with_labels("Open as Text", "Cancel");
-                if PlatformDialogs::confirm_alert(&req) {
-                    let res = self.with_editor(|ed| ed.open_binary_as_text(&path));
-                    match res {
-                        Ok(_) => {
-                            if let Some(l) = line {
-                                self.with_editor(|ed| ed.go_to_position(l, column.unwrap_or(0)));
-                            }
-                            self.session_on_file_opened(&path);
-                            self.refresh_welcome_recents();
-                            self.tools_on_document_opened(&path);
-                            self.notify_extension_open(&path);
-                            self.vcs.borrow_mut().set_open_file(Some(path.clone()));
-                            self.sync_editor_visibility();
-                            self.mount_active_editor();
-                            self.focus_editor_slot();
-                            self.tabs_dirty = true;
-                            self.layout_dirty = true;
-                            self.set_status(format!("Opened {} as text", path.display()), false);
-                        }
-                        Err(err) => {
-                            self.set_status(format!("Cannot open {}: {err}", path.display()), true);
-                        }
-                    }
-                }
+                let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
+                let question = ask::Question::new(
+                    format!("binary {}", path.display()),
+                    format!("{name} isn't a text file"),
+                    "Hex can show it as text. It can't be saved then.",
+                    ["Open as Text", "Cancel"],
+                );
+                self.ask_if(question, move |app| app.open_binary_as_text(&path, line, column));
             }
             Err(_) if self.recent_is_gone(&path) => {}
             Err(err) => {
                 self.set_status(format!("Cannot open {}: {err}", path.display()), true);
             }
         }
+    }
+
+    /// Shows a file that is no text as if it was one, after somebody asked for that.
+    fn open_binary_as_text(&mut self, path: &Path, line: Option<usize>, column: Option<usize>) {
+        if let Err(err) = self.with_editor(|ed| ed.open_binary_as_text(path)) {
+            return self.set_status(format!("Cannot open {}: {err}", path.display()), true);
+        }
+        if let Some(l) = line {
+            self.with_editor(|ed| ed.go_to_position(l, column.unwrap_or(0)));
+        }
+        self.session_on_file_opened(path);
+        self.refresh_welcome_recents();
+        self.tools_on_document_opened(path);
+        self.notify_extension_open(path);
+        self.vcs.borrow_mut().set_open_file(Some(path.to_path_buf()));
+        self.sync_editor_visibility();
+        self.mount_active_editor();
+        self.focus_editor_slot();
+        self.tabs_dirty = true;
+        self.layout_dirty = true;
+        self.set_status(format!("Opened {} as text", path.display()), false);
     }
 
     fn select_tab(&mut self, index: usize) {
@@ -1962,26 +1922,29 @@ impl HexApp {
         self.tabs_dirty = true;
     }
 
-    fn resolve_dirty_prompt(&mut self, prompt: PendingClosePrompt) -> bool {
-        let title = if prompt.closing_all {
-            "Unsaved Changes"
+    /// Whether the tabs of `prompt` are closed now. If somebody has to say first what becomes of their changes, `again` is done
+    /// after the answer.
+    fn resolve_dirty_prompt(&mut self, prompt: PendingClosePrompt, again: impl Fn(&mut Self) + 'static) -> bool {
+        self.from_the_beginning(again, |app| app.resolve_dirty_prompt_now(&prompt))
+    }
+
+    fn resolve_dirty_prompt_now(&mut self, prompt: &PendingClosePrompt) -> bool {
+        let answer = if self.auto_save_to_close(&prompt.tab_ids) {
+            Some(ask::SAVE)
         } else {
-            "Close Unsaved File"
+            let question = self.documents_ask_to_save(prompt);
+            self.answer_to(question)
         };
-        let list = prompt.names.join(", ");
-        let question = format!("Save changes to {list} before closing?");
-        let saved = self.auto_save_to_close(&prompt.tab_ids);
-        let answer = if saved { SaveChoice::Save } else { PlatformDialogs::ask_save_changes(title, &question) };
         let choice = match answer {
             // The texts of a notebook and of excerpts aren't their files, so their tabs can't save themselves.
-            SaveChoice::Save
+            Some(ask::SAVE)
                 if !(self.notebooks_save_to_close(&prompt.tab_ids) && self.multibuffer_save_to_close(&prompt.tab_ids)) =>
             {
                 ClosePromptChoice::Cancel
             }
-            SaveChoice::Save => ClosePromptChoice::Save,
-            SaveChoice::Discard => ClosePromptChoice::DontSave,
-            SaveChoice::Cancel => ClosePromptChoice::Cancel,
+            Some(ask::SAVE) => ClosePromptChoice::Save,
+            Some(ask::DONT_SAVE) => ClosePromptChoice::DontSave,
+            _ => ClosePromptChoice::Cancel,
         };
         match self.with_editor(|ed| ed.resolve_close_prompt(choice)) {
             Ok(closed) => closed,
@@ -2021,12 +1984,20 @@ impl HexApp {
         self.session_on_document_closed(path.as_deref(), &name);
     }
 
+    /// Closes a tab wherever it is by now.
+    fn close_tab_of(&mut self, id: Option<TabId>) {
+        if let Some((index, _)) = id.and_then(|id| self.editor.tab_by_id(id)) {
+            self.close_tab(index);
+        }
+    }
+
     fn close_tab(&mut self, index: usize) {
+        let id = self.editor.tab(index).map(EditorTab::id);
         let closing = self.tab_identity(Some(index));
         let prompt = self.with_editor(|ed| ed.request_close_tab(index));
         let closed = match prompt {
             None => true,
-            Some(p) => self.resolve_dirty_prompt(p),
+            Some(p) => self.resolve_dirty_prompt(p, move |app| app.close_tab_of(id)),
         };
         if closed {
             self.notify_tab_closed(closing);
@@ -2054,7 +2025,7 @@ impl HexApp {
         let prompt = self.with_editor(|ed| ed.request_close_active());
         let closed = match prompt {
             None => true,
-            Some(p) => self.resolve_dirty_prompt(p),
+            Some(p) => self.resolve_dirty_prompt(p, move |app| app.close_tab_of(front)),
         };
         if closed {
             self.notify_tab_closed(closing);
@@ -2074,34 +2045,35 @@ impl HexApp {
     /// Asks before writing a merge result that still has conflict markers (the VCS host pauses
     /// such a save). Cancel leaves the file and the merge editor state untouched.
     fn resolve_pending_merge_save(&mut self) {
+        const KEY: &str = "a merge that isn't decided";
         let Some((path, unresolved)) = self
             .vcs_pending_merge_save()
             .map(|req| (req.path.clone(), req.unresolved_count))
         else {
             return;
         };
+        if self.is_asked(KEY) {
+            return;
+        }
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
-        let req = ConfirmAlertRequest::new(
-            "Not Everything Is Decided",
-            format!(
-                "{name} has {} that nobody has decided yet. Your own lines stand there for now. Save it like that?",
-                counted(unresolved, "conflict")
-            ),
-        )
-        .with_labels("Save Anyway", "Cancel");
-        let proceed = PlatformDialogs::confirm_alert(&req);
-        self.vcs_confirm_pending_merge_save(proceed);
+        let question = ask::Question::careful(
+            KEY,
+            format!("Save {name} with {}?", counted(unresolved, "open conflict")),
+            "Nobody has decided them yet. Your own lines stand there for now.",
+            ["Save It", "Not Yet"],
+        );
+        self.ask(question, |app, answer| app.vcs_confirm_pending_merge_save(answer == Some(0)));
     }
 
     /// Guards unsaved merge-editor choices before something that drops them: quitting (the
     /// process ends, so a kept draft would vanish) or a workspace change (the session is closed
-    /// and only an in-memory draft survives). Returns `false` when the user cancels; the merge
-    /// editor is then brought back so the choices can be saved. Continuing on quit
+    /// and only an in-memory draft survives). Returns `false` until somebody has decided; the merge
+    /// editor comes to the front with the question, so that the choices can be seen and saved. Continuing on quit
     /// is the explicit decision to discard them (the caller tears the session down); on a
-    /// workspace change they stay as an in-memory draft.
+    /// workspace change they stay as an in-memory draft. The caller says with `from_the_beginning` what follows.
     fn confirm_merge_choices_loss(&mut self, quitting: bool) -> bool {
         // Quitting loses the loaded session and every stashed draft (all repositories); a
         // workspace switch only closes the loaded session, whose choices stay as a draft.
@@ -2133,30 +2105,29 @@ impl HexApp {
         } else {
             names
         };
-        let (body, ok) = if quitting {
-            (
-                format!(
-                    "These merge results are not saved: {list}. Quitting now discards them. Quit and discard them?"
-                ),
-                "Discard and Quit",
+        let question = if quitting {
+            ask::Question::careful(
+                "the merge results at the end",
+                "Quit without the merge results?",
+                format!("What you decided in {list} isn't saved. It is lost when Hex quits."),
+                ["Quit without Them", "Keep Working"],
             )
         } else {
-            (
-                format!(
-                    "The merge editor has unsaved results: {list}. Switching workspace closes it; the results stay as a draft until Hex quits. Switch workspace?"
-                ),
-                "Switch Workspace",
+            ask::Question::new(
+                "the merge results of the workspace",
+                "Leave the merge?",
+                format!("What you decided in {list} isn't saved. It stays as a draft until Hex quits."),
+                ["Leave It", "Cancel"],
             )
         };
-        let req = ConfirmAlertRequest::new("Unsaved Merge Result", body).with_labels(ok, "Cancel");
-        if !PlatformDialogs::confirm_alert(&req) {
-            if self.vcs_has_active_merge() {
-                self.vcs_show_merge();
-            }
-            self.sync_editor_visibility();
-            return false;
+        if self.answer_to(question).is_some() {
+            return true;
         }
-        true
+        if self.vcs_has_active_merge() {
+            self.vcs_show_merge();
+        }
+        self.sync_editor_visibility();
+        false
     }
 
     /// Exit sequence shared by Quit, the title-bar close button and window close requests.
@@ -2165,7 +2136,13 @@ impl HexApp {
     /// document is still open, because closing all tabs below discards clean ones. If the user
     /// cancels, the session host is re-armed. After a confirmed close, backups of the tabs that
     /// were just saved or discarded are dropped so they are not "recovered" next launch.
+    ///
+    /// `false` also means that a question is up. After its answer Hex quits by itself.
     fn confirm_and_shutdown(&mut self) -> bool {
+        self.from_the_beginning(|app| app.dispatch(AppAction::Quit), Self::confirm_and_shutdown_now)
+    }
+
+    fn confirm_and_shutdown_now(&mut self) -> bool {
         // Unsaved merge choices are asked about first: nothing below can keep them past exit.
         if !self.confirm_merge_choices_loss(true) {
             return false;
@@ -2209,7 +2186,7 @@ impl HexApp {
         let prompt = self.with_editor(|ed| ed.request_close_all(false));
         match prompt {
             None => true,
-            Some(p) => self.resolve_dirty_prompt(p),
+            Some(p) => self.resolve_dirty_prompt(p, |app| app.dispatch(AppAction::Quit)),
         }
     }
 
@@ -2494,7 +2471,9 @@ impl HexApp {
                     self.open_file_at(PathBuf::from(picked), None, None);
                 }
             }
-            AppAction::OpenFolder(path) => self.open_folder(path),
+            AppAction::OpenFolder(path) => {
+                self.open_folder(path);
+            }
             AppAction::OpenFolderInNewWindow(path) => self.window_open_another(Some(&path)),
             AppAction::OpenFolderDialog => {
                 let start = self
@@ -2676,7 +2655,9 @@ impl HexApp {
             AppAction::TriggerCompletion => self.tools_trigger_completion(),
             AppAction::GoToDefinition => {
                 self.card_place_caret();
-                self.tools_go_to_definition();
+                if !self.vcs_compare_file_of_commit() {
+                    self.tools_go_to_definition();
+                }
             }
             AppAction::FindReferences => {
                 self.card_place_caret();
@@ -2715,7 +2696,7 @@ impl HexApp {
                         .flatten();
                     match request {
                         Some((title, matches)) => self.multibuffer_open_search(&title, &matches),
-                        None => self.set_status("No search results to open in Multibuffer.", true),
+                        None => self.set_status("There are no search results to open.", true),
                     }
                     return;
                 }
@@ -2802,11 +2783,7 @@ impl HexApp {
         if self.subwindows_run_command(cmd) {
             return true;
         }
-        if self.hidl_project_run_command(cmd) || self.hidl_build_handle_command(cmd) || self.script_runs_command(cmd) {
-            return true;
-        }
-        if cmd == "project.new" {
-            self.hidl_project_open_wizard();
+        if self.new_project_run_command(cmd) || self.extensions_own_run_command(cmd) || self.hidl_project_run_command(cmd) || self.hidl_build_handle_command(cmd) || self.script_runs_command(cmd) {
             return true;
         }
         if cmd == "explorer.quicklook" {
@@ -2861,6 +2838,10 @@ impl HexApp {
             }
             "terminal.new_with_profile" => {
                 self.terminal_choose_shell();
+                return true;
+            }
+            _ if cmd.starts_with("terminal.new_with_profile:") => {
+                self.terminal_new_tab(cmd.split_once(':').map(|(_, shell)| shell.to_owned()));
                 return true;
             }
             "hex.lightness" => {
@@ -2960,7 +2941,7 @@ impl HexApp {
         }
         self.bottom_tabs_hidden = hidden;
         let ids = self.tools_state.panel_ids;
-        let panels = [self.terminal_panel, self.problems_panel, ids.console, ids.values, ids.picker]
+        let panels = [self.terminal_panel, self.problems_panel, ids.console, ids.values]
             .map(|panel| (panel, 0.0))
             .into_iter()
             .chain([(self.output_panel, OUTPUT_TOP), (ids.channels, CHANNELS_TOP)]);
@@ -3057,7 +3038,6 @@ impl HexApp {
         }
         self.tabs_dirty = false;
         self.status_cache = None;
-        self.shell_invalidate_probe();
     }
 
     fn sync_status_bar(&mut self) {
@@ -3098,6 +3078,7 @@ impl HexApp {
                     sel,
                     self.status.errors,
                     self.status.warnings,
+                    self.checked().word(),
                     zoom_percent,
                     document_fields,
                 );
@@ -3214,7 +3195,7 @@ impl HexApp {
         };
         let cursor_text = format!("Line {line}, column {column}");
         let encoding_text = format!("{raw_enc}, {line_ending}");
-        let diag_text = shell::status_problems_text(self.status.errors, self.status.warnings);
+        let (diag_text, _) = self.status_problems();
         let (cursor_text, language_text) = match self.previews_status_override() {
             Some((cursor, lang)) => (cursor, lang.to_owned()),
             None => (cursor_text, self.tools_language_text(language)),
@@ -3298,43 +3279,15 @@ impl HexApp {
             } else {
                 self.dusk_rail_width()
             };
-            let rail_ids: Vec<WidgetId> = self
-                .activity_panel
-                .into_iter()
-                .chain(self.activity_rows.iter().copied())
-                .chain(self.activity_buttons.iter().map(|&(_, id)| id))
-                .collect();
-            for id in rail_ids {
-                self.ui.set_visible(id, !rail_hidden);
+            if let Some(bar) = self.activity_bar {
+                self.ui.set_visible(bar, !rail_hidden);
             }
 
             // The rail ends at the status bar, whether the strip of the closed panel is beside it or not.
             let rail_h = body_h + strip_h;
-            if let Some(style) = self.activity_panel.and_then(|id| self.ui.style_mut(id)) {
+            if let Some(style) = self.activity_bar.and_then(|id| self.ui.style_mut(id)) {
                 style.position = vec2(frame.left, top_y);
                 style.size = vec2(ACTIVITY_BAR_W, rail_h);
-            }
-            // The views run down from the top, the settings gear is pinned to the bottom.
-            let gear = self
-                .activity_buttons
-                .iter()
-                .find(|&&(view, _)| view == SidebarView::Settings)
-                .map(|&(_, id)| id);
-            let placed = self
-                .activity_rows
-                .iter()
-                .copied()
-                .enumerate()
-                .map(|(row, id)| {
-                    (id, top_y + RAIL_ROOM + row as f32 * (height::RAIL + space::TIGHT))
-                })
-                .chain(gear.map(|id| (id, top_y + rail_h - RAIL_ROOM - height::RAIL)))
-                .collect::<Vec<_>>();
-            for (btn, y) in placed {
-                if let Some(style) = self.ui.style_mut(btn) {
-                    style.position = vec2(frame.left.round(), y.round());
-                    style.size = vec2(ACTIVITY_BAR_W, height::RAIL);
-                }
             }
 
             // Ensure a full-body ground layer paints behind Dawn, Engine, Agentic, and Dusk.
@@ -3484,6 +3437,7 @@ impl HexApp {
             if self.engine_handle_action(widget, &action)
                 || self.workspace_handle_quicklook_action(widget, &action)
                 || self.vcs_handle_rebase_action(widget, &action)
+                || self.ask_answered(widget, &action)
                 || self.vcs_question_answered(widget, &action)
                 || self.vcs_offer_answered(widget, &action)
             {
@@ -3501,27 +3455,16 @@ impl HexApp {
                 continue;
             }
 
-            // Activity bar buttons
-            if let Some(&(view, _)) = self.activity_buttons.iter().find(|&&(_, id)| id == widget) {
-                if matches!(action, Action::Pressed) {
-                    let shown = self.sidebar_shows(view);
-                    self.queue.push(if shown {
-                        AppAction::ToggleSidebar
-                    } else {
-                        AppAction::ShowSidebarView(view)
-                    });
-                    continue;
-                }
-            }
-
-            // Activity icons that show more than a view of the sidebar
-            if let Some(&(id, _)) = self.activity_extra.iter().find(|&&(_, w)| w == widget) {
-                if matches!(action, Action::Pressed) {
-                    if id == "testing" {
-                        self.testing_show_explorer();
+            if self.activity_bar == Some(widget) {
+                if let Action::Selected(entry) = action {
+                    match crate::theme::ACTIVITY_ENTRIES[entry].view {
+                        Some(view) if self.sidebar_shows(view) => self.queue.push(AppAction::ToggleSidebar),
+                        Some(view) => self.queue.push(AppAction::ShowSidebarView(view)),
+                        None if self.testing_sidebar_active() => self.queue.push(AppAction::ToggleSidebar),
+                        None => self.testing_show_explorer(),
                     }
-                    continue;
                 }
+                continue;
             }
 
             // DockWorkbenchHost actions
@@ -3816,7 +3759,8 @@ impl HexApp {
             self.hidl_build_poll();
             self.script_runs_tick();
         }
-        timed("a sheet", "follow", || self.documents_tick_sheet(dt));
+        timed("a new project", "follow", || self.new_project_tick());
+        timed("a question", "follow", || self.ask_tick());
         timed("the value under the pointer", "show", || self.data_tip_poll());
         timed("the settings", "follow", || self.preferences_tick(dt));
         if after_first_frame {

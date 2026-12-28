@@ -79,7 +79,7 @@ impl HexApp {
     /// Where the card is, and whether somebody writes a value in it.
     pub(in crate::app) fn data_tip_card(&self) -> Option<(Rect, bool)> {
         let id = self.tools_state.panel_ids.datatip?;
-        let card = |tip: &DataTip| Some((tip.card()?, tip.is_editing()));
+        let card = |tip: &DataTip| Some((tip.card()?, tip.is_typing()));
         self.read_center_ui(|ui| ui.get::<DataTip>(id).and_then(card)).flatten()
     }
 
@@ -118,10 +118,10 @@ impl HexApp {
         let take = |ui: &mut horizon::ui::Ui| {
             let has_keyboard = ui.focused() == Some(id);
             let tip = ui.get_mut::<DataTip>(id)?;
-            if tip.is_editing() && !has_keyboard {
-                tip.stop_editing();
+            if tip.is_typing() && !has_keyboard {
+                tip.stop_typing();
             }
-            let (actions, editing) = (tip.drain_actions(), tip.is_editing());
+            let (actions, editing) = (tip.drain_actions(), tip.is_typing());
             if has_keyboard && !editing {
                 ui.set_focus(slot);
             }

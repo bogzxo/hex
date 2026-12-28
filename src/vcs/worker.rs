@@ -12,16 +12,18 @@ use std::time::{Duration, Instant};
 
 use super::blame::GitBlameLine;
 use super::trust::{self, Asked, Verdict};
+use super::commits::{ChangedFile, CommitVersions, ShownCommit};
 use super::diff::{DiffHunk, DiffText, UnifiedDiff};
-use super::graph::GitGraphRow;
+use super::graph::{GitGraphCommit, GitGraphRow};
 use super::guard::LeftOut;
 use super::line_diff::{self, StructuralDiff};
 use super::merge::{
     DiskStamp, GitOperation, GitUnmergedFile, MergeRefusal, MergeRefusalKind, MergeSessionData,
 };
 use super::merge_sides::{MergeCommits, conflicts_in};
-use super::permalink::{LinkUse, LinkedPlace, Permalink, permalink};
+use super::permalink::{LinkUse, LinkedPage, Permalink, page_of};
 use super::{guard, process};
+use super::rebase::{RebasePlan, execute_rebase};
 use super::refs::RefsStamp;
 use super::repository::{BinaryVersions, GitRepository, Refs, Standing};
 use super::stash::GitStashEntry;
@@ -29,6 +31,7 @@ use super::status::{
     GitBranch, GitCommitOfFile, GitLogCommit, GitStatus, GitTag, discover_repositories,
 };
 use super::view::{CommitThen, RefKind, RemotePlan};
+use crate::words::counted;
 
 /// Callback invoked after the worker enqueues a [`VcsEvent`] to wake the UI event loop.
 pub type WakeCallback = Arc<dyn Fn() + Send + Sync>;
@@ -152,9 +155,20 @@ pub enum VcsRequest {
         hash: String,
         generation: u64,
     },
-    MakePermalink {
+    /// Reads the two versions of a file that a commit changed.
+    LoadCommitVersions {
         repo: PathBuf,
-        place: LinkedPlace,
+        commit: String,
+        file: ChangedFile,
+    },
+    /// Looks in all of the history for the commits whose hash starts like this.
+    FindCommits {
+        repo: PathBuf,
+        hash: String,
+    },
+    MakeLink {
+        repo: PathBuf,
+        page: LinkedPage,
         then: LinkUse,
     },
     LoadStashes {
@@ -277,6 +291,11 @@ pub enum VcsRequest {
         name: String,
         generation: u64,
     },
+    /// Rebases commits after the plan that somebody made.
+    Rebase {
+        plan: RebasePlan,
+        generation: u64,
+    },
     RebaseOnto {
         repo: PathBuf,
         name: String,
@@ -380,7 +399,9 @@ impl VcsRequest {
             | Self::LoadBlame { repo, .. }
             | Self::LoadGraph { repo, .. }
             | Self::ShowCommit { repo, .. }
-            | Self::MakePermalink { repo, .. }
+            | Self::LoadCommitVersions { repo, .. }
+            | Self::FindCommits { repo, .. }
+            | Self::MakeLink { repo, .. }
             | Self::LoadStashes { repo, .. }
             | Self::StashPush { repo, .. }
             | Self::StashApply { repo, .. }
@@ -403,6 +424,7 @@ impl VcsRequest {
             | Self::StashAndSwitch { repo, .. }
             | Self::MergeBranch { repo, .. }
             | Self::RebaseOnto { repo, .. }
+            | Self::Rebase { plan: RebasePlan { repo, .. }, .. }
             | Self::CreateTag { repo, .. }
             | Self::DeleteTag { repo, .. }
             | Self::CherryPick { repo, .. }
@@ -438,7 +460,7 @@ impl VcsRequest {
             Self::Fetch { .. } => "Fetch",
             Self::SwitchBranch { .. } | Self::StashAndSwitch { .. } => "Switch",
             Self::MergeBranch { .. } => "Merge",
-            Self::RebaseOnto { .. } => "Rebase",
+            Self::RebaseOnto { .. } | Self::Rebase { .. } => "Rebase",
             Self::WithoutHooks(request) => request.doing(),
             _ => "Continue",
         }
@@ -462,7 +484,9 @@ impl VcsRequest {
             | Self::LoadBlame { .. }
             | Self::LoadGraph { .. }
             | Self::ShowCommit { .. }
-            | Self::MakePermalink { .. }
+            | Self::LoadCommitVersions { .. }
+            | Self::FindCommits { .. }
+            | Self::MakeLink { .. }
             | Self::LoadStashes { .. }
             | Self::StashShow { .. }
             | Self::OpenMerge { .. }
@@ -502,6 +526,7 @@ impl VcsRequest {
             | Self::StashAndSwitch { .. }
             | Self::MergeBranch { .. }
             | Self::RebaseOnto { .. }
+            | Self::Rebase { .. }
             | Self::CreateTag { .. }
             | Self::DeleteTag { .. }
             | Self::CherryPick { .. }
@@ -590,7 +615,7 @@ pub enum VcsEvent {
         commits: Option<MergeCommits>,
         conflicts: Vec<(PathBuf, usize)>,
     },
-    PermalinkMade {
+    LinkMade {
         link: Result<Permalink, String>,
         then: LinkUse,
     },
@@ -604,23 +629,24 @@ pub enum VcsEvent {
     GraphLoaded {
         repo: PathBuf,
         rows: Vec<GitGraphRow>,
+        /// How many were asked for. There can be more when there are so many.
+        max_count: usize,
         generation: u64,
     },
+    /// A commit or a stash as a text.
     CommitShown {
         repo: PathBuf,
+        shown: ShownCommit,
+    },
+    CommitVersionsLoaded(CommitVersions),
+    CommitsFound {
+        repo: PathBuf,
         hash: String,
-        detail: String,
-        generation: u64,
+        commits: Vec<GitGraphCommit>,
     },
     StashesLoaded {
         repo: PathBuf,
         entries: Vec<GitStashEntry>,
-        generation: u64,
-    },
-    StashPatchLoaded {
-        repo: PathBuf,
-        index: usize,
-        patch: String,
         generation: u64,
     },
     MergeOpened {
@@ -1023,8 +1049,21 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                 ),
             }
         }
-        VcsRequest::MakePermalink { repo, place, then } => {
-            emit(tx, wake, VcsEvent::PermalinkMade { link: permalink(&repo, &place), then });
+        VcsRequest::MakeLink { repo, page, then } => {
+            emit(tx, wake, VcsEvent::LinkMade { link: page_of(&repo, &page), then });
+        }
+        VcsRequest::LoadCommitVersions { repo, commit, file } => {
+            let event = match GitRepository::new(&repo).commit_versions(&commit, &file) {
+                Ok(texts) => VcsEvent::CommitVersionsLoaded(CommitVersions { repo, commit, file, texts }),
+                // Whoever asked is waiting for it, so what git says isn't out of date.
+                Err(error) => VcsEvent::ActionFailed { repo, action: "git show", error, generation: u64::MAX },
+            };
+            emit(tx, wake, event);
+        }
+        VcsRequest::FindCommits { repo, hash } => {
+            // Without an answer it is as if there were none, which is what the list says.
+            let commits = GitRepository::new(&repo).commits_by_hash(&hash).unwrap_or_default();
+            emit(tx, wake, VcsEvent::CommitsFound { repo, hash, commits });
         }
         VcsRequest::LoadVersions { repo, path, staged } => {
             let (before, after, binary) = texts_or_bytes(&GitRepository::new(&repo), &path, staged);
@@ -1352,6 +1391,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                     VcsEvent::GraphLoaded {
                         repo,
                         rows,
+                        max_count,
                         generation,
                     },
                 ),
@@ -1374,16 +1414,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
         } => {
             let git = GitRepository::new(&repo);
             match git.show_commit(&hash) {
-                Ok(detail) => emit(
-                    tx,
-                    wake,
-                    VcsEvent::CommitShown {
-                        repo,
-                        hash,
-                        detail,
-                        generation,
-                    },
-                ),
+                Ok(shown) => emit(tx, wake, VcsEvent::CommitShown { repo, shown }),
                 Err(error) => emit(
                     tx,
                     wake,
@@ -1523,16 +1554,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
         } => {
             let git = GitRepository::new(&repo);
             match git.stash_show(index) {
-                Ok(patch) => emit(
-                    tx,
-                    wake,
-                    VcsEvent::StashPatchLoaded {
-                        repo,
-                        index,
-                        patch,
-                        generation,
-                    },
-                ),
+                Ok(shown) => emit(tx, wake, VcsEvent::CommitShown { repo, shown }),
                 Err(error) => emit(
                     tx,
                     wake,
@@ -1857,6 +1879,12 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                 generation,
                 result,
             );
+        }
+        VcsRequest::Rebase { plan, generation } => {
+            let git = GitRepository::new(&plan.repo);
+            let summary = format!("Rebased {}.", counted(plan.commits.len(), "commit"));
+            let result = execute_rebase(&plan);
+            finish_branch_work(tx, wake, &git, plan.repo, "git rebase", &summary, generation, result);
         }
         VcsRequest::RebaseOnto {
             repo,

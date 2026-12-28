@@ -68,9 +68,11 @@ fn row_of(key: &str, group: &ExtensionSettingsGroup, setting: &ExtensionSetting)
             .choice_help(setting.help.clone()),
         ExtensionSettingKind::Path => UiSetting::new(key, title, SettingKind::Text, about)
             .group(section)
-            .placeholder("a path"),
+            .placeholder("a path")
+            .stays_here(),
         ExtensionSettingKind::Text => {
-            UiSetting::new(key, title, SettingKind::Text, about).group(section)
+            // Nobody says of an extension whether a text of it is a password.
+            UiSetting::new(key, title, SettingKind::Text, about).group(section).stays_here()
         }
     }
 }

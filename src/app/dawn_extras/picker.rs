@@ -91,7 +91,7 @@ impl HexApp {
         }
         self.nav_close_picker();
         self.dawn_close_picker(true);
-        self.shell_state.menus.dismiss(&mut self.ui);
+        self.shell_close_menus();
 
         let is_current = |(choice, _): &(Choice, DawnPick)| [&choice.quiet, &choice.detail].iter().any(|words| *words == CURRENT);
         let current = rows.iter().position(is_current).map(row_id);

@@ -24,20 +24,23 @@ use horizon_input::InputState;
 use horizon_layout::{Fill, Style};
 use horizon_ui::controls::{Button, Shape};
 use horizon_ui::floating_window::FloatingWindow;
+use horizon_ui::menus::MenuBar;
 use horizon_ui::look::parts::Variant;
 use horizon_ui::look::{height, space};
 use horizon_ui::panels::{StatusBar, TitleBar, window_action};
+use horizon_ui::publish::PublishForm;
+use horizon_ui::theme::Tone;
 use horizon_ui::{Action, Ui, Widget as _, WidgetId, WindowStack};
 
 use crate::app::HexApp;
 use crate::app::commands::{canonical_command_id, shortcut_for_command_id};
 use crate::app::navigation::NavPicker;
-use crate::app::shell::{WorkspaceMode, status_problems_text, tone_of_problems};
+use crate::app::shell::WorkspaceMode;
 use crate::app::typed_ahead::TypedAhead;
 use crate::app::windows::{Mounted, mount_window};
 use crate::bridge::{AppAction, BottomTab};
-use crate::engine::publish::PublishDialog;
 use crate::engine::bar::Told;
+use crate::menus::MainMenu;
 use crate::engine::EngineWorkspaceView;
 use crate::settings::{EngineWindowPlace, WindowBounds, keys_shown};
 use crate::look::Mark;
@@ -121,18 +124,20 @@ pub(in crate::app) struct Out {
     /// Whether the list to choose from, such as the command palette, is open here.
     pub(in crate::app) has_picker: bool,
     bar: WidgetId,
+    /// The menus on the title bar, which are about the scene here.
+    pub(in crate::app) menus: MainMenu,
     /// The field that opens the search, and the button that puts the workspace back into the first window.
     search: WidgetId,
     dock: WidgetId,
     /// The size, the room of the window's buttons and the words that the title bar was laid out for.
-    bar_shown: (Vec2, f32, String, [String; 2]),
+    pub(in crate::app) bar_shown: (Vec2, f32, String, [String; 2]),
     status: StatusRow,
     dialogs: WindowStack,
     typed_ahead: TypedAhead,
     id: Option<SecondaryWindowId>,
     place: Option<SecondaryWindowBounds>,
     minimized: bool,
-    full_screen: bool,
+    pub(in crate::app) full_screen: bool,
     /// It was told to close and does at its next event.
     closes: bool,
     drawn_at: Instant,
@@ -147,7 +152,10 @@ struct StatusRow {
     scene: [usize; 2],
     says: [String; 2],
     game: usize,
-    shown: (usize, usize, String, &'static str),
+    /// What the problems, the message and the game say now.
+    problems_shown: (String, Tone),
+    message_shown: String,
+    game_shown: &'static str,
 }
 
 /// A display as the first window knows it, in pixels.
@@ -399,7 +407,7 @@ fn stays_with_the_engine(action: &AppAction) -> bool {
         AppAction::RunCommand(id) => {
             let id = canonical_command_id(id);
             let starts = ["engine.", "debug.", "run.", "theme.", "appearance.", "view.interface", "view.command_palette", "script_runs."];
-            starts.iter().any(|start| id.starts_with(start)) || matches!(id, "view.full_screen" | "dawn.next_problem")
+            starts.iter().any(|start| id.starts_with(start)) || matches!(id, "view.full_screen" | "dawn.next_problem" | "shell.mode.engine")
         }
         _ => false,
     }
@@ -625,13 +633,6 @@ impl HexApp {
         }
     }
 
-    /// A question about a scene opens in the window with the code. Somebody who works in the other one has to see it.
-    pub(in crate::app) fn engine_asks_beside_the_code(&mut self) {
-        if self.engine_state.out.is_some() && self.engine_state.windows.has_keyboard {
-            self.engine_code_window_to_front();
-        }
-    }
-
     pub(super) fn engine_code_window_to_front(&mut self) {
         if let Some(desktop) = &self.engine_state.windows.desktop {
             desktop.bring_to_front();
@@ -757,7 +758,7 @@ impl HexApp {
         self.engine_note_place();
     }
 
-    /// The dialogs of the workspace go with it. One that publishes a game has a run that must not end with a window.
+    /// The dialogs of the workspace go with it, with all that was chosen and written in them.
     fn engine_carry_dialogs(&mut self, out: &mut Out, back: bool) {
         if back {
             self.script_runs_window_is_gone();
@@ -765,8 +766,8 @@ impl HexApp {
         let (from, to) = if back { (&mut out.ui, &mut self.ui) } else { (&mut self.ui, &mut out.ui) };
         let Some(old) = self.engine_state.publish.take() else { return };
         let is_open = from.get::<FloatingWindow>(old.frame).is_some_and(FloatingWindow::is_open);
-        let new = mount_window(to, Self::engine_publish_frame(), PublishDialog::empty());
-        if let (Some(old), Some(new)) = (from.get_mut::<PublishDialog>(old.body), to.get_mut::<PublishDialog>(new.body)) {
+        let new = mount_window(to, Self::engine_publish_frame(), PublishForm::new());
+        if let (Some(old), Some(new)) = (from.get_mut::<PublishForm>(old.body), to.get_mut::<PublishForm>(new.body)) {
             std::mem::swap(old, new);
         }
         from.remove(old.frame);
@@ -782,6 +783,8 @@ impl HexApp {
         if let Some(out) = &mut self.engine_state.out {
             out.ui.set_appearance(self.ui.appearance());
             opaque(&self.theme).apply_to_ui_with_fonts(&mut out.ui);
+            // Another font takes other room.
+            out.bar_shown = Default::default();
             out.ui.request_redraw();
         }
     }
@@ -867,7 +870,7 @@ impl HexApp {
         c.commands.set_interface_scale(self.interface_scale);
         let title = self.engine_window_title();
         let project = self.primary_root().as_deref().and_then(|root| root.file_name()).map(|name| name.to_string_lossy().into_owned());
-        let problems = (self.status.errors, self.status.warnings);
+        let problems = self.status_problems();
         let bar_keys = ["file.quick_open", "engine.pop_out"]
             .map(|command| shortcut_for_command_id(command, &self.keybindings.borrow()).map(keys_shown).unwrap_or_default());
         let game = match (self.engine_has_child(), self.engine_state.paused) {
@@ -885,6 +888,8 @@ impl HexApp {
         self.engine_tell_bar();
         let Some(out) = &mut self.engine_state.out else { return };
         c.update_ui(&mut out.ui, dt);
+        self.engine_sync_menus();
+        let Some(out) = &mut self.engine_state.out else { return };
         let emitted: Vec<_> = out.ui.drain_actions().collect();
         for (widget, action) in emitted {
             self.engine_window_action(c, widget, &action);
@@ -907,11 +912,13 @@ impl HexApp {
             }
             let stays = stays_with_the_engine(&action);
             self.dispatch(action);
-            if !stays {
+            // A list that it opened is in this window, and what is chosen from it comes back here.
+            if !stays && !self.nav_picker_open() {
                 self.engine_code_to_front();
             }
         }
         self.engine_window_pickers(dt);
+        self.ask_tick();
         // A first window that is down in the taskbar hears nothing of the debugger.
         let windows = &self.engine_state.windows;
         if self.engine_state.child.is_some() && windows.code_drawn_at.is_none_or(|at| at.elapsed() > UNSEEN) {
@@ -955,8 +962,11 @@ impl HexApp {
             self.engine_dock();
         } else if widget == out.view {
             self.engine_workspace_action(action);
+        } else if let Some(picked) = out.menus.picked(widget, action) {
+            self.queue.push(picked);
         } else {
             let _ = self.engine_publish_action(widget, action)
+                || self.ask_answered(widget, action)
                 || self.nav_handle_ui_action(widget, action);
         }
     }
@@ -983,8 +993,7 @@ impl HexApp {
     /// At the end of a frame of the first window: the other one draws if something in it has changed.
     fn engine_window_follow(&self) {
         let Some(out) = &self.engine_state.out else { return };
-        let says_else = out.status.shown.2 != self.status.message
-            || (out.status.shown.0, out.status.shown.1) != (self.status.errors, self.status.warnings);
+        let says_else = out.status.message_shown != self.status.message || out.status.problems_shown != self.status_problems();
         if (out.ui.needs_redraw() || says_else)
             && let (Some(queue), Some(id)) = (&self.engine_state.windows.queue, out.id)
         {
@@ -1057,7 +1066,8 @@ impl Out {
         ui.set_tooltip(search, Some("Search for a file or a scene"));
         let dock = ui.add(Button::tool("Dock Back into Hex").with_variant(Variant::Secondary));
         ui.set_tooltip(dock, Some("Put the Engine back into the window with the code. Closing this window does the same"));
-        for id in [search, dock] {
+        let mut menus = MainMenu::default();
+        for id in [menus.mount(&mut ui), search, dock] {
             ui.set_z(id, 2);
         }
         let mut row = StatusBar::new();
@@ -1082,10 +1092,11 @@ impl Out {
             view,
             has_picker: false,
             bar,
+            menus,
             search,
             dock,
             bar_shown: Default::default(),
-            status: StatusRow { bar: row, problems, message, scene, game, shown: (usize::MAX, 0, String::new(), ""), says: Default::default() },
+            status: StatusRow { bar: row, problems, message, scene, game, problems_shown: (String::new(), Tone::Neutral), message_shown: String::new(), game_shown: "", says: Default::default() },
             dialogs: WindowStack::new(),
             typed_ahead: TypedAhead::default(),
             id: None,
@@ -1132,8 +1143,17 @@ impl Out {
         let wide = self.ui.get::<Button>(self.dock).map_or(0.0, |button| button.measure(&font, *size).x).ceil();
         let right = size.x - room - space::GAP - wide;
         put(&mut self.ui, self.dock, vec2(right, y), wide);
-        let left = space::EDGE + MARK + space::STEP;
         let [least, most] = SEARCH;
+        let mut left = space::EDGE + MARK + space::NEAR;
+        // The menus that have no room beside the search are in one behind the others.
+        let for_menus = right - space::STEP * 2.0 - least - left;
+        if let Some(id) = self.menus.widget_id() {
+            let wide = self.ui.get::<MenuBar>(id).map_or(0.0, |menus| menus.width_in(&font, for_menus)).ceil();
+            let size = vec2(wide, BAR);
+            let style = Style { anchor: Origin::TopLeft, pivot: Some(Origin::TopLeft), position: vec2(left, 0.0), size, ..Style::default() };
+            self.ui.set_style(id, style);
+            left += wide + space::STEP;
+        }
         let free = right - space::STEP - left;
         let wide = free.clamp(0.0, most).round();
         let x = ((size.x - wide) * 0.5).min(right - space::STEP - wide).max(left).round();
@@ -1142,7 +1162,7 @@ impl Out {
         self.ui.request_redraw();
     }
 
-    fn say(&mut self, (errors, warnings): (usize, usize), message: &str, game: &'static str) {
+    fn say(&mut self, problems: (String, Tone), message: &str, game: &'static str) {
         let says = self.ui.get::<EngineWorkspaceView>(self.view).map(EngineWorkspaceView::says).unwrap_or_default();
         if says != self.status.says {
             if let Some(row) = self.ui.get_mut::<StatusBar>(self.status.bar) {
@@ -1152,20 +1172,21 @@ impl Out {
             }
             self.status.says = says;
         }
-        let shown = &self.status.shown;
-        if (shown.0, shown.1, shown.2.as_str(), shown.3) == (errors, warnings, message, game) {
+        let shown = &self.status;
+        if (&shown.problems_shown, shown.message_shown.as_str(), shown.game_shown) == (&problems, message, game) {
             return;
         }
-        self.status.shown = (errors, warnings, message.to_owned(), game);
-        let ink = self.ui.theme.ink_of(tone_of_problems(errors, warnings));
+        let ink = self.ui.theme.ink_of(problems.1);
         if let Some(row) = self.ui.get_mut::<StatusBar>(self.status.bar) {
-            row.set_text(self.status.problems, status_problems_text(errors, warnings));
+            row.set_text(self.status.problems, &problems.0);
             if let Some(item) = row.item_mut(self.status.problems) {
                 item.color = Some(ink);
             }
             row.set_text(self.status.message, message);
             row.set_text(self.status.game, game);
         }
+        message.clone_into(&mut self.status.message_shown);
+        (self.status.problems_shown, self.status.game_shown) = (problems, game);
         self.ui.request_redraw();
     }
 }

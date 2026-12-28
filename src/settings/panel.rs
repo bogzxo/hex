@@ -3,10 +3,14 @@
 //! Both are pages of Horizon and know nothing of Hex. Here is what they show, and what becomes of a change. It holds at once and is
 //! written at once, so there is nothing to save and nothing to cancel. Hex hears of it through [`SettingsPanel::take_events`].
 mod keys;
+mod links;
 mod looks;
 mod modules;
+mod profile;
 #[cfg(test)]
 mod tests;
+
+pub use profile::ProfileChanges;
 
 use super::appearance::{self, OsAccessibility, PRESET_KEYS};
 use super::choices::host_choices;
@@ -24,6 +28,7 @@ use horizon_core::diagnostics::SlowRender;
 use horizon_graphics::Font;
 use horizon_hidl::Value;
 use horizon_input::{Event, InputEvent, Key};
+use horizon_ui::accessibility::AccessNode;
 use horizon_ui::settings::{OnMalformed, PageButton, SettingsEvent, SettingsPage, SettingsStorage};
 use horizon_ui::shortcuts::ShortcutsPage;
 use horizon_ui::theme::Tone;
@@ -63,7 +68,7 @@ pub enum SettingsPanelEvent {
     SaveFailed {
         message: String,
     },
-    /// A lot went back to its default at once. [`SettingsPanel::take_back`] undoes it.
+    /// A lot changed at once. [`SettingsPanel::take_back`] undoes it.
     CanTakeBack {
         message: String,
     },
@@ -77,10 +82,12 @@ pub enum SettingsPanelEvent {
     CloseRequested,
 }
 
-/// What was there before a lot of it went back to its default.
-enum Before {
-    Settings { scope: SettingsScope, values: Vec<(String, Value)> },
-    Keys(Box<Keybindings>),
+/// What was there before a lot of it changed at once.
+struct Before {
+    scope: SettingsScope,
+    values: Vec<(String, Value)>,
+    /// None if the keys stayed as they were.
+    keys: Option<Box<Keybindings>>,
 }
 
 pub struct SettingsPanel {
@@ -225,19 +232,17 @@ impl SettingsPanel {
 
     /// Undoes the last [`SettingsPanelEvent::CanTakeBack`].
     pub fn take_back(&mut self) {
-        match self.before.take() {
-            Some(Before::Settings { scope, values }) => {
-                self.set_scope(scope);
-                for (key, value) in values {
-                    self.page.enter(&key, value);
-                }
-                self.follow_page();
+        let Some(Before { scope, values, keys }) = self.before.take() else { return };
+        if !values.is_empty() {
+            self.set_scope(scope);
+            for (key, value) in values {
+                self.page.enter(&key, value);
             }
-            Some(Before::Keys(keys)) => {
-                *self.keybindings.borrow_mut() = *keys;
-                self.keys_changed();
-            }
-            None => {}
+            self.follow_page();
+        }
+        if let Some(keys) = keys {
+            *self.keybindings.borrow_mut() = *keys;
+            self.keys_changed();
         }
     }
 
@@ -278,6 +283,7 @@ impl SettingsPanel {
             let groups = self.settings.borrow().extension_schema.clone();
             page.add_source(Box::new(ExtensionSettingsSource::new(settings(), &groups)));
             page.add_source(Box::new(modules::ModuleSettingsSource::new(settings(), &self.modules)));
+            page.add_source(Box::new(links::LinksSource::new()));
         }
         page.order_parts(BUILT_IN_PARTS);
         page.note_of = Some(self.notes());
@@ -397,7 +403,11 @@ impl SettingsPanel {
                 SettingsEvent::Button { key, .. } if key == looks::PRESET => {
                     self.events.push(SettingsPanelEvent::Run(looks::pressed(&self.settings.borrow())));
                 }
-                SettingsEvent::Button { key, .. } => self.events.extend(modules::pressed(&self.modules, &key)),
+                SettingsEvent::Button { key, .. } if key == links::SHORTCUTS => self.lead_to_shortcuts(),
+                SettingsEvent::Button { key, which } => {
+                    self.events.extend(links::pressed(&key, which).map(|command| SettingsPanelEvent::Run(command.to_owned())));
+                    self.events.extend(modules::pressed(&self.modules, &key));
+                }
                 SettingsEvent::Scope(which) => {
                     self.set_scope(if which == 0 { SettingsScope::User } else { SettingsScope::Workspace });
                 }
@@ -408,10 +418,7 @@ impl SettingsPanel {
                     };
                     self.events.push(SettingsPanelEvent::Run(file.to_owned()));
                 }
-                SettingsEvent::Foot(SHORTCUTS) => {
-                    self.set_tab(SettingsPanelTab::KeyboardShortcuts);
-                    self.is_over_settings = true;
-                }
+                SettingsEvent::Foot(SHORTCUTS) => self.lead_to_shortcuts(),
                 SettingsEvent::Foot(_) | SettingsEvent::Link(_) => {}
                 SettingsEvent::ResetAllAsked => {
                     self.reset_all();
@@ -434,6 +441,12 @@ impl SettingsPanel {
         }
     }
 
+    /// Closing the shortcuts leads back to the settings.
+    fn lead_to_shortcuts(&mut self) {
+        self.set_tab(SettingsPanelTab::KeyboardShortcuts);
+        self.is_over_settings = true;
+    }
+
     /// Everything on the page goes back to its default. No question comes first, as it can be taken back.
     fn reset_all(&mut self) {
         // Nobody gets a key of an online service back from here, so it stays.
@@ -444,7 +457,7 @@ impl SettingsPanel {
         // What each of them says is known.
         self.page.take_events();
         if count > 0 {
-            self.before = Some(Before::Settings { scope: self.scope, values });
+            self.before = Some(Before { scope: self.scope, values, keys: None });
             let message = match count {
                 1 => "1 setting is back to its default".to_owned(),
                 _ => format!("{count} settings are back to their defaults"),
@@ -526,6 +539,10 @@ impl SettingsPanel {
 
 /// The page that is there does everything itself.
 impl Widget for SettingsPanel {
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        self.shown().access_node(bounds)
+    }
+
     fn theme_changed(&mut self, theme: &Theme) {
         self.theme = Some(*theme);
         self.page.theme_changed(theme);

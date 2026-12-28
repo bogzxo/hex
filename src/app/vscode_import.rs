@@ -16,11 +16,9 @@ use serde_json::Value;
 
 use super::HexApp;
 use crate::bridge::AppAction;
-use crate::settings::{KEYS_FILE, Keybindings, Settings, save_to};
+use crate::settings::{KEYS_FILE, Keybindings, LINE_HEIGHTS, Settings, save_to};
+use crate::theme::CODE_PX;
 use crate::words::counted;
-
-/// Code's base editor font size: `editor.fontSize` over it is Hex's code zoom.
-const BASE_FONT_PX: f64 = 14.0;
 
 /// The text of a JSON-with-comments file as plain JSON: `//` and `/* */` comments and a comma
 /// before `}` or `]` taken out, strings left as they are.
@@ -241,7 +239,15 @@ fn apply_setting(s: &mut Settings, id: &str, value: &Value) -> Option<bool> {
             value
                 .as_f64()
                 .filter(|px| *px > 0.0)
-                .map(|px| (px / BASE_FONT_PX).clamp(0.5, 3.0) as f32)
+                .map(|px| (px as f32 / CODE_PX).clamp(0.5, 3.0))
+        ),
+        // Up to 8 it is taken times the size of the text there too, above that it is in px, and 0 leaves it to VS Code.
+        "editor.lineHeight" => set!(
+            s.line_height,
+            value.as_f64().map(|height| height as f32).filter(|height| *height >= 1.0).map(|height| {
+                let times = if height < 8.0 { height } else { height / (CODE_PX * s.code_zoom) };
+                times.clamp(LINE_HEIGHTS[0], LINE_HEIGHTS[1])
+            })
         ),
         "editor.fontFamily" => set!(
             s.code_font,
@@ -670,7 +676,10 @@ impl HexApp {
             {
                 Ok(Value::Object(map)) => {
                     let mut s = self.settings.borrow_mut();
-                    for (id, value) in &map {
+                    // The size of the text comes before the height of its lines, which can be in px.
+                    let mut map: Vec<_> = map.iter().collect();
+                    map.sort_by_key(|(id, _)| *id);
+                    for (id, value) in map {
                         match apply_setting(&mut s, id, value) {
                             Some(true) => report.set += 1,
                             _ => report.left += 1,
@@ -831,6 +840,14 @@ mod tests {
         assert_eq!(s.tab_size, 2);
         assert_eq!(apply_setting(&mut s, "editor.wordWrap", &Value::from("sideways")), Some(false));
         assert_eq!(apply_setting(&mut s, "nope", &Value::from(1)), None);
+        // The same 14 px and the same 21 px from line to line as there.
+        assert_eq!(apply_setting(&mut s, "editor.fontSize", &Value::from(14)), Some(true));
+        assert_eq!((s.code_zoom * CODE_PX).round(), 14.0);
+        assert_eq!(apply_setting(&mut s, "editor.lineHeight", &Value::from(21)), Some(true));
+        assert!((s.line_height - 1.5).abs() < 0.001, "{}", s.line_height);
+        assert_eq!(apply_setting(&mut s, "editor.lineHeight", &Value::from(1.8)), Some(true));
+        assert!((s.line_height - 1.8).abs() < 0.001, "{}", s.line_height);
+        assert_eq!(apply_setting(&mut s, "editor.lineHeight", &Value::from(0)), Some(false), "VS Code decides itself then");
         assert_eq!(apply_setting(&mut s, "files.autoSave", &Value::from("onFocusChange")), Some(true));
         assert_eq!((s.auto_save, s.auto_save_on_focus_change), (false, true));
     }

@@ -4,7 +4,7 @@
 //! and scrollback are as they were left.
 //!
 //! This module is the pure part: the faces and pages, what Dawn looked like when it was left,
-//! the words of the top bar, the title, the status bar and the three menus. `src/app/dusk_mode.rs`
+//! the words of the top bar, the title and the status bar. `src/app/dusk_mode.rs`
 //! applies them to `HexApp`.
 //!
 //! What C# Dusk shows (the ground truth screenshot `cs_dusk.png`):
@@ -13,12 +13,10 @@
 //!   window buttons on the right;
 //! - an edge-to-edge terminal with the row of its tabs, no activity rail and no side panes.
 
-pub mod menu;
 pub mod status;
 
 use crate::bridge::{BottomTab, SidebarView};
 
-pub use menu::{DuskMenu, DuskMenuEntry, menus};
 pub use status::DuskStatus;
 
 /// Switches Dawn and Dusk in the one window (`Ctrl+Alt+Shift+D`, C# `dawn_mode`).

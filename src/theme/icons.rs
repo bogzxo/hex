@@ -8,51 +8,59 @@ use horizon_ui::look::Icon;
 /// One button of the activity bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActivityEntry {
-    /// Stable id of the button (`"explorer"`, `"search"`, ...).
-    pub id: &'static str,
     pub icon: Icon,
-    /// What the pointer resting on it says.
-    pub tooltip: &'static str,
-    /// The sidebar view it shows, `None` for the ones this build has no view for yet.
+    pub name: &'static str,
+    /// The keys that do the same.
+    pub keys: &'static str,
+    /// The view of the side bar that it shows. The tests have a place of their own.
     pub view: Option<SidebarView>,
 }
 
-/// The views in the order of the activity bar, from top to bottom.
-pub const ACTIVITY_ENTRIES: [ActivityEntry; 5] = [
+/// The icon of a path in a list. A list of the palette shows a file by its kind.
+#[must_use]
+pub fn file_icon_for_path(path: &std::path::Path) -> &'static str {
+    if path.is_dir() { "folder" } else { "file" }
+}
+
+/// The views in the order of the activity bar, from top to bottom. The settings are at its foot.
+pub const ACTIVITY_ENTRIES: [ActivityEntry; 6] = [
     ActivityEntry {
-        id: "explorer",
         icon: Icon::FILES,
-        tooltip: "Explorer (Ctrl+Shift+E)",
+        name: "Explorer",
+        keys: "Ctrl+Shift+E",
         view: Some(SidebarView::Explorer),
     },
     ActivityEntry {
-        id: "search",
         icon: Icon::SEARCH,
-        tooltip: "Search (Ctrl+Shift+F)",
+        name: "Search",
+        keys: "Ctrl+Shift+F",
         view: Some(SidebarView::Search),
     },
     ActivityEntry {
-        id: "source_control",
         icon: Icon::GIT,
-        tooltip: "Source Control (Ctrl+Shift+G)",
+        name: "Source Control",
+        keys: "Ctrl+Shift+G",
         view: Some(SidebarView::SourceControl),
     },
     ActivityEntry {
-        id: "run",
         icon: Icon::DEBUG,
-        tooltip: "Run & Debug (Ctrl+Shift+D)",
+        name: "Run and Debug",
+        keys: "Ctrl+Shift+D",
         view: Some(SidebarView::Tools),
     },
     ActivityEntry {
-        id: "testing",
         icon: Icon::TESTS,
-        tooltip: "Testing",
+        name: "Tests",
+        keys: "",
         view: None,
     },
+    ActivityEntry {
+        icon: Icon::GEAR,
+        name: "Settings",
+        keys: "Ctrl+,",
+        view: Some(SidebarView::Settings),
+    },
 ];
-
-/// The Settings gear at the bottom of the activity bar.
-pub const ACTIVITY_SETTINGS_ICON: Icon = Icon::GEAR;
 
 /// Standard workbench Codicon names used across menus, toolbars, trees, and status bar.
 pub mod names {

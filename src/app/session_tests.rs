@@ -17,7 +17,6 @@ use std::time::{Duration, Instant};
 
 use horizon::GameEngine;
 use horizon::ui::lists::TabStripView;
-use horizon::ui::platform::{InjectableDialogs, PlatformDialogs, SaveChoice};
 use horizon_core::Vec2;
 use horizon_input::{InputEvent, Key, MouseButton, Phase};
 use horizon_text::TextPosition;
@@ -33,6 +32,7 @@ use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::tools::output::OutputChannelId;
 
 mod designs;
+mod new_projects;
 mod rights;
 mod two_windows;
 
@@ -65,13 +65,20 @@ fn alone(test: &str, programs: &[&str], body: fn(&Path)) {
     take_along(&own, &exe);
     for program in programs {
         let name = format!("{program}{}", std::env::consts::EXE_SUFFIX);
-        take_along(&built(program), &folder.join("bin").join(name));
+        let program = built(program);
+        take_along(&program, &folder.join("bin").join(name));
+        // Without the compiler for its shaders beside it, the player of a 3D game takes a slower one.
+        let compiler = program.with_file_name("dxcompiler.dll");
+        if compiler.is_file() && !folder.join("bin/dxcompiler.dll").exists() {
+            take_along(&compiler, &folder.join("bin/dxcompiler.dll"));
+        }
     }
     let home = folder.join("home");
     fs::create_dir_all(&home).expect("a home");
     let status = horizon_tooling::process::hidden(&exe)
         .args(["--exact", &format!("app::session_tests::{test}")])
-        .args(["--nocapture", "--test-threads=1"])
+        // Whoever starts a test that is ignored wants it to run. Its process would leave it out and end well.
+        .args(["--nocapture", "--test-threads=1", "--include-ignored"])
         .env(SANDBOX, &folder)
         .env("HEX_RUST_DATA_DIR", folder.join("data"))
         .env("HEX_NO_SINGLE_INSTANCE", "1")
@@ -229,9 +236,8 @@ fn a_file_of_the_command_line_takes_what_is_typed_at_once() {
                     TEXT.replace("one", "zero0one"),
                     "{args:?} typed later"
                 );
-                let dialogs = Arc::new(InjectableDialogs::default());
-                let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
-                dialogs.push_save_choice(SaveChoice::Discard);
+                assert!(!app(&mut window).confirm_and_shutdown());
+                app(&mut window).answer("Don't Save");
                 end(window);
             }
         },
@@ -403,7 +409,7 @@ fn a_game_is_opened_played_stopped_and_published() {
             let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
             let project = folder.join("game");
             copy(&sample, &project);
-            let scene = project.join("scenes/World1_1.scene.hor");
+            let scene = project.join("scenes/Level1.scene.hor");
             let mut window = start(folder, &[&project.display().to_string()]);
             app(&mut window).dispatch(AppAction::OpenFile(scene.clone()));
             window.frame();
@@ -425,13 +431,13 @@ fn a_game_is_opened_played_stopped_and_published() {
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 if round == 0 {
-                    save_into(&mut window, &project.join("scripts/MarioController.hor"));
+                    save_into(&mut window, &project.join("scripts/HeroController.hor"));
                 }
                 app(&mut window).dispatch(AppAction::RunCommand("engine.stop".to_owned()));
                 window.frame();
                 assert!(!app(&mut window).engine_has_child(), "it still runs");
             }
-            let same = fs::read(sample.join("scenes/World1_1.scene.hor")).expect("the scene");
+            let same = fs::read(sample.join("scenes/Level1.scene.hor")).expect("the scene");
             assert_eq!(
                 fs::read(&scene).expect("the scene"),
                 same,
@@ -490,13 +496,13 @@ fn a_game_is_published_for_the_browser_and_played_there() {
             app(&mut window).engine_enter();
             window.frame();
             app(&mut window).dispatch(AppAction::RunCommand("engine.publish_game".to_owned()));
-            wait(&mut window, "the choice of the browser", |app| app.publish_buttons()[0].is_some());
-            let web = app(&mut window).publish_buttons()[0].expect("the browser");
+            wait(&mut window, "the choice of the browser", |app| app.publish_button("browser").is_some());
+            let web = app(&mut window).publish_button("browser").expect("the browser");
             window.click(web.x, web.y);
             press(&mut window, KeyStroke::new(Key::Enter, false, false, false));
-            wait(&mut window, "the button that plays", |app| app.publish_buttons()[1].is_some());
+            wait(&mut window, "the button that plays", |app| app.publish_button("play").is_some());
             assert!(project.join("dist/Super_Solstice-web/index.html").is_file());
-            let play = app(&mut window).publish_buttons()[1].expect("the button");
+            let play = app(&mut window).publish_button("play").expect("the button");
             window.click(play.x, play.y);
             wait(&mut window, "the browser to be started", |_| {
                 let opened = fs::read_to_string(folder.join(OPENED));
@@ -537,7 +543,7 @@ fn a_script_has_the_colours_of_its_server_in_a_folder_nobody_trusted() {
             copy(&sample, &project);
             let mut window = start(folder, &[&project.display().to_string()]);
             assert!(!app(&mut window).tools.policy.trusts(&project));
-            let script = project.join("scripts/MarioController.hor");
+            let script = project.join("scripts/HeroController.hor");
             app(&mut window).dispatch(AppAction::OpenFile(script));
             wait(&mut window, "the colours", |app| {
                 let coloured = |code: &mut horizon::ui::editor::CodeEditor| {
@@ -620,7 +626,7 @@ fn a_script_is_told_when_its_prefab_is_right_again() {
         &["hidl"],
         |folder| {
             use crate::hidl_project::{ProjectTemplate, TypingMode, scaffold_project};
-            let made = scaffold_project(ProjectTemplate::Scene3d, folder, "yard", "Yard", TypingMode::Gradual, "");
+            let made = scaffold_project(ProjectTemplate::Scene3d, &folder.join("yard"), "yard", "Yard", TypingMode::Gradual, "");
             let (project, _) = made.expect("a project");
             let prefab = project.join("prefabs/coin.prefab.hor");
             let right = std::fs::read_to_string(&prefab).expect("the prefab");
@@ -952,7 +958,7 @@ fn a_script_of_the_running_game_stops_at_a_breakpoint() {
             let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
             let project = folder.join("game");
             copy(&sample, &project);
-            let script = project.join("scripts/MarioController.hor");
+            let script = project.join("scripts/HeroController.hor");
             let mut window = start(folder, &[&project.display().to_string()]);
             app(&mut window).dispatch(AppAction::OpenFile(script.clone()));
             window.frame();
@@ -1086,12 +1092,12 @@ fn a_script_that_the_running_game_refuses_is_said_until_it_is_right() {
         |folder| {
             let project = folder.join("game");
             copy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice"), &project);
-            let script = project.join("scripts/MarioController.hor");
+            let script = project.join("scripts/HeroController.hor");
             let right = fs::read_to_string(&script).expect("the script");
             let wrong = format!("{right}\nfunc never_right() {{\n    nobody_knows_this();\n}}\n");
             let line = wrong.lines().position(|line| line.contains("nobody_knows_this")).expect("the line");
             let mut window = start(folder, &[&project.display().to_string()]);
-            app(&mut window).dispatch(AppAction::OpenFile(project.join("scenes/World1_1.scene.hor")));
+            app(&mut window).dispatch(AppAction::OpenFile(project.join("scenes/Level1.scene.hor")));
             window.frame();
             app(&mut window).engine_enter();
             window.frame();
@@ -1125,7 +1131,7 @@ fn a_script_that_the_running_game_refuses_is_said_until_it_is_right() {
                 wait(&mut window, "the unfinished one", waits);
                 fs::write(&script, format!("{right}\n")).expect("a script");
                 wait(&mut window, "the sending", |app| {
-                    app.engine_state.sent_scripts.get("scripts/MarioController.hor").is_some_and(|text| text.len() > right.len())
+                    app.engine_state.sent_scripts.get("scripts/HeroController.hor").is_some_and(|text| text.len() > right.len())
                 });
                 for _ in 0..200 {
                     window.frame();
@@ -1156,7 +1162,7 @@ fn a_game_stops_where_a_script_fails_without_a_breakpoint() {
             let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
             let project = folder.join("game");
             copy(&sample, &project);
-            let script = project.join("scripts/MarioController.hor");
+            let script = project.join("scripts/HeroController.hor");
             let text = fs::read_to_string(&script).expect("the script");
             let tick = "this.grounded = me.body.on_floor()";
             let line = text.lines().position(|line| line.contains(tick)).expect("a line");
@@ -1183,7 +1189,7 @@ fn a_game_stops_where_a_script_fails_without_a_breakpoint() {
             keys(&mut window, "Ctrl+F5");
             wait(&mut window, "the word of the fault", |app| {
                 assert!(!app.tools.debug.is_debugging());
-                said_by_the_game(app).contains("MarioController.hor")
+                said_by_the_game(app).contains("HeroController.hor")
             });
             keys(&mut window, "Shift+F5");
         },
@@ -1239,7 +1245,7 @@ fn a_game_never_stands_still_for_a_debugger() {
             let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
             let project = folder.join("game");
             copy(&sample, &project);
-            let script = project.join("scripts/MarioController.hor");
+            let script = project.join("scripts/HeroController.hor");
             let unused = project.join("notes/unused.hor");
             fs::create_dir_all(project.join("notes")).expect("a folder");
             fs::write(&unused, "func never(): int {\n    return 1;\n}\n").expect("a file");
@@ -1347,7 +1353,7 @@ fn a_hex_with_a_game_to_be_ended() {
     let mut window = start(Path::new(&folder), &[&project.display().to_string()]);
     let stops = at == "breakpoint";
     if stops {
-        let script = project.join("scripts/MarioController.hor");
+        let script = project.join("scripts/HeroController.hor");
         let text = fs::read_to_string(&script).expect("the script");
         let tick = "this.grounded = me.body.on_floor()";
         let line = text.lines().position(|line| line.contains(tick));
