@@ -499,12 +499,20 @@ fn a_change_of_the_project_is_told_and_what_makes_no_sense_is_not() {
     shown.enter("run.how", word("Everything"));
     assert_eq!(changes(&mut shown), ["Run history 120s", "Run history_memory 1024"]);
     assert_eq!(shown.value("run.history"), Value::Number(120.0));
-    shown.enter("project.name", word("Back \"Yard\""));
-    assert_eq!(changes(&mut shown), [r#"Project name "Back \"Yard\"""#]);
-    shown.enter("project.version", word("one"));
-    assert_eq!(changes(&mut shown), Vec::<String>::new());
-    assert_eq!(shown.value("project.version"), word("0.1.0"));
-    assert!(shown.foot().contains("three numbers"), "{}", shown.foot());
+    shown.enter("project.authors", word("Ada \"the\" first"));
+    assert_eq!(changes(&mut shown), [r#"Project authors "Ada \"the\" first""#]);
+    for (key, typed, stays, why) in
+        [("project.version", "one", "0.1.0", "three numbers"), ("project.name", "Ada's Yard", "Yard", "letters from a to z")]
+    {
+        shown.enter(key, word(typed));
+        assert_eq!(changes(&mut shown), Vec::<String>::new());
+        assert_eq!(shown.value(key), word(stays));
+        shown.frame();
+        assert!(shown.foot().contains(why), "{}", shown.foot());
+    }
+    shown.enter("project.name", word("Back Yard"));
+    assert_eq!(changes(&mut shown), [r#"Project name "Back Yard""#]);
+    assert!(shown.foot().contains("saved"), "{}", shown.foot());
     // Going back to what is usual takes it out of the file.
     assert!(shown.panel().page_mut().reset("run.history"));
     shown.frame();

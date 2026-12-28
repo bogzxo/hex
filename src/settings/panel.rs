@@ -185,6 +185,7 @@ impl SettingsPanel {
     pub fn set_scope(&mut self, scope: SettingsScope) {
         if self.scope != scope && (scope == SettingsScope::User || self.project().is_some()) {
             self.scope = scope;
+            self.project_file.borrow_mut().forget_refused();
             self.build_page_again();
         }
     }
@@ -431,9 +432,10 @@ impl SettingsPanel {
             let file = self.project_file.borrow();
             let helps = file.trouble().map(|trouble| self.helps().map(|help| PageButton::new(help.label(trouble))).collect::<Vec<_>>());
             buttons.extend(helps.unwrap_or_default());
-            let (says, tone) = match file.trouble() {
-                Some(trouble) => (format!("project.hor: {}", trouble.what), Tone::Danger),
-                None => {
+            let (says, tone) = match (file.trouble(), file.refused()) {
+                (Some(trouble), _) => (format!("project.hor: {}", trouble.what), Tone::Danger),
+                (None, Some(why)) => (why.to_owned(), Tone::Warning),
+                (None, None) => {
                     let project = self.project().unwrap_or_default();
                     (format!("project.hor, saved, for everybody who works on {project}"), Tone::Neutral)
                 }
@@ -495,9 +497,7 @@ impl SettingsPanel {
         // One row can set others, and what couldn't be written is shown as it was.
         self.page.refresh();
         self.is_project_new = true;
-        if let Some(why) = self.project_file.borrow_mut().take_refused() {
-            self.page.say_in_foot(&why, Tone::Warning);
-        }
+        self.say_whether_saved(None);
     }
 
     /// Does what somebody changed or pressed on the page of settings.

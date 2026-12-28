@@ -39,7 +39,7 @@ pub struct ProjectFile {
     rows: Vec<Row>,
     trouble: Option<Trouble>,
     changes: Vec<Change>,
-    /// The name of a row with why what was typed there can't be written.
+    /// Why what was typed last can't be written. It is said until something else is changed.
     refused: Option<String>,
     is_running: bool,
     measured: Option<Measured>,
@@ -48,9 +48,12 @@ pub struct ProjectFile {
 impl ProjectFile {
     /// Takes what the file says now. Returns whether that is news.
     pub fn show(&mut self, text: Option<String>, scenes: Vec<String>) -> bool {
-        // What was changed here is in the text, or it was refused.
+        // What was changed here is in the text by now.
         self.changes.clear();
         let is_same = self.text == text && self.scenes == scenes;
+        if !is_same {
+            self.refused = None;
+        }
         let (rows, trouble) = text.as_deref().map(|text| file::read(text, &scenes)).unwrap_or_default();
         let is_news = !is_same || self.rows.iter().map(|row| &row.value).ne(rows.iter().map(|row| &row.value));
         self.makes = text.as_deref().map(file::makes).unwrap_or_default();
@@ -77,8 +80,13 @@ impl ProjectFile {
         std::mem::take(&mut self.changes)
     }
 
-    pub fn take_refused(&mut self) -> Option<String> {
-        self.refused.take()
+    pub fn refused(&self) -> Option<&str> {
+        self.refused.as_deref()
+    }
+
+    /// Somebody goes on to something else.
+    pub fn forget_refused(&mut self) {
+        self.refused = None;
     }
 
     /// The section that has the values of a place.
@@ -144,7 +152,7 @@ impl ProjectFile {
             Kind::Words(_) | Kind::File(_) => SettingKind::Choice,
             Kind::Switch => SettingKind::Flag,
             Kind::Seconds { .. } | Kind::Megabytes { .. } | Kind::Number => SettingKind::Whole,
-            Kind::Text | Kind::Version | Kind::Function | Kind::Other => SettingKind::Text,
+            Kind::Text | Kind::Name | Kind::Version | Kind::Function | Kind::Other => SettingKind::Text,
             Kind::Texts => SettingKind::List,
             Kind::Abilities if self.makes == Makes::Game => SettingKind::Flag,
             Kind::Abilities => SettingKind::Flags,
@@ -184,7 +192,7 @@ impl ProjectFile {
             }
             Kind::Packages => setting = setting.pair_placeholders("Package", "0.1.0"),
             Kind::Other => setting = setting.read_only(),
-            Kind::Switch | Kind::Number | Kind::Text | Kind::Function | Kind::Texts => {}
+            Kind::Switch | Kind::Number | Kind::Text | Kind::Name | Kind::Function | Kind::Texts => {}
         }
         setting
     }
@@ -209,6 +217,7 @@ impl ProjectFile {
     }
 
     fn set(&mut self, key: &str, value: &Value) {
+        self.refused = None;
         let place = match key {
             RUN_PRESET => Some(Place::Run),
             BUILD_PRESET => Some(Place::Build),

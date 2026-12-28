@@ -95,7 +95,13 @@ fn every_type_is_made_whole_under_any_name() {
         for (at, name) in ["my first thing", "2048", "class", "Über-App", "greeting", "a.b_C"].into_iter().enumerate() {
             let what = format!("{}/{} {name}", language.id, one.id);
             let root = folder.0.join(format!("{}_{}_{at}", language.id, one.id));
-            let made = make(one, language.tool.as_ref(), &order(name, root.clone()), &|| false).unwrap_or_else(|why| panic!("{what}, {why}"));
+            let made = make(one, language.tool.as_ref(), &order(name, root.clone()), &|| false);
+            // HIDL can't read a project with such a name.
+            if one.hidl.is_some() && !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b" -_".contains(&byte)) {
+                assert!(made.is_err_and(|why| why.contains("letters from a to z")) && !root.exists(), "{what}");
+                continue;
+            }
+            let made = made.unwrap_or_else(|why| panic!("{what}, {why}"));
             assert_eq!((made.folder.as_path(), &made.but), (root.as_path(), &None), "{what}");
             if let Some(opens) = &made.opens
                 && !opens.is_file()

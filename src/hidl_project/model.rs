@@ -332,9 +332,9 @@ mod tests {
     /// Nothing stands in the file that nobody reads.
     #[test]
     fn a_new_project_says_only_what_counts() {
-        let source = project_source("Ada's \"Yard\"", "Yard", true, TypingMode::Checked);
+        let source = project_source("Ada-s Yard", "Yard", true, TypingMode::Checked);
         let read = hidl_compiler::packages::parse_manifest(hidl_compiler::Module { path: "project.hor", source: &source });
-        assert_eq!(read.expect("a project").name, "Ada's \"Yard\"");
+        assert_eq!(read.expect("a project").name, "Ada-s Yard");
         for unread in ["capabilities", "window", "assets", "locales", "theme", "icon"] {
             assert!(!source.contains(unread), "{unread}");
         }

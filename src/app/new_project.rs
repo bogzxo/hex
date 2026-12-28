@@ -489,7 +489,9 @@ impl HexApp {
         let seen = self.new_project_state.seen.as_ref().filter(|seen| seen.folder == folder);
         let seen = seen.map(|seen| (seen.place.refusal(), seen.instead.as_ref().map(|other| other.to_string_lossy().into_owned())));
         let Some(form) = self.new_project_form() else { return };
-        let place = match (projects::wrong_with(form.name()), seen) {
+        let chosen = form.chosen_language().zip(form.chosen_type());
+        let one = chosen.and_then(|(language, one)| projects::table().find(&language.id, &one.id));
+        let place = match (projects::wrong_with(one, form.name()), seen) {
             (Some(says), _) => PlaceSays { says, tone: Tone::Danger, refuses: true, instead: None },
             (None, Some((Some(says), instead))) => PlaceSays { says, tone: Tone::Danger, refuses: true, instead },
             (None, Some((None, _))) => PlaceSays { says: "is free".to_owned(), tone: Tone::Success, ..PlaceSays::default() },

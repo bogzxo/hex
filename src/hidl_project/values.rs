@@ -82,6 +82,8 @@ pub enum Kind {
     Number,
     /// A text in quotes.
     Text,
+    /// What a project is called, a text in quotes too. HIDL doesn't take every one.
+    Name,
     /// Three numbers without quotes, as in `0.1.0`.
     Version,
     /// A function by its full name.
@@ -114,6 +116,13 @@ fn is_version(text: &str) -> bool {
     let mut parts = text.split('.');
     let mut number = || parts.next().is_some_and(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()) && part.parse::<u32>().is_ok());
     number() && number() && number() && parts.next().is_none()
+}
+
+/// Why HIDL doesn't take `name` for a project, if it doesn't.
+pub fn wrong_name(name: &str) -> Option<String> {
+    let is_letter = |letter: char| letter.is_ascii_alphanumeric() || letter == '_';
+    let is_right = name.starts_with(is_letter) && name.chars().all(|letter| is_letter(letter) || matches!(letter, '-' | ' '));
+    (!is_right).then(|| "The name of a HIDL project has letters from a to z, numbers, blanks, - and _, and begins with a letter or a number.".to_owned())
 }
 
 fn is_name(text: &str) -> bool {
@@ -158,7 +167,7 @@ impl Kind {
                 }
             }
             Self::Megabytes { .. } | Self::Number => text.parse().ok().map(number),
-            Self::Text | Self::File(_) => literal(text, |value| if let data::Value::Text(text) = value { Some(word(text)) } else { None }),
+            Self::Text | Self::Name | Self::File(_) => literal(text, |value| if let data::Value::Text(text) = value { Some(word(text)) } else { None }),
             Self::Version => is_version(text).then(|| word(text)),
             Self::Function => (text.contains('.') && text.split('.').all(is_name)).then(|| word(text)),
             Self::Texts => literal(text, |value| {
@@ -191,7 +200,7 @@ impl Kind {
     /// The text of a value for the file.
     pub fn written(&self, value: &Value) -> String {
         match (self, value) {
-            (Self::Text | Self::File(_), Value::String(_)) => write_value(value),
+            (Self::Text | Self::Name | Self::File(_), Value::String(_)) => write_value(value),
             (Self::Seconds { .. }, Value::Number(number)) => format!("{number}s"),
             (Self::Texts, Value::Array(_)) => format!("[{}]", items(value).map(|one| write_value(&Value::String(one.to_owned()))).collect::<Vec<_>>().join(", ")),
             (Self::Abilities, Value::Array(_)) => format!("[{}]", items(value).collect::<Vec<_>>().join(", ")),
@@ -208,6 +217,7 @@ impl Kind {
     pub fn wrong(&self, value: &Value) -> Option<String> {
         let text = value.as_str().unwrap_or_default();
         match (self, value) {
+            (Self::Name, _) => wrong_name(text),
             (Self::Version, _) if !is_version(text) => Some("A version is three numbers, as in 0.1.0".to_owned()),
             (Self::Function, _) if self.read(text).is_none() => {
                 Some("It takes the full name of a function, such as Yard.main".to_owned())
@@ -232,7 +242,7 @@ impl Kind {
             Self::Abilities => matches!(value, Value::Array(_) | Value::Null),
             Self::Packages => matches!(value, Value::Object(_)),
             Self::Words(words) => value.as_str().is_some_and(|text| words.iter().any(|one| one.word == text)),
-            Self::File(_) | Self::Text | Self::Version | Self::Function | Self::Other => matches!(value, Value::String(_)),
+            Self::File(_) | Self::Text | Self::Name | Self::Version | Self::Function | Self::Other => matches!(value, Value::String(_)),
         }
     }
 
@@ -345,7 +355,13 @@ pub fn usual(makes: Makes, options: &[ProjectOption], scenes: &[String]) -> Vec<
     let is_game = makes == Makes::Game;
     let on = |name, label, what| Row::new(Place::Project, name, label, Kind::Text, what);
     let mut rows = vec![
-        on("name", "Name", if is_game { "What it is called. It is also the title of the window of the game." } else { "What it is called." }),
+        Row::new(
+            Place::Project,
+            "name",
+            "Name",
+            Kind::Name,
+            if is_game { "What it is called. It is also the title of the window of the game." } else { "What it is called." },
+        ),
         Row::new(Place::Project, "version", "Version", Kind::Version, "Three numbers. The first is for changes that break what others have built on it."),
         on("authors", "Made By", "Who made it."),
         Row::new(Place::Project, "entry_scene", "Begins With", Kind::File(scenes.to_vec()), "The scene the game begins with.").only_if(is_game),
@@ -614,6 +630,7 @@ mod tests {
         let packages = Value::Object(vec![("Shapes".into(), Value::String("1.2.0".into())), ("Maps".into(), Value::String("0.1.0".into()))]);
         for (kind, value, text) in [
             (Kind::Text, Value::String("Ada \"the\" first".into()), r#""Ada \"the\" first""#),
+            (Kind::Name, Value::String("Back Yard".into()), r#""Back Yard""#),
             (Kind::Texts, texts(["assets/music/**", "readme.txt"]), r#"["assets/music/**", "readme.txt"]"#),
             (Kind::Abilities, texts(["fs", "net"]), "[fs, net]"),
             (Kind::Packages, packages, "{ Shapes: 1.2.0, Maps: 0.1.0 }"),
@@ -634,6 +651,12 @@ mod tests {
         let word = |text: &str| Value::String(text.to_owned());
         for wrong in ["1.2", "1.2.3.4", "1.a.3", "", "1.2.-3"] {
             assert!(Kind::Version.wrong(&word(wrong)).is_some(), "{wrong}");
+        }
+        // HIDL itself is asked, so that a name that Hex takes is one that it reads.
+        for name in ["Back Yard", "2048", "_a-b", "", " Yard", "-a", "Ada's Yard", "Back \"Yard\"", "\u{dc}ber", "a.b", "a/b"] {
+            let source = format!("project {{\n    name: {},\n}}\n", Kind::Name.written(&word(name)));
+            let read = hidl_compiler::packages::parse_manifest(hidl_compiler::Module { path: "project.hor", source: &source });
+            assert_eq!(Kind::Name.wrong(&word(name)).is_none(), read.is_ok(), "{name:?}");
         }
         assert!(Kind::Function.wrong(&word("main")).is_some() && Kind::Function.wrong(&word("src/app.hor")).is_some());
         let packages = |name: &str, version: &str| Value::Object(vec![(name.to_owned(), word(version))]);
