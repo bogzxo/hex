@@ -58,6 +58,8 @@ pub(super) struct StartState {
     seen: HashMap<PathBuf, Seen>,
     found: usize,
     told: Option<Told>,
+    /// It was there when the window was laid out last.
+    is_there: bool,
     noted: Option<(Instant, ProjectNote)>,
     still: Option<Still>,
     /// What was kept of projects that nobody can go back to is gone.
@@ -287,7 +289,7 @@ impl HexApp {
             projects: self.session_state.controller.recent_folders().entries().len(),
             minute: now() / 60,
             steps: self.start_steps(),
-            keys: ["file.new", "file.open_folder", "file.open", "settings.open", "file.open_recent"].map(keys).into(),
+            keys: ["file.new", "file.open_folder", "file.open", "view.settings", "file.open_recent"].map(keys).into(),
             code: self.settings.borrow().code_font.clone(),
             shown,
         };
@@ -382,6 +384,18 @@ impl HexApp {
         };
         let rows = vec![row("Python", "py"), row("C", "c"), row("C#", "cs"), row("HIDL", "hor")];
         self.dawn_pick("Select a language to begin with", rows);
+    }
+
+    /// The screen that comes back shows what was closed a moment ago, and not what there was to show before.
+    pub(super) fn start_comes_or_goes(&mut self, is_there: bool) {
+        if std::mem::replace(&mut self.start.is_there, is_there) || !is_there {
+            return;
+        }
+        self.start_feed();
+        // At the start the files of the last session come first.
+        if self.deferred_startup_done {
+            self.start_take_keyboard();
+        }
     }
 
     /// The keyboard belongs to the screen when nothing else has it, so Enter goes on with the last project.

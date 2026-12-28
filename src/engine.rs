@@ -4846,7 +4846,7 @@ mod script_saved_tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("models")).unwrap();
         std::fs::write(root.join("project.hor"), "project {\n}\n").unwrap();
-        std::fs::write(root.join("models/figure.glb"), include_bytes!("engine/character/figure.glb")).unwrap();
+        std::fs::write(root.join("models/figure.glb"), character::plain_figure()).unwrap();
         let mut view = EngineWorkspaceView::new();
         view.set_workspace_data(Some(root.clone()), None);
         let library = view.library_3d(&root);

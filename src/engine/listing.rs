@@ -90,7 +90,7 @@ pub(super) fn stamp(file: &std::fs::Metadata) -> Stamp {
 #[derive(Default)]
 pub(super) struct Lister {
     known: Listing,
-    /// Its answer says how long it took.
+    /// The answer of a look that is under way, with how long it took.
     looking: Option<Receiver<(Listing, Duration)>>,
     looked: Option<Instant>,
     rest: Duration,
@@ -138,9 +138,7 @@ impl Lister {
             let now = Listing::of(&root);
             answer.send((now, began.elapsed()))
         });
-        if look.is_ok() {
-            self.looking = Some(answers);
-        }
+        self.looking = look.is_ok().then_some(answers);
         None
     }
 
@@ -249,6 +247,18 @@ mod tests {
         assert_eq!(look(), [(one, true), (two, false)]);
         assert!(look().is_empty());
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A window that loads a scene fetches the answer late. The disk had its rest meanwhile.
+    #[test]
+    fn a_look_is_as_long_as_it_took_and_not_as_long_as_its_answer_lay_there() {
+        let mut lister = Lister::default();
+        assert!(lister.poll(Path::new("nowhere")).is_none());
+        std::thread::sleep(Duration::from_secs(1));
+        while lister.looking.is_some() {
+            assert!(lister.poll(Path::new("nowhere")).is_none());
+        }
+        assert!(lister.rest < REST * Duration::from_secs(1), "{:?}", lister.rest);
     }
 
     #[test]

@@ -20,7 +20,7 @@
 //!   100 000 file / 250 000 declaration safety limit on the indexes.
 //! * Recency ranking from the files visited this session (most recent first) followed by
 //!   `HexApp::recent_files`.
-//! * Find in Files: ticking the `SearchPanel` with the open buffers (only re-read when their
+//! * Find in Files: giving the `SearchPanel` the open buffers (only re-read when their
 //!   document version changes), opening results (selecting the match once the file is on screen),
 //!   focusing the panel from `Ctrl+Shift+F` / `Ctrl+Shift+H` seeded from the editor selection.
 //! * Replace in Files, only on the user's explicit confirmation click: a file open in Hex is changed
@@ -296,7 +296,7 @@ impl SymbolIndex {
 /// match positions it holds are out of date.
 #[derive(Default)]
 struct OpenBuffers {
-    /// Path key -> file and its text, the `open_buffers` argument of `SearchPanel::tick`.
+    /// Path key -> file and its text, the `open_buffers` argument of `Search::advance`.
     texts: HashMap<String, OpenText>,
     /// Path key -> document version of `texts`.
     versions: HashMap<String, u64>,
@@ -1619,7 +1619,7 @@ impl super::HexApp {
         index.building = Some(rx);
         let wake = self.tools.debug.waker();
         run_in_background(move || {
-            index_symbols_in_parts(&files, Some(&*cancel), |part| {
+            index_symbols_in_parts(&files, false, Some(&*cancel), |part| {
                 let _ = tx.send(Some(part));
             });
             if !cancel.load(Ordering::Relaxed) {
@@ -2363,8 +2363,7 @@ impl super::HexApp {
     fn nav_step_result(&mut self, forward: bool) {
         let panel = self.search_panel;
         let goes = self.with_sidebar_ui(|ui| {
-            let bounds = ui.bounds(panel?).unwrap_or(Rect::ZERO);
-            Some(ui.get_mut::<SearchPanel>(panel?)?.step(forward, bounds))
+            Some(ui.get_mut::<SearchPanel>(panel?)?.step(forward))
         });
         if goes.flatten() != Some(true) {
             self.set_status("There are no search results to go through.", false);
@@ -2382,7 +2381,7 @@ impl super::HexApp {
                 panel_id
                     .and_then(|id| ui.get::<SearchPanel>(id))
                     .map_or(stamp.is_none(), |panel| {
-                        !panel.wants_tick() && panel.state().scan_started_at() == stamp
+                        !panel.is_at_work() && panel.state().scan_started_at() == stamp
                     })
             })
             .unwrap_or(true);
@@ -2410,7 +2409,7 @@ impl super::HexApp {
             let Some(panel) = panel_id.and_then(|id| ui.get_mut::<SearchPanel>(id)) else {
                 return;
             };
-            panel.tick(dt, &roots, &buffers);
+            panel.advance(dt, &roots, &buffers);
             started = panel.state().scan_started_at();
             confirmed = panel.take_confirmed_replace_all();
             for action in panel.drain_actions() {

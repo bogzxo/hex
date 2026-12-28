@@ -299,7 +299,6 @@ mod tests {
         let (mut window, folder) = with_a_file("next-problem");
         let mut item = wrong("mismatched types (E0308)");
         (item.path, item.column) = (folder.join("project/main.rs"), 4);
-        window.comes_to_rest();
         app(&mut window).terminal_problems = vec![item.clone()];
         app(&mut window).guidance_set_problems(vec![item].into());
         app(&mut window).dispatch(crate::bridge::AppAction::RunCommand("dawn.next_problem".to_owned()));
@@ -328,12 +327,14 @@ mod tests {
         let mut item = wrong("mismatched types\nexpected `f32`, found integer (E0308)");
         (item.path, item.column) = (file.clone(), 4);
         let place = TextRange::new(TextPosition::new(1, 4), TextPosition::new(1, 7));
-        window.comes_to_rest();
         app(&mut window).guidance_set_problems(vec![item].into());
         let end = Instant::now() + Duration::from_secs(20);
         // Rests over the name until a card is there that says so.
         let rest = |window: &mut Window, what: &str, says: fn(&HoverInfo) -> bool| {
             let mut over = Vec2::ZERO;
+            // A card that was used is gone, and only comes again once the pointer has been elsewhere.
+            pointer(window, Phase::Move, over, MouseButton::Left);
+            window.frame();
             loop {
                 let word = app(window).with_mounted_editor(|ed| ed.word_bounds(place)).flatten().expect("on screen").center();
                 if word != over {

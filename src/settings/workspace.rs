@@ -98,6 +98,7 @@ pub const APPEARANCE_WORKSPACE_KEYS: &[&str] = &[
     "haptics",
     "macos_system_momentum",
     "interface_size",
+    "row_density",
 ];
 
 /// Whether a key has workspace scope.

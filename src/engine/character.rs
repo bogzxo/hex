@@ -13,14 +13,31 @@ const PREFAB: &str = include_str!("character/player.prefab.hor");
 const SCRIPT: &str = include_str!("character/PlayerController.hor");
 /// The body with its clips. `character/SOURCES.md` says where it comes from.
 pub(crate) const FIGURE: &[u8] = include_bytes!("character/figure.glb");
-/// The body without its pictures, for tests that need its bones and clips. In a build without optimisation decoding the pictures and
-/// making their mips takes longer than all the rest.
+/// The body without its pictures and with a sixth of its triangles, for tests that need its bones and clips. In a build without
+/// optimisation decoding the pictures and cooking all the triangles takes longer than all the rest.
 #[cfg(test)]
 pub(crate) fn plain_figure() -> Vec<u8> {
     use serde_json::{Value, json};
+    const KEPT: usize = 6;
     let end = 20 + u32::from_le_bytes(FIGURE[12..16].try_into().unwrap()) as usize;
     let mut text: Value = serde_json::from_slice(&FIGURE[20..end]).unwrap();
+    let mut rest = FIGURE[end..].to_vec();
     let parts = text.as_object_mut().unwrap();
+    // Every sixth triangle of each part moves to the front of its indices.
+    let of = |value: &Value, name: &str| value[name].as_u64().unwrap_or(0) as usize;
+    let drawn = parts["meshes"].as_array().unwrap().iter().flat_map(|mesh| mesh["primitives"].as_array().unwrap());
+    let lists: HashSet<usize> = drawn.map(|part| of(part, "indices")).collect();
+    for list in lists {
+        let accessor = &parts["accessors"][list];
+        let long = 3 * if of(accessor, "componentType") == 5125 { 4 } else { 2 };
+        let from = 8 + of(accessor, "byteOffset") + of(&parts["bufferViews"][of(accessor, "bufferView")], "byteOffset");
+        let kept = (of(accessor, "count") / 3).div_ceil(KEPT);
+        for at in 0..kept {
+            let triangle = from + at * KEPT * long;
+            rest.copy_within(triangle..triangle + long, from + at * long);
+        }
+        parts["accessors"][list]["count"] = json!(kept * 3);
+    }
     for part in ["images", "textures", "samplers"] {
         parts.remove(part);
     }
@@ -29,14 +46,15 @@ pub(crate) fn plain_figure() -> Vec<u8> {
     }
     let mut text = text.to_string().into_bytes();
     text.resize(text.len().next_multiple_of(4), b' ');
-    let rest = &FIGURE[end..];
     let lengths = [20 + text.len() + rest.len(), text.len()].map(|length| (length as u32).to_le_bytes());
-    [&FIGURE[..8], &lengths[0], &lengths[1], &FIGURE[16..20], &text, rest].concat()
+    [&FIGURE[..8], &lengths[0], &lengths[1], &FIGURE[16..20], &text, &rest].concat()
 }
 /// Where the prefab looks for it.
 pub(crate) const FIGURE_PLACE: &str = "models/figure.glb";
-/// The clips it takes from other files, and the list beside it that says so.
-pub(crate) const CLIPS: [(&str, &[u8]); 6] = [
+/// What goes with it: the license, which has to be wherever the figure is, the clips it takes from other files, and the list
+/// beside it that says so.
+pub(crate) const BESIDE: [(&str, &[u8]); 7] = [
+    ("models/figure.license.txt", include_bytes!("character/figure.license.txt")),
     ("models/figure.clips.hor", include_bytes!("character/figure.clips.hor")),
     ("animations/laytoidle.glb", include_bytes!("character/animations/laytoidle.glb")),
     ("animations/burpee.glb", include_bytes!("character/animations/burpee.glb")),
@@ -189,9 +207,9 @@ pub(super) fn duplicate(root: &Path) -> Result<Character, String> {
             write(&place, file)?;
         }
     }
-    // The list is for this figure, and not for one of somebody's own that has its name.
+    // They are for this figure, and not for one of somebody's own that has its name.
     if fs::read(root.join(FIGURE_PLACE)).is_ok_and(|figure| figure == FIGURE) {
-        for (place, file) in CLIPS {
+        for (place, file) in BESIDE {
             let place = root.join(place);
             if !place.exists() {
                 write(&place, file)?;
@@ -234,7 +252,7 @@ mod tests {
         for (place, file) in STEPS {
             assert!(copied.contains(&format!("audio: \"{place}\"")) && fs::read(root.join(place)).unwrap() == file, "{place}");
         }
-        for (place, file) in CLIPS {
+        for (place, file) in BESIDE {
             assert!(fs::read(root.join(place)).unwrap() == file, "{place}");
             fs::remove_file(root.join(place)).unwrap();
         }
@@ -247,7 +265,7 @@ mod tests {
         let text = fs::read_to_string(&second.script).unwrap();
         assert!(text.contains("enum CameraMode2 {") && text.contains("== CameraMode2.first_person"), "two in a namespace are refused");
         assert_eq!(fs::read_to_string(root.join(FIGURE_PLACE)).unwrap(), "my own");
-        assert!(CLIPS.iter().all(|(place, _)| !root.join(place).exists()), "another figure doesn't get the clips of this one");
+        assert!(BESIDE.iter().all(|(place, _)| !root.join(place).exists()), "another figure gets neither the license nor the clips of this one");
         assert_eq!(fs::read_to_string(root.join("project.hor")).unwrap(), after);
         let prefab = super::super::document::Document::load(&second.prefab).unwrap();
         assert!(prefab.is_3d() && prefab.entities[0].name == "Player2");
@@ -264,7 +282,7 @@ mod tests {
     fn the_figure_has_every_clip_it_walks_with() {
         use horizon::assets3d::{AssetPath, CookService, CookState, MeshSource};
         let root = std::env::temp_dir().join(format!("hex-character-figure-{}", std::process::id()));
-        for (place, file) in CLIPS.into_iter().chain([(FIGURE_PLACE, &*plain_figure())]) {
+        for (place, file) in BESIDE.into_iter().chain([(FIGURE_PLACE, &*plain_figure())]) {
             fs::create_dir_all(root.join(place).parent().unwrap()).unwrap();
             fs::write(root.join(place), file).unwrap();
         }
@@ -285,6 +303,11 @@ mod tests {
         for name in ["idle", "walk", "run", "sprint", "walk_back", "step_left", "step_right", "crouch", "crouch_walk", "jump", "fall"] {
             assert!(has.contains(&name), "{name} {has:?}");
         }
+        // The script plays this one on her eyelids, over all the others.
+        assert!(SCRIPT.contains(r#"play_layer("Eyelids", "blink""#) && has.contains(&"blink"), "{has:?}");
+        // The guide says how she smiles.
+        assert!(["smile", "mouth_open"].iter().all(|name| has.contains(name)), "{has:?}");
+        assert!(["Face", "Eyelids", "Mouth"].iter().all(|bone| rig.joints.iter().any(|joint| &*joint.name == *bone)));
         for name in ["up_from_back", "up_from_front"] {
             assert!(PREFAB.contains(&format!("{name}: \"{name}\"")) && has.contains(&name), "{name} {has:?}");
         }

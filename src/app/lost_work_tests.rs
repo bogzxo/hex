@@ -432,15 +432,17 @@ fn the_settings_open_as_text() {
 /// The button of the Settings window opened a second list of the shortcuts, and a key recorded in that one was never kept.
 #[test]
 fn the_settings_window_leads_to_the_shortcuts_that_are_kept() {
-    use crate::app::subwindows::SETTINGS_KEYS_COMMAND;
-    use crate::settings::{SettingsPanel, SettingsPanelTab};
+    use crate::settings::SettingsPanelTab;
     let mut open = Open::new("lost-shortcuts");
     open.do_it(AppAction::OpenSettings);
-    let app = app(&mut open.window);
-    let frame = app.subwindows_settings_frame().expect("the Settings window");
-    assert!(app.subwindows_handle_ui_action(frame, &horizon_ui::Action::Command(SETTINGS_KEYS_COMMAND)));
-    let id = app.subwindows_settings_widget().expect("the settings");
-    assert_eq!(app.ui.get_mut::<SettingsPanel>(id).expect("the settings").tab(), SettingsPanelTab::KeyboardShortcuts);
+    let tab = |open: &mut Open| app(&mut open.window).settings_window().expect("the settings").tab();
+    assert_eq!(tab(&mut open), SettingsPanelTab::Preferences);
+    // The last button of the foot.
+    let id = app(&mut open.window).subwindows_settings_widget().expect("the settings");
+    let place = app(&mut open.window).ui.bounds(id).expect("it is there");
+    let press = app(&mut open.window).settings_window().expect("the settings").page().foot_button(place, 1).expect("the button");
+    open.window.click(press.center().x, press.center().y);
+    assert_eq!(tab(&mut open), SettingsPanelTab::KeyboardShortcuts);
 }
 
 #[test]

@@ -361,6 +361,8 @@ impl SourceControlView {
         let wanted = self.search.as_ref().map_or("", |search| search.text());
         if self.controller.borrow().filter() != wanted {
             self.controller.borrow_mut().set_filter(wanted.to_owned());
+            // The lines are those of the letter that is typed, not of the one before.
+            self.look();
             ctx.redraw();
         }
     }

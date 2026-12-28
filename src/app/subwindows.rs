@@ -7,11 +7,11 @@ use std::rc::Rc;
 
 use glam::{Vec2, vec2};
 use horizon_core::Rect;
+use horizon_core::diagnostics::SlowRender;
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key};
-use horizon_ui::look::Variant;
 use horizon_ui::settings::{DiskStorage, SettingsStorage};
-use horizon_ui::{Action, EventCtx, FloatingWindow, Paint, Widget, WidgetId, WindowSize};
+use horizon_ui::{EventCtx, FloatingWindow, Paint, Widget, WidgetId, WindowSize};
 
 use super::HexApp;
 use super::windows::{Mounted, mount_window};
@@ -22,14 +22,10 @@ use horizon_ui::look::{icon, space, text};
 
 const SETTINGS_MIN_W: f32 = 640.0;
 const SETTINGS_MIN_H: f32 = 420.0;
-const SETTINGS_MAX_W: f32 = 1500.0;
-const SETTINGS_MAX_H: f32 = 1000.0;
+const SETTINGS_W: f32 = 1220.0;
+const SETTINGS_H: f32 = 800.0;
 const ABOUT_H: f32 = 296.0;
 const HIDL_REF_H: f32 = 520.0;
-
-/// The footer buttons of the Settings window.
-pub(in crate::app) const SETTINGS_FILE_COMMAND: u64 = 0x4845_5801;
-pub(in crate::app) const SETTINGS_KEYS_COMMAND: u64 = 0x4845_5802;
 
 /// The windows this module holds, each mounted when it is first opened.
 #[derive(Default)]
@@ -242,21 +238,10 @@ fn centered_rect(viewport: Vec2, w: f32, h: f32) -> Rect {
     )
 }
 
-fn settings_default_rect(viewport: Vec2) -> Rect {
-    let w = (viewport.x * 0.72)
-        .clamp(SETTINGS_MIN_W, SETTINGS_MAX_W)
-        .min((viewport.x - 32.0).max(SETTINGS_MIN_W));
-    let h = (viewport.y * 0.78)
-        .clamp(SETTINGS_MIN_H, SETTINGS_MAX_H)
-        .min((viewport.y - 64.0).max(SETTINGS_MIN_H));
-    centered_rect(viewport, w, h)
-}
-
 impl HexApp {
-    /// Returns the floating [`SettingsPanel`] widget ID if mounted.
-    #[cfg(test)]
-    pub(in crate::app) fn subwindows_settings_frame(&self) -> Option<WidgetId> {
-        self.subwindows_state.settings.map(|window| window.frame)
+    /// The contents of the Settings window, once it was opened.
+    pub(in crate::app) fn settings_window(&mut self) -> Option<&mut SettingsPanel> {
+        self.ui.get_mut::<SettingsPanel>(self.subwindows_settings_widget()?)
     }
 
     pub(in crate::app) fn subwindows_settings_widget(&self) -> Option<WidgetId> {
@@ -275,52 +260,40 @@ impl HexApp {
         true
     }
 
-    /// Opens the floating Settings subwindow at the setting `key`.
+    /// Opens the Settings window at the setting `key`.
     pub(in crate::app) fn subwindows_open_setting(&mut self, key: &str) {
-        self.subwindows_open_settings();
-        if let Some(panel) = self
-            .subwindows_settings_widget()
-            .and_then(|id| self.ui.get_mut::<SettingsPanel>(id))
-        {
-            panel.set_tab(SettingsPanelTab::Preferences);
-            panel.settings_page_mut().reveal(key);
+        self.subwindows_open_settings(SettingsPanelTab::Preferences);
+        if let Some(panel) = self.settings_window() {
+            panel.page_mut().reveal(key);
         }
     }
 
-    /// Opens the floating Settings subwindow (`Ctrl+,` / gear icon).
-    pub(in crate::app) fn subwindows_open_settings(&mut self) {
+    /// Opens the Settings window (`Ctrl+,` / gear icon) with one of its pages.
+    pub(in crate::app) fn subwindows_open_settings(&mut self, tab: SettingsPanelTab) {
         let window = match self.subwindows_state.settings {
             Some(window) => window,
             None => {
+                let _slow = SlowRender::scope("the Settings window", "make");
                 let frame = FloatingWindow::new("Settings")
-                    .with_icon("settings_gear")
-                    .with_size(WindowSize::Large)
-                    .with_body_padding(0.0)
                     .with_resizable(vec2(SETTINGS_MIN_W, SETTINGS_MIN_H))
-                    .with_footer_button(
-                        "Open settings.hor",
-                        Variant::Ghost,
-                        SETTINGS_FILE_COMMAND,
-                    )
-                    .with_footer_button(
-                        "Keyboard Shortcuts",
-                        Variant::Ghost,
-                        SETTINGS_KEYS_COMMAND,
-                    );
-                let mut panel =
-                    SettingsPanel::new(Rc::clone(&self.settings), Rc::clone(&self.keybindings));
-                self.session_state.controller.connect(&mut panel);
+                    .with_own_head();
+                let files = self.session_state.controller.files();
+                let (settings, keys) = (Rc::clone(&self.settings), Rc::clone(&self.keybindings));
+                let mut panel = SettingsPanel::new(settings, keys, files, self.modules.clone());
+                panel.set_system(self.preferences_system());
                 let window = mount_window(&mut self.ui, frame, panel);
-                // The first time it takes its share of the screen; after that it is where the
-                // reader left it.
-                let viewport = self.subwindows_viewport();
+                // After the first time it is where the reader left it.
+                let place = centered_rect(self.subwindows_viewport(), SETTINGS_W, SETTINGS_H);
                 if let Some(frame) = self.ui.get_mut::<FloatingWindow>(window.frame) {
-                    frame.place(settings_default_rect(viewport));
+                    frame.place(place);
                 }
                 self.subwindows_state.settings = Some(window);
                 window
             }
         };
+        if let Some(panel) = self.settings_window() {
+            panel.set_tab(tab);
+        }
         self.window_show(window);
     }
 
@@ -368,29 +341,6 @@ impl HexApp {
         self.window_show(window);
     }
 
-    /// The footer buttons of the Settings window.
-    pub(in crate::app) fn subwindows_handle_ui_action(
-        &mut self,
-        widget: WidgetId,
-        action: &Action,
-    ) -> bool {
-        if self.subwindows_state.settings.map(|window| window.frame) != Some(widget) {
-            return false;
-        }
-        match action {
-            Action::Command(SETTINGS_FILE_COMMAND) => {
-                self.queue
-                    .push(AppAction::RunCommand("settings.open_file".to_owned()));
-                true
-            }
-            Action::Command(SETTINGS_KEYS_COMMAND) => {
-                self.shell_open_settings_at(SettingsPanelTab::KeyboardShortcuts, None);
-                true
-            }
-            _ => false,
-        }
-    }
-
     /// Opens the user's settings as text. Without a file there is nothing in it yet that differs from the usual.
     fn subwindows_open_settings_file(&mut self) {
         let Some(path) = self.settings.borrow().file_path().map(Path::to_path_buf) else {
@@ -400,6 +350,22 @@ impl HexApp {
             let saved = self.session_state.storage.clone().map(|storage| save_to(storage.as_ref(), &path, &self.settings.borrow()));
             if let Some(Err(error)) = saved {
                 self.set_status(format!("The settings can't be opened: {error}"), true);
+                return;
+            }
+        }
+        self.queue.push(AppAction::OpenFile(path));
+    }
+
+    /// Opens the settings of the project as text.
+    fn subwindows_open_project_settings_file(&mut self) {
+        let Some(path) = self.settings.borrow().workspace_path().map(Path::to_path_buf) else {
+            self.set_status("Open a folder first. Its settings are in the folder", true);
+            return;
+        };
+        if !path.exists() {
+            let empty = "// The settings of this project, in place of those of whoever opens it.\nlet settings = {\n};\n";
+            if let Err(error) = DiskStorage.write(&path, empty) {
+                self.set_status(format!("The settings of the project can't be opened: {error}"), true);
                 return;
             }
         }
@@ -425,9 +391,16 @@ impl HexApp {
     pub(in crate::app) fn subwindows_run_command(&mut self, id: &str) -> bool {
         match id {
             "settings.open" | "workbench.action.openSettings" => {
-                self.subwindows_open_settings();
+                self.subwindows_open_settings(SettingsPanelTab::Preferences);
             }
             "settings.open_file" => self.subwindows_open_settings_file(),
+            "settings.open_project_file" => self.subwindows_open_project_settings_file(),
+            "settings.take_back" => {
+                if let Some(panel) = self.settings_window() {
+                    panel.take_back();
+                    self.ui.request_redraw();
+                }
+            }
             "keybindings.open_file" => self.subwindows_open_keys_file(),
             "help.about" => self.subwindows_open_about(),
             // `help.hidl` is what the Help menu and the Welcome footer send.

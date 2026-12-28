@@ -40,7 +40,7 @@ impl HexApp {
                 now.tree_rows = panel.workspace().visible_rows().len();
             }
             if let Some(panel) = search.and_then(|id| ui.get::<SearchPanel>(id)) {
-                now.searching = panel.wants_tick();
+                now.searching = panel.is_at_work();
                 now.search_results = panel.state().results().len();
                 now.files_searched = panel.state().files_scanned();
             }

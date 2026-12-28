@@ -10,8 +10,16 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Your settings come along by themselves.** At its first start this release copies what an earlier Hex kept, that is settings, keys, open files, unsaved text, notes, extensions and installed tools, from `%LOCALAPPDATA%\HexRust` to `%LOCALAPPDATA%\HexRS`. On macOS and Linux the folders have the same names in their usual place. The old folder stays as it is, and an earlier Hex goes on using it.
 - **Help: Release Notes** is **New in Hex** and shows this page.
 
+### New
+
+- **A new player character.** New projects have a much more realistic woman as their player, in a leather jacket, jeans and boots, with a long ponytail and a face, hands and hair that hold up from close by. She blinks, can smile and open her mouth, and has a more natural walk. She has the same bones and clips as the figure before her, so scripts work with her as they are. A project that you have already keeps its figure. To change it, copy `figure.glb` and `figure.license.txt` out of `models` of a new project into yours, and for the blinking the line with `play_layer` out of `scripts/PlayerController.hor`.
+- **Import clip takes faces along.** A clip from another file moves eyelids, brows, lips and jaw as well, and hair or cloth, wherever your character has a bone of the same name. Until now it was only the body, and nothing said so. If the file moves bones that your character doesn't have, the panel names them and says how many came along. The new character has a bone `Face` that holds her whole face, so one clip plays on it while she walks.
+- **The license of a model goes with the game.** A text such as `figure.license.txt` beside `figure.glb` is put into the folder `licenses` of a published game. The new player is under the MIT License and brings hers.
+
 ### Better
 
+- **A search says what it left out.** Files over 4 MB and files that can't be read are counted below the hits, such as "2 files over 4 MB not searched", with a button that searches the large ones too. The question before Replace All says when there are more hits than the 20,000 that are listed. Everything in the panel can be reached with the keyboard: Left and Right close and open a file, and Up from the first line goes back to what you search for.
+- **"No problems" is only said of a file that was checked.** Problems tells whether a language server has looked at the file, is about to, or can't, with the reason and a button that sets one up.
 - **The start screen shows what you worked on last.** The large card is your last project, with its scene or the lines you were at, what was open and how many changes Git had, and Enter goes on with it. The next three stand below it. Hex keeps one small image and a few words for each of the last projects in its own folder, and **Remove from Recent** in the menu of a card takes them away.
 - **The first steps show one at a time,** the next one that isn't done. A right click hides them. Interface size, the keys of Visual Studio and the background process are chosen in the settings. The button **New Layout** did nothing and is gone.
 - **A folder of models fills with thumbnails by itself.** They are drawn from the files as they are, those on show first, so they no longer wait until each model is prepared for the renderer, nor until the scene is loaded. Hex keeps them in its own folder, and the next time they are there at once. The project gets no files for it.
@@ -52,16 +60,27 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Problems is a list by file that goes with the keys.** Above it are buttons for errors, warnings and notes that say how many there are and hide or show them. At the line of a problem are its repair and the words of the compiler, and Ctrl+C copies it.
 - **The tabs of the panel say how things stand,** such as "Problems none", "Output done in 0.4 s" and "Tests 4 passed", also while the panel is closed.
 - **The values behind a line are short while a program is debugged,** such as 0.0167, and those that have changed since the last stop are amber. The panel and the tooltip have all digits.
+- **A file that another program or the Engine workspace writes is noticed in a few seconds also while a scene loads.** It could take 20 times as long as the loading held the window up.
+- **Git Bash no longer loses the first letter.** When the terminal had just got another size, because you moved its edge or the minimap came up, the next key was often lost, and `true` ran as `rue`.
+- **Ctrl+click goes to a definition also right after a click on the same word.** It used to choose the word when you were quick.
 - **Hex no longer stands still while a language server or a shell starts.** On a busy computer Windows can take seconds for that. A shell or a task that can't be started says why in its terminal.
 - The commits in Source Control are without those that Git keeps for each stash. The stashes have a part of their own.
 - When the window stood still for more than a second, the log says what it was doing.
 - The activity bar says at Git how many files are changed.
 - A click on a change in Git always opens its diff. When Git was asked for something else at the same moment, nothing came and nothing was said.
 - The Engine workspace reaches the edges of the window.
+- **Settings count at once.** There is no Save and no Cancel any more. A change is in the file a moment after it was made, and the foot of the window says so, or why it can't be written. Whatever is put back to its default can be brought back with one click.
+- **Settings for one project are a page of their own.** At the top of the window stand **For Me** and **For** with the name of the project. A setting that the project has its own value for says so, and the number behind each heading says how many differ from the default.
+- **A preset is a row at the top of Looks.** It sets theme, density, fonts and motion in one step. When you have changed something, **Save as My Own** beside it keeps the look as it is. The height of rows is a setting too, comfortable or compact.
+- **The parts of Hex are switched on and off in Hex, Modules,** with a button where one has to be installed first.
+- **Keyboard shortcuts are found by pressing them.** The list says for each command its keys, where they count, and whether they are from Hex, from the keys of Visual Studio, from an extension or your own. When you give a command keys that another one has in the same place, Hex asks first who gets them. Before, both had them and it was chance to which they went.
+- 49 settings that did nothing are gone.
+- **A hit in a Markdown file is shown in its text.** When the file was open as a page, the search used to go to the line behind it, where nobody saw it.
 - **Everything is there from the first start:** files, search, Git, debugging and tests in the activity bar, the minimap, the row above the text and all tabs of the panel. Hex used to show each of them only when it was first of use. The command and the setting Show All Tools are gone with that. Whoever has switched off the minimap or the row above the text doesn't get it back.
 - **Agents and Extensions are no longer in the activity bar.** Agentic is at the top of the window beside Terminal, and Extensions is in File, Preferences, with Ctrl+Shift+X as before.
 - **The Explorer leaves out `.hex`,** where Hex keeps its cache and the settings of a project, as it does `.git`. **Show Hidden Files** in the menu of the tree, in the settings and in the palette shows both.
 - The panels at the sides keep their width when the window gets another size, and also at the next start. The side bar is a little wider at first, but never takes more than about a quarter of the window.
+- **Hair keeps its color in the sun.** Hair, brows and lashes made of flat strands with holes were taken for leaves, and the light that came through made them grey. Now a material with hair, lash, brow, beard or fur in its name lets none through. What the file itself or `translucency` of a `Material3D` says still counts first.
 
 ## Release 17
 

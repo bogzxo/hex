@@ -111,7 +111,7 @@ fn the_tabs_of_the_panel_say_how_things_are() {
         };
         app(window).with_bottom_ui(read).expect("the panel")
     };
-    assert_eq!(says(&mut window), ["Terminal", "Problems none", "Output", "Debug Console", "Tests"]);
+    assert_eq!(says(&mut window), ["Terminal", "Problems not checked", "Output", "Debug Console", "Tests"]);
     let hex = app(&mut window);
     hex.terminal_state.last_task = Some(("done in 0.4 s".to_owned(), Tone::Neutral));
     hex.terminal_state.tasks_ended += 1;
@@ -119,6 +119,8 @@ fn the_tabs_of_the_panel_say_how_things_are() {
     assert_eq!(says(&mut window)[2], "Output done in 0.4 s");
 
     // Tests are in the side bar, so the panel stays at its page.
+    // The panel was just opened and still slides up by more than the height of a tab.
+    window.comes_to_rest();
     let tests = app(&mut window).with_bottom_ui(|ui| {
         let bounds = ui.bounds(strip).expect("a place");
         ui.get::<TabStripView>(strip).expect("the tabs").strip.tab_bounds(&ui.font, bounds, 4)

@@ -29,7 +29,6 @@
 //!   `self.previews_covers_editor()` (the slot is hidden while the designer alone fills the center).
 //! - `focus_editor_slot`: `.or(self.designer_focus_target())` next to `previews_focus_target`.
 //! - `RunCommand`: try `self.designer_run_command(&cmd)`; add `HexApp::designer_commands()` to the catalog.
-//! - `CommandContext::designer_active` (`app/shell.rs`): `self.designer_active()`.
 //! - `open_file_at` and tab close need nothing: panes of tabs that are gone are swept by the tick.
 
 use std::collections::HashMap;
@@ -477,7 +476,7 @@ impl super::HexApp {
         }
     }
 
-    /// Whether the designer is what the keyboard and the layout commands are about now (`KeyWhen::Designer`).
+    /// Whether the designer is what the keyboard and the layout commands are about now.
     pub(super) fn designer_active(&self) -> bool {
         matches!(self.designer_view(), View::Designer { .. })
     }

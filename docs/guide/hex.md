@@ -61,7 +61,7 @@ Ctrl+F11 again, the button **Dock** or closing the window puts the workspace bac
 
 ## Find and replace
 
-**Ctrl+F** finds in the open file, **Ctrl+H** replaces there. With Shift, **Ctrl+Shift+F** and **Ctrl+Shift+H**, the same goes for the whole project. The button with the three dots opens the boxes for the files to include and to exclude, and **Alt+O** searches only the files that are open. **Up** and **Down** in the box bring back earlier searches, and **F3** goes to the next match in whichever file is open. **F4** goes through the results in all files and **Shift+F4** back, also while the keyboard is in the code. **Alt+Enter** selects all matches at once, each with a caret of its own. With regular expressions on, `\n` is the end of a line, so that a search can go over several lines and a replacement can write them. Several lines that are pasted into the box become such an expression. In a replacement `$1` is what the first pair of brackets found, `\u$1` begins it with a capital and `\U$1` writes all of it in capitals, and `\l` and `\L` do the same with small letters.
+**Ctrl+F** finds in the open file, **Ctrl+H** replaces there. With Shift, **Ctrl+Shift+F** and **Ctrl+Shift+H**, the same goes for the whole project. The button with the three dots opens the boxes for the files to include and to exclude, and **Alt+O** searches only the files that are open. **Up** and **Down** in the box bring back earlier searches, and **F3** goes to the next match in whichever file is open. **F4** goes through the results in all files and **Shift+F4** back, also while the keyboard is in the code. **Alt+Enter** selects all matches at once, each with a caret of its own. With regular expressions on, `\n` is the end of a line, so that a search can go over several lines and a replacement can write them. Several lines that are pasted into the box become such an expression. In a replacement `$1` is what the first pair of brackets found, `\u$1` begins it with a capital and `\U$1` writes all of it in capitals, and `\l` and `\L` do the same with small letters. Files over 4 MB are left out. Below the hits it says how many those are, and **Search them too** looks into them as well.
 
 ## Write
 
@@ -163,7 +163,7 @@ PowerShell, Git Bash and the Command Prompt tell Hex where each command begins, 
 
 When Hex wants to know something, such as whether it may run the code of a folder, it asks in the lower right corner. The question stays until you answer or close it. **Ctrl+Shift+A** gives it the keyboard, where the arrow keys go through the answers. Everything it has said is behind the bell at the lower right.
 
-**Ctrl+Shift+M** opens Problems, which lists by file what language servers and the last build found. A click or **Enter** goes to the place. A press on **Errors**, **Warnings** or **Notes** above the list hides them or shows them again. Where Hex knows a problem, its line says it in plain words and has two icons at its end, one for the repair and one for the words of the compiler.
+**Ctrl+Shift+M** opens Problems, which lists by file what language servers and the last build found. A click or **Enter** goes to the place. Where nothing has checked the open file, a line says so with the reason, and **Set Up** installs what is missing. A press on **Errors**, **Warnings** or **Notes** above the list hides them or shows them again. Where Hex knows a problem, its line says it in plain words and has two icons at its end, one for the repair and one for the words of the compiler.
 
 ## Try the rules of a game
 
@@ -188,6 +188,16 @@ Hex keeps a copy of what isn't saved yet, about a second after you typed it. Tha
 When another program changes a file that is open, Hex shows the new text. If you had changed it as well, Hex asks and overwrites nothing by itself. When a file is deleted, its tab stays and says so, and **Ctrl+S** writes the file again.
 
 A file from before Unicode, such as one with umlauts from an old Windows, is saved in the encoding that it had. The status bar says which one that is. If it's the wrong one, a click there and `Reopen with Encoding...` reads the file again, and `Save with Encoding...` changes it for good.
+
+## Settings and keys
+
+**Ctrl+,** opens the settings. A change counts at once and is in the file a moment later, so there is nothing to save. Type a word at the top to find a setting, also by what it is called in other editors. The point before a name says that the setting isn't at its default, and the arrow behind the name puts it back.
+
+**For Me** holds everywhere. **For** with the name of the open project holds only there, and is kept in the folder `.hex` of the project, so everybody who works on it has the same. `Open as a File` shows the settings as text.
+
+**Ctrl+K Ctrl+S** opens the keyboard shortcuts. Type a part of a name, or press keys to see what is on them. Enter gives the chosen command new keys, Delete takes them away and Backspace puts the default back. The same keys can do different things in different places, such as in the code and in the Engine workspace. If they mean two things in one place, the list says so, and Hex asks before it takes them from another command.
+
+Whoever comes from Visual Studio finds its keys in the settings under **Keys**. Your own keys stay as they are when you switch.
 
 ## Next
 

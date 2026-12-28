@@ -90,6 +90,6 @@ const OTHER_WORDS: &[(&str, &str)] = &[
 ];
 
 /// The earlier label of a command and its other words, whichever it has.
-pub(super) fn of(id: &str) -> impl Iterator<Item = &'static str> {
+pub(crate) fn of(id: &str) -> impl Iterator<Item = &'static str> {
     OLD_NAMES.iter().chain(OTHER_WORDS).filter(move |(command, _)| *command == id).map(|(_, words)| *words)
 }

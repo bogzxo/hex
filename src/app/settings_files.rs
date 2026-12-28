@@ -144,7 +144,7 @@ impl HexApp {
         if of == Of::Keys {
             self.preferences_on_keybindings_changed();
         }
-        self.preferences_rebaseline_panel();
+        self.preferences_refresh_panel();
         self.preferences_refresh();
     }
 }
@@ -169,7 +169,7 @@ mod tests {
     use crate::app::shortcut_tests::app;
     use crate::app::typing_tests::Window;
     use crate::bridge::AppAction;
-    use crate::settings::{KEYS_FILE_BEFORE, SettingsPanel, SettingsPanelTab};
+    use crate::settings::{KEYS_FILE_BEFORE, SettingsPanelTab};
 
     const SETTINGS: &str = "\
 // Mine.
@@ -224,9 +224,7 @@ let keys = {
         app(window).subwindows_open_setting(key);
         window.frame();
         let hex = app(window);
-        let id = hex.subwindows_settings_widget().expect("the Settings window");
-        let panel = hex.ui.get_mut::<SettingsPanel>(id).expect("the settings");
-        assert!(panel.settings_page_mut().enter(key, value));
+        assert!(hex.settings_window().expect("the settings").page_mut().enter(key, value));
         window.frame();
         window.frame();
     }
@@ -275,8 +273,7 @@ let keys = {
         assert!(app(&mut window).keybindings.borrow_mut().rebind("edit.find_in_files", "Ctrl+Alt+F9", true));
         {
             let hex = app(&mut window);
-            let id = hex.subwindows_settings_widget().expect("the Settings window");
-            let panel = hex.ui.get_mut::<SettingsPanel>(id).expect("the settings");
+            let panel = hex.settings_window().expect("the settings");
             panel.set_tab(SettingsPanelTab::KeyboardShortcuts);
             assert!(panel.save().is_err());
         }

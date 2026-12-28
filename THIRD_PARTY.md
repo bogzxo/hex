@@ -8,7 +8,7 @@ What is listed here isn't ours and keeps its own licence. If a file has a licenc
 
 | Where | What | By | Licence |
 |---|---|---|---|
-| `src/engine/character/figure.glb` | The body, hands and ears of the player character, changed in shape, from the [Human Base Meshes](https://download.blender.org/demo/asset-bundles/human-base-meshes/human-base-meshes-bundle-v1.4.1.zip) 1.4.1 | Dan Ulrich, Blender Studio | CC0 1.0 |
+| `src/engine/character/figure.glb` | The player character: body, face, clothes, boots, textures and skeleton, changed, from `Female_Adult_04` and `Female_Adult_07` of [Microsoft Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox) | Microsoft | MIT, Copyright (c) 2020 Microsoft, the text is in `src/engine/character/figure.license.txt` |
 | `src/engine/character/animations/laytoidle.glb`, `burpee.glb`, `strafe_left.glb`, `strafe_right.glb`, `walk_backwards.glb` | Five clips of [Mesh2Motion](https://github.com/Mesh2Motion/mesh2motion-app), unchanged | Mesh2Motion | CC0 1.0 |
 | `samples` | The sprites of the three sample games | Their authors | Used under a licence held by the author of this repository, not covered by MIT |
 

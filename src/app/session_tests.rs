@@ -998,14 +998,20 @@ fn a_script_of_the_running_game_stops_at_a_breakpoint() {
             let listed: Vec<_> = listed.iter().map(|it| (it.line, it.verified)).collect();
             assert_eq!(listed, [(ready, true)], "the game took it");
 
-            // The mouse rests on a value, which shows what is in it. Something in it opens with a click.
+            // The mouse rests on a value, which shows what is in it, also when the panel at the bottom was never open.
+            // Something in it opens with a click.
+            assert!(app(&mut window).tools_state.panel_ids.console.is_none(), "the panel was open");
             let text = window.text();
             let line = text.lines().nth(ready as usize).expect("the line");
-            let on = place(&mut window, ready as usize, line.find("me.").expect("the value") + 1);
+            let value = line.find("me.").expect("the value") + 1;
+            window.comes_to_rest();
+            let on = place(&mut window, ready as usize, value);
             move_to(&mut window, Vec2::ZERO, on);
             wait(&mut window, "the card of the value", |app| app.data_tip_card().is_some());
             let (card, _) = app(&mut window).data_tip_card().expect("a card");
-            assert!(card.y > on.y && card.height > 60.0, "{card:?} has nothing in it");
+            // Below the line is little room for so many values, so it stands above.
+            let is_beside = card.y > on.y || card.bottom() < on.y;
+            assert!(is_beside && card.height > 60.0, "{card:?} beside {on:?}");
             let look = app(&mut window).tools.debug.look().cloned().expect("a look");
             assert_eq!(look.expression, "me");
             let inside = Vec2::new(card.x + 30.0, card.y + 40.0);

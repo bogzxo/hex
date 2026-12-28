@@ -30,8 +30,6 @@
 //! - Tab strip, title and status bar: `previews_tab_name`, `previews_status_override`.
 //! - Clipboard: each frame `for text in self.previews_take_clipboard() { c.commands.copy_text(text) }`
 //!   where a `SceneContext` is at hand (the way the terminal does it).
-//! - Goto line / search result into a Markdown tab: `self.previews_reveal_source()` after the tab is
-//!   active, so the line is seen in the code and not hidden behind the page.
 
 mod followed;
 pub(super) mod pairs;
@@ -1338,22 +1336,9 @@ impl super::HexApp {
         std::mem::take(&mut self.previews_state.clipboard)
     }
 
-    /// Shows the code of the active Markdown tab when only the page is up: for a goto-line or a
-    /// search hit that would otherwise land behind the page. Side by side and source are left as
-    /// they are.
-    #[allow(dead_code)] // called by the host from its goto-line path
+    /// Shows the code of a Markdown file whose page covers it, after somebody went to a line of it.
     pub(super) fn previews_reveal_source(&mut self) {
-        let alone = match self.previews_view() {
-            View::Markdown { id, .. } => {
-                self.previews_state
-                    .layouts
-                    .get(&id)
-                    .map_or(MARKDOWN_OPEN_MODE, PreviewLayout::mode)
-                    == PreviewMode::Preview
-            }
-            _ => false,
-        };
-        if alone {
+        if matches!(self.previews_view(), View::Markdown { .. }) && self.previews_covers_editor() {
             self.previews_set_mode(PreviewMode::Source);
         }
     }

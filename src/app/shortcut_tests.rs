@@ -46,8 +46,8 @@ pub(super) fn with_a_file(name: &str) -> (Window, std::path::PathBuf) {
     // What the computer has for Rust is looked for in the background, and without it a line comes above the text whenever
     // the search ends, under the pointer of the test.
     app.guidance_found(Path::new("main.rs"), true);
-    window.frame();
-    window.frame();
+    // The side bar slides in, and what stands beside it is only then where a test finds it.
+    window.comes_to_rest();
     window.click(800.0, 300.0);
     (window, folder)
 }
@@ -100,13 +100,12 @@ const IN_THE_EDITOR: CommandContext = CommandContext {
     popup_open: false,
     terminal_focused: false,
     find_bar_focused: false,
-    settings_focused: false,
-    designer_active: false,
     text_focused: false,
     is_debugging: false,
     game_running: false,
     engine_active: false,
     notebook_active: false,
+    designer_active: false,
     ai_editing: false,
     has_results: false,
     macro_ready: false,
@@ -114,7 +113,7 @@ const IN_THE_EDITOR: CommandContext = CommandContext {
 };
 
 /// The places the keyboard can be in, beside a file that is edited.
-fn elsewhere() -> [CommandContext; 7] {
+fn elsewhere() -> [CommandContext; 8] {
     let base = IN_THE_EDITOR;
     [
         CommandContext {
@@ -131,6 +130,10 @@ fn elsewhere() -> [CommandContext; 7] {
             ..base
         },
         CommandContext {
+            designer_active: true,
+            ..base
+        },
+        CommandContext {
             ai_editing: true,
             ..base
         },
@@ -143,7 +146,6 @@ fn elsewhere() -> [CommandContext; 7] {
             ..base
         },
         CommandContext {
-            designer_active: true,
             editor_focused: false,
             ..base
         },
@@ -312,6 +314,22 @@ fn every_shortcut_like_in_visual_studio_starts_its_command() {
     }
     let _ = fs::remove_dir_all(&folder);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Several commands have a key in places of their own, and then the one of the place is meant.
+#[test]
+fn the_keys_that_hex_comes_with_are_never_unclear() {
+    let (mut window, folder) = with_a_file("unclear");
+    for is_layer_on in [false, true] {
+        let hex = app(&mut window);
+        hex.keybindings.borrow_mut().apply_layer(is_layer_on, true);
+        let keys = hex.keybindings.borrow();
+        let mut unclear: Vec<_> = keys.conflicts().into_iter().map(|id| (keys.shortcut_of(id).unwrap_or_default(), id)).collect();
+        unclear.sort_unstable();
+        assert!(unclear.is_empty(), "with the keys of Visual Studio {is_layer_on}: {unclear:?}");
+    }
+    drop(window);
+    let _ = fs::remove_dir_all(&folder);
 }
 
 /// Commands that start programs, ask the network or end the app.

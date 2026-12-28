@@ -264,7 +264,7 @@ impl StartScreen {
             let across_x = apart(to.x - from.right(), from.x - to.right());
             let across_y = apart(to.y - from.bottom(), from.y - to.bottom());
             let (along, across) = if way.x == 0.0 { (across_y, across_x) } else { (across_x, across_y) };
-            let is_ahead = (to.center() - from.center()).dot(way) > 0.0 && along > 0.0 || along == 0.0 && across == 0.0;
+            let is_ahead = (to.center() - from.center()).dot(way) > 0.0 && (along > 0.0 || across == 0.0);
             is_ahead.then_some(along + across * 4.0)
         };
         let others = shown.iter().filter(|(spot, _)| *spot != self.at);

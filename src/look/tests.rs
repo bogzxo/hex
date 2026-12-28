@@ -97,12 +97,12 @@ fn a_denser_list_has_lower_rows_and_everything_still_fits() {
     }
 }
 
-/// What a file writes itself in place of asking the table and the parts of Horizon UI: colors, distances and grounds.
+/// What a file does itself in place of leaving it to a control of Horizon UI: it writes colors and distances, and it draws.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Own {
     colors: usize,
     distances: usize,
-    grounds: usize,
+    drawn: usize,
 }
 
 /// The text of a file without its tests and comments.
@@ -124,16 +124,44 @@ fn is_distance(line: &str) -> bool {
     value.starts_with(|c: char| c.is_ascii_digit()) && value.trim_end().ends_with(';') && NAMES.iter().any(|part| name.contains(part))
 }
 
+/// How often a line draws, or hands the canvas to something else that does.
+fn draws(line: &str) -> usize {
+    const ONLY_A_CANVAS_HAS: [&str; 18] = [
+        ".rounded_rect(",
+        ".rounded_rect_corners(",
+        ".stroke_rect(",
+        ".stroke_rect_corners(",
+        ".fill_rect(",
+        ".fill_polygon(",
+        ".fill_convex_polygon(",
+        ".fill_sector(",
+        ".circle(",
+        ".stroke_circle(",
+        ".gradient(",
+        ".polyline(",
+        ".stroke_polyline(",
+        ".shadow(",
+        ".clipped(",
+        ".sprite(",
+        ".draw_text(",
+        ".gpu_layer(",
+    ];
+    const OF_THE_CANVAS: [&str; 7] =
+        ["canvas.text(", "canvas.line(", "canvas.image(", "c.text(", "c.line(", "canvas,", "canvas)"];
+    let is_whole = |at: usize| !line[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_');
+    let named = OF_THE_CANVAS.iter().flat_map(|word| line.match_indices(word)).filter(|(at, _)| is_whole(*at));
+    named.count() + ONLY_A_CANVAS_HAS.iter().map(|word| line.matches(word).count()).sum::<usize>()
+}
+
 fn written(source: &str) -> Own {
     const COLORS: [&str; 6] = ["Color::rgb(", "Color::rgba(", "Color::rgb8(", "Color::rgba8(", "Color::from_hsva(", "Color::from_packed("];
-    const GROUNDS: [&str; 5] = [".rounded_rect(", ".rounded_rect_corners(", ".stroke_rect(", ".stroke_rect_corners(", ".shadow("];
-    let count = |line: &str, words: &[&str]| words.iter().map(|word| line.matches(word).count()).sum::<usize>();
+    let count = |line: &str| COLORS.iter().map(|word| line.matches(word).count()).sum::<usize>();
     lines_of(source).fold(Own::default(), |own, line| {
         let strengths = line.split(".with_alpha(").skip(1).filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
         Own {
-            colors: own.colors + count(line, &COLORS) + strengths.count(),
+            colors: own.colors + count(line) + strengths.count(),
             distances: own.distances + usize::from(is_distance(line)),
-            grounds: own.grounds + count(line, &GROUNDS),
+            drawn: own.drawn + draws(line),
         }
     })
 }
@@ -156,32 +184,37 @@ fn sources() -> BTreeMap<String, String> {
     found
 }
 
-/// `left.txt` has the files that still draw and measure for themselves, from before there was a table, and how often. It only gets
-/// shorter.
+/// Hex is an application of Horizon UI, so the controls draw and Hex gives them what to show. `left.txt` has the files that still
+/// draw, or write a color or a distance themselves, and how often. It only gets shorter, and it goes when it's empty.
 #[test]
-fn no_file_writes_a_color_a_distance_or_a_ground_that_isn_t_in_the_list() {
+fn no_file_draws_or_writes_a_color_or_a_distance_more_often_than_the_list_says() {
     let left: BTreeMap<String, Own> = include_str!("left.txt")
         .lines()
         .filter(|line| !line.starts_with('#') && !line.is_empty())
         .map(|line| {
             let mut words = line.split(' ');
             let mut count = || words.next().unwrap().parse().unwrap();
-            let own = Own { colors: count(), distances: count(), grounds: count() };
+            let own = Own { colors: count(), distances: count(), drawn: count() };
             (words.next().unwrap().to_owned(), own)
         })
         .collect();
-    let own = sources().into_iter().filter(|(name, _)| !name.starts_with("look") && !name.starts_with("theme"));
-    let found: BTreeMap<String, Own> = own.map(|(name, source)| (name, written(&source))).collect();
+    let found = sources().into_iter().map(|(name, source)| {
+        // These are the colors and distances of Hex.
+        let is_table = name.starts_with("look") || name.starts_with("theme");
+        let own = written(&source);
+        (name, if is_table { Own { drawn: own.drawn, ..Own::default() } } else { own })
+    });
+    let found: BTreeMap<String, Own> = found.collect();
     let mut wrong = vec![];
     for name in left.keys().chain(found.keys()).collect::<BTreeSet<_>>() {
         let [had, has] = [&left, &found].map(|counts| counts.get(name).copied().unwrap_or_default());
-        for (what, had, has, from) in [
-            ("colors", had.colors, has.colors, "the theme"),
-            ("distances", had.distances, has.distances, "`horizon_ui::look`"),
-            ("grounds", had.grounds, has.grounds, "`horizon_ui::look::parts`"),
+        for (what, had, has, instead) in [
+            ("colors", had.colors, has.colors, "Take them from the theme"),
+            ("distances", had.distances, has.distances, "Take them from `horizon_ui::look`"),
+            ("calls that draw", had.drawn, has.drawn, "Leave that to a control of Horizon UI, and build it there if there is none"),
         ] {
             if has > had {
-                wrong.push(format!("{name} writes {has} {what} and had {had}. Take them from {from}."));
+                wrong.push(format!("{name} has {has} {what} and had {had}. {instead}."));
             } else if has < had {
                 wrong.push(format!("{name} is down from {had} {what} to {has}. Write that into src/look/left.txt."));
             }
@@ -190,28 +223,34 @@ fn no_file_writes_a_color_a_distance_or_a_ground_that_isn_t_in_the_list() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// A control that another program could use belongs to Horizon UI, where a game has it too. `widgets.txt` says of each widget here
-/// why it isn't there.
+/// The other half of the same. `widgets.txt` has the widgets that are still written here. It only gets shorter too.
 #[test]
-fn every_widget_that_is_written_here_says_why() {
+fn no_new_widget_is_written_here() {
     let list = include_str!("widgets.txt").lines().filter(|line| !line.starts_with('#') && !line.is_empty());
-    let said: BTreeSet<&str> = list
-        .map(|line| {
-            let (whose, rest) = line.split_once(' ').unwrap();
-            let (name, why) = rest.split_once(", ").unwrap_or_else(|| panic!("no reason: {line}"));
-            assert!(["hex", "horizon"].contains(&whose) && !why.is_empty(), "{line}");
-            name
-        })
-        .collect();
+    let left: BTreeSet<&str> = list.map(|line| line.split_once(", ").expect("a name and what it is").0).collect();
     let sources = sources();
-    let written: BTreeSet<&str> = sources
-        .values()
-        .flat_map(|source| lines_of(source))
-        .filter_map(|line| line.strip_prefix("impl Widget for "))
-        .map(|name| name.split([' ', '<']).next().unwrap())
+    let written: BTreeSet<&str> = (sources.values().flat_map(|source| lines_of(source)))
+        .filter(|line| line.starts_with("impl"))
+        .filter_map(|line| line.split_once(" Widget for "))
+        .map(|(_, name)| name.split([' ', '<']).next().unwrap())
         .collect();
-    let new: Vec<_> = written.difference(&said).collect();
-    let gone: Vec<_> = said.difference(&written).collect();
-    assert!(new.is_empty(), "{new:?}: could a game use it? Then it belongs to Horizon UI, else it needs a line in src/look/widgets.txt");
+    let new: Vec<_> = written.difference(&left).collect();
+    let gone: Vec<_> = left.difference(&written).collect();
+    assert!(new.is_empty(), "{new:?} belong to Horizon UI, where every program has them. Hex only says what they show");
     assert!(gone.is_empty(), "{gone:?} aren't written here any more, take their lines out of src/look/widgets.txt");
+}
+
+#[test]
+fn what_draws_is_found_whatever_the_canvas_is_called() {
+    for (line, times) in [
+        ("canvas.text(font, at, 12.0, ink, name);", 1),
+        ("ctx.canvas.clipped(row, |c| c.text(font, at, 12.0, ink, name));", 2),
+        ("parts::word(ctx.canvas, font, row, text::SIDE, ink, name);", 1),
+        (".rounded_rect(card, corner::FLOAT, theme.card());", 1),
+        ("let text = doc.text();", 0),
+        ("let row = music.line(3) + doc.text(1);", 0),
+        ("self.show_canvas(true);", 0),
+    ] {
+        assert_eq!(draws(line), times, "{line}");
+    }
 }

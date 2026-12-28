@@ -1,47 +1,44 @@
-# Every widget written in Hex. `hex` is about the editor and stays, `horizon` is something another program could use as it is and moves
-# to Horizon UI. A new widget needs its line here, and one that says `horizon` belongs there from the start. See tests.rs.
-hex AboutWindow, what is known about this copy of the program
-hex AgenticView, the workspace for agents
-hex CausalLayer, the statement that gave a value what it holds, and the marks of tests beside the code
-hex DataTip, a value of the debugger beside its word
-hex DebugPanel, stack, variables and breakpoints
-hex DesignerView, the designer for layouts
-hex DevicesWindow, the devices a game is sent to
-hex DockWorkbenchHost, the editors in the middle of the docking of Horizon UI
-hex EngineWorkspaceView, the workspace for scenes
-hex ExplorerPanel, the files of a project with Git, drag and new files
-hex ExtensionContributedView, what an extension draws
-hex ExtensionsManagerView, the extensions and what they may do
-hex FrameDecoration, the frame of the program's own window
-hex GuidedSetupWindow, the first steps for a tool that is missing
-hex HidlBuildCenterWindow, builds of a HIDL project
-hex HidlProjectConfigWindow, the settings of a HIDL project
-hex HidlRefWindow, the reference of HIDL
-hex LightnessCard, what the program itself takes in memory and time
-hex LocalAiWindow, the models on this computer that Hex can write with, drawn with the controls of Horizon UI
-hex Mark, the mark of Hex
-hex MergeConflictView, the versions of a conflict
-hex MorphPicture, a picture that travels from the assets to the scene
-hex NewHidlProjectWindow, a new HIDL project
-hex OutlineKeys, the keys of the outline while its field has the keyboard
-hex ProblemsPanel, the problems of a project
-hex PublishDialog, a game made ready to be passed on
-hex QuickLookView, a file from the Explorer without opening it
-hex RebaseView, the commits of a rebase
-hex RenameCard, a new name for a symbol with the places that will have it
-hex ScriptRunsWindow, the scripts of the Command Palette and what they did
-hex SearchPanel, hits in the files of a project
-hex SettingsPanel, the settings of Hex
-hex SetupF5Window, how a program is started
-hex SideBySideDiff, two versions of a file with what can be done to each change
-hex SidePreview, a scene beside its text
-hex SourceControlView, the changes of a repository
-hex TaskPickerPanel, the tasks of a project
-hex StartScreen, what Hex shows while no file is open
-hex Terminal, the tabs and panes around the terminal of Horizon UI
-hex TestExplorerPanel, the tests of a project
-hex TimeTravel, the head over a graph of Horizon UI, with what the debugger knows of the ticks of a game
-horizon CommandPaletteView, the better one of two, takes the place of the older one there
-horizon PairView, two versions of an image
-horizon PictureView, goes into the image view that is there
-horizon PromptWidget, a question with a field or a list
+# The widgets that are still written in Hex and not in Horizon UI. No new ones come, and the file goes when it's empty. See tests.rs.
+AboutWindow, what is known about this copy of the program
+AgenticView, the workspace for agents
+CausalLayer, the statement that gave a value what it holds, and the marks of tests beside the code
+CommandPaletteView, a search with a list of what it found
+DataTip, a value of the debugger beside its word
+DebugPanel, stack, variables and breakpoints
+DesignerView, the designer for layouts
+DevicesWindow, the devices a game is sent to
+DockWorkbenchHost, the editors in the middle of the docking of Horizon UI
+EngineWorkspaceView, the workspace for scenes
+ExplorerPanel, the files of a project with Git, drag and new files
+ExtensionContributedView, what an extension draws
+ExtensionsManagerView, the extensions and what they may do
+FrameDecoration, the frame of the program's own window
+GuidedSetupWindow, the first steps for a tool that is missing
+HidlBuildCenterWindow, builds of a HIDL project
+HidlProjectConfigWindow, the settings of a HIDL project
+HidlRefWindow, the reference of HIDL
+LightnessCard, what the program itself takes in memory and time
+LocalAiWindow, the models on this computer that Hex can write with
+Mark, the mark of Hex
+MergeConflictView, the versions of a conflict
+MorphPicture, a picture that travels from the assets to the scene
+NewHidlProjectWindow, a new HIDL project
+OutlineKeys, the keys of the outline while its field has the keyboard
+PairView, two versions of an image
+PictureView, an image with zoom
+PromptWidget, a question with a field or a list
+PublishDialog, a game made ready to be passed on
+QuickLookView, a file from the Explorer without opening it
+RebaseView, the commits of a rebase
+RenameCard, a new name for a symbol with the places that will have it
+ScriptRunsWindow, the scripts of the Command Palette and what they did
+SettingsPanel, the settings of Hex
+SetupF5Window, how a program is started
+SideBySideDiff, two versions of a file with what can be done to each change
+SidePreview, a scene beside its text
+SourceControlView, the changes of a repository
+StartScreen, what Hex shows while no file is open
+TaskPickerPanel, the tasks of a project
+Terminal, the tabs and panes around the terminal of Horizon UI
+TestExplorerPanel, the tests of a project
+TimeTravel, the head over a graph of Horizon UI, with what the debugger knows of the ticks of a game

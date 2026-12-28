@@ -13,6 +13,7 @@ mod caret_tests;
 mod changed_tests;
 #[cfg(test)]
 mod command_tests;
+mod checked;
 mod chrome;
 mod ci_checks;
 mod comparing;
@@ -138,7 +139,7 @@ use crate::extensions::Extensions;
 use horizon_ui::controls::{Button, Shape};
 use horizon_ui::look::{Icon, height, space, width};
 use crate::search::SearchPanel;
-use crate::settings::{Keybindings, RecentFiles, SHOWN_RECENT, Settings, SettingsPanel};
+use crate::settings::{Keybindings, RecentFiles, SHOWN_RECENT, Settings, SettingsPanelTab};
 use crate::terminal::Terminal;
 use crate::start_screen::WelcomeView;
 use crate::theme::Theme as HexTheme;
@@ -335,7 +336,6 @@ pub struct HexApp {
     search_panel: Option<WidgetId>,
     vcs_panel: Option<WidgetId>,
     debug_panel: Option<WidgetId>,
-    settings_panel: Option<WidgetId>,
     editor_slot: Option<WidgetId>,
     bottom_tabs: Option<WidgetId>,
     bottom_collapse: Option<WidgetId>,
@@ -556,7 +556,6 @@ impl HexApp {
             search_panel: None,
             vcs_panel: None,
             debug_panel: None,
-            settings_panel: None,
             editor_slot: None,
             bottom_tabs: None,
             bottom_collapse: None,
@@ -1160,6 +1159,15 @@ impl HexApp {
             ),
             false,
         );
+        self.show_modules();
+    }
+
+    /// Tells the Settings window what is installed now, if it was opened.
+    fn show_modules(&mut self) {
+        let modules = self.modules.clone();
+        if let Some(panel) = self.settings_window() {
+            panel.set_modules(modules);
+        }
     }
 
     pub(super) fn module_uninstall(&mut self, id: crate::modules::ModuleId) {
@@ -1179,11 +1187,7 @@ impl HexApp {
                 self.set_status(format!("Failed to uninstall {}: {err}", id.title()), true);
             }
         }
-        if let Some(pid) = self.subwindows_settings_widget()
-            && let Some(panel) = self.ui.get_mut::<SettingsPanel>(pid)
-        {
-            panel.refresh_modules();
-        }
+        self.show_modules();
     }
 
     fn sync_modules_from_settings(&mut self) {
@@ -1216,18 +1220,6 @@ impl HexApp {
         }
         for id in to_install {
             self.module_install_binary(id);
-        }
-        let requests = self
-            .subwindows_settings_widget()
-            .and_then(|pid| self.ui.get_mut::<SettingsPanel>(pid))
-            .map(SettingsPanel::take_module_requests)
-            .unwrap_or_default();
-        for (id, install) in requests {
-            if install {
-                self.module_install_binary(id);
-            } else {
-                self.module_uninstall(id);
-            }
         }
     }
 
@@ -1272,11 +1264,7 @@ impl HexApp {
                 }
             }
         }
-        if let Some(pid) = self.subwindows_settings_widget()
-            && let Some(panel) = self.ui.get_mut::<SettingsPanel>(pid)
-        {
-            panel.refresh_modules();
-        }
+        self.show_modules();
     }
 
     /// Lazily mounts a single sidebar view on first open rather than building all 4 on Frame 0.
@@ -1417,6 +1405,7 @@ impl HexApp {
         self.bottom_maximize = Some(bmaximize);
         self.terminal_panel = Some(term_w);
         self.problems_panel = Some(prob_w);
+        self.push_checked();
         self.output_panel = Some(out_w);
         self.tools_state.panel_ids.channels = Some(channels);
         self.tools_state.logs.output_is_new();
@@ -1459,6 +1448,7 @@ impl HexApp {
                 wb.set_center_editor(slot);
             }
         }
+        self.tools_mount_over_the_code();
         self.welcome.mount(&mut self.ui, None, &self.theme);
         self.start_feed();
         self.init_extensions_ui();
@@ -1867,6 +1857,9 @@ impl HexApp {
                 self.vcs.borrow_mut().set_open_file(Some(path.clone()));
                 self.sync_editor_visibility();
                 timed("the text of a file", "show", || self.mount_active_editor());
+                if line.is_some() {
+                    self.previews_reveal_source();
+                }
                 self.focus_editor_slot();
                 self.tabs_dirty = true;
                 self.layout_dirty = true;
@@ -2536,7 +2529,7 @@ impl HexApp {
                 self.ui.request_redraw();
             }
             AppAction::ShowSidebarView(SidebarView::Settings) => {
-                self.subwindows_open_settings();
+                self.subwindows_open_settings(SettingsPanelTab::Preferences);
             }
             AppAction::ShowSidebarView(view) => {
                 if self.sidebar_shows(view) && self.keyboard_pane().as_deref() == Some(SIDEBAR_ID) {
@@ -2589,7 +2582,7 @@ impl HexApp {
             | AppAction::OpenFindInFiles
             | AppAction::ReplaceInFiles => {}
             AppAction::OpenSettings => {
-                self.subwindows_open_settings();
+                self.subwindows_open_settings(SettingsPanelTab::Preferences);
             }
             AppAction::ZoomIn => {
                 let zoom = self.with_editor(|ed| {
@@ -2651,6 +2644,7 @@ impl HexApp {
             AppAction::GoToLine(line) => {
                 self.with_editor(|ed| ed.go_to_line(line));
                 self.mount_active_editor();
+                self.previews_reveal_source();
                 self.focus_center();
             }
             AppAction::FormatActive => self.tools_format_active(),
@@ -2909,12 +2903,11 @@ impl HexApp {
         }
         let view = self.sidebar_view;
         self.ensure_sidebar_page_mounted(view);
-        let (exp, srch, vcs, dbg, set) = (
+        let (exp, srch, vcs, dbg) = (
             self.sections_page(),
             self.search_panel,
             self.vcs_panel,
             self.debug_panel,
-            self.settings_panel,
         );
         self.with_sidebar_ui(|pane_ui| {
             if let Some(w) = exp {
@@ -2928,9 +2921,6 @@ impl HexApp {
             }
             if let Some(w) = dbg {
                 pane_ui.set_visible(w, view == SidebarView::Tools);
-            }
-            if let Some(w) = set {
-                pane_ui.set_visible(w, view == SidebarView::Settings);
             }
         });
         self.testing_sync_sidebar_visibility();
@@ -3449,10 +3439,6 @@ impl HexApp {
                 }
             }
 
-            if self.subwindows_handle_ui_action(widget, &action) {
-                continue;
-            }
-
             // The Hex mark and the card it opens
             if self.live_edit_handle_ui_action(widget, &action) {
                 continue;
@@ -3796,6 +3782,7 @@ impl HexApp {
             }
             self.announce_restored_tools();
             timed("the modules", "look for", || self.modules.discover());
+            self.show_modules();
             if self.dawn_core_mounted && !self.extensions_started {
                 self.extensions_started = true;
                 self.extensions_startup();
@@ -3912,6 +3899,7 @@ impl HexApp {
         if self.diagnostics_dirty || self.problems_due.is_some_and(|at| self.now_ms() >= at) {
             timed("the problems", "sort", || self.sync_diagnostics());
         }
+        self.sync_checked();
         if self.tabs_dirty {
             timed("the tools of the new tabs", "tell of them", || self.documents_tell_of_new_tabs());
             timed("the tabs", "show", || self.sync_editor_tabs());
@@ -3995,6 +3983,9 @@ impl HexApp {
         }
         if let Some(wait) = self.whole_file_due() {
             c.commands.request_redraw_after(wait.max(std::time::Duration::from_millis(1)));
+        }
+        if let Some(after) = self.checked_asks_again() {
+            c.commands.request_redraw_after(after);
         }
         // Nothing else wakes a window that rests for these three.
         let sends = self.tools.lsp.sends_at_ms();

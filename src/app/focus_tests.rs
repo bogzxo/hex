@@ -461,3 +461,29 @@ fn a_folder_opened_with_the_left_side_closed_shows_its_files() {
     drop(window);
     let _ = fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn a_line_of_a_markdown_file_is_not_shown_behind_its_page() {
+    let (mut window, folder) = with_a_file("line-of-a-page");
+    let notes = folder.join("project").join("notes.md");
+    let lines: Vec<_> = (1..=60).map(|line| format!("line {line}")).collect();
+    fs::write(&notes, lines.join("\n\n")).expect("a file");
+    app(&mut window).dispatch(AppAction::OpenFile(notes.clone()));
+    window.comes_to_rest();
+    assert!(app(&mut window).previews_covers_editor(), "a file that is only opened shows its page");
+
+    app(&mut window).dispatch(AppAction::OpenFileAt { path: notes.clone(), line: 80, column: 2 });
+    window.comes_to_rest();
+    assert!(!app(&mut window).previews_covers_editor(), "a hit in it shows the line");
+    assert_eq!(app(&mut window).read_active_editor(|_, code| code.caret_position().line), Some(80));
+
+    app(&mut window).previews_run_command("preview.toggle");
+    window.comes_to_rest();
+    assert!(app(&mut window).previews_covers_editor());
+    app(&mut window).dispatch(AppAction::GoToLine(41));
+    window.comes_to_rest();
+    assert!(!app(&mut window).previews_covers_editor(), "a line that was asked for shows as well");
+    assert!(typing_arrives(&mut window));
+    drop(window);
+    let _ = fs::remove_dir_all(&folder);
+}

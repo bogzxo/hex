@@ -563,7 +563,8 @@ mod tests {
         assert_eq!(panel.apply_to_tools(&mut tools), Vec::new());
         panel.sync_from_tools(&tools);
         assert_eq!((panel.at(), tools.debug.ribbon_mut().take_engine_target()), (300, Some(300)), "the game goes there");
-        assert_eq!(panel.says(), ("tick 300 of 499".to_owned(), "3.3 s before the newest".to_owned()));
+        // The error ended tick 499, so the game can go back to 498 at the latest.
+        assert_eq!(panel.says(), ("tick 300 of 498".to_owned(), "3.3 s before the newest".to_owned()));
 
         panel.show_game(None);
         panel.sync_from_tools(&tools);

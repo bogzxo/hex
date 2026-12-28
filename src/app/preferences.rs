@@ -8,7 +8,7 @@
 //! Every effect is a *diff*: [`PreferencesState`] remembers the derived values last applied and
 //! only the groups that changed touch their views, so a frame without a preference change costs
 //! one cheap comparison every quarter second and nothing else. Edits made in the mounted
-//! [`SettingsPanel`] (and Cancel / Defaults / Save, which replace the model in place) arrive as
+//! [`SettingsPanel`] arrive as
 //! [`SettingsPanelEvent`]s and are applied in the same tick; startup applies everything once.
 //!
 //! Secrets never leave the settings model: nothing here reads or forwards
@@ -23,17 +23,18 @@ use std::rc::Rc;
 use horizon::ui::platform::{AppearancePreferences, PlatformAppearance};
 use horizon_graphics::Font;
 use horizon_ui::editor::{CaretStyle, CodeEditor, FastCaret, WhitespaceMode};
+use horizon_ui::look::Density;
 use horizon_ui::settings::{DiskStorage, SettingsStorage};
 
 use super::commands::canonical_command_id;
-use crate::bridge::{AppAction, SidebarView};
+use crate::bridge::AppAction;
 use crate::editor::{DiffLook, EditorViewConfig, SaveTransforms, SideBySideDiff, TabId};
 use crate::palette::PaletteSignal;
 use crate::search::{Excludes, SearchPanel};
 use crate::settings::appearance;
 use crate::settings::{
     AddedServer, ExtensionSettingsGroup, ExtensionShortcut, Keybindings, LEAST_INTERFACE_SIZE, MOST_INTERFACE_SIZE,
-    Settings, SettingsPanel, SettingsPanelEvent, SettingsPanelTab, StatusTone,
+    Settings, SettingsPanel, SettingsPanelEvent,
     editorconfig_for_path, mode_of,
 };
 use crate::terminal::Terminal;
@@ -61,6 +62,7 @@ struct LookKey {
     aero_color: String,
     aero_intensity: u32,
     code_font: String,
+    row_density: String,
 }
 
 impl LookKey {
@@ -72,6 +74,7 @@ impl LookKey {
             aero_color: s.aero_color.clone(),
             aero_intensity: s.aero_intensity.to_bits(),
             code_font: s.code_font.clone(),
+            row_density: s.row_density.clone(),
         }
     }
 }
@@ -405,7 +408,7 @@ impl super::HexApp {
                     }
                 }
             }
-            self.preferences_rebaseline_panel();
+            self.preferences_refresh_panel();
         }
         self.preferences_sync_extension_keys();
     }
@@ -420,7 +423,7 @@ impl super::HexApp {
         self.preferences_sync_extension_keys();
         self.preferences_apply();
         self.preferences_on_keybindings_changed();
-        self.preferences_rebaseline_panel();
+        self.preferences_refresh_panel();
     }
 
     // ------------------------------------------------------------------------------------------
@@ -964,7 +967,7 @@ impl super::HexApp {
     /// Resolves the theme the settings ask for and puts it on the UI, the code font, the
     /// terminal and the welcome page. An unknown or unreadable theme keeps the current one.
     fn preferences_apply_look(&mut self) {
-        let (family, mode_name, material, aero_color, aero_intensity, font_name) = {
+        let (family, mode_name, material, aero_color, aero_intensity, font_name, density) = {
             let s = self.settings.borrow();
             (
                 s.theme.clone(),
@@ -973,6 +976,7 @@ impl super::HexApp {
                 s.aero_color.clone(),
                 s.aero_intensity,
                 s.code_font.clone(),
+                Density::of(&s.row_density).unwrap_or_default(),
             )
         };
         let mode = ThemeMode::from_name(&mode_name).unwrap_or_default();
@@ -997,6 +1001,7 @@ impl super::HexApp {
             self.preferences_state.os_accessibility.reduce_transparency,
         );
         theme.set_code_font(CodeFont::from_name(&font_name).unwrap_or_default());
+        theme.set_density(density);
 
         self.theme = theme;
         // The dock host hands the theme to its pane UIs (`Widget::theme_changed`).
@@ -1059,155 +1064,64 @@ impl super::HexApp {
     // Settings panel events
     // ------------------------------------------------------------------------------------------
 
-    /// Drains the mounted panel's events. Returns whether the model may have changed.
+    /// Does what the Settings window asks for. Returns whether a setting is another one.
     fn preferences_poll_panel(&mut self) -> bool {
-        let os = self.preferences_state.os_accessibility;
-        let floating_id = self.subwindows_settings_widget();
-        let events = if let Some(id) = floating_id {
-            if let Some(panel) = self.ui.get_mut::<SettingsPanel>(id) {
-                panel.set_os_accessibility(os);
-                panel.take_events()
-            } else {
-                Vec::new()
-            }
-        } else {
-            let panel_id = self.settings_panel;
-            self.with_sidebar_ui(|ui| {
-                if let Some(panel) = panel_id.and_then(|id| ui.get_mut::<SettingsPanel>(id)) {
-                    panel.set_os_accessibility(os);
-                }
-            });
-            self.with_sidebar_ui(|ui| {
-                panel_id
-                    .and_then(|id| ui.get_mut::<SettingsPanel>(id))
-                    .map(SettingsPanel::take_events)
-            })
-            .flatten()
-            .unwrap_or_default()
-        };
-        if events.is_empty() {
+        let window = self.subwindows_settings_widget().and_then(|id| self.ui.get::<SettingsPanel>(id));
+        if !window.is_some_and(SettingsPanel::has_events) {
             return false;
         }
-
-        let mut model_changed = false;
-        let mut keys_changed = false;
+        let events = self.settings_window().map(SettingsPanel::take_events).unwrap_or_default();
+        let (mut settings_changed, mut keys_changed) = (false, false);
         for event in events {
             match event {
-                SettingsPanelEvent::SettingChanged { .. } => model_changed = true,
+                SettingsPanelEvent::SettingsChanged => settings_changed = true,
                 SettingsPanelEvent::KeybindingsChanged => keys_changed = true,
-                SettingsPanelEvent::Cancelled => {
-                    model_changed = true;
-                    keys_changed = true;
+                SettingsPanelEvent::KeyNotKept => {
+                    self.set_status("The API key counts until Hex ends. This system has no safe place to keep it", true);
                 }
-                SettingsPanelEvent::DefaultsRestored { tab, .. } => match tab {
-                    SettingsPanelTab::KeyboardShortcuts => keys_changed = true,
-                    SettingsPanelTab::Preferences => model_changed = true,
-                },
-                SettingsPanelEvent::Saved { credential_warning } => {
-                    model_changed = true;
-                    keys_changed = true;
-                    self.session_state.controller.mark_dirty();
-                    if credential_warning {
-                        self.set_status(
-                            "Settings saved; the API key was not stored (no secure credential store available)",
-                            true,
-                        );
-                    }
-                }
-                SettingsPanelEvent::SaveFailed { message } => {
-                    self.settings_files_save_failed(&message);
-                }
-                SettingsPanelEvent::Notice {
-                    tone,
-                    message,
-                    undo_command,
-                } => {
-                    let severity = match tone {
-                        StatusTone::Error => super::shell::NoticeSeverity::Error,
-                        StatusTone::Warning => super::shell::NoticeSeverity::Warning,
-                        StatusTone::Info | StatusTone::Success => {
-                            super::shell::NoticeSeverity::Info
-                        }
-                    };
-                    let actions = undo_command
-                        .map(|cmd| {
-                            vec![super::shell::NoticeAction::new(
-                                "Undo",
-                                AppAction::RunCommand(cmd),
-                            )]
-                        })
-                        .unwrap_or_default();
-                    self.set_status(
-                        message.clone(),
-                        severity == super::shell::NoticeSeverity::Error,
-                    );
-                    if !actions.is_empty() || severity != super::shell::NoticeSeverity::Info {
-                        self.shell_notify(severity, message, actions);
-                    }
-                }
+                SettingsPanelEvent::SaveFailed { message } => self.settings_files_save_failed(&message),
+                SettingsPanelEvent::CanTakeBack { message } => self.preferences_say_with_undo(message, "settings.take_back"),
+                SettingsPanelEvent::Module { id, install: true } => self.module_install_binary(id),
+                SettingsPanelEvent::Module { id, install: false } => self.module_uninstall(id),
+                SettingsPanelEvent::Run(command) => self.queue.push(AppAction::RunCommand(command)),
                 SettingsPanelEvent::CloseRequested => {
-                    // In its window Escape closes that window. In the side bar it goes back to
-                    // the Explorer.
-                    if !self.subwindows_close_settings() {
-                        self.queue
-                            .push(AppAction::RevealSidebarView(SidebarView::Explorer));
-                    }
+                    self.subwindows_close_settings();
                 }
             }
+        }
+        if settings_changed || keys_changed {
+            self.session_state.controller.mark_dirty();
         }
         if keys_changed {
             self.preferences_on_keybindings_changed();
         }
-        model_changed
+        settings_changed
     }
 
-    pub(super) fn preferences_rebaseline_panel(&mut self) {
-        if let Some(id) = self.subwindows_settings_widget() {
-            if let Some(panel) = self.ui.get_mut::<SettingsPanel>(id) {
-                panel.rebaseline();
-            }
-            return;
-        }
-        let panel_id = self.settings_panel;
-        self.with_sidebar_ui(|ui| {
-            if let Some(panel) = panel_id.and_then(|id| ui.get_mut::<SettingsPanel>(id)) {
-                panel.rebaseline();
-            }
-        });
+    fn preferences_say_with_undo(&mut self, message: String, undo: &str) {
+        let undo = super::shell::NoticeAction::new("Undo", AppAction::RunCommand(undo.to_owned()));
+        self.shell_notify(super::shell::NoticeSeverity::Info, message, vec![undo]);
     }
 
-    /// Gives the Settings window a row for every setting of an extension. `are_theirs` if an extension just changed one
-    /// itself, which is no edit that Cancel would take back.
-    pub(super) fn preferences_show_extension_settings(
-        &mut self,
-        groups: Vec<ExtensionSettingsGroup>,
-        are_theirs: bool,
-    ) {
-        if !are_theirs && self.settings.borrow().extension_schema == groups {
-            return;
+    /// Shows the settings and the keys as they are now, if the Settings window was opened.
+    pub(super) fn preferences_refresh_panel(&mut self) {
+        if let Some(panel) = self.settings_window() {
+            panel.refresh();
         }
-        let mut groups = Some(groups);
-        let mut show = |panel: &mut SettingsPanel| {
-            if are_theirs {
-                panel.keep_extension_values();
-            }
-            panel.set_extension_settings(groups.take().unwrap_or_default());
-        };
-        if let Some(panel) =
-            self.subwindows_settings_widget().and_then(|id| self.ui.get_mut::<SettingsPanel>(id))
-        {
-            show(panel);
-        } else {
-            let id = self.settings_panel;
-            self.with_sidebar_ui(|ui| {
-                if let Some(panel) = id.and_then(|id| ui.get_mut::<SettingsPanel>(id)) {
-                    show(panel);
-                }
-            });
-        }
-        // Without a window it is there when one opens.
-        if let Some(groups) = groups {
+    }
+
+    /// Gives the Settings window a row for every setting of an extension. `are_theirs` if an extension just changed one itself.
+    pub(super) fn preferences_show_extension_settings(&mut self, groups: Vec<ExtensionSettingsGroup>, are_theirs: bool) {
+        let is_new = self.settings.borrow().extension_schema != groups;
+        if is_new {
             self.settings.borrow_mut().extension_schema = groups;
+            if let Some(panel) = self.settings_window() {
+                panel.show_extension_settings();
+            }
+        } else if are_theirs {
+            self.preferences_refresh_panel();
+        } else {
+            return;
         }
         self.preferences_sync_extension_keys();
     }
@@ -1227,9 +1141,9 @@ impl super::HexApp {
                 })
             })
             .collect();
-        let mut registry = self.keybindings.borrow_mut();
-        if registry.extension_keys() != keys.as_slice() {
-            registry.set_extension_keys(keys);
+        if self.keybindings.borrow().extension_keys() != keys.as_slice() {
+            self.keybindings.borrow_mut().set_extension_keys(keys);
+            self.preferences_refresh_panel();
         }
     }
 
@@ -1377,13 +1291,7 @@ impl super::HexApp {
         };
         self.preferences_state.preset_undo = Some(undo);
         self.preferences_after_appearance_change();
-        self.set_status(
-            format!(
-                "Applied the appearance preset {}. Run Undo Preset Change to go back.",
-                preset.name
-            ),
-            false,
-        );
+        self.preferences_say_with_undo(format!("Hex looks like the preset {} now", preset.name), "appearance.undo_preset");
         true
     }
 
@@ -1417,6 +1325,7 @@ impl super::HexApp {
         match result {
             Ok(kept) => {
                 self.session_state.controller.mark_dirty();
+                self.preferences_refresh_panel();
                 self.set_status(format!("Saved the appearance preset {kept}."), false);
                 true
             }
@@ -1439,6 +1348,7 @@ impl super::HexApp {
         let removed = appearance::delete_preset(&mut self.settings.borrow_mut(), name);
         if removed {
             self.session_state.controller.mark_dirty();
+            self.preferences_refresh_panel();
             self.set_status(format!("Deleted the appearance preset {name}."), false);
         } else {
             self.set_status(format!("There is no saved preset named '{name}'."), true);
@@ -1458,6 +1368,9 @@ impl super::HexApp {
         }
         let prev = self.preferences_state.os_accessibility;
         self.preferences_state.os_accessibility = os;
+        if let Some(panel) = self.settings_window() {
+            panel.set_system(os);
+        }
         if prev.reduce_transparency != os.reduce_transparency {
             self.preferences_on_focus_changed(self.window_focused);
         }
@@ -1468,6 +1381,11 @@ impl super::HexApp {
             }
             self.preferences_apply();
         }
+    }
+
+    /// What the system asks of every program.
+    pub(super) fn preferences_system(&self) -> appearance::OsAccessibility {
+        self.preferences_state.os_accessibility
     }
 
     /// Whether the OS currently asks for reduced transparency.
@@ -1506,6 +1424,7 @@ impl super::HexApp {
         if let Some(applied) = self.preferences_state.applied.as_mut() {
             applied.look = LookKey::of(&self.settings.borrow());
         }
+        self.preferences_refresh_panel();
         self.session_state.controller.mark_dirty();
     }
 }
@@ -1519,6 +1438,7 @@ fn text_size_of(id: &str) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::SettingsPanelTab;
 
     #[test]
     fn detects_tabs_and_spaces_like_csharp() {
@@ -1559,7 +1479,7 @@ mod tests {
         let view = horizon_core::Rect::new(0.0, 0.0, 1440.0, 900.0);
         let mut app = crate::HexApp::new(crate::app::args::LaunchOptions::default());
         app.sidebar_visible = false;
-        app.subwindows_open_settings();
+        app.subwindows_open_settings(SettingsPanelTab::Preferences);
         app.ui.update(&InputState::default(), view, 1.0 / 60.0);
         let mut escape = InputState::default();
         escape.push(InputEvent::Key {
@@ -1582,7 +1502,7 @@ mod tests {
 
         let view = horizon_core::Rect::new(0.0, 0.0, 1440.0, 900.0);
         let mut app = crate::HexApp::new(crate::app::args::LaunchOptions::default());
-        app.subwindows_open_settings();
+        app.subwindows_open_settings(SettingsPanelTab::Preferences);
         app.ui.update(&InputState::default(), view, 1.0 / 60.0);
         let id = app.subwindows_settings_widget().expect("the Settings window");
         let types = |app: &mut crate::HexApp, text: &str| {
@@ -1593,12 +1513,12 @@ mod tests {
         };
         types(&mut app, "tab");
         let panel = app.ui.get_mut::<SettingsPanel>(id).expect("the settings");
-        assert_eq!(panel.settings_page().search_text(), "tab");
-        panel.refresh_modules();
+        assert_eq!(panel.page().search_text(), "tab");
+        panel.set_modules(crate::modules::ModuleRegistry::new());
         types(&mut app, " size");
         let panel = app.ui.get_mut::<SettingsPanel>(id).expect("the settings");
-        assert_eq!(panel.settings_page().search_text(), "tab size");
-        assert!(panel.settings_page().keys_shown().iter().any(|key| key == "tab_size"));
+        assert_eq!(panel.page().search_text(), "tab size");
+        assert!(panel.page().keys_shown().iter().any(|key| key == "tab_size"));
     }
 
     #[test]

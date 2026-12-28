@@ -5,9 +5,9 @@
 //!
 //! * Fonts are the bundled families first (`hack` first) and then every fixed pitch family the
 //!   operating system has installed (`post.isFixedPitch` of the `.ttf` / `.otf` files in the
-//!   usual font folders), found on a thread of its own.
+//!   usual font folders).
 //! * Profiles are `horizon_terminal::profiles` discovery: PowerShell, Windows PowerShell, cmd,
-//!   Git Bash and every WSL distribution on Windows (`wsl -l -q` is asked on its own thread),
+//!   Git Bash and every WSL distribution on Windows (`wsl -l -q` is asked),
 //!   `$SHELL`, bash, zsh and fish elsewhere.
 //!
 //! Nothing here runs until [`host_choices`] is called, which a shown Settings window does (never a
@@ -17,9 +17,10 @@
 use std::collections::BTreeSet;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 
-use horizon_terminal::profiles::{ProfileCache, ProfileKind, machine};
+use horizon_terminal::profiles::{ProfileCache, ProfileKind, WslAnswer, machine};
 
 use crate::theme::CodeFont;
 
@@ -50,74 +51,54 @@ pub struct ShellChoice {
     pub name: String,
 }
 
-/// What was found so far. `version` goes up whenever it changed, so a window showing it knows
-/// to build its rows again.
+/// What was found so far.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostChoices {
     pub system_fonts: Vec<SystemFont>,
     pub shells: Vec<ShellChoice>,
-    pub version: u32,
+    /// Nothing more comes in.
+    pub is_complete: bool,
 }
 
-struct Discovery {
-    cache: ProfileCache,
-    prefetch: Option<machine::WslPrefetch>,
-    fonts: Arc<Mutex<Option<Vec<SystemFont>>>>,
-    last: HostChoices,
-}
+static FOUND: OnceLock<Arc<Mutex<HostChoices>>> = OnceLock::new();
 
-static DISCOVERY: Mutex<Option<Discovery>> = Mutex::new(None);
-
-/// What the machine offers now. The first call starts the font scan and, on Windows, the WSL
-/// question, each on a thread of its own, and answers with what needs no waiting; later calls
-/// pick up what came in meanwhile (the `version` of the answer goes up when something did).
+/// What the machine offers, as far as it is known. The first call looks for the fonts and the shells on a thread, as the disk and
+/// `wsl.exe` take their time, and answers with nothing. Later calls have what came in meanwhile.
 pub fn host_choices() -> HostChoices {
-    let Ok(mut guard) = DISCOVERY.lock() else {
-        return HostChoices::default();
-    };
-    let discovery = guard.get_or_insert_with(|| {
-        let fonts = Arc::new(Mutex::new(None));
-        let slot = Arc::clone(&fonts);
+    let found = FOUND.get_or_init(|| {
+        let found = Arc::new(Mutex::new(HostChoices::default()));
+        let slot = Arc::clone(&found);
         std::thread::spawn(move || {
-            let found = scan_system_fonts(&font_folders());
-            if let Ok(mut slot) = slot.lock() {
-                *slot = Some(found);
+            let wsl = cfg!(windows).then(machine::WslPrefetch::start);
+            let mut cache = ProfileCache::new();
+            let shells = shells_of(&machine::discover(&mut cache, wsl.as_ref()));
+            tell(&slot, |found| found.shells = shells);
+            let system_fonts = scan_system_fonts(&font_folders());
+            tell(&slot, |found| found.system_fonts = system_fonts);
+            // It is asked with a time limit, so this ends.
+            while wsl.as_ref().is_some_and(|wsl| wsl.answer() == WslAnswer::Pending) {
+                std::thread::sleep(Duration::from_millis(20));
             }
+            let shells = shells_of(&machine::discover(&mut cache, wsl.as_ref()));
+            tell(&slot, |found| {
+                found.shells = shells;
+                found.is_complete = true;
+            });
         });
-        Discovery {
-            cache: ProfileCache::new(),
-            prefetch: cfg!(windows).then(machine::WslPrefetch::start),
-            fonts,
-            last: HostChoices::default(),
-        }
+        found
     });
+    found.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
 
-    let shells = shells_of(&machine::discover(&mut discovery.cache, discovery.prefetch.as_ref()));
-    let system_fonts = discovery
-        .fonts
-        .lock()
-        .ok()
-        .and_then(|slot| slot.clone())
-        .unwrap_or_default();
-    if shells != discovery.last.shells || system_fonts != discovery.last.system_fonts {
-        discovery.last = HostChoices {
-            system_fonts,
-            shells,
-            version: discovery.last.version.wrapping_add(1),
-        };
-    }
-    discovery.last.clone()
+fn tell(slot: &Mutex<HostChoices>, change: impl FnOnce(&mut HostChoices)) {
+    change(&mut slot.lock().unwrap_or_else(PoisonError::into_inner));
 }
 
 /// What was found so far, without looking: nothing before [`host_choices`] was first called. Never
 /// reads the disk, asks the environment or starts a thread, so building a window with it is as
 /// inert as building one without.
 pub fn known_choices() -> HostChoices {
-    DISCOVERY
-        .lock()
-        .ok()
-        .and_then(|guard| guard.as_ref().map(|d| d.last.clone()))
-        .unwrap_or_default()
+    FOUND.get().map(|found| found.lock().unwrap_or_else(PoisonError::into_inner).clone()).unwrap_or_default()
 }
 
 /// The file of an installed fixed pitch family (`family` in any case), for the host that loads

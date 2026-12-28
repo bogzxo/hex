@@ -52,7 +52,7 @@ pub use self::model::{
     CommandSource, PaletteCommand, PaletteContext, PaletteWhen, infer_command_icon,
     infer_standard_when,
 };
-pub(crate) use self::old_names::OLD_NAMES;
+pub(crate) use self::old_names::{OLD_NAMES, of as other_names};
 pub use self::spotlight::{
     MAX_QUERY_LENGTH as SPOTLIGHT_MAX_QUERY_LENGTH, SPOTLIGHT_CHOICE_ID_PREFIX,
     SpotlightCalcResult, evaluate_spotlight,

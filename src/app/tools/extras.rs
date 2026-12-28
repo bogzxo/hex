@@ -34,7 +34,8 @@ const INLINE_VALUE_CONTEXT: u32 = 12;
 /// The most resolved lens titles kept.
 const MAX_LENS_TITLES: usize = 64;
 
-/// Where the widgets of this module are mounted (set by [`super::super::HexApp::tools_mount_debug_widgets`]).
+/// Where the widgets of this module are mounted (set by [`super::super::HexApp::tools_mount_debug_widgets`] and
+/// [`super::super::HexApp::tools_mount_over_the_code`]).
 #[derive(Debug, Default, Clone, Copy)]
 pub(in crate::app) struct PanelIds {
     pub(in crate::app) time_travel: Option<WidgetId>,
@@ -324,8 +325,30 @@ impl super::super::HexApp {
     // -----------------------------------------------------------------------
     // Mounting and per-frame sync
 
-    /// Adds what stands over the code to the editor area and the debug
-    /// console, the HIDL values pane and the task picker to the bottom pane, all hidden until
+    /// Adds what stands over the code while a program is debugged, hidden until there is something to show. Whether the
+    /// panel at the bottom was ever open makes no difference to it.
+    pub(in crate::app) fn tools_mount_over_the_code(&mut self) {
+        if self.tools_state.panel_ids.datatip.is_some() {
+            return;
+        }
+        let face = self.theme.code_font_face();
+        let center = self.with_center_ui(|ui| {
+            let (causal, datatip) = (ui.add(CausalLayer::new(face)), ui.add(DataTip::default()));
+            for id in [causal, datatip] {
+                let (at, fill) = (Origin::TopLeft, Fill::Both);
+                ui.set_style(id, Style { anchor: at, pivot: Some(at), fill, ..Default::default() });
+                ui.set_visible(id, false);
+            }
+            ui.set_z(causal, 1);
+            (datatip, causal)
+        });
+        if let Some((datatip, causal)) = center {
+            self.tools_state.panel_ids.causal = Some(causal);
+            self.tools_state.panel_ids.datatip = Some(datatip);
+        }
+    }
+
+    /// Adds the debug console, the HIDL values pane and the task picker to the bottom pane, all hidden until
     /// asked for. Call once, after the panes exist (next to where `ProblemsPanel` and the Output
     /// are mounted). Does nothing the second time.
     pub(in crate::app) fn tools_mount_debug_widgets(&mut self) {
@@ -333,32 +356,6 @@ impl super::super::HexApp {
             return;
         }
         let face = self.theme.code_font_face();
-        let center = self.with_center_ui(|ui| {
-            let causal = ui.add(CausalLayer::new(face.clone()));
-            ui.set_style(
-                causal,
-                Style {
-                    anchor: Origin::TopLeft,
-                    pivot: Some(Origin::TopLeft),
-                    fill: Fill::Both,
-                    ..Default::default()
-                },
-            );
-            ui.set_z(causal, 1);
-            ui.set_visible(causal, false);
-            let datatip = ui.add(DataTip::default());
-            ui.set_style(
-                datatip,
-                Style {
-                    anchor: Origin::TopLeft,
-                    pivot: Some(Origin::TopLeft),
-                    fill: Fill::Both,
-                    ..Default::default()
-                },
-            );
-            ui.set_visible(datatip, false);
-            (datatip, causal)
-        });
         let bottom = self.with_bottom_ui(|ui| {
             let (console, values) = super::logs::mount_console(ui, face);
             let picker = ui.add(TaskPickerPanel::new());
@@ -368,10 +365,6 @@ impl super::super::HexApp {
             }
             (console, values, picker)
         });
-        if let Some((datatip, causal)) = center {
-            self.tools_state.panel_ids.causal = Some(causal);
-            self.tools_state.panel_ids.datatip = Some(datatip);
-        }
         if let Some((console, values, picker)) = bottom {
             self.tools_state.panel_ids.console = Some(console);
             self.tools_state.panel_ids.values = Some(values);

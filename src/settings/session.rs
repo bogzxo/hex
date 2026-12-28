@@ -15,7 +15,7 @@ use super::model::{
     LEAST_INTERFACE_SIZE, MOST_INTERFACE_SIZE, RECENT_FILE, RECENT_FOLDERS_FILE, SESSION_FILE, SETTINGS_FILE,
     UnavailableCredentialStore, portable_path_str,
 };
-use super::panel::SettingsPanel;
+use super::panel::SettingsFiles;
 use super::persistence::{load_with_legacy, save_to_with_store};
 use super::shared::FileMistake;
 use super::text::load_texts;
@@ -1354,12 +1354,15 @@ impl SessionController {
         self.paths.as_ref()
     }
 
-    /// Tells a new Settings window where its files are, so that it writes a change as soon as it is made.
-    pub fn connect(&self, panel: &mut SettingsPanel) {
-        if let (Some(paths), Some(storage)) = (&self.paths, &self.storage) {
-            let (settings, keys) = (paths.settings_file.clone(), paths.keys_file.clone());
-            panel.configure_persistence(Rc::clone(storage), Some(settings), Some(keys), Some(Rc::clone(&self.credential_store)));
-        }
+    /// Where the Settings window writes a change, as soon as it is made.
+    pub fn files(&self) -> Option<SettingsFiles> {
+        let (paths, storage) = (self.paths.as_ref()?, self.storage.as_ref()?);
+        Some(SettingsFiles {
+            storage: Rc::clone(storage),
+            settings: paths.settings_file.clone(),
+            keys: paths.keys_file.clone(),
+            secrets: Rc::clone(&self.credential_store),
+        })
     }
 
     /// Asks for the session, before [`Self::startup`]. Another window may have it.

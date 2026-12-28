@@ -214,8 +214,12 @@ fn a_command_that_opens_a_side_panels_box_gives_it_the_keyboard() {
         window.frame();
     }
 
-    // No file open, the keyboard last in the middle of the window.
-    window.click(800.0, 300.0);
+    // No file open, the keyboard last on the start screen, whose corner has nothing to press. While the side bar slides in,
+    // the first of its cards goes past the middle of the window, and a click there opens the lesson.
+    window.comes_to_rest();
+    let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+    let corner = app.welcome.root().and_then(|root| app.ui.bounds(root)).expect("the start screen").min();
+    window.click(corner.x + 4.0, corner.y + 4.0);
     run(&mut window, AppAction::OpenFindInFiles);
     window.types("jump");
     assert_eq!(searched(&mut window).0, "jump", "with no file open");

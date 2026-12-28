@@ -11,7 +11,7 @@ impl HexApp {
     #[doc(hidden)]
     #[must_use]
     pub fn at_work(&self) -> Option<&'static str> {
-        let searches = || self.search_panel.and_then(|id| self.read_sidebar_ui(|ui| ui.get::<SearchPanel>(id).is_some_and(SearchPanel::wants_tick)));
+        let searches = || self.search_panel.and_then(|id| self.read_sidebar_ui(|ui| ui.get::<SearchPanel>(id).is_some_and(|panel| panel.is_at_work())));
         let server_starts = || self.editor.active_path().is_some_and(|path| self.tools.lsp.is_starting(path) || self.tools.lsp.work_of(path).is_some());
         if self.shell_state.palette.is_on_show() || self.nav_picker_open() {
             Some("a list to choose from")

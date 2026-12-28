@@ -446,7 +446,6 @@ impl super::HexApp {
             self.search_panel,
             self.vcs_panel,
             self.debug_panel,
-            self.settings_panel,
         ];
         self.with_sidebar_ui(|pane_ui| {
             pane_ui.set_visible(panel, shown);

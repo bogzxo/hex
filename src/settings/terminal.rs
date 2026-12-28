@@ -22,8 +22,7 @@ use horizon_terminal::settings::{
 use horizon_ui::settings::{SettingKind, SettingsSections, SettingsSource, UiSetting};
 
 use super::choices::{HostChoices, font_choices, known_choices, profile_choices};
-use super::model::{HexSettings, SettingsScope, USUAL_TERMINAL_THEME};
-use super::ui::SettingsChangeNotice;
+use super::model::{HexSettings, USUAL_TERMINAL_THEME};
 
 /// Settings of the terminal's own window, and of its own command line in place of the one of a shell. Hex has neither.
 const HIDDEN: &[&str] = &["theme", "scale", "quake_key", "history", "history_size"];
@@ -48,7 +47,7 @@ pub fn terminal_group(key: &str) -> &'static str {
         "highlight_line" | "plain_profiles" | "completion" | "completion_tools"
         | "highlight_output" => "Highlighting",
         "copy_on_select" | "right_click_paste" | "multi_line_paste_warning" | "bell" | "clipboard_write"
-        | "quake_key" => "Input and bell",
+        | "quake_key" => "Input and Bell",
         "scrollback" | "restore_sessions" => "Scrollback",
         _ => "Plugins",
     }
@@ -157,15 +156,12 @@ pub fn terminal_catalog_with(choices: &HostChoices, current: &TerminalSettings) 
 }
 
 /// `horizon_ui::settings::SettingsSource` over the terminal settings held by a shared
-/// [`HexSettings`]. A change lands in the store at once (the host applies it to the terminal when
-/// it sees the panel's `SettingChanged`) and is saved with the rest of the settings.
+/// [`HexSettings`]. A change lands in the store at once, the host applies it to the terminal when
+/// it sees the panel's `SettingChanged`, and it is saved with the rest of the settings.
 pub struct TerminalSettingsSource {
     settings: Rc<RefCell<HexSettings>>,
     catalog: Vec<UiSetting>,
     usual: TerminalSettings,
-    /// The `version` of what the machine offered when the catalog was built.
-    choices_version: u32,
-    pub on_notice: Option<Box<dyn FnMut(SettingsChangeNotice)>>,
 }
 
 impl TerminalSettingsSource {
@@ -179,23 +175,6 @@ impl TerminalSettingsSource {
             settings,
             catalog,
             usual: usual_terminal_settings(),
-            choices_version: choices.version,
-            on_notice: None,
-        }
-    }
-
-    /// The `version` of the machine's choices the rows were built from.
-    pub fn choices_version(&self) -> u32 {
-        self.choices_version
-    }
-
-    fn emit(&mut self, key: &str, value: Option<Value>) {
-        if let Some(callback) = self.on_notice.as_mut() {
-            callback(SettingsChangeNotice::Applied {
-                key: key.to_owned(),
-                scope: SettingsScope::User,
-                value,
-            });
         }
     }
 }
@@ -226,18 +205,7 @@ impl SettingsSource for TerminalSettingsSource {
     }
 
     fn set(&mut self, key: &str, value: Value) {
-        let changed = {
-            let mut settings = self.settings.borrow_mut();
-            let before = settings.terminal.get(key);
-            if !settings.terminal.set(key, value) {
-                return;
-            }
-            !same(&before, &settings.terminal.get(key))
-        };
-        if changed {
-            let now = self.settings.borrow().terminal.get(key);
-            self.emit(key, now);
-        }
+        self.settings.borrow_mut().terminal.set(key, value);
     }
 
     fn reset(&mut self, key: &str) {

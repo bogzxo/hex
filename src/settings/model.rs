@@ -630,13 +630,6 @@ impl ProtectedSecret {
     pub fn mark_unreadable(&mut self, unreadable: bool) {
         self.unreadable = unreadable;
     }
-
-    /// Checks equality by protection status and opaque record (never logs contents).
-    pub fn same_stored(&self, other: &Self) -> bool {
-        self.protected_record == other.protected_record
-            && self.plaintext == other.plaintext
-            && self.unreadable == other.unreadable
-    }
 }
 
 /// A saved look preset entry (`(name, values)`).
@@ -699,6 +692,8 @@ pub struct HexSettings {
 
     // ---- Scale & scrolling ----
     pub interface_size: f32,
+    /// How close the rows of lists stand, a [`Density`](horizon_ui::look::Density) by its key.
+    pub row_density: String,
     pub code_zoom: f32,
     pub scroll_speed: f32,
     pub middle_scroll_speed: f32,
@@ -1013,6 +1008,7 @@ impl Default for HexSettings {
             snap: 0.0,
 
             interface_size: 1.0,
+            row_density: horizon_ui::look::Density::default().key().to_string(),
             code_zoom: 1.0,
             scroll_speed: 1.0,
             middle_scroll_speed: 1.0,
@@ -1618,12 +1614,6 @@ impl HexSettings {
     /// Raw protected record (`protected:...`), if present, for untouched preservation.
     pub fn protected_api_key_record(&self) -> Option<&str> {
         self.edit_predictions_api_key.protected_record()
-    }
-
-    /// Secret snapshot handle used by revert/cancel tracking without exposing key text.
-    pub(crate) fn secret_same_as(&self, other: &HexSettings) -> bool {
-        self.edit_predictions_api_key
-            .same_stored(&other.edit_predictions_api_key)
     }
 }
 

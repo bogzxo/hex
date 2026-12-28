@@ -105,15 +105,15 @@ impl ModuleId {
     #[must_use]
     pub const fn description(self) -> &'static str {
         match self {
-            Self::Hidl => "External hidl.exe compiler, LSP, DAP, and structural .hor diff/merge.",
-            Self::Engine => "External horizon-player runtime preview, inspector, and publishing.",
-            Self::Agentic => "Multi-agent orchestration workspace and MCP server integration.",
-            Self::LocalAi => "Local AI model library and inline edit predictions.",
-            Self::Dusk => "Terminals over the whole window, and the Quake dropdown.",
-            Self::Designer => "Visual HIDL layout designer and property inspector.",
-            Self::Notebooks => "Interactive notebook documents and table views.",
-            Self::Link => "Peer-to-peer workspace sharing and remote approvals.",
-            Self::Photos => "Integrated image viewer module.",
+            Self::Hidl => "The language of Horizon. Its server, its debugger, and comparisons of its files by what is in them.",
+            Self::Engine => "Scenes and games of Horizon. Playing and publishing them.",
+            Self::Agentic => "Agents that work in the project, and the tools of Hex for them.",
+            Self::LocalAi => "Models on this computer, for suggestions and edits.",
+            Self::Dusk => "Terminals over the whole window, and one that comes down from the top.",
+            Self::Designer => "Layouts in HIDL drawn as they look, with the properties of every part.",
+            Self::Notebooks => "Notebooks with cells to run, and tables.",
+            Self::Link => "Work on a project together, and answer agents from another device.",
+            Self::Photos => "Images in tabs of their own, and comparisons of two.",
         }
     }
 
