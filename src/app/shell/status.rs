@@ -3,21 +3,18 @@
 //! Language Mode, the line endings and the encoding open a picker for them, the branch lists the
 //! branches to switch to, the problems count shows or hides the Problems panel and the message opens
 //! the Output panel (an error waiting for the press is let go of).
-//!
-//! The pickers are a second [`PaletteController`], so a pick is a row of the same overlay as the
-//! command palette: `RunCommand("language.set:<id>")` and its kin, run by
-//! [`HexApp::shell_run_status_command`].
 
 use horizon_core::Color;
 use horizon_ui::panels::StatusBar;
 use horizon_ui::{Action, WidgetId};
 
 use super::super::HexApp;
+use crate::app::dawn_extras::CURRENT;
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::editor::{TextEncoding, legacy, line_ending_label};
 use horizon_ui::theme::Tone;
 use crate::words::counted;
-use crate::palette::{PaletteCommand, PaletteController, PaletteOutcome};
+use crate::palette::PaletteCommand;
 
 use horizon_text::LineEnding;
 
@@ -71,8 +68,6 @@ impl Execution {
 /// Per-instance status bar state held in [`super::ShellState`]. [`Default`] is cheap and does no I/O.
 #[derive(Default)]
 pub(super) struct StatusState {
-    /// The overlay the language, encoding and line ending pickers are rows of.
-    picker: PaletteController,
     /// The problem counts the items were last written for.
     problems_shown: Option<(usize, usize, Color)>,
     execution_shown: Option<(Execution, Color)>,
@@ -445,7 +440,7 @@ impl HexApp {
                 {
                     self.tools_open_server_setup();
                 } else {
-                    self.shell_open_language_picker();
+                    self.dawn_language_mode();
                 }
             }
             Pressed::Link => self
@@ -464,83 +459,6 @@ impl HexApp {
                 });
             }
         }
-    }
-
-    /// Whether the language/encoding picker overlay is open.
-    pub(super) fn shell_picker_open(&self) -> bool {
-        self.shell_state.status.picker.is_open()
-    }
-
-    /// Closes the picker overlay (restores the previously focused widget).
-    pub(super) fn shell_close_picker(&mut self) {
-        self.shell_state.status.picker.close(&mut self.ui);
-    }
-
-    /// Routes an action emitted by the picker overlay. Returns `true` when `widget` is the picker.
-    pub(super) fn shell_route_picker_action(&mut self, widget: WidgetId, action: &Action) -> bool {
-        if self.shell_state.status.picker.widget_id() != Some(widget) {
-            return false;
-        }
-        if let Some(PaletteOutcome::Executed { action, .. }) = self
-            .shell_state
-            .status
-            .picker
-            .handle_ui_action(&mut self.ui, widget, action)
-        {
-            self.queue.push(action);
-        }
-        true
-    }
-
-    /// Select Language Mode (C# `DawnScene.ChangeLanguageMode`): Auto Detect first, then every
-    /// language there is, the one the file has marked.
-    pub(super) fn shell_open_language_picker(&mut self) {
-        let (languages, current, overridden, label) = self.with_editor(|ed| {
-            let tab = ed.active_tab();
-            (
-                ed.available_languages(),
-                ed.active_language_id(),
-                tab.and_then(|t| t.language_override().map(str::to_owned)),
-                ed.active_language_label(),
-            )
-        });
-        self.mount_active_editor();
-        if self.editor.is_empty() {
-            return;
-        }
-        let run = |id: String| AppAction::RunCommand(id);
-        let mark = |text: String, on: bool| {
-            if on {
-                format!("{text}  (current)")
-            } else {
-                text
-            }
-        };
-        let mut rows = vec![PaletteCommand::new(
-            "language.auto",
-            format!("Auto Detect ({label})"),
-            run("language.auto".to_owned()),
-        )];
-        rows[0].icon = "wand".to_owned();
-        let mut languages = languages;
-        languages.sort_by_key(|language| language.name.to_lowercase());
-        for language in languages {
-            let id = format!("language.set:{}", language.id);
-            let on = overridden.is_none() && current == language.id
-                || overridden.as_deref() == Some(language.id.as_str());
-            let mut row = PaletteCommand::new(
-                id.clone(),
-                mark(format!("{} ({})", language.name, language.id), on),
-                run(id),
-            );
-            row.icon = "symbol-misc".to_owned();
-            rows.push(row);
-        }
-        self.shell_open_picker_rows(
-            "Select Language Mode",
-            "Select a language for this file",
-            rows,
-        );
     }
 
     /// Line endings and encoding in one list: the swap first (a press of the C# item does that),
@@ -574,7 +492,7 @@ impl HexApp {
             row.detail = encoding.label().to_owned();
             rows.push(row);
         }
-        self.shell_open_picker_rows("Line Endings and Encoding", "Pick one", rows);
+        self.dawn_pick_command("Line endings and encoding", rows);
     }
 
     /// The encodings, to read the file again in one of them or to save it in one from now on.
@@ -595,39 +513,12 @@ impl HexApp {
             let mut row = PaletteCommand::new(id.clone(), encoding.label(), AppAction::RunCommand(id));
             row.icon = "file-binary".to_owned();
             if encoding == now {
-                row.detail = "current".to_owned();
+                row.detail = CURRENT.to_owned();
             }
             row
         };
         let rows = unicode.chain(old).map(row).collect();
-        let title = if reopen { "Reopen with Encoding" } else { "Save with Encoding" };
-        self.shell_open_picker_rows(title, "Pick an encoding", rows);
-    }
-
-    /// Opens the picker overlay on `rows` (a pick is queued as the row's action).
-    pub(super) fn shell_open_picker_rows(
-        &mut self,
-        title: &str,
-        placeholder: &str,
-        rows: Vec<PaletteCommand>,
-    ) {
-        self.shell_close_command_palette();
-        self.nav_close_picker();
-        self.shell_state.menus.dismiss(&mut self.ui);
-        let ctx = self.shell_palette_context();
-        let top = self.shell_frame_insets().top + super::PALETTE_GAP;
-        let picker = &mut self.shell_state.status.picker;
-        picker.set_title(title);
-        // The lower edge names the list.
-        picker.set_hint(title);
-        picker.set_only_given_rows();
-        picker.set_placeholder(placeholder);
-        picker.set_top_offset(top);
-        picker.set_inline_calc(false);
-        picker.clear_dynamic();
-        picker.set_source_commands(crate::palette::CommandSource::Custom, rows);
-        let widget = picker.open(&mut self.ui, &ctx);
-        self.ui.set_z(widget, crate::app::navigation::PICKER_Z);
+        self.dawn_pick_command(if reopen { "Reopen with an encoding" } else { "Save with an encoding" }, rows);
     }
 
     /// Runs the picker rows and the status bar's own commands: `language.auto`,
@@ -956,12 +847,11 @@ mod encoding_tests {
     fn a_file_is_read_again_in_the_encoding_that_is_picked() {
         let (mut window, folder, file) = open("pick-encoding", WESTERN);
         run(&mut window, "encoding.reopen");
-        let rows = app(&mut window).shell_state.status.picker.all_commands();
-        assert!(rows.iter().any(|row| row.label == "Cyrillic (KOI8-R)") && !rows.iter().any(|row| row.label == "UTF-16 LE"), "{rows:?}");
-        let others: Vec<_> = rows.iter().filter(|row| !row.id.starts_with("encoding.open:")).map(|row| &row.label).collect();
-        assert!(others.is_empty(), "nothing else is in the list of encodings: {others:?}");
-        let current: Vec<_> = rows.iter().filter(|row| row.detail == "current").map(|row| row.label.as_str()).collect();
-        assert_eq!(current, ["Western (Windows 1252)"]);
+        let rows = app(&mut window).dawn_picker_rows();
+        let has = |name: &str| rows.iter().any(|row| row == name);
+        assert!(has("Cyrillic (KOI8-R)") && !has("UTF-16 LE"), "{rows:?}");
+        let current = app(&mut window).dawn_picker().chosen().expect("a row");
+        assert_eq!((current.name.as_str(), current.says.as_str()), ("Western (Windows 1252)", "current"));
         window.types("windows 1251");
         window.key(Key::Enter, None);
         window.frame();
@@ -983,7 +873,7 @@ mod encoding_tests {
         save(&mut window);
         assert_eq!(fs::read(&file).unwrap(), [b"xy", WESTERN].concat());
         run(&mut window, "encoding.reopen");
-        assert!(app(&mut window).shell_state.status.picker.is_open(), "it can't be saved first");
+        assert!(app(&mut window).dawn_picker_open(), "it can't be saved first");
         window.key(Key::Escape, None);
         let (said, failed) = run(&mut window, "encoding.open:Western (Windows 1252)");
         assert!(!failed, "{said}");

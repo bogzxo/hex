@@ -43,19 +43,17 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use glam::Vec2;
-use horizon::layout::Style;
 use horizon::prelude::*;
+use horizon::ui::commands::Choice;
 use horizon::ui::lists::TabStripView;
+use horizon::ui::palette::{CommandPalette, PaletteRow};
 use horizon::ui::platform::{ConfirmAlertRequest, PlatformDialogs};
 use horizon::ui::{Action, WidgetId};
-use horizon_core::{Color, Rect};
-use horizon_graphics::{Font, TextOptions};
-use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_terminal::intellisense::is_on_another_machine;
 use horizon_terminal::problems::links::TerminalLink;
 use horizon_terminal::split_tree::SplitOrientation;
-use horizon_ui::{Cursor, EventCtx, Paint, Widget};
 
+use super::navigation::list_place;
 use super::panels::route_terminal_event;
 use super::previews::{open_external_url, validate_external};
 use super::shell::ClipboardFor;
@@ -507,7 +505,7 @@ impl super::HexApp {
         self.terminal_open_prompt(PromptRequest {
             purpose: PromptPurpose::Shell(ids),
             title: "Select Shell".to_owned(),
-            message: "Open a new terminal with:".to_owned(),
+            message: "Open a new terminal with".to_owned(),
             kind: PromptKind::Choice { items: labels },
         });
     }
@@ -998,7 +996,7 @@ impl super::HexApp {
     /// Whether another question or a list has the keyboard now. `palette` says it as of the last frame until this one has begun, and
     /// what is chosen from a list often asks something in between.
     fn terminal_prompt_must_wait(&self) -> bool {
-        self.terminal_state.prompt.is_some() || self.nav_picker_open() || self.shell_command_palette_open() || self.dawn_picker_open()
+        self.terminal_state.prompt.is_some() || self.nav_picker_open() || self.dawn_picker_open()
     }
 
     /// After the user explicitly used the terminal, tabs and splits created with the dock's own
@@ -1099,7 +1097,7 @@ impl super::HexApp {
                     self.terminal_open_prompt(PromptRequest {
                         purpose: PromptPurpose::Rename(tab),
                         title: "Rename Terminal".to_owned(),
-                        message: "Tab name (empty for automatic):".to_owned(),
+                        message: "Empty for an automatic name".to_owned(),
                         kind: PromptKind::Text { initial: current },
                     });
                 }
@@ -1121,7 +1119,7 @@ impl super::HexApp {
                     self.terminal_open_prompt(PromptRequest {
                         purpose: PromptPurpose::RenamePane(tab),
                         title: "Rename Pane".to_owned(),
-                        message: "Pane name (empty for automatic):".to_owned(),
+                        message: "Empty for an automatic name".to_owned(),
                         kind: PromptKind::Text { initial: current },
                     });
                 }
@@ -1132,7 +1130,7 @@ impl super::HexApp {
                         self.terminal_open_prompt(PromptRequest {
                             purpose: PromptPurpose::Command(names),
                             title: "Terminal Commands".to_owned(),
-                            message: "Run:".to_owned(),
+                            message: "A command of the terminal".to_owned(),
                             kind: PromptKind::Choice { items: labels },
                         });
                     }
@@ -1145,7 +1143,7 @@ impl super::HexApp {
                         self.terminal_open_prompt(PromptRequest {
                             purpose: PromptPurpose::History(lines),
                             title: "Recent Commands".to_owned(),
-                            message: "Put on the prompt:".to_owned(),
+                            message: "A line that ran before, for the prompt".to_owned(),
                             kind: PromptKind::Choice { items },
                         });
                     }
@@ -1376,7 +1374,7 @@ impl super::HexApp {
         self.terminal_open_prompt(PromptRequest {
             purpose: PromptPurpose::Clone,
             title: "Clone Repository".to_owned(),
-            message: "Address, or owner/name for one on GitHub:".to_owned(),
+            message: "An address, or owner/name for one on GitHub".to_owned(),
             kind: PromptKind::Text { initial: typed },
         });
     }
@@ -1396,24 +1394,26 @@ impl super::HexApp {
             self.terminal_state.prompt_queue.push_back(request);
             return;
         }
-        let widget = PromptWidget::new(&request);
-        let screen = self.ui.viewport();
-        let size = vec2(
-            PromptWidget::WIDTH.min(screen.width.max(320.0)),
-            widget.height().min(screen.height.max(160.0)),
-        );
+        let list = match request.kind {
+            PromptKind::Text { initial } => {
+                let mut line = CommandPalette::of_a_host(request.title.as_str()).that_takes_text();
+                line.set_rows(vec![PaletteRow::head(request.title)]);
+                line.set_foot([("Enter", "done"), ("Escape", "cancel")], request.message);
+                line.set_query(initial.replace(['\r', '\n'], " "));
+                line
+            }
+            PromptKind::Choice { items } => {
+                let rows = items.into_iter().enumerate().map(|(at, name)| Choice::new(at.to_string(), name));
+                let mut list = CommandPalette::new(rows.collect());
+                list.set_hint(request.message);
+                list.set_answers(false);
+                list
+            }
+        };
+        let place = list_place(self.shell_frame_insets().top, self.ui.viewport());
         let previous_focus = self.ui.focused();
-        let id = self.ui.add(widget);
-        self.ui.set_style(
-            id,
-            Style {
-                anchor: Origin::Top,
-                pivot: Some(Origin::Top),
-                position: vec2(0.0, self.shell_frame_insets().top + 12.0),
-                size,
-                ..Default::default()
-            },
-        );
+        let id = self.ui.add(list);
+        self.ui.set_style(id, place);
         let z = self.popup_next_z();
         self.ui.set_z(id, z);
         self.ui.set_modal(id, true);
@@ -1427,7 +1427,7 @@ impl super::HexApp {
 
     fn terminal_close_prompt(&mut self) -> Option<PromptPurpose> {
         let overlay = self.terminal_state.prompt.take()?;
-        self.ui.remove(overlay.widget);
+        self.ui.dismiss(overlay.widget);
         self.ui.set_keyboard_focus(overlay.previous_focus);
         Some(overlay.purpose)
     }
@@ -1667,407 +1667,6 @@ fn start_active(
 fn validate_url(target: &str) -> Result<&str, &'static str> {
     let url = validate_external(target)?;
     if url.to_ascii_lowercase().starts_with("mailto:") { Err("only http and https links are opened") } else { Ok(url) }
-}
-
-/* ------------------------------------------------------------------------------------------- */
-/* Prompt widget                                                                                */
-/* ------------------------------------------------------------------------------------------- */
-
-/// Compact modal card: a single-line text field or a list of choices.
-///
-/// Emits `Action::Submitted(text)` / `Action::Submitted(index)` on Enter (or a click on a row)
-/// and `Action::Custom("dismiss")` on Escape.
-struct PromptWidget {
-    title: String,
-    message: String,
-    kind: PromptWidgetKind,
-}
-
-enum PromptWidgetKind {
-    Text {
-        text: String,
-        /// Byte offset of the caret inside `text` (always on a char boundary).
-        caret: usize,
-    },
-    Choice {
-        items: Vec<String>,
-        selected: usize,
-        scroll: usize,
-    },
-}
-
-impl PromptWidget {
-    const WIDTH: f32 = 520.0;
-    const PAD: f32 = 14.0;
-    const TITLE_PX: f32 = 14.0;
-    const BODY_PX: f32 = 12.5;
-    const HINT_PX: f32 = 11.0;
-    const ROW_H: f32 = 26.0;
-    const FIELD_H: f32 = 30.0;
-    const MAX_ROWS: usize = 10;
-
-    fn new(request: &PromptRequest) -> Self {
-        let kind = match &request.kind {
-            PromptKind::Text { initial } => {
-                let text = initial.replace(['\r', '\n'], " ");
-                let caret = text.len();
-                PromptWidgetKind::Text { text, caret }
-            }
-            PromptKind::Choice { items } => PromptWidgetKind::Choice {
-                items: items.clone(),
-                selected: 0,
-                scroll: 0,
-            },
-        };
-        Self {
-            title: request.title.clone(),
-            message: request.message.clone(),
-            kind,
-        }
-    }
-
-    fn header_height(&self) -> f32 {
-        let message = if self.message.is_empty() { 0.0 } else { 22.0 };
-        Self::PAD + 24.0 + message
-    }
-
-    fn rows(&self) -> usize {
-        match &self.kind {
-            PromptWidgetKind::Choice { items, .. } => items.len().clamp(1, Self::MAX_ROWS),
-            PromptWidgetKind::Text { .. } => 0,
-        }
-    }
-
-    fn height(&self) -> f32 {
-        let body = match &self.kind {
-            PromptWidgetKind::Text { .. } => Self::FIELD_H + 10.0,
-            PromptWidgetKind::Choice { .. } => self.rows() as f32 * Self::ROW_H + 6.0,
-        };
-        self.header_height() + body + 26.0 + Self::PAD
-    }
-
-    fn body_rect(&self, bounds: Rect) -> Rect {
-        let top = bounds.y + self.header_height();
-        let height = match &self.kind {
-            PromptWidgetKind::Text { .. } => Self::FIELD_H,
-            PromptWidgetKind::Choice { .. } => self.rows() as f32 * Self::ROW_H,
-        };
-        Rect::new(
-            bounds.x + Self::PAD,
-            top,
-            (bounds.width - Self::PAD * 2.0).max(0.0),
-            height,
-        )
-    }
-
-    fn submit_payload(&self) -> String {
-        match &self.kind {
-            PromptWidgetKind::Text { text, .. } => text.clone(),
-            PromptWidgetKind::Choice { selected, .. } => selected.to_string(),
-        }
-    }
-
-    fn move_selection(&mut self, delta: isize, absolute: Option<usize>) {
-        let rows = self.rows();
-        if let PromptWidgetKind::Choice {
-            items,
-            selected,
-            scroll,
-        } = &mut self.kind
-        {
-            let last = items.len().saturating_sub(1);
-            let next = match absolute {
-                Some(i) => i.min(last),
-                None => (*selected as isize + delta).clamp(0, last as isize) as usize,
-            };
-            *selected = next;
-            if next < *scroll {
-                *scroll = next;
-            } else if next >= *scroll + rows {
-                *scroll = next + 1 - rows;
-            }
-        }
-    }
-
-    fn insert(&mut self, incoming: &str) {
-        if let PromptWidgetKind::Text { text, caret } = &mut self.kind {
-            let clean: String = incoming
-                .chars()
-                .map(|c| {
-                    if c == '\n' || c == '\r' || c == '\t' {
-                        ' '
-                    } else {
-                        c
-                    }
-                })
-                .filter(|c| !c.is_control())
-                .collect();
-            if clean.is_empty() {
-                return;
-            }
-            text.insert_str(*caret, &clean);
-            *caret += clean.len();
-        }
-    }
-
-    fn edit_key(&mut self, key: Key) -> bool {
-        let PromptWidgetKind::Text { text, caret } = &mut self.kind else {
-            return false;
-        };
-        match key {
-            Key::Backspace => {
-                if *caret > 0 {
-                    let start = prev_boundary(text, *caret);
-                    text.replace_range(start..*caret, "");
-                    *caret = start;
-                }
-            }
-            Key::Delete => {
-                if *caret < text.len() {
-                    let end = next_boundary(text, *caret);
-                    text.replace_range(*caret..end, "");
-                }
-            }
-            Key::Left => *caret = prev_boundary(text, *caret),
-            Key::Right => *caret = next_boundary(text, *caret),
-            Key::Home => *caret = 0,
-            Key::End => *caret = text.len(),
-            _ => return false,
-        }
-        true
-    }
-}
-
-fn prev_boundary(text: &str, from: usize) -> usize {
-    text[..from]
-        .char_indices()
-        .next_back()
-        .map_or(0, |(i, _)| i)
-}
-
-fn next_boundary(text: &str, from: usize) -> usize {
-    text[from..]
-        .chars()
-        .next()
-        .map_or(from, |c| from + c.len_utf8())
-}
-
-/// Shortens `text` with an ellipsis so it is at most `max_w` wide at `px`.
-fn draw_line(ctx: &mut Paint<'_>, text: &str, px: f32, at: Vec2, color: Color) {
-    if text.is_empty() {
-        return;
-    }
-    let layout = ctx.font.layout_shared(text, px, &TextOptions::default());
-    ctx.canvas
-        .draw_text(ctx.font, &layout, at, px, ctx.scale, color);
-}
-
-impl Widget for PromptWidget {
-    fn measure(&self, _font: &Font, _available: Vec2) -> Vec2 {
-        Vec2::new(Self::WIDTH, self.height())
-    }
-
-    fn focusable(&self) -> bool {
-        true
-    }
-
-    fn accepts_text(&self) -> bool {
-        matches!(self.kind, PromptWidgetKind::Text { .. })
-    }
-
-    fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
-        match &self.kind {
-            PromptWidgetKind::Text { .. } => self
-                .body_rect(bounds)
-                .contains(point)
-                .then_some(Cursor::Text),
-            PromptWidgetKind::Choice { .. } => self
-                .body_rect(bounds)
-                .contains(point)
-                .then_some(Cursor::Pointer),
-        }
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        if !ctx.enabled {
-            return;
-        }
-        match &event.event {
-            InputEvent::Key {
-                key, down: true, ..
-            } => {
-                match *key {
-                    Key::Escape => ctx.emit(Action::Custom("dismiss".to_owned())),
-                    Key::Enter | Key::KeypadEnter => {
-                        ctx.emit(Action::Submitted(self.submit_payload()));
-                    }
-                    Key::Up => self.move_selection(-1, None),
-                    Key::Down => self.move_selection(1, None),
-                    Key::PageUp => self.move_selection(-(Self::MAX_ROWS as isize), None),
-                    Key::PageDown => self.move_selection(Self::MAX_ROWS as isize, None),
-                    Key::Home if matches!(self.kind, PromptWidgetKind::Choice { .. }) => {
-                        self.move_selection(0, Some(0));
-                    }
-                    Key::End if matches!(self.kind, PromptWidgetKind::Choice { .. }) => {
-                        self.move_selection(0, Some(usize::MAX));
-                    }
-                    other => {
-                        self.edit_key(other);
-                    }
-                }
-                ctx.consume();
-                ctx.redraw();
-            }
-            InputEvent::Text(text) | InputEvent::Paste(text) => {
-                if matches!(self.kind, PromptWidgetKind::Text { .. }) {
-                    let line = text.lines().next().unwrap_or("");
-                    self.insert(line);
-                    ctx.consume();
-                    ctx.redraw();
-                }
-            }
-            InputEvent::Pointer(pointer)
-                if pointer.phase == Phase::Down && pointer.button == MouseButton::Left =>
-            {
-                let body = self.body_rect(ctx.bounds);
-                let hit = match &self.kind {
-                    PromptWidgetKind::Choice { items, scroll, .. }
-                        if body.contains(pointer.position) =>
-                    {
-                        let row = ((pointer.position.y - body.y) / Self::ROW_H) as usize;
-                        let index = *scroll + row;
-                        (index < items.len()).then_some(index)
-                    }
-                    _ => None,
-                };
-                if let Some(index) = hit {
-                    self.move_selection(0, Some(index));
-                    ctx.emit(Action::Submitted(self.submit_payload()));
-                }
-                ctx.consume();
-                ctx.redraw();
-            }
-            _ => {}
-        }
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let bounds = ctx.bounds;
-        if bounds.is_empty() {
-            return;
-        }
-        let theme = ctx.theme;
-        ctx.canvas.rounded_rect(bounds, 6.0, theme.border);
-        let inner = Rect::new(
-            bounds.x + 1.0,
-            bounds.y + 1.0,
-            (bounds.width - 2.0).max(0.0),
-            (bounds.height - 2.0).max(0.0),
-        );
-        ctx.canvas.rounded_rect(inner, 5.0, theme.surface);
-
-        let text_w = (bounds.width - Self::PAD * 2.0).max(0.0);
-        let title = horizon_ui::look::parts::fit(ctx.font, &self.title, Self::TITLE_PX, text_w);
-        draw_line(
-            ctx,
-            &title,
-            Self::TITLE_PX,
-            Vec2::new(bounds.x + Self::PAD, bounds.y + Self::PAD),
-            theme.text,
-        );
-        if !self.message.is_empty() {
-            let message = horizon_ui::look::parts::fit(ctx.font, &self.message, Self::BODY_PX, text_w);
-            draw_line(
-                ctx,
-                &message,
-                Self::BODY_PX,
-                Vec2::new(bounds.x + Self::PAD, bounds.y + Self::PAD + 24.0),
-                theme.muted,
-            );
-        }
-
-        let body = self.body_rect(bounds);
-        match &self.kind {
-            PromptWidgetKind::Text { text, caret } => {
-                ctx.canvas.rounded_rect(body, 4.0, theme.border);
-                let field = Rect::new(
-                    body.x + 1.0,
-                    body.y + 1.0,
-                    (body.width - 2.0).max(0.0),
-                    (body.height - 2.0).max(0.0),
-                );
-                ctx.canvas.rounded_rect(field, 3.0, theme.background);
-                let avail = (field.width - 16.0).max(8.0);
-                // Scroll the visible text so the caret stays inside the field.
-                let mut start = 0;
-                while start < *caret
-                    && ctx.font.measure(&text[start..*caret], Self::BODY_PX).x > avail
-                {
-                    start = next_boundary(text, start);
-                }
-                let shown = horizon_ui::look::parts::fit(ctx.font, &text[start..], Self::BODY_PX, avail);
-                let line_h = ctx.font.line_height(Self::BODY_PX);
-                let y = field.y + ((field.height - line_h) * 0.5).max(0.0);
-                draw_line(
-                    ctx,
-                    &shown,
-                    Self::BODY_PX,
-                    Vec2::new(field.x + 8.0, y),
-                    theme.text,
-                );
-                let caret_x =
-                    field.x + 8.0 + ctx.font.measure(&text[start..*caret], Self::BODY_PX).x;
-                ctx.canvas.fill_rect(
-                    Rect::new(caret_x.min(field.right() - 4.0), y, 1.5, line_h),
-                    theme.accent,
-                );
-            }
-            PromptWidgetKind::Choice {
-                items,
-                selected,
-                scroll,
-            } => {
-                let rows = self.rows();
-                for (row, index) in (*scroll..items.len()).take(rows).enumerate() {
-                    let rect = Rect::new(
-                        body.x,
-                        body.y + row as f32 * Self::ROW_H,
-                        body.width,
-                        Self::ROW_H,
-                    );
-                    if index == *selected {
-                        ctx.canvas
-                            .rounded_rect(rect, 3.0, theme.accent.with_alpha(0.28));
-                    }
-                    let label =
-                        horizon_ui::look::parts::fit(ctx.font, &items[index], Self::BODY_PX, rect.width - 16.0);
-                    let line_h = ctx.font.line_height(Self::BODY_PX);
-                    draw_line(
-                        ctx,
-                        &label,
-                        Self::BODY_PX,
-                        Vec2::new(
-                            rect.x + 8.0,
-                            rect.y + ((rect.height - line_h) * 0.5).max(0.0),
-                        ),
-                        theme.text,
-                    );
-                }
-            }
-        }
-
-        let hint = match self.kind {
-            PromptWidgetKind::Text { .. } => "Enter to confirm · Esc to cancel",
-            PromptWidgetKind::Choice { .. } => "↑↓ to move · Enter to choose · Esc to cancel",
-        };
-        draw_line(
-            ctx,
-            hint,
-            Self::HINT_PX,
-            Vec2::new(bounds.x + Self::PAD, bounds.bottom() - Self::PAD - 12.0),
-            theme.muted,
-        );
-    }
 }
 
 #[cfg(test)]

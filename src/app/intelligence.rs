@@ -1027,7 +1027,7 @@ impl super::HexApp {
             return;
         }
 
-        self.shell_close_command_palette();
+        self.nav_close_picker();
         let name_at = self
             .with_mounted_editor(|code| {
                 let caret = code.caret_position();
@@ -1232,7 +1232,7 @@ impl super::HexApp {
             picks.insert(id, AppAction::RunCommand(format!("{RUN_ACTION}{index}")));
         }
         self.intelligence_state.offered = Some(session);
-        self.shell_close_command_palette();
+        self.nav_close_picker();
         self.shell_open_menu_at_caret(menu, picks);
     }
 

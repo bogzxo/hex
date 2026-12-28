@@ -1704,7 +1704,7 @@ impl HexApp {
             return;
         };
         if let Ok(raw) = std::fs::read_to_string(path) {
-            self.shell_restore_palette_recents(&raw);
+            self.shell_state.palette.set_recent_from_json(&raw);
         }
     }
 
@@ -1713,7 +1713,7 @@ impl HexApp {
         let Some(path) = self.palette_recents_path() else {
             return;
         };
-        let json = self.shell_palette_recents_json();
+        let json = self.shell_state.palette.recent_as_json();
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -2564,9 +2564,9 @@ impl HexApp {
                 self.bottom_take_keyboard();
             }
             AppAction::RevealBottomTab(tab) => self.reveal_bottom_tab(tab),
-            AppAction::ToggleCommandPalette => self.shell_toggle_command_palette(),
-            // Pickers and Find/Replace in Files are handled by `nav_dispatch` before this match.
-            AppAction::OpenQuickOpen
+            // Lists to choose from and Find/Replace in Files are handled by `nav_dispatch` before this match.
+            AppAction::ToggleCommandPalette
+            | AppAction::OpenQuickOpen
             | AppAction::GoToAll
             | AppAction::OpenGoToSymbol
             | AppAction::OpenGoToLine
@@ -3502,13 +3502,8 @@ impl HexApp {
                 }
             }
 
-            // Quick Open / Go to Symbol / Go to Line / Go to All pickers (navigation-owned)
+            // The list for everything
             if self.nav_handle_ui_action(widget, &action) {
-                continue;
-            }
-
-            // Command palette (shell-owned: catalog, Tools, extension and terminal commands)
-            if self.shell_route_palette_action(widget, &action) {
                 continue;
             }
         }
@@ -3709,10 +3704,7 @@ impl HexApp {
             c.commands.request_redraw();
         }
 
-        self.palette = (self.nav_picker_open()
-            || self.shell_command_palette_open()
-            || self.dawn_picker_open())
-        .then_some(());
+        self.palette = (self.nav_picker_open() || self.dawn_picker_open()).then_some(());
         // Copies and macro keys are read before the editor handles the frame's keys.
         timed("the keys for macros", "read", || self.dawn_pre_update(c.input));
         let walking = self.nav_walk_tabs_keys(c.input);
@@ -4020,7 +4012,6 @@ impl Scene for HexApp {
     fn update(&mut self, c: &mut SceneContext<'_>, dt: f32) {
         // A key takes effect before the ones typed after it are handed on.
         let box_open = self.nav_picker_open()
-            || self.shell_command_palette_open()
             || self.dawn_picker_open()
             || self.shell_tab_menu_open()
             || self.intelligence_prompt_open();

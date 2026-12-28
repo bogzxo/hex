@@ -29,7 +29,6 @@ use horizon_ui::settings::{DiskStorage, SettingsStorage};
 use super::commands::canonical_command_id;
 use crate::bridge::AppAction;
 use crate::editor::{DiffLook, EditorViewConfig, SaveTransforms, SideBySideDiff, TabId};
-use crate::palette::PaletteSignal;
 use crate::search::{Excludes, SearchPanel};
 use crate::settings::appearance;
 use crate::settings::{
@@ -446,7 +445,6 @@ impl super::HexApp {
         if changed {
             self.preferences_apply();
         }
-        self.preferences_preview_pump();
         self.preferences_sync_center_face();
         self.preferences_text_pass();
         self.auto_save_tick(dt);
@@ -593,22 +591,8 @@ impl super::HexApp {
     // Live preview before commit
     // ------------------------------------------------------------------------------------------
 
-    /// Carries out what the palette said since the last call. A preview is always ended before
-    /// the command that follows it is dispatched, because the dispatch calls this first.
-    pub(super) fn preferences_preview_pump(&mut self) {
-        while let Some(signal) = crate::palette::take_signal() {
-            match signal {
-                PaletteSignal::Preview(id) => self.preferences_preview(id),
-                PaletteSignal::EndPreview => self.preferences_preview_end(),
-                PaletteSignal::ShortcutTip { id, label, keys } => {
-                    self.nav_shortcut_tip(id, &label, &keys);
-                }
-            }
-        }
-    }
-
     /// Shows what `id` would do, without saving it. Whatever was showing is put back first.
-    fn preferences_preview(&mut self, id: String) {
+    pub(super) fn preferences_preview(&mut self, id: String) {
         if self
             .preferences_state
             .preview
@@ -648,7 +632,7 @@ impl super::HexApp {
     }
 
     /// Puts the settings back the way they were before the preview.
-    fn preferences_preview_end(&mut self) {
+    pub(super) fn preferences_preview_end(&mut self) {
         let Some(preview) = self.preferences_state.preview.take() else {
             return;
         };

@@ -12,7 +12,7 @@ use horizon_input::Key;
 use horizon_ui::rich_text::RichText;
 
 use crate::HexApp;
-use crate::app::shortcut_tests::{app, with_a_file};
+use crate::app::shortcut_tests::{app, list_answers, with_a_file};
 use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
 use crate::editor::{DiffLook, EditorTab};
@@ -161,7 +161,7 @@ fn a_branch_is_picked_made_and_renamed() {
     let (mut window, folder, project) = with_branches("branches");
     assert!(app(&mut window).vcs_run_command("vcs.switch_branch"));
     until(&mut window, |app| app.dawn_picker_open());
-    assert_eq!(app(&mut window).dawn_picker_placeholder(), "Select a branch or tag to switch to");
+    assert_eq!(app(&mut window).dawn_picker().hint(), "Select a branch or tag to switch to");
     let read = |app: &HexApp| app.vcs.borrow().repositories().first().map(|repo| [repo.branches_serial, repo.tags_serial]);
     let before = read(app(&mut window));
     window.types("other");
@@ -189,6 +189,7 @@ fn a_branch_is_picked_made_and_renamed() {
     app(&mut window).dispatch(AppAction::ToggleCommandPalette);
     window.frame();
     window.types("Git: New Branch");
+    list_answers(&mut window);
     window.key(Key::Enter, None);
     until(&mut window, |app| app.terminal_prompt_open());
     window.types("one more");

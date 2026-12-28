@@ -679,7 +679,6 @@ impl HexApp {
             self.engine_track_dawn_focus();
         }
         self.nav_close_picker();
-        self.shell_close_command_palette();
         let mut ui = Ui::new();
         ui.set_appearance(self.ui.appearance());
         opaque(&self.theme).apply_to_ui_with_fonts(&mut ui);
@@ -717,7 +716,6 @@ impl HexApp {
         }
         if out.has_picker {
             self.nav_forget_picker();
-            self.shell_forget_palette();
         }
         self.engine_carry_dialogs(&mut out, true);
         let windows = &mut self.engine_state.windows;
@@ -796,7 +794,7 @@ impl HexApp {
         }
         // From here on it is this window that is asked, also whether its list is open.
         self.engine_state.windows.at_work = true;
-        let box_open = self.nav_picker_open() || self.shell_command_palette_open();
+        let box_open = self.nav_picker_open();
         let list_due = self.nav_list_due();
         let Some(out) = &mut self.engine_state.out else { return };
         out.drawn_at = Instant::now();
@@ -956,8 +954,7 @@ impl HexApp {
             self.engine_workspace_action(action);
         } else {
             let _ = self.engine_publish_action(widget, action)
-                || self.nav_handle_ui_action(widget, action)
-                || self.shell_route_palette_action(widget, action);
+                || self.nav_handle_ui_action(widget, action);
         }
     }
 
