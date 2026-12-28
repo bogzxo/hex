@@ -262,16 +262,16 @@ A script is a behaviour that belongs to an entity. This one makes a thing go up 
 namespace Yard;
 
 /// Goes up and down.
-behaviour Lift(height: f32 in 0 to 10 = 2.0, speed: f32 in 0.1 to 5 = 1.0) {
-    var gone: f32 = 0.0;
-    var way: f32 = 1.0;
+behaviour Lift(height: f32 in 0 to 10 = 2, speed: f32 in 0.1 to 5 = 1) {
+    var gone: f32 = 0;
+    var way: f32 = 1;
 
     on fixed_tick(dt) {
-        let step = this.speed * dt * this.way;
-        me.position = me.position + vec3(0.0, step, 0.0);
+        if this.gone > this.height { this.way = -1; }
+        if this.gone < 0 { this.way = 1; }
+        let step = this.speed * this.way * dt;
         this.gone += step;
-        if (this.gone > this.height) this.way = -1.0;
-        if (this.gone < 0.0) this.way = 1.0;
+        me.position.y += step;
     }
 }
 ```
@@ -297,8 +297,8 @@ A menu, a second level or the inside of a house is a scene of its own. A script 
 var coins = 0;
 
 behaviour Door {
-    func on_contact(contact: dynamic) {
-        if (contact.began && player in contact.entity.tags) change_scene(scenes.cellar);
+    func on_contact(contact) {
+        if contact.began && player in contact.entity.tags { change_scene(scenes.cellar); }
     }
 }
 ```
@@ -328,11 +328,11 @@ While the game holds the mouse, Escape gives it back first. Pressed again it end
 ```hidl
 struct Progress { level: int = 0, coins: int = 0 }
 
-var progress: Progress = load("progress") ?? Progress { };
+var progress: Progress = load("progress") ?? Progress {};
 
 behaviour Exit {
-    func on_contact(contact: dynamic) {
-        if (contact.began && player in contact.entity.tags) {
+    func on_contact(contact) {
+        if contact.began && player in contact.entity.tags {
             progress = progress with { level: progress.level + 1 };
             save("progress", progress);
         }
