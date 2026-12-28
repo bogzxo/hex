@@ -93,7 +93,7 @@
         {
           "id": "rad_horizon_racer",
           "name": "Rad Horizon Racer",
-          "about": "3D racing game",
+          "about": "2D racing game",
           "says": "Coast road with hills, traffic and turbo",
           "words": ["sample", "car"],
           "group": "games",
@@ -107,7 +107,7 @@
         {
           "id": "solstice_dungeon",
           "name": "Solstice Dungeon",
-          "about": "3D combat",
+          "about": "2D action game",
           "says": "Dash combat, torch lighting and enemies with pathfinding",
           "words": ["sample", "rpg"],
           "group": "games",

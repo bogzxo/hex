@@ -108,6 +108,8 @@ impl ViewModel for LocalAiPage {
     type Pick = ();
 
     fn build(&self, parts: &mut Parts) {
+        // The window has the ground, with round corners.
+        parts.without_ground();
         let (says, tone, does) = self.says();
         let variant = |does: &str| if does == "Start" { Variant::Primary } else { Variant::Secondary };
         parts.words_with(STATE, says, tone, does.into_iter().map(|does| Tool::new(does, does).with_variant(variant(does))).collect());

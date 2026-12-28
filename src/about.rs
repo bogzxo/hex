@@ -154,6 +154,8 @@ impl ViewModel for About {
     type Pick = ();
 
     fn build(&self, parts: &mut Parts) {
+        // The window has the ground, with round corners.
+        parts.without_ground();
         parts.details(PAGE, self.page());
         let tools = vec![
             Tool::new(COPY, "Copy System Info").with_tip("Copies version, system and graphics card as text"),
