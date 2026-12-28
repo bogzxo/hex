@@ -1136,7 +1136,8 @@ mod tests {
     #[test]
     fn long_and_multiline_values_stay_on_one_short_line() {
         assert_eq!(value_text("a", "{\n  x: 1\n}"), "a = { x: 1 }");
-        assert_eq!(value_text("dt", "0.016666668"), "dt = 0.0167");
+        assert_eq!(value_text("dt", "0.016666668"), "dt = 0.01667");
+        assert_eq!(value_text("height", "3.99999"), "height = \u{2248} 4.00", "it isn't 4");
         let long = value_text("a", &"é".repeat(200));
         assert_eq!(long.chars().count(), "a = ".len() + MOST_VALUE_CHARS);
         assert!(long.ends_with('\u{2026}'));
