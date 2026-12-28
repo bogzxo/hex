@@ -330,7 +330,13 @@ fn usual_value(place: Place, name: &str) -> Option<Value> {
     let settings = Settings::usual(match place {
         Place::Run => Purpose::Run,
         Place::Build => Purpose::Build,
-        Place::Project => return (name == "typing").then(|| Value::String("checked".to_owned())),
+        Place::Project => {
+            return match name {
+                "typing" => Some(Value::String("checked".to_owned())),
+                "loading_screen" => Some(Value::Bool(true)),
+                _ => None,
+            };
+        }
     });
     let number = |number: u64| Value::Number(number as f64);
     Some(match name {
@@ -368,6 +374,9 @@ pub fn usual(makes: Makes, options: &[ProjectOption], scenes: &[String]) -> Vec<
             "Where a player's progress is kept. Without one the name and the maker decide, so give it one before either of them changes.",
         )
         .only_if(is_game),
+        Row::new(Place::Project, "loading_screen", "Loading Screen", Kind::Switch, "Shown until the first 3D scene is loaded.").only_if(is_game),
+        on("loading_image", "Loading Screen Image", "A PNG, JPEG or Aseprite file in place of the Horizon logo, such as assets/loading.png.").only_if(is_game),
+        on("loading_color", "Loading Screen Color", "The background of the loading screen, such as #101014.").only_if(is_game),
         Row::new(
             Place::Project,
             "keep",
@@ -626,7 +635,7 @@ mod tests {
     fn only_a_game_is_asked_about_what_only_a_game_has() {
         let shown = |makes| rows(makes).iter().filter(|row| row.is_shown()).map(Row::key).collect::<Vec<_>>();
         let (game, program, code) = (shown(Makes::Game), shown(Makes::Program), shown(Makes::Code));
-        for key in ["run.history", "run.snapshots", "project.entry_scene", "project.save_folder", "project.keep"] {
+        for key in ["run.history", "run.snapshots", "project.entry_scene", "project.save_folder", "project.loading_screen", "project.loading_image", "project.keep"] {
             assert!(game.iter().any(|one| one == key), "{key}");
             assert!(!program.iter().chain(&code).any(|one| one == key), "{key}");
         }

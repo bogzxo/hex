@@ -1369,6 +1369,10 @@ impl EngineWorkspaceView {
             };
         };
         view.stage.paint_in(ctx, area);
+        // Nothing of the scene belongs over its loading screen.
+        if view.stage.shows_loading(&view.path) {
+            return;
+        }
         let snap = view.grid.map_or("No snap".to_owned(), |step| format!("{step} m"));
         let (tools, looks) = (self.tools_3d(view, &snap), self.looks_3d(view));
         let plates = Plates::new(ctx.font, area, &tools, &looks);
