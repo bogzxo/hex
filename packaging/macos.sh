@@ -99,6 +99,11 @@ codesign --force ${more[@]+"${more[@]}"} --sign "$SIGN_AS" "$APP"
 codesign --verify --strict --deep "$APP"
 
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -quiet -volname "HexRS $VERSION" -srcfolder "$STAGE" -fs HFS+ -format UDZO -imagekey zlib-level=9 "$DMG"
+# Something that looks at new files, such as Spotlight, can hold the volume for a moment, and hdiutil gives up at once.
+for try in 1 2 3 4 5; do
+  hdiutil create -quiet -ov -volname "HexRS $VERSION" -srcfolder "$STAGE" -fs HFS+ -format UDZO -imagekey zlib-level=9 "$DMG" && break
+  [ "$try" -lt 5 ] || { echo "hdiutil can't make $DMG" >&2; exit 1; }
+  sleep 5
+done
 hdiutil verify -quiet "$DMG"
 (cd "$OUT" && shasum -a 256 "$(basename "$DMG")" | tee "$(basename "$DMG").sha256")

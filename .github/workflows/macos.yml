@@ -25,12 +25,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: macos-${{ github.ref }}
+  # A trial and a release don't end each other.
+  group: macos-${{ github.ref }}-${{ inputs.profile }}
   cancel-in-progress: true
 
 env:
   CARGO_INCREMENTAL: "0"
-  CARGO_TERM_COLOR: always
   # What a release is built from comes from no cache.
   PROFILE: ${{ inputs.profile || 'fast' }}
 
@@ -59,7 +59,7 @@ jobs:
           version=$(cargo metadata --format-version 1 --locked | jq -r '[.packages[] | select(.name == "wasm-bindgen")][0].version')
           cargo install wasm-bindgen-cli --version "$version" --locked
           export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=src --remap-path-prefix=$HOME/.cargo=cargo"
-          cargo build --release --locked --target wasm32-unknown-unknown --bin horizon-page --no-default-features --features nanite,scripting,effects,audio,gamepad
+          cargo build --release --locked --target wasm32-unknown-unknown --bin horizon-page --no-default-features --features nanite,scripting,network,effects,audio,gamepad
           wasm-bindgen target/wasm32-unknown-unknown/release/horizon-page.wasm --target web --out-dir ../../web
           cp web/game.html ../../web/
           ! grep -qFa "$HOME/" ../../web/horizon-page_bg.wasm
@@ -97,6 +97,8 @@ jobs:
         if: ${{ env.PROFILE != 'release' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          # Without it the jobs of a matrix share one cache, and the first to end fills it.
+          key: ${{ strategy.job-index }}
           workspaces: ${{ matrix.folder }} -> ${{ matrix.folder == 'hex' && '../target' || '../../target' }}
           cache-on-failure: true
       - name: Build
@@ -226,10 +228,11 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends build-essential pkg-config libasound2-dev libudev-dev \
-            mesa-vulkan-drivers xvfb openbox xclip libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 fonts-dejavu-core fish zsh zenity
+            mesa-vulkan-drivers libvulkan1 xvfb xauth openbox xclip libx11-xcb1 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 fonts-dejavu-core fish zsh zenity
       - name: Take the crates of others from the last run
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          key: ${{ matrix.what }}
           workspaces: ${{ matrix.what == 'hex' && 'hex -> ../target' || format('{0}/rust -> ../../target', matrix.what) }}
           cache-on-failure: true
       - name: Install nextest
@@ -239,7 +242,7 @@ jobs:
           WHAT: ${{ matrix.what }}
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
-            xvfb-run -a -s "-screen 0 1920x1080x24" bash -c 'openbox & bash hex/packaging/tests.sh . "$WHAT"' 2>&1 | tee log.txt
+            xvfb-run -a -s "-screen 0 1920x1080x24" bash -c 'openbox > /dev/null 2>&1 & bash hex/packaging/tests.sh . "$WHAT"' 2>&1 | tee log.txt
           else
             bash hex/packaging/tests.sh . "$WHAT" 2>&1 | tee log.txt
           fi
@@ -249,3 +252,6 @@ jobs:
           name: log-tests-${{ matrix.what }}-${{ matrix.on }}
           path: log.txt
           retention-days: 14
+      - name: Say how much room is left
+        if: ${{ !cancelled() }}
+        run: df -h .; du -sh target || true
