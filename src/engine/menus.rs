@@ -73,7 +73,7 @@ impl EngineWorkspaceView {
     }
 
     /// The lines of the list with these entries.
-    fn rows_of(&self, options: &[(String, Hit)]) -> Vec<PickRow> {
+    fn pick_rows(&self, options: &[(String, Hit)]) -> Vec<PickRow> {
         let row = |(at, (said, hit)): (usize, &(String, Hit))| {
             if *hit == Hit::Note {
                 // It is over something, or it only says something.
@@ -116,7 +116,7 @@ impl EngineWorkspaceView {
         let step = |down| {
             let list = self.menu_list.borrow();
             let shown = list.as_ref().zip(self.popup_area.get()).map_or(0, |(list, area)| list.places(area).rows.len());
-            PickList::new(self.rows_of(&options), 0.0).step(at, down, shown)
+            PickList::new(self.pick_rows(&options), 0.0).step(at, down, shown)
         };
         match key {
             Key::Down => self.menu_at.set(step(true)),
@@ -157,7 +157,7 @@ impl EngineWorkspaceView {
             let said = if self.edit.is_some() { "Nothing has that name" } else { "There are none yet" };
             options.push((said.to_owned(), Hit::Note));
         }
-        let mut list = PickList::new(self.rows_of(&options), ctx.theme.rows().list);
+        let mut list = PickList::new(self.pick_rows(&options), ctx.theme.rows().list);
         list.at = self.entry_of_enter(&options);
         list.over = self.hover;
         if let Some(editor) = &self.edit {
