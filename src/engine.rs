@@ -677,6 +677,8 @@ pub(crate) struct EngineWorkspaceView {
     pub(crate) frame_ms: f32,
     /// What is wrong with the scripts that the running game was sent last, with a few words on what it runs now.
     pub(crate) refused: Option<(&'static str, crate::bridge::DiagnosticItem)>,
+    /// The program changed something here since the last tick, which asks for the frame that shows it.
+    is_behind: bool,
     play_document: Option<Document>,
     play_keep: bool,
     /// The scene that runs, as the preview was last told of it.
@@ -793,6 +795,7 @@ impl EngineWorkspaceView {
             paused: false,
             frame_ms: 0.0,
             refused: None,
+            is_behind: false,
             play_document: None,
             saves: saves::Saves::default(),
             files_seen: Default::default(),
@@ -1078,6 +1081,7 @@ impl EngineWorkspaceView {
     /// A script of this project was written. What it declares is read again, so the inspector
     /// and the jump arc go by the new defaults.
     pub(crate) fn script_saved(&mut self, path: &Path, source: &str) {
+        self.is_behind = true;
         if Category::path(path) == Some(Category::Environments) {
             self.names.forget();
         }
@@ -1437,6 +1441,7 @@ impl EngineWorkspaceView {
     }
 
     pub(crate) fn focus_document(&mut self, path: PathBuf, line: usize) {
+        self.is_behind = true;
         if !matches!(
             Category::path(&path),
             Some(Category::Scenes | Category::Prefabs)
@@ -1584,6 +1589,7 @@ impl EngineWorkspaceView {
     }
 
     pub(crate) fn history(&mut self, redo: bool) {
+        self.is_behind = true;
         if self.editors.history(redo) {
             return;
         }
@@ -2594,7 +2600,14 @@ impl Widget for EngineWorkspaceView {
         }
     }
 
+    fn wants_drawing(&self) -> bool {
+        self.is_behind
+    }
+
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
+        if std::mem::take(&mut self.is_behind) {
+            ctx.redraw();
+        }
         if self.editors.is_in_front() {
             self.tick_in_front(ctx, dt);
         } else if self.is_3d() {
@@ -3216,6 +3229,35 @@ mod script_saved_tests {
         let edits = format!("{:?}", view.live_edits());
         assert!(edits.contains('7'), "{edits}");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn what_the_program_changes_in_the_workspace_is_drawn_without_asking_for_the_window() {
+        let mut shown = Shown::new("scene 2d\nentity A {\n    position: (0, 0),\n}\n");
+        let rests = |shown: &mut Shown| {
+            (0..20).any(|_| {
+                shown.frame();
+                !shown.ui.needs_redraw()
+            })
+        };
+        assert!(rests(&mut shown), "a scene that stands still isn't drawn over and over");
+        let stopped = || bar::Told { stopped: Some("Hop.hor, line 3".into()), ..Default::default() };
+        let changes: [(&str, fn(&mut EngineWorkspaceView)); 3] = [
+            ("another step is taken back", |view| view.history(false)),
+            ("a script was written", |view| view.script_saved(Path::new("scripts/Hop.hor"), &hop(300))),
+            ("the game was taken back", |view| view.rewound_to(3)),
+        ];
+        for (what, change) in changes {
+            change(shown.view_mut());
+            assert!(shown.ui.needs_redraw(), "{what}");
+            assert!(rests(&mut shown), "{what}, and it is drawn once");
+        }
+        shown.view_mut().tell(stopped());
+        assert!(shown.ui.needs_redraw());
+        assert!(rests(&mut shown));
+        // The program says so in every frame.
+        shown.view_mut().tell(stopped());
+        assert!(!shown.ui.needs_redraw(), "it is no news");
     }
 
     /// The view in a window that nobody sees.

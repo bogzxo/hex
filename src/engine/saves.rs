@@ -297,6 +297,7 @@ impl EngineWorkspaceView {
 
     /// Saves the shown document without holding up the window. `false` when it failed right away.
     pub(crate) fn save_aside(&mut self) -> bool {
+        self.is_behind = true;
         self.save_document(false)
     }
 
@@ -338,6 +339,7 @@ impl EngineWorkspaceView {
     /// Writes what is open here over the text another program gave the file. A third text that comes in between stays,
     /// and is asked about again.
     pub(crate) fn keep_mine(&mut self, path: &Path) -> bool {
+        self.is_behind = true;
         self.finish_saves();
         if let Some(kept) = self.editors.of_file(path).map(|editor| editor.keep_mine()) {
             return self.end_editors(kept, false);
@@ -357,6 +359,7 @@ impl EngineWorkspaceView {
 
     /// Shows what another program wrote into the file. One step back brings the changes made here again.
     pub(crate) fn take_other(&mut self, path: &Path) -> bool {
+        self.is_behind = true;
         if let Some(taken) = self.editors.of_file(path).map(|editor| editor.take_other()) {
             return self.end_editors(taken, false);
         }
@@ -378,6 +381,7 @@ impl EngineWorkspaceView {
 
     /// Writes the document at `path` into another file and goes on with it there. The old file keeps what it has.
     pub(crate) fn save_as(&mut self, path: &Path, target: &Path) -> bool {
+        self.is_behind = true;
         if self.previews_only() {
             return false;
         }
@@ -668,6 +672,7 @@ impl EngineWorkspaceView {
 
     /// Gives an open document with unsaved changes the text `to`, as one step of undo. It stays unsaved.
     pub(crate) fn change_unsaved(&mut self, path: &Path, from: &str, to: String) -> Result<(), String> {
+        self.is_behind = true;
         if self.is_preview() {
             return Err("a preview of it runs. Stop the preview first, or keep its changes.".into());
         }
@@ -697,6 +702,7 @@ impl EngineWorkspaceView {
 
     /// Takes back a document that was lent, or one that nobody had open. It is saved if it was saved before.
     pub(crate) fn take_lent(&mut self, lent: Lent) -> Result<(), String> {
+        self.is_behind = true;
         if self.is_preview() {
             return Err("a preview of it runs. Stop the preview first, or keep its changes.".into());
         }

@@ -1787,7 +1787,9 @@ impl EngineWorkspaceView {
     pub(crate) fn window_in_front(&mut self, yes: bool) -> bool {
         let view = self.view3d.get_mut().as_mut();
         let news = view.is_some_and(|view| std::mem::replace(&mut view.stage.wind.in_front, yes) != yes);
-        self.editors.window_in_front(yes) || news
+        let news = self.editors.window_in_front(yes) || news;
+        self.is_behind |= news;
+        news
     }
 
     /// Shows the clips of a file on a figure of the scene.
@@ -2048,6 +2050,7 @@ impl EngineWorkspaceView {
 
     /// Copies the default character into the project and puts it into the open 3D scene, or into a new one.
     pub(crate) fn add_character(&mut self) {
+        self.is_behind = true;
         if self.running {
             self.push_console("Stop the preview before adding a player.".into(), true);
             return;

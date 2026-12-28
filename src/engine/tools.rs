@@ -52,6 +52,7 @@ impl EngineWorkspaceView {
 
     /// `F9`: shapes the first easing of the selection. Whether it has one.
     pub(crate) fn edit_curve(&mut self) -> bool {
+        self.is_behind = true;
         let found = self
             .hits
             .borrow()

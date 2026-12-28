@@ -127,6 +127,8 @@ pub(crate) struct SidePreview {
     edit: Option<String>,
     /// The text can't be read as it is now, so what is shown is what it was before.
     is_behind: bool,
+    /// Another text or entity is shown since the last tick, which asks for the frame.
+    has_news: bool,
     /// The models of the project, and the 3D scene that is made of them.
     shelf: Shelf,
     solid: RefCell<Option<Side3D>>,
@@ -156,6 +158,7 @@ impl SidePreview {
             pan: None,
             edit: None,
             is_behind: false,
+            has_news: false,
             shelf,
             solid: RefCell::default(),
             area: Cell::default(),
@@ -222,6 +225,7 @@ impl SidePreview {
     }
 
     fn take(&mut self, path: &Path, workspace: Option<&Path>, document: Option<Document>) {
+        self.has_news = true;
         let same = self.document.as_ref().is_some_and(|doc| doc.path == path);
         self.is_behind = same && document.is_none();
         let Some(document) = document else {
@@ -255,14 +259,13 @@ impl SidePreview {
     }
 
     /// Lights up the entity the caret is in. `line` counts from 0.
-    pub(crate) fn caret(&mut self, line: usize) -> bool {
+    pub(crate) fn caret(&mut self, line: usize) {
         let next = self
             .document
             .as_ref()
             .and_then(|doc| doc.entity_at_line(line));
-        let changed = next != self.selected;
+        self.has_news |= next != self.selected;
         self.selected = next;
-        changed
     }
 
     /// The line the picked entity starts on, counted from 0.
@@ -411,7 +414,14 @@ impl Widget for SidePreview {
         }
     }
 
+    fn wants_drawing(&self) -> bool {
+        self.has_news
+    }
+
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
+        if std::mem::take(&mut self.has_news) {
+            ctx.redraw();
+        }
         if let Some(solid) = self.solid() {
             if let Some(found) = solid.tick(ctx, dt) {
                 self.selected = found;

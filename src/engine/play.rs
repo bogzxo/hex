@@ -753,6 +753,7 @@ impl EngineWorkspaceView {
 
     /// The timeline asked from elsewhere, as by the debugger's ribbon.
     pub(crate) fn rewound_to(&mut self, tick: u64) {
+        self.is_behind = true;
         if let Some(mut history) = self.play.history {
             history.tick = tick.clamp(history.oldest, history.newest.max(history.oldest));
             self.play.set_history(history);
