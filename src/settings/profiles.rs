@@ -1,6 +1,6 @@
 //! What somebody set, as one file to take to another computer or to give to somebody.
 //!
-//! The settings stand in it as in the settings file and the shortcuts as in theirs, so either of the two can be read as a profile too.
+//! The settings stand in it as in the settings file and the shortcuts in a section beside them. Both files of Hex can be read as a profile too.
 //! Keys of services, sign-ins and folders are never in it. Which settings those are is said where their rows are made.
 use super::keybindings::parse_keys_hor;
 use horizon_hidl::{HidlDocument, HidlObject, Value};
@@ -16,6 +16,9 @@ pub struct Profile {
     /// Commands by their ids and the keys they are on, empty for none.
     pub keys: Vec<(String, String)>,
 }
+
+/// The section with the shortcuts. No setting stands in one of this name.
+const KEYS: &str = "keys";
 
 impl Profile {
     pub fn is_empty(&self) -> bool {
@@ -43,31 +46,40 @@ impl Profile {
             });
             sections[at].1 = std::mem::take(&mut sections[at].1).add(key, value.clone());
         }
-        let settings = sections.into_iter().fold(HidlObject::new(), |all, (name, section)| all.add(name, section));
-        let keys = self.keys.iter().fold(HidlObject::new(), |all, (command, keys)| all.add(command, keys.as_str()));
+        let mut settings = sections.into_iter().fold(HidlObject::new(), |all, (name, section)| all.add(name, section));
+        if !self.keys.is_empty() {
+            settings = settings.add(KEYS, self.keys.iter().fold(HidlObject::new(), |all, (command, keys)| all.add(command, keys.as_str())));
+        }
         HidlDocument::new()
             .comment("What somebody set in Hex, to take it to another computer. Import Settings in the palette reads it and shows first")
             .comment("what would change. Keys of services, sign-ins and folders of the computer it is from aren't in it.")
+            .comment("Under keys stand commands by their ids and the keys they are on, \"\" for none.")
             .declare("settings", settings, None)
-            .declare("keys", keys, Some("Commands by their ids and the keys they are on, \"\" for none."))
             .write()
             .map_err(|error| error.to_string())
     }
 
     /// What such a text says. One without settings has at least shortcuts, and the other way round.
     pub fn read(text: &str) -> Result<Self, SettingsReadError> {
-        let sections = SettingsSections::read_text(text);
-        let keys = parse_keys_hor(text);
-        if let (Err(wrong), Err(_)) = (&sections, &keys) {
-            return Err(wrong.clone());
+        // The file with the shortcuts of Hex itself has nothing else.
+        if let Ok(keys) = parse_keys_hor(text) {
+            return Ok(Self { settings: Vec::new(), keys });
         }
-        let mut settings = Vec::new();
-        for (section, values) in sections.unwrap_or_default() {
-            if let Value::Object(values) = values {
-                settings.extend(values.into_iter().map(|(key, value)| (section.clone(), key, value)));
+        let (mut settings, mut keys) = (Vec::new(), Vec::new());
+        for (section, values) in SettingsSections::read_text(text)? {
+            let Value::Object(values) = values else { continue };
+            for (key, value) in values {
+                match value {
+                    Value::String(value) if section == KEYS => keys.push((key, value)),
+                    _ if section == KEYS => {
+                        let message = format!("the key of {key} has to stand in quotes");
+                        return Err(SettingsReadError { message, line: 0, column: 0 });
+                    }
+                    _ => settings.push((section.clone(), key, value)),
+                }
             }
         }
-        Ok(Self { settings, keys: keys.unwrap_or_default() })
+        Ok(Self { settings, keys })
     }
 }
 

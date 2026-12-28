@@ -1522,7 +1522,7 @@ impl Tools {
             "tools.document_symbols" | "code_server.document_symbols" => "lsp.document_symbols",
             "debug.back" | "debug.stepback" => "debug.step_back",
             "debug.rewind" | "debug.reverse" => "debug.reverse_continue",
-            "debug.fix" | "hidl.fix_and_resume" => "debug.fix_and_resume",
+            "debug.fix" => "debug.fix_and_resume",
             "tools.document_colors" | "code_server.document_colors" => "lsp.document_colors",
             "tools.document_links" | "code_server.document_links" => "lsp.document_links",
             other => other,

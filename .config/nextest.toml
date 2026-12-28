@@ -18,6 +18,11 @@ final-status-level = "slow"
 filter = "test(/^app::session_tests::/)"
 threads-required = 3
 
+# Each of these makes a project, runs its tests and debugs it, the last one for every finished game.
+[[profile.default.overrides]]
+filter = "test(/^app::session_tests::new_projects::/)"
+slow-timeout = { period = "60s", terminate-after = 4 }
+
 # These start a shell or a language server of the PC and wait for what it says. How soon that comes depends on what else
 # the PC does, so they come last and at most two at a time.
 [test-groups]

@@ -516,19 +516,6 @@ impl super::super::HexApp {
                 }
                 true
             }
-            "hidl.step_back" => {
-                self.tools.debug.step_back();
-                true
-            }
-            "hidl.reverse_continue" => {
-                self.tools.debug.reverse_continue();
-                true
-            }
-            "hidl.fix_and_resume" => {
-                self.queue
-                    .push(AppAction::RunCommand("debug.fix_and_resume".to_owned()));
-                true
-            }
             "hidl.replay_record" => {
                 self.tools_hidl_replay(false);
                 true

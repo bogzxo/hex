@@ -64,9 +64,9 @@ fn time_travel(state: &MenuState) -> Vec<Row> {
     let paused = |row: Row, can| row.off_unless(can, "nothing is paused");
     vec![
         run("Show the Timeline", "debug.time_travel").named("Show or Hide Time Travel").checked(state.shows.time_travel),
-        paused(run("Step Back", "hidl.step_back"), state.run.can_go_back),
-        paused(run("Reverse Continue", "hidl.reverse_continue"), state.run.can_go_back),
-        paused(run("Fix and Resume", "hidl.fix_and_resume"), state.run.is_stopped),
+        paused(run("Step Back", "debug.step_back"), state.run.can_go_back),
+        paused(run("Reverse Continue", "debug.reverse_continue"), state.run.can_go_back),
+        paused(run("Fix and Resume", "debug.fix_and_resume"), state.run.is_stopped),
         line(),
         run("Live Values in the Code", "hidl.toggle_live_values").named("Toggle Inline Live Values").checked(state.shows.live_values),
         run("Heatmap", "hidl.toggle_heatmap").named("Toggle Execution Heatmap").checked(state.shows.heatmap),
