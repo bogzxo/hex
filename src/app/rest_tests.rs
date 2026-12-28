@@ -146,12 +146,14 @@ fn every_workspace_rests() {
 #[test]
 fn a_look_finds_nothing_in_a_window_at_rest_and_draws_nothing() {
     const EVERY: f32 = 0.5;
+    // A look right when a frame is due, as for the caret, finds what that frame would have drawn.
+    const NEAR: f32 = 0.02;
     let (mut window, folder) = with_a_file("rest-looks");
     assert_eq!(rests(&mut window), Ok(()));
     let (mut frames, mut looks, mut found) = (0, 0, Vec::new());
     let mut until_frame = window.0.take_next_frame().map_or(f32::INFINITY, |wait| wait.as_secs_f32());
     while looks < 1200 {
-        if until_frame <= EVERY {
+        if until_frame <= EVERY + NEAR {
             window.0.tick(until_frame);
             frames += 1;
         } else {

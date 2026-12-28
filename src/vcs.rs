@@ -528,6 +528,23 @@ impl SourceControl {
         }
     }
 
+    /// Files on the disk changed. A repository whose status is just being read gets it read once more afterwards, so that a program
+    /// that writes all the time never has more than one request waiting.
+    pub fn files_changed(&mut self) {
+        let is_known = |repo: &&mut RepositoryState| repo.asks.is_none();
+        let mut roots = Vec::new();
+        for repo in self.repos.iter_mut().filter(is_known) {
+            if repo.loading {
+                repo.is_stale = true;
+            } else {
+                roots.push(repo.root.clone());
+            }
+        }
+        for root in roots {
+            self.request_refresh(root);
+        }
+    }
+
     /// Requests status refreshes for every discovered repository.
     pub fn request_refresh_all(&mut self) {
         let roots: Vec<PathBuf> = self.repos.iter().map(|r| r.root.clone()).collect();
@@ -2253,10 +2270,12 @@ impl SourceControl {
                 let rk = path_key(&repo);
                 let fetches = self.auto_fetch && has_remote;
                 let hides_nothing = self.last_notice.as_ref().is_none_or(|notice| !notice.is_error());
+                let mut is_stale = false;
                 let is_known = if let Some(state) = self.repo_mut(&repo) {
                     state.status = Some(status);
                     state.asks = None;
                     state.loading = false;
+                    is_stale = std::mem::take(&mut state.is_stale);
                     state.has_remote = has_remote;
                     state.operation = operation;
                     state.status_serial += 1;
@@ -2282,6 +2301,9 @@ impl SourceControl {
                     false
                 };
                 self.look_into_merge(&repo);
+                if is_stale {
+                    self.request_refresh(repo);
+                }
                 is_known
             }
             VcsEvent::MergeLookedInto { repo, commits, conflicts } => {
@@ -2639,6 +2661,11 @@ impl SourceControl {
             } => {
                 if remote_action(action) {
                     self.busy.remove(&path_key(&repo));
+                }
+                if action == "git status"
+                    && let Some(state) = self.repo_mut(&repo)
+                {
+                    (state.loading, state.is_stale) = (false, false);
                 }
                 match action {
                     "git log --graph" => self.graph.loading = false,
