@@ -467,7 +467,7 @@ fn the_page_of_a_project_has_the_rows_that_do_something_for_it() {
     assert!(sections(&mut shown).iter().any(|section| section == project::MAY));
     let limits = |shown: &mut Shown| shown.panel().page().settings().iter().any(|row| row.key == "project.limits");
     assert!(!limits(&mut shown), "a game has no choice but the one switch");
-    // Full Speed but for the snapshots.
+    // Performance but for the snapshots.
     assert_eq!(shown.value("run.how"), word("Your Own"));
     assert_eq!(shown.panel().page().disabled_reason("run.history_memory").as_deref(), Some("nothing is kept"));
 
@@ -492,7 +492,7 @@ fn the_page_of_a_project_has_the_rows_that_do_something_for_it() {
 fn a_change_of_the_project_is_told_and_what_makes_no_sense_is_not() {
     let mut shown = shown_project("project-changes", GAME);
     shown.panel().take_events();
-    shown.enter("run.how", word("Everything"));
+    shown.enter("run.how", word("Full History"));
     assert_eq!(changes(&mut shown), ["Run history 120s", "Run history_memory 1024"]);
     assert_eq!(shown.value("run.history"), Value::Number(120.0));
     shown.enter("project.authors", word("Ada \"the\" first"));

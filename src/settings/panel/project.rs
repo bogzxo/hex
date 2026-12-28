@@ -1,7 +1,7 @@
 //! `project.hor` as rows on the page of the open project. Hex writes the file, as only it knows whether the file is open and not
 //! saved. The rows show at once what was meant, and what the file says as soon as it is read again.
 use crate::hidl_project::values::{
-    ABILITIES, Change, Kind, Makes, Measured, Place, Row, Trouble, file, harmless, items, preset_of, presets,
+    ABILITIES, Change, Kind, Makes, Measured, PRESETS, Place, Row, Trouble, file, harmless, items, preset_of,
 };
 use horizon_hidl::Value;
 use horizon_ui::settings::{SettingKind, SettingsSource, UiSetting};
@@ -17,7 +17,6 @@ pub const MAY: &str = "Scripts · What Scripts May Do";
 
 /// The rows that stand for several values, or for whether there is one.
 const RUN_PRESET: &str = "run.how";
-const BUILD_PRESET: &str = "build.for";
 const LIMITS: &str = "project.limits";
 const USES: &str = "project.uses";
 const HISTORY: &str = "run.history";
@@ -84,6 +83,11 @@ impl ProjectFile {
         self.refused.as_deref()
     }
 
+    /// The file doesn't take what was changed.
+    pub fn refuse(&mut self, why: String) {
+        self.refused = Some(why);
+    }
+
     /// Somebody goes on to something else.
     pub fn forget_refused(&mut self) {
         self.refused = None;
@@ -109,9 +113,7 @@ impl ProjectFile {
             return vec![];
         }
         let mut settings = vec![];
-        for place in Place::HALVES {
-            settings.extend((self.makes == Makes::Game).then(|| self.preset_row(place)));
-        }
+        settings.extend((self.makes == Makes::Game).then(|| self.preset_row()));
         for row in self.rows.iter().filter(|row| row.is_shown()) {
             if row.kind == Kind::Abilities && self.makes != Makes::Game {
                 let help = "A program may do everything on this computer that you may do. A choice narrows it down.";
@@ -128,22 +130,19 @@ impl ProjectFile {
         settings
     }
 
-    fn preset_row(&self, place: Place) -> UiSetting {
-        let (key, title, help) = match place {
-            Place::Build => (BUILD_PRESET, "Made For", "A choice sets the rows below."),
-            _ => (RUN_PRESET, "How Scripts Run", "A choice sets the rows below. It counts from the next start of the game."),
-        };
-        let mut names: Vec<_> = presets(place).map(|preset| preset.label).collect();
-        let mut helps: Vec<_> = presets(place).map(|preset| preset.what).collect();
-        if preset_of(&self.rows, place).is_none() {
+    fn preset_row(&self) -> UiSetting {
+        let help = "A choice sets the rows below. It counts from the next start of the game.";
+        let mut names: Vec<_> = PRESETS.iter().map(|preset| preset.label).collect();
+        let mut helps: Vec<_> = PRESETS.iter().map(|preset| preset.what).collect();
+        if preset_of(&self.rows).is_none() {
             names.push(OWN);
             helps.push("As the rows below say.");
         }
-        UiSetting::new(key, title, SettingKind::Choice, help)
+        UiSetting::new(RUN_PRESET, "How Scripts Run", SettingKind::Choice, help)
             .choices(names.iter().copied())
             .choice_labels(names.iter().copied())
             .choice_help(helps)
-            .group(self.section_of(place))
+            .group(WORK)
             .stays_here()
     }
 
@@ -198,10 +197,8 @@ impl ProjectFile {
     }
 
     fn get(&self, key: &str) -> Option<Value> {
-        let preset = |place| Value::String(preset_of(&self.rows, place).map_or(OWN, |preset| preset.label).to_owned());
         match key {
-            RUN_PRESET => Some(preset(Place::Run)),
-            BUILD_PRESET => Some(preset(Place::Build)),
+            RUN_PRESET => Some(Value::String(preset_of(&self.rows).map_or(OWN, |preset| preset.label).to_owned())),
             LIMITS => Some(Value::String(if self.row(USES)?.value == Value::Null { ANYTHING } else { CHOSEN }.to_owned())),
             USES if self.makes == Makes::Game => Some(Value::Bool(items(&self.row(USES)?.value).any(|name| name == NET))),
             USES => Some(match &self.row(USES)?.value {
@@ -218,13 +215,8 @@ impl ProjectFile {
 
     fn set(&mut self, key: &str, value: &Value) {
         self.refused = None;
-        let place = match key {
-            RUN_PRESET => Some(Place::Run),
-            BUILD_PRESET => Some(Place::Build),
-            _ => None,
-        };
-        if let Some(place) = place {
-            let Some(preset) = presets(place).find(|preset| value.as_str() == Some(preset.label)) else { return };
+        if key == RUN_PRESET {
+            let Some(preset) = PRESETS.iter().find(|preset| value.as_str() == Some(preset.label)) else { return };
             let values: Vec<_> = preset.values(&self.rows).map(|(row, value)| (row.key(), value)).collect();
             values.into_iter().for_each(|(key, value)| self.put(&key, value));
             return;
@@ -280,8 +272,7 @@ impl ProjectFile {
 
     /// Why a row does nothing now.
     pub fn is_off(&self, key: &str) -> Option<String> {
-        let (half, name) = key.split_once('.')?;
-        let history = self.row(&format!("{half}.history")).filter(|_| name == "history_memory")?;
+        let history = self.row(HISTORY).filter(|_| key == "run.history_memory")?;
         (history.value == Value::Number(0.0)).then(|| "nothing is kept".to_owned())
     }
 }

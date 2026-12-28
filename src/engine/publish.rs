@@ -35,6 +35,7 @@ use program::Program;
 use reach::{Inventory, Kind};
 
 use crate::hidl_project::values::file::nameless;
+use crate::new_project::word_in;
 
 /// A game for a browser with a pack this large is refused, because the page holds all of it in memory.
 const MOST_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -46,12 +47,12 @@ const HNI_MAGIC: &[u8; 8] = b"HZNI0001";
 const MOST_DIAGNOSTICS: usize = 40;
 
 pub(crate) const STAGES: [&str; 6] = [
-    "Check the scripts",
-    "Read the scenes",
+    "Check scripts",
+    "Validate scenes",
     "Strip unused files",
-    "Cook models and textures",
-    "Add the player",
-    "Package the game",
+    "Cook assets",
+    "Add player",
+    "Package",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,7 +96,7 @@ impl Target {
     pub const fn label(self) -> &'static str {
         match self {
             Self::MacApp => "macOS",
-            Self::PackOnly => "Only the Content",
+            Self::PackOnly => "Content Only",
             Self::Windows => "Windows",
             Self::Linux => "Linux",
             Self::Web => "Browser",
@@ -106,21 +107,21 @@ impl Target {
     pub const fn purpose(self) -> &'static str {
         match self {
             Self::MacApp => "for macOS",
-            Self::PackOnly => "the Content",
+            Self::PackOnly => "Content",
             Self::Windows => "for Windows",
             Self::Linux => "for Linux",
-            Self::Web => "for the Browser",
+            Self::Web => "for Browser",
         }
     }
 
     /// What comes out of it for a game with this name.
     pub fn detail(self, name: &str) -> String {
         match self {
-            Self::MacApp => format!("{name}.app for Macs with a chip by Apple"),
-            Self::PackOnly => format!("{name}.hpak for a player that is there already"),
-            Self::Windows => format!("A folder with {name}.exe, 64 bit"),
-            Self::Linux => format!("A folder with {name}, x86-64"),
-            Self::Web => "A page for a web server".to_owned(),
+            Self::MacApp => format!("{name}.app, Apple silicon"),
+            Self::PackOnly => format!("{name}.hpak, requires an existing player"),
+            Self::Windows => format!("Folder with {name}.exe, x64"),
+            Self::Linux => format!("Folder with {name}, x86-64"),
+            Self::Web => "HTML page, requires a web server".to_owned(),
         }
     }
 
@@ -219,6 +220,8 @@ fn pack_manifest(options: &Options, tier: Tier, cooked: &Manifest) -> serde_json
 pub(crate) struct Options {
     pub root: PathBuf,
     pub name: String,
+    /// The word that its code begins with, for files if its name isn't one itself.
+    pub namespace: Option<String>,
     pub version: String,
     pub target: Target,
     pub tier: Tier,
@@ -248,6 +251,7 @@ impl Options {
         Self {
             root: root.to_owned(),
             name: reach::project_value(&source, "name").unwrap_or(folder),
+            namespace: reach::project_value(&source, "namespace"),
             version: reach::project_value(&source, "version").unwrap_or_else(|| "0.1.0".into()),
             target: Target::host(),
             tier: Tier::Bytecode,
@@ -276,27 +280,14 @@ impl Options {
         if self.program.is_some() { &program::STEPS } else { &STAGES }
     }
 
-    /// The name used for files: no separators or anything a shell would read.
+    /// The name used for files. That is the name itself where it is a plain word, or else the word that New Project has made from
+    /// it, or that somebody wrote there, which is the namespace.
     fn file_name(&self) -> String {
-        let clean: String = self
-            .name
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || matches!(c, '-' | '_') {
-                    c
-                } else if c == ' ' {
-                    '_'
-                } else {
-                    '-'
-                }
-            })
-            .collect();
-        let clean = clean.trim_matches(['-', '_']);
-        if clean.is_empty() {
-            if self.program.is_some() { "Program" } else { "Game" }.into()
-        } else {
-            clean.to_owned()
-        }
+        let word = word_in(&self.name);
+        let space = self.namespace.as_deref().and_then(|space| word_in(space.rsplit('.').next()?));
+        let is_name = word.as_deref() == Some(self.name.trim());
+        let other = || if self.program.is_some() { "Program" } else { "Game" }.to_owned();
+        if is_name { word } else { space.or(word) }.unwrap_or_else(other)
     }
 
     /// Where the game or the program ends up.

@@ -207,7 +207,8 @@ impl SettingsPanel {
 
     /// `project.hor` couldn't be changed, and why.
     pub fn say_project_stays(&mut self, why: &str) {
-        self.page.say_in_foot(&format!("project.hor stays as it is: {why}"), Tone::Danger);
+        self.project_file.borrow_mut().refuse(format!("project.hor stays as it is: {why}"));
+        self.say_whether_saved(None);
     }
 
     /// What the running game says of its history. Returns whether that is news for the page.

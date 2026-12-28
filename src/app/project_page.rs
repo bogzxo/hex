@@ -225,7 +225,7 @@ impl HexApp {
     pub(super) fn project_page_of_builds(&self, root: &Path) -> String {
         let path = self.project_page_file().filter(|path| path.parent() == Some(root));
         let Some(text) = path.and_then(|path| fs::read_to_string(path).ok()) else { return String::new() };
-        in_short(&file::read(&text, &[]).0, Place::Build, file::makes(&text))
+        in_short(&file::read(&text, &[]).0, Place::Build)
     }
 
     /// Whether `project.hor` keeps the project from being run and built, which is said then.
@@ -325,8 +325,8 @@ mod tests {
         assert!(text().contains("run: { history: 70s }"), "{}", text());
         assert_eq!(foot(&mut window), "project.hor, saved, for everybody who works on game");
         // A choice sets several at once.
-        enter(&mut window, "build.for", Value::String("Testers".to_owned()));
-        assert!(text().contains("debug: true") && text().contains("snapshots: true"), "{}", text());
+        enter(&mut window, "run.how", Value::String("Performance".to_owned()));
+        assert!(text().contains("history: 0s") && text().contains("snapshots: false"), "{}", text());
         // What makes no sense stays out of the file, with the reason.
         let before = text();
         enter(&mut window, "project.version", Value::String("new".to_owned()));

@@ -128,7 +128,7 @@ fn looks_rows(settings: &HexSettings) -> Vec<UiSetting> {
     let (code, code_names) = code_font_choices(&settings.code_font, &known);
     let mode_help = format!("Light or dark. {SYSTEM} follows the system, also when it changes in the evening.");
     let motion_help = format!("Whether things slide and fade. {SYSTEM} does as the system does.");
-    let aero = |of: UiSetting| of.depends_on_value("theme", "aero");
+    let aero = |of: UiSetting| of.only_with("theme", "aero");
     vec![
         theme.group(THEME).choices(themes.iter().map(|&(key, _)| key)).choice_labels(themes.iter().map(|&(_, label)| label)),
         choice("theme_mode", "Theme Mode", &mode_help, [("system", SYSTEM), ("light", "Light"), ("dark", "Dark")]).group(THEME),
