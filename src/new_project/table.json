@@ -20,7 +20,7 @@
           "opens": "scenes/Main.scene.hor",
           "options": ["namespace", "typing"],
           "shows": "yard",
-          "proven": ""
+          "proven": "Created, checked, run with F5, 2 tests passed. Windows 11, 28 Dec 2026."
         },
         {
           "id": "game_2d",
@@ -34,7 +34,7 @@
           "opens": "scenes/Main.scene.hor",
           "options": ["namespace", "typing"],
           "shows": "coins",
-          "proven": ""
+          "proven": "Created, checked, run with F5, 1 test passed. Windows 11, 28 Dec 2026."
         },
         {
           "id": "desktop_app",
@@ -47,7 +47,7 @@
           "opens": "src/app.hor",
           "options": ["namespace", "typing"],
           "shows": "window",
-          "proven": ""
+          "proven": "Created, checked, run with F5. Windows 11, 28 Dec 2026."
         },
         {
           "id": "terminal",
@@ -61,7 +61,7 @@
           "opens": "src/main.hor",
           "options": ["namespace", "typing"],
           "shows": ">_",
-          "proven": ""
+          "proven": "Created, checked, stopped at a breakpoint with F5 and ran to its end, 1 test passed. Windows 11, 28 Dec 2026."
         },
         {
           "id": "library",
@@ -74,7 +74,7 @@
           "opens": "src/lib.hor",
           "options": ["namespace", "typing"],
           "shows": "=> a + b",
-          "proven": ""
+          "proven": "Created, checked, 1 test passed. Windows 11, 28 Dec 2026."
         },
         {
           "id": "extension",
@@ -88,7 +88,7 @@
           "opens": "main.hor",
           "goes": "extensions",
           "shows": "@",
-          "proven": ""
+          "proven": "Created, loaded into Hex with F5, 1 test passed. Windows 11, 28 Dec 2026."
         },
         {
           "id": "rad_horizon_racer",
@@ -196,7 +196,7 @@
           "later": "The first build of the tests loads xUnit from nuget.org.",
           "files": "csharp/console",
           "opens": "{{pascal}}/Program.cs",
-          "proven": ""
+          "proven": "Created, stopped at a breakpoint with F5 and ran to its end, 1 test passed. .NET SDK 11.0.100, netcoredbg 3.2.0. Windows 11, 28 Dec 2026."
         },
         {
           "id": "library",
@@ -208,7 +208,7 @@
           "later": "The first build of the tests loads xUnit from nuget.org.",
           "files": "csharp/library",
           "opens": "{{pascal}}/Greeting.cs",
-          "proven": ""
+          "proven": "Created, built, 1 test passed. .NET SDK 11.0.100. Windows 11, 28 Dec 2026."
         },
         {
           "id": "web_api",
@@ -221,7 +221,7 @@
           "later": "The first build of the tests loads xUnit from nuget.org.",
           "files": "csharp/web_api",
           "opens": "{{pascal}}/Program.cs",
-          "proven": ""
+          "proven": "Created, stopped at a breakpoint with F5 and served, 1 test passed. .NET SDK 11.0.100, netcoredbg 3.2.0. Windows 11, 28 Dec 2026."
         },
         {
           "id": "tests",
@@ -233,7 +233,7 @@
           "later": "The first build of the tests loads xUnit from nuget.org.",
           "files": "csharp/tests",
           "opens": "FirstTests.cs",
-          "proven": ""
+          "proven": "Created, built, all tests passed. .NET SDK 11.0.100. Windows 11, 28 Dec 2026."
         }
       ]
     },
@@ -272,7 +272,7 @@
           "tests": "1, CTest",
           "files": "cpp/library",
           "opens": "src/greeting.cpp",
-          "proven": ""
+          "proven": "Created, built, 1 test passed. clang 23.1.7, CMake 4.3.1. Windows 11, 28 Dec 2026."
         }
       ]
     },
@@ -358,7 +358,7 @@
           "words": ["site", "website", "css"],
           "files": "html/page",
           "opens": "index.html",
-          "proven": ""
+          "proven": "Created and opened in the editor. Windows 11, 28 Dec 2026."
         }
       ]
     },
@@ -447,7 +447,7 @@
           "tests": "1, npm test",
           "files": "javascript/library",
           "opens": "src/index.js",
-          "proven": ""
+          "proven": "Created, 1 test passed. Node.js 26.12.1. Windows 11, 28 Dec 2026."
         }
       ]
     },
@@ -474,7 +474,7 @@
           "tests": "1, unittest",
           "files": "python/program",
           "opens": "main.py",
-          "proven": ""
+          "proven": "Created, stopped at a breakpoint with F5 and ran to its end, 1 test passed. Python 3.13.15, debugpy 1.8.22. Windows 11, 28 Dec 2026."
         },
         {
           "id": "package",
@@ -485,7 +485,7 @@
           "tests": "1, unittest",
           "files": "python/package",
           "opens": "{{ident}}/__init__.py",
-          "proven": ""
+          "proven": "Created, 1 test passed. Python 3.13.15. Windows 11, 28 Dec 2026."
         }
       ]
     },
@@ -512,7 +512,7 @@
           "tests": "1 unit test",
           "files": "rust/program",
           "opens": "src/main.rs",
-          "proven": ""
+          "proven": "Created, stopped at a breakpoint with F5, 1 test passed. Rust 1.100.1, lldb-dap 23.1.4. Windows 11, 28 Dec 2026."
         },
         {
           "id": "library",
@@ -523,7 +523,7 @@
           "tests": "1 unit test, 1 doctest",
           "files": "rust/library",
           "opens": "src/lib.rs",
-          "proven": ""
+          "proven": "Created, built, 1 test passed. Rust 1.100.1. Windows 11, 28 Dec 2026."
         },
         {
           "id": "workspace",
@@ -535,7 +535,7 @@
           "tests": "1 unit test",
           "files": "rust/workspace",
           "opens": "crates/{{kebab}}/src/main.rs",
-          "proven": ""
+          "proven": "Created, stopped at a breakpoint with F5, 1 test passed. Rust 1.100.1, lldb-dap 23.1.4. Windows 11, 28 Dec 2026."
         }
       ]
     },
@@ -575,7 +575,7 @@
           "later": "npm install loads TypeScript and the types of Node from registry.npmjs.org, for better hints in the editor. It runs without them.",
           "files": "typescript/library",
           "opens": "src/index.ts",
-          "proven": ""
+          "proven": "Created, 1 test passed. Node.js 26.12.1. Windows 11, 28 Dec 2026."
         }
       ]
     },
@@ -592,7 +592,7 @@
           "about": "No template",
           "says": "Empty folder, optionally with a Git repository",
           "opens": "",
-          "proven": ""
+          "proven": "Created and opened. Windows 11, 28 Dec 2026."
         }
       ]
     }
