@@ -134,7 +134,9 @@ impl HexApp {
             let s = self.settings.borrow();
             s.auto_save || s.auto_save_on_focus_change
         };
-        on && tabs.iter().all(|id| {
+        // The question is about all of them, so none is saved before it.
+        let have_files = |editor: &mut Editor| tabs.iter().all(|id| editor.tab_by_id(*id).is_some_and(|(_, tab)| has_a_file(tab)));
+        on && self.with_editor(have_files) && tabs.iter().all(|id| {
             let save = |editor: &mut Editor| {
                 let (index, _) = editor.tab_by_id(*id).filter(|(_, tab)| has_a_file(tab))?;
                 Some(editor.save_tab_quietly(index, true))

@@ -127,10 +127,10 @@ impl SingleInstance {
         let port = listener.local_addr().ok()?.port();
         let token = make_token();
         if let Some(dir) = file.parent() {
-            std::fs::create_dir_all(dir).ok()?;
+            let _ = crate::profile::make_folder(dir);
         }
         let info = json!({ "port": port, "token": token, "pid": std::process::id() });
-        std::fs::write(&file, info.to_string()).ok()?;
+        crate::profile::write_private(&file, &info.to_string()).ok()?;
         Some(Self {
             listener,
             token,

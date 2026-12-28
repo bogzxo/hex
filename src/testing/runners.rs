@@ -10,6 +10,7 @@ use regex::Regex;
 
 use super::model::{StackFrame, TestCase, TestKind, TestOutcome, TestProject, TestResult, without_arguments};
 use super::{go, java, javascript, junit, native};
+use crate::tools::python;
 
 /// One process to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,7 +157,7 @@ pub fn plan(
             if let Some(names) = names {
                 args.extend(names.iter().cloned());
             }
-            vec![PlannedCommand::new(python.unwrap_or("python"), args, &project.root)]
+            vec![PlannedCommand::new(python.unwrap_or_else(|| python::program()), args, &project.root)]
         }
         TestKind::Hidl => super::hidl::commands(project, names, seeds),
         TestKind::JavaScript => javascript::commands(project, names, reports)?,
@@ -255,12 +256,7 @@ pub fn hidl_program() -> String {
 /// A Python interpreter on PATH (`python`, `python3`, `py` on Windows), `None` when there is none.
 #[must_use]
 pub fn find_python() -> Option<String> {
-    let candidates: &[&str] = if cfg!(windows) {
-        &["python", "py", "python3"]
-    } else {
-        &["python3", "python"]
-    };
-    candidates
+    python::NAMES_ON_PATH
         .iter()
         .find(|name| on_path(name))
         .map(|name| (*name).to_owned())

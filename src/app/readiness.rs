@@ -94,6 +94,10 @@ impl Language {
     /// What a button offers to install, by the name it is known by.
     const fn package(self, need: Need) -> &'static str {
         match (need, self) {
+            // A package manager installs the version it has.
+            (Need::Runner, Self::Python) if cfg!(not(windows)) => "Python",
+            (Need::Runner, Self::CSharp) if cfg!(not(windows)) => ".NET SDK",
+            (_, Self::C | Self::Cpp) if cfg!(target_os = "linux") => "Clang",
             (Need::Runner, Self::Python) => "Python 3.12",
             (_, Self::C | Self::Cpp) => "LLVM",
             (Need::Runner, Self::CSharp) => ".NET SDK 9",
@@ -116,10 +120,13 @@ impl Language {
         }
     }
 
-    /// The command that installs the compiler or interpreter on Windows, to be run where the
-    /// user can watch it.
+    /// The command that installs the compiler or interpreter, to be run where the user can watch it. On Linux and macOS it is
+    /// the one of the package manager that is there. If that needs the password, it asks in the terminal.
     #[must_use]
-    pub const fn install_command(self, need: Need) -> Option<&'static str> {
+    pub fn install_command(self, need: Need) -> Option<&'static str> {
+        if cfg!(not(windows)) {
+            return managers::install_command(managers::manager(), self, need);
+        }
         match (need, self) {
             (Need::Runner, Self::Python) => Some("winget install -e --id Python.Python.3.12"),
             (Need::Runner, Self::C | Self::Cpp) => Some("winget install -e --id LLVM.LLVM"),
@@ -131,6 +138,78 @@ impl Language {
             (Need::Helper, Self::Rust) => Some("rustup component add rust-analyzer"),
             (_, Self::Hidl) => None,
         }
+    }
+}
+
+/// What installs programs on Linux and macOS.
+#[cfg_attr(windows, allow(dead_code))]
+mod managers {
+    use std::sync::OnceLock;
+
+    use super::{Language, Need, is_installed};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Manager {
+        Apt,
+        Dnf,
+        Pacman,
+        Zypper,
+        Brew,
+    }
+
+    /// The first that is there. It stays the same as long as Hex runs.
+    pub(super) fn manager() -> Option<Manager> {
+        static KNOWN: OnceLock<Option<Manager>> = OnceLock::new();
+        *KNOWN.get_or_init(|| {
+            // Homebrew is also there for Linux, where the distribution has a manager of its own.
+            let known: &[(&str, Manager)] = if cfg!(target_os = "macos") {
+                &[("brew", Manager::Brew)]
+            } else {
+                &[("apt-get", Manager::Apt), ("dnf", Manager::Dnf), ("pacman", Manager::Pacman), ("zypper", Manager::Zypper)]
+            };
+            known
+                .iter()
+                .copied()
+                .find_map(|(program, manager)| is_installed(program).then_some(manager))
+        })
+    }
+
+    /// Nothing for what a distribution has under another name in each version, such as the .NET SDK.
+    pub(super) const fn install_command(manager: Option<Manager>, language: Language, need: Need) -> Option<&'static str> {
+        // These need no package manager.
+        match (language, need) {
+            // A new Ubuntu has no curl.
+            (Language::Rust, Need::Runner) => {
+                return Some(match manager {
+                    Some(Manager::Apt) => "sudo apt-get install curl && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh",
+                    _ => "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh",
+                });
+            }
+            (Language::Rust, Need::Helper) => return Some("rustup component add rust-analyzer"),
+            (Language::CSharp, Need::Helper) => return Some("dotnet tool install --global csharp-ls"),
+            _ => {}
+        }
+        let Some(manager) = manager else { return None };
+        Some(match (language, need, manager) {
+            (Language::Python, Need::Runner, Manager::Apt) => "sudo apt-get install python3 python3-venv",
+            (Language::Python, Need::Runner, Manager::Dnf) => "sudo dnf install python3",
+            (Language::Python, Need::Runner, Manager::Pacman) => "sudo pacman -S --needed python",
+            (Language::Python, Need::Runner, Manager::Zypper) => "sudo zypper install python3",
+            (Language::Python, Need::Runner, Manager::Brew) => "brew install python",
+            // pip refuses to install anything for a Python that belongs to the distribution. pipx keeps it apart.
+            (Language::Python, Need::Helper, Manager::Apt) => "sudo apt-get install pipx && pipx install pyright",
+            (Language::Python, Need::Helper, Manager::Dnf) => "sudo dnf install pipx && pipx install pyright",
+            (Language::Python, Need::Helper, Manager::Pacman) => "sudo pacman -S --needed python-pipx && pipx install pyright",
+            (Language::Python, Need::Helper, Manager::Zypper) => "sudo zypper install python3-pipx && pipx install pyright",
+            (Language::Python, Need::Helper, Manager::Brew) => "brew install pyright",
+            (Language::C | Language::Cpp, _, Manager::Apt) => "sudo apt-get install clang clangd",
+            (Language::C | Language::Cpp, _, Manager::Dnf) => "sudo dnf install clang clang-tools-extra",
+            (Language::C | Language::Cpp, _, Manager::Pacman) => "sudo pacman -S --needed clang",
+            (Language::C | Language::Cpp, _, Manager::Zypper) => "sudo zypper install clang clang-tools",
+            (Language::C | Language::Cpp, _, Manager::Brew) => "brew install llvm",
+            (Language::CSharp, _, Manager::Brew) => "brew install --cask dotnet-sdk",
+            (Language::Rust | Language::CSharp | Language::Hidl, ..) => return None,
+        })
     }
 }
 
@@ -501,6 +580,34 @@ mod tests {
         model.take(Language::Rust, Report { runner: Some("1.90".to_owned()), helper: true });
         assert_eq!(model.take_installed(), Some(Language::Rust));
         assert_eq!(model.take_installed(), None);
+    }
+
+    #[test]
+    fn no_system_is_offered_the_command_of_another() {
+        use super::managers::{Manager, install_command};
+
+        let managers = [
+            (Manager::Apt, "sudo apt-get "),
+            (Manager::Dnf, "sudo dnf "),
+            (Manager::Pacman, "sudo pacman "),
+            (Manager::Zypper, "sudo zypper "),
+            (Manager::Brew, "brew "),
+        ];
+        for (manager, begins) in managers {
+            for need in [Need::Runner, Need::Helper] {
+                for language in [Language::Python, Language::C, Language::Cpp] {
+                    let command = install_command(Some(manager), language, need).expect("a command");
+                    assert!(command.starts_with(begins), "{command}");
+                }
+                assert!(!install_command(Some(manager), Language::Rust, need).expect("a command").contains("winget"));
+            }
+        }
+        assert_eq!(install_command(None, Language::C, Need::Runner), None);
+        if cfg!(not(windows)) {
+            let all = [Language::Python, Language::C, Language::Cpp, Language::CSharp, Language::Rust, Language::Hidl];
+            let offered = all.iter().flat_map(|language| [Need::Runner, Need::Helper].map(|need| language.install_command(need)));
+            assert!(offered.flatten().all(|command| !command.contains("winget")));
+        }
     }
 
     /// npm writes no program but a script, which Windows doesn't start by its bare name.

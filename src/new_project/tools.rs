@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use super::table::Tool;
 use crate::tools::catalog::{find_version, locate_in_dirs, refreshed_process_path};
 use crate::tools::programs;
+use crate::tools::python;
 use crate::tools::setup_flow::shell_command_for_exe;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,7 +29,7 @@ impl Found {
 pub fn look_for(tool: &Tool) -> Found {
     let path = refreshed_process_path();
     let folders: Vec<PathBuf> = std::env::split_paths(&path).collect();
-    let Some(program) = locate_in_dirs(&tool.command, &folders).filter(|found| programs::is_for_this_run(found)) else {
+    let Some(program) = tool.names().iter().find_map(|name| locate_in_dirs(name, &folders)).filter(|found| programs::is_for_this_run(found)) else {
         return Found::Missing;
     };
     if let Some(builder) = tool.builds_with.as_ref().filter(|name| locate_in_dirs(&name.to_lowercase(), &folders).is_none()) {
@@ -44,6 +45,12 @@ pub fn look_for(tool: &Tool) -> Found {
 }
 
 impl Tool {
+    /// What it may be called on this system, the first one before the others.
+    #[must_use]
+    pub fn names(&self) -> Vec<&str> {
+        if self.command == "python" && !cfg!(windows) { python::NAMES_ON_PATH.to_vec() } else { vec![&self.command] }
+    }
+
     /// The version in the length that people say: `21` for clang and `1.92` for Rust.
     #[must_use]
     pub fn short(&self, version: &str) -> String {

@@ -793,6 +793,8 @@ fn single_file_commands(
     let maths: &[&str] = if cfg!(windows) { &[] } else { &["-lm"] };
 
     match language {
+        FileLanguage::Python if !cfg!(windows) => direct(&[("python3", &[]), ("python", &[])])
+            .ok_or_else(|| missing("python3, python", "Install Python with the package manager or from python.org.")),
         FileLanguage::Python => direct(&[("python", &[]), ("python3", &[]), ("py", &[])])
             .ok_or_else(|| missing("python, python3, py", "Install Python from python.org.")),
         FileLanguage::C => compiled(
@@ -1760,6 +1762,9 @@ mod launch_p0_tests {
             commands("/w/hello.py", &["python3"]).unwrap(),
             vec!["'/bin/python3' '/w/hello.py'"]
         );
+        let first = if cfg!(windows) { "python" } else { "python3" };
+        assert_eq!(commands("/w/hello.py", &["python", "python3"]).unwrap(), [format!("'/bin/{first}' '/w/hello.py'")]);
+        assert_eq!(commands("/w/hello.py", &["python"]).unwrap(), ["'/bin/python' '/w/hello.py'"]);
         assert_eq!(
             commands("/w/app.d", &["dmd"]).unwrap(),
             vec!["'/bin/dmd' '-run' '/w/app.d'"]

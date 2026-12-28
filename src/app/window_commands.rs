@@ -7,7 +7,6 @@ use std::process::{Command, Stdio};
 
 use horizon::ui::commands::Choice;
 use horizon::ui::file_browser::FileDialogRequest;
-use horizon::ui::platform::PlatformDialogs;
 
 use super::HexApp;
 use super::dawn_extras::DawnPick;
@@ -37,9 +36,9 @@ impl HexApp {
             "file.new_window" => self.window_open_another(None),
             "file.open_folder_in_new_window" => {
                 let start = self.primary_root().map(|root| root.to_string_lossy().into_owned()).unwrap_or_default();
-                if let Some(folder) = PlatformDialogs::open_folder(&FileDialogRequest::folder("Open Folder in New Window", start)) {
-                    self.window_open_another(Some(Path::new(&folder)));
-                }
+                self.pick(&FileDialogRequest::folder("Open Folder in New Window", start), |app, folder| {
+                    app.window_open_another(Some(Path::new(&folder)));
+                });
             }
             "file.close_folder" => {
                 self.workspace_close();
@@ -48,7 +47,7 @@ impl HexApp {
             "workspace.add_folder" => self.workspace_add_folder_dialog(),
             "workspace.open" => self.workspace_open_workspace_dialog(),
             "workspace.save_as" => {
-                let _ = self.workspace_save(true);
+                self.workspace_save(true);
             }
             "view.full_screen" => self.chrome_toggle_full_screen(),
             "view.focus_editor" => self.focus_part(Part::Editor),

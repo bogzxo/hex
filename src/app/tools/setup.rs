@@ -10,7 +10,6 @@ use std::sync::mpsc::Receiver;
 
 use horizon::glam::vec2;
 use horizon::ui::file_browser::FileDialogRequest;
-use horizon::ui::platform::PlatformDialogs;
 use horizon::ui::{FloatingWindow, WindowSize};
 
 use crate::app::previews::open_external_url;
@@ -253,9 +252,10 @@ impl super::super::HexApp {
             Wants::Change(changes) => {
                 let title = if changes == Changes::Debugger { "Choose the Debugger" } else { "Choose the Language Server" };
                 let start = self.primary_root().map(|folder| folder.display().to_string()).unwrap_or_default();
-                if let Some(program) = PlatformDialogs::open_file(&FileDialogRequest::open(title, start)) {
-                    self.tools_choose_program(&changes, Some(program));
-                }
+                self.pick(&FileDialogRequest::open(title, start), move |app, program| {
+                    app.tools_choose_program(&changes, Some(program));
+                    app.tools_state.setup.is_old = true;
+                });
             }
             Wants::TakeUsual(changes) => self.tools_choose_program(&changes, None),
             Wants::Trust(server) => {

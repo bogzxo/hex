@@ -19,7 +19,6 @@
 
 use std::path::{Path, PathBuf};
 
-use horizon::ui::platform::PlatformDialogs;
 use horizon::ui::file_browser::FileDialogRequest;
 use horizon_text::TextPosition;
 
@@ -93,6 +92,11 @@ struct Open {
 }
 
 impl HexApp {
+    /// The tab of the open notebook.
+    pub(super) fn notebooks_tab(&self) -> Option<TabId> {
+        self.notebooks_state.open.as_ref().map(|open| open.tab)
+    }
+
     /// The commands of the notebook for the palette.
     pub(super) fn notebooks_commands() -> Vec<CommandDescriptor> {
         COMMANDS
@@ -522,9 +526,17 @@ impl HexApp {
         let name = open.path.as_deref().and_then(Path::file_name);
         let name = name.map_or_else(|| "Notebook.ipynb".into(), |name| name.to_string_lossy().into_owned());
         let request = FileDialogRequest::save("Save Notebook As", folder.to_string_lossy(), name);
-        let Some(mut path) = PlatformDialogs::save_file(&request).map(PathBuf::from) else {
+        let tab = open.tab;
+        self.pick_to_go_on(&request, move |app, picked| app.notebooks_save_in(tab, PathBuf::from(picked)))
+    }
+
+    /// Saves the notebook of `tab` in the file that was picked for it.
+    fn notebooks_save_in(&mut self, tab: TabId, mut path: PathBuf) -> bool {
+        self.notebooks_sync();
+        if self.notebooks_state.open.as_ref().is_none_or(|open| open.tab != tab) {
+            self.set_status("Not saved: the notebook was closed while the file dialog was open", true);
             return false;
-        };
+        }
         if !self.notebooks_wants(&path) {
             path.as_mut_os_string().push(".ipynb");
             // The dialog has only asked about the name without the ending.

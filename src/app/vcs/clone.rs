@@ -5,7 +5,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use horizon::ui::file_browser::FileDialogRequest;
-use horizon::ui::platform::PlatformDialogs;
 
 use super::super::HexApp;
 use super::super::shell::{NoticeAction, NoticeSeverity};
@@ -60,9 +59,10 @@ impl HexApp {
         // Projects tend to lie side by side.
         let beside = self.primary_root().and_then(|root| root.parent().map(Path::to_path_buf)).or_else(std::env::home_dir);
         let start = beside.unwrap_or_default().to_string_lossy().into_owned();
-        if let Some(folder) = PlatformDialogs::open_folder(&FileDialogRequest::folder("Choose a Folder to Clone Into", start)) {
-            self.vcs_clone_into(typed, Path::new(&folder));
-        }
+        let typed = typed.to_owned();
+        self.pick(&FileDialogRequest::folder("Choose a Folder to Clone Into", start), move |app, folder| {
+            app.vcs_clone_into(&typed, Path::new(&folder));
+        });
     }
 
     /// Copies the repository at `typed` into a new folder in `beside`.

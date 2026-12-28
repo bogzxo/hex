@@ -203,6 +203,8 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - HIDL Project Configuration had switches for capabilities and fields for the window, the theme, the icon, assets and translations that nothing outside of that window ever read. They are gone, and new projects no longer have these fields. What a program may do outside of itself is decided by `uses`, and the page has it under **What Scripts May Do**. If your `project.hor` has `capabilities`, `window`, `theme`, `icon`, `assets` or `locales`, you can delete them.
 - **Files and folders may have any name.** Hex ended when a folder had a file such as `Café.md` or `日本語.md` in it. If one came into the folder that was open last, Hex ended at every start.
 - **A start that fails keeps nobody out.** If Hex ended before its window was there for ten seconds, the next start leaves out the folder and the files that were open, says so, and has a button that opens them. Unsaved text comes back all the same.
+- The profile folder is private to its user.
+- **Save** works for a text without a file when its tab or Hex closes. Hex asks for the file, saves the text there and closes the tab. Cancel leaves it open.
 
 ### Known faults
 

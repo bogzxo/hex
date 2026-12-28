@@ -385,7 +385,7 @@ impl crate::app::HexApp {
 
     fn debug_install(&mut self, adapter: &str) {
         if adapter == PYTHON {
-            let python = self.tools_state.debuggers.python.clone().unwrap_or_else(|| "python".to_owned());
+            let python = self.tools_state.debuggers.python.clone().unwrap_or_else(|| crate::tools::python::program().to_owned());
             let folder = self.primary_root().unwrap_or_else(std::env::temp_dir);
             let args = ["-m", "pip", "install", "debugpy"].map(str::to_owned);
             let run = ProgramRun {

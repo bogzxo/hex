@@ -51,7 +51,7 @@ impl TasksOf {
     }
 
     /// The tasks of it: the name, the command line and the task that runs before.
-    const fn tasks(self) -> &'static [(&'static str, &'static str, &'static str)] {
+    fn tasks(self) -> &'static [(&'static str, &'static str, &'static str)] {
         match self {
             Self::Cargo => &[
                 ("build", "cargo build", ""),
@@ -63,6 +63,7 @@ impl TasksOf {
                 ("test", "dotnet test", ""),
                 ("run", "dotnet run", "build"),
             ],
+            Self::Python if crate::tools::python::program() == "python3" => &[("test", "python3 -m pytest", ""), ("run", "python3 main.py", "")],
             Self::Python => &[("test", "python -m pytest", ""), ("run", "python main.py", "")],
             Self::Dlang => &[("build", "dub build", ""), ("test", "dub test", ""), ("run", "dub run", "build")],
             Self::Cpp => &[
@@ -199,6 +200,13 @@ mod tests {
     use super::TasksOf;
     use crate::tools::{TaskGroup, TaskManager, parse_tasks_hor};
     use std::path::Path;
+
+    #[test]
+    fn the_tasks_of_python_start_the_python_of_this_system() {
+        for (name, command, _) in TasksOf::Python.tasks() {
+            assert_eq!(command.split(' ').next(), Some(crate::tools::python::program()), "{name}");
+        }
+    }
 
     /// The files used to have a form that Hex reads as no tasks at all.
     #[test]
