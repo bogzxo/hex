@@ -850,6 +850,20 @@ mod tests {
     }
 
     #[test]
+    fn names_have_any_letters() {
+        let root = Path::new("größe");
+        let all = ["Café.md", "Straße/日本語.scene.hor", "Straße/é.png", "日本語.md"];
+        let mut dock = AssetsDock::default();
+        dock.set_files(Some(root), all.map(|name| root.join(name)).to_vec());
+        assert_eq!(names(&dock), ["Straße/ 2", "Café.md", "日本語.md"]);
+        dock.go_to("Straße");
+        assert_eq!(names(&dock), all[1..3]);
+        dock.go_to("");
+        dock.search = "日本".into();
+        assert_eq!(names(&dock), [all[1], all[3]]);
+    }
+
+    #[test]
     fn only_kinds_that_the_project_has_are_offered() {
         let mut dock = AssetsDock::default();
         dock.set_files(Some(Path::new("game")), ["game/a.wav", "game/b.wav", "game/C.hor"].map(PathBuf::from).to_vec());
