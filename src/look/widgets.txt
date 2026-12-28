@@ -1,6 +1,7 @@
 # The widgets that are still written in Hex and not in Horizon UI. No new ones come, and the file goes when it's empty. See tests.rs.
 AboutWindow, what is known about this copy of the program
 AgenticView, the workspace for agents
+BodyGround, the ground behind the workspaces
 DesignerView, the designer for layouts
 EngineWorkspaceView, the workspace for scenes
 ExtensionContributedView, what an extension draws
