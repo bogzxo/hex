@@ -71,6 +71,7 @@ git -C "$HEX" archive HEAD assets/grounds | tar -xf - -C "$IN/Resources" --strip
 if [ -n "$WEB" ]; then mkdir -p "$IN/Resources/targets"; cp -R "$WEB" "$IN/Resources/targets/web"; fi
 
 # `hex` and `hidl` for a terminal, for whoever puts this folder into PATH or a link to one of them.
+# A program on macOS is told the path as it was written, and finds what lies in Resources only by one without dots.
 for pair in hex=hex-ide hidl=hidl; do
   cat > "$IN/Resources/bin/${pair%=*}" <<SCRIPT
 #!/bin/sh
@@ -79,8 +80,8 @@ while [ -L "\$self" ]; do
   to=\$(readlink "\$self")
   case \$to in /*) self=\$to ;; *) self=\$(dirname -- "\$self")/\$to ;; esac
 done
-here=\$(CDPATH= cd -- "\$(dirname -- "\$self")" && pwd -P)
-exec "\$here/../../MacOS/${pair#*=}" "\$@"
+here=\$(CDPATH= cd -- "\$(dirname -- "\$self")/../../MacOS" && pwd -P)
+exec "\$here/${pair#*=}" "\$@"
 SCRIPT
   chmod 0755 "$IN/Resources/bin/${pair%=*}"
 done
