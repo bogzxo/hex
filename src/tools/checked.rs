@@ -113,7 +113,7 @@ pub enum Look {
 }
 
 /// What stands behind the words of HIDL about a script whose types it didn't check, as another one can't be read.
-const UNCHECKED: &str = " (T025)";
+const UNCHECKED: &str = " (T026)";
 
 impl Look {
     fn served(server: String, check: ServerCheck, says: &[CodeDiagnostic]) -> Self {
@@ -222,7 +222,7 @@ mod tests {
             assert_eq!(says.len(), 1);
             Look::served("hidl".to_owned(), ServerCheck::Done, &says)
         };
-        assert_eq!(said(&of("T025")).0, "Types aren't checked until b.hor can be read");
+        assert_eq!(said(&of("T026")).0, "Types aren't checked until b.hor can be read");
         assert_eq!(of("S001"), Look::Served { server: "hidl".to_owned(), check: ServerCheck::Done });
     }
 
