@@ -248,8 +248,10 @@ jobs:
           hidl: ${{ inputs.hidl }}
       - name: Install what Linux needs
         if: ${{ runner.os == 'Linux' }}
-        # lavapipe of Mesa is Vulkan without a graphics card.
+        # lavapipe of Mesa is Vulkan without a graphics card. It writes its programs for the processor, so the log names that.
         run: |
+          grep -m1 'model name' /proc/cpuinfo
+          grep -o 'avx512[a-z_0-9]*' /proc/cpuinfo | sort -u || true
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends build-essential pkg-config libasound2-dev libudev-dev \
             mesa-vulkan-drivers libvulkan1 xvfb xauth openbox xclip libx11-xcb1 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 fonts-dejavu-core fish zsh zenity
