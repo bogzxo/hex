@@ -23,6 +23,8 @@
 //! rest [60]                every frame is drawn until Hex has had nothing under way for a second: no search, no scene that loads, no
 //!                          server or game that starts, no list to choose from. After so many seconds it goes on without that.
 //!                          It prints how long each of them took
+//! run git status           type a command into the terminal in front once its shell waits for one, and draw until it has ended;
+//!                          `prompt` only waits for the shell. Both go on after a minute without that and say so
 //! shot out/picture.png     what is to be seen; with four numbers behind it only that part, x y width height
 //! film out/frames 2        from here on write every second frame into a folder, with the pointer's place in pointer.txt.
 //!                          Each frame then is 1/60 s of Hex, however long it takes. Without a folder it ends
@@ -318,6 +320,19 @@ impl Hex {
         }
     }
 
+    /// Draws until the shell in front waits for a command and has run more than so many.
+    fn prompt(&mut self, more_than: Option<usize>) -> usize {
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(60) {
+            if let Some(ran) = self.code().app().terminal_waits().filter(|&ran| more_than.is_none_or(|before| ran > before)) {
+                return ran;
+            }
+            self.draw();
+        }
+        println!("  the terminal still wasn't done after a minute");
+        0
+    }
+
     fn draw(&mut self) {
         self.tick();
         self.render();
@@ -493,6 +508,13 @@ impl Hex {
                 }
             }
             "rest" => self.rest(Duration::from_secs(words.first().map_or(60, |_| number(0) as u64))),
+            "prompt" => _ = self.prompt(None),
+            "run" => {
+                let before = self.prompt(None);
+                self.typed(rest);
+                self.press("enter");
+                self.prompt(Some(before));
+            }
             "film" => {
                 let saving = self.film.take().and_then(|film| film.live).map_or(vec![], |live| live.saving);
                 saving.into_iter().for_each(|frame| frame.join().expect("the picture is written"));

@@ -89,16 +89,9 @@ fn run(window: &mut Window, line: &str) -> (String, Option<i32>) {
 
 /// The command as the shell has it, what it wrote and the code it ended with.
 fn run_once(window: &mut Window, line: &str) -> (String, String, Option<i32>) {
-    let runs = |app: &mut HexApp| {
-        app.terminal_with(|terminal| {
-            let pane = terminal.active_pane()?;
-            pane.emulator()?.tracker().at_prompt().then(|| pane.blocks().len())
-        })
-        .flatten()
-    };
-    let before = runs(app(window)).expect("a shell at its prompt");
+    let before = app(window).terminal_waits().expect("a shell at its prompt");
     terminal(window, |terminal| terminal.type_text(&format!("{line}\r")));
-    until(window, line, |app| runs(app).is_some_and(|now| now > before));
+    until(window, line, |app| app.terminal_waits().is_some_and(|now| now > before));
     terminal(window, |terminal| {
         let pane = terminal.active_pane().expect("a pane");
         let block = pane.last_run().expect("a command that ran");
