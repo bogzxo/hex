@@ -360,7 +360,7 @@ mod tests {
     /// An empty file for each that a build makes.
     fn build(folder: &Path) -> PathBuf {
         let build = folder.join("build");
-        let files = ["hex-ide.exe", "hexrs-setup-window.exe", "hexrs-start.exe", "hexrs-start-window.exe", "hidl.exe", "horizon-app.exe", "horizon-player.exe", "dxcompiler.dll", "LICENSE.rtf", "ThirdPartyNotices.rtf", "shaders.dxil", "Assets/hex/extensions/todo/extension.json", "licences/HexRS.txt", "grounds/grass.jpg", "targets/web/horizon-page.js", "samples/super_solstice/project.hor"];
+        let files = ["hex-ide.exe", "hexrs-setup-window.exe", "hexrs-start.exe", "hexrs-start-window.exe", "hidl.exe", "horizon-app.exe", "horizon-player.exe", "dxcompiler.dll", "LICENSE.rtf", "ThirdPartyNotices.rtf", "shaders.dxil", "Assets/hex/extensions/todo/extension.json", "licences/HexRS.txt", "LICENSE", "THIRD_PARTY.md", "skills/hidl/SKILL.md", "skills/horizon-games/SKILL.md", "grounds/grass.jpg", "targets/web/horizon-page.js", "samples/super_solstice/project.hor"];
         files.iter().for_each(|name| write(&build, name));
         build
     }
@@ -397,6 +397,25 @@ mod tests {
         write(&build, "dxcompiler.dll");
         fs::remove_file(build.join("horizon-app.exe")).unwrap();
         assert!(list(&order("5.0.2", "c")).unwrap_err().to_string().contains("horizon-app.exe is in none"));
+    }
+
+    /// A file that the plan doesn't name is missing from an installation without anybody being told, as the skills once were.
+    #[test]
+    fn every_skill_and_the_licences_of_the_repository_are_installed() {
+        let plan: Plan = serde_json::from_str(&fs::read_to_string(Path::new(PACKAGING).join("modules.json")).unwrap()).unwrap();
+        let module_of = |file: &str| {
+            let has = |part: &&Part| part.files.iter().any(|wanted| wanted.from.as_str() == file && wanted.to.is_none() && !wanted.top);
+            plan.modules.iter().find(has).map(|part| part.id.as_str())
+        };
+        assert_eq!((module_of("LICENSE"), module_of("THIRD_PARTY.md"), module_of("licences")), (Some("hexrs"), Some("hexrs"), Some("hexrs")));
+        assert_eq!((module_of("skills/hidl"), module_of("skills/horizon-games")), (Some("hidl"), Some("engine")));
+        let skills = fs::read_dir(Path::new(PACKAGING).with_file_name("skills")).unwrap().map(|entry| entry.unwrap().path());
+        let folders: Vec<_> = skills.filter(|path| path.join("SKILL.md").is_file()).collect();
+        assert!(folders.len() >= 2, "{folders:?}");
+        for folder in folders {
+            let name = format!("skills/{}", folder.file_name().unwrap().to_str().unwrap());
+            assert!(module_of(&name).is_some(), "no module has {name}");
+        }
     }
 
     #[test]

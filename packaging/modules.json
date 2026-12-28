@@ -21,6 +21,8 @@
         { "from": "shaders.dxil" },
         { "from": "Assets/hex" },
         { "from": "licences" },
+        { "from": "LICENSE" },
+        { "from": "THIRD_PARTY.md" },
         { "from": "hexrs-start-window.exe", "to": "HexRS.exe", "top": true },
         { "from": "hexrs-start-window.exe", "to": "HexRS-Setup.exe", "top": true },
         { "from": "hexrs-start.exe", "to": "bin/hex.exe", "top": true }
@@ -33,6 +35,7 @@
       "files": [
         { "from": "hidl.exe" },
         { "from": "horizon-app.exe" },
+        { "from": "skills/hidl" },
         { "from": "hexrs-start.exe", "to": "bin/hidl.exe", "top": true }
       ]
     },
@@ -43,7 +46,8 @@
       "needs": ["hidl"],
       "restart": true,
       "files": [
-        { "from": "horizon-player.exe" }
+        { "from": "horizon-player.exe" },
+        { "from": "skills/horizon-games" }
       ]
     },
     {
