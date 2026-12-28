@@ -459,7 +459,7 @@ mod tests {
             look.show_path(folder.join(name));
         }
         wait_for_the_image(&mut look);
-        assert_eq!(look.image.as_ref().map(Image::width), Some(5));
+        assert_eq!(look.image.as_ref().map(Image::width), Some(5), "{}", look.says);
         assert!(look.says.is_empty() && look.facts.starts_with("BMP \u{b7} 5 \u{d7} 2"), "{}", look.facts);
         look.show_path(folder.join("c.bmp"));
         assert!(look.image.is_none(), "the one before stands there under the name of the next");

@@ -436,9 +436,11 @@ fn nothing_stays_on_the_disk_for_other_programs_after_a_crash_or_when_hex_closes
     alone("agents::nothing_stays_on_the_disk_for_other_programs_after_a_crash_or_when_hex_closes", &[], |folder| {
         let doors = folder.join("data").join("agents").join("doors");
         let left = || fs::read_dir(&doors).expect("the folder").count();
+        // As Hex makes it. On Linux it is the path of a socket, which can't be longer than 107 bytes.
+        let address = || link::new_address(&std::env::temp_dir());
         // Forgotten, it stays there as after a crash.
-        std::mem::forget(Door::open(&doors, &link::new_address(folder), "a ticket").expect("written"));
-        fs::write(doors.join("1.door"), format!("{}\nanother\n", link::new_address(folder))).expect("written");
+        std::mem::forget(Door::open(&doors, &address(), "a ticket").expect("written"));
+        fs::write(doors.join("1.door"), format!("{}\nanother\n", address())).expect("written");
         assert_eq!(left(), 2);
         let (mut window, project) = open(folder);
         assert_eq!(left(), 0, "the setting is off");
@@ -501,7 +503,7 @@ fn an_agent_is_started_while_the_person_writes() {
         app(window).tools.policy.set_trust(&project, true);
         window.types("e");
         wait(window, "the start of the program", |_| stand_in.starts().len() == 2);
-        assert!(stand_in.starts()[1].starts_with("[-p ") && !stand_in.starts()[1].ends_with("tools"), "it has the way to the tools: {:?}", stand_in.starts());
+        assert!(stand_in.starts()[1].starts_with("[-p ") && !stand_in.starts()[1].ends_with("] tools"), "it has the way to the tools: {:?}", stand_in.starts());
         window.types(" more");
         window.comes_to_rest();
         let chat = app(window).agentic_state.fleet.selected.expect("a chat");

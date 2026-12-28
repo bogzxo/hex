@@ -149,6 +149,8 @@ fn changes_are_staged_committed_and_discarded_from_the_palette() {
     fs::write(&main, "changed\n").unwrap();
     fs::write(project.join("new.rs"), "new\n").unwrap();
     knows(&mut window, 0, 2);
+    // The tab takes the new text at some time, and says so where the next message is expected.
+    until(&mut window, |app| app.editor.active_tab().is_some_and(|tab| tab.document().text() == "changed\n"));
     assert_eq!(run(&mut window, "vcs.stage_file"), "Staged main.rs");
     knows(&mut window, 1, 1);
     assert_eq!(run(&mut window, "vcs.stage_file"), "No unstaged changes in main.rs");
