@@ -114,6 +114,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Git Bash loses the first letter less often.** When the terminal had just got another size, because you moved its edge or the minimap came up, the next key was nearly always lost, and `true` ran as `rue`. It still happens now and then.
 - **Ctrl+click goes to a definition also right after a click on the same word.** It used to choose the word when you were quick.
 - **Hex no longer stands still while a language server or a shell starts.** On a busy computer Windows can take seconds for that. A shell or a task that can't be started says why in its terminal.
+- **Files open faster when their language server isn't installed.** Hex looked through every folder of the search path at each of them. It remembers that now, and looks again when you come back to its window.
 - The commits in Source Control are without those that Git keeps for each stash. The stashes have a part of their own.
 - When the window stood still for more than a second, the log says what it was doing.
 - The activity bar says at Git how many files are changed.

@@ -35,6 +35,7 @@ pub mod lifecycle;
 pub mod lsp;
 pub mod lsp_results;
 pub mod output;
+pub mod places;
 pub mod problems;
 pub mod checked;
 pub mod problems_panel;

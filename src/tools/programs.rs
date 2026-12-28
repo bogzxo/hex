@@ -182,9 +182,10 @@ pub fn is_asking(program: &Path, folder: Option<&Path>) -> bool {
     answers.get(&key).is_some_and(|it| it.asked.load(Ordering::Relaxed) && it.said.get().is_none())
 }
 
-/// Something may have been installed: the next question goes to rustup again.
+/// Something may have been installed: the next question goes to rustup again, and commands that weren't there are looked for.
 pub fn forget() {
     ASKED.lock().clear();
+    super::places::forget();
 }
 
 /// A program of rustup's that stands in for the one of its name.

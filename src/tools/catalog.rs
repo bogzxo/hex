@@ -507,7 +507,7 @@ impl ServerCatalog {
         summary.selected_solution = pick_solution(root, &summary.solutions);
 
         // Build server availability report (PATH existence check only — no execution).
-        let mut listed = ListedDirs::default();
+        let (round, mut listed) = (super::places::begin(), ListedDirs::default());
         for spec in &self.servers {
             let cmd = self.command_for(spec);
             let located_path = listed.locate(cmd);
@@ -522,6 +522,9 @@ impl ServerCatalog {
                 install_hint: spec.install.clone().or_else(|| spec.releases_page()),
             });
         }
+        // The files that open next don't look for them again.
+        let found = summary.available_servers.iter().filter(|server| Path::new(&server.command).components().count() == 1);
+        super::places::remember(round, found.map(|server| (server.command.clone(), server.located_path.clone())));
 
         // Build debug target candidates.
         for csproj in &summary.dotnet_projects {
@@ -896,7 +899,7 @@ pub fn locate_in_dirs(command: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
 /// The files of the folders commands are looked for in, listed when first asked about. Asking the
 /// system for each command with each ending in each folder of `PATH` is ten thousands of files.
 #[derive(Default)]
-struct ListedDirs(HashMap<PathBuf, Listed>);
+pub(super) struct ListedDirs(HashMap<PathBuf, Listed>);
 
 enum Listed {
     Names(HashSet<String>),
@@ -906,7 +909,7 @@ enum Listed {
 
 impl ListedDirs {
     /// [`locate_on_path`] out of the lists.
-    fn locate(&mut self, command: &str) -> Option<PathBuf> {
+    pub(super) fn locate(&mut self, command: &str) -> Option<PathBuf> {
         let mut is_file = |dir: &Path, name: &str| {
             let listed = match self.0.get(dir) {
                 Some(listed) => listed,

@@ -3659,6 +3659,8 @@ impl HexApp {
         let focus_changed = focused != self.window_focused;
         if focused && !self.window_focused {
             timed("the project after a while in the background", "look at", || self.workspace_on_window_focus());
+            // Somebody may have installed a language server meanwhile.
+            crate::tools::places::look_again();
             // Files changed while the window was away are looked at at once.
             self.external_poll = 1.5;
         }
