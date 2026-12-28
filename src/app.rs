@@ -2909,7 +2909,7 @@ impl HexApp {
         }
         self.bottom_tabs_hidden = hidden;
         let ids = self.tools_state.panel_ids;
-        let panels = [self.terminal_panel, self.problems_panel, ids.console, ids.values, ids.picker]
+        let panels = [self.terminal_panel, self.problems_panel, ids.console, ids.values]
             .map(|panel| (panel, 0.0))
             .into_iter()
             .chain([(self.output_panel, OUTPUT_TOP), (ids.channels, CHANNELS_TOP)]);

@@ -20,7 +20,6 @@ use horizon_tooling::{
 use crate::app::dawn_extras::DawnPick;
 use crate::app::{TAB_STRIP_H, below_header};
 use crate::bridge::{AppAction, BottomTab};
-use crate::dock::DockWorkbenchHost;
 use crate::tools::debug::DapState;
 use crate::tools::data_tip::data_tip;
 use crate::tools::lsp::{LspCompleted, LspRequestKind, RequestId};

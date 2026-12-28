@@ -6,7 +6,6 @@ use super::table::usual_values;
 use super::workspace::is_workspace_key;
 use crate::theme::{AERO_SWATCHES, CODE_PX};
 use horizon_hidl::Value;
-use horizon_ui::look::Density;
 use horizon_ui::settings::{SettingKind, SettingsSections, SettingsSource, SettingsStorage, UiSetting, in_words};
 use std::{cell::RefCell, rc::Rc};
 
@@ -517,7 +516,7 @@ pub fn settings_in_short(settings: &HexSettings) -> Vec<SettingInShort> {
             words: setting.keywords,
         }
     };
-    settings_catalog().into_iter().map(in_short).collect()
+    settings_catalog(settings).into_iter().map(in_short).collect()
 }
 
 /// The settings of the editor as the page of Horizon asks for them, those of a person or those of the open project.

@@ -40,7 +40,6 @@ fn the_panels_at_the_bottom_end_at_the_status_bar() {
             ("Output", hex.output_panel),
             ("Debug Console", ids.console),
             ("the values", ids.values),
-            ("the tasks", ids.picker),
             ("the terminal", hex.terminal_panel),
         ]
         .map(|(name, id)| (name, id.expect(name)));
