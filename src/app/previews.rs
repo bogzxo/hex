@@ -44,9 +44,9 @@ use horizon::ui::editor::CodeEditor;
 use super::ask::Question;
 use horizon::ui::{Action, Ui, Widget, WidgetId};
 use horizon_ui::containers::Splitter;
-use horizon_ui::controls::Toolbar;
-use horizon_ui::image_tools::Overlay;
-use horizon_ui::look::{Icon, space};
+use horizon_ui::controls::{Tool, Toolbar};
+use horizon_ui::image_tools::{ImageTool, Overlay, PairMode};
+use horizon_ui::look::space;
 
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::dock::DockWorkbenchHost;
@@ -62,7 +62,7 @@ use crate::theme::Theme;
 const MARKDOWN_OPEN_MODE: PreviewMode = PreviewMode::Preview;
 /// How far the page and the code may differ in scroll fraction before one is taken to have moved.
 const SYNC_EPSILON: f32 = 0.002;
-/// Depth of the floating toolbars: above the page, the picture and the editor.
+/// Depth of the floating toolbar: above the page, the picture and the editor.
 const TOOLBAR_Z: i32 = 60;
 /// The room between a toolbar and the right edge of what it floats on, which has a scroll bar.
 const TOOLBAR_RIGHT: f32 = space::EDGE + space::INNER;
@@ -113,143 +113,24 @@ pub(super) struct PreviewsState {
     clipboard: Vec<String>,
     /// Placeholder tabs whose picture could not be read: not tried again every frame.
     failed: HashSet<TabId>,
-    picture_bar: Option<FloatingBar>,
-    pair_bar: Option<FloatingBar>,
+    bar: Option<FloatingBar>,
 }
 
-/// One button of a floating toolbar.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Tool {
-    Fit,
-    Actual,
-    ZoomOut,
-    ZoomIn,
-    Turn,
-    Checker,
-    Grid,
-    ExposureDown,
-    ExposureUp,
-    Tone,
-    Beside,
-    Swipe,
-    Difference,
-}
-
-impl Tool {
-    const PICTURE: [Self; 10] = [
-        Self::Fit,
-        Self::Actual,
-        Self::ZoomOut,
-        Self::ZoomIn,
-        Self::Turn,
-        Self::Checker,
-        Self::Grid,
-        Self::ExposureDown,
-        Self::ExposureUp,
-        Self::Tone,
-    ];
-
-    /// The ways to look at two versions of an image.
-    const COMPARING: [Self; 3] = [Self::Beside, Self::Swipe, Self::Difference];
-    const PAIR: [Self; 9] = [
-        Self::Beside,
-        Self::Swipe,
-        Self::Difference,
-        Self::Fit,
-        Self::Actual,
-        Self::ZoomOut,
-        Self::ZoomIn,
-        Self::Checker,
-        Self::Grid,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Fit => "Fit",
-            Self::Actual => "1:1",
-            Self::ZoomOut => "-",
-            Self::ZoomIn => "+",
-            Self::Turn => "Turn",
-            Self::Checker => "α",
-            Self::Grid => "Grid",
-            Self::ExposureDown => "EV-",
-            Self::ExposureUp => "EV+",
-            Self::Tone => "Tone",
-            Self::Beside => "Side by Side",
-            Self::Swipe => "Swipe",
-            Self::Difference => "Difference",
-        }
-    }
-
-    fn icon(self) -> Option<&'static str> {
-        match self {
-            Self::Turn => Some("redo"),
-            Self::Checker => Some("eye"),
-            Self::Grid => Some("table"),
-            _ => None,
-        }
-    }
-
-    /// Whether it stands apart from the button before it.
-    fn begins_group(self) -> bool {
-        matches!(self, Self::Fit | Self::Turn | Self::Checker | Self::ExposureDown)
-    }
-
-    fn tip(self) -> &'static str {
-        match self {
-            Self::Fit => "Fit the image to the window (0)",
-            Self::Actual => "One image pixel to one screen pixel (1)",
-            Self::ZoomOut => "Zoom out (-)",
-            Self::ZoomIn => "Zoom in (+)",
-            Self::Turn => "Rotate the image 90° clockwise (R)",
-            Self::Checker => "Checkerboard behind transparent parts (B)",
-            Self::Grid => "Grid between image pixels when zoomed in far (G)",
-            Self::ExposureDown => "HDR: a quarter stop darker, Shift a whole stop ([)",
-            Self::ExposureUp => "HDR: a quarter stop brighter, Shift a whole stop (])",
-            Self::Tone => "HDR: Reinhard, ACES, AgX or Linear tone map (T)",
-            Self::Beside => "Both versions beside each other (S)",
-            Self::Swipe => "The new version over the old one, with a line to drag (W)",
-            Self::Difference => "Mark the pixels that differ (D)",
-        }
-    }
-}
-
-/// The buttons over the top right of a preview.
+/// The buttons over the top right of an image.
 struct FloatingBar {
     id: WidgetId,
-    tools: &'static [Tool],
     rect: Option<Rect>,
 }
 
 impl FloatingBar {
-    fn mount(ui: &mut Ui, tools: &'static [Tool]) -> Self {
+    fn mount(ui: &mut Ui) -> Self {
         let id = ui.add(Toolbar::default().floating());
         ui.set_z(id, TOOLBAR_Z);
-        Self { id, tools, rect: None }
+        Self { id, rect: None }
     }
 
-    /// Which button was pressed.
-    fn pressed(&self, action: &Action) -> Option<Tool> {
-        let Action::Custom(id) = action else { return None };
-        self.tools.iter().copied().find(|tool| tool.label() == id)
-    }
-
-    /// Puts the bar at the top right of `anchor`, with a second row where there is no room for all of it in one. `state` says of
-    /// each button whether it is chosen and whether it can be pressed.
-    fn place(&mut self, ui: &mut Ui, anchor: Rect, state: impl Fn(Tool) -> (bool, bool)) {
-        let tools: Vec<horizon_ui::controls::Tool> = self
-            .tools
-            .iter()
-            .map(|tool| {
-                let (is_chosen, is_usable) = state(*tool);
-                let icon = tool.icon().and_then(Icon::named);
-                let mut item = horizon_ui::controls::Tool::new(tool.label(), tool.label()).with_icon(icon).with_tip(tool.tip());
-                item.is_chosen = is_chosen;
-                item.is_off = !is_usable;
-                item.begins_group = tool.begins_group();
-                item
-            })
-            .collect();
+    /// Puts the bar at the top right of `anchor`, with a second row where there is no room for all of `tools` in one.
+    fn place(&mut self, ui: &mut Ui, anchor: Rect, tools: Vec<Tool>) {
         if ui.get::<Toolbar>(self.id).is_some_and(|bar| bar.tools() != tools)
             && let Some(bar) = ui.get_mut::<Toolbar>(self.id)
         {
@@ -599,37 +480,16 @@ impl Parts<'_> {
             }
         }
 
-        // ---- the toolbars ---------------------------------------------------------------------
-        match active_picture {
-            Some(id) if usable => {
-                let (checker, grid) = st.pictures.get(&id).map_or((false, false), |p| {
-                    (p.preview.checkerboard(ui), p.preview.pixel_grid(ui))
-                });
-                let bar = st
-                    .picture_bar
-                    .get_or_insert_with(|| FloatingBar::mount(ui, &Tool::PICTURE));
-                bar.place(ui, body, |tool| {
-                    let is_on = match tool {
-                        Tool::Checker => checker,
-                        Tool::Grid => grid,
-                        _ => false,
-                    };
-                    (is_on, true)
-                });
-            }
-            _ => {
-                if let Some(bar) = &st.picture_bar {
-                    set_shown(ui, bar.id, false);
-                }
-            }
-        }
-        if let Some(id) = active_pair {
-            let on = Tool::PAIR.map(|tool| st.is_on_in_pair(ui, id, tool).then_some(tool));
-            let has_two = st.has_two(ui, id);
-            let bar = st.pair_bar.get_or_insert_with(|| FloatingBar::mount(ui, &Tool::PAIR));
-            bar.place(ui, body, |tool| (on.contains(&Some(tool)), has_two || !Tool::COMPARING.contains(&tool)));
-        } else if let Some(bar) = &st.pair_bar {
-            set_shown(ui, bar.id, false);
+        // ---- the toolbar ----------------------------------------------------------------------
+        let tools = match (active_picture.filter(|_| usable), active_pair) {
+            (Some(id), _) => st.pictures.get(&id).and_then(|pane| pane.preview.tools(ui)),
+            (_, Some(id)) => st.pair_tools(ui, id),
+            _ => None,
+        };
+        match (tools, &mut st.bar) {
+            (Some(tools), bar) => bar.get_or_insert_with(|| FloatingBar::mount(ui)).place(ui, body, tools),
+            (None, Some(bar)) => set_shown(ui, bar.id, false),
+            (None, None) => {}
         }
         say
     }
@@ -994,13 +854,8 @@ impl super::HexApp {
         widget: WidgetId,
         action: &Action,
     ) -> bool {
-        let tool = [&self.previews_state.picture_bar, &self.previews_state.pair_bar]
-        .into_iter()
-        .flatten()
-        .find(|bar| bar.id == widget)
-        .map(|bar| bar.pressed(action));
-        if let Some(tool) = tool {
-            if let Some(tool) = tool {
+        if self.previews_state.bar.as_ref().is_some_and(|bar| bar.id == widget) {
+            if let Some(tool) = ImageTool::of(action) {
                 self.previews_run_tool(tool);
             }
             return true;
@@ -1162,28 +1017,22 @@ impl super::HexApp {
                 layout.set_mode(next);
                 next
             }),
-            "preview.picture_fit" => self.previews_run_tool(Tool::Fit),
-            "preview.picture_actual" => self.previews_run_tool(Tool::Actual),
-            "preview.picture_zoom_in" => self.previews_run_tool(Tool::ZoomIn),
-            "preview.picture_zoom_out" => self.previews_run_tool(Tool::ZoomOut),
-            "preview.picture_turn" => self.previews_run_tool(Tool::Turn),
-            "preview.picture_checkerboard" => self.previews_run_tool(Tool::Checker),
-            "preview.picture_grid" => self.previews_run_tool(Tool::Grid),
-            "preview.compare_beside" => self.previews_run_tool(Tool::Beside),
-            "preview.compare_swipe" => self.previews_run_tool(Tool::Swipe),
-            "preview.compare_difference" => self.previews_run_tool(Tool::Difference),
-            "preview.picture_exposure_down" => self.previews_run_tool(Tool::ExposureDown),
-            "preview.picture_exposure_up" => self.previews_run_tool(Tool::ExposureUp),
-            "preview.picture_tonemap" => self.previews_run_tool(Tool::Tone),
-            "preview.picture_false_color" => {
-                self.previews_picture_op(|pane, ui| pane.preview.toggle_overlay(ui, Overlay::FalseColor));
-            }
-            "preview.picture_zebras" => {
-                self.previews_picture_op(|pane, ui| pane.preview.toggle_overlay(ui, Overlay::Zebras));
-            }
-            "preview.picture_split" => {
-                self.previews_picture_op(|pane, ui| pane.preview.toggle_overlay(ui, Overlay::Split));
-            }
+            "preview.picture_fit" => self.previews_run_tool(ImageTool::Fit),
+            "preview.picture_actual" => self.previews_run_tool(ImageTool::RealSize),
+            "preview.picture_zoom_in" => self.previews_run_tool(ImageTool::ZoomIn),
+            "preview.picture_zoom_out" => self.previews_run_tool(ImageTool::ZoomOut),
+            "preview.picture_turn" => self.previews_run_tool(ImageTool::Turn),
+            "preview.picture_checkerboard" => self.previews_run_tool(ImageTool::Checks),
+            "preview.picture_grid" => self.previews_run_tool(ImageTool::Grid),
+            "preview.compare_beside" => self.previews_run_tool(ImageTool::Mode(PairMode::SideBySide)),
+            "preview.compare_swipe" => self.previews_run_tool(ImageTool::Mode(PairMode::Swipe)),
+            "preview.compare_difference" => self.previews_run_tool(ImageTool::Mode(PairMode::Difference)),
+            "preview.picture_exposure_down" => self.previews_run_tool(ImageTool::Darker),
+            "preview.picture_exposure_up" => self.previews_run_tool(ImageTool::Brighter),
+            "preview.picture_tonemap" => self.previews_run_tool(ImageTool::ToneMap),
+            "preview.picture_false_color" => self.previews_run_tool(ImageTool::Overlay(Overlay::FalseColor)),
+            "preview.picture_zebras" => self.previews_run_tool(ImageTool::Overlay(Overlay::Zebras)),
+            "preview.picture_split" => self.previews_run_tool(ImageTool::Overlay(Overlay::Split)),
             "preview.picture_cover" => {
                 self.previews_picture_op(|pane, ui| {
                     pane.preview.cover(ui);
@@ -1197,51 +1046,18 @@ impl super::HexApp {
 
     /// Carries out a toolbar button, or the command that stands for it, and gives the keyboard back
     /// to what the button was beside.
-    fn previews_run_tool(&mut self, tool: Tool) {
+    fn previews_run_tool(&mut self, tool: ImageTool) {
         if let View::Pair(id) = self.previews_view() {
             self.previews_run_pair_tool(id, tool);
-            self.previews_state.focus_pending = true;
-            return;
-        }
-        match tool {
-            Tool::Fit => self.previews_picture_op(|pane, ui| {
-                pane.preview.fit(ui);
-                None
-            }),
-            Tool::Actual => self.previews_picture_op(|pane, ui| {
-                pane.preview.actual_size(ui);
-                None
-            }),
-            Tool::ZoomIn => self.previews_picture_op(|pane, ui| {
-                pane.preview.zoom_steps(ui, 1);
-                None
-            }),
-            Tool::ZoomOut => self.previews_picture_op(|pane, ui| {
-                pane.preview.zoom_steps(ui, -1);
-                None
-            }),
-            Tool::Turn => self.previews_picture_op(|pane, ui| {
-                pane.preview.turn(ui);
-                None
-            }),
-            Tool::Checker => self.previews_picture_op(|pane, ui| {
-                let on = pane.preview.toggle_checkerboard(ui);
-                Some(format!("Checkerboard {}", if on { "on" } else { "off" }))
-            }),
-            Tool::Grid => self.previews_picture_op(|pane, ui| {
-                let on = pane.preview.toggle_pixel_grid(ui);
-                Some(format!("Pixel grid {}", if on { "on" } else { "off" }))
-            }),
-            Tool::ExposureDown => {
-                self.previews_picture_op(|pane, ui| pane.preview.step_exposure(ui, -1, false));
-            }
-            Tool::ExposureUp => {
-                self.previews_picture_op(|pane, ui| pane.preview.step_exposure(ui, 1, false));
-            }
-            Tool::Tone => self.previews_picture_op(|pane, ui| pane.preview.cycle_tonemap(ui)),
-            Tool::Beside | Tool::Swipe | Tool::Difference => {
-                self.set_status("Open the change of an image, or compare two images in the Explorer, first.", true);
-            }
+        } else if matches!(tool, ImageTool::Mode(_)) {
+            self.set_status("Open the change of an image, or compare two images in the Explorer, first.", true);
+        } else {
+            self.previews_picture_op(|pane, ui| {
+                if tool.is_for_light() && !pane.preview.is_hdr(ui) {
+                    return Some("This needs an HDR image.".to_owned());
+                }
+                pane.preview.press(ui, tool)
+            });
         }
         self.previews_state.focus_pending = true;
     }

@@ -7,11 +7,11 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::SystemTime;
 
 use horizon::prelude::*;
-use horizon::ui::image_tools::{ImagePair, ImagePairView, PairMode};
-use horizon::ui::image_view::STEP;
+use horizon::ui::controls::Tool;
+use horizon::ui::image_tools::{ImagePair, ImagePairView, ImageTool};
 use horizon::ui::{Ui, WidgetId};
 
-use super::{PICTURE_WATCH_SECONDS, PreviewsState, Tool, View, file_label, modified, pane_style, set_shown};
+use super::{PICTURE_WATCH_SECONDS, PreviewsState, View, file_label, modified, pane_style, set_shown};
 use crate::app::HexApp;
 use crate::editor::{DiffKind, TabId};
 use crate::preview::Version;
@@ -236,33 +236,16 @@ impl HexApp {
     }
 
     /// Carries out a button of the toolbar.
-    pub(super) fn previews_run_pair_tool(&mut self, id: TabId, tool: Tool) {
-        if !Tool::PAIR.contains(&tool) {
+    pub(super) fn previews_run_pair_tool(&mut self, id: TabId, tool: ImageTool) {
+        let is_done = self.previews_parts().is_none_or(|p| {
+            let place = p.state.pairs.get(&id).and_then(|pane| pane.view.zip(pane.applied));
+            let Some((view, bounds)) = place else { return true };
+            p.ui.request_redraw();
+            p.ui.get_mut::<ImagePairView>(view).is_none_or(|view| view.press(tool, bounds))
+        });
+        if !is_done {
             self.set_status("This only works in the tab of a single image.", true);
-            return;
         }
-        let Some(p) = self.previews_parts() else {
-            return;
-        };
-        let Some((pane, bounds)) = p.state.pairs.get(&id).and_then(|pane| Some((pane, pane.applied?))) else {
-            return;
-        };
-        let Some(view) = pane.view.and_then(|view| p.ui.get_mut::<ImagePairView>(view)) else {
-            return;
-        };
-        match tool {
-            Tool::Beside => view.set_mode(PairMode::SideBySide),
-            Tool::Swipe => view.set_mode(PairMode::Swipe),
-            Tool::Difference => view.set_mode(PairMode::Difference),
-            Tool::Fit => view.with_view(bounds, |zoom, _, _| zoom.fit()),
-            Tool::Actual => view.with_view(bounds, |zoom, _, _| zoom.real_size()),
-            Tool::ZoomIn => view.with_view(bounds, |zoom, size, room| zoom.zoom_by(STEP, Vec2::ZERO, size, room)),
-            Tool::ZoomOut => view.with_view(bounds, |zoom, size, room| zoom.zoom_by(1.0 / STEP, Vec2::ZERO, size, room)),
-            Tool::Checker => view.has_checks = !view.has_checks,
-            Tool::Grid => view.has_grid = !view.has_grid,
-            _ => {}
-        }
-        p.ui.request_redraw();
     }
 }
 
@@ -304,22 +287,9 @@ impl PreviewsState {
         }
     }
 
-    /// Whether there is something to compare in the tab.
-    pub(super) fn has_two(&self, ui: &Ui, id: TabId) -> bool {
-        self.pairs.get(&id).and_then(|pane| ui.get::<ImagePairView>(pane.view?)).is_some_and(ImagePairView::has_two)
-    }
-
-    /// Whether a button of the toolbar is on.
-    pub(super) fn is_on_in_pair(&self, ui: &Ui, id: TabId, tool: Tool) -> bool {
-        let view = self.pairs.get(&id).and_then(|pane| ui.get::<ImagePairView>(pane.view?));
-        view.is_some_and(|view| match tool {
-            Tool::Beside => view.mode() == PairMode::SideBySide,
-            Tool::Swipe => view.mode() == PairMode::Swipe,
-            Tool::Difference => view.mode() == PairMode::Difference,
-            Tool::Checker => view.has_checks,
-            Tool::Grid => view.has_grid,
-            _ => false,
-        })
+    /// The buttons for the images of the tab.
+    pub(super) fn pair_tools(&self, ui: &Ui, id: TabId) -> Option<Vec<Tool>> {
+        Some(ui.get::<ImagePairView>(self.pairs.get(&id)?.view?)?.tools())
     }
 }
 
@@ -327,6 +297,8 @@ impl PreviewsState {
 mod tests {
     use std::fs;
     use std::time::{Duration, Instant};
+
+    use horizon::ui::image_tools::PairMode;
 
     use super::*;
     use crate::app::shortcut_tests::{app, with_a_file};
@@ -388,7 +360,11 @@ mod tests {
         hex.dispatch(AppAction::RunCommand("preview.compare_difference".to_owned()));
         window.frame();
         let is_marked = |app: &mut HexApp| {
-            app.previews_parts().is_some_and(|p| p.state.is_on_in_pair(p.ui, id, Tool::Difference))
+            let mode = |p: super::super::Parts<'_>| {
+                let view = p.state.pairs.get(&id).and_then(|pane| p.ui.get::<ImagePairView>(pane.view?))?;
+                Some(view.mode())
+            };
+            app.previews_parts().and_then(mode) == Some(PairMode::Difference)
         };
         assert!(is_marked(app(&mut window)));
 

@@ -11,9 +11,10 @@ use glam::Vec2;
 use horizon_core::{Origin, Rect};
 use horizon_graphics::{Filter, Image};
 use horizon_layout::Style;
+use horizon_ui::controls::Tool;
 use horizon_ui::image_tools::hdr::{HdrBuffer, HdrLook};
-use horizon_ui::image_tools::{ImageInspector, Overlay};
-use horizon_ui::image_view::{ImageView, STEP, Zoom};
+use horizon_ui::image_tools::{ImageInspector, ImageTool};
+use horizon_ui::image_view::Zoom;
 use horizon_ui::{Ui, WidgetId};
 
 use super::links::PreviewScope;
@@ -404,107 +405,28 @@ impl PicturePreview {
         ui.get::<ImageInspector>(self.view?)
     }
 
-    fn with_view<T>(&self, ui: &mut Ui, change: impl FnOnce(&mut ImageView) -> T) -> Option<T> {
-        ui.get_mut::<ImageInspector>(self.view?).map(|view| view.change_view(change))
+    /// The buttons for a toolbar over the image, `None` before it is mounted.
+    #[must_use]
+    pub fn tools(&self, ui: &Ui) -> Option<Vec<Tool>> {
+        self.shown(ui).map(ImageInspector::tools)
     }
 
-    /// Changes the zoom, which gets the size of the image and that of its room as well.
-    fn zoom(&self, ui: &mut Ui, change: impl FnOnce(&mut Zoom, Vec2, Vec2)) {
-        self.with_view(ui, |view| view.with_view(self.bounds, change));
-    }
-
-    /// Back to fitted.
-    pub fn fit(&mut self, ui: &mut Ui) {
-        self.zoom(ui, |zoom, _, _| zoom.fit());
-    }
-
-    /// One picture pixel to a screen pixel.
-    pub fn actual_size(&mut self, ui: &mut Ui) {
-        self.zoom(ui, |zoom, _, _| zoom.real_size());
-    }
-
-    /// Zooms by whole steps (`1` in, `-1` out) round the middle.
-    pub fn zoom_steps(&mut self, ui: &mut Ui, steps: i32) {
-        self.zoom(ui, |zoom, content, room| zoom.zoom_by(STEP.powi(steps), Vec2::ZERO, content, room));
+    /// Does what one of them says. Gives what there is to say about it.
+    pub fn press(&self, ui: &mut Ui, tool: ImageTool) -> Option<String> {
+        ui.get_mut::<ImageInspector>(self.view?)?.press(tool, self.bounds)
     }
 
     /// Zooms to cover the whole room.
-    pub fn cover(&mut self, ui: &mut Ui) {
-        self.zoom(ui, Zoom::cover);
-    }
-
-    /// Turns the picture a quarter clockwise.
-    pub fn turn(&mut self, ui: &mut Ui) {
-        self.with_view(ui, ImageView::turn);
-    }
-
-    /// Shows or hides the checkerboard behind the picture. Gives whether it is shown now.
-    pub fn toggle_checkerboard(&mut self, ui: &mut Ui) -> bool {
-        let toggle = |view: &mut ImageView| {
-            view.has_checks = !view.has_checks;
-            view.has_checks
-        };
-        self.with_view(ui, toggle).unwrap_or(false)
-    }
-
-    /// Shows or hides the pixel grid. Gives whether it is on now.
-    pub fn toggle_pixel_grid(&mut self, ui: &mut Ui) -> bool {
-        let toggle = |view: &mut ImageView| {
-            view.has_grid = !view.has_grid;
-            view.has_grid
-        };
-        self.with_view(ui, toggle).unwrap_or(false)
-    }
-
-    /// Changes the light of an HDR image. Gives what `change` says, and nothing for any other image.
-    fn with_light(&self, ui: &mut Ui, change: impl FnOnce(&mut ImageInspector) -> String) -> Option<String> {
-        ui.get_mut::<ImageInspector>(self.view?).filter(|view| view.is_hdr()).map(change)
+    pub fn cover(&self, ui: &mut Ui) {
+        if let Some(view) = self.view.and_then(|view| ui.get_mut::<ImageInspector>(view)) {
+            view.change_view(|view| view.with_view(self.bounds, Zoom::cover));
+        }
     }
 
     /// Whether the shown image is an HDR one (`.hdr`, `.exr`, `.pfm`).
     #[must_use]
     pub fn is_hdr(&self, ui: &Ui) -> bool {
         self.shown(ui).is_some_and(ImageInspector::is_hdr)
-    }
-
-    /// Changes the exposure of an HDR image by quarters of a stop, or by whole ones. Says the exposure and the tone map now.
-    pub fn step_exposure(&mut self, ui: &mut Ui, steps: i32, whole: bool) -> Option<String> {
-        self.with_light(ui, |view| {
-            view.step_exposure(steps, whole);
-            format!("Exposure {:+.2} EV, {}", view.look().ev, view.look().tone_map_name())
-        })
-    }
-
-    /// Switches an overlay of an HDR image. Says what it did.
-    pub fn toggle_overlay(&mut self, ui: &mut Ui, overlay: Overlay) -> Option<String> {
-        self.with_light(ui, |view| {
-            let name = match overlay {
-                Overlay::FalseColor => "False color",
-                Overlay::Zebras => "Out-of-gamut zebras",
-                Overlay::Split => "Split with clipped screen",
-            };
-            format!("{name} {}", if view.toggle(overlay) == Some(true) { "on" } else { "off" })
-        })
-    }
-
-    /// Goes on to the next tone map of an HDR image, and says which one that is.
-    pub fn cycle_tonemap(&mut self, ui: &mut Ui) -> Option<String> {
-        self.with_light(ui, |view| {
-            view.change_look(HdrLook::next_tone_map);
-            format!("Tone map {}", view.look().tone_map_name())
-        })
-    }
-
-    /// Whether the checkerboard is on.
-    #[must_use]
-    pub fn checkerboard(&self, ui: &Ui) -> bool {
-        self.shown(ui).is_some_and(|shown| shown.view().has_checks)
-    }
-
-    /// Whether the pixel grid is on (it shows only when zoomed in far enough).
-    #[must_use]
-    pub fn pixel_grid(&self, ui: &Ui) -> bool {
-        self.shown(ui).is_some_and(|shown| shown.view().has_grid)
     }
 
     /// The text of the corner with format and file size, `None` without an image.
