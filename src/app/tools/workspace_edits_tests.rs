@@ -177,7 +177,7 @@ fn files_are_made_renamed_and_deleted_and_never_replaced() {
         (create(&outside), "is outside of the open folders"),
         (create(&up), "is outside of the open folders"),
         (delete(&project), "folder not empty"),
-        (whole, "root"),
+        (whole, "a workspace folder can't be deleted"),
     ] {
         let refusal = apply(&mut window, std::slice::from_ref(&step)).expect_err(why).to_string();
         assert!(refusal.contains(why), "{refusal}");
