@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds programs of a release on a Mac with Apple silicon.
+# Builds programs of a release for a Mac with Apple silicon, on such a Mac or on one with an Intel processor.
 #
 #   bash packaging/macos_programs.sh SOURCES TARGET PROGRAMS [NAME ...]
 #
@@ -9,7 +9,12 @@
 # PROFILE=fast builds in a fraction of the time, for a trial of the packages. Such programs are slow and never published.
 set -euo pipefail
 [ $# -ge 3 ] || { echo "Usage: bash packaging/macos_programs.sh SOURCES TARGET PROGRAMS [NAME ...]" >&2; exit 1; }
-[ "$(uname -sm)" = "Darwin arm64" ] || { echo "This needs a Mac with Apple silicon" >&2; exit 1; }
+cross=()
+case $(uname -sm) in
+  "Darwin arm64") ;;
+  "Darwin x86_64") rustup target add aarch64-apple-darwin; cross=(--target aarch64-apple-darwin) ;;
+  *) echo "This needs a Mac" >&2; exit 1 ;;
+esac
 mkdir -p "$2" "$3"
 S=$(cd "$1" && pwd -P) T=$(cd "$2" && pwd -P) P=$(cd "$3" && pwd -P) profile=${PROFILE:-release}
 shift 3
@@ -38,7 +43,7 @@ for name in "$@"; do
     *) echo "unknown program: $name" >&2; exit 1 ;;
   esac
   begun=$(date +%s)
-  (cd "$S/$folder" && cargo build --profile "$profile" --locked --bin "$name" "${more[@]}")
-  cp "$T/$profile/$name" "$P/$name"
+  (cd "$S/$folder" && cargo build --profile "$profile" --locked ${cross[@]+"${cross[@]}"} --bin "$name" "${more[@]}")
+  cp "$T/${cross[1]:+${cross[1]}/}$profile/$name" "$P/$name"
   echo "== $name built in $(($(date +%s) - begun)) s"
 done
