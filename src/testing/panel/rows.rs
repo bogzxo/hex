@@ -148,10 +148,10 @@ impl TestLines {
                     let is_open = folds.is_open(&key, part, false);
                     let label = (project.name.clone(), project.kind.label().to_owned());
                     if part_is_open {
-                        rows.push(Row::group(Target::Project(p), key, 0, label, is_open));
+                        rows.push(Row::group(Target::Project(p), key, 1, label, is_open));
                     }
                     project_is_open &= is_open;
-                    depth = 1;
+                    depth = 2;
                 }
                 for (s, suite) in project.suites.iter().enumerate() {
                     let suite_has = project_has || has(&suite.name);
@@ -159,6 +159,8 @@ impl TestLines {
                     let mut suite_is_open = project_is_open;
                     let mut depth = depth;
                     if grouped && several_suites(project) {
+                        // It has an arrow as the head of its part has one, so it stands further in than that.
+                        depth = depth.max(1);
                         let key = format!("{part_key}\u{1f}{}", suite.key);
                         let is_open = folds.is_open(&key, part, false);
                         if project_is_open {

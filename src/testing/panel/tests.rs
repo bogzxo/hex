@@ -176,10 +176,10 @@ fn files_have_a_row_only_where_there_are_several() {
         "Failed | 1",
         "shut | Doors.hor | 400 ms",
         "Passed | 2 in 800 ms",
-        "Doors.hor | scripts | 1",
-        "  open | 400 ms",
-        "Bar.hor | scripts/ui | 1",
-        "  full | 400 ms",
+        "  Doors.hor | scripts | 1",
+        "    open | 400 ms",
+        "  Bar.hor | scripts/ui | 1",
+        "    full | 400 ms",
     ];
     assert_eq!(shown.reads(), expected);
 
@@ -202,7 +202,7 @@ fn the_filter_finds_a_test_in_what_is_folded() {
     shown.panel().collapse_all();
     shown.panel().focus_filter();
     shown.send(InputEvent::Text("17_".to_owned()));
-    assert_eq!(shown.reads(), ["Passed | 1 in 400 ms", "Doors.hor | scripts | 1", "  17_of_many | 400 ms"]);
+    assert_eq!(shown.reads(), ["Passed | 1 in 400 ms", "  Doors.hor | scripts | 1", "    17_of_many | 400 ms"]);
     shown.send(InputEvent::Text("x".to_owned()));
     assert!(shown.reads().is_empty());
     assert_eq!(shown.panel().says(NONE), "No test has that in its name.");
