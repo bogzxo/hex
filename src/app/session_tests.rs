@@ -489,13 +489,13 @@ fn a_game_is_published_for_the_browser_and_played_there() {
             app(&mut window).engine_enter();
             window.frame();
             app(&mut window).dispatch(AppAction::RunCommand("engine.publish_game".to_owned()));
-            wait(&mut window, "the choice of the browser", |app| app.publish_buttons()[0].is_some());
-            let web = app(&mut window).publish_buttons()[0].expect("the browser");
+            wait(&mut window, "the choice of the browser", |app| app.publish_button("browser").is_some());
+            let web = app(&mut window).publish_button("browser").expect("the browser");
             window.click(web.x, web.y);
             press(&mut window, KeyStroke::new(Key::Enter, false, false, false));
-            wait(&mut window, "the button that plays", |app| app.publish_buttons()[1].is_some());
+            wait(&mut window, "the button that plays", |app| app.publish_button("play").is_some());
             assert!(project.join("dist/Super_Solstice-web/index.html").is_file());
-            let play = app(&mut window).publish_buttons()[1].expect("the button");
+            let play = app(&mut window).publish_button("play").expect("the button");
             window.click(play.x, play.y);
             wait(&mut window, "the browser to be started", |_| {
                 let opened = fs::read_to_string(folder.join(OPENED));

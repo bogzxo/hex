@@ -95,6 +95,12 @@ pub fn files_of(slug: &str) -> Vec<(String, &'static [u8])> {
     files
 }
 
+/// The text of a file of a sample.
+#[must_use]
+pub fn text_of(slug: &str, path: &str) -> Option<&'static str> {
+    SAMPLES.get_file(format!("{slug}/{path}"))?.contents_utf8()
+}
+
 fn write_files(files: &[(String, &[u8])], folder: &Path) -> io::Result<()> {
     for (path, bytes) in files {
         let path = folder.join(path);

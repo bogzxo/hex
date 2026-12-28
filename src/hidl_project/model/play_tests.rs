@@ -244,6 +244,15 @@ fn the_scripts_of_the_guide_are_right() {
     works(&root);
 }
 
+/// The start screen shows it to somebody who sees HIDL for the first time.
+#[test]
+fn the_scripts_of_the_first_lesson_are_written_as_hidl_fmt_writes_them() {
+    let made = Made::new("lesson");
+    let root = made.project(ProjectTemplate::SampleSuperSolstice, "Lesson", TypingMode::Gradual);
+    let checked = run("hidl", &["fmt", "--check", &root.join("scripts").display().to_string()]);
+    assert!(checked.status.success(), "{}", said(&checked));
+}
+
 #[test]
 fn every_sample_is_checked_and_played() {
     let made = Made::new("samples");

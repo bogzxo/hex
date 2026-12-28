@@ -2,18 +2,17 @@
 //! step when Hex sees it happen, never because the learner pressed Next.
 //!
 //! It owns no widgets and does no I/O. The host feeds it a [`LessonObservation`] whenever something
-//! may have changed and reads [`JumpLesson::steps`] back when [`JumpLesson::observe`] says so.
+//! may have changed and reads [`JumpLesson::done`] back when [`JumpLesson::observe`] says so.
 //! It is declared from `app/dawn_extras.rs`, which also draws the lesson card.
 
-/// The script of the Super Solstice sample that holds the number to change.
+/// The sample game that the lesson opens.
+pub const LESSON_SAMPLE: &str = "super_solstice";
+/// Its script that holds the number to change.
 pub const LESSON_SCRIPT: &str = "scripts/HeroController.hor";
 /// The exported field the lesson asks the learner to raise.
 pub const LESSON_FIELD: &str = "jump_velocity";
 /// The sample's `@range` ends here; a value already near it may be changed either way.
 const NEAR_TOP: f32 = 600.0;
-
-/// How many steps the lesson has.
-pub const STEPS: usize = 4;
 
 /// Where the learner is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -27,29 +26,29 @@ pub enum LessonStep {
 }
 
 impl LessonStep {
-    const ORDER: [Self; STEPS] = [Self::OpenScript, Self::ChangeJump, Self::Save, Self::Play];
+    pub const ORDER: [Self; 4] = [Self::OpenScript, Self::ChangeJump, Self::Save, Self::Play];
 
-    /// The line shown for the step in the lesson card.
+    /// The line shown for the step in the lesson card, and the title of the card once all are done.
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
-            Self::OpenScript => "Open the hero's script",
+            Self::OpenScript => "Open the script of the hero",
             Self::ChangeJump => "Make jump_velocity bigger",
-            Self::Save => "Save the file (Ctrl+S)",
-            Self::Play => "Run the game and jump",
-            Self::Done => "Done",
+            Self::Save => "Save it with Ctrl+S",
+            Self::Play => "Play, and jump with Space",
+            Self::Done => "The hero jumps higher",
         }
     }
 
-    /// One sentence on what to do now.
+    /// How it is done, and what was done at the end.
     #[must_use]
     pub const fn hint(self) -> &'static str {
         match self {
-            Self::OpenScript => "Open scripts/HeroController.hor from the Explorer.",
-            Self::ChangeJump => "Change 420 to a bigger number such as 560.",
-            Self::Save => "Press Ctrl+S. A running game picks the change up by itself.",
-            Self::Play => "Press F5 in the Engine workspace, then press Space to jump.",
-            Self::Done => "You changed how a game behaves. That is game programming.",
+            Self::OpenScript => "It is scripts/HeroController.hor in the Explorer.",
+            Self::ChangeJump => "Change 420 to 560 or so, in the line that is marked.",
+            Self::Save => "A game that runs takes the change over by itself.",
+            Self::Play => "The button below starts the game.",
+            Self::Done => "You changed how a game behaves while it ran. The numbers at the top of a behaviour all work like that, and they stand in the Inspector too.",
         }
     }
 }
@@ -94,10 +93,10 @@ impl JumpLesson {
         self.step == LessonStep::Done
     }
 
-    /// Every step with whether it is done.
-    pub fn steps(&self) -> impl Iterator<Item = (LessonStep, bool)> {
-        let at = self.step;
-        LessonStep::ORDER.into_iter().map(move |s| (s, s < at))
+    /// How many steps are done.
+    #[must_use]
+    pub fn done(&self) -> usize {
+        LessonStep::ORDER.iter().filter(|step| **step < self.step).count()
     }
 
     /// Takes in what the host sees. `true` when the step moved, so the card needs new text.
@@ -204,7 +203,7 @@ mod tests {
     /// A prefab or a scene with a value of its own would win over the number in the script, and the lesson had no effect.
     #[test]
     fn only_the_script_of_the_sample_says_how_high_the_hero_jumps() {
-        let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
+        let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples").join(LESSON_SAMPLE);
         let mut folders = vec![sample.clone()];
         let mut says = vec![];
         while let Some(folder) = folders.pop() {
@@ -220,6 +219,24 @@ mod tests {
             }
         }
         assert_eq!(says, [LESSON_SCRIPT]);
+    }
+
+    /// What the card says to type is about the number that stands in the game, and the game takes it.
+    #[test]
+    fn the_card_names_what_is_in_the_script() {
+        let script = crate::hidl_project::samples::text_of(LESSON_SAMPLE, LESSON_SCRIPT).expect("the script");
+        let field = find_field(script.lines(), LESSON_FIELD).expect("the number");
+        let line = script.lines().nth(field.line).expect("its line");
+        let hint = LessonStep::ChangeJump.hint();
+        let numbers: Vec<f32> = hint.split_whitespace().filter_map(|word| word.parse().ok()).collect();
+        let [now, higher] = numbers[..] else { panic!("{hint}") };
+        assert_eq!(now, field.value);
+        let range = line.split_once("@range(").and_then(|(_, rest)| rest.split_once(')')).expect("a range").0;
+        let most: f32 = range.split(", ").nth(1).and_then(|most| most.parse().ok()).expect("its end");
+        assert!(is_higher(now, higher) && higher <= most, "{higher} of {range}");
+        assert!(LessonStep::ChangeJump.title().contains(LESSON_FIELD));
+        assert!(LessonStep::OpenScript.hint().contains(LESSON_SCRIPT));
+        assert!(script.contains("input.pressed(jump)"), "what the last step says to press");
     }
 
     #[test]

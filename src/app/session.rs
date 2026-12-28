@@ -24,7 +24,7 @@ use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::dock::{BOTTOM_ID, SIDEBAR_ID};
 use crate::editor::TabId;
 use crate::settings::{
-    BACKUP_AFTER, BACKUP_AGAIN, BackupRestoreReport, BackupRetarget, CredentialStore, DockSnapshot, EngineWindowPlace,
+    BACKUP_AFTER, BACKUP_AGAIN, BackupRestoreReport, BackupRetarget, CredentialStore, DockSnapshot, EngineWindowPlace, ScenePreview,
     KEYS_FILE, KEYS_FILE_BEFORE, LEGACY_FILE, LEGACY_KEYS_FILE, SessionController, SessionPaths, SessionSaveReport,
     StartupReport, TERMINAL_SESSIONS_FILE, WindowBounds,
 };
@@ -582,6 +582,16 @@ impl super::HexApp {
         if let Some(project) = self.primary_root() {
             self.session_state.controller.keep_engine_window(EngineWindowPlace { project, is_out, bounds });
         }
+    }
+
+    /// The preview of scenes as it was left in this project. A file without a project has it as other such files have.
+    pub(super) fn session_scene_preview(&self) -> Option<&ScenePreview> {
+        self.session_state.controller.scene_preview(&self.primary_root().unwrap_or_default())
+    }
+
+    pub(super) fn session_keep_scene_preview(&mut self, is_open: bool, size: Option<[f32; 2]>) {
+        let project = self.primary_root().unwrap_or_default();
+        self.session_state.controller.keep_scene_preview(ScenePreview { project, is_open, size });
     }
 
     /// Attaches the restored workspace folder into Explorer, VCS, Tools, and Terminal
