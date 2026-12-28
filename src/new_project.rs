@@ -8,5 +8,5 @@ pub mod tools;
 mod tests;
 
 pub use make::{Made, Order, Place, STOPPED, files_of, free_beside, make, namespace_of, repository_around, wrong_with};
-pub use table::{Choice, Group, Language, ProjectType, Table, Tool, table};
+pub use table::{Choice, Goes, Group, Language, ProjectType, Table, Tool, table};
 pub use tools::{Found, look_for};

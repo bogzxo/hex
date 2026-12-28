@@ -2,7 +2,7 @@
 //! whoever makes a project without the window, such as an agent, reads the same.
 //!
 //! A type counts only once it is `proven`: somebody has made it, built it, run its tests and started it with F5. Until then
-//! [`Table::shown`] leaves it out, and a language without any proven type as well.
+//! [`Table::shown`] leaves it out, and a language without any proven type has an empty folder in its place.
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -64,6 +64,17 @@ pub enum Group {
     Games,
 }
 
+/// Where a project goes as long as nobody has said it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Goes {
+    /// Beside the last one.
+    #[default]
+    Anywhere,
+    /// Into the folder that Hex starts extensions from.
+    Extensions,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Choice {
@@ -103,6 +114,8 @@ pub struct ProjectType {
     pub opens: String,
     #[serde(default)]
     pub options: Vec<Choice>,
+    #[serde(default)]
+    pub goes: Goes,
     /// Its thumbnail, or a few letters in its place.
     #[serde(default)]
     pub shows: String,
@@ -111,6 +124,9 @@ pub struct ProjectType {
 }
 
 static TABLE: LazyLock<Table> = LazyLock::new(|| serde_json::from_str(include_str!("table.json")).expect("table.json is whole"));
+
+/// The type that needs no language: a folder with nothing in it.
+const EMPTY: &str = "empty";
 
 /// All there is, also what isn't proven.
 #[must_use]
@@ -122,11 +138,23 @@ impl Table {
     /// What may be offered.
     #[must_use]
     pub fn shown(&self) -> Self {
-        let languages = self.languages.iter().filter_map(|language| {
+        let languages = self.languages.iter().map(|language| {
             let types: Vec<_> = language.types.iter().filter(|one| !one.proven.is_empty()).cloned().collect();
-            (!types.is_empty()).then(|| Language { types, ..language.clone() })
+            if !types.is_empty() || language.file.is_empty() {
+                return Language { types: if types.is_empty() { language.types.clone() } else { types }, ..language.clone() };
+            }
+            // Whoever looks for a language finds it, and never a page with nothing on it.
+            let empty = self.empty().map(|empty| ProjectType {
+                says: format!("A folder with nothing in it. There is no ready-made project for {} yet.", language.name),
+                ..empty.clone()
+            });
+            Language { types: empty.into_iter().collect(), about: "An empty folder".to_owned(), ..language.clone() }
         });
         Self { languages: languages.collect() }
+    }
+
+    fn empty(&self) -> Option<&ProjectType> {
+        self.languages.iter().flat_map(|language| &language.types).find(|one| one.id == EMPTY)
     }
 
     #[must_use]
@@ -136,7 +164,8 @@ impl Table {
 
     #[must_use]
     pub fn find(&self, language: &str, id: &str) -> Option<&ProjectType> {
-        self.language(language)?.types.iter().find(|one| one.id == id)
+        let own = self.language(language)?.types.iter().find(|one| one.id == id);
+        own.or_else(|| self.empty().filter(|_| id == EMPTY))
     }
 
     /// The languages in the order they are listed: those used `last` first, then HIDL, then the others by name, and the folder

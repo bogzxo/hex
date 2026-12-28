@@ -108,7 +108,7 @@ const TAKEN: &[&str] = &[
     "abstract", "alignas", "all", "as", "assert", "async", "auto", "aux", "await", "base", "bool", "break", "build", "byte", "case",
     "catch", "char", "class", "clean", "con", "console", "const", "continue", "core", "crate", "def", "default", "deps", "do",
     "double", "dyn", "else", "enum", "examples", "extern", "false", "final", "float", "fn", "for", "func", "go", "goto", "greeting",
-    "help", "if", "impl", "import", "in", "incremental", "install", "int", "interface", "is", "java", "let", "long", "loop", "main",
+    "help", "hex", "if", "impl", "import", "in", "incremental", "install", "int", "interface", "is", "java", "let", "long", "loop", "main",
     "match", "microsoft", "mod", "module", "move", "mut", "namespace", "new", "nil", "none", "nul", "null", "object", "operator",
     "override", "package", "private", "prn", "proc", "program", "public", "ref", "return", "self", "short", "signed", "sizeof",
     "static", "std", "string", "struct", "super", "switch", "system", "template", "test", "tests", "this", "throw", "trait", "true",
@@ -139,6 +139,14 @@ impl Names {
         self.words.iter().map(|word| word[..1].to_ascii_uppercase() + &word[1..]).collect()
     }
 
+    /// The name itself where it may be one of a project of HIDL, or its words.
+    fn title(&self) -> String {
+        let is_fine = words_of(&self.name) == self.words
+            && self.name.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && self.name.chars().all(|c| c.is_ascii_alphanumeric() || " -_".contains(c));
+        if is_fine { self.name.clone() } else { self.words.join(" ") }
+    }
+
     fn get(&self, what: &str, tool_version: &str) -> Option<String> {
         Some(match what {
             "name" => self.name.clone(),
@@ -146,6 +154,7 @@ impl Names {
             "ident" => self.words.join("_"),
             "flat" => self.words.concat(),
             "pascal" => self.pascal(),
+            "title" => self.title(),
             "tool_version" => tool_version.to_owned(),
             _ => return None,
         })

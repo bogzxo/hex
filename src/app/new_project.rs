@@ -29,7 +29,7 @@ use crate::bridge::{AppAction, CommandDescriptor};
 use crate::editor::write_atomic;
 use crate::hidl_project::TypingMode;
 use crate::modules::ModuleId;
-use crate::new_project::{self as projects, Choice, Found, Group, Made, Order, Place, Table, Tool};
+use crate::new_project::{self as projects, Choice, Found, Goes, Group, Made, Order, Place, Table, Tool};
 use crate::tools::ProjectKind;
 
 const LEAST: Vec2 = Vec2::new(720.0, 420.0);
@@ -83,6 +83,8 @@ struct Making {
 pub(in crate::app) struct NewProjectState {
     window: Option<Mounted>,
     remembered: Remembered,
+    /// The folder that the next project goes into, unless its type belongs into another one.
+    usual: String,
     /// By the command that starts the tool.
     tools: HashMap<String, Found>,
     thumbnails: HashMap<String, Image>,
@@ -181,12 +183,14 @@ impl HexApp {
             Some(remembered.parent.clone())
         };
         self.new_project_state.remembered = remembered;
+        let parent = parent.unwrap_or_default();
+        self.new_project_state.usual.clone_from(&parent);
         (self.new_project_state.has_own_name, self.new_project_state.seen) = (false, None);
         self.new_project_ask_for_news();
         let (languages, used) = self.new_project_languages();
         if let Some(form) = self.new_project_form() {
             form.set_languages(languages, used);
-            form.begin(NAME, &parent.unwrap_or_default());
+            form.begin(NAME, &parent);
         }
     }
 
@@ -373,6 +377,7 @@ impl HexApp {
 
     /// What goes along with the name, the folder and the type.
     fn new_project_follow(&mut self) {
+        self.new_project_follow_type();
         let repository = self.new_project_state.seen.as_ref().and_then(|seen| seen.repository.clone());
         let Some(form) = self.new_project_form() else { return };
         let name = form.name().to_owned();
@@ -409,6 +414,20 @@ impl HexApp {
         form.set_files(one.map(|one| projects::files_of(one, &name)).unwrap_or_default());
         self.new_project_say_place();
         self.ui.request_redraw();
+    }
+
+    /// An extension goes where Hex starts extensions from, and anything else beside the last project, until somebody writes
+    /// another folder.
+    fn new_project_follow_type(&mut self) {
+        let Some(extensions) = self.extensions_own_root().map(|root| root.to_string_lossy().into_owned()) else { return };
+        let usual = self.new_project_state.usual.clone();
+        let Some(form) = self.new_project_form() else { return };
+        let Some((language, one)) = form.chosen_language().zip(form.chosen_type()) else { return };
+        let goes = projects::table().find(&language.id, &one.id).map_or(Goes::Anywhere, |one| one.goes);
+        let (from, to) = if goes == Goes::Extensions { (usual, extensions) } else { (extensions, usual) };
+        if from != to && Path::new(form.folder()).parent() == Some(Path::new(&from)) {
+            form.set_parent(&to);
+        }
     }
 
     /// The folder as it is written now, whole.
@@ -562,7 +581,8 @@ impl HexApp {
         remembered.languages.retain(|id| *id != wanted.language);
         remembered.languages.insert(0, wanted.language.clone());
         remembered.languages.truncate(USED_LAST);
-        if let Some(parent) = Path::new(&wanted.folder).parent() {
+        let goes = projects::table().find(&wanted.language, &wanted.project_type).map_or(Goes::Anywhere, |one| one.goes);
+        if let Some(parent) = Path::new(&wanted.folder).parent().filter(|_| goes == Goes::Anywhere) {
             remembered.parent = parent.to_string_lossy().into_owned();
         }
         let text = serde_json::to_vec_pretty(&self.new_project_state.remembered);

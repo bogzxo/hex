@@ -153,6 +153,9 @@ impl super::super::HexApp {
     pub(in crate::app) fn tools_start_debugging(&mut self) {
         // It counts for this start, whatever becomes of it.
         let built = self.debug_take_built();
+        if self.extensions_start_open_one() {
+            return;
+        }
         if let Some(root) = self.game_2d_root() {
             self.save_all_now();
             if self.debug_errors_stop_the_game(&root, true) {
@@ -375,6 +378,9 @@ impl super::super::HexApp {
     /// Ctrl+F5: the selected configuration run without the debugger, in the terminal (or
     /// `horizon-player.exe` for 2D Engine game projects). Returns whether it was handed over.
     pub(super) fn tools_run_without_debugging(&mut self) -> bool {
+        if self.extensions_start_open_one() {
+            return true;
+        }
         if let Some(root) = self.game_2d_root() {
             self.save_all_now();
             if self.debug_errors_stop_the_game(&root, false) {

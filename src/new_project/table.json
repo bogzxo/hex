@@ -77,6 +77,20 @@
           "proven": ""
         },
         {
+          "id": "extension",
+          "name": "Extension for Hex",
+          "about": "A command of your own",
+          "says": "Gives Hex a command of your own, in the palette and on a key.",
+          "words": ["plugin", "addon", "add-on"],
+          "starts": "F5 starts it in this Hex",
+          "tests": "One of a line of text, passes",
+          "files": "hidl/extension",
+          "opens": "main.hor",
+          "goes": "extensions",
+          "shows": "@",
+          "proven": ""
+        },
+        {
           "id": "rad_horizon_racer",
           "name": "Rad Horizon Racer",
           "about": "A coast road at dusk",
@@ -129,7 +143,7 @@
         "name": "clang",
         "command": "clang",
         "without": "21.0",
-        "setup": "clangd"
+        "setup": "cpp"
       },
       "types": [
         {
@@ -232,7 +246,7 @@
         "name": "clang",
         "command": "clang",
         "without": "21.0",
-        "setup": "clangd"
+        "setup": "cpp"
       },
       "types": [
         {

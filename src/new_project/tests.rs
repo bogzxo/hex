@@ -176,7 +176,11 @@ fn what_was_used_last_comes_first_and_the_empty_folder_last() {
 #[test]
 fn only_what_was_tried_is_offered() {
     let shown = table().shown();
-    assert!(shown.languages.iter().all(|language| !language.types.is_empty() && language.types.iter().all(|one| !one.proven.is_empty())));
+    assert_eq!(shown.languages.len(), table().languages.len(), "every language can be found");
+    for language in &shown.languages {
+        assert!(!language.types.is_empty(), "{} has an empty page", language.name);
+        assert!(language.types.iter().all(|one| !one.proven.is_empty() || one.id == "empty"), "{}", language.name);
+    }
     let mut some = table().clone();
     for language in &mut some.languages {
         for one in &mut language.types {
@@ -184,7 +188,10 @@ fn only_what_was_tried_is_offered() {
         }
     }
     let shown = some.shown();
-    assert!(shown.language("html").is_none(), "a language without any type isn't there either");
+    let html = shown.language("html").expect("HTML");
+    assert_eq!(html.types.iter().map(|one| one.id.as_str()).collect::<Vec<_>>(), ["empty"]);
+    assert!(html.types[0].says.contains("no ready-made project for HTML"), "{}", html.types[0].says);
+    assert!(table().find("html", "empty").is_some(), "and it can be made");
     assert_eq!(shown.language("rust").expect("Rust").types.len(), 1);
 }
 

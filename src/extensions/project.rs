@@ -304,6 +304,29 @@ mod tests {
         }
     }
 
+    /// Whatever somebody calls it, what New Project writes is an extension that Hex can start.
+    #[test]
+    fn a_new_extension_is_right_under_any_name() {
+        let folder = tempfile::tempdir().unwrap();
+        let one = crate::new_project::table().find("hidl", "extension").expect("the type");
+        for (at, name) in ["Word Count", "2048", "class", "\u{dc}ber-App", "hex", "Settings", "core", "a.b_C"].into_iter().enumerate() {
+            let order = crate::new_project::Order {
+                name: name.to_owned(),
+                folder: folder.path().join(at.to_string()),
+                tool_version: None,
+                git: false,
+                namespace: String::new(),
+                typing: crate::hidl_project::TypingMode::Strict,
+            };
+            let made = crate::new_project::make(one, None, &order, &|| false).expect(name);
+            let text = fs::read_to_string(made.folder.join(PROJECT_FILE)).unwrap();
+            let manifest = read_manifest(&made.folder, ExtensionSource::User, &text).expect(name).expect("it is an extension");
+            assert!(manifest.wrong.is_none(), "{name}, {:?}", manifest.wrong);
+            let built = build(&OwnFiles::read(&made.folder).unwrap()).unwrap_or_else(|why| panic!("{name}, {why:?}"));
+            assert_eq!(built.commands.iter().map(|one| one.title.as_str()).collect::<Vec<_>>(), ["Count the Words"], "{name}");
+        }
+    }
+
     #[test]
     fn only_the_library_of_hidl_is_what_hex_calls() {
         let folder = tempfile::tempdir().unwrap();

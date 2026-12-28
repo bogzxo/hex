@@ -240,13 +240,32 @@ fn a_repository_around_it_is_said_and_no_other_begins_in_it() {
 }
 
 #[test]
-fn only_types_that_were_tried_are_there_and_none_of_a_module_that_is_off() {
+fn only_types_that_were_tried_are_there() {
     let mut desk = Desk::new("tried");
     desk.app().new_project_state.shows_all = false;
     let ids = |table: &Table| table.languages.iter().flat_map(|one| one.types.iter().map(|of| (one.id.clone(), of.id.clone()))).collect::<Vec<_>>();
     let shown = desk.app().new_project_table();
-    assert!(shown.languages.iter().flat_map(|one| &one.types).all(|one| !one.proven.is_empty()));
+    assert!(shown.languages.iter().flat_map(|one| &one.types).all(|one| !one.proven.is_empty() || one.id == "empty"));
     assert_eq!(ids(&shown), ids(&projects::table().shown()));
+}
+
+/// For a language of which nothing was tried yet.
+#[test]
+fn an_empty_folder_of_a_language_is_made() {
+    let mut desk = Desk::new("of-a-language");
+    desk.app().new_project_state.shows_all = false;
+    let work = desk.folder.0.join("work");
+    let table = desk.app().new_project_table();
+    let Some(language) = table.languages.iter().find(|one| !one.file.is_empty() && one.types.iter().all(|one| one.id == "empty")) else { return };
+    let id = language.id.clone();
+    desk.app().new_project_open(Some((&id, "empty")));
+    desk.form().set_parent(&work.to_string_lossy());
+    desk.window.frame();
+    assert_eq!(desk.form().chosen_type().map(|one| one.name.clone()).as_deref(), Some("Empty Folder"));
+    desk.window.types("drafts");
+    desk.press(Key::Enter);
+    assert_eq!(desk.is_made(), None);
+    assert!(work.join("drafts").is_dir());
 }
 
 /// The window is there in the next frame, and the tools of thirteen languages don't hold it up.
@@ -263,4 +282,73 @@ fn it_opens_at_once() {
     assert!(desk.is_open());
     let most = if cfg!(debug_assertions) { 250 } else { 50 };
     assert!(took.as_millis() < most, "{took:?}");
+}
+
+/// Its folder is the one that Hex starts extensions from, and F5 starts it there with its files as they are now.
+#[test]
+fn a_new_extension_starts_with_f5_in_this_hex() {
+    let mut desk = Desk::new("extension");
+    let own = desk.folder.0.join("data").join("extensions");
+    let chooses = |desk: &mut Desk, one: &str| {
+        desk.app().new_project_open(Some(("hidl", one)));
+        desk.window.frame();
+        desk.form().folder().to_owned()
+    };
+    let usual = chooses(&mut desk, "library");
+    assert_eq!(chooses(&mut desk, "extension"), own.join(NAME).to_string_lossy());
+    assert_eq!(chooses(&mut desk, "library"), usual, "anything else goes where it went before");
+    chooses(&mut desk, "extension");
+    desk.window.types("Word Count");
+    desk.press(Key::Enter);
+    assert_eq!(desk.is_made(), None);
+    let script = own.join("Word Count").join("main.hor");
+    assert_eq!(desk.app().editor.active_path(), Some(script.as_path()));
+    assert_eq!(chooses(&mut desk, "library"), usual, "the next project doesn't go beside it");
+    desk.press(Key::Escape);
+
+    let offers = |desk: &mut Desk| {
+        let all = desk.app().extensions.commands().into_iter().filter(|one| one.extension_id == "Word Count");
+        all.map(|one| one.title).collect::<Vec<_>>()
+    };
+    assert!(offers(&mut desk).is_empty(), "nothing of it runs before somebody starts it");
+    desk.app().tools_start_debugging();
+    assert_eq!(offers(&mut desk), ["Count the Words"], "{:?}", desk.app().shell_said());
+    let text = fs::read_to_string(&script).expect("the script");
+    fs::write(&script, text.replace("Count the Words", "Count Every Word")).expect("the script is changed");
+    desk.app().tools_start_debugging();
+    assert_eq!(offers(&mut desk), ["Count Every Word"], "{:?}", desk.app().shell_said());
+
+    // F5 was for this Hex. The next one starts it only after somebody has said that it may.
+    let begins = |desk: &mut Desk| {
+        desk.app().session_shutdown();
+        let mut hex = HexApp::new(LaunchOptions::default());
+        hex.test_data_dir = Some(desk.folder.0.join("data"));
+        desk.window = Window(horizon::GameEngine::new(Default::default()));
+        desk.window.0.set_scene(hex);
+        desk.wait("the extensions", |app| app.extensions.get("Word Count").is_some() && !app.extensions_still_start());
+    };
+    begins(&mut desk);
+    assert!(offers(&mut desk).is_empty(), "nobody has trusted it");
+    let look = desk.app().extensions.look_at("Word Count").expect("it is in the list");
+    assert!(!look.was_trusted);
+    desk.app().extensions.trust(look).expect("it starts");
+    begins(&mut desk);
+    assert_eq!(offers(&mut desk), ["Count Every Word"], "it was trusted once");
+}
+
+/// Elsewhere Hex doesn't start it, and says where it belongs.
+#[test]
+fn an_extension_in_another_folder_says_where_it_belongs() {
+    let mut desk = Desk::new("astray");
+    let work = desk.folder.0.join("work");
+    desk.app().new_project_open(Some(("hidl", "extension")));
+    desk.form().set_parent(&work.to_string_lossy());
+    desk.window.frame();
+    desk.press(Key::Enter);
+    assert_eq!(desk.is_made(), None);
+    assert!(work.join(NAME).join("project.hor").is_file(), "a folder that somebody chose stays");
+    desk.app().tools_start_debugging();
+    assert!(desk.app().extensions.commands().iter().all(|one| one.extension_id != NAME));
+    let said = desk.app().shell_said();
+    assert!(said.contains("starts an extension from the folder of the extensions"), "{said}");
 }

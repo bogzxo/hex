@@ -13,6 +13,7 @@
 mod asks;
 #[cfg(test)]
 mod host_tests;
+mod own;
 mod trust;
 #[cfg(test)]
 mod trust_tests;
@@ -247,7 +248,7 @@ impl super::HexApp {
         let data_dir = super::session::rust_hex_data_dir();
         #[cfg(test)]
         let data_dir = self.test_data_dir.clone().or(data_dir);
-        let user = data_dir.as_ref().map(|root| root.join("extensions")).filter(|root| root.is_dir());
+        let user = self.extensions_own_root().filter(|root| root.is_dir());
         self.extensions.set_kept_root(data_dir.as_ref().map(|root| root.join("extension_files")));
         self.extensions.set_guarded(Self::extensions_guarded(data_dir.as_deref()));
         self.extensions_restore();
@@ -578,7 +579,7 @@ impl super::HexApp {
     }
 
     /// Whether the extensions are still to be started, or not all of them are.
-    fn extensions_still_start(&self) -> bool {
+    pub(super) fn extensions_still_start(&self) -> bool {
         !self.extensions_started || self.extensions_state.starting.is_some()
     }
 

@@ -422,6 +422,7 @@ fn all_commands(tools: &Tools, is_on: impl Fn(crate::modules::ModuleId) -> bool)
     if is_on(ModuleId::Hidl) {
         all.extend(hidl_build::hidl_build_commands());
         all.extend(HexApp::hidl_project_commands());
+    all.extend(HexApp::extensions_own_commands());
         all.extend(HexApp::script_runs_commands());
     }
     if is_on(ModuleId::LocalAi) {
@@ -2791,7 +2792,7 @@ impl HexApp {
         if self.subwindows_run_command(cmd) {
             return true;
         }
-        if self.new_project_run_command(cmd) || self.hidl_project_run_command(cmd) || self.hidl_build_handle_command(cmd) || self.script_runs_command(cmd) {
+        if self.new_project_run_command(cmd) || self.extensions_own_run_command(cmd) || self.hidl_project_run_command(cmd) || self.hidl_build_handle_command(cmd) || self.script_runs_command(cmd) {
             return true;
         }
         if cmd == "explorer.quicklook" {
