@@ -10,7 +10,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Your settings come along by themselves.** At its first start this release copies what an earlier Hex kept, that is settings, keys, open files, unsaved text, notes, extensions and installed tools, from `%LOCALAPPDATA%\HexRust` to `%LOCALAPPDATA%\HexRS`. On macOS and Linux the folders have the same names in their usual place. The old folder stays as it is, and an earlier Hex goes on using it.
 - **Help: Release Notes** is **New in Hex** and shows this page.
 - **Tests of HIDL are sentences,** `test "the gate opens" { … }` with `assert` in it. The Test Explorer, the marks beside the lines and **Run All Tests** know only that form, a function whose name begins with `test_` is an ordinary function now.
-- **A number has its range behind the type,** `speed: f32 in 10 to 600 = 180`, and the slider in the Inspector goes over it. `@range` is gone from HIDL.
+- **A number has its range behind the type,** `speed: f32 in 10 to 600 = 180`, and the slider in the Inspector goes over it. An end can be another field, as in `current: int in 0 to max = max`, and the slider and the default follow what the scene has for `max`. `@range` is gone from HIDL.
 - Devices isn't part of 5.0, linking computers comes back once it is built with real pairing and encryption.
 
 ### New

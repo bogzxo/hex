@@ -452,14 +452,11 @@ pub(super) fn field_value<'a>(fields: &[Field], source: &'a str, keys: &[&str]) 
         .map(|f| &source[f.value.clone()])
 }
 
-/// The ends of a range such as `0 to 20`, if both are plain numbers and the first one is smaller.
-fn known_ends(range: &str) -> Option<(f32, f32)> {
-    let (first, last) = range.split_once(" to ")?;
-    Some((number(first)?, number(last)?)).filter(|(first, last)| first < last)
-}
-
+/// A number as a file has it, `1_000` too.
 pub(super) fn number(value: &str) -> Option<f32> {
-    let number = value.trim().parse::<f32>().ok()?;
+    let value = value.trim();
+    let number = if value.contains('_') && !value.starts_with('_') { value.replace('_', "").parse::<f32>() } else { value.parse() };
+    let number = number.ok()?;
     number.is_finite().then_some(number)
 }
 
@@ -2788,7 +2785,10 @@ pub(super) struct SchemaField {
     /// Its default, or what a value of its type begins with, as a document writes it. Empty for a type that has no such
     /// beginning, as an enum.
     pub value: String,
-    pub range: Option<(f32, f32)>,
+    /// Whether `value` stands like this in the script. `Mood.Calm` is only `Calm` here, and no field of that name is meant.
+    pub is_as_written: bool,
+    /// The ends of its range as they are written, `0` and `max` of `in 0 to max`.
+    pub ends: Option<[String; 2]>,
     /// Whether a document can give it: the fields of a component and the parameters of a behaviour.
     pub is_given: bool,
     /// Whether it has no default, so that somebody has to give a value.
@@ -2810,6 +2810,43 @@ pub(super) struct Script {
     pub fields: Vec<SchemaField>,
     /// The components it expects beside it, each by the name it uses and its kind.
     pub expects: Vec<(String, String)>,
+}
+
+/// What a document has for the field of that name, if it has anything.
+pub(super) type Given<'a, 'text> = &'a (dyn Fn(&str) -> Option<&'text str> + 'a);
+
+impl Script {
+    pub fn field(&self, name: &str) -> Option<&SchemaField> {
+        self.fields.iter().find(|field| field.name == name)
+    }
+
+    /// What the field `name` has while no document says it. That can be what another one has, as in `current: int = max`.
+    /// `None` if it comes down to a value that somebody has to give.
+    pub fn default_of<'a, 'text: 'a>(&'a self, name: &str, given: Given<'_, 'text>) -> Option<&'a str> {
+        let mut field = self.field(name)?;
+        // Fields that name each other in a circle have no value.
+        for _ in &self.fields {
+            let Some(other) = self.field(&field.value).filter(|_| field.is_as_written) else {
+                return (!field.is_needed).then_some(&*field.value);
+            };
+            if let Some(raw) = given(&other.name) {
+                return Some(raw);
+            }
+            field = other;
+        }
+        None
+    }
+
+    /// The ends of the range of the field `name`, if both are plain numbers, or fields that have one, and the first one is
+    /// smaller.
+    pub fn range_of(&self, name: &str, given: Given<'_, '_>) -> Option<(f32, f32)> {
+        let ends = self.field(name)?.ends.as_ref()?;
+        let [first, last] = ends.each_ref().map(|end| match self.field(end) {
+            Some(field) => number(given(&field.name).or_else(|| self.default_of(end, given))?),
+            None => number(end),
+        });
+        Some((first?, last?)).filter(|(first, last)| first < last)
+    }
 }
 
 /// A default of a script as a document writes it: `Mood.Calm` is `Calm` there and `vec2(1, 0)` is `(1, 0)`. The files of a
@@ -2970,13 +3007,14 @@ pub(super) fn script_components(source: &str) -> Vec<Script> {
                 _ => "",
             };
             let mut end = i + 3;
-            let mut range = None;
+            let mut ends = None;
             if members.get(end).is_some_and(|&token| parser.text(token) == "in") {
-                let ends = |&&token: &&usize| !matches!(parser.text(token), "=" | "," | ";");
-                let count = members[end + 1..].iter().take_while(ends).count();
+                let goes_on = |&&token: &&usize| !matches!(parser.text(token), "=" | "," | ";");
+                let count = members[end + 1..].iter().take_while(goes_on).count();
                 if count > 0 {
                     let (first, last) = (members[end + 1], members[end + count]);
-                    range = known_ends(&source[parser.tokens[first].range.start..parser.tokens[parser.close(last)].range.end]);
+                    let range = &source[parser.tokens[first].range.start..parser.tokens[parser.close(last)].range.end];
+                    ends = range.split_once(" to ").map(|(first, last)| [first, last].map(|end| end.trim().to_owned()));
                 }
                 end += 1 + count;
             }
@@ -3005,7 +3043,8 @@ pub(super) fn script_components(source: &str) -> Vec<Script> {
                 name: key.to_owned(),
                 of: kind.to_owned(),
                 value: as_document(raw).to_owned(),
-                range,
+                is_as_written: as_document(raw) == raw,
+                ends,
                 is_given,
                 is_needed: is_given && !is_component && !has_default,
                 note: note_above(source, parser.tokens[from.take().unwrap_or(members[i])].range.start),
@@ -3365,7 +3404,7 @@ entity Three: prefabs.thing {{}}
         let fields: Vec<_> = found[0]
             .fields
             .iter()
-            .map(|field| (field.name.as_str(), field.value.as_str(), field.range))
+            .map(|field| (field.name.as_str(), field.value.as_str(), found[0].range_of(&field.name, &|_| None)))
             .collect();
         assert_eq!((&*found[0].name, found[0].target.as_deref()), ("Hero", Some("prefabs.player")));
         assert_eq!(
@@ -3968,7 +4007,7 @@ entity Yard {
             ]
         );
         assert_eq!(said(1), [("glow", None, None), ("wide", Some("Light"), Some("glow != 0"))]);
-        assert_eq!((found[0].fields[2].range, &*found[0].fields[3].note), (Some((0.0, 900.0)), "How far."));
+        assert_eq!((found[0].range_of("speed", &|_| None), &*found[0].fields[3].note), (Some((0.0, 900.0)), "How far."));
     }
 
     #[test]
@@ -3978,15 +4017,20 @@ entity Yard {
         );
         assert_eq!(schemas[0].name, "Movement");
         let fields = &schemas[0].fields;
-        assert_eq!(fields[0].range, Some((0.0, 20.0)));
-        let ends = |range: &str| script_components(&format!("component Bar {{ now: int in {range}, last: int = 7 }}"))[0].fields.iter()
-            .map(|field| (field.range, field.value.clone())).collect::<Vec<_>>();
+        assert_eq!(schemas[0].range_of("speed", &|_| None), Some((0.0, 20.0)));
+        let ends = |range: &str| {
+            let bar = &script_components(&format!("component Bar {{ now: int in {range}, last: int = 7 }}"))[0];
+            bar.fields.iter().map(|field| (bar.range_of(&field.name, &|_| None), field.value.clone())).collect::<Vec<_>>()
+        };
         assert_eq!(ends("-5 to 3 = 1"), [(Some((-5.0, 3.0)), "1".to_owned()), (None, "7".to_owned())]);
         // What isn't a number here has no slider, and the value behind it is still the right one.
         for range in ["0 to max = 1", "0.. = 1", "0 to list.length - 1 = 1"] {
             assert_eq!(ends(range), [(None, "1".to_owned()), (None, "7".to_owned())], "{range}");
         }
         assert_eq!(ends("0 to 3"), [(Some((0.0, 3.0)), "0".to_owned()), (None, "7".to_owned())]);
+        assert_eq!(ends("0.5 to 1_000 = 1")[0].0, Some((0.5, 1000.0)));
+        // Another field can be an end.
+        assert_eq!(ends("0 to last = 1")[0], (Some((0.0, 7.0)), "1".to_owned()));
         assert_eq!(
             (
                 fields[0].value.as_str(),
@@ -3995,6 +4039,30 @@ entity Yard {
             ),
             ("4", "false", "(0, 0)")
         );
+    }
+
+    #[test]
+    fn a_default_and_an_end_follow_the_field_they_name() {
+        let script = &script_components(
+            "component Health { max: int in 1 to 30 = 6, current: int in 0 to max = max, shown: int = current,
+                kind: Kind = Kind.max, one: int = two, two: int = one }
+            behaviour Shot(most: int, left: int in 0 to most = most) { }",
+        )[..];
+        let [health, shot] = script else { panic!("{script:?}") };
+        let nothing = |_: &str| None;
+        assert_eq!(["max", "current", "shown"].map(|name| health.default_of(name, &nothing)), [Some("6"); 3]);
+        assert_eq!(health.range_of("current", &nothing), Some((0.0, 6.0)));
+        let lower = |name: &str| (name == "max").then_some("3");
+        assert_eq!(["max", "current", "shown"].map(|name| health.default_of(name, &lower)), [Some("6"), Some("3"), Some("3")]);
+        assert_eq!(health.range_of("current", &lower), Some((0.0, 3.0)));
+        let hurt = |name: &str| (name == "current").then_some("2");
+        assert_eq!((health.default_of("shown", &hurt), health.range_of("current", &hurt)), (Some("2"), Some((0.0, 6.0))));
+        // The case of an enum isn't a field, and two fields that name each other have no value.
+        assert_eq!((health.default_of("kind", &lower), health.default_of("one", &nothing)), (Some("max"), None));
+        // Nobody knows how many there are until somebody says it.
+        assert_eq!((shot.default_of("left", &nothing), shot.range_of("left", &nothing)), (None, None));
+        let given = |name: &str| (name == "most").then_some("12");
+        assert_eq!((shot.default_of("left", &given), shot.range_of("left", &given)), (Some("12"), Some((0.0, 12.0))));
     }
 
     #[test]

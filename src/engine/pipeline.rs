@@ -7,7 +7,7 @@ use horizon::bridge::BridgeMessage;
 use horizon::components2d::{LightingMode2D, PipelinePreset2D, PipelineSettings2D};
 use horizon_core::Color;
 
-use super::document::{Component, Document, Entity, field_value, origin_near, triple, tuple, unquote};
+use super::document::{Component, Document, Entity, Given, field_value, origin_near, triple, tuple, unquote};
 use super::tags::TAGS;
 use super::{inspector, schema3d};
 
@@ -222,8 +222,9 @@ fn pose(doc: &Document, id: usize) -> (&'static str, Vec<(&'static str, String)>
     ("Transform2D", fields)
 }
 
-/// What a field of a script is when a scene doesn't say it, by the names of the script and the field.
-pub(super) type DefaultOf<'a> = &'a dyn Fn(&str, &str) -> Option<String>;
+/// What a field of a script is when a scene doesn't say it, by the names of the script and the field and what the scene says
+/// for the others.
+pub(super) type DefaultOf<'a> = &'a dyn Fn(&str, &str, Given<'_, '_>) -> Option<String>;
 
 /// The fields of `now` that `was` has another value for, and those only `was` has with the value
 /// they fall back to.
@@ -244,7 +245,7 @@ fn changed(
     let gone = was.iter().flat_map(|(was, _)| &was.fields);
     for field in gone.filter(|field| field_value(&now.fields, source, &[&field.name]).is_none()) {
         let none = || (field.name == "enabled").then(|| "true".to_owned());
-        let of_script = || default(&now.kind, &field.name);
+        let of_script = || default(&now.kind, &field.name, &|name| field_value(&now.fields, source, &[name]));
         if let Some(value) = inspector::default_value(now, source, &field.name).or_else(of_script).or_else(none) {
             out.push((field.name.clone(), value));
         }
@@ -430,7 +431,7 @@ mod tests {
     use super::*;
 
     fn news(was: &Document, now: &Document) -> Vec<BridgeMessage> {
-        let default = |script: &str, field: &str| (script == "Walker" && field == "speed").then(|| "2".to_owned());
+        let default = |script: &str, field: &str, _: Given<'_, '_>| (script == "Walker" && field == "speed").then(|| "2".to_owned());
         live_edits(was, now, &default)
     }
 
@@ -537,6 +538,10 @@ entity Hero: prefabs.Hero { position: (4, 0, 0) }
         assert_eq!(edits("Turner turner { speed: 2 }", "Turner turner {}"), Vec::<String>::new());
         let walker = |fields: &str| doc(&ROOM.replace("Turner turner { speed: 2 }", &format!("Walker walker {{{fields}}}")));
         assert_eq!(told(&news(&walker(" speed: 9 "), &walker(""))), ["Hall/Pillar Walker speed: 2"]);
+        // A default that is another field is what the scene has there now.
+        let follows = |_: &str, field: &str, given: Given<'_, '_>| (field == "now").then(|| given("speed").unwrap_or("2").to_owned());
+        let edits_of = |was: &str, now: &str| told(&live_edits(&walker(was), &walker(now), &follows));
+        assert_eq!(edits_of(" speed: 9, now: 5 ", " speed: 9 "), ["Hall/Pillar Walker now: 9"]);
         assert_eq!(
             edits("entity Hero", "entity Cup { position: (0, 1, 0), PrototypeBlock3D block { shape: cylinder } }\nentity Hero"),
             ["add to '' scene 3d entity Cup { position: (0, 1, 0), PrototypeBlock3D block { shape: cylinder } }"]

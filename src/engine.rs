@@ -1314,7 +1314,7 @@ impl EngineWorkspaceView {
             return Vec::new();
         }
         let inspector = &self.inspector;
-        let mut edits = pipeline::live_edits(live, doc, &|script, field| inspector.script_default(script, field));
+        let mut edits = pipeline::live_edits(live, doc, &|script, field, given| inspector.script_default(script, field, given));
         live.clone_from(doc);
         for edit in &mut edits {
             // The game knows its files by their place in the project.
@@ -4722,6 +4722,43 @@ mod script_saved_tests {
         assert_eq!(fields(&shown), ["way", "kind", "jumps", "jump_speed", "odd"]);
         write(&mut shown, 0, "jumps", "false");
         assert_eq!(fields(&shown), ["way", "kind", "jumps", "odd"]);
+    }
+
+    #[test]
+    fn a_field_follows_the_one_that_its_default_and_its_range_name() {
+        let script = "component Health { max: int in 1 to 1_000 = 6, current: int in 0 to max = max }\n";
+        let entity = |name: &str, max: u32| format!("entity {name} {{\n    position: (0, 0),\n    Health health {{\n        max: {max},\n    }},\n}}\n");
+        let mut shown = Shown::new(&format!("scene 2d\nentity A {{\n    position: (0, 0),\n    Health health {{\n    }},\n}}\n{}", entity("B", 3)));
+        let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+        view.read_script(Path::new("scripts/Health.hor"), script);
+        view.inspector.invalidate();
+        shown.frame();
+        let current = |shown: &Shown| {
+            let hits = shown.view().hits.borrow();
+            let mut found = hits.iter().filter_map(|region| match &region.hit {
+                Hit::Property(property) if &*property.key == "current" => Some(property.clone()),
+                _ => None,
+            });
+            found.next().unwrap()
+        };
+        let has = |shown: &Shown, id: usize, property: &inspector::Property| shown.view().value_of(id, property, &mut Default::default());
+        let seen = current(&shown);
+        assert_eq!((seen.range, has(&shown, 0, &seen).as_deref()), (Some((0.0, 6.0)), Some("6")));
+
+        let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+        view.document.as_mut().unwrap().write_field(0, Some(0), "max", "12".into()).unwrap();
+        shown.frame();
+        let seen = current(&shown);
+        assert_eq!((seen.range, has(&shown, 0, &seen).as_deref()), (Some((0.0, 12.0)), Some("12")));
+
+        // Of two that are chosen each keeps to its own.
+        shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap().choose(vec![1, 0]);
+        shown.frame();
+        let seen = current(&shown);
+        let others = shown.view().others_have(0, &seen);
+        let others: Vec<_> = others.iter().map(|(id, property, value)| (*id, property.range, &**value)).collect();
+        assert_eq!(others, [(1, Some((0.0, 3.0)), "3")]);
+        assert_ne!(shown.view().differs(0, &seen), 0);
     }
 
     #[test]
