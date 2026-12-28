@@ -38,13 +38,18 @@ fn copy(from: &Path, to: &Path) {
 
 /// Prepares one person, then lets `act` end at every step with and without power and looks at what is there with `after`.
 fn at_every_step(world: &World, prepare: impl Fn(&Person), act: impl Fn(&Person, &[(&str, String)]) -> Said + Sync, after: impl Fn(&Person, &World) + Sync) {
+    at_every_step_with(&[false, true], world, prepare, act, after);
+}
+
+/// The same only with or only without power. It works on six threads either way, which `.config/nextest.toml` knows.
+fn at_every_step_with(powers: &[bool], world: &World, prepare: impl Fn(&Person), act: impl Fn(&Person, &[(&str, String)]) -> Said + Sync, after: impl Fn(&Person, &World) + Sync) {
     let first = Person::new(world);
     prepare(&first);
     let (steps, began) = (AtomicU64::new(0), std::time::Instant::now());
     std::thread::scope(|scope| {
-        for power in [false, true] {
+        for &power in powers {
             let (next, first, act, after, steps) = (std::sync::Arc::new(AtomicU64::new(0)), &first, &act, &after, &steps);
-            for _ in 0..3 {
+            for _ in 0..6 / powers.len() {
                 let next = next.clone();
                 scope.spawn(move || {
                     loop {
@@ -256,6 +261,16 @@ fn one_of_them_starts(person: &Person) {
 
 #[test]
 fn while_the_earlier_hex_gets_this_one() {
+    the_earlier_hex_gets_this_one(false);
+}
+
+#[test]
+fn while_the_earlier_hex_gets_this_one_and_the_power_goes() {
+    the_earlier_hex_gets_this_one(true);
+}
+
+/// It has the most steps, and with and without power together it would be the longest of all tests by far.
+fn the_earlier_hex_gets_this_one(power: bool) {
     let world = World::small(&["5.0.0"]);
     let installer = world.offline();
     let update = |person: &Person, ends: &[(&str, String)]| {
@@ -267,7 +282,7 @@ fn while_the_earlier_hex_gets_this_one() {
         person.earlier_is_listed(&[EARLIER]);
         update(person, ends)
     };
-    at_every_step(&world, prepare, update_there, |person, world| {
+    at_every_step_with(&[power], &world, prepare, update_there, |person, world| {
         one_of_them_starts(person);
         // Somebody tries again. The earlier one is whole until this one has run.
         update(person, &[]).well();
