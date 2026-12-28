@@ -11,10 +11,10 @@
 2 app/dawn_extras/note.rs
 4 app/dawn_extras/onboarding.rs
 5 app/dusk_mode.rs
-28 app/engine_mode.rs
+11 app/engine_mode.rs
 1 app/engine_mode/morph.rs
 1 app/engine_mode/publishing.rs
-17 app/engine_mode/window.rs
+13 app/engine_mode/window.rs
 1 app/extensions.rs
 6 app/guidance.rs
 2 app/intelligence.rs

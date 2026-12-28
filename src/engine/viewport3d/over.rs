@@ -1,10 +1,12 @@
-//! What stands over a 3D scene: the two plates with the menus that open from them, how much is drawn at the lower left, and the axes at
-//! the lower right.
+//! What stands over a 3D scene: the two plates with the menus that open from them, and what the overlay of Horizon draws over it, such
+//! as how much is drawn, the axes, the icons and the handles.
 
-use horizon_ui::Widget;
+use glam::Affine3A;
+use horizon_ui::Theme;
 use horizon_ui::look::Icon;
 use horizon_ui::look::parts::Face;
-use horizon_ui::view_axes::{self, ViewAxes};
+use horizon_ui::overlay::{Form, OnScene, Shape};
+use horizon_ui::view_axes;
 
 use super::super::plates::{self, Item, Works, tool_item};
 use super::super::{DETAIL_HINT, Popup, heading};
@@ -57,6 +59,41 @@ impl Viewport3D {
     pub(super) fn under_the_plates(&self, area: Rect) -> Rect {
         Rect::new(area.x, area.y + self.top, area.width, (area.height - self.top).max(0.0))
     }
+}
+
+/// How much is drawn, and all that the renderer counts while that is on.
+fn numbers(view: &Viewport3D) -> Plate {
+    let (stats, plate) = (&view.stats, Plate::new(PlateCorner::BottomLeft));
+    let taken: f32 = stats.gpu_ms.iter().map(|(_, ms)| ms).sum();
+    let time = if taken > 0.0 { format!("    {taken:.1} ms") } else { String::new() };
+    if !view.counts {
+        return if stats.triangles > 0 { plate.line(format!("{} triangles{time}", short(stats.triangles))) } else { plate };
+    }
+    let mut lines = stats.left_out.as_ref().map_or(vec![], culling_lines);
+    if !lines.is_empty() && !stats.gpu_ms.is_empty() {
+        lines.push(format!("Culling takes {:.2} ms of the GPU", stats.culling_ms()));
+    }
+    lines.push(format!(
+        "{} meshes    {} triangles    {} clusters    {:.1} px error    {} pages{time}",
+        stats.instances,
+        short(stats.triangles),
+        short(stats.clusters_hardware + stats.clusters_software),
+        stats.error_px,
+        stats.pages_resident
+    ));
+    lines.into_iter().fold(plate, Plate::line)
+}
+
+/// Why the viewport doesn't show the scene, or not all of it.
+fn notice(view: &Viewport3D) -> Option<Notice> {
+    if let Some(why) = &view.scene.unreadable {
+        return Some(unreadable(&view.path, why, view.scene.is_empty()));
+    }
+    let [why, others @ ..] = &*view.scene.without else { return None };
+    let more = if others.is_empty() { String::new() } else { format!(" {} more can't be read either.", others.len()) };
+    let title = "A prefab can't be read, so what uses it is missing here.".to_owned();
+    // Low, so that the rest of the scene can be seen and worked in.
+    Some(Notice { title, reason: format!("{why}.{more}"), is_low: true })
 }
 
 impl EngineWorkspaceView {
@@ -175,65 +212,130 @@ impl EngineWorkspaceView {
         }
     }
 
-    /// How much is drawn, at the lower left, and all that the renderer counts while that is on. Above it is room from the height that
-    /// comes back.
-    pub(super) fn paint_numbers(&self, ctx: &mut Paint<'_>, area: Rect, view: &mut Viewport3D) -> f32 {
-        view.stage.extractor.read_stats(&mut view.stats);
-        let stats = &view.stats;
-        let taken: f32 = stats.gpu_ms.iter().map(|(_, ms)| ms).sum();
-        let time = if taken > 0.0 { format!("    {taken:.1} ms") } else { String::new() };
-        let mut lines = vec![];
-        if view.counts {
-            let clusters = stats.clusters_hardware + stats.clusters_software;
-            if let Some(left_out) = &stats.left_out {
-                lines.extend(culling_lines(left_out));
-                if !stats.gpu_ms.is_empty() {
-                    lines.push(format!("Culling takes {:.2} ms of the GPU", stats.culling_ms()));
-                }
-            }
-            lines.push(format!(
-                "{} meshes    {} triangles    {} clusters    {:.1} px error    {} pages{time}",
-                stats.instances,
-                short(stats.triangles),
-                short(clusters),
-                stats.error_px,
-                stats.pages_resident
-            ));
-        } else if stats.triangles > 0 {
-            lines.push(format!("{} triangles{time}", short(stats.triangles)));
+    /// Fills what lies over the scene. `rows` is what the brush can paint, and `pointer` is where the pointer is while nothing covers
+    /// the scene there.
+    pub(super) fn lay_over_scene(
+        &self,
+        over: &mut OverScene,
+        theme: &Theme,
+        view: &Viewport3D,
+        sight: &CameraSight,
+        rows: &[Vec<Tab>],
+        pointer: Option<Vec2>,
+    ) {
+        over.clear();
+        over.plates.extend([numbers(view), legend(view.stage.debug, &view.stats)]);
+        over.axes = Some(view.stage.camera.rotation());
+        self.lay_marks(over, sight, &view.sight(), pointer);
+        over.spot = view.carried.as_ref().and_then(|carried| carried.spot);
+        // A cut is only the hole it makes and a water no mesh, so the renderer has nothing to put an outline around.
+        for cut in self.chosen_cuts(view) {
+            over.shapes.push(gizmos3d::edges(cut, theme));
         }
-        let size = plates::size_of_words(ctx.font, &lines);
-        let top = area.bottom() - plates::AWAY - size.y;
-        if lines.is_empty() || size.x > area.width || top < area.y {
-            return area.bottom() - plates::AWAY;
+        self.lay_handles(over, theme, view, sight);
+        over.notices.extend(notice(view));
+        self.lay_brush(over, theme, view, sight, rows, pointer);
+        if let Some((Hold::Frame(from), to)) = view.hold {
+            over.frame = Some(selection::frame(from, to));
         }
-        plates::paint_words(ctx, Vec2::new(area.x + plates::AWAY, top), &lines);
-        top - plates::APART
     }
 
-    /// The axes as the view has them. Their ends look from there. Above them is room from the height that comes back.
-    pub(super) fn paint_axes(&self, ctx: &mut Paint<'_>, area: Rect, view: &Viewport3D, hits: &mut Vec<Region>) -> f32 {
-        let side = view_axes::SIDE;
-        let corner = area.max() - Vec2::splat(plates::AWAY + side);
-        let place = Rect::from_min_size(corner, Vec2::splat(side));
-        // In a small viewport they would stand before the scene.
-        if area.size().min_element() < side * 4.0 {
-            return area.bottom() - plates::AWAY;
+    /// The handles of what is chosen, and what a drag of one shows.
+    fn lay_handles(&self, over: &mut OverScene, theme: &Theme, view: &Viewport3D, sight: &CameraSight) {
+        let (Some(document), Some(index)) = (&self.document, self.selected()) else { return };
+        let is_held_otherwise = view.stage.is_held() && !matches!(view.hold, Some((Hold::Grip, _)));
+        if document.entities[index].locked(&document.source) || is_held_otherwise {
+            return;
         }
-        let mut axes = ViewAxes::new(view.stage.camera.rotation());
-        axes.over = self.hover.filter(|point| place.contains(*point) && !view.stage.is_held());
-        for end in view_axes::ends(place, axes.turn) {
-            // Those behind are only there while the pointer is.
-            if end.is_ahead || axes.over.is_some() {
-                let key = SIDES.iter().find(|(own, ..)| *own == (end.axis, end.is_ahead)).map_or("", |(.., key)| key);
-                let key = if key.is_empty() { String::new() } else { format!(" ({key})") };
-                let hint = format!("{} view{key}", end.side());
-                hits.push(Region::new(end.area(), Hit::View3D(Chip::Look(end.axis, end.is_ahead)), hint));
+        let (tool, stand) = (self.viewport.tool, view.stand(document, index));
+        for shape in gizmos3d::outlines(tool, &stand, theme) {
+            over.shapes.push(shape);
+        }
+        gizmos3d::handles(tool, sight, &stand, theme, &mut over.handles, Grasp::Tool);
+        // What it has met is shown, so that one sees why it stops there.
+        let met = view.dragged.iter().flat_map(|dragged| dragged.met.iter().filter_map(|met| dragged.neighbours.other(*met)));
+        for (low, high) in met {
+            let place = Affine3A::from_translation((low + high) * 0.5);
+            over.shapes.push(gizmos3d::edges((place, (high - low) * 0.5), theme));
+        }
+        let corner = match &view.dragged {
+            Some(dragged) => dragged.corner,
+            None if view.by_corner => self.hover.and_then(|point| view.own_corner(&self.chosen(), point, sight)),
+            None => None,
+        };
+        if let Some(at) = corner {
+            over.shapes.push(Shape::new(Form::Dot { at, size: 5.0 }).filled(theme.accent));
+        }
+        if let Some((_, path)) = self.chosen_path() {
+            for shape in path.shapes(theme) {
+                over.shapes.push(shape);
+            }
+            path.handles(sight, theme, &mut over.handles, Grasp::Path);
+        }
+        let (dragged, bend) = (view.dragged.as_ref(), view.bend.as_ref());
+        over.held = dragged.map(|dragged| Grasp::Tool(dragged.pull.grip)).or(bend.map(|bend| Grasp::Path(bend.held)));
+        let says = dragged.map(|dragged| &dragged.says).or(bend.map(|bend| &bend.says));
+        over.note = self.hover.zip(says.cloned());
+    }
+
+    /// The ring of the brush, and what there is to say about painting.
+    fn lay_brush(&self, over: &mut OverScene, theme: &Theme, view: &Viewport3D, sight: &CameraSight, rows: &[Vec<Tab>], pointer: Option<Vec2>) {
+        let paints = view.brush.active(rows);
+        let mut say = |says: String| over.plates.push(Plate::new(PlateCorner::BottomLeft).line(says));
+        if paints.is_none() && !rows.is_empty() && self.hover.is_some_and(|point| sight.area().contains(point)) {
+            say("Choose a biome, and paint the terrain with it.".into());
+        }
+        let (Some(point), Some(paints), Some(index)) = (pointer, paints, self.chosen_to_paint()) else { return };
+        let ring = grass3d::ring(theme, sight.ray(point), &view.scene, &view.brush, paints);
+        if !view.brush.is_painting() {
+            let fault = || {
+                let entity = view.scene.world.entity(view.scene.id_of(index)?)?;
+                matches!(paints, Paints::Layer(_)).then(|| Terrain3D::fault(entity)).flatten()
+            };
+            let layers = rows.iter().flatten().filter(|tab| matches!(tab.paints, Paints::Layer(_)));
+            let only_base = layers.count() == 1;
+            say(match fault() {
+                Some(fault) => format!("{fault}."),
+                None if paints == Paints::Layer(GroundPart3D::Base) && only_base => {
+                    "The base lies everywhere. Add another TerrainLayer3D to paint it on.".into()
+                }
+                None if ring.is_none() && !paints.is_ground() => {
+                    "Plants grow on what has a collider, and there is nothing like that here.".into()
+                }
+                None => format!("Larger with ] and smaller with [. Ctrl {}.", Brush::undoes(paints)),
+            });
+        }
+        if let Some((at, ring)) = ring {
+            over.shapes.push(ring);
+            if let Some(says) = grass3d::says_at(&view.scene, index, &view.brush, paints, at) {
+                over.note = Some((point, says.to_owned()));
             }
         }
-        self.toolbars.borrow_mut().extend(axes.access_node(place));
-        axes.paint(&mut Paint { canvas: &mut *ctx.canvas, bounds: place, focused: false, ..*ctx });
-        place.y - plates::APART
+    }
+
+    /// What of the scene is under a point: an end of the axes, or an icon. A handle over an icon hides it only from a press.
+    pub(in crate::engine) fn on_scene(&self, point: Vec2) -> Option<Hit> {
+        let over = self.over_scene.borrow();
+        let on = over.at(point)?;
+        if let OnScene::Axis(number) = on {
+            return Some(Hit::View3D(Chip::Look(number / 2, number % 2 == 0)));
+        }
+        let marks = self.marks.borrow();
+        over.signs.at(point).and_then(|id| marks.of_sign(id)).map(|mark| Hit::Mark(mark.index))
+    }
+
+    /// The hint for what is under a point of the scene.
+    pub(in crate::engine) fn hint_on_scene(&self, point: Vec2) -> Option<String> {
+        let over = self.over_scene.borrow();
+        match over.at(point)? {
+            OnScene::Axis(number) => {
+                let side = view_axes::SIDES[number];
+                let key = SIDES.iter().find(|((axis, is_ahead), ..)| axis * 2 + usize::from(!is_ahead) == number).map_or("", |(.., key)| key);
+                Some(if key.is_empty() { format!("{side} view") } else { format!("{side} view ({key})") })
+            }
+            OnScene::Sign(id) => self.marks.borrow().of_sign(id).map(|mark| mark.hint()),
+            OnScene::Handle(_) => None,
+        }
     }
 
     /// Opens a menu of the plates, or closes it again.
@@ -329,14 +431,43 @@ mod tests {
         assert!(camera(&shown).is_orthographic && shown.view().is_ticked_3d(Chip::Flat) == Some(true));
     }
 
+    /// Presses the end of an axis in the corner.
+    fn press_end(shown: &mut Shown, number: usize) {
+        let end = shown.view().over_scene.borrow().bounds(OnScene::Axis(number)).expect("the axes are there");
+        shown.send(InputEvent::moved(end.center()));
+        shown.click(end.center());
+    }
+
     #[test]
     fn the_axes_in_the_corner_look_from_their_ends() {
         let mut shown = shown();
-        click(&mut shown, Chip::Look(0, true));
+        press_end(&mut shown, 0);
         assert!(camera(&shown).ahead().dot(Vec3::X) < -0.99);
         // The pointer is over them now, and the ends behind are there too.
-        click(&mut shown, Chip::Look(2, false));
+        press_end(&mut shown, 5);
         assert!(camera(&shown).ahead().dot(Vec3::Z) > 0.99);
+    }
+
+    #[test]
+    fn the_pointer_says_that_a_handle_can_be_pulled_and_that_it_is() {
+        let mut shown = shown();
+        let handle = |shown: &Shown| {
+            let nodes = shown.view().over_scene.borrow().access();
+            nodes.iter().find(|node| node.name == "Move Along X").expect("the arrow is there").bounds.center()
+        };
+        let cursor = |shown: &Shown, at: Vec2| horizon_ui::Widget::cursor(shown.view(), Shown::BOUNDS, at);
+        let press = |down, at| InputEvent::mouse(horizon_input::MouseButton::Left, down, at);
+        let from = handle(&shown);
+        shown.send(InputEvent::moved(from));
+        assert_eq!(cursor(&shown, from), Some(horizon_ui::Cursor::Grab));
+        shown.send(press(true, from));
+        let to = from + Vec2::X * 80.0;
+        shown.send(InputEvent::moved(to));
+        assert_eq!(cursor(&shown, to), Some(horizon_ui::Cursor::Grabbing));
+        shown.send(press(false, to));
+        let after = handle(&shown);
+        assert!(after != from, "it went with what was pulled");
+        assert_eq!(cursor(&shown, after), Some(horizon_ui::Cursor::Grab));
     }
 
     #[test]
@@ -370,7 +501,10 @@ mod tests {
     fn a_screen_reader_hears_every_button_of_the_plates() {
         let shown = shown();
         let bars = shown.view().toolbars.borrow();
-        assert_eq!(bars.iter().map(|bar| bar.name.as_str()).collect::<Vec<_>>(), ["Look from", "Tools", "View"]);
+        assert_eq!(bars.iter().map(|bar| bar.name.as_str()).collect::<Vec<_>>(), ["Tools", "View"]);
+        let over = shown.view().over_scene.borrow().access();
+        assert!(over.iter().any(|node| node.role == Role::Toolbar && node.name == "Look from"));
+        assert!(over.iter().any(|node| node.role == Role::Slider && node.name == "Move Along X"), "the handles of what is chosen");
         assert!(bars.iter().all(|bar| bar.nameless().is_empty()));
         let find = |name| bars.iter().find_map(|bar| bar.find(Role::Button, name)).expect(name);
         assert_eq!(find("Rotate").keys, "E");

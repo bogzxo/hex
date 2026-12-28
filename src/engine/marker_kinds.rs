@@ -898,9 +898,9 @@ impl EngineWorkspaceView {
             }
             let shown = self.document.as_ref().map(|document| (document.path.clone(), document.source.clone()));
             let script = Some(script).filter(|script| script.before != script.after);
-            self.names.look_for(&root, &self.dock.files, shown, script, names);
+            self.names.look_for(&root, &self.files(), shown, script, names);
             (self.list.is_looking, self.list.asked) = (true, None);
-            self.dock.tab = Tab::Markers;
+            self.children.dock.get_mut().tab = Tab::Markers;
         }
         self.names.forget();
         if is_new && self.is_3d() {

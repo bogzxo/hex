@@ -9,7 +9,7 @@ use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase};
 use horizon_ui::settings::LineEdit;
 use horizon_ui::{EventCtx, Paint, Theme};
 
-use super::{Edit, EngineWorkspaceView, Hit, Region, environment3d, inspector, marker_list};
+use super::{Edit, EngineWorkspaceView, Hit, Region, environment3d, inspector};
 use horizon_ui::look::parts;
 use horizon_ui::look::{Icon, State, corner, height, icon, line, space, text};
 
@@ -200,16 +200,12 @@ impl Editor {
     /// What the field says while nothing is in it, or above it when something is there from the beginning.
     pub fn asks(&self) -> &str {
         match &self.kind {
-            Edit::Assets => "Search assets",
             Edit::Values => "Search properties",
             Edit::Component => "Find a component",
             Edit::New => "Find what to make",
             Edit::File => "Find a file",
             Edit::State(_) => "New name of the snapshot",
             Edit::Tag => "Find or make a tag",
-            Edit::Find => "Search places",
-            Edit::Rename(..) => "New name in every file",
-            Edit::DeclareTag => "New tag",
             Edit::Preset => "New preset",
             Edit::Field(_, property) => &property.key,
         }
@@ -219,7 +215,6 @@ impl Editor {
     pub fn opened_by(&self) -> Option<Hit> {
         match &self.kind {
             Edit::State(_) => Some(Hit::PlayMenu),
-            Edit::DeclareTag => Some(Hit::Listed(marker_list::Press::DeclareTag)),
             Edit::Preset => Some(Hit::Environment(environment3d::Press::SavePreset)),
             _ => None,
         }
@@ -227,7 +222,7 @@ impl Editor {
 
     /// Whether something is looked for, and not written.
     pub fn searches(&self) -> bool {
-        matches!(self.kind, Edit::Assets | Edit::Values | Edit::Component | Edit::New | Edit::File | Edit::Tag | Edit::Find)
+        matches!(self.kind, Edit::Values | Edit::Component | Edit::New | Edit::File | Edit::Tag)
     }
 }
 
@@ -243,11 +238,8 @@ impl EngineWorkspaceView {
     pub(super) fn edit_spot(&self, editor: &Editor, hits: &[Region]) -> Option<Rect> {
         let find = |hit: &Hit| hits.iter().rfind(|region| region.hit == *hit).map(|region| region.area);
         match &editor.kind {
-            Edit::Assets => find(&Hit::AssetSearch),
             Edit::Values => find(&Hit::FindValues),
-            Edit::Component | Edit::New | Edit::File | Edit::State(_) | Edit::Tag | Edit::DeclareTag | Edit::Preset => None,
-            Edit::Find => find(&Hit::Listed(marker_list::Press::Search)),
-            Edit::Rename(_, name) => find(&Hit::Listed(marker_list::Press::Show(marker_list::Show::Tag(name.clone())))),
+            Edit::Component | Edit::New | Edit::File | Edit::State(_) | Edit::Tag | Edit::Preset => None,
             Edit::Field(_, property) => {
                 let field = find(&Hit::Property(property.clone()))?;
                 let Some((axis, count)) = editor.axis.as_ref().map(|part| part.0).zip(property.kind.axes()) else {
@@ -326,20 +318,9 @@ impl EngineWorkspaceView {
         editor.is_touched = true;
         editor.fault = None;
         let text = editor.field.text();
-        match editor.kind {
-            Edit::Assets => {
-                text.clone_into(&mut self.dock.search);
-                self.dock.offset = 0.0;
-            }
-            Edit::Values => {
-                text.clone_into(&mut self.inspector.filter);
-                (self.inspector.scroll, self.environment.scroll) = (0.0, 0.0);
-            }
-            Edit::Find => {
-                text.clone_into(&mut self.list.search);
-                self.dock.offset = 0.0;
-            }
-            _ => {}
+        if matches!(editor.kind, Edit::Values) {
+            text.clone_into(&mut self.inspector.filter);
+            (self.inspector.scroll, self.environment.scroll) = (0.0, 0.0);
         }
     }
 }

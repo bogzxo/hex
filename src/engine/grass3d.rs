@@ -15,11 +15,10 @@ use horizon::physics3d::{Filter, Physics3D};
 use horizon::scene::{ComponentId, EntityId, Spatial, Transform3D, World};
 use horizon::terrain;
 use horizon_core::Rect;
-use horizon_graphics::Canvas;
 use horizon_input::{InputEvent, Key};
 use horizon_ui::Theme;
+use horizon_ui::overlay::{Form, Shape};
 
-use horizon::scene_view::ViewCamera;
 use super::document::{self, Document};
 use super::gizmos::Tool;
 use super::ground3d::{self, GROUND};
@@ -449,26 +448,17 @@ pub(super) fn says_at(scene: &DocumentWorld3D, index: usize, brush: &Brush, pain
     })
 }
 
-/// The ring that the brush would paint in, a little above the ground, so that it is seen on it, and the place in its middle.
-/// `None` without any ground.
-pub(super) fn paint_ring(
-    canvas: &mut Canvas,
-    theme: &Theme,
-    eye: &ViewCamera,
-    area: Rect,
-    scene: &DocumentWorld3D,
-    brush: &Brush,
-    paints: Paints,
-    at: Vec2,
-) -> Option<Vec3> {
+/// The place that the brush would paint around with the pointer looking along `ray`, and the ring there. It is a little above the
+/// ground, so that it is seen on it. `None` without any ground.
+pub(super) fn ring(theme: &Theme, ray: (Vec3, Vec3), scene: &DocumentWorld3D, brush: &Brush, paints: Paints) -> Option<(Vec3, Shape)> {
     let (layer, radius) = (paints.is_ground(), brush.radius(paints));
-    let middle = ground(scene, &brush.canvas, layer, eye.ray(at - area.min(), area.size()))?;
+    let middle = ground(scene, &brush.canvas, layer, ray)?;
     let around = (0..48).map(|step| {
         let (sin, cos) = (step as f32 * std::f32::consts::TAU / 48.0).sin_cos();
         middle + Vec3::new(cos, 0.0, sin) * radius
     });
     // It goes up and down with the land.
-    let around = match &brush.canvas.land {
+    let mut places = match &brush.canvas.land {
         Some(land) if layer => land.below(&scene.world, around),
         _ => around
             .map(|from| {
@@ -477,13 +467,10 @@ pub(super) fn paint_ring(
             })
             .collect(),
     };
-    let ring: Option<Vec<_>> =
-        around.into_iter().map(|on| eye.on_screen(on + Vec3::Y * 0.02, area.size()).map(|at| area.min() + at)).collect();
-    let erase = brush.stroke.as_ref().is_some_and(|stroke| stroke.erase);
-    if let Some(ring) = ring {
-        canvas.stroke_polyline(&ring, 2.0, if erase { theme.danger } else { theme.accent }, true);
-    }
-    Some(middle)
+    places.iter_mut().for_each(|place| place.y += 0.02);
+    let erases = brush.stroke.as_ref().is_some_and(|stroke| stroke.erase);
+    let ink = if erases { theme.danger } else { theme.accent };
+    Some((middle, Shape::new(Form::Line { places, is_closed: true }).lined(2.0, ink)))
 }
 
 impl EngineWorkspaceView {
@@ -808,6 +795,8 @@ mod tests {
     use horizon::render3d::nanite::CollisionMesh;
 
     use super::super::viewport3d::Viewport3D;
+    use horizon::scene_view::ViewCamera;
+
     use super::*;
 
     #[test]

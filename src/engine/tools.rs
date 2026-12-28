@@ -52,6 +52,7 @@ impl EngineWorkspaceView {
 
     /// `F9`: shapes the first easing of the selection. Whether it has one.
     pub(crate) fn edit_curve(&mut self) -> bool {
+        self.is_behind = true;
         let found = self
             .hits
             .borrow()
@@ -153,7 +154,7 @@ impl EngineWorkspaceView {
     /// An asset let go over the view lands where it is; over the tree, under the row it is on.
     pub(super) fn drop_asset(&mut self, index: usize, at: Vec2, bounds: Rect, held: horizon_input::Modifiers) {
         let layout = self.layout(bounds);
-        let Some(path) = self.dock.files.get(index).cloned() else {
+        let Some(path) = self.files().get(index).cloned() else {
             return;
         };
         if self.editors.is_in_front() && !layout.dock.contains(at) {
@@ -181,7 +182,7 @@ impl EngineWorkspaceView {
         let now = inspector::value(document, id, property);
         let file = self.reference(path);
         match self.files_for(id, property, &now) {
-            Some((wanted, what)) if Category::path(path) != Some(wanted) || self.dock.is_animation(path) => {
+            Some((wanted, what)) if Category::path(path) != Some(wanted) || self.dock().is_animation(path) => {
                 self.push_console(format!("{file} is no file for this field, which takes {what}"), true);
             }
             _ => {
@@ -199,7 +200,8 @@ impl EngineWorkspaceView {
 
     /// Writes the clip editor's sheet beside its picture.
     pub(super) fn save_clip(&mut self) -> Option<(PathBuf, String)> {
-        match self.dock.anim.save_sheet() {
+        let written = self.dock().anim.save_sheet();
+        match written {
             Ok((path, clip)) => {
                 self.refresh_files();
                 self.push_console(format!("Saved {}", path.display()), false);

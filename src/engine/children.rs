@@ -1,7 +1,7 @@
 //! The parts of the workspace that are controls of their own, and which of them an event is for.
 //!
 //! A new one is a field of [`Children`], its name in [`Children::all`] and [`Children::with_keys`], and its place in `tick_panes` and
-//! `event_in_panes`. What it is told and what comes of what somebody does there stands in a file of its own, as `tree_pane.rs`.
+//! `event_in_panes`. What it is told and what comes of what somebody does there stands in a file of its own, `tree_pane.rs` and `dock.rs`.
 
 use std::rc::Rc;
 
@@ -9,8 +9,9 @@ use glam::Vec2;
 use horizon_input::{Event, InputEvent, Phase};
 use horizon_ui::pane::{Pane, Panes, UiPane};
 use horizon_ui::view::View;
-use horizon_ui::{Cursor, EventCtx, Paint};
+use horizon_ui::{Cursor, EventCtx, Paint, Widget};
 
+use super::assets_dock::AssetsDock;
 use super::scene_tree::SceneTree;
 use super::thumbs::ThumbCache;
 use super::tree_pane::PAST;
@@ -18,23 +19,29 @@ use super::{EngineWorkspaceView, Hit, Popup, Regions};
 
 pub(super) struct Children {
     pub tree: UiPane<View<SceneTree>>,
+    /// The assets, the markers, the clips, the console and the profiler, below the viewport.
+    pub dock: UiPane<View<AssetsDock>>,
     /// Which of them has the keyboard and the pointer.
     keys: Panes,
 }
 
 impl Children {
     pub fn new(thumbs: &Rc<ThumbCache>) -> Self {
-        Self { tree: UiPane::new(View::of(SceneTree::new(Rc::clone(thumbs)))), keys: Panes::new() }
+        Self {
+            tree: UiPane::new(View::of(SceneTree::new(Rc::clone(thumbs)))),
+            dock: UiPane::new(View::of(AssetsDock::new(Rc::clone(thumbs)))),
+            keys: Panes::new(),
+        }
     }
 
     /// All of them, the one that lies on top of the others last.
-    fn all(&self) -> [&Pane; 1] {
-        [&self.tree]
+    fn all(&self) -> [&Pane; 2] {
+        [&self.tree, &self.dock]
     }
 
     /// The same in the same order, with what says which one has the keys.
-    fn with_keys(&mut self) -> (&mut Panes, [&mut Pane; 1]) {
-        (&mut self.keys, [&mut self.tree])
+    fn with_keys(&mut self) -> (&mut Panes, [&mut Pane; 2]) {
+        (&mut self.keys, [&mut self.tree, &mut self.dock])
     }
 
     pub fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
@@ -87,6 +94,24 @@ impl Children {
     pub fn paint(&self, ctx: &mut Paint<'_>) {
         self.keys.paint(ctx, &self.all());
     }
+
+    /// Whether the middle button could scroll here, to the sides and up and down. `None` beside all of them.
+    pub fn can_autoscroll_at(&self, point: Vec2) -> Option<(bool, bool)> {
+        if self.tree.covers(point) {
+            return Some(self.tree.get().can_autoscroll_at(self.tree.area(), point));
+        }
+        self.dock.covers(point).then(|| self.dock.get().can_autoscroll_at(self.dock.area(), point))
+    }
+
+    /// Scrolls what is at `anchor`, and says whether it moved. `None` beside all of them.
+    pub fn autoscroll_at(&mut self, anchor: Vec2, delta: Vec2) -> Option<bool> {
+        if self.tree.covers(anchor) {
+            let area = self.tree.area();
+            return Some(self.tree.get_mut().autoscroll_at(area, anchor, delta));
+        }
+        let area = self.dock.area();
+        self.dock.covers(anchor).then(|| self.dock.get_mut().autoscroll_at(area, anchor, delta))
+    }
 }
 
 impl EngineWorkspaceView {
@@ -94,16 +119,21 @@ impl EngineWorkspaceView {
         self.thumbs.poll();
         self.children.tree.place(layout.tree);
         self.children.tree.show(!self.editors.is_in_front());
+        // The files of the project are there for every editor.
+        self.children.dock.place(layout.dock);
+        self.dock().tell_frame(self.frame_ms);
         self.update_tree();
+        self.update_markers();
         self.children.tick(ctx, dt);
         self.grant_wishes(ctx);
+        self.grant_dock_wishes(ctx, ctx.bounds);
         if let Some(at) = self.asset_over() {
             self.children.tree.get_mut().scroll_at_edge(layout.tree, SceneTree::LIST, at, PAST * dt);
             self.carry_over_tree(Some(at), layout.tree);
         }
     }
 
-    /// Whether something of the workspace lies over the tree at this point, such as a list that is open.
+    /// Whether something of the workspace lies over a pane at this point, such as a list that is open.
     fn is_covered(&self, point: Vec2) -> bool {
         self.hit(point).is_some_and(|hit| hit != Hit::AddEntity)
     }
@@ -116,31 +146,40 @@ impl EngineWorkspaceView {
         if points && !is_free {
             self.children.leave(ctx);
             if begins {
-                // What lies over the tree has the keyboard as well.
+                // What lies over a pane has the keyboard as well.
                 self.children.give_keyboard_back(ctx);
             }
             return false;
         }
         let is_open = self.popup.is_some() || self.edit.is_some() || self.popover.is_some();
-        if is_open && !points {
+        // Nothing moves below an open list.
+        let moves_below = self.popup.is_some() && matches!(event.event, InputEvent::Scroll(_));
+        if is_open && !points || moves_below {
             return false;
         }
         self.children.tree.place(layout.tree);
         // An editor may have come in front since the last frame.
         self.children.tree.show(!self.editors.is_in_front());
-        if begins && is_open && self.children.tree.covers(event.mouse) {
+        self.children.dock.place(layout.dock);
+        let is_in_tree = self.children.tree.covers(event.mouse);
+        if begins && is_open && (is_in_tree || self.children.dock.covers(event.mouse)) {
             // As with a press anywhere else beside a list, what was typed counts and the list closes.
             self.leave_edit();
-            let is_opener = self.add_button(layout.tree).is_some_and(|button| button.contains(event.mouse));
-            if !(is_opener && matches!(self.popup, Some(Popup::Create))) {
+            let is_opener = is_in_tree
+                && matches!(self.popup, Some(Popup::Create))
+                && self.add_button(layout.tree).is_some_and(|button| button.contains(event.mouse));
+            if !is_opener {
                 (self.popup, self.edit) = (None, None);
             }
             self.popover = None;
         }
         self.update_tree();
+        self.update_markers();
         let was_over = self.children.are_under_pointer();
         let had = self.children.event(ctx, event);
         self.grant_wishes(ctx);
+        self.grant_dock_wishes(ctx, ctx.bounds);
+        self.follow_card(ctx, ctx.bounds);
         // What was under the pointer until now hears that it went away.
         let moves = !matches!(&event.event, InputEvent::Pointer(pointer) if pointer.phase != Phase::Move);
         let comes = points && moves && !was_over && self.children.are_under_pointer();

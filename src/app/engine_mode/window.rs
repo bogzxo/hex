@@ -656,9 +656,7 @@ impl HexApp {
     /// The keyboard goes to the view of the workspace.
     pub(in crate::app) fn engine_take_keyboard(&mut self) {
         let widget = self.engine_state.out.as_ref().map(|out| out.view).or(self.engine_state.widget);
-        let ui = engine_ui!(self);
-        ui.set_focus(widget);
-        ui.request_redraw();
+        engine_ui!(self).set_focus(widget);
     }
 
     pub(in crate::app) fn engine_dialog_show(&mut self, window: Mounted) {
@@ -667,7 +665,6 @@ impl HexApp {
         };
         out.dialogs.open(&mut out.ui, window.frame);
         out.ui.set_focus(Some(window.body));
-        out.ui.request_redraw();
         if !self.engine_state.windows.at_work {
             self.engine_window_to_front();
         }
@@ -862,8 +859,8 @@ impl HexApp {
             pause: keys("engine.pause_resume"),
             save: keys("file.save"),
         };
-        if workspace_mut!(self).is_some_and(|view| view.tell(told)) {
-            engine_ui!(self).request_redraw();
+        if let Some(view) = workspace_mut!(self) {
+            view.tell(told);
         }
     }
 
@@ -1166,7 +1163,6 @@ impl Out {
         let x = ((size.x - wide) * 0.5).min(right - space::STEP - wide).max(left).round();
         put(&mut self.ui, self.search, vec2(x, y), wide);
         self.ui.set_visible(self.search, free >= least);
-        self.ui.request_redraw();
     }
 
     fn say(&mut self, problems: (String, Tone), message: &str, game: &'static str) {

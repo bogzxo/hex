@@ -334,7 +334,7 @@ impl EngineWorkspaceView {
         for file in files {
             let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
             match kind_of(&file) {
-                Some(kind) => jobs.push((home(&root, &self.dock.files, kind), file)),
+                Some(kind) => jobs.push((home(&root, &self.files(), kind), file)),
                 None if has_only_clips(&file) => clips.push(file),
                 None if FOREIGN.contains(&&*ending(&file)) => self.push_console(
                     format!("{name} can't be read. Models are .glb, .gltf or .obj, and Blender for example saves .glb"),
