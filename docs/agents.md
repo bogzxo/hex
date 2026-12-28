@@ -104,9 +104,13 @@ In this chat the agent may play the game and run its tests without asking, becau
 
 Nothing of this happens in a folder that you don't trust. While another chat works, the repair waits, and it stops if another chat changes a file that it has changed too. Which projects are repaired without asking is kept in Hex's own data folder, not in the project, so no project can switch it on for you.
 
+## How the tools are reached
+
+An agent's program gets the tools of Hex from a second program, `hex-ide --mcp`, which passes each call on to the window. The way there is a pipe of the system that only programs of your own user account can open. Hex opens no port for it, so nothing on the network and no web page can get there. The pipe is there as long as the program of an agent runs, which is up to ten minutes after its last work, and is closed after that. Each program gets a secret word of its own from Hex when it starts, and without one Hex answers nothing. The word is worth nothing any more once the program has ended.
+
 ## Programs that you start yourself
 
-An agent in a terminal can use the tools of Hex too, while Hex has the same folder open. `Agents: Show How to Connect Claude Code (MCP)` shows the line that sets it up. Such a program may only read and look, and only programs of your own user account reach Hex. The setting **MCP Server** switches it off.
+An agent in a terminal that you started yourself can use the tools of Hex too, if you switch on **Let Other Programs Use Hex's Tools** in the settings. It is off until you do. Such a program can then read and look, in the folders that are open in Hex, but not change or run anything. As long as the setting is on, the pipe stays open, and its address stands with a secret word in Hex's own data folder, where programs of your user account find it. Both are new each time Hex starts, and Hex removes them when you switch the setting off or close Hex. After a crash the next start removes them. `Agents: Show How to Connect Claude Code (MCP)` shows the line that sets it up.
 
 ## What stays on this computer
 

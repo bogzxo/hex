@@ -216,7 +216,6 @@ pub fn built_in_profiles() -> Vec<HexProfile> {
             ("photos".into(), true),
         ]),
         settings_overrides: BTreeMap::from([
-            ("mcp_server".into(), Value::Bool(true)),
             ("no_ai".into(), Value::Bool(false)),
             ("agents_resume_after_limit".into(), Value::Bool(true)),
             ("minimap".into(), Value::Bool(true)),

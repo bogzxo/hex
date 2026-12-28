@@ -469,7 +469,7 @@ fn build_rows() -> Vec<SettingRow> {
             csharp_colors,
             ["resharper", "visual_studio", "skin"]
         ),
-        flag_row!("mcp_server", mcp_server),
+        flag_row!("tools_for_other_programs", tools_for_other_programs),
         flag_row!("no_ai", no_ai),
         // ---- Built-in module flags ----
         module_flag_row!("module_link", "link"),

@@ -4,8 +4,9 @@
 //! Here every call has a thread of its own, and what it needs of the window is done by the window's thread between two
 //! frames ([`Host::in_window`]). So a tool sees text that isn't saved yet, and its changes can be undone like any other.
 //!
-//! An agent that Hex started has a ticket, which says which chat it is and so what it may do. A program that somebody
-//! started elsewhere has none, and only reads.
+//! The pipe is there while an agent's program runs, and not before or after. Each of them has a ticket, a secret word made
+//! for it, which says which chat it is and so what it may do. Nobody hears anything without one. A program that somebody
+//! started elsewhere finds a ticket only while the person lets such programs in, and with that one it only reads.
 
 mod agents;
 mod build;
@@ -31,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 
-use horizon_agent::link::{self, Door, Link};
+use horizon_agent::link::{self, Door, Found, Link};
 use horizon_agent::{Answer, Changed, Gate, Mode, catalog, server::Offer};
 use horizon_ui::settings::model::capitalised;
 use serde::Deserialize;
@@ -55,6 +56,9 @@ use host::{Host, Job};
 /// Where an agent finds the pipe, and what it shows there.
 pub(crate) const ADDRESS: &str = "HEX_TOOLS";
 pub(crate) const TICKET: &str = "HEX_TICKET";
+
+/// The setting that lets programs in that Hex didn't start.
+pub(crate) const LETS_OTHERS_IN: &str = "Let Other Programs Use Hex's Tools";
 
 /// What the person said to a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,11 +160,16 @@ fn asked_by(name: &str, wants: &str, view: &ViewAsk) -> String {
 pub(super) struct AgentTools {
     host: Option<Arc<Host>>,
     jobs: Option<Receiver<Job>>,
+    /// The way in. It is there while somebody has a ticket.
     link: Option<Link>,
     /// Lets programs find Hex that it didn't start itself.
     door: Option<Door>,
-    /// It couldn't be opened, which was said once.
-    failed: bool,
+    /// Such programs are let in, as the settings said when they were last looked at.
+    lets_others_in: bool,
+    /// What a Hex left behind that ended in a crash is gone, so that no address or ticket stays on the disk.
+    is_cleared: bool,
+    /// Agents go without the tools in this run. The way in couldn't be opened, which was said once, or it was taken away.
+    without: bool,
     asked: Vec<Asked>,
     asked_so_far: u64,
     /// Files that are open in a language server only for the tools, the oldest first, each with its text's hash.
@@ -198,9 +207,10 @@ fn write_config(folder: &Path, program: &Path) -> std::io::Result<PathBuf> {
     Ok(file)
 }
 
-/// How a program that Hex didn't start gets the tools, in one line.
-pub(super) fn connect_hint(exe: &Path) -> String {
-    format!("claude mcp add hex -- \"{}\" --mcp", exe.display())
+/// How a program that Hex didn't start gets the tools, in one line. `let_in` is whether the settings allow it.
+fn connect_hint(exe: &Path, let_in: bool) -> String {
+    let first = if let_in { String::new() } else { format!("Switch on \u{201c}{LETS_OTHERS_IN}\u{201d} in the settings first. Then: ") };
+    format!("{first}claude mcp add hex -- \"{}\" --mcp", exe.display())
 }
 
 /// Where the images that tools answered with are kept for the chats.
@@ -216,20 +226,18 @@ fn doors() -> Option<PathBuf> {
 pub fn run_mcp_stdio() -> std::io::Result<()> {
     let folder = std::env::current_dir()?;
     let word = |name: &str| std::env::var(name).ok().filter(|word| !word.is_empty() && !word.starts_with("${"));
-    let ticket = word(TICKET);
-    let there = match word(ADDRESS) {
-        Some(address) => link::hello(&address, ticket.as_deref(), &folder).map(|hello| (address, hello)),
+    let not_there = |why: String| std::io::Error::new(std::io::ErrorKind::NotFound, why);
+    let Found { address, ticket, hello } = match word(ADDRESS).zip(word(TICKET)) {
+        Some((address, ticket)) => link::hello(&address, &ticket, &folder).map(|hello| Found { address, ticket, hello })?,
         None => doors()
             .and_then(|doors| Door::find(&doors, &folder))
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, format!("open {} in Hex first", folder.display()))),
+            .ok_or_else(|| not_there(format!("open {} in Hex first, and switch on \u{201c}{LETS_OTHERS_IN}\u{201d} in its settings", folder.display())))?,
     };
-    let (address, hello) = there?;
     if !hello.open {
-        let why = format!("{} isn't open in Hex", folder.display());
-        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, why));
+        return Err(not_there(format!("the agent that this was started for has ended, or {} isn't open in Hex any more", folder.display())));
     }
     let call = move |tool: &str, arguments: Map<String, Value>, cancel: &horizon_agent::Cancel| {
-        link::call(&address, ticket.as_deref(), &folder, tool, arguments, cancel)
+        link::call(&address, &ticket, &folder, tool, arguments, cancel)
             .unwrap_or_else(|why| Answer::error(format!("Hex doesn't answer any more ({why}). It may have been closed.")))
     };
     Offer::new(&hello, Arc::new(call)).serve_stdio()
@@ -256,8 +264,18 @@ impl HexApp {
         self.agent_tools.host.as_ref().map(|host| host.folders()).unwrap_or_default().show(path)
     }
 
-    /// Once a frame: opens or closes the way in, and does what calls want of the window.
+    /// The line that gives the tools to a program that Hex didn't start.
+    pub(super) fn agent_tools_connect_hint(&self) -> Option<String> {
+        Some(connect_hint(&std::env::current_exe().ok()?, self.settings.borrow().tools_for_other_programs))
+    }
+
+    /// Once a frame: what is open here and what each chat may do now, and what calls want of the window.
     pub(super) fn agent_tools_poll(&mut self) {
+        if !std::mem::replace(&mut self.agent_tools.is_cleared, true)
+            && let Some(doors) = doors()
+        {
+            Door::clear(&doors);
+        }
         let wanted = !self.options.no_ai && self.module_enabled(crate::modules::ModuleId::Agentic);
         if !wanted {
             if self.agent_tools.host.is_some() {
@@ -269,19 +287,14 @@ impl HexApp {
         if roots.is_empty() && self.agent_tools.host.is_none() {
             return;
         }
-        self.agent_tools_open();
-        let Some(host) = self.agent_tools.host.clone() else { return };
+        let host = self.agent_tools_host();
         host.wake_with(self.tools.debug.waker());
         let modes: HashMap<u64, Mode> = self.agentic_state.fleet.chats.iter().map(|chat| (chat.id, mode_of(chat.mode))).collect();
         // An agent that Hex runs may do what was allowed in the chats that it works for.
         let fleet = &self.agentic_state.fleet;
         let above = fleet.chats.iter().filter(|chat| chat.is_helper()).map(|chat| (chat.id, fleet.line_of(chat.id)[1..].to_vec())).collect();
         host.is_open(roots, self.tools.is_workspace_trusted(), &modes, above);
-        let programs = self.settings.borrow().mcp_server;
-        if programs != self.agent_tools.door.is_some() {
-            let address = self.agent_tools.link.as_ref().map(|link| link.address().to_owned());
-            self.agent_tools.door = address.filter(|_| programs).and_then(|address| Door::open(&doors()?, &address).ok());
-        }
+        self.agent_tools_let_others_in(&host);
         self.agent_tools_work();
         let calls = host.take_calls();
         if calls > 0 {
@@ -304,21 +317,50 @@ impl HexApp {
         }
     }
 
-    fn agent_tools_open(&mut self) {
-        if self.agent_tools.host.is_some() || self.agent_tools.failed {
-            return;
+    fn agent_tools_host(&mut self) -> Arc<Host> {
+        if let Some(host) = &self.agent_tools.host {
+            return host.clone();
         }
         let (host, jobs) = Host::new();
-        let folder = std::env::temp_dir();
-        match Link::open(link::new_address(&folder), host.clone()) {
-            Ok(link) => {
-                let tools = &mut self.agent_tools;
-                (tools.host, tools.jobs, tools.link) = (Some(host), Some(jobs), Some(link));
+        (self.agent_tools.host, self.agent_tools.jobs) = (Some(host.clone()), Some(jobs));
+        host
+    }
+
+    /// The address of the way in, which is opened for the first who needs it.
+    fn agent_tools_address(&mut self) -> Option<String> {
+        if self.agent_tools.link.is_none() && !self.agent_tools.without {
+            let host = self.agent_tools.host.clone()?;
+            match Link::open(link::new_address(&std::env::temp_dir()), host) {
+                Ok(link) => self.agent_tools.link = Some(link),
+                Err(why) => {
+                    self.agent_tools.without = true;
+                    self.set_status(format!("Agents have no tools of Hex in this run: {why}"), true);
+                }
             }
-            Err(why) => {
-                self.agent_tools.failed = true;
-                self.set_status(format!("Agents have no tools of Hex in this run: {why}"), true);
-            }
+        }
+        self.agent_tools.link.as_ref().map(|link| link.address().to_owned())
+    }
+
+    /// Lets programs in that Hex didn't start, or shuts them out, when the person has changed the setting.
+    fn agent_tools_let_others_in(&mut self, host: &Host) {
+        let wanted = self.settings.borrow().tools_for_other_programs;
+        if wanted == std::mem::replace(&mut self.agent_tools.lets_others_in, wanted) {
+            return;
+        }
+        self.agent_tools.door = None;
+        let Some(ticket) = host.lets_others_in(wanted) else { return };
+        let Some((address, doors)) = self.agent_tools_address().zip(doors()) else { return };
+        match Door::open(&doors, &address, &ticket) {
+            Ok(door) => self.agent_tools.door = Some(door),
+            Err(why) => self.set_status(format!("Other programs can't find the tools of Hex: {why}"), true),
+        }
+    }
+
+    /// Closes the way in once nobody has a ticket any more.
+    pub(super) fn agent_tools_shut(&mut self) {
+        if self.agent_tools.link.is_some() && self.agent_tools.host.as_ref().is_none_or(|host| !host.has_tickets()) {
+            let link = self.agent_tools.link.take();
+            self.farewell.run("hex-close-tools", move || drop(link));
         }
     }
 
@@ -327,12 +369,13 @@ impl HexApp {
         let tools = std::mem::take(&mut self.agent_tools);
         let texts: Vec<String> = tools.asked.into_iter().map(|asked| asked.text).collect();
         self.shell_take_back(&texts);
+        drop(tools.door);
         // Closing the pipe waits for the thread that listens there.
         self.farewell.run("hex-close-tools", move || {
             if let Some(host) = &tools.host {
                 host.games.clear();
             }
-            drop((tools.door, tools.link));
+            drop(tools.link);
         });
     }
 
@@ -340,7 +383,7 @@ impl HexApp {
     pub(super) fn agent_tools_access(&mut self, chat: u64, mode: PermissionMode) -> Option<ToolsAccess> {
         let trusted = self.tools.is_workspace_trusted();
         let host = self.agent_tools.host.clone()?;
-        let address = self.agent_tools.link.as_ref()?.address().to_owned();
+        let address = self.agent_tools_address()?;
         let program = std::env::current_exe().ok()?;
         // The program of a test, or one that uses Hex by itself, isn't Hex, which may stand beside it.
         let program = Some(program.with_file_name(format!("hex-ide{}", std::env::consts::EXE_SUFFIX))).filter(|hex| hex.is_file()).unwrap_or(program);
@@ -411,7 +454,13 @@ impl HexApp {
 
     /// An agent works from now on as it would without Hex.
     pub(super) fn agent_tools_take_away(&mut self) {
-        self.agent_tools.link = None;
+        (self.agent_tools.without, self.agent_tools.link) = (true, None);
+    }
+
+    /// Where the tools can be reached now, if they can.
+    #[cfg(test)]
+    pub(super) fn agent_tools_way_in(&self) -> Option<&str> {
+        self.agent_tools.link.as_ref().map(Link::address)
     }
 
     // -- questions -----------------------------------------------------------------------

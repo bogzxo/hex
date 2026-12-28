@@ -1,6 +1,6 @@
 //! The tools for agents, called through the pipe as `hex --mcp` does it, while the window goes on as it does for a person.
 
-use horizon_agent::{Answer, Cancel, link};
+use horizon_agent::{Answer, Cancel, Door, link};
 use serde_json::{Value, json};
 
 use super::*;
@@ -75,7 +75,7 @@ impl Agent {
     pub(super) fn asks(&self, window: &mut Window, tool: &str, arguments: Value, mut meanwhile: impl FnMut(&mut HexApp)) -> Answer {
         let Value::Object(asked) = arguments.clone() else { panic!("arguments are an object") };
         let (address, ticket, folder, name) = (self.access.address.clone(), self.access.ticket.clone(), self.folder.clone(), tool.to_owned());
-        let call = std::thread::spawn(move || link::call(&address, Some(&ticket), &folder, &name, asked, &Cancel::default()));
+        let call = std::thread::spawn(move || link::call(&address, &ticket, &folder, &name, asked, &Cancel::default()));
         let until = Instant::now() + PATIENT;
         while !call.is_finished() {
             assert!(Instant::now() < until, "waited for {tool} {arguments}");
@@ -323,6 +323,83 @@ fn a_chat_does_what_its_mode_allows_and_asks_for_the_rest() {
         app(window).agent_tools_program_ended(asks.chat);
         let late = asks.asks(window, "read_file", json!({ "path": "scripts/Walker.hor" }), |_| {});
         assert!(late.failed && late.said().contains("is over"), "{}", late.said());
+    });
+}
+
+/// Where this process listens on the network, as the system tells it.
+#[cfg(windows)]
+fn ports() -> Vec<String> {
+    let said = horizon_tooling::process::hidden("netstat").arg("-ano").output().expect("it runs");
+    let me = std::process::id().to_string();
+    let listens = |words: &[&str]| words.last() == Some(&me.as_str()) && words.get(2).is_some_and(|far| far.ends_with(":0") || *far == "*:*");
+    String::from_utf8_lossy(&said.stdout).lines().map(|line| line.split_whitespace().collect::<Vec<_>>()).filter(|words| listens(words)).map(|words| words[..2].join(" ")).collect()
+}
+
+#[cfg(not(windows))]
+fn ports() -> Vec<String> {
+    Vec::new()
+}
+
+#[test]
+fn the_way_to_the_tools_is_there_while_an_agent_runs_or_others_are_let_in() {
+    alone("agents::the_way_to_the_tools_is_there_while_an_agent_runs_or_others_are_let_in", &[], |folder| {
+        let (mut window, project) = open(folder);
+        let window = &mut window;
+        let doors = folder.join("data").join("agents").join("doors");
+        let from_outside = || Door::find(&doors, &project);
+        let read = json!({ "path": "scripts/Walker.hor" });
+        assert!(app(window).agent_tools_way_in().is_none() && from_outside().is_none(), "nobody has asked for it");
+        let before = ports();
+
+        let first = Agent::new(window, &project, PermissionMode::Plan);
+        let second = Agent::new(window, &project, PermissionMode::Plan);
+        let address = app(window).agent_tools_way_in().expect("a way in").to_owned();
+        assert_ne!(first.access.ticket, second.access.ticket);
+        assert_eq!(ports(), before, "it isn't on the network");
+        assert!(from_outside().is_none(), "others aren't let in");
+        app(window).agent_tools_program_ended(first.chat);
+        window.frame();
+        says(&second.call(window, "read_file", read.clone()), &[NEXT_DOOR]);
+        app(window).agent_tools_program_ended(second.chat);
+        window.frame();
+        assert!(app(window).agent_tools_way_in().is_none());
+        wait(window, "the way in to close", |_| link::hello(&address, &second.access.ticket, &project).is_err());
+
+        app(window).settings.borrow_mut().tools_for_other_programs = true;
+        window.frame();
+        let found = from_outside().expect("it is found");
+        assert!(found.address != address && ports() == before);
+        let other = Agent { chat: 0, access: ToolsAccess { address: found.address, ticket: found.ticket, ..second.access.clone() }, folder: project.clone() };
+        says(&other.call(window, "read_file", read.clone()), &[NEXT_DOOR]);
+        let refused = other.asks(window, "edit_file", json!({ "path": "scripts/Walker.hor", "edits": [{ "old": NEXT_DOOR, "new": REPAIRED }] }), |_| {});
+        assert!(refused.failed && refused.said().contains("only reads here"), "{}", refused.said());
+        assert_eq!(fs::read_to_string(project.join("scripts/Walker.hor")).expect("the script"), WALKER);
+
+        app(window).settings.borrow_mut().tools_for_other_programs = false;
+        window.frame();
+        assert!(app(window).agent_tools_way_in().is_none() && fs::read_dir(&doors).expect("the folder").next().is_none());
+        wait(window, "the way in to close", |_| link::hello(&other.access.address, &other.access.ticket, &project).is_err());
+    });
+}
+
+/// Address and ticket for programs from outside are on the disk only while they are let in.
+#[test]
+fn nothing_stays_on_the_disk_for_other_programs_after_a_crash_or_when_hex_closes() {
+    alone("agents::nothing_stays_on_the_disk_for_other_programs_after_a_crash_or_when_hex_closes", &[], |folder| {
+        let doors = folder.join("data").join("agents").join("doors");
+        let left = || fs::read_dir(&doors).expect("the folder").count();
+        // Forgotten, it stays there as after a crash.
+        std::mem::forget(Door::open(&doors, &link::new_address(folder), "a ticket").expect("written"));
+        fs::write(doors.join("1.door"), format!("{}\nanother\n", link::new_address(folder))).expect("written");
+        assert_eq!(left(), 2);
+        let (mut window, project) = open(folder);
+        assert_eq!(left(), 0, "the setting is off");
+
+        app(&mut window).settings.borrow_mut().tools_for_other_programs = true;
+        window.frame();
+        assert!(left() == 1 && Door::find(&doors, &project).is_some());
+        end(window);
+        assert_eq!(left(), 0);
     });
 }
 

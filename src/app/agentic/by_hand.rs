@@ -211,7 +211,7 @@ impl HexApp {
         let (id, mode) = self.agentic_state.fleet.selected_chat().map(|chat| (chat.id, chat.mode))?;
         let access = self.agent_tools_access(id, mode)?;
         let (folder, tool) = (self.primary_root()?, tool.to_owned());
-        Some(std::thread::spawn(move || horizon_agent::link::call(&access.address, Some(&access.ticket), &folder, &tool, arguments, &horizon_agent::Cancel::default()).map_err(|why| why.to_string())))
+        Some(std::thread::spawn(move || horizon_agent::link::call(&access.address, &access.ticket, &folder, &tool, arguments, &horizon_agent::Cancel::default()).map_err(|why| why.to_string())))
     }
 
     /// Ends the program of the chat in front in the middle of its work, to see what Hex does then. `false` when none runs.

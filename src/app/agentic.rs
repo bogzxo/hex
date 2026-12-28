@@ -18,7 +18,7 @@ use horizon::prelude::SceneContext;
 use horizon::ui::WidgetId;
 use horizon_ui::editor::AgentHint;
 
-use super::agent_tools::{SHOW_QUESTION, connect_hint};
+use super::agent_tools::SHOW_QUESTION;
 use super::previews::open_external_url;
 use super::shell::{NoticeAction, NoticeSeverity};
 use super::timed;
@@ -586,8 +586,8 @@ impl super::HexApp {
             }
             lines.push(line);
         }
-        if let Ok(exe) = std::env::current_exe() {
-            lines.push(format!("Tools of Hex: each agent that Hex starts has them. For another one: {}", connect_hint(&exe)));
+        if let Some(hint) = self.agent_tools_connect_hint() {
+            lines.push(format!("Tools of Hex: each agent that Hex starts has them. For another one: {hint}"));
         }
         lines.push(
             "Local AI: Set Up llama.cpp... (ai.setup_llamacpp) picks the llama-server and model."
@@ -597,7 +597,7 @@ impl super::HexApp {
         self.agentic_state.dirty = true;
     }
 
-    /// The count of what the agents did through Hex, and how to connect an agent to its MCP server.
+    /// The count of what the agents did through Hex, and how to give the tools to one that Hex didn't start.
     fn agentic_show_harness(&mut self) {
         let calls = self.agentic_state.harness_calls;
         let mut lines = vec![if calls == 0 {
@@ -605,9 +605,7 @@ impl super::HexApp {
         } else {
             format!("Agents have used the tools of Hex {} so far.", crate::words::counted(calls, "time"))
         }];
-        if let Ok(exe) = std::env::current_exe() {
-            lines.push(connect_hint(&exe));
-        }
+        lines.extend(self.agent_tools_connect_hint());
         self.agentic_state.diagnostics = Some(("Tools of Hex".to_owned(), lines));
         self.agentic_state.dirty = true;
     }
@@ -650,10 +648,7 @@ impl super::HexApp {
     }
 
     fn agentic_say_connect(&mut self) {
-        let Ok(exe) = std::env::current_exe() else {
-            return;
-        };
-        let hint = connect_hint(&exe);
+        let Some(hint) = self.agent_tools_connect_hint() else { return };
         self.agentic_state.dirty = true;
         self.set_status(hint, false);
     }
@@ -680,6 +675,7 @@ impl super::HexApp {
         self.agent_tools_tell();
         self.agent_tools_cards();
         self.agentic_look_after_repair();
+        self.agent_tools_shut();
         if !self.agentic_state.programs.is_empty() {
             // Programs without work are ended after a while, also when nobody touches the window.
             c.commands.request_redraw_after(Duration::from_secs(60));

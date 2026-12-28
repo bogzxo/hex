@@ -78,12 +78,12 @@ struct Window {
 }
 
 impl Answers for Window {
-    fn hello(&self, _: Option<&str>, _: &Path) -> Hello {
+    fn hello(&self, _: &str, _: &Path) -> Hello {
         Hello { open: true, tools: ["read_file", "screenshot", "edit_file"].map(str::to_owned).to_vec(), ..Hello::default() }
     }
 
-    fn call(&self, ticket: Option<&str>, tool: &str, arguments: Map<String, Value>, _: &Cancel) -> Answer {
-        let _ = self.calls.lock().unwrap().send(format!("{} {tool} {}", ticket.unwrap_or("nobody"), Value::Object(arguments)));
+    fn call(&self, ticket: &str, tool: &str, arguments: Map<String, Value>, _: &Cancel) -> Answer {
+        let _ = self.calls.lock().unwrap().send(format!("{ticket} {tool} {}", Value::Object(arguments)));
         Answer::text("1  the word is plum").with_image("image/png", b"abc")
     }
 }

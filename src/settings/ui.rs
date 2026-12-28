@@ -39,7 +39,8 @@ fn further_words(key: &str) -> &'static str {
         "caret_glide" | "ui_animation" | "motion" | "scroll_speed" | "middle_scroll_speed" => "appearance motion scrolling",
         "interface_size" => "appearance panels zoom",
         "code_zoom" | "code_font" | "minimap" => "appearance code text",
-        "mcp_server" | "no_ai" | "link" | "link_port" | "link_name" => "run and debug",
+        "tools_for_other_programs" => "run and debug mcp server claude codex agent connect",
+        "no_ai" | "link" | "link_port" | "link_name" => "run and debug",
         "format_on_type" => "text",
         "linked_editing" => "html xml jsx rename closing tag",
         "continue_lines" => "enter new line markdown bullet numbered list documentation comment",
@@ -696,10 +697,10 @@ pub fn settings_catalog() -> Vec<UiSetting> {
         )
         .group(KEYS),
         UiSetting::new(
-            "mcp_server",
-            "MCP Server",
+            "tools_for_other_programs",
+            crate::app::agent_tools::LETS_OTHERS_IN,
             SettingKind::Flag,
-            "Allow local AI agents to connect over MCP (user-only).",
+            "An agent that you start yourself, such as one in a terminal, can then read the open project, its errors, scenes and Git history through Hex. It can't change or run anything. Hex shows how to connect one under Agents.",
         )
         .group(AGENTS),
         UiSetting::new(

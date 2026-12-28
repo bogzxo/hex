@@ -37,7 +37,7 @@ pub struct LaunchOptions {
     pub view: Option<String>,
     /// `--face code|engine|agentic|terminal` (also `--face=engine`): the face asked for.
     pub face: Option<String>,
-    /// `--mcp`: the MCP server up for agents whatever the settings say.
+    /// `--mcp`: no window, but the tools of the Hex that runs, on stdin and stdout for the agent that started this.
     pub mcp: bool,
     /// `--no-ai`: this run without any of the agents.
     pub no_ai: bool,
@@ -119,7 +119,7 @@ OPTIONS:
   --size <WxH>            Window size (maximised otherwise)
   --scale <FACTOR>        How big the UI is drawn, 1 as it comes
   --no-ai                 This run without any of the agents
-  --mcp                   MCP server up for agents
+  --mcp                   Offer the tools of the running Hex to an agent (MCP on stdin and stdout)
   --link                  Hex Link on for this run
   --link-port <N>         The port Link listens on for this run
   --enable-module <ID[,...]>  Enable optional modules for this run

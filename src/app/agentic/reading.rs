@@ -75,7 +75,7 @@ mod tests {
             let _ = waits.recv();
             3
         };
-        assert_eq!(reading.begin("reads", Some(Arc::new(move || drop(wakes.fetch_add(1, Ordering::SeqCst)))), read), None);
+        assert_eq!(reading.begin("reads", Some(Arc::new(move || _ = wakes.fetch_add(1, Ordering::SeqCst))), read), None);
         assert!(reading.is_going() && reading.take().is_none() && woken.load(Ordering::SeqCst) == 0);
         go.send(()).unwrap();
         let end = std::time::Instant::now() + Duration::from_secs(10);
