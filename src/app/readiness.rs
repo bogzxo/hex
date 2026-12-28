@@ -94,7 +94,9 @@ impl Language {
     /// What a button offers to install, by the name it is known by.
     const fn package(self, need: Need) -> &'static str {
         match (need, self) {
-            (Need::Runner, Self::Python) if cfg!(target_os = "linux") => "Python",
+            // A package manager installs the version it has.
+            (Need::Runner, Self::Python) if cfg!(not(windows)) => "Python",
+            (Need::Runner, Self::CSharp) if cfg!(not(windows)) => ".NET SDK",
             (_, Self::C | Self::Cpp) if cfg!(target_os = "linux") => "Clang",
             (Need::Runner, Self::Python) => "Python 3.12",
             (_, Self::C | Self::Cpp) => "LLVM",
@@ -118,12 +120,12 @@ impl Language {
         }
     }
 
-    /// The command that installs the compiler or interpreter, to be run where the user can watch it. On Linux it is the one of
-    /// the package manager that is there, and it asks for the password in the terminal.
+    /// The command that installs the compiler or interpreter, to be run where the user can watch it. On Linux and macOS it is
+    /// the one of the package manager that is there. If that needs the password, it asks in the terminal.
     #[must_use]
     pub fn install_command(self, need: Need) -> Option<&'static str> {
-        if cfg!(target_os = "linux") {
-            return linux::install_command(linux::manager(), self, need);
+        if cfg!(not(windows)) {
+            return managers::install_command(managers::manager(), self, need);
         }
         match (need, self) {
             (Need::Runner, Self::Python) => Some("winget install -e --id Python.Python.3.12"),
@@ -139,9 +141,9 @@ impl Language {
     }
 }
 
-/// What installs programs on the distributions of Linux.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-mod linux {
+/// What installs programs on Linux and macOS.
+#[cfg_attr(windows, allow(dead_code))]
+mod managers {
     use std::sync::OnceLock;
 
     use super::{Language, Need, is_installed};
@@ -152,14 +154,22 @@ mod linux {
         Dnf,
         Pacman,
         Zypper,
+        Brew,
     }
 
     /// The first that is there. It stays the same as long as Hex runs.
     pub(super) fn manager() -> Option<Manager> {
         static KNOWN: OnceLock<Option<Manager>> = OnceLock::new();
         *KNOWN.get_or_init(|| {
-            [("apt-get", Manager::Apt), ("dnf", Manager::Dnf), ("pacman", Manager::Pacman), ("zypper", Manager::Zypper)]
-                .into_iter()
+            // Homebrew is also there for Linux, where the distribution has a manager of its own.
+            let known: &[(&str, Manager)] = if cfg!(target_os = "macos") {
+                &[("brew", Manager::Brew)]
+            } else {
+                &[("apt-get", Manager::Apt), ("dnf", Manager::Dnf), ("pacman", Manager::Pacman), ("zypper", Manager::Zypper)]
+            };
+            known
+                .iter()
+                .copied()
                 .find_map(|(program, manager)| is_installed(program).then_some(manager))
         })
     }
@@ -185,15 +195,19 @@ mod linux {
             (Language::Python, Need::Runner, Manager::Dnf) => "sudo dnf install python3",
             (Language::Python, Need::Runner, Manager::Pacman) => "sudo pacman -S --needed python",
             (Language::Python, Need::Runner, Manager::Zypper) => "sudo zypper install python3",
+            (Language::Python, Need::Runner, Manager::Brew) => "brew install python",
             // pip refuses to install anything for a Python that belongs to the distribution. pipx keeps it apart.
             (Language::Python, Need::Helper, Manager::Apt) => "sudo apt-get install pipx && pipx install pyright",
             (Language::Python, Need::Helper, Manager::Dnf) => "sudo dnf install pipx && pipx install pyright",
             (Language::Python, Need::Helper, Manager::Pacman) => "sudo pacman -S --needed python-pipx && pipx install pyright",
             (Language::Python, Need::Helper, Manager::Zypper) => "sudo zypper install python3-pipx && pipx install pyright",
+            (Language::Python, Need::Helper, Manager::Brew) => "brew install pyright",
             (Language::C | Language::Cpp, _, Manager::Apt) => "sudo apt-get install clang clangd",
             (Language::C | Language::Cpp, _, Manager::Dnf) => "sudo dnf install clang clang-tools-extra",
             (Language::C | Language::Cpp, _, Manager::Pacman) => "sudo pacman -S --needed clang",
             (Language::C | Language::Cpp, _, Manager::Zypper) => "sudo zypper install clang clang-tools",
+            (Language::C | Language::Cpp, _, Manager::Brew) => "brew install llvm",
+            (Language::CSharp, _, Manager::Brew) => "brew install --cask dotnet-sdk",
             (Language::Rust | Language::CSharp | Language::Hidl, ..) => return None,
         })
     }
@@ -563,10 +577,16 @@ mod tests {
     }
 
     #[test]
-    fn no_distribution_is_offered_the_command_of_another_system() {
-        use super::linux::{Manager, install_command};
+    fn no_system_is_offered_the_command_of_another() {
+        use super::managers::{Manager, install_command};
 
-        let managers = [(Manager::Apt, "sudo apt-get "), (Manager::Dnf, "sudo dnf "), (Manager::Pacman, "sudo pacman "), (Manager::Zypper, "sudo zypper ")];
+        let managers = [
+            (Manager::Apt, "sudo apt-get "),
+            (Manager::Dnf, "sudo dnf "),
+            (Manager::Pacman, "sudo pacman "),
+            (Manager::Zypper, "sudo zypper "),
+            (Manager::Brew, "brew "),
+        ];
         for (manager, begins) in managers {
             for need in [Need::Runner, Need::Helper] {
                 for language in [Language::Python, Language::C, Language::Cpp] {
@@ -577,7 +597,7 @@ mod tests {
             }
         }
         assert_eq!(install_command(None, Language::C, Need::Runner), None);
-        if cfg!(target_os = "linux") {
+        if cfg!(not(windows)) {
             let all = [Language::Python, Language::C, Language::Cpp, Language::CSharp, Language::Rust, Language::Hidl];
             let offered = all.iter().flat_map(|language| [Need::Runner, Need::Helper].map(|need| language.install_command(need)));
             assert!(offered.flatten().all(|command| !command.contains("winget")));
