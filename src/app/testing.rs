@@ -449,10 +449,9 @@ impl super::HexApp {
         self.layout_dirty = true;
     }
 
-    /// Hides the explorer (another side bar view was picked).
-    pub(super) fn testing_hide_explorer(&mut self) {
+    /// The next `sync_sidebar_visibility` shows the view behind the explorer.
+    pub(super) const fn testing_hide_explorer(&mut self) {
         self.testing_state.explorer_shown = false;
-        self.testing_apply_visibility(false);
     }
 
     /// Call at the end of `sync_sidebar_visibility`: the explorer covers the five views while it

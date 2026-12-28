@@ -642,6 +642,8 @@ impl HexApp {
     /// Brings a view of the side bar up, also from behind a mode that hid the panels.
     fn reveal_sidebar_view(&mut self, view: SidebarView) {
         self.dawn_leave_focus_modes();
+        // The tests stand over the view that was there when they came, which can be this one.
+        self.testing_hide_explorer();
         self.sidebar_view = view;
         self.sidebar_visible = true;
         self.dock.set_tool_panel_visible(SIDEBAR_ID, true);
