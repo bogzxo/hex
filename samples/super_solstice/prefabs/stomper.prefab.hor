@@ -10,7 +10,7 @@ entity Stomper {
         orm_map: "assets/sprites/stomper_enemy_orm.png",
     },
     CharacterBody2D body {
-        gravity_scale: 1.0,
+        gravity_scale: 1,
     },
     Collider2D hull {
         size: (20, 20),

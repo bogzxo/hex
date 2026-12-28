@@ -1445,7 +1445,7 @@ mod tests {
             assert_eq!(dialog.wrong(), None);
             let text = dialog.script("").unwrap();
             assert_eq!(text, dialog.shown(), "what is shown is what is written");
-            assert!(text.contains(&format!("behaviour {}Rule() {{", dialog.kind.name)), "{text}");
+            assert!(text.contains(&format!("behaviour {}Rule {{", dialog.kind.name)), "{text}");
             let parsed = hidl_syntax::parse(&text, Default::default());
             assert!(parsed.errors.is_empty(), "{text}\n{:?}", parsed.errors);
             assert_eq!(as_formatted("", text.clone()), text);
@@ -1531,7 +1531,7 @@ mod tests {
         dialog.begin_with(3);
         (dialog.kind.name, dialog.kind.values[0].name) = ("Flag".into(), "number".into());
         let text = dialog.script("").unwrap();
-        assert!(text.contains("behaviour FlagRule()") && text.contains("flag: Flag") && text.contains("me.flag.number"), "{text}");
+        assert!(text.contains("behaviour FlagRule {") && text.contains("flag: Flag") && text.contains("me.flag.number"), "{text}");
         assert!(!text.contains("Checkpoint") && !text.contains("order:") && !text.contains(".order"), "{text}");
         assert_eq!(all_ready().matches("var last_checkpoint").count(), 1);
         // Without the value that it asks for, or if nobody wants it, only the kind is written.

@@ -32,7 +32,7 @@ func compute_batch(step: int): int {
 
 func main(): int {
     var total = 0;
-    for (step in 1..5) {
+    for step in 1..5 {
         let share = compute_batch(step);
         total = total + share;
     }

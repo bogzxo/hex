@@ -1,5 +1,5 @@
-/// Plays the sound now and then, never quite in step.
-behaviour {{Kind}}Rule() {
+/// Repeats the sound at random intervals, 30 % shorter to 30 % longer than set.
+behaviour {{Kind}}Rule {
     expects { {{kind}}: {{Kind}} }
 
     on ready {
