@@ -16,6 +16,7 @@ use super::super::HexApp;
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::editor::{TextEncoding, legacy, line_ending_label};
 use horizon_ui::theme::Tone;
+use crate::tools::checked::Checked;
 use crate::words::counted;
 use crate::palette::{PaletteCommand, PaletteController, PaletteOutcome};
 
@@ -74,7 +75,7 @@ pub(super) struct StatusState {
     /// The overlay the language, encoding and line ending pickers are rows of.
     picker: PaletteController,
     /// The problem counts the items were last written for.
-    problems_shown: Option<(usize, usize, Color)>,
+    problems_shown: Option<(Checked, Color)>,
     execution_shown: Option<(Execution, Color)>,
     scene_shown: [String; 2],
     has_told: bool,
@@ -127,28 +128,16 @@ enum Pressed {
     Predictions,
 }
 
-/// How much is wrong, in words.
-#[must_use]
-pub(in crate::app) fn status_problems_text(errors: usize, warnings: usize) -> String {
-    match (errors, warnings) {
-        (0, 0) => "No problems".to_owned(),
-        (_, 0) => counted(errors, "error"),
-        (0, _) => counted(warnings, "warning"),
-        _ => format!("{}, {}", counted(errors, "error"), counted(warnings, "warning")),
-    }
-}
-
-/// The color of these words.
-#[must_use]
-pub(in crate::app) const fn tone_of_problems(errors: usize, warnings: usize) -> Tone {
-    match (errors, warnings) {
-        (0, 0) => Tone::Success,
-        (0, _) => Tone::Warning,
-        _ => Tone::Danger,
-    }
-}
-
 impl HexApp {
+    /// How much is wrong in words, and their color. Without a folder and a file there is nothing to say.
+    pub(in crate::app) fn status_problems(&self) -> (String, Tone) {
+        let (errors, warnings, checked) = (self.status.errors, self.status.warnings, self.checked());
+        if (errors, warnings, checked) == (0, 0, &Checked::NoFile) && self.read_workspace_folders(|folders| folders.is_empty()) != Some(false) {
+            return (String::new(), Tone::Neutral);
+        }
+        checked.words(errors, warnings)
+    }
+
     /// Whether the status bar says anything about a document: one is open, and neither the Engine
     /// nor the agents cover it.
     pub(in crate::app) fn status_shows_document_fields(&self) -> bool {
@@ -190,12 +179,17 @@ impl HexApp {
             self.ui.request_redraw();
         }
 
-        let counts = (self.status.errors, self.status.warnings);
         // Another theme has other colors.
-        let ink = self.ui.theme.ink_of(tone_of_problems(counts.0, counts.1));
-        let shown = Some((counts.0, counts.1, ink));
-        if self.shell_state.status.problems_shown != shown {
-            self.shell_state.status.problems_shown = shown;
+        let ink = self.ui.theme.ink_of(self.checked().tone(self.status.errors, self.status.warnings));
+        let is_shown = self.shell_state.status.problems_shown.as_ref().is_some_and(|(checked, was)| (checked, *was) == (self.checked(), ink));
+        if !is_shown {
+            let checked = self.checked().clone();
+            let tip = match &checked {
+                Checked::No { why, can_set_up: true } => format!("{why}. Click for the Problems panel, which has a button to set it up"),
+                Checked::No { why, .. } | Checked::Soon(why) => format!("{why}. Click for the Problems panel"),
+                Checked::NoFile | Checked::Yes => PROBLEMS_TIP.to_owned(),
+            };
+            self.shell_state.status.problems_shown = Some((checked, ink));
             let index = self.status_slots.diagnostics;
             if let Some(item) = self
                 .ui
@@ -203,6 +197,7 @@ impl HexApp {
                 .and_then(|bar| bar.item_mut(index))
             {
                 item.color = Some(ink);
+                item.tooltip = tip;
             }
         }
         self.shell_sync_execution_item(bar_id);

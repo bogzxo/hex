@@ -25,11 +25,12 @@ use horizon_layout::{Fill, Style};
 use horizon_ui::floating_window::FloatingWindow;
 use horizon_ui::panels::{StatusBar, TitleBar, window_action};
 use horizon_ui::publish::PublishForm;
+use horizon_ui::theme::Tone;
 use horizon_ui::{Action, Ui, WidgetId, WindowStack};
 
 use crate::app::HexApp;
 use crate::app::commands::{canonical_command_id, shortcut_for_command_id};
-use crate::app::shell::{WorkspaceMode, status_problems_text, tone_of_problems};
+use crate::app::shell::WorkspaceMode;
 use crate::app::typed_ahead::TypedAhead;
 use crate::app::windows::{Mounted, mount_window};
 use crate::bridge::{AppAction, BottomTab};
@@ -136,7 +137,10 @@ struct StatusRow {
     scene: [usize; 2],
     says: [String; 2],
     game: usize,
-    shown: (usize, usize, String, &'static str),
+    /// What the problems, the message and the game say now.
+    problems_shown: (String, Tone),
+    message_shown: String,
+    game_shown: &'static str,
 }
 
 /// A display as the first window knows it, in pixels.
@@ -856,7 +860,7 @@ impl HexApp {
         c.commands.set_interface_scale(self.interface_scale);
         let title = self.engine_window_title();
         let project = self.primary_root().as_deref().and_then(|root| root.file_name()).map(|name| name.to_string_lossy().into_owned());
-        let problems = (self.status.errors, self.status.warnings);
+        let problems = self.status_problems();
         let game = match (self.engine_has_child(), self.engine_state.paused) {
             (false, _) => "Not running",
             (true, true) => "Paused",
@@ -978,8 +982,7 @@ impl HexApp {
     /// At the end of a frame of the first window: the other one draws if something in it has changed.
     fn engine_window_follow(&self) {
         let Some(out) = &self.engine_state.out else { return };
-        let says_else = out.status.shown.2 != self.status.message
-            || (out.status.shown.0, out.status.shown.1) != (self.status.errors, self.status.warnings);
+        let says_else = out.status.message_shown != self.status.message || out.status.problems_shown != self.status_problems();
         if (out.ui.needs_redraw() || says_else)
             && let (Some(queue), Some(id)) = (&self.engine_state.windows.queue, out.id)
         {
@@ -1064,7 +1067,7 @@ impl Out {
             view,
             has_picker: false,
             bar,
-            status: StatusRow { bar: row, problems, message, scene, game, shown: (usize::MAX, 0, String::new(), ""), says: Default::default() },
+            status: StatusRow { bar: row, problems, message, scene, game, problems_shown: (String::new(), Tone::Neutral), message_shown: String::new(), game_shown: "", says: Default::default() },
             dialogs: WindowStack::new(),
             typed_ahead: TypedAhead::default(),
             id: None,
@@ -1094,7 +1097,7 @@ impl Out {
         }
     }
 
-    fn say(&mut self, (errors, warnings): (usize, usize), message: &str, game: &'static str) {
+    fn say(&mut self, problems: (String, Tone), message: &str, game: &'static str) {
         let says = self.ui.get::<EngineWorkspaceView>(self.view).map(EngineWorkspaceView::says).unwrap_or_default();
         if says != self.status.says {
             if let Some(row) = self.ui.get_mut::<StatusBar>(self.status.bar) {
@@ -1104,20 +1107,21 @@ impl Out {
             }
             self.status.says = says;
         }
-        let shown = &self.status.shown;
-        if (shown.0, shown.1, shown.2.as_str(), shown.3) == (errors, warnings, message, game) {
+        let shown = &self.status;
+        if (&shown.problems_shown, shown.message_shown.as_str(), shown.game_shown) == (&problems, message, game) {
             return;
         }
-        self.status.shown = (errors, warnings, message.to_owned(), game);
-        let ink = self.ui.theme.ink_of(tone_of_problems(errors, warnings));
+        let ink = self.ui.theme.ink_of(problems.1);
         if let Some(row) = self.ui.get_mut::<StatusBar>(self.status.bar) {
-            row.set_text(self.status.problems, status_problems_text(errors, warnings));
+            row.set_text(self.status.problems, &problems.0);
             if let Some(item) = row.item_mut(self.status.problems) {
                 item.color = Some(ink);
             }
             row.set_text(self.status.message, message);
             row.set_text(self.status.game, game);
         }
+        message.clone_into(&mut self.status.message_shown);
+        (self.status.problems_shown, self.status.game_shown) = (problems, game);
         self.ui.request_redraw();
     }
 }

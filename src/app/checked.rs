@@ -56,3 +56,43 @@ impl HexApp {
         self.ui.request_redraw();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use horizon_core::Color;
+    use horizon_ui::panels::StatusBar;
+    use horizon_ui::theme::Tone;
+
+    use crate::app::HexApp;
+    use crate::app::shortcut_tests::{app, with_a_file};
+    use crate::bridge::AppAction;
+
+    /// What the status bar says of the problems, its color and its tooltip.
+    fn said(hex: &HexApp) -> (String, Option<Color>, String) {
+        let bar = hex.ui.get::<StatusBar>(hex.status_bar.expect("a status bar")).expect("the status bar");
+        let item = &bar.items()[hex.status_slots.diagnostics];
+        (item.text.clone(), item.color, item.tooltip.clone())
+    }
+
+    /// It said "No problems" in green for a file that nothing had looked at.
+    #[test]
+    fn the_status_bar_is_only_green_for_a_file_that_was_checked() {
+        let (mut window, folder) = with_a_file("checked-words");
+        let file = folder.join("project/words.txt");
+        std::fs::write(&file, "words\n").expect("a file");
+        app(&mut window).open_file_at(file, None, None);
+        window.comes_to_rest();
+        let hex = app(&mut window);
+        let (says, color, tip) = said(hex);
+        assert_eq!((says.as_str(), color), ("Not checked", Some(hex.ui.theme.ink_of(Tone::Neutral))));
+        assert!(tip.starts_with("There is nothing in Hex that checks files of this kind."), "{tip}");
+
+        for command in ["file.close_tab", "file.close_tab", "file.close_folder"] {
+            app(&mut window).dispatch(AppAction::RunCommand(command.to_owned()));
+            window.comes_to_rest();
+        }
+        assert_eq!(said(app(&mut window)).0, "", "without a folder and a file there is nothing to say");
+        drop(window);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+}

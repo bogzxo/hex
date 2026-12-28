@@ -368,7 +368,7 @@ pub struct HexApp {
     external_poll: f32,
     shown_status: [String; 7],
     /// Scalar cache for `sync_status_bar` to avoid per-frame `format!`/clone churn on steady frames.
-    status_cache: Option<(Option<TabId>, usize, usize, usize, usize, usize, u32, bool)>,
+    status_cache: Option<(Option<TabId>, usize, usize, usize, usize, usize, &'static str, u32, bool)>,
     /// The characters in the selection of the mounted editor, and the selection they were counted for.
     selected_chars: Option<SelectedChars>,
     /// What is still ending while Hex closes; waited for when the app is dropped.
@@ -1525,7 +1525,7 @@ impl HexApp {
         // How a debugged program is comes first, then how much is wrong, what Hex works on, the project, its branch and what was
         // said.
         let execution_slot = bar.add("", false);
-        let diagnostics_slot = bar.add(shell::status_problems_text(0, 0), false);
+        let diagnostics_slot = bar.add(String::new(), false);
         self.chrome_add_work_item(&mut bar);
         let workspace_slot = bar.add("No Folder", false);
         let branch_slot = bar.add("", false);
@@ -3044,6 +3044,7 @@ impl HexApp {
                     sel,
                     self.status.errors,
                     self.status.warnings,
+                    self.checked().word(),
                     zoom_percent,
                     document_fields,
                 );
@@ -3160,7 +3161,7 @@ impl HexApp {
         };
         let cursor_text = format!("Line {line}, column {column}");
         let encoding_text = format!("{raw_enc}, {line_ending}");
-        let diag_text = shell::status_problems_text(self.status.errors, self.status.warnings);
+        let (diag_text, _) = self.status_problems();
         let (cursor_text, language_text) = match self.previews_status_override() {
             Some((cursor, lang)) => (cursor, lang.to_owned()),
             None => (cursor_text, self.tools_language_text(language)),

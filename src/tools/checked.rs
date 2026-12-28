@@ -27,16 +27,26 @@ impl Checked {
     /// takes something that has looked at it.
     #[must_use]
     pub fn words(&self, errors: usize, warnings: usize) -> (String, Tone) {
-        let (says, tone) = match (errors, warnings, self) {
-            (0, 0, Self::Yes) => ("No problems".to_owned(), Tone::Success),
-            (0, 0, Self::NoFile) => ("No problems".to_owned(), Tone::Neutral),
-            (0, 0, Self::Soon(_)) => ("Checking".to_owned(), Tone::Neutral),
-            (0, 0, Self::No { .. }) => ("Not checked".to_owned(), Tone::Neutral),
-            (0, _, _) => (counted(warnings, "warning"), Tone::Warning),
-            (_, 0, _) => (counted(errors, "error"), Tone::Danger),
-            _ => (format!("{}, {}", counted(errors, "error"), counted(warnings, "warning")), Tone::Danger),
+        let says = match (errors, warnings, self) {
+            (0, 0, Self::Yes | Self::NoFile) => "No problems".to_owned(),
+            (0, 0, Self::Soon(_)) => "Checking".to_owned(),
+            (0, 0, Self::No { .. }) => "Not checked".to_owned(),
+            (0, _, _) => counted(warnings, "warning"),
+            (_, 0, _) => counted(errors, "error"),
+            _ => format!("{}, {}", counted(errors, "error"), counted(warnings, "warning")),
         };
-        (says, tone)
+        (says, self.tone(errors, warnings))
+    }
+
+    /// The color of these words alone.
+    #[must_use]
+    pub const fn tone(&self, errors: usize, warnings: usize) -> Tone {
+        match (errors, warnings, self) {
+            (0, 0, Self::Yes) => Tone::Success,
+            (0, 0, _) => Tone::Neutral,
+            (0, ..) => Tone::Warning,
+            _ => Tone::Danger,
+        }
     }
 
     /// The same as a word behind the name of the tab.

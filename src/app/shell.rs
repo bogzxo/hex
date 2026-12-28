@@ -27,7 +27,6 @@ pub(super) use modes::WorkspaceMode;
 #[allow(unused_imports)]
 pub(super) use status::SurfaceStatus;
 #[allow(unused_imports)]
-pub(super) use status::{status_problems_text, tone_of_problems};
 pub(super) use toasts::{NoticeAction, NoticeSeverity};
 
 use horizon_input::{InputEvent, InputState, Key, Modifiers};
