@@ -38,6 +38,7 @@
 1 app/tools/debug_views.rs
 1 app/tools/logs.rs
 3 app/tools/overlays.rs
+1 app/updates.rs
 3 app/vcs.rs
 2 app/windows.rs
 3 app/workspace.rs

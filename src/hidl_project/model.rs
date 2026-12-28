@@ -34,7 +34,7 @@ impl ProjectTemplate {
         Self::Library,
     ];
 
-    /// Bundled sample game templates shown in the lower sample strip.
+    /// Sample games shown in the lower sample strip.
     pub const SAMPLES: [Self; 3] = [
         Self::SampleSuperSolstice,
         Self::SampleRadHorizonRacer,

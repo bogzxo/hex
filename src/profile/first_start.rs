@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use crate::settings::{SESSION_FILE, SETTINGS_FILE};
 
 /// Says in the new folder where its files came from. While it isn't there, nothing has been taken along yet.
-const NOTE: &str = "copied_from_hex.txt";
+pub(super) const NOTE: &str = "copied_from_hex.txt";
 /// The next start would find these, so they are copied last.
 const LAST: [&str; 2] = [SESSION_FILE, SETTINGS_FILE];
 /// They belong to a window that is open.

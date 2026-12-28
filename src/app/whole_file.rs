@@ -244,6 +244,11 @@ impl HexApp {
         self.whole_file_start(tabs, Then::Close(tabs.to_vec(), again))
     }
 
+    /// Whether a save waits for its steps.
+    pub(super) fn whole_file_waits(&self) -> bool {
+        self.whole_file.save.is_some()
+    }
+
     /// Whether these tabs close as soon as their files are ready.
     pub(super) fn whole_file_closes(&self, tabs: &[TabId]) -> bool {
         self.whole_file.save.as_ref().is_some_and(|save| matches!(&save.then, Then::Close(of, _) if of == tabs))

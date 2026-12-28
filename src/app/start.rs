@@ -191,7 +191,7 @@ fn first_cards(has_engine: bool) -> Vec<Card> {
             "Make it jump higher",
             ["one number in a small game", "Change one number in a small game and watch what becomes of it, in about a minute"],
             "Start",
-            code(LESSON_SCRIPT, lesson, find_field(lesson.lines(), LESSON_FIELD).map(|field| field.line)),
+            code(LESSON_SCRIPT, &lesson, find_field(lesson.lines(), LESSON_FIELD).map(|field| field.line)),
             run("welcome.step.lesson"),
         ));
     }

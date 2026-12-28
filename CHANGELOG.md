@@ -12,6 +12,8 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Tests of HIDL are sentences,** `test "the gate opens" { … }` with `assert` in it. The Test Explorer, the marks beside the lines and **Run All Tests** know only that form, a function whose name begins with `test_` is an ordinary function now.
 - **A number has its range behind the type,** `speed: f32 in 10 to 600 = 180`, and the slider in the Inspector goes over it. An end can be another field, as in `current: int in 0 to max = max`, and the slider and the default follow what the scene has for `max`. `@range` is gone from HIDL.
 - Devices isn't part of 5.0, linking computers comes back once it is built with real pairing and encryption.
+- **It takes the place of Hex 4.** Once it has run, the earlier program, its modules and its shortcuts are removed. The settings that both know come along at the first start. Keyboard shortcuts don't yet, an import is planned for 5.1. Keys of AI services, chats and extensions don't, so sign in again. They stay in the folder of the earlier Hex, with everything else that its installer didn't put there.
+- **The three sample games are a module of their own.** Hex no longer has them in the program. Without the module a game that was opened before still opens, in the copy that Hex made of it.
 
 ### New
 

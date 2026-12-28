@@ -1,19 +1,20 @@
-//! Registry, discovery, and cloning helpers for Hex's three bundled Horizon + HIDL v1 sample
-//! game projects under `samples/`.
+//! The three sample games. They are a module of their own and lie beside the program when it is installed, because their art
+//! isn't free to use for others, and everything in the program itself is.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use include_dir::{Dir, include_dir};
 use sha2::{Digest, Sha256};
 
-/// They are part of the program, so that a Hex that lies alone in a folder has them too, and only those it was made with.
-static SAMPLES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/samples");
+/// What somebody reads who opens one without the module.
+pub const MISSING: &str = "Module not installed: Sample Games. Install it from Help > Modules and Updates.";
+/// What playing, publishing or a build leaves in the folder of a game.
+const LEFT: [&str; 5] = [".hex", "bin", "obj", "target", "dist"];
 /// In a copy of a sample: what Hex has written there, a line with checksum and path for each file.
 const WRITTEN: &str = ".hex/sample.txt";
 
-/// Metadata for one bundled sample game project shipped with Hex.
+/// What Hex knows about a sample game, also without the module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SampleProject {
     pub slug: &'static str,
@@ -27,8 +28,8 @@ pub struct SampleProject {
     pub entry_scene: &'static str,
 }
 
-/// The three canonical bundled sample games.
-pub const BUNDLED_SAMPLES: [SampleProject; 3] = [
+/// The three sample games.
+pub const SAMPLES: [SampleProject; 3] = [
     SampleProject {
         slug: "super_solstice",
         title: "Super Solstice (2D Side-Scroller)",
@@ -64,44 +65,74 @@ pub const BUNDLED_SAMPLES: [SampleProject; 3] = [
     },
 ];
 
-/// Look up a bundled sample by folder slug.
+/// Look up a sample game by folder slug.
 #[must_use]
 pub fn find_sample(slug: &str) -> Option<&'static SampleProject> {
-    BUNDLED_SAMPLES.iter().find(|s| s.slug == slug)
+    SAMPLES.iter().find(|s| s.slug == slug)
 }
 
-/// Look up a bundled sample by command palette ID (`sample.open_*`).
+/// Look up a sample game by command palette ID (`sample.open_*`).
 #[must_use]
 pub fn find_sample_by_command(command_id: &str) -> Option<&'static SampleProject> {
-    BUNDLED_SAMPLES.iter().find(|s| s.command_id == command_id)
+    SAMPLES.iter().find(|s| s.command_id == command_id)
 }
 
-/// The files of a sample with their paths in it, separated by `/`.
+/// Where the games are: `samples` beside the program, unless `HEX_SAMPLES` names another folder.
 #[must_use]
-pub fn files_of(slug: &str) -> Vec<(String, &'static [u8])> {
-    let mut files = Vec::new();
-    let mut folders: Vec<_> = SAMPLES.get_dir(slug).into_iter().collect();
+pub fn folder() -> PathBuf {
+    std::env::var_os("HEX_SAMPLES").filter(|path| !path.is_empty()).map_or_else(beside, PathBuf::from)
+}
+
+fn beside() -> PathBuf {
+    let source = source();
+    let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("samples")));
+    beside.filter(|folder| source.is_none() || folder.is_dir()).or(source).unwrap_or_else(|| "samples".into())
+}
+
+/// Those in the source tree, for tests and for a Hex that somebody works on. A program that is built to be shipped doesn't know the path.
+fn source() -> Option<PathBuf> {
+    #[cfg(any(debug_assertions, test))]
+    return Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("samples"));
+    #[cfg(not(any(debug_assertions, test)))]
+    return None;
+}
+
+/// The files of a sample with their paths in it, separated by `/`. The error is [`MISSING`] if the module isn't there.
+pub fn files_of(slug: &str) -> io::Result<Vec<(String, Vec<u8>)>> {
+    files_in(&folder().join(slug))
+}
+
+fn files_in(root: &Path) -> io::Result<Vec<(String, Vec<u8>)>> {
+    if !root.join("project.hor").is_file() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, MISSING));
+    }
+    let (mut files, mut folders) = (Vec::new(), vec![root.to_path_buf()]);
     while let Some(folder) = folders.pop() {
-        folders.extend(folder.dirs());
-        for file in folder.files() {
-            let path = file.path().strip_prefix(slug).expect("a file of the sample");
-            // What a build leaves in the folder is no part of it.
-            if !path.iter().any(|part| [".hex", "bin", "obj", "target", "dist"].iter().any(|own| part == *own)) {
-                files.push((path.to_string_lossy().replace('\\', "/"), file.contents()));
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            let (path, kind) = (entry.path(), entry.file_type()?);
+            if LEFT.iter().any(|own| entry.file_name() == *own) {
+                continue;
+            }
+            if kind.is_dir() {
+                folders.push(path);
+            } else if kind.is_file() {
+                let name = path.strip_prefix(root).expect("a file of the sample").to_string_lossy().replace('\\', "/");
+                files.push((name, fs::read(&path)?));
             }
         }
     }
     files.sort_unstable();
-    files
+    Ok(files)
 }
 
-/// The text of a file of a sample.
+/// The text of a file of a sample. Without the module there is none.
 #[must_use]
-pub fn text_of(slug: &str, path: &str) -> Option<&'static str> {
-    SAMPLES.get_file(format!("{slug}/{path}"))?.contents_utf8()
+pub fn text_of(slug: &str, path: &str) -> Option<String> {
+    fs::read_to_string(folder().join(slug).join(path)).ok()
 }
 
-fn write_files(files: &[(String, &[u8])], folder: &Path) -> io::Result<()> {
+fn write_files(files: &[(String, Vec<u8>)], folder: &Path) -> io::Result<()> {
     for (path, bytes) in files {
         let path = folder.join(path);
         fs::create_dir_all(path.parent().expect("a folder"))?;
@@ -117,9 +148,17 @@ fn line_of(path: &str, bytes: &[u8]) -> String {
 }
 
 /// Puts the sample into `folder`, a place where it can be changed. A copy from another Hex may not work with this one, so it
-/// is renewed. If somebody has changed it, it moves out of the way first, and the answer is where it is then.
+/// is renewed. If somebody has changed it, it moves out of the way first, and the answer is where it is then. Without the module
+/// a copy that is there already stays as it is.
 pub fn put_copy(slug: &str, folder: &Path) -> io::Result<Option<PathBuf>> {
-    let files = files_of(slug);
+    put_copy_from(files_of(slug), slug, folder)
+}
+
+fn put_copy_from(files: io::Result<Vec<(String, Vec<u8>)>>, slug: &str, folder: &Path) -> io::Result<Option<PathBuf>> {
+    let files = match files {
+        Err(error) if error.kind() == io::ErrorKind::NotFound && folder.join("project.hor").is_file() => return Ok(None),
+        files => files?,
+    };
     let new: String = files.iter().map(|(path, bytes)| line_of(path, bytes)).collect();
     let mut kept = None;
     if folder.join("project.hor").is_file() {
@@ -153,12 +192,13 @@ pub fn clone_sample(
     name: &str,
     namespace: &str,
 ) -> Result<(PathBuf, PathBuf), String> {
-    let sample = find_sample(slug).ok_or_else(|| format!("Unknown bundled sample '{slug}'."))?;
+    let sample = find_sample(slug).ok_or_else(|| format!("Unknown sample game '{slug}'."))?;
     let clean_name = name.trim();
     if clean_name.is_empty() {
         return Err("Project name cannot be empty.".to_owned());
     }
-    write_files(&files_of(slug), dest).map_err(|e| format!("Failed to write {}: {e}", dest.display()))?;
+    let files = files_of(slug).map_err(|e| e.to_string())?;
+    write_files(&files, dest).map_err(|e| format!("Failed to write {}: {e}", dest.display()))?;
 
     // Rewrite manifest package name/namespace only when the user customized them.
     let manifest_path = dest.join("project.hor");
@@ -279,8 +319,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_contains_all_three_bundled_samples() {
-        assert_eq!(BUNDLED_SAMPLES.len(), 3);
+    fn registry_contains_all_three_samples() {
+        assert_eq!(SAMPLES.len(), 3);
         assert!(find_sample("super_solstice").is_some());
         assert!(find_sample("rad_horizon_racer").is_some());
         assert!(find_sample("solstice_dungeon").is_some());
@@ -291,13 +331,40 @@ mod tests {
     }
 
     #[test]
-    fn all_three_bundled_samples_are_in_the_program() {
-        for sample in BUNDLED_SAMPLES {
-            let files = files_of(sample.slug);
+    fn the_module_has_all_three_games_and_nothing_a_run_has_left() {
+        for sample in SAMPLES {
+            let files = files_of(sample.slug).unwrap();
             for file in ["project.hor", sample.entry_scene] {
                 assert!(files.iter().any(|(path, _)| path == file), "{}/{file} is missing", sample.slug);
             }
+            assert!(!files.iter().any(|(path, _)| path.split('/').any(|part| LEFT.contains(&part))), "{}", sample.slug);
         }
+    }
+
+    #[test]
+    fn what_a_run_leaves_in_a_game_is_no_part_of_it() {
+        let game = tempfile::tempdir().unwrap();
+        for file in ["project.hor", "scripts/Game.hor", ".hex/settings.hor", "dist/game.hpak", "scripts/bin/old.dll"] {
+            let path = game.path().join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, file).unwrap();
+        }
+        let names: Vec<_> = files_in(game.path()).unwrap().into_iter().map(|(name, bytes)| (name.as_bytes() == bytes, name)).collect();
+        assert_eq!(names, [(true, "project.hor".to_owned()), (true, "scripts/Game.hor".to_owned())]);
+    }
+
+    #[test]
+    fn without_the_module_a_game_says_so_and_a_copy_from_before_still_opens() {
+        let place = tempfile::tempdir().unwrap();
+        let copy = place.path().join("super_solstice");
+        let gone = || files_in(&place.path().join("nowhere"));
+        let error = put_copy_from(gone(), "super_solstice", &copy).unwrap_err();
+        assert_eq!((error.kind(), error.to_string().as_str()), (io::ErrorKind::NotFound, MISSING));
+        assert!(!copy.exists(), "nothing is left behind");
+        fs::create_dir(&copy).unwrap();
+        fs::write(copy.join("project.hor"), "mine").unwrap();
+        assert_eq!(put_copy_from(gone(), "super_solstice", &copy).unwrap(), None);
+        assert_eq!(fs::read_to_string(copy.join("project.hor")).unwrap(), "mine");
     }
 
     /// The copy in the profile is renewed when Hex is, and nobody loses what they have built in it.
