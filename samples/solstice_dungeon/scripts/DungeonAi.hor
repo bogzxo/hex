@@ -28,7 +28,8 @@ behaviour StalkerAi(
             me.body.velocity = normalize(away) * this.speed;
         }
 
-        if gap < 20 { hero.controller.take_damage(1, away / max(1, gap) * 520); }
+        // The bodies hold the two 18 to 20 units apart, depending on the side.
+        if gap < 24 { hero.controller.take_damage(1, away / max(1, gap) * 520); }
     }
 
     /// Finds a new path every 20 ticks, because the hero moves on. The search itself runs in a thread.
