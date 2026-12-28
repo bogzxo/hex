@@ -311,11 +311,12 @@ fn while_the_earlier_hex_is_removed() {
     });
 }
 
-#[test]
-fn a_program_that_is_really_ended_from_outside() {
+/// Real programs, each ended after 15 ms more. A turn takes some seconds, as Windows looks into every program before it starts, so three
+/// tests share them.
+fn an_update_is_ended_in(turns: impl Iterator<Item = u64>) {
     let world = World::with(&["5.0.0", "5.0.1"]);
     let first = world.versions[0].list.clone();
-    for turn in 0..12 {
+    for turn in turns {
         world.publish(&first);
         let person = Person::new(&world);
         person.setup("--modules engine").well();
@@ -333,13 +334,28 @@ fn a_program_that_is_really_ended_from_outside() {
 }
 
 #[test]
-fn the_update_of_the_earlier_hex_is_really_ended_from_outside() {
+fn a_program_that_is_really_ended_from_outside() {
+    an_update_is_ended_in((0..12).step_by(3));
+}
+
+#[test]
+fn a_program_that_is_really_ended_from_outside_a_bit_later() {
+    an_update_is_ended_in((1..12).step_by(3));
+}
+
+#[test]
+fn a_program_that_is_really_ended_from_outside_still_later() {
+    an_update_is_ended_in((2..12).step_by(3));
+}
+
+/// The same for the update of the earlier Hex, with 100 ms more in each turn.
+fn the_earlier_update_is_ended_in(turns: impl Iterator<Item = u64>) {
     let mut world = World::new();
     // It removes the earlier Hex, and nobody here starts it.
     world.real_setup = true;
     world.release("5.0.0");
     let installer = world.offline();
-    for turn in 0..8 {
+    for turn in turns {
         let person = Person::new(&world);
         person.has_earlier(EARLIER);
         let mut update = person.update_of_earlier(&installer).spawn().unwrap();
@@ -362,4 +378,19 @@ fn the_update_of_the_earlier_hex_is_really_ended_from_outside() {
         person.kept_all(EARLIER);
         person.is_exactly(&world, "5.0.0", "5.0.0", &ALL);
     }
+}
+
+#[test]
+fn the_update_of_the_earlier_hex_is_really_ended_from_outside() {
+    the_earlier_update_is_ended_in((0..8).step_by(3));
+}
+
+#[test]
+fn the_update_of_the_earlier_hex_is_really_ended_from_outside_a_bit_later() {
+    the_earlier_update_is_ended_in((1..8).step_by(3));
+}
+
+#[test]
+fn the_update_of_the_earlier_hex_is_really_ended_from_outside_still_later() {
+    the_earlier_update_is_ended_in((2..8).step_by(3));
 }

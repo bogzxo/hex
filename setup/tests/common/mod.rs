@@ -191,7 +191,7 @@ impl World {
     /// The installer with everything in it, as it is in the package for an earlier Hex.
     pub fn offline(&self) -> PathBuf {
         let to = self.folder.path().join(format!("offline-{}{EXE}", fs::read_dir(self.folder.path()).unwrap().count()));
-        fs::copy(SETUP, &to).unwrap();
+        if self.small { fs::write(&to, "installer").unwrap() } else { drop(fs::copy(SETUP, &to).unwrap()) }
         let signed = Source::Folder(self.list_file()).list(&Trust::of_the_test(&self.key.public())).unwrap();
         bundle(&signed, &self.published(), &to).unwrap();
         to
@@ -404,6 +404,8 @@ pub struct Person {
     pub root: PathBuf,
     pub from: String,
     key: String,
+    /// See [`World::small`]. The program of an earlier Hex can't run either then.
+    small: bool,
 }
 
 impl Person {
@@ -416,7 +418,7 @@ impl Person {
         let place = tempfile::tempdir().unwrap();
         let root = place.path().join(folder);
         fs::create_dir_all(place.path().join("profile/Local/HexRS/local_history")).unwrap();
-        let person = Self { place, root, from, key: world.key.public() };
+        let person = Self { place, root, from, key: world.key.public(), small: world.small };
         fs::write(person.settings().join("settings.hor"), "of the user").unwrap();
         fs::write(person.settings().join("local_history/old.txt"), "an older text").unwrap();
         person
@@ -600,9 +602,9 @@ impl Person {
 }
 
 /// The files of the program of an earlier Hex.
-fn program_files() -> Vec<(String, Vec<u8>)> {
+fn program_files(small: bool) -> Vec<(String, Vec<u8>)> {
     let files = [
-        (PROGRAM.to_owned(), stand_in("earlier", "4.0.9")),
+        (PROGRAM.to_owned(), if small { b"earlier 4.0.9".to_vec() } else { stand_in("earlier", "4.0.9") }),
         (format!("installer/{INSTALLER}"), b"the earlier installer".to_vec()),
         ("x64/OpenConsole.exe".to_owned(), b"a console".to_vec()),
         ("Assets/themes/dark.hor".to_owned(), b"let dark = 1;".to_vec()),
@@ -645,7 +647,7 @@ impl Person {
 
     /// Writes what the installer of 4.0.9 writes, and what its owner keeps there.
     pub fn has_earlier(&self, folder: &str) {
-        let (root, program) = (self.earlier(folder), program_files());
+        let (root, program) = (self.earlier(folder), program_files(self.small));
         write_all(&root, program.iter().map(|(name, bytes)| (name.as_str(), bytes.as_slice())));
         self.keeps_things(folder);
         let names: Vec<_> = program.iter().map(|(name, _)| name.as_str()).collect();
@@ -689,7 +691,7 @@ impl Person {
     #[track_caller]
     pub fn earlier_is_whole(&self, folder: &str) {
         let root = self.earlier(folder);
-        for (name, bytes) in program_files() {
+        for (name, bytes) in program_files(self.small) {
             assert!(fs::read(root.join(&name)).is_ok_and(|there| there == bytes), "{name} is gone or changed");
         }
         for (name, text) in LOADED {
