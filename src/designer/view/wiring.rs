@@ -249,10 +249,9 @@ impl Designer {
                 }
             }
             ServiceRequest::LayoutTree { .. } => {
-                if let (false, Some(tree)) = (
-                    stale,
-                    reply.ok().and_then(|value| LayoutTree::from_json(&value)),
-                ) {
+                if stale {
+                    self.wire.forget_context();
+                } else if let Some(tree) = reply.ok().and_then(|value| LayoutTree::from_json(&value)) {
                     self.take_tree(tree);
                 }
             }
@@ -269,10 +268,9 @@ impl Designer {
                 }
             }
             ServiceRequest::Preview => {
-                if let (false, Some(preview)) = (
-                    stale,
-                    reply.ok().and_then(|value| PreviewTree::from_json(&value)),
-                ) {
+                if stale {
+                    self.wire.forget_context();
+                } else if let Some(preview) = reply.ok().and_then(|value| PreviewTree::from_json(&value)) {
                     self.wire
                         .accept_preview(preview, self.session.code_revision());
                 }

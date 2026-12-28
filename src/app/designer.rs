@@ -552,6 +552,7 @@ impl super::HexApp {
             return;
         }
         self.designer_sweep();
+        self.designer_take_service_events();
         let view = self.designer_view();
         let slot = self.editor_slot;
         let split_editor = self.editor.is_split();
@@ -568,6 +569,9 @@ impl super::HexApp {
             Some(mut parts) => parts.apply(&view, slot, split_editor, crumb_top, clean, is_trusted),
             None => Vec::new(),
         };
+        if matches!(view, View::Designer { .. }) {
+            self.documents_follow_typing();
+        }
         for outcome in outcomes {
             match outcome {
                 Outcome::Show { line, column } => self.designer_show_source(&view, line, column),
@@ -602,7 +606,6 @@ impl super::HexApp {
     /// Sends what the designer of the active layout wants asked of the HIDL server, and hands the designer what came
     /// back since the last tick.
     fn designer_pump_service(&mut self, view: &View) {
-        self.designer_take_service_events();
         let View::Designer { id, path } = view else {
             return;
         };

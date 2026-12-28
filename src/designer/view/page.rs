@@ -450,13 +450,23 @@ impl Designer {
 
     /// What a text comes to that is a language key or code, as the server worked it out.
     fn shows_now(&self, part: &LayoutPart, key: &str) -> Option<PageRow> {
-        let property = self.wire.preview_node(&part.name, self.session.code_revision())?.property(key)?;
         let tip = "Evaluated with the preview values and the layout's language";
-        match (&property.warning, &property.text) {
-            (Some(warning), _) => Some(PageRow::value("Result", warning).in_tone(Tone::Warning)),
-            (None, Some(text)) => Some(PageRow::value("Result", text.replace('\n', " ")).tipped(tip)),
-            (None, None) => None,
+        if let Some(property) = self
+            .wire
+            .preview_node(&part.name, self.session.code_revision())
+            .and_then(|node| node.property(key))
+        {
+            match (&property.warning, &property.text) {
+                (Some(warning), _) => return Some(PageRow::value("Result", warning).in_tone(Tone::Warning)),
+                (None, Some(text)) => return Some(PageRow::value("Result", text.replace('\n', " ")).tipped(tip)),
+                (None, None) => {}
+            }
         }
+        self.refresh();
+        let place = self.written_at(&part.name)?;
+        let shown = self.shown.borrow();
+        let text = shown.live.as_ref()?.value_at(place, key)?;
+        Some(PageRow::value("Result", text.replace('\n', " ")).tipped(tip))
     }
 
     /// What there is to say about the file that a property names.
