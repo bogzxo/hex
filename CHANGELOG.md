@@ -9,6 +9,8 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Hex has a new title, HexRS, and a new mark,** a sun over the water. You see it at the top of the window and in the start menu. Everywhere else Hex is still Hex, and the program file is still `hex-ide`.
 - **Your settings come along by themselves.** At its first start this release copies what an earlier Hex kept, that is settings, keys, open files, unsaved text, notes, extensions and installed tools, from `%LOCALAPPDATA%\HexRust` to `%LOCALAPPDATA%\HexRS`. On macOS and Linux the folders have the same names in their usual place. The old folder stays as it is, and an earlier Hex goes on using it.
 - **Help: Release Notes** is **New in Hex** and shows this page.
+- **Tests of HIDL are sentences,** `test "the gate opens" { … }` with `assert` in it. The Test Explorer, the marks beside the lines and **Run All Tests** know only that form, a function whose name begins with `test_` is an ordinary function now.
+- **A number has its range behind the type,** `speed: f32 in 10 to 600 = 180`, and the slider in the Inspector goes over it. `@range` is gone from HIDL.
 - Devices isn't part of 5.0, linking computers comes back once it is built with real pairing and encryption.
 
 ### New
@@ -111,6 +113,8 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **The menus stay where they are in the Terminal workspace.** It had three of its own, and now it has those of the other workspaces. What needs a file is gray there and says so. Copy, Paste, Find and Select All are for the terminal.
 - **What only Code can show brings Code to the front from the Terminal workspace:** a file, a page of the side bar, the problems. A path that you clicked in the terminal opened its file behind it, where nobody saw it. What Code had open before no longer takes its place a moment later.
 - **Ask Agent About the Error** is in the Terminal menu, in the menu of a right click and in the palette, for the command that failed last. Where agents are switched off, the row says so.
+- **A test that failed gets the same values again** when you run or debug it once more, if it has parameters. The debugger starts any test alone, in HIDL also one that plays in a scene, in Rust, Python, .NET, C++, JavaScript and Go.
+- **More tests are found:** those of JavaScript and TypeScript with Vitest, Jest, Mocha or Node, and those of Go, Java, C++ and D.
 - **A run of tests says how many passed,** such as "5 passed" or "1 failed, 4 passed", at the right end of its command. It is read from what `hidl test`, `cargo test`, nextest, pytest and Jest write.
 - **Terminals in the same folder can be told apart.** The second one has a number behind the name of the folder, and one that runs something for a while is called after its command.
 - **The rows of the terminal have more room,** and **Line Spacing** in the settings changes it. Frames and blocks that a program draws with characters still have no gaps.

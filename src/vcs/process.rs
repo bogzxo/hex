@@ -301,6 +301,15 @@ pub fn run_owned(
 
 /// Runs `git` and returns raw stdout bytes (used for reading Git blobs without UTF-8 loss).
 pub fn run_bytes(folder: &Path, arguments: &[&str], timeout: Duration) -> Result<Vec<u8>, String> {
+    bytes_of(folder, arguments, None, timeout)
+}
+
+/// Like [`run_bytes`], with something to read, such as the numbers of many blobs.
+pub fn run_bytes_on(folder: &Path, arguments: &[&str], input: &[u8], timeout: Duration) -> Result<Vec<u8>, String> {
+    bytes_of(folder, arguments, Some(input), timeout)
+}
+
+fn bytes_of(folder: &Path, arguments: &[&str], input: Option<&[u8]>, timeout: Duration) -> Result<Vec<u8>, String> {
     if !is_enabled() {
         return Err(DISABLED_REASON.to_owned());
     }
@@ -321,7 +330,7 @@ pub fn run_bytes(folder: &Path, arguments: &[&str], timeout: Duration) -> Result
         .env("GIT_EDITOR", "false")
         .env("GIT_SEQUENCE_EDITOR", "false")
         .env("LC_ALL", "C");
-    match finish(cmd, arguments, None, timeout)? {
+    match finish(cmd, arguments, input, timeout)? {
         (0, stdout, _) => Ok(stdout),
         (_, _, stderr) => Err(decode_utf8_no_bom(stderr).trim().to_owned()),
     }

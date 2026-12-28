@@ -41,10 +41,10 @@ pub use self::diagnostics::{count_diagnostics, diagnostics_for_path, to_lsp_diag
 pub(crate) use self::diff::no_comparison;
 pub use self::diff::{ChangeAction, DiffKind, DiffViewAction, SideBySideDiff, Versions};
 pub use self::file_io::{
-    EditorError, FileStamp, LoadedFile, NUL_DISPLAY_CHAR, TextEncoding, decode_bytes,
+    EditorError, FileStamp, LoadedFile, NUL_DISPLAY_CHAR, Prepared, TextEncoding, decode_bytes,
     detect_encoding, detect_line_ending, encode_text, has_mixed_line_endings, line_ending_label,
     normalize_to_lf, paths_equal, read_binary_lossy, read_document_file, with_line_endings,
-    write_atomic,
+    write_atomic, write_note,
 };
 pub use self::groups::TabPlace;
 pub use self::nav::{EditPlaces, NavLocation, NavigationHistory};
@@ -655,6 +655,8 @@ pub struct Editor {
     pending_close: Option<PendingClosePrompt>,
     last_external_poll: Option<Instant>,
     saves: saving::Saves,
+    /// Texts of files that another thread has written beside them, for the saves that come next.
+    pub(crate) ready: Vec<Prepared>,
     actions: ActionQueue,
 }
 
@@ -689,6 +691,7 @@ impl Default for Editor {
             pending_close: None,
             last_external_poll: None,
             saves: saving::Saves::default(),
+            ready: Vec::new(),
             actions: ActionQueue::new(),
         }
     }
@@ -3347,7 +3350,7 @@ impl Editor {
                 SaveOutcome::Writing(target)
             });
         }
-        write_atomic(&target, &bytes)?;
+        Prepared::put(&mut self.ready, &target, &bytes)?;
 
         let stamp = FileStamp::from_path(&target);
         tab.bytes_lost = false;

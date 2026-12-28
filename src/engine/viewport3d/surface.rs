@@ -79,7 +79,7 @@ fn part_of(path: &Path) -> Option<(String, Map)> {
 }
 
 /// The pictures of the surface that `dropped` belongs to, each with its field, and the maps that no field takes.
-fn maps_of(dropped: &Path, files: &[PathBuf]) -> (Vec<(&'static str, PathBuf)>, Vec<PathBuf>) {
+pub(in crate::engine) fn maps_of(dropped: &Path, files: &[PathBuf]) -> (Vec<(&'static str, PathBuf)>, Vec<PathBuf>) {
     let Some((surface, _)) = part_of(dropped) else { return (vec![], vec![]) };
     let is_picture = |path: &Path| {
         let ending = path.extension().and_then(|ending| ending.to_str()).unwrap_or_default().to_ascii_lowercase();

@@ -15,7 +15,8 @@
 //! - at the end of `sync_sidebar_visibility`: `self.testing_sync_sidebar_visibility();`
 //! - the menu rule for the Test items: `self.testing_command_available(id)`.
 //! - a saved file: `self.testing_file_saved(&path)`; the workspace closing: `self.testing_reset()`.
-//! - `tools` takes the debugger handoff of `Ctrl+R Ctrl+T` with `self.testing_take_debug_request()`.
+//!
+//! What `Ctrl+R Ctrl+T` does is in `testing/debugging.rs`.
 
 use std::path::{Path, PathBuf};
 
@@ -23,10 +24,14 @@ use horizon_core::Origin;
 use horizon_layout::{Fill, Style};
 use horizon_ui::{Action, WidgetId};
 
+mod debugging;
+
+use debugging::Readying;
+
 use crate::bridge::{AppAction, CommandDescriptor, SidebarView};
 use crate::testing::panel::{ACTION_ID, PanelStatus};
 use crate::testing::{
-    FileTestMark, RunRequest, TestController, TestExplorerPanel, TestKind, TestPanelAction, runners,
+    FileTestMark, RunRequest, TestController, TestExplorerPanel, TestPanelAction,
 };
 
 /// How often the workspace folders are looked at to see the workspace changed.
@@ -39,19 +44,6 @@ enum AfterDiscovery {
     RunHere,
     DebugHere,
     RunFailed,
-}
-
-/// The debugger's way into a test run: the command `Ctrl+R Ctrl+T` would have run, for `tools` to
-/// start under the debug adapter of `kind` (C# `HexDebugging.Tests`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct TestDebugRequest {
-    pub(super) kind: TestKind,
-    pub(super) program: String,
-    pub(super) args: Vec<String>,
-    pub(super) cwd: PathBuf,
-    /// The tests (by full name), `None` for the whole project.
-    pub(super) names: Option<Vec<String>>,
-    pub(super) what: String,
 }
 
 /// Per-instance host state for the Test Explorer (add `testing_state: TestingState` to `HexApp`).
@@ -71,7 +63,8 @@ pub(super) struct TestingState {
     ran: (u64, (usize, usize)),
     roots_wait: f32,
     after_discovery: Option<AfterDiscovery>,
-    debug_request: Option<TestDebugRequest>,
+    /// The test that is built for the debugger at the moment.
+    readying: Option<Readying>,
 }
 
 #[allow(dead_code)] // wired into `app.rs` by the host (see the hooks above)
@@ -131,7 +124,7 @@ impl super::HexApp {
                 .active_path()
                 .is_some_and(|path| controller.hidl_failure(path).is_some()),
             "test.repeat" => idle && controller.has_last_run(),
-            "test.cancel" => controller.is_running(),
+            "test.cancel" => controller.is_running() || self.testing_state.readying.is_some(),
             _ => false,
         }
     }
@@ -144,9 +137,9 @@ impl super::HexApp {
             "test.debug_context" | "test.debug_here" => self.testing_run_here(true),
             "test.run_failed" => self.testing_run_failed(),
             "test.watch_it_fail" => {
-                let path = self.editor.active_path().map(Path::to_path_buf);
-                match path.and_then(|path| Some((self.testing_state.controller.hidl_failure(&path)?, path))) {
-                    Some((function, path)) => self.testing_watch_it_fail(&path, &function),
+                let controller = &self.testing_state.controller;
+                match self.editor.active_path().and_then(|path| controller.hidl_failure(path)) {
+                    Some(request) => self.testing_start(request),
                     None => self.set_status("This file has no failed HIDL test to debug.", true),
                 }
             }
@@ -160,6 +153,9 @@ impl super::HexApp {
             }
             "test.refresh" => self.testing_refresh(),
             "test.cancel" => {
+                if self.testing_state.readying.take().is_some() {
+                    self.set_status("The test isn't built for the debugger any more.", false);
+                }
                 self.testing_state.controller.cancel();
             }
             "test.explorer" => self.testing_show_explorer(),
@@ -221,27 +217,6 @@ impl super::HexApp {
         match picked {
             Some(action) => self.testing_apply_panel_action(action),
             None => self.set_status(otherwise, true),
-        }
-    }
-
-    /// Debugs a failed HIDL test with its history recorded, so it stops at the failure and can
-    /// be stepped back from there. It runs the workspace's code, so it needs a trusted folder.
-    fn testing_watch_it_fail(&mut self, file: &Path, function: &str) {
-        let again = (file.to_owned(), function.to_owned());
-        if !self.testing_may_run(move |app| app.testing_watch_it_fail(&again.0, &again.1)) {
-            return;
-        }
-        let Some(hidl) = crate::tools::hidl::resolve_hidl_binary(None) else {
-            self.set_status("hidl was not found, so the test cannot be debugged.", true);
-            return;
-        };
-        match self
-            .tools
-            .debug
-            .watch_it_fail(hidl, file, Some(function))
-        {
-            Ok(()) => self.set_status("Running the failed test under the debugger...", false),
-            Err(error) => self.set_status(error, true),
         }
     }
 
@@ -320,41 +295,10 @@ impl super::HexApp {
             return;
         }
         if request.debug {
-            self.testing_hand_to_debugger(request);
+            self.testing_debug(&request);
         } else {
             self.testing_state.controller.run(request);
         }
-    }
-
-    fn testing_hand_to_debugger(&mut self, request: RunRequest) {
-        let Some(project) = self.testing_state.controller.project_of(&request).cloned() else {
-            self.set_status(
-                "That test project is gone, Refresh finds the tests again.",
-                true,
-            );
-            return;
-        };
-        let python = runners::find_python();
-        let trx = std::env::temp_dir().join("hex-tests");
-        let plan = runners::plan(&project, request.names.as_deref(), &trx, python.as_deref());
-        let Some(command) = plan.into_iter().next() else {
-            return;
-        };
-        self.set_status(format!("Debugging {}...", request.what), false);
-        self.testing_state.debug_request = Some(TestDebugRequest {
-            kind: project.kind,
-            program: command.program,
-            args: command.args,
-            cwd: command.cwd,
-            names: request.names,
-            what: request.what,
-        });
-    }
-
-    /// The debugger handoff of the last `Ctrl+R Ctrl+T`, taken once by `tools`.
-    #[allow(dead_code)] // for `tools`
-    pub(super) fn testing_take_debug_request(&mut self) -> Option<TestDebugRequest> {
-        self.testing_state.debug_request.take()
     }
 
     // ---------------------------------------------------------------------------------------
@@ -371,11 +315,23 @@ impl super::HexApp {
         self.testing_state.controller.set_roots(roots);
     }
 
+    /// The tests are looked for as they are on the disk now, for somebody who then waits for
+    /// [`TestController::is_settled`].
+    pub(super) fn testing_look_again(&mut self) {
+        self.testing_sync_roots(true);
+        self.testing_state.controller.discover();
+    }
+
+    pub(super) const fn testing_controller(&mut self) -> &mut TestController {
+        &mut self.testing_state.controller
+    }
+
     /// The workspace was closed: the tests of the old one are let go.
     #[allow(dead_code)] // for the host's workspace close
     pub(super) fn testing_reset(&mut self) {
         self.testing_state.controller.set_roots(Vec::new());
         self.testing_state.after_discovery = None;
+        self.testing_state.readying = None;
     }
 
     /// A file was saved: a test added or renamed shows up without asking.
@@ -517,6 +473,7 @@ impl super::HexApp {
             self.testing_sync_roots(false);
         }
         self.testing_state.controller.poll();
+        self.testing_poll_debugging();
         let revision = self.testing_state.controller.revision();
         if self.testing_state.ran.0 != revision {
             self.testing_state.ran = (revision, self.testing_state.controller.ran());
@@ -624,7 +581,6 @@ impl super::HexApp {
         match action {
             TestPanelAction::RunAll => self.testing_run_all(),
             TestPanelAction::RunFailed => self.testing_run_failed(),
-            TestPanelAction::WatchItFail { path, function } => self.testing_watch_it_fail(&path, &function),
             TestPanelAction::Refresh => self.testing_refresh(),
             TestPanelAction::Cancel => self.testing_state.controller.cancel(),
             TestPanelAction::Run {
@@ -674,7 +630,7 @@ fn under_attributes(lines: &[String], line: usize) -> usize {
 mod tests {
     #[test]
     fn an_attribute_belongs_to_the_test_below_it() {
-        let lines = "func test_a(): bool => true;\n@scene(scenes.Level)\n@slow\nfunc test_b(): bool => true;\n@scene(scenes.Level) func test_c(): bool => true;\n#[test]\nfn d() {}\n@end";
+        let lines = "test \"a\" { }\n@scene(scenes.Level)\n@slow\ntest \"b\" { }\n@scene(scenes.Level) test \"c\" { }\n#[test]\nfn d() {}\n@end";
         let lines: Vec<String> = lines.lines().map(str::to_owned).collect();
         let found: Vec<_> = (1..=9).map(|line| super::under_attributes(&lines, line)).collect();
         assert_eq!(found, [1, 4, 4, 4, 5, 7, 7, 9, 9]);

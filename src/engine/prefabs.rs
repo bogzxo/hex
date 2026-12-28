@@ -70,7 +70,7 @@ impl Default for Light {
 /// A shape of the physics or of a fight, by the name of its component.
 #[derive(Clone, Debug)]
 pub(super) struct Collider {
-    name: String,
+    pub name: String,
     /// Its component, without the `2D`.
     pub kind: String,
     pub size: Vec2,

@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::agentic::model::Stage;
+use crate::agentic::model::Side;
 use crate::bridge::{BottomTab, SidebarView};
 use crate::vcs::GitOperation;
 
@@ -192,5 +192,6 @@ pub struct AgentState {
     pub is_set_up: bool,
     pub is_running: bool,
     pub has_chats: bool,
-    pub stage: Stage,
+    /// The tab at the right of a chat.
+    pub side: Side,
 }

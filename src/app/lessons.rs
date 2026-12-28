@@ -11,7 +11,7 @@ pub const LESSON_SAMPLE: &str = "super_solstice";
 pub const LESSON_SCRIPT: &str = "scripts/HeroController.hor";
 /// The exported field the lesson asks the learner to raise.
 pub const LESSON_FIELD: &str = "jump_velocity";
-/// The sample's `@range` ends here; a value already near it may be changed either way.
+/// The range of the sample's field ends a little above this; a value already near it may be changed either way.
 const NEAR_TOP: f32 = 600.0;
 
 /// Where the learner is.
@@ -193,7 +193,7 @@ mod tests {
     fn finds_the_declared_value_and_not_a_use() {
         let lines = [
             "    vy = this.jump_velocity;",
-            "    @range(240, 620) jump_velocity: f32 = 420,",
+            "    jump_velocity: f32 in 240 to 620 = 420,",
         ];
         let found = find_field(lines, LESSON_FIELD).expect("declared");
         assert_eq!((found.line, found.value), (1, 420.0));
@@ -231,8 +231,8 @@ mod tests {
         let numbers: Vec<f32> = hint.split_whitespace().filter_map(|word| word.parse().ok()).collect();
         let [now, higher] = numbers[..] else { panic!("{hint}") };
         assert_eq!(now, field.value);
-        let range = line.split_once("@range(").and_then(|(_, rest)| rest.split_once(')')).expect("a range").0;
-        let most: f32 = range.split(", ").nth(1).and_then(|most| most.parse().ok()).expect("its end");
+        let range = line.split_once(" in ").and_then(|(_, rest)| rest.split_once(" = ")).expect("a range").0;
+        let most: f32 = range.split(" to ").nth(1).and_then(|most| most.parse().ok()).expect("its end");
         assert!(is_higher(now, higher) && higher <= most, "{higher} of {range}");
         assert!(LessonStep::ChangeJump.title().contains(LESSON_FIELD));
         assert!(LessonStep::OpenScript.hint().contains(LESSON_SCRIPT));

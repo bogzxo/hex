@@ -400,6 +400,7 @@ fn stays_with_the_engine(action: &AppAction) -> bool {
         | AppAction::SaveAll
         | AppAction::StatusMessage { .. }
         | AppAction::AnswerServer { .. }
+        | AppAction::AnswerAgent { .. }
         | AppAction::ZoomIn
         | AppAction::ZoomOut
         | AppAction::ZoomReset

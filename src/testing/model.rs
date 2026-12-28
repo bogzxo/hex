@@ -16,6 +16,16 @@ pub enum TestKind {
     Python,
     /// `hidl test` (the `hidl` executable next to Hex).
     Hidl,
+    /// vitest, jest, mocha or `node --test`, for TypeScript too.
+    JavaScript,
+    /// `go test`.
+    Go,
+    /// JUnit or TestNG, by way of Maven or Gradle.
+    Java,
+    /// `ctest`, for C and C++.
+    CTest,
+    /// `dub test`.
+    D,
 }
 
 impl TestKind {
@@ -25,7 +35,12 @@ impl TestKind {
             Self::Hidl => Some(Self::Python),
             Self::Python => Some(Self::Rust),
             Self::Rust => Some(Self::Dotnet),
-            Self::Dotnet => None,
+            Self::Dotnet => Some(Self::JavaScript),
+            Self::JavaScript => Some(Self::Go),
+            Self::Go => Some(Self::Java),
+            Self::Java => Some(Self::CTest),
+            Self::CTest => Some(Self::D),
+            Self::D => None,
         })
     }
 
@@ -33,9 +48,15 @@ impl TestKind {
     #[must_use]
     pub const fn mark(self) -> &'static str {
         match self {
-            Self::Hidl | Self::Python => "test_*",
+            Self::Hidl => "test \"...\"",
+            Self::Python => "test_*",
             Self::Rust => "#[test]",
             Self::Dotnet => "[Fact]",
+            Self::JavaScript => "test(...)",
+            Self::Go => "func Test*",
+            Self::Java => "@Test",
+            Self::CTest => "add_test",
+            Self::D => "unittest",
         }
     }
 
@@ -47,6 +68,11 @@ impl TestKind {
             Self::Dotnet => ".NET",
             Self::Python => "Python",
             Self::Hidl => "HIDL",
+            Self::JavaScript => "JavaScript",
+            Self::Go => "Go",
+            Self::Java => "Java",
+            Self::CTest => "C++",
+            Self::D => "D",
         }
     }
 
@@ -54,8 +80,8 @@ impl TestKind {
     #[must_use]
     pub const fn icon(self) -> &'static str {
         match self {
-            Self::Rust => "package",
-            Self::Dotnet => "symbol_namespace",
+            Self::Rust | Self::JavaScript | Self::Go | Self::D => "package",
+            Self::Dotnet | Self::Java | Self::CTest => "symbol_namespace",
             Self::Python => "symbol_method",
             Self::Hidl => "symbol_structure",
         }
@@ -77,7 +103,7 @@ pub enum TestOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestCase {
     /// The name a run is asked for and results come back by (`ns.Class.Method`, `a::b::name`,
-    /// `dir/test_x.py::Class::name`, `scripts/Doors.hor::test_door`).
+    /// `dir/test_x.py::Class::name`, `scripts/Doors.hor::the door opens`).
     pub full_name: String,
     /// The group it is shown under (namespace and class, module path, Python class, script).
     pub suite: String,
@@ -120,8 +146,14 @@ pub struct TestResult {
     pub duration: Option<Duration>,
     /// How many ticks of the game it took, for a test that plays in a scene.
     pub ticks: Option<u64>,
+    /// For how many values it ran, if it has parameters.
+    pub cases: Option<u64>,
+    /// What makes up the same values again.
+    pub seed: Option<u64>,
     pub message: String,
     pub frames: Vec<StackFrame>,
+    /// What the test wrote itself, where the output tells it apart from the failure.
+    pub printed: String,
 }
 
 impl TestResult {
@@ -131,8 +163,11 @@ impl TestResult {
             outcome,
             duration: None,
             ticks: None,
+            cases: None,
+            seed: None,
             message: String::new(),
             frames: Vec::new(),
+            printed: String::new(),
         }
     }
 }

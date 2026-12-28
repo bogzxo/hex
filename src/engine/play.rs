@@ -9,11 +9,13 @@ use std::path::PathBuf;
 
 use glam::{Affine2, Vec2, Vec3};
 use horizon::bridge::BridgeMessage;
+use horizon::bridge::drive::Look;
 use horizon::scene::Transform3D;
 use horizon_core::Rect;
 use horizon_ui::{Action, EventCtx, LineHeat, Paint};
 use serde_json::Value;
 
+use super::camera3d::Eye;
 use super::document::{Document, field_value, vector};
 use super::world3d::Shown;
 use super::pipeline;
@@ -444,6 +446,67 @@ impl EngineWorkspaceView {
                 game_zoom(view.size(), self.viewport.zoom, self.game_view_size()),
             )
         })
+    }
+
+    /// Where the person looks from at the scene, whether a game runs or not.
+    pub(crate) fn person_looks(&self) -> Option<Look> {
+        if self.document.as_ref()?.is_3d() {
+            let held = self.view3d.borrow();
+            let eye = &held.as_ref()?.stage.eye;
+            return Some(Look {
+                from: Some(eye.at.to_array().to_vec()),
+                at: Some((eye.at + eye.ahead() * 10.0).to_array()),
+                fov: Some(eye.fov),
+                ..Look::default()
+            });
+        }
+        let view = self.view_area.get();
+        let zoom = (view.width > 1.0).then(|| game_zoom(view.size(), self.viewport.zoom, self.game_view_size()))?;
+        Some(Look { from: Some(self.viewport.to_world(view, view.center()).to_array().to_vec()), zoom: Some(zoom), ..Look::default() })
+    }
+
+    /// Looks at the scene from there. `false` where it has no such place any more.
+    pub(crate) fn look_as(&mut self, look: &Look) -> bool {
+        let Some(document) = &self.document else { return false };
+        let from = look.from.as_deref().unwrap_or_default();
+        let entity = look.entity.as_deref().map(|name| name.trim().trim_matches('/'));
+        let is_it = |path: &Vec<String>| {
+            let path = path.join("/");
+            entity.is_some_and(|name| path.strip_suffix(name).is_some_and(|before| before.is_empty() || before.ends_with('/')))
+        };
+        let index = pipeline::numbered_paths(document).iter().position(is_it);
+        if !document.is_3d() {
+            let from = match (from, index) {
+                (&[x, y, ..], _) => Vec2::new(x, y),
+                (_, Some(index)) => document.world(index).translation,
+                _ => return false,
+            };
+            self.viewport.pan = Vec2::new(-from.x, from.y) * self.viewport.zoom;
+            return true;
+        }
+        let place = index.map(|index| (document.world3(index), document.entities[index].component("Camera3D").is_some()));
+        let (from, to) = match (from, place) {
+            (&[x, y, z], _) => {
+                let from = Vec3::new(x, y, z);
+                (from, look.at.map_or(from + Vec3::NEG_Z, Vec3::from))
+            }
+            (_, Some((place, true))) => {
+                let from = Vec3::from(place.translation);
+                (from, from + place.transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Z))
+            }
+            // Any other entity was to fill the frame, so it is looked at from a few steps away.
+            (_, Some((place, false))) => {
+                let at = Vec3::from(place.translation);
+                (at + Vec3::new(3.0, 2.0, 4.0), at)
+            }
+            _ => return false,
+        };
+        let Some(view) = self.view3d.get_mut() else { return false };
+        let (speed, fov) = (view.stage.eye.speed, view.stage.eye.fov);
+        view.stage.eye = Eye::towards(from, to);
+        (view.stage.eye.speed, view.stage.eye.fov) = (speed, look.fov.unwrap_or(fov));
+        view.stage.extractor.cut();
+        true
     }
 
     /// The size of the view the scene's own camera draws, when the scene has one that says.

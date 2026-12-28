@@ -2,7 +2,7 @@
 
 use super::row::{Row, head, line, run};
 use super::state::{MenuState, Workspace};
-use crate::agentic::model::Stage;
+use crate::agentic::model::Side;
 
 pub(super) fn rows(state: &MenuState) -> Vec<Row> {
     let agents = &state.agents;
@@ -14,7 +14,7 @@ pub(super) fn rows(state: &MenuState) -> Vec<Row> {
         return vec![head("No agent is set up yet"), show, connect];
     }
     let chat = |row: Row| on(row).off_unless(agents.has_chats, "no chats yet");
-    let stage = |label: &str, id: &str, stage| on(run(label, id)).checked(is_here && agents.stage == stage);
+    let tab = |label: &str, side: Side| on(run(label, side.command())).checked(is_here && agents.side == side);
     vec![
         show,
         on(run("New Chat", "agents.new")),
@@ -25,10 +25,10 @@ pub(super) fn rows(state: &MenuState) -> Vec<Row> {
         chat(run("Parent Chat", "agentic.parent").named("Go to Parent Chat")),
         chat(run("Stop", "agentic.stop")).off_unless(agents.is_running, "nothing runs"),
         line(),
-        stage("Chat", "agentic.stage_chat", Stage::Chat),
-        stage("Inbox", "agentic.stage_inbox", Stage::Inbox),
-        stage("Changes", "agentic.stage_changes", Stage::Changes),
-        stage("Plan", "agentic.stage_plan", Stage::Plan),
+        on(run("Write to the Agent", "agentic.write")),
+        tab("Changes", Side::Changes),
+        tab("Plan", Side::Plan),
+        tab("Agents of This Chat", Side::Agents),
         line(),
         connect,
     ]

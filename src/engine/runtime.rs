@@ -4,8 +4,10 @@ use glam::Vec2;
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::{Shutdown, TcpListener};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
+use horizon::bridge::drive::Drive;
 use horizon::bridge::{
     BridgeConnection, BridgeControlAction, BridgeMessage, HelloAck, MemoryLink, Metrics,
     PROTOCOL_VERSION, PumpHandle, debug, spawn_pump,
@@ -162,7 +164,12 @@ enum Ask {
     States,
     /// Scripts were sent. How they compiled comes in a message of its own.
     Scripts,
+    /// Asked by an agent, who waits for the answer.
+    Agent,
 }
+
+/// Where the answer to a question of an agent goes.
+type Reply = std::sync::mpsc::Sender<Result<Value, String>>;
 
 /// How often the states are asked for. Going back or another scene also changes which of them fit.
 const STATES_EVERY: Duration = Duration::from_secs(1);
@@ -246,6 +253,10 @@ pub(crate) struct Runtime {
     /// The newest save of scripts that the game has told the end of.
     told: i64,
     trouble: Trouble,
+    /// Agents who play or look, by the number of their question, and those who asked for a time-travel message, the oldest
+    /// first. When the game is gone their ends are dropped, which tells them.
+    played: HashMap<i64, Reply>,
+    traveled: VecDeque<Reply>,
 }
 
 impl Runtime {
@@ -283,7 +294,31 @@ impl Runtime {
             numbered: Vec::new(),
             told: 0,
             trouble: Trouble::default(),
+            played: HashMap::new(),
+            traveled: VecDeque::new(),
         })
+    }
+
+    /// Asks the game something for an agent, who waits for the answer elsewhere. `None` when there is no game that listens.
+    pub fn drive(&mut self, what: Drive) -> Option<Receiver<Result<Value, String>>> {
+        self.request += 1;
+        let request_id = self.request;
+        let (reply, answer) = channel();
+        if !self.connected || !self.send(&BridgeMessage::Drive { request_id, what }) {
+            return None;
+        }
+        self.played.insert(request_id, reply);
+        Some(answer)
+    }
+
+    /// Sends a time-travel message for an agent, who waits for the answer elsewhere.
+    pub fn travel_for_agent(&mut self, op: &str, args: Value) -> Option<Receiver<Result<Value, String>>> {
+        let (reply, answer) = channel();
+        if !self.connected || !self.travel(op, args, Ask::Agent) {
+            return None;
+        }
+        self.traveled.push_back(reply);
+        Some(answer)
     }
 
     pub fn endpoint(&self) -> io::Result<String> {
@@ -357,8 +392,12 @@ impl Runtime {
             args,
         });
         if sent {
-            if self.asked.len() == 64 && self.asked.pop_front() == Some(Ask::Scripts) {
-                self.sent.pop_front();
+            if self.asked.len() == 64 {
+                match self.asked.pop_front() {
+                    Some(Ask::Scripts) => _ = self.sent.pop_front(),
+                    Some(Ask::Agent) => _ = self.traveled.pop_front(),
+                    _ => {}
+                }
             }
             self.asked.push_back(asked);
         }
@@ -586,6 +625,8 @@ impl Runtime {
                 self.loading = None;
                 self.rewound = false;
                 self.asked.clear();
+                self.played.clear();
+                self.traveled.clear();
                 self.forget_sent();
                 (self.told, self.trouble) = (0, Trouble::default());
                 sample.rows = Some(Vec::new());
@@ -616,6 +657,11 @@ impl Runtime {
                         self.refresh = Instant::now() - Duration::from_secs(1);
                     }
                 }
+                BridgeMessage::Driven(driven) => {
+                    if let Some(reply) = self.played.remove(&driven.request_id) {
+                        let _ = reply.send(driven.result);
+                    }
+                }
                 message if debug::packet(&message).is_some() => {
                     if let (Some(inbox), Some(packet)) = (&self.debugger, debug::packet(&message))
                         && !inbox.push(packet)
@@ -634,6 +680,16 @@ impl Runtime {
                 BridgeMessage::TimeTravelState { ok, state, error } => {
                     let asked = self.asked.pop_front().unwrap_or(Ask::Quiet);
                     self.is_ready |= ok;
+                    if asked == Ask::Agent {
+                        if let Some(reply) = self.traveled.pop_front() {
+                            let refused = || error.clone().unwrap_or_else(|| "The game refused it".into());
+                            let _ = reply.send(if ok { Ok(state.clone()) } else { Err(refused()) });
+                        }
+                        // What an agent goes back to is where the person's timeline stands too.
+                        if ok && let Some(history) = parse_history(&state) {
+                            self.rewound |= history.tick < history.newest;
+                        }
+                    }
                     // An older game has no ribbon to tell of; nothing else is held up by it.
                     if asked == Ask::Ribbon && !ok {
                         self.ribbon_due = Instant::now() + HEAT_RETRY;

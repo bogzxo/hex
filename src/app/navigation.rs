@@ -30,8 +30,9 @@ use crate::bridge::{AppAction, SidebarView};
 use crate::dock::SIDEBAR_ID;
 use crate::editor::{Editor, TabId};
 use crate::search::{
-    Excludes, FileArena, OpenText, SearchPanel, SymbolEntry, SymbolsLeftOut, extract_document_symbols, fuzzy_score,
-    index_files, index_symbols_in_parts, normalize_path_key, relative_to, walk_quick_open_files,
+    Excludes, FileArena, OpenText, QuickOpenFile, QuickOpenSymbol, SearchPanel, SymbolEntry, SymbolsLeftOut, compare_go_to_all,
+    extract_document_symbols, filter_indexed_files, fuzzy_score, go_to_all, index_files, index_symbols_in_parts, normalize_path_key,
+    recency_weights, relative_to, walk_quick_open_files,
 };
 use crate::words::counted;
 
@@ -835,6 +836,37 @@ impl super::HexApp {
                 }
             }
         });
+    }
+
+    /// Looks for files and declarations beside the window's thread, at most `most` of each and the best first. Without a name
+    /// the files are those that were open last.
+    pub(super) fn nav_find_names(&mut self, name: String, most: usize, cancel: Arc<AtomicBool>) -> Receiver<(Vec<QuickOpenFile>, Vec<QuickOpenSymbol>)> {
+        let roots = self.nav_roots();
+        self.nav_ensure_file_index(&roots);
+        self.nav_ensure_symbol_index(true);
+        let files = self.navigation_state.files.files.clone();
+        let symbols = self.navigation_state.symbols.known().to_vec();
+        let recent = recency_weights(&self.nav_recent_paths());
+        let wake = self.tools.debug.waker();
+        let (send, comes) = mpsc::channel();
+        run_in_background(move || {
+            let files = files.map(|files| filter_indexed_files(&files, &name, &recent, most, Some(&*cancel))).unwrap_or_default();
+            let mut found: Vec<QuickOpenSymbol> = symbols.iter().flat_map(|part| go_to_all(part, &name, most, Some(&*cancel))).collect();
+            found.sort_by(compare_go_to_all);
+            found.truncate(most);
+            if !cancel.load(Ordering::Relaxed)
+                && send.send((files, found)).is_ok()
+                && let Some(wake) = wake
+            {
+                wake();
+            }
+        });
+        comes
+    }
+
+    /// Something that changes whenever more files or declarations are known.
+    pub(super) fn nav_names_known(&self) -> (u64, usize) {
+        (self.navigation_state.files.epoch, self.navigation_state.symbols.known().len())
     }
 
     fn nav_poll_indexes(&mut self) {

@@ -1,6 +1,7 @@
 //! Primary Hex IDE shell (`HexApp`) integrating all real feature widgets onto
 //! Horizon's 2D engine, `horizon-ui`, and `DockWorkbenchHost`.
 
+pub mod agent_tools;
 pub mod agentic;
 mod ai_edit;
 mod ask;
@@ -154,6 +155,7 @@ use crate::vcs::{MergeSession, SourceControl, SourceControlPanel, SourceControlV
 use crate::words::counted;
 use crate::workspace::ExplorerPanel;
 
+pub use agentic::by_hand;
 pub use args::LaunchOptions;
 pub use engine_mode::window::{CodeWindow, EngineWindow};
 pub(crate) use session::data_root_dir;
@@ -289,6 +291,7 @@ pub struct HexApp {
     dusk_mode_state: dusk_mode::DuskModeState,
     engine_state: engine_mode::EngineState,
     agentic_state: agentic::AgenticState,
+    agent_tools: agent_tools::AgentTools,
     hidl_build_state: hidl_build::HidlBuildState,
     hidl_project_state: hidl_project::HidlProjectState,
     new_project_state: new_project::NewProjectState,
@@ -505,6 +508,7 @@ impl HexApp {
             dusk_mode_state: dusk_mode::DuskModeState::default(),
             engine_state: engine_mode::EngineState::default(),
             agentic_state: Default::default(),
+            agent_tools: Default::default(),
             hidl_build_state: Default::default(),
             hidl_project_state: Default::default(),
             new_project_state: Default::default(),
@@ -2212,6 +2216,7 @@ impl HexApp {
             None => (None, String::new()),
         };
         self.dawn_on_saved(p, text.as_deref());
+        self.agentic_file_saved(p, text.as_deref());
         self.terminal_file_saved(p);
         self.settings_files_saved(p, true);
         self.testing_file_saved(p);
@@ -2232,6 +2237,7 @@ impl HexApp {
     fn after_quiet_save(&mut self, path: &Path) {
         let tab = self.editor.tabs().iter().find(|t| t.path() == Some(path) && !t.is_diff());
         let (text, name) = tab.map(|tab| (tab.saved_text().to_owned(), tab.name().to_owned())).unzip();
+        self.agentic_file_saved(path, text.as_deref());
         self.tools.on_document_saved(path, text);
         self.session_on_document_saved(Some(path), name.as_deref().unwrap_or_default());
         self.settings_files_saved(path, false);
@@ -2748,6 +2754,7 @@ impl HexApp {
             }
             AppAction::UndoWorkspaceEdit => self.tools_undo_workspace_edit(),
             AppAction::AnswerServer { question, answer } => self.tools_answer(question, answer),
+            AppAction::AnswerAgent { question, answer } => self.agent_tools_answer(question, answer),
             AppAction::StatusMessage { text, is_error } => self.set_status(text, is_error),
             AppAction::Quit => {
                 if self.confirm_and_shutdown() {
@@ -3788,16 +3795,8 @@ impl HexApp {
             c.commands.copy_text(text);
         }
         timed("the tests", "follow", || self.testing_poll(dt));
-        if let Some(req) = self.testing_take_debug_request() {
-            if !self.tools_debug_session_active() {
-                let test_name = req
-                    .names
-                    .as_ref()
-                    .and_then(|v| v.first())
-                    .map(String::as_str)
-                    .unwrap_or(&req.what);
-                self.tools_debug_test(test_name, Some(&req.cwd));
-            }
+        if after_first_frame {
+            timed("the tools of agents", "answer", || self.agent_tools_poll());
         }
         let dusk_only = self.dusk_active();
         if after_first_frame && !dusk_only && self.module_enabled(crate::modules::ModuleId::Agentic)

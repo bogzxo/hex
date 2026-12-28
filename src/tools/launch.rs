@@ -22,16 +22,18 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use horizon_tooling::ADAPTER_PORT;
-use horizon_tooling::dap_session::{CORECLR, LaunchOptions, PYTHON};
+use horizon_tooling::dap_session::{CORECLR, DELVE, LaunchOptions, NODE, PYTHON};
 
+use crate::tools::built::{self, NodeStart};
 use crate::tools::catalog::{DebugAdapterSpec, ProjectKind, ProjectSummary, locate_on_path};
-use crate::tools::debug::DebugLaunchConfig;
+use crate::tools::debug::{DebugLaunchConfig, DebugManager};
 use crate::tools::hidl::{
     HIDL_ADAPTER_ID, HIDL_COMMAND, HIDL_DAP_KIND, HIDL_PROJECT_FILE, HIDL_SERVER_NAME,
     package_manifest_above, sibling_of_current_exe,
 };
 use crate::tools::languages::DEBUGPY;
 use crate::tools::output::{OutputChannelId, OutputStream};
+use crate::tools::programs::Started;
 use crate::tools::python::Environment;
 use crate::tools::tasks::{HexTask, TaskGroup, TaskPlan, TaskTerminal, chain_command_line};
 use crate::tools::{DapState, Tools};
@@ -57,6 +59,8 @@ pub struct LaunchConfiguration {
     pub entry: PathBuf,
     pub working_directory: PathBuf,
     pub origin: LaunchOrigin,
+    /// Which one it is of the programs of a project that has several: where it was built, or its folder in Go.
+    pub program: Option<PathBuf>,
 }
 
 impl LaunchConfiguration {
@@ -101,6 +105,7 @@ enum FileLanguage {
     Rust,
     Go,
     JavaScript,
+    TypeScript,
 }
 
 impl FileLanguage {
@@ -115,6 +120,7 @@ impl FileLanguage {
                 "rs" => Self::Rust,
                 "go" => Self::Go,
                 "js" | "mjs" | "cjs" => Self::JavaScript,
+                "ts" | "mts" | "cts" if !file.to_string_lossy().to_ascii_lowercase().contains(".d.") => Self::TypeScript,
                 _ => return None,
             },
         )
@@ -130,12 +136,24 @@ impl FileLanguage {
             Self::Rust => "Rust",
             Self::Go => "Go",
             Self::JavaScript => "JavaScript",
+            Self::TypeScript => "TypeScript",
         }
     }
 
-    /// Whether its compiler makes a program that is debugged like any other of the machine.
-    const fn makes_a_program(self) -> bool {
-        matches!(self, Self::C | Self::Cpp | Self::Rust)
+    /// Whether it is built before it is debugged.
+    const fn is_built(self) -> bool {
+        matches!(self, Self::C | Self::Cpp | Self::Rust | Self::D | Self::CSharp)
+    }
+
+    /// The debugger for one file of it.
+    const fn adapter(self) -> &'static str {
+        match self {
+            Self::Python => "debugpy",
+            Self::C | Self::Cpp | Self::Rust | Self::D => "lldb-dap",
+            Self::CSharp => "netcoredbg",
+            Self::Go => "delve",
+            Self::JavaScript | Self::TypeScript => "js-debug",
+        }
     }
 
     /// The project kind a file of this language belongs to when there is a project.
@@ -147,7 +165,7 @@ impl FileLanguage {
             Self::D => ProjectKind::Dub,
             Self::Rust => ProjectKind::Cargo,
             Self::Go => ProjectKind::Go,
-            Self::JavaScript => ProjectKind::NodeTypeScript,
+            Self::JavaScript | Self::TypeScript => ProjectKind::NodeTypeScript,
         }
     }
 }
@@ -322,7 +340,9 @@ pub fn configurations(
     if let Some(summary) = summary {
         for target in &summary.debug_targets {
             let entry = target.manifest_path.clone();
-            let id = format!("{}:{}", kind_label(target.kind), entry.display());
+            // One of several programs has its name in it too.
+            let which = target.program_hint.as_ref().map(|_| format!("#{}", target.name)).unwrap_or_default();
+            let id = format!("{}:{}{which}", kind_label(target.kind), entry.display());
             if found.iter().any(|c| c.id == id) {
                 continue;
             }
@@ -334,6 +354,7 @@ pub fn configurations(
                 entry,
                 working_directory: target.working_directory.clone(),
                 origin: LaunchOrigin::Workspace,
+                program: target.program_hint.clone(),
             });
         }
     }
@@ -392,6 +413,7 @@ fn active_file_configuration(file: &Path, roots: &[PathBuf]) -> Option<LaunchCon
                 entry: file.to_path_buf(),
                 working_directory: folder,
                 origin: LaunchOrigin::ActiveFile,
+                program: None,
             })
         }
         "hor" => {
@@ -423,6 +445,7 @@ fn active_file_configuration(file: &Path, roots: &[PathBuf]) -> Option<LaunchCon
                 entry,
                 working_directory,
                 origin: LaunchOrigin::ActiveFile,
+                program: None,
             })
         }
         _ => {
@@ -447,11 +470,11 @@ fn active_file_configuration(file: &Path, roots: &[PathBuf]) -> Option<LaunchCon
                 id: format!("{prefix}:{}", entry.display()),
                 name,
                 kind,
-                // Without one there is nothing to debug it with: F5 runs it in the terminal.
-                adapter_id: (entry == *file && language.makes_a_program()).then(|| "lldb-dap".to_owned()),
+                adapter_id: Some(language.adapter().to_owned()),
                 entry,
                 working_directory,
                 origin: LaunchOrigin::ActiveFile,
+                program: None,
             })
         }
     }
@@ -593,6 +616,19 @@ fn built_cargo(manifest: &Path, name: &str) -> Option<PathBuf> {
         .max_by_key(|p| modified(p))
 }
 
+/// The program that is meant of those that a project has: the only one, or the one called like the project.
+fn one_of(config: &LaunchConfiguration, mut programs: Vec<(String, PathBuf)>) -> Result<PathBuf, LaunchRefusal> {
+    let at = programs.iter().position(|(name, _)| *name == config.name).or((programs.len() == 1).then_some(0));
+    match at {
+        Some(at) => Ok(programs.swap_remove(at).1),
+        None if programs.is_empty() => Err(LaunchRefusal::NotBuilt {
+            what: config.name.clone(),
+            hint: "Build it first, or see whether it has a program at all.".to_owned(),
+        }),
+        None => Err(LaunchRefusal::Ambiguous(programs.into_iter().map(|(name, _)| name).collect())),
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Command lines
 
@@ -666,6 +702,15 @@ fn single_file_program(file: &Path, debugged: bool) -> PathBuf {
         hasher.finish(),
         std::env::consts::EXE_SUFFIX
     ))
+}
+
+/// What is debugged of a single file that was built. .NET makes a folder with a library in it.
+fn single_file_built(language: FileLanguage, file: &Path) -> PathBuf {
+    let program = single_file_program(file, true);
+    if language != FileLanguage::CSharp {
+        return program;
+    }
+    program.with_extension("").join(format!("{}.dll", file.file_stem().unwrap_or_default().to_string_lossy()))
 }
 
 /// The versions in the `sdk` folder beside `dotnet`, `None` when it can't be read.
@@ -799,6 +844,10 @@ fn single_file_commands(
                     }
                 )));
             }
+            if debugged {
+                let into = output.with_extension("").to_string_lossy().into_owned();
+                return Ok(vec![call(&dotnet, &["build".to_owned(), source, "--nologo".to_owned(), "-o".to_owned(), into])]);
+            }
             let mut args = vec!["run".to_owned(), source.clone()];
             if !arguments.is_empty() {
                 args.push("--".to_owned());
@@ -806,6 +855,10 @@ fn single_file_commands(
             }
             Ok(vec![call(&dotnet, &args)])
         }
+        FileLanguage::D if debugged => [("dmd", "-of="), ("ldc2", "-of="), ("gdc", "-o")]
+            .iter()
+            .find_map(|(name, out)| Some(vec![call(&locate(name)?, &["-g".to_owned(), source.clone(), format!("{out}{output_text}")])]))
+            .ok_or_else(|| missing("dmd, ldc2, gdc", "Install DMD or LDC from dlang.org.")),
         FileLanguage::D => direct(&[("rdmd", &[]), ("dmd", &["-run"]), ("ldc2", &["-run"])])
             .or_else(|| compiled(&[("gdc", &[])], &[]))
             .ok_or_else(|| missing("rdmd, dmd, ldc2, gdc", "Install DMD or LDC from dlang.org.")),
@@ -823,7 +876,7 @@ fn single_file_commands(
         FileLanguage::Go => {
             direct(&[("go", &["run"])]).ok_or_else(|| missing("go", "Install Go from go.dev."))
         }
-        FileLanguage::JavaScript => direct(&[("node", &[]), ("bun", &["run"]), ("deno", &["run"])])
+        FileLanguage::JavaScript | FileLanguage::TypeScript => direct(&[("node", &[]), ("bun", &["run"]), ("deno", &["run"])])
             .ok_or_else(|| missing("node, bun, deno", "Install Node.js from nodejs.org.")),
     }
 }
@@ -980,7 +1033,7 @@ impl Tools {
     }
 
     /// The adapter of `id` with its command resolved to a file that exists.
-    fn resolve_adapter(&self, id: &str) -> Result<DebugAdapterSpec, LaunchRefusal> {
+    pub(crate) fn resolve_adapter(&self, id: &str) -> Result<DebugAdapterSpec, LaunchRefusal> {
         let mut spec = self
             .catalog
             .adapter(id)
@@ -1036,11 +1089,21 @@ impl Tools {
         summary: Option<&ProjectSummary>,
         active_file: Option<&Path>,
     ) -> Result<DebugPlan, LaunchRefusal> {
-        let config = self.chosen_launch(summary, active_file)?;
+        self.debug_plan_of(self.chosen_launch(summary, active_file)?)
+    }
+
+    /// Plans to debug this configuration, whatever is on the screen.
+    pub(crate) fn debug_plan_of(&self, config: LaunchConfiguration) -> Result<DebugPlan, LaunchRefusal> {
         if !self.runs_without_trust(&config) {
             self.require_trust()?;
         }
         self.debug_plan_for(config)
+    }
+
+    /// What `file` is debugged as, or without one what F5 would mean.
+    pub(crate) fn launch_for(&self, summary: Option<&ProjectSummary>, file: Option<&Path>) -> Result<LaunchConfiguration, LaunchRefusal> {
+        let selected = self.launch.selected.as_deref().filter(|_| file.is_none());
+        choose(&self.launch_configurations(summary, file), selected, file)
     }
 
     fn debug_plan_for(&self, config: LaunchConfiguration) -> Result<DebugPlan, LaunchRefusal> {
@@ -1060,8 +1123,8 @@ impl Tools {
         let folder = config.working_directory.to_string_lossy().into_owned();
         let mut notes = Vec::new();
         let options = match config.kind {
-            ProjectKind::CMake | ProjectKind::Cargo if config.is_single_file() => {
-                let program = single_file_program(&config.entry, true);
+            _ if let Some(language) = config.file_language().filter(|language| language.is_built()) => {
+                let program = single_file_built(language, &config.entry);
                 if !program.is_file() {
                     return Err(LaunchRefusal::NotBuilt {
                         what: config.name.clone(),
@@ -1119,8 +1182,7 @@ impl Tools {
                         config.entry.display()
                     ))
                 })?;
-                let exe =
-                    built_cargo(&config.entry, &name).ok_or_else(|| LaunchRefusal::NotBuilt {
+                let exe = built_cargo(&config.entry, &name).ok_or_else(|| LaunchRefusal::NotBuilt {
                         what: name.clone(),
                         hint: "Build it first (cargo build, Run > Run Build Task).".to_owned(),
                     })?;
@@ -1130,11 +1192,60 @@ impl Tools {
                 options.rust = true;
                 options
             }
-            other => {
-                return Err(LaunchRefusal::Unsupported(format!(
-                    "Debugging {} projects is not set up here. Run it with Ctrl+F5 or a task from tasks.hor.",
-                    kind_label(other)
-                )));
+            ProjectKind::CMake => {
+                let program = match &config.program {
+                    Some(program) => program.clone(),
+                    None => one_of(&config, built::cmake_programs(&config.working_directory))?,
+                };
+                notes.push(format!("The program is {}.", program.display()));
+                let mut options = LaunchOptions::new(program.to_string_lossy(), folder);
+                options.kind.clone_from(&adapter.dap_kind);
+                options
+            }
+            ProjectKind::Dub => {
+                let program = built::dub_program(&config.entry)
+                    .ok_or_else(|| LaunchRefusal::Unsupported(format!("{} is a library, so there is no program to debug. Its tests run with dub test.", config.name)))?;
+                if !program.is_file() {
+                    return Err(LaunchRefusal::NotBuilt { what: config.name.clone(), hint: "Build it first (dub build).".to_owned() });
+                }
+                let mut options = LaunchOptions::new(program.to_string_lossy(), folder);
+                options.kind.clone_from(&adapter.dap_kind);
+                options
+            }
+            ProjectKind::Go => {
+                // The debugger builds it itself, a file or the folder of a package.
+                let program = match &config.program {
+                    Some(program) => program.clone(),
+                    None if config.is_single_file() => config.entry.clone(),
+                    None => one_of(&config, built::go_programs(&config.working_directory))?,
+                };
+                let mut options = LaunchOptions::new(program.to_string_lossy(), folder);
+                options.kind = DELVE.to_owned();
+                options.more.push(("mode".to_owned(), "debug".into()));
+                options
+            }
+            ProjectKind::NodeTypeScript => {
+                let start = if config.is_single_file() { Some(NodeStart::File(config.entry.clone())) } else { built::node_start(&config.working_directory) };
+                let mut options = LaunchOptions::new("", folder);
+                options.kind = NODE.to_owned();
+                match start {
+                    Some(NodeStart::File(file)) => options.program = file.to_string_lossy().into_owned(),
+                    Some(NodeStart::Script { manager, name }) => {
+                        notes.push(format!("It is started with {manager} run {name}."));
+                        options.more = vec![
+                            ("program".to_owned(), serde_json::Value::Null),
+                            ("runtimeExecutable".to_owned(), manager.into()),
+                            ("runtimeArgs".to_owned(), vec!["run", name].into()),
+                        ];
+                    }
+                    None => {
+                        return Err(LaunchRefusal::Unsupported(format!(
+                            "{} has no start or dev script and no main file. Open the file that is to be debugged and press F5 there.",
+                            config.name
+                        )));
+                    }
+                }
+                options
             }
         };
         let mut options = options;
@@ -1156,24 +1267,42 @@ impl Tools {
     /// starting is not the program running; [`Tools::note_session_progress`] says that when the
     /// session reaches it.
     pub fn start_debugging(&mut self, plan: DebugPlan) -> Result<(), String> {
+        let DebugPlan { configuration, launch, command_line, notes } = plan;
+        let adapter = launch.adapter.display_name.clone();
+        self.begin_session(&configuration.name, &adapter, &command_line, &notes, |debug| debug.launch(launch))
+    }
+
+    /// Debugs a test that is built already.
+    pub fn debug_test(&mut self, name: &str, launch: DebugLaunchConfig) -> Result<(), String> {
+        let adapter = launch.adapter.display_name.clone();
+        let line = command_line(&launch.adapter.command, true, &without_port(&launch.adapter.args), cfg!(windows));
+        self.begin_session(name, &adapter, &line, &[], |debug| debug.launch(launch))
+    }
+
+    /// Debugs a test whose host waits for a debugger. `runner` has started that.
+    pub fn debug_waiting_test(&mut self, name: &str, adapter: &DebugAdapterSpec, process: u32, runner: Started) -> Result<(), String> {
+        let line = command_line(&adapter.command, true, &without_port(&adapter.args), cfg!(windows));
+        self.begin_session(name, &adapter.display_name, &line, &[], |debug| debug.attach_test(adapter, process, runner))
+    }
+
+    fn begin_session(
+        &mut self,
+        name: &str,
+        adapter: &str,
+        line: &str,
+        notes: &[String],
+        start: impl FnOnce(&mut DebugManager) -> Result<(), String>,
+    ) -> Result<(), String> {
         self.output.set_active_channel(OutputChannelId::Debug);
-        let name = plan.configuration.name.clone();
-        let adapter = plan.launch.adapter.display_name.clone();
-        self.log_launch(
-            format!("Starting {name} under {adapter}: {}", plan.command_line),
-            false,
-        );
-        for note in &plan.notes {
+        self.log_launch(format!("Starting {name} under {adapter}: {line}"), false);
+        for note in notes {
             self.log_launch(note.clone(), false);
         }
         self.launch.announced = false;
-        match self.debug.launch(plan.launch) {
+        match start(&mut self.debug) {
             Ok(()) => {
                 self.launch.pending = true;
-                self.log_launch(
-                    format!("{adapter} started; waiting for it to confirm the launch of {name}."),
-                    false,
-                );
+                self.log_launch(format!("{adapter} started; waiting for it to confirm the launch of {name}."), false);
                 Ok(())
             }
             Err(error) => {
@@ -1373,9 +1502,7 @@ impl Tools {
 
     /// What builds `config` before it is debugged, `None` for what isn't built. Nothing is started here.
     pub fn debug_build(&self, config: &LaunchConfiguration) -> Result<Option<ProgramCall>, LaunchRefusal> {
-        if config.is_single_file()
-            && let Some(language) = config.file_language().filter(|language| language.makes_a_program())
-        {
+        if let Some(language) = config.file_language().filter(|language| language.is_built()) {
             let file = &config.entry;
             let steps = single_file_commands(language, file, &[], true, &|name| locate_on_path(name))?;
             return Ok(steps.into_iter().next());
@@ -1384,6 +1511,11 @@ impl Tools {
         let (program, arguments) = match config.kind {
             ProjectKind::Cargo => ("cargo", vec!["build".to_owned(), "--manifest-path".to_owned(), entry]),
             ProjectKind::DotNet => ("dotnet", vec!["build".to_owned(), entry]),
+            ProjectKind::CMake => {
+                let build = built::cmake_build(&config.working_directory);
+                return build.map(Some).map_err(|why| LaunchRefusal::Unsupported(format!("The build can't be prepared: {why}")));
+            }
+            ProjectKind::Dub => ("dub", vec!["build".to_owned(), "--build=debug".to_owned(), format!("--root={}", config.working_directory.to_string_lossy())]),
             _ => return Ok(None),
         };
         Ok(Some(ProgramCall { program: program.to_owned(), arguments }))

@@ -31,6 +31,7 @@ use crate::app::typing_tests::Window;
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::tools::output::OutputChannelId;
 
+mod agents;
 mod designs;
 mod network;
 mod new_projects;
@@ -76,6 +77,7 @@ fn alone(test: &str, programs: &[&str], body: fn(&Path)) {
     }
     let home = folder.join("home");
     fs::create_dir_all(&home).expect("a home");
+    let homes = ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"].map(|name| (name, &home));
     let status = horizon_tooling::process::hidden(&exe)
         .args(["--exact", &format!("app::session_tests::{test}")])
         // Whoever starts a test that is ignored wants it to run. Its process would leave it out and end well.
@@ -88,7 +90,7 @@ fn alone(test: &str, programs: &[&str], body: fn(&Path)) {
         // No test opens the browser of who runs it.
         .env("BROWSER", std::env::var_os("HEX_TEST_BROWSER").map_or_else(|| stand_in_browser(&folder), PathBuf::from))
         .env("HEX_TEST_OPENED", folder.join(OPENED))
-        .envs(["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"].map(|name| (name, &home)))
+        .envs(homes)
         .status()
         .expect("a process of its own");
     if !status.success() {

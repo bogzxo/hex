@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::bridge::{AppAction, BottomTab, SidebarView};
+use crate::tools::debug::DebugLaunchConfig;
 use crate::tools::lifecycle::{DocumentLifecycleOutcome, ServerSelection};
 use crate::tools::launch::RunSource;
 use crate::tools::output::{OutputChannelId, OutputStream};
@@ -137,7 +138,7 @@ impl super::super::HexApp {
     }
 
     /// Ensures the bottom `Output` tab is visible without toggling it closed if already open.
-    fn ensure_bottom_output(&mut self) {
+    pub(in crate::app) fn ensure_bottom_output(&mut self) {
         if !(self.bottom_visible && self.bottom_tab == BottomTab::Output) {
             self.queue
                 .push(AppAction::RevealBottomTab(BottomTab::Output));
@@ -250,7 +251,20 @@ impl super::super::HexApp {
         }
         let name = plan.configuration.name.clone();
         let adapter = plan.launch.adapter.display_name.clone();
-        match self.tools.start_debugging(plan) {
+        let begun = self.tools.start_debugging(plan);
+        self.tools_debugging_began(&name, &adapter, begun);
+    }
+
+    /// Debugs a test that is built already.
+    pub(in crate::app) fn tools_debug_test(&mut self, name: &str, launch: DebugLaunchConfig) {
+        let adapter = launch.adapter.display_name.clone();
+        let begun = self.tools.debug_test(name, launch);
+        self.tools_debugging_began(name, &adapter, begun);
+    }
+
+    /// Says what became of the start of a session, and shows where it goes on.
+    pub(in crate::app) fn tools_debugging_began(&mut self, name: &str, adapter: &str, begun: Result<(), String>) {
+        match begun {
             Ok(()) => {
                 self.set_status(
                     format!("Starting {adapter} for {name}; the session is live once it confirms."),
@@ -603,7 +617,7 @@ impl super::super::HexApp {
     }
 
     /// Reads what the open folder holds and which tools are installed, for a command that needs it.
-    pub(super) fn tools_refresh_launch_summary(&mut self) {
+    pub(in crate::app) fn tools_refresh_launch_summary(&mut self) {
         if let Some(root) = self.tools.workspace_root().map(Path::to_path_buf) {
             self.tools_state.project_summary = Some(self.tools.discover_project(&root));
         }

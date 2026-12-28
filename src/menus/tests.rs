@@ -11,10 +11,11 @@ use super::*;
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::vcs::GitOperation;
 
-/// The commands of all menus of release 17, those of the menu bar and those of a right click.
+/// The commands of all menus of release 17, those of the menu bar and those of a right click. The four stages of the Agentic
+/// workspace aren't among them, it has none any more.
 const OF_RELEASE_17: &[&str] = &[
-    "agentic.connect", "agentic.next", "agentic.next_needing_me", "agentic.parent", "agentic.previous", "agentic.stage_changes",
-    "agentic.stage_chat", "agentic.stage_inbox", "agentic.stage_plan", "agentic.stop", "agentic.toggle", "agents.new",
+    "agentic.connect", "agentic.next", "agentic.next_needing_me", "agentic.parent", "agentic.previous",
+    "agentic.stop", "agentic.toggle", "agents.new",
     "ai.action_document", "ai.action_errors", "ai.action_faster", "ai.action_fix", "ai.action_simplify", "ai.edit",
     "dawn.new_scratchpad", "dawn.new_scratchpad_in", "dawn.word_wrap", "debug.breakpoint.condition", "debug.continue",
     "debug.copy_call_stack", "debug.restart", "debug.run_to_cursor", "debug.show_console", "debug.step_into", "debug.step_out",

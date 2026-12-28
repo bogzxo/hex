@@ -159,9 +159,6 @@ impl Value {
         for note in &self.notes {
             out.push_str(&format!("{note} "));
         }
-        if self.ty.is_number() && !self.low.trim().is_empty() {
-            out.push_str(&format!("@range({}, {}) ", self.low.trim(), self.high.trim()));
-        }
         if let Type::File(kind) = self.ty {
             out.push_str(&format!("@asset(\"{kind}\") "));
         }
@@ -183,6 +180,9 @@ impl Value {
             _ => usual.to_owned(),
         };
         out.push_str(&format!("{}: {ty}", self.was.as_ref().unwrap_or(&self.name)));
+        if self.ty.is_number() && !self.low.trim().is_empty() {
+            out.push_str(&format!(" in {} to {}", self.low.trim(), self.high.trim()));
+        }
         if !usual.is_empty() {
             out.push_str(&format!(" = {usual}"));
         }
@@ -381,13 +381,20 @@ fn read(source: &str, name: &str, enums: &BTreeMap<String, Vec<String>>) -> Opti
         let (ty, usual) = rest.split_once('=').map_or((rest.trim(), ""), |(ty, usual)| (ty.trim(), usual.trim()));
         let mut value = Value::new(field.text(source)?, Type::Other(ty.into()), usual, &notes_in(source, whole.start..node.span.start));
         value.was = Some(value.name.clone());
+        // Another range, such as one with an open end, has no boxes in the dialog and stays a part of the type.
+        let ends = ty.split_once(" in ").and_then(|(ty, ends)| Some((ty.trim(), ends.split_once(" to ")?)));
+        let ty = match ends {
+            Some((number @ ("float" | "int"), (low, high))) => {
+                (value.low, value.high) = (low.trim().into(), high.trim().into());
+                number
+            }
+            _ => ty,
+        };
         let mut file = None;
         for note in declared.below(id, NodeKind::Annotation) {
             let text = &source[declared.range(note)];
             let inside = |name: &str| text.strip_prefix(name)?.trim().strip_prefix('(')?.strip_suffix(')');
-            if let Some((low, high)) = inside("@range").and_then(|ends| ends.split_once(',')) {
-                (value.low, value.high) = (low.trim().into(), high.trim().into());
-            } else if let Some(kind) = inside("@asset") {
+            if let Some(kind) = inside("@asset") {
                 let kind = kind.trim().trim_matches('"');
                 file = TYPES.iter().map(|(ty, _)| ty).find(|ty| matches!(ty, Type::File(one) if *one == kind)).cloned();
                 if file.is_none() {
@@ -1427,7 +1434,7 @@ mod tests {
     }
 
     const BY_HAND: &str = "// Ours.\nenum Team { red, blue }\n\n/// Where a team begins.\n@marker(icon: person, color: 0x5AA9E6, shape: figure)\n\
-        @needs(each: team)\ncomponent SpawnPoint {\n    /// Whose it is.\n    team: Team = red, // never empty\n    @group(\"Waves\") @range(0, 9) wave: int = 1,\n    \
+        @needs(each: team)\ncomponent SpawnPoint {\n    /// Whose it is.\n    team: Team = red, // never empty\n    @group(\"Waves\") wave: int in 0 to 9 = 1,\n    \
         spread: vec2 = vec2(1, 1),\n}\n\ncomponent Purse {\n    coins: int = 0,\n}\n";
 
     #[test]
@@ -1552,7 +1559,7 @@ mod tests {
         };
         assert_eq!(change(&|_| {}), BY_HAND);
         assert_eq!(change(&|kind| kind.color = 0xE8655F), BY_HAND.replace("0x5AA9E6", "0xE8655F"));
-        assert_eq!(change(&|kind| kind.values[1].usual = "3".into()), BY_HAND.replace("wave: int = 1", "wave: int = 3"));
+        assert_eq!(change(&|kind| kind.values[1].usual = "3".into()), BY_HAND.replace("to 9 = 1", "to 9 = 3"));
         assert_eq!(change(&|kind| kind.values[0].hint = "Who.".into()), BY_HAND.replace("Whose it is.", "Who."));
         assert_eq!(change(&|kind| kind.about = "Here.".into()), BY_HAND.replace("Where a team begins.", "Here."));
         assert_eq!(change(&|kind| kind.each = None), BY_HAND.replace("@needs(each: team)\n", ""));

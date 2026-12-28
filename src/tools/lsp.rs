@@ -904,6 +904,28 @@ impl LspManager {
         self.documents.get(&doc_key(path)).is_some_and(|doc| doc.edited.is_some() || doc.sent.is_some())
     }
 
+    /// Whether the problems of `path` are those of its present text. Some servers say nothing when a change brought no
+    /// other problems, so one that is silent for much longer than its last check took has nothing to say.
+    pub fn is_checked(&self, path: &Path) -> bool {
+        const AT_LEAST: Duration = Duration::from_millis(1_500);
+        const UNKNOWN: Duration = Duration::from_secs(8);
+        let Some(doc) = self.documents.get(&doc_key(path)) else { return true };
+        let patience = doc.check.map_or(UNKNOWN, |check| (check * 4).clamp(AT_LEAST, UNKNOWN));
+        doc.edited.is_none() && doc.sent.is_none_or(|sent| sent.elapsed() > patience)
+    }
+
+    /// The server that has a file open, and the path by which it knows the file.
+    pub fn served(&self, path: &Path) -> Option<(Arc<LanguageServer>, String)> {
+        let doc = self.documents.get(&doc_key(path))?;
+        let server = &self.servers.get(&doc.server_key)?.server;
+        Some((Arc::clone(server), doc.path.to_string_lossy().into_owned()))
+    }
+
+    /// The servers that run.
+    pub fn servers(&self) -> Vec<Arc<LanguageServer>> {
+        self.servers.values().filter(|managed| managed.server.is_running()).map(|managed| Arc::clone(&managed.server)).collect()
+    }
+
     pub fn change_pending(&self, path: &Path) -> bool {
         self.documents
             .get(&doc_key(path))
@@ -1175,6 +1197,17 @@ impl LspManager {
     /// Asks the servers what the new names of files change in other files. Each has its old path, its new one and whether it
     /// is a folder.
     pub fn files_renamed(&mut self, files: &[(PathBuf, PathBuf, bool)]) -> Vec<RequestId> {
+        let asked = self.ask_each_renamed(files).into_iter();
+        asked.map(|(key, pending)| self.track(key, None, LspRequestKind::RenameFiles, pending)).collect()
+    }
+
+    /// Like [`Self::files_renamed`] for one who waits for the answers itself, each with how its server counts columns.
+    pub fn ask_renamed(&mut self, files: &[(PathBuf, PathBuf, bool)]) -> Vec<(PositionEncodingKind, PendingRequest)> {
+        let asked = self.ask_each_renamed(files).into_iter();
+        asked.map(|(key, pending)| (self.position_encoding_of_server(&key), pending)).collect()
+    }
+
+    fn ask_each_renamed(&mut self, files: &[(PathBuf, PathBuf, bool)]) -> Vec<(String, PendingRequest)> {
         let open: Vec<PathBuf> = self.documents.values().map(|document| document.path.clone()).collect();
         for path in &open {
             self.flush_document(path);
@@ -1186,8 +1219,7 @@ impl LspManager {
             let theirs: Vec<_> = theirs.map(|(from, to, is_folder)| (text(from), text(to), *is_folder)).collect();
             asked.extend(managed.server.rename_files(&theirs).map(|pending| (key.clone(), pending)));
         }
-        let asked = asked.into_iter();
-        asked.map(|(key, pending)| self.track(key, None, LspRequestKind::RenameFiles, pending)).collect()
+        asked
     }
 
     pub fn format(&mut self, path: &Path, tab_size: u32, insert_spaces: bool) -> Option<RequestId> {

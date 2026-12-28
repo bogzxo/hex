@@ -1,8 +1,9 @@
+//! What a click with the right button offers, the tooltips, and a new name for a chat.
+
 use super::{
-    AgenticEvent, AgenticView, ContextMenuEntry, Event, EventCtx, FONT_PX, Field, Focus, Hit,
-    InlineSpan, InputEvent, Key, MdBlock, MenuTarget, MouseButton, Paint, Phase, Rect, RenameChat,
-    Role, Vec2, parse_markdown, text_at, text_semibold,
+    AgenticEvent, AgenticView, ContextMenuEntry, Event, EventCtx, Field, Focus, Hit, InputEvent, Key, Menu, MenuTarget, MouseButton, Phase, Rect, RenameChat, Role, Vec2,
 };
+use crate::agentic::markdown::{InlineSpan, MdBlock, parse_markdown};
 
 impl AgenticView {
     pub(super) fn hover_tooltip(&self, bounds: Rect, point: Vec2) -> Option<String> {
@@ -10,87 +11,42 @@ impl AgenticView {
             return None;
         }
         let hit = self.hit_at(point)?;
-        let label = match hit {
-            Hit::NewChat | Hit::FleetPlus => "New chat",
-            Hit::FleetToggle if self.snap.fleet_visible => "Hide Agents sidebar",
-            Hit::FleetToggle => "Show Agents sidebar",
-            Hit::FleetGrip => "Resize Agents sidebar (double-click to reset)",
-            Hit::ComposerGrip => "Resize composer",
-            Hit::SystemsLink | Hit::SystemsHeader => "Agent systems and Local AI",
-            Hit::Filter => "Filter chats",
-            Hit::ClearFilter => "Clear filter",
+        let chat = |id: u64| self.snap.chats.iter().find(|chat| chat.id == id);
+        let says = match hit {
+            Hit::NewChat => "New Chat",
+            Hit::Search => "Search in All Chats",
             Hit::Chat(id) => {
-                let chat = self.snap.chats.iter().find(|chat| chat.id == id)?;
+                let chat = chat(id)?;
                 let title = chat.full_title.as_deref().unwrap_or(&chat.title);
-                return Some(if title.is_empty() {
-                    "New chat".into()
-                } else {
-                    title.to_owned()
-                });
+                return Some(if title.is_empty() { chat.note.clone() } else { format!("{title}\n{}", chat.note) });
             }
-            Hit::CloseChat(_) => "Delete chat",
-            Hit::Tab(stage) => return Some(format!("{} ({})", stage.label(), stage.shortcut())),
-            Hit::ProviderPicker => "Select agent provider",
-            Hit::ProviderOption(index) | Hit::ProviderRow(index) => {
-                let provider = self.snap.providers.get(index)?;
-                return Some(format!("{} · {}", provider.title, provider.status));
-            }
-            Hit::History => "Recent chats",
-            Hit::RecentChat(id) => {
-                return self
-                    .snap
-                    .recent_chats
-                    .iter()
-                    .find_map(|(chat, title)| (*chat == id).then(|| title.clone()));
-            }
-            Hit::Starter(starter) => starter.label(),
-            Hit::Attach => "Attach file",
-            Hit::AttachContext => "Add context from the active file",
-            Hit::Settings => "Agent settings",
-            Hit::ModelPill => return Some(format!("Select model · {}", self.snap.model_label)),
-            Hit::EffortPill => {
-                return Some(format!("Reasoning effort · {}", self.snap.effort_label));
-            }
-            Hit::ModePill => {
-                return Some(format!("Execution permissions · {}", self.pill_labels()[2]));
-            }
-            Hit::Send if self.snap.running => "Stop generation (Esc)",
-            Hit::Send => "Send message (Enter)",
-            Hit::CopyCode(..) => "Copy code",
-            Hit::CopyMessage(_) => "Copy message Markdown",
-            Hit::Retry => "Retry last prompt",
-            Hit::OpenChangesStage => "View changes",
-            Hit::ToggleTool(index) if self.expanded_tools.contains(&index) => {
-                "Collapse tool output"
-            }
-            Hit::ToggleTool(_) => "Expand tool output",
-            Hit::ToggleChangeExpand(_) => "Toggle full diff",
-            Hit::OpenChange(_) => "Open changed file",
-            Hit::AcceptChange(_) => "Keep change",
-            Hit::RejectChange(_) => "Revert change",
-            Hit::InboxRow(_) => "Open chat",
-            Hit::Harness => "View harness calls",
-            Hit::AgentData => "Open Agent data",
-            Hit::DismissDiagnostics => "Close diagnostics",
-            Hit::RenameSave => "Save chat name",
-            Hit::RenameCancel => "Cancel rename",
-            Hit::MenuOption(menu, index) => {
-                use super::ComposerMenu;
-                return match menu {
-                    ComposerMenu::Model => self
-                        .snap
-                        .model_options
-                        .get(index)
-                        .map(|(_, name)| name.clone()),
-                    ComposerMenu::Effort => self.snap.effort_options.get(index).cloned(),
-                    ComposerMenu::Mode => super::PermissionMode::ALL
-                        .get(index)
-                        .map(|mode| mode.label().to_owned()),
-                };
-            }
-            Hit::Composer | Hit::RenameInput => return None,
+            Hit::CloseChat(_) => "Delete Chat",
+            Hit::FleetToggle => "Show the Chats",
+            Hit::FleetGrip | Hit::SideGrip => "Drag to make it wider, double-click for the usual width",
+            Hit::ComposerGrip => "Drag to make it higher",
+            Hit::Stop => "Stop the agent (Esc)",
+            Hit::Menu(Menu::Chat) => "More",
+            Hit::Menu(Menu::Model) => "Which agent answers, and with which model",
+            Hit::Menu(Menu::Effort) => "How long it thinks before it answers",
+            Hit::Menu(Menu::Mode) => return Some(self.mode_says()),
+            Hit::SideToggle => "Changes, plan and other agents",
+            Hit::OpenChange(at) => return self.files.get(at).map(|file| file.path.clone()),
+            Hit::AcceptChange(_) => "Accept",
+            Hit::RejectChange(_) => "Take Back",
+            Hit::AcceptAll => "All changes stay, and the list is empty",
+            Hit::RejectAll => "Every file is as it was before the agent",
+            Hit::Answer { ask, which } => return self.snap.asks.get(ask)?.answers.get(which).map(|(_, says)| says.clone()).filter(|says| !says.is_empty()),
+            Hit::Send if self.snap.running => "The agent hears it while it works (Enter)",
+            Hit::Send => "Enter sends, Shift+Enter begins a new line",
+            Hit::SendLater => "It is sent when this turn is over (Ctrl+Enter)",
+            Hit::TakeBack(_) => "Don't send it, write on it instead",
+            Hit::CopyCode(..) => "Copy Code",
+            Hit::Retry => "Ask the same again",
+            Hit::Follow => "When the agent has changed a scene, Hex makes a screenshot of it",
+            Hit::OpenPreview => "Look at the scene from here",
+            _ => return None,
         };
-        Some(label.to_owned())
+        Some(says.to_owned())
     }
 
     pub(super) fn menu_entries(&self, bounds: Rect, point: Vec2) -> Vec<ContextMenuEntry> {
@@ -98,17 +54,14 @@ impl AgenticView {
         if !bounds.contains(point)
             || self.rename.is_some()
             || self.snap.diagnostics.is_some()
-            || self.picker_open
-            || self.history_open
             || self.open_menu.is_some()
-            || self.systems_popover_open
         {
             return Vec::new();
         }
         let target = match self.hit_at(point) {
             Some(Hit::Chat(chat) | Hit::CloseChat(chat)) => Some(MenuTarget::Chat(chat)),
             Some(Hit::Composer) => Some(MenuTarget::Composer),
-            Some(Hit::ComposerGrip | Hit::FleetGrip) => None,
+            Some(Hit::ComposerGrip | Hit::FleetGrip | Hit::SideGrip) => None,
             _ => self
                 .message_regions
                 .borrow()
@@ -178,9 +131,9 @@ impl AgenticView {
                     item("composer-select", "Select All")
                         .with_shortcut(format!("{primary}+A"))
                         .with_enabled(populated),
-                    item("composer-clear", "Clear Composer")
-                        .with_enabled(populated)
-                        .with_separator_before(true),
+                    item("composer-open-file", "Add the Open File").with_separator_before(true),
+                    item("composer-file", "Add a File\u{2026}"),
+                    item("composer-clear", "Clear").with_enabled(populated).with_separator_before(true),
                 ]
             }
         };
@@ -203,12 +156,7 @@ impl AgenticView {
                 let action = match id {
                     "chat-new" => AgenticEvent::NewChat,
                     "chat-rename" => {
-                        let mut field = Field {
-                            text: row.title.clone(),
-                            ..Field::default()
-                        };
-                        field.select_all();
-                        self.rename = Some(RenameChat { id: chat, field });
+                        self.begin_rename(chat, row.title.clone());
                         ctx.focus();
                         ctx.redraw();
                         return true;
@@ -300,14 +248,16 @@ impl AgenticView {
                 ctx.copy_text(self.composer.text[selection].to_owned());
                 if id == "composer-cut" {
                     self.composer.remove_selection();
-                    self.composer_manual_height = None;
+                    self.composer_height = None;
                 }
             }
             "composer-paste" => self.events.push(AgenticEvent::PasteComposer),
             "composer-select" => self.composer.select_all(),
+            "composer-open-file" => self.events.push(AgenticEvent::AttachContext),
+            "composer-file" => self.events.push(AgenticEvent::AttachFile),
             "composer-clear" => {
                 self.composer.take();
-                self.composer_manual_height = None;
+                self.composer_height = None;
             }
             _ => return false,
         }
@@ -315,6 +265,13 @@ impl AgenticView {
         ctx.focus();
         ctx.redraw();
         true
+    }
+
+    /// Asks for another name for a chat.
+    pub(super) fn begin_rename(&mut self, id: u64, title: String) {
+        let mut field = Field { text: title, ..Field::default() };
+        field.select_all();
+        self.rename = Some(RenameChat { id, field });
     }
 
     pub(super) fn finish_rename(&mut self, save: bool) {
@@ -375,103 +332,6 @@ impl AgenticView {
         ctx.consume();
         ctx.redraw();
         true
-    }
-
-    pub(super) fn paint_rename(&self, ctx: &mut Paint<'_>) {
-        let Some(rename) = &self.rename else { return };
-        let theme = *ctx.theme;
-        let width = (ctx.bounds.width - 24.0).clamp(120.0, 360.0);
-        let center = ctx.bounds.center();
-        let card = Rect::new(center.x - width / 2.0, center.y - 67.0, width, 134.0);
-        ctx.canvas
-            .fill_rect(ctx.bounds, super::Color::BLACK.with_alpha(0.35));
-        ctx.canvas.rounded_rect(card, 10.0, theme.elevated);
-        ctx.canvas
-            .stroke_rect(card, 10.0, 1.0, theme.line());
-        text_semibold(
-            ctx,
-            "Rename chat",
-            card.x + 14.0,
-            card.y + 12.0,
-            14.0,
-            theme.text,
-        );
-        let input = Rect::new(card.x + 14.0, card.y + 39.0, card.width - 28.0, 32.0);
-        ctx.canvas.rounded_rect(input, 5.0, theme.field());
-        ctx.canvas.stroke_rect(input, 5.0, 1.0, theme.accent);
-        let text_area = Rect::new(input.x + 8.0, input.y + 6.0, input.width - 16.0, 21.0);
-        let caret = ctx
-            .font
-            .offset_of(&rename.field.text, rename.field.caret, FONT_PX);
-        let origin = text_area.x - (caret - text_area.width + 2.0).max(0.0);
-        ctx.canvas.clipped(text_area, |canvas| {
-            let selection = rename.field.selection();
-            if !selection.is_empty() {
-                let start = ctx
-                    .font
-                    .offset_of(&rename.field.text, selection.start, FONT_PX);
-                let end = ctx
-                    .font
-                    .offset_of(&rename.field.text, selection.end, FONT_PX);
-                canvas.fill_rect(
-                    Rect::new(
-                        origin + start.min(end),
-                        text_area.y,
-                        (end - start).abs(),
-                        19.0,
-                    ),
-                    theme.accent.with_alpha(0.3),
-                );
-            }
-            canvas.text(
-                ctx.font,
-                &rename.field.text,
-                Vec2::new(origin, text_area.y),
-                FONT_PX,
-                theme.text,
-            );
-            if ctx.focused {
-                canvas.fill_rect(
-                    Rect::new(origin + caret, text_area.y, 1.5, 17.0),
-                    theme.accent,
-                );
-            }
-        });
-        let save = Rect::new(card.right() - 78.0, card.bottom() - 44.0, 64.0, 28.0);
-        let cancel = Rect::new(save.x - 76.0, save.y, 68.0, save.height);
-        for (rect, hit, label) in [
-            (cancel, Hit::RenameCancel, "Cancel"),
-            (save, Hit::RenameSave, "Save"),
-        ] {
-            let active = hit == Hit::RenameSave && !rename.field.text.trim().is_empty();
-            let shade = if active { theme.accent } else { theme.surface };
-            ctx.canvas.rounded_rect(
-                rect,
-                5.0,
-                shade.lerp(theme.hover, self.interaction(hit) * 0.35),
-            );
-            let width = ctx.font.measure(label, FONT_PX).x;
-            let ink = if active {
-                super::on_accent_fg(&theme)
-            } else {
-                theme.text
-            };
-            text_at(
-                ctx,
-                label,
-                rect.center().x - width * 0.5,
-                rect.y + 5.0,
-                FONT_PX,
-                ink,
-            );
-        }
-        let mut hits = self.hits.borrow_mut();
-        hits.clear();
-        hits.extend([
-            (input, Hit::RenameInput),
-            (cancel, Hit::RenameCancel),
-            (save, Hit::RenameSave),
-        ]);
     }
 }
 

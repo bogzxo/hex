@@ -140,15 +140,15 @@ namespace {ns};
 
 // Hit points carried by anything that can be hurt.
 component Health {{
-    @range(1, 99) max: int = 3,
+    max: int in 1 to 99 = 3,
     current: int = 3,
 }}
 
 // The hero walks with A and D or the arrows and jumps with Space. Escape ends the game. The scene can give every hero
 // its own numbers.
 behaviour PlayerController(
-    @range(10, 600) speed: f32 = 180, // in pixels a second
-    @range(10, 900) jump: f32 = 420, // how fast it leaves the ground
+    speed: f32 in 10 to 600 = 180, // in pixels a second
+    jump: f32 in 10 to 900 = 420, // how fast it leaves the ground
 ) for prefabs.player {{
     expects {{ body: CharacterBody2D, sprite: Sprite2D }}
 
@@ -170,7 +170,7 @@ fn coin_script(ns: &str) -> String {
 namespace {ns};
 
 // Turns around, and is gone as soon as the hero is there.
-behaviour Coin(@range(8, 64) reach: f32 = 22) for prefabs.coin {{
+behaviour Coin(reach: f32 in 8 to 64 = 22) for prefabs.coin {{
     var time: f32 = 0;
 
     on fixed_tick(dt) {{
@@ -188,13 +188,11 @@ namespace {{namespace}};
 
 // Run All Tests in the Run menu starts the scene without a window and plays it.
 @scene(scenes.Main)
-func test_the_hero_takes_a_coin(): bool {
+test \"the hero takes a coin\" {
     let before = world.query(pickup).length;
     input.press(move_x);
     await 1s;
-    let taken = before - world.query(pickup).length;
-    if (taken != 1) throw $\"{taken} coins are gone, not 1\";
-    return true;
+    assert before - world.query(pickup).length == 1;
 }
 ";
 

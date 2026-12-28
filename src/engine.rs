@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod add_tests;
 mod anim_editor;
+pub(crate) mod asked;
 mod assets_dock;
 pub(crate) mod bar;
 mod beside;
@@ -44,7 +45,7 @@ mod pipeline;
 mod plates;
 mod play;
 pub(crate) use play::movement_override;
-pub(crate) use saves::SaveNews;
+pub(crate) use saves::{CHANGED_MEANWHILE, SaveNews};
 mod prefabs;
 mod presets3d;
 mod project_names;
@@ -1202,6 +1203,27 @@ impl EngineWorkspaceView {
         self.elsewhere = self.live.is_none().then(|| inside.to_string_lossy().replace('\\', "/"));
     }
 
+    /// The names that lead to what is chosen, which stay when the text around it is another one.
+    fn chosen_paths(&self) -> Vec<Vec<String>> {
+        let Some(document) = &self.document else { return Vec::new() };
+        let mut names = pipeline::numbered_paths(document);
+        let also = self.also.0.iter().copied();
+        let ids = self.selected.into_iter().chain(also).filter(|id| *id < names.len());
+        ids.collect::<Vec<_>>().into_iter().map(|id| std::mem::take(&mut names[id])).collect()
+    }
+
+    /// The document on show got another text that nobody typed here. What was `chosen` stays so, if it is still there.
+    fn has_other_text(&mut self, chosen: &[Vec<String>]) {
+        let Some(document) = &self.document else { return };
+        let names = pipeline::numbered_paths(document);
+        let mut found = chosen.iter().filter_map(|name| names.iter().position(|other| other == name));
+        self.selected = found.next();
+        self.also.0 = found.collect();
+        self.popover = None;
+        self.forget_pictures();
+        self.result(Ok(()));
+    }
+
     /// Takes over what other programs, agents and the text editor wrote into the files of the open documents. A
     /// running game hears of it like of any edit. Whether something is to be drawn again.
     pub(crate) fn follow_files(&mut self) -> bool {
@@ -1249,15 +1271,7 @@ impl EngineWorkspaceView {
             let Ok(text) = std::fs::read_to_string(&path) else { continue };
             self.files_seen.1.insert(path.clone(), stamp);
             let shown = self.document.as_ref().is_some_and(|document| document.path == path);
-            let chosen: Vec<Vec<String>> = match &self.document {
-                Some(document) if shown => {
-                    let mut names = pipeline::numbered_paths(document);
-                    let also = self.also.0.iter().copied();
-                    let ids = self.selected.into_iter().chain(also).filter(|id| *id < names.len());
-                    ids.collect::<Vec<_>>().into_iter().map(|id| std::mem::take(&mut names[id])).collect()
-                }
-                _ => Vec::new(),
-            };
+            let chosen = if shown { self.chosen_paths() } else { Vec::new() };
             // What a stopped game leaves behind is the scene as its file has it.
             let kept = self.play_document.as_mut().filter(|document| document.path == path);
             let waits = kept.map(|kept| kept.follow_file(text.clone()).is_err() && kept.dirty());
@@ -1266,14 +1280,7 @@ impl EngineWorkspaceView {
             match document.follow_file(text) {
                 Ok(false) => {}
                 Ok(true) if shown => {
-                    let names = pipeline::numbered_paths(document);
-                    let find = |name: &Vec<String>| names.iter().position(|other| other == name);
-                    let mut found = chosen.iter().filter_map(find);
-                    self.selected = found.next();
-                    self.also.0 = found.collect();
-                    self.popover = None;
-                    self.forget_pictures();
-                    self.result(Ok(()));
+                    self.has_other_text(&chosen);
                     redraw = true;
                 }
                 Ok(true) => redraw = true,

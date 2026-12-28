@@ -203,6 +203,14 @@ impl HexApp {
         self.shell_say(Notice { words, asks: true, closed: Some(not_now), careful: Some(1), ..question });
     }
 
+    /// Asks something that has more than one yes. No answer stands out, the last of `actions` allows nothing and is the one that
+    /// Enter gives, and `closed` is what happens when the card goes without an answer.
+    pub(in crate::app) fn shell_ask_carefully(&mut self, text: String, actions: Vec<NoticeAction>, closed: AppAction) {
+        let careful = actions.len().checked_sub(1);
+        let question = Notice::new(NoticeSeverity::Warning, text, actions);
+        self.shell_say(Notice { asks: true, closed: Some(closed), careful, ..question });
+    }
+
     fn shell_say(&mut self, notice: Notice) {
         if notice.text.is_empty() {
             return;
@@ -236,6 +244,14 @@ impl HexApp {
             self.set_status(String::new(), false);
         }
         self.ui.request_redraw();
+    }
+
+    /// The buttons of the cards that stay or come next.
+    #[cfg(test)]
+    pub(in crate::app) fn shell_open_cards_test(&self) -> Vec<Vec<String>> {
+        let toasts = &self.shell_state.toasts;
+        let there = toasts.cards.iter().filter(|card| !card.leaving).map(|card| &card.notice).chain(&toasts.pending);
+        there.map(|notice| notice.actions.iter().map(|action| action.label.clone()).collect()).collect()
     }
 
     #[cfg(test)]

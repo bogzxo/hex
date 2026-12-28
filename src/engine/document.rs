@@ -452,6 +452,12 @@ pub(super) fn field_value<'a>(fields: &[Field], source: &'a str, keys: &[&str]) 
         .map(|f| &source[f.value.clone()])
 }
 
+/// The ends of a range such as `0 to 20`, if both are plain numbers and the first one is smaller.
+fn known_ends(range: &str) -> Option<(f32, f32)> {
+    let (first, last) = range.split_once(" to ")?;
+    Some((number(first)?, number(last)?)).filter(|(first, last)| first < last)
+}
+
 pub(super) fn number(value: &str) -> Option<f32> {
     let number = value.trim().parse::<f32>().ok()?;
     number.is_finite().then_some(number)
@@ -1923,7 +1929,7 @@ impl Document {
     }
 
     /// The entity of a prefab that all others are in. A game takes only a prefab with one entity at the top.
-    fn root_of_prefab(&self) -> Option<usize> {
+    pub(super) fn root_of_prefab(&self) -> Option<usize> {
         self.entities.iter().position(|node| node.parent.is_none()).filter(|_| self.format.prefab())
     }
 
@@ -2007,12 +2013,17 @@ impl Document {
         turn: Option<Vec3>,
         parts: &[(&str, Vec<String>)],
     ) -> Result<(), String> {
+        self.as_one_edit(|document| document.preview_with(name, at, turn, parts))
+    }
+
+    /// The same without a step of undo, for a change that goes on.
+    pub(super) fn preview_with(&mut self, name: &str, at: Vec3, turn: Option<Vec3>, parts: &[(&str, Vec<String>)]) -> Result<(), String> {
         let parent = self.root_of_prefab();
         let mut entries = vec![format!("position: {}", triple(self.below_the_root(at)))];
         entries.extend(turn.map(|turn| format!("rotation: {}", triple(turn))));
         entries.extend(parts.iter().map(|(kind, fields)| block_text(&format!("{kind} {}", instance_name(kind, &[])), fields)));
         let text = block_text(&entity_head(&self.free_name(parent, name), None), &entries);
-        self.patch(self.insertion(parent, &text), true)
+        self.patch(self.insertion(parent, &text), false)
     }
 
     /// A new entity of a 3D document with children that are written as at the beginning of a line.
@@ -2364,7 +2375,12 @@ impl Document {
 
     /// Adds components that are written already as a scene has them, all of them as one edit.
     pub(super) fn add_parts(&mut self, index: usize, parts: &[String]) -> Result<(), String> {
-        self.as_one_edit(|document| document.patch(document.append(&document.entities[index].block, parts), false))
+        self.as_one_edit(|document| document.preview_parts(index, parts))
+    }
+
+    /// The same without a step of undo, for a change that goes on.
+    pub(super) fn preview_parts(&mut self, index: usize, parts: &[String]) -> Result<(), String> {
+        self.patch(self.append(&self.entities[index].block, parts), false)
     }
 
     fn component_edits(&self, index: usize, kind: &str, fields: &[(&str, &str)]) -> Vec<Change> {
@@ -2906,7 +2922,6 @@ pub(super) fn script_components(source: &str) -> Vec<Script> {
         let target = (parser.text(behind) == "for").then(|| parser.text(behind + 1).to_owned());
         let members = parser.members(at + 2);
         let mut fields = Vec::new();
-        let mut range = None;
         // A group goes on until the next one begins.
         let mut group: Option<Rc<str>> = None;
         let mut when = None;
@@ -2923,7 +2938,6 @@ pub(super) fn script_components(source: &str) -> Vec<Script> {
                 let (first, last) = (&parser.tokens[open].range, &parser.tokens[parser.close(open)].range);
                 let inside = source[first.end..last.start].trim();
                 match key {
-                    "@range" => range = vector(&source[first.start..last.end]).filter(|v| v.x < v.y).map(|v| (v.x, v.y)),
                     "@group" => group = Some(unquote(inside).into()),
                     "@when" => when = Some(inside.into()),
                     _ => {}
@@ -2956,6 +2970,16 @@ pub(super) fn script_components(source: &str) -> Vec<Script> {
                 _ => "",
             };
             let mut end = i + 3;
+            let mut range = None;
+            if members.get(end).is_some_and(|&token| parser.text(token) == "in") {
+                let ends = |&&token: &&usize| !matches!(parser.text(token), "=" | "," | ";");
+                let count = members[end + 1..].iter().take_while(ends).count();
+                if count > 0 {
+                    let (first, last) = (members[end + 1], members[end + count]);
+                    range = known_ends(&source[parser.tokens[first].range.start..parser.tokens[parser.close(last)].range.end]);
+                }
+                end += 1 + count;
+            }
             let has_default = members.get(end).is_some_and(|&token| parser.text(token) == "=") && end + 1 < members.len();
             let raw = if has_default {
                 let a = members[end + 1];
@@ -2981,7 +3005,7 @@ pub(super) fn script_components(source: &str) -> Vec<Script> {
                 name: key.to_owned(),
                 of: kind.to_owned(),
                 value: as_document(raw).to_owned(),
-                range: range.take(),
+                range,
                 is_given,
                 is_needed: is_given && !is_component && !has_default,
                 note: note_above(source, parser.tokens[from.take().unwrap_or(members[i])].range.start),
@@ -3336,7 +3360,7 @@ entity Three: prefabs.thing {{}}
 
     #[test]
     fn a_behaviours_parameters_are_its_fields() {
-        let source = "behaviour Hero(\n    @range(80, 260) walk_speed: f32 = 145,\n    jump_velocity: f32 = 375,\n) for prefabs.player {\n    var facing: f32 = 1.0;\n}\n";
+        let source = "behaviour Hero(\n    walk_speed: f32 in 80 to 260 = 145,\n    jump_velocity: f32 = 375,\n) for prefabs.player {\n    var facing: f32 = 1.0;\n}\n";
         let found = script_components(source);
         let fields: Vec<_> = found[0]
             .fields
@@ -3917,7 +3941,7 @@ entity Yard {
     #[test]
     fn what_stands_above_a_parameter_explains_it() {
         let found = script_components(
-            "/// Moves.\nbehaviour Mover(\n    /// Metres in a second,\n    /// uphill too.\n    ///\n    /// Ice doubles it.\n    @range(0, 20) speed: float = 4,\n    /// How high.\n    @range(0, 3)\n    @unit(m) jump: float = 1, steps: int = 2,\n    // Nobody's business.\n    way: vec2,\n) { }\n/// One line.\ncomponent Lamp { glow: float }",
+            "/// Moves.\nbehaviour Mover(\n    /// Metres in a second,\n    /// uphill too.\n    ///\n    /// Ice doubles it.\n    speed: float in 0 to 20 = 4,\n    /// How high.\n    @group(\"Air\")\n    @when(steps > 0) jump: float in 0 to 3 = 1, steps: int = 2,\n    // Nobody's business.\n    way: vec2,\n) { }\n/// One line.\ncomponent Lamp { glow: float }",
         );
         let notes = |script: usize| found[script].fields.iter().map(|field| &*field.note).collect::<Vec<_>>();
         assert_eq!(notes(0), ["Metres in a second, uphill too.\nIce doubles it.", "How high.", "", ""]);
@@ -3927,7 +3951,7 @@ entity Yard {
     #[test]
     fn annotations_say_the_group_and_the_condition() {
         let found = script_components(
-            "behaviour Slime(\n    way: f32 = 60,\n    @group(\"Jump\") jumps: bool = false,\n    @when(jumps && kind == ranged) @range(0, 900) speed: f32 = 300,\n    /// How far.\n    @group(\"Shot (far)\") @when(!jumps)\n    reach: f32 = 5, last: int = 1,\n) { }\ncomponent Lamp { glow: float, @group(\"Light\") @when(glow != 0) wide: bool }",
+            "behaviour Slime(\n    way: f32 = 60,\n    @group(\"Jump\") jumps: bool = false,\n    @when(jumps && kind == ranged) speed: f32 in 0 to 900 = 300,\n    /// How far.\n    @group(\"Shot (far)\") @when(!jumps)\n    reach: f32 = 5, last: int = 1,\n) { }\ncomponent Lamp { glow: float, @group(\"Light\") @when(glow != 0) wide: bool }",
         );
         let said = |script: usize| -> Vec<_> {
             let fields = found[script].fields.iter();
@@ -3950,11 +3974,19 @@ entity Yard {
     #[test]
     fn script_schema_keeps_range_and_defaults() {
         let schemas = script_components(
-            "behaviour Movement { @range(0, 20) speed: float = 4, active: bool, offset: vec2 }",
+            "behaviour Movement { speed: float in 0 to 20 = 4, active: bool, offset: vec2 }",
         );
         assert_eq!(schemas[0].name, "Movement");
         let fields = &schemas[0].fields;
         assert_eq!(fields[0].range, Some((0.0, 20.0)));
+        let ends = |range: &str| script_components(&format!("component Bar {{ now: int in {range}, last: int = 7 }}"))[0].fields.iter()
+            .map(|field| (field.range, field.value.clone())).collect::<Vec<_>>();
+        assert_eq!(ends("-5 to 3 = 1"), [(Some((-5.0, 3.0)), "1".to_owned()), (None, "7".to_owned())]);
+        // What isn't a number here has no slider, and the value behind it is still the right one.
+        for range in ["0 to max = 1", "0.. = 1", "0 to list.length - 1 = 1"] {
+            assert_eq!(ends(range), [(None, "1".to_owned()), (None, "7".to_owned())], "{range}");
+        }
+        assert_eq!(ends("0 to 3"), [(Some((0.0, 3.0)), "0".to_owned()), (None, "7".to_owned())]);
         assert_eq!(
             (
                 fields[0].value.as_str(),
