@@ -19,7 +19,7 @@ use horizon_ui::view::{Asks, Field, Parts, Rows, Said, Spot, View, ViewModel};
 use horizon_ui::{Action, EventCtx, WidgetId};
 
 use super::HexApp;
-use super::rooms::{Reference, ReferenceLines};
+use super::rooms::{Reference, ReferenceFile, ReferenceLines};
 use crate::words::counted;
 
 const WIDTH: f32 = 460.0;
@@ -38,7 +38,7 @@ pub(super) const DISMISS: &str = "dismiss";
 
 /// A line of code with a name in it, or the file that the ones below it are in.
 enum Row {
-    File(String),
+    File(ReferenceFile),
     Line { number: usize, code: String, names: Vec<Range<usize>> },
 }
 
@@ -60,9 +60,9 @@ impl RenameList {
         for ((code, number), (row, start, length)) in lines.text.split('\n').zip(lines.numbers).zip(lines.names) {
             let (name, now) = (start..start + length, number as usize);
             most = most.max(now);
-            if let Some((_, title)) = files.next_if(|(at, _)| *at == row) {
+            if let Some(file) = files.next_if(|file| file.row == row) {
                 many += 1;
-                rows.push(Row::File(title));
+                rows.push(Row::File(file));
             } else if let Some(Row::Line { number, names, .. }) = rows.last_mut()
                 && *number == now
             {
@@ -111,10 +111,12 @@ impl LineSource for Renamed {
 
     fn line(&self, at: usize) -> ListLine {
         match &self.list.rows[at] {
-            Row::File(title) => ListLine {
-                sign: Some(LineSign::File(kind_of(Path::new(title)).0)),
-                name: title.clone(),
+            Row::File(file) => ListLine {
+                sign: Some(LineSign::File(kind_of(Path::new(&file.name)).0)),
+                name: file.name.clone(),
                 is_bold: true,
+                note: file.folder.clone(),
+                says: vec![(file.places.to_string(), Tone::Neutral)],
                 ..ListLine::default()
             },
             Row::Line { number, code, names } => {
@@ -343,11 +345,12 @@ mod tests {
 
     #[test]
     fn a_name_is_replaced_in_all_of_its_places_in_a_line() {
+        let file = |row, name: &str, places| ReferenceFile { row, name: name.to_owned(), folder: "src".to_owned(), places };
         let list = RenameList::new(ReferenceLines {
             text: "run(run(1))\nrun(run(1))\nrun()".to_owned(),
             numbers: vec![4, 4, 2],
             names: vec![(0, 0, 3), (1, 4, 3), (2, 0, 3)],
-            files: vec![(0, "a.rs".to_owned()), (2, "b.rs".to_owned())],
+            files: vec![file(0, "a.rs", 2), file(2, "b.rs", 1)],
         });
         assert_eq!(list.hint(), "3 places in 2 files \u{b7} Enter renames \u{b7} Escape cancels");
         let mut name = NewName::new("run".to_owned(), false);
@@ -360,6 +363,8 @@ mod tests {
         let seen = lines(&name);
         let names: Vec<_> = seen.iter().map(|line| line.name.as_str()).collect();
         assert_eq!(names, ["a.rs", "start(start(1))", "b.rs", "start()"]);
+        assert!(seen[0].sign == Some(LineSign::File(kind_of(Path::new("a.rs")).0)), "it is a file of Rust");
+        assert_eq!((seen[0].note.as_str(), &*seen[0].says), ("src", &[("2".to_owned(), Tone::Neutral)][..]));
         assert_eq!((seen[1].marked.clone(), seen[1].also_marked.clone()), (0..5, vec![6..11]));
         // Without a name it reads as before.
         name.types(" ".to_owned());
