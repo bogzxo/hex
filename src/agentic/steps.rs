@@ -98,6 +98,9 @@ pub struct Step {
     /// The answer begins with what was taken out of a file and what was put in, line by line with - and + in front.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_change: bool,
+    /// It asked which repairs there are and applied none, so no file was changed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only_looks: bool,
     /// From where a screenshot of a scene was made, if the person can look from there too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<LookFrom>,
@@ -111,7 +114,8 @@ impl Step {
     /// A call that begins.
     #[must_use]
     pub fn begins(number: u64, tool: &str, arguments: &Map<String, Value>) -> Self {
-        Self { number, tool: tool.to_owned(), says: words(tool, arguments, true), result: None, took: String::new(), took_ms: 0, answer: String::new(), images: Vec::new(), has_change: false, look: None, runs: true, failed: false }
+        let only_looks = tool == "quick_fix" && !arguments.contains_key("apply");
+        Self { number, tool: tool.to_owned(), says: words(tool, arguments, true), result: None, took: String::new(), took_ms: 0, answer: String::new(), images: Vec::new(), has_change: false, only_looks, look: None, runs: true, failed: false }
     }
 
     /// What a program did with a tool of its own, as its row in the chat has it: one word for the tool, then what it was used on.

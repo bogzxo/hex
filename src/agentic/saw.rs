@@ -64,8 +64,7 @@ fn sentence(name: &str) -> String {
 
 fn is_change(message: &Message) -> bool {
     match &message.step {
-        Some(step) if step.tool == "quick_fix" => step.says.starts_with("Repaired"),
-        Some(step) => CHANGES.contains(&step.tool.as_str()) && !step.runs && !step.did_not_work(),
+        Some(step) => CHANGES.contains(&step.tool.as_str()) && !step.only_looks && !step.runs && !step.did_not_work(),
         None => message.role == Role::Tool && OWN_CHANGES.iter().any(|begin| message.text.starts_with(begin)),
     }
 }
@@ -181,6 +180,11 @@ mod tests {
         assert_eq!(said(vec![edit(1), tests(2)]), [(Some(true), "All 14 tests passed".to_owned())]);
         // A change that didn't work is none.
         assert_eq!(said(vec![tests(1), step("edit_file", json!({ "path": "a.hor" }), "There is no such text.", true, 2)]).len(), 1);
+        // The list of repairs changes nothing, one that was applied does, unless it couldn't be.
+        let repair = |given: serde_json::Value, failed: bool| step("quick_fix", given, "", failed, 2);
+        assert_eq!(said(vec![tests(1), repair(json!({ "path": "a.hor" }), false)]).len(), 1);
+        assert_eq!(said(vec![tests(1), repair(json!({ "path": "a.hor", "apply": 1 }), false)]), [untested.clone()]);
+        assert_eq!(said(vec![tests(1), repair(json!({ "path": "a.hor", "apply": 9 }), true)]), [(Some(true), "All 14 tests passed".to_owned())]);
         let looked = step("problems", json!({}), "No problems are known.", false, 3);
         assert_eq!(said(vec![edit(1), looked]), [untested, (Some(true), "No problems in the project".to_owned())]);
         assert!(said(vec![Message::new(Role::Agent, "All tests pass!", 1)]).is_empty(), "what it says isn't seen");
