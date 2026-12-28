@@ -4,6 +4,7 @@
 use super::lsp::{ServerCheck, doc_key};
 use super::{DocumentLifecycleOutcome, Tools};
 use crate::words::counted;
+use horizon_tooling::lsp_features::CodeDiagnostic;
 use horizon_ui::theme::Tone;
 use std::path::Path;
 use std::time::Duration;
@@ -104,12 +105,22 @@ impl Unserved {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Look {
     Served { server: String, check: ServerCheck },
+    /// Its server is through with it and says why it couldn't look at all of it.
+    HeldUp(String),
     Unserved(Unserved),
     /// No server was asked yet.
     Unknown,
 }
 
+/// What stands behind the words of HIDL about a script whose types it didn't check, as another one can't be read.
+const UNCHECKED: &str = " (T025)";
+
 impl Look {
+    fn served(server: String, check: ServerCheck, says: &[CodeDiagnostic]) -> Self {
+        let held_up = says.iter().find_map(|said| said.message.strip_suffix(UNCHECKED)).filter(|_| check == ServerCheck::Done);
+        held_up.map_or(Self::Served { server, check }, |why| Self::HeldUp(why.to_owned()))
+    }
+
     /// After how long to ask again where only time decides.
     #[must_use]
     pub const fn asks_again(&self) -> Option<Duration> {
@@ -142,6 +153,7 @@ impl Look {
                 Unserved::Asking(server) => Checked::Soon(format!("Asking whether the {} is installed", name(server))),
                 Unserved::NothingChecks => no("There is nothing in Hex that checks files of this kind".to_owned(), None),
             },
+            Self::HeldUp(why) => no(why.clone(), None),
             Self::Unknown => no("No language server has it yet".to_owned(), None),
         }
     }
@@ -160,7 +172,7 @@ impl Tools {
     #[must_use]
     pub fn look_at(&self, path: &Path) -> Look {
         match (self.lsp.check_of(path), self.lsp.server_name_of_document(path)) {
-            (Some(check), Some(server)) => Look::Served { server, check },
+            (Some(check), Some(server)) => Look::served(server, check, self.lsp.diagnostics_for(path)),
             _ => self.unserved.get(&doc_key(path)).cloned().map_or(Look::Unknown, Look::Unserved),
         }
     }
@@ -198,6 +210,20 @@ mod tests {
         assert_eq!((why.as_str(), helps), ("There is nothing in Hex that checks files of this kind", None));
         tools.on_document_closed(notes);
         assert_eq!(said(&tools.look_at(notes)).0, "No language server has it yet");
+    }
+
+    /// Its server is through with it and has nothing against it, and yet nothing has looked at its types.
+    #[test]
+    fn a_script_whose_types_nobody_checked_is_not_called_clean() {
+        let of = |code: &str| {
+            let range = serde_json::json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } });
+            let told = serde_json::json!([{ "range": range, "severity": 3, "code": code, "message": "Types aren't checked until b.hor can be read" }]);
+            let says = horizon_tooling::lsp_features::parse_diagnostics(&told);
+            assert_eq!(says.len(), 1);
+            Look::served("hidl".to_owned(), ServerCheck::Done, &says)
+        };
+        assert_eq!(said(&of("T025")).0, "Types aren't checked until b.hor can be read");
+        assert_eq!(of("S001"), Look::Served { server: "hidl".to_owned(), check: ServerCheck::Done });
     }
 
     fn said(look: &Look) -> (String, Option<Help>) {
