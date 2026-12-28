@@ -119,7 +119,7 @@ impl HexApp {
 
     /// Where the card with the colours is, while it is open.
     #[cfg(test)]
-    pub(super) fn live_edit_card(&self) -> Option<Rect> {
+    pub(super) fn live_edit_card(&self) -> Option<horizon_core::Rect> {
         self.live_edit_state.open.as_ref().and_then(|(card, ..)| card.place(&self.ui))
     }
 
