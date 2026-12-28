@@ -10,7 +10,10 @@ use crate::names::{Digest, Name};
 
 /// Our public keys, the usual one and the spare one, as `minisign` prints them. As long as both are empty this program takes no list
 /// from anybody, and without a list it loads nothing.
-pub const KEYS: [&str; 2] = ["", ""];
+pub const KEYS: [&str; 2] = [
+    "RWToVy5lTKxW39KoDnUYi0fPvK2FNfZ+zUFCrgapYuMtD/JtlTX3CU24",
+    "RWTo00VPSMm9SQlTFtnrEpjlxHP4BX9rXwqN8fsrT84WdUVSX8fW/9th",
+];
 
 /// How our keys changed since [`KEYS`], as `hexrs-pack change` writes it. It goes behind the signature of every list, so that also somebody
 /// gets the new keys who has left out the version with the change. Nothing is ever taken out of it.
