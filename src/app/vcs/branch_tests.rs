@@ -56,7 +56,8 @@ fn state(app: &HexApp, is: impl Fn(&RepositoryState) -> bool) -> bool {
 }
 
 fn until(window: &mut Window, done: impl Fn(&mut HexApp) -> bool) {
-    let end = Instant::now() + Duration::from_secs(60);
+    // Less than what nextest gives a test, so that it can still say what it waited for.
+    let end = Instant::now() + Duration::from_secs(45);
     while !done(app(window)) {
         assert!(Instant::now() < end, "it takes too long, {:?}", app(window).status_info().message);
         std::thread::sleep(Duration::from_millis(5));
@@ -150,7 +151,10 @@ fn changes_are_staged_committed_and_discarded_from_the_palette() {
     fs::write(project.join("new.rs"), "new\n").unwrap();
     knows(&mut window, 0, 2);
     // The tab takes the new text at some time, and says so where the next message is expected.
-    until(&mut window, |app| app.editor.active_tab().is_some_and(|tab| tab.document().text() == "changed\n"));
+    until(&mut window, |app| {
+        let tab = app.editor.active_tab().expect("main.rs").id();
+        app.documents_read_text(tab, |text| text.text() == "changed\n") == Some(true)
+    });
     assert_eq!(run(&mut window, "vcs.stage_file"), "Staged main.rs");
     knows(&mut window, 1, 1);
     assert_eq!(run(&mut window, "vcs.stage_file"), "No unstaged changes in main.rs");
