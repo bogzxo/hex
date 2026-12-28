@@ -698,11 +698,18 @@ impl LspManager {
         self.document_server_key(path).is_some_and(|key| self.failed_server(key).is_some())
     }
 
-    /// Stops one running server by key and detaches its open documents.
+    /// Stops one running server by key and detaches its open documents. It gets a quarter of a second to go by itself, on a thread
+    /// of its own.
     pub fn stop_server(&mut self, key: &str) {
-        if let Some(managed) = self.servers.remove(key) {
-            managed.server.dispose();
+        if let Some(server) = self.detach_server(key) {
+            // Without a thread it ends when it is dropped, which is here.
+            let _ = std::thread::Builder::new().name("hex-close-server".to_owned()).spawn(move || server.dispose());
         }
+    }
+
+    /// Forgets a server and its documents, and gives it out for the caller to dispose of.
+    fn detach_server(&mut self, key: &str) -> Option<Arc<LanguageServer>> {
+        let server = self.servers.remove(key).map(|managed| managed.server);
         self.pending_reloads.remove(key);
         self.in_flight.retain(|r| r.server_key != key);
         let detached: Vec<String> = self
@@ -714,9 +721,11 @@ impl LspManager {
         for k in detached {
             self.documents.remove(&k);
         }
+        server
     }
 
-    /// Stops every server whose root lies at or under `prefix` (before folder deletion/move).
+    /// Stops every server whose root lies at or under `prefix` (before folder deletion/move), and waits until they are gone, since
+    /// they hold files in it.
     pub fn stop_under(&mut self, prefix: &Path) {
         let keys: Vec<String> = self
             .servers
@@ -724,16 +733,18 @@ impl LspManager {
             .filter(|(_, m)| m.root.starts_with(prefix))
             .map(|(k, _)| k.clone())
             .collect();
-        for k in keys {
-            self.stop_server(&k);
-        }
+        let servers: Vec<_> = keys.iter().filter_map(|key| self.detach_server(key)).collect();
+        Self::end_together(&servers);
     }
 
     /// Gracefully disposes all running language servers, all at the same time.
     pub fn stop_all(&mut self) {
-        let servers = self.take_servers();
+        Self::end_together(&self.take_servers());
+    }
+
+    fn end_together(servers: &[Arc<LanguageServer>]) {
         std::thread::scope(|scope| {
-            for server in &servers {
+            for server in servers {
                 scope.spawn(move || server.dispose());
             }
         });

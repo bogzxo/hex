@@ -54,6 +54,8 @@ pub(super) struct ToolsState {
     pub(super) pending_clipboard: Option<String>,
     /// The game that runs, as the debugger knows it.
     pub(super) debugged_game: Option<run::DebuggedGame>,
+    /// What begins once the program that was debugged before is gone.
+    waits: Option<run::Waits>,
     /// Most recently resolved task plan (never executed here; handed to terminal/host).
     pub(super) pending_task_plan: Option<TaskPlan>,
     /// What the language servers answered, with the guarded ways to act on it (completion list,
@@ -400,7 +402,9 @@ impl super::HexApp {
                 true
             }
             "run.without_debugging" => {
-                self.tools_run_without_debugging();
+                if !self.tools_waits_for_the_last(run::Waits::Run) {
+                    self.tools_run_without_debugging();
+                }
                 true
             }
             "run.select_target" => {
@@ -746,6 +750,7 @@ impl super::HexApp {
     pub(super) fn tools_poll(&mut self, c: &mut SceneContext<'_>) {
         // Before a breakpoint is taken away, for a game that was started to wait for it.
         self.tools_follow_game();
+        self.tools_start_what_waits();
         // 0. The pointer, for the hover that follows it (`intelligence_poll` runs right after).
         // Out of the window it rests on nothing.
         let at = if c.input.is_pointer_away() { horizon_core::Vec2::splat(-1.0e9) } else { c.input.mouse };

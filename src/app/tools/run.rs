@@ -32,6 +32,15 @@ use super::super::shell::{NoticeAction, NoticeSeverity, Words};
 /// What a question about a language server has in it.
 const SERVER: &str = "language server";
 
+/// What begins once the program that was debugged before is gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Waits {
+    Debug,
+    Run,
+    /// The last launch once more.
+    Again,
+}
+
 /// A running game, as the debugger knows it.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::app) struct DebuggedGame {
@@ -98,7 +107,33 @@ impl super::super::HexApp {
             self.set_status("The debug session is still starting.", false);
             return;
         }
-        self.tools_start_debugging();
+        if !self.tools_waits_for_the_last(Waits::Debug) {
+            self.tools_start_debugging();
+        }
+    }
+
+    /// Whether the program that was debugged before is still ending, so that `what` begins once it is gone. Until then its file can't
+    /// be written by a compiler and its port is taken.
+    pub(super) fn tools_waits_for_the_last(&mut self, what: Waits) -> bool {
+        if !self.tools.debug.is_leaving() {
+            return false;
+        }
+        self.tools_state.waits = Some(what);
+        self.set_status("The last program is still ending.", false);
+        true
+    }
+
+    /// Every frame. The end of a session wakes the window.
+    pub(super) fn tools_start_what_waits(&mut self) {
+        if self.tools_state.waits.is_none() || self.tools.debug.is_leaving() {
+            return;
+        }
+        match self.tools_state.waits.take() {
+            Some(Waits::Debug) => self.tools_start_debugging(),
+            Some(Waits::Run) => drop(self.tools_run_without_debugging()),
+            Some(Waits::Again) => self.tools_launch_again(),
+            None => {}
+        }
     }
 
     /// Ensures the bottom `Output` tab is visible without toggling it closed if already open.
@@ -246,7 +281,7 @@ impl super::super::HexApp {
         if self.engine_let_end() {
             return;
         }
-        let mut stopped_any = false;
+        let mut stopped_any = self.tools_state.waits.take().is_some();
         if self.tools.debug.is_debugging() {
             self.tools.debug.stop();
             self.tools.output.append_line(
@@ -365,9 +400,24 @@ impl super::super::HexApp {
             return;
         }
         if !self.tools.debug.is_debugging() {
-            self.tools_start_debugging();
+            if !self.tools_waits_for_the_last(Waits::Debug) {
+                self.tools_start_debugging();
+            }
             return;
         }
+        // What can't be started again goes on, and is told why. A test that is watched knows by itself how it begins again, and has
+        // neither a port nor a program that is built.
+        if self.tools.can_launch_again() {
+            self.tools.debug.stop();
+            self.tools_state.debug_panel_dirty = true;
+            if self.tools_waits_for_the_last(Waits::Again) {
+                return;
+            }
+        }
+        self.tools_launch_again();
+    }
+
+    fn tools_launch_again(&mut self) {
         match self.tools.restart_debugging() {
             Ok(()) => self.set_status("Restarting the debug session.", false),
             Err(error) => self.set_status(error, true),

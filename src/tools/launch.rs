@@ -1174,6 +1174,11 @@ impl Tools {
         }
     }
 
+    /// Whether [`Self::restart_debugging`] has a launch that it may start again.
+    pub fn can_launch_again(&self) -> bool {
+        self.debug.can_launch_again() && self.require_trust().is_ok()
+    }
+
     /// Restarts the last debug launch. Honest when there was none.
     pub fn restart_debugging(&mut self) -> Result<(), String> {
         if let Err(refusal) = self.require_trust() {

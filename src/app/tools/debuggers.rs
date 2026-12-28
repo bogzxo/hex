@@ -454,6 +454,45 @@ mod tests {
     use crate::bridge::Severity;
     use crate::tools::{HexTask, TaskGroup, TaskPlan, TaskTerminal};
 
+    /// The debugger of a program that doesn't answer is waited for three seconds. The window doesn't stand still for it, and what
+    /// is started meanwhile begins after it.
+    #[test]
+    fn the_window_goes_on_while_a_program_ends_and_the_next_start_waits_for_it() {
+        let (mut window, folder) = with_a_file("leaving");
+        let run = |window: &mut Window, command: &str| {
+            app(window).dispatch(AppAction::RunCommand(command.to_owned()));
+            window.frame();
+        };
+        app(&mut window).tools.trust_workspace(false);
+        let _program = app(&mut window).tools.debug.attach_silent_program();
+        run(&mut window, "debug.stop");
+        let hex = app(&mut window);
+        assert!(!hex.tools.debug.is_debugging() && hex.tools.debug.is_leaving(), "it ends beside the window");
+        run(&mut window, "run.without_debugging");
+        assert_eq!(app(&mut window).status.message, "The last program is still ending.");
+        assert!(app(&mut window).tools_state.waits.is_some());
+        run(&mut window, "debug.stop");
+        assert!(app(&mut window).tools_state.waits.is_none(), "Shift+F5 takes the start back");
+
+        // What waits begins once the program is gone. Here it is refused, since nothing may run in this folder.
+        run(&mut window, "run.without_debugging");
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(50);
+        while app(&mut window).tools_state.waits.is_some() {
+            assert!(std::time::Instant::now() < end, "the start waits for ever");
+            window.frame();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!app(&mut window).tools.debug.is_leaving(), "it waited for the end");
+
+        // There is nothing to start again, so the session goes on.
+        let _another = app(&mut window).tools.debug.attach_silent_program();
+        run(&mut window, "debug.restart");
+        let hex = app(&mut window);
+        assert!(hex.tools.debug.is_debugging() && hex.status.message_is_error, "{}", hex.status.message);
+        drop(window);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     #[test]
     fn only_an_error_in_a_script_of_the_game_keeps_it_from_starting() {
         let root = Path::new("game");

@@ -1944,6 +1944,9 @@ impl Tools {
                 session.dispose();
             }));
         }
+        for leaving in self.debug.take_leaving() {
+            endings.push(Box::new(move || drop(leaving.join())));
+        }
         for server in self.lsp.take_servers() {
             endings.push(Box::new(move || server.dispose()));
         }
