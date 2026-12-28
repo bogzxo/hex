@@ -191,7 +191,7 @@ fn of_python(root: &Path, python: Option<&Environment>) -> Vec<Fact> {
             good_for: "In an environment of its own the packages of this project don't get in the way of those of others. Without one they go \
                        into the Python of this computer."
                 .to_owned(),
-            command: format!("{} -m venv .venv", python::PROGRAM),
+            command: format!("{} -m venv .venv", python::program()),
             folder: root.to_path_buf(),
             is_optional: true,
             runs_its_code: false,

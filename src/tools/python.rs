@@ -4,8 +4,20 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// What starts the Python of the computer. Debian, Ubuntu and Fedora have no `python` without a package of its own.
-pub const PROGRAM: &str = if cfg!(target_os = "linux") { "python3" } else { "python" };
+/// The names a Python of the computer may have, the first one before the others. macOS and most Linux distributions come without
+/// a `python`, and where there is one it may be Python 2. An active environment comes first in `PATH` and has both.
+pub const NAMES_ON_PATH: &[&str] = if cfg!(windows) { &["python", "py", "python3"] } else { &["python3", "python"] };
+
+/// What starts the Python of the computer in a command line, whether it is there or not.
+#[must_use]
+pub fn program() -> &'static str {
+    if cfg!(windows) { NAMES_ON_PATH[0] } else { first_of(crate::testing::runners::on_path) }
+}
+
+fn first_of(is_there: impl Fn(&str) -> bool) -> &'static str {
+    NAMES_ON_PATH.iter().copied().find(|name| is_there(name)).unwrap_or(NAMES_ON_PATH[0])
+}
+
 /// How an environment is mostly called.
 const NAMES: [&str; 3] = [".venv", "venv", "env"];
 const REQUIREMENTS: &str = "requirements.txt";
@@ -111,6 +123,15 @@ fn plain(name: &str) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn python3_comes_before_python_where_a_system_has_both() {
+        let of = |there: &'static [&'static str]| first_of(|name| there.contains(&name));
+        assert_eq!(of(&["python", "python3"]), if cfg!(windows) { "python" } else { "python3" });
+        assert_eq!(of(&["python"]), "python");
+        assert_eq!(of(&["python3"]), "python3");
+        assert_eq!(of(&[]), if cfg!(windows) { "python" } else { "python3" });
+    }
 
     /// Writes what an environment has on the disk, with a file in place of its Python.
     pub(crate) fn make(folder: &Path, packages: &[&str]) {

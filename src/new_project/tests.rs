@@ -215,10 +215,11 @@ fn a_missing_program_that_builds_is_named() {
     assert_eq!(look_for(&tool), Found::Without("Builder of Nothing".to_owned()));
 }
 
-/// Debian, Ubuntu and Fedora have a `python3` and no `python`.
+/// macOS, Debian, Ubuntu and Fedora have a `python3` and no `python`.
 #[test]
 fn python_is_looked_for_by_the_name_it_has_on_this_system() {
     let of = |id: &str| table().language(id).and_then(|language| language.tool.clone()).expect("a tool");
-    assert_eq!(of("python").program(), if cfg!(target_os = "linux") { "python3" } else { "python" });
-    assert_eq!(of("rust").program(), "cargo");
+    let names: &[&str] = if cfg!(windows) { &["python"] } else { &["python3", "python"] };
+    assert_eq!(of("python").names(), names);
+    assert_eq!(of("rust").names(), ["cargo"]);
 }
