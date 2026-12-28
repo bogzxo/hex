@@ -29,6 +29,7 @@ pub struct Row<T = AppAction> {
     /// The palette doesn't list it: it has it under another name, or in a list of its own.
     pub(super) is_only_here: bool,
     keys: &'static str,
+    dot: Option<[u8; 3]>,
     end: String,
     tone: Tone,
     /// Why it can't be used now, empty if it can.
@@ -39,27 +40,27 @@ pub struct Row<T = AppAction> {
 }
 
 /// A row that does something.
-pub(super) fn does<T>(label: impl Into<String>, action: T) -> Row<T> {
+pub(crate) fn does<T>(label: impl Into<String>, action: T) -> Row<T> {
     Row::new(label.into(), Does::Runs(action))
 }
 
 /// A row that runs the command `id`.
-pub(super) fn run(label: impl Into<String>, id: &str) -> Row {
+pub(crate) fn run(label: impl Into<String>, id: &str) -> Row {
     does(label, AppAction::RunCommand(id.to_owned()))
 }
 
 /// A row that opens a menu of its own.
-pub(super) fn opens<T>(label: &str, rows: Vec<Row<T>>) -> Row<T> {
+pub(crate) fn opens<T>(label: &str, rows: Vec<Row<T>>) -> Row<T> {
     Row::new(label.to_owned(), Does::Opens(rows))
 }
 
 /// A quiet line above some rows. Its rows end at the next [`line`].
-pub(super) fn head<T>(label: impl Into<String>) -> Row<T> {
+pub(crate) fn head<T>(label: impl Into<String>) -> Row<T> {
     Row::new(label.into(), Does::Heads)
 }
 
 /// The line between two groups. It is only there if there are rows on both sides.
-pub(super) fn line<T>() -> Row<T> {
+pub(crate) fn line<T>() -> Row<T> {
     Row::new(String::new(), Does::Nothing)
 }
 
@@ -71,6 +72,7 @@ impl<T> Row<T> {
             name: None,
             is_only_here: false,
             keys: "",
+            dot: None,
             end: String::new(),
             tone: Tone::Neutral,
             why: "",
@@ -81,7 +83,7 @@ impl<T> Row<T> {
     }
 
     /// Turns it off for a reason, a few words that stand at its end. The first reason that holds is the one that is said.
-    pub(super) fn off_unless(mut self, is_on: bool, why: &'static str) -> Self {
+    pub(crate) fn off_unless(mut self, is_on: bool, why: &'static str) -> Self {
         if !is_on && self.why.is_empty() {
             self.why = why;
         }
@@ -99,28 +101,28 @@ impl<T> Row<T> {
     }
 
     /// Leaves it out unless it means something here. The palette has it all the same.
-    pub(super) fn only_if(mut self, is_here: bool) -> Self {
+    pub(crate) fn only_if(mut self, is_here: bool) -> Self {
         self.is_away |= !is_here;
         self
     }
 
-    pub(super) const fn checked(mut self, is_checked: bool) -> Self {
+    pub(crate) const fn checked(mut self, is_checked: bool) -> Self {
         self.is_checked = is_checked;
         self
     }
 
     /// How things stand, at its end where it has no keys.
-    pub(super) fn end(self, end: impl Into<String>) -> Self {
+    pub(crate) fn end(self, end: impl Into<String>) -> Self {
         self.end_in(end, Tone::Neutral)
     }
 
-    pub(super) fn end_in(mut self, end: impl Into<String>, tone: Tone) -> Self {
+    pub(crate) fn end_in(mut self, end: impl Into<String>, tone: Tone) -> Self {
         (self.end, self.tone) = (end.into(), tone);
         self
     }
 
     /// What can't be undone is red while it is lit.
-    pub(super) const fn risky(mut self) -> Self {
+    pub(crate) const fn risky(mut self) -> Self {
         self.is_risky = true;
         self
     }
@@ -136,8 +138,14 @@ impl<T> Row<T> {
     }
 
     /// Keys that the table of keys doesn't have, since they belong to one place only.
-    pub(super) const fn keys(mut self, keys: &'static str) -> Self {
+    pub(crate) const fn keys(mut self, keys: &'static str) -> Self {
         self.keys = keys;
+        self
+    }
+
+    /// A dot of this color in front of it, for a menu of colors.
+    pub(crate) const fn dot(mut self, color: [u8; 3]) -> Self {
+        self.dot = Some(color);
         self
     }
 
@@ -158,7 +166,7 @@ impl<T> Row<T> {
 }
 
 /// The rows as entries of a menu, each with what it does.
-pub(super) fn entries_of<T>(rows: Vec<Row<T>>, keys_of: KeysOf<'_, T>) -> MenuEntries<T> {
+pub(crate) fn entries_of<T>(rows: Vec<Row<T>>, keys_of: KeysOf<'_, T>) -> MenuEntries<T> {
     let mut entries = MenuEntries::new();
     for row in rows {
         if row.is_away {
@@ -186,7 +194,7 @@ pub(super) fn entries_of<T>(rows: Vec<Row<T>>, keys_of: KeysOf<'_, T>) -> MenuEn
                 (String::new(), entries.add_menu(row.label, inner))
             }
         };
-        item.shortcut = keys;
+        (item.shortcut, item.dot) = (keys, row.dot);
         (item.end, item.end_tone) = (row.end, row.tone);
         (item.checked, item.is_destructive) = (row.is_checked, row.is_risky);
         if !row.why.is_empty() {

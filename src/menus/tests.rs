@@ -99,7 +99,7 @@ fn busy() -> MenuState {
             ..RunState::default()
         },
         tests: TestState { is_running: false, failed: 1, has_run: true },
-        terminal: TerminalState { is_open: true, has_selection: true, panes: 2, has_failed: true, is_dropped_down: false },
+        terminal: TerminalState { is_open: true, has_selection: true, panes: 2, has_failed: true, runs_on_save: false, is_dropped_down: false },
         shells: vec![("pwsh".to_owned(), "PowerShell".to_owned())],
         git: Some(GitState {
             branch: Some("main".to_owned()),
