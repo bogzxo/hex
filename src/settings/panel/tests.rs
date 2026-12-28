@@ -376,13 +376,12 @@ fn a_profile_is_looked_at_before_it_changes_anything_and_can_be_taken_back() {
     from.enter("tab_size", Value::Number(2.0));
     from.enter("bell", word("none"));
     from.enter(crate::settings::AGENT_DATA_FOLDER, word("D:/mine/agents"));
-    from.enter("link_name", word("my tower"));
     from.enter("mcp_server", Value::Bool(!HexSettings::default().mcp_server));
     from.panel().settings.borrow_mut().set_edit_predictions_api_key("sk-very-secret");
     from.panel().page_mut().refresh();
     assert!(from.panel().keybindings.borrow_mut().rebind("file.save", "Ctrl+Alt+S", true));
     let text = from.panel().profile().write().expect("a text");
-    for gone in ["very-secret", "D:/mine", "my tower", "mcp_server", "api_key", "link"] {
+    for gone in ["very-secret", "D:/mine", "mcp_server", "api_key"] {
         assert!(!text.contains(gone), "{gone} is in\n{text}");
     }
 

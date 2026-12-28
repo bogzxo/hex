@@ -34,7 +34,6 @@ mod farewell;
 mod file_views;
 mod formatting;
 mod guidance;
-mod hex_link;
 mod hidl_build;
 mod hover_card;
 pub(crate) mod hidl_project;
@@ -284,7 +283,6 @@ pub struct HexApp {
     dusk_mode_state: dusk_mode::DuskModeState,
     engine_state: engine_mode::EngineState,
     agentic_state: agentic::AgenticState,
-    hex_link_state: hex_link::HexLinkState,
     hidl_build_state: hidl_build::HidlBuildState,
     hidl_project_state: hidl_project::HidlProjectState,
     new_project_state: new_project::NewProjectState,
@@ -411,9 +409,6 @@ fn all_commands(tools: &Tools, is_on: impl Fn(crate::modules::ModuleId) -> bool)
     if is_on(ModuleId::Agentic) {
         all.extend(agentic::agentic_commands());
     }
-    if is_on(ModuleId::Link) {
-        all.extend(hex_link::hex_link_commands());
-    }
     if is_on(ModuleId::Hidl) {
         all.extend(hidl_build::hidl_build_commands());
         all.extend(HexApp::hidl_project_commands());
@@ -502,7 +497,6 @@ impl HexApp {
             dusk_mode_state: dusk_mode::DuskModeState::default(),
             engine_state: engine_mode::EngineState::default(),
             agentic_state: Default::default(),
-            hex_link_state: Default::default(),
             hidl_build_state: Default::default(),
             hidl_project_state: Default::default(),
             new_project_state: Default::default(),
@@ -2144,7 +2138,6 @@ impl HexApp {
         // A game started by Play must not outlive the window that started it.
         self.engine_stop(false);
         self.agentic_shutdown();
-        self.hex_link_shutdown();
         self.ai_edit_shutdown();
         self.files_shutdown();
         true
@@ -2768,7 +2761,6 @@ impl HexApp {
         if self.shell_run_mode_command(cmd)
             || self.preferences_run_appearance_command(cmd)
             || self.agentic_handle_command(cmd)
-            || self.hex_link_handle_command(cmd)
             || self.ai_edit_handle_command(cmd)
             || self.multibuffer_run_command(cmd)
             || self.notebooks_run_command(cmd)
@@ -3743,7 +3735,6 @@ impl HexApp {
         for text in self
             .extensions_take_clipboard()
             .into_iter()
-            .chain(self.hex_link_take_clipboard())
             .chain(self.hidl_build_take_clipboard())
             .chain(self.previews_take_clipboard())
             .chain(self.designer_take_clipboard())
@@ -3766,9 +3757,6 @@ impl HexApp {
         if after_first_frame && !dusk_only && self.module_enabled(crate::modules::ModuleId::Agentic)
         {
             timed("the agents", "follow", || self.agentic_poll(c));
-        }
-        if after_first_frame && !dusk_only && self.module_enabled(crate::modules::ModuleId::Link) {
-            self.hex_link_poll();
         }
         if after_first_frame && !dusk_only && self.module_enabled(crate::modules::ModuleId::LocalAi)
         {

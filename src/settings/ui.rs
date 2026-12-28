@@ -4,6 +4,7 @@ use super::choices::{code_font_choices, interface_font_choices, known_choices};
 use super::model::*;
 use super::table::usual_values;
 use super::workspace::is_workspace_key;
+use crate::theme::{AERO_SWATCHES, CODE_PX};
 use horizon_hidl::Value;
 use horizon_ui::settings::{SettingKind, SettingsSections, SettingsSource, SettingsStorage, UiSetting};
 use std::{cell::RefCell, rc::Rc};
@@ -27,12 +28,11 @@ pub const OWN_FILES: &str = "Hex · Files";
 pub const EXTENSIONS: &str = "Extensions · Installed";
 pub const AGENTS: &str = "AI · Agents";
 pub const AI: &str = "AI · Local AI";
-pub const LINK: &str = "Link · Connection";
 
 pub const GIT_ENABLED: &str = "git_enabled";
 
 /// The parts in their order. The ones of others come after them.
-pub const BUILT_IN_PARTS: &[&str] = &["Looks", "Editor", "Terminal", "Hex", "AI", "Link", "Extensions"];
+pub const BUILT_IN_PARTS: &[&str] = &["Looks", "Editor", "Terminal", "Hex", "AI", "Extensions"];
 
 /// Further words that find a setting, for people who look for it under the name of the section it was in or by what it does.
 fn further_words(key: &str) -> &'static str {
@@ -43,7 +43,7 @@ fn further_words(key: &str) -> &'static str {
         "interface_font" => "appearance family typeface",
         "code_zoom" | "code_font" | "minimap" => "appearance code text editor family typeface",
         "line_height" => "appearance code text spacing leading",
-        "mcp_server" | "no_ai" | "link" | "link_port" | "link_name" => "run and debug",
+        "mcp_server" | "no_ai" => "run and debug",
         "format_on_type" => "text",
         "linked_editing" => "html xml jsx rename closing tag",
         "continue_lines" => "enter new line markdown bullet numbered list documentation comment",
@@ -61,7 +61,7 @@ fn further_words(key: &str) -> &'static str {
 }
 
 /// What isn't written into a profile for another computer: where something is on this one, and who may reach it from outside.
-const STAYS_HERE: &[&str] = &["debugger_path", AGENT_DATA_FOLDER, "mcp_server", "link", "link_port", "link_name"];
+const STAYS_HERE: &[&str] = &["debugger_path", AGENT_DATA_FOLDER, "mcp_server"];
 
 /// What a setting was called before it got the name that other editors have for it.
 const OLD_NAMES: &[(&str, &str)] = &[
@@ -441,7 +441,7 @@ fn run_rows() -> Vec<UiSetting> {
     run.chain(hidl.into_iter().map(|setting| setting.group(HIDL))).chain([keys.group(KEYS)]).collect()
 }
 
-fn agent_and_link_rows() -> Vec<UiSetting> {
+fn agent_rows() -> Vec<UiSetting> {
     let agents = [
         flag(
             "mcp_server",
@@ -462,20 +462,14 @@ fn agent_and_link_rows() -> Vec<UiSetting> {
         "Edit Prediction API Key",
         "The key of the service that suggests your next edit. The system keeps it, so it is in no settings file.",
     );
-    let link = [
-        flag("link", "Hex Link", "Another device with Hex can work here too, after you paired the two."),
-        whole("link_port", "Link Port", "Where Hex waits for it. Only change it if another program needs this number.", [1024.0, 65535.0])
-            .depends_on("link"),
-        row(SettingKind::Text, "link_name", "Link Device Name", "What this computer is called on the other devices.").depends_on("link"),
-    ];
     let agents = agents.into_iter().map(|setting| setting.group(AGENTS));
-    agents.chain([key.group(AI)]).chain(link.into_iter().map(|setting| setting.group(LINK))).collect()
+    agents.chain([key.group(AI)]).collect()
 }
 
 /// The settings of the editor that have a row in the window, in its order.
 pub fn settings_catalog(settings: &HexSettings) -> Vec<UiSetting> {
     let mut list = looks_rows(settings);
-    for rows in [text_rows(), file_rows(), git_rows(), run_rows(), agent_and_link_rows()] {
+    for rows in [text_rows(), file_rows(), git_rows(), run_rows(), agent_rows()] {
         list.extend(rows);
     }
     for setting in &mut list {

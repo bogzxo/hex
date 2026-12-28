@@ -84,9 +84,7 @@ pub(super) struct StatusState {
     /// Column selection and Tab that leaves the text, which are named only while they are on.
     modes: Option<[usize; 2]>,
     modes_shown: [bool; 2],
-    /// The Hex Link and edit prediction items, and what they were last written with.
-    link: Option<usize>,
-    link_shown: Option<String>,
+    /// The item of the edit predictions, and what it was last written with.
     predictions: Option<usize>,
     predictions_shown: Option<String>,
     /// What the indent item was last written with.
@@ -124,7 +122,6 @@ enum Pressed {
     Columns,
     TabMoves,
     Bell,
-    Link,
     Predictions,
 }
 
@@ -283,7 +280,6 @@ impl HexApp {
         {
             let mode = |tip| bar.add_item("", true, true, tip);
             self.shell_state.status.modes = Some([COLUMNS_TIP, TAB_TIP].map(mode));
-            self.shell_state.status.link = Some(bar.add_item("", true, true, ""));
             self.shell_state.status.predictions = Some(bar.add_item("", true, true, ""));
             self.shell_state.status.bell = Some(bar.add_item("", true, true, BELL_TIP));
         }
@@ -341,37 +337,23 @@ impl HexApp {
         }
     }
 
-    /// The Hex Link and edit prediction items: written when what they say changes, empty when the
-    /// module has nothing to show.
+    /// The item of the edit predictions: written when what it says changes, empty when there is nothing to say.
     fn shell_sync_module_status_items(&mut self, bar_id: WidgetId) {
-        let link = self
-            .hex_link_status_item()
-            .map(|i| (i.text.to_owned(), i.tooltip));
-        let prediction = self
+        let item = self
             .ai_edit_status_item()
             .filter(|_| self.status_shows_document_fields())
-            .map(|i| (i.text, i.tooltip));
-        let rows = [
-            (self.shell_state.status.link, link, true),
-            (self.shell_state.status.predictions, prediction, false),
-        ];
-        for (index, item, is_link) in rows {
-            let Some(index) = index else { continue };
-            let (text, tip) = item.unwrap_or_default();
-            let shown = if is_link {
-                &mut self.shell_state.status.link_shown
-            } else {
-                &mut self.shell_state.status.predictions_shown
-            };
-            if shown.as_deref() == Some(text.as_str()) {
-                continue;
-            }
-            *shown = Some(text.clone());
-            if let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id) {
-                bar.set_text(index, &text);
-                if let Some(slot) = bar.item_mut(index) {
-                    slot.tooltip = tip;
-                }
+            .map(|item| (item.text, item.tooltip));
+        let (text, tip) = item.unwrap_or_default();
+        let status = &mut self.shell_state.status;
+        let Some(index) = status.predictions else { return };
+        if status.predictions_shown.as_deref() == Some(text.as_str()) {
+            return;
+        }
+        status.predictions_shown = Some(text.clone());
+        if let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id) {
+            bar.set_text(index, &text);
+            if let Some(slot) = bar.item_mut(index) {
+                slot.tooltip = tip;
             }
         }
     }
@@ -394,7 +376,6 @@ impl HexApp {
             (status.modes.map_or(usize::MAX, |modes| modes[0]), Pressed::Columns),
             (status.modes.map_or(usize::MAX, |modes| modes[1]), Pressed::TabMoves),
             (status.bell.unwrap_or(usize::MAX), Pressed::Bell),
-            (status.link.unwrap_or(usize::MAX), Pressed::Link),
             (
                 status.predictions.unwrap_or(usize::MAX),
                 Pressed::Predictions,
@@ -440,9 +421,6 @@ impl HexApp {
                     self.shell_open_language_picker();
                 }
             }
-            Pressed::Link => self
-                .queue
-                .push(AppAction::RunCommand("link.open".to_owned())),
             Pressed::Predictions => self
                 .queue
                 .push(AppAction::RunCommand("ai.toggle_predictions".to_owned())),

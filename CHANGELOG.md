@@ -9,6 +9,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Hex has a new title, HexRS, and a new mark,** a sun over the water. You see it at the top of the window and in the start menu. Everywhere else Hex is still Hex, and the program file is still `hex-ide`.
 - **Your settings come along by themselves.** At its first start this release copies what an earlier Hex kept, that is settings, keys, open files, unsaved text, notes, extensions and installed tools, from `%LOCALAPPDATA%\HexRust` to `%LOCALAPPDATA%\HexRS`. On macOS and Linux the folders have the same names in their usual place. The old folder stays as it is, and an earlier Hex goes on using it.
 - **Help: Release Notes** is **New in Hex** and shows this page.
+- Devices isn't part of 5.0, linking computers comes back once it is built with real pairing and encryption.
 
 ### New
 
