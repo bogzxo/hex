@@ -119,7 +119,7 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 return Err("These were two different ones. Nothing was changed".into());
             }
             keys::own_password(&places, &password)?;
-            println!("Both keys have the new password. Nobody can bring it back, so keep it well");
+            println!("Both keys use the new password. It can't be recovered, so store it safely");
         }
         #[cfg(windows)]
         "change" => print!("{}", keys::next(&path("--keys")?, name, &path("--to")?, &path("--kept")?)?),

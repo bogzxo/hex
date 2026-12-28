@@ -222,7 +222,7 @@ impl List {
             }
             // A need stands before the module that has it, so there is no circle.
             if let Some(need) = module.needs.iter().find(|need| !ids.contains(need.as_str())) {
-                return Err(format!("{} needs {need}, which isn't there before it", module.id));
+                return Err(format!("{} requires {need}, which isn't defined before it", module.id));
             }
             if module.always && module.needs.iter().any(|need| self.module(need).is_none_or(|need| !need.always)) {
                 return Err(format!("{} is always there, but not what it needs", module.id));
@@ -275,7 +275,7 @@ impl List {
             return Err(format!("{} has no download", entry.name));
         }
         if let Some((starter, _)) = self.starts.iter().find(|(_, program)| !places.contains(&program.key())) {
-            return Err(format!("{starter} starts something that isn't there"));
+            return Err(format!("{starter} points to a missing file"));
         }
         Ok(())
     }

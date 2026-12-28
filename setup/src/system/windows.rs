@@ -518,7 +518,7 @@ fn write_shortcut(file: &Path, target: &Path, folder: &Path) -> windows::core::R
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         link.SetPath(&HSTRING::from(target))?;
         link.SetWorkingDirectory(&HSTRING::from(folder))?;
-        link.SetDescription(w!("A code editor with a game engine in it"))?;
+        link.SetDescription(w!("Code editor and game engine"))?;
         link.cast::<IPersistFile>()?.Save(&HSTRING::from(file), true)
     }
 }

@@ -115,7 +115,7 @@ pub fn describe_kind(kind: &str) -> &'static str {
         "sparks" => "Sparkline of recent values",
         "code" => "Read-only code with syntax highlighting",
         "code_editor" => "Code editor with line numbers and syntax highlighting",
-        "text_area" => "Text field with several lines",
+        "text_area" => "Multiline text field",
         "drawing" => "Canvas for custom drawing",
         _ => "",
     }
