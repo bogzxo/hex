@@ -3,6 +3,7 @@
 //! Every path into the user's `HexRS` folder starts here. A test run is given a temporary
 //! folder instead, and stops at once if anything points it back at the real one.
 
+mod earlier_hex;
 mod first_start;
 
 use std::path::{Path, PathBuf};
@@ -51,6 +52,12 @@ pub fn begin() -> Option<String> {
     }
     let from = root_named(EARLIER_FOLDER)?;
     let taken = take_along(&from, &to);
+    if taken == Taken::Nothing
+        && let Some(old) = earlier_hex::folder()
+        && let Err(why) = earlier_hex::take_settings(&old, &to)
+    {
+        return Some(format!("The settings of the earlier Hex couldn't be taken along. They are still in {}. {why}", old.display()));
+    }
     if matches!(taken, Taken::AllBut(_))
         && let Ok(Some(bounds)) = BoundsStore::new("hex-ide").load()
     {
