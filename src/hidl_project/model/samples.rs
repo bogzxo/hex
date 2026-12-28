@@ -97,6 +97,16 @@ fn source() -> Option<PathBuf> {
     return None;
 }
 
+/// Whether the module with this game is installed.
+#[must_use]
+pub fn is_installed(slug: &str) -> bool {
+    is_in(&folder(), slug)
+}
+
+fn is_in(folder: &Path, slug: &str) -> bool {
+    folder.join(slug).join("project.hor").is_file()
+}
+
 /// The files of a sample with their paths in it, separated by `/`. The error is [`MISSING`] if the module isn't there.
 pub fn files_of(slug: &str) -> io::Result<Vec<(String, Vec<u8>)>> {
     files_in(&folder().join(slug))
@@ -317,6 +327,13 @@ fn replace_manifest_field(source: &str, key: &str, value: &str) -> Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_game_is_only_there_with_its_module() {
+        assert!(SAMPLES.iter().all(|sample| is_installed(sample.slug)));
+        let empty = tempfile::tempdir().expect("a folder");
+        assert!(SAMPLES.iter().all(|sample| !is_in(empty.path(), sample.slug)));
+    }
 
     #[test]
     fn registry_contains_all_three_samples() {

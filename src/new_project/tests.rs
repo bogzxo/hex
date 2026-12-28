@@ -195,6 +195,18 @@ fn only_what_was_tried_is_offered() {
 }
 
 #[test]
+fn sample_games_are_offered_with_their_module() {
+    let hidl = |table: &Table| table.language("hidl").expect("HIDL").types.iter().map(|one| one.id.clone()).collect::<Vec<_>>();
+    let mut some = table().clone();
+    some.keep_samples(|_| true);
+    assert_eq!(hidl(&some), hidl(table()));
+    some.keep_samples(|slug| slug == "super_solstice");
+    let left = hidl(&some);
+    assert!(left.contains(&"super_solstice".to_owned()) && left.contains(&"game_3d".to_owned()), "{left:?}");
+    assert!(!left.contains(&"rad_horizon_racer".to_owned()) && !left.contains(&"solstice_dungeon".to_owned()), "{left:?}");
+}
+
+#[test]
 fn a_repository_begins_in_it_unless_there_is_one_around() {
     let folder = Folder::new("git");
     let program = table().find("python", "program").expect("a program");

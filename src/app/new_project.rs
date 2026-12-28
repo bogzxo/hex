@@ -199,6 +199,7 @@ impl HexApp {
     /// What is offered: the types that were tried, without those of modules that are off.
     fn new_project_table(&self) -> Table {
         let mut table = if self.new_project_state.shows_all { projects::table().clone() } else { projects::table().shown() };
+        table.keep_samples(crate::hidl_project::samples::is_installed);
         if !self.module_enabled(ModuleId::Hidl) {
             table.languages.retain(|language| language.id != "hidl");
         }
