@@ -1833,7 +1833,9 @@ impl HexApp {
                 );
                 self.ask_if(question, move |app| app.open_binary_as_text(&path, line, column));
             }
-            Err(_) if self.recent_is_gone(&path) => {}
+            // What never was there isn't gone either.
+            Err(_) if self.session_state.controller.is_recent(&path) && self.recent_is_gone(&path) => {}
+            Err(_) if path.try_exists().is_ok_and(|there| !there) => self.set_status(format!("There is no file {}", path.display()), true),
             Err(err) => {
                 self.set_status(format!("Cannot open {}: {err}", path.display()), true);
             }

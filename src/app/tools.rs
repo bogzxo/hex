@@ -660,11 +660,12 @@ impl super::HexApp {
         }
     }
 
-    fn tools_queue_debug_actions(&mut self, actions: Vec<AppAction>) {
+    /// Goes where the debugger says. A file that it names and that isn't there is no fault of somebody's project.
+    pub(in crate::app) fn tools_queue_debug_actions(&mut self, actions: Vec<AppAction>) {
         use crate::tools::debug::debug_source_identity;
 
         for mut action in actions {
-            if let AppAction::OpenFileAt { path, .. } = &mut action {
+            if let AppAction::OpenFileAt { path, line, .. } = &mut action {
                 let canonical = debug_source_identity(path);
                 let tab_path =
                     self.editor
@@ -674,6 +675,11 @@ impl super::HexApp {
                         .find(|open| {
                             *open == path.as_path() || debug_source_identity(open) == canonical
                         });
+                if tab_path.is_none() && canonical.try_exists().is_ok_and(|there| !there) {
+                    let says = format!("The debugger names line {} of {}, but Hex finds no such file", *line + 1, canonical.display());
+                    self.set_status(says, true);
+                    continue;
+                }
                 *path = tab_path.map_or(canonical, Path::to_path_buf);
             }
             self.queue.push(action);
