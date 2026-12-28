@@ -353,6 +353,9 @@ impl super::HexApp {
             self.set_status(self.module_off_says(ModuleId::Agentic), true);
             return;
         }
+        if on {
+            self.shell_leave_others(super::shell::WorkspaceMode::Agentic);
+        }
         self.agentic_state.active = on;
         if let Some(bar) = self
             .status_bar
@@ -374,6 +377,8 @@ impl super::HexApp {
             self.ui.set_visible(id, true);
             self.ui.set_focus(Some(id));
         }
+        // Which workspace is seen is decided there, and without it the one that was left stays in the window.
+        self.layout_dirty = true;
         self.ui.request_redraw();
         self.agentic_state.dirty = true;
     }

@@ -741,12 +741,7 @@ impl HexApp {
             // What was open there stays open, whatever the code shows.
             self.engine_state.dawn_focus = None;
             self.engine_state.active = true;
-            if self.dusk_active() {
-                self.dusk_leave();
-            }
-            if self.agentic_is_active() {
-                self.agentic_set_active(false);
-            }
+            self.shell_leave_others(WorkspaceMode::Engine);
             self.ui.set_visible(id, true);
             self.ui.set_focus(Some(id));
             self.shell_set_workspace_mode(WorkspaceMode::Engine);

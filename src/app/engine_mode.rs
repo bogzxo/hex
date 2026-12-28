@@ -1473,9 +1473,7 @@ impl super::HexApp {
             self.engine_window_up();
             return;
         }
-        if self.dusk_active() {
-            self.dusk_leave();
-        }
+        self.shell_leave_others(WorkspaceMode::Engine);
         let from_dawn = !self.engine_state.active && !self.mode_covers_workbench();
         if !self.engine_state.active {
             // What Dawn has on show is read before the workspace takes over.

@@ -123,6 +123,23 @@ fn a_new_2d_game_stops_at_a_breakpoint_and_its_test_passes() {
     });
 }
 
+/// F5 brings the Engine workspace, a breakpoint brings the code, and afterwards every tab still leads to its workspace.
+#[test]
+fn every_workspace_is_there_after_a_game_was_debugged_and_after_it_ran() {
+    alone("new_projects::every_workspace_is_there_after_a_game_was_debugged_and_after_it_ran", &["hidl", "horizon-player"], |folder| {
+        let mut window = start(folder, &[]);
+        let project = made(&mut window, folder, "game_2d");
+        stops_with_f5(&mut window, &project.join("scripts/PlayerController.hor"), "let walk = input.axis");
+        crate::app::shell::ways_tests::goes_everywhere(&mut window);
+        keys(&mut window, "Ctrl+F5");
+        wait(&mut window, "the game", |app| app.engine_has_child());
+        keys(&mut window, "Shift+F5");
+        wait(&mut window, "the end of it", |app| !app.engine_has_child());
+        crate::app::shell::ways_tests::goes_everywhere(&mut window);
+        end(window);
+    });
+}
+
 #[test]
 fn a_new_3d_game_stops_at_a_breakpoint_and_its_tests_pass() {
     alone("new_projects::a_new_3d_game_stops_at_a_breakpoint_and_its_tests_pass", &["hidl", "horizon-player"], |folder| {

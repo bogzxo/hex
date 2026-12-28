@@ -21,6 +21,8 @@ mod modes;
 mod status;
 mod tabs;
 mod toasts;
+#[cfg(test)]
+pub(super) mod ways_tests;
 
 #[allow(unused_imports)] // for the host: the welcome page, the status bar and the pills
 pub(super) use menus::keys_with_own;

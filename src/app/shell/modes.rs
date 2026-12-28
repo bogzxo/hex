@@ -495,18 +495,10 @@ impl HexApp {
             self.set_status("The module Terminal is disabled", true);
             return;
         }
-        if mode != WorkspaceMode::Dusk && self.dusk_active() {
-            self.dusk_leave();
+        if mode == WorkspaceMode::Dawn && self.engine_active() {
+            self.engine_morph_start(false);
         }
-        if mode != WorkspaceMode::Engine && self.engine_active() {
-            if mode == WorkspaceMode::Dawn {
-                self.engine_morph_start(false);
-            }
-            self.engine_leave();
-        }
-        if mode != WorkspaceMode::Agentic && self.agentic_is_active() {
-            self.agentic_set_active(false);
-        }
+        self.shell_leave_others(mode);
         match mode {
             WorkspaceMode::Dawn => self.shell_set_workspace_mode(WorkspaceMode::Dawn),
             WorkspaceMode::Engine => self.engine_enter(),
@@ -516,12 +508,21 @@ impl HexApp {
                     self.shell_set_workspace_mode(WorkspaceMode::Agentic);
                 }
             }
-            WorkspaceMode::Dusk => {
-                if self.engine_active() {
-                    self.engine_leave();
-                }
-                self.dusk_enter();
-            }
+            WorkspaceMode::Dusk => self.dusk_enter(),
+        }
+    }
+
+    /// Engine, Agentic and Terminal have the window one at a time. Whatever enters `to` leaves the others with this first, or two of them
+    /// lie over each other and the one that was made later covers the one that was asked for.
+    pub(in crate::app) fn shell_leave_others(&mut self, to: WorkspaceMode) {
+        if to != WorkspaceMode::Dusk {
+            self.dusk_leave();
+        }
+        if to != WorkspaceMode::Engine {
+            self.engine_leave();
+        }
+        if to != WorkspaceMode::Agentic {
+            self.agentic_set_active(false);
         }
     }
 

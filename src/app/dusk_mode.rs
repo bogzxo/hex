@@ -303,6 +303,7 @@ impl super::HexApp {
         }
         self.ensure_bottom_mounted();
         self.tools_hide_values();
+        self.shell_leave_others(WorkspaceMode::Dusk);
         // What the workspace before has left to do is done first, or the file that Engine shows would bring Code to the front again.
         for action in self.queue.drain().collect::<Vec<_>>() {
             self.dispatch(action);
