@@ -913,14 +913,14 @@ impl super::HexApp {
                 WorkspaceEvent::FileChanged {
                     path,
                     is_dir,
-                    unsaved,
+                    ..
                 } => {
                     if !is_dir {
                         let now_ms = self.now_ms();
                         self.tools
                             .on_files_changed(&[(path.clone(), FileChange::Changed)], now_ms);
                         self.workspace_state.search_refresh_pending = true;
-                        let (changed, msg) = self.workspace_handle_disk_change(&path, unsaved);
+                        let (changed, msg) = self.workspace_handle_disk_change(&path);
                         editor_changed |= changed;
                         if msg.is_some() {
                             notice = msg;
@@ -1014,11 +1014,8 @@ impl super::HexApp {
         }
     }
 
-    fn workspace_handle_disk_change(
-        &mut self,
-        path: &Path,
-        unsaved_hint: bool,
-    ) -> (bool, Option<(String, bool)>) {
+    /// The Explorer often sees a change before the look at the open files does. Both do the same with it.
+    pub(super) fn workspace_handle_disk_change(&mut self, path: &Path) -> (bool, Option<(String, bool)>) {
         let Some(index) = self
             .editor
             .tabs()
@@ -1028,36 +1025,18 @@ impl super::HexApp {
             return (false, None);
         };
 
-        let (is_dirty, kind) = self.with_editor(|ed| {
-            let kind = ed.check_tab_external_change(index);
-            let dirty = ed.tabs().get(index).is_some_and(|t| t.is_dirty());
-            (dirty, kind)
-        });
-
+        let kind = self.with_editor(|ed| ed.check_tab_external_change(index));
         match kind {
             Some(ExternalChangeKind::Modified) => {
-                if unsaved_hint || is_dirty {
-                    remember_unique_path(&mut self.workspace_state.conflicted_files, path);
-                    if let Some(id) = self.editor.tab(index).map(|tab| tab.id()) {
-                        self.documents_ask_changed(super::documents::Changed::Tab(id));
-                    }
-                    (true, None)
-                } else {
-                    let reloaded = self.with_editor(|ed| ed.accept_external_change(index));
-                    match reloaded {
-                        Ok(()) => {
-                            remove_matching_path(&mut self.workspace_state.conflicted_files, path);
-                            (true, None)
-                        }
-                        Err(err) => (
-                            false,
-                            Some((
-                                format!("Can't reload '{}': {err}", display_name(path)),
-                                true,
-                            )),
-                        ),
-                    }
+                if let Some(id) = self.editor.tab(index).map(|tab| tab.id()) {
+                    self.documents_handle_external(vec![(id, ExternalChangeKind::Modified)]);
                 }
+                if self.editor.tab(index).is_some_and(|tab| tab.external_change().is_pending()) {
+                    remember_unique_path(&mut self.workspace_state.conflicted_files, path);
+                } else {
+                    remove_matching_path(&mut self.workspace_state.conflicted_files, path);
+                }
+                (true, None)
             }
             Some(ExternalChangeKind::Deleted) => {
                 remember_unique_path(&mut self.workspace_state.conflicted_files, path);

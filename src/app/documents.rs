@@ -1244,6 +1244,8 @@ impl super::HexApp {
     /// reports deleted files (`DawnScene.DiskChanges`).
     pub(super) fn documents_handle_external(&mut self, changed: Vec<(TabId, ExternalChangeKind)>) {
         for (id, kind) in changed {
+            // Whether a tab has unsaved text is read from its editor, which has to be back in it.
+            self.unmount_active_editor();
             let Some((index, name, dirty, path)) = self.editor.tab_by_id(id).map(|(i, t)| {
                 (
                     i,

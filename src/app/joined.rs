@@ -100,6 +100,31 @@ mod tests {
         assert_eq!(both(BASE, "one\nfive\n", "one\ntwo\nTHREE\nfour\nfive\n"), None);
     }
 
+    /// The Explorer may see the file before the look at the open files does.
+    #[test]
+    fn both_changes_come_together_when_the_explorer_sees_the_file_first() {
+        let (mut window, folder) = with_a_file("joined-explorer");
+        let file = folder.join("project/lines.rs");
+        fs::write(&file, BASE).expect("a file");
+        app(&mut window).open_file_at(file.clone(), None, None);
+        window.comes_to_rest();
+        app(&mut window).with_editor(|editor| editor.active_tab_mut().expect("a tab").document_mut().move_to(TextPosition::new(2, 5), false));
+        app(&mut window).mount_active_editor();
+        window.types(" mine");
+        fs::write(&file, "zero\none\ntwo\nthree\nfour\nFIVE\n").expect("another program");
+        assert_eq!(app(&mut window).workspace_handle_disk_change(&file), (true, None));
+        assert_eq!(app(&mut window).asked(), None);
+        let text = app(&mut window).with_editor(|editor| editor.active_tab().map(|tab| tab.document().text().to_string()));
+        assert_eq!(text.as_deref(), Some("zero\none\ntwo\nthree mine\nfour\nFIVE\n"));
+        // The same line on both sides is still a question.
+        app(&mut window).mount_active_editor();
+        fs::write(&file, "zero\none\ntwo\nTHREE\nfour\nFIVE\n").expect("another program");
+        app(&mut window).workspace_handle_disk_change(&file);
+        assert!(app(&mut window).asked().is_some());
+        drop(window);
+        let _ = fs::remove_dir_all(&folder);
+    }
+
     #[test]
     fn the_person_goes_on_typing_where_they_were() {
         let (mut window, folder) = with_a_file("joined");
