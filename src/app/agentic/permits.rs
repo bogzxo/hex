@@ -3,24 +3,37 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::agentic::looks;
 use crate::app::HexApp;
 use crate::modules::sha256_hex;
 use crate::trust_record::{Kind, Record};
+use crate::words::joined;
 
 const COMMANDS: Kind = Kind {
     word: "commands_of_agents",
     about: "// The commands that agents run in a folder without asking first.\n",
 };
 
-/// Programs that run what stands behind them, or that take something away. A yes to one command of theirs says nothing about
-/// the next one.
-const ONLY_ONCE: [&str; 46] = [
-    "bash", "bun", "bunx", "chmod", "chown", "cmd", "cp", "curl", "dd", "del", "deno", "docker", "env", "erase", "eval", "exec", "ftp", "kill", "ln",
-    "mkfs", "mv", "node", "npx", "perl", "php", "pnpx", "powershell", "pwsh", "py", "python", "python3", "rd", "rm", "rmdir", "ruby", "scp", "sh",
-    "source", "ssh", "start", "sudo", "taskkill", "uvx", "wget", "xargs", "zsh",
-];
-/// What `git` does here can't be undone, or others see it.
-const GIT_ONLY_ONCE: [&str; 11] = ["checkout", "clean", "config", "mv", "push", "rebase", "remote", "reset", "restore", "rm", "submodule"];
+/// Programs of which a yes to one command says nothing about the next one: they run what stands behind them, take something away or
+/// write over it, change the computer, or send something to others.
+const ONLY_ONCE: &str = " \
+    awk bash builtin bun bunx cmd command conda csh deno doas env eval exec expect fish gawk gdb ksh lldb lua mise nice node nohup npx nu parallel perl php pnpx podman powershell pwsh py \
+    python python2 python3 pythonw rscript ruby runas rustup sed setsid sh source start stdbuf strace sudo time timeout uvx watch wsl xargs zsh \
+    chmod chown copy cp dd del erase ln mi mkfs move mv rd ren rename ri rm rmdir robocopy shred srm tee truncate unlink xcopy \
+    apt apt-get attrib brew choco cipher crontab diskpart dnf flatpak format icacls kill killall launchctl msiexec net pacman pkill reg regedit sc schtasks scoop service setx shutdown \
+    snap systemctl takeown taskkill winget wmic yum \
+    ansible aws az curl docker firebase fly flyctl ftp gcloud gh glab gsutil heroku helm iex irm iwr kubectl mail nc ncat netlify pulumi rclone rsync s3cmd saps scp sendmail sftp ssh \
+    surge svn telnet terraform tofu twine vercel wget wrangler ";
+/// What programs send to others, publish, delete or can't take back, by the word for it.
+const TASKS_ONLY_ONCE: &str = " clean cleanall delete deploy destroy distclean drop erase logout login owner prune publish purge push release remove reset rm sync undeploy uninstall unpublish upload yank ";
+/// What PowerShell only does once, by the verb in the name of a command such as `Remove-Item`.
+const VERBS_ONLY_ONCE: &str = " add clear copy disable enable invoke move new out register remove rename restart send set start stop uninstall unregister write ";
+/// All that `git` may do for good. The rest can't be undone, or others see it.
+const GIT_MAY: &str = " add blame commit describe diff fetch grep log ls-files rev-parse shortlog show status ";
+/// Words of a shell that stand where a program could, in `for a in b; do hidl test; done`.
+const SHELL_WORDS: &str = " begin break case catch continue do done elif else end esac exit fi filter finally for foreach function if in param process return select switch then trap try until while ";
+/// More than these can't be read on a button.
+const MOST_ON_A_BUTTON: usize = 3;
 
 /// The command that takes back what agents may run in the project that is open.
 pub(super) const ASK_AGAIN: &str = "agentic.ask_again";
@@ -40,9 +53,33 @@ enum What {
     Command(String),
 }
 
-/// The part of a command that can be allowed for good, the program and what it is to do, such as `hidl test`. `None` for more than
-/// one command, for one with anything that a shell reads in its own way, and for a program of [`ONLY_ONCE`].
-pub(crate) fn family(command: &str) -> Option<String> {
+fn is_one_of(words: &str, word: &str) -> bool {
+    !word.is_empty() && !word.contains(' ') && words.contains(&format!(" {} ", word.to_ascii_lowercase()))
+}
+
+/// What the person has to allow so that `command` may run without asking: the program and what it is to do, such as `hidl test`, for
+/// each command in it. Those that only read in `folder` need nothing. `None` as soon as one of them can only be allowed once.
+fn families(command: &str, folder: &Path) -> Option<Vec<String>> {
+    let (line, is_powershell) = looks::unwrapped(command);
+    let line = line.replace("2>&1", "").replace("2>/dev/null", "").replace("2>$null", "");
+    let mut found = Vec::new();
+    // A sign in quotes is taken for one that parts two commands. That only asks for more than is needed.
+    for part in line.split(['|', ';', '&', '\n', '\r']).map(str::trim).filter(|part| !part.is_empty()) {
+        let only_looks = if is_powershell { looks::only_looks(&format!("powershell -Command {part}"), folder) } else { looks::only_looks(part, folder) };
+        if only_looks {
+            continue;
+        }
+        let family = family(part)?;
+        if !found.contains(&family) {
+            found.push(family);
+        }
+    }
+    (1..=MOST_ON_A_BUTTON).contains(&found.len()).then_some(found)
+}
+
+/// The part of one command that can be allowed for good, the program and what it is to do, such as `hidl test`. `None` for one with
+/// anything that a shell reads in its own way, for one that only reads but not in the project, and for what may only run once.
+fn family(command: &str) -> Option<String> {
     let is_plain = |letter: char| letter.is_alphanumeric() || " _-./\\:=,+@\"'".contains(letter);
     if !command.chars().all(is_plain) {
         return None;
@@ -52,18 +89,26 @@ pub(crate) fn family(command: &str) -> Option<String> {
     let program = words.next().filter(is_word)?;
     let name = program.to_ascii_lowercase();
     let name = name.strip_suffix(".exe").unwrap_or(&name);
-    if ONLY_ONCE.contains(&name) || name.contains(['.', ':']) {
+    let is_once = |name: &str| is_one_of(ONLY_ONCE, name) || is_one_of(TASKS_ONLY_ONCE, name) || name.split_once('-').is_some_and(|(verb, _)| is_one_of(VERBS_ONLY_ONCE, verb));
+    if is_once(name) || is_one_of(SHELL_WORDS, name) || looks::is_reader(name) || name.contains(['.', ':']) {
         return None;
     }
     let Some(task) = words.next() else { return Some(name.to_owned()) };
     let task = Some(task).filter(is_word)?;
-    if name == "git" && GIT_ONLY_ONCE.contains(&task) {
+    if name == "git" {
+        return is_one_of(GIT_MAY, task).then(|| format!("git {task}"));
+    }
+    // Some programs do several things in one command, such as `gradle build publish` or `dotnet nuget push`. Behind these a word is only
+    // the name of a test.
+    let names_tests = task == "test" && ["cargo", "dotnet", "go", "hidl", "npm", "pnpm", "yarn"].contains(&name);
+    let takes_away = |word: &str| word.split(['-', ':', '=', '/', '"', '\'']).any(|word| is_one_of(TASKS_ONLY_ONCE, word));
+    if takes_away(task) || !names_tests && words.clone().any(takes_away) {
         return None;
     }
     // `npm run build` isn't `npm run clean`.
     match task {
         "x" | "exec" | "dlx" => None,
-        "run" | "run-script" => Some(format!("{name} {task} {}", words.next().filter(is_word)?)),
+        "run" | "run-script" => words.next().filter(is_word).filter(|what| !is_once(&what.to_ascii_lowercase())).map(|what| format!("{name} {task} {what}")),
         _ => Some(format!("{name} {task}")),
     }
 }
@@ -91,19 +136,24 @@ pub(super) fn give(record: &mut Record, key: String) -> Result<(), String> {
 impl HexApp {
     /// Whether the program of a chat may run `command` without asking. Never in a folder that isn't trusted.
     pub(super) fn agentic_may_run(&mut self, command: &str) -> bool {
-        let (Some(folder), Some(family)) = (self.primary_root(), family(command)) else { return false };
-        self.tools.is_workspace_trusted() && kept(COMMANDS, &mut self.agentic_state.commands).sum_of(&key(&folder, &family)).is_some()
+        let (Some(folder), Some(families)) = (self.primary_root(), self.agentic_families(command)) else { return false };
+        let kept = kept(COMMANDS, &mut self.agentic_state.commands);
+        families.iter().all(|family| kept.sum_of(&key(&folder, family)).is_some())
     }
 
-    /// What the button of the card for `command` offers, if the person can allow it for good here.
-    pub(crate) fn agentic_family(&self, command: &str) -> Option<String> {
-        family(command).filter(|_| self.primary_root().is_some() && self.tools.is_workspace_trusted())
+    /// What the button of the card for `command` offers, if the person can allow it for good here. Never an empty list.
+    pub(crate) fn agentic_families(&self, command: &str) -> Option<Vec<String>> {
+        let folder = self.primary_root().filter(|_| self.tools.is_workspace_trusted())?;
+        families(command, &folder)
     }
 
     pub(in crate::app) fn agentic_always_run(&mut self, command: &str) {
-        let (Some(folder), Some(family)) = (self.primary_root(), self.agentic_family(command)) else { return };
-        match give(kept(COMMANDS, &mut self.agentic_state.commands), key(&folder, &family)) {
-            Ok(()) => self.set_status(format!("Agents run {family} in {} without asking. \"Agents: Ask Again Before Commands in This Project\" takes that back.", folder.display()), false),
+        let (Some(folder), Some(families)) = (self.primary_root(), self.agentic_families(command)) else { return };
+        let record = kept(COMMANDS, &mut self.agentic_state.commands);
+        let given: Result<(), String> = families.iter().try_for_each(|family| give(record, key(&folder, family)));
+        let all = joined(&families, "and");
+        match given {
+            Ok(()) => self.set_status(format!("Agents run {all} in {} without asking. \"Agents: Ask Again Before Commands in This Project\" takes that back.", folder.display()), false),
             Err(why) => self.set_status(format!("It is allowed until Hex is closed, because it couldn't be kept: {why}"), true),
         }
     }
@@ -155,19 +205,47 @@ mod tests {
     use crate::app::agentic::repair;
 
     #[test]
+    fn each_command_of_a_line_counts_by_itself() {
+        let folder = Path::new(if cfg!(windows) { "D:\\Work\\yard" } else { "/work/yard" });
+        let wanted = |line: &str| families(line, folder).map(|families| families.join(", ")).unwrap_or_default();
+        assert_eq!(wanted("hidl test scripts/Tests.hor && git push"), "", "it leaves the computer");
+        for (line, all) in [
+            ("hidl test scripts/Tests.hor", "hidl test"),
+            ("cd scripts && hidl test Tests.hor 2>&1 | tail -20", "hidl test"),
+            ("cargo fmt; cargo test --lib && cargo test reset", "cargo fmt, cargo test"),
+            ("bash -lc 'cargo fmt && cargo test'", "cargo fmt, cargo test"),
+            ("\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -Command 'hidl check; Get-Content project.hor'", "hidl check"),
+        ] {
+            assert_eq!(wanted(line), all, "{line}");
+        }
+        let once = [
+            "", "ls", "hidl test; rm -r scripts", "hidl test | tee a", "hidl test | sh", "git push; hidl test", "cat ../a; hidl test", "cd .. && hidl test", "hidl test\nrm a", "hidl test \\\nrm a", "a b; c d; e f; g h",
+            "bash -lc 'hidl test && git push'", "pwsh -Command 'hidl test; Remove-Item a'", "for a in b; do hidl test; done", "hidl test > a",
+        ];
+        for line in once {
+            assert_eq!(wanted(line), "", "{line}");
+        }
+    }
+
+    #[test]
     fn only_a_plain_command_can_be_allowed_for_good() {
         for (command, wanted) in [
             ("hidl test scripts/Tests.hor", "hidl test"),
             ("Cargo.exe test --lib -- \"a name\"", "cargo test"),
             ("npm run build -- --watch", "npm run build"),
-            ("git status", "git status"),
-            ("ls", "ls"),
+            ("npm test -- push", "npm test"),
+            ("git commit -m \"The push and the reset\"", "git commit"),
+            ("dotnet test Push.Tests", "dotnet test"),
+            ("uv run pytest", "uv run pytest"),
+            ("rust-analyzer diagnostics .", "rust-analyzer diagnostics"),
         ] {
             assert_eq!(family(command).as_deref(), Some(wanted), "{command}");
         }
         let refused = [
             "", "hidl test && git push", "hidl test; rm a", "hidl test | sh", "hidl test > a", "hidl test\nrm a", "hidl test `a`", "hidl test $(a)", "hidl test %a%",
             "hidl test & a", "python a.py", "bash -c hidl", "git push", "git -C a status", "npx a", "npm exec a", "npm run", "./hidl test", "C:\\a\\hidl.exe test", "a.bat test",
+            "git pull", "git stash drop", "cargo publish", "cargo clean", "npm run deploy:prod", "npm run build-and-publish", "npm unpublish a", "dotnet nuget push a", "gradle build publish", "mvn clean install", "gh pr create",
+            "uv run python a.py", "timeout 60 rm a", "Remove-Item a", "Invoke-WebRequest a", "kubectl delete a", "rg left ../other", "cat /etc/hosts", "deploy",
         ];
         for command in refused {
             assert_eq!(family(command), None, "{command}");

@@ -820,10 +820,13 @@ pub struct HexSettings {
     pub agents_list_folds: String,
 
     // ---- Agents and MCP ----
-    pub mcp_server: bool,
+    /// Programs that Hex didn't start may use its tools, to read and look.
+    pub tools_for_other_programs: bool,
     pub no_ai: bool,
     pub agents_resume_after_limit: bool,
     pub agents_auto_settle_seconds: i32,
+    /// How many agents work for one chat at once.
+    pub agents_at_once: i32,
     pub agent_data_folder: String,
     pub mcp_hint_quiet: bool,
 
@@ -1113,10 +1116,11 @@ impl Default for HexSettings {
             welcome_checklist_hidden: false,
             agents_list_folds: String::new(),
 
-            mcp_server: true,
+            tools_for_other_programs: false,
             no_ai: false,
             agents_resume_after_limit: true,
             agents_auto_settle_seconds: 30,
+            agents_at_once: 8,
             agent_data_folder: String::new(),
             mcp_hint_quiet: false,
 

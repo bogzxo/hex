@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::*;
-use crate::agentic::lasting::{About, Question, Reply};
+use crate::agentic::lasting::{About, Question, Reply, TMP_IS_SHARED};
 use crate::agentic::looks;
 use crate::app::HexApp;
 use crate::app::terminal::ProgramRun;
@@ -18,6 +18,11 @@ const IDLE: Duration = Duration::from_secs(10 * 60);
 /// How many programs stay without work.
 const MOST_IDLE: usize = 4;
 
+/// Why a command goes back to the agent without a question for the person. On Windows `/tmp` leads out of the chat's own folder.
+fn sent_back(command: &str, is_windows: bool) -> Option<&'static str> {
+    (is_windows && looks::writes_to_tmp(command)).then_some(TMP_IS_SHARED)
+}
+
 impl HexApp {
     /// Starts a turn of `chat`, with the program that stayed or with a new one.
     pub(super) fn agentic_start_turn(&mut self, chat: u64, mut request: TurnRequest) {
@@ -25,6 +30,7 @@ impl HexApp {
         if program.as_ref().is_none_or(|program| !program.fits(&request)) {
             self.agent_tools_program_ended(chat);
             request.tools = self.agent_tools_access(chat, request.mode);
+            request.temp = self.agentic_temp_of(chat);
         }
         let turn = driver::start_turn(request, &mut program, self.tools.debug.waker());
         self.agentic_state.turns.insert(chat, turn);
@@ -46,7 +52,8 @@ impl HexApp {
         }
         let Some(chat) = self.agentic_state.fleet.selected_chat() else { return };
         let (id, provider) = (chat.id, chat.provider);
-        if provider == ProviderKind::Local || self.agentic_state.turns.contains_key(&id) || self.agentic_state.ahead.contains(&id) {
+        // An agent in the program of its chat has none that could be started.
+        if chat.is_inside() || provider == ProviderKind::Local || self.agentic_state.turns.contains_key(&id) || self.agentic_state.ahead.contains(&id) {
             return;
         }
         let info = self.agentic_state.providers.iter().find(|info| info.kind == provider && info.status.is_ready());
@@ -67,6 +74,7 @@ impl HexApp {
             local: LocalSetup::default(),
             effort: self.agentic_effort(provider, &chat.model),
             before: None,
+            temp: None,
         };
         if self.agentic_state.programs.get(&id).is_some_and(|program| program.fits(&request)) {
             return;
@@ -74,6 +82,7 @@ impl HexApp {
         self.agentic_end_program(id);
         self.agentic_state.ahead.insert(id);
         request.tools = self.agent_tools_access(id, request.mode);
+        request.temp = self.agentic_temp_of(id);
         let program = Lasting::ahead(&request, self.tools.debug.waker());
         self.agentic_state.programs.insert(id, program);
     }
@@ -88,6 +97,14 @@ impl HexApp {
 
     /// Says something to an agent that is still at work.
     pub(super) fn agentic_say_meanwhile(&mut self, id: u64, text: String) {
+        if let Some(chat) = self.agentic_state.fleet.chat_mut(id).filter(|chat| chat.state == ChatState::Stopped) {
+            // It goes there as soon as the program has stopped, which takes a moment.
+            let many = self.agentic_state.after_stop.entry(id).or_default();
+            chat.queued.insert((*many).min(chat.queued.len()), text);
+            *many += 1;
+            self.agentic_state.dirty = true;
+            return;
+        }
         let folder = self.primary_root().unwrap_or_else(|| PathBuf::from("."));
         let now = clock_ms();
         let heard = self.agentic_state.fleet.chat(id).is_some_and(|chat| {
@@ -106,6 +123,7 @@ impl HexApp {
                 local: LocalSetup::default(),
                 effort,
                 before: None,
+                temp: None,
             };
             self.agentic_state.turns.get(&id).is_some_and(|turn| turn.say(&request))
         });
@@ -179,11 +197,16 @@ impl HexApp {
 
     // -- questions -----------------------------------------------------------------------
 
-    /// A program waits for the person. What the chat may do anyway, and what was allowed in it before, needs no card.
-    pub(super) fn agentic_program_asks(&mut self, chat: u64, question: Question) {
+    /// The program of `chat` waits for the person, for itself or for `by`, one of its agents. What the chat may do anyway, and what
+    /// was allowed in it or to that agent before, needs no card.
+    pub(super) fn agentic_program_asks(&mut self, chat: u64, by: u64, question: Question) {
         let Some(mode) = self.agentic_state.fleet.chat(chat).map(|chat| chat.mode) else { return };
-        let can_be_kept = matches!(question.about, About::Files | About::Command(_));
-        let in_chat = can_be_kept && self.agentic_state.allowed.get(&chat).is_some_and(|allowed| allowed.contains(&question.about));
+        if let About::Command(command) = &question.about
+            && let Some(why) = sent_back(command, cfg!(windows))
+        {
+            return self.agentic_answer_program(chat, by, &question, &Reply::Because(why.to_owned()), false);
+        }
+        let in_chat = question.about == About::Files && self.agentic_state.fleet.line_of(by).iter().any(|above| self.agentic_state.allowed.get(above).is_some_and(|allowed| allowed.contains(&question.about)));
         // One that only reads in a trusted project is no question, also for a chat that only plans.
         let looks = |command: &str| self.tools.is_workspace_trusted() && self.primary_root().is_some_and(|folder| looks::only_looks(command, &folder));
         let known = in_chat || matches!(&question.about, About::Command(command) if looks(command));
@@ -191,16 +214,17 @@ impl HexApp {
         let known = known || mode != PermissionMode::Plan && matches!(&question.about, About::Command(command) if self.agentic_may_run(command));
         let free = mode == PermissionMode::Bypass && !matches!(question.about, About::Choice(_) | About::Begin);
         if known || free {
-            self.agentic_answer_program(chat, &question, &Reply::Yes, false);
+            self.agentic_answer_program(chat, by, &question, &Reply::Yes, false);
         } else {
-            self.agent_tools_ask_for(chat, question);
+            self.agent_tools_ask_for(chat, by, question);
         }
     }
 
-    /// Hands the person's answer on. With `keeps` it also holds for everything of that kind in this chat.
-    pub(crate) fn agentic_answer_program(&mut self, chat: u64, question: &Question, reply: &Reply, keeps: bool) {
+    /// Hands the person's answer on. With `keeps` it also holds for everything of that kind that `by` wants, a chat with its agents
+    /// or only one of them.
+    pub(crate) fn agentic_answer_program(&mut self, chat: u64, by: u64, question: &Question, reply: &Reply, keeps: bool) {
         if keeps {
-            self.agentic_state.allowed.entry(chat).or_default().push(question.about.clone());
+            self.agentic_state.allowed.entry(by).or_default().push(question.about.clone());
         }
         if question.about == About::Begin && *reply == Reply::Yes
             && let Some(chat) = self.agentic_state.fleet.chat_mut(chat)
@@ -239,4 +263,28 @@ impl HexApp {
 /// The program with no arguments and no environment of Hex.
 pub(super) fn program_as_it_is(program: &Path) -> ProgramRun {
     ProgramRun { call: ProgramCall { program: program.to_string_lossy().into_owned(), arguments: Vec::new() }, environment: Vec::new() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn on_windows_a_command_that_writes_to_tmp_goes_back_with_the_place_to_take_instead() {
+        let why = sent_back("mkdir /tmp/build && cd /tmp/build", true).expect("it goes back");
+        assert!(why.contains("use $TEMP") && !why.contains("person"), "{why}");
+        assert_eq!(sent_back("mkdir $TEMP/build", true), None);
+    }
+
+    #[test]
+    fn reading_in_tmp_follows_the_rule_for_all_places_outside_of_the_project() {
+        assert_eq!(sent_back("cat /tmp/log.txt", true), None);
+        assert!(!looks::only_looks("cat /tmp/log.txt", Path::new("/work/game")), "the person is asked");
+    }
+
+    #[test]
+    fn elsewhere_tmp_is_a_place_as_any_other() {
+        assert_eq!(sent_back("mkdir /tmp/build", false), None);
+        assert!(!looks::only_looks("mkdir /tmp/build", Path::new("/work/game")), "the person is asked");
+    }
 }

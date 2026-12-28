@@ -473,7 +473,7 @@ fn build_rows() -> Vec<SettingRow> {
             csharp_colors,
             ["resharper", "visual_studio", "skin"]
         ),
-        flag_row!("mcp_server", mcp_server),
+        flag_row!("tools_for_other_programs", tools_for_other_programs),
         flag_row!("no_ai", no_ai),
         // ---- Built-in module flags ----
         module_flag_row!("module_local_ai", "local_ai"),
@@ -489,6 +489,7 @@ fn build_rows() -> Vec<SettingRow> {
             0.0,
             3600.0
         ),
+        whole_row!("agents_at_once", agents_at_once, 1.0, 16.0),
         SettingRow {
             key: AGENT_DATA_FOLDER,
             least: None,

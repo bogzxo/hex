@@ -7,9 +7,9 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
-use super::{About, Ask, Out, Pieces, Question, Reply, Tongue, about_files, about_project, asks_again, files, quoted, says_signed_out, text};
+use super::{About, Ask, Out, Pieces, Question, Reply, Tongue, about_files, about_project, asks_again, files, quoted, says_signed_out, sent_back, text};
 use crate::agentic::driver::{DriverEvent, ToolsAccess, TurnRequest, Used};
-use crate::agentic::model::{PermissionMode, PlanItem, PlanState};
+use crate::agentic::model::{ChatState, PermissionMode, PlanItem, PlanState};
 use crate::agentic::models;
 use crate::app::agent_tools::{ADDRESS, TICKET};
 
@@ -37,6 +37,18 @@ enum Asked {
     Server,
 }
 
+/// One of its own agents, which has a conversation of its own.
+#[derive(Default)]
+struct Helper {
+    /// Where it stands, `/root/tests` or `/root/tests/one` for one that this one has started.
+    path: String,
+    /// The turn that runs there.
+    turn: Option<String>,
+    runs: bool,
+    /// What it said last.
+    says: Option<String>,
+}
+
 pub struct Codex {
     folder: String,
     tools: Option<ToolsAccess>,
@@ -50,7 +62,8 @@ pub struct Codex {
     waiting: Vec<Ask>,
     sent: HashMap<u64, Sent>,
     requests: u64,
-    asked: HashMap<u64, (Value, Asked)>,
+    /// The last one is whether one of its agents asks.
+    asked: HashMap<u64, (Value, Asked, bool)>,
     questions: u64,
     /// The files of each change that was announced.
     changes: HashMap<String, Vec<String>>,
@@ -58,6 +71,10 @@ pub struct Codex {
     /// The mode that the person knows the running turn to have.
     mode: PermissionMode,
     stops: bool,
+    /// Its own agents by the names of their conversations.
+    helpers: HashMap<String, Helper>,
+    /// Its turn is over in this way, but some of its agents still work.
+    waits: Option<Option<i32>>,
 }
 
 /// What a mode lets it do by itself, when it asks, and whom. Left out, Codex may ask a second model and not the person.
@@ -89,6 +106,8 @@ impl Codex {
             pieces: Pieces::default(),
             mode: request.mode,
             stops: false,
+            helpers: HashMap::new(),
+            waits: None,
         }
     }
 
@@ -170,17 +189,97 @@ impl Codex {
             let params = json!({ "threadId": self.thread, "turnId": turn });
             self.send(Sent::Other, "turn/interrupt", &params, out);
         }
+        // Its agents would go on without it.
+        let at_work: Vec<String> = self.helpers.iter().filter(|(_, helper)| helper.runs).map(|(thread, _)| thread.clone()).collect();
+        for thread in at_work {
+            self.stop_helper(&thread, out);
+        }
     }
 
     fn finished(&mut self, code: Option<i32>, out: &mut Out) {
-        (self.turn, self.stops) = (None, false);
+        self.turn = None;
         self.pieces.end();
         self.changes.clear();
-        if self.waiting.is_empty() {
-            out.events.push(DriverEvent::Finished { code });
-        } else {
+        if !self.waiting.is_empty() {
+            self.stops = false;
             let next = self.waiting.remove(0);
             self.begin_turn(next, out);
+        } else if self.helpers.values().any(|helper| helper.runs) {
+            self.waits = Some(code);
+        } else {
+            (self.stops, self.waits) = (false, None);
+            out.events.push(DriverEvent::Finished { code });
+        }
+    }
+
+    /// Something about one of its agents. It tells where that one stands only when it begins, and never what it is to do.
+    fn hears_of_helper(&mut self, item: &Value, out: &mut Out) {
+        let (Some(thread), Some(path)) = (text(item, "/agentThreadId"), text(item, "/agentPath")) else { return };
+        if text(item, "/kind") == Some("started") && !self.helpers.contains_key(thread) {
+            let (above, name) = path.rsplit_once('/').unwrap_or(("", path));
+            let of = self.helpers.iter().find(|(_, helper)| helper.path == above).map(|(thread, _)| thread.clone());
+            let mut name = name.replace(['_', '-'], " ");
+            if let Some(first) = name.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            self.pieces.end();
+            self.helpers.insert(thread.to_owned(), Helper { path: path.to_owned(), runs: true, ..Helper::default() });
+            out.events.push(DriverEvent::HelperBegan { id: thread.to_owned(), of, name, task: String::new() });
+        }
+    }
+
+    /// What happens in the conversation of one of its agents.
+    fn hears_in_helper(&mut self, thread: &str, method: &str, params: &Value, out: &mut Out) {
+        let item = params.get("item").unwrap_or(&Value::Null);
+        match method {
+            "turn/started" => {
+                let Some(helper) = self.helpers.get_mut(thread) else { return };
+                helper.turn = text(params, "/turn/id").map(str::to_owned);
+                if !std::mem::replace(&mut helper.runs, true) {
+                    // It was done, and has got another message.
+                    out.events.push(DriverEvent::HelperBegan { id: thread.to_owned(), of: None, name: String::new(), task: String::new() });
+                }
+                if self.stops {
+                    self.stop_helper(thread, out);
+                }
+            }
+            "item/completed" if text(item, "/type") == Some("agentMessage") => {
+                let says = text(item, "/text").unwrap_or_default().trim().to_owned();
+                if !says.is_empty() {
+                    if let Some(helper) = self.helpers.get_mut(thread) {
+                        helper.says = Some(says.clone());
+                    }
+                    out.of(thread, vec![DriverEvent::Text(says)]);
+                }
+            }
+            "item/started" => {
+                let mut theirs = Out::default();
+                self.hears_item(true, item, &mut theirs);
+                let (told, own): (Vec<_>, Vec<_>) = theirs.events.into_iter().partition(|event| matches!(event, DriverEvent::HelperBegan { .. }));
+                out.events.extend(told);
+                out.of(thread, own);
+            }
+            "turn/completed" => {
+                let state = match text(params, "/turn/status") {
+                    Some("failed") => ChatState::Failed,
+                    Some("interrupted") => ChatState::Stopped,
+                    _ => ChatState::Done,
+                };
+                let Some(helper) = self.helpers.get_mut(thread) else { return };
+                (helper.runs, helper.turn) = (false, None);
+                let answer = match state {
+                    ChatState::Failed => text(params, "/turn/error/message").map(str::to_owned),
+                    ChatState::Stopped => None,
+                    _ => helper.says.take(),
+                };
+                out.events.push(DriverEvent::HelperEnded { id: thread.to_owned(), state, answer });
+                if self.turn.is_none()
+                    && let Some(code) = self.waits.take()
+                {
+                    self.finished(if self.stops { None } else { code }, out);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -247,6 +346,7 @@ impl Codex {
     fn hears_item(&mut self, begins: bool, item: &Value, out: &mut Out) {
         let id = text(item, "/id").unwrap_or_default();
         match (text(item, "/type"), begins) {
+            (Some("subAgentActivity"), true) => self.hears_of_helper(item, out),
             (Some("agentMessage"), false) => self.pieces.whole(id, text(item, "/text").unwrap_or_default(), out),
             (Some("commandExecution"), true) => out.events.push(DriverEvent::Tool(format!("Run {}", command_of(item)))),
             // It says so as it begins, while the files still hold what was in them.
@@ -265,7 +365,10 @@ impl Codex {
                 }
                 self.changes.insert(id.to_owned(), paths);
             }
-            (Some("mcpToolCall"), true) if text(item, "/server") == Some("hex") => out.events.push(DriverEvent::HexTool),
+            (Some("mcpToolCall"), true) if text(item, "/server") == Some("hex") => {
+                let arguments = item.get("arguments").and_then(Value::as_object).cloned().unwrap_or_default();
+                out.events.push(DriverEvent::hex_tool(text(item, "/tool").unwrap_or_default(), &arguments));
+            }
             (Some("mcpToolCall"), true) => out.events.push(DriverEvent::Tool(text(item, "/tool").unwrap_or("tool").to_owned())),
             (Some("webSearch"), true) => out.events.push(DriverEvent::Tool(format!("WebSearch {}", text(item, "/query").unwrap_or_default()).trim().to_owned())),
             (Some("contextCompaction"), true) => {
@@ -277,17 +380,18 @@ impl Codex {
 
     fn hears_news(&mut self, method: &str, params: &Value, out: &mut Out) {
         // Its helpers have conversations of their own.
-        let helper = text(params, "/threadId").is_some_and(|thread| self.thread.as_deref() != Some(thread));
+        let helper = text(params, "/threadId").filter(|thread| self.thread.as_deref() != Some(*thread));
+        if let Some(thread) = helper.filter(|thread| self.helpers.contains_key(*thread)) {
+            self.hears_in_helper(thread, method, params, out);
+        }
+        let (of, helper) = (helper, helper.is_some());
         match method {
             "turn/started" if !helper => self.turn_is(text(params, "/turn/id"), out),
             "item/agentMessage/delta" if !helper => {
                 self.pieces.more(text(params, "/itemId").unwrap_or_default(), text(params, "/delta").unwrap_or_default(), out);
             }
-            "item/started" | "item/completed" => {
-                let item = params.get("item").unwrap_or(&Value::Null);
-                if !helper || text(item, "/type") != Some("agentMessage") {
-                    self.hears_item(method == "item/started", item, out);
-                }
+            "item/started" | "item/completed" if !helper => {
+                self.hears_item(method == "item/started", params.get("item").unwrap_or(&Value::Null), out);
             }
             "turn/plan/updated" if !helper => {
                 let steps = params.get("plan").and_then(Value::as_array).into_iter().flatten();
@@ -311,17 +415,21 @@ impl Codex {
                 _ => self.finished(Some(0), out),
             },
             // One that is carried on says first what it took before.
-            "thread/tokenUsage/updated" if self.turn.is_some() => {
+            "thread/tokenUsage/updated" if self.turn.is_some() || self.waits.is_some() => {
                 let number = |key: &str| params.pointer(&format!("/tokenUsage/last/{key}")).and_then(Value::as_u64).unwrap_or(0);
                 let all = number("inputTokens") + number("outputTokens");
                 let fits = params.pointer("/tokenUsage/modelContextWindow").and_then(Value::as_u64).unwrap_or(0);
-                let (context, fits) = if helper { (0, 0) } else { (all, fits) };
                 let again = number("cachedInputTokens");
-                out.events.push(DriverEvent::Used(Used { tokens: all.saturating_sub(again), again, context, fits }));
+                let used = Used { tokens: all.saturating_sub(again), again, context: all, fits };
+                if let Some(thread) = of.filter(|thread| self.helpers.contains_key(*thread)) {
+                    out.of(thread, vec![DriverEvent::Used(used)]);
+                }
+                // The chat pays for them too, but they aren't in its conversation.
+                out.events.push(DriverEvent::Used(if helper { Used { context: 0, fits: 0, ..used } } else { used }));
             }
             "serverRequest/resolved" => {
                 let request = params.get("requestId");
-                let gone: Vec<u64> = self.asked.iter().filter(|(_, (id, _))| Some(id) == request).map(|(number, _)| *number).collect();
+                let gone: Vec<u64> = self.asked.iter().filter(|(_, (id, ..))| Some(id) == request).map(|(number, _)| *number).collect();
                 for number in gone {
                     self.asked.remove(&number);
                     out.events.push(DriverEvent::Withdrawn(number));
@@ -382,10 +490,17 @@ impl Codex {
                 return;
             }
         };
-        self.pieces.end();
         self.questions += 1;
-        self.asked.insert(self.questions, (id, asked));
-        out.events.push(DriverEvent::Asks(Question { number: self.questions, says, about }));
+        let helper = text(params, "/threadId").filter(|thread| self.helpers.contains_key(*thread));
+        self.asked.insert(self.questions, (id, asked, helper.is_some()));
+        let asks = DriverEvent::Asks(Question { number: self.questions, says, about });
+        match helper {
+            Some(thread) => out.of(thread, vec![asks]),
+            None => {
+                self.pieces.end();
+                out.events.push(asks);
+            }
+        }
     }
 }
 
@@ -431,7 +546,7 @@ impl Tongue for Codex {
     }
 
     fn answer(&mut self, question: u64, reply: &Reply, out: &mut Out) {
-        let Some((id, asked)) = self.asked.remove(&question) else { return };
+        let Some((id, asked, of_helper)) = self.asked.remove(&question) else { return };
         let yes = *reply == Reply::Yes;
         let result = match asked {
             Asked::Decision => json!({ "decision": if yes { "accept" } else { "decline" } }),
@@ -443,6 +558,11 @@ impl Tongue for Codex {
             Asked::Server => json!({ "action": if yes { "accept" } else { "decline" }, "content": {} }),
         };
         out.lines.push(json!({ "id": id, "result": result }));
+        // Its answers have no room for a reason, and it hears that right behind the no.
+        if let (Reply::Because(why), Some(turn)) = (reply, self.turn.clone().filter(|turn| !turn.is_empty())) {
+            let params = json!({ "threadId": self.thread, "expectedTurnId": turn, "input": [{ "type": "text", "text": sent_back(why, of_helper) }] });
+            self.send(Sent::Other, "turn/steer", &params, out);
+        }
     }
 
     /// A turn keeps the rights with which it began. What it asks Hex is answered by the new mode at once.
@@ -453,10 +573,18 @@ impl Tongue for Codex {
         }
     }
 
+    fn stop_helper(&mut self, id: &str, out: &mut Out) -> bool {
+        let Some(turn) = self.helpers.get(id).filter(|helper| helper.runs).and_then(|helper| helper.turn.clone()) else { return false };
+        self.send(Sent::Other, "turn/interrupt", &json!({ "threadId": id, "turnId": turn }), out);
+        true
+    }
+
     fn stop(&mut self, out: &mut Out) {
         self.stops = true;
         self.asked.clear();
-        if self.turn.is_none() {
+        if self.waits.is_some() {
+            self.interrupt(out);
+        } else if self.turn.is_none() {
             // Nothing was asked yet, so nothing has to end.
             self.waiting.clear();
             self.stops = false;

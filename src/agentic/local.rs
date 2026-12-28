@@ -35,7 +35,7 @@ const LEFT_OUT: &str = "(This answer was taken out to save room. Call the tool a
 const STOPPED: &str = "stopped";
 
 /// The tools, the most useful first. A model with little room gets those that fit.
-const BY_USE: [&str; 29] = [
+const BY_USE: [&str; 30] = [
     "read_file",
     "search",
     "edit_file",
@@ -62,8 +62,9 @@ const BY_USE: [&str; 29] = [
     "assets",
     "history",
     "debug",
+    "agents",
     "show",
-    "measure_frame",
+    "measure",
     "film",
 ];
 
@@ -326,7 +327,7 @@ fn turn(request: &TurnRequest, tell: &Teller, talk: &Talk) -> Result<(), String>
     let port = ensure_local(&request.local, &|text| tell.tell(DriverEvent::Notice(text)), &stop)?;
     let model = model_of(port, request);
     let access = request.tools.as_ref();
-    let there = access.and_then(|access| link::hello(&access.address, Some(&access.ticket), &request.folder).ok()).map(|hello| hello.tools).unwrap_or_default();
+    let there = access.and_then(|access| link::hello(&access.address, &access.ticket, &request.folder).ok()).map(|hello| hello.tools).unwrap_or_default();
     let mut tools = tools_for(&there, &model);
     let room = letters(model.fits);
     let mut messages = vec![json!({ "role": "system", "content": first_words(request, &tools, room) })];
@@ -433,8 +434,8 @@ fn run_tool(access: &ToolsAccess, request: &TurnRequest, call: &Call, tell: &Tel
         Ok(arguments) => arguments,
         Err(why) => return Answer::error(format!("The arguments aren't a JSON object, {why}. Nothing was done.")),
     };
-    tell.tell(DriverEvent::HexTool);
-    link::call(&access.address, Some(&access.ticket), &request.folder, &call.name, arguments, stop).unwrap_or_else(|why| Answer::error(format!("Hex doesn't answer, {why}.")))
+    tell.tell(DriverEvent::hex_tool(&call.name, &arguments));
+    link::call(&access.address, &access.ticket, &request.folder, &call.name, arguments, stop).unwrap_or_else(|why| Answer::error(format!("Hex doesn't answer, {why}.")))
 }
 
 /// Asks the model once. Its words go to the chat as they come.

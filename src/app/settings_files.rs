@@ -111,6 +111,21 @@ impl HexApp {
         }
     }
 
+    /// Writes down now which folders are trusted. Hex may be ended from outside at any time, and then nobody should be asked again, and
+    /// above all no folder should be trusted again from which the trust was taken.
+    pub(super) fn settings_files_keep_trust(&mut self) {
+        if self.settings.borrow().trusted_folders == self.tools.policy.trusted_folders {
+            return;
+        }
+        self.settings.borrow_mut().trusted_folders = self.tools.policy.trusted_folders.clone();
+        let Some(storage) = self.session_state.storage.clone() else { return };
+        let Some((_, file)) = self.settings_files().into_iter().find(|(of, _)| *of == Of::User) else { return };
+        let failed = save_to(storage.as_ref(), &file, &self.settings.borrow()).err();
+        if let Some(error) = failed {
+            self.set_status(error.to_string(), true);
+        }
+    }
+
     /// `path` was saved in the editor. If it is one of the files, Hex takes in what is in it now, and what was changed in the Settings
     /// window while there was a mistake in the file goes into it. A save that nobody `asked` for says nothing about a mistake, since
     /// whoever typed isn't through yet.

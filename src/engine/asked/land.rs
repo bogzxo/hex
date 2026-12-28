@@ -303,10 +303,10 @@ impl<'a> Land<'a> {
                 stroke.end(self.document, self.before.clone(), true);
             }
             Paints::Biome(which) => {
-                let mut canvas = Canvas3D::default();
-                canvas.take(world, Some(id), |world| self.view.library.provide(world));
+                let mut board = Canvas3D::default();
+                board.take(world, Some(id), |world| self.view.library.provide(world));
                 let mut stroke = biomes3d::begin(self.document, self.index, which, amount, (&self.root, &self.view.scene, (terrain, place)))?;
-                stroke.dab(self.document, (&mut self.view.scene.world, &canvas), &on, (radius, 1.0), false);
+                stroke.dab(self.document, (&mut self.view.scene.world, &board), &on, (radius, 1.0), false);
                 stroke.end(self.document, &mut self.view.scene.world, self.before.clone(), true)?;
             }
             _ => unreachable!("only layers and biomes are offered"),

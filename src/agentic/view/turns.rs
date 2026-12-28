@@ -150,12 +150,16 @@ impl TurnsRibbon {
             self.rows.push(heading("Turns you can undo"));
         }
         for turn in &self.turns {
-            let count = turn.files.len();
-            let s = if count == 1 { "" } else { "s" };
+            let files = crate::words::counted(turn.files.len() + turn.of_agents, "file");
+            let by_agents = match (turn.files.len(), turn.of_agents) {
+                (_, 0) => String::new(),
+                (0, _) => " of its agents".to_owned(),
+                (_, some) => format!(", {some} of its agents"),
+            };
             let open = self.expanded == Some(turn.number);
             self.rows.push(Row {
-                open: Some(open),
-                text: format!("{}  ({count} file{s})", turn.label),
+                open: (!turn.files.is_empty()).then_some(open),
+                text: format!("{}  ({files}{by_agents})", turn.label),
                 main: Some(TurnHit::Expand(turn.number)),
                 buttons: vec![("Undo turn", TurnHit::UndoTurn(turn.number))],
                 ..Row::default()

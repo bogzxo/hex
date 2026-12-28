@@ -41,6 +41,7 @@ mod hover_card;
 mod kind_card;
 mod project_page;
 mod intelligence;
+mod joined;
 mod lightness;
 mod live_edit;
 pub mod measure;
@@ -1559,8 +1560,9 @@ impl HexApp {
 
         // Status bar
         let mut bar = StatusBar::new();
-        // How a debugged program is comes first, then how much is wrong, what Hex works on, the project, its branch and what was
-        // said.
+        // Agents that need somebody come first, then how a debugged program is, how much is wrong, what Hex works on, the
+        // project, its branch and what was said.
+        self.shell_add_agents_items(&mut bar);
         let execution_slot = bar.add("", false);
         let diagnostics_slot = bar.add(String::new(), false);
         self.chrome_add_work_item(&mut bar);
@@ -3652,7 +3654,7 @@ impl HexApp {
 }
 
 /// Does it, and the log names it when the window had to wait long for it.
-fn timed<R>(what: &'static str, doing: &'static str, work: impl FnOnce() -> R) -> R {
+pub(crate) fn timed<R>(what: &'static str, doing: &'static str, work: impl FnOnce() -> R) -> R {
     let _slow = SlowRender::scope(what, doing);
     work()
 }
@@ -4048,7 +4050,7 @@ impl Scene for HexApp {
         } else {
             self.ui.theme.window()
         };
-        f.draw_ui(&mut self.ui);
+        timed("the interface of Hex", "draw", || f.draw_ui(&mut self.ui));
         let _slow = SlowRender::scope("the scene in Hex", "draw");
         let timed = self.engine_draw_3d(c.resources.get(), f);
         // Each step of a frame ends before the next one starts while it is timed, so it is only on while somebody reads the times.

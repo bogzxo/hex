@@ -13,7 +13,7 @@ use horizon_ui::look::{Icon, State, control, corner, files, height, icon, line, 
 use horizon_ui::theme::Elevation;
 use horizon_ui::{Paint, Theme};
 
-use super::steps::{StepPaint, StepRow};
+use super::steps::{self, StepPaint, StepRow};
 use super::{AgenticView, COLUMN, Hit, LINE, MenuTarget, ViewMessage, ask, behind, wrap};
 use crate::agentic::markdown::{InlineSpan, MdBlock, parse_markdown};
 use crate::agentic::mentions::{self, Mention};
@@ -93,12 +93,14 @@ impl Block {
 }
 
 enum Entry {
-    /// What the person said, and above it what that names, each in its place on the column.
-    Own { rows: Rows, wide: f32, named: Vec<(Mention, Rect)> },
+    /// What the person said, and above it what that names, each in its place on the column. Over all of it may be said who said it.
+    Own { rows: Rows, wide: f32, named: Vec<(Mention, Rect)>, above: String },
     Error(Vec<String>),
     Notice(Vec<String>),
     /// A call of a tool, of Hex or of the program itself.
     Step(StepRow),
+    /// An agent that was started here.
+    Agent(StepRow, u64),
     /// It is in the row above.
     Within,
     Answer(Vec<Block>),
@@ -107,10 +109,10 @@ enum Entry {
 impl Entry {
     fn high(&self) -> f32 {
         match self {
-            Self::Own { rows, named, .. } => named_high(named) + rows.len() as f32 * LINE + space::GAP * 2.0,
+            Self::Own { rows, named, above, .. } => above_high(above) + named_high(named) + rows.len() as f32 * LINE + space::GAP * 2.0,
             Self::Error(lines) => lines.len() as f32 * LINE + space::GAP * 3.0 + height::BUTTON,
             Self::Notice(lines) => lines.len() as f32 * LINE,
-            Self::Step(row) => row.h,
+            Self::Step(row) | Self::Agent(row, _) => row.h,
             Self::Within => 0.0,
             // The last part needs no room below it.
             Self::Answer(blocks) => (blocks.iter().enumerate().map(|(at, block)| block.high(blocks.get(at + 1))).sum::<f32>() - space::GAP).max(LINE),
@@ -119,9 +121,14 @@ impl Entry {
 
     /// The room between this and the next. Steps stand close together.
     fn gap_to(&self, next: Option<&Self>) -> f32 {
-        let is_step = |entry: &Self| matches!(entry, Self::Step(_) | Self::Within);
+        let is_step = |entry: &Self| matches!(entry, Self::Step(_) | Self::Agent(..) | Self::Within);
         if is_step(self) && next.is_some_and(is_step) { 0.0 } else { space::EDGE }
     }
+}
+
+/// How high the line above a message is.
+fn above_high(above: &str) -> f32 {
+    if above.is_empty() { 0.0 } else { LINE }
 }
 
 /// How high the rows with what a message names are, with the room below them.
@@ -295,7 +302,10 @@ fn lay_out(fonts: &Fonts, messages: &[ViewMessage], is_turned: bool, wide: f32) 
         return Entry::Step(StepRow::new(&Step::together(&steps), is_turned, wide));
     }
     if let Some(step) = step_of(message) {
-        return Entry::Step(StepRow::new(&step, is_turned, wide));
+        return match message.agent {
+            Some(agent) => Entry::Agent(StepRow::new(&step, false, wide), agent),
+            None => Entry::Step(StepRow::new(&step, is_turned, wide)),
+        };
     }
     match message.role {
         Role::User => {
@@ -314,7 +324,7 @@ fn lay_out(fonts: &Fonts, messages: &[ViewMessage], is_turned: bool, wide: f32) 
                 piece.x + font.measure(&piece.text, px).x
             };
             let longest = rows.iter().filter_map(|row| row.last()).map(end).fold(0.0, f32::max);
-            Entry::Own { rows, wide: (longest + space::EDGE * 2.0).ceil(), named: places_of(&fonts.ui, named, wide) }
+            Entry::Own { rows, wide: (longest + space::EDGE * 2.0).ceil(), named: places_of(&fonts.ui, named, wide), above: message.above.clone() }
         }
         Role::Notice => Entry::Notice(lines(text::SIDE, wide)),
         // It has a step, so it is through already.
@@ -372,7 +382,11 @@ impl Brush<'_> {
         let (t, fonts) = (self.t, self.fonts);
         let mut whole = area;
         match entry {
-            Entry::Own { rows, wide, named } => {
+            Entry::Own { rows, wide, named, above } => {
+                if !above.is_empty() {
+                    parts::word_at_end(c, &fonts.ui, Rect { height: LINE, ..area }, above, text::SIDE, t.quiet());
+                }
+                let area = Rect::new(area.x, area.y + above_high(above), area.width, area.height - above_high(above));
                 for (number, (one, place)) in named.iter().enumerate() {
                     let place = Rect::new(area.x + place.x, area.y + place.y, place.width, place.height);
                     let hit = Hit::Named(index, number);
@@ -406,14 +420,17 @@ impl Brush<'_> {
             }
             Entry::Notice(lines) => paint_lines(c, &fonts.ui, lines, area, text::SIDE, t.quiet()),
             Entry::Step(row) => {
-                let paint = StepPaint { ui: &fonts.ui, mono: &fonts.mono, theme: t, shots: &self.view.shots, glow: self.view.interaction(Hit::ToggleTool(index)), look: self.state(Hit::LookFrom(index)), time: self.view.anim_time };
-                paint.paint(c, row, area.min(), area.width);
+                self.step(c, row, Hit::ToggleTool(index), index, area);
                 if let Some(head) = row.head(area.min(), area.width) {
                     found.hits.push((head, Hit::ToggleTool(index)));
                 }
                 if let Some(button) = row.look_button(&fonts.ui, area.min()) {
                     found.hits.push((button, Hit::LookFrom(index)));
                 }
+            }
+            Entry::Agent(row, agent) => {
+                self.step(c, row, Hit::Agent(*agent), index, area);
+                found.hits.push((Rect { height: steps::ROW, ..area }, Hit::Agent(*agent)));
             }
             Entry::Answer(blocks) => {
                 let mut y = area.y;
@@ -430,6 +447,13 @@ impl Brush<'_> {
             // What is found last counts, and a block of code has a menu of its own.
             found.regions.insert(0, (whole, MenuTarget::Message { chat, index }));
         }
+    }
+
+    /// The row of a call, which glows while the pointer is on what `hit` stands for.
+    fn step(&self, c: &mut Canvas, row: &StepRow, hit: Hit, index: usize, area: Rect) {
+        let (view, fonts) = (self.view, self.fonts);
+        let paint = StepPaint { ui: &fonts.ui, mono: &fonts.mono, theme: self.t, shots: &view.shots, glow: view.interaction(hit), look: self.state(Hit::LookFrom(index)), time: view.anim_time };
+        paint.paint(c, row, area.min(), area.width);
     }
 
     fn block(&self, c: &mut Canvas, block: &Block, area: Rect, (index, number): (usize, usize), found: &mut Found) {
@@ -595,7 +619,7 @@ mod tests {
     }
 
     fn message(role: Role, said: &str) -> ViewMessage {
-        ViewMessage { role, text: said.into(), error: false, step: None }
+        ViewMessage { role, text: said.into(), error: false, step: None, agent: None, above: String::new() }
     }
 
     #[test]

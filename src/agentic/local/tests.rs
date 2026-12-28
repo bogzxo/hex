@@ -78,12 +78,12 @@ struct Window {
 }
 
 impl Answers for Window {
-    fn hello(&self, _: Option<&str>, _: &Path) -> Hello {
+    fn hello(&self, _: &str, _: &Path) -> Hello {
         Hello { open: true, tools: ["read_file", "screenshot", "edit_file"].map(str::to_owned).to_vec(), ..Hello::default() }
     }
 
-    fn call(&self, ticket: Option<&str>, tool: &str, arguments: Map<String, Value>, _: &Cancel) -> Answer {
-        let _ = self.calls.lock().unwrap().send(format!("{} {tool} {}", ticket.unwrap_or("nobody"), Value::Object(arguments)));
+    fn call(&self, ticket: &str, tool: &str, arguments: Map<String, Value>, _: &Cancel) -> Answer {
+        let _ = self.calls.lock().unwrap().send(format!("{ticket} {tool} {}", Value::Object(arguments)));
         Answer::text("1  the word is plum").with_image("image/png", b"abc")
     }
 }
@@ -128,7 +128,7 @@ fn the_model_on_this_computer_calls_the_tools_and_answers_with_what_they_say() {
     let events = run_to_end(&trial.request, &Talk::new());
 
     assert_eq!(said(&events), "It is plum.");
-    assert!(events.contains(&DriverEvent::HexTool), "{events:?}");
+    assert!(events.iter().any(|event| matches!(event, DriverEvent::HexTool { tool, .. } if tool == "read_file")), "{events:?}");
     assert!(events.contains(&DriverEvent::Used(Used { tokens: 120, again: 800, context: 920, fits: 32768 })), "{events:?}");
     assert_eq!(events.last(), Some(&DriverEvent::Finished { code: Some(0) }));
     assert_eq!(trial.called.try_iter().collect::<Vec<_>>(), [r#"secret-word read_file {"path":"word.txt"}"#]);

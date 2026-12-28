@@ -59,6 +59,8 @@ web-time = "1.1.0"
 # Horizon's dialogs are rfd's. Its task dialog is what gives a question's buttons their own words,
 # and `build.rs` supplies the manifest it needs.
 tempfile = "3"
+# Says how much memory is free before another agent starts.
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 horizon-macos = { path = "../horizon/rust/crates/horizon-macos" }

@@ -121,9 +121,11 @@ impl StepPaint<'_> {
             parts::row(c, t, area, false, self.glow);
         }
         let sign = Rect::new(at.x + SIGN, at.y, SIGN, ROW);
+        let asks = step.result.as_ref().is_some_and(|(mark, _)| *mark == Mark::Asks);
+        let live = if asks { t.warning() } else { t.info() };
         if step.runs {
             let beat = 0.55 + 0.45 * (self.time * 4.0).sin();
-            c.circle(sign.center(), control::DOT * 1.75, t.info().lerp(t.quiet(), 1.0 - beat));
+            c.circle(sign.center(), control::DOT * 1.75, live.lerp(t.quiet(), 1.0 - beat));
         } else {
             if StepRow::can_open(step) {
                 parts::fold(c, t, Rect::new(at.x, at.y, SIGN, ROW), row.is_open);
@@ -139,7 +141,7 @@ impl StepPaint<'_> {
         let result = step.result.as_ref().map(|(mark, said)| if *mark == Mark::Bad { (mark, space::GAP, said.clone()) } else { (mark, 0.0, format!(", {said}")) });
         // What came of it is worth more than the end of a long name.
         let kept = result.as_ref().map_or(0.0, |(_, gap, said)| (gap + self.ui.measure(said, text::SIDE).x).min(room.width * 0.6));
-        let words = if step.runs { t.info() } else { t.ink() };
+        let words = if step.runs { live } else { t.ink() };
         let mut x = room.x;
         // Code stands on the same line as the words beside it, although its letters are of another size.
         let line = |font: &Font, px: f32| font.ascent(px) - font.line_height(px) * 0.5;
@@ -157,7 +159,7 @@ impl StepPaint<'_> {
             let ink = match mark {
                 Mark::Good => t.success,
                 Mark::Bad => t.danger,
-                Mark::Plain => words,
+                Mark::Plain | Mark::Asks => words,
             };
             parts::word(c, self.ui, Rect::new(x, at.y, (room.right() - x).max(0.0), ROW), &said, text::SIDE, ink);
         }

@@ -1,4 +1,4 @@
-//! `play`, `send_input`, `evaluate`, `log`, `screenshot`, `film`, `measure_frame`, and `scene_read` of a game that runs.
+//! `play`, `send_input`, `evaluate`, `log`, `screenshot`, `film`, `measure`, and `scene_read` of a game that runs.
 //!
 //! A chat plays a game of its own, which has no window. Where it starts none, it looks into the one that the person plays, and
 //! never lets ticks go by there or presses anything in it.
@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use horizon::bridge::drive::{Drive, Film as Frames, Look, Measure, Press, Run};
+use horizon::bridge::drive::{Drive, Film as Frames, Look, MOST_TICKS, Measure, Press, Run};
 use horizon::desktop::{decode_png, encode_png_rgba};
 use horizon_agent::answer::{Lines, short};
 use horizon_agent::{Answer, Cancel, Project as _, Sheet, code};
@@ -40,6 +40,10 @@ const MOST_HELD: usize = 8;
 /// New lines of the log that an answer repeats.
 const NEW_LINES: usize = 20;
 const MOST_ROWS: usize = 200;
+/// Ticks that a game is asked for at once, so that a long run can be stopped in between.
+const PART: u32 = 3600;
+/// A run that goes on for longer ends between two parts, so that nobody waits for a condition that never comes true.
+const LONG_ENOUGH: Duration = Duration::from_secs(120);
 /// The width of a film sheet. Models see larger images smaller.
 const SHEET: u32 = 1568;
 const MOST_FRAMES: u32 = 36;
@@ -235,6 +239,7 @@ struct Film {
 #[serde(default, deny_unknown_fields)]
 struct Measured {
     scene: Option<String>,
+    ticks: Option<u32>,
     camera: Option<String>,
     frames: Option<u32>,
     width: Option<u32>,
@@ -429,6 +434,7 @@ impl Desk {
             Some("held") => ". It was held",
             Some("test") => ". The test is over",
             Some("nothing_to_click") => ". It stopped there",
+            Some("long_enough") => ". That took two minutes, so it stopped here and run goes on",
             _ => "",
         });
         said.push_str(&told["why"].as_str().map(|why| format!(", because {why}")).unwrap_or_default());
@@ -471,11 +477,17 @@ impl Desk {
             slot.still = None;
             return Ok(if slot.end_game() { "Your game is over." } else { "You have no game that runs. The person ends theirs with Stop." }.to_owned());
         }
-        if asked.what == Do::Start {
-            let slot = self.slot();
-            self.start(&mut held(&slot), asked.scene.as_deref(), None, cancel)?;
-        } else if asked.scene.is_some() {
-            return Err("scene goes with start.".to_owned());
+        let scene = asked.scene.as_deref().map(str::trim).filter(|scene| !scene.is_empty());
+        let mut begun = "";
+        match (asked.what, scene) {
+            (Do::Start, _) => {
+                let slot = self.slot();
+                self.start(&mut held(&slot), scene, None, cancel)?;
+            }
+            // Whoever names a scene wants it from its beginning.
+            (Do::Run, Some(_)) => begun = self.begin_in(scene, cancel)?,
+            (_, Some(_)) => return Err("scene goes with start and run.".to_owned()),
+            _ => {}
         }
         let ticks = asked.ticks.unwrap_or(match asked.what {
             Do::Run if asked.until.is_some() => PATIENT,
@@ -487,11 +499,29 @@ impl Desk {
             let told = match asked.what {
                 Do::GoOn => game.drive(Drive::GoOn, cancel)?,
                 Do::Pause => game.drive(Drive::Hold, cancel)?,
-                _ => game.run(Run { ticks, read: asked.read.clone(), every: asked.every, until: asked.until.clone(), ..Run::default() }, None, cancel)?.0,
+                _ => {
+                    let run = Run { ticks, read: asked.read.clone(), every: asked.every, until: asked.until.clone(), ..Run::default() };
+                    let begun = Instant::now();
+                    in_parts(&run, |part| Ok(game.run(part, None, cancel)?.0), || begun.elapsed() > LONG_ENOUGH)?
+                }
             };
             Ok((self.told_all(game, &told, cancel) + &table(&asked.read, &told["rows"]), new_lines(&mut game.known)))
         })?;
-        Ok(format!("{game}: {said}{new}"))
+        Ok(format!("{begun}{game}: {said}{new}"))
+    }
+
+    /// Begins the chat's game in a scene, unless it stands there at its first tick already. Says so if one ended for it.
+    fn begin_in(&self, scene: Option<&str>, cancel: &Cancel) -> Result<&'static str, String> {
+        let (_, path) = self.scene_to_play(scene)?;
+        let slot = self.slot();
+        let mut slot = held(&slot);
+        let is_there = slot.played.as_mut().is_some_and(|game| game.is_there());
+        let is_fresh = slot.played.as_ref().is_some_and(|game| game.scene == path && game.known.tick == 0 && !game.known.running && game.is_present(self));
+        if is_there && is_fresh {
+            return Ok("");
+        }
+        self.start(&mut slot, scene, None, cancel)?;
+        Ok(if is_there { "It began anew, because scene was given. run without scene goes on where the game stands.\n" } else { "" })
     }
 
     /// Answers `send_input`.
@@ -535,6 +565,12 @@ impl Desk {
     /// Answers `evaluate`.
     pub(super) fn evaluate(&self, asked: Value, cancel: &Cancel) -> Result<String, String> {
         let asked: Evaluate = code::arguments(asked)?;
+        if let Some(said) = self.in_program(cancel, |hand| hand.runs_line(&asked.code))? {
+            return Ok(said);
+        }
+        if held(&self.slot()).played.is_none() && self.host.in_window(|hex| hex.engine_child_id())?.is_none() {
+            return self.evaluate_alone(&self.hidl_game(None)?, &asked.code, cancel);
+        }
         let ((value, new), game) = self.with_game(Which::Any, cancel, |game| {
             let told = game.drive(Drive::Evaluate { code: asked.code }, cancel)?;
             let value = told["value"].as_str().map_or_else(|| "it ran and has no value".to_owned(), |value| short(value, LONGEST_VALUE * 4));
@@ -546,6 +582,9 @@ impl Desk {
     /// Answers `log`.
     pub(super) fn log(&self, asked: Value, cancel: &Cancel) -> Result<String, String> {
         let asked: Log = code::arguments(asked)?;
+        if let Some(said) = self.in_program(cancel, |hand| Ok(hand.wrote(asked.limit.unwrap_or(40))))? {
+            return Ok(said);
+        }
         let (said, game) = self.with_game(Which::Any, cancel, |game| {
             let told = game.drive(Drive::Run(Run::default()), cancel)?;
             game.known.new = 0;
@@ -689,9 +728,17 @@ impl Desk {
         Ok((json!({ "frames": frames }), pngs))
     }
 
-    /// Answers `measure_frame`.
-    pub(super) fn measure_frame(&self, asked: Value, cancel: &Cancel) -> Result<String, String> {
+    /// Answers `measure`.
+    pub(super) fn measure(&self, asked: Value, cancel: &Cancel) -> Result<String, String> {
         let asked: Measured = code::arguments(asked)?;
+        if asked.scene.is_none()
+            && let Some(said) = self.in_program(cancel, |hand| hand.costs())?
+        {
+            return Ok(said);
+        }
+        if let Some(ticks) = asked.ticks {
+            return self.costs_of_scripts(asked.scene.as_deref(), ticks, cancel);
+        }
         let look = self.look(asked.camera.as_deref())?;
         let size = [asked.width.unwrap_or(1920), asked.height.unwrap_or(1080)];
         let what = Drive::Measure(Measure { frames: asked.frames.unwrap_or(120).clamp(10, 2000), size, look });
@@ -726,6 +773,42 @@ impl Desk {
             Ok(format!("{}.\n{said}", moment(&game.known)))
         })?;
         Ok(format!("{game}: {said}\nplay with read shows values of components and scripts, such as scene.Player.position."))
+    }
+}
+
+/// Lets a game run in parts that `go` runs one after the other, until all ticks are over, something stopped it or it was
+/// `enough`. What it says together is what one long run would say.
+fn in_parts(run: &Run, mut go: impl FnMut(Run) -> Result<Value, String>, enough: impl Fn() -> bool) -> Result<Value, String> {
+    let part = match run.every {
+        // Each part ends with a row, and so none is missing or too much between two of them.
+        Some(every @ 1..=MOST_TICKS) => PART.next_multiple_of(every).min(MOST_TICKS / every * every),
+        Some(every) if every > MOST_TICKS => return Err(format!("every is {every}, and {MOST_TICKS} is the most.")),
+        _ => PART,
+    };
+    let (mut gone, mut rows) = (0_u32, Vec::new());
+    loop {
+        let ticks = part.min(run.ticks - gone);
+        let mut told = go(Run { ticks, ..run.clone() })?;
+        let went = told["ticks"].as_u64().and_then(|went| u32::try_from(went).ok()).unwrap_or(ticks).min(ticks);
+        gone += went;
+        let new = told["rows"].as_array_mut().map(std::mem::take).unwrap_or_default();
+        if run.every.is_none() {
+            rows = new;
+        } else {
+            let is_known = |row: &Value| rows.last().is_some_and(|last: &Value| last["tick"] == row["tick"]);
+            let first = usize::from(new.first().is_some_and(is_known));
+            rows.extend(new.into_iter().skip(first));
+        }
+        let is_over = gone >= run.ticks || went < ticks || !told["stopped"].is_null() || !told["fault"].is_null();
+        if !is_over && !enough() {
+            continue;
+        }
+        told["ticks"] = json!(gone);
+        told["rows"] = json!(rows);
+        if !is_over {
+            told["stopped"] = json!("long_enough");
+        }
+        return Ok(told);
     }
 }
 
@@ -891,6 +974,51 @@ mod tests {
         let said = table(&read, &json!([row(3), row(6)]));
         assert!(said.starts_with("\ntick | scene.A.position | scene.B.open\n3 | (1, 2, 3) | can't"), "{said}");
         assert_eq!(table(&read, &Value::Null), "");
+    }
+
+    /// A game that stands at `tick`, stops at `stops` and says how many ticks it was asked for each time.
+    fn goes(asked: Run, stops: u32) -> (Value, Vec<u32>) {
+        let (mut tick, mut parts) = (100_u32, Vec::new());
+        let run = |run: Run| {
+            assert_eq!(run.refuses(), None);
+            parts.push(run.ticks);
+            let ticks = run.ticks.min(stops - tick);
+            let row = |tick: u32| json!({ "tick": tick, "values": [tick.to_string()] });
+            let rows: Vec<Value> = match run.every {
+                Some(every) => (0..=ticks).filter(|done| done % every == 0 || *done == ticks).map(|done| row(tick + done)).collect(),
+                None => vec![row(tick + ticks)],
+            };
+            tick += ticks;
+            Ok(json!({ "tick": tick, "ticks": ticks, "rows": rows, "stopped": (ticks < run.ticks).then_some("until") }))
+        };
+        let told = in_parts(&asked, run, || false).expect("a run");
+        (told, parts)
+    }
+
+    #[test]
+    fn a_long_run_is_asked_for_in_parts_and_told_as_one() {
+        let ticks = |told: &Value| told["rows"].as_array().expect("rows").iter().map(|row| row["tick"].as_u64().expect("a tick")).collect::<Vec<_>>();
+        let (told, parts) = goes(Run { ticks: 40_000, ..Run::default() }, u32::MAX);
+        assert_eq!((parts.iter().sum::<u32>(), told["ticks"].as_u64(), ticks(&told)), (40_000, Some(40_000), vec![40_100]));
+        assert!(parts.len() > 1 && told["stopped"].is_null());
+        // No row twice where two parts meet, and none that nobody asked for.
+        for every in [1000, 7, 3599, 20_000] {
+            let (told, _) = goes(Run { ticks: 40_000, every: Some(every), ..Run::default() }, u32::MAX);
+            let wanted: Vec<u64> = (0..=40_000).filter(|done| done % u64::from(every) == 0 || *done == 40_000).map(|done| 100 + done).collect();
+            assert_eq!(ticks(&told), wanted, "{every}");
+        }
+        let (told, parts) = goes(Run { ticks: 40_000, until: Some("x".into()), ..Run::default() }, 5_000);
+        assert_eq!((told["ticks"].as_u64(), told["stopped"].as_str(), parts.len()), (Some(4_900), Some("until"), 2));
+        assert_eq!(goes(Run::default(), u32::MAX).1, [0], "a run without ticks reads values");
+        assert!(in_parts(&Run { ticks: 50_000, every: Some(40_000), ..Run::default() }, |_| panic!("it runs"), || false).is_err());
+    }
+
+    #[test]
+    fn a_run_that_takes_too_long_says_how_far_it_came() {
+        let told = in_parts(&Run { ticks: 40_000, ..Run::default() }, |run| Ok(json!({ "ticks": run.ticks })), || true).expect("a run");
+        assert_eq!((told["ticks"].as_u64(), told["stopped"].as_str()), (Some(u64::from(PART)), Some("long_enough")));
+        let told = in_parts(&Run { ticks: 60, ..Run::default() }, |run| Ok(json!({ "ticks": run.ticks })), || true).expect("a run");
+        assert!(told["stopped"].is_null(), "it was over anyway");
     }
 
     #[test]

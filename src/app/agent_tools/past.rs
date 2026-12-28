@@ -14,8 +14,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::desk::Desk;
-use super::game::Game;
-use super::play::{NO_GAME, Which, held, moment, new_lines, wide};
+use super::game::{ENDED, Game};
+use super::play::{NO_GAME, Which, held, moment, new_lines, table, wide};
 use crate::app::engine_mode::script_name;
 
 /// Ticks that a game goes on for after a crash that didn't come again.
@@ -38,11 +38,13 @@ pub(super) const GOES_ON: &str = "The game goes on since then with other scripts
 pub(super) const PASSED: &str = " PASSED. ";
 pub(super) const NOT_REPAIRED: &str = " NOT REPAIRED. ";
 pub(super) const AFTER_A_REPAIR: &str = "Repair the script, then call crash with try_again. It plays the same inputs with your repair.";
+/// Said about an entity whose place says nothing, such as one that only has a script.
+const NOT_ITS_PLACE: &str = "Values of its components and scripts come with read, here at each tick you go to, or with play and every for many ticks.";
 const NO_MORE_TRIES: &str = "That was the last of three tries. Say what you know about the reason, and end your turn.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Go {
+pub(super) enum Go {
     Status,
     To,
     Back,
@@ -57,19 +59,22 @@ enum Go {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Travel {
+pub(super) struct Travel {
     #[serde(rename = "do")]
-    what: Go,
-    tick: Option<u64>,
-    ticks: Option<u64>,
+    pub(super) what: Go,
+    pub(super) tick: Option<u64>,
+    pub(super) ticks: Option<u64>,
     entity: Option<String>,
-    expression: Option<String>,
+    pub(super) expression: Option<String>,
     name: Option<String>,
+    /// Values as they are where it stands afterwards.
+    #[serde(default)]
+    pub(super) read: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum About {
+pub(super) enum About {
     #[default]
     Read,
     TryAgain,
@@ -112,6 +117,9 @@ impl Desk {
     /// Answers `time_travel`.
     pub(super) fn time_travel(&self, asked: Value, cancel: &Cancel) -> Result<String, String> {
         let asked: Travel = code::arguments(asked)?;
+        if let Some(said) = self.in_program(cancel, |hand| hand.travels(&asked))? {
+            return Ok(said);
+        }
         let goes = matches!(asked.what, Go::To | Go::Back | Go::Forward | Go::Load);
         // Nobody wants a new game to ask about its past.
         let ((said, new), game) = self.with_game(Which::Any, cancel, |game| {
@@ -123,11 +131,12 @@ impl Desk {
             }
             let said = self.travel_in(game, &asked, cancel)?;
             // Where it stands now, with its fault.
-            let told = game.run(Run::default(), None, cancel)?.0;
+            let told = game.run(Run { read: asked.read.clone(), ..Run::default() }, None, cancel)?.0;
             let said = match goes {
                 true => format!("{}{said}", self.told(game, &told)),
                 false => said,
             };
+            let said = said + &table(&asked.read, &told["rows"]);
             Ok((said, new_lines(&mut game.known)))
         })?;
         Ok(format!("{game}: {said}{new}"))
@@ -273,17 +282,16 @@ impl Desk {
     fn answer_crash(&self, asked: Value, cancel: &Cancel) -> Answer {
         let answer = || -> Result<Answer, String> {
             let asked: Crash = code::arguments(asked)?;
+            let of_a_program = match asked.what {
+                About::TryAgain => self.program_again(cancel)?,
+                what => self.in_program(cancel, |hand| hand.fell(what))?,
+            };
+            if let Some(said) = of_a_program {
+                return Ok(Answer::text(said));
+            }
             let seconds = asked.seconds_before.unwrap_or(3.0).clamp(0.0, 600.0);
-            {
-                let slot = self.slot();
-                let mut slot = held(&slot);
-                if let Some(fell) = self.fallen(&mut slot)? {
-                    return match asked.what {
-                        About::Read => Ok(Answer::text(fell.told(seconds))),
-                        About::TryAgain => self.play_fallen(&mut slot, &fell, cancel).map(Answer::text),
-                        About::MakeTest => Err("The program ended and no script failed. A test of the scripts can't say that it won't happen again. try_again can.".to_owned()),
-                    };
-                }
+            if let Some(said) = self.answer_fallen(asked.what, seconds, cancel)? {
+                return Ok(said);
             }
             // The tick isn't over as long as a debugger looks into it, so nothing can be played again yet.
             // A script that was repaired lets the game go on there, a moment after it was saved.
@@ -308,6 +316,8 @@ impl Desk {
                 // The game stops a moment before the debugger of Hex hears of it.
                 match answer {
                     Err(why) if is_of_the_person && why.contains(IN_A_TICK) && !is_late() => std::thread::sleep(Duration::from_millis(50)),
+                    // It ended in the moment since it was looked for above.
+                    Err(why) if why.starts_with(ENDED) => return self.answer_fallen(asked.what, seconds, cancel)?.ok_or(why),
                     Err(why) if why == NO_GAME => {
                         return Err("No game runs, neither yours nor the person's, so there is no crash to look at. Bring it about: send_input starts a game of your own and presses what the person says they pressed. If a script fails then, its answer has the place, the values and the inputs.".to_owned());
                     }
@@ -316,6 +326,19 @@ impl Desk {
             }
         };
         answer().unwrap_or_else(Answer::error)
+    }
+
+    /// Answers `crash` for a game whose program ended by itself, if there is one.
+    fn answer_fallen(&self, what: About, seconds: f64, cancel: &Cancel) -> Result<Option<Answer>, String> {
+        let slot = self.slot();
+        let mut slot = held(&slot);
+        let Some(fell) = self.fallen(&mut slot)? else { return Ok(None) };
+        let said = match what {
+            About::Read => Ok(fell.told(seconds)),
+            About::TryAgain => self.play_fallen(&mut slot, &fell, cancel),
+            About::MakeTest => Err("The program ended and no script failed. A test of the scripts can't say that it won't happen again. try_again can.".to_owned()),
+        };
+        said.map(|said| Some(Answer::text(said)))
     }
 
     fn read_crash(&self, seconds: f64, cancel: &Cancel) -> Result<Answer, String> {
@@ -497,6 +520,11 @@ fn apart(a: &Value, b: &Value) -> f64 {
 
 /// A trail, with fewer places when there are many. Where something stands still only its first and last tick are named.
 fn places_of(trail: &[&Value]) -> String {
+    if let [first, .., last] = trail
+        && trail.iter().all(|pose| apart(first, pose) <= 0.001)
+    {
+        return format!("It never moved, from tick {} to {}: {}. {NOT_ITS_PLACE}", first["tick"], last["tick"], place_of(last));
+    }
     let mut turns: Vec<&Value> = Vec::new();
     for (at, pose) in trail.iter().enumerate() {
         let moves = |other: Option<&&Value>| other.is_none_or(|other| apart(other, pose) > 0.001);
@@ -613,6 +641,8 @@ mod tests {
         let trail: Vec<Value> = (0..10).map(|tick| pose(tick, 0.0)).chain((10..13).map(|tick| pose(tick, tick as f64))).chain((13..20).map(|tick| pose(tick, 12.0))).collect();
         let said = places_of(&trail.iter().collect::<Vec<_>>());
         assert_eq!(said, "tick 0: (0.00, 0.00)\ntick 9: (0.00, 0.00)\ntick 10: (10.00, 0.00)\ntick 11: (11.00, 0.00)\ntick 12: (12.00, 0.00)\ntick 19: (12.00, 0.00)");
+        let still = places_of(&trail[13..].iter().collect::<Vec<_>>());
+        assert!(still.starts_with("It never moved, from tick 13 to 19: (12.00, 0.00). Values of its components and scripts come with read"), "{still}");
         let space = json!({ "tick": 3, "space": [1.0, 2.0, 3.5] });
         assert_eq!(place_of(&space), "(1.00, 2.00, 3.50)");
         assert!((apart(&space, &json!({ "space": [1.0, 2.0, 3.0] })) - 0.5).abs() < 1e-9);

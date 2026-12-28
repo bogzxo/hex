@@ -85,6 +85,10 @@ impl HexApp {
                 c.request_redraw();
             }
         }
+        if self.agentic_state.scenes.reading.is_going() {
+            // What the chat has done to its scenes is known once they are read.
+            return;
+        }
         let own = self.agentic_state.fleet.selected_chat().and_then(newest_of).map(|(shot, _)| shot.file.clone());
         let (chat, work) = (self.agentic_state.fleet.selected, self.agentic_state.scenes.last.clone());
         self.agentic_state.follows.notice(chat, work.clone(), own, Instant::now());

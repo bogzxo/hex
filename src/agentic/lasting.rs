@@ -76,8 +76,20 @@ pub enum About {
 pub enum Reply {
     Yes,
     No,
+    /// Nobody was asked. A rule sends it back with what the agent does instead, and the agent works on.
+    Because(String),
     /// One of the answers of [`About::Choice`].
     This(usize),
+}
+
+/// What an agent hears that wants to write to `/tmp` on Windows. Git Bash keeps that in the folder of the person's own temporary files,
+/// whatever a program finds in `TEMP`.
+pub const TMP_IS_SHARED: &str = "On Windows /tmp is the temp folder of the whole computer, use $TEMP, it belongs to this chat.";
+
+/// The rule for `/tmp` where it holds, for the beginning of a chat.
+#[must_use]
+pub fn about_tmp() -> &'static str {
+    if cfg!(windows) { TMP_IS_SHARED } else { "" }
 }
 
 /// What a chat asks its program.
@@ -110,8 +122,19 @@ pub struct Out {
     pub events: Vec<DriverEvent>,
     /// The program says that nobody is signed in there.
     pub signed_out: bool,
+    /// Why it can't work at all as it is now. The next message starts another one.
+    pub useless: Option<String>,
     /// It began a new session because it doesn't know the old one any more, and nobody has said anything yet.
     pub forgot: bool,
+    /// Its turn is over if it says nothing more for so long.
+    pub rests: Option<Duration>,
+}
+
+impl Out {
+    /// What happens in one of the program's own agents.
+    fn of(&mut self, id: &str, events: Vec<DriverEvent>) {
+        self.events.extend(events.into_iter().map(|event| DriverEvent::Of(id.to_owned(), Box::new(event))));
+    }
 }
 
 /// How one kind of program speaks.
@@ -125,6 +148,14 @@ pub trait Tongue: Send {
     fn answer(&mut self, question: u64, reply: &Reply, out: &mut Out);
     /// The work is to stop. The program stays.
     fn stop(&mut self, out: &mut Out);
+    /// Only this agent of the program is to stop. `false` when it has no way for that.
+    fn stop_helper(&mut self, _id: &str, _out: &mut Out) -> bool {
+        false
+    }
+    /// The person says something to this agent of the program. `false` when it has no way for that.
+    fn tell_helper(&mut self, _id: &str, _text: &str, _out: &mut Out) -> bool {
+        false
+    }
     /// What the agent may do changed while it works.
     fn mode(&mut self, _mode: PermissionMode, _out: &mut Out) {}
 }
@@ -167,6 +198,8 @@ struct Talk {
     before: Vec<DriverEvent>,
     /// It was started ahead and couldn't begin. The next message starts it anew, and the chat hears why.
     useless: bool,
+    /// When the turn is over if nothing more is heard.
+    rests: Option<Instant>,
     wake: Option<Wake>,
 }
 
@@ -205,6 +238,28 @@ impl Shared {
         let mut talk = self.talk();
         if talk.pen.is_some() {
             talk.does(|tongue, out| tongue.mode(mode, out));
+        }
+    }
+
+    /// Stops one of the agents that the program has started itself, or says something to it. `false` when it can't do that.
+    pub(super) fn to_helper(&self, id: &str, says: Option<&str>) -> bool {
+        let (mut talk, mut is_done) = (self.talk(), false);
+        if talk.pen.is_some() {
+            talk.does(|tongue, out| {
+                is_done = match says {
+                    Some(text) => tongue.tell_helper(id, text, out),
+                    None => tongue.stop_helper(id, out),
+                }
+            });
+        }
+        is_done
+    }
+
+    /// Ends the turn if the program was to say something more and hasn't.
+    pub(super) fn look(&self) {
+        let mut talk = self.talk();
+        if talk.rests.take_if(|until| Instant::now() >= *until).is_some() && talk.turn.is_some() {
+            talk.tell(DriverEvent::Finished { code: Some(0) });
         }
     }
 
@@ -250,6 +305,7 @@ impl Talk {
             ended: false,
             before: Vec::new(),
             useless: false,
+            rests: None,
             wake,
         }
     }
@@ -282,8 +338,8 @@ impl Talk {
         self.does(|tongue, out| tongue.say(ask, out));
     }
 
-    /// Lets the tongue do something, and sends on what comes of it. Says whether nobody is signed in.
-    fn does(&mut self, work: impl FnOnce(&mut dyn Tongue, &mut Out)) -> bool {
+    /// Lets the tongue do something, and sends on what comes of it. Says why the program has to end, if it does.
+    fn does(&mut self, work: impl FnOnce(&mut dyn Tongue, &mut Out)) -> Option<End> {
         let mut out = Out::default();
         work(self.tongue.as_mut(), &mut out);
         if let Some(pen) = &self.pen {
@@ -295,7 +351,8 @@ impl Talk {
             self.tell(event);
         }
         self.forgot |= out.forgot;
-        out.signed_out
+        self.rests = out.rests.map(|rests| Instant::now() + rests);
+        if out.signed_out { Some(End::SignedOut) } else { out.useless.map(End::Failed) }
     }
 
     fn tell(&mut self, event: DriverEvent) {
@@ -311,7 +368,7 @@ impl Talk {
         }
         if self.turn.is_none() {
             // An agent that was waiting for something of its own goes on by itself.
-            let begins = matches!(event, DriverEvent::Text(_) | DriverEvent::Tool(_) | DriverEvent::HexTool | DriverEvent::Asks(_) | DriverEvent::Failed(_));
+            let begins = matches!(event, DriverEvent::Text(_) | DriverEvent::Tool(_) | DriverEvent::HexTool { .. } | DriverEvent::Asks(_) | DriverEvent::Failed(_) | DriverEvent::HelperBegan { .. });
             if !begins {
                 return;
             }
@@ -578,6 +635,9 @@ fn start(request: &TurnRequest, program: &Path) -> std::io::Result<Child> {
     if let Some(ToolsAccess { address, ticket, .. }) = &request.tools {
         command.env(ADDRESS, address).env(TICKET, ticket);
     }
+    if let Some(temp) = &request.temp {
+        command.envs(["TEMP", "TMP", "TMPDIR"].map(|name| (name, temp)));
+    }
     if request.provider == ProviderKind::ClaudeCode && std::env::var_os(WAIT).is_none() {
         command.env(WAIT, "0");
     }
@@ -635,15 +695,15 @@ fn run(shared: &Arc<Shared>, request: &TurnRequest, program: &Path) -> End {
             }
         }
     }
-    let (mut gone, mut signed_out) = (false, false);
+    let (mut gone, mut ends) = (false, None);
     for line in stdout.into_iter().flat_map(lines_of) {
         if request.session.is_some() && says_session_is_gone(&line) {
             gone = true;
             break;
         }
         let Ok(value) = serde_json::from_str::<Value>(line.trim()) else { continue };
-        signed_out |= shared.talk().does(|tongue, out| tongue.hear(&value, out));
-        if signed_out {
+        ends = shared.talk().does(|tongue, out| tongue.hear(&value, out));
+        if ends.is_some() {
             shared.kill();
             break;
         }
@@ -669,8 +729,8 @@ fn run(shared: &Arc<Shared>, request: &TurnRequest, program: &Path) -> End {
     if gone || request.session.is_some() && says_session_is_gone(&errors) {
         return End::SessionGone;
     }
-    if signed_out {
-        return End::SignedOut;
+    if let Some(end) = ends {
+        return end;
     }
     if status.is_some_and(|status| status.success()) && shared.talk().turn.is_none() {
         return End::Quiet;
@@ -772,9 +832,17 @@ pub(super) fn about_project(folder: &str) -> String {
     let tools = catalog::in_short(folder.join("project.hor").is_file());
     let files = horizon_agent::files::overview(folder, MOST_OF_PROJECT);
     format!(
-        "This part comes from Hex, not from the person. {} The tools of the server hex, with what they take (a question mark is behind what may be left out):\n{tools}\n\n{files}",
-        catalog::instructions()
+        "This part comes from Hex, not from the person. {} {} The tools of the server hex, with what they take (a question mark is behind what may be left out):\n{tools}\n\n{files}",
+        catalog::instructions(),
+        about_tmp()
     )
+}
+
+/// What a program hears as a message whose answers to a question have no room for a reason.
+/// `of_helper` for a command of one of its agents, which can't be told itself.
+fn sent_back(why: &str, of_helper: bool) -> String {
+    let (whose, then) = if of_helper { ("A command of one of your agents", "Tell it that if it still works.") } else { ("The command", "Go on with that.") };
+    format!("This comes from Hex, not from the person. {whose} was not run. {why} {then}")
 }
 
 /// What the chat says when the maker's service didn't answer. `tries` is which try it was, of how many.

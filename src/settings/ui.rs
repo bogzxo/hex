@@ -43,7 +43,8 @@ fn further_words(key: &str) -> &'static str {
         "interface_font" => "appearance family typeface",
         "code_zoom" | "code_font" | "minimap" => "appearance code text editor family typeface",
         "line_height" => "appearance code text spacing leading",
-        "mcp_server" | "no_ai" => "run and debug",
+        "tools_for_other_programs" => "run and debug mcp server claude codex agent connect",
+        "no_ai" => "run and debug",
         "format_on_type" => "text",
         "linked_editing" => "html xml jsx rename closing tag",
         "continue_lines" => "enter new line markdown bullet numbered list documentation comment",
@@ -61,7 +62,7 @@ fn further_words(key: &str) -> &'static str {
 }
 
 /// What isn't written into a profile for another computer: where something is on this one, and who may reach it from outside.
-const STAYS_HERE: &[&str] = &["debugger_path", AGENT_DATA_FOLDER, "mcp_server"];
+const STAYS_HERE: &[&str] = &["debugger_path", AGENT_DATA_FOLDER, "tools_for_other_programs"];
 
 /// What a setting was called before it got the name that other editors have for it.
 const OLD_NAMES: &[(&str, &str)] = &[
@@ -444,11 +445,18 @@ fn run_rows() -> Vec<UiSetting> {
 fn agent_rows() -> Vec<UiSetting> {
     let agents = [
         flag(
-            "mcp_server",
-            "MCP Server",
-            "Agents outside of Hex can use its tools, for instance Claude Code in a terminal. Only on this computer.",
+            "tools_for_other_programs",
+            crate::app::agent_tools::LETS_OTHERS_IN,
+            "An agent that you start yourself, such as one in a terminal, can then read the open project, its errors, scenes and Git history through Hex. It can't change or run anything. Hex shows how to connect one under Agents.",
         ),
         flag("no_ai", "Turn Off All AI Features", "No agents, no chats and no suggestions by AI. It counts from the next start of Hex."),
+        row(
+            SettingKind::Whole,
+            "agents_at_once",
+            "Agents at Once",
+            "How many agents may work for one chat at the same time. Each of them takes tokens of its own. Fewer begin at once while the computer has little free memory, and the others wait.",
+        )
+        .range(1.0, 16.0),
         row(
             SettingKind::Text,
             AGENT_DATA_FOLDER,

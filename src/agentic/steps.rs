@@ -19,6 +19,8 @@ const MOST_KEPT: usize = 4000;
 const MOST_IMAGES: u64 = 200 * 1024 * 1024;
 /// Stands in the chat between the word of an agent's program that it calls a tool of Hex and the call.
 pub const ROW: &str = "Uses a tool of Hex";
+/// The tool that starts agents.
+pub const AGENTS: &str = "agents";
 
 /// How something came out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +29,8 @@ pub enum Mark {
     Bad,
     /// It is only told.
     Plain,
+    /// Somebody has to answer first.
+    Asks,
 }
 
 /// An image that a tool answered with.
@@ -222,11 +226,11 @@ impl Step {
             "play" | "send_input" | "evaluate" => "play",
             "debug" | "crash" => "debug-alt",
             "time_travel" => "history",
-            "measure_frame" => "graph",
+            "measure" => "graph",
             "command" => "terminal",
             "web" => "globe",
             "plan" => "checklist",
-            "helper" => "hubot",
+            "helper" | AGENTS => "hubot",
             _ => "file",
         }
     }
@@ -339,12 +343,27 @@ fn words(tool: &str, arguments: &Map<String, Value>, runs: bool) -> String {
         },
         "send_input" => format!("{} keys and buttons in the game", verb("Presses", "Pressed")),
         "time_travel" => format!("{} back in time", verb("Goes", "Went")),
-        "evaluate" => format!("{} {} in the game", verb("Runs", "Ran"), or("code", "HIDL")),
-        "log" => format!("{} the log of the game", verb("Reads", "Read")),
+        "evaluate" => format!("{} {}", verb("Runs", "Ran"), or("code", "a line of HIDL")),
+        "log" => format!("{} the log", verb("Reads", "Read")),
         "crash" if is("do", "try_again") => format!("{} the same inputs again", verb("Plays", "Played")),
         "crash" if is("do", "make_test") => format!("{} a test from the crash", verb("Makes", "Made")),
         "crash" => format!("{} the crash and what was before it", verb("Reads", "Read")),
-        "measure_frame" => format!("{} the frame{}", verb("Measures", "Measured"), word("camera").map(|camera| format!(" from {camera}")).unwrap_or_default()),
+        "measure" => format!("{} the time{}", verb("Measures", "Measured"), word("camera").map(|camera| format!(" from {camera}")).unwrap_or_default()),
+        AGENTS => {
+            let named = || arguments.get("tasks").and_then(Value::as_array).into_iter().flatten().filter_map(|task| task.get("name")?.as_str()).next();
+            let many = |key: &str| arguments.get(key).and_then(Value::as_array).map_or(0, Vec::len);
+            match arguments.get("do").and_then(Value::as_str).unwrap_or("start") {
+                "start" => match (many("tasks"), named()) {
+                    (0 | 1, Some(name)) => format!("{} the agent \u{201c}{}\u{201d}", verb("Starts", "Started"), short(name, 60).replace('`', "'")),
+                    (0 | 1, None) => format!("{} an agent", verb("Starts", "Started")),
+                    (many, _) => format!("{} {many} agents", verb("Starts", "Started")),
+                },
+                "wait" => format!("{} for its agents", verb("Waits", "Waited")),
+                "send" => format!("{} to an agent", verb("Writes", "Wrote")),
+                "stop" => format!("{} {}", verb("Stops", "Stopped"), if many("agents") == 1 { "an agent" } else { "its agents" }),
+                _ => format!("{} what its agents say", verb("Reads", "Read")),
+            }
+        }
         other => format!("{} `{other}`", verb("Uses", "Used")),
     }
 }
@@ -376,13 +395,13 @@ fn result_of(tool: &str, answer: &str, failed: bool) -> Option<(Mark, String)> {
         "crash" if answer.contains(" NOT REPAIRED. ") => Some((Mark::Bad, "it still stops".to_owned())),
         "crash" if answer.contains(" PASSED. ") => Some((Mark::Good, "the game goes on".to_owned())),
         "edit_file" | "rename" | "quick_fix" | "scene_edit" => NEW_PROBLEMS.captures(answer).map(|found| (Mark::Bad, found[1].to_owned())),
-        "measure_frame" => frame_of(answer).map(|(whole, _)| (Mark::Plain, format!("{whole:.1} ms"))),
+        "measure" => frame_of(answer).map(|(whole, _)| (Mark::Plain, format!("{whole:.1} ms"))),
         "play" | "send_input" | "evaluate" if answer.contains("A fault stopped it") => Some((Mark::Bad, "a fault stopped it".to_owned())),
         _ => None,
     }
 }
 
-/// How many ms the GPU took for a whole frame, and for each of its passes, from the answer of `measure_frame`.
+/// How many ms the GPU took for a whole frame, and for each of its passes, from the answer of `measure`.
 #[must_use]
 pub fn frame_of(answer: &str) -> Option<(f32, Vec<(&str, f32)>)> {
     let whole = WHOLE_FRAME.captures(answer)?[1].parse().ok()?;

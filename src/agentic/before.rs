@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -21,6 +22,9 @@ const MOST_FILES: usize = 200_000;
 /// Repositories within the project.
 const MOST_REPOSITORIES: usize = 64;
 const PATIENCE: Duration = Duration::from_secs(30);
+/// Threads that open files. Each file waits for the virus scanner of the system much longer than for the disk, so there
+/// may be more of them than the processor has cores.
+const THREADS: usize = 8;
 /// What programs make and nobody writes.
 const MADE: [&str; 9] = [".git", ".hex", "target", "node_modules", "bin", "obj", ".vs", "__pycache__", ".gradle"];
 
@@ -291,20 +295,23 @@ impl Project {
         for (key, (path, blob)) in listed {
             match blob {
                 Some(blob) => known.push((key, path, blob)),
-                None => to_read.extend(fs::metadata(&path).ok().map(|meta| (Stamp::of(&meta), key, path))),
+                None => to_read.push((key, path)),
             }
         }
         let sizes = sizes_of(&known.iter().map(|(_, path, _)| path.as_path()).collect::<Vec<_>>());
         files.extend(known.into_iter().zip(sizes).map(|((key, path, blob), size)| (key, (path, Was::Blob(blob, size)))));
+        let stamps = on_threads(&to_read, |(_, path)| fs::metadata(path).ok().map(|meta| Stamp::of(&meta)));
+        let mut to_read: Vec<_> = to_read.into_iter().zip(stamps).filter_map(|((key, path), stamp)| Some((key, path, stamp?))).collect();
         // Many small files are worth more than a large one.
-        to_read.sort_unstable_by_key(|(stamp, ..)| stamp.len);
-        let mut room = MOST_KEPT;
-        for (stamp, key, path) in to_read {
-            let fits = stamp.len <= MOST_FILE_BYTES && stamp.len <= room;
-            let held = if fits { read_whole(&path).ok().flatten() } else { None };
-            room -= if held.is_some() { stamp.len } else { 0 };
-            files.insert(key, (path, Was::File(stamp, held)));
-        }
+        to_read.sort_unstable_by_key(|(.., stamp)| stamp.len);
+        let mut kept = 0;
+        let fit = to_read.iter().take_while(|(.., stamp)| {
+            kept += stamp.len;
+            stamp.len <= MOST_FILE_BYTES && kept <= MOST_KEPT
+        });
+        let fit = fit.count();
+        let mut held = on_threads(&to_read[..fit], |(_, path, _)| read_whole(path).ok().flatten()).into_iter();
+        files.extend(to_read.into_iter().map(|(key, path, stamp)| (key, (path, Was::File(stamp, held.next().flatten())))));
         Self { folder: folder.to_path_buf(), began, files, repositories, in_part }
     }
 
@@ -396,12 +403,27 @@ fn ends_on_disk(held: &Held, bytes: u64, crlf: Crlf, size: u64) -> Crlf {
 
 /// How large each of these files is, 0 for one that is gone.
 fn sizes_of(paths: &[&Path]) -> Vec<u64> {
-    let threads = std::thread::available_parallelism().map_or(4, usize::from).min(8);
-    let size = |path: &&Path| fs::metadata(path).map_or(0, |meta| meta.len());
-    std::thread::scope(|scope| {
-        let parts: Vec<_> = paths.chunks(paths.len().div_ceil(threads).max(1)).map(|part| scope.spawn(move || part.iter().map(size).collect::<Vec<_>>())).collect();
-        parts.into_iter().zip(paths.chunks(paths.len().div_ceil(threads).max(1))).flat_map(|(sizes, part)| sizes.join().unwrap_or_else(|_| vec![0; part.len()])).collect()
-    })
+    on_threads(paths, |path| fs::metadata(path).map_or(0, |meta| meta.len()))
+}
+
+/// Does the same with each of `all` on several threads, whoever is done takes the next one. The answers have the order of
+/// `all`.
+fn on_threads<T: Sync, R: Send>(all: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let works = || {
+        let taken = std::iter::from_fn(|| {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            all.get(at).map(|one| (at, work(one)))
+        });
+        taken.collect::<Vec<_>>()
+    };
+    let threads = THREADS.min(all.len());
+    let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..threads).map(|_| scope.spawn(works)).collect();
+        threads.into_iter().flat_map(|thread| thread.join().unwrap_or_else(|why| std::panic::resume_unwind(why))).collect()
+    });
+    done.sort_unstable_by_key(|(at, _)| *at);
+    done.into_iter().map(|(_, answer)| answer).collect()
 }
 
 /// Reads `<id> blob <size>`, that many bytes and a line end, again and again. One that Git doesn't have is `<id> missing`.
@@ -474,6 +496,37 @@ mod tests {
         assert!(told(&before, folder.path()).is_empty());
         change(folder.path());
         assert_eq!(told(&before, folder.path()), all_of_it());
+    }
+
+    #[test]
+    fn many_files_are_read_side_by_side_and_none_is_mixed_up() {
+        // Two that wait for each other are only done if they are at work at the same time.
+        let meet = std::sync::Barrier::new(2);
+        let all: Vec<usize> = (0..200).collect();
+        let answers = on_threads(&all, |number| {
+            if *number < 2 {
+                meet.wait();
+            }
+            number * 2
+        });
+        assert_eq!(answers, all.iter().map(|number| number * 2).collect::<Vec<_>>());
+        assert!(on_threads(&[] as &[usize], |number| *number).is_empty());
+
+        let folder = tempfile::tempdir().expect("a folder");
+        let text_of = |number: usize| format!("{number}\n").repeat(number + 1);
+        for number in 0..300 {
+            fs::write(folder.path().join(format!("{number}.txt")), text_of(number)).expect("written");
+        }
+        let before = Project::read(folder.path());
+        for number in 0..300 {
+            fs::remove_file(folder.path().join(format!("{number}.txt"))).expect("deleted");
+        }
+        let mut told = told(&before, folder.path());
+        assert_eq!(told.len(), 300);
+        for number in 0..300 {
+            let at = told.iter().position(|(name, ..)| *name == format!("{number}.txt")).expect("it is known");
+            assert_eq!(told.swap_remove(at).1, text(&text_of(number)));
+        }
     }
 
     #[test]
