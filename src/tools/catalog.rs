@@ -312,8 +312,12 @@ impl ServerCatalog {
     /// Creates a catalog pre-populated with Hex's built-in language servers, tools, and adapters.
     /// Cheap, pure in-memory, zero I/O or process spawning.
     pub fn new() -> Self {
+        let mut servers = default_server_catalog();
+        for command in servers.iter_mut().flat_map(|server| [&mut server.install, &mut server.update]).flatten() {
+            *command = for_this_user(command);
+        }
         Self {
-            servers: default_server_catalog(),
+            servers,
             tools: default_tool_requirements(),
             adapters: default_debug_adapters(),
             command_overrides: HashMap::new(),
@@ -875,9 +879,24 @@ fn list_toolchain_dirs() -> Vec<PathBuf> {
             dirs.push(home.join(".cargo").join("bin"));
             dirs.push(home.join(".dotnet").join("tools"));
             dirs.push(home.join(".local").join("bin"));
+            // Where go install and the installer of .NET put what they bring.
+            #[cfg(target_os = "linux")]
+            dirs.extend([home.join("go").join("bin"), home.join(".dotnet")]);
         }
+        #[cfg(target_os = "linux")]
+        dirs.extend(["/usr/local/go/bin", "/snap/bin"].map(PathBuf::from));
     }
     dirs
+}
+
+/// npm installs for everybody on the computer, and the npm of a distribution needs root for that. In `~/.local` it doesn't,
+/// and Hex looks there too.
+fn for_this_user(command: &str) -> String {
+    if cfg!(target_os = "linux") {
+        command.replacen("npm install -g ", "npm install -g --prefix \"$HOME/.local\" ", 1)
+    } else {
+        command.to_owned()
+    }
 }
 
 /// Reads the live system + user `PATH` (from the Windows Registry when on Windows) combined with
@@ -1376,7 +1395,8 @@ pub fn default_tool_requirements() -> Vec<ToolRequirement> {
             install_command: platform_choice(
                 Some("winget install --id Rustlang.Rustup -e --accept-source-agreements --accept-package-agreements"),
                 Some("brew install rustup"),
-                None,
+                // A new Ubuntu has wget and no curl.
+                Some("(curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs || wget -qO- https://sh.rustup.rs) | sh -s -- -y"),
             ),
             download_url: Some("https://rustup.rs/".into()),
         },
@@ -1959,6 +1979,15 @@ pub fn default_debug_adapters() -> Vec<DebugAdapterSpec> {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn npm_installs_for_one_user_where_everybody_needs_root() {
+        let catalog = ServerCatalog::default();
+        let commands: Vec<&String> = catalog.servers.iter().flat_map(|server| [&server.install, &server.update]).flatten().collect();
+        let of_npm = commands.iter().filter(|command| command.starts_with("npm install"));
+        assert!(of_npm.clone().count() > 10);
+        assert!(of_npm.clone().all(|command| command.contains("--prefix \"$HOME/.local\"") == cfg!(target_os = "linux")));
+    }
 
     #[cfg(windows)]
     #[test]
