@@ -19,13 +19,13 @@ fn note() -> ProjectNote {
 #[test]
 fn a_card_says_where_somebody_left_off() {
     let [_, large] = words_of(&note());
-    assert_eq!(large, "Main.scene.hor is open, 3 changes on main, 2 h ago");
+    assert_eq!(large, "Main.scene.hor open, 3 changes on main, 2 h ago");
     let code = ProjectNote { front: Some("src/ground.rs".into()), line: 88, in_engine: false, changes: 0, ..note() };
     let [small, large] = words_of(&code);
     assert!(small.starts_with("ground.rs, line 88, "), "{small}");
-    assert_eq!(large, "ground.rs is open, line 88, no changes on main, 2 h ago");
+    assert_eq!(large, "ground.rs open, line 88, no changes on main, 2 h ago");
     let broken = ProjectNote { errors: 1, branch: String::new(), ..code };
-    assert_eq!(words_of(&broken)[1], "ground.rs is open, 1 error, 2 h ago");
+    assert_eq!(words_of(&broken)[1], "ground.rs open, 1 error, 2 h ago");
     let empty = ProjectNote { front: None, branch: String::new(), ..note() };
     assert_eq!(words_of(&empty)[1], "2 h ago");
 }
@@ -47,9 +47,9 @@ fn a_card_goes_to_the_place_and_to_the_engine_only_if_that_is_there() {
 
     // Nothing more is known of it yet, or it isn't there.
     let card = card_of(path, &Seen { is_folder: true, ..Seen::default() }, true);
-    assert_eq!((card.does, card.button.as_str()), (Wish::Do(vec![folder]), "Go On"));
+    assert_eq!((card.does, card.button.as_str()), (Wish::Do(vec![folder]), "Continue"));
     let gone = card_of(path, &Seen { is_gone: true, ..Seen::default() }, true);
-    assert_eq!(gone.says, "isn't there any more");
+    assert_eq!(gone.says, "not found");
 }
 
 #[test]
@@ -69,8 +69,8 @@ fn a_file_opens_as_a_file_before_the_disk_has_answered() {
 #[test]
 fn somebody_new_gets_something_to_begin_with() {
     let names = |has_engine| first_cards(has_engine).into_iter().map(|card| card.name).collect::<Vec<_>>();
-    assert_eq!(names(true), ["Make it jump higher", "Write code", "New project", "Open a folder"]);
-    assert_eq!(names(false), ["Write code", "New project", "Open a folder"]);
+    assert_eq!(names(true), ["Tutorial", "New program", "New project", "No folder open"]);
+    assert_eq!(names(false), ["New program", "New project", "No folder open"]);
     // The line that the lesson is about is the one that is marked.
     let cards = first_cards(true);
     let StartArt::Code(lesson) = &cards[0].art else { panic!("it shows code") };

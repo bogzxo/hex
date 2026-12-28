@@ -1334,8 +1334,8 @@ impl SymbolsLeftOut {
     /// What is said of it, `""` when every declaration is there. `reads_large` is what the index was made with.
     #[must_use]
     pub fn says(&self, reads_large: bool) -> String {
-        let files = self.files.says(most_read(reads_large), "not searched for symbols");
-        let full = if self.is_full { "Only the first 250,000 symbols are listed" } else { "" };
+        let files = self.files.says(most_read(reads_large), "not indexed");
+        let full = if self.is_full { "Symbol limit reached, first 250,000 listed" } else { "" };
         [full, &files].into_iter().filter(|said| !said.is_empty()).collect::<Vec<_>>().join(", ")
     }
 
@@ -1662,7 +1662,7 @@ mod tests {
         let (mut all, mut last) = (0, String::new());
         let left_out = index_symbols_in_parts(&files, false, None, |part| all += part.len());
         assert_eq!((all, left_out.files), (found.len(), LeftOut { large: 1, binary: 1, unreadable: 0 }));
-        assert_eq!(left_out.says(false), "1 file over 1 MB not searched for symbols, 1 file without text not searched for symbols");
+        assert_eq!(left_out.says(false), "1 file over 1 MB not indexed, 1 file with binary content not indexed");
         assert!(left_out.has_large(false));
         let left_out = index_symbols_in_parts(&files, true, None, |part| {
             last = part.iter().map(|symbol| symbol.name.as_str()).find(|name| name.starts_with("too")).unwrap_or_default().to_owned();

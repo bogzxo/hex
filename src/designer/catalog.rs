@@ -408,7 +408,7 @@ mod table_tests {
             ("true or false", "bool"),
             ("r,g,b", "color"),
             ("left, top, right, bottom", "insets"),
-            ("takes a number", "number"),
+            ("expects a number", "number"),
             ("pair", "vec2"),
         ];
         match words(&wrong) {

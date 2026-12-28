@@ -162,7 +162,7 @@ mod tests {
         app(&mut window).dispatch(crate::bridge::AppAction::RunCommand("lsp.format_selection".to_owned()));
         window.frame();
         let said = app(&mut window).status.message.clone();
-        assert!(said.starts_with("Format Selection needs a language server"), "{said}");
+        assert!(said.starts_with("Format Selection requires a language server"), "{said}");
         drop(window);
         let _ = fs::remove_dir_all(folder);
     }

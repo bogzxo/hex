@@ -57,7 +57,7 @@ impl Chosen {
         let names = (!self.whole && letters <= MOST_NAMES).then(|| tests.iter().map(|test| test.full_name.clone()).collect());
         let what = match tests.as_slice() {
             [one] if !self.whole => one.name.clone(),
-            _ if names.is_none() => format!("All of {}", plain_name(&self.project)),
+            _ if names.is_none() => format!("All tests in {}", plain_name(&self.project)),
             _ => format!("{} tests of {}", tests.len(), plain_name(&self.project)),
         };
         RunRequest { project: self.project.id.clone(), names, what, debug: false }
@@ -275,7 +275,7 @@ impl Desk {
                 return Ok(found);
             }
             if cancel.is_stopped() {
-                return Err("Stopped.".to_owned());
+                return Err("Stopped".to_owned());
             }
             if Instant::now() > end {
                 return Err("Looking for the tests takes too long. Is something very large in the folder?".to_owned());

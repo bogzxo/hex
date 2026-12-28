@@ -360,12 +360,12 @@ pub(super) fn why_no_name(name: &str) -> Option<String> {
     let mut letters = name.chars();
     let begins = letters.next().is_some_and(|first| first.is_ascii_alphabetic() || first == '_');
     if name.is_empty() {
-        return Some("It needs a name.".into());
+        return Some("Name required".into());
     }
     if !begins || !letters.all(|letter| letter.is_ascii_alphanumeric() || letter == '_') {
-        return Some("A name has letters, digits and _, and starts with a letter.".into());
+        return Some("Names consist of letters, digits and _, and start with a letter".into());
     }
-    KEYWORDS.contains(&name).then(|| format!("{name} is a word of the language."))
+    KEYWORDS.contains(&name).then(|| format!("{name} is a reserved word in HIDL"))
 }
 
 /// `text` with something else in each of these places.
@@ -404,7 +404,7 @@ pub(super) fn with_tag(manifest: &str, tag: &str) -> Result<String, String> {
     let there = listed_in(&parsed(manifest), TAGS);
     let Some((last, _)) = there.last() else {
         let added = hidl_syntax::data::with_project_entry(manifest, &[TAGS], &format!("[{tag}]"));
-        return added.map_err(|why| why.first().map_or_else(|| "project.hor can't be read".into(), |why| why.message.clone()));
+        return added.map_err(|why| why.first().map_or_else(|| "Can't read project.hor".into(), |why| why.message.clone()));
     };
     if there.iter().any(|(_, name)| name == tag) {
         return Ok(manifest.to_owned());
@@ -471,7 +471,7 @@ impl Texts {
         if let Some(script) = script {
             let held = self.files.iter_mut().find(|(path, _)| *path == script.path);
             let Some((_, text)) = held.filter(|(_, text)| *text == script.before) else {
-                return Err("The script has changed in the meantime. Open the kind again.".into());
+                return Err("The script was changed in the meantime. Open the type again.".into());
             };
             *text = script.after;
         }
@@ -511,7 +511,7 @@ impl Texts {
         }
         found.retain(|(.., places)| !places.is_empty());
         if found.is_empty() {
-            return Err(format!("There is no {} {from} in this project.", what.is_called()));
+            return Err(format!("{} {from} not found in this project", what.is_called()));
         }
         let places = found.iter().map(|(path, _, places)| ((*path).clone(), places.len())).collect();
         let changes = found.into_iter().map(|(path, text, places)| FileChange {
@@ -538,7 +538,7 @@ impl Texts {
             if *path == manifest {
                 let there = listed_in(&ast, TAGS);
                 if there.iter().any(|(_, name)| name == to) {
-                    return Err(format!("There is a tag {to} already."));
+                    return Err(format!("Tag {to} already exists"));
                 }
                 found.push((path, text, of(there)));
                 continue;
@@ -564,7 +564,7 @@ impl Texts {
     ) -> Result<(), String> {
         let known = [&schema::D2, &schema::D3].into_iter().flat_map(|schema| schema.components);
         if known.map(|component| component.name).any(|name| name == to) {
-            return Err(format!("{to} is a component of the engine."));
+            return Err(format!("{to} is a component of the engine"));
         }
         for (path, text) in self.scripts() {
             let ast = parsed(text);
@@ -574,7 +574,7 @@ impl Texts {
             };
             if ast.nodes.iter().any(|node| is_type(node.kind) && declares(node)) {
                 let file = path.file_name().unwrap_or_default().to_string_lossy();
-                return Err(format!("{file} has something called {to} already."));
+                return Err(format!("{file} already declares {to}"));
             }
             // What stands behind a dot is a value of an enum or a field.
             let own = words(&ast).filter(|(_, word, before)| *word == from && *before != ".");
@@ -611,7 +611,7 @@ impl Texts {
                 let is_own = text_of(ast, holder.name) == kind;
                 let mut members = holder.children.iter().map(|&id| text_of(ast, ast.nodes[id].name));
                 if is_own && members.clone().any(|name| name == to) {
-                    return Err(format!("{kind} has a field {to} already."));
+                    return Err(format!("{kind} already has a field {to}"));
                 }
                 is_alone &= is_own || !members.any(|name| name == from);
             }
@@ -797,7 +797,7 @@ impl ProjectNames {
         let answer = match self.looking.as_ref()?.try_recv() {
             Ok(answer) => answer,
             Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => Err("The files of the project can't be looked through.".into()),
+            Err(TryRecvError::Disconnected) => Err("Can't scan the project files".into()),
         };
         self.looking = None;
         Some(answer)
@@ -922,7 +922,7 @@ mod tests {
             behaviour Hers() for prefabs.hero { expects { zone: Zone } }\n\
             behaviour Alone() { }\n";
         let expects = [("zone", "Zone"), ("hull", "Collider3D")].map(|(name, ty)| (name.to_owned(), ty.to_owned()));
-        assert_eq!(rules(&parsed(script)), [Rule { name: "Goes".into(), expects: expects.into() }]);
+        assert_eq!(rules(&parsed(script)), [Rule { name: "Moving".into(), expects: expects.into() }]);
     }
 
     #[test]

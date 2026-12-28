@@ -13,8 +13,8 @@ pub(super) const FILE: &str = "file";
 /// What the menu of the composer has besides Cut, Copy and Paste.
 pub(super) fn offers() -> Vec<ContextMenuEntry> {
     vec![
-        ContextMenuEntry::new(OPEN_FILE, "Add the Open File").with_separator_before(true),
-        ContextMenuEntry::new(FILE, "Add a File\u{2026}"),
+        ContextMenuEntry::new(OPEN_FILE, "Add Open File").with_separator_before(true),
+        ContextMenuEntry::new(FILE, "Add File\u{2026}"),
         ContextMenuEntry::new(ChatComposer::CLEAR, "Clear").with_separator_before(true),
     ]
 }
@@ -31,14 +31,14 @@ pub(super) const fn can_wait(snap: &ViewSnapshot) -> bool {
 pub(super) fn composing(snap: &ViewSnapshot) -> ChatComposing {
     let is_agent = snap.agent.is_some();
     let sends = if can_wait(snap) {
-        vec![button("Send Now", "The agent hears it while it works (Enter)"), button("After This Turn", "It is sent when this turn is over (Ctrl+Enter)")]
+        vec![button("Send Now", "Send now, while the agent is running (Enter)"), button("Queue", "Send after this turn (Ctrl+Enter)")]
     } else {
-        vec![button("Send", if snap.running { "The agent hears it while it works (Enter)" } else { "Enter sends, Shift+Enter begins a new line" })]
+        vec![button("Send", if snap.running { "Send now, while the agent is running (Enter)" } else { "Enter sends, Shift+Enter inserts a line break" })]
     };
     let hint = match (is_agent, snap.has_commands) {
-        (true, _) => "Write to this agent",
-        (false, true) => "Write a message, @ for a file, a symbol or an entity, / for a command",
-        (false, false) => "Write a message, @ for a file, a symbol or an entity",
+        (true, _) => "Message to this agent",
+        (false, true) => "Message. @ adds a file, symbol or entity, / a command",
+        (false, false) => "Message. @ adds a file, symbol or entity",
     };
     ChatComposing {
         hint: hint.to_owned(),
@@ -47,7 +47,7 @@ pub(super) fn composing(snap: &ViewSnapshot) -> ChatComposing {
         note: if is_agent { agent_may(snap.mode_value).to_owned() } else { String::new() },
         sends,
         waiting: snap.queued.clone(),
-        waits_for: "After this turn".to_owned(),
+        waits_for: "Queued".to_owned(),
         looks_up: vec![ChatLookUp { sign: '@', is_first: false }, ChatLookUp { sign: '/', is_first: true }],
     }
 }
@@ -60,8 +60,8 @@ fn choices(snap: &ViewSnapshot) -> Vec<ChatButton> {
     let effort = if snap.effort_index == 0 { "Default effort".to_owned() } else { format!("{} effort", snap.effort_label) };
     let mode = snap.mode_value;
     vec![
-        button(model, "Which agent answers, and with which model"),
-        button(effort, "How long it thinks before it answers"),
+        button(model, "Select agent and model"),
+        button(effort, "Reasoning effort"),
         button(mode.label(), format!("{}, {}", mode.label(), mode.says())),
     ]
 }
@@ -69,11 +69,11 @@ fn choices(snap: &ViewSnapshot) -> Vec<ChatButton> {
 /// What an agent may do, which is never more than its chat.
 const fn agent_may(mode: PermissionMode) -> &'static str {
     match mode {
-        PermissionMode::Auto => "It may do what its chat may, and asks before it changes or runs something",
-        PermissionMode::AcceptEdits => "It may do what its chat may, and asks before commands",
-        PermissionMode::Judged => "It may do what its chat may. A model decides about its commands for you, and it can be wrong",
-        PermissionMode::Plan => "It may do what its chat may, which is to read",
-        PermissionMode::Bypass => "It may do what its chat may, and asks nobody",
+        PermissionMode::Auto => "Permissions of its chat: asks before every change and every command",
+        PermissionMode::AcceptEdits => "Permissions of its chat: asks before commands",
+        PermissionMode::Judged => "Permissions of its chat: a model approves commands for you, it can be wrong",
+        PermissionMode::Plan => "Permissions of its chat: read-only",
+        PermissionMode::Bypass => "Permissions of its chat: never asks",
     }
 }
 
@@ -85,11 +85,11 @@ mod tests {
     fn only_a_chat_that_works_has_messages_that_wait() {
         let names = |snap: &ViewSnapshot| composing(snap).sends.into_iter().map(|send| send.name).collect::<Vec<_>>();
         let chat = ViewSnapshot { running: true, ..ViewSnapshot::default() };
-        assert_eq!(names(&chat), ["Send Now", "After This Turn"]);
+        assert_eq!(names(&chat), ["Send Now", "Queue"]);
         let agent = ViewSnapshot { agent: Some(true), ..chat };
         assert_eq!(names(&agent), ["Send"]);
         let has = composing(&agent);
-        assert!(has.choices.is_empty() && has.note.starts_with("It may do what its chat may"));
+        assert!(has.choices.is_empty() && has.note.starts_with("Permissions of its chat"));
         assert_eq!(names(&ViewSnapshot::default()), ["Send"]);
     }
 }

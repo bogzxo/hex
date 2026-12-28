@@ -246,8 +246,8 @@ impl HexApp {
             return;
         }
         let ended = publishing.result().filter(|_| was_running).map(|result| match result {
-            Ok(report) => (format!("{} was published into {}", publishing.name(), report.output.display()), false),
-            Err(why) => (format!("{} wasn't published. {why}", publishing.name()), true),
+            Ok(report) => (format!("Published {} to {}", publishing.name(), report.output.display()), false),
+            Err(why) => (format!("Can't publish {}. {why}", publishing.name()), true),
         });
         let Some(window) = self.engine_state.publish else { return };
         self.engine_publish_fill(window);

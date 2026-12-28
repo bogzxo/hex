@@ -56,10 +56,10 @@ fn a_part_that_is_missing_says_what_it_is_good_for_and_what_puts_it_there() {
     let mut found = everything(&catalog, &[".py"], true);
     found.debuggers.insert(DEBUGPY.to_owned(), Program::default());
     let parts = parts_of("python", &found);
-    assert_eq!(says(&parts), "Runs, is checked while you write, can't be debugged yet");
+    assert_eq!(says(&parts), "Runs, live diagnostics, no debugger installed");
     let debugs = part(&parts, Slot::Debugs);
     assert_eq!(debugs.state, State::Missing);
-    assert_eq!(debugs.good_for, "With debugpy, F5 stops at your breakpoints and shows what is in your variables. 3 MB from pypi.org.");
+    assert_eq!(debugs.good_for, "With debugpy, breakpoints, stepping and variables when you start with F5. 3 MB from pypi.org.");
     assert!(lines(debugs)[0].ends_with(" -m pip install debugpy"), "{:?}", debugs.steps);
     assert_eq!(part(&parts, Slot::Runs).name, "Python 30.1");
     assert_eq!(part(&parts, Slot::Formats).state, State::NotYet);
@@ -99,7 +99,7 @@ fn what_something_needs_comes_before_it() {
         let checks = part(&python, Slot::Checks);
         let names: Vec<_> = checks.steps.iter().map(|step| step.name.as_str()).collect();
         assert_eq!(names, ["Node.js", "Pyright"]);
-        assert!(checks.good_for.ends_with("20 MB from npmjs.com. Node.js comes first, because Pyright needs it."), "{}", checks.good_for);
+        assert!(checks.good_for.ends_with("20 MB from npmjs.com. Node.js installed first, Pyright requires it."), "{}", checks.good_for);
         let rust = parts_of("rust", &found);
         assert_eq!(lines(part(&rust, Slot::Runs)).last(), Some(&"rustup default stable"));
         assert_eq!(part(&rust, Slot::Runs).steps.len(), 2);
@@ -124,7 +124,7 @@ fn a_program_that_is_too_old_or_only_a_stand_in_is_not_there() {
     let rust = parts_of("rust", &found);
     assert_eq!(part(&rust, Slot::Checks).state, State::DoesNotRun);
     assert_eq!(part(&rust, Slot::Formats).state, State::ComesWith);
-    assert_eq!(says(&rust), "Runs, isn't checked yet, can be debugged");
+    assert_eq!(says(&rust), "Runs, no language server installed, debugging");
 }
 
 #[test]
@@ -133,8 +133,8 @@ fn a_server_waits_only_in_a_folder_that_nobody_trusts_and_that_has_its_language(
     let rust = parts_of("rust", &found);
     let checks = part(&rust, Slot::Checks);
     assert_eq!(checks.state, State::WaitsForTrust);
-    assert_eq!(checks.good_for, "rust-analyzer can run code of the project. So it starts only in a folder you trust.");
-    assert_eq!(says(&rust), "Runs, is checked once you trust the folder, can be debugged");
+    assert_eq!(checks.good_for, "rust-analyzer executes code from the project, so it only starts in a folder you trust.");
+    assert_eq!(says(&rust), "Runs, diagnostics blocked until you trust the folder, debugging");
     assert!(part(&parts_of("go", &found), Slot::Checks).state.works());
     // Hex reads HIDL itself and runs nothing for it.
     let mut hidl = everything(&ServerCatalog::new(), &[".hor"], false);
@@ -167,7 +167,7 @@ fn a_folder_says_what_it_has_and_what_it_still_needs() {
     let says = |server: &str| facts(&trusted, server).iter().map(|fact| (fact.label, fact.says.clone(), fact.needs.as_ref().map(|need| need.command.clone()))).collect::<Vec<_>>();
     let project = Path::new("App").join("App.csproj").to_string_lossy().into_owned();
     assert_eq!(says("csharp"), [("Project", project, None), ("Packages", "missing".to_owned(), Some("dotnet restore".to_owned()))]);
-    assert_eq!(says("cpp"), [("Compiler flags", "missing".to_owned(), Some("cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON".to_owned()))]);
+    assert_eq!(says("cpp"), [("Compiler Flags", "missing".to_owned(), Some("cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON".to_owned()))]);
     assert_eq!(says("typescript"), [("Packages", "missing".to_owned(), Some("yarn install".to_owned()))]);
     // Those commands run code of the folder, so they wait for a yes.
     let mut found = everything(&ServerCatalog::new(), &[], false);
@@ -243,7 +243,7 @@ mod window {
         found.servers.insert("markdown".to_owned(), Program::default());
         let mut window = Window::new(shown(found));
         let said = window.said();
-        assert!(said.contains("can't be debugged yet") && said.contains("1 missing"), "{said}");
+        assert!(said.contains("no debugger installed") && said.contains("1 missing"), "{said}");
         window.press(Role::Button, "Install");
         let wants = window.view().take_wants();
         let [Wants::Install { part, steps }] = wants.as_slice() else { panic!("{wants:?}") };
@@ -255,7 +255,7 @@ mod window {
     #[test]
     fn a_language_that_somebody_chose_stays_when_more_is_known() {
         let mut window = Window::new(Shown { catalog: Some(ServerCatalog::new()), ..Shown::default() });
-        assert!(window.said().contains("Looking for what is there"));
+        assert!(window.said().contains("Checking installed tools"));
         window.press(Role::ListBoxOption, "Go");
         let mut found = everything(&ServerCatalog::new(), &[".py"], true);
         found.debuggers.insert(DEBUGPY.to_owned(), Program::default());
@@ -282,8 +282,8 @@ mod window {
         shown.installs = vec![install];
         window.view().show(shown);
         window.frame();
-        assert!(window.said().contains("There is no right to write where it goes."), "{}", window.said());
-        window.press(Role::Button, "Try Again");
+        assert!(window.said().contains("Access denied. The installer may need administrator rights."), "{}", window.said());
+        window.press(Role::Button, "Retry");
         assert!(matches!(window.view().take_wants().as_slice(), [Wants::Install { steps, .. }] if steps.len() == 1));
     }
 }

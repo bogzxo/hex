@@ -258,11 +258,11 @@ fn source_of(command: &str) -> &'static str {
     let sources = [
         ("npm ", "from npmjs.com"),
         ("pip install", "from pypi.org"),
-        ("winget ", "from its makers, through winget"),
+        ("winget ", "from the vendor, through winget"),
         ("brew ", "through Homebrew"),
         ("dotnet tool", "from nuget.org"),
-        ("go install", "as source, and Go builds it"),
-        ("cargo install", "as source, and Cargo needs a few minutes to build it"),
+        ("go install", "as source code, compiled by Go"),
+        ("cargo install", "as source code, compiled by Cargo in a few minutes"),
         ("rustup ", "through rustup"),
         ("github.com", "from GitHub"),
     ];
@@ -272,7 +272,7 @@ fn source_of(command: &str) -> &'static str {
 /// `20 MB from npmjs.com.`
 fn comes_from(what: &str, command: &str) -> String {
     let source = source_of(command);
-    size_of(what).map_or_else(|| format!("It comes {source}."), |size| format!("{size} {source}."))
+    size_of(what).map_or_else(|| format!("Installed {source}."), |size| format!("{size} {source}."))
 }
 
 /// Everything that the parts are made from.
@@ -340,8 +340,8 @@ fn what_comes_first(steps: &[Step], name: &str) -> String {
     let before: Vec<_> = steps.iter().take(steps.len().saturating_sub(1)).map(|step| step.name.as_str()).collect();
     match before.as_slice() {
         [] => String::new(),
-        [one] => format!(" {one} comes first, because {name} needs it."),
-        [all @ .., last] => format!(" {} and {last} come first, because {name} needs them.", all.join(", ")),
+        [one] => format!(" {one} is installed first, {name} requires it."),
+        [all @ .., last] => format!(" {} and {last} are installed first, {name} requires them.", all.join(", ")),
     }
 }
 
@@ -374,9 +374,9 @@ impl Language {
     }
 
     fn runs(&self, known: Known<'_>) -> Option<Part> {
-        const LABEL: &str = "Runs with";
+        const LABEL: &str = "Runtime";
         if self.is_hidl() {
-            return Some(self.part(Slot::Runs, LABEL, "Hex itself".to_owned(), State::OfHex));
+            return Some(self.part(Slot::Runs, LABEL, "Included in Hex".to_owned(), State::OfHex));
         }
         let tools = || self.runs_with.iter().filter_map(|id| known.catalog.tools().iter().find(|tool| tool.id == *id));
         let first = tools().next()?;
@@ -387,13 +387,13 @@ impl Language {
         if part.state.is_missing() {
             (part.steps, part.page) = steps_to(&[tool.id.clone()], known, None, None);
             let from = part.steps.last().and_then(Step::line).map(|line| comes_from(&tool.id, line)).unwrap_or_default();
-            part.good_for = format!("With {name}, Hex can start your programs. {from}{}", what_comes_first(&part.steps, name));
+            part.good_for = format!("{name} is required to run programs. {from}{}", what_comes_first(&part.steps, name));
         }
         Some(part)
     }
 
     fn checks(&self, known: Known<'_>) -> Option<Part> {
-        const LABEL: &str = "Checks with";
+        const LABEL: &str = "Language Server";
         let found_of = |spec: &LanguageServerSpec| known.found.and_then(|found| found.servers.get(&spec.name));
         let state_of = |spec: &LanguageServerSpec| {
             if (known.is_off)(&spec.name) {
@@ -415,20 +415,20 @@ impl Language {
         let specs: Vec<_> = self.specs(known.catalog).map(|spec| (spec, state_of(spec))).collect();
         let (spec, state) = specs.iter().find(|(_, state)| !state.works()).or(specs.first()).cloned()?;
         if self.is_hidl() && state.works() {
-            return Some(self.part(Slot::Checks, LABEL, "Hex itself".to_owned(), State::OfHex));
+            return Some(self.part(Slot::Checks, LABEL, "Included in Hex".to_owned(), State::OfHex));
         }
         let name = server_called(spec);
         let mut part = self.part(Slot::Checks, LABEL, with_version(&name, found_of(spec)), state);
         part.can_change = (!self.is_hidl()).then(|| Changes::Server(spec.name.clone()));
         match part.state {
-            State::WaitsForTrust => part.good_for = format!("{name} can run code of the project. So it starts only in a folder you trust."),
+            State::WaitsForTrust => part.good_for = format!("{name} can run code of the project, so it only starts in a folder you trust."),
             State::Missing | State::DoesNotRun => {
                 let own = spec.install.clone().map(|command| Step::install(name.clone(), Does::Run { command, folder: None }));
                 (part.steps, part.page) = steps_to(&spec.tools, known, own, spec.releases_page());
-                let does = if self.is_run() { ", completes names and goes to where something is defined" } else { " and completes what you type" };
-                let shows = if self.is_run() { "shows mistakes while you write" } else { "shows mistakes" };
+                let does = if self.is_run() { ", completes names and goes to definitions" } else { " and completes code" };
+                let shows = if self.is_run() { "shows errors while you type" } else { "shows errors" };
                 let from = part.steps.last().and_then(Step::line).map(|line| comes_from(&format!("server:{}", spec.name), line)).unwrap_or_default();
-                part.good_for = format!("With {name}, Hex {shows}{does}. {from}{}", what_comes_first(&part.steps, &name));
+                part.good_for = format!("{name} {shows}{does}. {from}{}", what_comes_first(&part.steps, &name));
             }
             _ => {}
         }
@@ -436,16 +436,16 @@ impl Language {
     }
 
     fn debugs(&self, known: Known<'_>) -> Option<Part> {
-        const LABEL: &str = "Debugs with";
+        const LABEL: &str = "Debugger";
         if !self.is_run() {
             return None;
         }
         if self.is_hidl() {
-            return Some(self.part(Slot::Debugs, LABEL, "Hex itself".to_owned(), State::OfHex));
+            return Some(self.part(Slot::Debugs, LABEL, "Included in Hex".to_owned(), State::OfHex));
         }
         let mut endings = self.specs(known.catalog).flat_map(|spec| &spec.extensions);
         let Some(adapter) = endings.find_map(|ending| known.catalog.adapter_for_path(Path::new(&format!("a{ending}")))) else {
-            return Some(self.part(Slot::Debugs, LABEL, "nothing yet".to_owned(), State::NotYet));
+            return Some(self.part(Slot::Debugs, LABEL, "no recent items".to_owned(), State::NotYet));
         };
         let program = known.found.and_then(|found| found.debuggers.get(&adapter.id));
         let is_here = program.is_some_and(|program| program.path.is_some());
@@ -463,31 +463,31 @@ impl Language {
         let mut part = self.part(Slot::Debugs, LABEL, with_version(name, program), state);
         part.can_change = (adapter.id == "netcoredbg").then_some(Changes::Debugger);
         if part.state == State::Missing {
-            let does = "F5 stops at your breakpoints and shows what is in your variables";
+            let does = "breakpoints, stepping and variables when you start with F5";
             if adapter.id == DEBUGPY {
                 let step = known.found.map(|found| debugpy_step(found, known.catalog));
                 (part.steps, part.page) = steps_to(&["python".to_owned()], known, step, None);
                 let from = comes_from(DEBUGPY, "pip install");
-                let into = if known.found.is_some_and(|found| found.folder.usable_python().is_some()) { " It goes into the environment of this folder." } else { "" };
-                part.good_for = format!("With {name}, {does}. {from}{into}{}", what_comes_first(&part.steps, name));
+                let into = if known.found.is_some_and(|found| found.folder.usable_python().is_some()) { " Installed into the virtual environment of this folder." } else { "" };
+                part.good_for = format!("{name} adds {does}. {from}{into}{}", what_comes_first(&part.steps, name));
             } else if let Some(download) = download {
                 part.steps = vec![Step::install(name, Does::Fetch(download.adapter.to_owned()))];
-                part.good_for = format!("With {name}, {does}. {} from GitHub.", download.size);
+                part.good_for = format!("{name} adds {does}. {} from GitHub.", download.size);
             } else {
-                part.good_for = format!("With {name}, {does}.");
+                part.good_for = format!("{name} adds {does}.");
             }
         }
         Some(part)
     }
 
     fn formats(&self, checks: &Part) -> Option<Part> {
-        const LABEL: &str = "Formats with";
+        const LABEL: &str = "Formatter";
         let part = |name: &str, state| Some(self.part(Slot::Formats, LABEL, name.to_owned(), state));
         match self.formats {
             Formats::No => None,
-            Formats::NotYet => part("nothing yet", State::NotYet),
+            Formats::NotYet => part("no recent items", State::NotYet),
             Formats::AsItChecks => match &checks.state {
-                State::Here { .. } => part(&checks.name, State::Here { place: "the same program".to_owned() }),
+                State::Here { .. } => part(&checks.name, State::Here { place: "same program as the language server".to_owned() }),
                 State::OfHex | State::Looking => part(&checks.name, checks.state.clone()),
                 State::NotYet | State::CouldBeHere | State::ComesWith | State::Off => None,
                 _ => part(&checks.name, State::ComesWith),
@@ -515,13 +515,13 @@ pub fn says(parts: &[Part]) -> String {
     let mut said = Vec::new();
     for part in parts {
         said.push(match (&part.slot, &part.state) {
-            (_, State::Looking) => return "Looking for what is there".to_owned(),
-            (Slot::Runs, state) => if state.works() { "runs" } else { "doesn't run yet" },
-            (Slot::Checks, State::WaitsForTrust) => "is checked once you trust the folder",
-            (Slot::Checks, State::Off) => "isn't checked, because that is off",
-            (Slot::Checks, state) => if state.works() { "is checked while you write" } else { "isn't checked yet" },
-            (Slot::Debugs, State::NotYet) => "can't be debugged in Hex",
-            (Slot::Debugs, state) => if state.works() { "can be debugged" } else { "can't be debugged yet" },
+            (_, State::Looking) => return "Checking installed tools".to_owned(),
+            (Slot::Runs, state) => if state.works() { "runs" } else { "runtime not installed" },
+            (Slot::Checks, State::WaitsForTrust) => "diagnostics blocked until you trust the folder",
+            (Slot::Checks, State::Off) => "diagnostics disabled",
+            (Slot::Checks, state) => if state.works() { "live diagnostics" } else { "no language server installed" },
+            (Slot::Debugs, State::NotYet) => "debugging not supported",
+            (Slot::Debugs, state) => if state.works() { "debugging" } else { "no debugger installed" },
             (Slot::Formats | Slot::Folder(_), _) => continue,
         });
     }

@@ -158,7 +158,7 @@ impl HexApp {
             LocalAiEvent::ChooseProgram => {
                 let name = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
                 let from = self.settings.borrow().llamacpp_folder.trim().to_owned();
-                let request = request("Pick llama-server (from a llama.cpp release)", from, FileFilter::new("llama-server", name));
+                let request = request("Select llama-server (from a llama.cpp release)", from, FileFilter::new("llama-server", name));
                 self.pick(&request, |app, picked| {
                     app.settings.borrow_mut().llamacpp_server = picked;
                     app.agentic_state.local.asked_ms = None;
@@ -180,7 +180,7 @@ impl HexApp {
             let last = Path::new(settings.llamacpp_model.trim()).parent().map(|folder| folder.to_string_lossy().into_owned());
             last.filter(|folder| !folder.is_empty()).unwrap_or_else(|| settings.llamacpp_models.trim().to_owned())
         };
-        let request = request("Pick the model file (.gguf)", from, FileFilter::new("GGUF models", "*.gguf"));
+        let request = request("Select Model File (.gguf)", from, FileFilter::new("GGUF models", "*.gguf"));
         self.pick(&request, |app, picked| {
             let mut settings = app.settings.borrow_mut();
             if let Some(folder) = Path::new(&picked).parent() {
@@ -214,7 +214,7 @@ impl HexApp {
         if let Some(start) = local.start.take() {
             start.cancel.store(true, Ordering::SeqCst);
         }
-        local.note("Stopped.");
+        local.note("Stopped");
         let (tell, asks) = mpsc::channel();
         local.asks = Some(asks);
         std::thread::spawn(move || {
@@ -247,7 +247,7 @@ impl HexApp {
                     match ends {
                         Ok(port) => {
                             local.found = Some(LocalCheck::Running);
-                            local.note(&format!("Ready on port {port}."));
+                            local.note(&format!("Ready on port {port}"));
                         }
                         Err(why) => local.note(&why),
                     }

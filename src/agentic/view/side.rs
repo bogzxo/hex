@@ -101,18 +101,18 @@ impl Beside {
         let mut pieces = Vec::new();
         pieces.extend(snap.preview.as_ref().map(|preview| ChatPiece::Preview(preview_of(preview, snap.selected_chat))));
         if self.files.is_empty() {
-            pieces.push(ChatPiece::Words("Nothing has changed. Files that the agent changes stand here, with what was taken out and what was put in.".to_owned()));
+            pieces.push(ChatPiece::Words("No changes. Files changed by the agent are listed here with added and removed lines.".to_owned()));
         } else {
             pieces.push(ChatPiece::Answers {
-                says: "Your files have them already".to_owned(),
-                accept: button("Accept All", "All changes stay, and the list is empty"),
-                reject: button("Reject All", "Every file is as it was before the agent"),
+                says: "Your files already contain these changes".to_owned(),
+                accept: button("Accept All", "Keep all changes and clear the list"),
+                reject: button("Reject All", "Restore all files to their state before the agent"),
             });
             pieces.extend(self.files.iter().cloned().map(ChatPiece::File));
         }
         let times = snap.frames.as_ref().map_or(0, |frames| frames.rows.len());
         if !snap.saw.is_empty() || times > 0 {
-            pieces.push(ChatPiece::Head("What Hex saw itself".to_owned()));
+            pieces.push(ChatPiece::Head("Verified by Hex".to_owned()));
         }
         pieces.extend(snap.saw.iter().map(|saw| ChatPiece::Seen { good: saw.good, runs: saw.runs, says: saw.says.clone(), when: saw.when.clone() }));
         for (at, (name, values)) in snap.frames.iter().flat_map(|frames| frames.rows.iter().enumerate()) {
@@ -121,9 +121,9 @@ impl Beside {
             pieces.push(ChatPiece::Values { name: name.clone(), values: values.clone(), is_head: at == 0, tone });
         }
         if let Some(is_on) = snap.repairs {
-            pieces.push(ChatPiece::Head("When the game stops".to_owned()));
-            pieces.push(ChatPiece::Switch { says: "Repair it by itself".to_owned(), is_on });
-            pieces.push(ChatPiece::Words("In this project, at most three tries for each crash. Off means that Hex asks first.".to_owned()));
+            pieces.push(ChatPiece::Head("When the Game Stops".to_owned()));
+            pieces.push(ChatPiece::Switch { says: "Repair automatically".to_owned(), is_on });
+            pieces.push(ChatPiece::Words("This project only. At most three attempts per crash. Off: Hex asks first.".to_owned()));
         }
         pieces
     }
@@ -152,16 +152,16 @@ fn preview_of(preview: &ViewPreview, chat: Option<u64>) -> ChatPreview {
     ChatPreview {
         shot: preview.shot.as_ref().map(|(shot, _)| ChatShot { file: shot.file.clone(), size: shot.size }),
         of: chat.unwrap_or_default(),
-        switch: button("Follow the agent", "When the agent has changed a scene, Hex makes a screenshot of it"),
+        switch: button("Follow Agent", "Take a screenshot when the agent has changed a scene"),
         is_on: preview.follows,
-        button: button("Open in Engine", "Look at the scene from here"),
+        button: button("Open in Engine", "Open this camera position in the Engine workspace"),
         about: preview.shot.as_ref().and_then(|(_, look)| look.entity.clone()).unwrap_or_default(),
     }
 }
 
 fn pieces_of_plan(snap: &ViewSnapshot) -> Vec<ChatPiece> {
     if snap.plan.is_empty() {
-        return vec![ChatPiece::Words("No plan yet. When the agent makes one, its steps stand here and are ticked off as it goes.".to_owned())];
+        return vec![ChatPiece::Words("No plan. The steps of the agent's plan are listed here and checked off.".to_owned())];
     }
     let steps = snap.plan.iter().map(|item| {
         let how = match item.state {

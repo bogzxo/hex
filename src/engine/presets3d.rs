@@ -141,7 +141,7 @@ fn read_all(files: Vec<(String, Option<PathBuf>, String)>) -> Vec<Preset> {
     let load = |name: &str| {
         let file = |path: &str| {
             let text = path.strip_suffix(ENDING).and_then(text_of);
-            text.map(str::to_owned).ok_or_else(|| format!("There is no {path}"))
+            text.map(str::to_owned).ok_or_else(|| format!("File not found: {path}"))
         };
         let named = |name: &str| text_of(name).map(|_| format!("{name}{ENDING}"));
         EnvironmentPreset3D::load(&format!("{name}{ENDING}"), file, named)

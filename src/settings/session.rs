@@ -66,9 +66,9 @@ pub const MAX_PANEL: f32 = 520.0;
 
 #[derive(Debug, Error)]
 pub enum SessionError {
-    #[error("session parse error: {0}")]
+    #[error("can't parse the session: {0}")]
     Parse(String),
-    #[error("session I/O error: {0}")]
+    #[error("can't access the session: {0}")]
     Io(#[from] std::io::Error),
 }
 
@@ -820,7 +820,7 @@ impl SessionState {
         }
 
         HidlDocument::new()
-            .comment("Hex editor session state (open tabs, active tab, window bounds, dock layout).")
+            .comment("Session state of the editor: open tabs, active tab, window bounds, dock layout.")
             .declare("session", root, None)
             .write()
             .map_err(|e| SessionError::Parse(e.to_string()))
@@ -835,7 +835,7 @@ impl SessionState {
 
         let Some((_, Value::Object(entries))) = globals.iter().find(|(k, _)| k == "session") else {
             return Err(SessionError::Parse(
-                "session file must declare `let session = { ... };`.".to_string(),
+                "The session file must declare `let session = { ... };`".to_string(),
             ));
         };
 
@@ -1384,7 +1384,7 @@ fn bring_back(session: &SessionState, storage: &dyn SettingsStorage, editor: &mu
                 report.skipped_documents.push(doc.path.clone());
                 report
                     .warnings
-                    .push(format!("could not restore '{}': {err}", doc.path.display()));
+                    .push(format!("Can't restore '{}': {err}", doc.path.display()));
             }
         }
     }
@@ -1775,7 +1775,7 @@ impl SessionController {
 
         // 1b. Hex's texts, when the user has a file of their own (the English is in the code).
         if let Err(err) = load_texts(storage.as_ref(), &paths.text_file) {
-            report.warnings.push(format!("texts not read: {err}"));
+            report.warnings.push(format!("Can't read the localization file: {err}"));
         }
 
         // 2. Keybindings (dawn_keys.hor) + Visual Studio layer.
@@ -1801,7 +1801,7 @@ impl SessionController {
             && let Ok(json) = storage.read(&paths.dock_layout_file)
         {
             if let Err(err) = dock.load_layout_json(&json) {
-                report.warnings.push(format!("dock layout ignored: {err}"));
+                report.warnings.push(format!("Dock layout ignored: {err}"));
             } else {
                 self.last_saved_dock_json = Some(json);
             }
@@ -1845,7 +1845,7 @@ impl SessionController {
             {
                 report
                     .warnings
-                    .push(format!("session dock layout ignored: {err}"));
+                    .push(format!("Dock layout of the session ignored: {err}"));
             }
             report.window_bounds = session.window_bounds;
             report.sidebar_view = Some(session.active_sidebar_view);
@@ -1950,7 +1950,7 @@ impl SessionController {
                 Err(err) => {
                     report
                         .warnings
-                        .push(format!("could not open '{}': {err}", path.display()));
+                        .push(format!("Can't open '{}': {err}", path.display()));
                     continue;
                 }
             }
@@ -2112,7 +2112,7 @@ impl SessionController {
                     self.last_saved_dock_json = Some(json.clone());
                     report.dock_saved = true;
                 }
-                Err(err) => report.errors.push(format!("dock save failed: {err}")),
+                Err(err) => report.errors.push(format!("Can't save the dock layout: {err}")),
             }
         }
 
@@ -2174,7 +2174,7 @@ impl SessionController {
         if !self.backups.flush(Duration::from_secs(5)) {
             report
                 .errors
-                .push("the copies of unsaved text took too long".to_owned());
+                .push("Timeout while backing up unsaved changes".to_owned());
         }
 
         match save_to_with_store(

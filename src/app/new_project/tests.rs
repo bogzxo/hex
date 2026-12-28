@@ -377,5 +377,5 @@ fn an_extension_in_another_folder_says_where_it_belongs() {
     desk.app().tools_start_debugging();
     assert!(desk.app().extensions.commands().iter().all(|one| one.extension_id != NAME));
     let said = desk.app().shell_said();
-    assert!(said.contains("starts an extension from the folder of the extensions"), "{said}");
+    assert!(said.contains("loads extensions only from the extensions folder"), "{said}");
 }

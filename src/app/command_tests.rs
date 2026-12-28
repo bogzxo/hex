@@ -250,7 +250,7 @@ fn the_kind_of_a_folder_is_asked_only_if_it_is_unsure() {
     fs::write(root.join("package.json"), "{ \"name\": \"lamp\" }\n").expect("another one");
     run(&mut window, "tasks.configure_tasks");
     let rows = app(&mut window).dawn_picker_rows();
-    assert_eq!((rows[0].as_str(), rows[3].as_str(), rows.len()), ("In This Folder", "Others", 10));
+    assert_eq!((rows[0].as_str(), rows[3].as_str(), rows.len()), ("Detected in This Folder", "Other", 10));
     assert!(rows[1..3].contains(&"Go".to_owned()) && rows[1..3].contains(&"TypeScript / Node.js".to_owned()), "{rows:?}");
     window.types("dub");
     press(&mut window, KeyStroke::new(Key::Enter, false, false, false));
@@ -266,7 +266,7 @@ fn a_task_is_picked_from_the_list_of_everything() {
     let (mut window, folder) = with_a_file("pick-task");
     run(&mut window, "tasks.run_task");
     assert_eq!(app(&mut window).dawn_picker_rows(), ["Configure Tasks..."]);
-    assert_eq!(app(&mut window).dawn_picker().rows()[0].says, "This folder has no tasks yet");
+    assert_eq!(app(&mut window).dawn_picker().rows()[0].says, "No tasks in this folder");
     app(&mut window).dawn_close_picker(true);
 
     let text = r#"let tasks = {

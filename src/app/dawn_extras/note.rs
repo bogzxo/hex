@@ -21,7 +21,7 @@ const LEAST: Vec2 = Vec2::new(260.0, 160.0);
 pub(in crate::app) const NOTE_Z: i32 = 72;
 /// The row of buttons below the text.
 const FOOT: f32 = height::BUTTON + space::INNER * 2.0;
-const CITE: &str = "Cite This Line";
+const CITE: &str = "Insert Line Reference";
 /// So many places of the note have a button.
 const PLACES: usize = 4;
 
@@ -190,7 +190,7 @@ impl HexApp {
             self.focus_editor_slot();
             self.set_status(format!("Jumped to {file}:{line}"), false);
         } else {
-            self.set_status(format!("Open {file} to jump to line {line}."), false);
+            self.set_status(format!("Open {file} to go to line {line}"), false);
         }
     }
 

@@ -55,11 +55,11 @@ fn commands_names_files_settings_and_text_are_in_one_list() {
     window.types("cursor");
     let has = |app: &HexApp, name: &str| app.nav_picker_rows().iter().any(|row| row == name);
     until(&mut window, "names and files", |app| has(app, "cursor_high") && has(app, "cursor_pad.rs"));
-    until(&mut window, "the text", |app| has(app, "In the text of 1 file"));
+    until(&mut window, "the text", |app| has(app, "In 1 file"));
     let rows = app(&mut window).nav_picker_rows();
     let place = |name: &str| rows.iter().position(|row| row == name).unwrap_or_else(|| panic!("no {name}: {rows:?}"));
-    assert!(place("Commands") < place("Names") && place("Names") < place("Files") && place("Files") < place("Settings"), "{rows:?}");
-    assert_eq!(rows.last().map(String::as_str), Some("\u{201c}cursor\u{201d}, 2 hits"));
+    assert!(place("Commands") < place("Symbols") && place("Symbols") < place("Files") && place("Files") < place("Settings"), "{rows:?}");
+    assert_eq!(rows.last().map(String::as_str), Some("\u{201c}cursor\u{201d}, 2 matches"));
     assert!(app(&mut window).nav_picker_chosen().is_some_and(|row| row.id.starts_with("command:")), "the first command is chosen");
 
     // The name leads to its line, and the file in front before is where going back leads.
@@ -73,7 +73,7 @@ fn commands_names_files_settings_and_text_are_in_one_list() {
     look_for(&mut window, "cursor");
     assert_eq!(app(&mut window).nav_picker_rows()[..2], ["Files", "cursor_pad.rs"]);
     // The last row looks for it in the text of all files. It gets another name once the hits are counted.
-    until(&mut window, "the text again", |app| has(app, "In the text of 1 file"));
+    until(&mut window, "the text again", |app| has(app, "In 1 file"));
     let last = app(&mut window).nav_picker_rows().pop().expect("a row");
     go_to(&mut window, &last);
     window.key(Key::Enter, None);
@@ -98,13 +98,13 @@ fn an_empty_list_has_what_was_used_and_what_the_signs_do() {
 
     open(&mut window, AppAction::ToggleCommandPalette);
     let rows = app(&mut window).nav_picker_rows();
-    assert_eq!(rows[..2], ["Last used", name.as_str()]);
-    assert_eq!(rows[rows.len() - 3..], ["More", "All Commands", "What the Signs Do"]);
+    assert_eq!(rows[..2], ["Recently used", name.as_str()]);
+    assert_eq!(rows[rows.len() - 3..], ["More", "All Commands", "Prefixes"]);
     let many = app(&mut window).nav_picker_hint().expect("a list");
     assert!(many.ends_with(" commands"), "{many}");
 
     // The signs only narrow the same list.
-    go_to(&mut window, "What the Signs Do");
+    go_to(&mut window, "Prefixes");
     window.key(Key::Enter, None);
     window.frame();
     assert_eq!(app(&mut window).nav_picker_query().as_deref(), Some("?"));
@@ -228,9 +228,9 @@ fn names_of_large_files_are_read_when_somebody_wants_them() {
     app(&mut window).nav_invalidate_index();
     open(&mut window, AppAction::OpenQuickOpen);
     look_for(&mut window, "#kept_in_a");
-    let says = ["No name fits", "1 file over 1 MB not searched for symbols", "Search them too"];
+    let says = ["No matching symbols", "1 file over 1 MB not indexed", "Search These Files"];
     until(&mut window, "what is missing", |app| app.nav_picker_rows() == says);
-    assert_eq!(chosen(&mut window), "Search them too");
+    assert_eq!(chosen(&mut window), "Search These Files");
     window.key(Key::Enter, None);
     until(&mut window, "the name", |app| app.nav_picker_rows() == ["kept_in_a_large_file"]);
     window.key(Key::Enter, None);

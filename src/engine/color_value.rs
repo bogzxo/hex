@@ -93,7 +93,7 @@ impl EngineWorkspaceView {
         self.end_pick(true);
         let Some(doc) = &self.document else { return };
         let color = parse_tint(raw).unwrap_or(Color::WHITE);
-        let picker = ColorPicker::new(color).with_original(Some(color)).with_swatches("In this scene", colors_of(doc));
+        let picker = ColorPicker::new(color).with_original(Some(color)).with_swatches("Colors in This Scene", colors_of(doc));
         self.picking = Some(Picking {
             id,
             property,

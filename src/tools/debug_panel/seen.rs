@@ -114,7 +114,7 @@ impl Seen {
             DapState::Starting => ("Starting...", Tone::Neutral),
             DapState::Running if self.is_held => ("Paused", Tone::Warning),
             DapState::Running => ("Running", Tone::Success),
-            DapState::Stopped if self.fault.is_some() => ("Stopped at an error", Tone::Danger),
+            DapState::Stopped if self.fault.is_some() => ("Paused on error", Tone::Danger),
             DapState::Stopped => (reason(&self.reason), Tone::Warning),
         })
     }
@@ -130,15 +130,15 @@ fn reason(said: &str) -> &'static str {
     let said = said.to_ascii_lowercase();
     let has = |word: &str| said.contains(word);
     if has("data breakpoint") || has("changed") {
-        "Paused where a value changed"
+        "Paused on value change"
     } else if has("breakpoint") {
-        "Paused at a breakpoint"
+        "Paused on breakpoint"
     } else if has("exception") || has("error") {
-        "Stopped at an error"
+        "Paused on error"
     } else if has("entry") {
-        "Paused at the start"
+        "Paused on entry"
     } else if has("step") {
-        "Paused after a step"
+        "Paused after step"
     } else {
         "Paused"
     }
@@ -167,11 +167,11 @@ mod tests {
             let seen = Seen { state: Some(state), reason: why.into(), fault: fault.map(Into::into), ..Seen::default() };
             seen.says().map(|(said, _)| said)
         };
-        assert_eq!(said(DapState::Stopped, "breakpoint", None), Some("Paused at a breakpoint"));
-        assert_eq!(said(DapState::Stopped, "data breakpoint", None), Some("Paused where a value changed"));
-        assert_eq!(said(DapState::Stopped, "step", None), Some("Paused after a step"));
+        assert_eq!(said(DapState::Stopped, "breakpoint", None), Some("Paused on breakpoint"));
+        assert_eq!(said(DapState::Stopped, "data breakpoint", None), Some("Paused on value change"));
+        assert_eq!(said(DapState::Stopped, "step", None), Some("Paused after step"));
         assert_eq!(said(DapState::Stopped, "", None), Some("Paused"));
-        assert_eq!(said(DapState::Stopped, "exception", Some("Division by zero")), Some("Stopped at an error"));
+        assert_eq!(said(DapState::Stopped, "exception", Some("Division by zero")), Some("Paused on error"));
         assert_eq!(said(DapState::Running, "breakpoint", None), Some("Running"));
         assert_eq!(said(DapState::Ended, "", None), None);
         assert_eq!(Seen::default().says(), None);

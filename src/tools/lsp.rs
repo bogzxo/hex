@@ -1626,7 +1626,7 @@ impl LspManager {
                 self.flush_document(path);
                 let (key, srv) = self.server_for_cloned(path).ok_or_else(|| {
                     CustomError::Stopped(format!(
-                        "no language server is running for {}",
+                        "no language server running for {}",
                         path.display()
                     ))
                 })?;
@@ -1635,7 +1635,7 @@ impl LspManager {
             }
             ExtensionTarget::Server(key) => {
                 let managed = self.servers.get(key).ok_or_else(|| {
-                    CustomError::Stopped(format!("language server '{key}' is not running"))
+                    CustomError::Stopped(format!("language server '{key}' isn't running"))
                 })?;
                 Ok((key.to_owned(), Arc::clone(&managed.server), None, None))
             }

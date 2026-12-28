@@ -902,7 +902,7 @@ impl SourceControl {
         });
         match branch {
             Some(branch) => self.worker.send(VcsRequest::MakeLink { repo, page: LinkedPage::Branch(branch), then: LinkUse::Open }),
-            None => self.news = Some("No branch is checked out, so there is no page to open.".to_owned()),
+            None => self.news = Some("No branch checked out, no page to open".to_owned()),
         }
     }
 
@@ -1147,7 +1147,7 @@ impl SourceControl {
     fn remote_busy(&mut self, repo: &Path) -> bool {
         if let Some(text) = self.busy.get(&path_key(repo)) {
             self.last_notice = Some(Notice {
-                text: format!("Still busy: {text}"),
+                text: format!("Busy: {text}"),
                 kind: NoticeKind::Info,
             });
             self.touched();
@@ -1219,7 +1219,7 @@ impl SourceControl {
         }
         let plan = self.remote_plan(&repo);
         if plan.branch.is_empty() {
-            self.refuse("There is no branch checked out to push.");
+            self.refuse("No branch checked out to push");
             return;
         }
         let generation = self.bump_generation();
@@ -1247,7 +1247,7 @@ impl SourceControl {
         }
         let plan = self.remote_plan(&repo);
         if plan.branch.is_empty() {
-            self.refuse("There is no branch checked out to sync.");
+            self.refuse("No branch checked out to sync");
             return;
         }
         let generation = self.bump_generation();
@@ -1440,7 +1440,7 @@ impl SourceControl {
         if let Some(index) = stash {
             // The same again would only make a second stash.
             let action = SourceControlAction::StashShow { repo: repo.to_path_buf(), index };
-            actions.push(FailureAction { label: "Show the Stash".to_owned(), action });
+            actions.push(FailureAction { label: "Show Stash".to_owned(), action });
         } else if action.contains("git pull") && local_changes_in_the_way(error) {
             actions.push(FailureAction {
                 label: "Stash and Pull".to_owned(),
@@ -1460,7 +1460,7 @@ impl SourceControl {
         }
         if action.starts_with("git switch") && local_changes_in_the_way(error) {
             if let Some((root, name, kind)) = self.last_switch.clone() {
-                for (label, brings) in [("Stash and Switch", false), ("Take Changes Along", true)] {
+                for (label, brings) in [("Stash and Switch", false), ("Switch with Changes", true)] {
                     let (repo, name) = (root.clone(), name.clone());
                     let action = SourceControlAction::StashAndSwitch { repo, name, kind, brings };
                     actions.push(FailureAction { label: label.to_owned(), action });
@@ -1472,7 +1472,7 @@ impl SourceControl {
             && let Some((root, name)) = self.last_delete.clone()
         {
             let action = SourceControlAction::DeleteBranch { repo: root, name, force: true };
-            actions.push(FailureAction { label: "Delete It and Lose Its Commits".to_owned(), action });
+            actions.push(FailureAction { label: "Force Delete Branch".to_owned(), action });
         }
         self.last_failure = Some(Failure {
             repo: repo.to_path_buf(),
@@ -1621,14 +1621,14 @@ impl SourceControl {
             .as_deref()
             .is_some_and(|p| path_key(p) == path_key(path));
         if !shows || self.diff.loading {
-            self.refuse("Open the file's changes first, then pick the lines.");
+            self.refuse("Open the diff of the file first, then select lines");
             return None;
         }
         if self.diff.staged != need_staged {
             self.refuse(if need_staged {
-                "These changes are not staged; pick lines in the staged changes."
+                "These changes aren't staged. Select lines in the staged diff."
             } else {
-                "These changes are already staged; pick lines in the working tree changes."
+                "These changes are already staged. Select lines in the working tree diff."
             });
             return None;
         }
@@ -1642,7 +1642,7 @@ impl SourceControl {
             reverse,
         );
         if patch.is_none() {
-            self.refuse("No changed lines in the selection.");
+            self.refuse("No changed lines in the selection");
         }
         patch
     }
@@ -1786,7 +1786,7 @@ impl SourceControl {
             .map(|arc| (*arc).clone())
             .unwrap_or_default();
         let Some(written) = line_diff::staged_text_with_change(&staged, text, line) else {
-            self.refuse("There is no change on this line.");
+            self.refuse("No change on this line");
             return false;
         };
         let generation = self.bump_generation();
@@ -1795,7 +1795,7 @@ impl SourceControl {
             path: path.to_path_buf(),
             was: staged,
             text: written,
-            summary: "Staged the change.",
+            summary: "Change staged",
             generation,
         });
         true
@@ -1815,7 +1815,7 @@ impl SourceControl {
             (true, true) => self.unstage(repo, vec![path]),
             (true, false) => self.stage(repo, vec![path]),
             (false, _) => {
-                let summary = if unstages { "Unstaged the change." } else { "Staged the change." };
+                let summary = if unstages { "Change unstaged" } else { "Change staged" };
                 let generation = self.bump_generation();
                 self.worker.send(VcsRequest::StageText { repo, path, was, text, summary, generation });
             }
@@ -1862,15 +1862,15 @@ impl SourceControl {
         let entry = self.gutter.get(&path_key(path));
         let Some(staged) = entry.and_then(|entry| entry.staged.clone()) else {
             // All of it would count as the change, and nothing would be left.
-            self.refuse("Git has no earlier version of this file to go back to.");
+            self.refuse("No earlier version of this file in Git");
             return None;
         };
         let reverted = line_diff::text_with_change_reverted(&staged, text, line);
         if reverted.is_none() {
-            self.refuse("There is no change on this line.");
+            self.refuse("No change on this line");
         } else {
             self.last_notice = Some(Notice {
-                text: "Reverted the change.".to_owned(),
+                text: "Change reverted".to_owned(),
                 kind: NoticeKind::Info,
             });
             self.touched();
@@ -1960,9 +1960,9 @@ impl SourceControl {
                 let message = self.commit_draft_for(&repo).to_owned();
                 if message.trim().is_empty() {
                     self.refuse(if self.amend {
-                        "Enter the commit message to amend with."
+                        "Enter a commit message to amend"
                     } else {
-                        "Enter a commit message before committing."
+                        "Enter a commit message"
                     });
                 } else if self.amend {
                     self.remember_message(&repo, &message);
@@ -1979,7 +1979,7 @@ impl SourceControl {
             } => {
                 let message = self.commit_draft_for(&repo).to_owned();
                 if message.trim().is_empty() {
-                    self.refuse("Enter a commit message before committing.");
+                    self.refuse("Enter a commit message");
                 } else {
                     self.commit_then(repo, message, no_verify, sign_off, then);
                 }
@@ -1987,7 +1987,7 @@ impl SourceControl {
             SourceControlAction::CommitAll { repo, paths, then, no_verify, sign_off } => {
                 let message = self.commit_draft_for(&repo).to_owned();
                 if message.trim().is_empty() {
-                    self.refuse("Enter a commit message before committing.");
+                    self.refuse("Enter a commit message");
                 } else {
                     self.commit_with(repo, message, paths, no_verify, sign_off, then);
                 }
@@ -1996,7 +1996,7 @@ impl SourceControl {
                 let message = self.commit_draft_for(&repo).to_owned();
                 if message.trim().is_empty() {
                     self.last_notice = Some(Notice {
-                        text: "Enter a commit message before amending.".to_owned(),
+                        text: "Enter a commit message to amend".to_owned(),
                         kind: NoticeKind::Error,
                     });
                     self.touched();
@@ -2126,7 +2126,7 @@ impl SourceControl {
     fn trust_repository(&mut self, repo: PathBuf) {
         let Some(asked) = self.repo(&repo).and_then(|state| state.asks.clone()) else { return };
         if let Err(why) = trust::give(&asked) {
-            self.refuse(&format!("Hex can't keep that you trust this repository. {why}"));
+            self.refuse(&format!("Can't save the trust decision for this repository. {why}"));
         }
         self.request_refresh(repo);
     }
@@ -2145,9 +2145,9 @@ impl SourceControl {
             Answer::Trust => {
                 let kept = asked.iter().map(|asked| trust::give(asked)).fold(Ok(()), Result::and);
                 if let Err(why) = kept {
-                    self.refuse(&format!("Hex can't keep that you trust this. {why}"));
+                    self.refuse(&format!("Can't save the trust decision. {why}"));
                 } else if requests.is_empty() {
-                    let text = "It is trusted now. Start it once more.".to_owned();
+                    let text = "Trusted. Start the action again.".to_owned();
                     self.last_notice = Some(Notice { text, kind: NoticeKind::Info });
                 }
                 requests.into_iter().for_each(|request| self.worker.send(request));
@@ -2160,12 +2160,12 @@ impl SourceControl {
             Answer::Cancel => {
                 for request in requests {
                     if let VcsRequest::StageMergeResolution { path, ticket, .. } = request {
-                        let why = "The file is saved but not staged, since you cancelled it.";
+                        let why = "Canceled. The file is saved but not staged.";
                         let result = Err(MergeRefusal::new(MergeRefusalKind::Git, why));
                         self.merge_results.push(MergeWorkResult::Staged { repo: repo.clone(), path, ticket, result });
                     }
                 }
-                self.last_notice = Some(Notice { text: "Cancelled, git did nothing.".to_owned(), kind: NoticeKind::Info });
+                self.last_notice = Some(Notice { text: "Canceled. No Git command was run.".to_owned(), kind: NoticeKind::Info });
             }
         }
         self.touched();
@@ -2237,7 +2237,7 @@ impl SourceControl {
                 let is_news = state.asks.as_ref() != Some(&asked);
                 *state = RepositoryState { asks: Some(asked), status_serial: state.status_serial, ..new };
                 if is_news {
-                    self.news = Some(format!("Hex doesn't run git in {} yet. Source Control says why.", state.name()));
+                    self.news = Some(format!("Git is blocked in {} until you trust the repository. See Source Control.", state.name()));
                     self.last_notice.take_if(|notice| !notice.is_error());
                 }
                 self.amend &= self.can_amend();
@@ -2373,8 +2373,8 @@ impl SourceControl {
             }
             VcsEvent::LinkMade { link: Ok(link), then } => {
                 let (request, done) = match then {
-                    LinkUse::Copy => (OpenRequest::Copy(link.address), "Copied the permalink."),
-                    LinkUse::Open => (OpenRequest::Browse(link.address), "Opened the page in the browser."),
+                    LinkUse::Copy => (OpenRequest::Copy(link.address), "Permalink copied"),
+                    LinkUse::Open => (OpenRequest::Browse(link.address), "Page opened in the browser"),
                 };
                 self.open_requests.push(request);
                 self.news = Some(link.note.map_or_else(|| done.to_owned(), |note| format!("{done} {note}")));

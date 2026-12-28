@@ -265,25 +265,25 @@ pub(super) fn agentic_commands() -> Vec<CommandDescriptor> {
         cmd("agents.new", "Agents: New Chat", ""),
         cmd(
             "agentic.next_needing_me",
-            "Agents: Next Chat That Needs Me",
+            "Agents: Next Chat Awaiting Input",
             "Ctrl+Alt+.",
         ),
         cmd("agentic.stop", "Agents: Stop", "Ctrl+Alt+Shift+."),
-        cmd(repair::REPAIR, "Agents: Repair the Game That Stopped", ""),
-        cmd(repair::ALWAYS, "Agents: Repair Games of This Project by Itself or Ask First", ""),
-        cmd(permits::ASK_AGAIN, "Agents: Ask Again Before Commands in This Project", ""),
+        cmd(repair::REPAIR, "Agents: Repair Stopped Game", ""),
+        cmd(repair::ALWAYS, "Agents: Toggle Automatic Repair for This Project", ""),
+        cmd(permits::ASK_AGAIN, "Agents: Revoke Allowed Commands in This Project", ""),
         cmd("agentic.parent", "Agents: Go to Parent Chat", "Alt+Home"),
         cmd("agentic.previous", "Agents: Previous Chat", "Alt+PageUp"),
         cmd("agentic.next", "Agents: Next Chat", "Alt+PageDown"),
-        cmd(CHATS, "Agents: Go to the Chats", "Alt+0"),
-        cmd(agents::BRING_BACK, "Agents: Bring Back the Chats Deleted Last", ""),
-        cmd(WRITE, "Agents: Write to the Agent", "Alt+1"),
+        cmd(CHATS, "Agents: Focus Chat List", "Alt+0"),
+        cmd(agents::BRING_BACK, "Agents: Restore Deleted Chats", ""),
+        cmd(WRITE, "Agents: Focus Message Input", "Alt+1"),
         cmd(Side::Changes.command(), "Agents: Changes", "Alt+2"),
         cmd(Side::Plan.command(), "Agents: Plan", "Alt+3"),
-        cmd(Side::Agents.command(), "Agents: Agents of This Chat", "Alt+4"),
+        cmd(Side::Agents.command(), "Agents: Show Agents of This Chat", "Alt+4"),
         cmd(
             "agentic.connect",
-            "Agents: Show How to Connect Claude Code (MCP)",
+            "Agents: Connect External Agent (MCP)",
             "",
         ),
         cmd(skills::ADD, "Agents: Add Agent Skills to Project", ""),
@@ -436,7 +436,7 @@ impl super::HexApp {
                 self.agentic_set_active(true);
                 match self.agentic_state.fleet.next_needing_me() {
                     Some(id) => self.agentic_select(id),
-                    None => self.set_status("No chat needs you", false),
+                    None => self.set_status("No chat is awaiting input", false),
                 }
             }
             "agentic.stop" => self.agentic_stop_selected(),
@@ -473,7 +473,7 @@ impl super::HexApp {
             page if page.starts_with(MAKER) => {
                 let maker = ProviderKind::from_id(&page[MAKER.len()..]).and_then(ProviderKind::maker);
                 if let Some(Err(why)) = maker.map(|(_, page)| open_external_url(page)) {
-                    self.set_status(format!("The page can't be opened: {why}"), true);
+                    self.set_status(format!("Can't open the page: {why}"), true);
                 }
             }
             program if program.starts_with(programs::SIGN_IN) => {
@@ -569,9 +569,9 @@ impl super::HexApp {
         }
         if is_stopping {
             state.dirty = true;
-            self.set_status("Stopping the agent", false);
+            self.set_status("Stopping the agent...", false);
         } else if is_at_work {
-            self.set_status("This agent can only be stopped with its chat", true);
+            self.set_status("This agent stops only together with its chat", true);
         }
     }
 
@@ -623,10 +623,10 @@ impl super::HexApp {
             lines.push(line);
         }
         if let Some(hint) = self.agent_tools_connect_hint() {
-            lines.push(format!("Tools of Hex: each agent that Hex starts has them. For another one: {hint}"));
+            lines.push(format!("The tools of Hex are available to each agent that Hex starts. To add them to another agent: {hint}"));
         }
         lines.push(
-            "Local AI: Set Up llama.cpp... (ai.setup_llamacpp) picks the llama-server and model."
+            "Local AI: \"Set Up llama.cpp...\" selects llama-server and a model."
                 .to_owned(),
         );
         self.agentic_tell("Agent Systems", &lines);
@@ -636,12 +636,12 @@ impl super::HexApp {
     fn agentic_show_harness(&mut self) {
         let calls = self.agentic_state.harness_calls;
         let mut lines = vec![if calls == 0 {
-            "No agent has used a tool of Hex yet.".to_owned()
+            "No agent has used the tools of Hex".to_owned()
         } else {
-            format!("Agents have used the tools of Hex {} so far.", crate::words::counted(calls, "time"))
+            format!("Calls to tools of Hex by agents: {}", crate::words::counted(calls, "time"))
         }];
         lines.extend(self.agent_tools_connect_hint());
-        self.agentic_tell("Tools of Hex", &lines);
+        self.agentic_tell("Hex Tools", &lines);
     }
 
     /// Says something in a dialog that only has to be read.
@@ -653,11 +653,11 @@ impl super::HexApp {
     /// "Agent Data": opens the data folder and says how large it is once counted.
     fn agentic_open_data(&mut self) {
         let Some(dir) = super::session::rust_hex_data_dir().map(|data| data.join("agents")) else {
-            self.set_status("Hex has no data folder to open.", true);
+            self.set_status("No data folder for Hex", true);
             return;
         };
         if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| open_in_shell(&dir)) {
-            self.set_status(format!("Couldn't open the folder: {e}"), true);
+            self.set_status(format!("Can't open the folder: {e}"), true);
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -668,7 +668,7 @@ impl super::HexApp {
                 let _ = tx.send(folder_size(&counted, 0));
             });
         self.agentic_state.data_size = Some(rx);
-        self.set_status(format!("Agent data: counting… {}", dir.display()), false);
+        self.set_status(format!("Agent data: calculating size... {}", dir.display()), false);
     }
 
     fn agentic_poll_data_size(&mut self) {
@@ -1057,7 +1057,7 @@ impl super::HexApp {
             hidden: false,
         });
         self.agentic_state.dirty = true;
-        self.set_status(format!("An agent asks about {name}:{line}"), false);
+        self.set_status(format!("Question from an agent about {name}:{line}"), false);
         true
     }
 
@@ -1085,7 +1085,7 @@ impl super::HexApp {
         let chat = question.chat;
         honest.revision += 1;
         if self.agentic_state.turns.contains_key(&chat) {
-            self.set_status("The answer is sent when the agent is done", false);
+            self.set_status("The answer is sent when the agent finishes", false);
         } else {
             self.agentic_send_answers(chat);
         }
@@ -1180,7 +1180,7 @@ impl super::HexApp {
                 line: q.line.saturating_sub(1),
                 // past the end: the note sits after the line's text
                 column: usize::MAX,
-                text: format!("{} (answer in Agents)", q.question),
+                text: format!("{} (answer in Agentic)", q.question),
             })
             .chain(
                 self.agentic_state
@@ -1414,7 +1414,7 @@ impl super::HexApp {
             let _ = write!(markdown, "\n## {role}\n\n{}\n", message.text);
         }
         self.agentic_state.clipboard.push(markdown);
-        self.set_status("Copied chat transcript", false);
+        self.set_status("Transcript copied", false);
     }
 
     fn agentic_model_options(&self, provider: ProviderKind) -> Vec<(String, String)> {
@@ -1471,7 +1471,7 @@ impl super::HexApp {
 
     fn agentic_attach_active_file(&mut self) {
         let Some(path) = self.editor.active_path().map(std::path::Path::to_path_buf) else {
-            self.set_status("No file is open to attach", true);
+            self.set_status("No file open to attach", true);
             return;
         };
         let name = self
@@ -1624,7 +1624,7 @@ impl super::HexApp {
             self.agentic_state.dirty = true;
             if let Some((maker, _)) = provider.maker() {
                 let page = AppAction::RunCommand(format!("{MAKER}{}", provider.id()));
-                self.shell_ask(NoticeSeverity::Warning, why, vec![NoticeAction::new(format!("Open the Page of {maker}"), page)], None);
+                self.shell_ask(NoticeSeverity::Warning, why, vec![NoticeAction::new(format!("Open the {maker} Website"), page)], None);
             }
             return;
         }
@@ -2033,7 +2033,7 @@ mod tests {
         hex.agentic_state.providers = vec![ProviderInfo { status: ProviderStatus::Ready, ..ProviderInfo::checking(kind) }];
         let chat = hex.agentic_state.fleet.new_chat(kind, 1);
         hex.agentic_state.fleet.selected = Some(chat);
-        hex.agentic_send("Change it".to_owned());
+        hex.agentic_send("Edit".to_owned());
         let messages = |hex: &HexApp| {
             let chat = hex.agentic_state.fleet.chats.iter().find(|it| it.id == chat).expect("the chat");
             chat.messages.iter().map(|message| message.text.clone()).collect::<Vec<_>>()
@@ -2041,7 +2041,7 @@ mod tests {
         assert!(hex.tools_state.after_trust.is_some());
         assert!(hex.agentic_state.turns.is_empty() && messages(hex).is_empty());
         let view = hex.agentic_state.widget.and_then(|id| hex.ui.get_mut::<AgenticView>(id)).expect("the view");
-        assert_eq!(view.composer.text(), "Change it");
+        assert_eq!(view.composer.text(), "Edit");
 
         // It goes on after the yes. The agent isn't there any more, so none starts here.
         hex.agentic_state.providers[0].status = ProviderStatus::Missing("Not installed".to_owned());
@@ -2061,12 +2061,12 @@ mod tests {
         app.agentic_set_active(true);
         app.agentic_select(chat);
         app.agentic_state.fleet.chat_mut(chat).expect("the chat").state = ChatState::Working;
-        let push = |number| Question { number, says: "wants to run `git push`. It says: You asked for it".to_owned(), about: About::Command("git push".to_owned()) };
+        let push = |number| Question { number, says: "wants to run `git push`. Reason: You asked for it".to_owned(), about: About::Command("git push".to_owned()) };
         app.agent_tools_ask_for(chat, chat, push(1));
         app.agent_tools_ask_for(chat, chat, push(2));
         let asks = app.agent_tools_asks(chat);
         assert_eq!((asks.len(), app.agent_tools_asks(other).len()), (2, 0));
-        assert_eq!([&asks[0].asks, &asks[0].code, &asks[0].about], ["May it run this command?", "git push", "It says: You asked for it"]);
+        assert_eq!([&asks[0].asks, &asks[0].code, &asks[0].about], ["May it run this command?", "git push", "Reason: You asked for it"]);
         let labels: Vec<&str> = asks[0].answers.iter().map(|(label, _)| label.as_str()).collect();
         assert_eq!((labels, asks[0].has_no), (vec!["Run It Once", "No"], true));
         assert!(app.shell_open_cards_test().is_empty(), "it stands in front of the person already");
@@ -2075,7 +2075,7 @@ mod tests {
 
         app.agentic_select(other);
         app.agent_tools_cards();
-        assert_eq!(app.shell_open_cards_test(), [["Run It Once", "Show the Chat", "No"]; 2]);
+        assert_eq!(app.shell_open_cards_test(), [["Run It Once", "Show Chat", "No"]; 2]);
         // They say the same, and the card of the other one stays.
         app.agent_tools_answer(asks[0].id, None);
         app.agent_tools_cards();
@@ -2127,7 +2127,7 @@ mod tests {
         hex.agentic_handle_event(AgenticEvent::RejectAll);
         assert_eq!(lines(hex), [("Door.hor".to_owned(), None)]);
         assert_eq!(std::fs::read_to_string(root.join("Gate.hor")).expect("the file"), "one\nold\n");
-        assert_eq!(hex.status.message, "Took back the changes to 1 file. Door.hor stays, because it was changed after the agent. Source Control may have what was before.");
+        assert_eq!(hex.status.message, "Reverted the changes to 1 file. Can't revert Door.hor: the file was changed after the agent's edit. Check Source Control for the previous version.");
         hex.agentic_handle_event(AgenticEvent::AcceptAll);
         assert_eq!(hex.agentic_state.fleet.chat(chat).expect("the chat").accepted, [1, 1, 1]);
         drop(window);

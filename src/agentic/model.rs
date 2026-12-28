@@ -81,22 +81,22 @@ impl ProviderKind {
     /// What is said when the program isn't there.
     pub fn not_installed(self) -> String {
         match self.maker() {
-            Some((maker, page)) => format!("{} isn't installed, or isn't on the PATH. It comes from {maker}: {page}", self.title()),
-            None => "llama-server isn't installed, or isn't on the PATH. Set Up llama.cpp gets it.".to_owned(),
+            Some((maker, page)) => format!("{} isn't installed or not on PATH. Get it from {maker}: {page}", self.title()),
+            None => "llama-server isn't installed or not on PATH. Set Up llama.cpp installs it.".to_owned(),
         }
     }
 
     /// What is said when nobody is signed in there. The person does that in the program itself, Hex has no sign-in for it.
     pub fn not_signed_in(self) -> String {
         if self == Self::Local {
-            return "The local model needs no sign-in.".to_owned();
+            return "The local model requires no sign-in".to_owned();
         }
         let (title, program) = (self.title(), self.programs()[0]);
         if self == Self::Antigravity {
             // It gives the same answer when it can't ask its service whether the sign-in still counts.
-            return format!("{title} says that nobody is signed in. It says the same without a network. If yours works, run {program} in a terminal and sign in there, then send your message again.");
+            return format!("{title}: no account signed in, or no network. If the network works, run {program} in a terminal, sign in, then send the message again.");
         }
-        format!("{title} isn't signed in. Run {program} in a terminal and sign in there, then send your message again.")
+        format!("Not signed in to {title}. Run {program} in a terminal, sign in, then send the message again.")
     }
 
     pub fn id(self) -> &'static str {
@@ -191,22 +191,22 @@ impl PermissionMode {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Auto => "Asks first",
-            Self::AcceptEdits => "Asks before commands",
-            Self::Judged => "Asks a second model",
-            Self::Plan => "Only plans",
-            Self::Bypass => "Asks nothing",
+            Self::Auto => "Asks for confirmation",
+            Self::AcceptEdits => "Ask Before Commands",
+            Self::Judged => "Approval by Model",
+            Self::Plan => "Plan Only",
+            Self::Bypass => "Never Ask",
         }
     }
 
     /// What that means, behind the label.
     pub const fn says(self) -> &'static str {
         match self {
-            Self::Auto => "before it changes or runs something",
-            Self::AcceptEdits => "changes files by itself",
-            Self::Judged => "a model decides for you, and it can be wrong",
-            Self::Plan => "reads and makes a plan",
-            Self::Bypass => "changes and runs everything",
+            Self::Auto => "before every change and every command",
+            Self::AcceptEdits => "files are changed without asking",
+            Self::Judged => "a model approves commands for you, it can be wrong",
+            Self::Plan => "read-only, creates a plan",
+            Self::Bypass => "changes files and runs any command without asking",
         }
     }
 
@@ -619,7 +619,7 @@ impl Fleet {
             if chat.is_running() {
                 chat.state = ChatState::Stopped;
                 let last = chat.messages.last().map_or(chat.started_ms, |message| message.at_ms);
-                chat.messages.push(Message::new(Role::Notice, "Hex was closed while it worked, so its work stopped there.", last));
+                chat.messages.push(Message::new(Role::Notice, "Hex was closed during this turn. The turn was stopped.", last));
             }
             // The number of a chat has the time in it at which it was made.
             if chat.started_ms < rows::FIRST_MS {

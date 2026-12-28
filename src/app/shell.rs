@@ -494,7 +494,7 @@ impl HexApp {
         match (&self.shell_state.shown_hint, &hint) {
             (_, Some(text)) => {
                 self.status.message = text.clone();
-                self.status.message_is_error = text.ends_with("does nothing here");
+                self.status.message_is_error = text.ends_with("isn't available here");
             }
             (Some(old), None) => {
                 if self.status.message == *old {
@@ -581,7 +581,7 @@ impl HexApp {
                 cmd
             })
             .collect();
-        self.dawn_pick_command("Select a color theme", rows);
+        self.dawn_pick_command("Select a theme", rows);
     }
 
     /// Opens a list of the appearances that come with Hex and those that were saved
@@ -610,7 +610,7 @@ impl HexApp {
                 cmd
             })
             .collect();
-        self.dawn_pick_command("Select an appearance", rows);
+        self.dawn_pick_command("Select a preset", rows);
     }
 
     /// Call after a key binding or the extension set changed (`preferences_on_keybindings_changed`
@@ -778,7 +778,7 @@ impl HexApp {
             // The Test menu is the Test Explorer's. The test task has a command of its own, `tasks.run_test_task`.
             other if other.starts_with("test.") => self.testing_run_command(other),
             other if other.starts_with("agents.") => {
-                self.set_status("That needs a module this build does not have yet.", false);
+                self.set_status("Requires a module that isn't included in this build", false);
                 true
             }
             _ => self.shell_run_settings_command(command),
@@ -867,7 +867,7 @@ impl HexApp {
     /// The text of the clipboard as the desktop answered, empty when it holds none.
     pub(super) fn shell_clipboard_text(&mut self, text: &str) {
         match self.shell_state.clipboard_for.pop_front().unwrap_or_default() {
-            ClipboardFor::Comparing if text.is_empty() => self.set_status("The clipboard holds no text to compare.", true),
+            ClipboardFor::Comparing if text.is_empty() => self.set_status("The clipboard contains no text to compare", true),
             ClipboardFor::Comparing => self.compare_with_clipboard(text),
             ClipboardFor::Snippets => self.snippets_take_clipboard(text),
             ClipboardFor::Terminal(tab) => self.terminal_paste(tab, text),
@@ -897,7 +897,7 @@ impl HexApp {
             .flatten()
             .unwrap_or(false);
         if !ran {
-            self.set_status(format!("Terminal command '{name}' is not available"), true);
+            self.set_status(format!("Unknown terminal command '{name}'"), true);
         }
     }
 

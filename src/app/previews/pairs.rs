@@ -51,7 +51,7 @@ impl PairPane {
 
 /// Two versions of a file, the names that say which they are, and what they hold.
 fn versions_of_git(path: &Path, staged: bool, bytes: BinaryVersions) -> [Version; 2] {
-    let captions = if staged { ["Last commit", "Staged"] } else { ["Staged or committed", "In the folder"] };
+    let captions = if staged { ["Last Commit", "Staged"] } else { ["Staged or Committed", "Working Tree"] };
     let version = |caption: &str, bytes| Version { path: path.to_owned(), caption: caption.to_owned(), bytes };
     [version(captions[0], bytes.before), version(captions[1], bytes.after)]
 }
@@ -146,7 +146,7 @@ impl HexApp {
             }
         };
         if let Err(err) = std::thread::Builder::new().name("hex-compare-images".into()).spawn(read) {
-            self.set_status(format!("The images couldn't be compared: {err}"), true);
+            self.set_status(format!("Can't compare the images: {err}"), true);
         } else if let Some(pane) = self.previews_state.pairs.get_mut(&id) {
             pane.reads = Some(reads);
         }
@@ -244,7 +244,7 @@ impl HexApp {
             p.ui.get_mut::<ImagePairView>(view).is_none_or(|view| view.press(tool, bounds))
         });
         if !is_done {
-            self.set_status("This only works in the tab of a single image.", true);
+            self.set_status("Requires a tab with a single image", true);
         }
     }
 }
@@ -376,7 +376,7 @@ mod tests {
         // What is no text and no image isn't shown as letters.
         write("model.glb", vec![0; 12]);
         changes(&mut window, &model);
-        let said = "model.glb isn't a text file, so its changes can't be shown. It had 10 B and has 12 B now.";
+        let said = "Can't show changes of model.glb: not a text file. Size: 10 B before, 12 B now.";
         until(&mut window, said, |app| app.status_info().message == said);
         assert_eq!(title(&mut window), "hero.png (changes)");
 

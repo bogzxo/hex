@@ -172,7 +172,7 @@ fn a_comparison_asks_before_it_writes_over_another_change() {
     press(&mut open.window, SAVE);
     open.until("a question", |open| app(&mut open.window).asked().is_some());
     assert_eq!(fs::read_to_string(&file).expect("the file"), "of another program\n");
-    app(&mut open.window).answer("Take the File");
+    app(&mut open.window).answer("Reload from Disk");
     open.until("answered", |open| app(&mut open.window).asked().is_none());
     assert_eq!((open.compared().as_str(), open.tabs().last().expect("a tab").1), ("of another program\n", false));
     // As the question says, a step back brings mine.
@@ -271,7 +271,7 @@ fn a_comparison_of_a_file_that_is_no_text_any_more_is_not_written() {
     fs::write(&file, bytes).expect("another program");
     press(&mut open.window, SAVE);
     open.until("a question", |open| app(&mut open.window).asked().is_some());
-    app(&mut open.window).answer("Take the File");
+    app(&mut open.window).answer("Reload from Disk");
     open.until("answered", |open| app(&mut open.window).asked().is_none());
     open.type_into_the_comparison("x");
     press(&mut open.window, SAVE);

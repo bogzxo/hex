@@ -385,7 +385,7 @@ fn a_git_folder_of_somebody_elses_with_harmless_settings_asks_too() {
     fs::create_dir_all(&other).unwrap();
     fs::write(other.join(".git"), format!("gitdir: {}\n", root.join(".git").display())).unwrap();
     let first = asked(&other);
-    assert!(first.can_be_trusted() && first.shown[0].starts_with(".git leads to "), "{:?}", first.shown);
+    assert!(first.can_be_trusted() && first.shown[0].starts_with(".git points to "), "{:?}", first.shown);
     give(&first).unwrap();
     assert_eq!(look(&other), Verdict::Trusted);
     assert_eq!(look(&root), Verdict::Harmless);
@@ -526,7 +526,7 @@ fn leaving_the_hooks_out_isnt_promised_for_a_push_into_the_project() {
     for address in [".", "./", ".git", "../a"] {
         git(&root, &["config", "remote.origin.url", address]);
         let said = push();
-        assert!(said.said().contains("can't be left out"), "{address}: {}", said.said());
+        assert!(said.said().contains("Can't push without hooks"), "{address}: {}", said.said());
     }
     git(&root, &["config", "remote.origin.url", "https://example.invalid/a.git"]);
     assert!(!may_push_to_itself(&root));
@@ -561,7 +561,7 @@ fn a_link_to_another_computer_is_found_anywhere_in_the_refs() {
         fs::remove_dir(below.join("far")).unwrap();
     }
     let first = asked(&root);
-    assert!(first.shown.iter().any(|line| line.starts_with("refs/heads/x/y/near leads to ")), "{:?}", first.shown);
+    assert!(first.shown.iter().any(|line| line.starts_with("refs/heads/x/y/near points to ")), "{:?}", first.shown);
 }
 
 #[test]
@@ -605,7 +605,7 @@ fn a_push_to_what_only_leads_on_asks() {
         assert!(before_writing(&root, false, true).is_empty());
         let asks = before_writing(&root, true, true);
         assert!(asks.len() == 1 && asks[0].is_of(&scratch.at(name)), "{name}: {asks:?}");
-        assert!(crate::vcs::process::run(&root, &["push", "origin", "main"], None, DEFAULT_TIMEOUT).said().contains("Hex doesn't run git"));
+        assert!(crate::vcs::process::run(&root, &["push", "origin", "main"], None, DEFAULT_TIMEOUT).said().contains("Git is blocked for"));
     }
     assert!(!scratch.has_run());
 
@@ -751,7 +751,7 @@ fn git_waits_for_an_answer_and_asks_again_when_something_changes() {
     assert!(asked.can_be_trusted());
     // It is said once in the panel, and beside it only in the status bar.
     assert!(vcs.last_notice().is_none());
-    assert!(vcs.take_news().is_some_and(|news| news.contains("doesn't run git")) && vcs.take_news().is_none());
+    assert!(vcs.take_news().is_some_and(|news| news.contains("Git is blocked for")) && vcs.take_news().is_none());
     vcs.set_amend(true);
     assert!(!vcs.is_amending() && !vcs.can_amend(), "there is no git that could");
     vcs.dispatch(SourceControlAction::TrustRepository { repo: root.clone() });

@@ -9,11 +9,11 @@ pub(super) fn rows(state: &MenuState) -> Vec<Row> {
     let in_file = |row: Row| row.off_unless(state.file.is_open, NO_FILE);
     let to_problem = |row: Row| row.off_unless(state.problems > 0, "no problems");
     let to_change = |row: Row| in_file(row).off_unless(state.git.is_some(), super::NO_REPOSITORY);
-    let to_tab = |row: Row| row.off_unless(state.open_tabs > 1, "no other tab");
+    let to_tab = |row: Row| row.off_unless(state.open_tabs > 1, "no other tabs");
     let [back, forward] = state.can_go;
     vec![
-        run("Back", "places.back").off_unless(back, "nowhere to go back to"),
-        run("Forward", "places.forward").off_unless(forward, "nowhere to go"),
+        run("Back", "places.back").off_unless(back, "no previous location"),
+        run("Forward", "places.forward").off_unless(forward, "no next location"),
         run("Last Edit Location", "places.last_edit"),
         line(),
         does("Go to File...", AppAction::OpenQuickOpen),

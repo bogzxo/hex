@@ -56,54 +56,54 @@ pub fn terminal_group(key: &str) -> &'static str {
 /// What a setting is called here and what it does. Horizon describes them for a terminal in a window of its own.
 fn words_of(info: &TerminalSettingInfo) -> (&str, &str) {
     match info.key {
-        "profile" => ("Default Shell", "What a new terminal starts with."),
-        "font" => ("Font", "Only fonts whose letters are all equally wide."),
-        "text_scale" => ("Font Size", "The size of text in the terminal. 15 px is usual."),
-        "line_spacing" => ("Line Spacing", "How far the rows are apart. At 1 they are as close as the font allows."),
-        "terminal_minimap" => ("Minimap", "All of a terminal in small at its right, with a mark for each command."),
-        "scrollback" => ("Scrollback", "How much of what ran off the top can still be scrolled to."),
-        "restore_sessions" => ("Restore Sessions", "The terminals that were open come back when Hex starts."),
-        "animations" => ("Animations", "Tabs and splits slide to their places."),
-        "animation_time" => ("Animation Time", "How long that takes."),
-        "cursor_glide" => ("Smooth Cursor Movement", "How long the cursor takes to slide to another place. At 0 ms it jumps."),
-        "wsl" => ("WSL Shells", "Every Linux that WSL has on this computer is offered for new terminals."),
+        "profile" => ("Default Shell", "Shell started in new terminals"),
+        "font" => ("Font", "Monospaced fonts only"),
+        "text_scale" => ("Font Size", "Font size of the terminal in pixels. Default: 15."),
+        "line_spacing" => ("Line Spacing", "Line height as a multiple of the font height. 1 is the minimum of the font."),
+        "terminal_minimap" => ("Minimap", "Shows an overview of the terminal content with a marker for each command"),
+        "scrollback" => ("Scrollback", "Number of lines kept above the visible area"),
+        "restore_sessions" => ("Restore Sessions", "Reopens the terminals of the last session at startup"),
+        "animations" => ("Animations", "Animates tabs and splits"),
+        "animation_time" => ("Animation Duration", "Duration of tab and split animations"),
+        "cursor_glide" => ("Smooth Cursor Movement", "Duration of the cursor movement animation. 0 ms turns it off."),
+        "wsl" => ("WSL Shells", "Lists all installed WSL distributions as shells for new terminals"),
         "close_on_exit" => (
             "Close on Exit",
-            "A terminal closes when its shell ends. After an error it stays, and Enter starts the shell again.",
+            "Closes the terminal when its shell exits. After an error it stays open, Enter restarts the shell.",
         ),
-        "start_in" => ("Start In", "The folder in which a new terminal starts."),
+        "start_in" => ("Working Directory", "Initial working directory of new terminals"),
         "shell_integration" => (
             "Shell Integration",
-            "Hex knows where each command begins and whether it failed. Nothing is written into your profile.",
+            "Detects where commands start and whether they failed. Doesn't modify your shell profile.",
         ),
         "highlight_line" => (
             "Highlight Commands",
-            "What you type gets colors. A command that exists is green, and one that doesn't is red.",
+            "Colors the command line while you type. Valid commands are green, unknown ones red.",
         ),
         "plain_profiles" => (
             "Shells Without Highlighting",
-            if cfg!(windows) { "The shells that are left alone, for instance pwsh or wsl:Ubuntu." } else { "The shells that are left alone, for instance zsh." },
+            if cfg!(windows) { "Shells excluded from command highlighting, such as pwsh or wsl:Ubuntu" } else { "Shells excluded from command highlighting, such as zsh" },
         ),
         "completion" => (
             "Suggest Commands",
             if cfg!(windows) {
-                "In cmd and bash you see the files and commands that fit while you type. Tab takes one."
+                "Suggests files and commands while you type in cmd and bash. Tab accepts."
             } else {
-                "In bash and zsh you see the files and commands that fit while you type. Tab takes one."
+                "Suggests files and commands while you type in bash and zsh. Tab accepts."
             },
         ),
-        "completion_tools" => ("Tools to Ask", "Hex runs these programs with --help to suggest their commands and flags."),
-        "highlight_output" => ("Highlight Output", "Paths, errors and numbers get colors where a program writes without any."),
-        "copy_on_select" => ("Copy on Select", "What you select is copied at once."),
-        "right_click_paste" => ("Paste With a Right Click", "While something is selected, a right click copies that."),
+        "completion_tools" => ("Completion Sources", "Programs that Hex runs with --help to suggest their subcommands and flags"),
+        "highlight_output" => ("Highlight Output", "Colors paths, errors and numbers in uncolored output"),
+        "copy_on_select" => ("Copy on Select", "Copies text as soon as it is selected"),
+        "right_click_paste" => ("Paste on Right Click", "Right click pastes. With a selection it copies."),
         "multi_line_paste_warning" => (
-            "Ask Before Pasting Several Lines",
-            "Some shells run every line at once, before you can look at it.",
+            "Confirm Multi-Line Paste",
+            "Asks before pasting several lines, since some shells run each line immediately",
         ),
-        "bell" => ("Bell", "What happens when a program rings."),
+        "bell" => ("Bell", "Response to the bell character"),
         "clipboard_write" => (
-            "Let Programs Set the Clipboard",
-            "Useful for vim on another computer. A harmful program could put something there too.",
+            "Allow Clipboard Access",
+            "Lets programs write to the clipboard (OSC 52), for example vim over SSH. A malicious program could replace its content.",
         ),
         key => (key, &info.help),
     }
@@ -112,8 +112,8 @@ fn words_of(info: &TerminalSettingInfo) -> (&str, &str) {
 /// What the choices of a setting are called here.
 fn choice_names(key: &str) -> &'static [&'static str] {
     match key {
-        "start_in" => &["The Project", "The File in the Editor"],
-        "bell" => &["Flash", "Sound", "Nothing"],
+        "start_in" => &["Project Folder", "Folder of the Active File"],
+        "bell" => &["Flash", "Sound", "None"],
         _ => &[],
     }
 }

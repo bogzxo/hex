@@ -482,7 +482,7 @@ pub fn remote_menu(repo: &Path, status: Option<&GitStatus>, has_remote: bool) ->
     if status.is_some_and(|s| s.branch.is_some() && s.upstream.is_none()) {
         items.push(item("Publish Branch", "cloud-upload", SourceControlAction::Push { repo }, false));
     } else if status.is_some_and(|s| s.branch.is_some()) {
-        items.push(item("Open on the Web", "link-external", SourceControlAction::OpenOnTheWeb { repo }, true));
+        items.push(item("Open Repository on the Web", "link-external", SourceControlAction::OpenOnTheWeb { repo }, true));
     }
     items
 }
@@ -518,9 +518,9 @@ pub fn commit_menu(repo: &Path, has_remote: bool, is_amending: bool) -> Vec<Cont
     }
     items.push(ContextMenuItem {
         checked: is_amending,
-        ..item("Amend the Last Commit", "edit", SourceControlAction::SetAmend { amend: !is_amending }, !items.is_empty())
+        ..item("Amend Last Commit", "edit", SourceControlAction::SetAmend { amend: !is_amending }, !items.is_empty())
     });
-    items.push(item("Undo the Last Commit", "discard", SourceControlAction::UndoLastCommit { repo: repo.clone() }, false));
+    items.push(item("Undo Last Commit", "discard", SourceControlAction::UndoLastCommit { repo: repo.clone() }, false));
     items.push(item(
         "Commit Without Hooks",
         "unverified",
@@ -528,7 +528,7 @@ pub fn commit_menu(repo: &Path, has_remote: bool, is_amending: bool) -> Vec<Cont
         true,
     ));
     items.push(item(
-        "Commit With a Sign-Off",
+        "Commit With Sign-Off",
         "verified",
         SourceControlAction::Commit { repo, no_verify: false, sign_off: true },
         false,
@@ -697,7 +697,7 @@ pub fn build_commit_box(
         return CommitBoxState {
             repo: Some(repo.root.clone()),
             message: draft_message.to_owned(),
-            placeholder: if repo.asks.is_some() { "Git doesn't run here yet" } else { "Reading repository status..." }
+            placeholder: if repo.asks.is_some() { "Git is blocked" } else { "Reading status..." }
                 .to_owned(),
             button_label: if amend { "Amend Commit" } else { "Commit" }.to_owned(),
             ready: false,
@@ -728,9 +728,9 @@ pub fn build_commit_box(
         format!("Commit All {change_count} Files")
     };
     let placeholder = if multiple_repos {
-        format!("What is new in {}", repo.name())
+        format!("Commit message for {}", repo.name())
     } else {
-        "What is new".to_owned()
+        "Commit message".to_owned()
     };
     // Amending takes a changed message alone, and a merge needs nothing more than itself. Open conflicts stop them all.
     let ready = conflict_count == 0 && (amend || merging || (change_count > 0 && !never));
@@ -820,7 +820,7 @@ mod tests {
             (status.branch, status.upstream) = (branch.map(str::to_owned), upstream.map(str::to_owned));
             remote_menu(Path::new("yard"), Some(&status), true).pop().map(|item| item.label)
         };
-        assert_eq!(last(Some("main"), Some("origin/main")).as_deref(), Some("Open on the Web"));
+        assert_eq!(last(Some("main"), Some("origin/main")).as_deref(), Some("Open Repository on the Web"));
         assert_eq!(last(Some("mine"), None).as_deref(), Some("Publish Branch"));
         assert_eq!(last(None, None).as_deref(), Some("Sync"));
     }

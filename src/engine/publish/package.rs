@@ -312,7 +312,7 @@ fn without_console(program: &mut [u8]) -> io::Result<()> {
             field.copy_from_slice(&WINDOW.to_le_bytes());
             Ok(())
         }
-        _ => Err(io::Error::new(io::ErrorKind::InvalidData, "The player is no Windows program")),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidData, "The player isn't a Windows executable")),
     }
 }
 

@@ -36,9 +36,9 @@ pub enum ChangeAction {
 impl ChangeAction {
     const fn button(self) -> ChangeButton {
         let (label, tip) = match self {
-            Self::Stage => ("Stage", "Take this change into the next commit"),
-            Self::Unstage => ("Unstage", "Leave this change out of the next commit"),
-            Self::Revert => ("Revert", "Put back what was there before. Undo brings the change again"),
+            Self::Stage => ("Stage", "Stage this change"),
+            Self::Unstage => ("Unstage", "Unstage this change"),
+            Self::Revert => ("Revert", "Revert this change. Can be undone."),
         };
         ChangeButton { label, tip }
     }
@@ -63,7 +63,7 @@ impl DiffKind {
         match self {
             Self::Changes => "changes",
             Self::Staged => "staged",
-            Self::Saved => "not saved",
+            Self::Saved => "unsaved",
             Self::Compare => "",
         }
     }
@@ -71,15 +71,15 @@ impl DiffKind {
     /// What the sides are as long as nobody knows more about them.
     fn sides(self, title: &str) -> [CompareSide; 2] {
         let says = match self {
-            Self::Changes => ["as it was staged or committed last", "in the folder"],
+            Self::Changes => ["Index or last commit", "in the working tree"],
             Self::Staged => ["the last commit", "staged"],
-            Self::Saved => ["saved in the folder", "not saved yet"],
+            Self::Saved => ["on disk", "unsaved"],
             Self::Compare => {
-                let (one, other) = title.split_once(" \u{2194} ").unwrap_or(("Before", "Now"));
+                let (one, other) = title.split_once(" \u{2194} ").unwrap_or(("Before", "Current"));
                 return [CompareSide::new(one, ""), CompareSide::new(other, "")];
             }
         };
-        [CompareSide::new("Before", says[0]), CompareSide::new("Now", says[1])]
+        [CompareSide::new("Before", says[0]), CompareSide::new("Current", says[1])]
     }
 
     const fn actions(self) -> &'static [ChangeAction] {
@@ -236,7 +236,7 @@ mod tests {
         };
         assert_eq!(names(DiffKind::Staged, "a.txt"), ["Before, the last commit", "Now, staged"]);
         assert_eq!(names(DiffKind::Compare, "one.txt \u{2194} two.txt"), ["one.txt", "two.txt"]);
-        assert_eq!(names(DiffKind::Compare, "a.txt"), ["Before", "Now"]);
+        assert_eq!(names(DiffKind::Compare, "a.txt"), ["Before", "Current"]);
     }
 
     #[test]

@@ -327,7 +327,7 @@ impl Parts<'_> {
                                 pane.applied = None;
                                 (format!("Reloaded {}", summary.status()), false)
                             }
-                            Err(err) => (format!("Image not reloaded: {err}"), true),
+                            Err(err) => (format!("Can't reload the image: {err}"), true),
                         });
                     }
                 }
@@ -611,7 +611,7 @@ impl super::HexApp {
         };
         let p = self.previews_parts()?;
         let line = p.state.pictures.get(&id)?.preview.info_line(&*p.ui)?;
-        Some((line, "Picture"))
+        Some((line, "Texture"))
     }
 
     /// Restyles previews after a theme change.
@@ -698,7 +698,7 @@ impl super::HexApp {
             Some(Ok(loaded)) => loaded,
             Some(Err(err)) => {
                 self.set_status(
-                    format!("{} couldn't be read as an image: {err}", file_label(path)),
+                    format!("Can't read {} as an image: {err}", file_label(path)),
                     true,
                 );
                 return true;
@@ -778,7 +778,7 @@ impl super::HexApp {
             Some(Err(err)) => {
                 self.previews_state.failed.insert(id);
                 self.set_status(
-                    format!("{} couldn't be read as an image: {err}", file_label(&path)),
+                    format!("Can't read {} as an image: {err}", file_label(&path)),
                     true,
                 );
             }
@@ -892,7 +892,7 @@ impl super::HexApp {
             PreviewEvent::OpenExternal(url) => self.previews_open_external(&url),
             PreviewEvent::CopyText(text) => {
                 self.previews_state.clipboard.push(text);
-                self.set_status("Copied code block.", false);
+                self.set_status("Code block copied", false);
             }
             other => {
                 if let Some(action) = other.into_app_action() {
@@ -912,14 +912,14 @@ impl super::HexApp {
         let url = match validate_external(target) {
             Ok(url) => url.to_owned(),
             Err(reason) => {
-                self.set_status(format!("Link not opened: {reason}"), true);
+                self.set_status(format!("Link blocked: {reason}"), true);
                 return;
             }
         };
-        let question = Question::new("a link", "Open this link?", "It opens in the program that your computer has for it.", ["Open", "Cancel"]);
+        let question = Question::new("a link", "Open this link?", "It opens in the default application.", ["Open", "Cancel"]);
         self.ask_if(question.with_code(url.clone()), move |app| match open_external_url(&url) {
             Ok(()) => app.set_status(format!("Opened {url}"), false),
-            Err(reason) => app.set_status(format!("Link not opened: {reason}"), true),
+            Err(reason) => app.set_status(format!("Link blocked: {reason}"), true),
         });
     }
 
@@ -943,11 +943,11 @@ impl super::HexApp {
         }
         vec![
             command("preview.toggle", "View: Toggle Markdown Preview", "F7"),
-            command("preview.show_source", "View: Markdown Text", ""),
-            command("preview.show_page", "View: Markdown Preview", ""),
+            command("preview.show_source", "View: Show Markdown Source", ""),
+            command("preview.show_page", "View: Show Markdown Preview", ""),
             command(
                 "preview.side_by_side",
-                "View: Markdown Text and Preview",
+                "View: Show Markdown Source and Preview",
                 "",
             ),
             command("preview.picture_fit", "View: Image Fit to Window", ""),
@@ -955,7 +955,7 @@ impl super::HexApp {
             command("preview.picture_cover", "View: Image Fill Window", ""),
             command("preview.picture_zoom_in", "View: Image Zoom In", ""),
             command("preview.picture_zoom_out", "View: Image Zoom Out", ""),
-            command("preview.picture_turn", "View: Image Turn Clockwise", ""),
+            command("preview.picture_turn", "View: Image Rotate Clockwise", ""),
             command(
                 "preview.picture_checkerboard",
                 "View: Image Toggle Checkerboard",
@@ -967,8 +967,8 @@ impl super::HexApp {
                 "",
             ),
             command("preview.compare_beside", "View: Compare Images Side by Side", ""),
-            command("preview.compare_swipe", "View: Compare Images with a Swipe", ""),
-            command("preview.compare_difference", "View: Mark the Pixels That Differ", ""),
+            command("preview.compare_swipe", "View: Compare Images with Swipe", ""),
+            command("preview.compare_difference", "View: Highlight Differing Pixels", ""),
             command(
                 "preview.picture_exposure_down",
                 "View: HDR Image Exposure Down",
@@ -1050,11 +1050,11 @@ impl super::HexApp {
         if let View::Pair(id) = self.previews_view() {
             self.previews_run_pair_tool(id, tool);
         } else if matches!(tool, ImageTool::Mode(_)) {
-            self.set_status("Open the change of an image, or compare two images in the Explorer, first.", true);
+            self.set_status("Open an image diff, or compare two images in the Explorer", true);
         } else {
             self.previews_picture_op(|pane, ui| {
                 if tool.is_for_light() && !pane.preview.is_hdr(ui) {
-                    return Some("This needs an HDR image.".to_owned());
+                    return Some("Requires an HDR image".to_owned());
                 }
                 pane.preview.press(ui, tool)
             });
@@ -1103,11 +1103,11 @@ impl super::HexApp {
             .filter(|t| !t.is_diff() && t.path().is_some_and(is_markdown_path))
             .map(|t| (t.id(), t.name().to_owned()))
         else {
-            self.set_status("Open a Markdown file to preview it.", true);
+            self.set_status("Open a Markdown file to show its preview", true);
             return;
         };
         if self.editor.is_split() {
-            self.set_status("Close the split editor to preview Markdown.", true);
+            self.set_status("Close the split editor to preview Markdown", true);
             return;
         }
         let layout = self
@@ -1122,7 +1122,7 @@ impl super::HexApp {
         self.previews_state.focus_pending = mode.shows_editor();
         self.set_status(
             match mode {
-                PreviewMode::Source => format!("Text of {name}"),
+                PreviewMode::Source => format!("Source of {name}"),
                 PreviewMode::Preview | PreviewMode::SideBySide => format!("Preview of {name}"),
             },
             false,
@@ -1134,7 +1134,7 @@ impl super::HexApp {
         op: impl FnOnce(&mut PicturePane, &mut Ui) -> Option<String>,
     ) {
         let View::Picture(id) = self.previews_view() else {
-            self.set_status("Open an image first.", true);
+            self.set_status("Open an image first", true);
             return;
         };
         let say = self.previews_parts().and_then(|p| {
@@ -1163,7 +1163,7 @@ pub(crate) fn validate_external(target: &str) -> Result<&str, &'static str> {
         || lower.starts_with("https://")
         || lower.starts_with("mailto:"))
     {
-        return Err("only http, https and mail links are opened");
+        return Err("only http, https and mailto links are allowed");
     }
     if url
         .chars()
@@ -1203,7 +1203,7 @@ pub(crate) fn open_external_url(target: &str) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|err| format!("cannot start the program: {err}"))?;
+        .map_err(|err| format!("can't start the program: {err}"))?;
     // Reap the launcher without blocking the UI thread.
     std::thread::spawn(move || {
         let _ = child.wait();
@@ -1214,5 +1214,5 @@ pub(crate) fn open_external_url(target: &str) -> Result<(), String> {
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn open_external_url(target: &str) -> Result<(), String> {
     validate_external(target).map_err(str::to_owned)?;
-    Err("links cannot be opened from this build".to_owned())
+    Err("links can't be opened in this build".to_owned())
 }

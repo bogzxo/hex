@@ -80,7 +80,7 @@ fn frames(window: &mut Window, count: usize) {
 fn play(window: &mut Window) {
     keys(window, "F5");
     window.frame();
-    if !app(window).engine_has_child() && app(window).shell_said().contains("can't start because of an error") {
+    if !app(window).engine_has_child() && app(window).shell_said().contains("Can't start the game, script error in") {
         app(window).dispatch(AppAction::RunCommand("debug.play_anyway".to_owned()));
         window.frame();
     }

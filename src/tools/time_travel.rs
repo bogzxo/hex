@@ -227,7 +227,7 @@ impl History {
         } else {
             counted(left as usize, unit)
         };
-        (format!("{unit} {at} of {}", self.place.newest), format!("{far} before the newest"))
+        (format!("{unit} {at} of {}", self.place.newest), format!("{far} before the latest"))
     }
 }
 
@@ -279,7 +279,7 @@ fn marks(tools: &Tools, of: Of) -> Vec<TimeMark> {
         let at = if of == Of::Steps { marker.step } else { marker.tick } as f64;
         let (says, ink) = match marker.kind {
             MarkerKind::Reload => ("script changed", Ink::Kind(Family::Script)),
-            MarkerKind::Diverged => ("ran another way", Tone::Warning.into()),
+            MarkerKind::Diverged => ("diverged", Tone::Warning.into()),
             MarkerKind::Other => ("marker", Tone::Neutral.into()),
         };
         // Both know of a script that changed.
@@ -314,8 +314,8 @@ impl TimeModel for History {
             says: vec![(at, tone), (far, Tone::Neutral)],
             pins: self.pins.clone(),
             counts: self.counted(),
-            step: if self.place.of == Of::Ticks { "kept tick" } else { self.place.of.unit() }.to_owned(),
-            comes_back: "Run > Time Travel shows it again.".to_owned(),
+            step: if self.place.of == Of::Ticks { "recorded tick" } else { self.place.of.unit() }.to_owned(),
+            comes_back: "Reopen with Run > Time Travel".to_owned(),
         }
     }
 
@@ -359,7 +359,7 @@ mod tests {
         panel.sync_from_tools(&tools);
         assert_eq!((panel.at(), tools.debug.ribbon_mut().take_engine_target()), (300, Some(300)), "the game goes there");
         // The error ended tick 499, so the game can go back to 498 at the latest.
-        assert_eq!(panel.says(), ("tick 300 of 498".to_owned(), "3.3 s before the newest".to_owned()));
+        assert_eq!(panel.says(), ("tick 300 of 498".to_owned(), "3.3 s before the latest".to_owned()));
 
         panel.show_game(None);
         panel.sync_from_tools(&tools);

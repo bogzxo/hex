@@ -46,7 +46,7 @@ fn main() {
         for (at, line) in one
             .lines
             .iter()
-            .filter(|(_, line)| line.contains("No rest"))
+            .filter(|(_, line)| line.contains("The event loop ran"))
         {
             println!("  {:>7.0} ms  {line}", at * 1000.0);
         }

@@ -18,7 +18,7 @@ const MOST_KEPT: usize = 4000;
 /// How much the images of all chats take on the disk before the oldest go.
 const MOST_IMAGES: u64 = 200 * 1024 * 1024;
 /// Stands in the chat between the word of an agent's program that it calls a tool of Hex and the call.
-pub const ROW: &str = "Uses a tool of Hex";
+pub const ROW: &str = "Using a tool of Hex";
 /// The tool that starts agents.
 pub const AGENTS: &str = "agents";
 
@@ -133,11 +133,11 @@ impl Step {
             "Run" | "Bash" | "Shell" | "PowerShell" => ("command", named("Ran", "Ran a command")),
             "Read" => ("read", of_file("Read", "Read a file")),
             "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => ("edit_file", of_file("Changed", "Changed a file")),
-            "Grep" | "Glob" | "Search" => ("search", named("Looked for", "Looked through the project")),
-            "WebSearch" => ("web", named("Looked on the web for", "Looked on the web")),
-            "WebFetch" => ("web", named("Read", "Read a page on the web")),
-            "TodoWrite" => ("plan", "Wrote down its plan".to_owned()),
-            "Task" | "Agent" if on.is_empty() => ("helper", "Gave a part of it to a helper of its own".to_owned()),
+            "Grep" | "Glob" | "Search" => ("search", named("Searched for", "Searched the project")),
+            "WebSearch" => ("web", named("Searched the web for", "Searched the web")),
+            "WebFetch" => ("web", named("Read", "Read a web page")),
+            "TodoWrite" => ("plan", "Updated the plan".to_owned()),
+            "Task" | "Agent" if on.is_empty() => ("helper", "Started a subagent".to_owned()),
             _ => ("", first.trim().to_owned()),
         };
         let mut step = Self::begins(0, tool, &Map::new());
@@ -283,10 +283,10 @@ fn words(tool: &str, arguments: &Map<String, Value>, runs: bool) -> String {
     };
     let of = |key: &str, front: &str| if word(key).is_some() { format!("{front}{}", file(key, "")) } else { String::new() };
     match tool {
-        "problems" => format!("{} for problems in {}", verb("Looks", "Looked"), file("path", "the project")),
-        "symbol" => format!("{} up {}", verb("Looks", "Looked"), or("name", "a name")),
-        "find_symbols" => format!("{} for names with {}", verb("Looks", "Looked"), or("query", "a part")),
-        "outline" => format!("{} the outline of {}", verb("Reads", "Read"), file("path", "the project")),
+        "problems" => format!("{} for problems in {}", verb("Looking", "Looked"), file("path", "the project")),
+        "symbol" => format!("{} up {}", verb("Looking", "Looked"), or("name", "a name")),
+        "find_symbols" => format!("{} for symbols matching {}", verb("Looking", "Looked"), or("query", "a part")),
+        "outline" => format!("{} the outline of {}", verb("Reading", "Read"), file("path", "the project")),
         "read_file" => {
             let from = number("from").filter(|from| *from > 1).map(|from| format!(" from line {from}")).unwrap_or_default();
             let more = arguments.get("paths").and_then(Value::as_array).map_or(0, Vec::len);
@@ -294,23 +294,23 @@ fn words(tool: &str, arguments: &Map<String, Value>, runs: bool) -> String {
                 (false, 0) | (true, _) if more == 0 => file("path", "a file"),
                 (one, more) => format!("{} files", more + usize::from(one)),
             };
-            format!("{} {what}{from}", verb("Reads", "Read"))
+            format!("{} {what}{from}", verb("Reading", "Read"))
         }
-        "search" => format!("{} for {}", verb("Searches", "Searched"), or("pattern", "a text")),
-        "edit_file" if arguments.get("delete") == Some(&Value::Bool(true)) => format!("{} {}", verb("Deletes", "Deleted"), file("path", "a file")),
-        "edit_file" if arguments.contains_key("content") => format!("{} {}", verb("Writes", "Wrote"), file("path", "a file")),
-        "edit_file" => format!("{} {}", verb("Changes", "Changed"), file("path", "a file")),
-        "rename" => format!("{} {} to {}", verb("Renames", "Renamed"), word("name").unwrap_or_else(|| file("path", "a file")), or("new_name", "another name")),
-        "quick_fix" if arguments.contains_key("apply") => format!("{} {}", verb("Repairs", "Repaired"), file("path", "a file")),
-        "quick_fix" => format!("{} for repairs in {}", verb("Looks", "Looked"), file("path", "a file")),
-        "run_tests" if arguments.get("list") == Some(&Value::Bool(true)) => format!("{} the tests", verb("Lists", "Listed")),
-        "run_tests" => format!("{} {}{}", verb("Runs", "Ran"), word("name").map_or_else(|| "the tests".to_owned(), |name| format!("the test {name}")), of("path", " of ")),
-        "build" if is("what", "export") => format!("{} the game", verb("Exports", "Exported")),
-        "build" if is("what", "build") => format!("{} {}", verb("Builds", "Built"), file("path", "the project")),
-        "build" => format!("{} {}", verb("Checks", "Checked"), file("path", "the project")),
-        "debug" => format!("{} the debugger{}", verb("Uses", "Used"), word("do").map(|what| format!(" to {}", what.trim_matches('`').replace('_', " "))).unwrap_or_default()),
-        "history" => format!("{} the history{}", verb("Reads", "Read"), of("path", " of ")),
-        "docs" if word("skill").or_else(|| word("skills")).is_some() => format!("{} the skill {}", verb("Reads", "Read"), word("skill").or_else(|| word("skills")).unwrap_or_default()),
+        "search" => format!("{} for {}", verb("Searching", "Searched"), or("pattern", "text")),
+        "edit_file" if arguments.get("delete") == Some(&Value::Bool(true)) => format!("{} {}", verb("Deleting", "Deleted"), file("path", "a file")),
+        "edit_file" if arguments.contains_key("content") => format!("{} {}", verb("Writing", "Wrote"), file("path", "a file")),
+        "edit_file" => format!("{} {}", verb("Changing", "Changed"), file("path", "a file")),
+        "rename" => format!("{} {} to {}", verb("Renaming", "Renamed"), word("name").unwrap_or_else(|| file("path", "a file")), or("new_name", "another name")),
+        "quick_fix" if arguments.contains_key("apply") => format!("{} {}", verb("Repairing", "Repaired"), file("path", "a file")),
+        "quick_fix" => format!("{} for repairs in {}", verb("Looking", "Looked"), file("path", "a file")),
+        "run_tests" if arguments.get("list") == Some(&Value::Bool(true)) => format!("{} the tests", verb("Listing", "Listed")),
+        "run_tests" => format!("{} {}{}", verb("Running", "Ran"), word("name").map_or_else(|| "the tests".to_owned(), |name| format!("the test {name}")), of("path", " of ")),
+        "build" if is("what", "export") => format!("{} the game", verb("Exporting", "Exported")),
+        "build" if is("what", "build") => format!("{} {}", verb("Building", "Built"), file("path", "the project")),
+        "build" => format!("{} {}", verb("Checking", "Checked"), file("path", "the project")),
+        "debug" => format!("{} the debugger{}", verb("Using", "Used"), word("do").map(|what| format!(" to {}", what.trim_matches('`').replace('_', " "))).unwrap_or_default()),
+        "history" => format!("{} the history{}", verb("Reading", "Read"), of("path", " of ")),
+        "docs" if word("skill").or_else(|| word("skills")).is_some() => format!("{} the skill {}", verb("Reading", "Read"), word("skill").or_else(|| word("skills")).unwrap_or_default()),
         "docs" => {
             let asked = ["skills", "names", "searches"].iter().filter_map(|key| arguments.get(*key)?.as_array()).flatten().filter_map(Value::as_str);
             let asked: Vec<String> = asked.map(|name| format!("`{}`", name.replace('`', ""))).collect();
@@ -320,11 +320,11 @@ fn words(tool: &str, arguments: &Map<String, Value>, runs: bool) -> String {
                 [one, other] => format!("{one} and {other}"),
                 [one, more @ ..] => format!("{one} and {} more", more.len()),
             };
-            format!("{} up {what} in the documentation", verb("Looks", "Looked"))
+            format!("{} up {what} in the documentation", verb("Looking", "Looked"))
         }
-        "show" => format!("{} you {}{}", verb("Shows", "Showed"), word("entity").unwrap_or_else(|| file("path", "a place")), number("line").map(|line| format!(", line {line}")).unwrap_or_default()),
-        "scene_read" => format!("{} {}{}", verb("Reads", "Read"), word("entity").unwrap_or_else(|| "the scene".to_owned()), of("scene", if word("entity").is_some() { " in " } else { " " })),
-        "scene_measure" => format!("{} in the scene{}", verb("Measures", "Measured"), of("scene", " ")),
+        "show" => format!("{} you {}{}", verb("Showing", "Showed"), word("entity").unwrap_or_else(|| file("path", "a place")), number("line").map(|line| format!(", line {line}")).unwrap_or_default()),
+        "scene_read" => format!("{} {}{}", verb("Reading", "Read"), word("entity").unwrap_or_else(|| "the scene".to_owned()), of("scene", if word("entity").is_some() { " in " } else { " " })),
+        "scene_measure" => format!("{} in the scene{}", verb("Measuring", "Measured"), of("scene", " ")),
         "scene_edit" => {
             let steps = arguments.get("steps").and_then(Value::as_array).map_or(0, Vec::len);
             let steps = match steps {
@@ -332,44 +332,44 @@ fn words(tool: &str, arguments: &Map<String, Value>, runs: bool) -> String {
                 1 => ", 1 step".to_owned(),
                 steps => format!(", {steps} steps"),
             };
-            format!("{} the scene{}{steps}", verb("Changes", "Changed"), of("scene", " "))
+            format!("{} the scene{}{steps}", verb("Changing", "Changed"), of("scene", " "))
         }
-        "terrain" => format!("{} the terrain{}", verb("Shapes", "Shaped"), of("scene", " of ")),
-        "assets" if is("do", "import") => format!("{} {}", verb("Imports", "Imported"), file("path", "a file")),
-        "assets" => format!("{} for assets{}", verb("Looks", "Looked"), word("query").map(|query| format!(" with {query}")).unwrap_or_default()),
-        "screenshot" => format!("{} a screenshot{}", verb("Takes", "Took"), word("camera").map(|camera| format!(" from {camera}")).unwrap_or_default()),
-        "film" => format!("{} the game", verb("Films", "Filmed")),
+        "terrain" => format!("{} the terrain{}", verb("Editing", "Edited"), of("scene", " of ")),
+        "assets" if is("do", "import") => format!("{} {}", verb("Importing", "Imported"), file("path", "a file")),
+        "assets" => format!("{} for assets{}", verb("Looking", "Looked"), word("query").map(|query| format!(" with {query}")).unwrap_or_default()),
+        "screenshot" => format!("{} a screenshot{}", verb("Taking", "Took"), word("camera").map(|camera| format!(" from {camera}")).unwrap_or_default()),
+        "film" => format!("{} the game", verb("Recording", "Recorded")),
         "play" => match arguments.get("do").and_then(Value::as_str).unwrap_or("run") {
-            "start" => format!("{} the game{}", verb("Starts", "Started"), of("scene", " in ")),
-            "stop" => format!("{} the game", verb("Ends", "Ended")),
-            "pause" => format!("{} the game", verb("Pauses", "Paused")),
-            "values" | "read" => format!("{} values of the game", verb("Reads", "Read")),
-            _ => format!("{} the game{}", verb("Plays", "Played"), number("ticks").map(|ticks| format!(", {ticks} ticks")).unwrap_or_default()),
+            "start" => format!("{} the game{}", verb("Starting", "Started"), of("scene", " in ")),
+            "stop" => format!("{} the game", verb("Stopping", "Stopped")),
+            "pause" => format!("{} the game", verb("Pausing", "Paused")),
+            "values" | "read" => format!("{} values of the game", verb("Reading", "Read")),
+            _ => format!("{} the game{}", verb("Playing", "Played"), number("ticks").map(|ticks| format!(", {ticks} ticks")).unwrap_or_default()),
         },
-        "send_input" => format!("{} keys and buttons in the game", verb("Presses", "Pressed")),
-        "time_travel" => format!("{} back in time", verb("Goes", "Went")),
-        "evaluate" => format!("{} {}", verb("Runs", "Ran"), or("code", "a line of HIDL")),
-        "log" => format!("{} the log", verb("Reads", "Read")),
-        "crash" if is("do", "try_again") => format!("{} the same inputs again", verb("Plays", "Played")),
-        "crash" if is("do", "make_test") => format!("{} a test from the crash", verb("Makes", "Made")),
-        "crash" => format!("{} the crash and what was before it", verb("Reads", "Read")),
-        "measure" => format!("{} the time{}", verb("Measures", "Measured"), word("camera").map(|camera| format!(" from {camera}")).unwrap_or_default()),
+        "send_input" => format!("{} input to the game", verb("Sending", "Sent")),
+        "time_travel" => format!("{} in the timeline", verb("Moving", "Moved")),
+        "evaluate" => format!("{} {}", verb("Running", "Ran"), or("code", "HIDL code")),
+        "log" => format!("{} the log", verb("Reading", "Read")),
+        "crash" if is("do", "try_again") => format!("{} the recorded input", verb("Playing", "Played")),
+        "crash" if is("do", "make_test") => format!("{} a test from the crash", verb("Creating", "Created")),
+        "crash" => format!("{} the crash report", verb("Reading", "Read")),
+        "measure" => format!("{} the frame time{}", verb("Measuring", "Measured"), word("camera").map(|camera| format!(" from {camera}")).unwrap_or_default()),
         AGENTS => {
             let named = || arguments.get("tasks").and_then(Value::as_array).into_iter().flatten().filter_map(|task| task.get("name")?.as_str()).next();
             let many = |key: &str| arguments.get(key).and_then(Value::as_array).map_or(0, Vec::len);
             match arguments.get("do").and_then(Value::as_str).unwrap_or("start") {
                 "start" => match (many("tasks"), named()) {
-                    (0 | 1, Some(name)) => format!("{} the agent \u{201c}{}\u{201d}", verb("Starts", "Started"), short(name, 60).replace('`', "'")),
-                    (0 | 1, None) => format!("{} an agent", verb("Starts", "Started")),
-                    (many, _) => format!("{} {many} agents", verb("Starts", "Started")),
+                    (0 | 1, Some(name)) => format!("{} the agent \u{201c}{}\u{201d}", verb("Starting", "Started"), short(name, 60).replace('`', "'")),
+                    (0 | 1, None) => format!("{} an agent", verb("Starting", "Started")),
+                    (many, _) => format!("{} {many} agents", verb("Starting", "Started")),
                 },
-                "wait" => format!("{} for its agents", verb("Waits", "Waited")),
-                "send" => format!("{} to an agent", verb("Writes", "Wrote")),
-                "stop" => format!("{} {}", verb("Stops", "Stopped"), if many("agents") == 1 { "an agent" } else { "its agents" }),
-                _ => format!("{} what its agents say", verb("Reads", "Read")),
+                "wait" => format!("{} for its agents", verb("Waiting", "Waited")),
+                "send" => format!("{} to an agent", verb("Writing", "Wrote")),
+                "stop" => format!("{} {}", verb("Stopping", "Stopped"), if many("agents") == 1 { "an agent" } else { "its agents" }),
+                _ => format!("{} the output of its agents", verb("Reading", "Read")),
             }
         }
-        other => format!("{} `{other}`", verb("Uses", "Used")),
+        other => format!("{} `{other}`", verb("Using", "Used")),
     }
 }
 
@@ -380,7 +380,7 @@ static NEW_PROBLEMS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^(\d+ n
 /// What came of a call, where the answer says it.
 fn result_of(tool: &str, answer: &str, failed: bool) -> Option<(Mark, String)> {
     if failed {
-        let why = answer.lines().find(|line| !line.trim().is_empty()).unwrap_or("it didn't work");
+        let why = answer.lines().find(|line| !line.trim().is_empty()).unwrap_or("failed");
         return Some((Mark::Bad, short(why.trim().trim_end_matches('.'), 120).replace('`', "'")));
     }
     match tool {
@@ -397,11 +397,11 @@ fn result_of(tool: &str, answer: &str, failed: bool) -> Option<(Mark, String)> {
                 (passed, wrong) => Some((Mark::Bad, format!("{wrong} of {} failed", passed + wrong))),
             }
         }
-        "crash" if answer.contains(" NOT REPAIRED. ") => Some((Mark::Bad, "it still stops".to_owned())),
-        "crash" if answer.contains(" PASSED. ") => Some((Mark::Good, "the game goes on".to_owned())),
+        "crash" if answer.contains(" NOT REPAIRED. ") => Some((Mark::Bad, "still fails".to_owned())),
+        "crash" if answer.contains(" PASSED. ") => Some((Mark::Good, "passes".to_owned())),
         "edit_file" | "rename" | "quick_fix" | "scene_edit" => NEW_PROBLEMS.captures(answer).map(|found| (Mark::Bad, found[1].to_owned())),
         "measure" => frame_of(answer).map(|(whole, _)| (Mark::Plain, format!("{whole:.1} ms"))),
-        "play" | "send_input" | "evaluate" if answer.contains("A fault stopped it") => Some((Mark::Bad, "a fault stopped it".to_owned())),
+        "play" | "send_input" | "evaluate" if answer.contains("A fault stopped it") => Some((Mark::Bad, "script error".to_owned())),
         _ => None,
     }
 }
@@ -528,10 +528,10 @@ mod tests {
             ("Run cargo test", "Ran `cargo test`", "terminal"),
             ("Edit C:\\work\\yard\\Gate.hor", "Changed `Gate.hor`", "edit"),
             ("Read src/a b.rs", "Read `a b.rs`", "file"),
-            ("Grep left", "Looked for `left`", "search"),
-            ("WebSearch", "Looked on the web", "globe"),
-            ("TodoWrite", "Wrote down its plan", "checklist"),
-            ("Uses a tool of Hex", "Uses a tool of Hex", "file"),
+            ("Grep left", "Searched for `left`", "search"),
+            ("WebSearch", "Searched the web", "globe"),
+            ("TodoWrite", "Updated the plan", "checklist"),
+            ("Using a tool of Hex", "Using a tool of Hex", "file"),
         ] {
             let step = Step::of_own(text);
             assert_eq!((step.says.as_str(), step.icon(), step.runs), (wanted, icon, false));

@@ -20,7 +20,7 @@ const PROTOCOLS: &str = "file:git:http:https:ssh";
 /// How much of what git says is kept for the case that it fails.
 const LONGEST_SAID: usize = 8 * 1024;
 
-const CANCELLED: &str = "It was cancelled.";
+const CANCELLED: &str = "Canceled";
 /// How long Hex waits when it closes until the half of a copy is gone.
 const LAST_MOMENT: Duration = Duration::from_secs(3);
 
@@ -197,7 +197,7 @@ impl Said {
 
     fn text(mut self) -> String {
         self.take(b"\n");
-        if self.rest.is_empty() { "Git ended without saying why.".to_owned() } else { self.rest.trim_end().to_owned() }
+        if self.rest.is_empty() { "Git failed without an error message.".to_owned() } else { self.rest.trim_end().to_owned() }
     }
 }
 
@@ -215,7 +215,7 @@ pub fn address(typed: &str) -> Result<String, String> {
     // People copy the whole line of a page.
     let typed = typed.strip_prefix("git clone ").unwrap_or(typed).trim().trim_matches('"');
     if typed.is_empty() || typed.starts_with('-') || typed.contains(char::is_control) {
-        return Err("That isn't the address of a repository.".to_owned());
+        return Err("Not a repository URL.".to_owned());
     }
     let is_name = |part: &str| {
         part.starts_with(char::is_alphanumeric) && part.chars().all(|letter| letter.is_ascii_alphanumeric() || "-_.".contains(letter))
@@ -246,7 +246,7 @@ fn new_folder(beside: &Path, name: &str) -> Result<PathBuf, String> {
             Err(error) => return Err(format!("{}: {error}", into.display())),
         }
     }
-    Err(format!("{} has too many folders of this name.", beside.display()))
+    Err(format!("{} contains too many folders with this name.", beside.display()))
 }
 
 #[cfg(test)]
@@ -287,7 +287,7 @@ mod tests {
         assert_eq!(said.take(b"Receiving objects:  45% (451/1000), 1.21 MiB | 1.10 MiB/s\r"), None, "nothing new");
         said.take("fatal: early EOF \u{fc}\nfatal: index-pack failed".as_bytes());
         assert_eq!(said.text(), "fatal: early EOF \u{fc}\nfatal: index-pack failed");
-        assert_eq!(Said::default().text(), "Git ended without saying why.");
+        assert_eq!(Said::default().text(), "Git failed without an error message.");
     }
 
     fn scratch(name: &str) -> PathBuf {

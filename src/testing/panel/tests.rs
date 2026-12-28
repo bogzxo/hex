@@ -142,8 +142,8 @@ fn what_failed_stands_first_with_what_it_said() {
     let all = ["Failed | 1", "*shut | 400 ms", "Passed | 1 in 400 ms", "open | 400 ms", "Skipped | 1", "lock | 400 ms", "Not Run | 1", "key"];
     assert_eq!(shown.reads(), all, "one file needs no row of its own");
     let (texts, buttons) = shown.said();
-    assert_eq!(texts, ["coins is 0, not 1", "Doors.hor, line 19"], "the place is said once");
-    assert_eq!(buttons, ["Debug", "Run Again"]);
+    assert_eq!(texts, ["coins is 0, not 1", "Doors.hor:19"], "the place is said once");
+    assert_eq!(buttons, ["Debug", "Rerun"]);
 }
 
 #[test]
@@ -154,8 +154,8 @@ fn a_test_in_a_scene_says_how_far_the_game_came() {
     let mut shown = Shown::new(vec![one.clone()], true);
     shown.told(vec![one], false);
     let (texts, buttons) = shown.said();
-    assert_eq!(texts[1], "Doors.hor, line 19, after 384 ticks in scenes.Level");
-    assert_eq!(buttons, ["Debug", "Run Again"]);
+    assert_eq!(texts[1], "Doors.hor:19, after 384 ticks in scenes.Level");
+    assert_eq!(buttons, ["Debug", "Rerun"]);
 }
 
 #[test]
@@ -205,7 +205,7 @@ fn the_filter_finds_a_test_in_what_is_folded() {
     assert_eq!(shown.reads(), ["Passed | 1 in 400 ms", "  Doors.hor | scripts | 1", "    17_of_many | 400 ms"]);
     shown.send(InputEvent::Text("x".to_owned()));
     assert!(shown.reads().is_empty());
-    assert_eq!(shown.panel().says(NONE), "No test has that in its name.");
+    assert_eq!(shown.panel().says(NONE), "No matching tests");
     shown.key(Key::Escape);
     assert_eq!(shown.panel().filter(), "");
     // Enter goes on with what was found.
@@ -288,7 +288,7 @@ fn what_somebody_reads_stays_when_tests_come_in_above() {
 fn an_empty_list_names_every_language_that_tests_are_found_of() {
     let mut shown = Shown::new(Vec::new(), false);
     let said = shown.panel().says(NONE).to_owned();
-    assert!(said.starts_with("No tests were found. Hex looks for test \"...\" in HIDL, test_* in Python, #[test] in Rust,"), "{said}");
+    assert!(said.starts_with("No tests found. Hex detects test \"...\" in HIDL, test_* in Python, #[test] in Rust,"), "{said}");
     assert!(said.ends_with(" and unittest in D."), "{said}");
     for kind in TestKind::all() {
         assert!(said.contains(kind.label()) && said.contains(kind.mark()), "{kind:?}");

@@ -31,7 +31,7 @@ fn asks(hex: &mut HexApp, project: &Path, how: &str) {
 
 fn nothing_started(hex: &mut HexApp, project: &Path, how: &str) {
     assert!(hex.asked().is_none() && !hex.engine_has_child() && !hex.tools.policy.trusts(project), "{how}");
-    assert_eq!(hex.status_info().message, "The game was not started.", "{how}");
+    assert_eq!(hex.status_info().message, "The game wasn't started.", "{how}");
 }
 
 #[test]

@@ -29,7 +29,7 @@ const GUIDES: &[(&str, &str, &str)] = &[
     ("help.guide", "Getting Started with Hex.md", include_str!("../../docs/guide/hex.md")),
     ("help.first_3d_game", "Your First 3D Game.md", GUIDE_3D),
     (EXTENSIONS_GUIDE, "Writing an Extension.md", include_str!("../../../hidl/docs/spec/v1/extensions.md")),
-    (NEWS, "New in Hex.md", include_str!("../../CHANGELOG.md")),
+    (NEWS, "Release Notes.md", include_str!("../../CHANGELOG.md")),
 ];
 
 /// The texts behind Third-Party Licenses, beside each other as in the program, so that the links from one to the other lead there.
@@ -75,7 +75,7 @@ impl HexApp {
             REFERENCE | "help.hidl_reference" | "help.language_reference" => self.help_open_reference(None),
             LOOK_UP => match self.help_at_caret() {
                 Some(found) => self.help_open_reference(Some(found)),
-                None => self.set_status("HIDL has nothing with the name at the caret.", false),
+                None => self.set_status("No HIDL reference entry for the symbol at the cursor", false),
             },
             _ => match GUIDES.iter().find(|(command, ..)| *command == id) {
                 Some((_, file, text)) => self.help_open_texts("", &[(file, text)], 0),
@@ -115,7 +115,7 @@ impl HexApp {
                 Wants::Insert(text) => self.help_insert(&text),
                 Wants::Copy(text) => {
                     self.tools_state.pending_clipboard = Some(text);
-                    self.set_status("Copied.", false);
+                    self.set_status("Copied", false);
                 }
                 Wants::Read { page, heading } => {
                     self.help_open_texts("hidl", PAGES, page);
@@ -170,7 +170,7 @@ impl HexApp {
     fn help_insert(&mut self, text: &str) {
         let can = self.read_active_editor(|tab, code| tab.path().is_some() && !code.read_only).unwrap_or_default();
         if !can {
-            self.set_status("Open the script that it belongs into first.", true);
+            self.set_status("Open a script to insert the example into", true);
             return;
         }
         if let Some(window) = self.help_state.reference {
@@ -195,7 +195,7 @@ impl HexApp {
             file.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&file, text))
         });
         if let Err(error) = written {
-            self.set_status(format!("The page can't be opened: {error}"), true);
+            self.set_status(format!("Can't open the page: {error}"), true);
             return;
         }
         for window in [self.help_state.about, self.help_state.reference].into_iter().flatten() {

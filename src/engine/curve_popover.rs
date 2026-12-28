@@ -160,7 +160,7 @@ impl Popover {
         parts::field(ctx.canvas, t, field, true, over(field));
         let room = Rect::new(field.x + space::INNER, field.y, field.width - space::INNER * 2.0, field.height);
         parts::word(ctx.canvas, font, room, &self.text, text::SIDE, t.ink());
-        hits.push(Region::new(field, Hit::PopoverText, "Click to type the value. Ctrl+C copies it"));
+        hits.push(Region::new(field, Hit::PopoverText, "Click to enter a value, Ctrl+C copies it"));
     }
 
     /// The curve with its two points, and the easings that have a name. Answers where they end.

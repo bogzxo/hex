@@ -416,7 +416,7 @@ fn visit_task(
         return Ok(());
     }
     if !visiting.insert(key.clone()) {
-        return Err(format!("cyclic task dependency involving '{}'", current.name));
+        return Err(format!("circular task dependency: '{}'", current.name));
     }
     if !current.depends_on.is_empty() {
         let dep = all
@@ -427,7 +427,7 @@ fn visit_task(
             visit_task(all, dep_task, visiting, visited, out)?;
         } else {
             return Err(format!(
-                "task '{}' depends on unknown task '{}'",
+                "task '{}' depends on the unknown task '{}'",
                 current.name, current.depends_on
             ));
         }
@@ -467,13 +467,13 @@ pub fn parse_tasks_hor(code: &str, root: &Path) -> Result<Vec<HexTask>, String> 
     };
     let slice = &code[start..end];
     let Some(open) = slice.find('{') else {
-        return Err("expected '{' in tasks declaration".to_owned());
+        return Err("expected '{' in the tasks declaration".to_owned());
     };
     let Some(close) = slice.rfind('}') else {
-        return Err("expected '}' in tasks declaration".to_owned());
+        return Err("expected '}' in the tasks declaration".to_owned());
     };
     if close <= open {
-        return Err("malformed tasks object".to_owned());
+        return Err("invalid tasks object".to_owned());
     }
     let body = &slice[open + 1..close];
     let mut tasks = Vec::new();

@@ -50,7 +50,7 @@ impl std::fmt::Display for ExtensionRefusal {
         match self {
             Self::Disabled(server) => write!(f, "language server '{server}' is disabled"),
             Self::NotTrusted(server) => {
-                write!(f, "'{server}' waits until this folder is trusted")
+                write!(f, "'{server}' is blocked until you trust this folder")
             }
             Self::Failed(error) => write!(f, "{error}"),
         }
@@ -136,8 +136,8 @@ impl ExtensionEvent {
         match self {
             Self::KnowledgeUpdated { server_key, result, .. } => match result {
                 Ok(true) => format!("HIDL knowledge updated in {server_key}"),
-                Ok(false) => format!("HIDL server {server_key} did not accept the knowledge update"),
-                Err(e) => format!("HIDL knowledge update failed: {e}"),
+                Ok(false) => format!("HIDL server {server_key} rejected the knowledge update"),
+                Err(e) => format!("Can't update the HIDL knowledge: {e}"),
             },
             Self::Custom { method, value, .. } => match value {
                 Ok(_) => format!("{method} answered"),

@@ -60,13 +60,13 @@ pub struct Word {
 /// What a program may do outside of itself, by the names that `uses` has for it.
 pub const ABILITIES: &[(&str, &str)] = &[
     ("ui", "Open windows"),
-    ("clock", "Know the time"),
+    ("clock", "System time"),
     ("entropy", "Random numbers"),
-    ("fs", "Files and folders"),
+    ("fs", "File system"),
     ("net", "Network"),
-    ("process", "Start other programs"),
+    ("process", "Run processes"),
     ("env", "Environment variables"),
-    ("ffi", "Libraries that aren't HIDL"),
+    ("ffi", "Native libraries"),
 ];
 /// Those that reach nothing of the computer. A program that is held to a choice begins with them.
 pub const HARMLESS: [&str; 3] = ["ui", "clock", "entropy"];
@@ -101,16 +101,16 @@ pub enum Kind {
 }
 
 const TYPES: &[Word] = &[
-    Word { word: "loose", label: "Loose", what: "Nothing has to have a type, and a wrong one shows when the line runs." },
-    Word { word: "checked", label: "Checked", what: "A wrong type is found before the line runs, wherever the type is known." },
-    Word { word: "strict", label: "Strict", what: "Everything has a type, and a name nobody knows is an error." },
+    Word { word: "loose", label: "Loose", what: "Types are optional. Type errors are reported at run time." },
+    Word { word: "checked", label: "Checked", what: "Type errors are reported at compile time where types are known" },
+    Word { word: "strict", label: "Strict", what: "Every declaration needs a type. Unknown names are errors." },
 ];
 const CODES: &[Word] = &[
-    Word { word: "machine", label: "Machine Code", what: "The scripts become machine code before they run." },
+    Word { word: "machine", label: "Native Code", what: "Compiled to native code before execution" },
     Word {
         word: "interpreted",
-        label: "Step by Step",
-        what: "Many times slower. It shows whether a mistake is in the script or in the compiler.",
+        label: "Interpreter",
+        what: "Much slower. Shows whether an error is in the script or in the compiler.",
     },
 ];
 
@@ -213,16 +213,16 @@ impl Kind {
         let text = value.as_str().unwrap_or_default();
         match (self, value) {
             (Self::Name, _) => wrong_name(text),
-            (Self::Version, _) if !is_version(text) => Some("A version is three numbers, as in 0.1.0".to_owned()),
+            (Self::Version, _) if !is_version(text) => Some("The version needs three numbers, such as 0.1.0".to_owned()),
             (Self::Function, _) if self.read(text).is_none() => {
-                Some("It takes the full name of a function, such as Yard.main".to_owned())
+                Some("Enter the full name of a function, such as Yard.main".to_owned())
             }
             (Self::Packages, Value::Object(packages)) => packages.iter().find_map(|(name, version)| {
                 if !is_name(name) {
-                    return Some(format!("{name:?} can't be the name of a package"));
+                    return Some(format!("{name:?} isn't a valid package name"));
                 }
                 let is_right = version.as_str().is_some_and(is_version);
-                (!is_right).then(|| format!("{name} needs a version of three numbers, as in 0.1.0"))
+                (!is_right).then(|| format!("{name} needs a version with three numbers, such as 0.1.0"))
             }),
             _ => None,
         }
@@ -361,48 +361,48 @@ pub fn usual(makes: Makes, options: &[ProjectOption], scenes: &[String]) -> Vec<
             "name",
             "Name",
             Kind::Name,
-            if is_game { "What it is called. It is also the title of the window of the game." } else { "What it is called." },
+            if is_game { "Project name and title of the game window" } else { "Project name" },
         ),
-        Row::new(Place::Project, "version", "Version", Kind::Version, "Three numbers. The first is for changes that break what others have built on it."),
-        on("authors", "Made By", "Who made it."),
-        Row::new(Place::Project, "entry_scene", "Begins With", Kind::File(scenes.to_vec()), "The scene the game begins with.").only_if(is_game),
-        Row::new(Place::Project, "entry", "Begins With", Kind::Function, "The function the program begins with, by its full name.")
+        Row::new(Place::Project, "version", "Version", Kind::Version, "major.minor.patch. Increase major for breaking changes."),
+        on("authors", "Author", "Person or organization that publishes the project"),
+        Row::new(Place::Project, "entry_scene", "Entry Point", Kind::File(scenes.to_vec()), "Scene loaded at startup").only_if(is_game),
+        Row::new(Place::Project, "entry", "Entry Point", Kind::Function, "Full name of the function called at startup")
             .only_if(makes == Makes::Program),
         on(
             "save_folder",
-            "Folder of Saved Games",
-            "Where a player's progress is kept. Without one the name and the maker decide, so give it one before either of them changes.",
+            "Save Folder",
+            "Folder for save data. By default derived from project name and author, so set it before you change either.",
         )
         .only_if(is_game),
         Row::new(Place::Project, "loading_screen", "Loading Screen", Kind::Switch, "Shown until the first 3D scene is loaded.").only_if(is_game),
-        on("loading_image", "Loading Screen Image", "A PNG, JPEG or Aseprite file in place of the Horizon logo, such as assets/loading.png.").only_if(is_game),
-        on("loading_color", "Loading Screen Color", "The background of the loading screen, such as #101014.").only_if(is_game),
+        on("loading_image", "Loading Screen Image", "PNG, JPEG or Aseprite file that replaces the Horizon logo, for example assets/loading.png.").only_if(is_game),
+        on("loading_color", "Loading Screen Color", "Background color of the loading screen, for example #101014.").only_if(is_game),
         Row::new(
             Place::Project,
             "keep",
-            "Also in the Package",
+            "Additional Files",
             Kind::Texts,
-            "What scenes and scripts name is found by itself. This adds files that nothing names, such as assets/music/**.",
+            "Glob patterns of files to package that no scene or script references, such as assets/music/**",
         )
         .only_if(is_game),
-        Row::new(Place::Project, "dependencies", "Packages", Kind::Packages, "The packages this one needs, each with its version."),
+        Row::new(Place::Project, "dependencies", "Packages", Kind::Packages, "Required packages with their versions"),
     ];
     let test_limit = Row::new(
         Place::Run,
         "test_limit",
-        "Longest Test",
+        "Test Timeout",
         Kind::Seconds { least: 1, most: 3600 },
-        "A test that isn't done by then fails.",
+        "Tests that run longer fail",
     );
     let half = |place: Place| {
         let is_run = place == Place::Run;
         let mut rows = if is_run {
-            let history = "How far back the timeline and Step Back reach. With 0 nothing is kept, and a mistake may not show its variables.";
-            let snapshots = "The running game can be saved under a name and loaded again. Each one takes memory, a large scene a few MB.";
+            let history = "Seconds recorded for the timeline and Step Back. 0 turns recording off, and errors may show no variables.";
+            let snapshots = "Allows saving and loading the state of the running game. A snapshot of a large scene takes a few MB.";
             let memory = Kind::Megabytes { least: 1, most: 65_536 };
             vec![
-                Row::new(place, "history", "Going Back in Time", Kind::Seconds { least: 0, most: 600 }, history).only_if(is_game),
-                Row::new(place, "history_memory", "Memory for It", memory, "When it is full, the oldest seconds go.").only_if(is_game),
+                Row::new(place, "history", "Time Travel History", Kind::Seconds { least: 0, most: 600 }, history).only_if(is_game),
+                Row::new(place, "history_memory", "Memory Limit", memory, "Discards the oldest entries when the limit is reached").only_if(is_game),
                 Row::new(place, "snapshots", "Snapshots", Kind::Switch, snapshots).only_if(is_game),
                 test_limit.clone(),
             ]
@@ -414,27 +414,27 @@ pub fn usual(makes: Makes, options: &[ProjectOption], scenes: &[String]) -> Vec<
             };
             vec![
                 Row::new(place, "debug", "Debug Flag", Kind::Switch, debug),
-                Row::new(place, "deny_warnings", "Warnings Stop the Build", Kind::Switch, "So that none of them is overlooked."),
+                Row::new(place, "deny_warnings", "Treat Warnings as Errors", Kind::Switch, "Script warnings fail the build"),
             ]
         };
         rows.extend(options.iter().map(|option| {
-            let what = if option.what.is_empty() { "An option of this project." } else { &option.what };
+            let what = if option.what.is_empty() { "Project option" } else { &option.what };
             let row = Row::new(place, &format!("options.{}", option.name), &option.name, option.kind.clone(), what);
             Row { usual: Some(option.value.clone()), value: option.value.clone(), ..row }
         }));
-        let code = Row::new(place, "code", "How Scripts Are Compiled", Kind::Words(CODES), "Machine code is right unless you look for a mistake in the compiler.");
+        let code = Row::new(place, "code", "Execution Mode", Kind::Words(CODES), "Native Code is recommended. Interpreter helps to diagnose compiler problems.");
         rows.push(code.more());
         // There is no finished program of what only others use.
         rows.into_iter().map(|row| if is_run || makes != Makes::Code { row } else { row.only_if(false) }).collect::<Vec<_>>()
     };
     rows.extend(half(Place::Run));
-    rows.push(Row::new(Place::Project, "typing", "Types", Kind::Words(TYPES), "How exact the scripts have to be with types. What has a type runs faster."));
+    rows.push(Row::new(Place::Project, "typing", "Typing", Kind::Words(TYPES), "Strictness of type checking in scripts. Typed code runs faster."));
     rows.extend(half(Place::Build));
     // Web sockets are all that a game can ask for. The other names mean nothing there.
     let (label, what) = if is_game {
-        ("Connect to Servers", "Over web sockets, as a game with players in several places needs it. Files, web pages, other programs and environment variables are closed to every game.")
+        ("Allow WebSocket Connections", "Allows WebSocket connections. Required for online multiplayer. File access, HTTP, processes and environment variables stay blocked.")
     } else {
-        ("Only These", "Everything else is refused while the program runs.")
+        ("Allowed", "Everything else is denied at run time")
     };
     rows.push(Row::new(Place::Project, "uses", label, Kind::Abilities, what).only_if(makes != Makes::Code));
     rows
@@ -503,7 +503,7 @@ impl Measured {
     pub fn said(&self, wanted: f64) -> String {
         let megabytes = |bytes: u64| bytes as f64 / 1_048_576.0;
         let mut said = format!(
-            "The running game holds {:.1} s in {:.0} of {:.0} MB. A tick takes {:.2} ms for it, {:.2} at most.",
+            "Recorded: {:.1} s in {:.0} of {:.0} MB. Cost per tick: {:.2} ms avg, {:.2} ms max.",
             self.seconds,
             megabytes(self.bytes),
             megabytes(self.limit),
@@ -512,7 +512,7 @@ impl Measured {
         );
         let is_full = self.bytes as f64 > self.limit as f64 * 0.95;
         if is_full && f64::from(self.seconds) + 1.0 < wanted {
-            said += &format!(" The memory is full before {wanted} s are reached.");
+            said += &format!(" Memory limit reached before {wanted} s.");
         }
         said
     }
@@ -535,7 +535,7 @@ pub struct Trouble {
 
 impl Trouble {
     pub fn why(&self) -> String {
-        format!("This project can't be run or built because of project.hor: {}", self.what)
+        format!("Can't run or build the project, project.hor is invalid: {}", self.what)
     }
 
     pub fn helps(&self) -> impl Iterator<Item = Help> {
@@ -559,8 +559,8 @@ impl Help {
         match (self, &trouble.unknown[..]) {
             (Self::Rename, _) => trouble.better.as_ref().map(|(name, near)| format!("Change {name} to {near}")).unwrap_or_default(),
             (Self::OpenFile, _) => "Open project.hor".to_owned(),
-            (_, [one]) => format!("Take {one} Out"),
-            (_, more) => format!("Take These {} Fields Out", more.len()),
+            (_, [one]) => format!("Remove {one}"),
+            (_, more) => format!("Remove {} Unknown Fields", more.len()),
         }
     }
 }
@@ -593,7 +593,7 @@ mod tests {
         for row in rows(Makes::Game).iter().filter(|row| row.usual.is_some()) {
             assert_eq!(row.kind.read(&row.kind.written(&row.value)).as_ref(), Some(&row.value), "{}", row.name);
         }
-        let packages = Value::Object(vec![("Shapes".into(), Value::String("1.2.0".into())), ("Maps".into(), Value::String("0.1.0".into()))]);
+        let packages = Value::Object(vec![("Editing".into(), Value::String("1.2.0".into())), ("Maps".into(), Value::String("0.1.0".into()))]);
         for (kind, value, text) in [
             (Kind::Text, Value::String("Ada \"the\" first".into()), r#""Ada \"the\" first""#),
             (Kind::Name, Value::String("Back Yard".into()), r#""Back Yard""#),
@@ -626,7 +626,7 @@ mod tests {
         }
         assert!(Kind::Function.wrong(&word("main")).is_some() && Kind::Function.wrong(&word("src/app.hor")).is_some());
         let packages = |name: &str, version: &str| Value::Object(vec![(name.to_owned(), word(version))]);
-        assert!(Kind::Packages.wrong(&packages("Shapes", "new")).is_some_and(|why| why.starts_with("Shapes")));
+        assert!(Kind::Packages.wrong(&packages("Editing", "new")).is_some_and(|why| why.starts_with("Editing")));
         assert!(Kind::Packages.wrong(&packages("my shapes", "1.0.0")).is_some());
     }
 
@@ -681,8 +681,8 @@ mod tests {
             trouble.helps().map(|help| help.label(&trouble)).collect::<Vec<_>>()
         };
         assert_eq!(labels(&[]), ["Open project.hor"]);
-        assert_eq!(labels(&["run.histroy"]), ["Open project.hor", "Take run.histroy Out"]);
-        assert_eq!(labels(&["a", "b"]), ["Open project.hor", "Take These 2 Fields Out"]);
+        assert_eq!(labels(&["run.histroy"]), ["Open project.hor", "Remove run.histroy"]);
+        assert_eq!(labels(&["a", "b"]), ["Open project.hor", "Remove 2 Unknown Fields"]);
         let better = Some(("run.histroy".to_owned(), "history".to_owned()));
         let trouble = Trouble { better, unknown: vec!["run.histroy".to_owned()], ..Trouble::default() };
         assert_eq!(trouble.helps().next().map(|help| help.label(&trouble)).as_deref(), Some("Change run.histroy to history"));
@@ -692,8 +692,8 @@ mod tests {
     fn a_running_game_says_what_going_back_costs() {
         let measured = Measured { bytes: 255 << 20, limit: 256 << 20, seconds: 12.4, mean_ms: 0.31, longest_ms: 1.2 };
         let said = measured.said(20.0);
-        assert!(said.starts_with("The running game holds 12.4 s in 255 of 256 MB. A tick takes 0.31 ms for it, 1.20 at most."), "{said}");
-        assert!(said.ends_with("The memory is full before 20 s are reached."), "{said}");
+        assert!(said.starts_with("Recorded: 12.4 s in 255 of 256 MB. Cost per tick: 0.31 ms avg, 1.20 ms max."), "{said}");
+        assert!(said.ends_with("Memory limit reached before 20 s."), "{said}");
         let measured = Measured { bytes: 100 << 20, ..measured };
         assert!(!measured.said(20.0).contains("full"), "the game hasn't run that long yet");
     }

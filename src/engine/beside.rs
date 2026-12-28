@@ -100,8 +100,8 @@ impl<T: Beside> Files<T> {
         let ended = self.writing.extract_if(.., |writing| wait || writing.thread.is_finished());
         let ended = ended.map(|Writing { file, state, what, thread }| {
             let result = match thread.join() {
-                Ok(result) => result.map_err(|error| format!("{} was not saved: {error}", file.display())),
-                Err(_) => Err(format!("{} was not saved", file.display())),
+                Ok(result) => result.map_err(|error| format!("Can't save {}: {error}", file.display())),
+                Err(_) => Err(format!("Can't save {}", file.display())),
             };
             Written { file, state, what, result }
         });

@@ -256,7 +256,7 @@ fn a_window_at_rest_shows_a_change_and_a_commit_made_in_a_terminal() {
     sleeps_until(&mut window, "a changed file", |hex| hex.vcs_changes() == 1);
     assert_eq!(rests(&mut window), Ok(()));
     git(&project, &["commit", "-q", "-a", "-m", "second"]);
-    sleeps_until(&mut window, "the commit", |hex| hex.vcs_changes() == 0);
+    sleeps_until(&mut window, "commit", |hex| hex.vcs_changes() == 0);
     drop(window);
     let _ = fs::remove_dir_all(folder);
 }

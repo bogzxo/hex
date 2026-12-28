@@ -95,16 +95,16 @@ pub fn parse_console_line(line: &str) -> Option<ConsoleCommand> {
         "timeline" | "tl" => ConsoleCommand::Timeline,
         "jump" | "tick" | "goto" => match argument.trim_start_matches('#').parse::<u64>() {
             Ok(tick) => ConsoleCommand::JumpToTick(tick),
-            Err(_) => ConsoleCommand::Unknown(format!("{word} needs a tick number")),
+            Err(_) => ConsoleCommand::Unknown(format!("{word} requires a tick number")),
         },
         "patch" if !argument.is_empty() => ConsoleCommand::Patch(argument.to_owned()),
-        "patch" => ConsoleCommand::Unknown("patch needs an expression".to_owned()),
+        "patch" => ConsoleCommand::Unknown("patch requires an expression".to_owned()),
         "abandon" => ConsoleCommand::Abandon,
         "fix" | "fix-and-resume" | "resume" => {
             ConsoleCommand::Fix((!argument.is_empty()).then(|| argument.to_owned()))
         }
         "watch" | "w" if !argument.is_empty() => ConsoleCommand::Watch(argument.to_owned()),
-        "watch" | "w" => ConsoleCommand::Unknown("watch needs an expression".to_owned()),
+        "watch" | "w" => ConsoleCommand::Unknown("watch requires an expression".to_owned()),
         "values" | "live" => ConsoleCommand::Values,
         other => ConsoleCommand::Unknown(other.to_owned()),
     })
@@ -113,17 +113,17 @@ pub fn parse_console_line(line: &str) -> Option<ConsoleCommand> {
 /// The lines `:help` prints.
 pub fn console_help() -> Vec<&'static str> {
     vec![
-        "An expression is evaluated in the selected frame while the program is stopped.",
-        ":back              step back to the previous line (time travel)",
-        ":rewind            reverse-continue to the previous breakpoint or the start of the entry",
-        ":timeline          where the session is in time, the retained ticks and the markers",
-        ":jump N            stop at the entry of tick N (the nearest retained one)",
-        ":patch EXPR        answer the trapped call with what EXPR comes to, and go on",
-        ":abandon           end the entry that trapped",
-        ":fix [FILE]        swap the saved FILE (the open one when none) in and run again",
+        "Expressions are evaluated in the selected stack frame while the program is paused.",
+        ":back              step back to the previous line",
+        ":rewind            run back to the previous breakpoint or the start of the call",
+        ":timeline          show the position in time, the recorded ticks and the markers",
+        ":jump N            go to the start of tick N, or of the nearest recorded tick",
+        ":patch EXPR        use EXPR as the result of the failed expression and continue",
+        ":abandon           skip the failed call and continue",
+        ":fix [FILE]        apply the saved FILE (default: the open file) and run the call again",
         ":watch EXPR        add a watch expression",
-        ":values            ask the HIDL server for live values",
-        ":clear             empty this log",
+        ":values            request live values from the HIDL language server",
+        ":clear             clear this console",
     ]
 }
 

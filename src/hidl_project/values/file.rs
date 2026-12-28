@@ -96,7 +96,7 @@ pub fn trouble(source: &str) -> Option<Trouble> {
     };
     let fields = match unknown.len() {
         1 => first.error.message.clone(),
-        _ => format!("it has fields that no project has, {}", unknown.iter().map(name_of).collect::<Vec<_>>().join(", ")),
+        _ => format!("unknown fields: {}", unknown.iter().map(name_of).collect::<Vec<_>>().join(", ")),
     };
     // Only where the right name is free, or the field would stand there twice.
     let better = unknown.iter().find_map(|field| {
@@ -172,16 +172,16 @@ pub fn mended(source: &str, help: Help) -> Result<(String, String), String> {
     let unknown = packages::unknown_fields(module(source));
     let better = trouble(source).and_then(|trouble| trouble.better);
     match help {
-        Help::OpenFile => Err("Nothing was changed".to_owned()),
+        Help::OpenFile => Err("Nothing changed".to_owned()),
         Help::Rename => {
-            let (name, near) = better.ok_or("There is nothing left to rename in project.hor")?;
+            let (name, near) = better.ok_or("Nothing to rename in project.hor")?;
             let field = unknown.iter().find(|field| name_of(field) == name);
-            let text = field.and_then(|field| renamed(source, field)).ok_or("project.hor has changed meanwhile")?;
-            Ok((text, format!("{name} is {near} now in project.hor")))
+            let text = field.and_then(|field| renamed(source, field)).ok_or("project.hor has changed on disk")?;
+            Ok((text, format!("Renamed {name} to {near} in project.hor")))
         }
         Help::TakeUnknownOut => {
             if unknown.is_empty() {
-                return Err("There is nothing left to take out of project.hor".to_owned());
+                return Err("Nothing to remove from project.hor".to_owned());
             }
             let mut text = source.to_owned();
             for field in &unknown {
@@ -193,13 +193,13 @@ pub fn mended(source: &str, help: Help) -> Result<(String, String), String> {
                 let line = source.get(field.error.start..).and_then(|rest| rest.lines().next()).unwrap_or_default();
                 line.trim().trim_end_matches(',').to_owned()
             });
-            Ok((text, format!("Taken out of project.hor: {}", lines.collect::<Vec<_>>().join(", "))))
+            Ok((text, format!("Removed from project.hor: {}", lines.collect::<Vec<_>>().join(", "))))
         }
     }
 }
 
 fn first(wrong: Vec<Diagnostic>) -> String {
-    wrong.into_iter().next().map_or_else(|| "The file can't be read".to_owned(), |wrong| wrong.message)
+    wrong.into_iter().next().map_or_else(|| "Can't read the file".to_owned(), |wrong| wrong.message)
 }
 
 #[cfg(test)]
@@ -271,10 +271,10 @@ mod tests {
         assert!(trouble.what.contains("digest, run.histroy"), "{}", trouble.what);
 
         let (text, said) = mended(&source, Help::Rename).expect("renamed");
-        assert_eq!(said, "run.histroy is history now in project.hor");
+        assert_eq!(said, "Renamed run.histroy to history in project.hor");
         assert_eq!(value(&text, Place::Run, "history"), Value::Number(90.0));
         let (text, said) = mended(&text, Help::TakeUnknownOut).expect("taken out");
-        assert_eq!((text.as_str(), said.as_str()), (PROJECT, "Taken out of project.hor: digest: 5"));
+        assert_eq!((text.as_str(), said.as_str()), (PROJECT, "Removed from project.hor: digest: 5"));
         assert!(mended(&text, Help::TakeUnknownOut).is_err() && mended(&text, Help::Rename).is_err());
     }
 
@@ -319,7 +319,7 @@ mod tests {
         let source = "// Mine.\r\nproject {\r\n    name: \"Yard\", // the name\r\n    namespace: Yard,\r\n    version: 1.0.0,\r\n    typing: checked,\r\n    \
             lints: { unused: deny },\r\n    uses: [fs],\r\n    dependencies: { Shapes: 1.2.0 },\r\n}\r\n\r\nfunc build() { let project = 1; }\r\n";
         assert_eq!(value(source, Place::Project, "uses"), Value::Array(vec![Value::String("fs".into())]));
-        assert_eq!(value(source, Place::Project, "dependencies"), Value::Object(vec![("Shapes".into(), Value::String("1.2.0".into()))]));
+        assert_eq!(value(source, Place::Project, "dependencies"), Value::Object(vec![("Editing".into(), Value::String("1.2.0".into()))]));
         let text = put(source, &[change(Place::Project, "typing", Some("strict")), change(Place::Project, "uses", Some("[fs, net]"))]);
         assert_eq!(text.as_deref(), Ok(source.replace("typing: checked", "typing: strict").replace("[fs]", "[fs, net]").as_str()));
     }

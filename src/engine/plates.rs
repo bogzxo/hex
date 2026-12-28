@@ -167,7 +167,7 @@ impl EngineWorkspaceView {
         let mut left: Vec<Item<'_>> = Tool::ALL.into_iter().map(|(tool, ..)| tool_item(tool, self.viewport.tool, Works::Flat)).collect();
         let snap = self.viewport.snap.map(|step| format!("{step} px"));
         let face = Face::text(snap.as_deref().unwrap_or("No snap")).with_icon(Icon::SNAP);
-        let hint = "Cycle pixel or grid snapping. Hold the primary modifier to invert.";
+        let hint = "Pixel or grid snapping. Hold the primary modifier to invert.";
         left.extend([Item::Line, Item::Button { face, is_on: snap.is_some(), hit: Hit::Toolbar("snap"), hint }]);
 
         let preset = self.document.as_ref().and_then(pipeline::label);
@@ -176,9 +176,9 @@ impl EngineWorkspaceView {
         let hides = self.overlays().iter().any(|(_, action, is_shown)| !is_shown && matches!(*action, "gizmos" | "drawings"));
         let right = [
             Item::menu(preset.unwrap_or("Rendering"), false, Hit::PipelineMenu, PIPELINE_HINT),
-            Item::menu("Show", hides, Hit::Toolbar("overlays"), "Grid, colliders and what else is drawn over the scene"),
+            Item::menu("Show", hides, Hit::Toolbar("overlays"), "Overlays: grid, colliders, gizmos"),
             Item::Line,
-            Item::word(&zoom, false, Hit::Toolbar("zoom"), "Reset zoom to 100%"),
+            Item::word(&zoom, false, Hit::Toolbar("zoom"), "Reset Zoom to 100%"),
         ];
         self.paint_plates(ctx, &Plates::new(ctx.font, view, &left, &right), hits);
     }
@@ -224,15 +224,15 @@ pub(super) enum Works {
 pub(super) fn tool_item(tool: Tool, chosen: Tool, works: Works) -> Item<'static> {
     let is_flat = works == Works::Flat;
     let (icon, hint) = match tool {
-        Tool::Hand => (Icon::HAND, "Hand / Pan (Q)"),
+        Tool::Hand => (Icon::HAND, "Pan (Q)"),
         Tool::Move if is_flat => (Icon::MOVE, "Move (W)"),
-        Tool::Move => (Icon::MOVE, "Move (W). Hold V for vertex snapping"),
+        Tool::Move => (Icon::MOVE, "Move (W). Hold V for vertex snapping."),
         Tool::Rotate => (Icon::ROTATE, "Rotate (E)"),
         Tool::Scale => (Icon::SCALE, "Scale (R)"),
-        Tool::Rect if is_flat => (Icon::FRAME, "Rect and pivot (T)"),
+        Tool::Rect if is_flat => (Icon::FRAME, "Rect and Pivot (T)"),
         Tool::Rect => {
             let icon = if works == Works::Painted { Icon::BRUSH } else { Icon::FRAME };
-            (icon, "Paint a terrain or a plant field, or edit the faces of a block (T)")
+            (icon, "Paint terrain or plants, edit block faces (T)")
         }
         Tool::Transform if is_flat => (Icon::TRANSFORM, "Transform (Y)"),
         Tool::Transform => (Icon::TRANSFORM, "Move and rotate (Y)"),
@@ -262,7 +262,7 @@ mod tests {
     #[test]
     fn a_screen_reader_hears_the_name_and_the_keys() {
         let node = |face, hint| node_of(&face, hint, Rect::ZERO);
-        let tool = node(Face::icon(Icon::MOVE), "Move (W). Hold V for vertex snapping");
+        let tool = node(Face::icon(Icon::MOVE), "Move (W). Hold V for vertex snapping.");
         assert_eq!((tool.name.as_str(), tool.keys.as_str()), ("Move", "W"));
         assert_eq!(node(Face::icon(Icon::CHART), "Rendering statistics").name, "Rendering statistics");
         assert_eq!(node(Face::icon(Icon::MARKER), "Put it down. M again").name, "Put it down");

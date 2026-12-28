@@ -198,18 +198,18 @@ pub(super) fn ai_edit_commands() -> Vec<CommandDescriptor> {
     }
     vec![
         cmd("ai.edit", "AI: Edit Selection...", "Ctrl+I"),
-        cmd("ai.action_fix", "AI: Fix Problems Here", ""),
+        cmd("ai.action_fix", "AI: Fix Problems", ""),
         cmd("ai.action_document", "AI: Add Documentation Comments", ""),
         cmd("ai.action_simplify", "AI: Simplify", ""),
         cmd("ai.action_errors", "AI: Add Error Handling", ""),
-        cmd("ai.action_faster", "AI: Make It Faster", ""),
+        cmd("ai.action_faster", "AI: Optimize", ""),
         cmd("ai.accept", "AI: Accept Edit", "Ctrl+Enter"),
         cmd("ai.retry", "AI: Retry Edit", "Ctrl+R"),
         cmd("ai.reject", "AI: Reject Edit", ""),
         cmd("ai.toggle_predictions", "Toggle Edit Predictions", ""),
         cmd("ai.predict_now", "Predict Now", ""),
         cmd("ai.setup_llamacpp", "Local AI: Set Up llama.cpp...", ""),
-        cmd("ai.pick_gguf", "Local AI: Pick a Model File (.gguf)...", ""),
+        cmd("ai.pick_gguf", "Local AI: Select Model File (.gguf)...", ""),
     ]
 }
 
@@ -256,7 +256,7 @@ impl super::HexApp {
                 self.ai_edit_state.predict.asked = None;
                 if !self.settings.borrow().edit_predictions {
                     self.set_status(
-                        "Edit predictions are off. Toggle Edit Predictions switches them on.",
+                        "Edit predictions are off. Turn them on with \"Toggle Edit Predictions\".",
                         false,
                     );
                 }
@@ -330,7 +330,7 @@ impl super::HexApp {
         let key = s.prediction_key();
         if s.edit_predictions_provider == "openai" {
             if name.is_empty() {
-                return Err("Edits need a model that can follow instructions.".to_owned());
+                return Err("Edits require an instruction-tuned model".to_owned());
             }
             return Ok(EditModel::OpenAi {
                 url: s.edit_predictions_api_url.clone(),
@@ -340,7 +340,7 @@ impl super::HexApp {
         }
         if s.local_ai_engine == LOCAL_AI_OLLAMA {
             if name.is_empty() {
-                return Err("Edits need a model that can follow instructions.".to_owned());
+                return Err("Edits require an instruction-tuned model".to_owned());
             }
             let url = if s.edit_predictions_api_url.trim().is_empty() {
                 OLLAMA_URL.to_owned()
@@ -372,7 +372,7 @@ impl super::HexApp {
                 };
                 Ok(EditModel::Ollama { url, model: name })
             }
-            _ => Err("Predictions not set up".to_owned()),
+            _ => Err("Edit predictions aren't configured".to_owned()),
         }
     }
 
@@ -398,7 +398,7 @@ impl super::HexApp {
             .unwrap_or_else(|| "untitled".to_owned());
         let taken = self.with_mounted_editor(|ed| {
             if ed.read_only {
-                return Err("AI edits need a code file that can be changed.");
+                return Err("AI edits require an editable code file");
             }
             let doc = ed.document_mut();
             let (caret, anchor) = (doc.caret(), doc.anchor());
@@ -420,7 +420,7 @@ impl super::HexApp {
                 && start.column == end.column
                 && doc.line_at(start.line).trim().is_empty()
             {
-                return Err("There is no code here to edit.");
+                return Err("No code to edit");
             }
             start = doc.clamp(start);
             end = doc.clamp(end);
@@ -452,7 +452,7 @@ impl super::HexApp {
             })
         });
         match taken {
-            None => self.set_status("Open a code file to edit it with AI.", true),
+            None => self.set_status("Open a code file to use AI edits", true),
             Some(Err(why)) => self.set_status(why, true),
             Some(Ok(target)) => {
                 let state = &mut self.ai_edit_state;
@@ -483,7 +483,7 @@ impl super::HexApp {
             Err(why) => why,
         };
         let body = format!(
-            "What should change in the {} selected line{}?\nModel: {model}",
+            "Describe the change to the {} selected line{}.\nModel: {model}",
             lines,
             if lines == 1 { "" } else { "s" }
         );
@@ -504,7 +504,7 @@ impl super::HexApp {
         let dialog_id = self.ui.add(dialog);
         let mut input = TextBox::new(typed);
         input.set_max_length(1000);
-        input.set_placeholder("Describe the change, Enter runs it");
+        input.set_placeholder("Describe the change. Enter runs it.");
         let input_id = self.ui.add_child(dialog_id, input);
         self.ui.set_style(
             input_id,
@@ -729,7 +729,7 @@ impl super::HexApp {
                     let _ = tx.send(Msg::Done(run, result));
                 });
             if let Err(e) = spawned {
-                self.ai_edit_fail(format!("The model couldn't be asked: {e}"));
+                self.ai_edit_fail(format!("Request to the model failed: {e}"));
                 return;
             }
         }
@@ -743,7 +743,7 @@ impl super::HexApp {
         state.note.clear();
         state.phase = Phase::Working;
         self.ai_edit_tint(true);
-        self.set_status("Waiting for the model… 0 s", false);
+        self.set_status("Waiting for the model... 0 s", false);
     }
 
     fn ai_edit_tint(&mut self, on: bool) {
@@ -770,10 +770,10 @@ impl super::HexApp {
         self.ai_edit_state.cancel = None;
         self.ai_edit_state.rx = None;
         self.ai_edit_state.phase = Phase::Failed(why.clone());
-        let extra = if why.starts_with("Llama.cpp stopped") || why.starts_with("Edits need") {
-            " Local AI: Set Up llama.cpp... (ai.setup_llamacpp) sets a model up."
+        let extra = if why.starts_with("Llama.cpp stopped") || why.starts_with("Edits require") {
+            " Configure a model with \"Local AI: Set Up llama.cpp...\"."
         } else {
-            " Ctrl+R tries again, Esc closes."
+            " Ctrl+R retries, Esc closes."
         };
         self.set_status(format!("{why}{extra}"), true);
     }
@@ -823,7 +823,7 @@ impl super::HexApp {
                     self.ai_edit_state.note.trim_end_matches('…').to_owned()
                 };
                 // the seconds are a progress line, not something to keep in the Output log
-                self.status.message = format!("{note}… {seconds} s (Esc stops)");
+                self.status.message = format!("{note}... {seconds} s (Esc cancels)");
                 self.status.message_is_error = false;
             }
         }
@@ -864,7 +864,7 @@ impl super::HexApp {
             let phase = self.ai_edit_state.phase.clone();
             self.ai_edit_close(phase != Phase::Asking && on_tab);
             if phase != Phase::Idle {
-                self.set_status("The code changed while it was being rewritten.", true);
+                self.set_status("The code was changed while the edit was generated", true);
             }
         }
     }
@@ -874,7 +874,7 @@ impl super::HexApp {
             return;
         };
         let Some(mut code) = extract_code(&answer) else {
-            self.ai_edit_fail("The model answered without code.".to_owned());
+            self.ai_edit_fail("The response contains no code".to_owned());
             return;
         };
         // the line ending and the final newline of the target stay as they were
@@ -882,7 +882,7 @@ impl super::HexApp {
             code = code.trim_end_matches('\n').to_owned();
         }
         if code == target.text {
-            self.ai_edit_fail("The model left the code as it was.".to_owned());
+            self.ai_edit_fail("The model returned the code unchanged".to_owned());
             return;
         }
         let ended = self.ai_edit_state.ended.clone();
@@ -906,7 +906,7 @@ impl super::HexApp {
             })
             .unwrap_or(false);
         if !shown {
-            self.ai_edit_fail("The answer doesn't fit the code as it is now.".to_owned());
+            self.ai_edit_fail("The response no longer matches the current code".to_owned());
             return;
         }
         self.ai_edit_state.answer = code;
@@ -929,14 +929,14 @@ impl super::HexApp {
         if accepted {
             self.ai_edit_finish_accepted();
         } else {
-            self.ai_edit_fail("The answer doesn't fit the code as it is now.".to_owned());
+            self.ai_edit_fail("The response no longer matches the current code".to_owned());
         }
     }
 
     fn ai_edit_finish_accepted(&mut self) {
         self.ai_edit_state.instruction.clear();
         self.ai_edit_reset();
-        self.set_status("AI edit applied. Ctrl+Z puts the code back.", false);
+        self.set_status("AI edit applied. Ctrl+Z undoes it.", false);
     }
 
     fn ai_edit_retry(&mut self) {
@@ -1056,22 +1056,20 @@ impl super::HexApp {
         if !s.edit_predictions {
             return Some(PredictionItem {
                 text: "Predictions off".to_owned(),
-                tooltip: "Press for the switches and the settings. Toggle Edit Predictions switches them on.".to_owned(),
+                tooltip: "Click for options. \"Toggle Edit Predictions\" turns predictions on."
+                    .to_owned(),
                 on: false,
             });
         }
         let (text, tooltip) = if let Some(problem) = &p.problem {
-            (
-                problem.clone(),
-                "Press for the switches and the settings".to_owned(),
-            )
+            (problem.clone(), "Click for options".to_owned())
         } else if self.ai_edit_state.phase != Phase::Idle {
             (
                 "Predictions paused".to_owned(),
-                "Paused while an AI edit is up".to_owned(),
+                "Paused during an AI edit".to_owned(),
             )
         } else if p.pending.is_some() {
-            ("Predicting".to_owned(), "Asking the model".to_owned())
+            ("Predicting".to_owned(), "Waiting for the model".to_owned())
         } else {
             (
                 "Predictions".to_owned(),
@@ -1254,12 +1252,15 @@ impl super::HexApp {
         let text = match result {
             Ok(text) => text,
             Err(why) => {
-                let short = if why.contains("can't be reached") {
-                    "Can't reach the server".to_owned()
-                } else if why.contains("refused the key") {
-                    "Key refused".to_owned()
-                } else if why.contains("no model") || why.contains("404") {
-                    "No such model".to_owned()
+                let short = if why.contains("can't connect to") {
+                    "Can't connect to the server".to_owned()
+                } else if why.contains("rejected the key") {
+                    "API key rejected".to_owned()
+                } else if why.contains("isn't installed in Ollama")
+                    || why.contains("no model")
+                    || why.contains("404")
+                {
+                    "Unknown model".to_owned()
                 } else {
                     why
                 };
@@ -1303,10 +1304,10 @@ impl super::HexApp {
     pub(super) fn ai_llama_check(&mut self) {
         let setup = self.ai_edit_local_setup();
         match providers::check_local(&setup) {
-            LocalCheck::Running => self.set_status("llama.cpp is running.", false),
+            LocalCheck::Running => self.set_status("llama.cpp is running", false),
             LocalCheck::Startable { model, .. } => self.set_status(
                 format!(
-                    "llama.cpp is set up with {}. It starts when it is first asked.",
+                    "llama.cpp configured with {}. It starts with the first request.",
                     model.display()
                 ),
                 false,

@@ -12,7 +12,7 @@ use crate::trust_record::{Kind, Record};
 
 const NOT_FOLLOWED: Kind = Kind {
     word: "scenes_not_followed",
-    about: "// The folders in which Hex makes no screenshots by itself of what agents change in a scene.\n",
+    about: "// Folders without automatic screenshots of scenes that agents change\n",
 };
 
 /// How long nothing may change before Hex looks. Agents often change several things right after each other.
@@ -121,7 +121,7 @@ impl HexApp {
         let record = permits::kept(NOT_FOLLOWED, &mut self.agentic_state.follows.not_here);
         let kept = if follows { permits::give(record, key) } else { record.take_back(&key) };
         if let Err(why) = kept {
-            self.set_status(format!("It holds until Hex is closed, because it couldn't be kept: {why}"), true);
+            self.set_status(format!("Applies until Hex is closed. The setting can't be saved: {why}"), true);
         }
         // Whoever switches it on wants to see it now.
         self.agentic_state.follows.waits = Some(Instant::now()).filter(|_| !follows);

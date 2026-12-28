@@ -84,7 +84,7 @@ impl Explorer {
         }
         if let [first, second] = selected {
             let are_files = first.is_file() && second.is_file();
-            return are_files.then(|| compare("Compare the Two".to_owned(), first, second));
+            return are_files.then(|| compare("Compare Selected".to_owned(), first, second));
         }
         let kept = self.compares.as_deref().filter(|first| *first != path && first.is_file());
         let with = kept.map(|first| {
@@ -104,7 +104,7 @@ impl Explorer {
                 .dot([0, 1, 2].map(|part| (color[part] * 255.0).round() as u8))
                 .checked(marked.contains(tag))
         };
-        let clear = does("Clear Tags", MenuCommand::ClearTags(path.to_owned())).off_unless(!marked.is_empty(), "it has none");
+        let clear = does("Clear Tags", MenuCommand::ClearTags(path.to_owned())).off_unless(!marked.is_empty(), "no tags");
         opens("Tags", FinderTags::ALL.into_iter().map(tag).chain([line(), clear]).collect())
     }
 
@@ -114,7 +114,7 @@ impl Explorer {
     }
 
     fn paste_row(&self, folder: PathBuf) -> Row<MenuCommand> {
-        does("Paste", MenuCommand::Paste(folder)).keys("Ctrl+V").off_unless(self.workspace.can_paste(), "nothing was copied")
+        does("Paste", MenuCommand::Paste(folder)).keys("Ctrl+V").off_unless(self.workspace.can_paste(), "nothing copied or cut")
     }
 
     fn find_row(&self, folder: PathBuf) -> Row<MenuCommand> {
@@ -210,8 +210,8 @@ impl Explorer {
             line(),
             does("Refresh", MenuCommand::Refresh).keys("F5"),
             does("Collapse All", MenuCommand::CollapseAll),
-            does("Hidden Files", MenuCommand::ShowHidden).checked(self.workspace.show_hidden()),
-            does("As a Solution", MenuCommand::ToggleView).checked(is_solution).only_if(self.workspace.solution_tree().is_some()),
+            does("Show Hidden Files", MenuCommand::ShowHidden).checked(self.workspace.show_hidden()),
+            does("Solution View", MenuCommand::ToggleView).checked(is_solution).only_if(self.workspace.solution_tree().is_some()),
             line(),
         ];
         // What the row of the only folder would offer, as it has none.
@@ -256,7 +256,7 @@ mod tests {
         assert_eq!(offered(&panel, "a.txt", &[]), ["Compare", "Select for Compare"]);
         assert!(offered(&panel, "deep", &[]).is_empty());
         let (first, second) = (folder.join("a.txt"), folder.join("b.txt"));
-        assert_eq!(offered(&panel, "a.txt", &[first.clone(), second.clone()]), ["Compare the Two"]);
+        assert_eq!(offered(&panel, "a.txt", &[first.clone(), second.clone()]), ["Compare Selected"]);
         assert!(offered(&panel, "a.txt", &[first.clone(), folder.join("deep")]).is_empty());
         panel.compares = row(&panel, "a.txt").path;
         assert_eq!(offered(&panel, "a.txt", &[]), ["Compare", "Select for Compare"]);

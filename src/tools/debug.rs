@@ -151,7 +151,7 @@ pub fn parse_causal_write(body: &serde_json::Value) -> Result<CausalWrite, Strin
     let no_write = || {
         body.get("reason")
             .and_then(serde_json::Value::as_str)
-            .unwrap_or("No write of this value is recorded.")
+            .unwrap_or("No write of this value recorded.")
             .to_owned()
     };
     if body.get("found").and_then(serde_json::Value::as_bool) == Some(false) {
@@ -199,9 +199,9 @@ pub struct FunctionCost {
 impl FunctionCost {
     fn new(name: String, line: usize, runs: u64, allocations: u64, statements: u64) -> Self {
         let label = match allocations {
-            0 => format!("runs {runs}\u{d7}"),
-            1 => format!("runs {runs}\u{d7} \u{b7} 1 allocation"),
-            more => format!("runs {runs}\u{d7} \u{b7} {more} allocations"),
+            0 => format!("{runs} calls"),
+            1 => format!("{runs} calls \u{b7} 1 allocation"),
+            more => format!("{runs} calls \u{b7} {more} allocations"),
         };
         Self {
             name,
@@ -510,7 +510,7 @@ pub fn parse_hit_condition(text: &str) -> Result<Option<HitCondition>, String> {
         let count = rest
             .trim()
             .parse::<u32>()
-            .map_err(|_| format!("'{text}' is not a hit count (5, >=5 or %5)"))?;
+            .map_err(|_| format!("'{text}' isn't a valid hit count. Use 5, >=5 or %5."))?;
         return Ok(Some(HitCondition {
             kind: HitKind::AtLeast,
             count: count.saturating_add(1),
@@ -524,7 +524,7 @@ pub fn parse_hit_condition(text: &str) -> Result<Option<HitCondition>, String> {
     };
     match digits.trim().parse::<u32>() {
         Ok(count) if count > 0 => Ok(Some(HitCondition { kind, count })),
-        _ => Err(format!("'{text}' is not a hit count (5, >=5 or %5)")),
+        _ => Err(format!("'{text}' isn't a valid hit count. Use 5, >=5 or %5.")),
     }
 }
 
@@ -633,8 +633,7 @@ pub struct DebugManager {
 }
 
 /// What to do instead of going back by a line where it isn't possible.
-const NOT_IN_A_GAME: &str = "A game goes back by whole ticks and not by lines, with Step Back or along the timeline, while it is held. \
-                             How far back it can go is set in Project Settings, under While You Work.";
+const NOT_IN_A_GAME: &str = "Games step back by whole ticks, not by lines. Pause the game, then use Step Back or the timeline. Set the recorded time in Project Settings, under Scripts · Development.";
 
 /// After how long without an answer from the game Hex says that it waits.
 const GAME_ANSWERS: Duration = Duration::from_secs(5);
@@ -684,13 +683,13 @@ impl DebugManager {
                 ExceptionFilter {
                     id: UNCAUGHT.to_owned(),
                     label: "Uncaught Errors".to_owned(),
-                    description: "Stop where a script fails and nothing catches the error".to_owned(),
+                    description: "Pauses on script errors that aren't caught".to_owned(),
                     default: true,
                 },
                 ExceptionFilter {
                     id: CAUGHT.to_owned(),
                     label: "Caught Errors".to_owned(),
-                    description: "Stop where a script fails, also when it catches the error".to_owned(),
+                    description: "Pauses on all script errors, including caught ones".to_owned(),
                     default: false,
                 },
             ],
@@ -1258,7 +1257,7 @@ impl DebugManager {
             crate::tools::hidl::debugger_folder(&config.options),
             config.terminate_on_stop,
         )
-        .map_err(|e| format!("failed to start {}: {e}", config.adapter.command))?;
+        .map_err(|e| format!("can't start {}: {e}", config.adapter.command))?;
         let session = Arc::new(session);
         if let Some(ref cb) = self.woken {
             let inner = Arc::clone(cb);
@@ -1301,7 +1300,7 @@ impl DebugManager {
     ) -> Result<(), String> {
         self.stop();
         let session = DebugSession::start(&adapter.command, &adapter.args, None, false)
-            .map_err(|e| format!("failed to start {}: {e}", adapter.command))?;
+            .map_err(|e| format!("can't start {}: {e}", adapter.command))?;
         let session = Arc::new(session);
         if let Some(ref cb) = self.woken {
             let inner = Arc::clone(cb);
@@ -1420,7 +1419,7 @@ impl DebugManager {
 
     pub fn restart(&mut self) -> Result<(), String> {
         let Some(cfg) = self.last_launch.clone() else {
-            return Err("no previous debug launch configuration".to_owned());
+            return Err("no previous debug session to restart".to_owned());
         };
         self.launch(cfg)
     }
@@ -1934,13 +1933,13 @@ impl DebugManager {
     /// answers the request and the session stays at the fault with the old code.
     pub fn fix_and_resume(&mut self, path: &Path, source: &str) -> Result<i64, String> {
         if !self.is_hidl() {
-            return Err("fix and resume needs a HIDL debug session".to_owned());
+            return Err("Fix and Resume requires a HIDL debug session".to_owned());
         }
         if self.is_game() {
-            return Err("Save the script. The running game takes it by itself.".to_owned());
+            return Err("Save the script. The running game reloads it automatically.".to_owned());
         }
         if !self.is_stopped() {
-            return Err("stop the entry before fixing it".to_owned());
+            return Err("pause the program before you apply a fix".to_owned());
         }
         let s = self
             .session
@@ -1954,7 +1953,7 @@ impl DebugManager {
             pending,
         });
         self.console
-            .push_info(format!("Fixing {} and resuming...", path.display()));
+            .push_info(format!("Applying the fix to {}...", path.display()));
         Ok(id)
     }
 
@@ -1981,7 +1980,7 @@ impl DebugManager {
             Some(text) => text,
             None => match std::fs::read_to_string(path) {
                 Ok(text) => text,
-                Err(error) => return Some(Err(format!("cannot read {}: {error}", path.display()))),
+                Err(error) => return Some(Err(format!("can't read {}: {error}", path.display()))),
             },
         };
         Some(self.fix_and_resume(path, &source))
@@ -1991,7 +1990,7 @@ impl DebugManager {
     /// entry goes on. A budget fault cannot be patched.
     pub fn patch_fault(&mut self, expression: &str) -> Result<i64, String> {
         if !self.is_trapped() {
-            return Err("the session is not stopped on a runtime error".to_owned());
+            return Err("the program isn't paused on a script error".to_owned());
         }
         let s = self
             .session
@@ -2009,7 +2008,7 @@ impl DebugManager {
     /// `hidl/abandon`: ends the entry that trapped.
     pub fn abandon_entry(&mut self) -> Result<i64, String> {
         if !self.is_trapped() {
-            return Err("the session is not stopped on a runtime error".to_owned());
+            return Err("the program isn't paused on a script error".to_owned());
         }
         let s = self
             .session
@@ -2102,7 +2101,7 @@ impl DebugManager {
             ..
         }) = &self.why
         else {
-            return Err("Ask a value why first.".to_owned());
+            return Err("Select a value with Why first.".to_owned());
         };
         let name = name.clone();
         let before = write.previous_step.unwrap_or(write.step);
@@ -2118,16 +2117,16 @@ impl DebugManager {
     ) -> Result<(), String> {
         let name = name.trim();
         if name.is_empty() {
-            return Err("Ask about a variable's name.".to_owned());
+            return Err("Why requires the name of a variable.".to_owned());
         }
         if !self.is_hidl() {
-            return Err("Asking why needs a HIDL debug session.".to_owned());
+            return Err("Why requires a HIDL debug session.".to_owned());
         }
         if self.is_game() {
-            return Err("A running game does not keep what wrote its values.".to_owned());
+            return Err("Running games don't record which statement set a value.".to_owned());
         }
         if !self.is_stopped() {
-            return Err("Pause the program to ask why.".to_owned());
+            return Err("Pause the program first.".to_owned());
         }
         let session = self
             .session
@@ -2185,7 +2184,7 @@ impl DebugManager {
         why.outcome = match answer.map_err(str::to_owned).and_then(parse_causal_write) {
             // An adapter that does not know `beforeStep` answers with the same write again
             Ok(write) if why.before_step.is_some_and(|before| write.step >= before) => {
-                WhyOutcome::NotFound("No earlier change is recorded.".to_owned())
+                WhyOutcome::NotFound("No earlier change recorded.".to_owned())
             }
             Ok(write) => WhyOutcome::Found(write),
             Err(message) => WhyOutcome::NotFound(message),
@@ -2362,7 +2361,7 @@ impl DebugManager {
                         let _ = self.evaluate_console(&expression, frame_id);
                     }
                     _ => self.console.push_error(
-                        "The program is not stopped. An expression is evaluated in the frame it is stopped in.",
+                        "The program isn't paused. Expressions are evaluated in the paused stack frame.",
                     ),
                 }
             }
@@ -2385,13 +2384,13 @@ impl DebugManager {
             ConsoleCommand::Timeline => {
                 if self.request_timeline(0, 64).is_none() {
                     self.console
-                        .push_error("The timeline needs a HIDL debug session.");
+                        .push_error("The timeline requires a HIDL debug session.");
                 }
             }
             ConsoleCommand::JumpToTick(tick) => {
                 if self.jump_to_tick(tick).is_none() {
                     self.console
-                        .push_error("Going to a tick needs a HIDL debug session.");
+                        .push_error("Going to a tick requires a HIDL debug session.");
                 }
             }
             ConsoleCommand::Patch(expression) => {
@@ -2417,21 +2416,21 @@ impl DebugManager {
                         }
                         Err(error) => self
                             .console
-                            .push_error(format!("cannot read {}: {error}", path.display())),
+                            .push_error(format!("can't read {}: {error}", path.display())),
                     },
-                    None => self.console.push_error(":fix needs a file"),
+                    None => self.console.push_error(":fix requires a file"),
                 }
             }
             ConsoleCommand::Watch(expression) => {
                 let index = self.add_watch(expression.clone());
-                self.console.push_info(format!("Watching {expression}"));
+                self.console.push_info(format!("Watch added: {expression}"));
                 self.evaluate_watch(index);
             }
             ConsoleCommand::Values => {
                 actions.push(AppAction::RunCommand("hidl.live_values".into()))
             }
             ConsoleCommand::Unknown(word) => self.console.push_error(format!(
-                "Unknown console command ':{word}'. :help lists them."
+                "Unknown console command ':{word}'. Type :help for a list."
             )),
         }
         actions
@@ -2439,14 +2438,14 @@ impl DebugManager {
 
     fn say_cannot_go_back(&mut self) {
         let why = if !self.is_stopped() {
-            "The program is not stopped.".to_owned()
+            "The program isn't paused.".to_owned()
         } else if self.is_game() {
             NOT_IN_A_GAME.to_owned()
         } else if self.session.as_ref().is_some_and(|s| !s.can_step_back()) {
-            "This debugger cannot step backwards.".to_owned()
+            "This debugger doesn't support stepping back.".to_owned()
         } else {
             self.reverse_unavailable_reason().map_or_else(
-                || "Going back is not possible here.".to_owned(),
+                || "Stepping back isn't available here.".to_owned(),
                 str::to_owned,
             )
         };
@@ -2575,7 +2574,7 @@ impl DebugManager {
                             None
                         };
                         if let Some(text) = self.trap_text() {
-                            self.console.push_error(format!("Stopped on a runtime error: {text}"));
+                            self.console.push_error(format!("Paused on a script error: {text}"));
                         }
                         refresh_on_stop = true;
                         // A debugger that took a breakpoint as it was asked for says nothing of it, nor how often one with a condition is met.
@@ -2725,16 +2724,16 @@ impl DebugManager {
                     (
                         DebugRequestKind::SetVariable | DebugRequestKind::SetExpression,
                         DebugAnswer::Failed(message),
-                    ) => self.console.push_error(format!("Not changed: {message}")),
+                    ) => self.console.push_error(format!("Can't set the value: {message}")),
                     (DebugRequestKind::SetVariable | DebugRequestKind::SetExpression, _) => set = true,
                     (DebugRequestKind::AskOfChanges(name), answer) => match answer {
                         DebugAnswer::DataBreakpointInfo(Some(info)) if info.data_id.is_some() => {
                             to_watch = Some((name.clone(), info.clone()));
                         }
                         DebugAnswer::Failed(why) => {
-                            self.console.push_error(format!("{name} can't be watched: {why}"));
+                            self.console.push_error(format!("Can't break on changes of {name}: {why}"));
                         }
-                        _ => self.console.push_error(format!("{name} can't be watched.")),
+                        _ => self.console.push_error(format!("Can't break on changes of {name}.")),
                     },
                     (DebugRequestKind::StopAtChanges, _) => self.debug_revision += 1,
                     (DebugRequestKind::Timeline, DebugAnswer::Custom { body, .. }) => {
@@ -2758,9 +2757,9 @@ impl DebugManager {
                         let landed = parse_jump(body).map_or(*asked, |jump| jump.tick);
                         self.timeline_view.scrubbing = None;
                         self.console.push_info(if landed == *asked {
-                            format!("Going to the entry of tick {landed}")
+                            format!("Going to tick {landed}")
                         } else {
-                            format!("Going to tick {landed}, the nearest retained one to {asked}")
+                            format!("Going to tick {landed}, the nearest recorded tick to {asked}")
                         });
                         self.debug_revision += 1;
                     }
@@ -2776,12 +2775,12 @@ impl DebugManager {
                         let fix = parse_fix(body);
                         self.console.push_info(if fix.pending {
                             format!(
-                                "{} fixed; the host re-runs the tick at its next boundary.",
+                                "Fix applied to {}. The tick runs again at its next start.",
                                 path.display()
                             )
                         } else {
                             format!(
-                                "{} fixed; running again from the start of the entry.",
+                                "Fix applied to {}. The call runs again from its start.",
                                 path.display()
                             )
                         });
@@ -2797,13 +2796,13 @@ impl DebugManager {
                     }
                     (DebugRequestKind::PatchFault(expression), DebugAnswer::Custom { .. }) => {
                         self.console
-                            .push_info(format!("Continued with {expression} in place of the error."));
+                            .push_info(format!("Continued with {expression} as the result of the failed expression."));
                     }
                     (DebugRequestKind::AbandonEntry, DebugAnswer::Custom { .. }) => {
-                        self.console.push_info("Entry abandoned.");
+                        self.console.push_info("Failed call skipped.");
                     }
                     (DebugRequestKind::FixAndResume(path), DebugAnswer::Failed(message)) => {
-                        self.console.push_error(format!("Not fixed: {message}"));
+                        self.console.push_error(format!("Can't apply the fix: {message}"));
                         self.last_fix_failure = Some(FixFailure {
                             path: path.clone(),
                             message: message.clone(),
@@ -3172,7 +3171,7 @@ mod tests {
         };
         let costs = function_costs(&lines, &[row(5, 1, 0), row(1, 60, 12), row(2, 60, 0)]);
         assert_eq!(costs.len(), 2);
-        assert_eq!(costs[0].label, "runs 60\u{d7} \u{b7} 12 allocations");
+        assert_eq!(costs[0].label, "60 calls \u{b7} 12 allocations");
         assert_eq!((costs[1].name.as_str(), costs[1].runs), ("b", 1));
     }
 

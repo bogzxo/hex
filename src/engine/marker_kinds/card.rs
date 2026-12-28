@@ -44,12 +44,12 @@ const HIGH: &str = "high";
 const CHOICES: &str = "choices";
 
 /// What a kind can begin with. The first one is empty.
-const BEGINS: [&str; 5] = ["Nothing", "Player Start", "Kill Zone", "Sound Place", "Checkpoint"];
+const BEGINS: [&str; 5] = ["Nothing", "Player Start", "Kill Zone", "Ambient Sound", "Checkpoint"];
 
 const SHAPES: [(Shape, &str, &str); 3] = [
-    (Shape::Point, "Point", "Only the icon stands there"),
-    (Shape::Figure, "Figure", "A figure of 1.8 m that shows which way it looks"),
-    (Shape::Volume, "Volume", "A box that notices who comes in"),
+    (Shape::Point, "Point", "Icon only"),
+    (Shape::Figure, "Figure", "1.8 m figure that shows the facing direction"),
+    (Shape::Volume, "Volume", "Trigger volume that detects characters"),
 ];
 
 /// What the card wants of the program.
@@ -112,7 +112,7 @@ fn choice<'a>(names: impl IntoIterator<Item = &'a str>, chosen: usize) -> Holds 
 
 fn color(color: Color, has_opacity: bool) -> Holds {
     let offers = COLORS.iter().map(|(_, rgb)| color_of(*rgb)).collect();
-    Holds::Color { color, usual: String::new(), has_opacity, offers, title: "Colors of markers".to_owned() }
+    Holds::Color { color, usual: String::new(), has_opacity, offers, title: "Marker colors".to_owned() }
 }
 
 impl KindCard {
@@ -128,7 +128,7 @@ impl KindCard {
     }
 
     pub(crate) const fn title(&self) -> &'static str {
-        if self.draft.old.is_some() { "Kind of Marker" } else { "New Kind of Marker" }
+        if self.draft.old.is_some() { "Marker Type" } else { "New Marker Type" }
     }
 
     /// Whether something would be lost with it.
@@ -162,14 +162,14 @@ impl KindCard {
             blocks.push(Block::Row(PageRow::new(id, name, holds).helped(help)));
         };
         if draft.old.is_none() {
-            row(BEGIN, "Begin With", choice(BEGINS, draft.ready.map_or(0, |(which, _)| which + 1)), "");
+            row(BEGIN, "Template", choice(BEGINS, draft.ready.map_or(0, |(which, _)| which + 1)), "");
             if let Some((_, goes_along)) = draft.ready {
-                row(RULE, "Its Script", Holds::Switch(goes_along), "A script that makes it work goes along with each one you place");
+                row(RULE, "Behaviour Script", Holds::Switch(goes_along), "Adds a script with the behaviour to each marker of this type");
             }
         }
         let is_wrong = !kind.name.is_empty() && draft.name_is_wrong().is_some();
         row(NAME, "Name", in_code(&kind.name, "SpawnPoint", is_wrong), "");
-        row(ABOUT, "Description", written(&kind.about, "Where a team begins"), "");
+        row(ABOUT, "Description", written(&kind.about, "Spawn position of a team"), "");
         let name = ICONS[kind.icon];
         let button = Tool::opens(ICON, large(name)).with_icon(Icon::named(icon_of(name)));
         let mut icon = PageRow::new("icon row", "Icon", Holds::Button(button));
@@ -191,20 +191,20 @@ impl KindCard {
         if !each.is_empty() {
             let chosen = each.iter().position(|at| Some(*at) == kind.each).map_or(0, |at| at + 1);
             let names = std::iter::once("Nothing").chain(each.iter().map(|at| &*kind.values[*at].name));
-            let help = if chosen > 0 { "A scene without a place for each of them is marked as wrong" } else { "" };
-            row(EACH, "One for Each", choice(names, chosen), help);
+            let help = if chosen > 0 { "Reports scenes that lack a marker for one of the values" } else { "" };
+            row(EACH, "One per Value", choice(names, chosen), help);
         }
-        blocks.push(Block::noted("Values", if kind.values.is_empty() { "what each place has its own of" } else { "" }));
+        blocks.push(Block::noted("Values", if kind.values.is_empty() { "individual for each marker" } else { "" }));
         for (at, value) in kind.values.iter().enumerate() {
             blocks.push(Block::Row(self.value(at, value)));
         }
-        blocks.push(Block::Tools(vec![Tool::new(ADD, "Add a Value").with_icon(Some(Icon::ADD))]));
-        let mut goes = format!("Goes into {} as a component.", self.file);
+        blocks.push(Block::Tools(vec![Tool::new(ADD, "Add Property").with_icon(Some(Icon::ADD))]));
+        let mut goes = format!("Declared as a component in {}", self.file);
         if !draft.renamed().is_empty() {
-            goes.push_str(" You see every file that says an old name before anything is written.");
+            goes.push_str(" All files that use the old name are listed before anything is written.");
         }
         blocks.push(Block::quiet(goes));
-        blocks.push(Block::Tools(vec![Tool::new(SCRIPT, if self.shows_script { "Hide the Script" } else { "Show the Script" })]));
+        blocks.push(Block::Tools(vec![Tool::new(SCRIPT, if self.shows_script { "Hide Script" } else { "Show Script" })]));
         if self.shows_script {
             let lines: Vec<String> = draft.shown().lines().map(str::to_owned).collect();
             blocks.push(Block::Code { lines: colored(&lines), is_framed: true });
@@ -220,11 +220,11 @@ impl KindCard {
 
     /// The row of a value, with all that can be changed below it while it is open.
     fn value(&self, at: usize, value: &Value) -> PageRow {
-        let name = if value.name.is_empty() { "New value" } else { &*value.name };
+        let name = if value.name.is_empty() { "New Property" } else { &*value.name };
         let is_open = self.open == Some(at);
         let begins = if value.ty == Type::OneOf { value.choices.trim() } else { value.usual.trim() };
         let says = if begins.is_empty() { value.ty.is_called().to_owned() } else { format!("{}, {begins}", value.ty.is_called()) };
-        let button = Tool::opens(format!("value {at}"), says).with_tip(if is_open { "Close it again" } else { "Change it" }).chosen(is_open);
+        let button = Tool::opens(format!("value {at}"), says).with_tip(if is_open { "Close" } else { "Edit" }).chosen(is_open);
         let gone = Tool::new(format!("remove {at}"), "").with_icon(Some(Icon::TRASH)).with_tip(format!("Remove {}", name.to_lowercase()));
         let row = PageRow::new(format!("value row {at}"), name, Holds::Button(button)).with_tool(gone);
         if is_open { row.with_below(self.parts_of(at, value)) } else { row }
@@ -240,7 +240,7 @@ impl KindCard {
         match &value.ty {
             Type::Other(ty) => {
                 let says = Holds::Value { says: ty.clone(), tone: None, place: String::new() };
-                row(TYPE, "Type", says, "Only the text of the script changes this one");
+                row(TYPE, "Type", says, "Only the script text changes this");
             }
             ty => {
                 let chosen = TYPES.iter().position(|(one, _)| one == ty).unwrap_or(0);
@@ -249,7 +249,7 @@ impl KindCard {
         }
         let words = value.words();
         if value.ty == Type::OneOf {
-            row(CHOICES, "Choices", in_code(&value.choices, "red, blue", false), "With a comma between them");
+            row(CHOICES, "Choices", in_code(&value.choices, "red, blue", false), "Separated by commas");
         }
         let usual = value.usual.trim();
         let holds = match &value.ty {
@@ -264,17 +264,17 @@ impl KindCard {
                 None => Some(in_code(usual, value.ty.begins(), true)),
             },
             Type::Text => Some(written(&value.usual, "")),
-            Type::File(_) => Some(in_code(&value.usual, "a file of the project", false)),
+            Type::File(_) => Some(in_code(&value.usual, "file in the project", false)),
             Type::Number | Type::Whole | Type::Other(_) => Some(in_code(&value.usual, value.ty.begins(), false)),
         };
         if let Some(holds) = holds {
-            row(USUAL, "Usually", holds, "");
+            row(USUAL, "Default", holds, "");
         }
         if value.ty.is_number() {
-            row(LOW, "Smallest", in_code(&value.low, "any", false), "");
-            row(HIGH, "Largest", in_code(&value.high, "any", false), "");
+            row(LOW, "Minimum", in_code(&value.low, "any", false), "");
+            row(HIGH, "Maximum", in_code(&value.high, "any", false), "");
         }
-        row(ABOUT, "Description", written(&value.hint, "Stands in the Inspector"), "");
+        row(ABOUT, "Description", written(&value.hint, "Tooltip in the Inspector"), "");
         rows
     }
 
@@ -388,9 +388,9 @@ impl ViewModel for KindCard {
         if let Some(fault) = &self.fault {
             parts.words(FAULT, fault.as_str(), Tone::Danger);
         }
-        let does = if self.draft.old.is_some() { "Save" } else { "Add the Kind" };
-        let write = Tool::new(WRITE, does).with_variant(Variant::Primary).with_tip("Writes the script, and one undo takes it back (Enter)");
-        let leave = Tool::new(CANCEL, "Cancel").with_variant(Variant::Secondary).with_tip("Close it without writing (Esc)");
+        let does = if self.draft.old.is_some() { "Save" } else { "Add Marker Type" };
+        let write = Tool::new(WRITE, does).with_variant(Variant::Primary).with_tip("Writes the script (Enter). Can be undone.");
+        let leave = Tool::new(CANCEL, "Cancel").with_variant(Variant::Secondary).with_tip("Close without writing (Esc)");
         parts.foot(FOOT, "", vec![leave, write]);
         parts.without_ground();
     }
@@ -463,7 +463,7 @@ mod tests {
         // The first letter is a capital, and so the whole name.
         typed(&mut card, NAME, "g");
         typed(&mut card, NAME, "Gate");
-        typed(&mut card, ABOUT, "Where a team begins");
+        typed(&mut card, ABOUT, "Spawn position of a team");
         card.pressed(ADD);
         typed(&mut card, "value 0 name", "side");
         let choice = TYPES.iter().position(|(ty, _)| *ty == Type::OneOf).unwrap();

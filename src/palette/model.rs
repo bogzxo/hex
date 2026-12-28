@@ -86,14 +86,14 @@ impl PaletteWhen {
     pub const fn requirement_label(self) -> &'static str {
         match self {
             Self::Always => "",
-            Self::HasWorkspace => "needs an open folder",
-            Self::HasActiveFile => "needs an open file",
-            Self::ActiveFileDirty => "nothing is unsaved",
-            Self::HasOpenTabs => "needs an open file",
-            Self::HasSelection => "needs selected text",
-            Self::SidebarVisible => "needs the side bar",
-            Self::BottomVisible => "needs the panel",
-            Self::HasDiagnostics => "there are no problems",
+            Self::HasWorkspace => "requires an open folder",
+            Self::HasActiveFile => "requires an open file",
+            Self::ActiveFileDirty => "no unsaved changes",
+            Self::HasOpenTabs => "requires an open file",
+            Self::HasSelection => "requires a selection",
+            Self::SidebarVisible => "requires the Side Bar",
+            Self::BottomVisible => "requires the Panel",
+            Self::HasDiagnostics => "no problems",
         }
     }
 }

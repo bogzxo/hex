@@ -463,7 +463,7 @@ fn a_program_without_a_sign_in_is_only_opened_in_the_terminal() {
         app_of_it.agentic_state.looked = true;
         app_of_it.agentic_state.providers = vec![ProviderInfo { status: ProviderStatus::Ready, program: Some(stand_in.program.clone()), ..ProviderInfo::checking(kind) }];
         let chat = app_of_it.agentic_state.fleet.new_chat(kind, 0);
-        app_of_it.agentic_ask("Change it".to_owned());
+        app_of_it.agentic_ask("Edit".to_owned());
         wait(window, "the answer that nobody is signed in", |app| app.agentic_state.fleet.chat(chat).is_some_and(|chat| chat.state == ChatState::Failed));
         let said = app(window).agentic_state.fleet.chat(chat).and_then(|chat| chat.messages.last().cloned()).expect("a message");
         assert_eq!((said.text.as_str(), said.error), (kind.not_signed_in().as_str(), true));
@@ -587,7 +587,7 @@ fn what_a_command_of_an_agent_changed_is_listed_and_taken_back() {
         app(window).chat_stops();
         wait(window, "the end of the turn", |app| !app.chat_runs(chat));
         assert_eq!(changed(window).len(), 5);
-        assert_eq!(app(window).chat_rejects_all(), "Took back the changes to 5 files");
+        assert_eq!(app(window).chat_rejects_all(), "Reverted the changes to 5 files");
         assert_eq!(everything(&project), before);
     });
 }
@@ -661,7 +661,7 @@ fn a_game_that_stopped_is_repaired_after_a_yes_and_hex_looks_whether_it_holds() 
         assert_eq!(asked.len(), 2, "{asked:#?}");
         says(asked[0], &["scripts/Walker.hor", "this.doors[this.passed]", "try_again"]);
         says(asked[1], &["NOT REPAIRED"]);
-        assert_eq!(chat.messages.last().map(|message| message.text.as_str()), Some("The same inputs don't stop the game any more."));
+        assert_eq!(chat.messages.last().map(|message| message.text.as_str()), Some("Repaired. The recorded input no longer stops the game."));
         says(&fs::read_to_string(project.join("scripts/Walker.hor")).expect("the script"), &[REPAIRED]);
 
         // From now on nobody is asked in this project.

@@ -93,7 +93,7 @@ impl EngineWorkspaceView {
                 Hit::State(at, _) => {
                     let why = self.play.states.get(*at).and_then(|state| state.why.as_ref());
                     let buttons = STATE_BUTTONS.iter().map(|(_, icon, what)| (*icon, *what)).collect();
-                    row.with_buttons(buttons).unless(why.map(|why| format!("It can't be loaded now: {why}")))
+                    row.with_buttons(buttons).unless(why.map(|why| format!("Can't load it now: {why}")))
                 }
                 _ => row,
             }
@@ -155,7 +155,7 @@ impl EngineWorkspaceView {
         }
         let mut options = self.popup.as_ref().map(|popup| self.options(popup)).unwrap_or_default();
         if options.is_empty() && self.popup.is_some() {
-            let said = if self.edit.is_some() { "Nothing has that name" } else { "There are none yet" };
+            let said = if self.edit.is_some() { "No matches" } else { "Empty" };
             options.push((said.to_owned(), Hit::Note));
         }
         let mut list = PickList::new(self.pick_rows(&options), ctx.theme.rows().list);
@@ -279,7 +279,7 @@ mod tests {
         let there = hits.iter().filter(|region| matches!(region.hit, Hit::Choice(..))).count();
         let all = view.options(view.popup.as_ref().unwrap()).len();
         assert!(there < all, "{there} of {all}");
-        let said = format!("{} more, type a part of the name", all - there);
+        let said = format!("{} more. Type to filter", all - there);
         assert!(hits.iter().any(|region| region.hit == Hit::Note && region.hint.as_str() == said), "{said}");
     }
 

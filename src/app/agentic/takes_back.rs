@@ -149,7 +149,7 @@ impl HexApp {
         }
         let says = |others: Vec<u64>| {
             let (who, was) = names_of(&self.agentic_state.fleet, others);
-            format!("A command wrote this while {who} {was} at work too, so a part of it may be from there.")
+            format!("Written by a command while {who} {was} running too. Some of the changes may come from there.")
         };
         found.into_iter().filter(|(_, others)| !others.is_empty()).map(|(path, others)| (path, says(others))).collect()
     }
@@ -239,17 +239,17 @@ impl HexApp {
         let have = if whole.agents.is_empty() { "has" } else { "have" };
         let mut files: Vec<PathBuf> = paths.iter().map(|path| self.agentic_file_path(path)).collect();
         files.sort();
-        let mut text = format!("Take back what {who} {have} changed? {} as it was before:\n{}", if files.len() == 1 { "This file is then" } else { "These files are then" }, listed(&files));
+        let mut text = format!("Revert everything that {who} {have} changed? {} restored to the previous content:\n{}", if files.len() == 1 { "This file is" } else { "These files are" }, listed(&files));
         if unsure > 0 {
             let some = if unsure == files.len() { "They".to_owned() } else { format!("{unsure} of them") };
-            text.push_str(&format!("\n{some} may be of somebody else, because commands wrote them while others were at work too."));
+            text.push_str(&format!("\n{some} may contain changes from other chats, because commands wrote them while other agents were running."));
         }
         self.agentic_ask_first(text, files.len(), Back::Files { chat, paths });
     }
 
     /// Asks before something is taken back. The answer that changes nothing comes first.
     fn agentic_ask_first(&mut self, text: String, files: usize, back: Back) {
-        let (leave, take) = if files == 1 { ("Leave It", "Take It Back") } else { ("Leave Them", "Take Them Back") };
+        let (leave, take) = if files == 1 { ("Keep", "Revert") } else { ("Keep", "Revert") };
         self.agentic_forget_unsure();
         self.agentic_state.honest.unsure = Some((text.clone(), back));
         let command = |id: &str| AppAction::RunCommand(id.to_owned());
@@ -263,12 +263,12 @@ impl HexApp {
             _ => crate::words::counted(paths.len() - wrong.len(), "file"),
         };
         match &wrong[..] {
-            [] => self.set_status(format!("Took back the changes to {done}"), false),
+            [] => self.set_status(format!("Reverted the changes to {done}"), false),
             [why] if paths.len() == 1 => self.set_status(why.clone(), true),
-            [why] => self.set_status(format!("Took back the changes to {done}. {why}"), true),
+            [why] => self.set_status(format!("Reverted the changes to {done}. {why}"), true),
             [why, more @ ..] => {
                 let more = crate::words::counted(more.len(), "other");
-                self.set_status(format!("Took back the changes to {done}. {why} The same goes for {more}."), true);
+                self.set_status(format!("Reverted the changes to {done}. {why} The same applies to {more}."), true);
             }
         }
     }
@@ -279,8 +279,8 @@ impl HexApp {
         files.dedup();
         let (who, was) = names_of(&self.agentic_state.fleet, others);
         let text = match &files[..] {
-            [file] => format!("A command wrote {} while {who} {was} at work too, so it may be from there. Take it back anyway?", file.display()),
-            _ => format!("Commands wrote these files while {who} {was} at work too, so they may be from there:\n{}\nTake them back anyway?", listed(&files)),
+            [file] => format!("A command wrote {} while {who} {was} running too, so the changes may come from there. Revert it anyway?", file.display()),
+            _ => format!("Commands wrote these files while {who} {was} running too, so the changes may come from there:\n{}\nRevert them anyway?", listed(&files)),
         };
         self.agentic_ask_first(text, files.len(), back);
     }
@@ -314,18 +314,18 @@ impl HexApp {
         }
         // What was kept of the turns knows also what new and deleted files were.
         if let Some(done) = self.agentic_reject_by_turns(&changes, path) {
-            done.map_err(|why| format!("{path} stays, because {why}."))?;
+            done.map_err(|why| format!("Can't revert {path}: {why}."))?;
             self.agentic_state.fleet.take_changes(id, path);
             self.agentic_save_chats();
             return Ok(());
         }
         let edits: Vec<(String, String)> = changes.into_iter().map(|(_, change)| (change.old, change.new)).collect();
         if edits.iter().any(|(old, new)| old.is_empty() || new.is_empty()) {
-            return Err(format!("{path} stays, because what was in it before wasn't recorded. Source Control may have it."));
+            return Err(format!("Can't revert {path}: the previous content wasn't recorded. Check Source Control."));
         }
         let file = self.agentic_file_path(path);
-        let loaded = read_document_file(&file).map_err(|why| format!("{path} stays as it is: {why}."))?;
-        let changed_since = || format!("{path} stays, because it was changed after the agent. Source Control may have what was before.");
+        let loaded = read_document_file(&file).map_err(|why| format!("Can't revert {path}: {why}."))?;
+        let changed_since = || format!("Can't revert {path}: the file was changed after the agent's edit. Check Source Control for the previous version.");
         let on_disk = revert_edits(&loaded.disk_text, &edits).ok_or_else(changed_since)?;
         // An open tab with unsaved changes is reverted on its own text, so that they stay.
         let tab = self.with_editor(|ed| {
@@ -346,7 +346,7 @@ impl HexApp {
             _ => None,
         };
         let written = encode_text(&on_disk, loaded.encoding).and_then(|bytes| write_atomic(&file, &bytes));
-        written.map_err(|why| format!("{path} stays as it is: {why}."))?;
+        written.map_err(|why| format!("Can't revert {path}: {why}."))?;
         if let Some((index, _)) = tab {
             let lines = self.with_editor(|ed| {
                 ed.reload_tab(index).ok()?;
@@ -428,7 +428,7 @@ impl HexApp {
 
     fn agentic_undo_now(&mut self, chat: u64, turn: u32, file: Option<usize>, hunk: Option<usize>) {
         if self.agentic_state.honest.undoing.is_some() {
-            self.set_status("The last ones are still being undone. Try again in a moment.", true);
+            self.set_status("The previous undo is still running. Try again shortly.", true);
             return;
         }
         let Some((plan, unrecorded)) = self.agentic_plan_turn(chat, turn, file, hunk) else { return };
@@ -451,7 +451,7 @@ impl HexApp {
         match ready {
             Some(ready) => self.agentic_undo_planned(hunk, plan, unrecorded, ready),
             None => {
-                self.set_status("Undoing, as soon as the disk has time.", false);
+                self.set_status("Undoing, waiting for the disk...", false);
                 self.agentic_state.honest.undoing = Some(Undoing { chat, turn, file, hunk, written });
             }
         }
@@ -497,11 +497,11 @@ impl HexApp {
     /// What an undo would write, and how many files can't be undone. `None` when nothing may be, and then the status says why.
     fn agentic_plan_turn(&mut self, chat: u64, turn: u32, file: Option<usize>, hunk: Option<usize>) -> Option<(Vec<PlannedUndo>, usize)> {
         if !self.agentic_state.turns.is_empty() {
-            self.set_status("An agent is still working. Stop it first, or wait.", true);
+            self.set_status("An agent is still running. Stop it or wait until it finishes.", true);
             return None;
         }
         if !self.agentic_state.honest.settling.is_empty() {
-            self.set_status("Hex still looks at what the last turn has changed. Try again in a moment.", true);
+            self.set_status("Still recording the changes of the last turn. Try again shortly.", true);
             return None;
         }
         let store = undo_store()?;
@@ -528,13 +528,13 @@ impl HexApp {
                 Ok(planned) => plan.push(PlannedUndo { steps: steps.iter().map(|step| (step.chat, step.turn, step.at)).collect(), ..planned }),
                 Err(why) => {
                     let name = stored[0].path.display();
-                    self.set_status(format!("Nothing was undone. {name}: {why}."), true);
+                    self.set_status(format!("Undo canceled. {name}: {why}."), true);
                     return None;
                 }
             }
         }
         if plan.is_empty() {
-            self.set_status("Nothing to undo: what those files held before wasn't recorded. Use Source Control.", true);
+            self.set_status("Can't undo: the previous content of the files wasn't recorded. Use Source Control.", true);
             return None;
         }
         Some((plan, unrecorded))
@@ -550,7 +550,7 @@ impl HexApp {
         self.editor.ready = ready;
         for planned in plan {
             if let Err(why) = self.agentic_apply_undo(&planned) {
-                stopped = Some(format!("Stopped undoing at {}: {why}", planned.path.display()));
+                stopped = Some(format!("Undo stopped at {}: {why}", planned.path.display()));
                 break;
             }
             for (chat, turn, at) in planned.steps {
@@ -581,14 +581,14 @@ impl HexApp {
             self.set_status(why, true);
             return;
         }
-        let skipped = if unrecorded > 0 { format!(" {unrecorded} weren't recorded and stay as they are.") } else { String::new() };
-        let what = if hunk.is_some() { "one change".to_owned() } else { crate::words::counted(count, "file") };
-        self.set_status(format!("Undid {what}.{skipped}"), false);
+        let skipped = if unrecorded > 0 { format!(" {unrecorded} not recorded and unchanged.") } else { String::new() };
+        let what = if hunk.is_some() { "1 change".to_owned() } else { crate::words::counted(count, "file") };
+        self.set_status(format!("Reverted {what}.{skipped}"), false);
     }
 
     /// What taking back one file would write, or why nothing may be. With several steps, the last one comes first.
     fn agentic_plan_undo(&mut self, steps: &[&Stored], hunk: Option<usize>) -> Result<PlannedUndo, String> {
-        let last = steps.first().ok_or("nothing was kept of it")?;
+        let last = steps.first().ok_or("nothing was recorded")?;
         let path = last.path.clone();
         let back = |now: Option<Held>| -> Result<Option<Held>, &'static str> {
             steps.iter().try_fold(now, |now, step| undo::undo_text(&step.before, step.after.as_ref(), now.as_ref(), hunk))
@@ -622,7 +622,7 @@ impl HexApp {
         let disk = if last.unsaved && is_open {
             None
         } else {
-            let current = undo::read_held(&path).map_err(|_| "it can't be read".to_owned())?;
+            let current = undo::read_held(&path).map_err(|_| "the file can't be read".to_owned())?;
             Some(back(current)?)
         };
         // As the lines ended before the first of these turns, or as they end now where nobody knows that.
@@ -632,7 +632,7 @@ impl HexApp {
             Some(Some(Held::Text(text))) if windows_ends => Some(Some(text.replace('\n', "\r\n").into_bytes())),
             Some(Some(Held::Text(text))) => Some(Some(text.into_bytes())),
             Some(Some(Held::Raw(bytes))) => Some(Some(bytes)),
-            Some(Some(Held::Large(_))) => return Err("it was too large to be kept".to_owned()),
+            Some(Some(Held::Large(_))) => return Err("the file was too large to record".to_owned()),
             Some(None) => Some(None),
             None => None,
         };

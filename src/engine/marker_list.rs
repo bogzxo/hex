@@ -440,9 +440,9 @@ impl EngineWorkspaceView {
             return Err(why);
         }
         if self.is_preview() {
-            return Err("Keep Changes or stop the preview first.".into());
+            return Err("Stop the preview or use Keep Changes first".into());
         }
-        let Some(root) = self.project.clone().or_else(|| self.root.clone()) else { return Err("Open a project first.".into()) };
+        let Some(root) = self.project.clone().or_else(|| self.root.clone()) else { return Err("Open a project first".into()) };
         let shown = self.document.as_ref().map(|document| (document.path.clone(), document.source.clone()));
         self.names.look_for(&root, &self.files(), shown, None, vec![(what, from.to_owned(), to.to_owned())]);
         (self.list.is_looking, self.list.asked) = (true, None);
@@ -456,7 +456,7 @@ impl EngineWorkspaceView {
         let others: Vec<_> = asked.changes.iter().filter(|change| Some(*change) != shown.as_ref()).cloned().collect();
         let was_clean = self.document.as_ref().is_some_and(|document| !document.dirty());
         self.write_with_files(others, |document| match &shown {
-            Some(change) if change.before != document.source => Err("The open scene has changed in the meantime. Try it again.".into()),
+            Some(change) if change.before != document.source => Err("The open scene was changed in the meantime. Try again.".into()),
             Some(change) => document.change_text(change.after.clone()),
             None => Ok(()),
         })?;
@@ -493,10 +493,10 @@ impl EngineWorkspaceView {
         if let Some(why) = why_no_name(tag) {
             return Err(why);
         }
-        let Some((path, before)) = self.project_manifest() else { return Err("There is no project.hor here.".into()) };
+        let Some((path, before)) = self.project_manifest() else { return Err("No project.hor in this folder".into()) };
         let after = with_tag(&before, tag)?;
         if after == before {
-            return Err(format!("There is a tag {tag} already."));
+            return Err(format!("Tag {tag} already exists"));
         }
         self.write_with_files(vec![FileChange { path, before, after }], |_| Ok(()))
     }
@@ -507,7 +507,7 @@ impl EngineWorkspaceView {
             document.entities.iter().any(|entity| tags::of(entity, &document.source).any(|one| one == tag))
         });
         if is_open || self.names.index.uses(tag) != (0, 0) {
-            return Err(format!("{tag} is still in use."));
+            return Err(format!("Tag {tag} is in use"));
         }
         let Some((path, before)) = self.project_manifest() else { return Ok(()) };
         let after = without_tag(&before, tag);
@@ -892,7 +892,7 @@ mod tests {
         project.press(Press::DropTag("night".into()));
         project.settle();
         assert_eq!(project.on_disk()[0], MANIFEST.replace("night]", "night, wet]"));
-        assert!(project.view().said().last().is_some_and(|line| line.contains("still in use")));
+        assert!(project.view().said().last().is_some_and(|line| line.contains("is in use")));
         project.click("wet");
         project.key(Key::Delete);
         project.settle();

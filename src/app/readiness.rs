@@ -1,5 +1,5 @@
 //! The quiet readiness line above open code (`O2`, `N1`): `Python 3.12 found · Ready to run · Without
-//! pyright there are no suggestions`, or `No C compiler found`, with one button that installs what is
+//! pyright there are no suggestions`, or `C compiler not found`, with one button that installs what is
 //! missing, a progress bar while that runs, and nothing at all once everything is there.
 //!
 //! [`Readiness`] is the model: it looks for each language's tools once a session, off the UI
@@ -417,7 +417,7 @@ impl Readiness {
         }
         let name = language.tool_name();
         let (text, add, run) = match &report.runner {
-            None => (format!("No {name} found"), Some(Need::Runner), false),
+            None => (format!("{name} not found"), Some(Need::Runner), false),
             // Everything is there: the bar has no reason to stay.
             Some(_) if report.helper => return None,
             Some(version) => (
@@ -428,7 +428,7 @@ impl Readiness {
                         _ => language.package(Need::Helper),
                     };
                     format!(
-                        "{name}{space}{version} found \u{b7} Ready to run \u{b7} Without {helper} there are no suggestions"
+                        "{name}{space}{version} found \u{b7} Ready \u{b7} Install {helper} for code completion"
                     )
                 },
                 Some(Need::Helper),
@@ -436,7 +436,7 @@ impl Readiness {
             ),
         };
         let text = if installing {
-            format!("Installing for {name}\u{2026}")
+            format!("Installing for {name}...")
         } else {
             text
         };
@@ -572,7 +572,7 @@ mod tests {
         let mut model = Readiness { current: Some(Language::Rust), ..Readiness::default() };
         model.take(Language::Rust, Report { runner: Some("1.90".to_owned()), helper: false });
         let line = model.compose().expect("a line");
-        assert_eq!(line.text, "Rust 1.90 found \u{b7} Ready to run \u{b7} Without rust-analyzer there are no suggestions");
+        assert_eq!(line.text, "Rust 1.90 found \u{b7} Ready \u{b7} Install rust-analyzer for code completion");
         assert_eq!(line.bar().choices().collect::<Vec<_>>(), ["Install rust-analyzer", "Run"]);
         let meant = [Pressed::Choice(0), Pressed::Choice(1), Pressed::Closed].map(|pressed| line.meant(pressed));
         assert_eq!(meant, [Some(Pick::Install), Some(Pick::Run), Some(Pick::Close)]);
@@ -633,7 +633,7 @@ mod tests {
         });
         model.line = model.compose();
         let line = model.line().expect("a line");
-        assert_eq!(line.text, "No C compiler found");
+        assert_eq!(line.text, "C compiler not found");
         assert_eq!(line.add, Some(Need::Runner));
         assert!(matches!(
             model.handle(Pressed::Choice(0)),

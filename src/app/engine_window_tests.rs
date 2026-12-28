@@ -245,7 +245,7 @@ fn the_title_bar_of_the_engine_searches_and_leads_back() {
     press(both.engine(), KeyStroke::new(Key::Escape, false, false, false));
     both.frames(2);
 
-    let (x, y) = button(&mut both, "Dock Back into Hex");
+    let (x, y) = button(&mut both, "Dock in Hex");
     both.engine().click(x, y);
     both.frames(3);
     assert!(both.engine.is_none() && both.app().engine_active(), "the workspace is in the first window again");
@@ -276,7 +276,7 @@ fn the_menus_of_the_engine_are_about_its_scene() {
     press(both.engine(), EDIT);
     both.frames(1);
     assert_eq!(row(&mut both, "Edit", "Undo"), Err("nothing to undo".to_owned()));
-    assert_eq!(row(&mut both, "Edit", "Format Document"), Err("in Code only".to_owned()));
+    assert_eq!(row(&mut both, "Edit", "Format Document"), Err("Code workspace only".to_owned()));
     assert_eq!(row(&mut both, "File", "Save"), Ok(()));
     press(both.engine(), ESCAPE);
     both.frames(1);
@@ -398,7 +398,7 @@ fn hex_with_one_window_says_so() {
     let (mut window, folder) = super::shortcut_tests::with_a_file("one-window");
     let app = super::shortcut_tests::app(&mut window);
     app.dispatch(AppAction::RunCommand("engine.pop_out".to_owned()));
-    assert_eq!(app.status.message, "There is only one window here.");
+    assert_eq!(app.status.message, "Only one window is open");
     drop(window);
     let _ = fs::remove_dir_all(folder);
 }

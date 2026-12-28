@@ -291,7 +291,7 @@ const LIBRARY_TYPES: &str = "Types of the library";
 
 /// What the parts of a layout stand under, and the heading over what all of them have.
 const LAYOUT: &str = "layout";
-const EVERY_PART: &str = "What every part has";
+const EVERY_PART: &str = "Properties of every element";
 
 /// Which cell of a table is what.
 #[derive(Clone, Copy)]
@@ -426,9 +426,9 @@ impl<'a> Reads<'a> {
             };
             self.worlds = worlds;
             self.chapter = match self.path {
-                LIBRARY if title == LIBRARY_TYPES => "types of the library".to_owned(),
+                LIBRARY if title == LIBRARY_TYPES => "library types".to_owned(),
                 LIBRARY => "library".to_owned(),
-                EXTENSIONS if title.contains("hex.") => "what hex. has for extensions".to_owned(),
+                EXTENSIONS if title.contains("hex.") => "extension API (hex.)".to_owned(),
                 _ => small(&plain(group)),
             };
             if self.path == LIBRARY && !title.contains(' ') {
@@ -436,7 +436,7 @@ impl<'a> Reads<'a> {
             } else if title == "Actions" {
                 self.owner = Some("actions".to_owned());
             }
-        } else if self.chapter == "types of the library" {
+        } else if self.chapter == "library types" {
             name = Some(title);
         }
         // What a layout is made of belongs to it, or hundreds of names would stand beside those of scripts.

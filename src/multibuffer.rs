@@ -187,10 +187,10 @@ impl fmt::Display for MultibufferError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::HeadersChanged => {
-                write!(f, "A line with the name of a file was changed. Undo that, so that what you write gets to its file.")
+                write!(f, "A file header was changed. Undo that change, headers assign the text to its file.")
             }
             Self::TextBeforeFirstHeader => {
-                write!(f, "Something was written above the first file. It belongs to none of them.")
+                write!(f, "Text above the first file header belongs to no file.")
             }
         }
     }
@@ -302,10 +302,10 @@ impl Multibuffer {
     /// What the line of status says when it opens: `4 hits in 2 files. Save writes what you change to all of them.`
     #[must_use]
     pub fn heading(&self) -> String {
-        let hits = counted(self.matches, "hit");
+        let hits = counted(self.matches, "match");
         match self.files.len() {
-            1 => format!("{hits} in 1 file. Save writes what you change to it."),
-            files => format!("{hits} in {files} files. Save writes what you change to all of them."),
+            1 => format!("{hits} in 1 file. Save writes the changes to the file."),
+            files => format!("{hits} in {files} files. Save writes the changes to all of them."),
         }
     }
 
@@ -320,7 +320,7 @@ impl Multibuffer {
                 line: excerpt.said.clone(),
                 name: name.to_owned(),
                 folder: folder.to_owned(),
-                note: if from == to { format!("line {from}") } else { format!("lines {from} to {to}") },
+                note: if from == to { format!("line {from}") } else { format!("lines {from}–{to}") },
                 first: u32::try_from(from).unwrap_or(u32::MAX),
             }
         };
@@ -673,7 +673,7 @@ mod tests {
         );
         assert_eq!(
             buffer.heading(),
-            "4 hits in 2 files. Save writes what you change to all of them."
+            "4 matches in 2 files. Save writes the changes to all of them."
         );
     }
 
@@ -762,14 +762,14 @@ mod tests {
         let said = |buffer: &Multibuffer| buffer.heads().into_iter().map(|head| (head.name, head.folder, head.note, head.first)).collect::<Vec<_>>();
         let head = |name: &str, folder: &str, note: &str, first| (name.to_owned(), folder.to_owned(), note.to_owned(), first);
         let heads = [
-            head("a.rs", "src/deep", "lines 1 to 7", 1),
-            head("a.rs", "src/deep", "lines 18 to 24", 18),
-            head("b.rs", "", "lines 2 to 5", 2),
+            head("a.rs", "src/deep", "lines 1–7", 1),
+            head("a.rs", "src/deep", "lines 18–24", 18),
+            head("b.rs", "", "lines 2–5", 2),
         ];
         assert_eq!(said(&buffer), heads);
         let text = buffer.render().text.replacen("line 3\n", "line 3\nan added line\n", 1);
         buffer.apply_edited_text(&text).expect("applies");
-        assert_eq!(said(&buffer)[1], head("a.rs", "src/deep", "lines 19 to 25", 19));
+        assert_eq!(said(&buffer)[1], head("a.rs", "src/deep", "lines 19–25", 19));
         let lines: Vec<_> = buffer.heads().into_iter().map(|head| head.line).collect();
         assert!(lines.iter().all(|line| text.lines().any(|said| said == line)), "their lines in the document stay as they are");
     }

@@ -25,10 +25,10 @@ impl Part {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::NeedsYou => "Needs you",
-            Self::AtWork => "At work",
-            Self::Today => "Finished today",
-            Self::Before => "Before today",
+            Self::NeedsYou => "Needs Input",
+            Self::AtWork => "Running",
+            Self::Today => "Finished Today",
+            Self::Before => "Older",
         }
     }
 
@@ -219,20 +219,20 @@ pub fn note_of_agent(whole: &Whole<'_>, asks: Option<&str>, named: Option<Provid
             };
             let ended = if agent.state == ChatState::Stopped { "stopped" } else { "answered" };
             match files {
-                0 => format!("{ended}, nothing changed"),
+                0 => format!("{ended}, no changes"),
                 _ => format!("{ended}, {}{}", counted(files, "file"), lines(added, removed)),
             }
         }
         _ => note(whole, asks),
     };
     let who = match named {
-        Some(ProviderKind::Local) => "the local model",
+        Some(ProviderKind::Local) => "local model",
         Some(other) => other.title(),
         None => return says,
     };
     match agent.state {
         ChatState::Waiting => format!("{who} {says}"),
-        ChatState::Working if says.starts_with("step ") => format!("{who} is at {says}"),
+        ChatState::Working if says.starts_with("step ") => format!("{who}: {says}"),
         ChatState::Working => format!("{who} {says}"),
         _ => says,
     }
@@ -253,7 +253,7 @@ pub fn of_agents(agents: &[&Chat]) -> (String, String, Dot, String) {
         says.push((format!("{failed} failed"), Dot::Failed));
     }
     if works > 0 {
-        says.push((format!("{works} at work"), Dot::Said));
+        says.push((format!("{works} running"), Dot::Said));
     }
     if waits > 0 {
         says.push((format!("{waits} {}", if waits == 1 { "waits" } else { "wait" }), Dot::Said));
@@ -276,10 +276,10 @@ pub fn note(whole: &Whole<'_>, asks: Option<&str>) -> String {
     let chat = whole.chat;
     let last = |role: Role| chat.messages.iter().rev().find(|message| message.role == role);
     match chat.state {
-        ChatState::Waiting => asks.map_or_else(|| "waits for you".to_owned(), small),
+        ChatState::Waiting => asks.map_or_else(|| "waiting for input".to_owned(), small),
         _ if chat.lacks.is_some() => chat.lacks.map_or("", Lack::says).to_owned(),
-        _ if waits_for(whole) => "waits for its agents".to_owned(),
-        ChatState::Idle => "nothing said yet".to_owned(),
+        _ if waits_for(whole) => "waiting for its agents".to_owned(),
+        ChatState::Idle => "no messages".to_owned(),
         ChatState::Working => {
             let step = plan_of(chat).map(|[at, of]| format!("step {at} of {of}"));
             match (does(chat), step) {
@@ -290,20 +290,20 @@ pub fn note(whole: &Whole<'_>, asks: Option<&str>) -> String {
         }
         ChatState::Failed => {
             let why = chat.messages.iter().rev().find(|message| message.error).and_then(|message| message.text.lines().next());
-            why.map_or_else(|| "it failed".to_owned(), str::to_owned)
+            why.map_or_else(|| "failed".to_owned(), str::to_owned)
         }
         ChatState::Stopped | ChatState::Done => {
             let [files, added, removed] = count(whole);
             let begin = if chat.state == ChatState::Stopped { "stopped, " } else { "" };
             if files > 0 {
-                format!("{begin}to be accepted, {}{}", counted(files, "file"), lines(added, removed))
+                format!("{begin}pending review, {}{}", counted(files, "file"), lines(added, removed))
             } else if chat.accepted[0] > 0 {
                 let [files, added, removed] = chat.accepted;
                 format!("{begin}accepted, {}{}", counted(files, "file"), lines(added, removed))
             } else if last(Role::Agent).is_some() {
-                format!("{begin}an answer, nothing changed")
+                format!("{begin}answered, no changes")
             } else {
-                format!("{begin}nothing changed")
+                format!("{begin}no changes")
             }
         }
     }
@@ -357,14 +357,14 @@ pub fn about(chat: &Chat, tokens: u64, now_ms: u64) -> String {
     }
     let worked = worked(chat, now_ms);
     if worked > 0 {
-        says.push(format!("{} of work", took(worked)));
+        says.push(format!("{} runtime", took(worked)));
     }
     if tokens > 0 {
         says.push(format!("{} tokens", about_so_many(tokens)));
     }
     let [used, fits] = chat.context;
     if used > 0 && fits > 0 {
-        says.push(format!("context {} % full", (used * 100 / fits).min(100)));
+        says.push(format!("context {}% used", (used * 100 / fits).min(100)));
     }
     says.join(", ")
 }
@@ -449,25 +449,25 @@ mod tests {
         assert_eq!(says(&[Done, Done, Done]), ("3 agents, done".to_owned(), Dot::Said));
         assert_eq!(says(&[Done]), ("1 agent, done".to_owned(), Dot::Said));
         assert_eq!(says(&[Done, Stopped]), ("2 agents, 1 stopped".to_owned(), Dot::Said));
-        assert_eq!(says(&[Working, Waiting, Failed, Working]), ("4 agents, 1 needs you, 1 failed, 2 at work".to_owned(), Dot::Needs));
+        assert_eq!(says(&[Working, Waiting, Failed, Working]), ("4 agents, 1 needs you, 1 failed, 2 running".to_owned(), Dot::Needs));
         assert_eq!(says(&[Failed, Done]), ("2 agents, 1 failed".to_owned(), Dot::Failed));
 
         let mut agents = [Working, Working, Working].map(chat);
         agents[1].lacks = Some(Lack::Place);
         agents[2].lacks = Some(Lack::Memory);
         let (name, first, _, more) = of_agents(&agents.iter().collect::<Vec<_>>());
-        assert_eq!([name, first, more], ["3 agents,", "1 at work", "2 wait"]);
+        assert_eq!([name, first, more], ["3 agents,", "1 running", "2 wait"]);
     }
 
     #[test]
     fn an_agent_that_hasn_t_begun_says_what_it_waits_for() {
         let mut waits = chat(ChatState::Working);
         waits.lacks = Some(Lack::Memory);
-        assert_eq!(note_of_agent(&alone(&waits), None, None), "waits for memory");
-        assert_eq!(note_of_agent(&alone(&waits), None, Some(ProviderKind::Codex)), format!("{} waits for memory", ProviderKind::Codex.title()));
-        assert_eq!(about(&waits, 0, noon()), "waits for memory");
+        assert_eq!(note_of_agent(&alone(&waits), None, None), "waiting for memory");
+        assert_eq!(note_of_agent(&alone(&waits), None, Some(ProviderKind::Codex)), format!("{} waiting for memory", ProviderKind::Codex.title()));
+        assert_eq!(about(&waits, 0, noon()), "waiting for memory");
         waits.lacks = Some(Lack::Place);
-        assert_eq!(note(&alone(&waits), None), "waits until another one is done");
+        assert_eq!(note(&alone(&waits), None), "waiting for another agent to finish");
     }
 
     #[test]
@@ -499,12 +499,12 @@ mod tests {
         assert_eq!(note(&alone(&works), None), "step 2 of 3");
 
         let mut done = chat(ChatState::Done);
-        assert_eq!(note(&alone(&done), None), "nothing changed");
+        assert_eq!(note(&alone(&done), None), "no changes");
         done.messages.push(Message::new(Role::Agent, "It opens to the inside.", noon()));
-        assert_eq!(note(&alone(&done), None), "an answer, nothing changed");
+        assert_eq!(note(&alone(&done), None), "answered, no changes");
         let change = |path: &str| FileChange { path: path.into(), tool: "Edit".into(), old: "a".into(), new: "a\nb\nc".into(), ..FileChange::default() };
         done.changes = vec![change("Gate.hor"), change("Gate.hor"), change("Lamp.hor")];
-        assert_eq!(note(&alone(&done), None), "to be accepted, 2 files, +6");
+        assert_eq!(note(&alone(&done), None), "pending review, 2 files, +6");
         done.changes.clear();
         done.accepted = [1, 14, 3];
         assert_eq!(note(&alone(&done), None), "accepted, 1 file, +14 \u{2212}3");
@@ -521,10 +521,10 @@ mod tests {
         let mut chat = chat(ChatState::Done);
         assert_eq!(about(&chat, 0, noon()), "began 11:00");
         chat.worked_ms = 12_400;
-        assert_eq!(about(&chat, 0, noon()), "began 11:00, 13 s of work");
+        assert_eq!(about(&chat, 0, noon()), "began 11:00, 13 s runtime");
         chat.worked_ms = 3 * 60_000;
         chat.context = [32_000, 200_000];
-        assert_eq!(about(&chat, 31_234, noon()), "began 11:00, 3 min of work, 31\u{202f}200 tokens, context 16 % full");
+        assert_eq!(about(&chat, 31_234, noon()), "began 11:00, 3 min runtime, 31\u{202f}200 tokens, context 16 % full");
         chat.messages.clear();
         assert_eq!(about(&chat, 0, noon()), "");
     }

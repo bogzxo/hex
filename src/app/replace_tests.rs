@@ -102,7 +102,7 @@ fn a_file_whose_version_cannot_be_kept_is_not_replaced_in_and_is_named() {
     let hex = app(&mut window);
     assert!(hex.status_info().message.contains("1 file not changed"), "{}", hex.status_info().message);
     let said = hex.tools.output.channel(&OutputChannelId::Tasks).map(|lines| lines.joined_text()).unwrap_or_default();
-    assert!(said.contains("unkept.txt: Time Machine can't keep its previous version"), "{said}");
+    assert!(said.contains("unkept.txt: Time Machine can't save the previous version"), "{said}");
     drop(window);
     let _ = fs::remove_file(versions);
     let _ = fs::remove_dir_all(folder);

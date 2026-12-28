@@ -23,7 +23,7 @@ impl Version {
         let facts = self.bytes.as_ref().map(|bytes| file_size_text(bytes.len() as u64));
         let image = self.bytes.map(|bytes| {
             if bytes.starts_with(b"version https://git-lfs.") {
-                return Err("This version is stored in Git LFS and isn't on this PC.".to_owned());
+                return Err("This version is stored in Git LFS and isn't downloaded".to_owned());
             }
             let picture = LoadedPicture::from_bytes(&self.path, &bytes, None);
             picture.map(|picture| picture.image).map_err(|why| why.to_string())
@@ -50,7 +50,7 @@ mod tests {
         assert_eq!(read(Some(red.clone())), (format!("{} B", red.len()), Some(Ok((4, 2)))));
 
         let pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 1\n".to_vec();
-        for (bytes, part) in [(pointer, "Git LFS"), (b"no image".to_vec(), "could not be read")] {
+        for (bytes, part) in [(pointer, "Git LFS"), (b"no image".to_vec(), "can't read")] {
             let (_, Some(Err(why))) = read(Some(bytes)) else { panic!("no image") };
             assert!(why.contains(part), "{why}");
         }

@@ -228,7 +228,7 @@ pub fn test_key(project: &str, base: &str) -> String {
 pub fn format_duration(duration: Duration) -> String {
     let ms = duration.as_secs_f64() * 1000.0;
     if ms < 1.0 {
-        "<1 ms".to_owned()
+        "< 1 ms".to_owned()
     } else if ms < 1000.0 {
         format!("{ms:.0} ms")
     } else if ms < 60_000.0 {

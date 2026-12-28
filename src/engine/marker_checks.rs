@@ -42,24 +42,24 @@ impl Fault {
     /// In a word or two, for the list.
     pub fn short(&self) -> String {
         match self {
-            Self::InWall => "In a wall".into(),
+            Self::InWall => "Inside a wall".into(),
             Self::BelowGround => "Below the ground".into(),
-            Self::InAir(high) if high.is_finite() => format!("{high:.1} m in the air"),
-            Self::InAir(_) => "Over nothing".into(),
-            Self::Twice(other) => format!("Same place as {other}"),
-            Self::NobodyListens => "Nobody listens".into(),
+            Self::InAir(high) if high.is_finite() => format!("{high:.1} m above the ground"),
+            Self::InAir(_) => "No ground below".into(),
+            Self::Twice(other) => format!("Same position as {other}"),
+            Self::NobodyListens => "Unused".into(),
         }
     }
 
     pub fn says(&self) -> String {
         let why = match self {
-            Self::InWall => "Somebody who starts here is inside something solid".into(),
-            Self::BelowGround => "Nothing is below it, and the ground is above it".into(),
-            Self::InAir(high) if high.is_finite() => format!("Somebody who starts here falls {high:.1} m"),
-            Self::InAir(_) => "Somebody who starts here falls and never lands".into(),
-            Self::Twice(other) => format!("It stands where {other} does"),
+            Self::InWall => "The marker is inside solid geometry".into(),
+            Self::BelowGround => "The marker is below the ground".into(),
+            Self::InAir(high) if high.is_finite() => format!("A character that spawns here falls {high:.1} m"),
+            Self::InAir(_) => "No ground below. A character that spawns here falls endlessly.".into(),
+            Self::Twice(other) => format!("Same position as {other}"),
             Self::NobodyListens => {
-                "It has no behaviour, and no script asks for its kind, so nothing happens when somebody comes".into()
+                "No effect: the marker has no behaviour and no script uses its type".into()
             }
         };
         self.fix().map_or(why.clone(), |fix| format!("{why}. Click to {fix}"))
@@ -69,8 +69,8 @@ impl Fault {
     pub fn fix(&self) -> Option<&'static str> {
         match self {
             Self::InWall => Some("move it out"),
-            Self::BelowGround | Self::InAir(0.0..f32::INFINITY) => Some("set it on the ground"),
-            Self::InAir(_) => Some("move it over the ground"),
+            Self::BelowGround | Self::InAir(0.0..f32::INFINITY) => Some("snap it to the ground"),
+            Self::InAir(_) => Some("move it above the ground"),
             Self::Twice(_) => Some("move it aside"),
             Self::NobodyListens => None,
         }
@@ -361,9 +361,9 @@ impl EngineWorkspaceView {
             document.set_places(&places, true)?;
         }
         match stuck.first() {
-            Some(name) if stuck.len() == 1 => Err(format!("There is no free place around {name}.")),
-            Some(name) => Err(format!("There is no free place around {name} and {} more.", stuck.len() - 1)),
-            None if inside > 0 => Err("What belongs to a prefab is moved in the prefab. Open it first.".into()),
+            Some(name) if stuck.len() == 1 => Err(format!("No free position near {name}")),
+            Some(name) => Err(format!("No free position near {name} and {} more", stuck.len() - 1)),
+            None if inside > 0 => Err("Markers of a prefab are moved in the prefab. Open it first.".into()),
             None => Ok(()),
         }
     }

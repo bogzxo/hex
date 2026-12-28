@@ -22,24 +22,24 @@ pub(super) fn tabs() -> Vec<Vec<Tab>> {
     let tab = |tool, name: &str, says: &str| Tab { paints: Paints::Land(tool), name: name.into(), says: says.into() };
     vec![
         vec![
-            tab(Tool::Raise, "Raise", "Raises the terrain. With Ctrl it lowers it, with Shift it smooths"),
-            tab(Tool::Lower, "Lower", "Lowers the terrain. With Ctrl it raises it, with Shift it smooths"),
+            tab(Tool::Raise, "Raise", "Raise the terrain. Ctrl: lower. Shift: smooth."),
+            tab(Tool::Lower, "Lower", "Lower the terrain. Ctrl: raise. Shift: smooth."),
         ],
         vec![
-            tab(Tool::Smooth, "Smooth", "Takes away what stands out from the ground around it"),
-            tab(Tool::Flatten, "Flatten", "Brings the terrain to the height where the stroke begins"),
+            tab(Tool::Smooth, "Smooth", "Smooth out height differences"),
+            tab(Tool::Flatten, "Flatten", "Flatten to the height at the start of the stroke"),
         ],
-        vec![tab(Tool::Noise, "Roughen", "Makes rough ground, never the same twice")],
+        vec![tab(Tool::Noise, "Roughen", "Add random noise to the height")],
     ]
 }
 
 /// What Ctrl does with a tool.
 pub(super) fn undoes(tool: Tool) -> &'static str {
     match tool {
-        Tool::Raise => "lowers and Shift smooths",
-        Tool::Lower => "raises and Shift smooths",
-        Tool::Smooth => "makes it rough",
-        Tool::Flatten => "changes nothing and Shift smooths",
+        Tool::Raise => "lowers, Shift smooths",
+        Tool::Lower => "raises, Shift smooths",
+        Tool::Smooth => "roughens",
+        Tool::Flatten => "has no effect, Shift smooths",
         Tool::Noise => "smooths",
     }
 }
@@ -123,7 +123,7 @@ pub(super) struct Stroke {
 fn take_up(document: &mut Document, root: &Path, world: &World, lies: &Lies) -> Result<String, String> {
     let path = lies.path.as_str().to_owned();
     if document.lands.get(&path).is_none_or(|land| land.is_outdated()) {
-        let read = lies.heights(world).ok_or("The heights of this terrain are still being read")?;
+        let read = lies.heights(world).ok_or("Loading the terrain heights...")?;
         document.lands.open(&path, root.join(&path), read, None, next_revision());
     }
     document.lands.set_cell(&path, lies.cell);
@@ -166,7 +166,7 @@ pub(super) fn begin(
     at: Vec3,
 ) -> Result<Stroke, String> {
     let path = take_up(document, root, world, &lies)?;
-    let land = document.lands.get(&path).ok_or("The terrain has no heights")?;
+    let land = document.lands.get(&path).ok_or("The terrain has no height data")?;
     let heights = land.heights.clone().with_cell(lies.cell);
     let state = next_revision();
     // Every stroke of Noise is another one.
@@ -222,7 +222,7 @@ impl Stroke {
 }
 
 /// Land to begin with, by name, with the metres of a side.
-pub(super) const LANDS: [(&str, f32); 3] = [("Yard terrain, 128 m", 128.0), ("Valley terrain, 256 m", 256.0), ("Region terrain, 512 m", 512.0)];
+pub(super) const LANDS: [(&str, f32); 3] = [("Small Terrain, 128 m", 128.0), ("Medium Terrain, 256 m", 256.0), ("Large Terrain, 512 m", 512.0)];
 
 /// The components of new land, as a scene has them: its heights in a folder of its own, and the layers to paint. They are the
 /// ones of [`grounds3d`](super::grounds3d) if the project has their textures, and otherwise grass and earth in plain colors.

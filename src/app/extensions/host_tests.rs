@@ -466,7 +466,7 @@ fn files_elsewhere_are_out_of_reach() {
          @command(\"Peek\")\nfunc peek() {{ hex.title_note(hex.read(\"{outside}\") ?? \"nothing\"); }}\nfunc main() {{}}"
     );
     made(&mut window, &folder, "files", "", &script).unwrap();
-    command(&mut window, "files", "Keep");
+    command(&mut window, "files", "Keep Changes");
     assert_eq!(fs::read_to_string(folder.join("data/extension_files/files/one.txt")).unwrap(), "kept");
     command(&mut window, "files", "Peek");
     let app = app(&mut window);

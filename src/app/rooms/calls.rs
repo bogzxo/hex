@@ -76,12 +76,12 @@ impl Hierarchy {
     fn said(self, count: usize, name: &str) -> String {
         match (self, count) {
             (Self::Callers, 0) if name.contains(" on ") || name.starts_with("on ") => {
-                format!("The game itself calls {name}.")
+                format!("{name} is called by the engine.")
             }
-            (Self::Callers, 0) => format!("Nothing calls {name}."),
+            (Self::Callers, 0) => format!("{name} has no callers."),
             (Self::Callers, 1) => format!("1 caller of {name}"),
             (Self::Callers, _) => format!("{count} callers of {name}"),
-            (Self::Callees, 0) => format!("{name} calls no function of this project."),
+            (Self::Callees, 0) => format!("{name} calls no functions of this project."),
             (Self::Callees, 1) => format!("{name} calls 1 function"),
             (Self::Callees, _) => format!("{name} calls {count} functions"),
             (Self::Supertypes, 0) => format!("{name} has no supertypes."),
@@ -231,8 +231,8 @@ impl HexApp {
         };
         match self.tools.lsp.prepare_hierarchy(&mark.path, mark.lsp, lists) {
             Some(id) => self.rooms_state.asked.root = Some((id, mark.path, lists)),
-            None if lists.is_of_types() => self.tools_notify_no_server(&mark.path, "The type hierarchy"),
-            None => self.tools_notify_no_server(&mark.path, "The call hierarchy"),
+            None if lists.is_of_types() => self.tools_notify_no_server(&mark.path, "Type Hierarchy"),
+            None => self.tools_notify_no_server(&mark.path, "Call Hierarchy"),
         }
     }
 
@@ -264,10 +264,10 @@ impl HexApp {
             match &done.answer {
                 Answer::Hierarchy(items) => match items.first() {
                     Some(item) => self.rooms_ask_calls_of(from, item.clone(), lists, None),
-                    None if lists.is_of_types() => self.set_status("There is no type here.", false),
-                    None => self.set_status("There is no function here.", false),
+                    None if lists.is_of_types() => self.set_status("No type at the cursor", false),
+                    None => self.set_status("No function at the cursor", false),
                 },
-                Answer::Failed(error) => self.set_status(format!("LSP error: {error}"), true),
+                Answer::Failed(error) => self.set_status(format!("Language server error: {error}"), true),
                 _ => {}
             }
             return true;
@@ -281,7 +281,7 @@ impl HexApp {
         match &done.answer {
             Answer::Calls(calls) => self.rooms_show_calls(asked, calls.clone()),
             Answer::Hierarchy(types) => self.rooms_show_calls(asked, as_calls(types)),
-            Answer::Failed(error) => self.set_status(format!("LSP error: {error}"), true),
+            Answer::Failed(error) => self.set_status(format!("Language server error: {error}"), true),
             _ => {}
         }
         true
@@ -334,7 +334,7 @@ impl HexApp {
         if count == 0 {
             self.set_status(said, false);
         } else {
-            self.set_status(format!("{said} \u{b7} Right opens a row \u{b7} {HINT}"), false);
+            self.set_status(format!("{said} \u{b7} Right: expand \u{b7} {HINT}"), false);
         }
     }
 
@@ -420,7 +420,7 @@ mod tests {
         assert_eq!(shown.name, "Supertypes");
         assert_eq!(listed, [("Shape", "shapes.cpp 1", Some(false)), ("Solid", "shapes.cpp 3", Some(false))]);
         assert_eq!(Hierarchy::Supertypes.said(2, "Cube"), "2 supertypes of Cube");
-        assert_eq!(Hierarchy::Callers.said(0, "Door on ready"), "The game itself calls Door on ready.");
+        assert_eq!(Hierarchy::Callers.said(0, "Door on ready"), "Door on ready is called by the engine.");
     }
 
     #[test]

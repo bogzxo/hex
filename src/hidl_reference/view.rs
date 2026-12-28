@@ -147,7 +147,7 @@ impl HidlReference {
                 let section = &self.all.sections[*at];
                 (ListLine { note: self.all.titles[section.page].clone(), ..named(section.title.clone()) }, Shows::Section(*at))
             });
-            for (name, found) in [("Names", entries(&hits.names)), ("In the text", entries(&hits.in_text)), ("In the chapters", sections.collect())] {
+            for (name, found) in [("Symbols", entries(&hits.names)), ("In text", entries(&hits.in_text)), ("Chapters", sections.collect())] {
                 if !found.is_empty() {
                     lines.push((label(name), Shows::Label));
                     lines.extend(found);
@@ -191,9 +191,9 @@ impl HidlReference {
         let example = self.all.example_of(entry);
         let mut page = Page::new(&*entry.name, &*entry.name, large(&entry.place()));
         page.is_code = true;
-        let insert = if example.is_some() { "Insert the Example" } else { "Insert the Name" };
+        let insert = if example.is_some() { "Insert Example" } else { "Insert Name" };
         page.tools = vec![
-            Tool::new(INSERT, insert).with_tip("Writes it where the cursor is in your script").with_variant(horizon_ui::Variant::Secondary),
+            Tool::new(INSERT, insert).with_tip("Inserts at the cursor").with_variant(horizon_ui::Variant::Secondary),
             Tool::new(COPY, "Copy"),
         ];
         let blocks = &mut page.blocks;
@@ -204,7 +204,7 @@ impl HidlReference {
             blocks.push(Block::words(plain(&entry.says)));
         }
         if !entry.usual.is_empty() {
-            blocks.push(Block::quiet(format!("Without it, it is {}.", entry.usual)));
+            blocks.push(Block::quiet(format!("Default: {}", entry.usual)));
         }
         if let Some(example) = &example {
             blocks.push(Block::section("Example"));
@@ -212,20 +212,20 @@ impl HidlReference {
         }
         let parts: Vec<_> = self.all.parts_of(entry).collect();
         if !parts.is_empty() {
-            blocks.push(Block::noted("What it has", counted(parts.len(), "name")));
+            blocks.push(Block::noted("Members", counted(parts.len(), "name")));
             blocks.extend(parts.into_iter().map(|(at, part)| {
                 let ty = part.declared.strip_prefix(part.last()).unwrap_or(&part.declared).trim_start_matches(": ");
-                let ty = if part.declared.is_empty() { "a group" } else { ty };
+                let ty = if part.declared.is_empty() { "group" } else { ty };
                 let says = match &*part.usual {
                     "" => plain(&part.says),
-                    usual => format!("{} Without it: {usual}.", plain(&part.says)),
+                    usual => format!("{} Default: {usual}.", plain(&part.says)),
                 };
                 Block::Row(PageRow::value(part.last(), ty).helped(says).with_tool(Tool::link(format!("{ENTRY}{at}"), "More")))
             }));
         }
         let beside = self.all.goes_with(entry);
         if !beside.is_empty() {
-            blocks.push(Block::section("Goes with"));
+            blocks.push(Block::section("See Also"));
             blocks.push(Block::Tools(beside.iter().map(|at| Tool::link(format!("{ENTRY}{at}"), &*self.all.entries[*at].name)).collect()));
         }
         page
@@ -233,14 +233,14 @@ impl HidlReference {
 
     fn page_of_section(&self, section: &Section) -> Page {
         let mut page = Page::new(format!("{SECTION}{}", section.title), &*section.title, &*self.all.titles[section.page]);
-        page.tools = vec![Tool::new(READ, "Read the Chapter").with_variant(horizon_ui::Variant::Secondary)];
+        page.tools = vec![Tool::new(READ, "Open Chapter").with_variant(horizon_ui::Variant::Secondary)];
         page.blocks = blocks_of(&section.text);
         page
     }
 
     fn page_of_chapter(&self, at: usize) -> Page {
-        let mut page = Page::new(format!("chapter:{at}"), &*self.all.titles[at], "A chapter about HIDL");
-        page.tools = vec![Tool::new(READ, "Read the Chapter").with_variant(horizon_ui::Variant::Secondary)];
+        let mut page = Page::new(format!("chapter:{at}"), &*self.all.titles[at], "HIDL chapter");
+        page.tools = vec![Tool::new(READ, "Open Chapter").with_variant(horizon_ui::Variant::Secondary)];
         let mut of_it = self.all.sections.iter().enumerate().filter(|(_, section)| section.page == at);
         // What stands under the title of the page says what it is about.
         if let Some((_, first)) = of_it.clone().next().filter(|(_, first)| first.title == self.all.titles[at]) {
@@ -249,7 +249,7 @@ impl HidlReference {
         }
         let links: Vec<_> = of_it.map(|(at, section)| Tool::link(format!("{SECTION}{at}"), &*section.title)).collect();
         if !links.is_empty() {
-            page.blocks.push(Block::section("What is in it"));
+            page.blocks.push(Block::section("Contents"));
             page.blocks.extend(links.into_iter().map(|link| Block::Tools(vec![link])));
         }
         page
@@ -370,17 +370,17 @@ impl ViewModel for HidlReference {
         parts.without_ground();
         parts.field(SEARCH, Field { hint: "Search names and chapters", is_search: true, ..Field::new(&self.query) });
         let at = self.stand_for.iter().position(|one| *one == self.shown);
-        parts.list(LIST, Rows::new(Rc::clone(&self.lines) as _).chosen(at).empty("HIDL has nothing with this name"));
+        parts.list(LIST, Rows::new(Rc::clone(&self.lines) as _).chosen(at).empty("No matches"));
         if !self.query.trim().is_empty() {
             parts.tools(BACK, vec![Tool::new(CHAPTERS, "All Chapters").with_icon(Icon::named("arrow-left"))]);
         }
         parts.beside(LEFT);
         parts.details(PAGE, self.page());
         let enter = match self.shown {
-            Shows::Entry(_) => "Enter writes it into your script",
+            Shows::Entry(_) => "Enter inserts at the cursor",
             _ => "Enter opens the chapter",
         };
-        parts.foot(FOOT, format!("{enter}. F1 on a name in a script opens it here."), Vec::new());
+        parts.foot(FOOT, format!("{enter}. F1 on a name in a script opens this reference."), Vec::new());
     }
 
     fn heard(&mut self, part: &'static str, said: Said, _ctx: &mut EventCtx) {

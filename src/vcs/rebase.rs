@@ -82,12 +82,12 @@ impl RebasePlan {
     #[must_use]
     pub fn why_not(&self) -> Option<&'static str> {
         let mut kept = self.commits.iter().filter(|commit| commit.action != RebaseAction::Drop);
-        let Some(first) = kept.next() else { return Some("Nothing would be left. One commit has to stay.") };
+        let Some(first) = kept.next() else { return Some("At least one commit must remain.") };
         if matches!(first.action, RebaseAction::Squash | RebaseAction::Fixup) {
-            return Some("The first commit has none above it to become a part of.");
+            return Some("The first commit can't be combined with a previous one.");
         }
         let is_empty = |commit: &RebaseCommit| commit.message.as_ref().is_some_and(|message| message.trim().is_empty());
-        self.commits.iter().any(is_empty).then_some("A commit needs a message.")
+        self.commits.iter().any(is_empty).then_some("The commit message is empty.")
     }
 }
 
@@ -121,7 +121,7 @@ pub fn create_checkpoint(repo: &Path, note: Option<&str>) -> Result<GitCheckpoin
         .map(str::to_owned)
         .unwrap_or_else(|| format!("checkpoint-{now}"));
     let out = git_out(repo, &["stash", "create", &label])
-        .map_err(|e| format!("git stash create failed: {e}"))?;
+        .map_err(|e| format!("Can't create the stash (git stash create): {e}"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
     }
@@ -129,16 +129,16 @@ pub fn create_checkpoint(repo: &Path, note: Option<&str>) -> Result<GitCheckpoin
     if oid.is_empty() {
         // Working tree is clean: snapshot HEAD so the user still gets a named checkpoint.
         let head = git_out(repo, &["rev-parse", "HEAD"])
-            .map_err(|e| format!("git rev-parse HEAD failed: {e}"))?;
+            .map_err(|e| format!("Can't read HEAD (git rev-parse HEAD): {e}"))?;
         oid = String::from_utf8_lossy(&head.stdout).trim().to_owned();
     }
     if oid.is_empty() {
-        return Err("Repository has no commits yet.".to_owned());
+        return Err("The repository has no commits yet.".to_owned());
     }
     let short = &oid[..oid.len().min(7)];
     let ref_name = format!("{CHECKPOINT_REF_PREFIX}{now}-{short}");
     let upd = git_out(repo, &["update-ref", "-m", &label, &ref_name, &oid])
-        .map_err(|e| format!("git update-ref failed: {e}"))?;
+        .map_err(|e| format!("Can't update the ref (git update-ref): {e}"))?;
     if !upd.status.success() {
         return Err(String::from_utf8_lossy(&upd.stderr).trim().to_owned());
     }
@@ -193,7 +193,7 @@ pub fn restore_checkpoint(repo: &Path, ref_name: Option<&str>) -> Result<GitChec
             .ok_or_else(|| "No checkpoints saved for this repository.".to_owned())?,
     };
     let out = git_out(repo, &["stash", "apply", &chosen.oid])
-        .map_err(|e| format!("git stash apply failed: {e}"))?;
+        .map_err(|e| format!("Can't apply the stash (git stash apply): {e}"))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
         if !stderr.is_empty() {
@@ -215,14 +215,14 @@ pub fn load_rebase_plan(repo: &Path, limit: usize) -> Result<RebasePlan, String>
     let range = base.as_ref().map_or_else(|| "HEAD".to_owned(), |base| format!("{base}..HEAD"));
     // Git leaves merges out of a rebase, so they aren't in the plan either.
     let said = git_out(repo, &["log", "--reverse", "--no-merges", "--format=%H%x00%h%x00%s", &range]);
-    let said = said.map_err(|error| format!("git log failed: {error}"))?;
+    let said = said.map_err(|error| format!("Can't read the history (git log): {error}"))?;
     let read = |line: &str| {
         let mut parts = line.splitn(3, '\0');
         Some(RebaseCommit::new(parts.next()?, parts.next()?, parts.next()?))
     };
     let commits: Vec<RebaseCommit> = String::from_utf8_lossy(&said.stdout).lines().filter_map(read).collect();
     if commits.is_empty() {
-        return Err("Every commit of this branch is pushed, so there is none to rebase.".to_owned());
+        return Err("All commits of this branch are pushed, so there is nothing to rebase.".to_owned());
     }
     // It is shown under its name.
     let base = base.map(|base| match git_out(repo, &["rev-parse", "--abbrev-ref", &base]) {
@@ -266,7 +266,7 @@ pub fn execute_rebase(plan: &RebasePlan) -> Result<(), String> {
     }
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_nanos());
     let file = std::env::temp_dir().join(format!("hex-rebase-{}-{stamp}", std::process::id()));
-    std::fs::write(&file, format_rebase_todo(plan)).map_err(|error| format!("The plan couldn't be written: {error}"))?;
+    std::fs::write(&file, format_rebase_todo(plan)).map_err(|error| format!("Can't write the rebase plan: {error}"))?;
     // Git starts its editor with a shell, on Windows too, and with the name of its list, which this one replaces.
     let editor = format!("cp {}", quoted(&file.to_string_lossy().replace('\\', "/")));
     let base = plan.base.as_deref().unwrap_or("--root");
@@ -295,7 +295,7 @@ mod tests {
         make(
             &root,
             &[
-                ("main", "Begin", &[("a", "1\n")]),
+                ("main", "Create", &[("a", "1\n")]),
                 ("main", "Secnd\n\nWhy it is so.", &[("b", "1\n")]),
                 ("main", "Oops", &[("b", "2\n")]),
                 ("main", "Never", &[("c", "1\n")]),
@@ -303,14 +303,14 @@ mod tests {
         );
         // It has fewer commits than a plan can have.
         let mut plan = load_rebase_plan(&root, PLANNED_COMMITS).expect("a plan");
-        assert_eq!(plan.commits.iter().map(|commit| commit.subject.as_str()).collect::<Vec<_>>(), ["Begin", "Secnd", "Oops", "Never"]);
+        assert_eq!(plan.commits.iter().map(|commit| commit.subject.as_str()).collect::<Vec<_>>(), ["Create", "Secnd", "Oops", "Never"]);
         assert_eq!(plan.base, None);
         plan.commits[1].action = RebaseAction::Reword;
         plan.commits[1].message = Some("It's the \"second\" $one".to_owned());
         plan.commits[2].action = RebaseAction::Fixup;
         plan.commits[3].action = RebaseAction::Drop;
         execute_rebase(&plan).expect("git rebases");
-        assert_eq!(said(&root, &["log", "--format=%s"]).lines().collect::<Vec<_>>(), ["It's the \"second\" $one", "Begin"]);
+        assert_eq!(said(&root, &["log", "--format=%s"]).lines().collect::<Vec<_>>(), ["It's the \"second\" $one", "Create"]);
         assert_eq!(said(&root, &["log", "-1", "--format=%b"]).trim(), "Why it is so.");
         assert_eq!(said(&root, &["show", "HEAD:b"]), "2\n");
         assert!(!root.join("c").exists());

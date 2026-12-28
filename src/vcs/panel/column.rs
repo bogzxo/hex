@@ -99,13 +99,13 @@ impl Column {
             column.has_no_repository(vcs);
             return column;
         };
-        let refresh = Tool::new(REFRESH, "").with_icon(Some(Icon::REFRESH)).with_tip("Read All Repositories Again");
-        let more = Tool::new(MORE, "").with_icon(Some(Icon::MORE)).with_tip("More of Git");
+        let refresh = Tool::new(REFRESH, "").with_icon(Some(Icon::REFRESH)).with_tip("Refresh All Repositories");
+        let more = Tool::new(MORE, "").with_icon(Some(Icon::MORE)).with_tip("More Actions");
         let Some(status) = &repository.status else {
             column.tools = vec![refresh];
             column.branch = vec![(repository.name(), NAME)];
             // The question has a card of its own.
-            column.says = (if repository.asks.is_some() { "not trusted yet" } else { "..." }.to_owned(), Tone::Neutral);
+            column.says = (if repository.asks.is_some() { "not trusted" } else { "..." }.to_owned(), Tone::Neutral);
             return column;
         };
         let busy = vcs.busy_with(&repository.root);
@@ -160,7 +160,7 @@ impl Column {
         if commit.has_ways {
             // With nothing to commit there still are ways to mend the last one, but none of them is the main thing here.
             let variant = if commit.is_off { Variant::Secondary } else { Variant::Primary };
-            buttons.push(Tool::arrow(WAYS).with_variant(variant).with_tip("Other Ways to Commit"));
+            buttons.push(Tool::arrow(WAYS).with_variant(variant).with_tip("More Commit Actions"));
         }
         if let Some(operation) = self.aborts {
             buttons.push(Tool::new(ABORT, "Abort").with_variant(Variant::Secondary).with_tip(operation.abort_label()));
@@ -170,16 +170,16 @@ impl Column {
 
     fn has_no_repository(&mut self, vcs: &SourceControl) {
         let note = match (vcs.is_enabled(), vcs.is_available()) {
-            (false, _) => "Git support is turned off in Hex.",
-            (true, Some(false)) => "Git is not installed or not on PATH.",
-            (true, None) => "Looking for a repository...",
+            (false, _) => "Git is disabled in the settings.",
+            (true, Some(false)) => "Git isn't installed or not on PATH.",
+            (true, None) => "Searching for repositories...",
             (true, Some(true)) if vcs.first_root().is_none() => {
                 self.offers = vec![Offer::Clone];
-                "Open a folder to see its repository here, or clone one that is somewhere else."
+                "Open a folder to see its repository, or clone one from a URL."
             }
             (true, Some(true)) => {
                 self.offers = vec![Offer::Initialize, Offer::Clone];
-                "There is no Git repository here yet. Initialize one to keep every version of your files, or clone one that is somewhere else."
+                "No Git repository in this folder. Initialize one to track versions of your files, or clone one from a URL."
             }
         };
         self.notes = vec![note.to_owned()];
@@ -207,9 +207,9 @@ impl Column {
         let place = format!("in {left} of {}", counted(all, "file"));
         self.says = match (left, counts) {
             (0, _) => ("All conflicts are resolved".to_owned(), Tone::Neutral),
-            (_, Some(0)) => ("Everything is decided and not saved yet".to_owned(), Tone::Warning),
+            (_, Some(0)) => ("Conflicts resolved, file not saved".to_owned(), Tone::Warning),
             (_, Some(count)) => (format!("{} left {place}", counted(count, "conflict")), Tone::Warning),
-            (_, None) => (format!("Conflicts left {place}"), Tone::Warning),
+            (_, None) => (format!("Conflicts {place}"), Tone::Warning),
         };
         self.aborts = Some(operation);
     }
@@ -224,13 +224,13 @@ impl Column {
         }
         let without = [(commit.no_verify, "without hooks"), (commit.sign_off, "with a sign-off")];
         let ways: Vec<&str> = without.into_iter().filter(|(is_so, _)| *is_so).map(|(_, said)| said).collect();
-        let tip = if ways.is_empty() { String::new() } else { format!("Commits {}", ways.join(" and ")) };
+        let tip = if ways.is_empty() { String::new() } else { format!("Commit {}", ways.join(" and ")) };
         let is_off = if has_message { !commit.ready } else { commit.conflict_count > 0 };
         let why_not = match (commit.conflict_count, commit.change_count) {
             _ if !is_off => "",
             (1.., _) => "Resolve the conflicts first",
-            (0, 0) => "Nothing has changed since the last commit",
-            _ => "Stage the files first that belong into it",
+            (0, 0) => "No changes since the last commit",
+            _ => "Stage files to commit them",
         };
         self.commit = Some(Commit {
             text: if has_message { commit.button_label } else { operation.continue_label().to_owned() },
@@ -250,7 +250,7 @@ fn distance(repository: &RepositoryState, status: &GitStatus) -> String {
         _ if status.commit.is_none() => "no commits yet".to_owned(),
         (false, ..) => "not on a branch".to_owned(),
         (true, false, _) => String::new(),
-        (true, true, false) => "not published yet".to_owned(),
+        (true, true, false) => "not published".to_owned(),
         (true, true, true) => match (ahead, behind) {
             (0, 0) => "nothing to push or pull".to_owned(),
             (_, 0) => format!("{} to push, none to pull", counted(ahead, "commit")),
@@ -272,7 +272,7 @@ fn distance_in_short(status: &GitStatus) -> String {
 fn sync_tip(status: &GitStatus) -> String {
     let (ahead, behind) = (status.ahead as usize, status.behind as usize);
     match (status.upstream.is_some(), ahead, behind) {
-        (false, ..) => "Publish the Branch".to_owned(),
+        (false, ..) => "Publish Branch".to_owned(),
         (_, 0, 0) => "Pull and Push".to_owned(),
         (_, _, 0) => format!("Push {}", counted(ahead, "Commit")),
         (_, 0, _) => format!("Pull {}", counted(behind, "Commit")),
@@ -285,7 +285,7 @@ pub(super) fn too_long(message: &str, caret: usize, [subject, line]: [usize; 2])
     let most = if caret == 0 { subject } else { line };
     let over = message.split('\n').nth(caret)?.trim_end().chars().count().checked_sub(most).filter(|&over| over > 0)?;
     let characters = if over == 1 { "character" } else { "characters" };
-    Some(format!("{over} {characters} over {most} in this line"))
+    Some(format!("{over} {characters} over the limit of {most} in this line"))
 }
 
 #[cfg(test)]
@@ -297,11 +297,11 @@ mod tests {
         let mut repository = RepositoryState::new("yard".into());
         repository.has_remote = true;
         let mut status = GitStatus::empty("yard");
-        assert_eq!(distance(&repository, &status), "no commits yet");
+        assert_eq!(distance(&repository, &status), "No commits for");
         status.commit = Some("1".to_owned());
         assert_eq!(distance(&repository, &status), "not on a branch");
         status.branch = Some("main".to_owned());
-        assert_eq!((distance(&repository, &status), sync_tip(&status)), ("not published yet".into(), "Publish the Branch".into()));
+        assert_eq!((distance(&repository, &status), sync_tip(&status)), ("not published".into(), "Publish Branch".into()));
         status.upstream = Some("origin/main".to_owned());
         for (ahead, behind, says, in_short, tip) in [
             (0, 0, "nothing to push or pull", "up to date", "Pull and Push"),

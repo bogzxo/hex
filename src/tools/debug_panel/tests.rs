@@ -151,8 +151,8 @@ fn stopped(number: i32) -> Seen {
 fn a_stop_shows_what_changed_the_values_and_where_it_is() {
     let mut shown = Shown::new(stopped(1));
     assert_eq!(shown.names(), [
-        "Changed Since the Last Stop", "vy", "Variables", "this", "vy", "Globals", "Watch", "Watch an expression...",
-        "Call Stack", "fixed_tick", "Breakpoints", "F9 sets one at the line of the caret",
+        "Changed Since Last Break", "vy", "Variables", "this", "vy", "Globals", "Watch", "Add watch expression...",
+        "Call Stack", "fixed_tick", "Breakpoints", "Press F9 to add a breakpoint at the cursor",
     ]);
     let lines = lines_of(shown.panel());
     let change = lines[1].value.as_ref().unwrap();
@@ -205,7 +205,7 @@ fn what_is_chosen_and_typed_into_stays_at_the_next_stop() {
 fn an_expression_is_watched_changed_and_taken_away() {
     let mut seen = stopped(1);
     let mut shown = Shown::new(seen.clone());
-    let line = shown.line("Watch an expression...");
+    let line = shown.line("Add watch expression...");
     assert_eq!(shown.press(line.center()), []);
     shown.after(InputEvent::Text("me.speed".into()));
     assert_eq!(shown.key(Key::Enter), [DebugViewAction::AddWatch("me.speed".into())]);
@@ -220,13 +220,13 @@ fn an_expression_is_watched_changed_and_taken_away() {
     seen.watches = vec![watch("me.speed")];
     shown.panel().take(seen);
     shown.frame();
-    assert!(!shown.names().contains(&"Watch an expression...".to_owned()), "the head has an icon for more");
+    assert!(!shown.names().contains(&"Add watch expression...".to_owned()), "the head has an icon for more");
     let head = shown.line("Watch");
     assert_eq!(shown.press(Vec2::new(head.right() - 20.0, head.center().y)), []);
-    assert!(shown.is_typing() && shown.names().contains(&"Watch an expression...".to_owned()));
+    assert!(shown.is_typing() && shown.names().contains(&"Add watch expression...".to_owned()));
     shown.key(Key::Escape);
     shown.frame();
-    assert!(!shown.names().contains(&"Watch an expression...".to_owned()), "it is only there to be typed into");
+    assert!(!shown.names().contains(&"Add watch expression...".to_owned()), "it is only there to be typed into");
 
     let line = shown.line("me.speed");
     shown.press(line.center());
@@ -323,10 +323,10 @@ fn a_mistake_in_a_game_offers_only_what_a_game_can_do() {
         Shown::new(seen)
     };
     let mut fixes = offered(false, true);
-    assert_eq!(fixes.offers(), ["Fix and Resume", "Go On With a Value...", "Abandon"]);
+    assert_eq!(fixes.offers(), ["Fix and Resume", "Continue with Value...", "Skip Failed Call"]);
     let first = fixes.offer(0);
     assert_eq!(fixes.press(first.center()), [DebugViewAction::FixAndResume]);
-    assert_eq!(offered(true, true).offers(), ["Go On With a Value...", "Abandon"]);
+    assert_eq!(offered(true, true).offers(), ["Continue with Value...", "Skip Failed Call"]);
     assert_eq!(offered(false, false).offers(), [""; 0], "another debugger can do none of it");
 }
 
@@ -401,10 +401,10 @@ fn threads_and_code_from_outside_are_there_to_be_chosen() {
     let names = shown.names();
     let from = |name: &str| names.iter().position(|own| own == name).unwrap();
     assert_eq!(names[from("Threads") + 1..from("Call Stack")], ["Simulation", "Worker #1"]);
-    assert_eq!(names[from("Call Stack") + 1..from("Breakpoints")], ["main.rs", "Code from outside", "app.rs"]);
+    assert_eq!(names[from("Call Stack") + 1..from("Breakpoints")], ["main.rs", "External code", "app.rs"]);
     let line = shown.line("Simulation");
     assert_eq!(shown.press(line.center()), [DebugViewAction::SelectThread(1)]);
-    let line = shown.line("Code from outside");
+    let line = shown.line("External code");
     shown.press(line.center());
     let line = shown.line("core.rs");
     assert_eq!(shown.press(line.center()), [DebugViewAction::SelectFrame(2)]);
@@ -415,7 +415,7 @@ fn what_f5_starts_is_chosen_here() {
     let start = |name: &str, is_chosen| Start { name: name.into(), says: "HIDL".into(), is_chosen };
     let mut shown = Shown::new(Seen::default());
     shown.panel().set_starts(vec![start("yard", true)]);
-    assert!(!shown.names().contains(&"What F5 Starts".to_owned()), "there is nothing to choose");
+    assert!(!shown.names().contains(&"Launch Configuration".to_owned()), "there is nothing to choose");
     shown.panel().set_starts(vec![start("yard", true), start("tests", false)]);
     shown.frame();
     let line = shown.line("tests");

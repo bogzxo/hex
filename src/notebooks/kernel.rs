@@ -351,7 +351,7 @@ impl Kernel {
         let Some(stdin) = self.stdin.as_mut() else {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
-                "the kernel is not running",
+                "the kernel isn't running",
             ));
         };
         let request = json!({ "cell": cell, "code": code });

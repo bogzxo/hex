@@ -750,7 +750,7 @@ impl super::HexApp {
         let word = word_around(&mark.line_text, mark.at.column);
         if word.is_empty() {
             self.set_status(
-                "Place the caret on an identifier to use this command.",
+                "Place the cursor on a symbol to use this command",
                 false,
             );
             return;
@@ -1022,7 +1022,7 @@ impl super::HexApp {
         if original.is_empty() {
             self.tools_state.intelligence.rename = None;
             self.set_status(
-                "Place the caret on an identifier to use this command.",
+                "Place the cursor on a symbol to use this command",
                 false,
             );
             return;
@@ -1114,7 +1114,7 @@ impl super::HexApp {
         if name.is_empty() || name == prompt.original {
             self.tools_state.intelligence.rename = None;
             self.set_status(
-                "Rename: give a new name different from the current one",
+                "Enter a name that differs from the current one",
                 true,
             );
             return;
@@ -1123,7 +1123,7 @@ impl super::HexApp {
             Ok(_) => self.set_status(format!("Renaming {} to {name}...", prompt.original), false),
             Err(refusal) => {
                 self.tools_state.intelligence.rename = None;
-                self.set_status(format!("Rename: {refusal}"), true);
+                self.set_status(format!("Can't rename: {refusal}"), true);
             }
         }
     }
@@ -1258,7 +1258,7 @@ impl super::HexApp {
         if empty {
             self.tools_state.intelligence.code_actions = None;
             self.set_status(
-                "The language server could not prepare this fix. Request quick fixes again.",
+                "The language server couldn't prepare this fix. Request quick fixes again.",
                 true,
             );
             return;
@@ -1686,9 +1686,9 @@ impl super::HexApp {
                 });
             }
             Answer::Hover(_) => {
-                self.set_status(format!("No symbol information available for {word}"), false)
+                self.set_status(format!("No symbol information for {word}"), false)
             }
-            Answer::Failed(err) => self.set_status(format!("LSP error: {err}"), true),
+            Answer::Failed(err) => self.set_status(format!("Language server error: {err}"), true),
             _ => {}
         }
     }
@@ -1699,7 +1699,7 @@ impl super::HexApp {
             Answer::Actions(actions) if actions.is_empty() => {
                 self.tools_state.intelligence.code_actions = None;
                 self.set_status(
-                    "Nothing to do here: no fixes, refactorings or agent actions for this line",
+                    "No fixes, refactorings or agent actions for this line",
                     false,
                 );
             }
@@ -1714,7 +1714,7 @@ impl super::HexApp {
                 }
                 self.mount_active_editor();
             }
-            Answer::Failed(err) => self.set_status(format!("LSP error: {err}"), true),
+            Answer::Failed(err) => self.set_status(format!("Language server error: {err}"), true),
             _ => {}
         }
     }
@@ -1819,11 +1819,11 @@ impl super::HexApp {
     fn intelligence_request_peek(&mut self, references: bool) {
         if references {
             if self.tools_find_references() {
-                self.set_status("Looking for the references...", false);
+                self.set_status("Searching for references...", false);
             }
         } else if self.tools_go_to_definition() {
             self.rooms_await_peek();
-            self.set_status("Looking for the definition...", false);
+            self.set_status("Searching for the definition...", false);
         }
     }
 
@@ -2942,16 +2942,15 @@ fn about_unusual(found: &[UnusualCharacter]) -> String {
         let code = format!("U+{:04X}", u32::from(one.character));
         let part = match one.unusual {
             Unusual::Invisible => match name_of(one.character) {
-                Some(name) => format!("There is a character here that can't be seen, {code} ({name})."),
-                None => format!("There is a character here that can't be seen, {code}."),
+                Some(name) => format!("Invisible character {code} ({name})"),
+                None => format!("Invisible character {code}"),
             },
             Unusual::Bidirectional => format!(
-                "There is a character here that can't be seen, {code}. It changes the order in which the text around it is shown, \
-                 so the code may do something else than it seems to."
+                "Bidirectional control character {code}. It changes the display order of the surrounding text, so the code may do something other than it appears to."
             ),
-            Unusual::Ambiguous(' ') => format!("This looks like a space, but it is another character, {code}."),
+            Unusual::Ambiguous(' ') => format!("Ambiguous character {code}, looks like a space"),
             Unusual::Ambiguous(like) => {
-                format!("The {} here looks like {like}, but it is another character, {code}.", one.character)
+                format!("The {} is the ambiguous character {code}, which looks like {like}", one.character)
             }
         };
         if !parts.contains(&part) {
@@ -3160,8 +3159,8 @@ mod hover_walk_tests {
 
         // The word with the letter, then the place of the character that has no width.
         for (line, columns, says, label, after) in [
-            (12, (4, 9), "looks like a, but it is another character, U+0430", "Replace with a", "let ward = 1;"),
-            (13, (5, 8), "can't be seen, U+200B (zero-width space)", "Remove Character", "let b = 2;"),
+            (12, (4, 9), "ambiguous character U+0430, which looks like a", "Replace with a", "let ward = 1;"),
+            (13, (5, 8), "Invisible character U+200B (zero-width space)", "Remove Character", "let b = 2;"),
         ] {
             let at = |column| horizon_text::TextPosition::new(line, column);
             let range = horizon::ui::editor_services::TextRange::new(at(columns.0), at(columns.1));

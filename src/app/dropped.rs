@@ -121,7 +121,7 @@ impl HexApp {
         };
         match std::thread::Builder::new().name("hex-copy-files".into()).spawn(copy) {
             Ok(_) => self.file_drop.copies.push((folder, results)),
-            Err(err) => self.set_status(format!("The files couldn't be copied: {err}"), true),
+            Err(err) => self.set_status(format!("Can't copy the files: {err}"), true),
         }
     }
 
@@ -229,7 +229,7 @@ mod tests {
         assert_eq!(tabs(&mut window), open, "a copied file isn't opened");
         window.frame();
         let said = app(&mut window).shell_said();
-        assert!(said.to_lowercase().contains("copied 2 items into art"), "{said}");
+        assert!(said.to_lowercase().contains("copied 2 items to art"), "{said}");
 
         // One that is in the folder already has nowhere to go and is opened.
         point_at(&mut window, &project.join("main.rs"));

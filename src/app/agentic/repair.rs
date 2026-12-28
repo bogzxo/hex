@@ -31,7 +31,7 @@ const MOST_TOKENS: u64 = 150_000;
 
 pub(super) const BY_ITSELF: Kind = Kind {
     word: "repaired_by_agents",
-    about: "// The projects in which an agent repairs a game that stopped, without asking first.\n",
+    about: "// Projects in which an agent repairs a stopped game without asking\n",
 };
 
 /// How a game stopped.
@@ -166,13 +166,13 @@ impl HexApp {
             Step::Reads(read) => match read.try_recv() {
                 Ok(Ok(read)) => self.agentic_begin_repair(read),
                 Ok(Err(why)) => self.agentic_end_repair(&why, false),
-                Err(TryRecvError::Disconnected) => self.agentic_end_repair("The crash couldn't be read.", true),
+                Err(TryRecvError::Disconnected) => self.agentic_end_repair("Can't read the crash report", true),
                 Err(TryRecvError::Empty) => {}
             },
             Step::Works => self.agentic_watch_repair(),
             Step::Tries(tried) => match tried.try_recv() {
                 Ok(tried) => self.agentic_repair_tried(tried),
-                Err(TryRecvError::Disconnected) => self.agentic_end_repair("Nobody could look whether the repair holds. Play the game.", true),
+                Err(TryRecvError::Disconnected) => self.agentic_end_repair("The repair wasn't verified. Play the game to check it.", true),
                 Err(TryRecvError::Empty) => {}
             },
         }
@@ -219,11 +219,11 @@ impl HexApp {
             self.agentic_repair(stopped);
             return;
         }
-        let card = format!("The game stopped: {}. {} can look for the reason and repair it. For that it changes files, plays the game and runs its tests.", stopped.why, agent.title());
+        let card = format!("The game stopped: {}. {} can analyze and repair the error. It changes files, plays the game and runs its tests.", stopped.why, agent.title());
         let command = |command: &str| AppAction::RunCommand(command.to_owned());
         let buttons = vec![
-            NoticeAction::new("Repair It", command(REPAIR)),
-            NoticeAction::new("Always in This Project", command(ALWAYS)),
+            NoticeAction::new("Repair", command(REPAIR)),
+            NoticeAction::new("Always for This Project", command(ALWAYS)),
             NoticeAction::new("Not Now", command(NOT_NOW)),
         ];
         self.agentic_new_repair(stopped, Step::Asks(card.clone()));
@@ -263,17 +263,17 @@ impl HexApp {
             self.shell_take_back(std::slice::from_ref(card));
         }
         if self.agentic_state.repairs.now.is_some() {
-            self.set_status("An agent repairs the game already.", false);
+            self.set_status("An agent is already repairing the game", false);
             return;
         }
         let run = self.engine_run_number();
         let stopped = asked.map(|asked| asked.stopped.clone()).or_else(|| self.agentic_state.repairs.last.clone()).filter(|stopped| stopped.run == run);
         let Some(stopped) = stopped else {
-            self.set_status("The game hasn't stopped by a fault, so there is nothing to repair.", false);
+            self.set_status("Nothing to repair, the game wasn't stopped by a script error", false);
             return;
         };
         if self.agentic_repairer().is_none() {
-            self.set_status("No agent is there that could repair it. Agents, New Chat says which there are.", true);
+            self.set_status("No agent available for the repair. Agents > New Chat lists the agents.", true);
             return;
         }
         let root = stopped.root.clone();
@@ -288,19 +288,19 @@ impl HexApp {
         let waits = self.agentic_state.repairs.now.as_ref().filter(|repair| matches!(repair.step, Step::Asks(_))).map(|repair| repair.stopped.root.clone());
         let is_asked = waits.is_some();
         let Some(root) = waits.or_else(|| self.engine_root()) else {
-            self.set_status("Open the folder of a game first.", true);
+            self.set_status("Open a project folder first", true);
             return;
         };
         let was = !is_asked && self.agentic_state.repairs.is_by_itself(&root);
         let record = self.agentic_state.repairs.by_itself();
         let kept = if was { record.take_back(&key(&root)) } else { permits::give(record, key(&root)) };
         if let Err(why) = kept {
-            self.set_status(format!("This can't be kept: {why}"), true);
+            self.set_status(format!("Can't save this setting: {why}"), true);
         } else if was {
-            self.set_status("When the game of this project stops, Hex asks first again.", false);
+            self.set_status("Automatic repair is off for this project. Hex asks first.", false);
         } else {
             self.agentic_state.repairs.refused.remove(&root);
-            self.set_status("When the game of this project stops, an agent repairs it by itself.", false);
+            self.set_status("Automatic repair is on for this project. An agent repairs the game when it stops.", false);
         }
         if is_asked {
             self.agentic_repair_now();
@@ -322,7 +322,7 @@ impl HexApp {
     fn agentic_repair(&mut self, stopped: Stopped) {
         self.agentic_new_repair(stopped, Step::Waits);
         if self.agentic_others_work(None) {
-            self.set_status("The game stopped. It is repaired as soon as the other chats are done.", false);
+            self.set_status("The game stopped. The repair starts when the other chats have finished.", false);
         } else {
             self.agentic_read_the_crash();
         }
@@ -337,13 +337,13 @@ impl HexApp {
         let read = self.agent_tools_read_crash(root, cancel);
         match (read, &mut self.agentic_state.repairs.now) {
             (Some(read), Some(repair)) => repair.step = Step::Reads(read),
-            _ => self.agentic_end_repair("The agents have no tools of Hex in this run, so the game can't be repaired by one.", true),
+            _ => self.agentic_end_repair("Automatic repair isn't available: agents have no access to the tools of Hex in this session", true),
         }
     }
 
     fn agentic_begin_repair(&mut self, read: Read) {
         let Some(kind) = self.agentic_repairer() else {
-            self.agentic_end_repair("No agent is there that could repair the game.", true);
+            self.agentic_end_repair("No agent available for the repair", true);
             return;
         };
         let was = self.agentic_state.fleet.selected;
@@ -364,9 +364,9 @@ impl HexApp {
             self.agentic_state.fleet.selected = was;
         }
         if self.agentic_state.turns.contains_key(&chat) {
-            self.set_status(format!("The game stopped, and {} repairs it.", kind.title()), false);
+            self.set_status(format!("The game stopped. {} is repairing it.", kind.title()), false);
         } else {
-            self.agentic_end_repair("The agent couldn't begin.", true);
+            self.agentic_end_repair("Can't start the agent", true);
         }
     }
 
@@ -409,10 +409,10 @@ impl HexApp {
         let journals = &state.honest.journals;
         let shared = journals.get(&id).and_then(|own| journals.iter().filter(|(other, _)| **other != id).find_map(|(_, other)| share_a_file(own, other)));
         let why = if chat.tokens > MOST_TOKENS {
-            format!("The repair has taken more than {MOST_TOKENS} tokens, so Hex has stopped it.")
+            format!("Repair stopped: limit of {MOST_TOKENS} tokens exceeded")
         } else if let Some(file) = shared {
             let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            format!("Another chat changes {name} too, so Hex has stopped the repair.")
+            format!("Repair stopped: another chat is changing {name}")
         } else {
             return;
         };
@@ -441,16 +441,16 @@ impl HexApp {
         let tried = match played {
             Some((at, true)) if at == changes => self.agent_tools_prove_tests(root, before, cancel),
             _ if changes == 0 => {
-                self.agentic_end_repair("The agent has changed nothing, so the game would stop again.", true);
+                self.agentic_end_repair("No repair: the agent made no changes", true);
                 return;
             }
             Some((at, false)) if at == changes => {
-                let why = if tries >= MOST_TRIES { "Three tries didn't repair the game." } else { "The agent found no repair that holds." };
-                self.agentic_end_repair(&format!("{why} What it has changed is still there, Reject All takes it back."), true);
+                let why = if tries >= MOST_TRIES { "No repair after three attempts." } else { "The agent found no working repair." };
+                self.agentic_end_repair(&format!("{why} Its changes are still in place, Reject All reverts them."), true);
                 return;
             }
             _ if is_past => {
-                self.agentic_end_repair("The game was started anew meanwhile, so the same inputs couldn't be played again. Play it to see whether the repair holds.", true);
+                self.agentic_end_repair("The repair wasn't verified: the game was restarted, so the recorded input can't be replayed. Play the game to check it.", true);
                 return;
             }
             _ => self.agent_tools_try_repair(root, before, cancel),
@@ -469,14 +469,14 @@ impl HexApp {
                 for test in tests {
                     self.agentic_stamp(id, test);
                 }
-                self.agentic_end_repair("The same inputs don't stop the game any more.", false);
+                self.agentic_end_repair("Repaired. The recorded input no longer stops the game.", false);
             }
-            Tried::Unknown(why) => self.agentic_end_repair(&format!("Hex couldn't see whether the repair holds. {why}"), true),
+            Tried::Unknown(why) => self.agentic_end_repair(&format!("The repair wasn't verified: {why}"), true),
             Tried::Fails(told) => {
                 let left = self.agentic_tried(id, false).unwrap_or(0);
                 let tokens = self.agentic_state.fleet.chat(id).map_or(0, |chat| chat.tokens);
                 if left == 0 || tokens > MOST_TOKENS {
-                    self.agentic_end_repair("Three tries didn't repair the game. What was changed is still there, Reject All takes it back.", true);
+                    self.agentic_end_repair("No repair after three attempts. The changes are still in place, Reject All reverts them.", true);
                     return;
                 }
                 if let Some(repair) = self.agentic_repair_of(id) {
@@ -484,7 +484,7 @@ impl HexApp {
                 }
                 self.agentic_send_to(id, next_message(&told));
                 if !self.agentic_state.turns.contains_key(&id) {
-                    self.agentic_end_repair("The agent couldn't go on.", true);
+                    self.agentic_end_repair("The agent can't continue", true);
                 }
             }
         }
@@ -510,7 +510,7 @@ impl HexApp {
         self.agentic_save_chats();
         if !self.agentic_state.active {
             let severity = if is_bad { NoticeSeverity::Warning } else { NoticeSeverity::Info };
-            let show = NoticeAction::new("Show the Chat", AppAction::RunCommand(SHOW.to_owned()));
+            let show = NoticeAction::new("Show Chat", AppAction::RunCommand(SHOW.to_owned()));
             self.shell_ask(severity, format!("{}: {how}", repair.stopped.why), vec![show], None);
         }
     }
@@ -563,7 +563,7 @@ mod tests {
         app.agentic_repair_turn_ended(chat);
         assert!(!app.agentic_repairs(chat));
         let said = &app.agentic_state.fleet.chat(chat).expect("a chat").messages.last().expect("a line").text;
-        assert!(said.starts_with("Three tries didn't repair the game."), "{said}");
+        assert!(said.starts_with("No repair after three attempts."), "{said}");
     }
 
     #[test]
@@ -589,7 +589,7 @@ mod tests {
         app.agentic_watch_repair();
         assert!(!app.agentic_repairs(chat));
         let said = &app.agentic_state.fleet.chat(chat).expect("a chat").messages.last().expect("a line").text;
-        assert_eq!(said, "Another chat changes Gate.hor too, so Hex has stopped the repair.");
+        assert_eq!(said, "Repair stopped: another chat is changing Gate.hor");
     }
 
     #[test]

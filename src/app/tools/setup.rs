@@ -90,11 +90,11 @@ impl super::super::HexApp {
             .shown_once
             .insert(format!("{}{}", notice.server_name.to_ascii_lowercase(), if notice.needs_trust { ", trust" } else { "" }));
         let short = if notice.needs_trust {
-            format!("{label}: {} waits until this folder is trusted", notice.command)
+            format!("{label}: {} is blocked until you trust this folder", notice.command)
         } else if notice.failure.is_some() {
-            format!("{label}: {} doesn't run", notice.command)
+            format!("{label}: can't start {}", notice.command)
         } else {
-            format!("{label}: {} is not installed yet", notice.command)
+            format!("{label}: {} isn't installed", notice.command)
         };
         self.tools.output.append_line(
             crate::tools::output::OutputChannelId::LanguageServers,
@@ -113,9 +113,9 @@ impl super::super::HexApp {
         if notice.needs_trust {
             self.tools_offer_trust(&notice);
         } else if first_time {
-            let why = if notice.failure.is_some() { "doesn't run" } else { "is not installed" };
+            let why = if notice.failure.is_some() { "can't be started" } else { "isn't installed" };
             let text = format!(
-                "{} {why}. Without it, {label} files have no completion, no errors while you type and no Go to Definition.",
+                "{} {why}. Code completion, diagnostics and Go to Definition aren't available for {label}.",
                 notice.command
             );
             let set_up = NoticeAction::new(format!("Set Up {label}"), AppAction::RunCommand(SET_UP.to_owned()));
@@ -242,15 +242,15 @@ impl super::super::HexApp {
             Wants::Stop(part) => self.tools_state.setup.installs.stop(&part),
             Wants::Copy(line) => {
                 self.tools_state.pending_clipboard = Some(line);
-                self.set_status("The command is on the clipboard", false);
+                self.set_status("Command copied", false);
             }
             Wants::OpenPage(address) => {
                 if let Err(why) = open_external_url(&address) {
-                    self.set_status(format!("The page didn't open: {why}"), true);
+                    self.set_status(format!("Can't open the page: {why}"), true);
                 }
             }
             Wants::Change(changes) => {
-                let title = if changes == Changes::Debugger { "Choose the Debugger" } else { "Choose the Language Server" };
+                let title = if changes == Changes::Debugger { "Select Debugger" } else { "Select Language Server" };
                 let start = self.primary_root().map(|folder| folder.display().to_string()).unwrap_or_default();
                 self.pick(&FileDialogRequest::open(title, start), move |app, program| {
                     app.tools_choose_program(&changes, Some(program));
@@ -298,13 +298,13 @@ impl super::super::HexApp {
             // It may be the debugger of the Python that was asked before.
             self.tools_state.python_with_debugpy = None;
             if is_there && !name.is_empty() {
-                self.set_status(format!("{name} is installed"), false);
+                self.set_status(format!("{name} installed"), false);
             }
             if !is_there && !self.tools_setup_is_open() {
-                let what = if name.is_empty() { "What the folder needs".to_owned() } else { name };
+                let what = if name.is_empty() { "Missing tools for this folder".to_owned() } else { name };
                 let why = self.tools_state.setup.installs.all().iter().find(|install| install.part == part).map(languages::installs::Install::why).unwrap_or_default();
                 let show = NoticeAction::new("Show", AppAction::RunCommand(SET_UP.to_owned()));
-                self.shell_notify(NoticeSeverity::Error, format!("{what} could not be installed. {why}"), vec![show]);
+                self.shell_notify(NoticeSeverity::Error, format!("Can't install {what}. {why}"), vec![show]);
             }
         }
     }
@@ -440,7 +440,7 @@ mod failed_server_tests {
         };
         hex.tools_note_missing_server(notice.clone());
         let said = waits(hex).expect("a question");
-        assert!(said.starts_with("The Rust language server (no-such-server-of-hex) can run code") && said.contains(&project.display().to_string()), "{said}");
+        assert!(said.starts_with("The Rust language server (no-such-server-of-hex) executes code from") && said.contains(&project.display().to_string()), "{said}");
         window.frame();
         assert_eq!(app(&mut window).shell_cards(), [said]);
 
@@ -462,7 +462,7 @@ mod failed_server_tests {
             app(&mut window).tools_note_missing_server(notice.clone());
             window.frame();
             let cards = app(&mut window).shell_cards();
-            assert!(cards.len() == 1 && cards[0].contains("no-such-server-of-hex is not installed"), "{cards:?}");
+            assert!(cards.len() == 1 && cards[0].contains("no-such-server-of-hex isn't installed"), "{cards:?}");
             assert_eq!(app(&mut window).shell_card_severity(), NoticeSeverity::Warning, "nothing went well, so no green check");
         }
         drop(window);

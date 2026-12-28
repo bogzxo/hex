@@ -242,12 +242,12 @@ fn a_line_that_is_too_long_is_named_while_the_caret_is_in_it() {
     shown.types("0123456789");
     assert_eq!(shown.about_message(), None);
     shown.types("ab");
-    assert_eq!(shown.about_message().as_deref(), Some("2 characters over 10 in this line"));
+    assert_eq!(shown.about_message().as_deref(), Some("2 characters over the limit of 10 in this line"));
     shown.key(Key::Enter);
     shown.types("0123456789ab");
     assert_eq!(shown.about_message(), None, "the other lines may be longer");
     shown.key(Key::Up);
-    assert_eq!(shown.about_message().as_deref(), Some("2 characters over 10 in this line"), "the caret is back in it");
+    assert_eq!(shown.about_message().as_deref(), Some("2 characters over the limit of 10 in this line"), "the caret is back in it");
     shown.end();
 }
 
@@ -339,7 +339,7 @@ fn a_commit_with_nothing_staged_asks_takes_all_or_says_why_not() {
             shown.key(Key::Enter);
         }
         assert_eq!(shown.card(), None);
-        shown.until("the commit", |shown| shown.git(&["log", "-1", "--format=%s"]) == "second");
+        shown.until("commit", |shown| shown.git(&["log", "-1", "--format=%s"]) == "second");
         assert_eq!(shown.git(&["status", "--short"]), "");
         shown.end();
     }
@@ -444,7 +444,7 @@ fn a_search_goes_through_all_parts_and_escape_ends_it() {
     shown.key(Key::Delete);
     shown.types("on");
     assert_eq!(shown.vcs.borrow().filter(), "on");
-    assert_eq!(shown.said(), ["Changes 1 of 2 files, +1 \u{2212}1", "one +1 \u{2212}1", "History none of 1 commit"]);
+    assert_eq!(shown.said(), ["Changes 1 of 2 files, +1 \u{2212}1", "one +1 \u{2212}1", "History 0 of 1 commit"]);
     assert_eq!(shown.draft(), "", "it isn't the message");
     // Escape empties the field, and goes with the second press.
     shown.key(Key::Escape);
@@ -463,7 +463,7 @@ fn the_card_names_the_settings_that_start_programs() {
         }
     });
     let words = shown.view().notice(CARD).expect("a card").words.clone();
-    assert_eq!(words.title, "Hex doesn't run git here yet");
+    assert_eq!(words.title, "Git is blocked for this repository");
     assert!(words.place.ends_with("a") && Path::new(&words.place).is_absolute(), "{}", words.place);
     assert_eq!(words.reason.lines().filter(|line| line.starts_with("filter.x")).count(), 5, "{}", words.reason);
     assert!(words.reason.contains("\nand 2 more\n"), "{}", words.reason);
@@ -499,7 +499,7 @@ fn a_merge_says_what_it_brings_and_how_it_goes_on() {
         let names: String = column.branch.iter().map(|(said, _)| said.as_str()).collect();
         (names, column.says.0.clone(), shown.button(column::COMMIT).unwrap())
     };
-    shown.until("the conflicts are counted", |shown| shown.said().iter().any(|line| line.starts_with("What main")));
+    shown.until("the conflicts are counted", |shown| shown.said().iter().any(|line| line.starts_with("Commits on main")));
     let (names, says, commit) = head(&shown);
     assert_eq!((names.as_str(), says.as_str()), ("Merging slower into main", "1 conflict left in 1 of 1 file"));
     assert!(commit.is_off && commit.text == "Commit Merge" && shown.button(column::WAYS).is_none(), "{commit:?}");
@@ -508,14 +508,14 @@ fn a_merge_says_what_it_brings_and_how_it_goes_on() {
     let said = shown.said();
     assert_eq!(said[..2], ["Conflicts 1 file", "one 1 conflict"]);
     // The commits that only one side has. The times are those of now.
-    let brought: Vec<&str> = said.iter().map(String::as_str).filter(|line| line.starts_with("What") || line.ends_with(" now")).collect();
-    assert_eq!(brought[..4], ["What slower brings 1 commit", "slower now", "What main has since 1 commit", "main now"]);
+    let brought: Vec<&str> = said.iter().map(String::as_str).filter(|line| line.starts_with("Incoming From") || line.starts_with("Commits on") || line.ends_with(" now")).collect();
+    assert_eq!(brought[..4], ["Incoming From slower 1 commit", "slower now", "Commits on main 1 commit", "main now"]);
     let path = shown.at("one");
     shown.vcs.borrow_mut().set_open_merge(Some((path.clone(), 1, 2)));
-    shown.until("the merge editor is halfway", |shown| shown.said()[1] == "one 1 left of 2");
+    shown.until("the merge editor is halfway", |shown| shown.said()[1] == "one 1 of 2 left");
     shown.vcs.borrow_mut().set_open_merge(Some((path, 0, 2)));
-    shown.until("the merge editor is through", |shown| shown.said()[1] == "one decided, not saved");
-    assert_eq!(head(&shown).1, "Everything is decided and not saved yet");
+    shown.until("the merge editor is through", |shown| shown.said()[1] == "one resolved, not saved");
+    assert_eq!(head(&shown).1, "Conflicts resolved, file unsaved");
     shown.vcs.borrow_mut().set_open_merge(None);
     shown.press_line("one");
     assert_eq!(shown.heard(), [format!("vcs:open_merge:{}", shown.at("one").display())]);
@@ -573,7 +573,7 @@ fn a_folder_without_a_repository_says_what_can_be_done() {
     std::fs::create_dir_all(&folder).unwrap();
     let vcs: SharedSourceControl = Rc::new(RefCell::new(SourceControl::new()));
     let mut view = SourceControlPanel::new(Rc::clone(&vcs));
-    assert_eq!(view.column.notes, ["Looking for a repository..."]);
+    assert_eq!(view.column.notes, ["Searching for repositories..."]);
     vcs.borrow_mut().attach_workspace(vec![folder.clone()]);
     let start = Instant::now();
     while view.column.offers.is_empty() {
@@ -585,7 +585,7 @@ fn a_folder_without_a_repository_says_what_can_be_done() {
     assert_eq!(view.column.offers, [Offer::Initialize, Offer::Clone]);
     vcs.borrow_mut().set_enabled(false);
     view.look();
-    assert!(view.column.offers.is_empty() && view.column.notes[0].contains("turned off"));
+    assert!(view.column.offers.is_empty() && view.column.notes[0].contains("disabled in the settings"));
     vcs.borrow_mut().set_enabled(true);
     let _ = std::fs::remove_dir_all(&folder);
 }
@@ -608,14 +608,14 @@ fn the_history_says_how_far_back_it_goes_and_goes_further() {
     let mut shown = Shown::with("older", &["a"], |repository| makes_steps(repository, 360));
     let head = |shown: &Shown| shown.said().into_iter().find(|said| said.starts_with("History"));
     let is_said = |said: &'static str| move |shown: &Shown| head(shown).as_deref() == Some(said);
-    shown.until("the newest", is_said("History the newest 350 commits"));
+    shown.until("the newest", is_said("History latest 350 commits"));
     assert_eq!(shown.said().last().map(String::as_str), Some("Show Older Commits"));
 
     // What isn't among them can be older.
     shown.with_primary(Key::F);
     shown.types("Begin a");
-    assert_eq!(shown.said(), ["Changes none", "History none in the newest 350", "Search Older Commits Too"]);
-    shown.press_line("Search Older Commits Too");
+    assert_eq!(shown.said(), ["Changes none", "History 0 of the latest 350", "Search Older Commits"]);
+    shown.press_line("Search Older Commits");
     shown.until("the older ones", is_said("History 1 of 361 commits"));
     assert_eq!(shown.said().len(), 3, "{:?}", shown.said());
     shown.line("Begin a");
@@ -626,7 +626,7 @@ fn the_history_says_how_far_back_it_goes_and_goes_further() {
     assert_eq!(head(&shown).as_deref(), Some("History 1 of 361 commits"));
     shown.vcs.borrow_mut().set_filter("Nothing is called so".to_owned());
     shown.frame();
-    assert_eq!(shown.said(), ["Changes none", "History none of 361 commits"]);
+    assert_eq!(shown.said(), ["Changes none", "History 0 of 361 commits"]);
     shown.vcs.borrow_mut().set_filter(String::new());
     shown.frame();
     assert_eq!(head(&shown).as_deref(), Some("History 361 commits"));
@@ -655,11 +655,11 @@ fn the_arrow_keys_go_on_into_the_older_commits() {
 #[test]
 fn a_hash_is_looked_up_in_all_of_the_history() {
     let mut shown = Shown::with("by-hash", &["a"], |repository| makes_steps(repository, 360));
-    shown.until("the newest", |shown| shown.said().iter().any(|said| said == "History the newest 350 commits"));
+    shown.until("the newest", |shown| shown.said().iter().any(|said| said == "History latest 350 commits"));
     let hash = shown.git(&["rev-parse", "main~360"]);
     for wanted in [&hash[..9], &hash.to_uppercase()] {
         shown.vcs.borrow_mut().set_filter(wanted.to_owned());
-        shown.until("the first commit", |shown| shown.said().iter().any(|said| said == "History 1 found"));
+        shown.until("The first commit", |shown| shown.said().iter().any(|said| said == "History 1 found"));
         assert_eq!(shown.view().made.0.iter().filter(|made| made.line.name == "Begin a").count(), 1, "{:?}", shown.said());
         shown.heard();
         shown.press_line("Begin a");

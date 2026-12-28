@@ -242,7 +242,7 @@ impl super::HexApp {
                 true
             }
             Some((Err(err), _)) => {
-                self.set_status(format!("Cannot open {}: {err}", path.display()), true);
+                self.set_status(format!("Can't open {}: {err}", path.display()), true);
                 false
             }
             None => false,
@@ -284,7 +284,7 @@ impl super::HexApp {
                 true
             }
             Some((Err(err), _)) => {
-                self.set_status(format!("Cannot open {}: {err}", path.display()), true);
+                self.set_status(format!("Can't open {}: {err}", path.display()), true);
                 false
             }
             None => false,
@@ -650,7 +650,7 @@ impl super::HexApp {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| first.display().to_string());
-                self.set_status(format!("{name} couldn't be shown, {why}"), true);
+                self.set_status(format!("Can't show {name}: {why}"), true);
             }
         }
     }
@@ -665,7 +665,7 @@ impl super::HexApp {
         match started {
             Some(Ok(())) => {}
             Some(Err(message)) => self.set_status(message, true),
-            None => self.set_status("The terminal is not available yet.", true),
+            None => self.set_status("No terminal available", true),
         }
     }
 
@@ -991,7 +991,7 @@ impl super::HexApp {
                 WorkspaceEvent::WorkspaceFileChanged { path } => {
                     notice = Some((
                         format!(
-                            "Workspace file changed externally: {}",
+                            "Workspace file changed on disk: {}",
                             path.file_name()
                                 .map(|n| n.to_string_lossy().into_owned())
                                 .unwrap_or_else(|| path.display().to_string())
@@ -1052,7 +1052,7 @@ impl super::HexApp {
                         Err(err) => (
                             false,
                             Some((
-                                format!("Could not reload '{}': {err}", display_name(path)),
+                                format!("Can't reload '{}': {err}", display_name(path)),
                                 true,
                             )),
                         ),
@@ -1065,7 +1065,7 @@ impl super::HexApp {
                     true,
                     Some((
                         format!(
-                            "{} was deleted on disk. Save to bring it back.",
+                            "{} was deleted on disk. Save to restore it.",
                             display_name(path)
                         ),
                         true,
@@ -1140,9 +1140,9 @@ impl super::HexApp {
         let notice = if kept_dirty > 0 {
             Some((
                 match kept_dirty {
-                    1 => format!("{} was deleted. One file with unsaved changes stays open.", display_name(target)),
+                    1 => format!("Deleted {}. One file with unsaved changes stays open.", display_name(target)),
                     _ => format!(
-                        "{} was deleted. {kept_dirty} files with unsaved changes stay open.",
+                        "Deleted {}. {kept_dirty} files with unsaved changes stay open.",
                         display_name(target)
                     ),
                 },
@@ -1263,12 +1263,12 @@ impl super::HexApp {
         let notice = if let Some(warning) = backup_warnings.first() {
             Some((
                 format!(
-                    "Renamed, but {} kept at the old name: {warning}{}",
+                    "Renamed. Old name kept for {}: {warning}{}",
                     counted(backup_warnings.len(), "recovery backup"),
                     if collisions.is_empty() {
                         String::new()
                     } else {
-                        format!(" ({} could not be retargeted)", counted(collisions.len(), "tab"))
+                        format!(" ({} not updated)", counted(collisions.len(), "tab"))
                     }
                 ),
                 true,
@@ -1276,13 +1276,13 @@ impl super::HexApp {
         } else if !collisions.is_empty() {
             Some((
                 format!(
-                    "Could not retarget {} to {} ({}); open tabs kept at the old path{}",
+                    "Can't update {} to {} ({}). The open tabs keep the old path{}",
                     counted(collisions.len(), "tab"),
                     collisions.join(", "),
                     if kept_dirty > 0 {
-                        "unsaved edits preserved"
+                        "unsaved changes are kept"
                     } else {
-                        "destination already open"
+                        "the target is already open"
                     },
                     if moved > 0 {
                         format!(". {} moved", counted(moved, "other tab"))
@@ -1433,16 +1433,16 @@ fn open_terminal_tab_in(term: &mut TerminalTabs, cwd: &str) -> Result<(), String
         term.discover_machine_profiles(true);
     }
     let Some(profile) = term.usual_profile().cloned() else {
-        return Err("No shell profile is available".to_owned());
+        return Err("No shell profile available".to_owned());
     };
     let id = term.open_tab(Some(&profile), Some(cwd), false);
     term.start_shell_in_tab(id, &profile, Some(cwd))
-        .map_err(|err| format!("Cannot start {}: {err}", profile.name))
+        .map_err(|err| format!("Can't start {}: {err}", profile.name))
 }
 
 #[cfg(target_arch = "wasm32")]
 fn open_terminal_tab_in(_term: &mut TerminalTabs, _cwd: &str) -> Result<(), String> {
-    Err("A native shell is not available in the browser".to_owned())
+    Err("Native shells aren't available in the browser".to_owned())
 }
 
 /// Shows `path` in the system's file manager with it selected (Windows `explorer /select`,
@@ -1496,7 +1496,7 @@ fn reveal_in_system(path: &Path, all: &[PathBuf]) -> Result<(), String> {
 
 #[cfg(target_arch = "wasm32")]
 fn reveal_in_system(_path: &Path, _all: &[PathBuf]) -> Result<(), String> {
-    Err("the system file manager is not available in the browser".to_owned())
+    Err("the file manager isn't available in the browser".to_owned())
 }
 
 #[cfg(test)]

@@ -72,7 +72,7 @@ impl HexApp {
             command("multibuffer.save_all", "Excerpts: Save All Files"),
             command(
                 "multibuffer.open_source",
-                "Excerpts: Open the File of This Line",
+                "Excerpts: Open File at Cursor",
             ),
             command("multibuffer.close", "Excerpts: Close"),
         ]
@@ -154,7 +154,7 @@ impl HexApp {
         );
         if buffer.is_empty() {
             self.set_status(
-                "Could not load any readable files for those search results.",
+                "None of the files in the search results can be read",
                 true,
             );
             return;
@@ -267,7 +267,7 @@ impl HexApp {
         if !open.buffer.is_dirty() && open.complaint.is_none() {
             return true;
         }
-        match self.answer_to(Question::save("excerpts", "Save the changes of the excerpts before they close?", "", "Save")) {
+        match self.answer_to(Question::save("excerpts", "Save the changes in the excerpts before closing?", "", "Save")) {
             Some(ask::SAVE) => self.multibuffer_save_all().is_some(),
             answer => answer == Some(ask::DONT_SAVE),
         }
@@ -288,7 +288,7 @@ impl HexApp {
                 Some(ed.save_tab(index))
             });
             if !matches!(saved, Some(Ok(crate::editor::SaveOutcome::Saved(_) | crate::editor::SaveOutcome::Unchanged(_)))) {
-                self.set_status("Not everything is saved. The changes of the excerpts are in the tabs of their files.", true);
+                self.set_status("Some files weren't saved. Their changes remain in the editor tabs.", true);
                 return false;
             }
         }
@@ -304,7 +304,7 @@ impl HexApp {
         self.multibuffer_sync();
         let open = self.multibuffer_state.open.as_mut()?;
         if let Some(words) = open.complaint.clone() {
-            self.set_status(format!("Not saved. {words}"), true);
+            self.set_status(format!("Save failed. {words}"), true);
             return None;
         }
         let reports = open.buffer.save_all(&mut Disk);
@@ -354,15 +354,14 @@ impl HexApp {
         }
         let buffers = changed.len();
         if !failed.is_empty() {
-            self.set_status(format!("Could not save {}", failed.join("; ")), true);
+            self.set_status(format!("Can't save {}", failed.join("; ")), true);
             return None;
         }
         if !external.is_empty() {
             let names: Vec<String> = external.iter().map(|p| p.display().to_string()).collect();
             self.set_status(
                 format!(
-                    "Not saved, changed since the excerpts were made: {}. \
-                     Close the excerpts and search again to see what is in them now.",
+                    "Not saved, the files have changed since the excerpts were created: {}. Close the excerpts and search again.",
                     names.join(", ")
                 ),
                 true,
@@ -374,11 +373,11 @@ impl HexApp {
             self.tabs_dirty = true;
         }
         if saved_files + buffers == 0 {
-            self.set_status("The excerpts have no changes to save.", false);
+            self.set_status("The excerpts have no unsaved changes", false);
         } else {
             self.set_status(
                 format!(
-                    "Saved {saved_files} {}; {buffers} open {} changed, save {} with Save All.",
+                    "Saved {saved_files} {}. {buffers} open {} changed, save {} with Save All.",
                     if saved_files == 1 { "file" } else { "files" },
                     if buffers == 1 { "buffer" } else { "buffers" },
                     if buffers == 1 { "it" } else { "them" },

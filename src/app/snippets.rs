@@ -75,7 +75,7 @@ fn read_snippets(path: &Path, text: &str) -> Result<Vec<Snippet>, String> {
     let of_one = path.extension().is_none_or(|end| end != SEVERAL);
     let language = path.file_stem().map(|stem| stem.to_string_lossy().to_lowercase());
     let Value::Object(entries) = read_jsonc(text)? else {
-        return Err("it holds no list of snippets".to_owned());
+        return Err("no snippet list in the file".to_owned());
     };
     // One text, or the lines of one.
     let said = |value: Option<&Value>, between: &str| match value {
@@ -131,7 +131,7 @@ impl SnippetsState {
                     let text = std::fs::read_to_string(&path).map_err(|err| err.to_string());
                     let found = text.and_then(|text| read_snippets(&path, &text));
                     let found = found.unwrap_or_else(|err| {
-                        self.wrong = Some(format!("The snippets in {} can't be read: {err}", path.display()));
+                        self.wrong = Some(format!("Can't read the snippets in {}: {err}", path.display()));
                         Vec::new()
                     });
                     (changed, found)
@@ -182,14 +182,7 @@ fn stands_alone(line: &str, start: usize) -> bool {
 /// What a new file for a language begins with.
 fn first_text(language: &str) -> String {
     format!(
-        "{{\n\t// Your snippets for {language}. Each has a name, the word it is found by and the text it writes.\n\
-         \t// $1 and $2 are the places Tab goes to, ${{1:name}} has a text to begin with, $0 is the last place.\n\
-         \t//\n\
-         \t// \"Print to the console\": {{\n\
-         \t//\t\"prefix\": \"log\",\n\
-         \t//\t\"body\": [\"print($1)\", \"$0\"],\n\
-         \t//\t\"description\": \"Writes something to the console\"\n\
-         \t// }}\n}}\n"
+        "{{\n\t// Snippets for {language}. \"prefix\" triggers the snippet, \"body\" is the inserted text.\n\t// $1 and $2 are tab stops, ${{1:name}} is a tab stop with default text, $0 is the final cursor position.\n\t//\n\t// \"Print to the console\": {{\n\t//\t\"prefix\": \"log\",\n\t//\t\"body\": [\"print($1)\", \"$0\"],\n\t//\t\"description\": \"Writes to the console\"\n\t// }}\n}}\n"
     )
 }
 
@@ -223,7 +216,7 @@ impl HexApp {
     /// written at the caret.
     fn snippets_list(&mut self, surround: bool) {
         let Some(language) = self.snippets_language() else {
-            self.set_status("Open a file to insert a snippet into.", false);
+            self.set_status("Open a file to insert a snippet", false);
             return;
         };
         self.snippets_look();
@@ -237,11 +230,11 @@ impl HexApp {
             return;
         }
         if surround && found.is_empty() {
-            self.set_status("There is nothing for this language yet. A snippet with $TM_SELECTED_TEXT in it goes around what is selected.", false);
+            self.set_status("No surround snippets for this language. Add a snippet that contains $TM_SELECTED_TEXT.", false);
             return;
         }
         if found.is_empty() {
-            self.set_status("There are no snippets for this language yet, \"Snippets: Configure Snippets for This Language\" makes some.", false);
+            self.set_status("No snippets for this language. Add some with \"Snippets: Configure Snippets for This Language\".", false);
             return;
         }
         found.sort_by_key(|one| one.name.to_lowercase());
@@ -252,7 +245,7 @@ impl HexApp {
             choice.detail = one.about.lines().next().unwrap_or_default().to_owned();
             (choice, DawnPick::Snippet(one.body))
         };
-        let title = if surround { "Select a snippet to put around the selection" } else { "Select a snippet to insert" };
+        let title = if surround { "Select a snippet to surround the selection" } else { "Select a snippet to insert" };
         self.dawn_pick(title, found.into_iter().map(row).collect());
     }
 
@@ -339,19 +332,19 @@ impl HexApp {
     /// Opens the file with the user's own for the language of the text in front, a new one with an example in it.
     fn snippets_edit(&mut self) {
         let Some(language) = self.snippets_language() else {
-            self.set_status("Open a file in the language the snippets are for.", false);
+            self.set_status("Open a file in the language of the snippets", false);
             return;
         };
         let (Some(folder), Some(storage)) = (self.snippets_folder(), self.session_state.storage.clone())
         else {
-            self.set_status("Hex has no folder for settings here, so it can't keep snippets.", true);
+            self.set_status("No settings folder for snippets", true);
             return;
         };
         let path = folder.join(format!("{language}.json"));
         if !path.exists()
             && let Err(err) = storage.write(&path, &first_text(&language))
         {
-            self.set_status(format!("Could not write {}: {err}", path.display()), true);
+            self.set_status(format!("Can't write {}: {err}", path.display()), true);
             return;
         }
         self.open_file_at(path, None, None);

@@ -638,7 +638,7 @@ impl super::super::HexApp {
                 line: location.line,
                 column: location.column,
             }),
-            None => self.set_status("Ask why a value is like this first.", false),
+            None => self.set_status("Run \"Show Value History\" first", false),
         }
     }
 
@@ -655,7 +655,7 @@ impl super::super::HexApp {
     pub(super) fn tools_pin_value(&mut self, name: &str) {
         if !self.tools.debug.pin_value(name) {
             self.set_status(
-                format!("'{name}' is already pinned, or the pins are full."),
+                format!("'{name}' is already pinned, or the maximum number of pins is reached."),
                 false,
             );
         } else if !self.settings.borrow().debug_time_travel {
@@ -672,7 +672,7 @@ impl super::super::HexApp {
         let mut costs = self.tools_function_costs(&path);
         if costs.is_empty() {
             self.set_status(
-                "No costs yet: debug a HIDL program or run a game with the heatmap on.",
+                "No execution data. Debug a HIDL program or run a game with the heatmap on.",
                 false,
             );
             return;
@@ -874,11 +874,11 @@ impl super::super::HexApp {
             || !self.tools_state.extras.game_heat.is_empty();
         self.set_status(
             match (on, has_heat) {
-                (true, true) => "Execution heatmap shown",
+                (true, true) => "Execution heatmap on",
                 (true, false) => {
-                    "Execution heatmap on: it fills in when a HIDL program is debugged or a game runs"
+                    "Execution heatmap on. Data appears when you debug a HIDL program or run a game."
                 }
-                (false, _) => "Execution heatmap hidden",
+                (false, _) => "Execution heatmap off",
             },
             false,
         );

@@ -103,7 +103,7 @@ fn script_errors(problems: Vec<DiagnosticItem>, root: &Path) -> Vec<DiagnosticIt
 }
 
 fn offer_of(download: &DebuggerDownload) -> String {
-    format!("Hex has no debugger for {} yet. It can get {} from GitHub ({}).", download.what, download.title, download.size)
+    format!("The debugger for {} isn't installed. Hex can download {} from GitHub ({}).", download.what, download.title, download.size)
 }
 
 impl crate::app::HexApp {
@@ -134,7 +134,7 @@ impl crate::app::HexApp {
         let folder = config.working_directory.clone();
         if self.from_the_beginning(again, |app| app.terminal_run_program(name.clone(), run, folder, BUILD_TAB, consented)) {
             self.tools_state.debuggers.building = Some(config.id.clone());
-            self.set_status(format!("{name}: debugging starts when it is done."), false);
+            self.set_status(format!("Building {name}. Debugging starts after the build."), false);
         }
         true
     }
@@ -156,9 +156,9 @@ impl crate::app::HexApp {
     /// in front.
     fn debug_may_go_on(&mut self, asked: &str, news: &str) -> bool {
         let why = if self.tools.debug.is_debugging() || self.engine_has_child() {
-            "Something else is running, so nothing was started."
+            "Build result ignored, another session is running"
         } else if self.debug_chosen().as_deref() != Some(asked) {
-            "F5 would debug something else by now, so nothing was started."
+            "Build result ignored, the launch configuration has changed"
         } else {
             return true;
         };
@@ -184,11 +184,11 @@ impl crate::app::HexApp {
         let name = first.path.file_name().unwrap_or_default().to_string_lossy();
         let more = match errors.len() - 1 {
             0 => String::new(),
-            1 => " There is one more error.".to_owned(),
-            more => format!(" There are {more} more errors."),
+            1 => " 1 more error.".to_owned(),
+            more => format!(" {more} more errors."),
         };
         let text = format!(
-            "The game can't start because of an error in {name}, line {}: {}.{more}",
+            "Can't start the game, script error in {name}, line {}: {}.{more}",
             first.line + 1,
             first.message.trim_end_matches('.')
         );
@@ -216,31 +216,31 @@ impl crate::app::HexApp {
             environment: run.environment.clone(),
         };
         let started = self.terminal_run_program("Debug".to_owned(), run, folder, RUN_TAB, true);
-        let outcome = if started { Ok(()) } else { Err("There is no terminal for the program.".to_owned()) };
+        let outcome = if started { Ok(()) } else { Err("No terminal available for the program".to_owned()) };
         self.tools.debug.answer_terminal(request, outcome);
     }
 
     /// Goes on with F5 after a task that it waited for.
     pub(in crate::app) fn debug_task_finished(&mut self, tab: &str, code: i32) {
         match (tab, code) {
-            (BUILD_TAB, 0) => self.debug_the_build("The build is done."),
+            (BUILD_TAB, 0) => self.debug_the_build("Build finished"),
             (INSTALL_TAB, 0) => self.debug_installed(),
             // Stopped by hand: whoever did it knows.
             (BUILD_TAB | INSTALL_TAB, -1) => {}
             (BUILD_TAB, _) => self.tools_say_refused(
                 NoticeSeverity::Error,
-                "The build failed, so nothing was started.".to_owned(),
+                "Build failed, debugging not started".to_owned(),
                 vec![
                     NoticeAction::new("Show Problems", AppAction::RevealBottomTab(BottomTab::Problems)),
                     NoticeAction::new(
-                        "Debug the Last Build",
+                        "Debug Last Build",
                         AppAction::RunCommand("debug.last_build".to_owned()),
                     ),
                 ],
             ),
             (INSTALL_TAB, _) => self.shell_notify(
                 NoticeSeverity::Error,
-                "The debugger could not be installed. The terminal says why.",
+                "Can't install the debugger. See the terminal for details.",
                 Vec::new(),
             ),
             _ => {}
@@ -288,7 +288,7 @@ impl crate::app::HexApp {
         });
         self.tools_state.debuggers.asked_python =
             Some(AskedPython { python: python.to_owned(), config: config.to_owned(), answer });
-        self.set_status("Asking Python for its debugger…", false);
+        self.set_status("Checking for debugpy...", false);
         true
     }
 
@@ -306,7 +306,7 @@ impl crate::app::HexApp {
             return;
         };
         if !self.debug_may_go_on(&asked.config, "") {
-            self.set_status("Nothing was started.", false);
+            self.set_status("Canceled", false);
             return;
         }
         if said == HasDebugpy::No {
@@ -324,7 +324,7 @@ impl crate::app::HexApp {
     pub(super) fn debug_offer_debugpy(&mut self, python: String) {
         self.tools_state.debuggers.python = Some(python);
         self.debug_offer(
-            "This Python has no debugger yet. Hex can install it with \"pip install debugpy\".".to_owned(),
+            "debugpy isn't installed in this Python environment. Hex can install it with \"pip install debugpy\".".to_owned(),
             PYTHON,
             PYTHON,
         );
@@ -342,13 +342,13 @@ impl crate::app::HexApp {
             return;
         }
         self.tools_state.debuggers.offered_for = self.debug_chosen();
-        self.set_status("Not started: the debugger is missing.", false);
+        self.set_status("Not started: debugger missing", false);
         self.tools_say_refused(
             NoticeSeverity::Warning,
             text,
             vec![
                 NoticeAction::new(
-                    format!("Install {title} & Debug"),
+                    format!("Install {title} and Debug"),
                     AppAction::RunCommand(format!("{INSTALL}{adapter}")),
                 ),
                 NoticeAction::new(
@@ -399,7 +399,7 @@ impl crate::app::HexApp {
             return;
         }
         if self.tools_state.debuggers.fetching.is_some() {
-            self.set_status("A debugger is being downloaded already.", false);
+            self.set_status("Debugger download already in progress", false);
             return;
         }
         let Some(download) = download_for(adapter) else {
@@ -417,9 +417,9 @@ impl crate::app::HexApp {
 
     /// F5 goes on where it stopped to ask. What ran without the debugger isn't started again.
     fn debug_installed(&mut self) {
-        self.set_status("The debugger is installed. F5 uses it from now on.", false);
+        self.set_status("Debugger installed. Press F5 to start debugging.", false);
         let asked = self.tools_state.debuggers.installs_for.take();
-        if asked.is_some_and(|asked| self.debug_may_go_on(&asked, "The debugger is installed.")) {
+        if asked.is_some_and(|asked| self.debug_may_go_on(&asked, "Debugger installed")) {
             self.tools_start_debugging();
         }
     }
@@ -432,7 +432,7 @@ impl crate::app::HexApp {
         let came = match fetching.try_recv() {
             Ok(came) => came,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err("the download ended".to_owned()),
+            Err(TryRecvError::Disconnected) => Err("download interrupted".to_owned()),
         };
         self.tools_state.debuggers.fetching = None;
         match came {
@@ -440,10 +440,10 @@ impl crate::app::HexApp {
                 self.debug_installed();
             }
             Err(why) => {
-                self.set_status("The debugger was not installed.", false);
+                self.set_status("Debugger not installed", false);
                 self.shell_notify(
                     NoticeSeverity::Error,
-                    format!("The debugger could not be installed: {why}"),
+                    format!("Can't install the debugger: {why}"),
                     Vec::new(),
                 );
             }
@@ -477,7 +477,7 @@ mod tests {
         let hex = app(&mut window);
         assert!(!hex.tools.debug.is_debugging() && hex.tools.debug.is_leaving(), "it ends beside the window");
         run(&mut window, "run.without_debugging");
-        assert_eq!(app(&mut window).status.message, "The last program is still ending.");
+        assert_eq!(app(&mut window).status.message, "The previous program is still exiting.");
         assert!(app(&mut window).tools_state.waits.is_some());
         run(&mut window, "debug.stop");
         assert!(app(&mut window).tools_state.waits.is_none(), "Shift+F5 takes the start back");
@@ -540,12 +540,12 @@ mod tests {
         assert_ne!(app_.debug_chosen().as_ref(), Some(&first));
         app_.debug_task_finished(BUILD_TAB, 0);
         assert!(!app_.tools.debug.is_debugging());
-        assert!(app_.shell_said().contains("nothing was started"), "{}", app_.shell_said());
+        assert!(app_.shell_said().contains("Build result ignored"), "{}", app_.shell_said());
         assert_eq!(app_.debug_take_built(), None, "the next F5 builds the other one");
 
         // The button after a failed build says nothing of one that is done, and works when the file is back.
         app_.debug_run_command("debug.last_build");
-        assert_eq!(app_.shell_said().matches("The build is done").count(), 1, "{}", app_.shell_said());
+        assert_eq!(app_.shell_said().matches("Build finished").count(), 1, "{}", app_.shell_said());
         assert_eq!(app_.tools_state.debuggers.building, Some(first.clone()));
         app_.open_file_at(folder.join("project/main.rs"), None, None);
         window.frame();
@@ -579,7 +579,7 @@ mod tests {
         window.frame();
         let app_ = app(&mut window);
         app_.debug_task_finished(INSTALL_TAB, 0);
-        assert!(app_.shell_said().contains("something else by now"), "{}", app_.shell_said());
+        assert!(app_.shell_said().contains("the launch configuration has changed"), "{}", app_.shell_said());
 
         assert!(app_.tools_state.debuggers.installs_for.is_none());
         drop(window);
@@ -626,15 +626,15 @@ mod tests {
         assert!(app_.debug_asks_python("there-is-no-such-python", &chosen), "F5 waits");
         answered(&mut window);
         let app_ = app(&mut window);
-        assert!(app_.shell_said().contains("This Python has no debugger yet"), "{}", app_.shell_said());
+        assert!(app_.shell_said().contains("debugpy isn't installed in this Python environment"), "{}", app_.shell_said());
 
         // Something else is in front when the answer comes.
         assert!(app_.debug_asks_python("there-is-no-such-python", &chosen));
         app_.open_file_at(other, None, None);
         answered(&mut window);
         let app_ = app(&mut window);
-        assert!(app_.shell_said().contains("F5 would debug something else"), "{}", app_.shell_said());
-        assert_eq!(app_.shell_said().matches("has no debugger yet").count(), 1, "{}", app_.shell_said());
+        assert!(app_.shell_said().contains("the launch configuration has changed"), "{}", app_.shell_said());
+        assert_eq!(app_.shell_said().matches("debugpy isn't installed in this Python environment").count(), 1, "{}", app_.shell_said());
 
         app_.tools_state.python_with_debugpy = Some("python".to_owned());
         assert!(!app_.debug_asks_python("python", &chosen), "it has said so before");

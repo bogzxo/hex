@@ -113,14 +113,14 @@ impl Trouble {
     /// A few words for the view of the game, and a sentence.
     pub fn says(&self) -> Option<(&'static str, &'static str)> {
         match self {
-            Self { refused: Some(_), .. } => Some(("Still runs the old scripts", "The game still runs the old scripts")),
-            Self { failed: Some(_), .. } => Some(("A new script failed", "The game runs the new scripts, but one failed")),
+            Self { refused: Some(_), .. } => Some(("Running old scripts", "The game still runs the old scripts")),
+            Self { failed: Some(_), .. } => Some(("Script update failed", "The game runs the new scripts. One of them failed.")),
             _ => None,
         }
     }
 
     fn refuse(&mut self, save: i64, why: Option<String>, scripts: Vec<String>) {
-        let why = why.unwrap_or_else(|| "The game doesn't say why".into());
+        let why = why.unwrap_or_else(|| "No reason reported by the game".into());
         self.refused = Some(Refusal { save, why, scripts, settled: Vec::new() });
     }
 
@@ -671,7 +671,7 @@ impl Runtime {
                     self.is_ready |= ok;
                     if asked == Ask::Agent {
                         if let Some(reply) = self.traveled.pop_front() {
-                            let refused = || error.clone().unwrap_or_else(|| "The game refused it".into());
+                            let refused = || error.clone().unwrap_or_else(|| "Rejected by the game".into());
                             let _ = reply.send(if ok { Ok(state.clone()) } else { Err(refused()) });
                         }
                         // What an agent goes back to is where the person's timeline stands too.
@@ -686,7 +686,7 @@ impl Runtime {
                     }
                     // An older game knows no states, which nobody has to hear.
                     if !ok && matches!(asked, Ask::State | Ask::Load | Ask::States) {
-                        let why = error.unwrap_or_else(|| "The game refused it".into());
+                        let why = error.unwrap_or_else(|| "Rejected by the game".into());
                         match self.loading.take_if(|_| asked == Ask::Load) {
                             Some(name) => sample.not_loaded = Some((name, why)),
                             None if asked != Ask::States => sample.told = Some((why, true)),
@@ -741,7 +741,7 @@ impl Runtime {
                         self.heat_due = Instant::now() + HEAT_RETRY;
                         self.status_due = Instant::now() + HEAT_RETRY;
                         if asked == Ask::User {
-                            let why = error.unwrap_or_else(|| "The game could not rewind".into());
+                            let why = error.unwrap_or_else(|| "The game can't rewind".into());
                             sample.logs.push((why, true));
                         }
                     }
@@ -821,7 +821,7 @@ impl Runtime {
                     ok: false, error, ..
                 } => {
                     sample.logs.push((
-                        error.unwrap_or_else(|| "Could not restore the preview checkpoint".into()),
+                        error.unwrap_or_else(|| "Can't restore the preview checkpoint".into()),
                         true,
                     ));
                 }
@@ -1484,14 +1484,14 @@ pub(crate) mod tests {
         assert_eq!(after(&mut runtime, &[(4, &["A"], Some("no"))]), refused("no", "A"));
         assert_ne!(*runtime.trouble(), before, "the same mistake was saved again");
         assert_eq!(after(&mut runtime, &[(4, &["A"], Some("still no"))]), refused("still no", "A"));
-        assert_eq!(runtime.trouble().says().map(|says| says.0), Some("Still runs the old scripts"));
+        assert_eq!(runtime.trouble().says().map(|says| says.0), Some("Running old scripts"));
         assert_eq!(after(&mut runtime, &[(5, &["A"], None), (4, &["A"], Some("late"))]), None);
         assert_eq!(runtime.trouble().says(), None);
         // It has taken these before one of them failed.
         let failed = "script failed: Hero.reload";
         assert_eq!(after(&mut runtime, &[(5, &["A"], Some(failed))]), None);
         assert_eq!(runtime.trouble().failed, Some((failed.to_owned(), vec!["A".to_owned()])));
-        assert_eq!(runtime.trouble().says().map(|says| says.0), Some("A new script failed"));
+        assert_eq!(runtime.trouble().says().map(|says| says.0), Some("Script update failed"));
 
         // The game takes others without the one that is refused, which it still doesn't have.
         assert_eq!(after(&mut runtime, &[(6, &["A"], Some("no"))]), refused("no", "A"));

@@ -182,7 +182,7 @@ pub(crate) fn texts(namespace: &str, names: &Names, solid: &str) -> (String, Str
 pub(super) fn duplicate(root: &Path) -> Result<Character, String> {
     let manifest = root.join("project.hor");
     let project = fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
-    let project_after = completed(&project).ok_or("project.hor could not be read")?;
+    let project_after = completed(&project).ok_or("Can't read project.hor")?;
     let layers = project_field(&project_after, "layers").and_then(listed);
     let solid = layers.and_then(|(names, _)| names.first().copied()).ok_or("project.hor has no layers")?;
     let given = given_names(root);
@@ -192,7 +192,7 @@ pub(super) fn duplicate(root: &Path) -> Result<Character, String> {
         let files = [prefab_of(names), script_of(names)];
         files.iter().all(|file| !file.exists()) && [&names.script, &names.view].iter().all(|name| !given.contains(*name))
     };
-    let names = (1..1000).map(Names::of).find(is_free).ok_or("There are too many players")?;
+    let names = (1..1000).map(Names::of).find(is_free).ok_or("Player limit reached")?;
     let namespace = project_field(&project, "namespace").unwrap_or("Game");
     let (prefab, script) = texts(namespace, &names, solid);
     let made = Character { prefab: prefab_of(&names), script: script_of(&names) };

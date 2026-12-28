@@ -154,7 +154,7 @@ impl Parts {
         depth: usize,
     ) -> Result<(), String> {
         if depth > MOST_BASES {
-            return Err(format!("The prefab {base} is made of itself"));
+            return Err(format!("The prefab {base} contains itself"));
         }
         let prefab = load(base)?;
         if !prefab.format.prefab() || prefab.entities.is_empty() {
@@ -481,34 +481,7 @@ pub(super) fn vector(value: &str) -> Option<Vec2> {
 }
 
 /// A 3D scene that shows something when it is played.
-const NEW_3D: &str = "\
-scene 3d
-
-entity Camera {
-    position: (6, 4, 8),
-    rotation: (-20, 37, 0),
-    Camera3D view {},
-}
-
-entity Sun {
-    position: (0, 10, 0),
-    rotation: (-48, 38, 0),
-    DirectionalLight3D light {},
-}
-
-entity Sky {
-    Environment3D environment {},
-}
-
-// Gives what stands in this box the light that floors and walls throw back.
-entity Light {
-    position: (0, 1.5, 0),
-    LightProbeVolume3D probes {
-        size: (25, 5, 25),
-        spacing: 2,
-    },
-}
-";
+const NEW_3D: &str = "scene 3d\n\nentity Camera {\n    position: (6, 4, 8),\n    rotation: (-20, 37, 0),\n    Camera3D view {},\n}\n\nentity Sun {\n    position: (0, 10, 0),\n    rotation: (-48, 38, 0),\n    DirectionalLight3D light {},\n}\n\nentity Sky {\n    Environment3D environment {},\n}\n\n// Indirect lighting for everything inside this volume\nentity Light {\n    position: (0, 1.5, 0),\n    LightProbeVolume3D probes {\n        size: (25, 5, 25),\n        spacing: 2,\n    },\n}\n";
 
 pub(super) fn vector3(value: &str) -> Option<Vec3> {
     let (_, value) = value.split_once('(').or_else(|| value.split_once('['))?;
@@ -691,7 +664,7 @@ fn removed_inside(name: &str) -> String {
 impl<'a> Parser<'a> {
     fn new(source: &'a str) -> Result<Self, String> {
         if source.len() > MAX_BYTES {
-            return Err("Scene document is larger than 8 MiB".into());
+            return Err("Scene file exceeds 8 MiB".into());
         }
         let mut tokens: Vec<Token> = Vec::new();
         let mut stack: Vec<(usize, u8)> = Vec::new();
@@ -712,7 +685,7 @@ impl<'a> Parser<'a> {
                     i = source[i + 2..]
                         .find("*/")
                         .map(|n| i + n + 4)
-                        .ok_or_else(|| on_line(source, start, "the comment that begins here has no end"))?;
+                        .ok_or_else(|| on_line(source, start, "unterminated block comment"))?;
                     continue;
                 }
                 b'"' => {
@@ -725,23 +698,23 @@ impl<'a> Parser<'a> {
                                 break;
                             }
                             Some(_) => i += 1,
-                            None => return Err(on_line(source, start, "the text that begins here has no closing quote")),
+                            None => return Err(on_line(source, start, "unterminated string literal")),
                         }
                     }
                 }
                 b @ (b'{' | b'[' | b'(') => {
                     if stack.len() >= 128 {
-                        return Err(on_line(source, start, "too many brackets inside of each other"));
+                        return Err(on_line(source, start, "brackets nested too deeply"));
                     }
                     stack.push((tokens.len(), b));
                     i += 1;
                 }
                 b @ (b'}' | b']' | b')') => {
                     let Some((open, left)) = stack.pop() else {
-                        return Err(on_line(source, start, &format!("nothing was opened that this '{}' closes", b as char)));
+                        return Err(on_line(source, start, &format!("unmatched closing '{}'", b as char)));
                     };
                     if !matches!((left, b), (b'{', b'}') | (b'[', b']') | (b'(', b')')) {
-                        return Err(on_line(source, start, &format!("a '{}' is closed by this '{}'", left as char, b as char)));
+                        return Err(on_line(source, start, &format!("mismatched brackets: '{}' closed by '{}'", left as char, b as char)));
                     }
                     tokens[open].close = Some(tokens.len());
                     i += 1;
@@ -763,7 +736,7 @@ impl<'a> Parser<'a> {
             });
         }
         if let Some((open, bracket)) = stack.pop() {
-            let why = format!("the '{}' here is never closed", bracket as char);
+            let why = format!("unclosed '{}'", bracket as char);
             return Err(on_line(source, tokens[open].range.start, &why));
         }
         Ok(Self {
@@ -898,7 +871,7 @@ impl<'a> Parser<'a> {
                 let (kind, name, block) = (self.text(member), self.text(member + 1), member + 2);
                 if kind == "remove" && component_word(name) {
                     if name.contains('.') {
-                        let why = format!("Write '{}' instead of 'remove {name}'", removed_inside(name));
+                        let why = format!("Use '{}' instead of 'remove {name}'", removed_inside(name));
                         return Err(on_line(self.source, self.tokens[member].range.start, &why));
                     }
                     removed.push((self.tokens[member].range.start..self.tokens[member + 1].range.end, name.to_owned()));
@@ -944,15 +917,15 @@ impl<'a> Parser<'a> {
         let format = match self.text(0) {
             "scene" => Format::Scene,
             "prefab" => Format::Prefab,
-            _ => return Err("A document begins with 'scene 2d', 'scene 3d', 'prefab 2d' or 'prefab 3d'".into()),
+            _ => return Err("Expected 'scene 2d', 'scene 3d', 'prefab 2d' or 'prefab 3d' at the start of the document".into()),
         };
         let solid = match self.text(1) {
             "2d" => false,
             "3d" => true,
-            _ => return Err(format!("Write '{0} 2d' or '{0} 3d' in the first line", self.text(0))),
+            _ => return Err(format!("Expected '{0} 2d' or '{0} 3d' in the first line", self.text(0))),
         };
         if self.text(2) == "{" {
-            return Err("The entities of a document have no braces around them".into());
+            return Err("Entities at document level aren't wrapped in braces".into());
         }
         self.read(2, self.tokens.len(), None)?;
         Ok((format, solid, self.entities))
@@ -1278,7 +1251,7 @@ impl Document {
                 Err(error) => return Err(error.to_string()),
             }
         }
-        Err("Too many documents with that name".into())
+        Err("Too many documents with this name".into())
     }
 
     /// Two documents with the same revision have the same text and entities.
@@ -1350,7 +1323,7 @@ impl Document {
         let _slow = SlowRender::scope("the text of a scene", "change");
         edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
         if edits.windows(2).any(|pair| pair[1].0.end > pair[0].0.start) {
-            return Err("Two changes of the text are in the same place".into());
+            return Err("Conflicting edits at the same position".into());
         }
         // From the front to the back, so that a thousand of them don't move a long text a thousand times.
         let added: usize = edits.iter().map(|(_, text)| text.len()).sum();
@@ -1450,7 +1423,7 @@ impl Document {
             return Ok(false);
         }
         if self.dirty() {
-            return Err("It was changed by another program and has unsaved changes here.".into());
+            return Err("The file was changed on disk and has unsaved changes here".into());
         }
         self.take_file(text)?;
         Ok(true)
@@ -1587,7 +1560,7 @@ impl Document {
             ("scale", old.scale, value.scale, PLACES + tens(1.0 / smaller)),
         ];
         if values.iter().any(|(_, _, new, _)| !new.is_finite()) {
-            return Err("This place is not a number".into());
+            return Err("Invalid number in position".into());
         }
         let values = values.map(|(key, old, new, places)| (key, triple_to(old, places), triple_to(new, places)));
         let changed = values.into_iter().filter(|(_, old, new)| old != new).map(|(key, _, new)| (key, new));
@@ -1821,7 +1794,7 @@ impl Document {
 
     fn transform_edits(&self, index: usize, value: Transform) -> Result<Vec<Change>, String> {
         if self.solid {
-            return Err("A place in a 3D document has three numbers".into());
+            return Err("A 3D position has three numbers".into());
         }
         let node = &self.entities[index];
         let old = node.transform(&self.source);
@@ -2100,7 +2073,7 @@ impl Document {
 
     pub fn delete_all(&mut self, chosen: &[usize]) -> Result<(), String> {
         if self.root_of_prefab().is_some_and(|root| chosen.contains(&root)) {
-            return Err("The root of a prefab can't be deleted. Delete what is in it, or its file in the Explorer.".into());
+            return Err("The root of a prefab can't be deleted. Delete its children, or the file in the Explorer.".into());
         }
         let removal = |id: usize| self.removal(&self.entities[id].range);
         self.take_out(self.topmost(chosen).into_iter().map(removal).collect())
@@ -2111,13 +2084,13 @@ impl Document {
         let paths: Vec<_> = self.topmost(chosen).iter().map(|id| super::pipeline::path(self, *id)).collect();
         let mut copies = Vec::with_capacity(paths.len());
         for path in &paths {
-            let index = self.at_path(path).ok_or("What is copied can't be found")?;
+            let index = self.at_path(path).ok_or("Copied entity not found")?;
             let copy = self.copy_to_drag(index)?;
             copies.push(super::pipeline::path(self, copy));
         }
         // A copy moves what stands after it.
         let found: Option<Vec<_>> = copies.iter().map(|path| self.at_path(path)).collect();
-        found.ok_or_else(|| "The copies can't be found".into())
+        found.ok_or_else(|| "Copies not found".into())
     }
 
     /// The entity that the names from the root down lead to.
@@ -2134,14 +2107,14 @@ impl Document {
     /// index of the copy.
     pub fn copy_to_drag(&mut self, index: usize) -> Result<usize, String> {
         if self.root_of_prefab() == Some(index) {
-            return Err("The root of a prefab can't be duplicated, since a prefab has only one. Duplicate what is in it, or its file in the Explorer.".into());
+            return Err("The root of a prefab can't be duplicated, a prefab has exactly one root. Duplicate its children, or the file in the Explorer.".into());
         }
         let (parent, count) = (self.entities[index].parent, self.entities.len());
         let name = self.free_name(parent, &self.entities[index].name);
         self.patch(self.insertion(parent, &self.renamed(index, &name)), false)?;
         let copy = |node: &Entity| node.name == name && node.parent == parent;
         let found = self.entities.iter().rposition(copy).filter(|_| self.entities.len() > count);
-        found.ok_or_else(|| "The copy can't be found".into())
+        found.ok_or_else(|| "Copy not found".into())
     }
 
     /// The text of an entity as at the beginning of a line, with another name.
@@ -2186,7 +2159,7 @@ impl Document {
         if self.at_path(&path) == Some(index) {
             return Ok(path);
         }
-        Err(format!("There are two with the path {}. Give one of them another name first", path.join("/")))
+        Err(format!("Duplicate path {}. Rename one of the entities first.", path.join("/")))
     }
 
     /// Puts several below a new entity at this place of the world. They stay where they are. Answers with where the new
@@ -2199,13 +2172,13 @@ impl Document {
         let parent = parent.or_else(|| self.root_of_prefab().filter(|root| !goes.contains(root)));
         let above = parent.map_or(Affine3A::IDENTITY, |parent| self.world3(parent));
         if goes.is_empty() || above.matrix3.determinant().abs() < 1e-9 {
-            return Err("There is nothing to put into a group".into());
+            return Err("Nothing to group".into());
         }
         let paths = goes.iter().map(|id| self.only_path(*id)).collect::<Result<Vec<_>, _>>()?;
         let name = self.free_name(parent, "Group");
         let mut group = parent.map_or(vec![], |parent| super::pipeline::path(self, parent));
         group.push(name.clone());
-        let lost = || "What goes into the group can't be found".to_owned();
+        let lost = || "Entities to group not found".to_owned();
         self.as_one_edit(|document| {
             let place = format!("position: {}", triple(above.inverse().transform_point3(at)));
             let text = block_text(&entity_head(&name, None), &[place]);
@@ -2223,13 +2196,13 @@ impl Document {
     /// Takes everything out of the groups among `chosen`, which are gone then. Answers with where it is now.
     pub fn ungroup(&mut self, chosen: &[usize]) -> Result<Vec<usize>, String> {
         if self.root_of_prefab().is_some_and(|root| chosen.contains(&root) && self.is_group(root)) {
-            return Err("The root of a prefab can't be ungrouped, since a prefab has one entity that holds all others.".into());
+            return Err("The root of a prefab can't be ungrouped, a prefab has exactly one root.".into());
         }
         let groups = chosen.iter().filter(|id| self.is_group(**id)).map(|id| self.only_path(*id));
         let mut groups = groups.collect::<Result<Vec<_>, _>>()?;
         groups.sort_by_key(Vec::len);
         let mut free: Vec<Vec<String>> = Vec::new();
-        let lost = || "What is in the group can't be found".to_owned();
+        let lost = || "Entities in the group not found".to_owned();
         self.as_one_edit(|document| {
             // The innermost first, so that a group in a group is still where its path says.
             for path in groups.iter().rev() {
@@ -2283,7 +2256,7 @@ impl Document {
         let mut ancestor = parent;
         while let Some(id) = ancestor {
             if id == index {
-                return Err("An entity cannot be parented to its own subtree".into());
+                return Err("An entity can't be parented to its own descendant".into());
             }
             ancestor = self.entities[id].parent;
         }
@@ -2293,7 +2266,7 @@ impl Document {
         let name = if node.parent == parent { node.name.clone() } else { self.free_name(parent, &node.name) };
         let mut text = self.renamed(index, &name);
         if !keep_local && node.parent != parent {
-            let flat = "Cannot reparent under a zero-scale transform";
+            let flat = "Can't reparent under a parent with zero scale";
             // Where it is now is written into the text of the entity by itself.
             let header = if self.solid { "scene 3d" } else { "scene 2d" };
             // With its path, since a copy needs only what differs from what its prefab says.
@@ -2328,7 +2301,7 @@ impl Document {
         self.patch(insertion, false)?;
         // Without one that it stands before, it is the last below its parent.
         let last = || self.entities.iter().rposition(|node| node.parent == parent);
-        before.or_else(last).ok_or_else(|| "What was moved can't be found".into())
+        before.or_else(last).ok_or_else(|| "Moved entity not found".into())
     }
 
     #[cfg(test)]
@@ -2564,7 +2537,7 @@ impl Document {
             return prefab.preview_field(entity, component, key, value);
         };
         if !parts.has(component) {
-            return Err("The prefab lacks this component".into());
+            return Err("The prefab doesn't have this component".into());
         }
         let key = format!("{}.{key}", component.name);
         let (entity, component, key) = prefab.overridden(0, &key);
@@ -3122,7 +3095,7 @@ mod tests {
                 "prefabs.thing" => "prefab 2d\n\nentity Thing: prefabs.base {\n    Sprite2D look {},\n    entity Arm {\n        Sprite2D hand {},\n    },\n}\n",
                 "prefabs.base" => "prefab 2d\n\nentity Base {\n    Collider2D zone {},\n}\n",
                 "prefabs.loop" => "prefab 2d\n\nentity Loop: prefabs.loop {}\n",
-                _ => return Err(format!("There is no prefab '{base}'")),
+                _ => return Err(format!("Prefab not found: '{base}'")),
             };
             Ok(Rc::new(Document::parse(format!("{base}.prefab.hor").into(), source.into())?))
         };
@@ -3277,9 +3250,9 @@ entity Three: prefabs.thing {{}}
     fn a_part_of_a_child_is_taken_away_in_the_child() {
         let read = |inside: &str| Document::parse("Main.scene.hor".into(), format!("scene 2d\n\nentity A: prefabs.thing {{\n{inside}}}\n"));
         let why = read("    remove look,\n    remove Arm.hand,\n").err().unwrap();
-        assert_eq!(why, "line 5: Write 'entity Arm { remove hand, }' instead of 'remove Arm.hand'");
+        assert_eq!(why, "line 5: Use 'entity Arm { remove hand, }' instead of 'remove Arm.hand'");
         let why = read("    remove Arm.Ring.gold,\n").err().unwrap();
-        assert_eq!(why, "line 4: Write 'entity Arm { entity Ring { remove gold, }, }' instead of 'remove Arm.Ring.gold'");
+        assert_eq!(why, "line 4: Use 'entity Arm { entity Ring { remove gold, }, }' instead of 'remove Arm.Ring.gold'");
         let written = read("    remove look,\n    entity Arm {\n        remove hand,\n    },\n").unwrap();
         assert!(written.entities[0].removed_names().eq(["look"]) && written.entities[1].removed_names().eq(["hand"]));
     }
@@ -3965,7 +3938,7 @@ entity Yard {
             ("angle", "0deg"),
             ("duration", "0s"),
             ("frames", "0fr"),
-            ("Kind", ""),
+            ("Type", ""),
             ("text", "\"\""),
             ("list", "[]"),
             ("quat", "(0, 0, 0, 1)"),
@@ -3974,7 +3947,7 @@ entity Yard {
         assert!(found[0].fields.iter().all(|field| field.is_needed));
         let enums = script_enums("enum Kind { small, large }\nenum Loop {\n    always,\n    held,\n}\nlet a = 1;");
         let words = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
-        assert_eq!(enums, [("Kind".to_owned(), words(&["small", "large"])), ("Loop".to_owned(), words(&["always", "held"]))]);
+        assert_eq!(enums, [("Type".to_owned(), words(&["small", "large"])), ("Loop".to_owned(), words(&["always", "held"]))]);
     }
 
     #[test]

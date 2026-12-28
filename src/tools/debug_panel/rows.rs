@@ -32,8 +32,8 @@ pub(super) enum Part {
 impl Part {
     const fn name(self) -> &'static str {
         match self {
-            Self::Starts => "What F5 Starts",
-            Self::Changed => "Changed Since the Last Stop",
+            Self::Starts => "Launch Configuration",
+            Self::Changed => "Changed Since Last Break",
             Self::Variables => "Variables",
             Self::Watch => "Watch",
             Self::Threads => "Threads",
@@ -289,9 +289,9 @@ impl Maker<'_> {
             return;
         };
         let tools: &[(Tool, &str)] = if seen.is_hidl {
-            &[(Tool::StopAtChanges, "Stop when it changes"), (Tool::Edit, "Set the value (F2)")]
+            &[(Tool::StopAtChanges, "Break when the value changes"), (Tool::Edit, "Set value (F2)")]
         } else {
-            &[(Tool::Edit, "Set the value (F2)")]
+            &[(Tool::Edit, "Set value (F2)")]
         };
         for (at, value) in values.iter().enumerate() {
             let is_open = value.reference > 0 && seen.open.contains(&value.reference);
@@ -324,7 +324,7 @@ impl Maker<'_> {
     fn watches(&mut self) {
         let seen = self.seen;
         let says = if seen.watches.is_empty() { String::new() } else { seen.watches.len().to_string() };
-        let is_open = self.head(Part::Watch, says, Tone::Neutral, &[(Tool::AddWatch, "Watch an expression")]);
+        let is_open = self.head(Part::Watch, says, Tone::Neutral, &[(Tool::AddWatch, "Add watch expression")]);
         if !is_open {
             return;
         }
@@ -342,11 +342,11 @@ impl Maker<'_> {
                 ..ListLine::default()
             };
             let row = Row::Watch { index, expression: watch.expression.clone(), value };
-            self.add_with(row, line, &[(Tool::Edit, "Change the expression (F2)"), (Tool::Remove, "Remove")]);
+            self.add_with(row, line, &[(Tool::Edit, "Edit expression (F2)"), (Tool::Remove, "Remove")]);
         }
         if seen.watches.is_empty() || self.folds.adds_watch {
             let line =
-                ListLine { name: "Watch an expression...".into(), is_quiet: true, keeps_room: true, ..ListLine::default() };
+                ListLine { name: "Add watch expression...".into(), is_quiet: true, keeps_room: true, ..ListLine::default() };
             self.add(Row::NewWatch, line);
         }
     }
@@ -393,7 +393,7 @@ impl Maker<'_> {
             }
             let is_open = self.folds.outside.contains(&at);
             let line = ListLine {
-                name: "Code from outside".into(),
+                name: "External code".into(),
                 says: vec![(counted(outside, "frame"), Tone::Neutral)],
                 opens: Some(is_open),
                 is_quiet: true,
@@ -432,7 +432,7 @@ impl Maker<'_> {
         let says = match (on, off) {
             (0, 0) => String::new(),
             (on, 0) => format!("{on} on"),
-            (on, off) => format!("{on} on, {off} off"),
+            (on, off) => format!("{on} enabled, {off} disabled"),
         };
         let all = if off > 0 { (Tool::AllOn, "Enable all breakpoints") } else { (Tool::AllOff, "Disable all breakpoints") };
         let tools = [all, (Tool::RemoveAll, "Remove all breakpoints")];
@@ -441,7 +441,7 @@ impl Maker<'_> {
             return;
         }
         if seen.stops.is_empty() && seen.functions.is_empty() {
-            self.note("F9 sets one at the line of the caret");
+            self.note("Press F9 to add a breakpoint at the cursor");
         }
         for stop in &seen.stops {
             self.stop(stop);
@@ -451,7 +451,7 @@ impl Maker<'_> {
             self.add(Row::Function, line);
         }
         for (id, name, is_on) in &seen.watched {
-            let (point, note) = if *is_on { ((Tone::Danger, true), "changes") } else { ((Tone::Neutral, false), "is gone") };
+            let (point, note) = if *is_on { ((Tone::Danger, true), "changes") } else { ((Tone::Neutral, false), "no longer available") };
             let line =
                 ListLine { name: name.clone(), note: note.into(), point: Some(point), is_quiet: !is_on, ..ListLine::default() };
             self.add_with(Row::Watched { id: id.clone() }, line, &[(Tool::Remove, "Remove")]);
@@ -482,7 +482,7 @@ impl Maker<'_> {
             ..ListLine::default()
         };
         let row = Row::Stop { path: stop.path.clone(), line: stop.line, shown, is_on: stop.enabled };
-        self.add_with(row, line, &[(Tool::Edit, "Change the condition (F2)"), (Tool::Remove, "Remove")]);
+        self.add_with(row, line, &[(Tool::Edit, "Edit condition (F2)"), (Tool::Remove, "Remove")]);
     }
 }
 
@@ -496,7 +496,7 @@ fn stop_note(stop: &BreakpointSpec) -> String {
         says.push(format!("hit count {}", StopField::Count.text_in(stop)));
     }
     if let Some(message) = &stop.log_message {
-        says.push(format!("writes \"{message}\""));
+        says.push(format!("logs \"{message}\""));
     }
     if stop.hits > 0 {
         says.push(format!("hit {}", counted(stop.hits as usize, "time")));

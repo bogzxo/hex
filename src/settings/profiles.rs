@@ -51,9 +51,9 @@ impl Profile {
             settings = settings.add(KEYS, self.keys.iter().fold(HidlObject::new(), |all, (command, keys)| all.add(command, keys.as_str())));
         }
         HidlDocument::new()
-            .comment("What somebody set in Hex, to take it to another computer. Import Settings in the palette reads it and shows first")
-            .comment("what would change. Keys of services, sign-ins and folders of the computer it is from aren't in it.")
-            .comment("Under keys stand commands by their ids and the keys they are on, \"\" for none.")
+            .comment("Settings exported from Hex, for use on another machine. Import with \"Import Settings\" in the command palette,")
+            .comment("which previews all changes. Doesn't contain API keys, sign-ins or machine-specific folders.")
+            .comment("\"keys\" lists command IDs with their shortcuts, \"\" for none.")
             .declare("settings", settings, None)
             .write()
             .map_err(|error| error.to_string())
@@ -72,7 +72,7 @@ impl Profile {
                 match value {
                     Value::String(value) if section == KEYS => keys.push((key, value)),
                     _ if section == KEYS => {
-                        let message = format!("the key of {key} has to stand in quotes");
+                        let message = format!("the key of {key} must be a quoted string");
                         return Err(SettingsReadError { message, line: 0, column: 0 });
                     }
                     _ => settings.push((section.clone(), key, value)),

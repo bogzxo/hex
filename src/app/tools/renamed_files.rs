@@ -65,14 +65,14 @@ impl HexApp {
         });
         self.mount_active_editor();
         if was_written_in {
-            let why = "The other files still have the old name in them, because one of them was changed in the meantime.";
+            let why = "References in other files weren't updated, because one of the files changed during the rename.";
             self.set_status(why, true);
             return;
         }
         let encoding = self.tools.lsp.position_encoding_of_server(&done.server_key);
         match self.tools_apply_workspace_edit(&edit, encoding) {
-            Ok(edited) => self.tools_say_edited(format!("Updated {} for the rename", edited.extent()), edited),
-            Err(refusal) => self.set_status(format!("The other files still have the old name in them: {refusal}"), true),
+            Ok(edited) => self.tools_say_edited(format!("References updated in {}", edited.extent()), edited),
+            Err(refusal) => self.set_status(format!("References in other files weren't updated: {refusal}"), true),
         }
     }
 }

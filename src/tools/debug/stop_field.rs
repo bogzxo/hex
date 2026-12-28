@@ -37,9 +37,9 @@ impl StopField {
 
     pub const fn hint(self) -> &'static str {
         match self {
-            Self::Condition => "Stops only when this is true, as in speed > 4",
-            Self::Message => "Writes this instead of stopping, with {speed} as the value",
-            Self::Count => "Stops the 5th time with 5, from then on with >=5, each 5th time with %5",
+            Self::Condition => "Breaks only when the expression is true, for example speed > 4",
+            Self::Message => "Logs a message instead of breaking. {speed} inserts a value.",
+            Self::Count => "5 breaks on the 5th hit, >=5 from the 5th hit on, %5 on every 5th hit",
         }
     }
 

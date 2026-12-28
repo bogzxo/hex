@@ -27,14 +27,7 @@
 mod old_plugins;
 
 /// What a new `keys.hor` of the terminal begins with.
-const KEYS_STARTER: &str = "\
-// Keys over the terminal's own: a command by its name and the key it is on
-// (\"\" for none), written like Ctrl+Shift+T. Delete or change the line below.
-
-let keys = {
-    find: \"Ctrl+F\",
-};
-";
+const KEYS_STARTER: &str = "// Overrides for the terminal's shortcuts: command name and key, written like Ctrl+Shift+T,\n// \"\" for none.\n\nlet keys = {\n    find: \"Ctrl+F\",\n};\n";
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -91,21 +84,21 @@ pub(super) const TERMINAL_COMMANDS: &[(&str, &str)] = &[
     ("terminal.previous_tab", "Terminal: Previous Terminal"),
     ("terminal.rename_tab", "Terminal: Rename Terminal..."),
     ("terminal.toggle_zoom", "Terminal: Toggle Maximized Pane"),
-    ("terminal.focus_left", "Terminal: Go to Pane on the Left"),
-    ("terminal.focus_right", "Terminal: Go to Pane on the Right"),
-    ("terminal.focus_up", "Terminal: Go to Pane Above"),
-    ("terminal.focus_down", "Terminal: Go to Pane Below"),
-    ("terminal.zoom_in", "Terminal: Larger Text"),
-    ("terminal.zoom_out", "Terminal: Smaller Text"),
-    ("terminal.zoom_reset", "Terminal: Text Size of the Settings"),
+    ("terminal.focus_left", "Terminal: Focus Left Pane"),
+    ("terminal.focus_right", "Terminal: Focus Right Pane"),
+    ("terminal.focus_up", "Terminal: Focus Pane Above"),
+    ("terminal.focus_down", "Terminal: Focus Pane Below"),
+    ("terminal.zoom_in", "Terminal: Increase Font Size"),
+    ("terminal.zoom_out", "Terminal: Decrease Font Size"),
+    ("terminal.zoom_reset", "Terminal: Reset Font Size"),
     ("terminal.previous_command", "Terminal: Go to Previous Command"),
     ("terminal.next_command", "Terminal: Go to Next Command"),
     ("terminal.select_output", "Terminal: Select Output of Last Command"),
     ("terminal.copy_output", "Terminal: Copy Output of Last Command"),
-    ("terminal.rerun", "Terminal: Run Last Command Again"),
-    ("terminal.rerun_on_save", "Terminal: Run Last Command at Every Save"),
+    ("terminal.rerun", "Terminal: Rerun Last Command"),
+    ("terminal.rerun_on_save", "Terminal: Run Last Command on Save"),
     ("terminal.first_error", "Terminal: Go to First Error of Last Command"),
-    ("terminal.ask_agent", "Terminal: Ask Agent About the Last Error"),
+    ("terminal.ask_agent", "Terminal: Ask Agent About Last Error"),
     ("terminal.history_search", "Terminal: Run Recent Command..."),
     ("terminal.scroll_top", "Terminal: Scroll to Top"),
     ("terminal.scroll_bottom", "Terminal: Scroll to Bottom"),
@@ -126,7 +119,7 @@ const HEX_COMMANDS: &[(&str, &str, &str)] = &[
     ("hex_run_to_terminal", "Run in Terminal", ""),
 ];
 
-const NO_COMMAND: &str = "No command to go to, or this shell doesn't tell where its commands begin";
+const NO_COMMAND: &str = "No previous command, or shell integration isn't active";
 
 /// The name of the button that asks an agent about a command that failed.
 const ASK_AGENT: &str = "ask_agent_to_fix";
@@ -573,14 +566,14 @@ impl super::HexApp {
             })
             .unwrap_or_default();
         if listed.is_empty() {
-            self.set_status("No shells were found on this machine", true);
+            self.set_status("No shells found", true);
             return;
         }
         let (ids, labels): (Vec<String>, Vec<String>) = listed.into_iter().unzip();
         self.terminal_open_prompt(PromptRequest {
             purpose: PromptPurpose::Shell(ids),
             title: "Select Shell".to_owned(),
-            message: "Open a new terminal with".to_owned(),
+            message: "Select a shell for the new terminal".to_owned(),
             kind: PromptKind::Choice { items: labels },
         });
     }
@@ -631,7 +624,7 @@ impl super::HexApp {
             }
             Some(false) => {
                 self.set_status(
-                    "Nothing was typed: the shell has ended or the path cannot be typed safely",
+                    "Nothing inserted: the shell has exited or the path contains unsafe characters",
                     true,
                 );
                 true
@@ -662,7 +655,7 @@ impl super::HexApp {
             if selected.is_empty() { code.document().line_at(code.caret_position().line).to_owned() } else { selected }
         });
         let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
-            self.set_status("There is nothing to run here", false);
+            self.set_status("Nothing to run", false);
             return;
         };
         let only_tasks = self.terminal_with(|term| term.tab_count() > 0 && !term.show_a_shell()).unwrap_or(false);
@@ -695,7 +688,7 @@ impl super::HexApp {
             _ => {}
         }
         if self.terminal_with(|term| term.active_tab().is_none()).unwrap_or(true) {
-            self.set_status("No terminal is open", false);
+            self.set_status("No terminal open", false);
             return true;
         }
         self.terminal_show();
@@ -715,13 +708,13 @@ impl super::HexApp {
         }
         if !self.terminal_run_named(name) {
             let said = match name {
-                "copy" => "Nothing is selected in the terminal",
-                "find_next" | "find_previous" => "Nothing found in the terminal",
-                "next_tab" | "previous_tab" => "There is only this one terminal",
+                "copy" => "No selection in the terminal",
+                "find_next" | "find_previous" => "No matches in the terminal",
+                "next_tab" | "previous_tab" => "No other terminal",
                 "previous_command" | "next_command" | "select_output" | "copy_output" | "rerun" => NO_COMMAND,
-                "focus_left" | "focus_right" | "focus_up" | "focus_down" => "There is no terminal on that side",
-                "first_error" => "There is no error with a place in a file in the output of the last command",
-                _ => "The terminal can't do that now",
+                "focus_left" | "focus_right" | "focus_up" | "focus_down" => "No terminal pane in that direction",
+                "first_error" => "No error with a file location in the output of the last command",
+                _ => "Not available in the current state of the terminal",
             };
             self.set_status(said, false);
         }
@@ -738,8 +731,8 @@ impl super::HexApp {
             Some((is_on, one_line(&command.unwrap_or_default())))
         });
         match outcome.flatten() {
-            Some((true, command)) => self.set_status(format!("{command} runs at every save now"), false),
-            Some((false, command)) => self.set_status(format!("{command} no longer runs at every save"), false),
+            Some((true, command)) => self.set_status(format!("{command} now runs on every save"), false),
+            Some((false, command)) => self.set_status(format!("{command} no longer runs on save"), false),
             None => self.set_status(NO_COMMAND, false),
         }
     }
@@ -747,13 +740,13 @@ impl super::HexApp {
     /// An agent is asked what the last command failed with, as with the button below it.
     fn terminal_ask_about_last(&mut self) {
         if !self.terminal_has_agents() {
-            self.set_status("Agents are switched off, so there is nobody to ask", false);
+            self.set_status("Agents are disabled", false);
             return;
         }
         let has_failed = self.terminal_menu_state().has_failed;
         match self.terminal_read(TerminalTabs::active_tab_id).flatten() {
             Some(tab) if has_failed => self.terminal_block_action(tab, ASK_AGENT),
-            _ => self.set_status("The last command in this terminal hasn't failed", false),
+            _ => self.set_status("The last command in this terminal didn't fail", false),
         }
     }
 
@@ -825,7 +818,7 @@ impl super::HexApp {
             Ok(Some(plan)) => self.terminal_run_task_plan(plan),
             Ok(None) => {
                 self.set_status(
-                    format!("No {} task found in tasks.hor", group.as_str()),
+                    format!("No {} task in tasks.hor", group.as_str()),
                     false,
                 );
                 false
@@ -916,7 +909,7 @@ impl super::HexApp {
         }
         if !folder.is_dir() {
             self.set_status(
-                format!("Task '{name}': folder {} does not exist", folder.display()),
+                format!("Task '{name}': folder {} doesn't exist", folder.display()),
                 true,
             );
             return false;
@@ -933,9 +926,9 @@ impl super::HexApp {
         if !trusted {
             let question = Question::careful(
                 format!("run {name} {}", plan.command_line),
-                format!("Run {name} in a folder you don't trust?"),
-                format!("It is in {}. Only run what you understand.", folder.display()),
-                ["Run It", "Don't Run"],
+                format!("Run {name} from an untrusted folder?"),
+                format!("Folder: {}. Only run commands you understand.", folder.display()),
+                ["Run", "Don't Run"],
             )
             .with_code(plan.command_line.trim());
             let (planned, by) = (plan.clone(), runner.clone());
@@ -959,7 +952,7 @@ impl super::HexApp {
             launch_task(term, &task_key, task_name, &folder_text, &chain, runner)
         });
         let Some((tab, panes, command, result)) = launched else {
-            self.set_status("The terminal is not available", true);
+            self.set_status("No terminal available", true);
             return false;
         };
         self.terminal_state.note_tab(tab, panes);
@@ -978,16 +971,16 @@ impl super::HexApp {
                     OutputStream::System,
                     false,
                 );
-                self.set_status(format!("Running task '{name}'…"), false);
+                self.set_status(format!("Running task '{name}'..."), false);
                 true
             }
             Err(message) => {
                 self.terminal_log(
-                    format!("Task '{name}' could not start: {message}"),
+                    format!("Can't start the task '{name}': {message}"),
                     OutputStream::Stderr,
                     true,
                 );
-                self.set_status(format!("Task '{name}' could not start: {message}"), true);
+                self.set_status(format!("Can't start the task '{name}': {message}"), true);
                 false
             }
         }
@@ -1010,7 +1003,7 @@ impl super::HexApp {
             }
         }
         if cancelled == 0 && self.terminal_state.running_tasks.is_empty() {
-            self.set_status("No task is running", false);
+            self.set_status("No task running", false);
         }
         cancelled
     }
@@ -1038,9 +1031,9 @@ impl super::HexApp {
         });
         let name = run.map(|r| r.name);
         let (line, is_error) = match (&name, code) {
-            (Some(n), 0) => (format!("Task '{n}' finished successfully"), false),
+            (Some(n), 0) => (format!("Task '{n}' finished"), false),
             (Some(n), -1) => (
-                format!("Task '{n}' was cancelled or ended abnormally"),
+                format!("Task '{n}' was canceled or terminated"),
                 true,
             ),
             (Some(n), c) => (format!("Task '{n}' failed with exit code {c}"), true),
@@ -1201,7 +1194,7 @@ impl super::HexApp {
                         self.terminal_state.pending_clipboard.push(text);
                     } else {
                         self.set_status(
-                            "Terminal clipboard write was too large and was dropped",
+                            "Clipboard write from the terminal rejected: too large",
                             true,
                         );
                     }
@@ -1212,7 +1205,7 @@ impl super::HexApp {
                     self.terminal_open_prompt(PromptRequest {
                         purpose: PromptPurpose::Rename(tab),
                         title: "Rename Terminal".to_owned(),
-                        message: "Empty for an automatic name".to_owned(),
+                        message: "Leave empty for an automatic name".to_owned(),
                         kind: PromptKind::Text { initial: current },
                     });
                 }
@@ -1234,7 +1227,7 @@ impl super::HexApp {
                     self.terminal_open_prompt(PromptRequest {
                         purpose: PromptPurpose::RenamePane(tab),
                         title: "Rename Pane".to_owned(),
-                        message: "Empty for an automatic name".to_owned(),
+                        message: "Leave empty for an automatic name".to_owned(),
                         kind: PromptKind::Text { initial: current },
                     });
                 }
@@ -1245,20 +1238,20 @@ impl super::HexApp {
                         self.terminal_open_prompt(PromptRequest {
                             purpose: PromptPurpose::Command(names),
                             title: "Terminal Commands".to_owned(),
-                            message: "A command of the terminal".to_owned(),
+                            message: "Select a terminal command".to_owned(),
                             kind: PromptKind::Choice { items: labels },
                         });
                     }
                 }
                 TerminalEvent::HistorySearchRequested { lines } => {
                     if lines.is_empty() {
-                        self.set_status("Nothing was run in the open terminals yet", false);
+                        self.set_status("No command history in the open terminals", false);
                     } else {
                         let items = lines.iter().map(|l| one_line(l)).collect();
                         self.terminal_open_prompt(PromptRequest {
                             purpose: PromptPurpose::History(lines),
                             title: "Recent Commands".to_owned(),
-                            message: "A line that ran before, for the prompt".to_owned(),
+                            message: "Select a command to insert at the prompt".to_owned(),
                             kind: PromptKind::Choice { items },
                         });
                     }
@@ -1267,7 +1260,7 @@ impl super::HexApp {
                     if let Some(path) = self.terminal_user_keys_file() {
                         routed.push(AppAction::OpenFile(path));
                     } else {
-                        self.set_status("No folder is available for the terminal's keys.hor", true);
+                        self.set_status("No folder available for the terminal's keys.hor", true);
                     }
                 }
                 TerminalEvent::NewRequested => self.terminal_new_tab(None),
@@ -1285,7 +1278,7 @@ impl super::HexApp {
                     if path.is_file() {
                         routed.push(AppAction::OpenFileAt { path, line, column });
                     } else {
-                        self.set_status(format!("{} was not found", path.display()), true);
+                        self.set_status(format!("{} not found", path.display()), true);
                     }
                 }
                 TerminalEvent::SessionDirty => self.session_on_terminal_session_dirty(),
@@ -1310,7 +1303,7 @@ impl super::HexApp {
                     .flatten();
                 match report {
                     Some(report) => self.agentic_ask(report),
-                    None => self.set_status("That command is no longer in the terminal", true),
+                    None => self.set_status("The command is no longer in the terminal", true),
                 }
             }
             "rerun" => {
@@ -1335,7 +1328,7 @@ impl super::HexApp {
             return;
         };
         if typed == 0 && waiting > 0 {
-            self.set_status("What runs at every save waits for an empty prompt in its terminal", false);
+            self.set_status("The command that runs on save waits for an empty prompt in its terminal", false);
         }
     }
 
@@ -1406,7 +1399,7 @@ impl super::HexApp {
             shown.push(format!("and {} more", lines.len() - SHOWN));
         }
         let heading = format!("Paste {} lines into the terminal?", lines.len());
-        let question = Question::careful("lines to paste", heading, "The shell runs each of them at once.", ["Paste Them", "Don't Paste"]);
+        let question = Question::careful("lines to paste", heading, "The shell executes each line immediately.", ["Paste", "Don't Paste"]);
         let text = text.to_owned();
         self.ask_if(question.with_code(shown.join("\n")), move |app| {
             app.terminal_with(|term| term.paste_in(tab, &text, true));
@@ -1426,11 +1419,11 @@ impl super::HexApp {
             Ok(url) => url.to_owned(),
             Err(reason) => {
                 self.terminal_state.last_refused_url = Some(target.to_owned());
-                self.set_status(format!("Link not opened: {reason}"), true);
+                self.set_status(format!("Link blocked: {reason}"), true);
                 return;
             }
         };
-        let question = Question::new("a link", "Open this link in your browser?", "A program in the terminal printed it.", ["Open", "Cancel"]);
+        let question = Question::new("a link", "Open this link in your browser?", "The link was printed by a program in the terminal.", ["Open", "Cancel"]);
         let target = target.to_owned();
         self.ask(question.with_code(url.clone()), move |app, answer| {
             if answer != Some(0) {
@@ -1441,7 +1434,7 @@ impl super::HexApp {
                 Ok(()) => app.set_status(format!("Opened {target}"), false),
                 Err(reason) => {
                     app.terminal_state.last_refused_url = Some(target);
-                    app.set_status(format!("Link not opened: {reason}"), true);
+                    app.set_status(format!("Link blocked: {reason}"), true);
                 }
             }
         });
@@ -1484,7 +1477,7 @@ impl super::HexApp {
         self.terminal_open_prompt(PromptRequest {
             purpose: PromptPurpose::Clone,
             title: "Clone Repository".to_owned(),
-            message: "An address, or owner/name for one on GitHub".to_owned(),
+            message: "Repository URL, or owner/name for GitHub".to_owned(),
             kind: PromptKind::Text { initial: typed },
         });
     }
@@ -1703,7 +1696,7 @@ fn launch_task(
         TerminalTabId(0),
         0,
         String::new(),
-        Err("tasks need a native terminal".to_owned()),
+        Err("tasks require a native terminal".to_owned()),
     )
 }
 
@@ -1715,7 +1708,7 @@ fn restart_in_tab(term: &mut TerminalTabs, tab: TerminalTabId) -> Option<Result<
     let cwd = term.tab(tab).and_then(|t| t.active_cwd());
     Some(
         term.start_shell_in_tab(tab, &profile, cwd.as_deref())
-            .map_err(|err| format!("Cannot restart shell: {err}")),
+            .map_err(|err| format!("Can't restart the shell: {err}")),
     )
 }
 
@@ -1733,10 +1726,10 @@ fn start_in_tab(
     cwd: Option<String>,
 ) -> Result<(), String> {
     let Some(profile) = profile.or_else(|| term.usual_profile().cloned()) else {
-        return Err("No shell profile is available".to_owned());
+        return Err("No shell profile available".to_owned());
     };
     term.start_shell_in_tab(id, &profile, cwd.as_deref())
-        .map_err(|err| format!("Cannot start {}: {err}", profile.name))
+        .map_err(|err| format!("Can't start {}: {err}", profile.name))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1746,7 +1739,7 @@ fn start_in_tab(
     _profile: Option<horizon_terminal::profiles::TerminalProfile>,
     _cwd: Option<String>,
 ) -> Result<(), String> {
-    Err("A native shell is not available in the browser".to_owned())
+    Err("Native shells aren't available in the browser".to_owned())
 }
 
 /// Starts a shell in the active pane unless one is attached.
@@ -1758,7 +1751,7 @@ fn start_active(
 ) -> Result<(), String> {
     term.ensure_shell_in_active_pane(profile.as_ref(), cwd.as_deref())
         .map(|_| ())
-        .map_err(|err| format!("Cannot start shell: {err}"))
+        .map_err(|err| format!("Can't start the shell: {err}"))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1767,7 +1760,7 @@ fn start_active(
     _profile: Option<horizon_terminal::profiles::TerminalProfile>,
     _cwd: Option<String>,
 ) -> Result<(), String> {
-    Err("A native shell is not available in the browser".to_owned())
+    Err("Native shells aren't available in the browser".to_owned())
 }
 
 /* ------------------------------------------------------------------------------------------- */
@@ -1777,7 +1770,7 @@ fn start_active(
 /// What a program in a terminal prints may only lead to the web, never to the mail program.
 fn validate_url(target: &str) -> Result<&str, &'static str> {
     let url = validate_external(target)?;
-    if url.to_ascii_lowercase().starts_with("mailto:") { Err("only http and https links are opened") } else { Ok(url) }
+    if url.to_ascii_lowercase().starts_with("mailto:") { Err("only http and https links are allowed") } else { Ok(url) }
 }
 
 #[cfg(test)]

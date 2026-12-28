@@ -77,7 +77,7 @@ impl RenameList {
     fn hint(&self) -> String {
         let places = counted(self.places, "place");
         let files = counted(self.files, "file");
-        format!("{places} in {files} \u{b7} Enter renames \u{b7} Escape cancels")
+        format!("{places} in {files} \u{b7} Enter: rename \u{b7} Esc: cancel")
     }
 }
 
@@ -166,7 +166,7 @@ impl NewName {
     fn new(original: String, is_above: bool) -> Self {
         let mut asks = Asks::default();
         asks.keyboard(NAME);
-        Self { typed: original.clone(), original, hint: "Looking for the places\u{2026}".to_owned(), is_above, list: None, asks }
+        Self { typed: original.clone(), original, hint: "Searching for references...".to_owned(), is_above, list: None, asks }
     }
 
     fn set_list(&mut self, list: RenameList, reader: Option<Highlighter>) {
@@ -324,7 +324,7 @@ impl HexApp {
             let ending = from.extension().and_then(|ending| ending.to_str()).unwrap_or_default();
             match list {
                 Some(list) => card.set_list(list, Highlighter::for_extension(ending)),
-                None => "Enter renames \u{b7} Escape cancels".clone_into(&mut card.hint),
+                None => "Enter: rename \u{b7} Esc: cancel".clone_into(&mut card.hint),
             }
         }
         self.rename_place(prompt);
@@ -352,7 +352,7 @@ mod tests {
             names: vec![(0, 0, 3), (1, 4, 3), (2, 0, 3)],
             files: vec![file(0, "a.rs", 2), file(2, "b.rs", 1)],
         });
-        assert_eq!(list.hint(), "3 places in 2 files \u{b7} Enter renames \u{b7} Escape cancels");
+        assert_eq!(list.hint(), "3 places in 2 files \u{b7} Enter: rename \u{b7} Esc: cancel");
         let mut name = NewName::new("run".to_owned(), false);
         name.set_list(list, None);
         name.types("start".to_owned());

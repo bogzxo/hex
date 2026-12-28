@@ -69,7 +69,7 @@ pub(super) fn take_settings(from: &Path, to: &Path) -> io::Result<bool> {
     fs::create_dir_all(to)?;
     let text = SettingsSections::try_write_with(&DiskStorage, None, &sections, &|_, _| None, OnMalformed::Refuse)?;
     DiskStorage.write(&target, &text)?;
-    let note = format!("The settings of the earlier Hex in {} were taken along when this one started for the first time.\nThat folder is as it was. Hex doesn't read it any more.\n", from.display());
+    let note = format!("Settings of the previous Hex version were imported from {} on first start.\nThat folder was not changed. Hex no longer reads it.\n", from.display());
     fs::write(to.join(NOTE), note)?;
     Ok(true)
 }

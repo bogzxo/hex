@@ -378,7 +378,7 @@ fn step<T>(
         .as_ref()
         .is_some_and(|cancel| cancel.load(Ordering::Relaxed))
     {
-        return Err("Cancelled".into());
+        return Err("Canceled".into());
     }
     emit(Event::Stage(index, Stage::Running));
     let started = Instant::now();
@@ -1194,7 +1194,7 @@ mod tests {
         fs::write(&manifest, named.replace("name: \"Dash\", ", "")).unwrap();
         let options = options(&root, Target::PackOnly);
         let refused = publish(&options, &mut |_| panic!("nothing has begun")).unwrap_err();
-        assert!(refused.starts_with("project.hor: ") && refused.contains("no name"), "{refused}");
+        assert!(refused.starts_with("project.hor: ") && refused.contains("requires a name"), "{refused}");
         assert!(!options.output.exists());
         fs::write(&manifest, named).unwrap();
         publish(&options, &mut |_| {}).unwrap();

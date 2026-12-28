@@ -176,7 +176,7 @@ impl MergeSession for MergeConflictView {
         match bytes {
             Ok(bytes) => self.request(text, bytes, open, false, stage_after),
             Err(error) => {
-                self.not_saved = Some(format!("The merge wasn't saved: {error}"));
+                self.not_saved = Some(format!("Can't save the merge: {error}"));
                 return false;
             }
         }
@@ -209,19 +209,19 @@ impl MergeSession for MergeConflictView {
 fn question(session: &MergeSessionData, files: &MergeBinarySides) -> MergeQuestion {
     let [mine, theirs, _] = session.sides.each_ref().map(|side| side.name.as_str());
     let file = &session.title;
-    let keep = |name: &str| format!("Keep the File of {name}");
-    let delete = || "Delete the File".to_owned();
-    let nobody = "Nobody but you can know which of the two is right.".to_owned();
+    let keep = |name: &str| format!("Keep File From {name}");
+    let delete = || "Delete File".to_owned();
+    let nobody = "Choose which version to keep.".to_owned();
     if session.mine_deleted {
-        return MergeQuestion { title: format!("{mine} deleted {file}, {theirs} changed it"), says: nobody, answers: [delete(), keep(theirs)] };
+        return MergeQuestion { title: format!("{mine} deleted {file}, {theirs} modified it"), says: nobody, answers: [delete(), keep(theirs)] };
     }
     if session.theirs_deleted {
-        return MergeQuestion { title: format!("{mine} changed {file}, {theirs} deleted it"), says: nobody, answers: [keep(mine), delete()] };
+        return MergeQuestion { title: format!("{mine} modified {file}, {theirs} deleted it"), says: nobody, answers: [keep(mine), delete()] };
     }
     let size = |bytes: &[u8]| file_size_text(bytes.len() as u64);
     MergeQuestion {
-        title: format!("Both sides changed {file}"),
-        says: format!("It has no lines that could be merged. {mine} has {}, {theirs} has {}.", size(&files.mine), size(&files.theirs)),
+        title: format!("Both sides modified {file}"),
+        says: format!("The file can't be merged by line. Size in {mine}: {}, in {theirs}: {}.", size(&files.mine), size(&files.theirs)),
         answers: [keep(mine), keep(theirs)],
     }
 }
@@ -286,10 +286,10 @@ mod tests {
     #[test]
     fn one_side_of_a_file_without_lines_is_kept_or_deleted() {
         for (deleted, side, bytes, title) in [
-            ([false, false], MergeSide::Mine, vec![0, 1], "Both sides changed a.rs"),
-            ([false, false], MergeSide::Theirs, vec![0, 1, 2], "Both sides changed a.rs"),
-            ([true, false], MergeSide::Mine, vec![0, 1], "main deleted a.rs, gate changed it"),
-            ([false, true], MergeSide::Theirs, vec![0, 1, 2], "main changed a.rs, gate deleted it"),
+            ([false, false], MergeSide::Mine, vec![0, 1], "Both sides modified a.rs"),
+            ([false, false], MergeSide::Theirs, vec![0, 1, 2], "Both sides modified a.rs"),
+            ([true, false], MergeSide::Mine, vec![0, 1], "main deleted a.rs, gate modified it"),
+            ([false, true], MergeSide::Theirs, vec![0, 1, 2], "main modified a.rs, gate deleted it"),
         ] {
             let mut session = session_of(MergeFile::binary(vec![0], vec![0, 1], vec![0, 1, 2]));
             [session.mine_deleted, session.theirs_deleted] = deleted;

@@ -42,14 +42,12 @@ impl Reach {
     const fn words(self) -> [&'static str; 2] {
         match self {
             Self::Nothing | Self::Network => [
-                "This game may use the network",
-                "While it runs it can connect to servers and send them what you do in it. Trust the folder only if you know where \
-                 the game is from, as its programs and tests may run then too.",
+                "This game can access the network",
+                "While running, it can connect to servers and send them data, including your input. Trust the folder only if you know its source: trust also allows its programs and tests to run.",
             ],
             Self::Everything => [
-                "This game runs as a program of its own",
-                "It is built from the code in this folder and can then do whatever you can. Trust the folder only if you know where \
-                 the code is from.",
+                "This game runs as a separate process",
+                "It is built from the code in this folder and runs with your user permissions. Trust the folder only if you know the source of the code.",
             ],
         }
     }
@@ -63,13 +61,13 @@ impl HexApp {
         let [heading, message] = reach.words();
         let question = Question::careful(format!("play {}", root.display()), heading, message, ["Trust and Play", "Not Now"])
             .with_code(root.display().to_string());
-        self.set_status("The game waits, as this folder is not trusted yet.", false);
+        self.set_status("The game wasn't started: the folder isn't trusted yet.", false);
         self.ask(question, move |app, answer| {
             if answer == Some(0) {
                 app.tools_trust(&[folder]);
                 app.engine_run_again();
             } else {
-                app.set_status("The game was not started.", false);
+                app.set_status("The game wasn't started.", false);
             }
         });
         false

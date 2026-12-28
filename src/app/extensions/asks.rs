@@ -200,7 +200,7 @@ fn change(editor: &mut Editor, ask: &Ask, texts: &mut Vec<TabId>) -> Result<(), 
         Ask::Replace { file, from, to, .. } | Ask::Select { file, from, to } => (file, *from, *to),
         _ => return Ok(()),
     };
-    let at = text_of(editor, file.as_deref()).ok_or("the file it wanted to change isn't open any more")?;
+    let at = text_of(editor, file.as_deref()).ok_or("the file to edit is no longer open")?;
     let Some(tab) = editor.tab_mut(at) else { return Ok(()) };
     let document = tab.document();
     let [from, to] = [from, to].map(|place| document.clamp(ext_pos_to_text(document.lines(), place)));
@@ -209,10 +209,10 @@ fn change(editor: &mut Editor, ask: &Ask, texts: &mut Vec<TabId>) -> Result<(), 
         return Ok(());
     };
     if tab.is_diff() || tab.is_placeholder() {
-        return Err("a comparison can't be changed".to_owned());
+        return Err("a comparison is read-only".to_owned());
     }
     if tab.is_read_only() {
-        return Err("the file can only be read".to_owned());
+        return Err("the file is read-only".to_owned());
     }
     if !texts.contains(&tab.id()) {
         texts.push(tab.id());

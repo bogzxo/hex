@@ -129,10 +129,10 @@ fn file_sign(name: &str) -> LineSign {
 pub(in crate::app::navigation) fn command_row(command: &PaletteCommand, found: &FoundCommand, typed: &str) -> NavRow {
     let why = match (found.is_on, command.when.requirement_label()) {
         (true, _) => "",
-        (false, "") => "not now",
+        (false, "") => "unavailable",
         (false, why) => why,
     };
-    let also = found.other_name.map(|words| format!("also called {words}")).unwrap_or_default();
+    let also = found.other_name.map(|words| format!("alias: {words}")).unwrap_or_default();
     let says = joined(&[&command.category, &command.detail, why, &also]);
     let row = NavRow::new(command.label.as_str(), NavTarget::Command(command.id.clone()));
     row.with(|mut row| {
@@ -208,9 +208,9 @@ pub(in crate::app::navigation) fn commands_by_category(commands: &[PaletteComman
     for found in found {
         let command = &commands[found.at];
         let (head, row) = match (found.is_on, found.is_recent) {
-            (false, _) => ("Not now", command_row(command, found, "")),
+            (false, _) => ("Unavailable", command_row(command, found, "")),
             (true, true) => (LAST_USED, command_row(command, found, "")),
-            (true, false) if command.category.is_empty() => ("Others", row(found)),
+            (true, false) if command.category.is_empty() => ("Other", row(found)),
             (true, false) => (command.category.as_str(), row(found)),
         };
         match parts.iter_mut().find(|(known, _)| *known == head) {
@@ -222,15 +222,15 @@ pub(in crate::app::navigation) fn commands_by_category(commands: &[PaletteComman
 }
 
 /// The head of what was used last.
-pub(in crate::app::navigation) const LAST_USED: &str = "Last used";
+pub(in crate::app::navigation) const LAST_USED: &str = "Recently used";
 
 /// What each sign in front of the words narrows the list to.
 const SIGNS: [(&str, &str, Icon); 5] = [
     (">", "Commands", Icon::LIST),
-    ("@", "Names in this file", Icon::SEARCH),
-    ("#", "Names in the project", Icon::SEARCH),
-    (":", "A line of this file", Icon::SEARCH),
-    ("=", "Calculate", Icon::SEARCH),
+    ("@", "Symbols in the current file", Icon::SEARCH),
+    ("#", "Symbols in the workspace", Icon::SEARCH),
+    (":", "Go to line", Icon::SEARCH),
+    ("=", "Calculator", Icon::SEARCH),
 ];
 
 pub(in crate::app::navigation) fn sign_row(name: &str, sign: &'static str, icon: Icon) -> NavRow {
@@ -245,11 +245,11 @@ pub(in crate::app::navigation) fn sign_rows() -> Vec<NavRow> {
 pub(in crate::app::navigation) fn text_rows(typed: &str, found: Option<&TextFound>, keys: &str) -> [NavRow; 2] {
     let quoted = format!("\u{201c}{typed}\u{201d}");
     let (head, name) = match found {
-        None => ("In the text".to_owned(), quoted),
-        Some(TextFound { hits: 0, .. }) => ("In the text".to_owned(), format!("{quoted}, no hits")),
+        None => ("In text".to_owned(), quoted),
+        Some(TextFound { hits: 0, .. }) => ("In text".to_owned(), format!("{quoted}, no matches")),
         Some(found) => {
-            let hits = if found.is_cut { format!("more than {}", counted(found.hits, "hit")) } else { counted(found.hits, "hit") };
-            (format!("In the text of {}", counted(found.files, "file")), format!("{quoted}, {hits}"))
+            let hits = if found.is_cut { format!("more than {}", counted(found.hits, "match")) } else { counted(found.hits, "match") };
+            (format!("In {}", counted(found.files, "file")), format!("{quoted}, {hits}"))
         }
     };
     let row = NavRow::new(name, NavTarget::Search(typed.to_owned())).saying("Search in all files");
@@ -264,7 +264,7 @@ pub(in crate::app::navigation) fn left_out_rows(left_out: &SymbolsLeftOut, reads
     }
     let mut rows = vec![NavRow::head(says)];
     if left_out.has_large(reads_large) {
-        let row = NavRow::new("Search them too", NavTarget::LargeFiles).saying("Takes longer, one file after the other");
+        let row = NavRow::new("Search These Files", NavTarget::LargeFiles).saying("Slower. Files are searched one at a time.");
         rows.push(row.with(|row| row.with_icon(Icon::SEARCH).spare()));
     }
     rows
@@ -307,7 +307,7 @@ pub(in crate::app::navigation) fn line_rows(lines: &[String], rest: &str) -> Vec
     if let Ok(number) = first.parse::<usize>() {
         let line = number.clamp(1, count) - 1;
         let said = match (column, number > count) {
-            (_, true) => format!("Go to line {} (the last, {number} is past the end)", line + 1),
+            (_, true) => format!("Go to line {} (last line, {number} is out of range)", line + 1),
             (Some(column), false) => format!("Go to line {}, column {column}", line + 1),
             (None, false) => format!("Go to line {}", line + 1),
         };
@@ -367,7 +367,7 @@ impl Kind {
     const fn head(self) -> &'static str {
         match self {
             Self::Commands => "Commands",
-            Self::Names => "Names",
+            Self::Names => "Symbols",
             Self::Files => "Files",
             Self::Settings => "Settings",
         }
@@ -378,7 +378,7 @@ impl Kind {
             many,
             match self {
                 Self::Commands => "more command",
-                Self::Names => "more name",
+                Self::Names => "more symbol",
                 Self::Files => "more file",
                 Self::Settings => "more setting",
             },
@@ -463,7 +463,7 @@ mod tests {
         let list = one_list(&groups, &[], &[]);
         let names = names(&list);
         assert_eq!(names[..2], ["Commands", "Commands 0"]);
-        assert_eq!(names[8..11], ["Commands 7", "35 more commands", "Names"]);
+        assert_eq!(names[8..11], ["Commands 7", "35 more commands", "Symbols"]);
         assert_eq!(names[11..17], ["Names 0", "Names 1", "Names 2", "Names 3", "Names 4", "Names 5"], "no row for a single one");
         assert_eq!(names[names.len() - 2..], ["Files 4", "2 more files"]);
         let whole = one_list(&groups, &[Kind::Files], &[]);
@@ -487,7 +487,7 @@ mod tests {
         let list = line_rows(&lines, "13");
         assert_eq!(names(&list)[..3], ["Go to line 13", "130", "131"]);
         assert_eq!(list[0].shown.says, "text 13");
-        assert_eq!(names(&line_rows(&lines, "900"))[0], "Go to line 140 (the last, 900 is past the end)");
+        assert_eq!(names(&line_rows(&lines, "900"))[0], "Go to line 140 (last line, 900 is out of range)");
         assert_eq!(line_rows(&lines, "2:4")[0].target, Some(NavTarget::Line { line: 1, column: 3 }));
         assert_eq!(names(&line_rows(&lines, "TEXT 77")), ["77"]);
         assert!(line_rows(&lines, " ").is_empty() && line_rows(&[], "1").is_empty());
@@ -523,17 +523,17 @@ mod tests {
         let not_now = std::collections::HashSet::from(["off".to_owned()]);
         let found = crate::palette::find_commands(&commands, &not_now, &[], "", &["three".to_owned()]);
         let list = commands_by_category(&commands, &found);
-        assert_eq!(names(&list), ["Last used", "three", "File", "one", "Edit", "two", "Not now", "off"]);
+        assert_eq!(names(&list), ["Recently used", "three", "File", "one", "Edit", "two", "Unavailable", "off"]);
         assert!(list.last().is_some_and(|row| row.shown.is_off && row.shown.says.starts_with("Edit, ")), "{list:?}");
     }
 
     #[test]
     fn the_search_in_the_text_says_what_it_would_find() {
         let said = |found: Option<TextFound>| text_rows("jump", found.as_ref(), "Ctrl+Shift+F").map(|row| row.shown.name);
-        assert_eq!(said(None), ["In the text", "\u{201c}jump\u{201d}"]);
+        assert_eq!(said(None), ["In text", "\u{201c}jump\u{201d}"]);
         let found = |hits, files, is_cut| Some(TextFound { hits, files, is_cut });
-        assert_eq!(said(found(0, 0, false)), ["In the text", "\u{201c}jump\u{201d}, no hits"]);
-        assert_eq!(said(found(23, 4, false)), ["In the text of 4 files", "\u{201c}jump\u{201d}, 23 hits"]);
-        assert_eq!(said(found(5000, 1, true)), ["In the text of 1 file", "\u{201c}jump\u{201d}, more than 5000 hits"]);
+        assert_eq!(said(found(0, 0, false)), ["In text", "\u{201c}jump\u{201d}, no matches"]);
+        assert_eq!(said(found(23, 4, false)), ["In 4 files", "\u{201c}jump\u{201d}, 23 matches"]);
+        assert_eq!(said(found(5000, 1, true)), ["In 1 file", "\u{201c}jump\u{201d}, more than 5000 matches"]);
     }
 }

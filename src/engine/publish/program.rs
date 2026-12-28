@@ -115,7 +115,7 @@ fn run(exe: &Path, args: &[&str], cancel: Option<&AtomicBool>, tell: &mut dyn Fn
         if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
             let _ = child.kill();
             let _ = child.wait();
-            return Err("Cancelled".to_owned());
+            return Err("Canceled".to_owned());
         }
     }
     child.wait().map(|status| status.code()).map_err(|error| error.to_string())
@@ -277,7 +277,7 @@ mod tests {
         fs::write(root.join("main.hor"), format!("{MAIN}\ntest \"it greets\" {{ assert greeting() == \"Good night\"; }}\n")).expect("a script");
         let (result, stages, _) = made(&options);
         let why = result.expect_err("a test fails");
-        assert!(why.starts_with("Run the tests: 1 of 1 test failed. The first one is "), "{why}");
+        assert!(why.starts_with("Run tests: 1 of 1 test failed. The first one is "), "{why}");
         assert!(matches!(stages.last(), Some((1, Stage::Failed))) && !report.output.exists(), "{stages:?}");
 
         if let Some(program) = &mut options.program {
@@ -288,7 +288,7 @@ mod tests {
 
         // Somebody who stops it waits for nothing.
         options.cancel = Some(Arc::new(AtomicBool::new(true)));
-        assert_eq!(made(&options).0.expect_err("it was stopped"), "Cancelled");
+        assert_eq!(made(&options).0.expect_err("stopped"), "Canceled");
         let _ = fs::remove_dir_all(root);
     }
 
@@ -313,7 +313,7 @@ mod tests {
                 });
             }
         });
-        assert_eq!(result.expect_err("it was stopped"), "Run the tests: Cancelled");
+        assert_eq!(result.expect_err("it was stopped"), "Run tests: Canceled");
         assert!(!options.product().exists());
         let _ = fs::remove_dir_all(root);
     }

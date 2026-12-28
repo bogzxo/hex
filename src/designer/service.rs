@@ -541,7 +541,7 @@ impl ServiceModel {
     pub fn begin_edit(&mut self, change: Change, operations: Vec<WireOp>, revision: u64) -> Result<u64, String> {
         if let Some(capabilities) = &self.capabilities {
             if operations.len() > capabilities.max_operations {
-                return Err("that is more at once than the server takes".to_owned());
+                return Err("The change is too large for the language server".to_owned());
             }
             for operation in &operations {
                 let name = match operation {

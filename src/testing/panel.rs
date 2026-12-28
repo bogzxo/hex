@@ -336,7 +336,7 @@ impl TestExplorer {
         };
         let of_frame = |frame: &StackFrame| Some((frame.file.clone()?, frame.line)).filter(|(_, line)| *line > 0);
         let at = frames.iter().find_map(of_frame).or_else(|| Some((test.file.clone()?, test.line.max(1))));
-        let mut place = at.as_ref().map_or_else(String::new, |(file, line)| format!("{}, line {line}", file_name(file)));
+        let mut place = at.as_ref().map_or_else(String::new, |(file, line)| format!("{}:{line}", file_name(file)));
         if let Some(ticks) = test.ticks.filter(|_| case.is_none()) {
             place += &format!("{}after {}", if place.is_empty() { "" } else { ", " }, counted(ticks as usize, "tick"));
         }
@@ -350,17 +350,17 @@ impl TestExplorer {
         if frames.len() > 1 {
             texts.extend(frames.iter().take(MOST_FRAMES).map(|frame| leads(frame.text.clone(), of_frame(frame))));
         }
-        let why_not = if self.status.running { "The tests are running" } else { "" };
+        let why_not = if self.status.running { "tests are running" } else { "" };
         let mut tools = Vec::new();
         if self.debug_of(row).is_some() {
             let goes_back = self.projects.get(p)?.kind == TestKind::Hidl && test.outcome == TestOutcome::Failed;
-            let tip = if goes_back { "Runs it to the line where it fails, from there you can step back" } else { "Runs it in the debugger" };
+            let tip = if goes_back { "Runs to the failing line in the debugger. Step Back is available from there." } else { "Runs in the debugger" };
             tools.push(Tool::new(DEBUG, "Debug").with_tip(tip));
         }
-        tools.push(Tool::new(AGAIN, "Run Again"));
+        tools.push(Tool::new(AGAIN, "Rerun"));
         let tools = tools.into_iter().map(|tool| tool.with_variant(Variant::Secondary).off_because(why_not)).collect();
         let (texts, leads) = texts.into_iter().unzip();
-        Some((LineBelow { texts, rest: "in the output".to_owned(), tools }, leads))
+        Some((LineBelow { texts, rest: "see Output".to_owned(), tools }, leads))
     }
 
     /// What a test said when it failed, with the calls that led there.
@@ -382,32 +382,32 @@ impl TestExplorer {
             return None;
         }
         Some(if !self.filter.is_empty() {
-            "No test has that in its name.".to_owned()
+            "No matching tests".to_owned()
         } else if self.status.discovering {
-            "Looking for tests...".to_owned()
+            "Discovering tests...".to_owned()
         } else if self.status.discovered {
-            format!("No tests were found. Hex looks for {}.", what_is_found())
+            format!("No tests found. Hex detects {}.", what_is_found())
         } else {
-            "Nobody has looked for the tests of this project yet. All finds them and runs them.".to_owned()
+            "Tests not discovered yet. All discovers and runs them.".to_owned()
         })
     }
 
     fn head(&self) -> Vec<Tool> {
         if self.status.running {
             let stop = Tool::new(STOP, "Stop").with_icon(Some(Icon::STOP)).with_variant(Variant::Secondary);
-            return vec![stop.with_tip("Stop the run, what is done keeps its result")];
+            return vec![stop.with_tip("Stop the test run. Finished tests keep their results.")];
         }
         let keys = &self.status.keys;
-        let tip = if keys.is_empty() { "Run all tests".to_owned() } else { format!("Run all tests ({keys})") };
+        let tip = if keys.is_empty() { "Run All Tests".to_owned() } else { format!("Run All Tests ({keys})") };
         // Without any test there is nothing to run, once they were looked for.
         let why_not = match (self.tally.total, self.status.discovering, self.status.discovered) {
-            (0, true, _) => "Hex is looking for the tests",
-            (0, _, true) => "This project has no tests",
+            (0, true, _) => "discovering tests",
+            (0, _, true) => "no tests in this project",
             _ => "",
         };
         let mut tools = vec![Tool::new(ALL, "All").with_icon(Some(Icon::PLAY)).with_variant(Variant::Go).with_tip(tip).off_because(why_not)];
         if self.tally.failed > 0 {
-            tools.push(Tool::new(FAILED, "Failed").with_variant(Variant::Secondary).with_tip("Run those that failed"));
+            tools.push(Tool::new(FAILED, "Failed").with_variant(Variant::Secondary).with_tip("Run Failed Tests"));
         }
         tools
     }
@@ -417,7 +417,7 @@ impl TestExplorer {
         let of = [(self.tally.passed, "passed", Tone::Success), (self.tally.failed, "failed", Tone::Danger), (self.tally.skipped, "skipped", Tone::Neutral)];
         let took = self.status.ended.map(|(took, _)| format_duration(took)).unwrap_or_default();
         let notes = match (self.status.running, self.ago.is_empty()) {
-            (true, _) => vec![format!("{} to go", counted(self.tally.running, "test")), format!("{} to go", self.tally.running)],
+            (true, _) => vec![format!("{} remaining", counted(self.tally.running, "test")), format!("{} remaining", self.tally.running)],
             (false, true) => vec![took],
             (false, false) => vec![format!("{took}, {}", self.ago), took],
         };

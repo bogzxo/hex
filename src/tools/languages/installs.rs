@@ -39,7 +39,7 @@ impl Install {
     #[must_use]
     pub fn at_work(&self) -> String {
         let step = self.steps.get(self.at).map_or("", |step| &step.at_work);
-        if self.steps.len() > 1 { format!("{step}, {} of {}", self.at + 1, self.steps.len()) } else { step.to_owned() }
+        if self.steps.len() > 1 { format!("{step} ({} of {})", self.at + 1, self.steps.len()) } else { step.to_owned() }
     }
 
     /// How far a download is, `31 of about 50 MB` and the share. Nobody knows it of a program that installs something.
@@ -50,7 +50,7 @@ impl Install {
         let size = download_for(adapter)?.size;
         let all: f32 = size.split(' ').next()?.parse().ok()?;
         let got = self.got? as f32 / MB;
-        Some((format!("{got:.0} of about {size}"), (got / all).min(1.0)))
+        Some((format!("{got:.0} of ≈ {size}"), (got / all).min(1.0)))
     }
 
     /// Why it failed, in words for somebody who doesn't read what the program said.
@@ -59,17 +59,17 @@ impl Install {
         let said = self.said.join("\n").to_lowercase();
         let has = |words: &[&str]| words.iter().any(|word| said.contains(word));
         let how = match &self.how {
-            How::Failed(Some(code)) => format!("It ended with the code {code}."),
-            _ => "It could not be started.".to_owned(),
+            How::Failed(Some(code)) => format!("The installer failed with exit code {code}."),
+            _ => "Can't start the installer.".to_owned(),
         };
         if has(&["is not recognized as", "command not found", "not found: ", ": not found"]) {
-            "The program that installs it isn't there. If it was installed a moment ago, press Check Again.".to_owned()
+            "Installer not found. If you have installed it recently, click Check Again.".to_owned()
         } else if has(&["access is denied", "permission denied", "eacces", "eperm", "requires elevation", "administrator privileges"]) {
-            "There is no right to write where it goes.".to_owned()
+            "Access denied. The installer may need administrator rights.".to_owned()
         } else if has(&["enotfound", "etimedout", "econnre", "could not resolve", "getaddrinfo", "connection timed out", "failed to establish", "network is unreachable", "0x80072ee7", "no such host"]) {
-            "There was no connection to where it comes from.".to_owned()
+            "Can't connect to the download server.".to_owned()
         } else if has(&["no space left", "enospc", "not enough space on the disk"]) {
-            "The disk is full.".to_owned()
+            "Disk full.".to_owned()
         } else {
             how
         }
@@ -205,7 +205,7 @@ mod tests {
         assert_eq!(how(&installs), [("a".to_owned(), How::AtWork), ("b".to_owned(), How::Waits)]);
         assert_eq!(end_of(&mut installs), ("a".to_owned(), false));
         let failed = &installs.all()[0];
-        assert_eq!((failed.said.clone(), failed.why()), (vec!["a line".to_owned()], "It ended with the code 3.".to_owned()));
+        assert_eq!((failed.said.clone(), failed.why()), (vec!["a line".to_owned()], "The installer failed with exit code 3.".to_owned()));
         assert_eq!(end_of(&mut installs), ("b".to_owned(), true));
         assert_eq!(how(&installs), [("a".to_owned(), How::Failed(Some(3)))]);
         installs.begin("a".to_owned(), vec![step("echo again")], None);
@@ -232,9 +232,9 @@ mod tests {
             (install.how, install.said) = (How::Failed(Some(1)), vec![line.to_owned()]);
             install.why()
         };
-        assert!(why("npm error code EACCES").starts_with("There is no right"));
-        assert!(why("npm error getaddrinfo ENOTFOUND registry.npmjs.org").starts_with("There was no connection"));
+        assert!(why("npm error code EACCES").starts_with("Access denied"));
+        assert!(why("npm error getaddrinfo ENOTFOUND registry.npmjs.org").starts_with("Can't connect to the download server"));
         assert!(why("'npm' is not recognized as an internal or external command,").contains("isn't there"));
-        assert_eq!(why("Something else"), "It ended with the code 1.");
+        assert_eq!(why("Something else"), "The installer failed with exit code 1.");
     }
 }

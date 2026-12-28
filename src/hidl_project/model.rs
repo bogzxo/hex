@@ -211,11 +211,11 @@ pub fn scaffold_project(
 ) -> Result<(PathBuf, PathBuf), String> {
     let clean_name = name.trim();
     if clean_name.is_empty() {
-        return Err("Project name cannot be empty.".to_owned());
+        return Err("The project name can't be empty.".to_owned());
     }
     // What is there is somebody's work.
     if fs::read_dir(root).is_ok_and(|mut inside| inside.next().is_some()) || root.is_file() {
-        return Err(format!("There is already something in {}.", root.display()));
+        return Err(format!("Folder not empty: {}", root.display()));
     }
     let root = root.to_path_buf();
     if let Some(slug) = template.sample_slug() {
@@ -300,7 +300,7 @@ func main(args: list<text>): int {{
 "#
             );
             game2d::put(&root, "tests/greeting.hor", format!(
-                "namespace {ns}.Tests;\n\nusing {ns};\n\ntest \"a greeting has the name in it\" {{ assert greeting(\"Ada\") == \"Hello, Ada!\"; }}\n"
+                "namespace {ns}.Tests;\n\nusing {ns};\n\ntest \"greeting contains the name\" {{ assert greeting(\"Ada\") == \"Hello, Ada!\"; }}\n"
             ))?;
             fs::write(root.join("src/main.hor"), cli_src)
                 .map_err(|e| format!("Failed to write src/main.hor: {e}"))?;
@@ -315,7 +315,7 @@ func add(a: int, b: int): int => a + b;\n"
                 .map_err(|e| format!("Failed to write src/lib.hor: {e}"))?;
             fs::write(
                 root.join("tests/smoke.hor"),
-                format!("namespace {ns}.Tests;\n\nusing {ns};\n\ntest \"two and three are five\" {{ assert add(2, 3) == 5; }}\n"),
+                format!("namespace {ns}.Tests;\n\nusing {ns};\n\ntest \"add returns the sum\" {{ assert add(2, 3) == 5; }}\n"),
             )
             .ok();
         }
@@ -338,7 +338,7 @@ mod tests {
         for unread in ["capabilities", "window", "assets", "locales", "theme", "icon"] {
             assert!(!source.contains(unread), "{unread}");
         }
-        assert!(!project_source("Shapes", "Shapes", false, TypingMode::Checked).contains("entry"));
+        assert!(!project_source("Editing", "Editing", false, TypingMode::Checked).contains("entry"));
     }
 
     fn scripts_in(folder: &Path, found: &mut Vec<PathBuf>) {

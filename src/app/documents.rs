@@ -900,7 +900,7 @@ impl super::HexApp {
             self.after_tab_change();
         } else {
             self.mount_active_editor();
-            self.set_status("There is nothing to put this tab beside.", false);
+            self.set_status("No second editor for this tab", false);
         }
     }
 
@@ -920,7 +920,7 @@ impl super::HexApp {
     /// The keyboard goes to the first pane of a split, the left or upper one, or to the second.
     fn documents_focus_pane(&mut self, left: bool) {
         if !self.editor.is_split() {
-            self.set_status("The editor isn't split.", false);
+            self.set_status("The editor isn't split", false);
         } else if self.editor.active_pane_is_left() != left {
             self.documents_go_to_other_pane();
         }
@@ -1068,8 +1068,8 @@ impl super::HexApp {
             Some((path, line)) if path.is_file() => {
                 self.queue.push(AppAction::OpenFileAt { path, line, column: 0 });
             }
-            Some(_) => self.set_status("The file isn't there any more.", true),
-            None => self.set_status("The active tab is not a diff.", true),
+            Some(_) => self.set_status("The file no longer exists", true),
+            None => self.set_status("The active tab isn't a diff", true),
         }
     }
 
@@ -1279,13 +1279,13 @@ impl super::HexApp {
                             }
                         }
                         Err(err) => {
-                            self.set_status(format!("Could not reload {name}: {err}"), true);
+                            self.set_status(format!("Can't reload {name}: {err}"), true);
                         }
                     }
                 }
                 ExternalChangeKind::Deleted => {
                     self.set_status(
-                        format!("{name} was deleted on disk. Save to bring it back."),
+                        format!("{name} was deleted on disk. Save to restore it."),
                         true,
                     );
                 }
@@ -1350,7 +1350,7 @@ impl super::HexApp {
             command("diff.toggle_whitespace", "Git: Toggle Ignore Whitespace in Diffs", "Source Control", ""),
             command("diff.toggle_unchanged", "Git: Toggle Collapse Unchanged Lines in Diffs", "Source Control", ""),
             command("diff.open_file", "Git: Open File from Diff", "Source Control", ""),
-            command("diff.other_side", "Compare: Go to the Other Side", "Go", "Alt+F6"),
+            command("diff.other_side", "Compare: Switch Sides", "Go", "Alt+F6"),
             command("diff.next_change", "Go: Next Change", "Go", "Alt+F5"),
             command(
                 "diff.prev_change",
@@ -1544,8 +1544,8 @@ impl super::HexApp {
             command("edit.toggle_fold", "Edit: Toggle Fold", "Edit", "Ctrl+K Ctrl+L"),
             command("edit.fold_inside", "Edit: Fold Recursively", "Edit", "Ctrl+K Ctrl+["),
             command("edit.unfold_inside", "Edit: Unfold Recursively", "Edit", "Ctrl+K Ctrl+]"),
-            command("edit.fold_all_except", "Edit: Fold All Except Here", "Edit", "Ctrl+K Ctrl+-"),
-            command("edit.unfold_all_except", "Edit: Unfold All Except Here", "Edit", "Ctrl+K Ctrl+="),
+            command("edit.fold_all_except", "Edit: Fold All Except Current", "Edit", "Ctrl+K Ctrl+-"),
+            command("edit.unfold_all_except", "Edit: Unfold All Except Current", "Edit", "Ctrl+K Ctrl+="),
             command("edit.go_to_parent_fold", "Go: Parent Fold", "Go", ""),
             command("edit.fold_level_1", "Edit: Fold Level 1", "Edit", "Ctrl+K Ctrl+1"),
             command("edit.fold_level_2", "Edit: Fold Level 2", "Edit", "Ctrl+K Ctrl+2"),
@@ -1567,7 +1567,7 @@ impl super::HexApp {
             ),
             command(
                 "edit.toggle_all_folds",
-                "Edit: Fold or Unfold All",
+                "Edit: Toggle Fold All",
                 "Edit",
                 "",
             ),
@@ -1592,9 +1592,9 @@ impl super::HexApp {
             "view.focus_right_editor" | "view.focus_lower_editor" => self.documents_focus_pane(false),
             "editor.move_to_next_group" => self.documents_move_active(1),
             "editor.move_to_previous_group" => self.documents_move_active(0),
-            "places.back" => self.documents_navigate(Editor::navigate_back, "There is nowhere further back to go."),
-            "places.forward" => self.documents_navigate(Editor::navigate_forward, "There is nowhere further on to go."),
-            "places.last_edit" => self.documents_navigate(Editor::go_to_last_edit, "There is no other edit to go to."),
+            "places.back" => self.documents_navigate(Editor::navigate_back, "No previous location"),
+            "places.forward" => self.documents_navigate(Editor::navigate_forward, "No next location"),
+            "places.last_edit" => self.documents_navigate(Editor::go_to_last_edit, "No other edit location"),
             "diff.compare_saved" => self.documents_compare_with_saved(),
             "diff.compare_clipboard" => self.shell_compare_clipboard(),
             "diff.compare_with" => self.compare_active_with(),
@@ -1603,7 +1603,7 @@ impl super::HexApp {
                 let is_diff = self.with_editor(|ed| ed.toggle_active_diff_mode());
                 self.mount_active_editor();
                 if !is_diff {
-                    self.set_status("The active tab is not a diff.", true);
+                    self.set_status("The active tab isn't a diff", true);
                 }
             }
             "diff.toggle_whitespace" => {
@@ -1615,7 +1615,7 @@ impl super::HexApp {
             "diff.open_file" => self.documents_open_compared_file(),
             "diff.other_side" => {
                 if self.documents_with_shown_diff(|diff| diff.focus_other_side()).is_none() {
-                    self.set_status("The active tab is not a diff.", true);
+                    self.set_status("The active tab isn't a diff", true);
                 }
             }
             "diff.next_change" | "diff.prev_change" => {
@@ -1627,13 +1627,13 @@ impl super::HexApp {
                     // The C# words (`diff.last_change`, `diff.first_change`).
                     Some(ChangeStep::AtEnd) => self.set_status(
                         if next {
-                            "that's the last change"
+                            "Last change"
                         } else {
-                            "that's the first change"
+                            "First change"
                         },
                         false,
                     ),
-                    None => self.set_status("The active tab is not a diff.", true),
+                    None => self.set_status("The active tab isn't a diff", true),
                 }
             }
             "documents.pin" => self.documents_toggle_pin(),
@@ -1664,20 +1664,20 @@ impl super::HexApp {
         if split {
             self.set_status(
                 match (was_split, stacked) {
-                    (false, false) => "The file is shown twice, side by side.",
-                    (false, true) => "The file is shown twice, one above the other.",
-                    (true, false) => "The editors are side by side.",
-                    (true, true) => "The editors are above each other.",
+                    (false, false) => "Editor split, side by side",
+                    (false, true) => "Editor split, stacked",
+                    (true, false) => "Editors side by side",
+                    (true, true) => "Editors stacked",
                 },
                 false,
             );
             self.focus_editor_slot();
         } else if was_split {
-            self.set_status("Editor joined back into one file.", false);
+            self.set_status("Editor split removed", false);
         } else if self.editor.active_tab().is_some_and(|t| !t.can_split()) {
-            self.set_status("Only code files can be shown twice.", true);
+            self.set_status("Only code files support a split editor", true);
         } else {
-            self.set_status("Open a code file to split the editor.", true);
+            self.set_status("Open a code file to split the editor", true);
         }
     }
 
@@ -1695,7 +1695,7 @@ impl super::HexApp {
                 self.focus_editor_slot();
             }
         } else {
-            self.set_status("That tab cannot be opened to the side.", true);
+            self.set_status("This tab can't be opened to the side", true);
         }
     }
 
@@ -1709,7 +1709,7 @@ impl super::HexApp {
                 self.after_tab_change();
             }
             Ok(false) => self.set_status(nowhere, false),
-            Err(err) => self.set_status(format!("Cannot go there: {err}"), true),
+            Err(err) => self.set_status(format!("Can't go to the location: {err}"), true),
         }
     }
 
@@ -1725,7 +1725,7 @@ impl super::HexApp {
             Ok(None) => self.mount_active_editor(),
             Err(err) => {
                 self.mount_active_editor();
-                self.set_status(format!("Cannot compare with the saved file: {err}"), true);
+                self.set_status(format!("Can't compare with the saved file: {err}"), true);
             }
         }
     }
@@ -1739,8 +1739,8 @@ impl super::HexApp {
         self.mount_active_editor();
         self.tabs_dirty = true;
         match pinned {
-            Some(true) => self.set_status("Pinned tab.", false),
-            Some(false) => self.set_status("Unpinned tab.", false),
+            Some(true) => self.set_status("Tab pinned", false),
+            Some(false) => self.set_status("Tab unpinned", false),
             None => {}
         }
     }
@@ -1759,7 +1759,7 @@ impl super::HexApp {
                     self.with_editor(|ed| ed.close_tab_force(index));
                     if !self.previews_open_picture(&path) {
                         // Not a picture the previews show: nothing to put on the placeholder.
-                        self.set_status(format!("Cannot reopen '{}' here.", path.display()), true);
+                        self.set_status(format!("Can't reopen '{}' here", path.display()), true);
                     }
                 }
                 self.vcs
@@ -1773,11 +1773,11 @@ impl super::HexApp {
             }
             Ok(None) => {
                 self.mount_active_editor();
-                self.set_status("No closed tab to reopen.", false);
+                self.set_status("No closed tab to reopen", false);
             }
             Err(err) => {
                 self.mount_active_editor();
-                self.set_status(format!("Cannot reopen the closed tab: {err}"), true);
+                self.set_status(format!("Can't reopen the closed tab: {err}"), true);
             }
         }
     }
@@ -1958,7 +1958,7 @@ impl super::HexApp {
             Some(Ok(SaveOutcome::Unchanged(path))) => {
                 self.set_status(format!("No changes in {}", path.display()), false);
             }
-            Some(Ok(SaveOutcome::ReadOnly)) => self.set_status("Buffer is read-only", true),
+            Some(Ok(SaveOutcome::ReadOnly)) => self.set_status("The file is read-only", true),
             Some(Ok(SaveOutcome::NeedsPath)) => {}
             Some(Ok(SaveOutcome::ExternalConflict(_))) => self.documents_ask_changed(Changed::Tab(tab)),
             Some(Err(err)) => self.set_status(format!("Save failed: {err}"), true),
@@ -1979,7 +1979,7 @@ impl super::HexApp {
                 match tab.path() {
                     Some(_) => lines_changed(tab.saved_text(), &tab.document().text()).filter(|count| *count > 0).map(counted_lines),
                     // The tab of a notebook has none either, but it is no new file.
-                    None if tab.saved_text().is_empty() => Some("in no file yet".to_owned()),
+                    None if tab.saved_text().is_empty() => Some("Unsaved file".to_owned()),
                     None => None,
                 }
             });
@@ -2042,21 +2042,21 @@ impl super::HexApp {
         };
         let who = path.and_then(|path| self.agentic_who_changes(&path));
         let (question, meant) = if gone {
-            let text = "It has changes here that aren't saved. Nothing is written yet.";
+            let text = "The editor has unsaved changes. Nothing has been written yet.";
             let answers = ["Save Again", "Save As...", "Not Now"].map(DialogChoice::new).to_vec();
             (Question::of(key, format!("{name} was deleted"), text, answers), vec![ChangedAnswer::KeepMine, ChangedAnswer::SaveAs])
         } else {
             let mut text = self.documents_say_changes(&changed);
-            text += "Ctrl+Z brings your text back if you take the file. If you keep yours, the file is written over.";
+            text += "Reload discards your changes, Ctrl+Z restores them. Keep My Version overwrites the file on disk.";
             // Each of them changes something, so none is the one that Escape means.
-            let mut answers = vec![(DialogChoice::new("Take the File").risky(true), ChangedAnswer::TakeTheirs)];
+            let mut answers = vec![(DialogChoice::new("Reload from Disk").risky(true), ChangedAnswer::TakeTheirs)];
             if matches!(changed, Changed::Tab(_)) {
                 answers.push((DialogChoice::new("Compare").aside(), ChangedAnswer::Compare));
             }
             answers.push((DialogChoice::new("Save As...").aside(), ChangedAnswer::SaveAs));
-            answers.push((DialogChoice::new("Keep Mine"), ChangedAnswer::KeepMine));
+            answers.push((DialogChoice::new("Keep My Version"), ChangedAnswer::KeepMine));
             let (answers, meant) = answers.into_iter().unzip();
-            let title = who.map_or_else(|| format!("{name} changed outside of Hex"), |who| format!("{who} changed {name}"));
+            let title = who.map_or_else(|| format!("{name} has changed on disk"), |who| format!("{who} changed {name}"));
             (Question::of(key, title, text, answers).that_can_be_left(), meant)
         };
         self.documents_state.asks_about = Some(changed.clone());
@@ -2078,7 +2078,7 @@ impl super::HexApp {
         });
         match counts {
             Some((mine, theirs)) if mine > 0 && theirs > 0 => {
-                format!("Your text has {}, the file on the disk {theirs}. ", counted_lines(mine).replace(" changed", "").replacen("line", "changed line", 1))
+                format!("Editor: {}, file on disk: {theirs}. ", counted_lines(mine).replace(" changed", "").replacen("line", "changed line", 1))
             }
             _ => String::new(),
         }
@@ -2087,7 +2087,7 @@ impl super::HexApp {
     /// Does what was answered to [`Self::documents_ask_changed`].
     fn documents_answer_changed(&mut self, changed: Changed, name: String, answer: Option<ChangedAnswer>) {
         let Some(answer) = answer else {
-            self.set_status(format!("{name} is not saved. Saving it asks again."), true);
+            self.set_status(format!("{name} isn't saved. Saving asks again."), true);
             return;
         };
         let id = match changed {
@@ -2121,9 +2121,9 @@ impl super::HexApp {
                         self.tools.on_document_edited(&path, text.split('\n').map(ToOwned::to_owned).collect(), now);
                         self.engine_follow_script(&path, &text);
                     }
-                    self.set_status(format!("Reloaded {name}. Ctrl+Z brings your changes back."), false);
+                    self.set_status(format!("Reloaded {name}. Ctrl+Z restores your changes."), false);
                 }
-                Err(err) => self.set_status(format!("Could not reload {name}: {err}"), true),
+                Err(err) => self.set_status(format!("Can't reload {name}: {err}"), true),
             },
         }
         self.mount_active_editor();
