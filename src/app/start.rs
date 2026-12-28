@@ -46,6 +46,7 @@ struct Told {
     steps: Option<Steps>,
     keys: Vec<String>,
     code: String,
+    has_installer: bool,
 }
 
 /// The scene that stands still at the moment.
@@ -284,6 +285,7 @@ impl HexApp {
             steps: self.start_steps(),
             keys: ["file.new", "file.open_folder", "file.open", "view.settings", "file.open_recent"].map(keys).into(),
             code: self.settings.borrow().code_font.clone(),
+            has_installer: self.updates.has_installer(),
             shown,
         };
         if self.start.told.as_ref() == Some(&told) {
@@ -333,6 +335,7 @@ impl HexApp {
         };
         let all = Line::new(Icon::FOLDER, format!("{} in all", counted(told.projects, "project")), run("file.open_recent"));
         let news = format!("New in {}", crate::SHORT_VERSION);
+        let modules = told.has_installer.then(|| Line::new(Icon::REFRESH, "Modules and Updates...", run("help.modules")));
         Page {
             brand: StartBrand {
                 icon: Some(crate::look::mark::ICON.clone()),
@@ -348,10 +351,14 @@ impl HexApp {
                 Line::new(Icon::BRANCH, "Clone Repository...", run("vcs.clone")),
             ],
             steps: told.steps.clone(),
-            more: vec![
-                Line::new(Icon::INFO, news, run("help.release_notes")),
-                Line::new(Icon::GEAR, "Settings", AppAction::OpenSettings.into()).with_keys(settings.clone()),
-            ],
+            more: [
+                Some(Line::new(Icon::INFO, news, run("help.release_notes"))),
+                modules,
+                Some(Line::new(Icon::GEAR, "Settings", AppAction::OpenSettings.into()).with_keys(settings.clone())),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
             cards,
             all: (told.projects > 0).then(|| all.with_keys(recent.clone())),
             hint: "Drop a file or folder here to open it".to_owned(),

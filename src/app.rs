@@ -3846,7 +3846,7 @@ impl HexApp {
         if let Some(wait) = start {
             c.commands.request_redraw_after(std::time::Duration::from_millis(wait));
         }
-        if let Some(wait) = self.updates_tick(c.resources.get::<horizon::WakeHandle>(), start.is_none()) {
+        if let Some(wait) = self.updates_tick(start.is_none()) {
             c.commands.request_redraw_after(wait);
         }
         if let Some(wait) = self.saves_tick() {

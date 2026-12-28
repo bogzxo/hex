@@ -5,10 +5,9 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
-use horizon::WakeHandle;
 use horizon::ui::dialogs::DialogChoice;
 use horizon_ui::WidgetId;
 use horizon_ui::panels::StatusBar;
@@ -16,6 +15,7 @@ use serde::Deserialize;
 
 use super::HexApp;
 use super::ask::Question;
+use crate::answers;
 use crate::bridge::AppAction;
 use crate::settings::START_DONE_AFTER;
 
@@ -132,10 +132,14 @@ pub(super) struct Updates {
     restarts: bool,
     item: Option<usize>,
     shown: String,
-    wake: Option<WakeHandle>,
 }
 
 impl Updates {
+    /// Whether this Hex was installed and its installer is still there.
+    pub(super) fn has_installer(&mut self) -> bool {
+        self.programs().is_some()
+    }
+
     fn programs(&mut self) -> Option<&Programs> {
         self.programs.get_or_insert_with(|| Programs::around(&std::env::current_exe().ok()?)).as_ref()
     }
@@ -165,11 +169,8 @@ impl Updates {
 
 impl HexApp {
     /// Once in every frame. `has_started` is whether the start of Hex is done. Says when to look again.
-    pub(super) fn updates_tick(&mut self, wake: Option<&WakeHandle>, has_started: bool) -> Option<Duration> {
+    pub(super) fn updates_tick(&mut self, has_started: bool) -> Option<Duration> {
         self.updates.programs()?;
-        if self.updates.wake.is_none() {
-            self.updates.wake = wake.cloned();
-        }
         // Somebody chose Cancel when Hex asked about unsaved files.
         if self.updates.restarts && !self.should_quit && !self.asks_something() && !self.whole_file_waits() {
             self.updates.restarts = false;
@@ -200,13 +201,9 @@ impl HexApp {
             return;
         }
         let Some(command) = self.updates.programs().map(|programs| programs.ask(look)) else { return };
-        let (sender, receiver) = channel();
-        let wake = self.updates.wake.clone();
+        let (teller, receiver) = answers::channel();
         let thread = std::thread::Builder::new().name("hex-updates".to_owned()).spawn(move || {
-            let _ = sender.send(answer(command));
-            if let Some(wake) = wake {
-                wake.wake();
-            }
+            let _ = teller.send(answer(command));
         });
         if thread.is_ok() {
             self.updates.asked = Some((look, receiver));
@@ -304,9 +301,8 @@ impl HexApp {
     pub(super) fn updates_run_command(&mut self, id: &str) -> bool {
         match id {
             "help.check_updates" => {
-                if self.updates.programs().is_some() {
+                if self.updates.has_installer() {
                     self.updates_ask(Look::Now);
-                    self.ui.request_redraw();
                 } else {
                     self.updates_open_installer("update");
                 }
@@ -345,6 +341,7 @@ mod tests {
     use super::*;
     use crate::app::shortcut_tests::{app, with_a_file};
     use crate::app::typing_tests::Window;
+    use crate::start_screen::StartScreen;
 
     /// A window of a Hex whose installer writes down what it is asked and answers with a file.
     fn installed(name: &str, status: &str) -> (Window, PathBuf) {
@@ -377,6 +374,24 @@ mod tests {
     fn in_status_bar(hex: &HexApp) -> String {
         let bar = hex.status_bar.and_then(|id| hex.ui.get::<StatusBar>(id)).expect("a status bar");
         hex.updates.item.map(|index| bar.items()[index].text.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn the_start_screen_opens_the_installer_only_if_it_is_there() {
+        let (mut window, folder) = installed("updates-start", "{}");
+        app(&mut window).dispatch(AppAction::RunCommand("documents.close_all".to_owned()));
+        window.frame();
+        let has_row = |hex: &mut HexApp| {
+            hex.start_feed();
+            let root = hex.welcome.root().expect("the start screen");
+            let page = hex.ui.get::<StartScreen>(root).expect("the start screen").page();
+            page.more.iter().any(|line| line.name == "Modules and Updates...")
+        };
+        assert!(has_row(app(&mut window)));
+        app(&mut window).updates.programs = Some(None);
+        assert!(!has_row(app(&mut window)));
+        drop(window);
+        let _ = fs::remove_dir_all(folder);
     }
 
     #[test]
