@@ -16,6 +16,7 @@ mod command_tests;
 mod checked;
 mod chrome;
 mod ci_checks;
+mod color_card;
 mod comparing;
 mod conflicts;
 pub mod commands;
@@ -3684,6 +3685,9 @@ impl HexApp {
         {
             let _slow = SlowRender::scope("the actions of Hex", "do");
             self.drain_ui_actions(c);
+        if self.engine_state.out.is_none() {
+            self.engine_color_tick();
+        }
         }
         self.shell_leave_closed_menu();
         self.live_edit_frame(c.input);

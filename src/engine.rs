@@ -9,8 +9,9 @@ mod beside;
 mod biomes3d;
 mod camera3d;
 mod clips;
-mod color_popover;
+mod color_value;
 mod conditions;
+mod curve_popover;
 mod document;
 mod environment3d;
 mod file_editor;
@@ -90,7 +91,8 @@ use horizon_ui::{Action, ContextMenuEntry, Cursor, EventCtx, Paint, Widget};
 use horizon_ui::look::parts;
 use anim_editor::Control;
 use assets_dock::{AssetsDock, Category, Severity, Tab};
-use color_popover::{Part, Popover};
+use color_value::Picking;
+use curve_popover::Popover;
 use document::{COMPONENTS, Document, Transform, Write, quoted, unquote, vector};
 use gizmos::{Handle, Pull, Tool};
 use inspector::{Inspector, Kind, Property};
@@ -196,7 +198,8 @@ enum Hit {
     ProfilerHint,
     /// A folded run of numbered siblings in the tree.
     Group(u64),
-    Popover(Part),
+    /// A point of a curve, 0 or 1.
+    Popover(usize),
     PopoverBody,
     PopoverClose,
     PopoverPreset(usize),
@@ -660,7 +663,7 @@ enum Drag {
         before: String,
     },
     Popover {
-        part: Part,
+        part: usize,
         before: String,
     },
     /// The timeline, by the area that was hit.
@@ -757,6 +760,8 @@ pub(crate) struct EngineWorkspaceView {
     /// Where each prefab reference of the tree leads, until the files are listed again.
     located: RefCell<HashMap<String, Option<Rc<Path>>>>,
     popover: Option<Popover>,
+    /// The color that somebody chooses for a field in the card beside it.
+    picking: Option<Picking>,
     /// What a dragged asset would look like, for as long as it is dragged over.
     ghost: Option<Ghost>,
     /// Where an `Alt` click waits for the running game's answer.
@@ -856,6 +861,7 @@ impl EngineWorkspaceView {
             pictures: RefCell::new(None),
             located: RefCell::new(HashMap::new()),
             popover: None,
+            picking: None,
             ghost: None,
             pending_pick: None,
             play: PlayState::default(),
@@ -3733,6 +3739,10 @@ impl Widget for EngineWorkspaceView {
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         let area = ctx.bounds;
+        // A press beside the card with the colors keeps the one that was chosen, before anything else is changed.
+        if matches!(&event.event, InputEvent::Pointer(p) if p.phase == Phase::Down) {
+            self.end_pick(true);
+        }
         if self.kind_dialog.is_some() {
             return self.kind_event(ctx, event);
         }

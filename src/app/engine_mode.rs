@@ -146,6 +146,8 @@ pub(super) struct EngineState {
     /// The window that publishes the game, once it has been opened, and what it is about.
     publish: Option<Mounted>,
     publishing: Option<Publishing>,
+    /// The card with the colors beside a field of the Inspector.
+    pub(super) color: Option<super::color_card::ColorCard>,
     /// When a replay with a dragged number was last asked for.
     override_asked: Option<Instant>,
     /// The scene or prefab Dawn has on show and the 0-based line its caret is on: the Engine
@@ -583,6 +585,7 @@ impl super::HexApp {
     }
 
     /// The same for the live picture beside the text of a scene.
+                    || self.engine_color_action(widget, action)
     fn engine_side_action(&mut self, widget: WidgetId, action: &Action) -> bool {
         if self.engine_state.side_card == Some(widget) {
             match action {

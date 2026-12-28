@@ -14,7 +14,8 @@ use horizon_graphics::{Canvas, Font};
 use horizon_ui::lists::middle_cut;
 use horizon_ui::{Paint, Theme};
 
-use super::super::color_popover::{byte, curve_points, paint_curve};
+use super::super::color_value::byte;
+use super::super::curve_popover::{curve_points, paint_curve};
 use super::super::document::{measure, unquote};
 use super::super::tags::TAGS;
 use super::super::thumbs::{self, ThumbCache};

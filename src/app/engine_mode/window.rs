@@ -637,7 +637,7 @@ impl HexApp {
     }
 
     /// The keyboard goes to the view of the workspace.
-    pub(super) fn engine_take_keyboard(&mut self) {
+    pub(in crate::app) fn engine_take_keyboard(&mut self) {
         let widget = self.engine_state.out.as_ref().map(|out| out.view).or(self.engine_state.widget);
         let ui = engine_ui!(self);
         ui.set_focus(widget);
@@ -670,6 +670,7 @@ impl HexApp {
         if self.engine_state.out.is_some() {
             return;
         }
+        self.engine_color_close();
         let id = self.engine_mount();
         let had_shown = self.engine_state.active;
         if !had_shown {
@@ -705,6 +706,7 @@ impl HexApp {
 
     /// The window is gone, and the view of the workspace with all it has goes back into the first one.
     fn engine_comes_back(&mut self) {
+        self.engine_color_close();
         let Some(mut out) = self.engine_state.out.take() else { return };
         let id = self.engine_mount();
         move_view(&mut out.ui, out.view, &mut self.ui, id);
@@ -884,6 +886,7 @@ impl HexApp {
         let Some(out) = &mut self.engine_state.out else { return };
         c.update_ui(&mut out.ui, dt);
         let emitted: Vec<_> = out.ui.drain_actions().collect();
+        self.engine_color_tick();
         for (widget, action) in emitted {
             self.engine_window_action(c, widget, &action);
         }
@@ -949,6 +952,7 @@ impl HexApp {
                 self.queue.push(AppAction::ShowBottomTab(BottomTab::Problems));
             }
         } else if widget == out.view {
+                || self.engine_color_action(widget, action)
             self.engine_workspace_action(action);
         } else {
             let _ = self.engine_publish_action(widget, action)
