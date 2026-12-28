@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, channel, sync_channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::assets_dock::AssetsDock;
@@ -14,12 +14,10 @@ pub(super) type Stamp = (Option<SystemTime>, u64);
 
 /// At most this often. A big project is looked at less often, for the disk to have rest.
 const EVERY: Duration = Duration::from_secs(1);
-/// How often when nothing else wakes the window, so that a new file is there before the pointer is over the list.
+/// How often when nobody asks, so that a new file is there before the pointer is over the list.
 const IDLE: Duration = Duration::from_secs(2);
 /// How many times as long as a look took nobody looks again.
 const REST: u32 = 20;
-/// How soon the window comes back for the answer of a look.
-const SOON: Duration = Duration::from_millis(30);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Listing {
@@ -86,74 +84,121 @@ pub(super) fn stamp(file: &std::fs::Metadata) -> Stamp {
     (file.modified().ok(), file.len())
 }
 
-/// Looks at the folder now and then.
+/// Looks at the folder on a thread, at most as often as somebody asks. The window is only woken when something is different
+/// there, so one at rest draws nothing.
 #[derive(Default)]
 pub(super) struct Lister {
     known: Listing,
-    /// The answer of a look that is under way, with how long it took.
-    looking: Option<Receiver<(Listing, Duration)>>,
+    /// When `known` was found, by whoever gave it to [`Self::start`].
     looked: Option<Instant>,
-    rest: Duration,
-    /// Somebody asked too early. They get their look when it's time, also if nothing else wakes the window.
-    owed: bool,
+    /// Whether it also looks when nobody asks.
+    alone: bool,
+    watch: Option<Watch>,
+}
+
+struct Watch {
+    /// Has room for one, which stands for all since the last look.
+    asks: SyncSender<()>,
+    news: Receiver<(Listing, Changes)>,
+    /// How many looks are over.
+    #[cfg(test)]
+    looks: std::sync::Arc<std::sync::atomic::AtomicU32>,
 }
 
 impl Lister {
-    /// Takes what the folder has now as known. The answer of a look that is under way is too old after this.
-    pub fn start(&mut self, now: Listing) {
-        *self = Self { known: now, looked: Some(Instant::now()), rest: EVERY, ..Self::default() };
+    /// One that goes on looking while nothing else wakes the window.
+    pub fn alone() -> Self {
+        Self { alone: true, ..Self::default() }
     }
 
-    /// What is different since the last time, once a look that found something is over.
+    /// Takes what the folder has now as known. What a look finds that is under way is too old after this.
+    pub fn start(&mut self, now: Listing) {
+        *self = Self { known: now, looked: Some(Instant::now()), alone: self.alone, watch: None };
+    }
+
+    /// What is different since the last time, once a look found something.
     pub fn poll(&mut self, root: &Path) -> Option<(Listing, Changes)> {
-        if let Some(answer) = &self.looking {
-            let (now, took) = match answer.try_recv() {
-                Ok(answer) => answer,
-                Err(TryRecvError::Empty) => return None,
-                Err(TryRecvError::Disconnected) => {
-                    self.looking = None;
-                    return None;
-                }
-            };
-            self.rest = EVERY.max(took * REST);
-            self.looking = None;
-            self.looked = Some(Instant::now());
-            let changes = self.known.changes(&now);
-            if changes.is_empty() {
-                return None;
+        if self.watch.is_none() {
+            self.watch = self.begin(root);
+        }
+        let watch = self.watch.as_ref()?;
+        match watch.news.try_recv() {
+            Ok((now, changes)) => {
+                self.known = now.clone();
+                return Some((now, changes));
             }
-            self.known = now.clone();
-            return Some((now, changes));
+            // When there is no room somebody has asked already.
+            Err(TryRecvError::Empty) => _ = watch.asks.try_send(()),
+            Err(TryRecvError::Disconnected) => self.watch = None,
         }
-        if self.looked.is_some_and(|at| at.elapsed() < self.rest) {
-            self.owed = true;
-            return None;
-        }
-        self.owed = false;
-        let (answer, answers) = channel();
-        let root = root.to_path_buf();
-        let look = std::thread::Builder::new().name("project files".into());
-        let look = look.spawn(move || {
-            let began = Instant::now();
-            let now = Listing::of(&root);
-            answer.send((now, began.elapsed()))
-        });
-        self.looking = look.is_ok().then_some(answers);
         None
     }
 
-    /// When [`Self::poll`] has something to do.
-    pub fn delay(&self) -> Option<Duration> {
-        if self.looking.is_some() {
-            return Some(SOON);
-        }
-        let rest = if self.owed { self.rest } else { self.rest.max(IDLE) };
-        Some(rest.saturating_sub(self.looked?.elapsed()).max(Duration::from_millis(1)))
+    /// Nobody follows the folder for now. The next [`Self::poll`] has it looked at at once.
+    pub fn leave(&mut self) {
+        self.watch = None;
     }
 
+    pub fn is_at_work(&self) -> bool {
+        self.watch.is_some()
+    }
+
+    fn begin(&self, root: &Path) -> Option<Watch> {
+        let (asks, asked) = sync_channel(1);
+        let (tell, news) = channel();
+        let (root, mut known, alone) = (root.to_path_buf(), self.known.clone(), self.alone);
+        let mut rest = self.looked.map_or(Duration::ZERO, |at| EVERY.saturating_sub(at.elapsed()));
+        #[cfg(test)]
+        let looks = std::sync::Arc::<std::sync::atomic::AtomicU32>::default();
+        #[cfg(test)]
+        let count = looks.clone();
+        let work = move || {
+            loop {
+                std::thread::sleep(rest);
+                // Those who asked until now are answered by this look.
+                if matches!(asked.try_recv(), Err(TryRecvError::Disconnected)) {
+                    return;
+                }
+                let began = Instant::now();
+                let now = Listing::of(&root);
+                rest = EVERY.max(began.elapsed() * REST);
+                let changes = known.changes(&now);
+                if !changes.is_empty() {
+                    known = now.clone();
+                    if tell.send((now, changes)).is_err() {
+                        return;
+                    }
+                    crate::answers::wake();
+                }
+                #[cfg(test)]
+                count.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                let looked = Instant::now();
+                let ask = if alone { asked.recv_timeout(rest.max(IDLE)) } else { asked.recv().map_err(RecvTimeoutError::from) };
+                if matches!(ask, Err(RecvTimeoutError::Disconnected)) {
+                    return;
+                }
+                rest = rest.saturating_sub(looked.elapsed());
+            }
+        };
+        std::thread::Builder::new().name("project files".into()).spawn(work).ok()?;
+        Some(Watch {
+            asks,
+            news,
+            #[cfg(test)]
+            looks,
+        })
+    }
+
+    /// The next [`Self::poll`] has the folder looked at at once.
     #[cfg(test)]
     pub fn hurry(&mut self) {
-        self.looked = None;
+        (self.looked, self.watch) = (None, None);
+    }
+
+    /// Whether a look is over since then.
+    #[cfg(test)]
+    pub fn has_looked(&self) -> bool {
+        self.watch.as_ref().is_some_and(|watch| watch.looks.load(std::sync::atomic::Ordering::Acquire) > 0)
     }
 }
 
@@ -189,11 +234,6 @@ impl ProjectFiles {
     /// Whether it is known what is there, so that the next look can say what is new.
     pub fn has_begun(&self) -> bool {
         self.begun
-    }
-
-    /// When the answer of a look is to be fetched. Nothing else wakes the window for this.
-    pub fn delay(&self) -> Option<Duration> {
-        self.lister.looking.is_some().then_some(SOON)
     }
 }
 
@@ -234,10 +274,10 @@ mod tests {
         let mut look = || {
             files.lister.hurry();
             let mut found = files.poll(&folder);
-            while files.delay().is_some() {
+            while !files.lister.has_looked() {
                 std::thread::sleep(Duration::from_millis(2));
-                found.extend(files.poll(&folder));
             }
+            found.extend(files.poll(&folder));
             found
         };
         assert!(look().is_empty());
@@ -249,34 +289,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
-    /// A window that loads a scene fetches the answer late. The disk had its rest meanwhile.
-    #[test]
-    fn a_look_is_as_long_as_it_took_and_not_as_long_as_its_answer_lay_there() {
-        let mut lister = Lister::default();
-        assert!(lister.poll(Path::new("nowhere")).is_none());
-        std::thread::sleep(Duration::from_secs(1));
-        while lister.looking.is_some() {
-            assert!(lister.poll(Path::new("nowhere")).is_none());
+    /// Asks until the thread has something, at most for `most`.
+    fn found(lister: &mut Lister, folder: &Path, most: Duration) -> Option<Changes> {
+        let began = Instant::now();
+        while began.elapsed() < most {
+            if let Some((_, changes)) = lister.poll(folder) {
+                return Some(changes);
+            }
+            std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(lister.rest < REST * Duration::from_secs(1), "{:?}", lister.rest);
+        None
     }
 
     #[test]
-    fn it_looks_now_and_then_and_sooner_when_somebody_asks() {
+    fn one_that_looks_alone_finds_a_file_without_being_asked_and_says_nothing_before() {
+        let folder = std::env::temp_dir().join(format!("hex-looks-alone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("one.hor"), "1").unwrap();
+        let mut lister = Lister::alone();
+        lister.start(Listing::of(&folder));
+        assert!(lister.poll(&folder).is_none());
+        let watch = lister.watch.as_ref().expect("a thread");
+        assert!(watch.news.recv_timeout(EVERY + IDLE).is_err(), "nothing is different");
+        std::fs::write(folder.join("two.hor"), "2").unwrap();
+        let (now, changes) = watch.news.recv_timeout(4 * IDLE).expect("the new file");
+        assert_eq!((now.files.len(), changes.written), (2, vec![folder.join("two.hor")]));
+
+        // Not while nobody follows the folder, and at once when somebody does again. What it said last was never taken.
+        lister.leave();
+        std::fs::write(folder.join("three.hor"), "3").unwrap();
+        lister.looked = None;
+        let changes = found(&mut lister, &folder, 10 * IDLE).expect("both files");
+        assert_eq!(changes.written.len(), 2);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_disk_has_its_rest_however_often_somebody_asks() {
+        let folder = std::env::temp_dir().join(format!("hex-looks-seldom-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
         let mut lister = Lister::default();
-        assert_eq!(lister.delay(), None, "without a project there is nothing to look at");
-        lister.start(Listing::default());
-        assert!(lister.delay().is_some_and(|wait| wait > EVERY && wait <= IDLE));
-        assert!(lister.poll(Path::new("nowhere")).is_none());
-        assert!(lister.delay().is_some_and(|wait| wait <= EVERY), "who asked too early gets a look later");
-        lister.hurry();
-        assert!(lister.poll(Path::new("nowhere")).is_none());
-        assert_eq!(lister.delay(), Some(SOON));
-        while lister.looking.is_some() {
-            assert!(lister.poll(Path::new("nowhere")).is_none(), "there was nothing and there is nothing");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        // A look that took long, as on a busy machine, is followed by a longer rest.
-        assert!(lister.delay().is_some_and(|wait| wait > EVERY));
+        assert!(found(&mut lister, &folder, EVERY + EVERY / 2).is_none());
+        let looks = lister.watch.as_ref().expect("a thread").looks.load(std::sync::atomic::Ordering::Acquire);
+        assert!((1..=2).contains(&looks), "{looks}");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

@@ -689,6 +689,8 @@ pub(crate) struct EngineWorkspaceView {
     saves: saves::Saves,
     /// When the files of the open documents were looked at last, and as what.
     files_seen: (Option<Instant>, HashMap<PathBuf, (Option<SystemTime>, u64)>),
+    /// A file was missing or couldn't be read at the last look, so there has to be another one.
+    files_unsure: bool,
     /// The last document that was chosen, if it can't be read.
     unread: Option<Unread>,
     /// The scene the project says the game starts with.
@@ -801,9 +803,10 @@ impl EngineWorkspaceView {
             play_document: None,
             saves: saves::Saves::default(),
             files_seen: Default::default(),
+            files_unsure: false,
             unread: None,
             first_scene: None,
-            lister: Lister::default(),
+            lister: Lister::alone(),
             play_keep: false,
             live: None,
             elsewhere: None,
@@ -946,6 +949,8 @@ impl EngineWorkspaceView {
         }
         let Some(root) = self.root.clone() else { return FolderNews::default() };
         let Some((now, changes)) = self.lister.poll(&root) else { return FolderNews::default() };
+        // The open documents may be among them, so their files are looked at right after this.
+        self.files_seen.0 = None;
         if changes.moved {
             self.show_files(now.paths());
         }
@@ -1060,9 +1065,31 @@ impl EngineWorkspaceView {
         Some(format!("Play {short}{}", if short.len() < name.len() { "\u{2026}" } else { "" }))
     }
 
-    /// When [`Self::follow_folder`] wants to be asked again.
-    pub(crate) fn folder_delay(&self) -> Option<Duration> {
-        self.lister.delay()
+    /// Whether the Assets panel has a file with this name.
+    #[cfg(test)]
+    pub(crate) fn lists_file(&self, name: &str) -> bool {
+        self.files().iter().any(|path| path.ends_with(name))
+    }
+
+    /// The text of the open scene.
+    #[cfg(test)]
+    pub(crate) fn document_text(&self) -> Option<&str> {
+        self.document.as_ref().map(|document| document.source.as_str())
+    }
+
+    /// When [`Self::follow_files`] has to look again although nothing in the folder changes any more.
+    pub(crate) fn files_delay(&self) -> Option<Duration> {
+        self.files_unsure.then_some(LOOK_AT_FILES)
+    }
+
+    /// Nobody sees the workspace, so the folder of the project isn't looked at until [`Self::follow_folder`] is called again.
+    pub(crate) fn leave_folder(&mut self) {
+        self.lister.leave();
+    }
+
+    /// Whether the folder of the project is looked at now and then.
+    pub(crate) fn follows_folder(&self) -> bool {
+        self.lister.is_at_work()
     }
 
     /// Takes what the script at `path` declares: its behaviours and their fields.
@@ -1200,9 +1227,11 @@ impl EngineWorkspaceView {
         let seen = &self.files_seen.1;
         let open = self.document.iter().map(|document| &document.path).chain(self.open_documents.keys());
         let mut changed = Vec::new();
+        self.files_unsure = false;
         for path in open {
             // Until its save is through, the file has a text of Hex that the document doesn't count as its own yet.
             if self.saves.is_writing(path) {
+                self.files_unsure = true;
                 continue;
             }
             let stamp = std::fs::metadata(path).map_or((None, 0), |file| (file.modified().ok(), file.len()));
@@ -1225,10 +1254,15 @@ impl EngineWorkspaceView {
                 if stamp.1 == 2 {
                     if self.is_unsaved(&path) { self.saves.changed(path) } else { self.saves.gone(path) }
                     redraw = true;
+                } else {
+                    self.files_unsure = true;
                 }
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                self.files_unsure = true;
+                continue;
+            };
             self.files_seen.1.insert(path.clone(), stamp);
             let shown = self.document.as_ref().is_some_and(|document| document.path == path);
             let chosen = if shown { self.chosen_paths() } else { Vec::new() };
@@ -3950,8 +3984,9 @@ mod script_saved_tests {
         view.lister.hurry();
         view.follow_folder();
         for _ in 0..2_000 {
+            let has_looked = view.lister.has_looked();
             let news = view.follow_folder();
-            if news.redraw || view.folder_delay() != Some(Duration::from_millis(30)) {
+            if news.redraw || has_looked {
                 return news;
             }
             std::thread::sleep(Duration::from_millis(1));
@@ -3979,7 +4014,6 @@ mod script_saved_tests {
         assert_eq!(shown(&view), ["project.hor", "Main.scene.hor", "Hop.hor"]);
         let news = look(&mut view);
         assert!(!news.redraw && news.scripts.is_empty() && news.moved.is_empty());
-        assert!(view.folder_delay().is_some_and(|wait| wait > Duration::from_secs(1)), "the window mostly rests");
 
         // Another program copies a model there and writes the script.
         write("models/chair.glb", "a model");

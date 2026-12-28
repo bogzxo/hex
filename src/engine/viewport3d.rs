@@ -1352,6 +1352,13 @@ impl EngineWorkspaceView {
         self.is_3d() && !self.view3d.borrow().as_ref().is_some_and(|view| view.stage.extractor.was_drawn())
     }
 
+    /// Whether a frame had the open 3D scene in it. From then on the view asks for its next frames itself.
+    #[cfg(test)]
+    pub(crate) fn has_begun_3d(&self) -> bool {
+        let path = self.document_path();
+        self.is_3d() && self.view3d.borrow().as_ref().is_some_and(|view| Some(view.path.as_path()) == path)
+    }
+
     /// Whether the 3D view still waits for a part of its scene. It then shows models as coarse as they are at first.
     pub(crate) fn is_loading_3d(&self) -> bool {
         self.is_preparing_3d() || self.is_3d() && self.view3d.borrow().as_ref().is_some_and(|view| view.stage.is_loading())
