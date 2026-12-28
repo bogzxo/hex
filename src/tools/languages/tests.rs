@@ -41,7 +41,9 @@ fn every_language_of_the_catalog_has_a_page_and_names_only_what_is_in_it() {
         assert!(!server_called(spec).is_empty());
     }
     for language in &all {
-        assert_eq!(language.specs(&catalog).count(), language.servers.len(), "{}", language.name);
+        // The one for HIDL is Hex itself, which adds it when it starts.
+        let known = if language.is_hidl() { 0 } else { language.servers.len() };
+        assert_eq!(language.specs(&catalog).count(), known, "{}", language.name);
         for tool in language.runs_with {
             assert!(catalog.tools().iter().any(|known| known.id == *tool), "{} runs with {tool}, which the catalog doesn't have", language.name);
         }
