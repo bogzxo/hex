@@ -39,11 +39,6 @@ impl Side {
     pub fn new(title: &str, version: &str, at: f32) -> Self {
         Self { title: title.into(), version: version.into(), goal: at, lines: Vec::new(), at, mark: AppIcon::new(MARK) }
     }
-
-    /// Puts the sun there at once.
-    pub fn set_at(&mut self, at: f32) {
-        (self.goal, self.at) = (at, at);
-    }
 }
 
 fn mix(from: [u8; 3], to: [u8; 3], share: f32) -> Color {

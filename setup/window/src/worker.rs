@@ -40,16 +40,19 @@ pub enum Job {
     Open(PathBuf),
 }
 
+/// What the address of the updates offers, if it has a newer version.
+pub type Checked = Result<Option<(Box<List>, Offer)>, Trouble>;
+
 /// What the window gets to know.
 #[derive(Debug)]
 pub enum Say {
     Looked(Result<Box<Overview>, Trouble>),
     Listed(Result<Box<List>, Trouble>),
-    Checked(Result<Option<(Box<List>, Offer)>, Trouble>),
+    Checked(Checked),
     Loaded { done: u64, all: u64 },
     Waits { seconds: u64, why: String },
     InPlace(String),
-    Gone(String),
+    Gone,
     Done(Result<Outcome, Trouble>),
     Settings(Option<(PathBuf, u64)>),
     /// Whether another program goes on.
@@ -192,7 +195,7 @@ impl Talk for Line {
             }
             Event::Waits { seconds, why } => Say::Waits { seconds, why: why.into() },
             Event::InPlace(id) => Say::InPlace(id.into()),
-            Event::Gone(id) => Say::Gone(id.into()),
+            Event::Gone(_) => Say::Gone,
             Event::Note(_) => return,
         };
         self.send(say);
