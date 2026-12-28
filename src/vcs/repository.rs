@@ -13,7 +13,7 @@ use super::graph::{GIT_GRAPH_LOG_FORMAT, GitGraphRow, build_graph_layout, parse_
 use super::guard;
 use super::line_staging::build_patch_for_line_range;
 use super::merge::{
-    DiskKind, DiskStamp, GitOperation, GitUnmergedFile, MergeModel, MergeRefusal,
+    DiskKind, DiskStamp, GitOperation, GitUnmergedFile, MergeFile, MergeRefusal,
     MergeRefusalKind, MergeSessionData, parse_unmerged_stages,
 };
 use super::process::{self, DEFAULT_TIMEOUT, NETWORK_TIMEOUT};
@@ -247,12 +247,12 @@ impl GitRepository {
     }
 
     /// What a version of a file holds, `None` when the file isn't in it.
-    fn bytes_of(&self, spec: &str) -> Option<Vec<u8>> {
+    pub(super) fn bytes_of(&self, spec: &str) -> Option<Vec<u8>> {
         process::run_bytes(&self.root, &["show", spec], DEFAULT_TIMEOUT).ok()
     }
 
     /// The text of a version of `path` and its encoding. One from before Unicode is the one the file in the folder has.
-    fn text_of(&self, bytes: &[u8], path: &Path) -> (String, TextEncoding) {
+    pub(super) fn text_of(&self, bytes: &[u8], path: &Path) -> (String, TextEncoding) {
         if (bytes.is_ascii() || (detect_encoding(bytes) == TextEncoding::Utf8 && std::str::from_utf8(bytes).is_err()))
             && let encoding @ TextEncoding::Legacy(old) = self.encoding_on_disk(path)
             && let Some(text) = legacy::decode(bytes, old)
@@ -352,29 +352,6 @@ impl GitRepository {
         }
     }
 
-    /// Reads full commit details and patch for `hash`.
-    pub fn show_commit(&self, hash: &str) -> Result<String, String> {
-        process::validate_ref(hash)?;
-        let res = process::run(
-            &self.root,
-            &[
-                "show",
-                "--stat",
-                "--patch",
-                "--no-color",
-                "--format=%H%n%an <%ae>%n%ad%n%n%B",
-                hash,
-            ],
-            None,
-            DEFAULT_TIMEOUT,
-        );
-        if res.ok() {
-            Ok(res.output)
-        } else {
-            Err(res.said())
-        }
-    }
-
     /// Lists stash entries newest first.
     pub fn stash_list(&self) -> Result<Vec<GitStashEntry>, String> {
         let fmt = format!("--format={STASH_LIST_FORMAT}");
@@ -465,22 +442,6 @@ impl GitRepository {
     /// Drops `stash@{index}`.
     pub fn stash_drop(&self, index: usize) -> Result<(), String> {
         self.run_stash_verb("drop", index)
-    }
-
-    /// Returns the unified patch for `stash@{index}` (including untracked files).
-    pub fn stash_show(&self, index: usize) -> Result<String, String> {
-        let spec = format!("stash@{{{index}}}");
-        let res = process::run(
-            &self.root,
-            &["stash", "show", "-p", "--no-color", "--include-untracked", &spec],
-            None,
-            DEFAULT_TIMEOUT,
-        );
-        if res.ok() {
-            Ok(res.output)
-        } else {
-            Err(res.said())
-        }
     }
 
     /// Applies a unified diff patch directly to the index (`git apply --cached --unidiff-zero -`).
@@ -821,17 +782,17 @@ impl GitRepository {
             };
             let mine_deleted = st.mine.is_none();
             let theirs_deleted = st.theirs.is_none();
-            let model = if mine_deleted || theirs_deleted {
-                MergeModel::binary(base, mine, theirs)
+            let file = if mine_deleted || theirs_deleted {
+                MergeFile::binary(base, mine, theirs)
             } else {
-                MergeModel::from_three_bytes(&base, &mine, &theirs, "Current", "Base", "Incoming")
+                MergeFile::from_three_bytes(&base, &mine, &theirs)
             };
             return Ok(MergeSessionData {
                 repo: Some(self.root.clone()),
                 path: path.to_path_buf(),
                 title,
                 sides: self.sides_of(&rel),
-                model,
+                file,
                 stages,
                 mine_deleted,
                 theirs_deleted,
@@ -847,8 +808,8 @@ impl GitRepository {
             ..disk
         };
         let (text, enc) = super::merge::text_of(&raw, None).ok_or_else(|| "It isn't a text file.".to_owned())?;
-        let model = MergeModel::from_markers(&text, enc);
-        if model.conflict_count() == 0 {
+        let file = MergeFile::from_markers(&text, enc);
+        if file.texts().is_none_or(|texts| texts.conflict_count() == 0) {
             return Err("No merge conflict markers found in file.".to_owned());
         }
         Ok(MergeSessionData {
@@ -856,7 +817,7 @@ impl GitRepository {
             path: path.to_path_buf(),
             title,
             sides: self.sides_of(&rel),
-            model,
+            file,
             stages: None,
             mine_deleted: false,
             theirs_deleted: false,

@@ -12,7 +12,7 @@ use horizon::ui::platform::PlatformDialogs;
 
 use super::dawn_extras::DawnPick;
 use super::{AppAction, HexApp};
-use crate::editor::{DiffMode, EditorTab, SideBySideDiff, TabId, read_document_file};
+use crate::editor::{EditorTab, SideBySideDiff, TabId, read_document_file};
 use crate::preview::is_picture_path;
 use crate::settings::keys_shown;
 use crate::theme::{ComparisonOptions, build_comparison_options};
@@ -62,12 +62,11 @@ fn compare_tools(diff: &SideBySideDiff, is_narrow: bool, keys: &dyn Fn(&str, &st
     ];
     if !is_narrow {
         tools.insert(0, Tool::words(diff.summary()));
-        let has_meaning = !diff.semantic_changes().is_empty();
-        let shown = (diff.showing_meaning(), diff.mode());
-        tools.push(Tool::choice(SIDE_BY_SIDE, "Side by Side", shown == (false, DiffMode::SideBySide)));
-        tools.push(Tool::choice(UNIFIED, "Unified", shown == (false, DiffMode::Unified)));
-        if has_meaning {
-            let meaning = Tool::choice(MEANING, "Values", shown.0);
+        let (values, unified) = (diff.shows_values(), diff.look().unified);
+        tools.push(Tool::choice(SIDE_BY_SIDE, "Side by Side", !values && !unified));
+        tools.push(Tool::choice(UNIFIED, "Unified", !values && unified));
+        if !diff.value_changes().is_empty() {
+            let meaning = Tool::choice(MEANING, "Values", values);
             tools.push(meaning.with_tip("The values that differ, by entity and property"));
         }
     }
@@ -98,9 +97,9 @@ impl HexApp {
             return;
         }
         match id {
-            SIDE_BY_SIDE => drop(self.documents_with_shown_diff(|diff| diff.set_mode(DiffMode::SideBySide))),
-            UNIFIED => drop(self.documents_with_shown_diff(|diff| diff.set_mode(DiffMode::Unified))),
-            MEANING => drop(self.documents_with_shown_diff(|diff| diff.showing_meaning() || diff.toggle_meaning())),
+            SIDE_BY_SIDE => drop(self.documents_with_shown_diff(|diff| diff.show_unified(false))),
+            UNIFIED => drop(self.documents_with_shown_diff(|diff| diff.show_unified(true))),
+            MEANING => drop(self.documents_with_shown_diff(|diff| diff.shows_values() || diff.toggle_values())),
             OPTIONS => self.compare_open_options(),
             command => self.queue.push(AppAction::RunCommand(command.to_owned())),
         }

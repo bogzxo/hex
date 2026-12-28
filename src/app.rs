@@ -146,7 +146,7 @@ use crate::tools::output::{OutputChannelId, OutputStream};
 pub(crate) use self::dawn_extras::key_of;
 use self::tools::logs::{CHANNELS_TOP, OUTPUT_TOP, mount_output};
 use crate::tools::{DebugPanel, Problems, ProblemsPanel, Tools};
-use crate::vcs::{SourceControl, SourceControlView};
+use crate::vcs::{MergeSession, SourceControl, SourceControlPanel, SourceControlView};
 use crate::words::counted;
 use crate::workspace::ExplorerPanel;
 
@@ -1290,8 +1290,8 @@ impl HexApp {
                 let vcs_shared = Rc::clone(&self.vcs);
                 let font = self.theme.code_font_face();
                 if let Some(w) = self.with_sidebar_ui(|pane_ui| {
-                    let mut view = SourceControlView::new(vcs_shared);
-                    view.set_code_font(font);
+                    let mut view = SourceControlView::of(SourceControlPanel::new(vcs_shared));
+                    view.set_code_font(&font);
                     let w = pane_ui.add(view);
                     pane_ui.set_style(
                         w,
@@ -1309,7 +1309,7 @@ impl HexApp {
             }
             SidebarView::Tools if self.debug_panel.is_none() => {
                 let mut panel = DebugPanel::new();
-                panel.set_code_font(self.theme.code_font_face());
+                panel.set_code_font(&self.theme.code_font_face());
                 if let Some(w) = self.with_sidebar_ui(|pane_ui| {
                     let w = pane_ui.add(panel);
                     pane_ui.set_style(
@@ -2644,7 +2644,9 @@ impl HexApp {
             AppAction::TriggerCompletion => self.tools_trigger_completion(),
             AppAction::GoToDefinition => {
                 self.card_place_caret();
-                self.tools_go_to_definition();
+                if !self.vcs_compare_file_of_commit() {
+                    self.tools_go_to_definition();
+                }
             }
             AppAction::FindReferences => {
                 self.card_place_caret();

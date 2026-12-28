@@ -1,9 +1,10 @@
 //! The lines of the panel, and what each of them stands for.
 
 use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
-use horizon_ui::lists::{LineTool, LineValue, ListLine};
+use horizon_ui::lists::{LineSource, LineTool, LineValue, ListLine};
 use horizon_ui::look::Icon;
 use horizon_ui::theme::Tone;
 
@@ -68,20 +69,24 @@ pub(super) enum Row {
 }
 
 impl Row {
-    /// Whether it is the same thing at another stop, where the debugger has other numbers for its values.
-    pub fn is(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Head(a), Self::Head(b)) => a == b,
-            (Self::Start(a), Self::Start(b)) | (Self::Outside(a), Self::Outside(b)) | (Self::Frame(a), Self::Frame(b)) => a == b,
-            (Self::Change { name: a }, Self::Change { name: b }) | (Self::Scope { name: a, .. }, Self::Scope { name: b, .. }) => a == b,
-            (Self::Variable { way: a, .. }, Self::Variable { way: b, .. }) => a == b,
-            (Self::Watch { index: a, expression: x, .. }, Self::Watch { index: b, expression: y, .. }) => a == b && x == y,
-            (Self::NewWatch, Self::NewWatch) => true,
-            (Self::Thread(a), Self::Thread(b)) => a == b,
-            (Self::Stop { path: a, line: x, .. }, Self::Stop { path: b, line: y, .. }) => a == b && x == y,
-            (Self::Watched { id: a }, Self::Watched { id: b }) | (Self::Filter { id: a, .. }, Self::Filter { id: b, .. }) => a == b,
-            _ => false,
+    /// What it is, the same at another stop, where the debugger has other numbers for its values. `None` for one that only says
+    /// something.
+    pub fn id(&self) -> Option<u64> {
+        let mut of = DefaultHasher::new();
+        std::mem::discriminant(self).hash(&mut of);
+        match self {
+            Self::Head(part) => part.hash(&mut of),
+            Self::Start(at) | Self::Outside(at) | Self::Frame(at) => at.hash(&mut of),
+            Self::Change { name } | Self::Scope { name, .. } => name.hash(&mut of),
+            Self::Variable { way, .. } => way.hash(&mut of),
+            Self::Watch { index, expression, .. } => (index, expression).hash(&mut of),
+            Self::NewWatch => {}
+            Self::Thread(id) => id.hash(&mut of),
+            Self::Stop { path, line, .. } => (path, line).hash(&mut of),
+            Self::Watched { id } | Self::Filter { id, .. } => id.hash(&mut of),
+            Self::Note | Self::Function => return None,
         }
+        Some(of.finish())
     }
 }
 
@@ -111,11 +116,62 @@ impl Tool {
     }
 }
 
-/// A line with what it stands for and what its icons do.
-pub(super) struct Made {
-    pub row: Row,
-    pub line: ListLine,
-    pub tools: Vec<Tool>,
+/// The lines with what each stands for and what its icons do.
+#[derive(Default)]
+pub(super) struct Lines {
+    pub rows: Vec<Row>,
+    pub tools: Vec<Vec<Tool>>,
+    ids: Vec<Option<u64>>,
+    lines: Vec<ListLine>,
+}
+
+impl Lines {
+    pub fn of(seen: &Seen, starts: &[Start], folds: &Folds) -> Self {
+        let mut lines = Maker { seen, folds, made: Self::default() };
+        if !seen.is_debugging() {
+            lines.starts(starts);
+        }
+        if seen.is_stopped() {
+            lines.changes();
+            lines.variables();
+        }
+        if seen.is_stopped() || !seen.watches.is_empty() || folds.adds_watch {
+            lines.watches();
+        }
+        if seen.is_stopped() {
+            lines.threads();
+            lines.stack();
+        }
+        lines.stops();
+        lines.made
+    }
+
+    /// Where the row is that has this [`Row::id`].
+    pub fn place_of(&self, id: u64) -> Option<usize> {
+        self.ids.iter().position(|own| *own == Some(id))
+    }
+}
+
+impl LineSource for Lines {
+    fn count(&self) -> usize {
+        self.lines.len()
+    }
+
+    fn line(&self, at: usize) -> ListLine {
+        self.lines.line(at)
+    }
+
+    fn is_head(&self, at: usize) -> bool {
+        self.lines.is_head(at)
+    }
+
+    fn id(&self, at: usize) -> Option<u64> {
+        *self.ids.get(at)?
+    }
+
+    fn parent(&self, at: usize) -> Option<usize> {
+        self.lines.parent(at)
+    }
 }
 
 /// What is folded and open in the panel itself.
@@ -139,40 +195,24 @@ fn numbered(line: u32) -> String {
     format!("line {}", line.saturating_add(1))
 }
 
-struct Lines<'a> {
+struct Maker<'a> {
     seen: &'a Seen,
     folds: &'a Folds,
-    made: Vec<Made>,
+    made: Lines,
 }
 
-pub(super) fn made(seen: &Seen, starts: &[Start], folds: &Folds) -> Vec<Made> {
-    let mut lines = Lines { seen, folds, made: Vec::new() };
-    if !seen.is_debugging() {
-        lines.starts(starts);
-    }
-    if seen.is_stopped() {
-        lines.changes();
-        lines.variables();
-    }
-    if seen.is_stopped() || !seen.watches.is_empty() || folds.adds_watch {
-        lines.watches();
-    }
-    if seen.is_stopped() {
-        lines.threads();
-        lines.stack();
-    }
-    lines.stops();
-    lines.made
-}
-
-impl Lines<'_> {
+impl Maker<'_> {
     fn add(&mut self, row: Row, line: ListLine) {
-        self.made.push(Made { row, line, tools: Vec::new() });
+        self.add_with(row, line, &[]);
     }
 
     fn add_with(&mut self, row: Row, mut line: ListLine, tools: &[(Tool, &str)]) {
         line.tools = tools.iter().map(|(tool, tip)| tool.line(tip)).collect();
-        self.made.push(Made { row, line, tools: tools.iter().map(|(tool, _)| *tool).collect() });
+        let made = &mut self.made;
+        made.ids.push(row.id());
+        made.rows.push(row);
+        made.tools.push(tools.iter().map(|(tool, _)| *tool).collect());
+        made.lines.push(line);
     }
 
     /// The line with the name of a part. True when what is in it is to be shown.

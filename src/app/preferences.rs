@@ -22,13 +22,14 @@ use std::rc::Rc;
 
 use horizon::ui::platform::{AppearancePreferences, PlatformAppearance};
 use horizon_graphics::Font;
+use horizon_ui::compare::CompareLook;
 use horizon_ui::editor::{CaretStyle, CodeEditor, FastCaret, WhitespaceMode};
 use horizon_ui::look::Density;
 use horizon_ui::settings::{DiskStorage, SettingsStorage};
 
 use super::commands::canonical_command_id;
 use crate::bridge::AppAction;
-use crate::editor::{DiffLook, EditorViewConfig, SaveTransforms, SideBySideDiff, TabId};
+use crate::editor::{EditorViewConfig, SaveTransforms, SideBySideDiff, TabId};
 use crate::palette::PaletteSignal;
 use crate::search::{Excludes, SearchPanel};
 use crate::settings::appearance;
@@ -187,7 +188,7 @@ impl Applied {
             sticky_scroll: s.sticky_scroll,
             column_selection: s.column_selection,
             problems_in_lines: s.problems_in_lines,
-            diff: DiffLook {
+            diff: CompareLook {
                 unified: s.diff_unified,
                 ignore_space: s.diff_ignore_whitespace,
                 hide_unchanged: s.diff_hide_unchanged,
@@ -1030,10 +1031,10 @@ impl super::HexApp {
         let (vcs, debugger, face) = (self.vcs_panel, self.debug_panel, self.theme.code_font_face());
         self.with_sidebar_ui(|ui| {
             if let Some(view) = vcs.and_then(|id| ui.get_mut::<SourceControlView>(id)) {
-                view.set_code_font(face.clone());
+                view.set_code_font(&face);
             }
             if let Some(view) = debugger.and_then(|id| ui.get_mut::<DebugPanel>(id)) {
-                view.set_code_font(face);
+                view.set_code_font(&face);
             }
         });
         self.logs_take_font();

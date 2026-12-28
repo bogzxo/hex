@@ -12,11 +12,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use horizon_ui::commands::{CommandRegistry, KeyUse, MenuItemModel, MenuModel};
+use horizon_ui::compare::CompareLook;
 use horizon_ui::menus::MenuBar;
 use horizon_ui::{Action, Ui, WidgetId};
 
 use crate::bridge::{AppAction, BottomTab, SidebarView};
-use crate::editor::{ChangeAction, DiffLook};
+use crate::editor::ChangeAction;
 use crate::palette::{CommandSource, PaletteCommand};
 use crate::settings::{RecentFiles, SHOWN_RECENT};
 
@@ -2944,14 +2945,14 @@ pub struct ComparisonMenu {
     pub has_selection: bool,
     /// The side that was clicked can be edited.
     pub can_type: bool,
-    pub look: DiffLook,
+    pub look: CompareLook,
     pub has_file: bool,
 }
 
 /// What the menu at the end of the row of tabs has to know about a comparison.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ComparisonOptions {
-    pub look: DiffLook,
+    pub look: CompareLook,
     /// The row has no room for the two ways to show it.
     pub is_narrow: bool,
     pub has_file: bool,
@@ -2979,7 +2980,7 @@ impl ComparisonRows {
         self.actions.insert(number, action);
     }
 
-    fn push_look(&mut self, look: DiffLook, with_unified: bool) {
+    fn push_look(&mut self, look: CompareLook, with_unified: bool) {
         if with_unified {
             self.push(("Unified View", "", run("diff.toggle_mode")), true, look.unified);
         }

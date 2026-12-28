@@ -20,11 +20,11 @@ use crate::app::{TAB_STRIP_H, below_header};
 use crate::bridge::{AppAction, BottomTab};
 use crate::dock::DockWorkbenchHost;
 use crate::tools::debug::DapState;
-use crate::tools::data_tip::DataTip;
+use crate::tools::data_tip::data_tip;
 use crate::tools::lsp::{LspCompleted, LspRequestKind, RequestId};
 use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::tasks::TaskGroup;
-use crate::tools::why_card::CausalLayer;
+use crate::tools::why_card::causal_layer;
 use crate::tools::{
     LspExtra, RUN_COMMAND_PREFIX, TaskPickerPanel, is_watch, task_for_run_command,
 };
@@ -333,7 +333,7 @@ impl super::super::HexApp {
         }
         let face = self.theme.code_font_face();
         let center = self.with_center_ui(|ui| {
-            let (causal, datatip) = (ui.add(CausalLayer::new(face)), ui.add(DataTip::default()));
+            let (causal, datatip) = (ui.add(causal_layer(face)), ui.add(data_tip()));
             for id in [causal, datatip] {
                 let (at, fill) = (Origin::TopLeft, Fill::Both);
                 ui.set_style(id, Style { anchor: at, pivot: Some(at), fill, ..Default::default() });

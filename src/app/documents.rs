@@ -29,6 +29,7 @@ use horizon::ui::editor::CodeEditor;
 use horizon::ui::{Action, Ui, WidgetId};
 use horizon_input::{InputState, MouseButton};
 use horizon_syntax::FoldKind;
+use horizon_ui::compare::ChangeStep;
 use horizon_ui::containers::{SplitAxis, Splitter};
 use horizon_text::{LetterCase, TextDocument, TextPosition};
 
@@ -37,8 +38,8 @@ use super::windows::SHEET_Z;
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::dock::{DockWorkbenchHost, SecondRow};
 use crate::editor::{
-    ChangeStep, DiffKind, DiffViewAction, Editor, EditorError, EditorTab, ExternalChangeKind, PendingClosePrompt, SaveOutcome,
-    SideBySideDiff, TabId, TabPlace,
+    DiffKind, DiffViewAction, Editor, EditorError, EditorTab, ExternalChangeKind, PendingClosePrompt, SaveOutcome, SideBySideDiff,
+    TabId, TabPlace, no_comparison,
 };
 use crate::theme::ComparisonMenu;
 
@@ -443,11 +444,11 @@ impl super::HexApp {
         };
         let center = wb.ensure_center_ui();
 
-        let diff = center.add(SideBySideDiff::placeholder());
+        let diff = center.add(no_comparison());
         center.set_style(diff, fill_both());
         center.set_visible(diff, false);
 
-        let second_diff = center.add(SideBySideDiff::placeholder());
+        let second_diff = center.add(no_comparison());
         center.set_style(second_diff, pane(Rect::ZERO));
         center.set_visible(second_diff, false);
 
@@ -586,7 +587,7 @@ impl super::HexApp {
                 && !editor.swap_tab_diff(old, slot)
             {
                 // The tab went away while mounted: do not hand its diff to the next tab.
-                *slot = SideBySideDiff::placeholder();
+                *slot = no_comparison();
             }
         }
         for (slot, mounted, want) in diffs {
@@ -1194,10 +1195,10 @@ impl super::HexApp {
     }
 
     fn documents_poll_diff_actions(&mut self) {
-        if self.documents_look_at_diff(false, SideBySideDiff::wants_something) != Some(true) {
+        if self.documents_look_at_diff(false, |diff| diff.wants_something()) != Some(true) {
             return;
         }
-        let actions = self.documents_with_shown_diff(SideBySideDiff::take_actions).unwrap_or_default();
+        let actions = self.documents_with_shown_diff(|diff| diff.take_actions()).unwrap_or_default();
         for action in actions {
             match action {
                 DiffViewAction::Look(look) => {
@@ -1236,7 +1237,7 @@ impl super::HexApp {
             diff.right_click(bounds, at)?;
             let code = diff.focused_editor();
             Some(ComparisonMenu {
-                actions: diff.change_actions().collect(),
+                actions: diff.buttons().into_iter().map(|(action, _)| action).collect(),
                 on_change: diff.change_at_caret().is_some(),
                 has_selection: code.document().has_selection(),
                 can_type: !code.read_only,
@@ -1533,6 +1534,7 @@ impl super::HexApp {
             command("diff.toggle_whitespace", "Git: Toggle Ignore Whitespace in Diffs", "Source Control", ""),
             command("diff.toggle_unchanged", "Git: Toggle Collapse Unchanged Lines in Diffs", "Source Control", ""),
             command("diff.open_file", "Git: Open File from Diff", "Source Control", ""),
+            command("diff.other_side", "Compare: Go to the Other Side", "Go", "Alt+F6"),
             command("diff.next_change", "Go: Next Change", "Go", "Alt+F5"),
             command(
                 "diff.prev_change",
@@ -1782,9 +1784,9 @@ impl super::HexApp {
             "diff.compare_with" => self.compare_active_with(),
             "file.save_without_formatting" => self.save_without_formatting(),
             "diff.toggle_mode" => {
-                let mode = self.with_editor(|ed| ed.toggle_active_diff_mode());
+                let is_diff = self.with_editor(|ed| ed.toggle_active_diff_mode());
                 self.mount_active_editor();
-                if mode.is_none() {
+                if !is_diff {
                     self.set_status("The active tab is not a diff.", true);
                 }
             }
@@ -1795,6 +1797,11 @@ impl super::HexApp {
                 self.dawn_switch("Collapsing unchanged lines in diffs", |settings| &mut settings.diff_hide_unchanged);
             }
             "diff.open_file" => self.documents_open_compared_file(),
+            "diff.other_side" => {
+                if self.documents_with_shown_diff(|diff| diff.focus_other_side()).is_none() {
+                    self.set_status("The active tab is not a diff.", true);
+                }
+            }
             "diff.next_change" | "diff.prev_change" => {
                 let next = cmd == "diff.next_change";
                 let step = self.with_editor(|ed| ed.step_diff_change(next));

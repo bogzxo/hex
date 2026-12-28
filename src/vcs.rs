@@ -10,6 +10,7 @@
 
 pub mod blame;
 pub mod clone;
+mod commits;
 pub mod diff;
 pub mod graph;
 pub mod guard;
@@ -19,16 +20,13 @@ pub mod hidl_structural;
 pub mod line_diff;
 pub mod line_staging;
 pub mod merge;
-mod merge_over;
-mod merge_panes;
+pub mod merge_editor;
 mod merge_sides;
-mod merge_values;
-pub mod merge_widget;
-mod message_box;
 mod panel;
 pub mod permalink;
 pub mod process;
 pub mod rebase;
+mod rebase_planner;
 mod refs;
 mod refusals;
 pub mod repository;
@@ -48,9 +46,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use diff::{diff_lines, split_diff_lines};
-use permalink::{LinkUse, LinkedPlace};
+use permalink::{LinkUse, LinkedBranch, LinkedPage, LinkedPlace};
 use refusals::{local_changes_in_the_way, push_rejected};
 
+pub use commits::{ChangedFile, CommitVersions, ShownCommit};
 pub use blame::{GitBlameLine, format_relative_time, now_unix_secs, parse_blame_porcelain};
 pub use diff::{
     DiffHunk, DiffRun, DiffText, UnifiedDiff, UnifiedHunk, UnifiedLine, UnifiedLineKind,
@@ -70,13 +69,12 @@ pub use line_staging::{
 };
 pub use merge::{
     DiskKind, DiskStamp, GitConflict, GitConflictPick, GitIndexStage, GitOperation,
-    GitUnmergedFile, LineEnding, MergeBinarySides, MergeBlock, MergeChoice, MergeModel,
-    MergeRefusal, MergeRefusalKind, MergeRegion, MergeSaveRequest, MergeSessionData, MergeSide,
-    MergeSideName, MergeWorkResult, find_conflicts, merge_three_way, parse_unmerged_stages,
-    settle_conflict,
+    GitUnmergedFile, LineEnding, MergeBinarySides, MergeFile, MergeRefusal, MergeRefusalKind,
+    MergeSaveRequest, MergeSessionData, MergeSides, MergeWorkResult, find_conflicts,
+    parse_unmerged_stages, settle_conflict,
 };
+pub use merge_editor::{MergeConflictView, MergeDraft, MergeSession, OpenMerge, merge_draft_key};
 pub use merge_sides::{MergeCommits, merged_name};
-pub use merge_widget::{MergeConflictView, MergeDraft, MergeStanding, merge_draft_key};
 pub use process::{DEFAULT_TIMEOUT, DISABLED_REASON, GitResult, validate_ref};
 
 /// What git says to `arguments` in `folder`. Nothing if it failed, or where Hex doesn't run it.
@@ -86,9 +84,10 @@ pub fn ask_git(folder: &Path, arguments: &[String], timeout: std::time::Duration
     done.ok().then_some(done.output)
 }
 pub use rebase::{
-    GitCheckpoint, RebaseAction, RebaseCommit, RebasePlan, RebaseView, create_checkpoint,
-    execute_rebase, format_rebase_todo, list_checkpoints, load_rebase_plan, restore_checkpoint,
+    GitCheckpoint, PLANNED_COMMITS, RebaseAction, RebaseCommit, RebasePlan, create_checkpoint, list_checkpoints,
+    load_rebase_plan, restore_checkpoint,
 };
+pub use rebase_planner::{CANCEL as REBASE_CANCEL, RUN as REBASE_RUN, RebasePlanner, RebaseView};
 pub use repository::{BinaryVersions, GitRepository, Refs, Standing};
 pub use stash::{GitStashEntry, STASH_LIST_FORMAT};
 pub use status::{
@@ -97,12 +96,12 @@ pub use status::{
 };
 pub use trust::Asked;
 pub use view::{
-    BlameState, BranchChoice, BranchPick, CommitBoxState, CommitThen, ContextMenuItem,
+    BlameState, BranchChoice, BranchPick, CommitBoxState, CommitChanges, CommitThen, ContextMenuItem,
     DetailPreview, DiffState, Failure, FailureAction, GraphState, HistoryState, NameFor, Notice, NoticeKind, RefKind,
     OpenRequest, RemotePlan, RepositoryState, SectionKind, SmartCommitMode, SourceControlAction, StashState,
     branch_choices, commit_menu, commit_row_menu, remote_menu, sync_text,
 };
-pub use panel::{SharedSourceControl, SourceControlView};
+pub use panel::{SharedSourceControl, SourceControlPanel, SourceControlView};
 pub use worker::{FileVersions, VcsEvent, VcsRequest, VcsWorker, WakeCallback};
 
 /// How long after the first look at a repository its first fetch in the background comes.
@@ -131,6 +130,9 @@ pub struct SourceControl {
     graph: GraphState,
     stashes: StashState,
     detail_previews: Vec<DetailPreview>,
+    commit_versions: Vec<CommitVersions>,
+    /// The commit that was asked for gets a tab that stays.
+    commit_stays: bool,
     merge_sessions: Vec<MergeSessionData>,
     merge_results: Vec<MergeWorkResult>,
     last_notice: Option<Notice>,
@@ -209,8 +211,10 @@ impl Question {
     }
 }
 
-/// How many commits the graph loads.
+/// How many commits the graph has before older ones are asked for.
 pub(crate) const GRAPH_COMMITS: usize = 350;
+/// How many times as many it has after that.
+const MORE_COMMITS: usize = 4;
 
 /// What is known of an open file: git's copy of it and the runs of lines that differ.
 #[derive(Clone, Debug, Default)]
@@ -268,6 +272,8 @@ impl Default for SourceControl {
             graph: GraphState::default(),
             stashes: StashState::default(),
             detail_previews: Vec::new(),
+            commit_versions: Vec::new(),
+            commit_stays: false,
             merge_sessions: Vec::new(),
             merge_results: Vec::new(),
             last_notice: None,
@@ -502,7 +508,7 @@ impl SourceControl {
         let shown = |of: &Option<PathBuf>| of.as_deref().is_some_and(|r| path_key(r) == key);
         if shown(&self.graph.repo) {
             let revision = self.graph.revision.clone();
-            self.request_graph(repo.clone(), revision, GRAPH_COMMITS);
+            self.request_graph(repo.clone(), revision, self.graph.limit.max(GRAPH_COMMITS));
         }
         if shown(&self.stashes.repo) && !self.stashes.loading {
             self.request_stashes(repo);
@@ -810,11 +816,12 @@ impl SourceControl {
             return;
         }
         if !is_same(&self.graph.repo, &repo) {
-            self.graph.rows.clear();
+            self.graph = GraphState::default();
             self.rows_changed();
         }
         self.graph.repo = Some(repo.clone());
         self.graph.revision = revision.clone();
+        self.graph.limit = max_count;
         self.graph.loading = true;
         self.touched();
         let generation = self.generation;
@@ -826,10 +833,53 @@ impl SourceControl {
         });
     }
 
+    /// Loads older commits too.
+    pub fn load_older_commits(&mut self) {
+        if let Some(repo) = self.graph.repo.clone().filter(|_| self.graph.has_older && !self.graph.loading) {
+            self.request_graph(repo, self.graph.revision.clone(), self.graph.limit.saturating_mul(MORE_COMMITS));
+            self.rows_changed();
+        }
+    }
+
+    /// Looks in all of the history for the commit whose hash is searched for, unless all commits are loaded.
+    fn look_for_hash(&mut self) {
+        let wanted = self.filter.trim().to_ascii_lowercase();
+        if !self.enabled || !self.graph.has_older || !commits::is_hash(&wanted) {
+            return;
+        }
+        // Those that start with a part of it are known, so there are no others that start with all of it.
+        let is_known = self.graph.by_hash.as_ref().is_some_and(|(start, _)| wanted.starts_with(start));
+        if let Some(repo) = self.graph.repo.clone().filter(|_| !is_known) {
+            self.worker.send(VcsRequest::FindCommits { repo, hash: wanted });
+        }
+    }
+
     /// Asks for the address of a place on the web pages of the remote, to copy it or to open it.
     pub fn make_permalink(&mut self, repo: PathBuf, place: LinkedPlace, then: LinkUse) {
         if self.enabled {
-            self.worker.send(VcsRequest::MakePermalink { repo, place, then });
+            self.worker.send(VcsRequest::MakeLink { repo, page: LinkedPage::Lines(place), then });
+        }
+    }
+
+    /// Opens the page of the branch that is checked out, where a pull request begins.
+    pub fn open_on_the_web(&mut self, repo: PathBuf) {
+        if !self.enabled {
+            return;
+        }
+        let status = self.repo(&repo).and_then(|repository| repository.status.as_ref());
+        let branch = status.and_then(|status| {
+            Some(LinkedBranch { name: status.branch.clone()?, upstream: status.upstream.clone(), ahead: status.ahead })
+        });
+        match branch {
+            Some(branch) => self.worker.send(VcsRequest::MakeLink { repo, page: LinkedPage::Branch(branch), then: LinkUse::Open }),
+            None => self.news = Some("No branch is checked out, so there is no page to open.".to_owned()),
+        }
+    }
+
+    /// Reads the two versions of a file that a commit changed, to compare them.
+    pub fn compare_in_commit(&mut self, repo: PathBuf, commit: String, file: ChangedFile) {
+        if self.enabled {
+            self.worker.send(VcsRequest::LoadCommitVersions { repo, commit, file });
         }
     }
 
@@ -837,6 +887,7 @@ impl SourceControl {
         if !self.enabled {
             return;
         }
+        self.commit_stays = false;
         let generation = self.generation;
         self.worker.send(VcsRequest::ShowCommit {
             repo,
@@ -914,6 +965,7 @@ impl SourceControl {
         if !self.enabled {
             return;
         }
+        self.commit_stays = false;
         let generation = self.generation;
         self.worker.send(VcsRequest::StashShow {
             repo,
@@ -1223,6 +1275,13 @@ impl SourceControl {
         });
     }
 
+    pub fn rebase(&mut self, plan: RebasePlan) {
+        if self.enabled {
+            let generation = self.bump_generation();
+            self.worker.send(VcsRequest::Rebase { plan, generation });
+        }
+    }
+
     pub fn rebase_onto(&mut self, repo: PathBuf, name: String) {
         if !self.enabled {
             return;
@@ -1328,11 +1387,8 @@ impl SourceControl {
     /// Opens all of git's words about the last failure in a read-only preview.
     pub fn show_failure_details(&mut self) {
         if let Some(failure) = &self.last_failure {
-            self.detail_previews.push(DetailPreview {
-                heading: failure.doing.clone(),
-                body: format!("```text\n{}\n```\n", failure.details),
-                is_patch: false,
-            });
+            let (name, text) = (failure.doing.clone(), failure.details.clone());
+            self.detail_previews.push(DetailPreview { name, text, commit: None, stays: false });
             self.touched();
         }
     }
@@ -1951,6 +2007,7 @@ impl SourceControl {
                 max_count,
             } => self.request_graph(repo, revision, max_count),
             SourceControlAction::ShowCommit { repo, hash } => self.show_commit(repo, hash),
+            SourceControlAction::OpenOnTheWeb { repo } => self.open_on_the_web(repo),
             SourceControlAction::LoadStashes { repo } => self.request_stashes(repo),
             SourceControlAction::StashPush {
                 repo,
@@ -1986,6 +2043,7 @@ impl SourceControl {
             }
             SourceControlAction::MergeBranch { repo, name } => self.merge_branch(repo, name),
             SourceControlAction::RebaseOnto { repo, name } => self.rebase_onto(repo, name),
+            SourceControlAction::Rebase { plan } => self.rebase(plan),
             SourceControlAction::CreateTag {
                 repo,
                 name,
@@ -2278,7 +2336,7 @@ impl SourceControl {
                 self.history.loading = false;
                 true
             }
-            VcsEvent::PermalinkMade { link: Ok(link), then } => {
+            VcsEvent::LinkMade { link: Ok(link), then } => {
                 let (request, done) = match then {
                     LinkUse::Copy => (OpenRequest::Copy(link.address), "Copied the permalink."),
                     LinkUse::Open => (OpenRequest::Browse(link.address), "Opened the page in the browser."),
@@ -2287,7 +2345,7 @@ impl SourceControl {
                 self.news = Some(link.note.map_or_else(|| done.to_owned(), |note| format!("{done} {note}")));
                 true
             }
-            VcsEvent::PermalinkMade { link: Err(why), .. } => {
+            VcsEvent::LinkMade { link: Err(why), .. } => {
                 self.news = Some(why);
                 true
             }
@@ -2343,6 +2401,7 @@ impl SourceControl {
             VcsEvent::GraphLoaded {
                 repo,
                 rows,
+                max_count,
                 generation,
             } => {
                 // The answer for the repository on screen counts whatever else was asked for since:
@@ -2352,26 +2411,31 @@ impl SourceControl {
                     return false;
                 }
                 self.graph.repo = Some(repo);
+                self.graph.has_older = rows.len() >= max_count;
                 self.graph.rows = rows;
-                self.graph.loading = false;
+                // One that was asked for before the older ones were has fewer.
+                self.graph.loading = max_count < self.graph.limit;
                 self.rows_changed();
+                self.look_for_hash();
                 true
             }
-            VcsEvent::CommitShown {
-                repo: _,
-                hash,
-                detail,
-                generation,
-            } => {
-                if generation < self.generation {
+            VcsEvent::CommitShown { repo, shown } => {
+                // The user asked for it, so a request that came after it doesn't take it away.
+                let commit = Some(CommitChanges { repo, hash: shown.hash, files: shown.files });
+                let stays = std::mem::take(&mut self.commit_stays);
+                self.detail_previews.push(DetailPreview { name: shown.name, text: shown.text, commit, stays });
+                true
+            }
+            VcsEvent::CommitVersionsLoaded(versions) => {
+                self.commit_versions.push(versions);
+                true
+            }
+            VcsEvent::CommitsFound { repo, hash, commits } => {
+                if !is_same(&self.graph.repo, &repo) {
                     return false;
                 }
-                let short = &hash[..hash.len().min(8)];
-                self.detail_previews.push(DetailPreview {
-                    heading: format!("Commit {short}"),
-                    body: detail,
-                    is_patch: true,
-                });
+                self.graph.by_hash = Some((hash, commits));
+                self.rows_changed();
                 true
             }
             VcsEvent::StashesLoaded {
@@ -2388,20 +2452,6 @@ impl SourceControl {
                 self.stashes.entries = entries;
                 self.stashes.loading = false;
                 self.rows_changed();
-                true
-            }
-            VcsEvent::StashPatchLoaded {
-                repo: _,
-                index,
-                patch,
-                generation: _,
-            } => {
-                // The user asked for it, so a request that came after it doesn't take it away.
-                self.detail_previews.push(DetailPreview {
-                    heading: format!("stash@{{{index}}}"),
-                    body: patch,
-                    is_patch: true,
-                });
                 true
             }
             VcsEvent::MergeOpened {
@@ -2656,6 +2706,7 @@ impl SourceControl {
             self.filter = filter;
             self.rows_changed();
             self.touched();
+            self.look_for_hash();
         }
     }
 
@@ -2786,6 +2837,16 @@ impl SourceControl {
     #[must_use]
     pub fn busy_with(&self, repo: &Path) -> Option<&str> {
         self.busy.get(&path_key(repo)).map(String::as_str)
+    }
+
+    /// The commit or the stash that was asked for last gets a tab that stays.
+    pub fn keep_commit(&mut self) {
+        self.commit_stays = true;
+    }
+
+    /// The versions of files of a commit that were asked for.
+    pub fn take_commit_versions(&mut self) -> Vec<CommitVersions> {
+        std::mem::take(&mut self.commit_versions)
     }
 
     /// The comparison that was asked for last gets a tab that stays.
@@ -3014,6 +3075,34 @@ mod tests {
         };
         assert!(!vcs.apply_event(late));
         assert_eq!(vcs.diff_view().after.trim(), "two");
+        drop(vcs);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_page_of_a_branch_opens_where_the_branch_follows_one() {
+        let folder = std::env::temp_dir().join(format!("hex-web-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        git(&folder, &["init", "-q", "-b", "main"]);
+        git(&folder, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&folder, &["remote", "add", "origin", "https://github.com/a/b.git"]);
+        git(&folder, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let mut vcs = SourceControl::new();
+        vcs.attach_workspace(vec![folder.clone()]);
+        wait(&mut vcs, "status", |vcs| vcs.repositories().first().is_some_and(|repo| repo.status.is_some()));
+        let repo = vcs.repositories()[0].root.clone();
+        vcs.dispatch(SourceControlAction::OpenOnTheWeb { repo: repo.clone() });
+        wait(&mut vcs, "answer", |vcs| vcs.news.is_some());
+        assert!(vcs.take_news().unwrap().contains("isn't on 'origin' yet"));
+        assert_eq!(vcs.take_open_requests(), []);
+
+        git(&folder, &["branch", "-q", "--set-upstream-to=origin/main"]);
+        vcs.request_refresh_all();
+        let follows = |vcs: &SourceControl| vcs.repositories()[0].status.as_ref().is_some_and(|status| status.upstream.is_some());
+        wait(&mut vcs, "remote branch", follows);
+        vcs.dispatch(SourceControlAction::OpenOnTheWeb { repo });
+        wait(&mut vcs, "page", |vcs| vcs.news.is_some());
+        assert_eq!(vcs.take_open_requests(), [OpenRequest::Browse("https://github.com/a/b/tree/main".to_owned())]);
         drop(vcs);
         let _ = std::fs::remove_dir_all(&folder);
     }

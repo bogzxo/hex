@@ -9,11 +9,12 @@ use horizon::prelude::*;
 use horizon::ui::WidgetId;
 use horizon::ui::controls::Tool;
 use horizon::ui::look::{Icon, Variant, height, space};
+use horizon::ui::merge::MergeStanding;
 
 use crate::app::HexApp;
 use crate::editor::TabId;
 use crate::theme::{MergeOptions, build_merge_options};
-use crate::vcs::{MergeConflictView, MergeStanding};
+use crate::vcs::MergeConflictView;
 use crate::words::counted;
 
 /// What stands in the tab beside the name of the file.
@@ -170,7 +171,7 @@ impl HexApp {
         }
         let is_narrow = self.chrome_compare_is_narrow();
         let options = self.vcs_look_at_merge(|view| {
-            let [mine, theirs, _] = view.sides()?;
+            let [mine, theirs, _] = view.sides();
             Some(MergeOptions {
                 sides: [mine.name.clone(), theirs.name.clone()],
                 open: view.standing().open,

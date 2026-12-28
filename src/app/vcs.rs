@@ -34,25 +34,27 @@ mod trust;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
-use horizon::ui::editor::{CodeEditor, InlineHint, LineChange, LineChangeKind};
+use horizon::ui::editor::{CodeEditor, CodeLensItem, InlineHint, LineChange, LineChangeKind};
 use horizon::ui::commands::KeyStroke;
+use horizon::ui::compare::CompareSide;
 use horizon::ui::{Action, WidgetId};
 use horizon_text::TextPosition;
 
 use crate::bridge::AppAction;
 use crate::dock::{DockWorkbenchHost, SIDEBAR_ID};
-use crate::editor::{ChangeAction, DiffKind, DiffSide, EditorTab, EditorViewConfig, TabId, write_atomic};
+use crate::editor::{ChangeAction, DiffKind, EditorTab, EditorViewConfig, TabId, write_atomic};
 use crate::preview::{file_size_text, is_picture_path};
 use crate::vcs::permalink::{LinkUse, LinkedPlace};
 use crate::words::counted;
 use crate::vcs::repository::GitRepository;
 use crate::vcs::{
-    BinaryVersions, DetailPreview, DiskKind, DiskStamp, GRAPH_COMMITS, GitStatus, GutterChange, GutterKind,
-    MergeConflictView, MergeDraft, MergeRefusal, MergeSaveRequest, MergeSessionData,
+    BinaryVersions, ChangedFile, CommitChanges, CommitVersions, DetailPreview, DiskKind, DiskStamp, GRAPH_COMMITS, GitStatus, GutterChange, GutterKind,
+    MergeConflictView, MergeDraft, MergeRefusal, MergeSaveRequest, MergeSession, MergeSessionData,
     MergeWorkResult, Notice, OpenRequest, SourceControlView, format_relative_time, merge_draft_key, now_unix_secs,
     path_key,
 };
@@ -133,6 +135,8 @@ pub(super) const VCS_MERGE_COMMANDS: &[(&str, &str, &str)] = &[
     ),
     ("vcs.copy_permalink", "Git: Copy Permalink to Line", "Git"),
     ("vcs.open_permalink", "Git: Open Permalink to Line", "Git"),
+    ("vcs.open_on_the_web", "Git: Open the Branch on the Web", "Git"),
+    ("vcs.compare_file_of_commit", "Git: Compare the File of the Commit at the Caret", "Git"),
     (
         "vcs.create_checkpoint",
         "Git: Create Workspace Checkpoint",
@@ -195,6 +199,8 @@ pub(super) struct VcsState {
     pending_diff: Option<(PathBuf, PathBuf, bool)>,
     /// Its tab stays when the next one is looked at.
     keeps_diff: bool,
+    /// The tabs with a commit or a stash.
+    commits: Vec<(TabId, Rc<CommitChanges>)>,
     last_notice_seen: Option<Notice>,
     /// The single mounted merge editor in the center `Ui` (created on first use, never duplicated).
     merge_widget: Option<WidgetId>,
@@ -259,7 +265,7 @@ impl super::HexApp {
     /// user-initiated merge save requests.
     pub(super) fn vcs_poll(&mut self, dt: f32) {
         self.vcs_read_trusted();
-        let (open_requests, merge_sessions, merge_results, previews, news, notice) = {
+        let (open_requests, merge_sessions, merge_results, previews, versions, news, notice) = {
             let mut vcs = self.vcs.borrow_mut();
             vcs.pump();
             self.vcs_state.fetches_in = vcs.tick(Instant::now());
@@ -268,6 +274,7 @@ impl super::HexApp {
                 vcs.take_merge_sessions(),
                 vcs.take_merge_results(),
                 vcs.take_detail_previews(),
+                vcs.take_commit_versions(),
                 vcs.take_news(),
                 vcs.last_notice()
                     .filter(|notice| self.vcs_state.last_notice_seen.as_ref() != Some(*notice))
@@ -323,6 +330,10 @@ impl super::HexApp {
         for preview in previews {
             self.vcs_open_preview_tab(preview);
         }
+        for versions in versions {
+            self.vcs_show_commit_versions(versions);
+        }
+        self.vcs_follow_commit();
 
         for result in merge_results {
             self.vcs_handle_merge_result(result);
@@ -448,7 +459,7 @@ impl super::HexApp {
         let panel = self.vcs_panel;
         let found = self.with_sidebar_ui(|ui| {
             let panel = panel.filter(|panel| ui.focused() == Some(*panel))?;
-            ui.get_mut::<SourceControlView>(panel).map(SourceControlView::search)
+            ui.get_mut::<SourceControlView>(panel).map(|panel| panel.search())
         });
         found.flatten().is_some()
     }
@@ -607,7 +618,7 @@ impl super::HexApp {
     /// Runs a merge-editor palette/menu command by id. Returns `false` for unknown ids.
     /// See [`VCS_MERGE_COMMANDS`] for the ids and titles to register.
     pub(super) fn vcs_run_command(&mut self, id: &str) -> bool {
-        use crate::vcs::MergeChoice;
+        use horizon_ui::merge::MergeChoice;
         let known = VCS_MERGE_COMMANDS.iter().any(|(cmd, _, _)| *cmd == id);
         if !known {
             return false;
@@ -749,6 +760,19 @@ impl super::HexApp {
                 self.vcs_make_permalink(LinkUse::Open);
                 true
             }
+            "vcs.open_on_the_web" => {
+                match self.vcs_active_repo_root() {
+                    Some(repo) => self.vcs.borrow_mut().open_on_the_web(repo),
+                    None => self.set_status("No Git repository is open.", true),
+                }
+                true
+            }
+            "vcs.compare_file_of_commit" => {
+                if !self.vcs_compare_file_of_commit() {
+                    self.set_status("Open a commit first, from the history in Source Control.", false);
+                }
+                true
+            }
             "vcs.create_checkpoint" => {
                 self.vcs_create_checkpoint();
                 true
@@ -836,7 +860,7 @@ impl super::HexApp {
         if !self.vcs.borrow_mut().may_write(&repo) {
             return;
         }
-        let plan = match crate::vcs::load_rebase_plan(&repo, 12) {
+        let plan = match crate::vcs::load_rebase_plan(&repo, crate::vcs::PLANNED_COMMITS) {
             Ok(plan) => plan,
             Err(err) => {
                 self.set_status(err, true);
@@ -851,7 +875,7 @@ impl super::HexApp {
                 id
             }
             None => {
-                let id = self.ui.add(crate::vcs::RebaseView::new(plan));
+                let id = self.ui.add(crate::vcs::RebaseView::of(crate::vcs::RebasePlanner::new(plan)));
                 self.vcs_state.rebase_widget = Some(id);
                 id
             }
@@ -859,6 +883,7 @@ impl super::HexApp {
         let z = self.popup_next_z();
         self.ui.set_z(widget, z);
         self.ui.set_visible(widget, true);
+        self.ui.set_focus(Some(widget));
         self.vcs_state.rebase_open = true;
         self.layout_dirty = true;
         self.ui.request_redraw();
@@ -897,34 +922,24 @@ impl super::HexApp {
             return false;
         };
         match cmd.as_str() {
-            "rebase:cancel" => {
-                self.vcs_state.rebase_open = false;
-                self.ui.set_visible(widget, false);
-                self.ui.request_redraw();
-            }
-            "rebase:execute" => {
-                let plan = self
-                    .ui
-                    .get::<crate::vcs::RebaseView>(widget)
-                    .map(|v| v.plan().clone());
-                self.vcs_state.rebase_open = false;
-                self.ui.set_visible(widget, false);
+            crate::vcs::REBASE_CANCEL => self.vcs_close_rebase(widget),
+            crate::vcs::REBASE_RUN => {
+                let plan = self.ui.get::<crate::vcs::RebaseView>(widget).map(|view| view.plan().clone());
+                self.vcs_close_rebase(widget);
                 if let Some(plan) = plan {
-                    match crate::vcs::execute_rebase(&plan) {
-                        Ok(msg) => {
-                            self.vcs
-                                .borrow_mut()
-                                .dispatch(crate::vcs::SourceControlAction::RefreshAll);
-                            self.set_status(msg, false);
-                        }
-                        Err(err) => self.set_status(format!("Rebase failed: {err}"), true),
-                    }
+                    self.vcs.borrow_mut().dispatch(crate::vcs::SourceControlAction::Rebase { plan });
                 }
-                self.ui.request_redraw();
             }
             _ => return false,
         }
         true
+    }
+
+    fn vcs_close_rebase(&mut self, widget: WidgetId) {
+        self.vcs_state.rebase_open = false;
+        self.ui.set_visible(widget, false);
+        self.focus_editor_slot();
+        self.ui.request_redraw();
     }
 
     /// Whether a key is one that the merge editor has for its answers. The views of the agents are on the same ones, and somebody
@@ -957,7 +972,7 @@ impl super::HexApp {
             return Some(id);
         }
         let id = self.with_center_ui(|center_ui| {
-            let id = center_ui.add(MergeConflictView::new());
+            let id = center_ui.add(MergeConflictView::default());
             center_ui.set_style(
                 id,
                 Style {
@@ -1004,16 +1019,16 @@ impl super::HexApp {
 
     /// Takes and processes the Save requests the merge editor queued (each exactly once).
     fn vcs_drain_merge_saves(&mut self) {
-        if self.vcs_look_at_merge(MergeConflictView::asks_host) != Some(true) {
+        if self.vcs_look_at_merge(|view| view.asks_host()) != Some(true) {
             return;
         }
         let requests = self
-            .vcs_merge_mut(MergeConflictView::take_save_requests)
+            .vcs_merge_mut(|view| view.take_save_requests())
             .unwrap_or_default();
         for req in requests {
             self.vcs_apply_merge_save(req);
         }
-        if let Some(why) = self.vcs_merge_mut(MergeConflictView::take_not_saved).flatten() {
+        if let Some(why) = self.vcs_merge_mut(|view| view.take_not_saved()).flatten() {
             self.set_status(why, true);
         }
     }
@@ -1194,7 +1209,7 @@ impl super::HexApp {
         }
     }
 
-    fn vcs_sides_of(&mut self, path: &Path, staged: bool) -> [DiffSide; 2] {
+    fn vcs_sides_of(&mut self, path: &Path, staged: bool) -> [CompareSide; 2] {
         let mut vcs = self.vcs.borrow_mut();
         let root = vcs.repo_for_path(path).map(|repository| repository.root.clone());
         let commit = root.and_then(|root| {
@@ -1208,13 +1223,13 @@ impl super::HexApp {
         });
         let commit = commit.unwrap_or_else(|| "the last commit".to_owned());
         if staged {
-            return [DiffSide::new("Before", commit), DiffSide::new("Now", "staged")];
+            return [CompareSide::new("Before", commit), CompareSide::new("Now", "staged")];
         }
         let before = if vcs.file_state(path).staged { "staged".to_owned() } else { commit };
         let tab = self.editor.tabs().iter().find(|tab| tab.note() == DiffKind::Changes.note() && tab.is_of(path));
         let saved = tab.and_then(EditorTab::saved_at).and_then(|at| at.duration_since(UNIX_EPOCH).ok());
         let now = saved.map_or_else(|| "in the folder".to_owned(), |at| format!("saved {}", format_relative_time(at.as_secs() as i64, now_unix_secs())));
-        [DiffSide::new("Before", before), DiffSide::new("Now", now)]
+        [CompareSide::new("Before", before), CompareSide::new("Now", now)]
     }
 
     /// Does something with one change of the comparison in the window, the one that the caret is in. `false` when there is none.
@@ -1233,17 +1248,98 @@ impl super::HexApp {
         refused.is_some()
     }
 
+    /// Shows a text of git in a tab that has its name. One that is only looked at gives its place to the next one, as a file
+    /// does, and a commit that has a tab already comes to the front in it.
     fn vcs_open_preview_tab(&mut self, preview: DetailPreview) {
-        self.with_editor(|ed| {
-            let id = ed.new_file();
-            if let Some(tab) = ed.tab_by_id_mut(id) {
-                tab.set_read_only(true);
-                let body = format!("# {}\n\n{}", preview.heading, preview.body);
-                tab.editor_mut().set_text(body);
+        let DetailPreview { name, text, commit, stays } = preview;
+        let known = self.open_tabs();
+        self.vcs_state.commits.retain(|(id, _)| known.contains(id));
+        let is_it = |of: &CommitChanges| commit.as_ref().is_some_and(|it| it.hash == of.hash && path_key(&it.repo) == path_key(&of.repo));
+        let open = self.vcs_state.commits.iter().find(|(_, of)| is_it(of)).map(|(id, _)| *id);
+        let language = if commit.is_some() { "diff" } else { "plaintext" };
+        let id = self.with_editor(|ed| match open.and_then(|id| ed.tab_by_id(id)).map(|(index, _)| index) {
+            Some(index) => {
+                ed.select_tab(index);
+                open
             }
+            None => Some(ed.open_text(&name, language, &text)),
         });
+        if let (Some(id), Some(commit), None) = (id, commit, open) {
+            self.vcs_state.commits.push((id, Rc::new(commit)));
+        }
+        if stays {
+            self.keep_tab(id);
+        } else if self.look_at_new_tab(&known) {
+            self.layout_dirty = true;
+        }
         self.tabs_dirty = true;
         self.mount_active_editor();
+    }
+
+    /// The commit in the tab in front, if that shows one.
+    fn vcs_shown_commit(&self) -> Option<(TabId, Rc<CommitChanges>)> {
+        let id = self.editor.active_tab()?.id();
+        self.vcs_state.commits.iter().find(|(of, _)| *of == id).map(|(id, commit)| (*id, Rc::clone(commit)))
+    }
+
+    /// Above each file of the commit in front there is a button that compares its two versions.
+    fn vcs_follow_commit(&mut self) {
+        let Some((_, commit)) = self.vcs_shown_commit() else { return };
+        let pressed = self.with_mounted_editor(|code| {
+            if code.lenses().is_empty() && !commit.files.is_empty() {
+                let texts = commit.files.iter().filter(|file| file.is_text);
+                let lens = |file: &ChangedFile| CodeLensItem {
+                    line: file.line,
+                    title: format!("Compare {} Side by Side", file.name()),
+                    above: true,
+                    command: String::new(),
+                };
+                code.set_lenses(texts.map(lens).collect());
+            }
+            code.take_clicked_lens()
+        });
+        if let Some(lens) = pressed.flatten() {
+            self.vcs_compare_in_commit(lens.line);
+        }
+    }
+
+    /// Compares the two versions of the file whose changes the caret is in. False when the tab in front has no commit.
+    pub(super) fn vcs_compare_file_of_commit(&mut self) -> bool {
+        if self.vcs_shown_commit().is_none() {
+            return false;
+        }
+        let line = self.with_mounted_editor(|code| code.caret_position().line);
+        self.vcs_compare_in_commit(line.unwrap_or_default());
+        true
+    }
+
+    fn vcs_compare_in_commit(&mut self, line: usize) {
+        let Some((tab, commit)) = self.vcs_shown_commit() else { return };
+        // Above the first one is what the commit is about.
+        let Some(file) = commit.files.iter().rfind(|file| file.line <= line).or(commit.files.first()) else {
+            self.set_status("This commit changes no file.", false);
+            return;
+        };
+        // Somebody works with the commit, so the comparison doesn't take its place.
+        self.keep_tab(Some(tab));
+        self.vcs.borrow_mut().compare_in_commit(commit.repo.clone(), commit.hash.clone(), file.clone());
+    }
+
+    fn vcs_show_commit_versions(&mut self, versions: CommitVersions) {
+        let name = versions.file.name().to_owned();
+        let Some([before, after]) = versions.texts else {
+            self.set_status(format!("{name} isn't a text, so its versions can't be compared."), false);
+            return;
+        };
+        let short = versions.commit.get(..7).unwrap_or(&versions.commit).to_owned();
+        let path: PathBuf = versions.repo.iter().chain(Path::new(versions.file.path())).collect();
+        let known = self.open_tabs();
+        self.compare_show(&path, format!("{name} ({short})"), &before, &after);
+        let sides = [CompareSide::new("Before", format!("as it was before {short}")), CompareSide::new("After", format!("as {short} left it"))];
+        self.documents_with_shown_diff(|diff| diff.set_sides(sides));
+        if self.look_at_new_tab(&known) {
+            self.layout_dirty = true;
+        }
     }
 
     /// Entry point for a Save request from the merge editor. Nothing is written here: unresolved
@@ -1673,9 +1769,10 @@ impl super::HexApp {
                 // The index or file changed since those choices were made: never apply them to
                 // different content, but never lose them either.
                 self.vcs_open_preview_tab(DetailPreview {
-                    heading: format!("Unsaved merge result for {name} (out of date)"),
-                    body: draft.result_text,
-                    is_patch: false,
+                    name: format!("Unsaved merge result for {name} (out of date)"),
+                    text: draft.work.text(),
+                    commit: None,
+                    stays: true,
                 });
                 self.set_status(
                     format!("{name} changed in Git or on disk since you made those choices. The conflict was reopened fresh; your earlier result is in a read-only tab."),
@@ -1974,11 +2071,7 @@ impl super::HexApp {
                 commit.subject,
             ));
         }
-        self.vcs_open_preview_tab(DetailPreview {
-            heading: format!("History of {name}"),
-            body,
-            is_patch: false,
-        });
+        self.vcs_open_preview_tab(DetailPreview { name: format!("History of {name}"), text: body, commit: None, stays: false });
     }
 
     /// Opens the commit that last changed the caret's line, from the blame of the active file.
@@ -2050,12 +2143,9 @@ impl super::HexApp {
         let Some((path, base, ours, theirs)) = self
             .vcs_merge_mut(|v| {
                 let session = v.session()?;
-                Some((
-                    session.path.clone(),
-                    session.model.base_text.clone().unwrap_or_default(),
-                    session.model.mine_text.clone().unwrap_or_default(),
-                    session.model.theirs_text.clone().unwrap_or_default(),
-                ))
+                let texts = session.file.texts().cloned().unwrap_or_default();
+                let [base, mine, theirs] = [texts.base, texts.mine, texts.theirs].map(Option::unwrap_or_default);
+                Some((session.path.clone(), base, mine, theirs))
             })
             .flatten()
         else {

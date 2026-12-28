@@ -1,40 +1,32 @@
-//! What stands above the lines of the panel, and where: the branch and how far it is from its remote, the message and the button
-//! that commits. While git is in the middle of a merge or a rebase, it says how that goes on instead.
+//! What stands above the lines of the panel: the branch and how far it is from its remote, the message and the button that commits.
+//! While git is in the middle of a merge or a rebase, it says how that goes on instead.
 
-use std::sync::LazyLock;
-
-use horizon_core::Rect;
-use horizon_graphics::Font;
 use horizon_syntax::SyntaxKind;
-use horizon_ui::controls::Tool;
-use horizon_ui::look::parts::{self, Face};
-use horizon_ui::look::{Family, Icon, Ink, Variant, height, icon, line, space, text};
+use horizon_ui::controls::{RowFace, Tool};
+use horizon_ui::look::{Family, Icon, Ink, Variant};
 use horizon_ui::theme::Tone;
 
 use super::entries::active;
 use crate::vcs::merge::GitOperation;
 use crate::vcs::status::GitStatus;
 use crate::vcs::view::count_changes;
+use crate::settings::keys_shown;
 use crate::vcs::{RepositoryState, SourceControl, merged_name};
 use crate::words::counted;
-
-pub(super) static WORDS: LazyLock<Font> = LazyLock::new(Font::ui);
 
 /// The ids of the icons in the head.
 pub(super) const SYNC: &str = "sync";
 pub(super) const REFRESH: &str = "refresh";
 pub(super) const MORE: &str = "more";
+/// Those of the buttons below the message.
+pub(super) const COMMIT: &str = "commit";
+pub(super) const WAYS: &str = "ways";
+pub(super) const ABORT: &str = "abort";
 
-/// How high the row of the branch is.
-const BRANCH: f32 = 28.0;
-/// The same while git is in the middle of something, which takes two rows that belong together.
-const ROW: f32 = 22.0;
 /// The ink of the names.
 const NAME: Ink = Ink::Code(SyntaxKind::Name);
 /// The keys that commit.
-pub(super) const COMMIT_KEYS: &str = "Ctrl+Enter";
-/// The files below keep the larger part of the panel.
-const MESSAGE_SHARE: f32 = 0.4;
+const COMMIT_KEYS: &str = "Ctrl+Enter";
 
 /// A button in words where there is no repository.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,11 +36,24 @@ pub(super) enum Offer {
 }
 
 impl Offer {
-    pub(super) const fn text(self) -> &'static str {
+    /// The part of the panel that it is.
+    pub(super) const fn part(self) -> &'static str {
         match self {
+            Self::Initialize => "initialize",
+            Self::Clone => "clone",
+        }
+    }
+
+    pub(super) fn of(part: &str) -> Option<Self> {
+        [Self::Initialize, Self::Clone].into_iter().find(|offer| offer.part() == part)
+    }
+
+    pub(super) fn button(self) -> Tool {
+        let says = match self {
             Self::Initialize => "Initialize Repository",
             Self::Clone => "Clone Repository...",
-        }
+        };
+        Tool::new(self.part(), says).with_variant(Variant::Secondary)
     }
 }
 
@@ -123,6 +128,42 @@ impl Column {
         column.notes = notes.into_iter().flatten().cloned().collect();
         column.commits(vcs, operation);
         column
+    }
+
+    /// The branch and the way to its remote, or what git is in the middle of.
+    pub(super) fn row(&self) -> RowFace {
+        let is_at_it = self.aborts.is_some();
+        RowFace {
+            icon: (!is_at_it).then_some(Icon::BRANCH),
+            words: self.branch.clone(),
+            says: self.says.clone(),
+            says_in_short: self.says_in_short.clone(),
+            has_two_rows: is_at_it,
+            is_live: self.can_switch,
+            tip: if self.can_switch { "Switch Branch".to_owned() } else { String::new() },
+        }
+    }
+
+    pub(super) fn has_ways(&self) -> bool {
+        self.commit.as_ref().is_some_and(|commit| commit.has_ways)
+    }
+
+    /// The buttons below the message, the one that commits first.
+    pub(super) fn buttons(&self) -> Vec<Tool> {
+        let Some(commit) = &self.commit else { return Vec::new() };
+        let keys = if commit.is_off { String::new() } else { keys_shown(COMMIT_KEYS) };
+        let mut buttons = vec![
+            Tool::new(COMMIT, &commit.text).with_variant(Variant::Primary).with_tip(&commit.tip).with_keys(keys).off(commit.is_off),
+        ];
+        if commit.has_ways {
+            // With nothing to commit there still are ways to mend the last one, but none of them is the main thing here.
+            let variant = if commit.is_off { Variant::Secondary } else { Variant::Primary };
+            buttons.push(Tool::arrow(WAYS).with_variant(variant).with_tip("Other Ways to Commit"));
+        }
+        if let Some(operation) = self.aborts {
+            buttons.push(Tool::new(ABORT, "Abort").with_variant(Variant::Secondary).with_tip(operation.abort_label()));
+        }
+        buttons
     }
 
     fn has_no_repository(&mut self, vcs: &SourceControl) {
@@ -233,123 +274,12 @@ fn sync_tip(status: &GitStatus) -> String {
     }
 }
 
-/// What the places depend on beside the column.
-pub(super) struct Room<'a> {
-    pub(super) bounds: Rect,
-    /// How high the message wants to be at a width, and at most.
-    pub(super) message: &'a dyn Fn(f32, f32) -> f32,
-    /// Whether there is something to say about the message, below it.
-    pub(super) has_note: bool,
-    pub(super) has_search: bool,
-    /// How high the card at the bottom is at a width.
-    pub(super) card: Option<&'a dyn Fn(f32) -> f32>,
-    pub(super) tools: f32,
-}
-
-/// Where everything is. What isn't there has no size.
-#[derive(Clone, Debug, Default)]
-pub(super) struct Places {
-    pub(super) head: Rect,
-    pub(super) tools: Rect,
-    pub(super) branch: Rect,
-    pub(super) notes: Vec<(Rect, String)>,
-    pub(super) offers: Vec<(Offer, Rect)>,
-    pub(super) message: Rect,
-    pub(super) message_note: Rect,
-    pub(super) commit: Rect,
-    pub(super) ways: Rect,
-    pub(super) abort: Rect,
-    /// The line above the list.
-    pub(super) rule: Option<f32>,
-    pub(super) search: Rect,
-    pub(super) list: Rect,
-    pub(super) card: Rect,
-}
-
-impl Column {
-    pub(super) fn places(&self, room: &Room) -> Places {
-        let bounds = room.bounds;
-        let (x, wide) = (bounds.x + space::EDGE, (bounds.width - space::EDGE * 2.0).max(0.0));
-        let mut places = Places { head: Rect::new(bounds.x, bounds.y, bounds.width, height::HEAD), ..Places::default() };
-        let tools = room.tools.min(wide);
-        let above = (height::HEAD - height::BUTTON) * 0.5;
-        places.tools = Rect::new(bounds.right() - space::INNER - tools, bounds.y + above, tools, height::BUTTON);
-        let mut y = places.head.bottom();
-        if self.aborts.is_some() {
-            places.branch = Rect::new(x, y, wide, ROW * 2.0);
-            y += ROW * 2.0 + space::NEAR;
-        } else if !self.branch.is_empty() {
-            // Its hover reaches a little out of the text, so that the text itself stands below the title.
-            places.branch = Rect::new(x - space::INNER, y, wide + space::INNER * 2.0, BRANCH);
-            y += BRANCH;
-        }
-        let high = WORDS.line_height(text::SIDE).round();
-        for note in &self.notes {
-            y += space::TIGHT;
-            for line in WORDS.wrap(note, text::SIDE, wide.max(60.0)) {
-                places.notes.push((Rect::new(x, y, wide, high), note[line].trim_end().to_owned()));
-                y += high;
-            }
-            y += space::TIGHT;
-        }
-        for &offer in &self.offers {
-            y += space::NEAR;
-            places.offers.push((offer, Rect::new(x, y, wide, height::BUTTON)));
-            y += height::BUTTON;
-        }
-        if self.message.is_some() {
-            y += space::TIGHT;
-            places.message = Rect::new(x, y, wide, (room.message)(wide, bounds.height * MESSAGE_SHARE));
-            y = places.message.bottom();
-            if room.has_note {
-                places.message_note = Rect::new(x, y + space::TIGHT, wide, high);
-                y = places.message_note.bottom();
-            }
-        }
-        if let Some(commit) = &self.commit {
-            y += if self.message.is_some() { space::GAP } else { space::NEAR };
-            let mut end = x + wide;
-            if commit.has_ways {
-                places.ways = Rect::new(end - height::BUTTON, y, height::BUTTON, height::BUTTON);
-                end = places.ways.x - line::THIN;
-            }
-            if self.aborts.is_some() {
-                let abort = parts::button_width(&WORDS, Face::text("Abort"), Variant::Secondary).min(wide * 0.4);
-                places.abort = Rect::new(end - abort, y, abort, height::BUTTON);
-                end = places.abort.x - space::NEAR;
-            }
-            places.commit = Rect::new(x, y, (end - x).max(0.0), height::BUTTON);
-            y += height::BUTTON + space::EDGE - 1.0;
-            places.rule = Some(y);
-            y += space::NEAR;
-        }
-        if room.has_search {
-            y += space::TIGHT;
-            places.search = Rect::new(x, y, wide, height::BUTTON);
-            y += height::BUTTON + space::TIGHT;
-        }
-        let mut bottom = bounds.bottom();
-        if let Some(card) = room.card {
-            let wide = (bounds.width - space::INNER * 2.0).max(0.0);
-            let high = card(wide).min((bottom - y - space::INNER).max(0.0));
-            places.card = Rect::new(bounds.x + space::INNER, bottom - space::INNER - high, wide, high);
-            bottom = places.card.y - space::INNER;
-        }
-        places.list = Rect::new(bounds.x, y, bounds.width, (bottom - y).max(0.0));
-        places
-    }
-}
-
-/// The icon and the words in the row of the branch.
-pub(super) fn branch_parts(branch: Rect) -> [Rect; 2] {
-    let sign = Rect::new(branch.x + space::INNER, branch.y, icon::USUAL, branch.height);
-    let x = sign.right() + space::INNER;
-    [sign, Rect::new(x, branch.y, (branch.right() - space::INNER - x).max(0.0), branch.height)]
-}
-
-/// The two rows of what git is in the middle of.
-pub(super) fn rows(branch: Rect) -> [Rect; 2] {
-    [0.0, ROW].map(|down| Rect::new(branch.x, branch.y + down, branch.width, ROW))
+/// What is wrong with the length of the line that has the caret, for a first line and for the others.
+pub(super) fn too_long(message: &str, caret: usize, [subject, line]: [usize; 2]) -> Option<String> {
+    let most = if caret == 0 { subject } else { line };
+    let over = message.split('\n').nth(caret)?.trim_end().chars().count().checked_sub(most).filter(|&over| over > 0)?;
+    let characters = if over == 1 { "character" } else { "characters" };
+    Some(format!("{over} {characters} over {most} in this line"))
 }
 
 #[cfg(test)]

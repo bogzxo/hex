@@ -514,14 +514,14 @@ impl super::super::HexApp {
         let pressed = self
             .read_center_ui(|ui| {
                 ui.get::<CausalLayer>(layer_id)
-                    .is_some_and(CausalLayer::has_actions)
+                    .is_some_and(|layer| layer.has_actions())
             })
             .unwrap_or(false);
         if pressed {
             let actions = self
                 .with_center_ui(|ui| {
                     ui.get_mut::<CausalLayer>(layer_id)
-                        .map(CausalLayer::drain_actions)
+                        .map(|layer| layer.drain_actions())
                         .unwrap_or_default()
                 })
                 .unwrap_or_default();

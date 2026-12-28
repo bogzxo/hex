@@ -1,17 +1,13 @@
-//! Three-way merge engine, conflict-marker parser, unmerged index-stage parser, and encoding-safe
-//! resolution model.
+//! What Git knows about a file with a conflict: its markers, the stages in the index, the encoding of the file and the state it had on
+//! the disk. The texts are merged and shown by [`horizon_ui::merge`].
 //!
-//! Direct Rust port of C# `Hex.Core.Git.{GitConflicts, GitMerge, GitUnmerged}` and
-//! `Hex.Core.Merge.{MergeModel, MergeBlock, MergeThreeWay, MergeSession}`.
-//!
-//! All functions in this module are pure in-memory transformations with no Git subprocess calls and
-//! no filesystem writes. Saving a resolved file always emits an explicit [`MergeSaveRequest`] for
-//! the host application to mediate.
+//! Nothing here runs Git or writes a file. Saving a result is always a [`MergeSaveRequest`] for the app.
 
 use std::path::{Path, PathBuf};
 
-use super::diff::diff_lines;
-use super::merge_values::Values;
+use horizon_ui::compare::CompareSide;
+use horizon_ui::merge::{MergeRegion, MergeTexts};
+
 use crate::editor::{EditorError, TextEncoding, decode_bytes, encode_text, legacy};
 
 const MARKER_START: &str = "<<<<<<<";
@@ -262,27 +258,6 @@ pub fn parse_unmerged_stages(output: &str, filter_path: Option<&str>) -> Vec<Git
         .collect()
 }
 
-/// Resolution choice applied to a single merge conflict region.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum MergeChoice {
-    #[default]
-    Unresolved,
-    Mine,
-    Theirs,
-    BothMineFirst,
-    BothTheirsFirst,
-    /// Each value from the side that changed it, see [`Values`].
-    ByValue,
-    Custom,
-}
-
-/// Which side to keep for a binary or delete/modify conflict.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum MergeSide {
-    Mine,
-    Theirs,
-}
-
 /// Detected line-ending convention preserved when saving merged results.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LineEnding {
@@ -348,259 +323,6 @@ pub(super) fn text_of(bytes: &[u8], like: Option<TextEncoding>) -> Option<(Strin
     decode_bytes(bytes, Path::new("")).ok().filter(|(text, _)| !text.contains('\0'))
 }
 
-/// One clean or conflicting stretch in a three-way merge.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MergeRegion {
-    Clean {
-        lines: Vec<String>,
-        base_lines: Option<Vec<String>>,
-    },
-    Conflict {
-        base_lines: Option<Vec<String>>,
-        mine_lines: Vec<String>,
-        theirs_lines: Vec<String>,
-        marked_lines: Vec<String>,
-        choice: MergeChoice,
-        custom_lines: Option<Vec<String>>,
-    },
-}
-
-impl MergeRegion {
-    #[must_use]
-    pub fn is_conflict(&self) -> bool {
-        matches!(self, Self::Conflict { .. })
-    }
-
-    #[must_use]
-    pub fn output_lines(&self) -> Vec<String> {
-        match self {
-            Self::Clean { lines, .. } => lines.clone(),
-            Self::Conflict {
-                mine_lines,
-                theirs_lines,
-                marked_lines,
-                choice,
-                custom_lines,
-                ..
-            } => match choice {
-                MergeChoice::Unresolved => marked_lines.clone(),
-                MergeChoice::Mine => mine_lines.clone(),
-                MergeChoice::Theirs => theirs_lines.clone(),
-                MergeChoice::BothMineFirst => {
-                    let mut out = mine_lines.clone();
-                    out.extend(theirs_lines.iter().cloned());
-                    out
-                }
-                MergeChoice::BothTheirsFirst => {
-                    let mut out = theirs_lines.clone();
-                    out.extend(mine_lines.iter().cloned());
-                    out
-                }
-                MergeChoice::ByValue | MergeChoice::Custom => custom_lines.clone().unwrap_or_default(),
-            },
-        }
-    }
-}
-
-/// A stretch of the result.
-///
-/// While nobody has decided about a conflict, the lines of the own side stand in it, never the `<<<<<<<` markers.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MergeBlock {
-    pub region: MergeRegion,
-    pub text: String,
-    pub resolved: bool,
-    /// The values both sides changed, when the lines of a conflict differ in nothing else.
-    pub values: Option<Values>,
-}
-
-impl MergeBlock {
-    #[must_use]
-    pub fn is_conflict(&self) -> bool {
-        self.region.is_conflict()
-    }
-
-    #[must_use]
-    pub fn join_lines(lines: &[String]) -> String {
-        if lines.is_empty() {
-            String::new()
-        } else {
-            let mut out = lines.join("\n");
-            out.push('\n');
-            out
-        }
-    }
-
-    #[must_use]
-    pub fn initial_text(region: &MergeRegion) -> String {
-        match region {
-            MergeRegion::Clean { lines, .. } => Self::join_lines(lines),
-            MergeRegion::Conflict { mine_lines, .. } => Self::join_lines(mine_lines),
-        }
-    }
-
-    /// The block as a merge begins with it. Where each value was changed by one side only, it is decided already.
-    fn begin(region: MergeRegion) -> Self {
-        let values = match &region {
-            MergeRegion::Conflict { base_lines: Some(base), mine_lines, theirs_lines, .. } => {
-                Values::read(base, mine_lines, theirs_lines)
-            }
-            _ => None,
-        };
-        let is_merged = values.as_ref().is_some_and(|values| values.merged.is_some());
-        let block = Self { text: Self::initial_text(&region), resolved: !region.is_conflict(), region, values };
-        if is_merged { block.with_choice(MergeChoice::ByValue) } else { block }
-    }
-
-    /// What was decided about a conflict.
-    #[must_use]
-    pub fn choice(&self) -> Option<MergeChoice> {
-        match &self.region {
-            MergeRegion::Conflict { choice, .. } => Some(*choice),
-            MergeRegion::Clean { .. } => None,
-        }
-    }
-
-    /// Whether Hex put it together from the values of both sides, and nobody has changed that.
-    #[must_use]
-    pub fn is_by_itself(&self) -> bool {
-        self.choice() == Some(MergeChoice::ByValue)
-    }
-
-    /// Whether it is or was for somebody to decide, since the sides don't go together.
-    #[must_use]
-    pub fn needs_somebody(&self) -> bool {
-        self.is_conflict() && self.values.as_ref().is_none_or(|values| values.merged.is_none())
-    }
-
-    #[must_use]
-    pub fn from_model(model: &MergeModel) -> Vec<Self> {
-        model.regions.iter().cloned().map(Self::begin).collect()
-    }
-
-    #[must_use]
-    pub fn join_all(blocks: &[Self]) -> String {
-        let mut out = String::new();
-        for block in blocks {
-            out.push_str(&block.text);
-        }
-        out
-    }
-
-    /// Decides this block with `choice`. `Unresolved` takes the decision back.
-    #[must_use]
-    pub fn with_choice(&self, choice: MergeChoice) -> Self {
-        let MergeRegion::Conflict {
-            mine_lines,
-            theirs_lines,
-            ..
-        } = &self.region
-        else {
-            return self.clone();
-        };
-        let next_text = match choice {
-            MergeChoice::Mine | MergeChoice::Unresolved => Self::join_lines(mine_lines),
-            MergeChoice::Theirs => Self::join_lines(theirs_lines),
-            MergeChoice::BothMineFirst => {
-                let mut both = mine_lines.clone();
-                both.extend(theirs_lines.iter().cloned());
-                Self::join_lines(&both)
-            }
-            MergeChoice::BothTheirsFirst => {
-                let mut both = theirs_lines.clone();
-                both.extend(mine_lines.iter().cloned());
-                Self::join_lines(&both)
-            }
-            MergeChoice::ByValue => match self.values.as_ref().and_then(|values| values.merged.as_deref()) {
-                Some(merged) => Self::join_lines(merged),
-                None => return self.clone(),
-            },
-            MergeChoice::Custom => self.text.clone(),
-        };
-        let mut next_region = self.region.clone();
-        if let MergeRegion::Conflict {
-            choice: region_choice,
-            custom_lines,
-            ..
-        } = &mut next_region
-        {
-            *region_choice = choice;
-            *custom_lines = if matches!(choice, MergeChoice::Custom | MergeChoice::ByValue) {
-                Some(split_normalized_lines(&next_text))
-            } else {
-                None
-            };
-        }
-        Self {
-            region: next_region,
-            text: next_text,
-            resolved: choice != MergeChoice::Unresolved,
-            values: self.values.clone(),
-        }
-    }
-
-    /// Applies an edit `[start..end)` -> `inserted` (UTF-8 char-safe byte offsets) across `blocks`. The blocks it
-    /// changed come back as they were.
-    pub fn apply_edit(
-        blocks: &mut [Self],
-        start: usize,
-        end: usize,
-        inserted: &str,
-        selected: &mut usize,
-    ) -> Vec<(usize, Self)> {
-        let mut were = Vec::new();
-        let mut offset = 0usize;
-        let mut placed = false;
-        let total_blocks = blocks.len();
-        for i in 0..total_blocks {
-            let len = blocks[i].text.len();
-            let after = offset + len;
-            let at_empty_conflict =
-                blocks[i].is_conflict() && len == 0 && start == offset && start == end;
-            let empty_selected = i == *selected && at_empty_conflict;
-            let unselected_empty = !blocks[i].resolved
-                && at_empty_conflict
-                && !has_empty_selected_at_same_offset(blocks, i, *selected);
-            let owner = !placed
-                && (start < after || i + 1 == total_blocks || empty_selected || unselected_empty);
-            let from = clamp_char_boundary(&blocks[i].text, start.saturating_sub(offset));
-            let to = clamp_char_boundary(&blocks[i].text, end.saturating_sub(offset));
-            if owner || from < to {
-                let mut edited = String::with_capacity(
-                    len - (to - from) + if owner { inserted.len() } else { 0 },
-                );
-                edited.push_str(&blocks[i].text[..from]);
-                if owner {
-                    edited.push_str(inserted);
-                }
-                edited.push_str(&blocks[i].text[to..]);
-                if edited != blocks[i].text {
-                    were.push((i, blocks[i].clone()));
-                }
-                if blocks[i].is_conflict() && edited != blocks[i].text {
-                    blocks[i].resolved = true;
-                    if let MergeRegion::Conflict {
-                        choice,
-                        custom_lines,
-                        ..
-                    } = &mut blocks[i].region
-                    {
-                        *choice = MergeChoice::Custom;
-                        *custom_lines = Some(split_normalized_lines(&edited));
-                    }
-                }
-                blocks[i].text = edited;
-                if blocks[i].is_conflict() {
-                    *selected = i;
-                }
-                placed |= owner;
-            }
-            offset = after;
-        }
-        were
-    }
-}
-
 /// Raw binary sides preserved when text decoding fails or one side deleted the file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MergeBinarySides {
@@ -609,187 +331,69 @@ pub struct MergeBinarySides {
     pub theirs: Vec<u8>,
 }
 
-/// Shared three-way merge model preserving encoding, line endings, and final newline.
+/// What there is of a file with a conflict.
 #[derive(Clone, Debug)]
-pub struct MergeModel {
-    pub regions: Vec<MergeRegion>,
+pub enum MergeSides {
+    Texts(MergeTexts),
+    /// It has no lines, or one side has deleted it.
+    Files(MergeBinarySides),
+}
+
+/// A file with a conflict, and how its result is written: like the own side.
+#[derive(Clone, Debug)]
+pub struct MergeFile {
+    pub of: MergeSides,
     pub line_ending: LineEnding,
     pub has_final_newline: bool,
     pub encoding: TextEncoding,
-    pub binary_sides: Option<MergeBinarySides>,
-    pub base_text: Option<String>,
-    pub mine_text: Option<String>,
-    pub theirs_text: Option<String>,
-    original_text: Option<String>,
 }
 
-impl MergeModel {
-    /// Builds a merge model directly from a file containing conflict markers.
+impl MergeFile {
+    /// A file as Git left it, with markers around the lines that nobody has decided about.
     #[must_use]
     pub fn from_markers(text: &str, encoding: TextEncoding) -> Self {
-        let line_ending = LineEnding::detect(text);
-        let has_final_newline = text.ends_with('\n') || text.ends_with('\r');
-        let normalized = normalize_line_endings(text);
-        let regions = regions_from_markers(&normalized);
+        let regions = regions_from_markers(&normalize_line_endings(text));
+        Self::like(text, encoding, MergeTexts { regions, ..MergeTexts::default() })
+    }
+
+    /// The three versions that Git has of a file. `base` is empty when both sides made it.
+    #[must_use]
+    pub fn from_three_bytes(base: &[u8], mine: &[u8], theirs: &[u8]) -> Self {
+        let own = text_of(mine, None);
+        let like = own.as_ref().map(|(_, encoding)| *encoding);
+        match (text_of(base, like), own, text_of(theirs, like)) {
+            (Some((base, _)), Some((mine, encoding)), Some((theirs, _))) => Self::like(&mine, encoding, MergeTexts::of(&base, &mine, &theirs)),
+            _ => Self::binary(base.to_vec(), mine.to_vec(), theirs.to_vec()),
+        }
+    }
+
+    fn like(own: &str, encoding: TextEncoding, texts: MergeTexts) -> Self {
         Self {
-            regions,
-            line_ending,
-            has_final_newline,
+            of: MergeSides::Texts(texts),
+            line_ending: LineEnding::detect(own),
+            has_final_newline: own.ends_with(['\n', '\r']),
             encoding,
-            binary_sides: None,
-            base_text: None,
-            mine_text: None,
-            theirs_text: None,
-            original_text: Some(text.to_owned()),
         }
     }
 
-    /// Builds a diff3 three-way merge model from raw base, mine, and theirs byte slices.
-    #[must_use]
-    pub fn from_three_bytes(
-        base: &[u8],
-        mine: &[u8],
-        theirs: &[u8],
-        mine_label: &str,
-        base_label: &str,
-        theirs_label: &str,
-    ) -> Self {
-        let mine_read = text_of(mine, None);
-        let like = mine_read.as_ref().map(|(_, encoding)| *encoding);
-        let (Some((base_s, _)), Some((mine_s, enc)), Some((theirs_s, _))) =
-            (text_of(base, like), mine_read, text_of(theirs, like))
-        else {
-            return Self::binary(base.to_vec(), mine.to_vec(), theirs.to_vec());
-        };
-        let line_ending = LineEnding::detect(&mine_s);
-        let has_final_newline = mine_s.ends_with('\n') || mine_s.ends_with('\r');
-        let base_lines = split_normalized_lines(&normalize_line_endings(&base_s));
-        let mine_lines = split_normalized_lines(&normalize_line_endings(&mine_s));
-        let theirs_lines = split_normalized_lines(&normalize_line_endings(&theirs_s));
-        let regions = merge_three_way(
-            &base_lines,
-            &mine_lines,
-            &theirs_lines,
-            mine_label,
-            base_label,
-            theirs_label,
-        );
-        Self {
-            regions,
-            line_ending,
-            has_final_newline,
-            encoding: enc,
-            binary_sides: None,
-            base_text: Some(base_s),
-            mine_text: Some(mine_s.clone()),
-            theirs_text: Some(theirs_s),
-            original_text: Some(mine_s),
-        }
-    }
-
-    /// Builds a two-way merge model when no common ancestor exists.
-    #[must_use]
-    pub fn from_two_bytes(mine: &[u8], theirs: &[u8]) -> Self {
-        let mine_read = text_of(mine, None);
-        let like = mine_read.as_ref().map(|(_, encoding)| *encoding);
-        let (Some((mine_s, enc)), Some((theirs_s, _))) = (mine_read, text_of(theirs, like)) else {
-            return Self::binary(Vec::new(), mine.to_vec(), theirs.to_vec());
-        };
-        let line_ending = LineEnding::detect(&mine_s);
-        let has_final_newline = mine_s.ends_with('\n') || mine_s.ends_with('\r');
-        let mine_norm = normalize_line_endings(&mine_s);
-        let theirs_norm = normalize_line_endings(&theirs_s);
-        let ours = split_normalized_lines(&mine_norm);
-        let other = split_normalized_lines(&theirs_norm);
-        let ours_ref: Vec<&str> = ours.iter().map(String::as_str).collect();
-        let other_ref: Vec<&str> = other.iter().map(String::as_str).collect();
-
-        let mut regions = Vec::new();
-        let mut at = 0usize;
-        for hunk in diff_lines(&ours_ref, &other_ref) {
-            if at < hunk.old_start {
-                regions.push(MergeRegion::Clean {
-                    lines: ours[at..hunk.old_start].to_vec(),
-                    base_lines: None,
-                });
-            }
-            let mine_slice = ours[hunk.old_start..hunk.old_start + hunk.old_count].to_vec();
-            let theirs_slice = other[hunk.new_start..hunk.new_start + hunk.new_count].to_vec();
-            let mut marked = Vec::with_capacity(mine_slice.len() + theirs_slice.len() + 3);
-            marked.push("<<<<<<< Current".to_owned());
-            marked.extend(mine_slice.iter().cloned());
-            marked.push("=======".to_owned());
-            marked.extend(theirs_slice.iter().cloned());
-            marked.push(">>>>>>> Incoming".to_owned());
-            regions.push(MergeRegion::Conflict {
-                base_lines: None,
-                mine_lines: mine_slice,
-                theirs_lines: theirs_slice,
-                marked_lines: marked,
-                choice: MergeChoice::Unresolved,
-                custom_lines: None,
-            });
-            at = hunk.old_start + hunk.old_count;
-        }
-        if at < ours.len() || regions.is_empty() {
-            regions.push(MergeRegion::Clean {
-                lines: ours[at..].to_vec(),
-                base_lines: None,
-            });
-        }
-        Self {
-            regions,
-            line_ending,
-            has_final_newline,
-            encoding: enc,
-            binary_sides: None,
-            base_text: None,
-            mine_text: Some(mine_s.clone()),
-            theirs_text: Some(theirs_s),
-            original_text: Some(mine_s),
-        }
-    }
-
-    /// Creates a binary/delete-modify conflict model requiring explicit side selection.
+    /// A file of which one side is kept as a whole.
     #[must_use]
     pub fn binary(base: Vec<u8>, mine: Vec<u8>, theirs: Vec<u8>) -> Self {
         Self {
-            regions: Vec::new(),
+            of: MergeSides::Files(MergeBinarySides { base, mine, theirs }),
             line_ending: LineEnding::Lf,
             has_final_newline: false,
             encoding: TextEncoding::Utf8,
-            binary_sides: Some(MergeBinarySides { base, mine, theirs }),
-            base_text: None,
-            mine_text: None,
-            theirs_text: None,
-            original_text: None,
         }
     }
 
+    /// `None` for a file that has no lines to merge.
     #[must_use]
-    pub fn is_binary(&self) -> bool {
-        self.binary_sides.is_some()
-    }
-
-    #[must_use]
-    pub fn conflict_count(&self) -> usize {
-        self.regions.iter().filter(|r| r.is_conflict()).count()
-    }
-
-    #[must_use]
-    pub fn unresolved_count(&self) -> usize {
-        self.regions
-            .iter()
-            .filter(|r| {
-                matches!(
-                    r,
-                    MergeRegion::Conflict {
-                        choice: MergeChoice::Unresolved,
-                        ..
-                    }
-                )
-            })
-            .count()
+    pub const fn texts(&self) -> Option<&MergeTexts> {
+        match &self.of {
+            MergeSides::Texts(texts) => Some(texts),
+            MergeSides::Files(_) => None,
+        }
     }
 
     /// Encodes `edited` preserving this file's encoding, BOM, line endings, and final newline. An error for a character that the
@@ -805,32 +409,9 @@ impl MergeModel {
                 text.pop();
             }
         }
-        let with_endings = if self
-            .original_text
-            .as_deref()
-            .is_some_and(|orig| orig.contains("\r\n"))
-            && self.line_ending == LineEnding::Crlf
-        {
-            text.replace('\n', "\r\n")
-        } else {
-            text.replace('\n', self.line_ending.as_str())
-        };
-        let bytes = encode_text(&with_endings, self.encoding);
-        (with_endings, bytes)
-    }
-}
-
-/// What a side of a merge is called, and what is said about it beside its name.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct MergeSideName {
-    pub name: String,
-    pub says: String,
-}
-
-impl MergeSideName {
-    #[must_use]
-    pub fn new(name: impl Into<String>, says: impl Into<String>) -> Self {
-        Self { name: name.into(), says: says.into() }
+        let text = text.replace('\n', self.line_ending.as_str());
+        let bytes = encode_text(&text, self.encoding);
+        (text, bytes)
     }
 }
 
@@ -841,8 +422,8 @@ pub struct MergeSessionData {
     pub path: PathBuf,
     pub title: String,
     /// What the own side and the other one are called, and what they had in common.
-    pub sides: [MergeSideName; 3],
-    pub model: MergeModel,
+    pub sides: [CompareSide; 3],
+    pub file: MergeFile,
     pub stages: Option<GitUnmergedFile>,
     pub mine_deleted: bool,
     pub theirs_deleted: bool,
@@ -1044,208 +625,6 @@ impl MergeRefusal {
     }
 }
 
-/// Pure diff3 three-way merge producing clean and minimal-conflict regions (port of `MergeThreeWay`).
-#[must_use]
-pub fn merge_three_way(
-    basis: &[String],
-    mine: &[String],
-    theirs: &[String],
-    mine_label: &str,
-    base_label: &str,
-    theirs_label: &str,
-) -> Vec<MergeRegion> {
-    let base_ref: Vec<&str> = basis.iter().map(String::as_str).collect();
-    let mine_ref: Vec<&str> = mine.iter().map(String::as_str).collect();
-    let theirs_ref: Vec<&str> = theirs.iter().map(String::as_str).collect();
-
-    let ours = diff_lines(&base_ref, &mine_ref);
-    let others = diff_lines(&base_ref, &theirs_ref);
-    let mut regions = Vec::new();
-    let (mut at, mut mine_at, mut theirs_at) = (0usize, 0usize, 0usize);
-
-    while mine_at < ours.len() || theirs_at < others.len() {
-        let start = if mine_at < ours.len()
-            && (theirs_at >= others.len() || ours[mine_at].old_start <= others[theirs_at].old_start)
-        {
-            ours[mine_at].old_start
-        } else {
-            others[theirs_at].old_start
-        };
-        let mut end = start;
-        let mine_from = mine_at;
-        let theirs_from = theirs_at;
-
-        let mut grew = true;
-        while grew {
-            grew = false;
-            while mine_at < ours.len() && ours[mine_at].old_start <= end {
-                end = end.max(ours[mine_at].old_start + ours[mine_at].old_count);
-                mine_at += 1;
-                grew = true;
-            }
-            while theirs_at < others.len() && others[theirs_at].old_start <= end {
-                end = end.max(others[theirs_at].old_start + others[theirs_at].old_count);
-                theirs_at += 1;
-                grew = true;
-            }
-        }
-
-        if at < start {
-            regions.push(MergeRegion::Clean {
-                lines: basis[at..start].to_vec(),
-                base_lines: None,
-            });
-        }
-        at = end;
-
-        let original = basis[start..end].to_vec();
-        let local = rebuild_side(basis, mine, &ours[mine_from..mine_at], start, end);
-        let remote = rebuild_side(basis, theirs, &others[theirs_from..theirs_at], start, end);
-
-        if local == remote {
-            regions.push(MergeRegion::Clean {
-                lines: local,
-                base_lines: Some(original),
-            });
-        } else if local == original {
-            regions.push(MergeRegion::Clean {
-                lines: remote,
-                base_lines: Some(original),
-            });
-        } else if remote == original {
-            regions.push(MergeRegion::Clean {
-                lines: local,
-                base_lines: Some(original),
-            });
-        } else {
-            add_zealous_conflict(
-                &mut regions,
-                original,
-                local,
-                remote,
-                mine_label,
-                base_label,
-                theirs_label,
-            );
-        }
-    }
-
-    if at < basis.len() {
-        regions.push(MergeRegion::Clean {
-            lines: basis[at..].to_vec(),
-            base_lines: None,
-        });
-    }
-    join_clean_regions(regions)
-}
-
-fn add_zealous_conflict(
-    regions: &mut Vec<MergeRegion>,
-    original: Vec<String>,
-    local: Vec<String>,
-    remote: Vec<String>,
-    mine_label: &str,
-    base_label: &str,
-    theirs_label: &str,
-) {
-    let most = local.len().min(remote.len());
-    let mut head = 0usize;
-    while head < most && local[head] == remote[head] {
-        head += 1;
-    }
-    let mut tail = 0usize;
-    while tail < most - head && local[local.len() - 1 - tail] == remote[remote.len() - 1 - tail] {
-        tail += 1;
-    }
-    if head > 0 {
-        regions.push(MergeRegion::Clean {
-            lines: local[..head].to_vec(),
-            base_lines: None,
-        });
-    }
-    let mine_lines = local[head..local.len() - tail].to_vec();
-    let theirs_lines = remote[head..remote.len() - tail].to_vec();
-    let mut marked = Vec::with_capacity(mine_lines.len() + original.len() + theirs_lines.len() + 4);
-    marked.push(format!("{MARKER_START} {mine_label}"));
-    marked.extend(mine_lines.iter().cloned());
-    marked.push(format!("{MARKER_BASE} {base_label}"));
-    marked.extend(original.iter().cloned());
-    marked.push(MARKER_MIDDLE.to_owned());
-    marked.extend(theirs_lines.iter().cloned());
-    marked.push(format!("{MARKER_END} {theirs_label}"));
-    regions.push(MergeRegion::Conflict {
-        base_lines: Some(original),
-        mine_lines,
-        theirs_lines,
-        marked_lines: marked,
-        choice: MergeChoice::Unresolved,
-        custom_lines: None,
-    });
-    if tail > 0 {
-        regions.push(MergeRegion::Clean {
-            lines: local[local.len() - tail..].to_vec(),
-            base_lines: None,
-        });
-    }
-}
-
-fn rebuild_side(
-    basis: &[String],
-    side: &[String],
-    hunks: &[super::diff::DiffHunk],
-    start: usize,
-    end: usize,
-) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut at = start;
-    for hunk in hunks {
-        if at < hunk.old_start {
-            out.extend(basis[at..hunk.old_start].iter().cloned());
-        }
-        out.extend(
-            side[hunk.new_start..hunk.new_start + hunk.new_count]
-                .iter()
-                .cloned(),
-        );
-        at = hunk.old_start + hunk.old_count;
-    }
-    if at < end {
-        out.extend(basis[at..end].iter().cloned());
-    }
-    out
-}
-
-fn join_clean_regions(regions: Vec<MergeRegion>) -> Vec<MergeRegion> {
-    let mut out: Vec<MergeRegion> = Vec::new();
-    for region in regions {
-        if let MergeRegion::Clean {
-            lines,
-            base_lines: None,
-        } = &region
-        {
-            if lines.is_empty() {
-                continue;
-            }
-            if let Some(MergeRegion::Clean {
-                lines: prev,
-                base_lines: None,
-            }) = out.last_mut()
-            {
-                prev.extend(lines.iter().cloned());
-                continue;
-            }
-        }
-        out.push(region);
-    }
-    if out.is_empty() {
-        out.push(MergeRegion::Clean {
-            lines: Vec::new(),
-            base_lines: None,
-        });
-    }
-    out
-}
-
 fn regions_from_markers(normalized: &str) -> Vec<MergeRegion> {
     let lines = split_normalized_lines(normalized);
     let mut regions = Vec::new();
@@ -1262,14 +641,10 @@ fn regions_from_markers(normalized: &str) -> Vec<MergeRegion> {
             .map(|b| lines[b + 1..conflict.middle].to_vec());
         let mine_lines = lines[conflict.start + 1..conflict.current_end()].to_vec();
         let theirs_lines = lines[conflict.middle + 1..conflict.end].to_vec();
-        let marked_lines = lines[conflict.start..=conflict.end].to_vec();
         regions.push(MergeRegion::Conflict {
             base_lines,
             mine_lines,
             theirs_lines,
-            marked_lines,
-            choice: MergeChoice::Unresolved,
-            custom_lines: None,
         });
         start = conflict.end + 1;
     }
@@ -1282,35 +657,11 @@ fn regions_from_markers(normalized: &str) -> Vec<MergeRegion> {
     regions
 }
 
-fn has_empty_selected_at_same_offset(
-    blocks: &[MergeBlock],
-    from_index: usize,
-    selected: usize,
-) -> bool {
-    if selected <= from_index || selected >= blocks.len() {
-        return false;
-    }
-    if !blocks[selected].is_conflict() || !blocks[selected].text.is_empty() {
-        return false;
-    }
-    blocks[from_index + 1..selected]
-        .iter()
-        .all(|b| b.text.is_empty())
-}
-
-fn clamp_char_boundary(s: &str, idx: usize) -> usize {
-    let mut clamped = idx.min(s.len());
-    while clamped > 0 && !s.is_char_boundary(clamped) {
-        clamped -= 1;
-    }
-    clamped
-}
-
-pub(crate) fn normalize_line_endings(text: &str) -> String {
+fn normalize_line_endings(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
-pub(crate) fn split_normalized_lines(normalized: &str) -> Vec<String> {
+fn split_normalized_lines(normalized: &str) -> Vec<String> {
     if normalized.is_empty() {
         return Vec::new();
     }
