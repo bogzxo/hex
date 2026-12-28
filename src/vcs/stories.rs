@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use super::hidl_structural::{is_meaning_path, semantic_changes};
@@ -332,7 +332,7 @@ impl StoryBoard {
                 if let Some((root, files)) = unstaged()
                     && (2..=MOST_FILES).contains(&files.len())
                 {
-                    let (send, receive) = channel();
+                    let (send, receive) = crate::answers::channel();
                     self.job = Some(receive);
                     std::thread::spawn(move || {
                         // the view may be gone by now

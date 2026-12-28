@@ -11,7 +11,7 @@
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::Receiver;
 use std::thread;
 
 use serde_json::{Value, json};
@@ -310,7 +310,7 @@ impl Kernel {
         }
         let mut child = command.spawn()?;
         let stdin = child.stdin.take();
-        let (sender, events) = mpsc::channel();
+        let (sender, events) = crate::answers::channel();
 
         if let Some(stdout) = child.stdout.take() {
             let sender = sender.clone();

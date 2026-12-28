@@ -931,6 +931,14 @@ impl CommandRouter {
         }
     }
 
+    /// How long until [`tick`](Self::tick) has something to put away.
+    pub fn turns_in(&self, now_seconds: f64) -> Option<std::time::Duration> {
+        let pending = self.pending.map(|(_, at)| at + CHORD_WAIT_SECONDS);
+        let missed = self.hint.as_ref().filter(|hint| hint.missed).map(|hint| hint.started_at + CHORD_HINT_MISSED_SECONDS);
+        let next = pending.into_iter().chain(missed).reduce(f64::min)?;
+        Some(std::time::Duration::from_secs_f64((next - now_seconds).max(0.0)))
+    }
+
     /// Expire stale pending chords and missed-chord status hints.
     /// Returns `true` when the displayed status hint changed (so the caller can clear it).
     pub fn tick(&mut self, now_seconds: f64) -> bool {

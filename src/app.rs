@@ -110,6 +110,7 @@ mod typed_ahead;
 mod typing_tests;
 mod vcs;
 mod vscode_import;
+mod waits;
 mod whole_file;
 mod window_commands;
 mod windows;
@@ -380,6 +381,8 @@ pub struct HexApp {
     appearance_poll: f32,
     /// Seconds since the open files were last compared with the disk.
     external_poll: f32,
+    /// When somebody last did something, or a thread answered.
+    stirred_at: Instant,
     shown_status: [String; 7],
     /// Scalar cache for `sync_status_bar` to avoid per-frame `format!`/clone churn on steady frames.
     status_cache: Option<(Option<TabId>, usize, usize, usize, usize, usize, &'static str, u32, bool)>,
@@ -589,6 +592,7 @@ impl HexApp {
             system_dark: None,
             appearance_poll: 0.0,
             external_poll: 1.5,
+            stirred_at: Instant::now(),
             shown_status: std::array::from_fn(|_| String::new()),
             status_cache: None,
             selected_chars: None,
@@ -3495,21 +3499,19 @@ impl HexApp {
 
     fn poll_background_modules(&mut self, c: &mut SceneContext<'_>, dt: f32) {
         // An idle window draws no frames, so finished git work has to wake it to be shown.
-        if !self.vcs.borrow().has_wake_callback()
-            && let Some(wake) = c.resources.get::<horizon::WakeHandle>().cloned()
-        {
+        if !self.vcs.borrow().has_wake_callback() {
+            if let Some(wake) = c.resources.get::<horizon::WakeHandle>().cloned() {
+                crate::answers::set_window(move || wake.wake());
+            }
             self.vcs
                 .borrow()
-                .set_wake_callback(std::sync::Arc::new(move || wake.wake()));
+                .set_wake_callback(std::sync::Arc::new(crate::answers::wake));
         }
 
         // A language server answers and a breakpoint is reached while nobody touches the window.
-        if self.tools.debug.waker().is_none()
-            && let Some(wake) = c.resources.get::<horizon::WakeHandle>().cloned()
-        {
-            let other = wake.clone();
-            self.tools.lsp.set_woken(move || other.wake());
-            self.tools.debug.set_woken(move || wake.wake());
+        if self.tools.debug.waker().is_none() {
+            self.tools.lsp.set_woken(crate::answers::wake);
+            self.tools.debug.set_woken(crate::answers::wake);
         }
 
         // 0. Dock host events & actions
@@ -3582,6 +3584,10 @@ impl HexApp {
         // Regaining window focus rescans expanded folders and project files at once.
         let focused = c.input.focused;
         let focus_changed = focused != self.window_focused;
+        // Asked before anybody looks for answers, so that one which comes meanwhile wakes the window again.
+        if crate::answers::take_news() || focus_changed || !c.input.events().is_empty() {
+            self.stirred_at = frame_started;
+        }
         if focused && !self.window_focused {
             timed("the project after a while in the background", "look at", || self.workspace_on_window_focus());
             // Somebody may have installed a language server meanwhile.
@@ -3868,6 +3874,12 @@ impl HexApp {
         }
         self.quiet_bottom_tabs();
         self.workspace_tell_disk();
+        if let Some(wait) = crate::answers::comes_back_in(self.stirred_at.elapsed()) {
+            c.commands.request_redraw_after(wait);
+        }
+        if let Some(wait) = self.waits() {
+            c.commands.request_redraw_after(wait);
+        }
         if let Some(after) = self.engine_poll_delay() {
             let after = after.min(self.tools_game_delay());
             c.commands.request_redraw_after(after);

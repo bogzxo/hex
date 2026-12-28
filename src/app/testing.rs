@@ -516,6 +516,12 @@ impl super::HexApp {
         self.testing_state.controller.has_last_run()
     }
 
+    /// How long until it says something else.
+    pub(super) fn testing_ago_turns_in(&self) -> Option<std::time::Duration> {
+        let (_, at) = self.testing_state.controller.last_ended().filter(|_| self.testing_explorer_visible())?;
+        Some(super::waits::ago_turns_in(at.elapsed().as_secs()))
+    }
+
     /// The panel says how long ago the last run was over, which changes once a minute.
     fn testing_refresh_ago(&mut self) {
         if !self.testing_explorer_visible() {

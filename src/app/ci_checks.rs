@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 pub(super) struct CiChecks {
@@ -75,7 +75,7 @@ impl CiChecks {
         let due = self.last.as_ref().is_none_or(|(_, at)| at.elapsed() >= self.every);
         if let (true, None, Some(root), Some(program)) = (due, &self.asked, root, &self.program) {
             self.last = Some((root.to_owned(), Instant::now()));
-            let (answer, answers) = channel();
+            let (answer, answers) = crate::answers::channel();
             let stop = Arc::new(AtomicBool::new(false));
             let (root, program, limit) = (root.to_owned(), program.clone(), self.limit);
             let (stopped, started) = (stop.clone(), self.started.clone());
@@ -90,6 +90,13 @@ impl CiChecks {
             }
         }
         &self.summary
+    }
+
+    /// When it wants to ask again. Only for a project that had an answer, nobody else is waiting for one.
+    pub(super) fn asks_in(&self) -> Option<Duration> {
+        let (_, at) = self.last.as_ref().filter(|_| self.asked.is_none() && !self.summary.is_empty())?;
+        // It is asked with the status bar, and a frame without that must not lead to the next one at once.
+        Some(self.every.saturating_sub(at.elapsed()).max(Duration::from_secs(1)))
     }
 }
 

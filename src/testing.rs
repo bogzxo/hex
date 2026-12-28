@@ -266,7 +266,7 @@ impl TestController {
         self.rediscover = false;
         let generation = self.generation;
         let roots = self.roots.clone();
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = crate::answers::channel();
         self.discover_rx = Some(rx);
         let spawned = thread::Builder::new()
             .name("hex test discovery".to_owned())
@@ -467,7 +467,7 @@ impl TestController {
             .collect();
         self.waiting.extend(waiting.iter().cloned());
 
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = crate::answers::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancel);
         let worker_project = project.clone();
@@ -1160,7 +1160,7 @@ fn execute(
     names: Option<&[String]>,
     commands: Vec<PlannedCommand>,
     python: Option<&str>,
-    tx: &Sender<RunMsg>,
+    tx: &crate::answers::Teller<RunMsg>,
     cancel: &Arc<AtomicBool>,
 ) {
     let mut last_exit = None;
@@ -1210,7 +1210,7 @@ fn run_command(
     command: &PlannedCommand,
     project: &TestProject,
     unittest: bool,
-    tx: &Sender<RunMsg>,
+    tx: &crate::answers::Teller<RunMsg>,
     cancel: &Arc<AtomicBool>,
 ) -> Result<(Option<i32>, bool), String> {
     // Windows doesn't start a script such as `mvn.cmd` by its short name.

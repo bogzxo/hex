@@ -7,7 +7,7 @@
 //! placement and carries out [`ReadinessEvent`]s; nothing here installs or runs anything.
 
 use std::path::Path;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use horizon_ui::look::Variant;
 use horizon_ui::notices::{NoticeBar, Pressed};
@@ -246,7 +246,13 @@ impl Readiness {
         changed
     }
 
-    /// Whether the host has to keep frames coming (a check is running or something installs).
+    /// In how many seconds it wants to look again whether something is installed by now.
+    #[must_use]
+    pub fn looks_in(&self) -> Option<f32> {
+        self.installing.as_ref().map(|_| (RECHECK_SECS - self.since_check).max(0.0))
+    }
+
+    /// Whether a check is running or something installs. A check wakes the window when it ends.
     #[must_use]
     pub fn is_busy(&self) -> bool {
         !self.probing.is_empty() || self.installing.is_some()
@@ -378,7 +384,7 @@ impl Readiness {
         if self.installing.is_some() {
             programs::forget();
         }
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = crate::answers::channel();
         let started = std::thread::Builder::new()
             .name("hex-readiness".to_owned())
             .spawn(move || {

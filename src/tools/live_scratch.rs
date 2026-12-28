@@ -69,7 +69,7 @@ impl Evaluation {
             return None;
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = crate::answers::channel();
         let stop = cancel.clone();
         std::thread::Builder::new()
             .name("hex-scratch".to_owned())

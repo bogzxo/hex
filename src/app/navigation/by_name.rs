@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use horizon_tooling::PositionEncodingKind;
-use web_time::Instant;
+use web_time::{Duration, Instant};
 
 use super::normalize_path_key;
 use crate::HexApp;
@@ -40,6 +40,12 @@ impl HexApp {
         let (path, line) = (mark.path.clone(), mark.at.line);
         self.navigation_state.by_name = Some(Wanted { name, path, line, began: Instant::now() });
         true
+    }
+
+    /// How long until it goes by those that are read by then.
+    pub(in crate::app) fn by_name_gives_up_in(&self) -> Option<Duration> {
+        let wanted = self.navigation_state.by_name.as_ref()?;
+        Some(Duration::from_secs(WAIT_SECONDS).saturating_sub(wanted.began.elapsed()))
     }
 
     /// Goes there once the declarations are read. Several are listed in a room under the caret.
