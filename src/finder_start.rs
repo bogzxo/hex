@@ -55,7 +55,10 @@ fn completed(path: Option<String>, home: Option<&Path>) -> OsString {
 fn ask(shell: &OsStr, patience: Duration) -> Option<String> {
     // On Linux some distributions only add to what the desktop has given.
     let begins_with = std::env::var_os("PATH").filter(|_| cfg!(target_os = "linux")).unwrap_or_else(|| BARE.join(":").into());
-    let mut child = Command::new(shell)
+    let mut asked = Command::new(shell);
+    // An interactive shell that isn't in the foreground of its terminal stops its whole process group, and Hex mustn't be in there.
+    crate::tools::programs::group(&mut asked);
+    let mut child = asked
         .args(["-l", "-i", "-c"])
         .arg(format!("echo {MARK}; /usr/bin/printenv PATH; echo {MARK}"))
         .env("PATH", begins_with)
@@ -147,7 +150,11 @@ pub fn put_right() {
         return ask_again(file.clone());
     }
     // An interactive shell would take the terminal away from the one that Hex was started in, which has the right PATH anyway.
-    let in_terminal = std::io::stdin().is_terminal() || std::io::stdout().is_terminal() || std::io::stderr().is_terminal();
+    // `hex > log &` has none of the three, and the terminal is still there.
+    let in_terminal = std::io::stdin().is_terminal()
+        || std::io::stdout().is_terminal()
+        || std::io::stderr().is_terminal()
+        || std::fs::File::open("/dev/tty").is_ok();
     if in_terminal || !is_of_a_desktop(&now, home.as_deref()) {
         return;
     }
@@ -245,12 +252,30 @@ mod tests {
         assert_eq!(answer_in("Welcome!"), None);
     }
 
+    /// An interactive shell stops its group when another one has the terminal, and Hex mustn't be in there.
+    #[cfg(unix)]
+    #[test]
+    fn the_shell_that_is_asked_cannot_stop_hex() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let shell = folder.path().join("shell");
+        std::fs::write(&shell, format!("#!/bin/sh\necho {MARK}; echo /$$/$(ps -o pgid= -p $$ | tr -d ' '); echo {MARK}\n")).unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let said = ask(shell.as_os_str(), Duration::from_secs(20)).expect("the script answers");
+        let (process, group) = said[1..].split_once('/').expect("two numbers");
+        assert_eq!(process, group, "the shell is in the group of Hex");
+    }
+
     /// The real shell of this machine, where it has one.
     #[cfg(unix)]
     #[test]
     fn a_shell_says_its_path_and_a_missing_one_nothing() {
+        assert_eq!(ask(OsStr::new("/bin/no-such-shell"), PATIENCE), None);
+        // With a terminal the shell waits for its turn there. A start that asks has none.
+        if std::fs::File::open("/dev/tty").is_ok() {
+            return;
+        }
         let path = ask(OsStr::new("/bin/bash"), Duration::from_secs(20)).expect("bash says it");
         assert!(path.contains("/bin"), "{path}");
-        assert_eq!(ask(OsStr::new("/bin/no-such-shell"), PATIENCE), None);
     }
 }
