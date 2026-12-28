@@ -1137,7 +1137,7 @@ pub(crate) mod tests {
 
     impl WayIn {
         pub(crate) fn of(runtime: &Runtime) -> Self {
-            let mut program = Command::new("game");
+            let mut program = horizon_tooling::process::hidden("game");
             runtime.let_in(&mut program);
             let word = program.get_envs().find(|(name, _)| *name == horizon::bridge::WORD_VARIABLE).and_then(|(_, word)| word);
             Self { endpoint: runtime.endpoint().to_owned(), word: word.expect("a word").to_string_lossy().into_owned() }

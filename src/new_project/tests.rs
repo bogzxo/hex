@@ -74,8 +74,8 @@ fn the_table_is_whole() {
         if one.about.chars().count() > 26 {
             wrong.push(format!("{id} says too much below its name"));
         }
-        if !one.says.ends_with('.') || one.about.ends_with('.') {
-            wrong.push(format!("{id}, one is a sentence and the other isn't"));
+        if one.says.is_empty() || one.says.ends_with('.') || one.about.ends_with('.') {
+            wrong.push(format!("{id}, descriptions should be short phrases without trailing periods"));
         }
         if one.files.is_some() && one.hidl.is_some() {
             wrong.push(format!("{id} is made in two ways"));

@@ -197,11 +197,11 @@ fn a_folder_with_something_in_it_is_refused_and_another_name_offered() {
     assert_eq!(fs::read_dir(work.join("sail")).expect("the folder").count(), 1);
     desk.window.types(":x");
     desk.window.frame();
-    assert_eq!(desk.form().place().says, "A name can't have : in it");
+    assert_eq!(desk.form().place().says, "Project names can't contain ':'");
     // A folder that is counted from another one could be anywhere.
     desk.form().set_parent("games/new");
     desk.form().set_name("sail");
-    desk.wait("the other refusal", |app| app.new_project_form().is_some_and(|form| form.place().says.contains("from the beginning")));
+    desk.wait("the other refusal", |app| app.new_project_form().is_some_and(|form| form.place().says.contains("absolute path")));
     desk.press(Key::Enter);
     assert!(!Path::new("games").exists());
 }
@@ -334,7 +334,7 @@ fn a_new_extension_starts_with_f5_in_this_hex() {
     desk.press(Key::Escape);
 
     let offers = |desk: &mut Desk| {
-        let all = desk.app().extensions.commands().into_iter().filter(|one| one.extension_id == "Word Count");
+        let all = desk.app().extensions.commands().into_iter().filter(|one| one.extension_id == "WordCount");
         all.map(|one| one.title).collect::<Vec<_>>()
     };
     assert!(offers(&mut desk).is_empty(), "nothing of it runs before somebody starts it");
@@ -352,11 +352,11 @@ fn a_new_extension_starts_with_f5_in_this_hex() {
         hex.test_data_dir = Some(desk.folder.0.join("data"));
         desk.window = Window(horizon::GameEngine::new(Default::default()));
         desk.window.0.set_scene(hex);
-        desk.wait("the extensions", |app| app.extensions.get("Word Count").is_some() && !app.extensions_still_start());
+        desk.wait("the extensions", |app| app.extensions.get("WordCount").is_some() && !app.extensions_still_start());
     };
     begins(&mut desk);
     assert!(offers(&mut desk).is_empty(), "nobody has trusted it");
-    let look = desk.app().extensions.look_at("Word Count").expect("it is in the list");
+    let look = desk.app().extensions.look_at("WordCount").expect("it is in the list");
     assert!(!look.was_trusted);
     desk.app().extensions.trust(look).expect("it starts");
     begins(&mut desk);

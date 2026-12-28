@@ -57,6 +57,8 @@ impl Names {
     fn get(&self, what: &str, tool_version: &str) -> Option<String> {
         Some(match what {
             "name" => self.name.clone(),
+            // Extension manifests use `name` as the HIDL package name, which must not collide with the built-in `hex` library.
+            "package" => if self.name == "hex" { self.words.join("_") } else { self.name.clone() },
             // In a page. Nothing else that means something there can be in a name.
             "html" => self.name.replace('&', "&amp;"),
             "kebab" => self.words.join("-"),

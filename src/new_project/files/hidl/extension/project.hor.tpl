@@ -1,5 +1,5 @@
 project {
-    name: "{{name}}",
+    name: "{{package}}",
     namespace: {{pascal}},
     version: 0.1.0,
     typing: strict,

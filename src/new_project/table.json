@@ -5,7 +5,7 @@
       "name": "HIDL",
       "needs": "included with Hex",
       "file": "a.hor",
-      "about": "Games, apps and command-line programs",
+      "about": "Games, apps, command-line tools",
       "words": ["horizon", "game"],
       "types": [
         {
@@ -493,7 +493,7 @@
       "id": "rust",
       "name": "Rust",
       "file": "a.rs",
-      "about": "Console apps, libraries, workspaces",
+      "about": "CLI apps, libraries, workspaces",
       "words": ["cargo", "rs"],
       "tool": {
         "name": "Rust",
