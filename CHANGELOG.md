@@ -12,7 +12,7 @@ Changes in Hex, by version.
 - **Not imported:** keyboard shortcuts, chats, sign-ins, API keys, extensions and their settings, and trusted folders. These files stay in the old folder and aren't deleted. An import of keyboard shortcuts is planned for 5.1.
 - **Not available in 5.0:** Hex Link and Persistent Process.
 - **Portable copies** can't update themselves. Download 5.0 separately.
-- **Packages:** 5.0 is available for Windows on x64 and Linux on x64.
+- **Packages:** 5.0 is available for Windows on x64, Linux on x64 and macOS on Apple silicon.
 
 ### Projects
 
