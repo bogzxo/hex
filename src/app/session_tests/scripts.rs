@@ -66,6 +66,14 @@ fn a_running_game_hears_of_scripts_that_go_and_that_get_another_name() {
             wait(&mut window, "it again", |app| app.engine_state.refused.is_empty());
             goes_on(&mut window, "with all of them");
         }
+
+        // Who looks at the folder may have seen only the new name, because somebody else told of the script before.
+        fs::rename(at("Word.hor"), at("Speech.hor")).expect("another name");
+        app(&mut window).engine_follow_scripts(vec![(at("Speech.hor"), Some(WORD.to_owned()))]);
+        wait(&mut window, "the new name alone", |app| {
+            assert!(app.engine_state.refused.is_empty(), "{:?}", app.engine_state.refused);
+            runs(app, "Word.hor", "") && runs(app, "Speech.hor", WORD)
+        });
         assert!(app(&mut window).engine_has_child());
         end(window);
     });
