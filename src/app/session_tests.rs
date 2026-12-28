@@ -475,8 +475,9 @@ fn a_game_is_opened_played_stopped_and_published() {
             });
             let mut made = fs::read_dir(&dist).expect("the output").flatten();
             let name = made.next().expect("a game").file_name();
+            // A name of two words gives the files the namespace of the project, as New Project does.
             assert!(
-                name.to_string_lossy().starts_with("Super_Solstice"),
+                name.to_string_lossy().starts_with("SuperSolstice"),
                 "{name:?}"
             );
             end(window);
@@ -529,7 +530,7 @@ fn a_game_is_published_for_the_browser_and_played_there() {
                 }
                 app.publish_button("play").is_some()
             });
-            assert!(project.join("dist/Super_Solstice-web/index.html").is_file());
+            assert!(project.join("dist/SuperSolstice-web/index.html").is_file());
             let play = app(&mut window).publish_button("play").expect("the button");
             window.click(play.x, play.y);
             wait(&mut window, "the browser to be started", |_| {

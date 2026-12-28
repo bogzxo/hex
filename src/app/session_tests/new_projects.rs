@@ -130,7 +130,7 @@ fn a_new_3d_game_stops_at_a_breakpoint_and_its_tests_pass() {
         let mut window = start(folder, &[]);
         let project = made(&mut window, folder, "game_3d");
         assert!(app(&mut window).engine_active(), "the scene is in the Engine");
-        stops_with_f5(&mut window, &project.join("scripts/Coin.hor"), "me.transform.rotation = ");
+        stops_with_f5(&mut window, &project.join("scripts/Coin.hor"), "me.transform.rotation.y += ");
         tests_pass(&mut window, 2);
         end(window);
     });
