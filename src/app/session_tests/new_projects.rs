@@ -6,8 +6,8 @@ use crate::engine::publish::{Event, Options, publish};
 
 /// The finished games to take apart: the type, a script and a line of it that runs in every step.
 const FINISHED: [(&str, &str, &str); 3] = [
-    ("super_solstice", "scripts/HeroController.hor", "this.grounded = me.body.on_floor()"),
-    ("rad_horizon_racer", "scripts/RadCarController.hor", "if (input.pressed(sunset_toggle))"),
+    ("super_solstice", "scripts/HeroController.hor", "var grounded = me.body.on_floor();"),
+    ("rad_horizon_racer", "scripts/RadCarController.hor", "if input.pressed(sunset_toggle) {"),
     ("solstice_dungeon", "scripts/DungeonAi.hor", "let hero = scene.Hero;"),
 ];
 

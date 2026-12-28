@@ -527,7 +527,7 @@ mod tests {
         let mut card = KindCard::of(Draft::default(), String::new());
         card.begin_with(3);
         assert!(!card.is_changed(), "nothing is lost that isn't back with one press");
-        assert!(card.draft.script("").unwrap().contains("behaviour CheckpointRule()"));
+        assert!(card.draft.script("").unwrap().contains("behaviour CheckpointRule {"));
         card.changed(DetailsEvent::Switched(RULE.into(), false));
         assert!(!card.draft.script("").unwrap().contains("behaviour"));
         card.changed(DetailsEvent::Chose(BEGIN.into(), 0));

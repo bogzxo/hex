@@ -173,14 +173,14 @@ entity CoinHigh: prefabs.coin {
 const COIN_SCRIPT: &str = "\
 namespace {{namespace}};
 
-/// Turns, and is gone as soon as the player touches it.
-behaviour Coin(turn_speed: f32 in 0 to 720 = 120.0) for prefabs.coin {
+/// Spins, and disappears when the player touches it.
+behaviour Coin(turn_speed: f32 in 0 to 720 = 120) for prefabs.coin {
     on fixed_tick(dt) {
-        me.transform.rotation = me.transform.rotation + vec3(0.0, this.turn_speed * dt, 0.0);
+        me.transform.rotation.y += this.turn_speed * dt;
     }
 
-    func on_contact(contact: dynamic) {
-        if (contact.began && player in contact.entity.tags) destroy(me);
+    func on_contact(contact) {
+        if contact.began && player in contact.entity.tags { destroy(me); }
     }
 }
 ";
@@ -188,16 +188,11 @@ behaviour Coin(turn_speed: f32 in 0 to 720 = 120.0) for prefabs.coin {
 const GATE_SCRIPT: &str = "\
 namespace {{namespace}};
 
-/// Closed while there are coins left.
-behaviour Gate(speed: f32 in 0.1 to 10 = 1.5, depth: f32 = 2.7) {
-    var sunk: f32 = 0.0;
-
+/// Sinks into the ground when no coin is left.
+behaviour Gate(time: duration = 1.8s, depth: f32 = 2.7) {
     on fixed_tick(dt) {
-        var left: int = 0;
-        for (coin in world.query(pickup)) left += 1;
-        if (left == 0 && this.sunk < this.depth) {
-            this.sunk += this.speed * dt;
-            me.position = me.position - vec3(0.0, this.speed * dt, 0.0);
+        once world.query(pickup).length == 0 {
+            tween(me.position, to: me.position - vec3(0, this.depth, 0), time: this.time);
         }
     }
 }
@@ -206,7 +201,7 @@ behaviour Gate(speed: f32 in 0.1 to 10 = 1.5, depth: f32 = 2.7) {
 const TESTS: &str = "\
 namespace {{namespace}};
 
-// Run All Tests in the Run menu starts the scene without a window and plays it.
+// Run > Run All Tests plays these in the scene, without a window.
 @scene(scenes.Main)
 test \"the player takes the coin ahead\" {
     let before = world.query(pickup).length;
@@ -217,7 +212,7 @@ test \"the player takes the coin ahead\" {
 
 @scene(scenes.Main)
 test \"the last coin opens the gate\" {
-    for (coin in world.query(pickup)) destroy(coin);
+    for coin in world.query(pickup) { destroy(coin); }
     await 3s;
     assert scene.Gate.position.y < 0;
 }

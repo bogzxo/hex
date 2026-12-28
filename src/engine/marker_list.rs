@@ -824,7 +824,7 @@ mod tests {
         project.adds_a_kill_zone();
         assert!(!project.view().has_kind(), "it is written");
         project.settle();
-        assert!(std::fs::read_to_string(&script).unwrap().contains("behaviour KillZoneRule()"));
+        assert!(std::fs::read_to_string(&script).unwrap().contains("behaviour KillZoneRule {"));
         assert!(project.on_disk()[0].contains("night, player]"));
         // It goes along with one that is placed, and with no other kind.
         let end = |project: &Project| project.shown.source().split("entity ").last().unwrap().to_owned();
