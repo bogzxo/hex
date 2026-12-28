@@ -20,8 +20,8 @@ PLATFORMS = ("windows-x64", "linux-x64", "macos-arm64")
 # `hidl skill` reads the folder skills beside it. The skill for games stays with Hex, which runs them.
 SKILL = Path(__file__).resolve().parent.parent / "skills" / "hidl"
 # So that the same files always make the same package.
-TIME = (2027, 1, 1, 0, 0, 0)
-SECONDS = 1798761600
+TIME = (2026, 12, 1, 0, 0, 0)
+SECONDS = 1796083200
 
 
 def zipped(files):
