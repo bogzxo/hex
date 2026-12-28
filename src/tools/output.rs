@@ -63,6 +63,8 @@ pub struct OutputChannel {
     max_lines: usize,
     next_seq: u64,
     revision: u64,
+    /// The number of the line that a program hasn't ended yet, and where it comes from.
+    open: Option<(u64, OutputStream)>,
 }
 
 impl OutputChannel {
@@ -73,6 +75,7 @@ impl OutputChannel {
             max_lines: max_lines.max(1),
             next_seq: 1,
             revision: 0,
+            open: None,
         }
     }
 
@@ -126,6 +129,23 @@ impl OutputChannel {
                 stream,
             }));
             pushed_any = true;
+        }
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    /// Adds to the line that `stream` hasn't ended yet, or begins one, so that a line is there before its end is. After a line
+    /// of somebody else it goes on in a new one.
+    pub fn grow(&mut self, text: &str, stream: OutputStream, ends: bool) {
+        let mut parts = text.split(['\r', '\n']).peekable();
+        let is_one = !text.contains(['\r', '\n']);
+        while let Some(part) = parts.next() {
+            let goes_on = self.open == Some((self.next_seq - 1, stream));
+            match self.lines.back_mut().filter(|_| goes_on) {
+                Some(last) => Arc::make_mut(last).text.push_str(&sanitize_output_line(part)),
+                None if !part.is_empty() || (is_one && ends) => self.append_line(part, stream, false),
+                None => continue,
+            }
+            self.open = (parts.peek().is_none() && !ends).then_some((self.next_seq - 1, stream));
         }
         self.revision = self.revision.saturating_add(1);
     }
@@ -584,6 +604,28 @@ mod merge_tests {
             severity: Severity::Error,
             source: String::new(),
         }
+    }
+
+    #[test]
+    fn a_line_is_there_before_the_program_ends_it() {
+        let mut channel = OutputChannel::new(OutputChannelId::Tasks, 4);
+        let (out, error) = (OutputStream::Stdout, OutputStream::Stderr);
+        let mut seen = channel.revision();
+        let mut says = |text: &str, stream, ends, expected: &str| {
+            channel.grow(text, stream, ends);
+            assert_eq!(channel.joined_text(), expected);
+            assert_ne!(std::mem::replace(&mut seen, channel.revision()), channel.revision());
+        };
+        says("step 1", out, false, "step 1");
+        says("step 2", out, false, "step 1step 2");
+        says("a warning", error, true, "step 1step 2\na warning");
+        says("step 3", out, false, "step 1step 2\na warning\nstep 3");
+        says("", out, true, "step 1step 2\na warning\nstep 3");
+        says("", out, true, "step 1step 2\na warning\nstep 3\n");
+        says("10 %\r20 %", out, false, "step 3\n\n10 %\n20 %");
+        channel.clear();
+        channel.grow("after that", out, false);
+        assert_eq!((channel.joined_text().as_str(), channel.first()), ("after that", 7));
     }
 
     #[test]

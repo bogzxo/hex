@@ -38,7 +38,8 @@ struct Shown {
 }
 
 impl Shown {
-    /// Takes the lines away that are gone and adds the new ones. `first` is the number of the first of `lines`.
+    /// Takes the lines away that are gone and adds the new ones. `first` is the number of the first of `lines`. The last one
+    /// that is shown may have gone on since then.
     fn follow<T>(
         &mut self,
         log: &mut LogView,
@@ -52,8 +53,17 @@ impl Shown {
         } else {
             log.forget(first.saturating_sub(self.first) as usize);
         }
-        for new in lines.skip(self.next.saturating_sub(first) as usize) {
-            log.push(line(new));
+        let known = self.next.saturating_sub(first) as usize;
+        for (at, new) in lines.enumerate().skip(known.saturating_sub(1)) {
+            let new = line(new);
+            if at >= known {
+                log.push(new);
+                continue;
+            }
+            let more = log.lines().next_back().and_then(|last| new.says.strip_prefix(last.says.as_str()));
+            if let Some(more) = more.filter(|more| !more.is_empty()) {
+                log.grow(more);
+            }
         }
         *self = Self { first, next };
     }
@@ -430,7 +440,9 @@ mod tests {
         assert_eq!(says(&log), ["a", "b", "c"]);
         follow(&mut shown, &mut log, 2, &["x", "d"]);
         assert_eq!(says(&log), ["c", "d"], "the oldest two are gone");
-        follow(&mut shown, &mut log, 4, &[]);
+        follow(&mut shown, &mut log, 3, &["d and on", "e"]);
+        assert_eq!(says(&log), ["d and on", "e"], "a line that wasn't at its end goes on");
+        follow(&mut shown, &mut log, 5, &[]);
         assert!(log.is_empty(), "somebody emptied it");
         follow(&mut shown, &mut log, 9, &["j"]);
         assert_eq!(says(&log), ["j"], "more came at once than are kept");
