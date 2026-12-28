@@ -1,0 +1,52 @@
+[package]
+name = "hexrs-setup-window"
+version = "5.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "The window of the installer of HexRS"
+
+# Its own workspace. The small starters are built without the interface, so they can't be in one with it.
+[workspace]
+
+[features]
+# See the installer itself. It also lets a test press the buttons.
+testing = ["hexrs-setup/testing"]
+
+[dependencies]
+hexrs-setup = { path = ".." }
+horizon = { path = "../../../horizon/rust", default-features = false }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1.34", default-features = false }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+# As in the engine's own workspace, which says why.
+[patch.crates-io]
+wgpu-hal = { path = "../../../horizon/rust/vendor/wgpu-hal" }
+
+[profile.dev]
+debug = 0
+
+# Checksums and unpacking are thirty times slower without this.
+[profile.dev.package]
+sha2 = { opt-level = 2 }
+zstd-sys = { opt-level = 2 }
+zstd-safe = { opt-level = 2 }
+zstd = { opt-level = 2 }
+hexrs-setup = { opt-level = 1 }
+
+[profile.release]
+debug = 0
+lto = true
+codegen-units = 1
+strip = "symbols"
+
+# As fast as a release and still a build for tests, for films and to measure how quickly the window answers.
+[profile.film]
+inherits = "release"
+debug-assertions = true
+lto = false
+codegen-units = 16
