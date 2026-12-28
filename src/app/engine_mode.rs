@@ -71,8 +71,7 @@ use horizon::ui::platform::PlatformDialogs;
 
 /// How long after files were let go the pointer is asked for its place.
 const DROP_SETTLES: std::time::Duration = std::time::Duration::from_millis(120);
-/// How wide the preview beside the text of a scene is where there is room, and its smallest size.
-const SIDE_WIDE: f32 = 440.0;
+/// The smallest size of the preview beside the text of a scene.
 const SIDE_LEAST: Vec2 = vec2(200.0, 150.0);
 /// What the preview shows is as wide to its height as a display.
 const SIDE_SHAPE: f32 = 16.0 / 9.0;
@@ -86,7 +85,7 @@ fn side_size(editor: Vec2, wanted: Option<Vec2>) -> Option<Vec2> {
     let size = wanted.map_or_else(
         || {
             let most = editor * SIDE_SHARE;
-            let wide = (most.x.min(SIDE_WIDE) - around.x).min((most.y - around.y) * SIDE_SHAPE);
+            let wide = (most.x.min(horizon_ui::look::width::PREVIEW) - around.x).min((most.y - around.y) * SIDE_SHAPE);
             vec2(wide, wide / SIDE_SHAPE) + around
         },
         |wanted| wanted.min(editor * SIDE_MOST),

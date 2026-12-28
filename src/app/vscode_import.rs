@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use super::HexApp;
 use crate::bridge::AppAction;
-use crate::settings::{CODE_PX, KEYS_FILE, Keybindings, LINE_HEIGHTS, Settings, save_to};
+use crate::settings::{KEYS_FILE, Keybindings, LINE_HEIGHTS, Settings, save_to};
 use crate::words::counted;
 
 /// The text of a JSON-with-comments file as plain JSON: `//` and `/* */` comments and a comma

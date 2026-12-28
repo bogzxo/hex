@@ -23,12 +23,10 @@ use horizon_ui::settings::{SettingKind, SettingsSections, SettingsSource, UiSett
 
 use super::choices::{HostChoices, font_choices, known_choices, profile_choices};
 use super::model::{HexSettings, USUAL_TERMINAL_THEME};
+use crate::theme::TERMINAL_PX;
 
 /// Settings of the terminal's own window, and of its own command line in place of the one of a shell. Hex has neither.
 const HIDDEN: &[&str] = &["theme", "scale", "quake_key", "history", "history_size"];
-
-/// How large the text is at a `text_scale` of 1, in px.
-const TEXT_PX: f32 = 14.5 / 0.16;
 
 /// The terminal settings with Hex's defaults (nothing read, nothing on disk).
 #[must_use]
@@ -173,7 +171,7 @@ pub fn terminal_catalog_with(choices: &HostChoices, current: &TerminalSettings) 
             TermKind::List => plain(SettingKind::List),
             TermKind::Whole => plain(SettingKind::Whole).range(info.least, info.most),
             TermKind::Number if info.key == "text_scale" => {
-                plain(SettingKind::Number).range(info.least, info.most).step(0.5 / TEXT_PX).shown(TEXT_PX, "px")
+                plain(SettingKind::Number).range(info.least, info.most).step(0.5 / TERMINAL_PX).shown(TERMINAL_PX, "px")
             }
             // All others are times in seconds.
             TermKind::Number => plain(SettingKind::Number).range(info.least, info.most).step(0.01).shown(1000.0, "ms"),

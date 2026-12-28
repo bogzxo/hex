@@ -35,7 +35,7 @@ pub use icons::{
     ACTIVITY_ENTRIES, ActivityEntry, file_icon_for_path, icon_char, names as icon_names,
 };
 pub use palette::{TerminalAnsiPalette, WorkbenchColors, accent_fill_and_ink};
-pub use typography::{CodeFont, Typography};
+pub use typography::{CODE_PX, CodeFont, TERMINAL_PX, Typography};
 
 use horizon_ui::look::{Density, corner};
 use horizon_core::Color;

@@ -94,7 +94,7 @@ pub use terminal::{
 };
 pub use table::{SettingRow, is_known, is_usual, ranges, row_of, rows, usual_values};
 pub use ui::{
-    AGENTS, AI, BUILT_IN_PARTS, CARET, CODE_PX, COMPLETION, FILES, GIT, GIT_ENABLED, HIDL, HexSettingsSource, KEYS, LINK, MODULES, MOTION, RUN,
+    AGENTS, AI, BUILT_IN_PARTS, CARET, COMPLETION, FILES, GIT, GIT_ENABLED, HIDL, HexSettingsSource, KEYS, LINK, MODULES, MOTION, RUN,
     SAVE, SIZE, TEXT, THEME, settings_catalog,
 };
 pub use workspace::{

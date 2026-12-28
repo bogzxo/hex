@@ -4,7 +4,6 @@ use super::choices::{code_font_choices, interface_font_choices, known_choices};
 use super::model::*;
 use super::table::usual_values;
 use super::workspace::is_workspace_key;
-use horizon_core::Color;
 use horizon_hidl::Value;
 use horizon_ui::settings::{SettingKind, SettingsSections, SettingsSource, SettingsStorage, UiSetting};
 use std::{cell::RefCell, rc::Rc};
@@ -88,8 +87,6 @@ const SYSTEM: &str = if cfg!(windows) {
     "System"
 };
 
-/// The size of code at a zoom of 1, in px.
-pub const CODE_PX: f32 = 15.0;
 /// How far a notch of the wheel goes at a speed of 1, in lines.
 const WHEEL_LINES: f32 = 3.0;
 
@@ -138,7 +135,7 @@ fn looks_rows(settings: &HexSettings) -> Vec<UiSetting> {
         aero(row(SettingKind::Cards, AERO_COLOR_KEY, "Aero Color", "The color of the frame of the window with the theme Windows Aero."))
             .group(THEME)
             .choices(AERO_SWATCHES.iter().map(|swatch| swatch.id))
-            .choice_colors(AERO_SWATCHES.iter().map(|swatch| Color::from_packed(0xFF00_0000 | swatch.rgb))),
+            .choice_colors(AERO_SWATCHES.iter().map(|swatch| swatch.color())),
         aero(number(
             AERO_INTENSITY_KEY,
             "Aero Intensity",

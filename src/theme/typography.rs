@@ -8,6 +8,11 @@ use horizon_ui::theme::authored_height_to_em;
 
 use crate::settings::installed_font;
 
+/// The size of code at a zoom of 1, in px.
+pub const CODE_PX: f32 = 15.0;
+/// The size of the terminal's text at a `text_scale` of 1, in px.
+pub const TERMINAL_PX: f32 = 14.5 / 0.16;
+
 /// The font that code and the terminal are written in.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub enum CodeFont {

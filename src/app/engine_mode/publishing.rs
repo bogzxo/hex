@@ -18,7 +18,6 @@ use crate::engine::publish::run::{PLAY, Publishing, SHOW};
 use crate::engine::publish::entry_scene;
 
 const LEAST: Vec2 = Vec2::new(760.0, 470.0);
-const HEIGHT: f32 = 560.0;
 
 impl HexApp {
     pub(super) fn engine_publish_open(&mut self) {
@@ -58,7 +57,7 @@ impl HexApp {
         // A click outside must not put away what was chosen.
         FloatingWindow::new("Publish Game")
             .with_size(WindowSize::Large)
-            .with_fixed_height(HEIGHT)
+            .with_fixed_height(PublishForm::HEIGHT)
             .with_resizable(LEAST)
             .with_own_head()
             .with_dismiss_outside(false)
