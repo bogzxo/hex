@@ -9,7 +9,7 @@ This page says which programs Hex starts for the Agentic workspace, what they le
 | Claude Code | `claude` | Anthropic |
 | Codex | `codex` | OpenAI |
 | Antigravity | `agy` | Google |
-| Local | `llama-server` of llama.cpp | Nobody. The model runs on this computer |
+| Local | `llama-server` of llama.cpp | Nobody. The model runs on this machine |
 
 The first three are the programs that you installed yourself, from the pages of their makers ([Claude Code](https://code.claude.com/docs/en/setup), [Codex](https://learn.chatgpt.com/docs/codex/cli), [Antigravity](https://antigravity.google/docs/install/?tab=cli)). Hex installs none of them and changes nothing in them. If one is missing, Hex says so and offers the page. You install it yourself and agree to its maker's terms while doing so.
 
@@ -39,21 +39,21 @@ Hex itself sends your chats nowhere else.
 
 | Mode of the chat | Reads and looks | Changes files and scenes | Runs tests, builds and games |
 |---|---|---|---|
-| **Only plans** | yes | no | no |
-| **Asks first** | yes | asks you | asks you |
-| **Asks before commands** | yes | yes | asks you |
-| **Asks a second model** | yes | yes | yes |
-| **Asks nothing** | yes | yes | yes |
+| **Plan Only** | yes | no | no |
+| **Ask First** | yes | asks you | asks you |
+| **Ask Before Commands** | yes | yes | asks you |
+| **Approval by Model** | yes | yes | yes |
+| **Never Ask** | yes | yes | yes |
 
 This table is about the tools of Hex. The agent's program has tools of its own, and Hex tells it the mode of the chat for those. What the program wants to ask you then stands at the end of the chat, for example before it runs a command, and on a card as long as that chat isn't in front. The agent waits for your answer. **No** is always the last one, and the Enter key gives it. Each button names what it allows. **Allow All Changes in This Chat** holds for all files of the project except those in hidden folders such as `.git`, and **Allow the Tests in This Chat**, **Allow the Game in This Chat** and their like for the tools of Hex that run these. They hold for the chat and its agents until you close or clear the chat, or close Hex. If one of the agents asks, the button says **for This Agent** and holds only for that one. Hex writes none of it into the settings of the program.
 
-**Asks a second model** is there for Claude Code and Codex, whose makers offer it. Before the program runs a command of its own, it asks a second model of its maker whether the command does harm. That model decides in your place, and it can be wrong, so choose this only in a project that you can get back. No chat begins with it, you choose it each time. The model gets what the maker passes on to it, and Hex doesn't take part. What it leaves open still comes to you, and so does an expression that the agent wants to evaluate in the debugger. In the other modes only you are asked, because Hex tells Codex so.
+**Approval by Model** is available for Claude Code and Codex, whose makers offer it. Before the program runs a command of its own, it asks a second model of its maker whether the command does harm. That model decides in your place, and it can be wrong, so choose this only in a project that you can get back. No chat begins with it, you choose it each time. The model gets what the maker passes on to it, and Hex doesn't take part. What it leaves open still comes to you, and so does an expression that the agent wants to evaluate in the debugger. In the other modes only you are asked, because Hex tells Codex so.
 
 Hex says yes for you to a command that only reads files of the project, such as `ls`, `rg left scripts | head`, `Get-Content project.hor` or a loop that does nothing else, if you trust the folder. It asks as soon as a command names a place outside of the project, a variable or a program that Hex doesn't know as one that only reads.
 
-**Always Run hidl test Here** holds for every command that begins with these two words, in every chat of this project folder, until you take it back with **Agents: Ask Again Before Commands in This Project**. It is only offered in a trusted folder. In a line of several commands each one counts by itself: for `cargo fmt && cargo test` the button names both, and allows both. As soon as one of them can only be allowed once, that goes for the whole line, and there are only **Run It Once** and **No**. So it is with everything that sends or publishes something, deletes, or can't be taken back, such as `git push`, `cargo publish`, `npm run deploy`, `rm` or `curl`, and also with a command that writes into a file, reads outside of the project, or hands a script to Python, Node or a shell. A chat that **only plans** still runs nothing but commands that only read.
+**Always Run hidl test Here** holds for every command that begins with these two words, in every chat of this project folder, until you take it back with **Agents: Revoke Allowed Commands in This Project**. It is only offered in a trusted folder. In a line of several commands each one counts by itself: for `cargo fmt && cargo test` the button names both, and allows both. As soon as one of them can only be allowed once, that goes for the whole line, and there are only **Run It Once** and **No**. So it is with everything that sends or publishes something, deletes, or can't be taken back, such as `git push`, `cargo publish`, `npm run deploy`, `rm` or `curl`, and also with a command that writes into a file, reads outside of the project, or hands a script to Python, Node or a shell. In the mode **Plan Only**, a chat still runs nothing but commands that only read.
 
-In the mode **Asks nothing** Hex says yes to everything for you, and Codex works without its sandbox. Choose that only where nothing can be lost.
+In the mode **Never Ask**, Hex says yes to everything for you, and Codex works without its sandbox. Choose that only where nothing can be lost.
 
 Changing files includes making new ones and deleting them.
 
@@ -81,15 +81,15 @@ An agent can give parts of its work to other agents. They stand below its chat i
 - **Agents of the program itself.** Claude Code, Codex and Antigravity can start some of their own. They run inside the program of the chat, and Hex shows what the program tells of them. Claude Code tells all of it. Codex doesn't say what the task was. Antigravity tells only the task and the steps, neither an answer nor how much was used.
 - **Agents that Hex starts**, for each of the programs and for the local model, with the tool `agents`. Each has a program of its own, which may be another one than that of the chat, and knows nothing but its task. What Hex passes on to it is what it passes on to a chat, and it goes to the maker of that program.
 
-**None of them may do more than the chat it works for.** The mode of the chat holds for all of them, and changing it changes theirs. What you allow in the chat holds for its agents as well, and what you allow an agent holds for that one alone. If an agent asks you something, the question says who asks, and its chat moves to **Needs you**. In a folder that you don't trust Hex starts none.
+**None of them may do more than the chat it works for.** The mode of the chat holds for all of them, and changing it changes theirs. What you allow in the chat holds for its agents as well, and what you allow an agent holds for that one alone. If an agent asks you something, the question says who asks, and its chat moves to **Needs Input**. In a folder that you don't trust Hex starts none.
 
-At most eight work for a chat at once, which the setting **Agents at Once** changes. Fewer do if the computer has too little free memory, because 2 GB of it always stay free. An agent that can't begin yet stands in the list from the start, says what it waits for, and begins by itself. If memory is that short and an agent that is done still has its program open, Hex ends that program. You can go on writing to the agent. An agent of an agent can't start others. When you stop a chat, its agents stop too. A command that an agent of Codex has already begun runs to its end. What they use counts for the chat and is shown for both.
+At most eight work for a chat at once, which the setting **Maximum Parallel Agents** changes. Fewer do if the computer has too little free memory, because 2 GB of it always stay free. An agent that can't begin yet stands in the list from the start, says what it waits for, and begins by itself. If memory is that short and an agent that is done still has its program open, Hex ends that program. You can go on writing to the agent. An agent of an agent can't start others. When you stop a chat, its agents stop too. A command that an agent of Codex has already begun runs to its end. What they use counts for the chat and is shown for both.
 
 What you write to an agent that runs inside the program of its chat goes to the chat, with the name of the agent in front, because none of the programs takes a message for one of its own agents. If the turn of a chat is over before its agents are done, it hears what they say once all of them are done, unless you have stopped it.
 
 If an agent wants to change a file that another one has changed since it looked, it first hears what stands there now. That covers what is changed with the tools of Hex. The programs' own tools look after that in their own way.
 
-A chat that you delete can be brought back with its agents until you delete the next one or close Hex.
+`Agents: Restore Deleted Chats` restores a deleted chat with its agents until you delete the next one or close Hex.
 
 ## Temporary files
 
@@ -113,8 +113,8 @@ There are limits to it.
 
 When a script fails or the game's program ends by itself while you play from Hex, Hex asks on a card whether an agent shall look for the reason and repair it.
 
-- **Repair It** starts a new chat that **asks before commands**, with the agent that you chose last. Its first message is what Hex knows about the crash, with the line that failed, the values in it and what was pressed before. The maker of the agent's program receives that, like everything else in a chat.
-- **Always in This Project** does the same from now on without asking. The command `Agents: Repair Games of This Project by Itself or Ask First` switches between the two. Hex still asks when you have breakpoints in your scripts, because then you are looking for something yourself.
+- **Repair** starts a new chat in the mode **Ask Before Commands**, with the agent that you chose last. Its first message is what Hex knows about the crash, with the line that failed, the values in it and what was pressed before. The maker of the agent's program receives that, like everything else in a chat.
+- **Always for This Project** does the same from now on without asking. The command `Agents: Toggle Automatic Repair for This Project` and the switch **Repair automatically** in the chat change it. Hex still asks when you have breakpoints in your scripts, because then you are looking for something yourself.
 - **Not Now** leaves this project alone until you close Hex.
 
 In this chat the agent may play the game and run its tests without asking, because you allowed that with the repair. Hex then looks for itself whether the repair holds. It plays the same inputs again, and a new test has to fail without the repair and pass with it. An agent has three tries and 150,000 tokens, not counting what it reads again from its maker's cache. Then Hex stops it and says how far it came. **Reject All** in the chat takes back every change that it made to files.
@@ -127,14 +127,14 @@ An agent's program gets the tools of Hex from a second program, `hex-ide --mcp`,
 
 ## Programs that you start yourself
 
-An agent in a terminal that you started yourself can use the tools of Hex too, if you switch on **Let Other Programs Use Hex's Tools** in the settings. It is off until you do. Such a program can then read and look, in the folders that are open in Hex, but not change or run anything. As long as the setting is on, the pipe stays open, and its address stands with a secret word in Hex's own data folder, where programs of your user account find it. Both are new each time Hex starts, and Hex removes them when you switch the setting off or close Hex. After a crash the next start removes them. `Agents: Show How to Connect Claude Code (MCP)` shows the line that sets it up.
+An agent in a terminal that you started yourself can use the tools of Hex too, if you switch on **Let Other Programs Use Hex's Tools** in the settings. It is off until you do. Such a program can then read and look, in the folders that are open in Hex, but not change or run anything. As long as the setting is on, the pipe stays open, and its address stands with a secret word in Hex's own data folder, where programs of your user account find it. Both are new each time Hex starts, and Hex removes them when you switch the setting off or close Hex. After a crash the next start removes them. `Agents: Connect External Agent (MCP)` shows the line that sets it up.
 
 ## What stays on this computer
 
 - The chats, and what files held before an agent changed them, so that you can undo it. A chat is also saved while its agent works, so little is lost if the computer switches off. What is kept for undoing takes about 50 MB for each chat, and the last turn is kept even if it is larger.
 - While you play a game from Hex, what you press in it, in `.hex/cache/last_run` of the project. Text in a field that hides it isn't written. The next run replaces the file. If the game's program ends by itself, it can be played again with that. It leaves the computer only when an agent asks about that crash.
 - The screenshots that a tool of Hex gave to an agent, so that the chat can still show them. All chats together keep at most 200 MB of them.
-- The screenshots that Hex makes for you after an agent has changed a scene, above **Changes**. For that it starts the game without a window and holds it at its first tick, only in a folder that you trust. **Follow the agent** switches that off for a project. The agent doesn't get them, and they count towards the same 200 MB.
+- The screenshots that Hex makes for you after an agent has changed a scene, above **Changes**. For that it starts the game without a window and holds it at its first tick, only in a folder that you trust. **Follow Agent** switches that off for a project. The agent doesn't get them, and they count towards the same 200 MB.
 - The names of the models that a program offered when it was started last, for the menu of a chat.
 
 ## No agents

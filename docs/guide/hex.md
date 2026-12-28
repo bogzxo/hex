@@ -207,7 +207,7 @@ While the program is paused, variable values are shown next to the code. **Ctrl+
 
 **Ctrl+Shift+M** opens Problems, which lists errors from language servers and the last build by file. Click an entry or press **Enter** to go to its line. If the open file hasn't been checked, Problems shows the reason, and **Set Up** installs what is missing. **Errors**, **Warnings** and **Notes** above the list are filters. Known errors have a short explanation and two buttons, one for the fix and one for the original compiler message.
 
-Prompts, for example whether to trust a folder, appear in the lower right corner and stay until you answer or close them. **Ctrl+Shift+A** focuses them. The bell in the status bar opens the notification history.
+Prompts, for example whether to trust a folder, appear in the lower right corner and stay until you answer or close them. **Ctrl+Shift+A** selects the first action of the latest one. If the action requires care, the shortcut only focuses the prompt. The bell in the status bar opens the notification history.
 
 ## Terminal
 
@@ -237,7 +237,7 @@ Failed tests show the reason below their name. Click the location to open the li
 
 Tests with parameters run with many values. A failure is reported with the simplest values that cause it, and the next run uses the same values until the test passes.
 
-**Debug Failed Test** in the command palette runs a failed test again with the same values and pauses at the failure. From there you can step back.
+`Test: Debug Failed Test` runs a failed test again with the same values and pauses at the failure. From there you can step back.
 
 ## Agents
 
