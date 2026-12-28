@@ -14,7 +14,7 @@ const KIND: ProviderKind = ProviderKind::ClaudeCode;
 const GB: u64 = 1 << 30;
 
 /// A chat whose program is the stand-in.
-fn chat_with(window: &mut Window, stand_in: &StandIn) -> u64 {
+pub(super) fn chat_with(window: &mut Window, stand_in: &StandIn) -> u64 {
     let hex = app(window);
     hex.agentic_state.looked = true;
     let missing = ProviderInfo { status: ProviderStatus::Missing("Codex isn't installed.".to_owned()), ..ProviderInfo::checking(ProviderKind::Codex) };
@@ -24,7 +24,7 @@ fn chat_with(window: &mut Window, stand_in: &StandIn) -> u64 {
     hex.agentic_state.fleet.new_chat(KIND, 0)
 }
 
-fn chat(window: &mut Window, id: u64) -> Chat {
+pub(super) fn chat(window: &mut Window, id: u64) -> Chat {
     app(window).agentic_state.fleet.chat(id).cloned().unwrap_or_else(|| panic!("chat {id} is gone"))
 }
 
@@ -32,12 +32,12 @@ fn state(window: &mut Window, id: u64) -> ChatState {
     chat(window, id).state
 }
 
-fn ask(window: &mut Window, chat: u64, text: &str) {
+pub(super) fn ask(window: &mut Window, chat: u64, text: &str) {
     app(window).chat_in_front(chat);
     app(window).agentic_ask(text.to_owned());
 }
 
-fn start_agent(window: &mut Window, of: u64, task: &str) -> Result<u64, String> {
+pub(super) fn start_agent(window: &mut Window, of: u64, task: &str) -> Result<u64, String> {
     let wanted = Wanted { task: task.to_owned(), name: format!("It does {task}"), ..Wanted::default() };
     app(window).agentic_start_agent(of, wanted, true)
 }
@@ -49,7 +49,7 @@ fn note(window: &mut Window, id: u64) -> String {
 }
 
 /// Waits until a chat has heard its message and says so.
-fn heard(window: &mut Window, id: u64, what: &str) {
+pub(super) fn heard(window: &mut Window, id: u64, what: &str) {
     wait(window, &format!("{what} in {id}"), |app| app.agentic_state.fleet.chat(id).is_some_and(|chat| chat.messages.iter().any(|message| message.role == Role::Agent && message.text.contains(what))));
 }
 

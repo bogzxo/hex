@@ -35,6 +35,7 @@ mod agents;
 mod designs;
 mod network;
 mod new_projects;
+mod no_ai;
 mod programs;
 mod rights;
 mod scripts;

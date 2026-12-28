@@ -59,7 +59,12 @@ impl HexApp {
     }
 
     /// Does what follows from what was heard.
-    fn agentic_heard(&mut self, heard: Heard) {
+    fn agentic_heard(&mut self, mut heard: Heard) {
+        if self.agentic_is_ending() {
+            // The programs are on their way out, so nobody has to answer them any more.
+            heard.asks.clear();
+            heard.signed_out = None;
+        }
         for (kind, models) in heard.learnt {
             if self.agentic_state.models.learn(kind, models, Self::agentic_models_file().as_deref()) {
                 self.agentic_state.dirty = true;

@@ -4,6 +4,7 @@
 pub mod agent_tools;
 pub mod agentic;
 mod ai_edit;
+mod ai_off;
 mod ask;
 mod at_work;
 mod auto_save;
@@ -1151,8 +1152,9 @@ impl HexApp {
         })
     }
 
+    /// Whether a module is switched on. Without AI the agents and Local AI count as switched off, see [`Self::ai_is_off`].
     pub(super) fn module_enabled(&self, id: crate::modules::ModuleId) -> bool {
-        self.modules.is_enabled(id)
+        self.modules.is_enabled(id) && !(ai_off::PARTS.contains(&id) && self.ai_is_off())
     }
 
     pub(super) fn module_install_binary(&mut self, id: crate::modules::ModuleId) {
@@ -1211,12 +1213,16 @@ impl HexApp {
             .sync_from_settings(|id| self.settings.borrow().module_enabled(id));
         let mut changed = false;
         let mut to_install = Vec::new();
+        let mut went_off = Vec::new();
         for id in ModuleId::ALL {
             let idx = id.index();
-            let now = self.modules.is_enabled(id);
+            let now = self.module_enabled(id);
             if now != self.module_last_enabled[idx] {
                 self.module_last_enabled[idx] = now;
                 changed = true;
+                if !now {
+                    went_off.push(id);
+                }
                 if self.modules.is_discovered()
                     && now
                     && id.binary_name().is_some()
@@ -1235,6 +1241,7 @@ impl HexApp {
             let has_agents = self.terminal_has_agents();
             self.terminal_with(|term| term.set_offers_agent(has_agents));
         }
+        self.ai_went_off(&went_off);
         for id in to_install {
             self.module_install_binary(id);
         }
@@ -1610,7 +1617,7 @@ impl HexApp {
         self.modules
             .sync_from_settings(|id| self.settings.borrow().module_enabled(id));
         for id in crate::modules::ModuleId::ALL {
-            self.module_last_enabled[id.index()] = self.modules.is_enabled(id);
+            self.module_last_enabled[id.index()] = self.module_enabled(id);
         }
         self.shell_sync_mode_pills();
         self.announce_restored_state();
@@ -3801,8 +3808,7 @@ impl HexApp {
             timed("the tools of agents", "answer", || self.agent_tools_poll());
         }
         let dusk_only = self.dusk_active();
-        if after_first_frame && !dusk_only && self.module_enabled(crate::modules::ModuleId::Agentic)
-        {
+        if after_first_frame && (!dusk_only || self.agentic_is_ending()) {
             timed("the agents", "follow", || self.agentic_poll(c));
         }
         if after_first_frame && !dusk_only && self.module_enabled(crate::modules::ModuleId::LocalAi)

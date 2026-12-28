@@ -1166,7 +1166,7 @@ impl HexApp {
                     if self.module_enabled(crate::modules::ModuleId::Agentic) {
                         self.shell_run_mode_command("shell.mode.agentic");
                     } else {
-                        self.set_status("Agentic module is disabled.", true);
+                        self.set_status(self.module_off_says(crate::modules::ModuleId::Agentic), true);
                     }
                 }
                 None => self.set_status(format!("--face knows no '{face}', it takes code, engine, agentic or terminal"), true),

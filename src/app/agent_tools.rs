@@ -276,8 +276,7 @@ impl HexApp {
         {
             Door::clear(&doors);
         }
-        let wanted = !self.options.no_ai && self.module_enabled(crate::modules::ModuleId::Agentic);
-        if !wanted {
+        if !self.module_enabled(crate::modules::ModuleId::Agentic) {
             if self.agent_tools.host.is_some() {
                 self.agent_tools_close();
             }
@@ -420,6 +419,13 @@ impl HexApp {
         self.agent_tools.asked = stay;
         let texts: Vec<String> = gone.into_iter().map(|asked| asked.text).collect();
         self.agent_tools_take_cards(&texts);
+    }
+
+    /// Whether anything of the server for agents is there, for those that Hex runs or for others.
+    #[cfg(test)]
+    pub(super) fn agent_tools_are_open(&self) -> bool {
+        let tools = &self.agent_tools;
+        tools.host.is_some() || tools.link.is_some() || tools.door.is_some()
     }
 
     /// The process of the game that a chat plays.

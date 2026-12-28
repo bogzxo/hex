@@ -144,6 +144,8 @@ impl HexApp {
             if asked {
                 self.settings_files_say(&mistake);
             }
+            // AI may be off now, which holds also in a file with a mistake.
+            self.preferences_refresh_panel();
             return;
         }
         self.settings_files_take_back(&file);

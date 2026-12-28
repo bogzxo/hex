@@ -487,7 +487,7 @@ impl HexApp {
         }
         if mode == WorkspaceMode::Agentic && !self.module_enabled(crate::modules::ModuleId::Agentic)
         {
-            self.set_status("Agentic module is disabled.", true);
+            self.set_status(self.module_off_says(crate::modules::ModuleId::Agentic), true);
             return;
         }
         if mode == WorkspaceMode::Dusk && !self.module_enabled(crate::modules::ModuleId::Dusk) {

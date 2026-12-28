@@ -693,7 +693,7 @@ impl HexApp {
             Some("notebook") => self.notebooks_command_available(id),
             Some("table") => self.table_command_available(id),
             Some("multibuffer") => self.multibuffer_command_available(id),
-            _ => true,
+            _ => self.ai_command_off(id).is_none(),
         }
     }
 

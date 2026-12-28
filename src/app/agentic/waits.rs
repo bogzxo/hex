@@ -68,6 +68,11 @@ impl Waits {
         free.saturating_sub(begun + STAYS_FREE)
     }
 
+    /// Nobody waits any more.
+    pub(super) fn clear(&mut self) {
+        self.line.clear();
+    }
+
     #[cfg(test)]
     pub(in crate::app) fn forget_test(&mut self) {
         self.began.clear();

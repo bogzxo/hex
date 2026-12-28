@@ -234,7 +234,7 @@ impl HexApp {
         }
         let marked = |step: &str| settings.welcome_done.split(',').any(|done| done == step);
         let has_look = !settings.preset.is_empty() && settings.preset != crate::theme::USUAL_LOOK;
-        let has_agents = !self.options.no_ai && self.module_enabled(ModuleId::Agentic);
+        let has_agents = self.module_enabled(ModuleId::Agentic);
         let steps = [
             ("run", true, self.dawn_ran_program(), "Run a first program", "Three lines that are there already, and the button that runs them"),
             (

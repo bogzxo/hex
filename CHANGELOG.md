@@ -39,6 +39,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Quick Look shows more of a file,** up to 128 KB in the colors of its language, and it is scrolled with the arrow keys. A button opens the file.
 - **Rename says where a name is used** by file, with every place in its line marked, before anything is changed.
 - **A save in the Time Machine has a menu,** with **Compare with the File** and **Put Back**.
+- **Turn Off All AI Features had no effect.** It now stops agents, predictions and AI edits at once, and your chats stay on the disk.
 - The server for agents runs only while an agent works.
 - **A file that changes on the disk while you type in it** gets both changes when they are in different lines, and yours stays unsaved. Hex only asks which one to keep when both are in the same lines, and it says which agent it was.
 - **Trust in a folder is kept at once.** It was only written down when Hex was closed in order.

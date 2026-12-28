@@ -138,4 +138,6 @@ An agent in a terminal that you started yourself can use the tools of Hex too, i
 
 ## No agents
 
-`--no-ai` starts Hex without any of this. For good, switch off the module **Agentic Workspace** in the settings.
+**Turn Off All AI Features** in the settings switches off agents, chats, predictions and AI edits. It applies immediately: running agents are stopped, their programs end, and a local model that Hex has loaded is unloaded. The chats stay on this computer. A folder can't switch AI on again, a settings file that you import only if you agree to that separately, and an error in your settings file doesn't either.
+
+`--no-ai` does the same for one session. To switch off only the agents, disable the module **Agentic Workspace** in the settings.

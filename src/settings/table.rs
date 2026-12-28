@@ -13,6 +13,8 @@ use std::{collections::BTreeMap, sync::OnceLock};
 const ONCE_KEYS: &[&str] = &[
     "extension_settings",
     OLD_MOTION_SPEED,
+    // Chats are always with the other data of Hex.
+    "agent_data_folder",
     // Linking computers isn't part of Hex now.
     "module_link",
     "link",
@@ -474,7 +476,7 @@ fn build_rows() -> Vec<SettingRow> {
             ["resharper", "visual_studio", "skin"]
         ),
         flag_row!("tools_for_other_programs", tools_for_other_programs),
-        flag_row!("no_ai", no_ai),
+        flag_row!(NO_AI, no_ai),
         // ---- Built-in module flags ----
         module_flag_row!("module_local_ai", "local_ai"),
         module_flag_row!("module_agentic", "agentic"),
@@ -490,17 +492,6 @@ fn build_rows() -> Vec<SettingRow> {
             3600.0
         ),
         whole_row!("agents_at_once", agents_at_once, 1.0, 16.0),
-        SettingRow {
-            key: AGENT_DATA_FOLDER,
-            least: None,
-            most: None,
-            read: |s, values| {
-                if let Some(Value::String(text)) = values.get(AGENT_DATA_FOLDER) {
-                    s.agent_data_folder = text.trim().trim_matches('"').to_string();
-                }
-            },
-            write: |s| Value::String(portable_path_str(&s.agent_data_folder)),
-        },
         flag_row!("mcp_hint_quiet", mcp_hint_quiet),
         // ---- Git ----
         flag_row!("git_enabled", git_enabled),

@@ -38,7 +38,7 @@ pub use keybindings::{
 pub use model::{
     AERO_COLOR_IDS, AERO_COLOR_KEY, AERO_DEFAULT_COLOR, AERO_DEFAULT_INTENSITY,
     AERO_INTENSITY_KEY, AERO_LEAST_INTENSITY, AERO_MOST_INTENSITY, AERO_NAME, AERO_SWATCHES,
-    AERO_THEME, AERO_TRANSPARENCY_KEY, AGENT_DATA_FOLDER, APPEARANCE_BACKUP_SUFFIX,
+    AERO_THEME, AERO_TRANSPARENCY_KEY, APPEARANCE_BACKUP_SUFFIX,
     APPEARANCE_MARKER_SUFFIX, APPEARANCE_VERSION, APPEARANCE_VERSION_KEY, AddedServer, AeroSwatch,
     BUILT_IN_MODULES, BUILT_IN_MODULE_IDS, BUILT_IN_PRESETS, CredentialError, CredentialStore,
     DEFAULT_CARET_GLIDE, DEFAULT_CATALOG,
@@ -49,7 +49,7 @@ pub use model::{
     LEAST_HDR_HEADROOM_CAP, LEAST_INTERFACE_SIZE, LEAST_STRETCH, LEGACY_FILE, LEGACY_KEYS_FILE,
     LINE_HEIGHTS, LLAMACPP, LLAMACPP_AUTO_OFFLOAD, LLAMACPP_OFFLOADS, LOCAL_AI_ENGINES, LOCAL_AI_LLAMACPP,
     LOCAL_AI_OLLAMA, LOCAL_AI_UI_MODES, MATCH_TERMINAL_THEME, MOST_HDR_HEADROOM_CAP,
-    MOST_INTERFACE_SIZE, MOST_STRETCH, OLLAMA_OPENAI_URL, OLLAMA_URL, PREDICTION_API_KEY,
+    MOST_INTERFACE_SIZE, MOST_STRETCH, NO_AI, OLLAMA_OPENAI_URL, OLLAMA_URL, PREDICTION_API_KEY,
     PREDICTION_KEY_ENV, PREDICTION_KINDS, PREDICTION_PROMPT_FORMATS, PROTECTED_PREFIX,
     PredictionTuning, ProtectedSecret, RECENT_FILE, SESSION_FILE,
     SETTINGS_FILE, SavedPreset, SecretStatus, SettingsScope, TERMINAL_SESSIONS_FILE, THINKINGS,
@@ -66,7 +66,7 @@ pub use panel::{ProfileChanges, SettingsFiles, SettingsPanel, SettingsPanelEvent
 pub use persistence::{
     LoadReport, SaveReport, SettingsError, appearance_backup_path, appearance_marker_path,
     backup_appearance, load_from, load_with_legacy, prepare_macos_system_momentum,
-    prepare_modules_from_text, save_to, save_to_with_policy, save_to_with_store,
+    save_to, save_to_with_policy, save_to_with_store,
     sections_for_write, sections_for_write_with_store, write_appearance_marker,
 };
 pub use profiles::{PROFILE_FILE, Profile};

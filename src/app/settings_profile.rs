@@ -1,7 +1,7 @@
 //! The settings and shortcuts written to a file, and one of another computer taken in after a look at what it changes.
 use super::HexApp;
 use super::ask::Question;
-use crate::settings::{PROFILE_FILE, Profile, SettingsPanelTab};
+use crate::settings::{PROFILE_FILE, Profile, ProfileChanges, SettingsPanelTab};
 use horizon::ui::file_browser::FileDialogRequest;
 use horizon::ui::platform::PlatformDialogs;
 use horizon_ui::settings::{DiskStorage, SettingsStorage};
@@ -66,6 +66,10 @@ impl HexApp {
             names => format!("\nThis computer can't have the same for {}.", names.join(", ")),
         };
         let name = name_of(&path);
+        if changes.is_empty() && changes.turns_ai_on.is_some() {
+            self.profile_take_in(changes, name);
+            return;
+        }
         if changes.is_empty() {
             self.set_status(format!("Nothing in {name} would change anything here.{}", not_here.replace('\n', " ")), false);
             return;
@@ -73,10 +77,24 @@ impl HexApp {
         let count = Profile::count(changes.settings.len(), changes.keys.len());
         let says = format!("From {name}. What isn't listed stays as it is.{not_here}");
         let question = Question::new("settings.import", format!("Import {count}?"), says, ["Import", "Cancel"]).with_facts(changes.says.clone());
-        self.ask_if(question, move |app| {
-            if let Some(panel) = app.settings_window() {
+        self.ask_if(question, move |app| app.profile_take_in(changes, name));
+    }
+
+    /// Has what a file changes. AI that is off here goes on only if somebody agrees to that as well.
+    fn profile_take_in(&mut self, mut changes: ProfileChanges, name: String) {
+        let Some(turns_ai_on) = changes.turns_ai_on.take() else {
+            if let Some(panel) = self.settings_window().filter(|_| !changes.is_empty()) {
                 panel.take_in(&changes, &name);
             }
+            return;
+        };
+        let says = format!("{name} turns on AI features, which are off in Hex. Agents can then run programs, and code is sent to the models that are set up.");
+        let question = Question::careful("settings.import.ai", "Turn On AI Features?", says, ["Turn On", "Keep Off"]);
+        self.ask(question, move |app, answer| {
+            if answer == Some(0) {
+                changes.settings.push(turns_ai_on);
+            }
+            app.profile_take_in(changes, name);
         });
     }
 }
@@ -138,6 +156,60 @@ mod tests {
         app(&mut window).preferences_state.profile = Some(file);
         assert_eq!(asked(&mut window), None);
         assert_eq!(app(&mut window).settings.borrow().tab_size, 2);
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// A file that somebody gives away has no say in whether AI is on here.
+    #[test]
+    fn ai_that_is_off_goes_on_only_with_a_yes_of_its_own() {
+        let (mut window, folder) = with_a_file("profile-ai");
+        let file = folder.join("theirs.hor");
+        let import = |window: &mut Window, text: &str| {
+            std::fs::write(&file, text).expect("a file");
+            app(window).preferences_state.profile = Some(file.clone());
+            asked(window)
+        };
+        let set = |window: &mut Window| {
+            let settings = app(window).settings.borrow();
+            (settings.no_ai, settings.tab_size)
+        };
+        app(&mut window).settings.borrow_mut().no_ai = true;
+        app(&mut window).settings.borrow_mut().tab_size = 7;
+        app(&mut window).subwindows_open_settings(crate::settings::SettingsPanelTab::Preferences);
+        app(&mut window).preferences_refresh_panel();
+        let both = |size: u8| format!("let settings = {{\n    editor: {{\n        no_ai: false,\n        tab_size: {size},\n    }},\n}};\n");
+
+        // It isn't in the list of what comes, and the second question is about nothing else.
+        let first = import(&mut window, &both(2)).expect("a question");
+        assert!(first.starts_with("Import 1 setting?") && !first.contains("AI"), "{first}");
+        app(&mut window).answer("Import");
+        let second = app(&mut window).asked().expect("a second question");
+        assert!(second.starts_with("Turn On AI Features?") && second.contains("theirs.hor"), "{second}");
+        assert_eq!(set(&mut window), (true, 7), "nothing happens before the answer");
+        app(&mut window).answer("Keep Off");
+        window.frame();
+        assert_eq!(set(&mut window), (true, 2));
+
+        // Whoever leaves the question hasn't agreed, and the rest of the file comes all the same.
+        assert!(import(&mut window, &both(3)).is_some());
+        app(&mut window).answer("Import");
+        app(&mut window).leave_question();
+        window.frame();
+        assert_eq!(set(&mut window), (true, 3));
+
+        // It alone is asked about at once, and a yes counts.
+        let alone = import(&mut window, "let settings = { editor: { no_ai: false } };").expect("a question");
+        assert!(alone.starts_with("Turn On AI Features?"), "{alone}");
+        app(&mut window).answer("Turn On");
+        window.frame();
+        assert_eq!(set(&mut window), (false, 3));
+        // To switch it off is a change like any other.
+        let off = import(&mut window, "let settings = { editor: { no_ai: true } };").expect("a question");
+        assert!(off.contains("Turn Off All AI Features"), "{off}");
+        app(&mut window).answer("Import");
+        window.frame();
+        assert_eq!(set(&mut window), (true, 3));
         drop(window);
         let _ = std::fs::remove_dir_all(folder);
     }
