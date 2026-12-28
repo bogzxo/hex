@@ -1,8 +1,7 @@
 # The files that still ask for the whole window to be drawn again, and how often each. No file gets more. See tests.rs.
 11 app.rs
-8 app/agentic.rs
+5 app/agentic.rs
 1 app/agentic/follows.rs
-1 app/agentic/local_page.rs
 2 app/ask.rs
 1 app/checked.rs
 3 app/chrome.rs

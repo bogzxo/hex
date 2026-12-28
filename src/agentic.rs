@@ -14,7 +14,6 @@ pub mod family;
 pub mod lasting;
 mod local;
 pub mod local_ai_window;
-mod markdown;
 pub mod looks;
 pub mod mentions;
 pub mod model;

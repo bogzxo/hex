@@ -34,6 +34,7 @@ use std::sync::mpsc::{Receiver, Sender};
 
 use horizon_agent::link::{self, Door, Found, Link};
 use horizon_agent::{Answer, Changed, Gate, Mode, catalog, server::Offer};
+use horizon_ui::chat::ChatQuestion;
 use horizon_ui::settings::model::capitalised;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -47,7 +48,6 @@ use super::shell::{NoticeAction, NoticeSeverity};
 use crate::agentic::driver::ToolsAccess;
 use crate::agentic::lasting::{About, Question, Reply};
 use crate::agentic::model::{Chat, ChatState, PermissionMode, ProviderKind};
-use crate::agentic::view::ViewAsk;
 use crate::bridge::AppAction;
 use crate::engine::asked::Scene;
 use crate::words::joined;
@@ -95,7 +95,7 @@ struct Asked {
     /// The number of the call, if it is one of a tool.
     call: u64,
     /// How it stands in the chat.
-    view: ViewAsk,
+    view: ChatQuestion,
     /// What the answers there mean.
     answers: Vec<Said>,
     waits: Waits,
@@ -144,7 +144,7 @@ fn sentence(who: &str, wants: &str) -> String {
 }
 
 /// What an agent asks as it stands in a chat, where others could be meant by "it".
-fn asked_by(name: &str, wants: &str, view: &ViewAsk) -> String {
+fn asked_by(name: &str, wants: &str, view: &ChatQuestion) -> String {
     let name = format!("\u{201c}{name}\u{201d}");
     if wants.starts_with("wants to run ") && !view.code.is_empty() {
         return format!("{name} wants to run this command. May it?");
@@ -565,7 +565,7 @@ impl HexApp {
         let [asks, code, about] = asks;
         let has_no = answers.last().is_some_and(|(_, _, said)| *said == Said::No);
         let said = answers.iter().map(|(_, _, said)| *said).collect();
-        let view = ViewAsk { number, asks, code, about, answers: answers.into_iter().map(|(label, covers, _)| (label, covers)).collect(), has_no };
+        let view = ChatQuestion { id: number, asks, code, about, answers: answers.into_iter().map(|(label, covers, _)| (label, covers)).collect(), has_no };
         self.agent_tools.asked.push(Asked { number, wants: wants.to_owned(), text, chat, by, call, view, answers: said, waits, on_card: false });
         self.agent_tools_waits(by, true);
         self.agentic_state.dirty = true;
@@ -629,7 +629,7 @@ impl HexApp {
     }
 
     /// The questions that stand in a chat, the oldest first, with those of its agents, which say who asks.
-    pub(super) fn agent_tools_asks(&self, chat: u64) -> Vec<ViewAsk> {
+    pub(super) fn agent_tools_asks(&self, chat: u64) -> Vec<ChatQuestion> {
         let agents = self.agentic_state.fleet.agents_of(chat);
         let stands = |asked: &&Asked| asked.by.is_some_and(|by| by == chat || agents.contains(&by));
         let shown = |asked: &Asked| {
@@ -787,7 +787,7 @@ mod tests {
         let labels = |hex: &mut HexApp, line: &str| -> Vec<String> {
             hex.agent_tools_ask_for(chat, agent, Question { number: 1, says: format!("wants to run `{line}`"), about: About::Command(line.to_owned()) });
             let asks = hex.agent_tools_asks(chat).pop().expect("it asks");
-            hex.agent_tools_answer(asks.number, None);
+            hex.agent_tools_answer(asks.id, None);
             asks.answers.into_iter().map(|(label, _)| label).collect()
         };
         assert_eq!(labels(hex, "hidl test scripts/Tests.hor && git push"), ["Run It Once", "No"]);

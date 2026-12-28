@@ -1,64 +1,45 @@
-//! The Agentic workspace as one widget: the chats at the left, the chosen one in the middle with the composer at its foot, and at
-//! the right what it has changed.
+//! The Agentic workspace. Horizon UI draws it, as a [`ChatView`]: the chats at the left, the chosen one in the middle with the
+//! composer at its foot, and at the right what it has changed.
 //!
-//! The widget draws a [`ViewSnapshot`] the host hands it and answers with [`AgenticEvent`]s the host drains (`take_events`). It
-//! owns only what is the window's own: the text typed, what is searched for, how far things are scrolled, which rows are folded
-//! open and what is under the pointer.
+//! [`Shown`] fills that view from a [`ViewSnapshot`] and from what was said, and turns what the person does there into
+//! [`AgenticEvent`]s for the window.
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
-use std::ops::Range;
+use horizon_ui::chat::{
+    ChatCards, ChatComposerEvent, ChatGroup, ChatListEvent, ChatPane, ChatPart, ChatQuestion, ChatRow, ChatStart, ChatView, ChatViewEvent, ChatViewWords, ChatWorkEvent,
+};
+use horizon_ui::controls::Tool;
+use horizon_ui::look::Icon;
+use horizon_ui::look::parts::Variant;
+use horizon_ui::rich_text::markdown_plain;
+use horizon_ui::theme::Tone;
 
-use glam::Vec2;
-use horizon_core::Rect;
-use horizon_graphics::{Font, Image};
-use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
-use horizon_ui::chat::{ChatList, ChatTitle, ChatWork};
-use horizon_ui::look::parts::wrap;
-use horizon_ui::look::{State, height, line, parts, space};
-use horizon_ui::menus::InnerMenu;
-use horizon_ui::{ContextMenuEntry, Cursor, EventCtx, Paint, Theme, Widget};
-
-use super::changed::{self, Changed};
-use super::mentions::{self, Mention};
-use super::model::{EntityChange, FileChange, PermissionMode, PlanItem, ProviderKind, Role, Side};
-use super::steps::{LookFrom, Step};
+use super::mentions::Mention;
+use super::model::{EntityChange, PermissionMode, PlanItem, ProviderKind, Role, Side};
+use super::rows::Part;
+use super::steps::LookFrom;
+use super::undo::TurnSummary;
 use crate::app::timed;
-use menu::{Menu, Pick};
-use panes::Pane;
+use menu::{CHOICES, Does, Pick};
 
-mod ask;
 mod composer;
-mod context;
 mod menu;
-mod names;
-mod panes;
-mod preview;
+mod messages;
+mod past;
 mod side;
-mod steps;
-mod transcript;
-mod turns;
-mod welcome;
 
-pub use ask::ViewAsk;
-pub use names::{MOST_NAMES, Named};
-pub use panes::{ViewChat, ViewWork};
-pub use preview::ViewPreview;
-pub use side::{ViewFrames, ViewSaw};
-pub use turns::QuestionRow;
+pub use messages::{ViewRow, ViewSaid};
+pub use past::QuestionRow;
+pub use side::{ViewFrames, ViewPreview, ViewSaw};
 
-/// How wide the list of chats is: at least, at first and at most.
-const FLEET: [f32; 3] = [200.0, 320.0, 520.0];
-/// The same of the column at the right.
-const SIDE: [f32; 3] = [320.0, 440.0, 760.0];
-/// What the chat gets at least before the column at the right makes room for it.
-const STAGE_LEAST: f32 = 420.0;
-/// How wide the text of a chat gets, so that its lines can be read.
-const COLUMN: f32 = 800.0;
-/// How high a line of words is.
-const LINE: f32 = height::CHIP;
+/// The ids of the buttons above a chat, and of the one above the cards.
+const STOP: &str = "stop";
+const MORE: &str = "more";
+const STOP_ALL: &str = "stop-all";
 
-/// A prompt on a starter card (C# `agents_panel.try_*`).
+/// The view with the entries that its menus have here.
+pub type AgenticView = ChatView<Pick>;
+
+/// What can be asked with one press in a chat in which nobody has said anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Starter {
     MapWorkspace,
@@ -77,7 +58,15 @@ impl Starter {
         }
     }
 
-    /// What the card asks the agent.
+    const fn icon(self) -> Icon {
+        match self {
+            Self::MapWorkspace => Icon::OUTLINE,
+            Self::ExplainFile => Icon::CODE,
+            Self::RunTests => Icon::TESTS,
+        }
+    }
+
+    /// What it asks the agent.
     pub const fn prompt(self) -> &'static str {
         match self {
             Self::MapWorkspace => {
@@ -91,7 +80,7 @@ impl Starter {
     }
 }
 
-/// What the widget asks the host to do.
+/// What the person wants.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AgenticEvent {
     NewChat,
@@ -124,7 +113,6 @@ pub enum AgenticEvent {
     RejectAll,
     /// Whether an agent repairs a game that stops without asking.
     Repairs,
-    DismissDiagnostics,
     AgentSystems,
     AgentData,
     HarnessCalls,
@@ -180,7 +168,9 @@ pub enum AgenticEvent {
         chat: u64,
         message: usize,
     },
-    PasteComposer,
+    Copy(String),
+    /// The page behind a link of an answer.
+    OpenLink(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -191,20 +181,31 @@ pub struct ViewProvider {
     pub status: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct ViewMessage {
-    pub role: Role,
-    pub text: String,
-    pub error: bool,
-    /// The call of a tool of Hex that it is about.
-    pub step: Option<Step>,
-    /// The agent that was started here. The row opens it.
-    pub agent: Option<u64>,
-    /// Quiet words above it, such as who gave an agent its task.
-    pub above: String,
+/// A chat or an agent as the list shows it, and what can be done with it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ViewChat {
+    pub row: ChatRow,
+    pub running: bool,
+    pub has_messages: bool,
+    /// It is over and has said something.
+    pub has_answer: bool,
+    /// It or somebody who works for it has changed files that nobody has accepted yet.
+    pub has_changes: bool,
 }
 
-/// Everything the widget draws.
+/// What the agents of the chat do, for the tab about them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ViewWork {
+    /// How many agents the chat has.
+    pub many: usize,
+    /// What all of them took.
+    pub says: String,
+    pub can_stop: bool,
+    pub cards: Vec<ChatCards>,
+    pub foot: String,
+}
+
+/// Everything the workspace shows, but for what was said and changed in the chat, see [`ViewSaid`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct ViewSnapshot {
     pub chats: Vec<ViewChat>,
@@ -220,16 +221,14 @@ pub struct ViewSnapshot {
     pub about: String,
     /// What is wrong, in place of `about`.
     pub trouble: Option<String>,
-    pub messages: Vec<ViewMessage>,
-    pub asks: Vec<ViewAsk>,
+    pub asks: Vec<ChatQuestion>,
     /// What is sent when the turn is over.
     pub queued: Vec<String>,
     pub side: Side,
     pub preview: Option<ViewPreview>,
-    pub changes: Vec<FileChange>,
-    /// The entities that differ in the scenes and prefabs among them, by their paths.
+    /// The entities that differ in the changed scenes and prefabs, by their paths.
     pub scenes: Vec<(String, Vec<EntityChange>)>,
-    /// The files that may be of somebody else in part, each with what is said about that.
+    /// The changed files that may be of somebody else in part, each with what is said about that.
     pub unsure: Vec<(String, String)>,
     pub plan: Vec<PlanItem>,
     pub saw: Vec<ViewSaw>,
@@ -251,7 +250,6 @@ pub struct ViewSnapshot {
     pub can_stop: bool,
     pub fleet_visible: bool,
     pub filter_active: bool,
-    pub diagnostics: Option<(String, Vec<String>)>,
 }
 
 impl Default for ViewSnapshot {
@@ -266,12 +264,10 @@ impl Default for ViewSnapshot {
             title: String::new(),
             about: String::new(),
             trouble: None,
-            messages: Vec::new(),
             asks: Vec::new(),
             queued: Vec::new(),
             side: Side::default(),
             preview: None,
-            changes: Vec::new(),
             scenes: Vec::new(),
             unsure: Vec::new(),
             plan: Vec::new(),
@@ -291,1121 +287,216 @@ impl Default for ViewSnapshot {
             can_stop: false,
             fleet_visible: true,
             filter_active: false,
-            diagnostics: None,
         }
     }
 }
 
-/// A line of typed text with a caret, optionally over several lines.
-#[derive(Debug, Clone, Default)]
-struct Field {
-    text: String,
-    caret: usize,
-    anchor: usize,
+/// The view before it was filled the first time.
+#[must_use]
+pub fn new_view() -> AgenticView {
+    let mut view = AgenticView::new();
+    // The old ones are many, and seldom what somebody looks for.
+    let group = |part: Part| ChatGroup { name: part.name().to_owned(), tone: if part == Part::NeedsYou { Tone::Warning } else { Tone::Neutral }, starts_closed: part == Part::Before };
+    view.list.set_groups(Part::ALL.map(group).to_vec());
+    view.composer.offers = composer::offers();
+    view.start = ChatStart {
+        title: "Ask the agent".to_owned(),
+        says: "Say what you want done. The agent reads and changes the project, and you see every step here.".to_owned(),
+        starters: Starter::ALL.map(|starter| (starter.icon(), starter.label().to_owned())).to_vec(),
+    };
+    view.words = ChatViewWords {
+        show_list: "Show the Chats".to_owned(),
+        show_side: "Changes, plan and other agents".to_owned(),
+        edge: "Drag to make it wider, double-click for the usual width".to_owned(),
+    };
+    view
 }
 
-impl Field {
-    fn insert(&mut self, incoming: &str, multiline: bool) {
-        let clean: String = incoming
-            .replace("\r\n", "\n")
-            .chars()
-            .map(|c| {
-                if c == '\t' || (c == '\n' && !multiline) {
-                    ' '
-                } else {
-                    c
-                }
-            })
-            .filter(|c| *c == '\n' || !c.is_control())
-            .collect();
-        if clean.is_empty() {
-            return;
-        }
-        self.remove_selection();
-        self.text.insert_str(self.caret, &clean);
-        self.caret += clean.len();
-        self.anchor = self.caret;
-    }
-
-    fn selection(&self) -> Range<usize> {
-        self.caret.min(self.anchor)..self.caret.max(self.anchor)
-    }
-
-    fn set_caret(&mut self, caret: usize, extend: bool) {
-        self.caret = caret;
-        if !extend {
-            self.anchor = caret;
-        }
-    }
-
-    fn select_all(&mut self) {
-        self.anchor = 0;
-        self.caret = self.text.len();
-    }
-
-    fn remove_selection(&mut self) -> bool {
-        let selection = self.selection();
-        if selection.is_empty() {
-            return false;
-        }
-        self.set_caret(selection.start, false);
-        self.text.replace_range(selection, "");
-        true
-    }
-
-    fn back(&mut self) {
-        if !self.remove_selection()
-            && let Some((i, _)) = self.text[..self.caret].char_indices().next_back()
-        {
-            self.text.replace_range(i..self.caret, "");
-            self.set_caret(i, false);
-        }
-    }
-
-    fn delete(&mut self) {
-        if !self.remove_selection()
-            && let Some(c) = self.text[self.caret..].chars().next()
-        {
-            self.text
-                .replace_range(self.caret..self.caret + c.len_utf8(), "");
-        }
-    }
-
-    fn left(&mut self, extend: bool) {
-        let selection = self.selection();
-        if !extend && !selection.is_empty() {
-            self.set_caret(selection.start, false);
-        } else if let Some((i, _)) = self.text[..self.caret].char_indices().next_back() {
-            self.set_caret(i, extend);
-        }
-    }
-
-    fn right(&mut self, extend: bool) {
-        let selection = self.selection();
-        if !extend && !selection.is_empty() {
-            self.set_caret(selection.end, false);
-        } else if let Some(c) = self.text[self.caret..].chars().next() {
-            self.set_caret(self.caret + c.len_utf8(), extend);
-        }
-    }
-
-    fn home(&mut self, extend: bool) {
-        let start = self.text[..self.caret].rfind('\n').map_or(0, |i| i + 1);
-        self.set_caret(start, extend);
-    }
-
-    fn end(&mut self, extend: bool) {
-        let end = self.text[self.caret..]
-            .find('\n')
-            .map_or(self.text.len(), |i| self.caret + i);
-        self.set_caret(end, extend);
-    }
-
-    fn take(&mut self) -> String {
-        self.set_caret(0, false);
-        std::mem::take(&mut self.text)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Focus {
-    Composer,
-    /// The list of chats, the line above the chat, and the cards of its agents.
-    List,
-    Title,
-    Work,
-}
-
-impl Focus {
-    /// In the order in which the Tab key goes through them.
-    const ALL: [Self; 4] = [Self::List, Self::Title, Self::Composer, Self::Work];
-}
-
-#[derive(Clone, Copy)]
-enum Drag {
-    Fleet { grab: f32 },
-    Side { grab: f32 },
-    ComposerHeight { start: f32, height: f32 },
-    ComposerSelection,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MenuTarget {
-    Message {
-        chat: u64,
-        index: usize,
-    },
-    Code {
-        chat: u64,
-        index: usize,
-        block: usize,
-    },
-    Composer,
-}
-
-struct Interaction {
-    hit: Hit,
-    hover: f32,
-    press: f32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Hit {
-    /// An agent, by the row where it was started.
-    Agent(u64),
-    FleetGrip,
-    Menu(Menu),
-    /// The list of names between its lines.
-    MenuGround,
-    SideGrip,
-    Side(Side),
-    AcceptAll,
-    RejectAll,
-    FoldFile(usize),
-    OpenChange(usize),
-    AcceptChange(usize),
-    RejectChange(usize),
-    /// An entity of a changed scene, by the places of both.
-    Entity(usize, usize),
-    /// A changed scene shows its lines or its entities again.
-    AsLines(usize),
-    Repairs,
-    Answer { ask: usize, which: usize },
-    Starter(Starter),
-    /// A line of the list of names.
-    Name(usize),
-    Composer,
-    ComposerGrip,
-    Send,
-    SendLater,
-    TakeBack(usize),
-    Retry,
-    CopyCode(usize, usize),
-    ToggleTool(usize),
-    LookFrom(usize),
-    /// The switch on the image above the changes, and the way from it to the Engine workspace.
-    Follow,
-    OpenPreview,
-    /// What a message of the person names, by the places of both.
-    Named(usize, usize),
-    DismissDiagnostics,
-}
-
-/// The rectangles of a frame, computed from the bounds and what is shown.
-struct Frame {
-    fleet: Rect,
-    title: Rect,
-    /// Between the line with the title and the composer.
-    content: Rect,
-    composer: composer::ComposerFrame,
-    /// Empty while it is closed.
-    side: Rect,
-    hits: Vec<(Rect, Hit)>,
-}
-
-pub struct AgenticView {
-    /// What the turns changed, to take it back, and the questions beside lines of code.
-    turns: turns::TurnsRibbon,
+/// What the view shows, to fill only what has become another and to know what a press is about.
+#[derive(Default)]
+pub struct Shown {
     snap: ViewSnapshot,
-    /// The files that the selected chat has changed.
-    files: Vec<Changed>,
-    mono: Font,
-    composer: Field,
-    /// The person has written in it since somebody asked.
-    written: bool,
-    names: names::Names,
-    list: ChatList,
-    title: ChatTitle,
-    title_key: Option<panes::TitleKey>,
-    work: ChatWork,
-    panes: Cell<panes::Panes>,
-    /// The menu that is open, and the button of the composer it belongs to.
-    menu: Option<InnerMenu<Pick>>,
-    menu_of: Option<Menu>,
-    focus: Option<Focus>,
-    hover: Option<Hit>,
-    pressed: Option<Hit>,
-    pointer: Option<Vec2>,
-    interactions: Vec<Interaction>,
-    fleet_width: f32,
-    fleet_reveal: f32,
-    side_width: f32,
-    /// In a window too narrow for it the column at the right takes the place of the chat, as long as this holds.
-    side_open: bool,
-    /// The last press on a line between two panes, for a double click.
-    grip_click: Option<(f64, Vec2)>,
-    /// How high the person made the composer.
-    composer_height: Option<f32>,
-    drag: Option<Drag>,
-    menu_target: Cell<Option<MenuTarget>>,
-    message_regions: RefCell<Vec<(Rect, MenuTarget)>>,
-    /// The changed files that the person folded or opened.
-    turned_files: HashSet<String>,
-    /// Scenes that show their lines and not their entities.
-    as_lines: HashSet<String>,
-    /// The answer of a question that the keyboard is at.
-    answer: Option<(u64, usize)>,
-    expanded_tools: HashSet<usize>,
-    /// The messages of the transcript as they were last laid out, by their place.
-    transcript: RefCell<Vec<transcript::Laid>>,
-    /// The images in it.
-    shots: steps::Shots,
-    /// The last one above the changes, and of which chat it was.
-    preview_image: RefCell<Option<(Option<u64>, Image)>>,
-    anim_time: f32,
-    scroll: Cell<f32>,
-    max_scroll: Cell<f32>,
-    body_scroll_bounds: Cell<Rect>,
-    side_scroll: Cell<f32>,
-    side_most: Cell<f32>,
-    side_bounds: Cell<Rect>,
-    scroll_ease: horizon_ui::motion::ScrollEase,
-    side_ease: horizon_ui::motion::ScrollEase,
-    /// The regions of the last paint; events read them, as they carry no font to lay out with.
-    hits: RefCell<Vec<(Rect, Hit)>>,
-    stick: bool,
-    last_messages: usize,
-    events: Vec<AgenticEvent>,
+    said: messages::Said,
+    beside: side::Beside,
+    past: past::Past,
+    /// Whether there is a button that stops the agent. Before the view was filled first nobody knows.
+    has_stop: Option<bool>,
+    /// The text of the composer that is known already. Another one was written by the person.
+    known: String,
 }
 
-impl Default for AgenticView {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// How a part that slides goes on towards `goal`. `true` as long as it isn't there.
-fn slide(value: &mut f32, goal: f32, dt: f32) -> bool {
-    if *value == goal {
-        return false;
-    }
-    let speed = horizon_ui::Appearance::motion_speed();
-    let share = if speed > 0.0 { 1.0 - (-32.0 * dt.max(0.0) * speed).exp() } else { 1.0 };
-    *value += (goal - *value) * share;
-    if (goal - *value).abs() <= 0.012 {
-        *value = goal;
-    }
-    true
-}
-
-/// Goes on with a scroll that the wheel has begun. `true` when it moved.
-fn ease(ease: &mut horizon_ui::motion::ScrollEase, scroll: &Cell<f32>, most: f32, ctx: &mut EventCtx, dt: f32) -> bool {
-    if !ease.needs_frame() && ease.goal.is_none() {
-        return false;
-    }
-    ease.clamp(most);
-    ease.take_needs_frame();
-    let before = scroll.get();
-    let next = ease.step(before, dt, 1.0).clamp(0.0, most);
-    scroll.set(next);
-    if next != before {
-        ctx.redraw();
-    }
-    if ease.needs_frame() || ease.goal.is_some() {
-        ctx.request_smooth();
-    }
-    next != before
-}
-
-/// Scrolls with the wheel, or by as much as the fingers moved.
-fn wheel(ease: &mut horizon_ui::motion::ScrollEase, scroll: &Cell<f32>, most: f32, room: Rect, by: &horizon_input::Scroll, step: f32, ctx: &mut EventCtx) {
-    let before = scroll.get().min(most);
-    if by.unit == ScrollUnit::Lines {
-        ease.wheel(before, -by.delta.y * 3.0 * step, most);
-        ctx.request_smooth();
-    } else {
-        ease.stop();
-        scroll.set((before - by.pixels(room.size()).y).clamp(0.0, most));
-        ctx.redraw();
-    }
-}
-
-impl AgenticView {
-    pub fn new() -> Self {
-        let mut list = ChatList::new();
-        list.set_groups(panes::groups());
-        Self {
-            snap: ViewSnapshot::default(),
-            files: Vec::new(),
-            mono: Font::mono(),
-            composer: Field::default(),
-            written: false,
-            list,
-            title: ChatTitle::new(),
-            title_key: None,
-            work: ChatWork::new(),
-            panes: Cell::default(),
-            menu: None,
-            menu_of: None,
-            focus: None,
-            hover: None,
-            pressed: None,
-            pointer: None,
-            interactions: Vec::new(),
-            fleet_width: FLEET[1],
-            fleet_reveal: 1.0,
-            side_width: SIDE[1],
-            side_open: false,
-            grip_click: None,
-            composer_height: None,
-            names: names::Names::default(),
-            drag: None,
-            menu_target: Cell::new(None),
-            message_regions: RefCell::new(Vec::new()),
-            turned_files: HashSet::new(),
-            as_lines: HashSet::new(),
-            answer: None,
-            expanded_tools: HashSet::new(),
-            shots: steps::Shots::default(),
-            preview_image: RefCell::new(None),
-            transcript: RefCell::new(Vec::new()),
-            anim_time: 0.0,
-            scroll: Cell::new(0.0),
-            max_scroll: Cell::new(0.0),
-            body_scroll_bounds: Cell::new(Rect::ZERO),
-            side_scroll: Cell::new(0.0),
-            side_most: Cell::new(0.0),
-            side_bounds: Cell::new(Rect::ZERO),
-            scroll_ease: horizon_ui::motion::ScrollEase::new(),
-            side_ease: horizon_ui::motion::ScrollEase::new(),
-            hits: RefCell::new(Vec::new()),
-            stick: true,
-            last_messages: 0,
-            events: Vec::new(),
-            turns: turns::TurnsRibbon::default(),
+impl Shown {
+    /// Hands the view over what it shows.
+    pub fn fill(&mut self, view: &mut AgenticView, snap: ViewSnapshot, said: &ViewSaid<'_>) {
+        if snap.selected_chat != self.snap.selected_chat && view.menu_of().is_some() {
+            // What a button of the composer offers belongs to a chat.
+            view.close_menu();
         }
-    }
-
-    /// Hands over what to draw. A transcript that grew stays at the bottom while it is there.
-    pub fn set_snapshot(&mut self, snap: ViewSnapshot) {
-        // An answer that is being said becomes longer without being another one.
-        let end = |snap: &ViewSnapshot| snap.messages.last().map(|message| message.text.len());
-        let grew = snap.messages.len() != self.last_messages || snap.asks.len() > self.snap.asks.len() || end(&snap) > end(&self.snap);
-        if grew && self.stick {
-            self.scroll.set(f32::MAX);
+        view.list.set_rows(snap.chats.iter().map(|chat| chat.row.clone()).collect(), snap.selected_chat, snap.filter_active);
+        view.show_list(snap.fleet_visible);
+        let name = if snap.title.is_empty() { "New chat" } else { &snap.title };
+        match &snap.trouble {
+            Some(trouble) => view.title.set(&snap.above, name, trouble, Tone::Warning),
+            None => view.title.set(&snap.above, name, &snap.about, Tone::Neutral),
         }
-        let is_another = snap.selected_chat != self.snap.selected_chat;
-        if is_another || snap.messages.len() < self.last_messages {
-            self.transcript.borrow_mut().clear();
-            self.expanded_tools.clear();
+        if self.has_stop != Some(snap.can_stop) {
+            self.has_stop = Some(snap.can_stop);
+            let stop = Tool::new(STOP, "Stop").with_variant(Variant::Secondary).with_tip("Stop the agent (Esc)");
+            let more = Tool::new(MORE, "").with_icon(Some(Icon::MORE)).with_tip("More");
+            view.set_tools(if snap.can_stop { vec![stop] } else { Vec::new() }, vec![more]);
         }
-        if is_another {
-            self.message_regions.borrow_mut().clear();
-            self.scroll.set(f32::MAX);
-            self.max_scroll.set(0.0);
-            self.scroll_ease.stop();
-            self.turned_files.clear();
-            self.as_lines.clear();
-            // What it offers belongs to a chat, or to a button of the composer.
-            if self.menu_of.take().is_some() {
-                self.menu = None;
-            }
-        }
-        if !snap.fleet_visible && self.focus == Some(Focus::List) {
-            self.focus = Some(Focus::Composer);
-        }
-        self.fill_panes(&snap);
-        if is_another || snap.side != self.snap.side {
-            self.side_scroll.set(0.0);
-            self.side_ease.stop();
-        }
-        match snap.changes.strip_prefix(self.snap.changes.as_slice()) {
-            Some(new) if !is_another => changed::add(&mut self.files, new),
-            _ => self.files = changed::of(&snap.changes),
-        }
-        self.last_messages = snap.messages.len();
+        view.takes_escape = snap.can_stop;
+        timed("the messages of a chat", "fill", || self.said.fill(&mut view.said, snap.selected_chat, said));
+        view.said.ask(snap.asks.clone(), snap.running);
+        view.composer.set(composer::composing(&snap));
+        timed("the changes of a chat", "fill", || self.beside.fill(&mut view.side, &snap, &said.changes));
+        let at = |side: Side| Side::ALL.iter().position(|one| *one == side);
+        view.set_tabs(side::tabs(&snap, self.beside.files()), at(snap.side).unwrap_or_default(), at(Side::Agents));
+        let stop = Tool::new(STOP_ALL, "Stop All").with_variant(Variant::Secondary).with_tip("Stop all agents of this chat");
+        view.work.set_head(&snap.work.says, if snap.work.can_stop { vec![stop] } else { Vec::new() });
+        view.work.set(snap.work.cards.clone(), snap.selected_chat.filter(|_| snap.agent.is_some()), &snap.work.foot);
         self.snap = snap;
     }
 
-    pub fn take_events(&mut self) -> Vec<AgenticEvent> {
-        std::mem::take(&mut self.events)
+    /// The turns that can still be taken back, newest first.
+    pub fn set_turns(&mut self, view: &mut AgenticView, turns: Vec<TurnSummary>) {
+        self.past.set_turns(&mut view.past, turns);
     }
 
-    /// Puts text in the composer (`@file`, a message that was taken back), and the keyboard in it.
-    pub fn set_composer_text(&mut self, text: &str) {
-        self.composer.text = text.to_owned();
-        self.composer.set_caret(text.len(), false);
-        self.composer_height = None;
-        self.focus = Some(Focus::Composer);
-        self.follow_word();
+    /// The questions beside lines of code that wait for an answer.
+    pub fn set_questions(&mut self, view: &mut AgenticView, questions: Vec<QuestionRow>) {
+        self.past.set_questions(&mut view.past, questions);
     }
 
-    pub fn composer_text(&self) -> &str {
-        &self.composer.text
+    /// Puts a text into the composer that the person hasn't written there (`@file`, a message that was taken back), and the
+    /// keyboard with it.
+    pub fn write(&mut self, view: &mut AgenticView, text: &str) {
+        view.composer.set_text(text);
+        view.go_to(ChatPane::Composer);
+        text.clone_into(&mut self.known);
     }
 
     /// Whether the person has written a message since this was asked last.
-    pub fn take_written(&mut self) -> bool {
-        std::mem::take(&mut self.written) && !self.composer.text.trim().is_empty()
-    }
-
-    pub fn focus_composer(&mut self) {
-        self.focus = Some(Focus::Composer);
-    }
-
-    /// The list of chats gives way in a narrow window, but stays wide enough to read a title.
-    fn fleet_width(&self, bounds: Rect) -> f32 {
-        let most = (bounds.width - STAGE_LEAST).clamp(FLEET[0], FLEET[2]);
-        self.fleet_width.min(most) * self.fleet_reveal
-    }
-
-    /// The column at the right, if there is room for it beside the chat.
-    fn side_beside(&self, bounds: Rect) -> Option<f32> {
-        let room = bounds.width - self.fleet_width(bounds) - STAGE_LEAST;
-        (room >= SIDE[0]).then(|| self.side_width.clamp(SIDE[0], room.min(SIDE[2])))
-    }
-
-    fn frame(&self, font: &Font, bounds: Rect) -> Frame {
-        let fleet = Rect::new(bounds.x, bounds.y, self.fleet_width(bounds), bounds.height);
-        let beside = self.side_beside(bounds);
-        let right = bounds.right() - beside.unwrap_or(0.0);
-        let stage = Rect::new(fleet.right(), bounds.y, (right - fleet.right()).max(0.0), bounds.height);
-        let title = Rect::new(stage.x, stage.y, stage.width, ChatTitle::HIGH);
-        let side = match beside {
-            Some(wide) => Rect::new(right, bounds.y, wide, bounds.height),
-            None if self.side_open => Rect::new(stage.x, title.bottom(), stage.width, (stage.height - title.height).max(0.0)),
-            None => Rect::ZERO,
-        };
-        let wide = (stage.width - space::EDGE * 2.0).clamp(0.0, COLUMN);
-        let column = Rect::new((stage.center().x - wide * 0.5).round(), title.bottom(), wide, (stage.height - title.height).max(0.0));
-        let composer = self.composer_frame(font, column);
-        let content = Rect::new(stage.x, column.y, stage.width, (composer.top() - space::INNER - column.y).max(0.0));
-
-        let mut hits: Vec<(Rect, Hit)> = Vec::new();
-        // A column that covers the chat covers the composer too.
-        if side.is_empty() || beside.is_some() {
-            self.composer_hits(&composer, &mut hits);
-        }
-        // Between two panes the pointer finds the line easily.
-        let grip = |x: f32| Rect::new(x - space::TIGHT, bounds.y, space::INNER, bounds.height);
-        if fleet.width >= FLEET[0] * 0.5 {
-            hits.push((grip(fleet.right()), Hit::FleetGrip));
-        }
-        if beside.is_some() {
-            hits.push((grip(side.x), Hit::SideGrip));
-        }
-        Frame { fleet, title, content, composer, side, hits }
-    }
-
-    fn state(&self, hit: Hit) -> State {
-        match (self.hover == Some(hit), self.pressed == Some(hit)) {
-            (true, true) => State::Pressed,
-            (true, false) => State::Over,
-            _ => State::Rest,
-        }
-    }
-
-    fn interaction(&self, hit: Hit) -> f32 {
-        self.interactions.iter().find(|motion| motion.hit == hit).map_or(0.0, |motion| 0.6 * motion.hover + 0.4 * motion.press)
-    }
-
-    fn step_interactions(&mut self, ctx: &mut EventCtx, dt: f32) {
-        let (hovered, pressed) = (self.hover, self.pressed);
-        for hit in [hovered, pressed].into_iter().flatten() {
-            if !self.interactions.iter().any(|motion| motion.hit == hit) {
-                self.interactions.push(Interaction { hit, hover: 0.0, press: 0.0 });
-            }
-        }
-        let mut moves = false;
-        self.interactions.retain_mut(|motion| {
-            let is_at = [hovered, pressed].map(|at| at == Some(motion.hit));
-            moves |= slide(&mut motion.hover, f32::from(is_at[0]), dt);
-            moves |= slide(&mut motion.press, f32::from(is_at[1]), dt);
-            motion.hover != 0.0 || motion.press != 0.0 || is_at[0] || is_at[1]
-        });
-        if moves {
-            ctx.redraw();
-            ctx.request_smooth();
-        }
-    }
-
-    fn hit_at(&self, point: Vec2) -> Option<Hit> {
-        // What was pushed last is drawn last, so it wins.
-        self.hits.borrow().iter().rev().find(|(place, _)| place.contains(point)).map(|(_, hit)| *hit)
-    }
-
-    fn push_hit(&self, place: Rect, hit: Hit) {
-        self.hits.borrow_mut().push((place, hit));
-    }
-
-    fn press(&mut self, hit: Hit, ctx: &mut EventCtx) {
-        let path = |at: usize| self.files.get(at).map(|file| file.path.clone());
-        match hit {
-            Hit::Agent(id) => self.events.push(AgenticEvent::SelectChat(id)),
-            Hit::Menu(menu) => {
-                let place = self.hits.borrow().iter().find(|(_, other)| *other == hit).map(|(place, _)| *place);
-                self.turn_menu(menu, place.unwrap_or_default());
-            }
-            Hit::Side(side) => self.events.push(AgenticEvent::Side(side)),
-            Hit::AcceptAll => self.events.push(AgenticEvent::AcceptAll),
-            Hit::RejectAll => self.events.push(AgenticEvent::RejectAll),
-            Hit::FoldFile(at) => {
-                if let Some(path) = path(at)
-                    && !self.turned_files.remove(&path)
-                {
-                    self.turned_files.insert(path);
-                }
-            }
-            Hit::OpenChange(at) => self.events.extend(path(at).map(AgenticEvent::OpenFile)),
-            Hit::AcceptChange(at) => self.events.extend(path(at).map(AgenticEvent::AcceptChange)),
-            Hit::RejectChange(at) => self.events.extend(path(at).map(AgenticEvent::RejectChange)),
-            Hit::Repairs => self.events.push(AgenticEvent::Repairs),
-            Hit::Follow => self.events.push(AgenticEvent::Follow),
-            Hit::OpenPreview => {
-                let look = self.snap.preview.as_ref().and_then(|preview| preview.shot.as_ref()).map(|(_, look)| look.clone());
-                self.events.extend(look.map(AgenticEvent::LookFrom));
-            }
-            Hit::Answer { ask, which } => self.give_answer(ask, which),
-            Hit::Starter(starter) => {
-                self.events.push(AgenticEvent::Send(starter.prompt().to_owned()));
-                self.stick = true;
-            }
-            Hit::Composer => self.focus = Some(Focus::Composer),
-            Hit::Send => self.send(false),
-            Hit::SendLater => self.send(true),
-            Hit::Name(at) => self.take_name(Some(at)),
-            Hit::TakeBack(at) => self.events.push(AgenticEvent::TakeBack(at)),
-            Hit::Retry => self.events.push(AgenticEvent::Retry),
-            Hit::CopyCode(index, block) => {
-                if let Some(code) = self.code_at(index, block) {
-                    ctx.copy_text(code);
-                }
-            }
-            Hit::ToggleTool(index) => {
-                if !self.expanded_tools.remove(&index) {
-                    self.expanded_tools.insert(index);
-                }
-            }
-            Hit::LookFrom(index) => {
-                let step = self.snap.messages.get(index).and_then(|message| message.step.as_ref());
-                self.events.extend(step.and_then(|step| step.look.clone()).map(AgenticEvent::LookFrom));
-            }
-            Hit::Entity(file, row) => {
-                let path = self.files.get(file).map(|file| file.path.clone()).unwrap_or_default();
-                if let Some(EntityChange { name, line: Some(line), .. }) = self.entities_of(&path).get(row) {
-                    let named = Mention { name: name.clone(), line: Some(*line), path, is_entity: true };
-                    self.events.push(AgenticEvent::OpenNamed(named));
-                }
-            }
-            Hit::AsLines(at) => {
-                if let Some(path) = self.files.get(at).map(|file| file.path.clone())
-                    && !self.as_lines.remove(&path)
-                {
-                    self.as_lines.insert(path);
-                }
-            }
-            Hit::Named(index, number) => {
-                let named = self.snap.messages.get(index).map(|message| mentions::read(&message.text).1).unwrap_or_default();
-                self.events.extend(named.into_iter().nth(number).map(AgenticEvent::OpenNamed));
-            }
-            Hit::DismissDiagnostics => self.events.push(AgenticEvent::DismissDiagnostics),
-            Hit::MenuGround | Hit::FleetGrip | Hit::SideGrip | Hit::ComposerGrip => {}
-        }
-        ctx.redraw();
-    }
-}
-
-/// How wide the spaces at the end of `text` are. Its size leaves them out, and something else may stand behind them.
-fn behind(font: &Font, text: &str, px: f32) -> f32 {
-    let spaces = text.len() - text.trim_end_matches(' ').len();
-    if spaces == 0 { 0.0 } else { spaces as f32 * (font.measure("n n", px).x - font.measure("nn", px).x) }
-}
-
-impl Widget for AgenticView {
-    fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
-        self.hover = if ctx.hovered || self.drag.is_some() { self.pointer.and_then(|point| self.hit_at(point)) } else { None };
-        self.step_interactions(ctx, dt);
-        if slide(&mut self.fleet_reveal, f32::from(self.snap.fleet_visible), dt) {
-            ctx.redraw();
-            ctx.request_smooth();
-        }
-        if self.shots.is_loading() {
-            ctx.redraw();
-        }
-        if self.snap.running {
-            self.anim_time = (self.anim_time + dt.max(0.0)) % 100.0;
-            ctx.redraw();
-        }
-        let most = self.max_scroll.get();
-        if ease(&mut self.scroll_ease, &self.scroll, most, ctx, dt) {
-            self.stick = self.scroll.get() >= most - 2.0;
-        }
-        self.tick_panes(ctx, dt);
-        if let Some(menu) = &mut self.menu {
-            menu.tick(ctx, dt);
-        }
-        ease(&mut self.side_ease, &self.side_scroll, self.side_most.get(), ctx, dt);
-    }
-
-    fn accepts_scroll(&self) -> bool {
-        true
-    }
-
-    fn can_autoscroll_at(&self, bounds: Rect, point: Vec2) -> (bool, bool) {
-        if self.snap.diagnostics.is_some() || self.menu.is_some() || !bounds.contains(point) {
-            return (false, false);
-        }
-        let panes = self.panes.get();
-        match self.pane_at(point) {
-            Some(Pane::List) => return self.list.can_autoscroll_at(panes.list, point),
-            Some(Pane::Work) => return self.work.can_autoscroll_at(panes.work, point),
-            _ => {}
-        }
-        let can = (self.side_bounds.get().contains(point) && self.side_most.get() > 0.0)
-            || (self.body_scroll_bounds.get().contains(point) && self.max_scroll.get() > 0.0);
-        (false, can)
-    }
-
-    fn autoscroll_at(&mut self, _bounds: Rect, anchor: Vec2, delta_px: Vec2) -> bool {
-        let panes = self.panes.get();
-        match self.pane_at(anchor) {
-            Some(Pane::List) => return self.list.autoscroll_at(panes.list, anchor, delta_px),
-            Some(Pane::Work) => return self.work.autoscroll_at(panes.work, anchor, delta_px),
-            _ => {}
-        }
-        let (ease, scroll, most) = if self.side_bounds.get().contains(anchor) {
-            (&mut self.side_ease, &self.side_scroll, self.side_most.get())
-        } else if self.body_scroll_bounds.get().contains(anchor) {
-            (&mut self.scroll_ease, &self.scroll, self.max_scroll.get())
-        } else {
+    pub fn take_written(&mut self, view: &AgenticView) -> bool {
+        let text = view.composer.text();
+        if text == self.known {
             return false;
-        };
-        ease.stop();
-        let before = scroll.get().min(most);
-        let next = (before + delta_px.y).clamp(0.0, most);
-        scroll.set(next);
-        self.stick = self.scroll.get() >= self.max_scroll.get() - 2.0;
-        next != before
-    }
-
-    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
-        Vec2::new(available.x.max(640.0), available.y.max(360.0))
-    }
-
-    fn focusable(&self) -> bool {
-        true
-    }
-
-    fn accepts_text(&self) -> bool {
-        self.focus.is_some() || self.turns.replying()
-    }
-
-    fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
-        match self.drag {
-            Some(Drag::Fleet { .. } | Drag::Side { .. }) => return Some(Cursor::ResizeHorizontal),
-            Some(Drag::ComposerHeight { .. }) => return Some(Cursor::ResizeVertical),
-            Some(Drag::ComposerSelection) => return Some(Cursor::Text),
-            None => {}
         }
-        if !bounds.contains(point) {
-            return None;
-        }
-        if let Some(clickable) = self.turns_cursor(point) {
-            return clickable.then_some(Cursor::Pointer);
-        }
-        if self.pane_at(point).is_some() {
-            return self.pane_cursor(point);
-        }
-        match self.hit_at(point)? {
-            Hit::FleetGrip | Hit::SideGrip => Some(Cursor::ResizeHorizontal),
-            Hit::ComposerGrip => Some(Cursor::ResizeVertical),
-            Hit::Composer => Some(Cursor::Text),
-            Hit::MenuGround => None,
-            _ => Some(Cursor::Pointer),
-        }
+        text.clone_into(&mut self.known);
+        !text.trim().is_empty()
     }
 
-    fn tooltip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
-        if self.turns_cursor(point).is_some() {
-            return None;
+    /// What the person wants since this was asked last. What is only about the view is done here.
+    pub fn hear(&mut self, view: &mut AgenticView) -> Vec<AgenticEvent> {
+        let mut wants = Vec::new();
+        for event in view.take_events() {
+            self.heard(view, event, &mut wants);
         }
-        self.hover_tooltip(bounds, point)
-    }
-
-    fn context_menu_at(&self, bounds: Rect, point: Vec2) -> Vec<ContextMenuEntry> {
-        self.menu_entries(bounds, point)
-    }
-
-    fn on_context_menu_action(&mut self, id: &str, ctx: &mut EventCtx) -> bool {
-        self.run_menu_action(id, ctx)
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let (bounds, t) = (ctx.bounds, *ctx.theme);
-        let frame = self.frame(ctx.font, bounds);
-        self.panes.set(self.panes_of(&frame));
-        self.body_scroll_bounds.set(frame.content);
-        self.side_bounds.set(if frame.side.is_empty() { Rect::ZERO } else { Self::side_body(frame.side) });
-        self.hits.borrow_mut().clone_from(&frame.hits);
-        self.message_regions.borrow_mut().clear();
-        ctx.canvas.fill_rect(bounds, t.background);
-
-        let covers = !frame.side.is_empty() && frame.side.x < frame.title.right();
-        if !covers {
-            timed("what was said", "draw", || self.paint_content(ctx, frame.content));
-            timed("the composer", "draw", || self.paint_composer(ctx, &frame));
+        for pick in view.take_picked() {
+            self.picked(view, pick, &mut wants);
         }
-        self.paint_pane(ctx, Pane::Title);
-        ctx.canvas.fill_rect(frame.fleet, t.panel());
-        timed("the list of chats", "draw", || self.paint_pane(ctx, Pane::List));
-        timed("what is beside a chat", "draw", || self.paint_side(ctx, frame.side));
-        self.paint_pane(ctx, Pane::Work);
-        // What is over the lines between the panes would hide them, so they come after the panes.
-        for (x, hit, is_there) in [(frame.fleet.right(), Hit::FleetGrip, frame.fleet.width > 0.0), (frame.side.x, Hit::SideGrip, !frame.side.is_empty() && !covers)] {
-            if is_there {
-                let drags = matches!((self.drag, hit), (Some(Drag::Fleet { .. }), Hit::FleetGrip) | (Some(Drag::Side { .. }), Hit::SideGrip));
-                let gap = Rect::new(x - line::THIN, bounds.y, line::MARK, bounds.height);
-                parts::split_line(ctx.canvas, &t, gap, horizon_ui::containers::SplitAxis::Horizontal, drags || self.hover == Some(hit));
-            }
-        }
-        // The panes lie over what the content pushed at their edges.
-        let grips = frame.hits.iter().filter(|(_, hit)| matches!(hit, Hit::FleetGrip | Hit::SideGrip)).copied();
-        self.hits.borrow_mut().extend(grips);
-
-        let is_free = self.snap.diagnostics.is_none() && self.menu.is_none() && !covers;
-        // Under a dialog or a menu of the view's own the list of turns stays out of the way.
-        self.paint_turns(ctx, if is_free { frame.content } else { Rect::ZERO });
-        if is_free {
-            self.paint_names(ctx, frame.composer.area);
-        }
-        self.paint_diagnostics(ctx);
+        wants
     }
 
-    fn overlay_bounds(&self, _bounds: Rect, viewport: Rect) -> Option<Rect> {
-        self.menu.as_ref()?.bounds(viewport)
-    }
-
-    fn paint_overlay(&self, ctx: &mut Paint<'_>) {
-        if let Some(menu) = &self.menu {
-            menu.paint(ctx);
-        }
-    }
-
-    fn theme_changed(&mut self, theme: &Theme) {
-        self.list.theme_changed(theme);
-        self.title.theme_changed(theme);
-        self.work.theme_changed(theme);
-    }
-
-    fn scale_changed(&mut self, ui_scale: f32, display_scale: f32) {
-        self.list.scale_changed(ui_scale, display_scale);
-        self.work.scale_changed(ui_scale, display_scale);
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        let bounds = ctx.bounds;
-        if self.menu_event(ctx, event) || self.handle_drag(ctx, event) || self.turns_event(ctx, event) {
-            return;
-        }
-        if self.snap.diagnostics.is_none() && self.panes_event(ctx, event) {
-            return;
-        }
-        match &event.event {
-            InputEvent::MouseMotion(_) => self.update_pointer(ctx, event.mouse),
-            InputEvent::Pointer(pointer) if pointer.phase == Phase::Move => self.update_pointer(ctx, pointer.position),
-            InputEvent::Pointer(pointer) if pointer.phase == Phase::Cancel || (pointer.phase == Phase::Up && pointer.button == MouseButton::Left) => {
-                if let Some(pressed) = self.pressed.take() {
-                    ctx.release();
-                    if pointer.phase == Phase::Up && self.hit_at(pointer.position) == Some(pressed) {
-                        self.press(pressed, ctx);
+    fn heard(&mut self, view: &mut AgenticView, event: ChatViewEvent, wants: &mut Vec<AgenticEvent>) {
+        let at_point = |at: glam::Vec2| horizon_core::Rect::new(at.x, at.y, 0.0, 0.0);
+        match event {
+            ChatViewEvent::List(event) => match event {
+                ChatListEvent::New => wants.push(AgenticEvent::NewChat),
+                ChatListEvent::Open(id) => wants.push(AgenticEvent::SelectChat(id)),
+                ChatListEvent::Close(id) => wants.push(AgenticEvent::CloseChats(vec![id])),
+                ChatListEvent::Search(text) => wants.push(AgenticEvent::Filter(text)),
+                ChatListEvent::Rename(id, name) => wants.push(AgenticEvent::RenameChat(id, name)),
+                ChatListEvent::Menu(chats, at) => view.open_menu(menu::of_chats(&self.snap, &view.list, &chats), at_point(at), None),
+            },
+            ChatViewEvent::Above(id) => wants.push(AgenticEvent::SelectChat(id)),
+            ChatViewEvent::Tool(id, _) if id == STOP => wants.push(AgenticEvent::Stop),
+            ChatViewEvent::Tool(_, place) => view.open_menu(menu::more(&self.snap, &view.list), place, None),
+            ChatViewEvent::Past(event) => wants.extend(self.past.wants(&mut view.past, event)),
+            ChatViewEvent::Said(event) => wants.extend(self.said.wants(event)),
+            ChatViewEvent::Composer(event) => match event {
+                ChatComposerEvent::Send { text, by: 0 } => wants.push(AgenticEvent::Send(text)),
+                ChatComposerEvent::Send { text, .. } => wants.push(AgenticEvent::SendLater(text)),
+                ChatComposerEvent::Choose(at, place) => {
+                    if let Some(choice) = CHOICES.get(at) {
+                        view.open_menu(menu::of_choice(&self.snap, *choice), place, Some(at));
                     }
-                    ctx.consume();
-                    ctx.request_smooth();
-                    ctx.redraw();
+                }
+                ChatComposerEvent::TakeBack(at) => wants.push(AgenticEvent::TakeBack(at)),
+                ChatComposerEvent::LookUp(asked) => wants.push(AgenticEvent::LookUp(asked)),
+                ChatComposerEvent::Offer(id) if id == composer::OPEN_FILE => wants.push(AgenticEvent::AttachContext),
+                ChatComposerEvent::Offer(id) if id == composer::FILE => wants.push(AgenticEvent::AttachFile),
+                ChatComposerEvent::Offer(_) => {}
+            },
+            ChatViewEvent::Side(event) => wants.extend(side::wants(view.side.pieces(), &self.snap, event)),
+            ChatViewEvent::Work(event) => match event {
+                ChatWorkEvent::Open(id) => wants.push(AgenticEvent::SelectChat(id)),
+                ChatWorkEvent::Tool(_) => wants.extend(self.snap.selected_chat.map(AgenticEvent::StopAgents)),
+                ChatWorkEvent::Menu(id, at) => view.open_menu(menu::of_chats(&self.snap, &view.list, &[id]), at_point(at), None),
+            },
+            ChatViewEvent::Menu(part, place) => {
+                let (ChatPart::Entry(entry) | ChatPart::Code { entry, .. }) = part;
+                if self.said.message(entry).is_some() {
+                    view.open_menu(menu::of_part(&self.snap, &self.said, part), place, None);
                 }
             }
-            InputEvent::Focus(false) => {
-                self.pressed = None;
-                self.hover = None;
-                self.pointer = None;
-                ctx.redraw();
-            }
-            InputEvent::Scroll(scroll) if bounds.contains(event.mouse) => {
-                let (side, body) = (self.side_bounds.get(), self.body_scroll_bounds.get());
-                if side.contains(event.mouse) {
-                    wheel(&mut self.side_ease, &self.side_scroll, self.side_most.get(), side, scroll, height::CHIP, ctx);
-                } else if body.contains(event.mouse) {
-                    let most = self.max_scroll.get();
-                    wheel(&mut self.scroll_ease, &self.scroll, most, body, scroll, LINE, ctx);
-                    self.stick = self.scroll_ease.goal.unwrap_or_else(|| self.scroll.get()) >= most - 2.0;
-                } else {
-                    return;
-                }
-                ctx.consume();
-            }
-            InputEvent::Pointer(pointer) if pointer.phase == Phase::Down && pointer.button == MouseButton::Left && bounds.contains(pointer.position) => {
-                ctx.focus();
-                ctx.consume();
-                self.update_pointer(ctx, pointer.position);
-                self.press_begins(ctx, event.time, pointer.position, event.modifiers.shift);
-                ctx.redraw();
-                ctx.request_smooth();
-            }
-            InputEvent::Key { key, down: true, .. } => {
-                if self.key(ctx, *key, event) {
-                    self.follow_word();
-                    ctx.consume();
-                    ctx.redraw();
-                }
-            }
-            InputEvent::Text(text) | InputEvent::Paste(text) if self.focus.is_some() => {
-                // What is typed beside a list is meant for the agent.
-                self.paste_composer(text);
-                ctx.consume();
-                ctx.redraw();
-            }
-            _ => {}
+            ChatViewEvent::Tab(at) => wants.extend(Side::ALL.get(at).copied().map(AgenticEvent::Side)),
+            ChatViewEvent::Starter(at) => wants.extend(Starter::ALL.get(at).map(|starter| AgenticEvent::Send(starter.prompt().to_owned()))),
+            ChatViewEvent::ShowList => wants.push(AgenticEvent::ToggleFleet),
+            ChatViewEvent::Escape => wants.push(AgenticEvent::Stop),
         }
+    }
+
+    fn picked(&mut self, view: &mut AgenticView, pick: Pick, wants: &mut Vec<AgenticEvent>) {
+        match pick {
+            Pick::Says(event) => {
+                if matches!(event, AgenticEvent::ShowChanges(_)) {
+                    view.show_side();
+                }
+                wants.push(event);
+            }
+            Pick::Rename(id) => {
+                if !self.snap.fleet_visible {
+                    wants.push(AgenticEvent::ToggleFleet);
+                    view.show_list(true);
+                }
+                view.go_to(ChatPane::List);
+                view.list.rename(id);
+            }
+            Pick::Write(id) => {
+                wants.push(AgenticEvent::SelectChat(id));
+                view.go_to(ChatPane::Composer);
+            }
+            Pick::Fold(id, is_open) => view.list.fold(id, is_open),
+            // Another chat may have come to the front while the menu was open.
+            Pick::Of { chat, entry, does } if chat == self.snap.selected_chat => wants.extend(self.does(view, entry, does)),
+            Pick::Of { .. } => {}
+        }
+    }
+
+    /// Does something with an entry of the chat.
+    fn does(&self, view: &mut AgenticView, entry: usize, does: Does) -> Option<AgenticEvent> {
+        let (at, message) = self.said.message(entry)?;
+        // Only answers are written in Markdown.
+        let plain = || if message.role == Role::Agent { markdown_plain(&message.text) } else { message.text.clone() };
+        match does {
+            Does::CopyText => return Some(AgenticEvent::Copy(plain())),
+            Does::CopyMarkdown => return Some(AgenticEvent::Copy(message.text.clone())),
+            Does::CopyCode(block) => return view.said.code(entry, block).map(AgenticEvent::Copy),
+            Does::Retry => return Some(AgenticEvent::RetryFrom { chat: self.snap.selected_chat?, message: at }),
+            Does::Quote => {
+                let quote: String = plain().lines().map(|line| format!("> {line}\n")).collect();
+                view.composer.insert_lines(&quote);
+            }
+            Does::InsertCode(block) => {
+                let code = view.said.code(entry, block)?;
+                view.composer.insert_lines(&code);
+            }
+        }
+        view.go_to(ChatPane::Composer);
+        None
     }
 }
 
-impl AgenticView {
-    /// A press of the left button. What isn't dragged or typed into does something when the button is let go.
-    fn press_begins(&mut self, ctx: &mut EventCtx, time: f64, point: Vec2, shift: bool) {
-        let hit = self.hit_at(point);
-        if self.snap.diagnostics.is_some() && hit != Some(Hit::DismissDiagnostics) {
-            self.events.push(AgenticEvent::DismissDiagnostics);
-            return;
-        }
-        match hit {
-            Some(Hit::FleetGrip | Hit::SideGrip) => {
-                let is_fleet = hit == Some(Hit::FleetGrip);
-                let is_second = self.grip_click.take().is_some_and(|(before, at)| (0.0..=0.35).contains(&(time - before)) && at.distance_squared(point) <= 16.0);
-                if is_second {
-                    if is_fleet { self.fleet_width = FLEET[1] } else { self.side_width = SIDE[1] }
-                    return;
-                }
-                self.grip_click = Some((time, point));
-                self.drag = Some(if is_fleet {
-                    Drag::Fleet { grab: point.x - ctx.bounds.x - self.fleet_width(ctx.bounds) }
-                } else {
-                    Drag::Side { grab: ctx.bounds.right() - self.side_beside(ctx.bounds).unwrap_or(0.0) - point.x }
-                });
-                ctx.capture();
-            }
-            Some(Hit::ComposerGrip) => {
-                let height = self.frame(&ctx.font, ctx.bounds).composer.area.height;
-                self.drag = Some(Drag::ComposerHeight { start: point.y, height });
-                ctx.capture();
-            }
-            Some(Hit::Composer) => {
-                let composer = self.frame(&ctx.font, ctx.bounds).composer;
-                let caret = self.composer_caret_at(&composer, &ctx.font, point);
-                self.composer.set_caret(caret, shift && self.focus == Some(Focus::Composer));
-                self.focus_composer();
-                self.follow_word();
-                self.drag = Some(Drag::ComposerSelection);
-                ctx.capture();
-            }
-            Some(hit) => {
-                self.pressed = Some(hit);
-                ctx.capture();
-            }
-            None => self.focus = None,
-        }
-    }
-
-    /// A key that is pressed. `true` when it did something here.
-    fn key(&mut self, ctx: &mut EventCtx, key: Key, event: &Event) -> bool {
-        let (shift, primary) = (event.modifiers.shift, event.modifiers.primary());
-        if key == Key::Escape {
-            return self.escape();
-        }
-        let is_composer = self.focus == Some(Focus::Composer);
-        if key == Key::Tab && !primary && !(is_composer && (self.has_names() || !self.snap.asks.is_empty() && self.composer.text.is_empty())) {
-            return self.go_on(shift);
-        }
-        if is_composer && self.has_names() && !shift && !primary {
-            match key {
-                Key::Up | Key::Down => self.step_name(key == Key::Up),
-                Key::Enter | Key::KeypadEnter | Key::Tab => self.take_name(None),
-                _ => return self.write(key, shift),
-            }
-            return true;
-        }
-        // A question is answered from the keyboard as long as nothing is written.
-        if is_composer && self.composer.text.is_empty() && !self.snap.asks.is_empty() {
-            match key {
-                Key::Tab => return self.step_answer(shift),
-                Key::Enter | Key::KeypadEnter => {
-                    if let Some(which) = self.chosen_answer() {
-                        self.give_answer(0, which);
-                    }
-                    return true;
-                }
-                _ => {}
-            }
-        }
-        if is_composer && matches!(key, Key::Up | Key::Down) {
-            let composer = self.frame(&ctx.font, ctx.bounds).composer;
-            self.composer_step_line(&composer, &ctx.font.clone(), key == Key::Up, shift);
-            return true;
-        }
-        if is_composer && primary {
-            let edit = match key {
-                Key::A => "composer-select",
-                Key::C => "composer-copy",
-                Key::X => "composer-cut",
-                Key::Enter | Key::KeypadEnter => {
-                    self.send(true);
-                    return true;
-                }
-                _ => return false,
-            };
-            self.edit_composer(edit, ctx);
-            return true;
-        }
-        self.write(key, shift)
-    }
-
-    /// A key that writes or moves the caret in the field that has the keyboard.
-    fn write(&mut self, key: Key, shift: bool) -> bool {
-        if self.focus != Some(Focus::Composer) {
-            return false;
-        }
-        let field = &mut self.composer;
-        match key {
-            Key::Enter | Key::KeypadEnter if shift => field.insert("\n", true),
-            Key::Enter | Key::KeypadEnter => self.send(false),
-            Key::Backspace => field.back(),
-            Key::Delete => field.delete(),
-            Key::Left => field.left(shift),
-            Key::Right => field.right(shift),
-            Key::Home => field.home(shift),
-            Key::End => field.end(shift),
-            _ => return false,
-        }
-        if matches!(key, Key::Enter | Key::KeypadEnter | Key::Backspace | Key::Delete) {
-            self.composer_height = None;
-        }
-        true
-    }
-
-    /// Goes to the next part of the view, or to the one before. `false` at its ends, where the next widget follows.
-    fn go_on(&mut self, back: bool) -> bool {
-        let panes = self.panes.get();
-        let is_there = |focus: &Focus| match focus {
-            Focus::List => panes.list.width > 0.0,
-            Focus::Title | Focus::Composer => true,
-            Focus::Work => panes.work.width > 0.0 && self.work.focusable(),
-        };
-        let mut all: Vec<Focus> = Focus::ALL.into_iter().filter(is_there).collect();
-        if back {
-            all.reverse();
-        }
-        let at = self.focus.and_then(|focus| all.iter().position(|other| *other == focus));
-        let Some(next) = all.get(at.map_or(0, |at| at + 1)).copied() else { return false };
-        self.focus = Some(next);
-        match next {
-            Focus::List => self.list.go_to_list(),
-            Focus::Title => self.title.focus_entered(back),
-            Focus::Composer | Focus::Work => {}
-        }
-        true
-    }
-
-    /// Closes what is open, from the top, and then stops the agent. `false` when there is nothing to do.
-    fn escape(&mut self) -> bool {
-        if self.snap.diagnostics.is_some() {
-            self.events.push(AgenticEvent::DismissDiagnostics);
-        } else if self.has_names() {
-            self.close_names();
-        } else if self.list.is_searching() {
-            self.list.end_search();
-            self.events.push(AgenticEvent::Filter(String::new()));
-        } else if self.snap.can_stop {
-            self.events.push(AgenticEvent::Stop);
-        } else if self.focus.is_some() {
-            self.focus = None;
-        } else {
-            return false;
-        }
-        true
-    }
-
-    fn update_pointer(&mut self, ctx: &mut EventCtx, point: Vec2) {
-        self.pointer = Some(point);
-        let hover = self.hit_at(point);
-        if hover != self.hover {
-            self.hover = hover;
-            ctx.redraw();
-            ctx.request_smooth();
-        }
-    }
-
-    fn handle_drag(&mut self, ctx: &mut EventCtx, event: &Event) -> bool {
-        let Some(drag) = self.drag else { return false };
-        let point = match &event.event {
-            InputEvent::Pointer(pointer) if pointer.phase == Phase::Move => pointer.position,
-            InputEvent::MouseMotion(_) => event.mouse,
-            InputEvent::Pointer(pointer) if pointer.phase == Phase::Up && pointer.button == MouseButton::Left => {
-                self.drag = None;
-                ctx.release();
-                pointer.position
-            }
-            InputEvent::Pointer(pointer) if pointer.phase == Phase::Cancel => {
-                self.drag = None;
-                ctx.release();
-                self.update_pointer(ctx, pointer.position);
-                ctx.redraw();
-                ctx.consume();
-                return true;
-            }
-            InputEvent::Focus(false) => {
-                self.drag = None;
-                ctx.release();
-                ctx.redraw();
-                return false;
-            }
-            _ => return false,
-        };
-        ctx.redraw();
-        ctx.consume();
-        if self.pointer == Some(point) {
-            return true;
-        }
-        self.update_pointer(ctx, point);
-        if self.grip_click.is_some_and(|(_, from)| from.distance_squared(point) > 16.0) {
-            self.grip_click = None;
-        }
-        match drag {
-            Drag::Fleet { grab } => {
-                let most = (ctx.bounds.width - STAGE_LEAST).clamp(FLEET[0], FLEET[2]);
-                self.fleet_width = (point.x - ctx.bounds.x - grab).clamp(FLEET[0], most);
-            }
-            Drag::Side { grab } => self.side_width = (ctx.bounds.right() - point.x - grab).clamp(SIDE[0], SIDE[2]),
-            Drag::ComposerHeight { start, height } => self.drag_composer(ctx, start, height, point.y),
-            Drag::ComposerSelection => {
-                let composer = self.frame(&ctx.font, ctx.bounds).composer;
-                let caret = self.composer_caret_at(&composer, &ctx.font, point);
-                self.composer.set_caret(caret, true);
-            }
-        }
-        ctx.request_smooth();
-        true
-    }
-
-    /// The thumb of a part that is higher than its room.
-    fn paint_thumb(&self, ctx: &mut Paint<'_>, room: Rect, scroll: f32, most: f32) {
-        if most <= 0.0 || room.is_empty() {
-            return;
-        }
-        let high = (room.height * room.height / (room.height + most)).max(height::CHIP);
-        let y = room.y + scroll / most * (room.height - high);
-        let thumb = Rect::new(room.right() - space::NEAR, y, space::TIGHT, high);
-        parts::scroll(ctx.canvas, ctx.theme, thumb, State::Rest);
-    }
-
-    /// The middle: what was said, or how to begin.
-    fn paint_content(&self, ctx: &mut Paint<'_>, content: Rect) {
-        self.max_scroll.set(0.0);
-        if content.height <= 0.0 {
-            return;
-        }
-        if self.snap.messages.is_empty() && self.snap.asks.is_empty() {
-            self.paint_welcome(ctx, content);
-        } else {
-            self.paint_transcript(ctx, content);
-        }
-    }
-}
+#[cfg(test)]
+mod tests;

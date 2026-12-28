@@ -13,9 +13,10 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use horizon::desktop::DesktopClipboard;
 use horizon::prelude::SceneContext;
 use horizon::ui::WidgetId;
+use horizon::ui::dialogs::DialogChoice;
+use horizon_ui::chat::ChatPane;
 use horizon_ui::editor::AgentHint;
 
 use super::agent_tools::SHOW_QUESTION;
@@ -39,7 +40,7 @@ use crate::agentic::steps::{self, Step};
 use crate::agentic::{changed, rows, saw};
 use crate::agentic::undo::{self, ActiveTurn, Held, Stored, TurnSummary, UndoStore, revert_edits};
 use crate::agentic::view::{
-    AgenticEvent, AgenticView, QuestionRow, ViewChat, ViewFrames, ViewMessage, ViewProvider, ViewSaw, ViewSnapshot,
+    AgenticEvent, AgenticView, QuestionRow, Shown, ViewChat, ViewFrames, ViewProvider, ViewRow, ViewSaid, ViewSaw, ViewSnapshot, new_view,
 };
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::modules::ModuleId;
@@ -80,8 +81,6 @@ const AT_WORK_MS: u64 = 5_000;
 const AT_REST_MS: u64 = 60_000;
 /// An answer that is being said comes to the view at most so often.
 const SAYS_MS: u64 = 40;
-/// Bytes of one message that the view shows. Laying out more takes longer than a frame.
-const MOST_SHOWN: usize = 48 * 1024;
 /// How often the chats are written while an agent works.
 const SAVE_MS: u64 = 3_000;
 
@@ -187,6 +186,8 @@ pub(super) struct AgenticState {
     /// The commands that they may run in a project without asking, for good.
     commands: Option<crate::trust_record::Record>,
     widget: Option<WidgetId>,
+    /// What that shows.
+    shown: Shown,
     local: local_page::Local,
     scenes: changed_scenes::ChangedScenes,
     follows: follows::Follows,
@@ -213,8 +214,6 @@ pub(super) struct AgenticState {
     /// Only the answer that is being said has become longer.
     says_more: bool,
     clipboard: Vec<String>,
-    /// Floating diagnostics modal lines (replaces dumping raw paths into the chat transcript).
-    diagnostics: Option<(String, Vec<String>)>,
     pub(super) honest: Honesty,
     repairs: repair::Repairs,
     /// Who makes the calls of tools of Hex in the turns that run, by chat.
@@ -339,8 +338,7 @@ impl super::HexApp {
         if let Some(id) = self.agentic_state.widget {
             return id;
         }
-        let view = AgenticView::new();
-        let id = self.ui.add(view);
+        let id = self.ui.add(new_view());
         self.agentic_state.widget = Some(id);
         self.agentic_state.dirty = true;
         id
@@ -371,7 +369,7 @@ impl super::HexApp {
             let id = self.agentic_mount();
             self.agentic_look_for_providers();
             if let Some(view) = self.ui.get_mut::<AgenticView>(id) {
-                view.focus_composer();
+                view.go_to(ChatPane::Composer);
             }
             self.ui.set_visible(id, true);
             self.ui.set_focus(Some(id));
@@ -464,7 +462,12 @@ impl super::HexApp {
             agents::BRING_BACK => self.agentic_bring_back(),
             CHATS => {
                 self.agentic_set_active(true);
-                self.agentic_with_view(AgenticView::go_to_chats);
+                self.agentic_state.fleet_hidden = false;
+                self.agentic_state.dirty = true;
+                self.agentic_with_view(|_, view| {
+                    view.show_list(true);
+                    view.go_to(ChatPane::List);
+                });
             }
             repair if self.agentic_repair_command(repair) => {}
             page if page.starts_with(MAKER) => {
@@ -481,23 +484,25 @@ impl super::HexApp {
             question if question.starts_with(SHOW_QUESTION) => self.agent_tools_show_question(&question[SHOW_QUESTION.len()..]),
             WRITE => {
                 self.agentic_set_active(true);
-                self.agentic_with_view(AgenticView::focus_composer);
+                self.agentic_with_view(|_, view| view.go_to(ChatPane::Composer));
             }
             other => {
                 let Some(side) = Side::ALL.into_iter().find(|side| side.command() == other) else {
                     return false;
                 };
                 self.agentic_set_active(true);
-                self.agentic_with_view(|view| view.show_side(side));
+                self.agentic_state.side = side;
+                self.agentic_state.dirty = true;
+                self.agentic_with_view(|_, view| view.show_side());
             }
         }
         true
     }
 
-    fn agentic_with_view(&mut self, does: impl FnOnce(&mut AgenticView)) {
+    /// Does something with the view, which asks for a redraw itself where that changes it.
+    fn agentic_with_view(&mut self, does: impl FnOnce(&mut Shown, &mut AgenticView)) {
         if let Some(view) = self.agentic_state.widget.and_then(|id| self.ui.get_mut::<AgenticView>(id)) {
-            does(view);
-            self.ui.request_redraw();
+            does(&mut self.agentic_state.shown, view);
         }
     }
 
@@ -624,8 +629,7 @@ impl super::HexApp {
             "Local AI: Set Up llama.cpp... (ai.setup_llamacpp) picks the llama-server and model."
                 .to_owned(),
         );
-        self.agentic_state.diagnostics = Some(("Agent Systems".to_owned(), lines));
-        self.agentic_state.dirty = true;
+        self.agentic_tell("Agent Systems", &lines);
     }
 
     /// The count of what the agents did through Hex, and how to give the tools to one that Hex didn't start.
@@ -637,8 +641,13 @@ impl super::HexApp {
             format!("Agents have used the tools of Hex {} so far.", crate::words::counted(calls, "time"))
         }];
         lines.extend(self.agent_tools_connect_hint());
-        self.agentic_state.diagnostics = Some(("Tools of Hex".to_owned(), lines));
-        self.agentic_state.dirty = true;
+        self.agentic_tell("Tools of Hex", &lines);
+    }
+
+    /// Says something in a dialog that only has to be read.
+    fn agentic_tell(&mut self, title: &str, lines: &[String]) {
+        let says = super::ask::Question::of(format!("agentic.{title}"), title, lines.join("\n\n"), vec![DialogChoice::new("Close")]);
+        self.ask(says.that_can_be_left(), |_, _| {});
     }
 
     /// "Agent Data": opens the data folder and says how large it is once counted.
@@ -668,7 +677,7 @@ impl super::HexApp {
         };
         if let Ok(bytes) = rx.try_recv() {
             self.agentic_state.data_size = None;
-            self.set_status(format!("Agent data: {}", human_size(bytes)), false);
+            self.set_status(format!("Agent data: {}", crate::words::size_of(bytes)), false);
         }
     }
 
@@ -731,7 +740,7 @@ impl super::HexApp {
         }
         c.commands.request_redraw_after(Duration::from_millis(every));
         if timed("the turns of a chat", "show", || self.agentic_push_honesty()) {
-            self.ui.request_redraw();
+            // The view hears of it in the next frame.
             c.request_redraw();
         }
         for text in std::mem::take(&mut self.agentic_state.clipboard) {
@@ -741,7 +750,7 @@ impl super::HexApp {
             timed("the chats", "show", || self.agentic_push_snapshot());
             (self.agentic_state.dirty, self.agentic_state.says_more) = (false, false);
             self.agentic_state.shown_ms = self.now_ms();
-            self.ui.request_redraw();
+            // The view asks for a redraw of what has become another there, in the next frame.
             c.request_redraw();
         }
         timed("the view of the agents", "follow", || self.agentic_follow(c));
@@ -788,7 +797,7 @@ impl super::HexApp {
             return;
         };
         let events = match self.ui.get_mut::<AgenticView>(id) {
-            Some(view) => view.take_events(),
+            Some(view) => self.agentic_state.shown.hear(view),
             None => return,
         };
         for event in events {
@@ -845,10 +854,12 @@ impl super::HexApp {
             AgenticEvent::RetryFrom { chat, message } => {
                 self.agentic_fork_chat(chat, Some(message))
             }
-            AgenticEvent::PasteComposer => match DesktopClipboard::new().read_text() {
-                Ok(text) => self.agentic_with_view(|view| view.paste_composer(&text)),
-                Err(_) => self.set_status("No clipboard text available", true),
-            },
+            AgenticEvent::Copy(text) => self.agentic_state.clipboard.push(text),
+            AgenticEvent::OpenLink(page) => {
+                if let Err(why) = open_external_url(&page) {
+                    self.set_status(format!("Can't open the link: {why}"), true);
+                }
+            }
             AgenticEvent::Filter(text) => self.agentic_state.fleet.filter = text,
             AgenticEvent::Send(text) => self.agentic_send(text),
             AgenticEvent::SendLater(text) => self.agentic_send_later(text),
@@ -905,9 +916,6 @@ impl super::HexApp {
                 if let Some(id) = self.agentic_state.fleet.selected {
                     self.agentic_reject(id, self.agentic_changed_paths());
                 }
-            }
-            AgenticEvent::DismissDiagnostics => {
-                self.agentic_state.diagnostics = None;
             }
             AgenticEvent::AgentSystems => self.agentic_show_systems(),
             AgenticEvent::HarnessCalls => self.agentic_show_harness(),
@@ -1243,10 +1251,10 @@ impl super::HexApp {
             return false;
         };
         if let Some(turns) = turns {
-            view.set_turns(turns);
+            self.agentic_state.shown.set_turns(view, turns);
         }
         if let Some(questions) = questions {
-            view.set_questions(questions);
+            self.agentic_state.shown.set_questions(view, questions);
         }
         self.agentic_state.honest.shown_turns = selected;
         self.agentic_state.honest.shown_revision = revision;
@@ -1474,21 +1482,16 @@ impl super::HexApp {
                     .map(|p| p.to_string_lossy().replace('\\', "/"))
             })
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
-        if let Some(id) = self.agentic_state.widget
-            && let Some(view) = self.ui.get_mut::<AgenticView>(id)
-        {
-            let mut text = view.composer_text().to_owned();
-            if !text.is_empty() && !text.ends_with(' ') {
-                text.push(' ');
-            }
-            text.push_str(&mentions::file(&name));
-            text.push(' ');
-            view.set_composer_text(&text);
-        }
+        self.agentic_with_view(|shown, view| {
+            let before = view.composer.text();
+            let between = if before.is_empty() || before.ends_with(' ') { "" } else { " " };
+            let text = format!("{before}{between}{} ", mentions::file(&name));
+            shown.write(view, &text);
+        });
     }
 
     fn agentic_say_in_composer(&mut self, text: &str) {
-        self.agentic_with_view(|view| view.set_composer_text(text));
+        self.agentic_with_view(|shown, view| shown.write(view, text));
     }
 
     /// Keeps `text` until the turn of the selected chat is over.
@@ -1514,11 +1517,11 @@ impl super::HexApp {
             *many -= 1;
         }
         let mut text = chat.queued.remove(at);
-        self.agentic_with_view(|view| {
-            if !view.composer_text().trim().is_empty() {
-                text = format!("{text}\n{}", view.composer_text());
+        self.agentic_with_view(|shown, view| {
+            if !view.composer.text().trim().is_empty() {
+                text = format!("{text}\n{}", view.composer.text());
             }
-            view.set_composer_text(&text);
+            shown.write(view, &text);
         });
         self.agentic_save_chats();
     }
@@ -1865,39 +1868,6 @@ fn folder_size(dir: &std::path::Path, depth: usize) -> u64 {
         .sum()
 }
 
-/// What the view shows of a message: all of it, or the beginning and the end of one that is far too long.
-fn shown(text: &str) -> String {
-    if text.len() <= MOST_SHOWN {
-        return text.to_owned();
-    }
-    let half = MOST_SHOWN / 2;
-    let head = &text[..text.floor_char_boundary(half)];
-    let head = &head[..head.rfind('\n').filter(|at| *at > half / 2).unwrap_or(head.len())];
-    let tail = &text[text.ceil_char_boundary(text.len() - half)..];
-    let tail = &tail[tail.find('\n').filter(|at| *at < half / 2).map_or(0, |at| at + 1)..];
-    // Code that is cut in the middle stays code on both sides.
-    let is_in_code = |before: &str| before.lines().filter(|line| line.trim_start().starts_with("```")).count() % 2 == 1;
-    let ends = if is_in_code(head) { "\n```" } else { "" };
-    let begins = if is_in_code(&text[..text.len() - tail.len()]) { "```\n" } else { "" };
-    let out = human_size((text.len() - head.len() - tail.len()) as u64);
-    format!("{head}{ends}\n\n*{out} are left out here. Copy Transcript as Markdown has all of it.*\n\n{begins}{tail}")
-}
-
-fn human_size(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
-    let mut size = bytes as f64;
-    let mut unit = 0;
-    while size >= 1024.0 && unit + 1 < UNITS.len() {
-        size /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{size:.1} {}", UNITS[unit])
-    }
-}
-
 /// Where a file an agent named is: agents run in the first folder of the workspace.
 fn agent_path(root: Option<&Path>, path: &str) -> PathBuf {
     let path = PathBuf::from(path);
@@ -2071,7 +2041,7 @@ mod tests {
         assert!(hex.tools_state.after_trust.is_some());
         assert!(hex.agentic_state.turns.is_empty() && messages(hex).is_empty());
         let view = hex.agentic_state.widget.and_then(|id| hex.ui.get_mut::<AgenticView>(id)).expect("the view");
-        assert_eq!(view.composer_text(), "Change it");
+        assert_eq!(view.composer.text(), "Change it");
 
         // It goes on after the yes. The agent isn't there any more, so none starts here.
         hex.agentic_state.providers[0].status = ProviderStatus::Missing("Not installed".to_owned());
@@ -2107,14 +2077,14 @@ mod tests {
         app.agent_tools_cards();
         assert_eq!(app.shell_open_cards_test(), [["Run It Once", "Show the Chat", "No"]; 2]);
         // They say the same, and the card of the other one stays.
-        app.agent_tools_answer(asks[0].number, None);
+        app.agent_tools_answer(asks[0].id, None);
         app.agent_tools_cards();
         assert_eq!(app.shell_open_cards_test().len(), 1);
         assert_eq!(app.agentic_state.fleet.chat(chat).expect("the chat").state, ChatState::Waiting);
 
-        assert!(app.agentic_handle_command(&format!("{SHOW_QUESTION}{}", asks[1].number)));
+        assert!(app.agentic_handle_command(&format!("{SHOW_QUESTION}{}", asks[1].id)));
         assert_eq!(app.agentic_state.fleet.selected, Some(chat));
-        app.agentic_handle_event(AgenticEvent::Answer { question: asks[1].number, answer: 2 });
+        app.agentic_handle_event(AgenticEvent::Answer { question: asks[1].id, answer: 2 });
         assert!(app.agent_tools_asks(chat).is_empty());
         assert_eq!(app.agentic_state.fleet.chat(chat).expect("the chat").state, ChatState::Working);
     }
@@ -2136,7 +2106,7 @@ mod tests {
         app.agentic_set_active(true);
         app.agentic_say_in_composer("and this");
         app.agentic_handle_event(AgenticEvent::TakeBack(0));
-        app.agentic_with_view(|view| assert_eq!(view.composer_text(), "First\nand this"));
+        app.agentic_with_view(|_, view| assert_eq!(view.composer.text(), "First\nand this"));
         assert_eq!(queued(&app), ["Then"]);
     }
 
@@ -2195,23 +2165,5 @@ mod tests {
         assert!(next.prompt.contains("marzipan") && next.prompt.ends_with("Which word?"), "{}", next.prompt);
         let next = app.agentic_state.fleet.chat_mut(original).expect("the chat").next_turn("Which word?");
         assert_eq!((next.prompt.as_str(), next.session.as_deref()), ("Which word?", Some("of the original")));
-    }
-
-    #[test]
-    fn of_a_very_long_answer_the_view_gets_both_ends() {
-        assert_eq!(shown("short"), "short");
-        let long = format!("begin\n```rs\n{}```\nthe end", "let ü = 1;\n".repeat(400_000));
-        let seen = shown(&long);
-        assert!(seen.len() < MOST_SHOWN + 200 && seen.starts_with("begin\n```rs\n") && seen.ends_with("```\nthe end"));
-        assert!(seen.contains("\n```\n\n*4.5 MB are left out here."), "the code before it ends: {}", &seen[MOST_SHOWN / 2 - 40..MOST_SHOWN / 2 + 160]);
-        assert_eq!(seen.matches("```").count(), 4);
-        assert!(shown(&"ü".repeat(MOST_SHOWN)).len() < MOST_SHOWN + 200, "without a line end too");
-    }
-
-    #[test]
-    fn sizes_are_said_in_the_largest_fitting_unit() {
-        assert_eq!(human_size(512), "512 B");
-        assert_eq!(human_size(1536), "1.5 KB");
-        assert_eq!(human_size(5 * 1024 * 1024), "5.0 MB");
     }
 }

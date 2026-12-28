@@ -5,10 +5,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 
+use horizon_ui::chat::{ChatName, ChatSign, MOST_NAMES};
+
 use crate::HexApp;
 use crate::agentic::mentions;
 use crate::agentic::models::Command;
-use crate::agentic::view::{MOST_NAMES, Named};
 use crate::search::{QuickOpenFile, QuickOpenSymbol, SymbolKind};
 
 /// How many declarations stand below the files at least, if there are that many.
@@ -35,7 +36,7 @@ impl HexApp {
         if let Some(name) = asked.strip_prefix('/') {
             let offered = self.agentic_state.offered.get(&self.agentic_provider()).map(Vec::as_slice).unwrap_or_default();
             let (asked, found) = (asked.clone(), commands(offered, name));
-            self.agentic_with_view(|view| view.set_names(&asked, found));
+            self.agentic_with_view(|_, view| view.composer.set_names(&asked, found));
         } else if let Some(name) = asked.strip_prefix('@') {
             let (name, cancel) = (name.to_owned(), self.agentic_state.names.cancel.clone());
             let comes = self.nav_find_names(name, MOST_NAMES, cancel);
@@ -50,7 +51,7 @@ impl HexApp {
         if let Some(Ok((files, symbols))) = names.comes.as_ref().map(Receiver::try_recv) {
             names.comes = None;
             let asked = names.asked.clone();
-            self.agentic_with_view(|view| view.set_names(&asked, together(files, symbols)));
+            self.agentic_with_view(|_, view| view.composer.set_names(&asked, together(files, symbols)));
         }
         let names = &self.agentic_state.names;
         if names.comes.is_none() && names.asked.starts_with('@') && names.known != self.nav_names_known() {
@@ -61,32 +62,32 @@ impl HexApp {
 }
 
 /// Those that begin with `name`, and behind them those that only have it in them.
-fn commands(offered: &[Command], name: &str) -> Vec<Named> {
+fn commands(offered: &[Command], name: &str) -> Vec<ChatName> {
     let name = name.to_lowercase();
     let has = |command: &&Command| command.name.to_lowercase().contains(&name);
     let mut found: Vec<&Command> = offered.iter().filter(has).collect();
     found.sort_by_key(|command| !command.name.to_lowercase().starts_with(&name));
     let named = |command: &Command| {
         let name = format!("/{}", command.name);
-        Named { puts: name.clone(), name, says: command.does.clone(), icon: "terminal" }
+        ChatName { puts: name.clone(), name, says: command.does.clone(), sign: ChatSign::Icon("terminal") }
     };
     found.into_iter().take(MOST_NAMES).map(named).collect()
 }
 
 /// Files first, but declarations keep some of the room.
-fn together(files: Vec<QuickOpenFile>, symbols: Vec<QuickOpenSymbol>) -> Vec<Named> {
+fn together(files: Vec<QuickOpenFile>, symbols: Vec<QuickOpenSymbol>) -> Vec<ChatName> {
     let declarations = symbols.len().min(DECLARATIONS.max(MOST_NAMES.saturating_sub(files.len())));
     let files = files.into_iter().take(MOST_NAMES - declarations).map(|file| {
         let puts = mentions::file(&file.relative);
         let folder = file.relative.strip_suffix(&file.file_name).unwrap_or_default().trim_end_matches('/').to_owned();
-        Named { name: file.file_name, says: folder, icon: "", puts }
+        ChatName { name: file.file_name, says: folder, sign: ChatSign::File, puts }
     });
     let symbols = symbols.into_iter().take(declarations).map(|found| {
         let entry = found.entry;
         let whole = if entry.container.is_empty() { entry.name.clone() } else { format!("{}.{}", entry.container, entry.name) };
-        Named {
+        ChatName {
             says: entry.detail(),
-            icon: crate::app::outline::sign_of(entry.kind).0,
+            sign: ChatSign::Icon(crate::app::outline::sign_of(entry.kind).0),
             puts: mentions::place(&whole, &entry.relative, entry.line, entry.kind == SymbolKind::Entity),
             name: entry.name,
         }
@@ -115,7 +116,7 @@ mod tests {
     fn files_and_declarations_share_the_list() {
         let files = || (0..9).map(|at| file(&format!("scripts/f{at}.hor"))).collect::<Vec<_>>();
         let symbols = || (0..9).map(|at| symbol(&format!("s{at}"), "", SymbolKind::Function)).collect::<Vec<_>>();
-        let count = |all: Vec<Named>| (all.iter().filter(|one| one.icon.is_empty()).count(), all.len());
+        let count = |all: Vec<ChatName>| (all.iter().filter(|one| one.sign == ChatSign::File).count(), all.len());
         assert_eq!(count(together(files(), symbols())), (MOST_NAMES - DECLARATIONS, MOST_NAMES));
         assert_eq!(count(together(files(), Vec::new())), (MOST_NAMES, MOST_NAMES));
         assert_eq!(count(together(files().split_off(8), symbols())), (1, MOST_NAMES));

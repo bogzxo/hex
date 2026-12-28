@@ -43,8 +43,8 @@ impl HexApp {
     /// connects to, so it is started now and hears the message as soon as it is sent. Nothing is asked and nothing is said about
     /// it. What stands in the way is said when the message is sent.
     pub(super) fn agentic_start_ahead(&mut self) {
-        let view = self.agentic_state.widget.and_then(|id| self.ui.get_mut::<AgenticView>(id));
-        if !view.is_some_and(AgenticView::take_written) {
+        let view = self.agentic_state.widget.and_then(|id| self.ui.get::<AgenticView>(id));
+        if !view.is_some_and(|view| self.agentic_state.shown.take_written(view)) {
             return;
         }
         if self.agentic_state.fleet.selected_chat().is_none() {
