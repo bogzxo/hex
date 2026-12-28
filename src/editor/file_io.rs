@@ -129,6 +129,12 @@ pub enum EditorError {
         #[source]
         source: std::io::Error,
     },
+    #[error("'{path}' is write-protected or in use by another program ({source})")]
+    NotWritable {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("'{path}' isn't valid {encoding}: {reason}")]
     Decode {
         path: PathBuf,
@@ -158,6 +164,16 @@ pub enum EditorError {
     MissingPath,
     #[error("invalid tab index {0}")]
     InvalidTab(usize),
+}
+
+impl From<EditorError> for std::io::Error {
+    /// What the system said, for those who name the file themselves.
+    fn from(error: EditorError) -> Self {
+        match error {
+            EditorError::Io { source, .. } | EditorError::NotWritable { source, .. } => source,
+            other => Self::other(other),
+        }
+    }
 }
 
 /// Decoded document contents plus its original on-disk representation.
@@ -641,9 +657,17 @@ pub fn write_note(path: &Path, bytes: &[u8]) -> Result<(), EditorError> {
 fn write_and_put(path: &Path, bytes: &[u8], flush: bool) -> Result<(), EditorError> {
     let target = resolve_write_target(path)?;
     let parent = parent_of(&target)?;
-    fs::create_dir_all(parent).map_err(|source| EditorError::Io { path: parent.to_path_buf(), source })?;
-    let temp = write_beside(parent, bytes, flush).map_err(|source| EditorError::Io { path: target.clone(), source })?;
+    fs::create_dir_all(parent).map_err(|source| not_written(parent, source))?;
+    let temp = write_beside(parent, &target, bytes, flush).map_err(|source| not_written(parent, source))?;
     put(&temp, &target)
+}
+
+fn not_written(path: &Path, source: std::io::Error) -> EditorError {
+    let path = path.to_path_buf();
+    match source.kind() {
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem => EditorError::NotWritable { path, source },
+        _ => EditorError::Io { path, source },
+    }
 }
 
 fn parent_of(target: &Path) -> Result<&Path, EditorError> {
@@ -653,12 +677,20 @@ fn parent_of(target: &Path) -> Result<&Path, EditorError> {
     })
 }
 
-/// Writes a new file with a name of its own into a folder.
-fn write_beside(folder: &Path, bytes: &[u8], flush: bool) -> std::io::Result<PathBuf> {
+/// Writes a new file with a name of its own into a folder, for it to become `target`.
+fn write_beside(folder: &Path, target: &Path, bytes: &[u8], flush: bool) -> std::io::Result<PathBuf> {
     let seq = TEMP_SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
     let temp = folder.join(format!(".hex-save-{}-{seq}.tmp", std::process::id()));
     let written = (|| {
-        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        // What only its owner may read isn't open to others for a moment either.
+        #[cfg(unix)]
+        if let Ok(old) = fs::metadata(target) {
+            use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+            options.mode(old.mode() & 0o777);
+        }
+        let mut file = options.open(&temp)?;
         file.write_all(bytes)?;
         if flush { file.sync_all() } else { Ok(()) }
     })();
@@ -666,15 +698,49 @@ fn write_beside(folder: &Path, bytes: &[u8], flush: bool) -> std::io::Result<Pat
         let _ = fs::remove_file(&temp);
         return Err(why);
     }
+    #[cfg(not(unix))]
+    let _ = target;
     Ok(temp)
 }
 
 /// Gives what was written the name of its file.
 fn put(temp: &Path, target: &Path) -> Result<(), EditorError> {
-    fs::rename(temp, target).map_err(|source| {
+    keep_rights(temp, target).and_then(|()| fs::rename(temp, target)).map_err(|source| {
         let _ = fs::remove_file(temp);
-        EditorError::Io { path: target.to_path_buf(), source }
+        not_written(target, source)
     })
+}
+
+/// Windows refuses to replace a file that is write-protected. Linux and macOS only ask whether the folder may be written, so it is
+/// checked here. The new file gets the rights, the group and the owner of the old one there, or a script could no longer be run after
+/// it was saved. Only the administrator can give a file to somebody else, and a group has to be one of the user's.
+#[cfg(unix)]
+fn keep_rights(temp: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, chown};
+    let Some(old) = fs::metadata(target).ok().filter(fs::Metadata::is_file) else { return Ok(()) };
+    if let Err(why) = fs::OpenOptions::new().write(true).open(target)
+        && matches!(why.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem)
+    {
+        return Err(why);
+    }
+    let new = fs::metadata(temp)?;
+    if new.uid() != old.uid() {
+        let _ = chown(temp, Some(old.uid()), None);
+    }
+    let mut mode = old.mode() & 0o777;
+    if new.gid() != old.gid() && chown(temp, None, Some(old.gid())).is_err() {
+        // Another group gets no more than everybody has.
+        mode = mode & 0o707 | (mode & mode << 3 & 0o070);
+    }
+    // Some disks know no rights. The text is worth more than those.
+    let _ = fs::set_permissions(temp, fs::Permissions::from_mode(mode));
+    Ok(())
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
+fn keep_rights(_temp: &Path, _target: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// What a file will hold, already on the disk under another name. The writing, which a busy disk can hold up for many
@@ -691,7 +757,7 @@ impl Prepared {
         let target = resolve_write_target(path)?;
         // A folder that isn't there yet is only made with the file. Until then the text waits in the next one above it.
         let folder = target.ancestors().skip(1).find(|folder| folder.is_dir()).map_or_else(|| parent_of(&target), Ok)?;
-        let temp = write_beside(folder, &bytes, true).map_err(|source| EditorError::Io { path: target.clone(), source })?;
+        let temp = write_beside(folder, &target, &bytes, true).map_err(|source| not_written(folder, source))?;
         Ok(Self { temp: Some(temp), target, bytes })
     }
 
@@ -716,7 +782,7 @@ impl Prepared {
         };
         let mut it = ready.swap_remove(at);
         let parent = parent_of(&target)?;
-        fs::create_dir_all(parent).map_err(|source| EditorError::Io { path: parent.to_path_buf(), source })?;
+        fs::create_dir_all(parent).map_err(|source| not_written(parent, source))?;
         match it.temp.take() {
             Some(temp) => put(&temp, &target),
             None => write_atomic(path, bytes),
@@ -743,14 +809,24 @@ fn resolve_write_target(path: &Path) -> Result<PathBuf, EditorError> {
             })?
             .join(path)
     };
-    if fs::symlink_metadata(&absolute)
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false)
-        && let Ok(resolved) = fs::canonicalize(&absolute)
-    {
+    let is_link = |path: &Path| fs::symlink_metadata(path).is_ok_and(|about| about.file_type().is_symlink());
+    if !is_link(&absolute) {
+        return Ok(absolute);
+    }
+    if let Ok(resolved) = fs::canonicalize(&absolute) {
         return Ok(resolved);
     }
-    Ok(absolute)
+    // The file that the link names isn't there yet. It is made, and the link stays.
+    const MOST_LINKS: usize = 40;
+    let mut target = absolute;
+    for _ in 0..MOST_LINKS {
+        let next = fs::read_link(&target).map_err(|source| not_written(&target, source))?;
+        target = parent_of(&target)?.join(next);
+        if !is_link(&target) {
+            return Ok(target);
+        }
+    }
+    Err(EditorError::Io { path: target, source: std::io::Error::other("the link leads back to itself") })
 }
 
 /// Platform-aware path equality (case-insensitive, slash-normalized, and junction/symlink-aware
@@ -818,5 +894,63 @@ mod tests {
         drop(ready);
         assert_eq!(names(), ["deep", "old.txt"]);
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_write_protected_file_stays_as_it_is() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("a.txt");
+        fs::write(&file, "old").unwrap();
+        let protect = |on: bool| {
+            let mut rights = fs::metadata(&file).unwrap().permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            rights.set_readonly(on);
+            fs::set_permissions(&file, rights).unwrap();
+        };
+        protect(true);
+        assert!(matches!(write_atomic(&file, b"new"), Err(EditorError::NotWritable { path, .. }) if path == file));
+        assert_eq!((fs::read_to_string(&file).unwrap().as_str(), fs::read_dir(folder.path()).unwrap().count()), ("old", 1));
+        protect(false);
+        write_atomic(&file, b"new").unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "new");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_script_can_still_be_run_after_it_was_saved() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("run.sh");
+        fs::write(&file, "old").unwrap();
+        for mode in [0o755, 0o600] {
+            fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+            write_atomic(&file, b"new").unwrap();
+            assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, mode);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_stays_a_link_and_its_file_is_written() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let folder = tempfile::tempdir().unwrap();
+        let at = |name: &str| folder.path().join(name);
+        fs::create_dir(at("real")).unwrap();
+        fs::write(at("real/a.sh"), "old").unwrap();
+        fs::set_permissions(at("real/a.sh"), fs::Permissions::from_mode(0o700)).unwrap();
+        symlink("real/a.sh", at("a.sh")).unwrap();
+        symlink("a.sh", at("again.sh")).unwrap();
+        // The file of this one isn't there yet.
+        symlink("real/new.sh", at("new.sh")).unwrap();
+        for name in ["a.sh", "again.sh", "new.sh"] {
+            write_atomic(&at(name), name.as_bytes()).unwrap();
+            assert_eq!(fs::read_to_string(at(name)).unwrap(), name);
+            assert!(fs::symlink_metadata(at(name)).unwrap().is_symlink(), "{name}");
+        }
+        assert_eq!(fs::read_to_string(at("real/a.sh")).unwrap(), "again.sh");
+        assert_eq!(fs::metadata(at("real/a.sh")).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(fs::read_dir(at("real")).unwrap().count(), 2, "nothing is left beside them");
+        symlink("round.sh", at("round.sh")).unwrap();
+        assert!(write_atomic(&at("round.sh"), b"text").is_err());
     }
 }

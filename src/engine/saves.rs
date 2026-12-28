@@ -53,7 +53,9 @@ pub(crate) enum SaveNews {
 fn why_not_saved(path: &Path, error: &EditorError) -> String {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     match error {
-        EditorError::Io { source, .. } if source.kind() == std::io::ErrorKind::PermissionDenied => {
+        EditorError::NotWritable { source, .. } | EditorError::Io { source, .. }
+            if matches!(source.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem) =>
+        {
             format!("Can't save {name}: write-protected or in use by another program ({source})")
         }
         EditorError::Io { source, .. } => format!("Can't save {name}: {source}"),
