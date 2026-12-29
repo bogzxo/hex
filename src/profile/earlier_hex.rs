@@ -159,6 +159,7 @@ let settings = {
         edit_predictions_api_key: "protected:abcdef",
         catalog_extensions: ["tools"],
         debugger_path: "FROM/x64/debugger.exe",
+        llamacpp_models: "FROM/settings/models",
         backdrop_image: "FROM/settings/sea.png",
         language_server_paths: { csharp: "FROM/data/servers/csharp.exe", rust: "C:/tools/rust-analyzer.exe" },
         files_exclude: ["**/a"]
@@ -188,10 +189,10 @@ let settings = {
         assert_eq!((settings.minimap, &settings.cursor_style), (usual.minimap, &usual.cursor_style), "what can't be read is as usual");
         assert_eq!((settings.terminal.scrollback, settings.terminal.bell.as_str()), (9000, "none"));
         assert_eq!(settings.debugger_path, "", "the file goes with the earlier Hex");
-        assert!(settings.backdrop_image.ends_with("settings/sea.png"), "this one stays");
+        assert!(settings.llamacpp_models.ends_with("settings/models"), "this one stays");
         assert_eq!(settings.files_exclude, ["**/a"]);
         let text = fs::read_to_string(to.join(SETTINGS_FILE)).expect("a file");
-        for gone in ["nobody_knows_this", "protected", "catalog_extensions", "csharp.exe", "wobbly"] {
+        for gone in ["nobody_knows_this", "protected", "catalog_extensions", "csharp.exe", "wobbly", "backdrop_image"] {
             assert!(!text.contains(gone), "{gone} is in\n{text}");
         }
         assert!(text.contains("rust-analyzer.exe") && text.contains("theme_mode"), "{text}");
