@@ -331,7 +331,7 @@ fn words(tool: &str, arguments: &Map<String, Value>, runs: bool) -> String {
                 "find" => "scene for a free place",
                 "selection" => "selection",
                 "changed" => "changes of the scene",
-                "check" => "scene for mistakes",
+                "check" => "scene for errors",
                 _ => "whole scene",
             };
             format!("{} the {what}", verb("Checking", "Checked"))

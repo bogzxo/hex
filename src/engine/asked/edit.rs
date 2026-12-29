@@ -15,7 +15,7 @@ use super::super::inspector::LOADING;
 use super::super::viewport3d::surface::maps_of;
 use super::super::{path3d, prefabs, schema3d, ways};
 use super::values::{Takes, flat};
-use super::{Scene, last_word, near};
+use super::{Scene, last_word, near, stays_inside};
 
 mod scatter;
 
@@ -527,8 +527,7 @@ impl Scene {
         if step.count.is_some() || step.mirror.is_some() {
             return Err("Copy from the other scene first, and repeat or mirror it in a step of its own.".to_owned());
         }
-        let inside = |path: &Path| path.components().all(|part| matches!(part, std::path::Component::Normal(_)));
-        if !inside(Path::new(from)) {
+        if !stays_inside(from) {
             return Err(format!("from is a scene or prefab of this project, such as scenes/main.scene.hor, and {from} isn't."));
         }
         let path = self.root.join(from);

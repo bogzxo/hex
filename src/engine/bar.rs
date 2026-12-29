@@ -395,6 +395,14 @@ impl EngineWorkspaceView {
         }
     }
 
+    /// When something of the file at `path` was last written. What is painted and sculpted in a scene has files of its own, and a
+    /// save writes only those that changed.
+    pub(super) fn last_written(&self, path: &Path) -> Option<SystemTime> {
+        let shown = self.document.as_ref().filter(|document| document.path == path);
+        let ground = shown.or_else(|| self.open_documents.get(path)).and_then(document::Document::ground_written);
+        self.files_seen.1.get(path).and_then(|seen| seen.0).max(ground)
+    }
+
     /// Whether the file that is shown is on the disk as it is here.
     fn paint_saved(&self, ctx: &mut Paint<'_>, room: Rect, hits: &mut Vec<Region>) {
         let file = self.editors.front_path().or_else(|| self.shown_path());
@@ -409,8 +417,7 @@ impl EngineWorkspaceView {
             }
             return;
         }
-        let written = self.files_seen.1.get(&path).and_then(|seen| seen.0);
-        let Some(said) = written.and_then(|written| ago(written, SystemTime::now())) else { return };
+        let Some(said) = self.last_written(&path).and_then(|written| ago(written, SystemTime::now())) else { return };
         if ctx.font.measure(&said, text::NAME).x <= room.width {
             parts::word_at_end(ctx.canvas, ctx.font, room, &said, text::NAME, ctx.theme.quiet());
         }

@@ -4,7 +4,7 @@
 
 The `.npz` has the guide curves the hair cards of the figure were made from: `guides` (points, z up), `off` (where each curve
 starts), `line` (the middle of the ponytail) and `V` (the corners of the cards). The `.glb` has the same cards on the finished
-figure. Each guide becomes about seven strands, and about seventy where it hangs beside the face, because few guides carry those
+figure. Each guide becomes about seven strands, and about fifty where it hangs beside the face, because few guides carry those
 locks. More long strands start along the hairline and where the skin would show, and short fine hairs stand in front of them. The order
 is random, so the first n strands of the file are an even selection. The layout of the file is described in `hair/groom.rs` of `horizon-render3d`."""
 import json, struct, sys, zlib
@@ -18,7 +18,7 @@ EDGE = [(0, .43), (.04, .42), (.08, .40), (.12, .375), (.15, .33), (.168, .295),
         (.325, .245), (.337, .212), (.36, .185), (.40, .168), (.44, .158), (.4975, .15)]
 # So many of the strands are short fine hairs along that line, so many are long ones that start there or on bare skin, and so many
 # hang beside the face.
-SHORT, FILLED, FACE = 2000, 7500, 4400
+SHORT, FILLED, FACE = 4000, 8000, 3300
 RNG = np.random.default_rng(5)
 
 
@@ -69,6 +69,21 @@ def along(points, line):
     return (best / d[-1]).reshape(points.shape[:-1])
 
 
+class Skin:
+    """The corners of the head with their normals, to see how far from it something is."""
+
+    def __init__(self, skin):
+        p, one = np.unique(skin["POSITION"].astype(np.float32), axis=0, return_index=True); high = p[:, 1] > 1.42
+        self.p, self.n = p[high], skin["NORMAL"][one][high].astype(np.float32); self.square = (self.p ** 2).sum(1)
+
+    def away(self, at):
+        """Meters outside of the skin, negative inside, and the direction out. What is far from any corner counts as outside."""
+        flat = at.astype(np.float32).reshape(-1, 3); far, out = np.zeros(len(flat)), np.zeros((len(flat), 3))
+        for i in range(0, len(flat), 4000):
+            a = flat[i:i + 4000]; v = (self.square - 2 * a @ self.p.T).argmin(1); out[i:i + 4000] = self.n[v]; far[i:i + 4000] = ((a - self.p[v]) * self.n[v]).sum(1)
+        return far.reshape(at.shape[:-1]), out.reshape(at.shape)
+
+
 def beside_face(guides):
     """The guides that fall in front of the ears."""
     return (guides[:, -1, 2] < .06) & (guides[:, :, 2].max(1) < .09) & (guides[:, 0, 1] - guides[:, -1, 1] > .03)
@@ -101,19 +116,20 @@ def grown(guides, length):
 
 
 def scalp(skin, reach):
-    """Random places on the skin near the hairline or above it, evenly spread: the place, the normal and how far above the line."""
+    """Random places on the skin near the hairline or above it, evenly spread: the place, the normal, how far above the line, and how
+    near to the middle of the forehead."""
     f = skin["F"]; p, uv, n = skin["POSITION"][f].astype(float), skin["TEXCOORD_0"][f].astype(float), skin["NORMAL"][f].astype(float)
     line = np.array(EDGE + [(.995 - u, v) for u, v in EDGE[-2::-1]]); above = lambda t: np.interp(t[..., 0], line[:, 0], line[:, 1]) - t[..., 1]
     near = (above(uv.mean(1)) > -.06) & (above(uv.mean(1)) < reach) & (uv[..., 1].max(1) < .5) & (p[..., 1].min(1) > 1.4); p, uv, n = p[near], uv[near], n[near]
     area = np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1); k = RNG.choice(len(p), 60000, p=area / area.sum())
     a, b = RNG.uniform(0, 1, (2, len(k))); a, b = np.where(a + b > 1, 1 - a, a), np.where(a + b > 1, 1 - b, b)
     at = lambda v: v[k, 0] + (v[k, 1] - v[k, 0]) * a[:, None] + (v[k, 2] - v[k, 0]) * b[:, None]
-    return at(p), unit(at(n)), above(at(uv))
+    return at(p), unit(at(n)), above(at(uv)), np.exp(-((at(uv)[:, 0] - .4975) / .1) ** 2)
 
 
-def filled(skin, guides, strands):
+def filled(skin, head, guides, strands):
     """Long strands that start on the skin, along the hairline and where little hair lies above it, and join the nearest guide."""
-    root, up, high = scalp(skin, 1.); inside = high > -.004; root, up, high = root[inside], up[inside], high[inside]
+    root, up, high, middle = scalp(skin, 1.); inside = high > -.004; root, up, high, middle = root[inside], up[inside], high[inside], middle[inside]
     # How many strands pass over each place, within 4 mm to the side and 15 mm above.
     cell = .004; low = strands.reshape(-1, 3).min(0) - .03; size = np.ceil((strands.reshape(-1, 3).max(0) + .03 - low) / cell).astype(int)
     hair = np.zeros(size); step = np.linalg.norm(np.diff(strands, axis=1), axis=2)
@@ -121,7 +137,7 @@ def filled(skin, guides, strands):
         np.add.at(hair, tuple(((strands[:, :-1] * (1 - q) + strands[:, 1:] * q - low) / cell).astype(int).reshape(-1, 3).T), step.reshape(-1) / 3)
     hair = Room.blurred(hair, 1) / cell ** 2; over = np.zeros(len(root))
     for h in np.arange(0, .015, cell): over += hair[tuple(np.clip(((root + up * h - low) / cell).astype(int), 0, size - 1).T)]
-    wanted = np.interp(high, [-.004, .006, .03, .05], [.6, 1.7, 1.2, .06]) + 2.5 * np.clip(1 - over / np.median(over), 0, 1)
+    wanted = np.interp(high, [-.004, .006, .03, .05], [.6, 1.7, 1.2, .06]) * (1 + 3.5 * middle) + 2.5 * np.clip(1 - over / np.median(over), 0, 1)
     k = RNG.choice(len(root), FILLED, replace=False, p=wanted / wanted.sum()); root, up = root[k], up[k]
     # The guide that passes nearest, of those that go back. A strand follows it from there on.
     back = np.where(~beside_face(guides))[0]; early = guides[back][:, :9]; n = guides.shape[1]
@@ -135,39 +151,53 @@ def filled(skin, guides, strands):
     way = root - path[:, 0]; meet = np.clip(gone / RNG.uniform(.03, .07, (FILLED, 1)), 0, 1); meet = meet * meet * (3 - 2 * meet)
     side = way / np.maximum(np.linalg.norm(way, axis=1, keepdims=True) / .0045, 1); q = path + way[:, None] * (1 - meet)[..., None] + side[:, None] * (meet * (1 - .6 * t))[..., None]
     f = RNG.uniform(0, 6.3, (FILLED, 3)); q += (np.sin(9 * t[..., None] + f[:, None]) - np.sin(f[:, None])) * .0007
-    # None goes through the skin.
-    p, one = np.unique(skin["POSITION"].astype(np.float32), axis=0, return_index=True); normal = skin["NORMAL"][one].astype(np.float32)
-    head = p[:, 1] > 1.5; p, normal = p[head], normal[head]; flat = q[:, :11].astype(np.float32).reshape(-1, 3); square = (p ** 2).sum(1)
-    for i in range(0, len(flat), 4000):
-        a = flat[i:i + 4000]; v = (square - 2 * a @ p.T).argmin(1); deep = ((a - p[v]) * normal[v]).sum(1); wide = np.linalg.norm(a - p[v], axis=1) < .03
-        a += normal[v] * (np.maximum(.0012 - deep, 0) * wide)[:, None]
-    q[:, :11] = flat.reshape(-1, 11, 3); q[:, 0] = root - up * .0005
+    # None goes through the skin, and at first all of them lie on it instead of standing up from it.
+    gone = np.c_[np.zeros(FILLED), np.cumsum(np.linalg.norm(np.diff(q, axis=1), axis=2), 1)][:, :11]
+    far, out = head.away(q[:, :11]); top = .0015 + .16 * gone + 9 * np.maximum(gone - .02, 0) ** 2 + np.maximum(gone - .06, 0)
+    q[:, :11] += out * (np.clip(far, np.where(far > -.03, .0012, far), np.maximum(top, .0012)) - far)[..., None]; q[:, 0] = root - up * .0005
     return q, guide
 
 
 def begun(skin, guides):
     """Short fine hairs where the hair begins, denser toward it. They lie back the way the long ones beside them go."""
-    root, up, high = scalp(skin, .06); keep = RNG.uniform(0, 1, len(root)) < np.interp(high, [-.022, -.004, .03, .055], [0, .55, 1, 0])
+    root, up, high, middle = scalp(skin, .06); keep = RNG.uniform(0, 1, len(root)) < np.interp(high, [-.02, -.004, .03, .055], [0, .5, 1, 0]) * (.45 + .55 * middle)
     root, up, high = root[keep][:SHORT], up[keep][:SHORT], high[keep][:SHORT]; assert len(root) == SHORT
     # What hangs beside the face goes down from its root, and these go back.
     back = guides[guides[:, -1, 1] > guides[:, 0, 1] - .05]; far = ((root[:, None] - back[None, :, 0]) ** 2).sum(2); i = np.argsort(far, 1)[:, :6]
     w = 1 / (np.take_along_axis(far, i, 1) + 1e-5); way = unit((unit(back[i, 3] - back[i, 0]) * w[..., None]).sum(1))
-    side = np.cross(up, way); way = unit(way + side * RNG.normal(0, .22, (SHORT, 1))); way = unit(way - up * (way * up).sum(1, keepdims=True))
-    t = np.linspace(0, 1, POINTS)[None, :, None]; long = (RNG.uniform(.007, .022, SHORT) * np.interp(high, [-.02, .03], [.55, 1.3]))[:, None, None]
+    side = np.cross(up, way); way = unit(way + side * RNG.normal(0, .13, (SHORT, 1))); way = unit(way - up * (way * up).sum(1, keepdims=True))
+    t = np.linspace(0, 1, POINTS)[None, :, None]; long = (RNG.uniform(.007, .022, SHORT) * np.interp(high, [-.02, .03], [.45, 1.4]))[:, None, None]
     bend = RNG.normal(0, .12, (SHORT, 1, 1)); q = root[:, None] + long * (t * way[:, None] + t * t * bend * side[:, None])
-    q += up[:, None] * (.0004 + long * (.32 * t - .26 * t * t))
+    q += up[:, None] * (.0004 + long * (.13 * t - .11 * t * t))
     guide = ((root[:, None] - guides[None, :, 0]) ** 2).sum(2).argmin(1)
     return q, guide
 
 
+def closer(guides, head):
+    """The guides beside the face, nearer to the cheek than the cards are."""
+    face = beside_face(guides); g = guides[face]; t = np.linspace(0, 1, g.shape[1])[None]
+    far, out = head.away(g); wanted = .004 + (far - .004) * .5; move = np.minimum(wanted - far, 0) * np.interp(t, [0, .08, .35], [0, .2, 1])
+    move = move[..., None] * out
+    for _ in range(3): move[:, 1:-1] = (move[:, :-2] + 2 * move[:, 1:-1] + move[:, 2:]) / 4
+    g = g + move; far, out = head.away(g); g += out * np.maximum(.003 - far, 0)[..., None] * (far > -.02)[..., None]; new = guides.copy(); new[face] = g
+    return new
+
+
 def locked(guides):
-    """Guides that run beside each other come closer toward their tips, so that the hair falls in locks with gaps between them."""
-    flat = guides[:, [3, 7, 11, 15]].reshape(len(guides), -1); left, out = np.ones(len(guides), bool), guides.copy()
-    pull = np.where(beside_face(guides), .85, .45)[:, None, None] * np.linspace(0, 1, guides.shape[1])[None, :, None] ** 1.2
+    """Guides that run beside each other come closer toward their tips, so that the hair falls in locks with gaps between them. Beside
+    the face each lock has a length and a direction of its own."""
+    flat = guides[:, [3, 7, 11, 15]].reshape(len(guides), -1); left, out = np.ones(len(guides), bool), guides.copy(); n = guides.shape[1]
+    face = beside_face(guides); t = np.linspace(0, 1, n)[None, :, None]; pull = np.where(face, .85, .45)[:, None, None] * t ** 1.2
     for i in RNG.permutation(len(guides)):
         if not left[i]: continue
-        far = np.where(left, np.sqrt(((flat - flat[i]) ** 2).sum(1) / 4), 1); near = np.argsort(far)[:RNG.integers(4, 9)]; near = near[far[near] < .012]
+        far = np.where(left & (face == face[i]), np.sqrt(((flat - flat[i]) ** 2).sum(1) / 4), 1)
+        near = np.argsort(far)[:RNG.integers(3, 7) if face[i] else RNG.integers(4, 9)]; near = near[far[near] < .012]
         left[near] = False; out[near] += (guides[near].mean(0) - guides[near]) * pull[near]
+        if face[i]:
+            at = np.linspace(0, n - 1, n) * RNG.uniform(.68, 1); k = np.minimum(at.astype(int), n - 2); r = (at - k)[None, :, None]
+            # Forward or back along the cheek, and a slight bend.
+            sway = RNG.normal(0, .007) * t ** 1.6 + RNG.normal(0, .0025) * np.sin(np.pi * 1.5 * t)
+            out[near] = out[near][:, k] * (1 - r) + out[near][:, k + 1] * r + sway * np.array([0, 0, 1])
     return out
 
 
@@ -238,8 +268,9 @@ def main(source, figure, target):
     z = np.load(source); glb = Glb(figure); cards, skin = glb.part("hair"), glb.part("skin")
     moved = cards["POSITION"] - y_up(z["V"]); shift = moved.mean(0)
     assert np.abs(moved - shift).max() < 1e-4, "the cards of the figure aren't those of this groom"
-    guides, length = resampled(y_up(z["guides"]) + shift, z["off"], POINTS); line = y_up(z["line"]) + shift; guides = locked(guides)
-    q, guide, _ = grown(guides, length); more, other = filled(skin, guides, q); short, beside = begun(skin, guides)
+    guides, length = resampled(y_up(z["guides"]) + shift, z["off"], POINTS); line = y_up(z["line"]) + shift; surface = Skin(skin)
+    guides = locked(closer(guides, surface)); length = np.linalg.norm(np.diff(guides, axis=1), axis=2).sum(1)
+    q, guide, _ = grown(guides, length); more, other = filled(skin, surface, guides, q); short, beside = begun(skin, guides)
     is_short = np.arange(STRANDS) >= STRANDS - SHORT; q, guide = np.concatenate([q, more, short]), np.r_[guide, other, beside]; order = RNG.permutation(len(q)); q, guide, is_short = q[order], guide[order], is_short[order]
     head = skin["POSITION"][skin["F"]].astype(float); head = head[head[:, :, 1].min(1) > 1.45]
     room = Room(q, head); normal = room.outward(q); open_ = room.openness(q, normal)
