@@ -18,7 +18,7 @@ pub(crate) use map::Map;
 /// How high the eyes of somebody are who stands on the ground, in metres.
 const EYES: f32 = 1.65;
 /// How much farther than the scene a view of all of it reaches.
-const MARGIN: f32 = 1.05;
+const ROOMY: f32 = 1.05;
 /// Metres above everything from which it is seen from above.
 const ABOVE: f32 = 30.0;
 
@@ -92,7 +92,7 @@ impl Known {
                 let reach = self.measurer.reaches();
                 let (low, high) = reach.unwrap_or((Vec3::splat(-10.0), Vec3::splat(10.0)));
                 let size = high - low;
-                let height = across.unwrap_or_else(|| (size.z.max(size.x / wide.max(0.01)) * MARGIN).max(2.0)).clamp(0.5, 100_000.0);
+                let height = across.unwrap_or_else(|| (size.z.max(size.x / wide.max(0.01)) * ROOMY).max(2.0)).clamp(0.5, 100_000.0);
                 let on = on.map_or((low + high) * 0.5, Vec3::from);
                 let from = on.with_y(high.y.max(on.y) + ABOVE);
                 let look = Look { from: Some(from.to_array().to_vec()), at: Some(on.with_y(from.y - 1.0).to_array()), height: Some(height), ..Look::default() };
