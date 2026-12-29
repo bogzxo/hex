@@ -95,7 +95,7 @@
           "id": "forest",
           "name": "Forest",
           "about": "Streamed 3D landscape",
-          "says": "14 km of hills, rivers and forest from a seed, with a first-person player",
+          "says": "14 km of hills, rivers and forest from a seed, with a first-person player. The first opening prepares the models, which takes a few minutes.",
           "words": ["sample", "landscape", "terrain", "trees"],
           "group": "games",
           "starts": "F5 runs the game",
