@@ -25,6 +25,7 @@ pub const HIDL: &str = "Editor · HIDL";
 pub const KEYS: &str = "Editor · Keyboard";
 pub const MODULES: &str = "Hex · Modules";
 pub const OWN_FILES: &str = "Hex · Files";
+pub const UPDATES: &str = "Hex · Updates";
 pub const EXTENSIONS: &str = "Extensions · Installed";
 pub const AGENTS: &str = "AI · Agents";
 pub const AI: &str = "AI · Local AI";

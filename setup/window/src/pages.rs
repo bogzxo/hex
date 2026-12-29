@@ -32,7 +32,7 @@ const SWITCHES: [(&str, &str, &str); 6] = [
     ("images", "Add Hex to \"Open with\" for images", "The default app for images is unchanged"),
     ("explorer", "Add \"Open in Hex\" to the context menu", "For files and folders in File Explorer"),
 ];
-const LOOK: (&str, &str, &str) = ("look", "Check for updates daily", "Requests one small file from github.com. No usage data is sent.");
+const LOOK: (&str, &str, &str) = ("look", "Check for updates at every third start", "Requests one small file from github.com. No usage data is sent.");
 
 impl Setup {
     pub fn page(&self) -> Page {

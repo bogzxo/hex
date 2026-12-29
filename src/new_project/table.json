@@ -106,6 +106,20 @@
           "proven": ""
         },
         {
+          "id": "bistro",
+          "name": "Bistro",
+          "about": "Breakable 3D street",
+          "says": "Paris street at night in heavy rain, with windows, glass and furniture that break",
+          "words": ["sample", "destruction", "physics", "rain"],
+          "group": "games",
+          "starts": "F5 runs the game",
+          "hidl": "bistro",
+          "opens": "scenes/Bistro.scene.hor",
+          "options": ["namespace"],
+          "shows": "3D",
+          "proven": "Only a signed list of modules offers it, and that list comes after the sample was tried with this version."
+        },
+        {
           "id": "rad_horizon_racer",
           "name": "Rad Horizon Racer",
           "about": "2D racing game",

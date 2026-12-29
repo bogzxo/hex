@@ -27,16 +27,20 @@ pub struct SampleProject {
     pub entry_scene: &'static str,
     /// The name of the module it comes with.
     pub module: &'static str,
+    /// What the list of the installer calls that module.
+    pub module_id: &'static str,
     /// So large that Hex keeps no copy of its own. Opening it asks where the new project goes.
     pub is_large: bool,
+    /// Its module may follow in a later list. Until then Hex doesn't mention it.
+    pub comes_later: bool,
 }
 
 impl SampleProject {
     /// What somebody reads who opens it without its module.
     #[must_use]
     pub fn missing(&self) -> String {
-        if self.module == FOREST && !cfg!(windows) {
-            return format!("{FOREST} is only available in Hex for Windows.");
+        if self.is_large && !cfg!(windows) {
+            return format!("{} is only available in Hex for Windows.", self.module);
         }
         format!("Module not installed: {}. Install it from Help > Modules and Updates.", self.module)
     }
@@ -46,8 +50,10 @@ impl SampleProject {
 const GAMES: &str = "Sample Games";
 /// The module with the landscape. The packages for Linux and macOS don't have it.
 const FOREST: &str = "Forest Sample";
+/// The module with the street that breaks. It is for Windows only as well.
+const BISTRO: &str = "Bistro Sample";
 
-pub const SAMPLES: [SampleProject; 4] = [
+pub const SAMPLES: [SampleProject; 5] = [
     SampleProject {
         slug: "super_solstice",
         title: "Super Solstice (2D Side-Scroller)",
@@ -59,7 +65,9 @@ pub const SAMPLES: [SampleProject; 4] = [
         default_namespace: "SuperSolstice",
         entry_scene: "scenes/Level1.scene.hor",
         module: GAMES,
+        module_id: "samples",
         is_large: false,
+        comes_later: false,
     },
     SampleProject {
         slug: "rad_horizon_racer",
@@ -72,7 +80,9 @@ pub const SAMPLES: [SampleProject; 4] = [
         default_namespace: "RadHorizonRacer",
         entry_scene: "scenes/CoastHighway.scene.hor",
         module: GAMES,
+        module_id: "samples",
         is_large: false,
+        comes_later: false,
     },
     SampleProject {
         slug: "solstice_dungeon",
@@ -85,7 +95,9 @@ pub const SAMPLES: [SampleProject; 4] = [
         default_namespace: "SolsticeDungeon",
         entry_scene: "scenes/Dungeon1.scene.hor",
         module: GAMES,
+        module_id: "samples",
         is_large: false,
+        comes_later: false,
     },
     SampleProject {
         slug: "forest",
@@ -98,9 +110,31 @@ pub const SAMPLES: [SampleProject; 4] = [
         default_namespace: "Forest",
         entry_scene: "scenes/Forest.scene.hor",
         module: FOREST,
+        module_id: "forest",
         is_large: true,
+        comes_later: false,
+    },
+    SampleProject {
+        slug: "bistro",
+        title: "Bistro (Breakable 3D Street)",
+        short_title: "Bistro",
+        badge: "Destruction",
+        summary: "Paris street at night in heavy rain,\nwith windows, glass and furniture that break.",
+        command_id: "sample.open_bistro",
+        default_name: "bistro",
+        default_namespace: "Bistro",
+        entry_scene: "scenes/Bistro.scene.hor",
+        module: BISTRO,
+        module_id: "bistro",
+        is_large: true,
+        comes_later: true,
     },
 ];
+
+/// Those that menus name: all but one that comes later and isn't installed.
+pub fn listed() -> impl Iterator<Item = &'static SampleProject> {
+    SAMPLES.iter().filter(|sample| !sample.comes_later || is_installed(sample.slug))
+}
 
 /// Look up a sample game by folder slug.
 #[must_use]
@@ -391,8 +425,16 @@ mod tests {
     }
 
     #[test]
+    fn a_sample_that_comes_later_is_listed_only_if_it_is_installed() {
+        let later: Vec<_> = SAMPLES.iter().filter(|sample| sample.comes_later).map(|sample| sample.slug).collect();
+        assert_eq!(later, ["bistro"]);
+        assert_eq!(listed().any(|sample| sample.slug == "bistro"), is_installed("bistro"));
+        assert!(listed().any(|sample| sample.slug == "forest"), "its module is in the list of this version");
+    }
+
+    #[test]
     fn registry_contains_all_samples() {
-        assert_eq!((SAMPLES.len(), games().count()), (4, 3));
+        assert_eq!((SAMPLES.len(), games().count()), (5, 3));
         assert!(find_sample("forest").is_some_and(|forest| forest.is_large && forest.missing().contains("Forest Sample")));
         assert!(find_sample("super_solstice").is_some());
         assert!(find_sample("rad_horizon_racer").is_some());

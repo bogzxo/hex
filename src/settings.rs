@@ -63,6 +63,7 @@ pub use model::{
 };
 pub use shared::FileMistake;
 pub use panel::{ProfileChanges, SettingsFiles, SettingsPanel, SettingsPanelEvent, SettingsPanelTab};
+pub(crate) use panel::updates::{SharedSwitches, UpdateSwitches};
 pub use persistence::{
     LoadReport, SaveReport, SettingsError, appearance_backup_path, appearance_marker_path,
     backup_appearance, load_from, load_with_legacy, prepare_macos_system_momentum,

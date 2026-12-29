@@ -19,6 +19,8 @@ use crate::system::{self, System};
 
 /// Hex asks at every start, and the address is asked once in this time.
 const DAILY: Duration = Duration::from_secs(20 * 3600);
+/// At which start since the last look Hex looks again.
+const THIRD: u32 = 3;
 
 /// How long the removal of an earlier Hex waits for an installer that works in the same folder, such as the search for an update of another window.
 const FINISH_WAITS: Duration = Duration::from_secs(120);
@@ -59,7 +61,9 @@ pub enum Look {
     /// Not at all.
     #[default]
     Never,
-    /// Once a day, if that is wanted.
+    /// At every third start, if that is wanted.
+    Third,
+    /// Once a day, if that is wanted. For a Hex that stays open.
     Daily,
     /// Now, because somebody asked.
     Now,
@@ -92,6 +96,8 @@ pub struct Order {
     pub look: Look,
     /// Hex has run for a while, for [`What::Status`].
     pub ran: bool,
+    /// Somebody has started this Hex, and not an update or a Hex that runs already, for [`What::Status`].
+    pub started: bool,
     /// The folder of the earlier Hex that has started this.
     pub(crate) replaces: Option<PathBuf>,
 }
@@ -152,6 +158,23 @@ pub struct Status {
     pub updated_from: Option<String>,
     /// Why it isn't known whether there is an update.
     pub error: Option<String>,
+    /// The modules in the list of this version that aren't installed.
+    pub modules: Vec<Offered>,
+    /// Whether Hex looks for updates by itself, see [`Options::look`].
+    pub look: bool,
+    /// Whether it loads them by itself, see [`Options::load`].
+    pub load: bool,
+}
+
+/// A module that could be added.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Offered {
+    /// Its name for the command line.
+    pub id: String,
+    /// What it is called.
+    pub name: String,
+    /// The bytes to load.
+    pub load: u64,
 }
 
 /// A version that isn't loaded.
@@ -159,7 +182,7 @@ pub struct Status {
 pub struct Newer {
     /// Its name.
     pub version: String,
-    /// The bytes to load.
+    /// The bytes to load, with the modules that it needs.
     pub load: u64,
 }
 
@@ -393,11 +416,14 @@ fn status(order: &Order, home: &Home, trust: &Trust, system: &dyn System, talk: 
         removal = start::runs_well(home, trust)?;
     }
     answer.returned = start::returned(home, trust)?;
+    // A state that can't be written, for example on a full disk, is no reason not to look.
+    let starts = if order.started { home.change(trust, |state| state.starts = state.starts.saturating_add(1)).map_or(state.starts + 1, |(state, ())| state.starts) } else { state.starts };
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
     // A clock that was set back doesn't stop the search for good.
     let is_due = state.looked.is_none_or(|looked| now < looked || now - looked > DAILY.as_secs());
     let looks = match order.look {
         Look::Never => false,
+        Look::Third => state.options.look && starts >= THIRD,
         Look::Daily => state.options.look && is_due,
         Look::Now => true,
     };
@@ -414,7 +440,23 @@ fn status(order: &Order, home: &Home, trust: &Trust, system: &dyn System, talk: 
     }
     let state = home.state(trust)?;
     answer.ready = version_of(&state, state.next.as_ref());
+    answer.modules = offered(&state, home, trust);
+    (answer.look, answer.load) = (state.options.look, state.options.load);
     Ok(answer)
+}
+
+/// What the version that starts now could have as well. Without a readable list there is nothing to offer.
+fn offered(state: &State, home: &Home, trust: &Trust) -> Vec<Offered> {
+    let Some((name, set)) = state.current.as_ref().and_then(|name| Some((name, state.sets.get(name)?))) else { return Vec::new() };
+    let Ok(signed) = home.stored(name, trust) else { return Vec::new() };
+    let list = signed.list();
+    let missing = list.modules.iter().filter(|module| !set.modules.contains(&module.id));
+    let offer = |module: &crate::list::Module| {
+        let mut new = list.with_needs(std::slice::from_ref(&module.id)).ok()?;
+        new.retain(|id| !set.modules.contains(id));
+        Some(Offered { id: module.id.clone(), name: module.name.clone(), load: crate::overview::load_of(list, &new) })
+    };
+    missing.filter_map(offer).collect()
 }
 
 /// Gives back what is there and wasn't loaded. As long as there is something like that, or if this fails, the next start asks again.
@@ -429,7 +471,7 @@ fn look_for_update(order: &Order, home: &Home, now: u64, trust: &Trust, system: 
         let signed = work.look(&source)?;
         work.update(&source, &signed)?;
     }
-    work.change(|state| state.looked = Some(now))?;
+    work.change(|state| (state.looked, state.starts) = (Some(now), 0))?;
     Ok(None)
 }
 

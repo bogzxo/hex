@@ -221,7 +221,7 @@ fn the_switches_are_part_of_the_order() {
     let mut window = Window::first();
     window.press("Options");
     window.press("Desktop shortcut");
-    window.press("Check for updates daily");
+    window.press("Check for updates at every third start");
     window.enter();
     let options = window.order().options;
     assert!(options.contains(&("desktop", true)) && options.contains(&("look", false)) && options.contains(&("start-menu", true)));
@@ -310,7 +310,7 @@ fn an_update_shows_what_is_new_before_it_is_loaded() {
 #[test]
 fn the_tabs_and_the_switches_of_an_installation() {
     let mut window = Window::managed(Tab::Installation);
-    window.press("Check for updates daily");
+    window.press("Check for updates at every third start");
     let order = window.order();
     assert_eq!((order.what, order.options), (What::Options, vec![("look", false)]));
     window.press("Repair");

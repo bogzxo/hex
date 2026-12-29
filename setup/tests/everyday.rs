@@ -556,6 +556,105 @@ fn hex_asks_once_a_day_and_an_update_is_loaded_by_itself() {
 }
 
 #[test]
+fn every_third_start_looks_for_an_update() {
+    let mut world = World::with(&["5.0.0"]);
+    let server = Server::new(world.published());
+    let person = Person::with(&world, "HexRS", server.address.clone());
+    person.setup("--modules hidl").well();
+    let lists = || server.requests.lock().unwrap().iter().filter(|(file, _)| file == "stable.json").count();
+    let start = || status(&person, "--ran --started --third");
+    let mut before = lists();
+    for round in 0..3 {
+        for number in 1..=3 {
+            start();
+            assert_eq!(lists() - before, usize::from(number == 3), "start {number} of round {round}");
+        }
+        before = lists();
+    }
+    // Neither the restart after an update nor another Hex beside it is a start. One that ends at once is.
+    for _ in 0..4 {
+        status(&person, "--ran --third");
+    }
+    status(&person, "--ran --started");
+    assert_eq!((lists(), person.state().starts), (before, 1));
+    world.release("5.0.1");
+    assert!(start()["ready"].is_null());
+    assert_eq!(start()["ready"], "5.0.1", "it is loaded without a click");
+    person.is_exactly(&world, "5.0.1", "5.0.1", &["hexrs", "hidl"]);
+}
+
+#[test]
+fn a_look_that_failed_is_repeated_at_the_next_start() {
+    let mut world = World::with(&["5.0.0"]);
+    let server = Server::new(world.published());
+    let mut person = Person::with(&world, "HexRS", server.address.clone());
+    person.setup("--modules hidl").well();
+    world.release("5.0.1");
+    let start = |person: &Person| status(person, "--ran --started --third");
+    assert!(start(&person)["error"].is_null() && start(&person)["error"].is_null());
+    let there = std::mem::replace(&mut person.from, world.published().join("nothing.json").display().to_string());
+    for _ in 0..2 {
+        let told = start(&person);
+        assert!(told["error"].is_string() && told["ready"].is_null(), "{told}");
+    }
+    person.from = there;
+    assert_eq!(start(&person)["ready"], "5.0.1");
+    assert_eq!(person.state().starts, 0);
+}
+
+#[test]
+fn whoever_switched_the_look_off_is_left_alone() {
+    let mut world = World::with(&["5.0.0"]);
+    let person = Person::new(&world);
+    person.setup("--modules hidl --no-look").well();
+    world.release("5.0.1");
+    for _ in 0..7 {
+        let told = status(&person, "--ran --started --third");
+        assert!(told["ready"].is_null() && told["newer"].is_null() && told["look"] == false && told["load"] == true, "{told}");
+    }
+    // Hex switches it on in its settings, and that installs nothing.
+    person.setup("--set --look --no-load").well();
+    assert_eq!(person.state().options, hexrs_setup::state::Options { load: false, ..person.state().options });
+    assert!(person.state().options.look && person.state().next.is_none());
+    assert_eq!(status(&person, "--ran --started --third")["newer"]["version"], "5.0.1", "enough starts have gone by");
+}
+
+/// Hex 5.0.1 counted nothing.
+#[test]
+fn a_state_without_the_count_of_starts_is_read() {
+    let world = World::with(&["5.0.0"]);
+    let person = Person::new(&world);
+    person.setup("--modules hidl").well();
+    let file = person.root.join("setup/state");
+    let mut state: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()[65..]).unwrap();
+    assert!(state.as_object_mut().unwrap().remove("starts").is_some());
+    let body = serde_json::to_vec_pretty(&state).unwrap();
+    fs::write(&file, [hexrs_setup::names::Digest::of(&body).to_string().as_bytes(), b"\n", &body].concat()).unwrap();
+    assert_eq!((person.state().starts, person.state().current.is_some()), (0, true));
+    status(&person, "--ran --started --third");
+    assert_eq!(person.state().starts, 1);
+}
+
+#[test]
+fn hex_is_told_which_modules_its_list_has_beside_the_installed_ones() {
+    let world = World::with(&["5.0.0"]);
+    let person = Person::new(&world);
+    person.setup("--modules hidl").well();
+    let offered = || {
+        let told = status(&person, "");
+        told["modules"].as_array().unwrap().iter().map(|module| (module["id"].as_str().unwrap().to_owned(), module["load"].as_u64().unwrap())).collect::<Vec<_>>()
+    };
+    let before = offered();
+    assert_eq!(before.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["engine", "grounds", "browser"]);
+    assert!(before.iter().all(|(_, load)| *load > 0), "{before:?}");
+    assert!(before[2].1 > before[0].1, "the browser target needs the engine: {before:?}");
+    person.setup("--add engine").well();
+    let after = offered();
+    assert_eq!(after.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["grounds", "browser"]);
+    assert_eq!(after[1].1, before[2].1 - before[0].1, "the engine is there now");
+}
+
+#[test]
 fn whoever_loads_updates_by_hand_is_only_told_of_them() {
     let mut world = World::with(&["5.0.0"]);
     let server = Server::new(world.published());

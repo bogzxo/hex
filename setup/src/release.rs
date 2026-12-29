@@ -360,7 +360,7 @@ mod tests {
     /// An empty file for each that a build makes.
     fn build(folder: &Path) -> PathBuf {
         let build = folder.join("build");
-        let files = ["hex-ide.exe", "hexrs-setup-window.exe", "hexrs-start.exe", "hexrs-start-window.exe", "hidl.exe", "horizon-app.exe", "horizon-player.exe", "dxcompiler.dll", "LICENSE.rtf", "ThirdPartyNotices.rtf", "shaders.dxil", "Assets/hex/extensions/todo/extension.json", "licences/HexRS.txt", "LICENSE", "THIRD_PARTY.md", "skills/hidl/SKILL.md", "skills/horizon-games/SKILL.md", "grounds/grass.jpg", "targets/web/horizon-page.js", "samples/super_solstice/project.hor"];
+        let files = ["hex-ide.exe", "hexrs-setup-window.exe", "hexrs-start.exe", "hexrs-start-window.exe", "hidl.exe", "horizon-app.exe", "horizon-player.exe", "dxcompiler.dll", "LICENSE.rtf", "ThirdPartyNotices.rtf", "shaders.dxil", "Assets/hex/extensions/todo/extension.json", "licences/HexRS.txt", "LICENSE", "THIRD_PARTY.md", "skills/hidl/SKILL.md", "skills/horizon-games/SKILL.md", "grounds/grass.jpg", "targets/web/horizon-page.js", "samples/super_solstice/project.hor", "forest_sample/project.hor"];
         files.iter().for_each(|name| write(&build, name));
         build
     }
@@ -383,7 +383,7 @@ mod tests {
         };
         fs::write(folder.path().join("changes.md"), "## HexRS 5.0.2\n### New\n- Three.\n## HexRS 5.0.1\n### New\n- Two.\n## HexRS 5.0\n### New\n- One.\n").unwrap();
         let first = list(&order("5.0.0", "a")).unwrap();
-        assert_eq!((first.serial, first.modules.len()), (1, 6));
+        assert_eq!((first.serial, first.modules.len()), (1, 7));
         assert!(folder.path().join("kept/5.0.0/top/bin/hex.exe").is_file() && folder.path().join("a").join(published()).is_file());
         assert!(list(&order("5.0.0", "b")).unwrap_err().to_string().contains("there already"));
         assert!(list(&order("5.0.1", "a")).unwrap_err().to_string().contains("isn't empty"));

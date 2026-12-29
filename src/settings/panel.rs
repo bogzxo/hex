@@ -8,6 +8,7 @@ mod looks;
 mod modules;
 mod profile;
 mod project;
+pub(super) mod updates;
 #[cfg(test)]
 mod tests;
 
@@ -101,6 +102,7 @@ pub struct SettingsPanel {
     modules: ModuleRegistry,
     /// What the system asks of every program.
     system: OsAccessibility,
+    updates: updates::SharedSwitches,
     tab: SettingsPanelTab,
     /// The shortcuts were opened from the settings, so closing them leads back there.
     is_over_settings: bool,
@@ -141,6 +143,7 @@ impl SettingsPanel {
             files,
             modules,
             system: OsAccessibility::default(),
+            updates: Rc::default(),
             tab: SettingsPanelTab::default(),
             is_over_settings: false,
             scope: SettingsScope::User,
@@ -280,6 +283,12 @@ impl SettingsPanel {
         }
     }
 
+    /// How Hex gets its updates, shared with what asks for them. Called again when that has changed there.
+    pub fn show_updates(&mut self, switches: &updates::SharedSwitches) {
+        self.updates = Rc::clone(switches);
+        self.build_page_again();
+    }
+
     /// The enabled extensions have other settings than before, each a row under the name of its extension.
     pub fn show_extension_settings(&mut self) {
         self.build_page_again();
@@ -340,6 +349,7 @@ impl SettingsPanel {
             let groups = self.settings.borrow().extension_schema.clone();
             page.add_source(Box::new(ExtensionSettingsSource::new(settings(), &groups)));
             page.add_source(Box::new(modules::ModuleSettingsSource::new(settings(), &self.modules)));
+            page.add_source(Box::new(updates::UpdatesSource::new(Rc::clone(&self.updates))));
             page.add_source(Box::new(links::LinksSource::new()));
         }
         page.order_parts(BUILT_IN_PARTS);

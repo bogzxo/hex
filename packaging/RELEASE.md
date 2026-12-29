@@ -31,6 +31,8 @@ cargo run --manifest-path setup/Cargo.toml --release --features make --bin hexrs
     - Compare checksums of `HexRS-<version>-macos-arm64.dmg` for Hex and `hidl-<version>-macos-arm64.tar.gz` for HIDL against the workflow log before signing via step 12.
     - Unsigned app bundles prompt macOS Gatekeeper on first launch.
 
+14. Write the version files for Linux and macOS, one line each, and sign them as in step 12: `hexrs-linux-x64.json` and `hexrs-macos-arm64.json` with `{"program":"hexrs","platform":"linux-x64","version":"5.1.0"}`. Hex on these systems reads them from the newest release to find updates. Leave the file out if the release has no package for the system.
+
 ## Bundled runtime dependencies
 
 - `horizon-app.exe` runs windowed HIDL programs and must ship beside `hidl.exe` in every HIDL package.

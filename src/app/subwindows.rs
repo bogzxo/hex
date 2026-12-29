@@ -84,6 +84,7 @@ impl HexApp {
                 let (settings, keys) = (Rc::clone(&self.settings), Rc::clone(&self.keybindings));
                 let mut panel = SettingsPanel::new(settings, keys, files, self.modules.clone());
                 panel.set_system(self.preferences_system());
+                panel.show_updates(&self.updates.switches);
                 let window = mount_window(&mut self.ui, frame, panel);
                 // After the first time it is where the reader left it.
                 let place = self.subwindows_place(vec2(SETTINGS_W, SETTINGS_H));
@@ -94,6 +95,7 @@ impl HexApp {
                 window
             }
         };
+        self.updates_learn_switches();
         if let Some(panel) = self.settings_window() {
             panel.set_tab(tab);
         }

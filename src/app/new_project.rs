@@ -3,7 +3,9 @@
 //! window opens at once and never waits for a slow disk or a program that thinks about its version.
 
 use std::collections::{HashMap, HashSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -23,10 +25,12 @@ use include_dir::{Dir, include_dir};
 use serde::{Deserialize, Serialize};
 
 use super::HexApp;
+use super::updates::Offered;
 use super::windows::{Mounted, mount_window};
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::editor::write_atomic;
 use crate::hidl_project::TypingMode;
+use crate::hidl_project::samples::{find_sample, is_installed};
 use crate::modules::ModuleId;
 use crate::tools::tasks::{HexTask, TaskGroup, TaskPlan, TaskTerminal, chain_command_line};
 use crate::new_project::{self as projects, Choice, Found, Goes, Group, Made, Order, Place, Table, Tool};
@@ -50,6 +54,10 @@ const SKILLS: &str = "skills";
 const LOADS_TAB: &str = "new project\ninstall";
 /// The thumbnails that types name in the table.
 static THUMBNAILS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/src/new_project/thumbnails");
+
+fn megabytes(bytes: u64) -> String {
+    format!("{} MB", bytes.div_ceil(1_000_000))
+}
 
 /// What the next project begins with.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +84,8 @@ enum News {
 
 struct Making {
     wanted: NewProject,
+    /// The module that is loaded first, and how large it is.
+    module: Option<(String, String)>,
     since: Instant,
     result: Receiver<Result<Made, String>>,
     is_stopped: Arc<AtomicBool>,
@@ -100,6 +110,32 @@ pub(in crate::app) struct NewProjectState {
     is_covered: bool,
     /// Also the types that nobody has tried yet.
     pub(in crate::app) shows_all: bool,
+}
+
+/// Adds the module of a sample. Whoever stops it keeps what was loaded, and the installer goes on from there the next time.
+fn add_module(mut installer: Command, name: &str, is_stopped: &AtomicBool) -> Result<(), String> {
+    let failed = |why: &str| format!("Can't download {name}: {why}");
+    let mut running = installer.spawn().map_err(|error| failed(&error.to_string()))?;
+    let ended = loop {
+        if is_stopped.load(Ordering::Relaxed) {
+            let _ = running.kill();
+            let _ = running.wait();
+            return Err(projects::STOPPED.to_owned());
+        }
+        match running.try_wait().map_err(|error| failed(&error.to_string()))? {
+            Some(ended) => break ended,
+            None => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    if ended.success() {
+        return Ok(());
+    }
+    let mut why = Vec::new();
+    if let Some(mut said) = running.stderr.take() {
+        let _ = said.read_to_end(&mut why);
+    }
+    let why = String::from_utf8_lossy(&why).trim().to_owned();
+    Err(failed(if why.is_empty() { "the installer failed" } else { &why }))
 }
 
 /// The language of the folder that is open, by what its projects are.
@@ -199,10 +235,25 @@ impl HexApp {
         Some(self.session_state.controller.paths()?.settings_file.parent()?.join(REMEMBERED))
     }
 
+    /// The sample that a type is made from, if its module has to be loaded first.
+    fn new_project_module(&self, one: &projects::ProjectType) -> Option<&Offered> {
+        let sample = find_sample(one.hidl.as_deref()?).filter(|sample| !is_installed(sample.slug))?;
+        self.updates.offers(sample.module_id)
+    }
+
+    /// Something else can be offered now, by a tool that was found or a module that the installer has.
+    pub(super) fn new_project_offer_again(&mut self) {
+        let languages = self.new_project_languages();
+        if let Some(form) = self.new_project_form() {
+            form.set_languages(languages, 0);
+            self.ui.request_redraw();
+        }
+    }
+
     /// What is offered: the types that were tried, without those of modules that are off.
     fn new_project_table(&self) -> Table {
         let mut table = if self.new_project_state.shows_all { projects::table().clone() } else { projects::table().shown() };
-        table.keep_samples(crate::hidl_project::samples::is_installed);
+        table.keep_samples(|slug| is_installed(slug) || find_sample(slug).is_some_and(|sample| self.updates.offers(sample.module_id).is_some()));
         if !self.module_enabled(ModuleId::Hidl) {
             table.languages.retain(|language| language.id != "hidl");
         }
@@ -265,6 +316,13 @@ impl HexApp {
                     says: download.says.clone(),
                     commands: projects::loads_of(one, NAME, "").join("\n"),
                     warns: download.warns.clone(),
+                }).or_else(|| {
+                    self.new_project_module(one).map(|module| ProjectDownload {
+                        from: "github.com".to_owned(),
+                        says: format!("Installs the module {}, {}. Remove it in Help > Modules and Updates.", module.name, megabytes(module.load)),
+                        commands: format!("HexRS-Setup --quiet --add {}", module.id),
+                        warns: String::new(),
+                    })
                 }),
                 later: one.later.clone(),
                 options: options.chain([GIT.to_owned()]).chain(has_skills.then(|| SKILLS.to_owned())).collect(),
@@ -369,11 +427,7 @@ impl HexApp {
             }
         }
         if has_news {
-            let languages = self.new_project_languages();
-            if let Some(form) = self.new_project_form() {
-                form.set_languages(languages, 0);
-            }
-            self.ui.request_redraw();
+            self.new_project_offer_again();
         }
     }
 
@@ -524,6 +578,9 @@ impl HexApp {
         let (Some(language), Some(one)) = (table.language(&wanted.language), table.find(&wanted.language, &wanted.project_type)) else { return };
         let tool: Option<&'static Tool> = language.tool.as_ref();
         let version = tool.and_then(|tool| self.new_project_state.tools.get(&tool.command)?.version().map(str::to_owned));
+        let module = self.new_project_module(one).cloned();
+        let installer = module.as_ref().and_then(|module| self.updates.adds(&module.id));
+        let module = module.map(|module| (module.name, megabytes(module.load)));
         let Some(form) = self.new_project_form() else { return };
         let order = Order {
             name: wanted.name.clone(),
@@ -542,8 +599,10 @@ impl HexApp {
         let is_stopped = Arc::new(AtomicBool::new(false));
         let (send, result) = channel();
         let (wake, stopped) = (self.tools.debug.waker(), Arc::clone(&is_stopped));
+        let name = module.as_ref().map(|(name, _)| name.clone()).unwrap_or_default();
         std::thread::spawn(move || {
-            let made = projects::make(one, tool, &order, &|| stopped.load(Ordering::Relaxed)).map(|mut made| {
+            let loaded = installer.map_or(Ok(()), |installer| add_module(installer, &name, &stopped));
+            let made = loaded.and_then(|()| projects::make(one, tool, &order, &|| stopped.load(Ordering::Relaxed))).map(|mut made| {
                 if has_skills && let Err(why) = crate::skills::shipped().add_to(&made.folder) {
                     let why = format!("agent skills not added: {why}");
                     made.but = Some(made.but.take().map_or_else(|| why.clone(), |but| format!("{but}. {why}")));
@@ -553,7 +612,7 @@ impl HexApp {
             let _ = send.send(made);
             wake.inspect(|wake| wake());
         });
-        self.new_project_state.making = Some(Making { wanted, since: Instant::now(), result, is_stopped });
+        self.new_project_state.making = Some(Making { wanted, module, since: Instant::now(), result, is_stopped });
         self.ui.request_redraw();
     }
 
@@ -564,8 +623,10 @@ impl HexApp {
             Err(TryRecvError::Disconnected) => Err("Internal error while creating the project".to_owned()),
             Err(TryRecvError::Empty) => {
                 if making.since.elapsed() > SLOW {
-                    let title = format!("Creating {}", making.wanted.name);
-                    let says = making.wanted.folder.clone();
+                    let (title, says) = match &making.module {
+                        Some((name, load)) => (format!("Downloading {name}"), load.clone()),
+                        None => (format!("Creating {}", making.wanted.name), making.wanted.folder.clone()),
+                    };
                     if let Some(form) = self.new_project_form() {
                         form.set_progress(Some(ProjectProgress { title, says, share: None }));
                     }
