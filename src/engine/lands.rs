@@ -242,24 +242,25 @@ impl Lands {
         }
         let heights = world.resources.get_or_default::<TerrainHeights3D>();
         let mut is_new = false;
-        shown.0.retain(|path, _| match self.0.get(path) {
-            Some(land) if !land.is_saved() => true,
-            Some(_) => {
-                heights.let_go(&AssetPath::new(path));
-                false
-            }
-            // The document was closed without saving it.
-            None => {
+        shown.0.retain(|path, (_, is_saved)| {
+            let is_there = self.0.contains_key(path);
+            if !is_there && !*is_saved {
+                // The document was closed without saving it.
                 heights.put_back(&AssetPath::new(path));
                 is_new = true;
-                false
             }
+            is_there
         });
-        for (path, land) in self.0.iter().filter(|(_, land)| !land.is_saved()) {
-            let known = shown.0.insert(path.clone(), land.state);
-            if known != Some(land.state) {
+        for (path, land) in &self.0 {
+            let (known, was_saved) = shown.0.insert(path.clone(), (land.state, land.is_saved())).unzip();
+            // An agent changes the land and saves it while nobody looks, so a saved state can be new as well. Files that somebody
+            // else has written since go before it.
+            if known != Some(land.state) && !(known.is_none() && land.is_outdated()) {
                 heights.sculpt(&AssetPath::new(path), &land.heights, known.and_then(|known| land.since(known)));
                 is_new = true;
+            }
+            if land.is_saved() && (known != Some(land.state) || was_saved != Some(true)) {
+                heights.let_go(&AssetPath::new(path));
             }
         }
         *world.resources.get_or_default::<Shown>() = shown;
@@ -267,9 +268,9 @@ impl Lands {
     }
 }
 
-/// Which state of each terrain a world shows in place of its files.
+/// Which state of each terrain a world shows, and whether its files had that already.
 #[derive(Default)]
-struct Shown(HashMap<String, u64>);
+struct Shown(HashMap<String, (u64, bool)>);
 
 #[cfg(test)]
 mod tests {
@@ -314,6 +315,19 @@ mod tests {
         lands.now_on_disk(written);
         assert!(lands.get("terrain/Test").unwrap().is_saved() && !lands.get("terrain/Test").unwrap().is_outdated());
         assert!(!folder.join(tile_name(IVec2::ZERO)).exists() && folder.join(tile_name(IVec2::new(2, 0))).exists());
+
+        // A world that nobody has drawn since shows it all the same, and goes by the files from then on.
+        let mut world = World::new();
+        let path = AssetPath::new("terrain/Test");
+        world.resources.get_or_default::<TerrainHeights3D>().sculpt(&path, &first, None);
+        world.resources.get_or_default::<TerrainHeights3D>().let_go(&path);
+        assert!(lands.show(&mut world) && !lands.show(&mut world));
+        let shown = world.resources.get::<TerrainHeights3D>().unwrap().get(&path).unwrap();
+        assert_eq!(shown, &lands.get("terrain/Test").unwrap().heights);
+        // Saved and closed, it stays as the files have it.
+        assert!(!Lands::default().show(&mut world));
+        let shown = world.resources.get::<TerrainHeights3D>().unwrap().get(&path).unwrap();
+        assert_eq!(shown, &lands.get("terrain/Test").unwrap().heights);
         let _ = fs::remove_dir_all(&folder);
         let _ = fs::remove_dir_all(&copy);
     }

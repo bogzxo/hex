@@ -13,7 +13,7 @@ use horizon_ui::overlay::{Form, Shape as Drawn};
 use horizon_ui::{EventCtx, Theme};
 
 use super::super::document::{Document, SCATTER, recipe_fields, stem_of};
-use super::super::{Category, Edit, EngineWorkspaceView, Hit, Popup, Tool, path3d, pipeline};
+use super::super::{Category, Edit, EngineWorkspaceView, Hit, Popup, Tool, model_sets, path3d, pipeline};
 use super::scatter::{Strewn, Surroundings, Things};
 use super::tool_panel::{Line, Part, Tracks, grown, share_of, stepped};
 use super::wayside::{self, Wayside};
@@ -28,7 +28,7 @@ const FAR: f32 = 50.0;
 /// How far into the water or onto the road it goes, and the part of the slider for that.
 const INTO: (f32, f32) = (5.0, 0.25);
 const DEEP: f32 = 3.0;
-const GAP: f32 = 10.0;
+const APART: f32 = 10.0;
 const SCALE: (f32, f32) = (0.1, 10.0);
 const COUNT: (f32, f32) = (1.0, MOST as f32);
 
@@ -214,7 +214,7 @@ impl Scattering {
         let [small, large] = self.sizes();
         let shares = [small, large].map(|size| share_of(SCALE, size.max(SCALE.0)));
         lines.push(Line::Range([SMALL, LARGE], format!("Scale  {} to {}", metres(small), metres(large)), shares, "Smallest and largest scale"));
-        let gap = (recipe.spacing.max(0.0) / GAP).sqrt();
+        let gap = (recipe.spacing.max(0.0) / APART).sqrt();
         lines.push(Line::Slide(SPACING, format!("Spacing  {} m", metres(recipe.spacing)), gap, "Minimum free distance to other objects"));
         let tilt = recipe.random_tilt / 90.0;
         lines.push(Line::Slide(TILT, format!("Random Tilt  {:.0}\u{b0}", recipe.random_tilt), tilt, "Maximum random tilt"));
@@ -238,7 +238,7 @@ impl Scattering {
             };
             lines.push(Line::Said(LEFT_OUT, strewn.line(), hint));
         }
-        let mut buttons = vec![(SEED, "New Seed".to_owned(), "Other random positions")];
+        let mut buttons = vec![(SEED, "Reseed".to_owned(), "Other random positions")];
         if self.before.is_some() {
             buttons.push((CANCEL, "Cancel".into(), "Discards the changes (Esc)"));
             buttons.push((APPLY, "Apply".into(), "Keeps the changes as one step (Enter)"));
@@ -278,7 +278,7 @@ impl Scattering {
             }
             REACH => (recipe.min_distance, recipe.max_distance) = (near, away_at(recipe.from_edge, share).max(near)),
             WATER => recipe.max_water_depth = stepped(share * DEEP),
-            SPACING => recipe.spacing = squared(GAP, share),
+            SPACING => recipe.spacing = squared(APART, share),
             TILT => recipe.random_tilt = (share * 90.0).round(),
             _ => {
                 let Some(number) = which.checked_sub(THINGS).map(usize::from).filter(|number| *number < recipe.models.len()) else { return false };
@@ -365,13 +365,14 @@ impl EngineWorkspaceView {
         }
         let chosen = self.selected();
         let spot = self.new_spot(false).at;
-        let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return };
+        let Some(document) = &mut self.document else { return };
         let mut recipe = Scatter3D::default();
         let mut at = spot;
         if let Some(index) = chosen {
             let path = path3d::Path::of(document, index);
             let first = path.as_ref().and_then(|path| path.places().next());
-            let (low, high) = view.span(document, index);
+            let place = Vec3::from(document.world3(index).translation);
+            let (low, high) = self.view3d.get_mut().as_ref().map_or((place, place), |view| view.span(document, index));
             (recipe.shape, at) = match first {
                 Some(first) => (ScatterShape3D::Along, first),
                 None => (ScatterShape3D::Around, ((low + high) * 0.5).with_y(low.y)),
@@ -651,7 +652,8 @@ impl EngineWorkspaceView {
                     _ => false,
                 };
                 let files = dock.files.iter().filter(is_one).map(|path| self.reference(path));
-                files.filter(|file| !open.recipe.models.contains(file)).map(entry).collect()
+                let is_in = |file: &String| open.recipe.models.iter().any(|model| model.split('#').next() == Some(file));
+                files.filter(|file| !is_in(file)).map(entry).collect()
             }
             Offers::Colliders => COLLISIONS.iter().map(|(_, name, _)| entry((*name).to_owned())).collect(),
             Offers::Layers | Offers::Fences => vec![],
@@ -682,13 +684,15 @@ impl EngineWorkspaceView {
         match offers {
             Offers::Things => {
                 let recipe = &mut open.recipe;
-                if !recipe.weights.is_empty() {
-                    // As often as the others are on average.
+                let new = self.project.as_deref().map_or_else(|| vec![name.to_owned()], |root| model_sets::apart(root, name));
+                if !recipe.weights.is_empty() || new.len() > 1 && !recipe.models.is_empty() {
+                    // As often as the others are on average. A file with several models counts as one of them.
                     let all: Vec<f32> = (0..recipe.models.len()).map(|number| recipe.weight(number)).collect();
-                    let usual = all.iter().sum::<f32>() / all.len().max(1) as f32;
-                    recipe.weights = all.into_iter().chain([(usual * 100.0).round() / 100.0]).collect();
+                    let usual = all.iter().sum::<f32>() / all.len().max(1) as f32 / new.len() as f32;
+                    let own = std::iter::repeat_n((usual * 1000.0).round() / 1000.0, new.len());
+                    recipe.weights = all.into_iter().chain(own).collect();
                 }
-                recipe.models.push(name.to_owned());
+                recipe.models.extend(new);
             }
             Offers::Colliders => {
                 let chosen = COLLISIONS.iter().find(|(_, known, _)| *known == name);
@@ -890,6 +894,42 @@ mod tests {
         let document = shown.view_mut().document.as_mut().unwrap();
         document.undo();
         assert_eq!(document.source, empty, "one step for all of it");
+    }
+
+    #[test]
+    fn a_file_with_several_plants_adds_each_of_them() {
+        let (folder, mut shown) = bank(Some(1));
+        std::fs::create_dir(folder.path().join("models")).unwrap();
+        std::fs::write(folder.path().join("models/reed.gltf"), model_sets::tests::row(&[0.0, 1.5])).unwrap();
+        take(&mut shown);
+        shown.view_mut().take_offer(Offers::Things, "models/reed.gltf");
+        let recipe = open(&shown, |open| open.recipe.clone());
+        assert_eq!(recipe.models, [MODEL, "models/reed.gltf#Reed1", "models/reed.gltf#Reed2"]);
+        assert_eq!(recipe.weights, [1.0, 0.5, 0.5]);
+    }
+
+    /// The menu closes itself and not the list of what it has made.
+    #[test]
+    fn a_new_group_from_the_menu_asks_for_its_models() {
+        let (_folder, mut shown) = bank(Some(1));
+        shown.view_mut().end_scatter(true);
+        shown.view_mut().select(None);
+        shown.view_mut().toggle_create();
+        shown.type_in("scatter");
+        let entry = shown.area(|hit| *hit == Hit::Create(Some(SCATTER.into())));
+        shown.click(entry.center());
+        let view = shown.view();
+        let Some(Popup::Scatter(Offers::Things, _)) = &view.popup else { panic!("the list is open") };
+        assert!(view.edit.is_some());
+
+        // Enter takes the first entry and does the same.
+        shown.view_mut().end_scatter(true);
+        shown.view_mut().select(None);
+        shown.view_mut().toggle_create();
+        shown.type_in("scatter");
+        shown.view_mut().take_typed();
+        let view = shown.view();
+        assert!(matches!(&view.popup, Some(Popup::Scatter(Offers::Things, _))) && view.edit.is_some());
     }
 
     #[test]

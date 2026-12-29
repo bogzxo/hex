@@ -19,7 +19,7 @@ use super::{ABOVE_GROUND, Viewport3D};
 /// camera is near the ground. See [`Viewport3D::reach`].
 pub(super) const FAR: f32 = 100.0;
 /// From high up it is this many times the height, so everything is meant that one looks down on by more than 14 degrees.
-const HEIGHTS_AWAY: f32 = 4.0;
+const NOT_FAR: f32 = 4.0;
 /// So many places along each side of a terrain are looked at for the one that is nearest to the middle of the viewport.
 const TRIED: u32 = 24;
 /// The cosine of how far from the middle of the viewport a place is still in it.
@@ -199,7 +199,7 @@ impl Viewport3D {
         // Beside a terrain it counts how high it lies.
         let beside = || self.lands().iter().map(|land| land.reaches().0.y).reduce(f32::max);
         let ground = below.reduce(f32::max).or_else(beside).unwrap_or(0.0);
-        ((eye.y - ground) * HEIGHTS_AWAY).max(FAR)
+        ((eye.y - ground) * NOT_FAR).max(FAR)
     }
 
     /// The place on a terrain that is nearest to the middle of the viewport, if there is one in the viewport.

@@ -957,7 +957,6 @@ impl super::HexApp {
             if let Some(view) = workspace_mut!(app) {
                 view.with_map(asked, Path::new(&file));
             }
-            engine_ui!(app).request_redraw();
         });
     }
 
