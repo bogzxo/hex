@@ -40,6 +40,15 @@ fn git(repository: &GitRepository, arguments: &[&str]) -> Result<String, String>
     if said.ok() { Ok(said.output) } else { Err(said.said()) }
 }
 
+/// A file as the last commit has it.
+pub(super) fn committed(path: &Path) -> Result<String, String> {
+    let repository = GitRepository::find(path).ok_or("This isn't in a Git repository.")?;
+    let folder = path.parent().unwrap_or(path);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let said = process::run(folder, &["show", &format!("HEAD:./{name}")], None, DEFAULT_TIMEOUT);
+    if said.ok() { Ok(said.output) } else { Err(format!("{name} isn't in the last commit of {}.", repository.root().display())) }
+}
+
 /// The beginning of changes that are too long, up to a whole file or line, and which files are left out.
 fn shortened(diff: &str) -> String {
     if diff.len() <= MOST_DIFF {

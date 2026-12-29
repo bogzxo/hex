@@ -17,7 +17,7 @@ use super::super::library3d::Library3D;
 use super::super::path3d;
 use super::super::viewport3d::measure::{Level, Measurer};
 use super::edit::Lands;
-use super::world::Stand;
+use super::world::{Map, Stand, Whole};
 use super::{Scene, flat};
 
 /// How long the models of a scene are kept after the last question.
@@ -75,6 +75,8 @@ pub(crate) enum Measured {
     Lifts(Vec<(String, f32)>),
     /// A camera, and where it is in words.
     Stand(Box<(Look, String)>),
+    /// What a scene is like, with a map of it.
+    World(String, Option<Box<Map>>),
     /// The scene with what was scattered in it, and what came of each group.
     Scattered { text: String, said: Vec<String> },
 }
@@ -82,6 +84,7 @@ pub(crate) enum Measured {
 enum Work {
     Ask(Ask),
     Stand(Stand),
+    World(Whole),
     /// What is to stand on something, and what else was placed with it.
     SetDown(Vec<Lands>, Vec<String>),
     Scatter(Vec<String>),
@@ -124,6 +127,14 @@ impl Measuring {
     pub(crate) fn stand(&self, folder: &Path, path: &Path, text: String, stand: Stand, cancel: &Cancel) -> Result<(Look, String), String> {
         match self.order(folder, path, text, Work::Stand(stand), cancel)? {
             Measured::Stand(look) => Ok(*look),
+            _ => Err("Nothing was measured.".to_owned()),
+        }
+    }
+
+    /// Answers a question about the world of a scene, with a map where that says more.
+    pub(crate) fn world(&self, folder: &Path, path: &Path, text: String, asked: Whole, cancel: &Cancel) -> Result<(String, Option<Map>), String> {
+        match self.order(folder, path, text, Work::World(asked), cancel)? {
+            Measured::World(text, map) => Ok((text, map.map(|map| *map))),
             _ => Err("Nothing was measured.".to_owned()),
         }
     }
@@ -183,6 +194,7 @@ fn serve(orders: &Receiver<Order>) {
                         Work::Ask(ask) => flat::answer(&scene, ask).map(Measured::Text),
                         Work::SetDown(..) | Work::Scatter(_) => Err("Only in a 3D scene are things put on the ground.".to_owned()),
                         Work::Stand(_) => Err("Only a 3D scene is seen from above or by a player.".to_owned()),
+                        Work::World(..) => Err("The world is described for 3D scenes. For a flat one use `scene_read`.".to_owned()),
                     };
                 }
                 // Models that another program wrote anew are read anew.
@@ -206,6 +218,7 @@ fn serve(orders: &Receiver<Order>) {
                 Work::SetDown(lands, placed) => known.lifts(lands, placed).map(Measured::Lifts),
                 Work::Scatter(_) => Err("Nothing was placed.".to_owned()),
                 Work::Stand(stand) => known.stand(stand).map(|look| Measured::Stand(Box::new(look))),
+                Work::World(asked) => known.world(asked, &|| !order.cancel.is_stopped()).map(|(text, map)| Measured::World(text, map.map(Box::new))),
             }
         })();
         let _ = order.reply.send(answer);

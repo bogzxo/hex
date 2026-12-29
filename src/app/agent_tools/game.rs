@@ -366,6 +366,22 @@ impl Own {
         Ok(self.refused.is_empty())
     }
 
+    /// Shows another text of its scene, until it catches up again. `false` where it can't without beginning anew.
+    fn show_text(&mut self, root: &Path, scene: &Path, text: &str, cancel: &Cancel) -> Result<bool, String> {
+        let Some(had) = self.has.as_deref() else { return Ok(false) };
+        let Some(edits) = Scene::read(root, scene, text)?.edits_since(had) else { return Ok(false) };
+        self.puts_beside(root, scene, Some(text))?;
+        self.has = Some(text.to_owned());
+        // So that the present text is new to it.
+        self.stamp.0.insert(scene.to_path_buf(), hash_of(text) ^ 1);
+        self.refused.clear();
+        for message in &edits {
+            self.link.send(message).map_err(|why| format!("The game is gone: {why}"))?;
+        }
+        self.drive(Drive::Run(Run::default()), cancel)?;
+        Ok(self.refused.is_empty())
+    }
+
     /// Keeps the text of a file that isn't saved where the game looks first, or takes the one away that is there.
     fn puts_beside(&self, root: &Path, path: &Path, text: Option<&str>) -> Result<(), String> {
         let texts = self.folder.path().join("unsaved");
@@ -592,6 +608,15 @@ impl Game {
         let (root, scene) = (self.root.clone(), self.scene.clone());
         match &mut self.way {
             Way::Own(own) => own.catch_up(desk, &root, &scene, cancel).unwrap_or(false),
+            Way::Persons(..) => false,
+        }
+    }
+
+    /// Shows another text of its scene, until it is asked to catch up again. `false` where that isn't possible.
+    pub(super) fn show_text(&mut self, text: &str, cancel: &Cancel) -> bool {
+        let (root, scene) = (self.root.clone(), self.scene.clone());
+        match &mut self.way {
+            Way::Own(own) => own.show_text(&root, &scene, text, cancel).unwrap_or(false),
             Way::Persons(..) => false,
         }
     }

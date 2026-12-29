@@ -1582,6 +1582,7 @@ dependencies = [
  "http-range-header",
  "include_dir",
  "notify",
+ "parry3d",
  "pollster",
  "regex",
  "rfd",

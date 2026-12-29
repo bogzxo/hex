@@ -1,0 +1,107 @@
+//! Where somebody gets to on foot in a scene that nobody plays, over its terrain, what stands there and through shallow water.
+
+use glam::{Vec2, Vec3};
+use horizon::components3d::{NavMesh3D, Shores3D};
+use horizon::walk::{Figure, Finder, Ground, Way};
+
+use super::*;
+
+/// The longest side of a box in which the ground is made as it is, in metres. In a larger one only a part around the question counts.
+const MOST: f32 = 600.0;
+/// Metres above and below everything in it.
+const ABOVE: f32 = 4.0;
+
+/// The ground of a scene for whoever walks, as an engine makes it for the figures of a game.
+pub(in crate::engine) struct OnFoot {
+    ground: Ground,
+}
+
+/// The way to a place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::engine) enum Reached {
+    /// After so many metres.
+    After(f32),
+    /// There is ground, but no way leads to it. This is the nearest place that can be reached.
+    UpTo(Vec3),
+    /// Nobody can stand there.
+    NoGround,
+    /// It is outside of the box in which the ground was looked at.
+    Unknown,
+}
+
+impl Measurer {
+    /// Makes the ground between two corners, or of all of the scene. `None` where it is too large or nothing is there.
+    pub fn on_foot(&self, corners: Option<[Vec2; 2]>, shores: &Shores3D, goes_on: &dyn Fn() -> bool) -> Option<OnFoot> {
+        let (low, high) = self.reaches()?;
+        let [from, to] = corners.unwrap_or([Vec2::new(low.x, low.z), Vec2::new(high.x, high.z)]);
+        let low = Vec3::new(from.x.max(low.x), low.y - ABOVE, from.y.max(low.z));
+        let high = Vec3::new(to.x.min(high.x), high.y + ABOVE, to.y.min(high.z));
+        if (high - low).with_y(0.0).max_element() > MOST {
+            return None;
+        }
+        // A scene that has figures of its own says how large they are.
+        let own = self.all::<NavMesh3D>().next().map(|(_, own)| own.clone()).unwrap_or_default();
+        let figure = Figure { radius: own.radius, height: own.height, step_height: own.step_height, slope_limit: own.slope_limit };
+        let mut ground = Ground::new(low, high, figure).ok()?;
+        let has_water = !shores.waters().is_empty();
+        let is_deep = |at: Vec3| has_water && shores.at(at).is_some_and(|water| water.surface - at.y > own.wade_depth);
+        let mut triangles: Vec<[Vec3; 3]> = Vec::new();
+        let tiles: Vec<_> = ground.tiles().collect();
+        for tile in tiles {
+            if !goes_on() {
+                return None;
+            }
+            triangles.clear();
+            let (low, high) = ground.around(tile);
+            self.land_triangles(low, high, &mut triangles);
+            let there = self.solids.iter().filter(|solid| solid.carries && solid.span.0.cmple(high).all() && solid.span.1.cmpge(low).all());
+            for solid in there {
+                let is_in = |triangle: &&[Vec3; 3]| {
+                    let [a, b, c] = **triangle;
+                    a.min(b).min(c).cmple(high).all() && a.max(b).max(c).cmpge(low).all()
+                };
+                triangles.extend(self.triangles(solid).iter().filter(is_in));
+            }
+            // What lies under deep water is no ground, and a bridge over it is.
+            triangles.retain(|[a, b, c]| !is_deep((*a + *b + *c) / 3.0));
+            ground.make(tile, &triangles, &[]).ok()?;
+        }
+        Some(OnFoot { ground })
+    }
+
+    /// The triangles of the terrains in a box.
+    fn land_triangles(&self, low: Vec3, high: Vec3, into: &mut Vec<[Vec3; 3]>) {
+        let world = self.world();
+        for (_, land) in &self.lands {
+            land.triangles(world, low, high, into);
+        }
+    }
+}
+
+impl OnFoot {
+    /// How somebody gets from one place to another.
+    pub fn reach(&self, from: Vec3, to: Vec3) -> Reached {
+        let within = self.ground.figure().radius * 3.0;
+        if !self.ground.holds(to) || !self.ground.holds(from) {
+            return Reached::Unknown;
+        }
+        let Some(mut finder) = Finder::new(&self.ground) else { return Reached::Unknown };
+        let Some((from, to)) = finder.stand(from, within).zip(finder.stand(to, within)) else { return Reached::NoGround };
+        let mut way = Way::default();
+        finder.search(from, to, &mut way);
+        if way.is_empty() {
+            return Reached::UpTo(from.place);
+        }
+        if !way.is_whole() {
+            return Reached::UpTo(way.end());
+        }
+        let mut last = from.place;
+        let metres = finder.corners(&way).into_iter().map(|corner| std::mem::replace(&mut last, corner).distance(corner)).sum();
+        Reached::After(metres)
+    }
+
+    /// The ground that is nearest to a place.
+    pub fn stand(&self, at: Vec3, within: f32) -> Option<Vec3> {
+        Finder::new(&self.ground)?.stand(at, within).map(|spot| spot.place)
+    }
+}

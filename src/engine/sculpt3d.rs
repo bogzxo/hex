@@ -120,6 +120,26 @@ impl Lies {
         Some(self.place.transform_point3(hit.place))
     }
 
+    /// Two triangles for each cell of the land that touches a box.
+    pub fn triangles(&self, world: &World, low: Vec3, high: Vec3, into: &mut Vec<[Vec3; 3]>) {
+        let Some(heights) = self.heights(world) else { return };
+        let back = self.place.inverse();
+        let corners = [low, Vec3::new(low.x, low.y, high.z), high, Vec3::new(high.x, low.y, low.z)].map(|at| back.transform_point3(at));
+        let flat = corners.map(|at| Vec2::new(at.x, at.z) / self.cell);
+        let least = flat.into_iter().reduce(Vec2::min).unwrap_or_default().floor().as_ivec2().max(self.area.min);
+        let most = flat.into_iter().reduce(Vec2::max).unwrap_or_default().ceil().as_ivec2().min(self.area.max - 1);
+        let corner = |x: i32, z: i32| {
+            let at = Vec2::new(x as f32, z as f32) * self.cell;
+            self.place.transform_point3(Vec3::new(at.x, heights.height_at(at), at.y))
+        };
+        for z in least.y..most.y {
+            for x in least.x..most.x {
+                let [a, b, c, d] = [corner(x, z), corner(x, z + 1), corner(x + 1, z + 1), corner(x + 1, z)];
+                into.extend([[a, b, c], [a, c, d]]);
+            }
+        }
+    }
+
     /// The land below or above some places, each of them where it was if there is none.
     pub fn below(&self, world: &World, places: impl Iterator<Item = Vec3>) -> Vec<Vec3> {
         let heights = self.heights(world);

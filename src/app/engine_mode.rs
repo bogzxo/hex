@@ -805,6 +805,11 @@ impl super::HexApp {
         workspace!(self)?.person_looks()
     }
 
+    /// What the person has selected and changed there, and the scene before a request of an agent.
+    pub(super) fn engine_person_at(&self, request: Option<u64>) -> Option<crate::engine::PersonAt> {
+        workspace!(self)?.person_at(request)
+    }
+
     /// Streams for the debugger that looks into the scripts of the running game.
     pub(super) fn engine_debugger(&mut self) -> Option<(debug::Input, debug::Output)> {
         self.engine_state.runtime.as_mut()?.debugger()

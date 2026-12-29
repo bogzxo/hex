@@ -1,10 +1,19 @@
 //! A scene as somebody sees it who has to find their way in it: the whole of it, a part, a place for something.
 
+mod area;
+mod changed;
+mod check;
+mod map;
+mod overview;
+
 use glam::{Quat, Vec3};
 use horizon::bridge::drive::Look;
 
 use super::measure::{Known, metres, place, point};
 use super::{Scene, last_word};
+
+pub(crate) use area::{Spot, Wish};
+pub(crate) use map::Map;
 
 /// How high the eyes of somebody are who stands on the ground, in metres.
 const EYES: f32 = 1.65;
@@ -22,7 +31,60 @@ pub(crate) enum Stand {
     Player { from: Option<Vec<f32>>, to: Option<[f32; 3]> },
 }
 
+/// A question about the world of a scene.
+#[derive(Debug, Clone)]
+pub(crate) enum Whole {
+    Overview,
+    Area { at: Spot, radius: Option<f32> },
+    Find(Box<Wish>),
+    Check { at: Option<Spot>, radius: Option<f32> },
+    /// What the person has selected, and where they look from and to.
+    Selection { selected: Vec<String>, look: Option<[Vec3; 2]> },
+}
+
 impl Known {
+    /// Answers a question about the scene, with a map where that says more than words.
+    pub(super) fn world(&self, asked: &Whole, goes_on: &dyn Fn() -> bool) -> Result<(String, Option<Map>), String> {
+        let (text, map) = match asked {
+            Whole::Overview => self.overview(),
+            Whole::Area { at, radius } => self.area(at, *radius)?,
+            Whole::Find(wish) => self.find(wish, goes_on)?,
+            Whole::Check { at, radius } => (self.check(at.as_ref().map(|at| (at, *radius)), goes_on)?, None),
+            Whole::Selection { selected, look } => (self.selection(selected, *look), None),
+        };
+        Ok(match map {
+            Some(map) => (format!("{text}\n{}", map.says()), Some(map)),
+            None => (text, None),
+        })
+    }
+
+    fn selection(&self, selected: &[String], look: Option<[Vec3; 2]>) -> String {
+        /// As many are named each in a line.
+        const NAMED: usize = 20;
+        let mut lines = Vec::new();
+        for name in selected.iter().rev().take(NAMED) {
+            let Ok(index) = self.scene.at(name) else { continue };
+            let size = self.measurer.span(index).map(|(low, high)| format!(", {} m large, from {} m up", place(high - low), metres(low.y)));
+            lines.push(format!("Selected: {name} at {}{}.", place(self.scene.world_of(index)), size.unwrap_or_default()));
+        }
+        if selected.is_empty() {
+            lines.push("Selected: nothing.".to_owned());
+        } else if selected.len() > NAMED {
+            lines.push(format!("and {} more.", selected.len() - NAMED));
+        }
+        if let Some([from, to]) = look {
+            let ahead = (to - from).normalize_or(Vec3::NEG_Z);
+            lines.push(match self.measurer.ray(from, from + ahead * 2_000.0) {
+                Some(hit) => {
+                    let on = hit.on.map_or_else(|| "something of the scene".to_owned(), |index| self.scene.path_of(index));
+                    format!("The person looks from {} at {on}, in the middle of the viewport is {}, {} m away.", place(from), place(hit.at), metres(hit.away))
+                }
+                None => format!("The person looks from {} in the direction {}, with nothing solid in the middle of the viewport.", place(from), place(ahead)),
+            });
+        }
+        lines.join("\n")
+    }
+
     /// The camera for a stand, and where that is in words.
     pub(super) fn stand(&self, stand: &Stand) -> Result<(Look, String), String> {
         match stand {
@@ -71,40 +133,4 @@ impl Scene {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use horizon_agent::Cancel;
-
-    use super::super::measure::Measuring;
-    use super::*;
-
-    const YARD: &str = "scene 3d\nentity Floor {\n    position: (0, -0.5, 0),\n    PrototypeBlock3D block { size: (40, 1, 20) },\n}\n\
-        entity Roof {\n    position: (0, 5, 0),\n    PrototypeBlock3D block { size: (4, 1, 4) },\n}\n";
-
-    fn stand(scene: &str, stand: Stand) -> Result<(Look, String), String> {
-        Measuring::default().stand(Path::new("."), Path::new("Yard.scene.hor"), scene.to_owned(), stand, &Cancel::default())
-    }
-
-    #[test]
-    fn all_of_a_scene_is_in_the_view_from_above() {
-        let (look, said) = stand(YARD, Stand::Above { on: None, metres: None, wide: 2.0 }).expect("a floor");
-        assert_eq!(look.height, Some(21.0), "{said}");
-        assert_eq!(look.from.as_deref(), Some(&[0.0, 35.5, 0.0][..]));
-        let (look, said) = stand(YARD, Stand::Above { on: Some([5.0, 0.0, 3.0]), metres: Some(8.0), wide: 2.0 }).expect("a part");
-        assert!(look.height == Some(8.0) && said.contains("16 m from left to right"), "{said}");
-    }
-
-    #[test]
-    fn a_player_looks_from_the_ground_that_they_stand_on() {
-        let eyes = |scene: &str, from: Option<Vec<f32>>| stand(scene, Stand::Player { from, to: None }).map(|(look, _)| look.from.expect("a place"));
-        assert_eq!(eyes(YARD, Some(vec![10.0, 0.0])), Ok(vec![10.0, 1.65, 0.0]));
-        assert_eq!(eyes(YARD, Some(vec![0.0, 0.0, 0.0])), Ok(vec![0.0, 1.65, 0.0]), "below the roof");
-        assert!(eyes(YARD, None).expect_err("nobody begins here").contains("no player start"));
-        assert!(eyes(YARD, Some(vec![90.0, 0.0])).expect_err("beside the floor").contains("no ground"));
-        let begins = format!("{YARD}entity Begin {{\n    position: (3, 0.2, 1),\n    rotation: (0, 90, 0),\n    PlayerStart start {{}},\n}}\n");
-        let (look, _) = stand(&begins, Stand::Player { from: None, to: None }).expect("a start");
-        assert_eq!(look.from, Some(vec![3.0, 1.65, 1.0]));
-        assert!(look.at.is_some_and(|at| (at[0] + 7.0).abs() < 1e-3), "turned to the left: {look:?}");
-    }
-}
+mod tests;

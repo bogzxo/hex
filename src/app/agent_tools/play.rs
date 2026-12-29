@@ -597,7 +597,7 @@ impl Desk {
     }
 
     /// From where a call wants to look.
-    fn look(&self, camera: Option<&str>) -> Result<Option<Look>, String> {
+    pub(super) fn look(&self, camera: Option<&str>) -> Result<Option<Look>, String> {
         match camera.map(str::trim).filter(|camera| !camera.is_empty()) {
             None => Ok(None),
             Some("editor") => {
@@ -609,7 +609,7 @@ impl Desk {
     }
 
     /// Does something with a scene as its files have it now, before its first tick.
-    fn with_scene<T>(&self, name: Option<&str>, cancel: &Cancel, work: impl FnOnce(&mut Game) -> Result<T, String>) -> Result<(T, PathBuf), String> {
+    pub(super) fn with_scene<T>(&self, name: Option<&str>, cancel: &Cancel, work: impl FnOnce(&mut Game) -> Result<T, String>) -> Result<(T, PathBuf), String> {
         let path = self.scene_path(name)?;
         let root = self.hidl_game(Some(&path))?;
         let slot = self.slot();

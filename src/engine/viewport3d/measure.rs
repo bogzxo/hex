@@ -2,6 +2,8 @@
 //! Nothing is drawn for it.
 
 mod survey;
+mod touch;
+mod walk;
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
@@ -10,7 +12,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use glam::{Affine3A, Vec3};
-use horizon::components3d::{AssetPath, KNEE, Mesh3D, PrototypeBlock3D, Scatter3D, ScatterCollision3D, Terrain3D, TerrainHeights3D};
+use horizon::components3d::{AssetPath, GroundMasks3D, KNEE, Mesh3D, PrototypeBlock3D, Scatter3D, ScatterCollision3D, Terrain3D, TerrainHeights3D};
 use horizon::scatter::Cut;
 use horizon::scene::EntityId;
 use horizon::scene_view::join;
@@ -23,6 +25,10 @@ use super::super::snap3d;
 use super::Viewport3D;
 use super::ground::{LEVEL, enters, meets, normal_of};
 use super::scatter::{Strewn, Things};
+
+pub(in crate::engine) use survey::{Field, Growth, Land, Placed, Thing, Water, Way};
+pub(in crate::engine) use touch::{Body, held_together, near_pairs};
+pub(in crate::engine) use walk::{OnFoot, Reached};
 
 /// How long models that nobody has cooked yet are waited for.
 const PATIENCE: Duration = Duration::from_secs(45);
@@ -173,6 +179,11 @@ impl Measurer {
 
     fn triangles<'a>(&'a self, solid: &'a Solid) -> &'a [[Vec3; 3]] {
         solid.triangles.get_or_init(|| self.view.triangles(solid.id, Vec3::ZERO))
+    }
+
+    /// The entity of the document that something in its world belongs to.
+    pub fn index_of(&self, id: EntityId) -> Option<usize> {
+        self.view.scene.index_of(id)
     }
 
     /// The edges of a lake, with the land to their left.
@@ -355,6 +366,10 @@ impl Viewport3D {
             let flat = world.query::<Terrain3D>().map(|(_, terrain)| &terrain.heights).filter(|path| !path.as_str().is_empty());
             let flat: Vec<String> = flat.filter(|path| heights.is_none_or(|heights| heights.get(path).is_none())).map(|path| path.as_str().to_owned()).collect();
             let is_busy = models && library.models.borrow().is_busy();
+            // What lies on the land is painted in files of their own.
+            let masks = world.resources.get::<GroundMasks3D>();
+            let is_read = |mask: &AssetPath| mask.as_str().is_empty() || masks.is_some_and(|masks| masks.get(mask).is_some()) || !library.root.join(mask.file()).is_file();
+            let is_busy = is_busy || !world.query::<Terrain3D>().all(|(_, terrain)| is_read(&terrain.mask));
             if !is_busy && flat.is_empty() || Instant::now() >= end || !goes_on() {
                 let models = library.models.borrow();
                 let missing = assets.into_iter().filter(|asset| models.mesh(asset).is_none());
