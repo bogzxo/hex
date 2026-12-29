@@ -919,14 +919,15 @@ impl EngineWorkspaceView {
     }
 
     /// Gives the chosen terrain what a biome needs and it lacks: a field of plants as large as the land, the plants, and the layer of
-    /// the ground. All of it is one step of undo. What the project can't give is said when somebody chooses the biome, and not again
-    /// with each stroke.
+    /// the ground. All of it is one step of undo. What the project can't give stands in the panel of the brush. The Console gets it when
+    /// somebody chooses the biome, and not again with each stroke.
     pub(super) fn prepare_biome(&mut self, which: usize, says: bool) {
         let Some(index) = self.chosen_to_paint() else { return };
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return };
         let Some(size) = view.scene.id_of(index).and_then(|id| field_size(&view.scene.world, id)) else { return };
         let _slow = SlowRender::scope("a biome", "add what the terrain lacks for it");
         let (parts, lacks) = missing(document, index, &view.library.root, &BIOMES[which], size);
+        view.brush.lacks.clone_from(&lacks);
         let result = if parts.is_empty() { Ok(()) } else { document.add_parts(index, &parts) };
         self.result(result);
         for lack in lacks.into_iter().filter(|_| says) {

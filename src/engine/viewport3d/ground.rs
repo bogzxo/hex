@@ -3,9 +3,10 @@
 
 use std::collections::HashSet;
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use horizon::components3d::{Terrain3D, TerrainHeights3D};
 use horizon::scene::EntityId;
+use horizon_core::Rect;
 use horizon_ui::overlay::{Span, plane_meets};
 
 use super::super::EngineWorkspaceView;
@@ -14,8 +15,15 @@ use super::super::path3d;
 use super::super::sculpt3d::Lies;
 use super::{ABOVE_GROUND, Viewport3D};
 
-/// What is further away than this in the middle of the viewport is no place for something new, in metres.
+/// What is further away than this in the middle of the viewport is no place for something new, in metres, as long as the
+/// camera is near the ground. See [`Viewport3D::reach`].
 pub(super) const FAR: f32 = 100.0;
+/// From high up it is this many times the height, so everything is meant that one looks down on by more than 14 degrees.
+const HEIGHTS_AWAY: f32 = 4.0;
+/// So many places along each side of a terrain are looked at for the one that is nearest to the middle of the viewport.
+const TRIED: u32 = 24;
+/// The cosine of how far from the middle of the viewport a place is still in it.
+const IN_VIEW: f32 = 0.7;
 /// So far before the camera stands what finds nothing there.
 pub(super) const AHEAD: f32 = 10.0;
 /// Steeper than about 75 degrees is a wall, and nothing stands on it.
@@ -25,14 +33,14 @@ const STEP: f32 = 0.5;
 
 /// A place for something new.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Spot {
+pub(in super::super) struct Spot {
     pub at: Vec3,
     pub on: On,
 }
 
 /// What is below a [`Spot`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum On {
+pub(in super::super) enum On {
     /// Nothing, or only the grid of an empty scene.
     Grid,
     /// A block or a model.
@@ -107,21 +115,21 @@ impl Viewport3D {
         shown.filter_map(|(id, terrain)| Lies::of(world, terrain, world.world_matrix(id)?)).collect()
     }
 
-    /// What a ray meets first, with the normal there. What is in `without` doesn't count.
-    fn touched(&self, (from, along): (Vec3, Vec3), without: &HashSet<EntityId>) -> Option<(Vec3, Vec3, On)> {
+    /// What a ray meets first within `far` metres, with the normal there. What is in `without` doesn't count.
+    fn touched(&self, (from, along): (Vec3, Vec3), far: f32, without: &HashSet<EntityId>) -> Option<(Vec3, Vec3, On)> {
         let along = along.normalize_or_zero();
-        let lands = self.lands().into_iter().filter_map(|land| land.touch(&self.scene.world, (from, along), FAR));
+        let lands = self.lands().into_iter().filter_map(|land| land.touch(&self.scene.world, (from, along), far));
         let land = lands.map(|place| place.distance(from)).min_by(f32::total_cmp);
         let mut first = land.map(|away| (away, Vec3::Y, On::Terrain));
         let solids = self.solids().into_iter().filter(|id| !without.contains(id));
         let mut solids: Vec<_> = solids.filter_map(|id| Some((enters(from, along, self.box_of(id)?)?, id))).collect();
         solids.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (begins, id) in solids {
-            if begins > first.map_or(FAR, |(away, ..)| away) {
+            if begins > first.map_or(far, |(away, ..)| away) {
                 break;
             }
             for triangle in self.triangles(id, Vec3::ZERO) {
-                let nearer = |away: &f32| *away < first.map_or(FAR, |(first, ..)| first);
+                let nearer = |away: &f32| *away < first.map_or(far, |(first, ..)| first);
                 if let Some(away) = meets(from, along, &triangle).filter(nearer) {
                     first = Some((away, normal_of(&triangle), On::Thing));
                 }
@@ -146,6 +154,26 @@ impl Viewport3D {
         levels
     }
 
+    /// What is under a point of the window.
+    pub(in super::super) fn place_under(&self, point: Vec2, area: Rect, without: &HashSet<EntityId>) -> Option<Vec3> {
+        let ray = self.stage.camera.ray(point - area.min(), area.size());
+        let far = self.reach(ray.0, without);
+        let grid = || plane_meets(ray, Vec3::ZERO, Vec3::Y).filter(|place| place.distance(ray.0) < far);
+        self.touched(ray, far, without).map(|(place, ..)| place).or_else(grid)
+    }
+
+    /// The nearest thing below a place and how high it is there.
+    pub(super) fn ground_below(&self, at: Vec3, without: &HashSet<EntityId>) -> Option<(f32, On)> {
+        let below = self.levels(at, without).into_iter().filter(|(height, _)| *height <= at.y + 1e-3);
+        below.max_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
+    /// The height at a place that is nearest to its own.
+    pub(super) fn ground_near(&self, at: Vec3, without: &HashSet<EntityId>) -> Option<f32> {
+        let heights = self.levels(at, without).into_iter().map(|(height, _)| height);
+        heights.min_by(|a, b| (a - at.y).abs().total_cmp(&(b - at.y).abs()))
+    }
+
     /// How high it is at a place, on the same kind of thing as `spot` and as near to its height as there is one.
     pub(super) fn height_beside(&self, spot: Spot, at: Vec3, without: &HashSet<EntityId>) -> Option<f32> {
         let levels = self.levels(at.with_y(spot.at.y), without).into_iter().filter(|(_, on)| *on == spot.on);
@@ -164,13 +192,36 @@ impl Viewport3D {
         Spot { at: at.with_y(height), on: On::Grid }
     }
 
-    /// Where something new is put: on what is in the middle of the viewport, or on the grid there, or else before the
-    /// camera. Before a wall and below a ceiling it is the floor.
+    /// How far away something may be in the middle of the viewport to be meant. Who stands on the ground and looks at the
+    /// hills wants what is new before them. Who looks down on a whole terrain wants it down there.
+    fn reach(&self, eye: Vec3, without: &HashSet<EntityId>) -> f32 {
+        let below = self.levels(eye, without).into_iter().map(|(height, _)| height).filter(|height| *height <= eye.y);
+        // Beside a terrain it counts how high it lies.
+        let beside = || self.lands().iter().map(|land| land.reaches().0.y).reduce(f32::max);
+        let ground = below.reduce(f32::max).or_else(beside).unwrap_or(0.0);
+        ((eye.y - ground) * HEIGHTS_AWAY).max(FAR)
+    }
+
+    /// The place on a terrain that is nearest to the middle of the viewport, if there is one in the viewport.
+    fn on_land_in_view(&self, eye: Vec3, ahead: Vec3) -> Option<Vec3> {
+        let step = |n: u32| (n as f32 + 0.5) / TRIED as f32;
+        let places = self.lands().into_iter().flat_map(|land| {
+            let (low, high) = land.reaches();
+            let all = (0..TRIED * TRIED).map(|n| low + (high - low) * Vec3::new(step(n % TRIED), 0.0, step(n / TRIED)));
+            land.below(&self.scene.world, all)
+        });
+        let seen = places.map(|place| (place, (place - eye).normalize_or_zero().dot(ahead))).filter(|(_, near)| *near > IN_VIEW);
+        seen.max_by(|a, b| a.1.total_cmp(&b.1)).map(|(place, _)| place)
+    }
+
+    /// Where something new is put: on what is in the middle of the viewport, or on the grid there, or on the terrain
+    /// beside it, or else before the camera. Before a wall and below a ceiling it is the floor.
     pub(super) fn free_place(&self, without: &HashSet<EntityId>) -> Spot {
         let (eye, ahead) = (self.stage.camera.position, self.stage.camera.ahead());
-        match self.touched((eye, ahead), without) {
+        let far = self.reach(eye, without);
+        match self.touched((eye, ahead), far, without) {
             Some((place, normal, _)) if normal.y.abs() < LEVEL || ahead.y > 0.0 => {
-                self.put_down(place - ahead * (place.distance(eye) * 0.5).min(0.5), FAR, without)
+                self.put_down(place - ahead * (place.distance(eye) * 0.5).min(0.5), far, without)
             }
             Some((place, _, on)) => {
                 let spot = Spot { at: place, on };
@@ -178,10 +229,28 @@ impl Viewport3D {
                 let height = self.height_beside(spot, even, without).filter(|height| (height - place.y).abs() < STEP);
                 Spot { at: tidy(height.map_or(place, |height| even.with_y(height))), on }
             }
-            None => match plane_meets((eye, ahead), Vec3::ZERO, Vec3::Y).filter(|place| place.distance(eye) < FAR) {
-                Some(place) => Spot { at: on_the_grid(place).with_y(0.0), on: On::Grid },
-                None => self.put_down(eye + ahead * AHEAD, AHEAD, without),
-            },
+            None => {
+                let grid = plane_meets((eye, ahead), Vec3::ZERO, Vec3::Y).map(|place| (place, place.distance(eye)));
+                if let Some((place, _)) = grid.filter(|(_, away)| *away < FAR) {
+                    return Spot { at: on_the_grid(place).with_y(0.0), on: On::Grid };
+                }
+                let before = self.put_down(eye + ahead * AHEAD, AHEAD, without);
+                // It would hang in the air there. Below it, or anywhere in the viewport, there may be something to stand on.
+                if before.on != On::Grid || before.at.y == 0.0 {
+                    return before;
+                }
+                if let Some(place) = self.on_land_in_view(eye, ahead) {
+                    let even = on_the_grid(place);
+                    let spot = Spot { at: place, on: On::Terrain };
+                    return Spot { at: tidy(self.height_beside(spot, even, without).map_or(place, |height| even.with_y(height))), ..spot };
+                }
+                let below = self.put_down(eye + ahead * AHEAD, far, without);
+                match grid.filter(|(_, away)| *away < far) {
+                    _ if below.on != On::Grid => below,
+                    Some((place, _)) => Spot { at: on_the_grid(place).with_y(0.0), on: On::Grid },
+                    None => before,
+                }
+            }
         }
     }
 }
@@ -226,7 +295,7 @@ impl Viewport3D {
 impl EngineWorkspaceView {
     /// Where something new is put, see [`Viewport3D::free_place`]. For a block the ones that came before it since the
     /// camera moved don't count.
-    pub(super) fn new_spot(&mut self, is_block: bool) -> Spot {
+    pub(in super::super) fn new_spot(&mut self, is_block: bool) -> Spot {
         let nowhere = Spot { at: Vec3::ZERO, on: On::Grid };
         let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return nowhere };
         if !view.scene.is_up_to_date(document) {
@@ -258,7 +327,7 @@ impl EngineWorkspaceView {
 mod tests {
     use std::path::Path;
 
-    use glam::{IVec2, Quat, Vec2};
+    use glam::{IVec2, Quat};
     use horizon::components3d::{GroundPart3D, PrototypeBlock3D, TerrainLayer3D};
     use horizon::terrain::{Area, Heights};
 
@@ -335,10 +404,49 @@ mod tests {
         let at = stands(&view) - Vec3::new(0.0, 40.0, 30.0);
         assert!(at.distance(ahead) < 0.5, "10 m before the camera and not {at}");
 
-        // A floor that is further away than 100 m isn't meant.
+        // Who stands on a floor and looks at a wall far away means neither the wall nor what is before it.
+        let wall = "scene 3d\nentity Floor {\n    position: (0, -0.5, 0),\n    PrototypeBlock3D block { size: (800, 1, 800) },\n}\n\
+            entity Wall {\n    position: (0, 50, -300),\n    PrototypeBlock3D block { size: (800, 100, 1) },\n}\n";
+        let mut view = looking(wall, Vec3::new(0.0, 2.0, 0.0), Vec3::new(0.0, 2.5, -300.0));
+        view.create_3d(None, None, None, None);
+        assert!(stands(&view).distance(Vec3::new(0.0, 0.0, -10.0)) < 0.5, "{}", stands(&view));
+    }
+
+    /// From an overview the ground is further away than 100 m, and it is meant all the same.
+    #[test]
+    fn from_an_overview_it_stands_on_what_is_down_there() {
         let mut view = looking(HALL, Vec3::new(0.0, 130.0, 1.0), Vec3::new(0.0, 3.0, 0.0));
         view.create_3d(None, None, None, None);
-        assert!((stands(&view).y - 120.0).abs() < 0.6, "{}", stands(&view));
+        assert_eq!(stands(&view).y, 4.0, "on the table");
+
+        let mut view = looking("scene 3d\n", Vec3::new(0.0, 170.0, 5.0), Vec3::ZERO);
+        view.create_3d(None, None, None, None);
+        assert_eq!(stands(&view).y, 0.0, "on the grid");
+
+        // In the middle of the terrain, past its edge, over it at the sky, and from beside it.
+        let views = [
+            (Vec3::new(0.0, 120.0, 110.0), Vec3::ZERO),
+            (Vec3::new(0.0, 140.0, 90.0), Vec3::new(0.0, 0.0, -120.0)),
+            (Vec3::new(10.0, 60.0, 0.0), Vec3::new(10.0, 61.0, -30.0)),
+            (Vec3::new(-190.0, 70.0, 0.0), Vec3::new(0.0, 60.0, 0.0)),
+        ];
+        for (from, to) in views {
+            for entry in ["Block: Box", "Water: Lake", "OmniLight3D"] {
+                let mut view = looking("scene 3d\n", Vec3::new(0.0, 10.0, 8.0), Vec3::new(0.0, 2.0, 0.0));
+                assert!(view.create_blocks("Terrain: Small Terrain, 128 m"));
+                let area = Area::new(IVec2::splat(-128), IVec2::splat(129));
+                let mut land = Heights::new(0.5);
+                land.write(area, &vec![2.0; area.count()]);
+                raise(&mut view, &land);
+                look(&mut view, from, to);
+                view.select(None);
+                if !view.create_blocks(entry) {
+                    view.create_3d(None, Some(entry), None, None);
+                }
+                let at = stands(&view);
+                assert!((2.0..=4.5).contains(&at.y) && at.x.abs() <= 64.0 && at.z.abs() <= 64.0, "{entry} at {at} seen from {from}");
+            }
+        }
     }
 
     /// Several of them, one after the other, are a row. Who looks at another place in between wants the next one there.

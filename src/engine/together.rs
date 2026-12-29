@@ -236,9 +236,10 @@ fn write(doc: &Document, id: usize, property: &Property, value: String) -> Resul
     }
 }
 
-/// Whether a step gave a prefab what a copy of it had.
+/// Whether a step gave a prefab what a copy of it had. One that made the prefab is another matter, as its file goes with it.
 pub(super) fn is_of_a_prefab(changes: &[FileChange]) -> bool {
-    matches!(changes, [change] if Category::path(&change.path) == Some(Category::Prefabs))
+    let is_there = |change: &FileChange| !change.before.is_empty() && !change.after.is_empty();
+    matches!(changes, [change] if is_there(change) && Category::path(&change.path) == Some(Category::Prefabs))
 }
 
 impl EngineWorkspaceView {

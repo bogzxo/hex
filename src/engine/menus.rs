@@ -86,7 +86,7 @@ impl EngineWorkspaceView {
             let row = PickRow::new(name).with_place(folder).with_sign(self.sign_of(hit));
             match hit {
                 Hit::Arrange(Arrange::SetDown) => row.with_end("End"),
-                Hit::Arrange(Arrange::Low(axis) | Arrange::Middle(axis) | Arrange::High(axis) | Arrange::Spread(axis)) => {
+                Hit::Arrange(Arrange::Low(axis) | Arrange::Middle(axis) | Arrange::High(axis) | Arrange::Spread(axis) | Arrange::Mirror(axis)) => {
                     row.with_end(AXES[*axis])
                 }
                 Hit::View3D(chip) => row.with_end(self.end_3d(*chip)),

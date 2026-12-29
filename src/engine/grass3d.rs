@@ -117,6 +117,8 @@ pub(super) struct Brush {
     edge: usize,
     stroke: Option<Stroke>,
     pub canvas: Canvas3D,
+    /// What the project can't give the biome that was chosen last. The panel says so below the tiles.
+    pub lacks: Vec<String>,
 }
 
 impl Default for Brush {
@@ -134,6 +136,7 @@ impl Default for Brush {
             edge: 0,
             stroke: None,
             canvas: Canvas3D::default(),
+            lacks: vec![],
         }
     }
 }
@@ -519,12 +522,12 @@ impl EngineWorkspaceView {
         matches!(self.paints(), Some(Paints::Land(_)))
     }
 
-    /// Begins a stroke on the land. Without any under the pointer nothing is held.
+    /// Begins a stroke on the land. A press beside it does nothing, as whoever holds a brush doesn't want to lose it there.
     fn begin_sculpting(&mut self, tool: terrain::Tool, point: Vec2, area: Rect, erase: bool) -> bool {
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
         let ray = view.stage.camera.ray(point - area.min(), area.size());
-        let Some(at) = ground(&view.scene, &view.brush.canvas, true, ray) else { return false };
-        let Some(lies) = view.brush.canvas.land.clone() else { return false };
+        let Some(at) = ground(&view.scene, &view.brush.canvas, true, ray) else { return true };
+        let Some(lies) = view.brush.canvas.land.clone() else { return true };
         let Brush { wide: radius, strength, edge, .. } = view.brush;
         let brush = terrain::Brush { tool, radius, strength, falloff: sculpt3d::EDGES[edge].0, ..Default::default() };
         let before = document.source.clone();
@@ -860,6 +863,41 @@ mod tests {
         held.stage.camera = ViewCamera::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
         held.brush.choose(paints);
         held.brush.strength = 1.0;
+    }
+
+    /// A click beside the land takes the brush from nobody, and what a biome has no models for stands below its tiles.
+    #[test]
+    fn a_click_beside_the_terrain_leaves_the_brush_and_the_panel_says_what_a_biome_lacks() {
+        use super::super::Hit;
+        use super::super::script_saved_tests::Shown;
+        use super::super::viewport3d::Chip;
+        const LAND: &str = "scene 3d\n\nentity Land {\n    Terrain3D ground { size: (32, 32) },\n}\n\n\
+            entity Rock {\n    position: (0, 1, -60),\n    PrototypeBlock3D block { size: (60, 60, 1) },\n}\n";
+        let mut shown = Shown::new(LAND);
+        shown.view_mut().viewport.tool = Tool::Rect;
+        let view = shown.view_mut();
+        let document = view.document.as_ref().unwrap();
+        let held = view.view3d.get_mut().as_mut().unwrap();
+        held.read_now(document);
+        held.stage.camera = ViewCamera::towards(Vec3::new(0.0, 12.0, 30.0), Vec3::ZERO);
+        held.brush.choose(Paints::Land(terrain::Tool::Raise));
+        shown.frame();
+        let area = shown.view().view_area.get();
+        for beside in [Vec2::new(area.center().x, area.y + area.height * 0.3), area.max() - Vec2::splat(4.0)] {
+            shown.click(beside);
+            assert_eq!(shown.view().selected(), Some(0), "{beside} chose something else");
+            assert_eq!(shown.source(), LAND);
+        }
+
+        let high = |shown: &Shown| shown.area(|hit| matches!(hit, Hit::View3D(Chip::Panel))).height;
+        shown.view_mut().view3d.get_mut().as_mut().unwrap().brush.choose(Paints::Biome(1));
+        shown.frame();
+        let without = high(&shown);
+        shown.view_mut().prepare_biome(1, false);
+        shown.frame();
+        let lacks = &shown.view().view3d.borrow().as_ref().unwrap().brush.lacks.clone();
+        assert!(lacks.len() == 1 && lacks[0].starts_with("No models for Fir Forest"), "{lacks:?}");
+        assert!(high(&shown) > without + 20.0);
     }
 
     /// What the brush paints is seen while it is down, without a word in the document. That gets the text once at the end, and then nothing

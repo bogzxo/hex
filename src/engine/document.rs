@@ -17,6 +17,8 @@ use super::lands::{Land, Lands, Sculpted};
 use super::masks::{Mask, Masks, Painted};
 use super::schema3d;
 
+mod copies;
+
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const UNDO_LIMIT: usize = 80;
 

@@ -5,7 +5,9 @@ mod arrange;
 mod ground;
 pub(super) mod measure;
 mod over;
+mod repeat;
 pub(super) mod surface;
+mod tool_panel;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -44,7 +46,7 @@ use super::grass3d::{self, Brush, Mode, Paints, Tab};
 use super::play::LivePoses;
 use super::path3d::{self, Bend};
 use super::presets3d::Presets;
-use horizon_ui::look::parts;
+use horizon_ui::look::{parts, text};
 use super::sculpt3d;
 use super::plates::Plates;
 use super::selection::{self, Along};
@@ -68,6 +70,9 @@ const FOOT: f32 = 92.0;
 /// The row with its modes, and one with tiles for the kinds of places.
 const MODES: f32 = 34.0;
 const TILES: f32 = 82.0;
+/// How far from the sides of the panel a note below them stands, and how high each of its lines is.
+const NOTE: f32 = 12.0;
+const NOTE_LINE: f32 = 16.0;
 
 /// What the view can show, as its menu has it.
 const VIEWS: &[(DebugView, &str)] = &[
@@ -129,6 +134,8 @@ pub(super) enum Chip {
     Panel,
     /// The panel of a clip that is tried on.
     Clip(clips::Press),
+    /// The panel of copies in a row.
+    Tool(tool_panel::Part),
 }
 
 /// How fine the picture is, as the sliders have it. They follow [`Settings3D`].
@@ -288,7 +295,10 @@ fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brus
     if !kinds.is_empty() {
         high += TABS * (1 + open.len() + usize::from(page.is_some() && pages > 1)) as f32;
     }
-    let panel = brush_panel(below, top + high);
+    let lacks = if mode == Mode::Biomes && matches!(active, Some(Paints::Biome(_))) { &*brush.lacks } else { &[] };
+    let lines: Vec<_> = lacks.iter().flat_map(|lack| parts::wrap(ctx.font, lack, text::SMALL, PANEL.x - NOTE * 2.0)).collect();
+    let note = if lines.is_empty() { 0.0 } else { lines.len() as f32 * NOTE_LINE + NOTE };
+    let panel = brush_panel(below, top + high + note);
     paint_panel(ctx, panel, hits);
     if modes.len() > 1 {
         let width = (panel.width - 12.0) / modes.len() as f32;
@@ -330,6 +340,10 @@ fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brus
             let middle = (rect.width - ctx.font.measure(&name, 13.0).x) * 0.5;
             label(ctx.canvas, ctx.font, &name, rect.x + middle.max(2.0), looks.bottom() + 5.0, ctx.theme.text);
             hits.push(Region::new(rect, Hit::View3D(Chip::Paints(tab.paints)), tab.says.clone()));
+        }
+        for (at, line) in lines.iter().enumerate() {
+            let row = Rect::new(panel.x + NOTE, panel.bottom() - note + at as f32 * NOTE_LINE, panel.width - NOTE * 2.0, NOTE_LINE);
+            parts::word(ctx.canvas, ctx.font, row, line, text::SMALL, ctx.theme.warning());
         }
         return;
     }
@@ -418,6 +432,8 @@ enum Hold {
     Slide(usize),
     /// Moves a slider of the brush, for what it paints.
     SlideBrush(usize, Paints),
+    /// Moves a slider of the panel for copies.
+    SlideTool(u8),
     /// Paints grass.
     Brush,
     /// A marker that is being put down, which turns to the pointer.
@@ -574,6 +590,8 @@ pub(super) struct Viewport3D {
     /// The models of the project, which others show too.
     pub(super) library: Rc<Library3D>,
     pub(super) brush: Brush,
+    /// Copies that are on show while their panel is open.
+    copies: Option<repeat::Copies>,
     /// Physics knows the colliders of the scene as they are, with the shapes of all models.
     ground_known: bool,
     /// Whether the scene was read since the last frame, by somebody who couldn't wait for the next one.
@@ -688,6 +706,7 @@ impl Viewport3D {
             idle: None,
             trial: None,
             tries: None,
+            copies: None,
         }
     }
 
@@ -1427,7 +1446,12 @@ impl EngineWorkspaceView {
         self.paint_plates(ctx, &plates, hits);
         let first = hits.len();
         let below = view.under_the_plates(area);
-        if brush_panel(below, 0.0).right() < area.right() {
+        if let Some(lines) = view.copies.as_ref().map(repeat::Copies::lines) {
+            let tracks = tool_panel::paint(ctx, below, &lines, self.pointer(), hits);
+            if let Some(copies) = &mut view.copies {
+                copies.tracks = tracks;
+            }
+        } else if brush_panel(below, 0.0).right() < area.right() {
             paint_brush(ctx, below, &rows, &view.brush, hits);
         }
         if let Some(trial) = &view.trial {
@@ -1495,6 +1519,7 @@ impl EngineWorkspaceView {
             Chip::Mode(mode) => view.brush.turn_to(mode),
             Chip::Kinds(page) => view.brush.show_kinds(page),
             Chip::Slide(_) | Chip::Brush(_) | Chip::Panel => {}
+            Chip::Tool(part) => self.press_tool(part),
             Chip::Clip(press) => {
                 if let Some(trial) = &mut view.trial
                     && trial.press(press)
@@ -2444,6 +2469,16 @@ impl EngineWorkspaceView {
             InputEvent::Pointer(p) if p.phase == Phase::Down => {
                 let (bare, hit) = (bare(self, p.position), self.hit(p.position));
                 let free = self.view3d.get_mut().as_ref().is_some_and(|view| !view.stage.is_held());
+                if let (true, false, MouseButton::Left, Some(Hit::View3D(Chip::Tool(tool_panel::Part::Slide(which))))) = (free, open, p.button, &hit) {
+                    self.slide_tool(*which, p.position.x);
+                    if let Some(view) = self.view3d.get_mut() {
+                        view.take_hold(Hold::SlideTool(*which), p.position);
+                    }
+                    ctx.focus();
+                    ctx.capture();
+                    ctx.redraw();
+                    return true;
+                }
                 // Alt goes round what is chosen, whatever is under the pointer. After F that is a handle more often
                 // than not.
                 let Modifiers { alt, shift, .. } = event.modifiers;
@@ -2540,6 +2575,7 @@ impl EngineWorkspaceView {
                 match *hold {
                     Hold::Slide(which) => view.slide(which, p.position.x, area),
                     Hold::SlideBrush(which, paints) => view.slide_brush(paints, which, p.position.x, area),
+                    Hold::SlideTool(which) => self.slide_tool(which, p.position.x),
                     Hold::Frame(_) => {}
                     Hold::Mark => {
                         let ray = view.stage.ray(p.position, area);

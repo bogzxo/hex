@@ -22,6 +22,10 @@ pub(in super::super) enum Arrange {
     SetDown,
     Group,
     Ungroup,
+    /// What is chosen as its mirror image.
+    Mirror(usize),
+    /// The panel for copies in a line, around a center or behind a mirror.
+    Array,
     /// Another copy, as far from the last one as that is from what it was copied from.
     Again,
     /// Puts what is chosen where the view looks from, as one places a camera.
@@ -46,6 +50,12 @@ const SPREADS: [(Arrange, &str); 3] = [
     (Arrange::Spread(0), "Distribute Horizontally"),
     (Arrange::Spread(1), "Distribute Vertically"),
     (Arrange::Spread(2), "Distribute in Depth"),
+];
+
+const MIRRORS: [(Arrange, &str); 3] = [
+    (Arrange::Mirror(0), "Mirror Horizontally"),
+    (Arrange::Mirror(1), "Mirror Vertically"),
+    (Arrange::Mirror(2), "Mirror in Depth"),
 ];
 
 /// How far each box goes along an axis so that all have their side, or their middle, where the last one has it.
@@ -88,7 +98,7 @@ pub(in crate::engine) fn shifted(document: &Document, index: usize, by: Vec3) ->
 
 impl Viewport3D {
     /// The box round an entity and what is below it. Around a lamp or a mark it has no size.
-    pub(super) fn span(&self, document: &Document, index: usize) -> Span {
+    pub(in super::super) fn span(&self, document: &Document, index: usize) -> Span {
         let at = Vec3::from(document.world3(index).translation);
         join(self.scene.family(index).into_iter().filter_map(|id| self.box_of(id))).unwrap_or((at, at))
     }
@@ -108,6 +118,8 @@ impl EngineWorkspaceView {
             entries.extend(SPREADS);
         }
         entries.push((Arrange::SetDown, "Snap to Ground"));
+        entries.push((Arrange::Array, "Array\u{2026}"));
+        entries.extend(MIRRORS);
         entries.push((Arrange::Group, "Group"));
         if chosen.iter().any(|index| document.is_group(*index)) {
             entries.push((Arrange::Ungroup, "Ungroup"));
@@ -141,6 +153,8 @@ impl EngineWorkspaceView {
             Arrange::SetDown => self.set_down_3d(),
             Arrange::Group => self.group_chosen(),
             Arrange::Ungroup => self.ungroup_chosen(),
+            Arrange::Mirror(axis) => self.mirror_chosen(axis),
+            Arrange::Array => self.begin_array(),
             Arrange::Again => self.copy_again(),
             Arrange::ToView => self.place_at_view(),
             Arrange::FromView => self.look_from_chosen(),

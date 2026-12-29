@@ -5,6 +5,7 @@ use std::path::Path;
 use glam::{Affine3A, Vec2, Vec3};
 use hidl_compiler::markers::{self, Shape};
 use horizon::assets2d::Loading;
+use horizon::scatter::{Repeat, mirrored};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -61,6 +62,18 @@ pub(crate) struct Step {
     pub on_ground: bool,
     pub material: Option<String>,
     pub slot: Option<String>,
+    /// Another scene that a copy is taken from.
+    pub from: Option<String>,
+    /// How many there are after a copy, with the original.
+    pub count: Option<usize>,
+    /// From one copy to the next, in metres.
+    pub step: Option<Vec<f32>>,
+    /// The point that copies go around, or that a mirror goes through.
+    pub around: Option<Vec<f32>>,
+    /// How far around they go, in degrees.
+    pub angle: Option<f32>,
+    /// The axis that a mirror looks along.
+    pub mirror: Option<String>,
 }
 
 /// What came of all steps.
@@ -167,6 +180,15 @@ impl Scene {
                 }
                 let paths = self.go(&ids, step)?;
                 (format!("moved {}", paths.join(", ")), paths)
+            }
+            Do::Copy if step.from.is_some() => {
+                let paths = self.copy_from(step)?;
+                (format!("copied {} from {} to {}", count(paths.len()), step.from.as_deref().unwrap_or_default(), paths.join(", ")), paths)
+            }
+            Do::Copy if step.count.is_some() || step.mirror.is_some() => {
+                let ids = all(self)?;
+                let paths = self.repeat(&ids, step)?;
+                (format!("made {} of {}: {}", if paths.len() == 1 { "1 copy".to_owned() } else { format!("{} copies", paths.len()) }, count(ids.len()), paths.join(", ")), paths)
             }
             Do::Copy => {
                 let id = one(self)?;
@@ -410,6 +432,59 @@ impl Scene {
             self.put(id, at, step.rotation.as_deref(), step.scale.as_deref())?;
         }
         Ok(paths)
+    }
+
+    /// Copies entities several times, in a line or around a point, or once behind a mirror.
+    fn repeat(&mut self, ids: &[usize], step: &Step) -> Result<Vec<String>, String> {
+        const MOST: usize = 1000;
+        if step.position.is_some() || step.rotation.is_some() || step.scale.is_some() || step.name.is_some() || step.parent.is_some() {
+            return Err("With count or mirror the copies follow from step or around. position, rotation, scale, name and parent are for one copy.".to_owned());
+        }
+        let around = step.around.as_deref().map(|at| three(at, "around")).transpose()?;
+        let by = if let Some(axis) = &step.mirror {
+            let normal = match axis.trim() {
+                "x" | "X" => Vec3::X,
+                "y" | "Y" => Vec3::Y,
+                "z" | "Z" => Vec3::Z,
+                _ => return Err("mirror is the axis it looks along: x, y or z.".to_owned()),
+            };
+            vec![mirrored(around.ok_or("Where is the mirror? Give around, a point it goes through.")?, normal)]
+        } else {
+            let count = step.count.unwrap_or(2);
+            if !(2..=MOST).contains(&count) {
+                return Err(format!("count is from 2 to {MOST}, with the original."));
+            }
+            match (around, &step.step) {
+                (Some(center), None) => Repeat::Ring { center, axis: Vec3::Y, sweep: step.angle.unwrap_or(360.0).to_radians() }.copies(count),
+                (None, Some(by)) => Repeat::Line { step: three(by, "step")? }.copies(count),
+                _ => return Err("How do the copies go on? Give either step, the way from one to the next, or around, a point.".to_owned()),
+            }
+        };
+        let made = self.document.copy_by(ids, &by)?;
+        Ok(made.into_iter().map(|id| self.path_of(id)).collect())
+    }
+
+    /// Copies entities out of the file of another scene or prefab. They stand where they stood there, or at the place of the step.
+    fn copy_from(&mut self, step: &Step) -> Result<Vec<String>, String> {
+        let from = step.from.as_deref().unwrap_or_default().trim();
+        if step.count.is_some() || step.mirror.is_some() {
+            return Err("Copy from the other scene first, and repeat or mirror it in a step of its own.".to_owned());
+        }
+        let inside = |path: &Path| path.components().all(|part| matches!(part, std::path::Component::Normal(_)));
+        if !inside(Path::new(from)) {
+            return Err(format!("from is a scene or prefab of this project, such as scenes/main.scene.hor, and {from} isn't."));
+        }
+        let path = self.root.join(from);
+        let text = std::fs::read_to_string(&path).map_err(|why| format!("{from} can't be read: {why}"))?;
+        let other = Self::read(&self.root, &path, &text)?;
+        let names = step.entity.iter().chain(&step.entities);
+        let ids = names.map(|name| other.at(name)).collect::<Result<Vec<_>, _>>()?;
+        if ids.is_empty() {
+            return Err("Which entities? Give entity or entities, by their names in the other scene.".to_owned());
+        }
+        let parent = step.parent.as_deref().map(str::trim).filter(|name| !name.is_empty()).map(|name| self.at(name)).transpose()?;
+        let new = self.document.paste(&other.document.copied_text(&ids)?, parent)?;
+        self.go(&new, &Step { parent: None, ..step.clone() })
     }
 
     // -- components ----------------------------------------------------------------------
@@ -812,6 +887,45 @@ mod tests {
         let why = scene.change(&steps(value)).expect_err("it can't be done");
         assert_eq!(scene.text(), YARD, "half of it was done");
         why
+    }
+
+    #[test]
+    fn one_step_makes_a_row_a_ring_or_a_mirrored_copy() {
+        let crate_at = |x: f32| json!({ "do": "add", "name": "Crate", "position": [x, 0, 0], "component": "PrototypeBlock3D" });
+        let (edited, scene, _folder) = after(
+            YARD,
+            json!([
+                crate_at(1.0),
+                { "do": "copy", "entity": "Crate", "count": 4, "step": [0, 0, 2.5], "on_ground": true },
+                { "do": "copy", "entity": "Crate", "mirror": "x", "around": [0, 0, 0] },
+            ]),
+        );
+        assert_eq!(edited.done[1], "made 3 copies of 1 entity: Crate2, Crate3, Crate4");
+        assert_eq!(edited.on_ground, ["Crate2", "Crate3", "Crate4"]);
+        let at = |name: &str| scene.world_of(scene.at(name).unwrap());
+        assert!(at("Crate4").distance(Vec3::new(1.0, 0.0, 7.5)) < 1e-3 && at("Crate5").distance(Vec3::NEG_X) < 1e-3, "{}", scene.text());
+
+        let (_, scene, _folder) = after(YARD, json!([crate_at(4.0), { "do": "copy", "entity": "Crate", "count": 4, "around": [0, 0, 0] }]));
+        let sum: Vec3 = ["Crate", "Crate2", "Crate3", "Crate4"].iter().map(|name| scene.world_of(scene.at(name).unwrap())).sum();
+        assert!(sum.length() < 1e-3, "{}", scene.text());
+
+        assert!(refused(json!([{ "do": "copy", "entity": "Ground", "count": 3 }])).contains("either step"));
+        assert!(refused(json!([{ "do": "copy", "entity": "Ground", "mirror": "x" }])).contains("Where is the mirror"));
+        assert!(refused(json!([{ "do": "copy", "entity": "Ground", "count": 5000, "step": [1, 0, 0] }])).contains("from 2 to 1000"));
+    }
+
+    #[test]
+    fn entities_are_copied_out_of_another_scene() {
+        let (folder, mut scene) = project(YARD);
+        std::fs::write(folder.path().join("Other.scene.hor"), "scene 3d\n\nentity Camp {\n    position: (5, 0, 5),\n\n    entity Fire {\n        position: (1, 0, 0),\n        OmniLight3D light {},\n    }\n}\n").unwrap();
+        let copy = |name: &str, from: &str| steps(json!([{ "do": "copy", "from": from, "entity": name, "position": [20, 0, 0] }]));
+        let edited = scene.change(&copy("Camp", "Other.scene.hor")).unwrap();
+        assert_eq!(edited.done, ["copied 1 entity from Other.scene.hor to Camp"]);
+        assert!(scene.world_of(scene.at("Camp/Fire").unwrap()).distance(Vec3::new(21.0, 0.0, 0.0)) < 1e-3, "{}", scene.text());
+        for outside in ["../Other.scene.hor", "C:/Other.scene.hor"] {
+            assert!(scene.change(&copy("Camp", outside)).unwrap_err().contains("of this project"), "{outside}");
+        }
+        assert!(scene.change(&copy("Tent", "Other.scene.hor")).is_err());
     }
 
     #[test]

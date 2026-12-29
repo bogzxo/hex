@@ -648,6 +648,13 @@ impl super::HexApp {
         false
     }
 
+    /// The text of the clipboard for the open scene, whose menu asked for it.
+    pub(super) fn engine_paste(&mut self, text: &str) {
+        if let Some(view) = workspace_mut!(self) {
+            view.paste_asked(text);
+        }
+    }
+
     /// What was pressed in the Engine workspace.
     pub(super) fn engine_workspace_action(&mut self, action: &Action) -> bool {
         let Action::Custom(name) = action else {
@@ -701,6 +708,7 @@ impl super::HexApp {
                     self.engine_pick(glam::vec2(x, y));
                 }
             }
+            crate::engine::PASTE => self.shell_ask_clipboard(super::shell::ClipboardFor::Scene),
             "engine:shortcut-save" => {
                 self.engine_state.pending_shortcut = Some("engine.save_document")
             }
