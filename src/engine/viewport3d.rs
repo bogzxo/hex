@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
-use glam::{Quat, Vec2, Vec3};
+use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
 use horizon::components3d::{Animator3D, AssetPath, BoneAttachment3D, Collider3D, Environment3D, EnvironmentPreset3D, EnvironmentPresets3D, GroundPart3D, Plants3D, Terrain3D, TerrainHeights3D, attach_to_bone};
 use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, PrototypeBlock3D, Quality3D, Water3D, block_tree};
 use horizon::graphics::{Card, Filter, Image};
@@ -30,6 +30,7 @@ use horizon_ui::{EventCtx, Paint};
 
 use super::EngineWorkspaceView;
 use super::assets_dock::Category;
+use super::cells::parts::PartWish;
 use super::{biomes3d, blockout, clips, environment3d, grounds3d, particles3d};
 use super::document::{self, Document, Place3};
 use super::gizmos::Tool;
@@ -564,10 +565,10 @@ struct Kept {
     stage: SceneView,
 }
 
-pub(super) struct Viewport3D {
 /// The camera moves while a scene loads, and then others are the nearest.
 const SORTED_EVERY: Duration = Duration::from_millis(500);
 
+pub(super) struct Viewport3D {
     /// The models of the project, which others show too.
     pub(super) library: Rc<Library3D>,
     pub(super) brush: Brush,
@@ -594,9 +595,9 @@ const SORTED_EVERY: Duration = Duration::from_millis(500);
     /// The poses of the running game that are on show, by their version, and what was held then.
     followed: Option<(u64, Option<usize>)>,
     dragged: Option<Dragged>,
-    /// The path whose handle is held.
     /// When the models that are still cooked were last put in the order of their distance.
     sorted: Option<Instant>,
+    /// The path whose handle is held.
     pub(super) bend: Option<Bend>,
     dropped: Option<Dropped>,
     carried: Option<Carried>,
@@ -661,8 +662,8 @@ impl Viewport3D {
             menu_at: None,
             followed: None,
             dragged: None,
-            bend: None,
             sorted: None,
+            bend: None,
             dropped: None,
             carried: None,
             landing: None,
@@ -874,7 +875,6 @@ impl Viewport3D {
             self.scene.take_off(own);
         }
         let shown = frame.world3d.as_ref().and_then(|world| world.views.first());
-        if let (false, Some(shown)) = (self.own_detail, shown) {
         if let Some(shown) = shown
             && self.stage.extractor.is_loading()
             && self.sorted.is_none_or(|at| at.elapsed() > SORTED_EVERY)
@@ -882,6 +882,7 @@ impl Viewport3D {
             self.sorted = Some(Instant::now());
             self.library.meshes.nearest_first(&self.scene.world, shown.camera.position);
         }
+        if let (false, Some(shown)) = (self.own_detail, shown) {
             self.detail = Detail::of(&shown.settings);
         }
         let library = &self.library;
@@ -944,6 +945,10 @@ impl Viewport3D {
     /// Glides to where an entity of the document fills the view, or everything without one.
     pub fn frame(&mut self, index: Option<usize>, size: Vec2) {
         let entity = index.and_then(|index| self.scene.id_of(index));
+        // Its cell isn't loaded, and all of the scene isn't what somebody asked for.
+        if index.is_some() && entity.is_none() {
+            return;
+        }
         self.stage.frame(&self.scene.world, entity, size);
     }
 
@@ -1499,11 +1504,6 @@ impl EngineWorkspaceView {
         self.library3d.library(root)
     }
 
-    /// Goes on with the models of the scene, tells their cards what is new about them, and returns why some can't be shown.
-    /// Whichever editor is in front calls it in its tick.
-    pub(super) fn tick_models(&mut self, ctx: &mut EventCtx) -> Vec<String> {
-        let mut problems = Vec::new();
-        let Some(library) = self.library3d.there() else { return problems };
     /// Has the models of the project cooked that aren't yet, those of the open scene first. For a project with models, since one in 2D
     /// has none, and a block is cooked in a moment.
     pub(super) fn cook_ahead(&self) {
@@ -1529,6 +1529,11 @@ impl EngineWorkspaceView {
         self.library3d.there().map_or(0, |library| library.ahead.left())
     }
 
+    /// Goes on with the models of the scene, tells their cards what is new about them, and returns why some can't be shown.
+    /// Whichever editor is in front calls it in its tick.
+    pub(super) fn tick_models(&mut self, ctx: &mut EventCtx) -> Vec<String> {
+        let mut problems = Vec::new();
+        let Some(library) = self.library3d.there() else { return problems };
         let mut news = Vec::new();
         let mut models = library.models.borrow_mut();
         if models.poll(&mut news) {
@@ -1564,6 +1569,9 @@ impl EngineWorkspaceView {
             other => other.insert(Box::new(Viewport3D::new(library, &document.path))),
         };
         view.turn_to(&document.path);
+        if !document.format.prefab() {
+            view.scene.wait_for_part();
+        }
         // Another scene than the one that is played may have the same names in it.
         let plays = self.running && self.live.as_ref().is_some_and(|live| live.path == document.path);
         view.give_presets(&self.names.index.presets, |path| self.reference(path));
@@ -1592,8 +1600,68 @@ impl EngineWorkspaceView {
         }
     }
 
+    /// The names of the entities at the root of the scene that are chosen, or that something chosen is below.
+    fn chosen_roots(&self) -> Vec<String> {
+        let Some(document) = &self.document else { return vec![] };
+        let name = |mut id: usize| {
+            while let Some(parent) = document.entities[id].parent {
+                id = parent;
+            }
+            document.entities[id].name.clone()
+        };
+        self.chosen().into_iter().filter(|id| *id < document.entities.len()).map(name).collect()
+    }
+
+    /// Loads another part of a large scene.
+    pub(super) fn load_part(&mut self, wish: PartWish) {
+        if let Some(view) = self.view3d.get_mut() {
+            self.cells.load(wish, view.stage.camera.position.xz());
+        }
+    }
+
+    /// Goes on with what is loaded of a large scene, with the map of it and with what the Inspector says of that.
+    fn tick_cells(&mut self, ctx: &mut EventCtx) {
+        let is_scene = self.document.as_ref().is_some_and(|document| !document.format.prefab());
+        let path = self.document.as_ref().map(|document| document.path.clone()).unwrap_or_default();
+        // Until the next frame the view has the document before this one.
+        let shows_it = self.view3d.get_mut().as_ref().is_some_and(|view| view.path == path);
+        let spec = self.view3d.get_mut().as_ref().filter(|_| is_scene && shows_it).and_then(|view| view.scene.spec.clone());
+        let mut cells = std::mem::take(&mut self.cells);
+        let (news, wait) = cells.tick(&path, spec.as_ref(), || {
+            let scripts = self.files().iter().filter(|path| Category::path(path) == Some(Category::Scripts)).cloned().collect();
+            (self.root.clone().unwrap_or_default(), scripts)
+        });
+        let chosen = self.chosen_roots();
+        if let Some(view) = self.view3d.get_mut() {
+            let eye = view.stage.camera.position.xz();
+            cells.tend(news, eye, chosen, view.library.cooks());
+            // A scene that wasn't read yet waits for what is said here.
+            if cells.is_other_part() && shows_it && (spec.is_some() || !is_scene) {
+                let map = cells.show(&mut view.scene);
+                self.children.dock.get().tell_cells(map);
+                ctx.redraw();
+            } else if !shows_it {
+                self.children.dock.get().tell_cells(None);
+            }
+            let ahead = view.stage.camera.ahead().xz();
+            if self.children.dock.get().tell_eye(eye, ahead) {
+                ctx.redraw();
+            }
+        }
+        self.cells = cells;
+        if news {
+            self.inspector.cells = self.cells.planned().cloned();
+            self.inspector.invalidate();
+            ctx.redraw();
+        }
+        if let Some(wait) = wait {
+            ctx.redraw_after(wait.as_secs_f32());
+        }
+    }
+
     pub(super) fn tick_3d(&mut self, ctx: &mut EventCtx, dt: f32) {
         self.tick_marks(ctx);
+        self.tick_cells(ctx);
         let Some(view) = self.view3d.get_mut() else { return };
         let mut problems = std::mem::take(&mut view.scene.problems);
         problems.extend(self.tick_models(ctx));
@@ -1762,7 +1830,7 @@ impl EngineWorkspaceView {
         }
     }
 
-    /// Prefabs or the names of the project's layers are others now, and the scenes are read again with them.
+    /// Prefabs, areas or the names of the project's layers are others now, and the scenes are read again with them.
     pub(super) fn scene_files_changed_3d(&mut self, prefabs: &[PathBuf], layers: bool) {
         if prefabs.is_empty() && !layers {
             return;

@@ -1,6 +1,6 @@
 mod rows;
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -15,6 +15,7 @@ use horizon_ui::units::Unit;
 use horizon_core::Rect;
 use horizon_ui::Paint;
 
+use super::cells::{AREA, Planned, Reason};
 use super::conditions;
 use super::together::{self, Bases};
 use super::document::{
@@ -112,8 +113,12 @@ pub(super) struct Property {
 
 impl Property {
     pub fn new(component: Option<usize>, key: &str, value: &str) -> Self {
-        // Only an entity has tags. A script can have a field of that name.
-        let kind = if component.is_none() && key == TAGS { Kind::Tags } else { classify(key, value) };
+        // Only an entity has these. A script can have a field of that name.
+        let kind = match key {
+            TAGS if component.is_none() => Kind::Tags,
+            LOADING if component.is_none() => Kind::Choice,
+            _ => classify(key, value),
+        };
         Self {
             entity: None,
             component,
@@ -301,6 +306,9 @@ pub(super) fn choices(component: &str, key: &str) -> Option<&'static [&'static s
     CHOICES.iter().find(|(kind, name, _)| *kind == component && *name == key).map(|(_, _, words)| *words)
 }
 
+/// What an entity of a 3D scene says of when it is loaded.
+pub(super) const LOADING: &str = "loading";
+
 /// Whether a field holds the name of a layer.
 fn is_named(key: &str) -> bool {
     matches!(last(key), "layer" | "sorting_layer" | "mask")
@@ -348,8 +356,12 @@ pub(super) enum Item {
     },
     /// The name of a group of parameters, above the first of them.
     Group(Rc<str>),
+    /// When the entity is loaded and why, below the field that can change it.
+    Loads(Rc<Reason>),
     /// Opens the rig of this model, below the mesh of an entity that moves its bones.
     Rig(Rc<str>),
+    /// Opens the scene file of an area, below its component.
+    Area(Rc<str>),
     /// One of the large controls of the tab Environment.
     Control(environment3d::Control),
     Field {
@@ -455,6 +467,8 @@ pub(super) struct Inspector {
     rows: Cell<Option<Rows>>,
     /// The components and behaviours of the project's scripts by their names.
     pub scripts: HashMap<String, Rc<Script>>,
+    /// What of the open scene is loaded near the camera, and why.
+    pub cells: Option<Arc<Planned>>,
     /// The enums of the project's scripts with their cases, and the files they stand in.
     pub enums: Vec<(String, Rc<[String]>, PathBuf)>,
     built: RefCell<Option<Built>>,
@@ -585,7 +599,7 @@ impl Inspector {
         let is_set = match (property.component, &*property.key) {
             (None, "rotation") => !matches!(raw, "(0, 0, 0)" | "0deg"),
             (None, "scale") => !matches!(raw, "(1, 1, 1)" | "(1, 1)"),
-            (None, "size" | "origin") => is_written,
+            (None, "size" | "origin" | LOADING) => is_written,
             // The others of the entity itself are always there.
             (None, key) if !key.contains('.') => true,
             _ => is_written,
@@ -612,6 +626,9 @@ impl Inspector {
         // A field of a script is explained by the `///` above it.
         let help = match declared {
             Some(field) => &*field.note,
+            None if kind.is_empty() && name == LOADING => {
+                "When the entity is in memory in a scene larger than 1 km. Auto loads static objects near the camera and everything else always."
+            }
             None => field_help(kind, name).unwrap_or_default(),
         };
         let gap = if help.is_empty() { "" } else { "\n" };
@@ -737,7 +754,7 @@ impl Inspector {
         let mut is_shared = true;
         for mut item in items {
             match &mut item {
-                Item::Head { .. } | Item::Rig(_) | Item::Control(_) => continue,
+                Item::Head { .. } | Item::Rig(_) | Item::Area(_) | Item::Control(_) | Item::Loads(_) => continue,
                 Item::Buttons { several, .. } => {
                     if others.iter().any(|other| doc.entities[other.id].base.is_none()) {
                         continue;
@@ -878,6 +895,15 @@ impl Inspector {
             };
             items.push(self.field((doc, id, root), "", property, &shown));
         }
+        if doc.is_3d() {
+            let property = Property::new(None, LOADING, "auto");
+            let own = field_value(&node.fields, &doc.source, &[LOADING]);
+            let given = || field_value(&prefab_root?.fields, &prefab_doc.as_ref()?.source, &[LOADING]);
+            let raw = own.or_else(given).unwrap_or("auto");
+            items.push(self.field((doc, id, root), "", property, raw));
+            let reason = self.cells.as_ref().and_then(|cells| cells.reason(doc, id));
+            items.extend(reason.map(|reason| Item::Loads(reason.into())));
+        }
         for (i, component) in node.components.iter().enumerate() {
             // Which one it is matters only beside others of its kind.
             let same = node.components.iter().filter(|other| other.kind == component.kind).count();
@@ -928,6 +954,12 @@ impl Inspector {
                 && !model.is_empty()
             {
                 items.push(Item::Rig(model.into()));
+            }
+            if component.kind == AREA
+                && let Some(scene) = field_value(&component.fields, &doc.source, &["scene"]).map(unquote)
+                && !scene.is_empty()
+            {
+                items.push(Item::Area(scene.into()));
             }
         }
         // Inherited prefab components not defined inline on the scene entity: their fields are
@@ -1233,6 +1265,7 @@ pub(super) fn value(doc: &Document, id: usize, property: &Property) -> String {
                 "enabled" => "true",
                 TAGS => "[]",
                 "layer" => "default",
+                LOADING => "auto",
                 _ => "\"\"",
             }
             .into()
@@ -1384,6 +1417,22 @@ mod inherited_tests {
     }
 
     #[test]
+    fn an_area_and_the_reason_for_loading_have_their_lines() {
+        let source = "scene 3d
+entity Harbor { position: (900, 0, 0), Area3D area {} }
+entity Rock { position: (-900, 0, 0), PrototypeBlock3D block {} }
+";
+        let (planned, mut doc) = super::super::cells::tests::planned(source, "");
+        doc.write_field(0, Some(0), "scene", "\"scenes/Harbor.scene.hor\"".into()).unwrap();
+        let inspector = Inspector { cells: Some(Arc::new(planned)), ..Inspector::default() };
+        let items = |id| inspector.items(&doc, id, &[], None);
+        assert!(items(0).iter().any(|item| matches!(item, Item::Area(scene) if &**scene == "scenes/Harbor.scene.hor")));
+        assert!(items(1).iter().any(|item| matches!(item, Item::Loads(reason) if reason.says == "Near, static object")));
+        let has_loading = |item: &Item| matches!(item, Item::Field { property, .. } if &*property.key == LOADING);
+        assert!(items(1).iter().any(has_loading));
+    }
+
+    #[test]
     fn a_2d_component_has_the_fields_and_defaults_of_the_engine() {
         use super::super::document::COMPONENTS;
         let (mut compared, mut differ) = (0, vec![]);
@@ -1474,7 +1523,9 @@ mod inherited_tests {
         }
         for head in ["scene 2d", "scene 3d"] {
             let mut document = Document::parse("A.scene.hor".into(), format!("{head}\nentity A {{\n}}\n")).unwrap();
-            for (key, value) in [("tags", "[hero, night]"), ("layer", "hero"), ("enabled", "false"), ("locked", "true")] {
+            let loading = horizon::assets2d::Loading::NAMES.iter().map(|(name, _)| (LOADING, *name)).filter(|_| head == "scene 3d");
+            let all = [("tags", "[hero, night]"), ("layer", "hero"), ("enabled", "false"), ("locked", "true")];
+            for (key, value) in all.into_iter().chain(loading) {
                 document.write_field(0, None, key, value.to_owned()).unwrap();
                 look(&document, &format!("{head} {key}"));
             }

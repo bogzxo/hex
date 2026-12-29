@@ -1,13 +1,16 @@
 //! The tab Profiler: where the time of a frame goes, in a lane for the simulation, one for the renderer and one for each worker.
 
-use horizon::bridge::Metrics;
+use horizon::bridge::{CellMetrics, Metrics};
 use horizon_ui::controls::Tool;
 use horizon_ui::look::{Family, Ink};
 use horizon_ui::time_lanes::{Lane, Limit, Stretch, TimeLanes, tone_of_frame};
 use horizon_ui::view::Parts;
+use horizon_ui::theme::Tone;
 
 use super::super::runtime::WorkerTaskSpan;
 use super::AssetsDock;
+use super::super::publish::bytes;
+use crate::words::counted;
 
 const FRAME: &str = "frame";
 const LANES: &str = "lanes";
@@ -70,7 +73,7 @@ impl FrameTimes {
                 let mut from = 0.0;
                 for pass in passes.iter().take(MOST_PASSES) {
                     let name = pass["name"].as_str().unwrap_or("GPU pass");
-                    let ms = pass["ms"].as_f64().or_else(|| pass["durationMs"].as_f64()).unwrap_or(0.0);
+                    let ms = pass["milliseconds"].as_f64().unwrap_or(0.0);
                     let stretch = whole(ms, Family::Weather, format!("{name} {ms:.1} ms"));
                     renderer.stretches.push(Stretch { from, least: PASS, ..stretch });
                     from += ms as f32;
@@ -114,6 +117,26 @@ fn told(task: &WorkerTaskSpan) -> String {
     )
 }
 
+/// How much of a large scene the game has loaded.
+fn cells(told: CellMetrics) -> Tool {
+    let memory = told.main_bytes + told.gpu_bytes;
+    let mut says = format!("{} loaded, {}", counted(told.loaded, "cell"), bytes(memory));
+    if told.waiting > 0 {
+        says += &format!(", {} waiting", told.waiting);
+    }
+    if told.failed > 0 {
+        says += &format!(", {} failed", told.failed);
+    }
+    let tip = format!(
+        "{} of main memory, {} of GPU memory\n{:.2} ms on the main thread in the last frame",
+        bytes(told.main_bytes),
+        bytes(told.gpu_bytes),
+        told.main_us as f32 / 1000.0
+    );
+    let tone = if told.failed > 0 { Tone::Danger } else { Tone::default() };
+    Tool::words(says).with_tip(tip).with_tone(tone)
+}
+
 impl AssetsDock {
     /// How long a frame of the editor takes, which is said while no game runs.
     pub fn tell_frame(&self, ms: f32) {
@@ -125,7 +148,9 @@ impl AssetsDock {
         let (whose, ms) = times.last();
         let time = Tool::words(format!("{ms:.1} ms")).with_tone(tone_of_frame(ms, BUDGETS[1].0).unwrap_or_default());
         parts.along();
-        parts.tools(FRAME, vec![Tool::words(whose), time]);
+        let mut tools = vec![Tool::words(whose), time];
+        tools.extend(times.metrics.as_ref().and_then(|told| told.cells).map(cells));
+        parts.tools(FRAME, tools);
         parts.below();
         let limits = || BUDGETS.map(|(at, says)| Limit { at, says: says.to_owned() }).to_vec();
         parts.own(LANES, None, || TimeLanes::new(SCALE_MS).with_limits(limits()), |lanes| lanes.set_lanes(times.lanes()));
@@ -156,12 +181,19 @@ mod tests {
         assert_eq!(times.lanes().len(), 2 + WORKERS);
         assert_eq!(times.lanes()[0].empty, "Not running");
         times.tasks = vec![task(3, 4.0), task(3, 1.0)];
-        let passes = [serde_json::json!({ "name": "Shadows", "ms": 1.5 }), serde_json::json!({ "name": "Light", "durationMs": 2.0 })];
+        let passes = [("Shadows", 1.5), ("Light", 2.0)].map(|(name, ms)| serde_json::json!({ "name": name, "milliseconds": ms }));
         times.metrics = serde_json::from_value(serde_json::json!({ "cpuFrameMs": 3.0, "gpuPasses": passes })).ok();
         let lanes = times.lanes();
         assert_eq!(lanes.len(), 2 + 4);
         let from = |lane: usize| lanes[lane].stretches.iter().map(|stretch| stretch.from).collect::<Vec<_>>();
         assert_eq!((from(0), from(1), from(5)), (vec![0.0], vec![0.0, 1.5], vec![1.0, 4.0]));
+    }
+
+    #[test]
+    fn a_large_scene_says_how_much_of_it_is_loaded() {
+        let told = CellMetrics { loaded: 67, main_bytes: 3 << 20, gpu_bytes: 1 << 20, ..CellMetrics::default() };
+        assert_eq!(cells(told).text, "67 cells loaded, 4.0 MB");
+        assert_eq!(cells(CellMetrics { loaded: 1, waiting: 2, failed: 1, ..told }).text, "1 cell loaded, 4.0 MB, 2 waiting, 1 failed");
     }
 
     /// Without a game nothing changes in the panel by itself, and it isn't drawn for the time of its own drawing.

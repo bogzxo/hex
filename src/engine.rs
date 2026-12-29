@@ -29,6 +29,7 @@ mod models;
 pub(crate) mod incoming;
 mod inspector;
 mod ahead;
+mod cells;
 mod library3d;
 pub(crate) use library3d::Shelf;
 pub(crate) mod listing;
@@ -186,6 +187,10 @@ enum Hit {
     RevertPrefab,
     /// The rig of a model, by its path in the project.
     EditRig(String),
+    /// The scene of an area, by its path in the project.
+    OpenArea(String),
+    /// A line of a file of the project, the first one being 1.
+    Source(String, u32),
     AddComponent,
     Component(String),
     FoldComponent(usize),
@@ -654,6 +659,8 @@ pub(crate) struct EngineWorkspaceView {
     /// The models of the project, for everything that shows them. Empty until something does.
     library3d: Shelf,
     inspector: Inspector,
+    /// What of the open scene a game loads near the camera.
+    cells: cells::Cells,
     widths: [f32; 3],
     hits: RefCell<Vec<Region>>,
     context: Cell<Option<usize>>,
@@ -781,6 +788,7 @@ impl EngineWorkspaceView {
             editors: Default::default(),
             library3d: Default::default(),
             inspector: Inspector::default(),
+            cells: cells::Cells::default(),
             widths: [252.0, 352.0, 216.0],
             hits: RefCell::new(Vec::new()),
             context: Cell::new(None),
@@ -887,6 +895,7 @@ impl EngineWorkspaceView {
         if let Some(path) = first {
             self.load(path);
         }
+        self.cook_ahead();
     }
 
     fn refresh_files(&mut self) {
@@ -895,7 +904,6 @@ impl EngineWorkspaceView {
         self.lister.start(listing);
         self.read_first_scene();
         self.thumbs.clear();
-        self.cook_ahead();
         self.models_changed(&[]);
         self.scene_files_changed_3d(&[], true);
         self.editors.files_changed(&[]);
@@ -904,6 +912,7 @@ impl EngineWorkspaceView {
         self.inspector.scripts.clear();
         self.inspector.enums.clear();
         self.inspector.invalidate();
+        self.cells.files_changed();
         let scripts: Vec<PathBuf> = self
             .files()
             .iter()
@@ -969,6 +978,7 @@ impl EngineWorkspaceView {
         let others: Vec<_> = changes.written.iter().chain(&changes.gone).cloned().collect();
         if !others.is_empty() {
             self.editors.files_changed(&others);
+            self.cells.files_changed();
         }
         // The cooked models know their textures only by the files. What stands beside a model is cooked into it as well.
         let is_beside_a_model = |path: &&PathBuf| {
@@ -981,8 +991,14 @@ impl EngineWorkspaceView {
         if !models.is_empty() {
             self.models_changed(&models);
         }
-        self.scene_files_changed_3d(&of(&[Category::Prefabs]), changes.manifest);
+        let mut parts = of(&[Category::Prefabs, Category::Scenes]);
+        // The scene that is open is known already as it was saved.
+        parts.retain(|path| self.document.as_ref().is_none_or(|document| document.path != *path));
+        self.scene_files_changed_3d(&parts, changes.manifest);
         self.viewport.assets_changed();
+        if !of(&[Category::Models, Category::Sprites, Category::Scenes, Category::Prefabs]).is_empty() {
+            self.cook_ahead();
+        }
         let mut scripts = Vec::new();
         let manifest = root.join("project.hor");
         for path in of(&[Category::Scripts]).into_iter().filter(|path| *path != manifest) {
@@ -996,9 +1012,6 @@ impl EngineWorkspaceView {
                     self.script_saved(&path, "");
                     scripts.push((path, None));
                 }
-        if !of(&[Category::Models, Category::Sprites, Category::Scenes, Category::Prefabs]).is_empty() {
-            self.cook_ahead();
-        }
                 Err(_) => {}
             }
         }
@@ -1149,6 +1162,7 @@ impl EngineWorkspaceView {
         self.read_script(path, source);
         self.names.forget();
         self.inspector.invalidate();
+        self.cells.files_changed();
         self.play.forget();
     }
 

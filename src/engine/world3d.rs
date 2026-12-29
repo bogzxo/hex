@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use glam::Vec3;
-use horizon::assets2d::{Assets2D, ComponentSpec, EntitySpec, Registry, SpawnContext, SpawnReport, Transform3DSpec, project_layers};
+use horizon::assets2d::{Assets2D, ComponentSpec, EntitySpec, Registry, SceneSpec, SpawnContext, SpawnReport, Transform3DSpec, project_layers};
 use horizon::components3d::{DirectionalLight3D, Environment3D, EnvironmentPreset3D, OmniLight3D, SpotLight3D};
 use horizon::content::{ContentSource, ContentStore, DiskSource};
 use horizon::core::Color;
@@ -16,6 +16,7 @@ use horizon::core::diagnostics::SlowRender;
 use horizon::nature::Weather;
 use horizon::scene::{Component, ComponentId, EntityId, Spatial, Transform3D, World};
 
+use super::cells::{AREA, has};
 use super::document::Document;
 use crate::bridge::{DiagnosticItem, Severity};
 
@@ -62,6 +63,9 @@ impl ContentSource for Open {
         self.disk.last_write_time_utc(path)
     }
 }
+
+/// Scenes that are larger than this on an axis are loaded in cells.
+const LARGE: f32 = 1024.0;
 
 /// An entity as it was last read, to see what an edit changed.
 struct Node {
@@ -161,6 +165,15 @@ pub(super) struct DocumentWorld3D {
     assets: Assets2D,
     registry: Registry,
     pub world: World,
+    /// What the document says, with its prefabs filled in, for who asks more of it than a world tells.
+    pub spec: Option<Arc<SceneSpec>>,
+    /// The entities at the root of a large scene, and in its [areas](in_area), that aren't in the world, since somebody works on
+    /// another part of it.
+    left_out: Arc<HashSet<String>>,
+    /// A large scene is only begun until somebody says what of it is left out.
+    waits_for_part: bool,
+    /// Another part of the scene is wanted than the one that is in the world.
+    is_other_part: bool,
     nodes: Vec<Node>,
     /// The same by path, once a game asks for one, until the next reading.
     paths: Option<Paths>,
@@ -212,6 +225,10 @@ impl DocumentWorld3D {
             assets,
             registry,
             world,
+            spec: None,
+            left_out: Arc::default(),
+            waits_for_part: false,
+            is_other_part: false,
             nodes: vec![],
             paths: None,
             revision: 0,
@@ -255,10 +272,25 @@ impl DocumentWorld3D {
         self.revision = 0;
     }
 
+    /// Leaves these entities at the root of the scene out of the world. Somebody chooses that for a large scene, see
+    /// [`Self::wait_for_part`].
+    pub fn leave_out(&mut self, names: &Arc<HashSet<String>>) {
+        let was_waiting = std::mem::take(&mut self.waits_for_part);
+        if was_waiting || !Arc::ptr_eq(&self.left_out, names) && self.left_out != *names {
+            self.left_out = names.clone();
+            self.is_other_part = true;
+        }
+    }
+
+    /// Somebody will say what of this scene is left out, and until then a large one has only its light, its ground and its cameras.
+    pub fn wait_for_part(&mut self) {
+        self.waits_for_part |= self.spec.is_none();
+    }
+
     /// Brings the world to what the document says. Whether anything was done.
     pub fn read(&mut self, document: &Document) -> bool {
         if self.revision == document.revision() {
-            return false;
+            return std::mem::take(&mut self.is_other_part) && self.show_part(document);
         }
         let _slow = SlowRender::scope("the world of a scene", "follow its text");
         self.revision = document.revision();
@@ -293,15 +325,29 @@ impl DocumentWorld3D {
             }
         };
         self.unreadable = None;
+        self.waits_for_part &= is_large(&entities);
+        self.spec = Some(Arc::new(SceneSpec { name: String::new(), scene_type: "Scene3D".to_owned(), properties: vec![], entities }));
+        self.show_part(document)
+    }
+
+    /// Brings the world to what was read last, without what is left out.
+    fn show_part(&mut self, document: &Document) -> bool {
+        let Some(spec) = self.spec.clone() else { return false };
+        self.is_other_part = false;
+        self.paths = None;
+        let is_in = |spec: &&EntitySpec| {
+            if self.waits_for_part { is_wide(spec) } else { !self.left_out.contains(&spec.name) }
+        };
         let mut edit = Apply {
             world: &mut self.world,
             registry: &self.registry,
             loose: std::mem::take(&mut self.loose),
+            left_out: &self.left_out,
             ctx: SpawnContext::new(None),
             report: SpawnReport::default(),
             touched: 0,
         };
-        edit.level(None, &mut self.nodes, &entities);
+        edit.level(None, &mut self.nodes, &mut spec.entities.iter().filter(is_in));
         #[cfg(test)]
         {
             self.touched = edit.touched;
@@ -566,6 +612,7 @@ struct Apply<'a> {
     world: &'a mut World,
     registry: &'a Registry,
     loose: HashSet<EntityId>,
+    left_out: &'a HashSet<String>,
     ctx: SpawnContext<'a>,
     report: SpawnReport,
     touched: usize,
@@ -573,14 +620,14 @@ struct Apply<'a> {
 
 impl Apply<'_> {
     /// Makes the entities of a level those that `wanted` has. Names are its keys, as in the document.
-    fn level(&mut self, parent: Option<EntityId>, nodes: &mut Vec<Node>, wanted: &[EntitySpec]) {
+    fn level(&mut self, parent: Option<EntityId>, nodes: &mut Vec<Node>, wanted: &mut dyn Iterator<Item = &EntitySpec>) {
         let mut old: Vec<Option<Node>> = std::mem::take(nodes).into_iter().map(Some).collect();
-        nodes.reserve(wanted.len());
+        nodes.reserve(wanted.size_hint().0);
         // Mostly nothing moved, and then the next one is the one that is looked for. Where that isn't so, all of them are put
         // down by name, the first of a name last.
         let mut next = 0;
         let mut names: Option<HashMap<String, Vec<usize>>> = None;
-        for (at, spec) in wanted.iter().enumerate() {
+        for (at, spec) in wanted.enumerate() {
             let is_it = |node: &Option<Node>| node.as_ref().is_some_and(|node| node.name == spec.name);
             let found = if old.get(next).is_some_and(is_it) {
                 Some(next)
@@ -607,7 +654,9 @@ impl Apply<'_> {
                 None => self.make(parent, spec),
             };
             self.entity(&mut node, spec);
-            self.level(Some(node.id), &mut node.children, &spec.children);
+            let left_out = if parent.is_none() && !self.left_out.is_empty() && has(spec, AREA) { Some(self.left_out) } else { None };
+            let is_in = |inner: &&EntitySpec| left_out.is_none_or(|names| !names.contains(&in_area(&spec.name, &inner.name)));
+            self.level(Some(node.id), &mut node.children, &mut spec.children.iter().filter(is_in));
             debug_assert_eq!(nodes.len(), at);
             nodes.push(node);
         }
@@ -699,6 +748,29 @@ impl Apply<'_> {
         }
         self.world.entity(entity)?.component_ids().last()
     }
+}
+
+/// How something in the area of an entity is called among what is left out.
+pub(super) fn in_area(area: &str, name: &str) -> String {
+    format!("{area}/{name}")
+}
+
+/// Whether a scene may be one that is loaded in cells. The engine says that for certain, and takes longer.
+fn is_large(entities: &[EntitySpec]) -> bool {
+    let place = |entity: &EntitySpec| entity.transform3d?.position;
+    let places = entities.iter().flat_map(|entity| {
+        let at = place(entity);
+        let inner = entity.children.iter().filter(|_| has(entity, AREA)).filter_map(place);
+        inner.map(move |inner| at.unwrap_or_default() + inner).chain(at)
+    });
+    let ends = places.fold([Vec3::INFINITY, Vec3::NEG_INFINITY], |[low, high], place| [low.min(place), high.max(place)]);
+    let size = ends[1] - ends[0];
+    size.x > LARGE || size.z > LARGE
+}
+
+/// Whether an entity is about all of the scene and not about a place in it.
+fn is_wide(entity: &EntitySpec) -> bool {
+    entity.transform3d.is_none() || ["DirectionalLight3D", "Environment3D", "Camera3D", "Terrain3D"].iter().any(|kind| has(entity, kind))
 }
 
 fn place(pose: &Transform3DSpec) -> Transform3D {

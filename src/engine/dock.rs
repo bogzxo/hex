@@ -49,6 +49,7 @@ impl EngineWorkspaceView {
             Wish::SaveClip => drop(self.save_clip()),
             Wish::ApplyClip => self.apply_clip(),
             Wish::Mark(press) => self.press_listed(press),
+            Wish::Load(part) => self.load_part(part),
         }
     }
 

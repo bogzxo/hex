@@ -66,6 +66,11 @@ impl Library3D {
         })
     }
 
+    /// What cooks the models of the project.
+    pub fn cooks(&self) -> &Arc<Mutex<CookService>> {
+        &self.cooks
+    }
+
     /// The viewport of a scene that somebody edits.
     pub fn viewport(&self) -> SceneView {
         SceneView::on_layer(&self.meshes, self.scene.clone()).with_steering(Steering::EDIT)

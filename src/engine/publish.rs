@@ -18,7 +18,7 @@ mod readiness;
 pub(crate) mod run;
 mod serve;
 
-pub(crate) use reach::Manifest;
+pub(crate) use reach::{Manifest, bytes};
 pub(crate) use readiness::Readiness;
 
 use std::fs;

@@ -1,5 +1,7 @@
 //! The values at the right of the workspace: what a press on one does, how it is written, and what it can be.
 
+use horizon::assets2d::Loading;
+
 use super::*;
 
 impl EngineWorkspaceView {
@@ -24,6 +26,16 @@ impl EngineWorkspaceView {
             Hit::EditRig(model) => {
                 if let Some(root) = self.project.clone().or_else(|| self.root.clone()) {
                     self.open_rig(&root.join(horizon::assets3d::AssetPath::new(&model).file()));
+                }
+            }
+            Hit::OpenArea(scene) => {
+                if let Some(root) = self.project.clone().or_else(|| self.root.clone()) {
+                    self.load(root.join(scene));
+                }
+            }
+            Hit::Source(file, line) => {
+                if let Some(root) = &self.root {
+                    self.files_to_open.push((root.join(file), Some((line.saturating_sub(1) as usize, 0))));
                 }
             }
             Hit::AddComponent if matches!(self.popup, Some(Popup::Components)) => (self.popup, self.edit) = (None, None),
@@ -292,6 +304,9 @@ impl EngineWorkspaceView {
                 .iter()
                 .map(|word| ((*word).to_owned(), (*word).to_owned()))
                 .collect(),
+            Kind::Choice if property.component.is_none() && &*property.key == inspector::LOADING => {
+                Loading::NAMES.iter().map(|(name, _)| ((*name).to_owned(), (*name).to_owned())).collect()
+            }
             Kind::Choice if &*property.key == "origin" => {
                 document::ORIGINS.iter().map(|(name, _)| ((*name).to_owned(), (*name).to_owned())).collect()
             }
@@ -415,6 +430,9 @@ impl EngineWorkspaceView {
         }
         if &*property.key == "preset" && self.is_field_of(id, property, environment3d::VOLUME) {
             return Some((Category::Environments, "an environment preset"));
+        }
+        if &*property.key == "scene" && self.is_field_of(id, property, cells::AREA) {
+            return Some((Category::Scenes, "a scene"));
         }
         match property.key.rsplit('.').next()? {
             "clip" | "audio" => Some((Category::Audio, "an audio file")),

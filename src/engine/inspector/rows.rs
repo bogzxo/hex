@@ -64,12 +64,12 @@ impl Item {
                 // They stand in the line above or below.
                 Spot::Name | Spot::Enabled | Spot::Layer => 0.0,
             },
-            Self::Buttons { .. } | Self::Rig(_) => height::BUTTON + space::GAP,
+            Self::Buttons { .. } | Self::Rig(_) | Self::Area(_) => height::BUTTON + space::GAP,
             Self::Section { is_open, .. } => {
                 let end = if before.is_some_and(Self::is_line) { space::INNER } else { 0.0 };
                 end + rows.part + if *is_open { space::TIGHT } else { space::INNER }
             }
-            Self::Note { .. } | Self::Group(_) => rows.line,
+            Self::Note { .. } | Self::Group(_) | Self::Loads(_) => rows.line,
             Self::Control(control) => control.height(),
         }
     }
@@ -78,7 +78,7 @@ impl Item {
     fn is_line(&self) -> bool {
         match self {
             Self::Field { property, .. } => spot(property) == Spot::Line,
-            Self::Note { .. } | Self::Group(_) | Self::Rig(_) => true,
+            Self::Note { .. } | Self::Group(_) | Self::Rig(_) | Self::Area(_) | Self::Loads(_) => true,
             Self::Head { .. } | Self::Buttons { .. } | Self::Section { .. } | Self::Control(_) => false,
         }
     }
@@ -403,12 +403,16 @@ pub(in super::super) fn paint_items(
                         brush.hit(area, hit, format!("{hint}\n{base}"));
                     }
                 }
-                Item::Rig(model) => {
+                Item::Rig(path) | Item::Area(path) => {
                     let area = Rect::new(row.x, y + space::TIGHT, row.width, height::BUTTON);
-                    let face = Face::text("Edit Rig").with_icon(Icon::JOINT);
+                    let (face, hit, hint) = if matches!(item, Item::Rig(_)) {
+                        let hint = "Bone mapping, ragdoll colliders and joint limits of the model";
+                        (Face::text("Edit Rig").with_icon(Icon::JOINT), Hit::EditRig(path.to_string()), hint)
+                    } else {
+                        (Face::text("Open Area"), Hit::OpenArea(path.to_string()), "Open the scene file of this area")
+                    };
                     parts::button(brush.canvas, font, t, area, face, Variant::Secondary, brush.over(area));
-                    let hint = "Bone mapping, ragdoll colliders and joint limits of the model";
-                    brush.hit(area, Hit::EditRig(model.to_string()), hint);
+                    brush.hit(area, hit, hint);
                 }
                 Item::Control(control) => {
                     let area = Rect::new(row.x, y, row.width, control.height());
@@ -442,6 +446,15 @@ pub(in super::super) fn paint_items(
                     let from = row.x + icon::USUAL + space::INNER;
                     parts::word(brush.canvas, font, Rect::new(from, y, row.right() - from, rows.line), said, text::NAME, t.held());
                     brush.hit(area, Hit::Note, *more);
+                }
+                Item::Loads(reason) => {
+                    // Below the value that it explains.
+                    let from = row.x + labels + space::INNER;
+                    let area = Rect::new(from, y, (row.right() - from).max(0.0), rows.line);
+                    let is_link = reason.at.is_some() && brush.over(area) == State::Over;
+                    brush.word(area, &reason.says, text::SIDE, !is_link);
+                    let hit = reason.at.as_ref().map_or(Hit::Note, |spot| Hit::Source(spot.file.clone(), spot.line));
+                    brush.hit(area, hit, reason.more.clone());
                 }
                 Item::Group(name) => {
                     // Nearer to what it is about than to what is above it.

@@ -4,11 +4,13 @@ use std::path::Path;
 
 use glam::{Affine3A, Vec2, Vec3};
 use hidl_compiler::markers::{self, Shape};
+use horizon::assets2d::Loading;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::super::document::{COMPONENTS, Place3, Write, block_text, entries_of, instance_name, quoted};
 use super::super::environment3d::{self, ENVIRONMENT, WEATHERS};
+use super::super::inspector::LOADING;
 use super::super::viewport3d::surface::maps_of;
 use super::super::{path3d, prefabs, schema3d};
 use super::values::{Takes, flat};
@@ -609,7 +611,8 @@ impl Scene {
     /// Whether a field belongs to an entity itself.
     fn is_own_field(&self, name: &str) -> bool {
         let flat = ["size", "origin", "layer"];
-        matches!(name, "position" | "rotation" | "scale" | "enabled" | "locked" | "tags") || !self.is_3d() && flat.contains(&name)
+        matches!(name, "position" | "rotation" | "scale" | "enabled" | "locked" | "tags")
+            || if self.is_3d() { name == LOADING } else { flat.contains(&name) }
     }
 
     fn own_value(&self, name: &str, value: &Value) -> Result<String, String> {
@@ -617,6 +620,10 @@ impl Scene {
         let written = match name {
             "tags" => Takes::Words.written(value, ""),
             "enabled" | "locked" => Takes::Engine(Bool).written(value, "true"),
+            LOADING => {
+                let word = value.as_str().and_then(Loading::of_name);
+                word.map(|loading| loading.name().to_owned()).ok_or_else(|| "auto, always or near".to_owned())
+            }
             "layer" => Takes::Engine(Int).written(value, "0"),
             "rotation" if !self.is_3d() => Takes::Engine(horizon::assets2d::PropertyKind::Angle).written(value, "0deg"),
             "origin" => value.as_str().map(str::to_owned).ok_or_else(|| "a word such as center".to_owned()),

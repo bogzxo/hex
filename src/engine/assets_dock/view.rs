@@ -16,7 +16,7 @@ use horizon_ui::{Action, EventCtx};
 use super::super::anim_editor;
 use super::super::marker_list::{Press, panel};
 use super::super::thumbs::Performer;
-use super::{AssetsDock, Category, Entry, Tab, Wish, console};
+use super::{AssetsDock, Category, Entry, Tab, Wish, console, map};
 
 const TABS: &str = "tabs";
 pub(in crate::engine) const CARDS: &str = "cards";
@@ -26,12 +26,13 @@ pub(super) const KIND: &str = "kind";
 const SIZE: &str = "size";
 
 /// The tabs with their names, which are their ids as well.
-const NAMES: [(Tab, &str); 5] = [
+const NAMES: [(Tab, &str); 6] = [
     (Tab::Assets, "Assets"),
     (Tab::Markers, "Markers"),
     (Tab::Animation, "Sprite & Anim"),
     (Tab::Console, "Console"),
     (Tab::Profiler, "Profiler"),
+    (Tab::Map, "Map"),
 ];
 
 /// How wide the slider is, and the least and the most that the search and the names of the folders have.
@@ -181,6 +182,7 @@ impl ViewModel for AssetsDock {
             Tab::Animation => self.anim.build(parts),
             Tab::Console => self.console(parts),
             Tab::Profiler => self.profiler(parts),
+            Tab::Map => self.map(parts),
             Tab::Markers => self.marks.build(parts),
         }
     }
@@ -230,6 +232,11 @@ impl ViewModel for AssetsDock {
             }
             (console::LOG, Said::Own(Action::Custom(what))) if what == LogView::CLEAR => self.log.get_mut().clear(),
             (console::LOG, Said::Leads(link)) => self.follow(link),
+            (map::TOOLS | map::MAP, said) => {
+                if let Some(part) = map::wish(&said) {
+                    self.wish(Wish::Load(part));
+                }
+            }
             (anim_editor::TOOLS, Said::Pressed(id)) => self.press_tool(&id, ctx),
             (anim_editor::GRID | anim_editor::RUN, Said::Details(DetailsEvent::Number(name, value))) => self.anim.set(&name, value),
             (anim_editor::SHEET, Said::Own(Action::Selected(cell))) => self.anim.begin_at(cell),
@@ -308,7 +315,7 @@ impl ViewModel for AssetsDock {
                 let sprite = self.sprite().map(Path::to_owned);
                 self.anim.follow(sprite.as_deref(), ctx)
             }
-            Tab::Console => self.is_told.take(),
+            Tab::Console | Tab::Map => self.is_told.take(),
             Tab::Profiler => self.is_told.take() | self.times.get_mut().is_other(dt),
             Tab::Markers => false,
         }

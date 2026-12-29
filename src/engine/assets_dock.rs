@@ -1,5 +1,5 @@
-//! The dock below the viewport: the files of the project, its markers, the frames of a sprite sheet, what the game says and where its
-//! time goes.
+//! The dock below the viewport: the files of the project, its markers, the frames of a sprite sheet, what the game says, where its
+//! time goes and the map of a large scene.
 //!
 //! Here is what the tabs know. How they are shown is in the files beside this one.
 
@@ -14,6 +14,7 @@ use horizon::bridge::Metrics;
 use horizon_input::Modifiers;
 use horizon_ui::lists::CardLayout;
 use horizon_ui::log_view::LogFeed;
+use horizon_ui::region_map::Eye;
 use horizon_ui::look::files::{self, Kind};
 use horizon_ui::view::Asks;
 
@@ -22,6 +23,7 @@ use self::clip_files::{ClipFiles, Clips};
 use self::profiler::FrameTimes;
 pub(super) use self::view::{CARDS, Pick};
 use super::anim_editor::AnimEditor;
+use super::cells::parts::{CellMap, PartWish};
 use super::listing::{Stamp, stamp};
 use super::marker_list::Press;
 use super::marker_list::panel::MarkerPanel;
@@ -31,6 +33,7 @@ use super::thumbs::{self, Performer, ThumbCache};
 mod cards;
 mod clip_files;
 mod console;
+mod map;
 mod profiler;
 mod view;
 
@@ -46,6 +49,8 @@ pub(super) enum Tab {
     Animation,
     Console,
     Profiler,
+    /// See [`CellMap`].
+    Map,
 }
 
 /// What the workspace does for the dock.
@@ -63,6 +68,8 @@ pub(super) enum Wish {
     ApplyClip,
     /// Something in the tab Markers.
     Mark(Press),
+    /// Another part of a large scene.
+    Load(PartWish),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -296,6 +303,9 @@ pub(super) struct AssetsDock {
     pub selected: Option<usize>,
     log: RefCell<LogFeed>,
     times: RefCell<FrameTimes>,
+    /// The cells of the open scene, if it is a large one, and where the camera is.
+    cells: RefCell<Option<CellMap>>,
+    eye: Cell<Eye>,
     /// The game said something, or there are other times. Only the tab that shows them is drawn again for that.
     is_told: Cell<bool>,
     pub anim: AnimEditor,
@@ -353,6 +363,8 @@ impl AssetsDock {
             selected: None,
             log: RefCell::new(LogFeed::new(MOST_LINES)),
             times: RefCell::default(),
+            cells: RefCell::default(),
+            eye: Cell::default(),
             is_told: Cell::default(),
             anim: AnimEditor::default(),
             marks: MarkerPanel::default(),
