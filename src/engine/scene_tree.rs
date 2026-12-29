@@ -33,6 +33,7 @@ const SIGNS: &[(&str, Icon)] = &[
     ("DirectionalLight3D", Icon::SUN),
     ("Environment3D", Icon::SKY),
     ("EnvironmentVolume3D", Icon::CLOUD),
+    ("FogVolume3D", Icon::CLOUD),
     ("Water3D", Icon::WATER),
     ("River3D", Icon::WATER),
     ("Road3D", Icon::PATH),
