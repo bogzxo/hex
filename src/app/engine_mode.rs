@@ -39,7 +39,7 @@ use crate::engine::publish::{self, run::Publishing};
 use crate::engine::runtime::Picked;
 use crate::engine::side_preview::{self, SidePreview};
 use crate::engine::states::BEFORE_LOADING;
-use crate::engine::{EngineWorkspaceView, SaveNews, Shelf, StillScene, movement_override, runtime::{Runtime, Script, Trouble}};
+use crate::engine::{EngineWorkspaceView, MapAsked, SaveNews, Shelf, StillScene, movement_override, runtime::{Runtime, Script, Trouble}};
 
 /// The most often a dragged number is replayed.
 const OVERRIDE_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
@@ -70,6 +70,7 @@ use crate::hidl_project::values::Place;
 use crate::tools::problems::refused_scripts;
 use crate::tools::ribbon::MarkKind;
 use horizon::bridge::{BridgeControlAction, BridgeMessage, debug};
+use horizon::ui::dialogs::FileFilter;
 use horizon::ui::file_browser::FileDialogRequest;
 
 /// How long after files were let go the pointer is asked for its place.
@@ -936,6 +937,22 @@ impl super::HexApp {
         } else if view.take_other(path) {
             self.set_status(format!("Reloaded {name}. Ctrl+Z restores your changes."), false);
         }
+    }
+
+    /// Asks for a height map to read, or where to write one.
+    fn engine_ask_for_map(&mut self, asked: MapAsked) {
+        let folder = self.engine_root().map(|root| root.to_string_lossy().into_owned()).unwrap_or_default();
+        let request = match asked {
+            MapAsked::Take => FileDialogRequest::open("Import Height Map", folder),
+            MapAsked::Give => FileDialogRequest::save("Export Height Map", folder, "Height Map.png"),
+        };
+        let kinds = vec![FileFilter::new("Height maps", "*.png;*.raw;*.r16"), FileFilter::all()];
+        self.pick(&request.with_filters(kinds), move |app, file| {
+            if let Some(view) = workspace_mut!(app) {
+                view.with_map(asked, Path::new(&file));
+            }
+            engine_ui!(app).request_redraw();
+        });
     }
 
     /// Asks for a name and goes on with a scene or prefab in that file.
@@ -2560,7 +2577,7 @@ impl super::HexApp {
         if let (Some(why), true, Some(root)) = (failed, self.engine_state.child.is_some(), self.engine_root()) {
             self.engine_state.stopped = Some(Stopped { root, why, run: self.engine_state.runs });
         }
-        let mut open = Vec::new();
+        let (mut open, mut asked_map) = (Vec::new(), None);
         let (mut rewritten, mut renamed) = (Vec::new(), Vec::new());
         let bounds = self.engine_workspace_bounds();
         // A name that changes in every file leaves those alone.
@@ -2605,6 +2622,7 @@ impl super::HexApp {
                 view.runtime_sample(sample);
             }
             open = view.drain_open();
+            asked_map = view.take_asked_map();
             if let Some(runtime) = &mut self.engine_state.runtime
                 && runtime.connected()
             {
@@ -2640,6 +2658,9 @@ impl super::HexApp {
             self.engine_pause_resume();
         }
         self.engine_send_camera();
+        if let Some(asked) = asked_map {
+            self.engine_ask_for_map(asked);
+        }
         for (path, location) in open {
             let action = if let Some((line, column)) = location {
                 AppAction::OpenFileAt { path, line, column }

@@ -3,6 +3,7 @@
 //!
 //! While the brush is down the view shows its paint without a word in the document, which gets the text once at the end.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use glam::{Affine3, Vec2, Vec3};
@@ -13,7 +14,7 @@ use horizon::components3d::{
 use horizon::core::diagnostics::SlowRender;
 use horizon::physics3d::{Filter, Physics3D};
 use horizon::scene::{ComponentId, EntityId, Spatial, Transform3D, World};
-use horizon::terrain;
+use horizon::terrain::{self, HeightMap, Reach};
 use horizon_core::Rect;
 use horizon_input::{InputEvent, Key};
 use horizon_ui::Theme;
@@ -22,7 +23,7 @@ use horizon_ui::overlay::{Form, Shape};
 use super::document::{self, Document};
 use super::gizmos::Tool;
 use super::ground3d::{self, GROUND};
-use super::sculpt3d::{self, Lies};
+use super::sculpt3d::{self, Lies, Work};
 use super::world3d::DocumentWorld3D;
 use super::{EngineWorkspaceView, biomes3d};
 
@@ -33,6 +34,12 @@ pub(super) const KIND: &str = "PlantKind3D";
 const FAR: f32 = 1_000.0;
 /// The smallest and the largest brush, in metres.
 const RADIUS: (f32, f32) = (0.5, 50.0);
+/// The same of a stamp, and how high it can be.
+const VAST: (f32, f32) = (5.0, 500.0);
+const TALL: (f32, f32) = (0.5, 500.0);
+const STEP: (f32, f32) = (0.25, 25.0);
+/// The most that the end of a ramp is above or below the ground, in metres.
+const HIGHER: f32 = 20.0;
 
 /// What the brush changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,22 +58,40 @@ pub(super) enum Paints {
     Land(terrain::Tool),
     /// All that belongs to a kind of place, by its place among [`BIOMES`](biomes3d::BIOMES).
     Biome(usize),
+    /// An even slope from where the button goes down to where it is let go.
+    Ramp,
+    /// A landform in one go, by its place among [`FORMS`](sculpt3d::FORMS). The one after them is a height map.
+    Stamp(usize),
 }
 
 impl Paints {
     /// Whether it is about the ground itself, and not only about what stands on it.
     pub fn is_ground(self) -> bool {
-        matches!(self, Self::Layer(_) | Self::Land(_) | Self::Biome(_))
+        matches!(self, Self::Layer(_) | Self::Land(_) | Self::Biome(_)) || self.is_placed()
+    }
+
+    /// Whether a press places one thing, and doesn't go on for as long as it is held.
+    pub fn is_placed(self) -> bool {
+        matches!(self, Self::Ramp | Self::Stamp(_))
     }
 
     pub fn mode(self) -> Mode {
         match self {
             Self::Biome(_) => Mode::Biomes,
-            Self::Land(_) => Mode::Sculpt,
+            Self::Land(_) | Self::Ramp | Self::Stamp(_) => Mode::Sculpt,
             Self::Layer(_) => Mode::Paint,
             Self::Everything | Self::Density | Self::Kind(_) | Self::Height => Mode::Foliage,
         }
     }
+}
+
+/// What somebody is asked a file for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MapAsked {
+    /// A height map to read.
+    Take,
+    /// Where the terrain is written to as one.
+    Give,
 }
 
 /// What the brush is out for, a tab each at the top of its panel.
@@ -115,6 +140,17 @@ pub(super) struct Brush {
     amount: f32,
     /// How it gets weaker towards its edge where it sculpts, by its place among [`EDGES`](sculpt3d::EDGES).
     edge: usize,
+    /// Metres from the middle of a stamp to its edge, how high it is and its share of a whole turn.
+    vast: f32,
+    tall: f32,
+    turn: f32,
+    /// Metres of a step.
+    step: f32,
+    /// How far a ramp runs out to its sides, as a share of its width, and how much higher its end is than the ground.
+    shoulder: f32,
+    higher: f32,
+    /// The height map that was chosen last, with its name.
+    map: Option<(String, Arc<HeightMap>)>,
     stroke: Option<Stroke>,
     pub canvas: Canvas3D,
     /// What the project can't give the biome that was chosen last. The panel says so below the tiles.
@@ -134,6 +170,13 @@ impl Default for Brush {
             height: 0.3,
             amount: 1.0,
             edge: 0,
+            vast: 40.0,
+            tall: 20.0,
+            turn: 0.0,
+            step: 2.0,
+            shoulder: 0.5,
+            higher: 0.0,
+            map: None,
             stroke: None,
             canvas: Canvas3D::default(),
             lacks: vec![],
@@ -156,6 +199,7 @@ enum On {
     Plants { index: usize, size: Vec3, middle: Vec3, height: bool, painted: Vec<Painted> },
     Ground(ground3d::Stroke),
     Land(Box<sculpt3d::Stroke>),
+    Placed(Box<sculpt3d::Placed>),
     Biome(Box<biomes3d::Stroke>),
 }
 
@@ -176,16 +220,54 @@ impl Brush {
 
     /// How large it is for what it paints, in metres.
     pub fn radius(&self, paints: Paints) -> f32 {
-        if matches!(paints, Paints::Land(_) | Paints::Biome(_)) { self.wide } else { self.radius }
+        match paints {
+            Paints::Land(_) | Paints::Biome(_) | Paints::Ramp => self.wide,
+            Paints::Stamp(_) => self.vast,
+            _ => self.radius,
+        }
     }
 
     fn radius_mut(&mut self, paints: Paints) -> &mut f32 {
-        if matches!(paints, Paints::Land(_) | Paints::Biome(_)) { &mut self.wide } else { &mut self.radius }
+        match paints {
+            Paints::Land(_) | Paints::Biome(_) | Paints::Ramp => &mut self.wide,
+            Paints::Stamp(_) => &mut self.vast,
+            _ => &mut self.radius,
+        }
+    }
+
+    /// The smallest and the largest it can be, in metres. A mountain is larger than what one paints.
+    fn sizes(paints: Paints) -> (f32, f32) {
+        if matches!(paints, Paints::Stamp(_)) { VAST } else { RADIUS }
+    }
+
+    /// Takes a height map to stamp.
+    pub fn take_map(&mut self, name: String, map: HeightMap) {
+        self.map = Some((name, Arc::new(map)));
+        self.choose(Paints::Stamp(sculpt3d::MAP));
+    }
+
+    /// What a stamp shows. Each press is another mountain. `None` if no height map was chosen.
+    fn map(&self, which: usize) -> Option<Arc<HeightMap>> {
+        match sculpt3d::FORMS.get(which) {
+            Some((form, _)) => Some(Arc::new(form.map(document::next_revision() as i32))),
+            None => self.map.as_ref().map(|(_, map)| map.clone()),
+        }
+    }
+
+    /// Whether it is to stamp a height map and nobody has chosen one.
+    pub fn lacks_map(&self, paints: Paints) -> bool {
+        paints == Paints::Stamp(sculpt3d::MAP) && self.map.is_none()
+    }
+
+    /// The name of the height map, if that is what it stamps.
+    pub fn map_name(&self, paints: Option<Paints>) -> Option<&str> {
+        self.map.as_ref().filter(|_| paints == Some(Paints::Stamp(sculpt3d::MAP))).map(|(name, _)| name.as_str())
     }
 
     fn resize(&mut self, paints: Paints, larger: bool) {
         let radius = self.radius(paints) * if larger { 1.25 } else { 0.8 };
-        *self.radius_mut(paints) = radius.clamp(RADIUS.0, RADIUS.1);
+        let (least, most) = Self::sizes(paints);
+        *self.radius_mut(paints) = radius.clamp(least, most);
         if let Some(Stroke { on: On::Land(land), .. }) = &mut self.stroke {
             land.resize(self.wide);
         }
@@ -228,16 +310,27 @@ impl Brush {
     /// Where its three sliders stand, from 0 to 1, and what they say.
     pub fn sliders(&self, paints: Paints) -> [(f32, String); 3] {
         let radius = self.radius(paints);
-        let size = (radius / RADIUS.0).ln() / (RADIUS.1 / RADIUS.0).ln();
+        let (least, most) = Self::sizes(paints);
+        let size = (radius / least).ln() / (most / least).ln();
+        let second = match paints {
+            Paints::Stamp(_) => (self.turn, format!("Rotation  {:.0}\u{b0}", self.turn * 360.0)),
+            Paints::Ramp => (self.shoulder, format!("Shoulder  {:.1} m", self.shoulder * radius)),
+            _ => (self.strength, format!("Strength  {:.0} %", self.strength * 100.0)),
+        };
         [
             (size, format!("Size  {radius:.1} m")),
-            (self.strength, format!("Strength  {:.0} %", self.strength * 100.0)),
+            second,
             match paints {
                 Paints::Layer(_) => (self.amount, format!("Amount  {:.0} %", self.amount * 100.0)),
                 Paints::Density | Paints::Everything | Paints::Kind(_) | Paints::Biome(_) => {
                     (self.density, format!("Density  {:.0} %", self.density * 100.0))
                 }
                 Paints::Height => (self.height, format!("Height  {:.0} %", self.height * 100.0)),
+                Paints::Stamp(_) => ((self.tall / TALL.0).ln() / (TALL.1 / TALL.0).ln(), format!("Height  {:.1} m", self.tall)),
+                Paints::Ramp => (self.higher / HIGHER * 0.5 + 0.5, format!("End height  {:+.1} m", self.higher)),
+                Paints::Land(terrain::Tool::Terrace) => {
+                    ((self.step / STEP.0).ln() / (STEP.1 / STEP.0).ln(), format!("Step height  {:.1} m", self.step))
+                }
                 Paints::Land(_) => (self.edge as f32 / 2.0, format!("Edge  {}", sculpt3d::EDGES[self.edge].1)),
             },
         ]
@@ -247,13 +340,21 @@ impl Brush {
     pub fn slide(&mut self, paints: Paints, which: usize, share: f32) {
         let share = share.clamp(0.0, 1.0);
         match which {
-            0 => *self.radius_mut(paints) = RADIUS.0 * (RADIUS.1 / RADIUS.0).powf(share),
+            0 => {
+                let (least, most) = Self::sizes(paints);
+                *self.radius_mut(paints) = least * (most / least).powf(share);
+            }
+            1 if matches!(paints, Paints::Stamp(_)) => self.turn = (share * 72.0).round() / 72.0,
+            1 if paints == Paints::Ramp => self.shoulder = share,
             // One without any strength would seem broken.
             1 => self.strength = share.max(0.05),
             _ => match paints {
                 Paints::Height => self.height = share,
                 Paints::Density | Paints::Everything | Paints::Kind(_) | Paints::Biome(_) => self.density = share,
                 Paints::Layer(_) => self.amount = share,
+                Paints::Stamp(_) => self.tall = TALL.0 * (TALL.1 / TALL.0).powf(share),
+                Paints::Ramp => self.higher = ((share * 2.0 - 1.0) * HIGHER * 2.0).round() * 0.5,
+                Paints::Land(terrain::Tool::Terrace) => self.step = STEP.0 * (STEP.1 / STEP.0).powf(share),
                 Paints::Land(_) => self.edge = (share * 2.0).round() as usize,
             },
         }
@@ -268,6 +369,8 @@ impl Brush {
             Paints::Height => "restores the height",
             Paints::Land(tool) => sculpt3d::undoes(tool),
             Paints::Biome(_) => "clears the area",
+            Paints::Ramp => "has no effect",
+            Paints::Stamp(_) => "digs it out",
         }
     }
 }
@@ -528,8 +631,8 @@ impl EngineWorkspaceView {
         let ray = view.stage.camera.ray(point - area.min(), area.size());
         let Some(at) = ground(&view.scene, &view.brush.canvas, true, ray) else { return true };
         let Some(lies) = view.brush.canvas.land.clone() else { return true };
-        let Brush { wide: radius, strength, edge, .. } = view.brush;
-        let brush = terrain::Brush { tool, radius, strength, falloff: sculpt3d::EDGES[edge].0, ..Default::default() };
+        let Brush { wide: radius, strength, edge, step, .. } = view.brush;
+        let brush = terrain::Brush { tool, radius, strength, step, falloff: sculpt3d::EDGES[edge].0, ..Default::default() };
         let before = document.source.clone();
         match sculpt3d::begin(document, &view.library.root, &view.scene.world, lies, brush, at) {
             Ok(land) => {
@@ -539,6 +642,97 @@ impl EngineWorkspaceView {
             Err(error) => self.push_console(error, true),
         }
         true
+    }
+
+    /// Places a landform or begins a ramp. Until the button is let go it follows the pointer.
+    fn begin_placing(&mut self, paints: Paints, point: Vec2, area: Rect, digs: bool) -> bool {
+        let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
+        let ray = view.stage.camera.ray(point - area.min(), area.size());
+        let Some(at) = ground(&view.scene, &view.brush.canvas, true, ray) else { return true };
+        let Some(lies) = view.brush.canvas.land.clone() else { return true };
+        let brush = &view.brush;
+        let what = if let Paints::Stamp(which) = paints {
+            let Some(map) = brush.map(which) else {
+                self.asks_map = Some(MapAsked::Take);
+                return true;
+            };
+            sculpt3d::Places::Stamp { map, stamp: sculpt3d::stamp_of(brush.vast, brush.tall, brush.turn, digs) }
+        } else {
+            let reach = Reach { full: brush.wide, fade: brush.wide * brush.shoulder };
+            sculpt3d::Places::Ramp { from: at, higher: brush.higher, reach }
+        };
+        let before = document.source.clone();
+        match sculpt3d::Placed::begin(document, &view.library.root, &view.scene.world, lies, what) {
+            Ok(mut placed) => {
+                placed.show(document, at);
+                view.brush.stroke = Some(Stroke { on: On::Placed(Box::new(placed)), erase: digs, strength: 1.0, wanted: 0.0, last: Some(at), before });
+            }
+            Err(error) => self.push_console(error, true),
+        }
+        true
+    }
+
+    /// Whether what the brush does can be done to the whole terrain at once.
+    pub(super) fn works_everywhere(paints: Paints) -> bool {
+        use terrain::Tool::{Erode, Smooth, Terrace};
+        matches!(paints, Paints::Stamp(sculpt3d::MAP) | Paints::Land(Erode | Smooth | Terrace))
+    }
+
+    /// Does what the brush is set to on the whole terrain, as one step of undo.
+    pub(super) fn work_everywhere(&mut self) {
+        let Some(paints) = self.paints().filter(|paints| Self::works_everywhere(*paints)) else { return };
+        let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return };
+        let Some(lies) = view.brush.canvas.land.clone() else { return };
+        let Brush { strength, step, tall, .. } = view.brush;
+        let map = if let Paints::Stamp(which) = paints { view.brush.map(which) } else { None };
+        let work = match (paints, &map) {
+            (Paints::Land(terrain::Tool::Erode), _) => Work::Everywhere(terrain::Shape::Erode(strength, document::next_revision())),
+            (Paints::Land(terrain::Tool::Terrace), _) => Work::Everywhere(terrain::Shape::Terrace(step)),
+            (Paints::Land(terrain::Tool::Smooth), _) => Work::Everywhere(terrain::Shape::Smooth(strength)),
+            (_, Some(map)) => Work::Map(map, [0.0, tall]),
+            _ => {
+                self.asks_map = Some(MapAsked::Take);
+                return;
+            }
+        };
+        let before = document.source.clone();
+        let result = sculpt3d::work(document, &view.library.root, &view.scene.world, &lies, work, before);
+        self.result(result.map(|_| ()));
+    }
+
+    /// What the window has to ask the person for a height map.
+    pub(crate) fn take_asked_map(&mut self) -> Option<MapAsked> {
+        self.asks_map.take()
+    }
+
+    pub(super) fn ask_for_map(&mut self, asked: MapAsked) {
+        self.asks_map = Some(asked);
+    }
+
+    /// Reads a height map for the stamp, or writes the chosen terrain into one.
+    pub(crate) fn with_map(&mut self, asked: MapAsked, file: &Path) {
+        let done = match asked {
+            MapAsked::Take => sculpt3d::read_map(file).map(|map| {
+                let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let [wide, deep] = map.size;
+                if let Some(view) = self.view3d.get_mut() {
+                    view.brush.take_map(name.clone(), map);
+                }
+                format!("Loaded {name}, {wide} x {deep} pixels. Click the terrain to place it.")
+            }),
+            MapAsked::Give => self.write_map(file),
+        };
+        match done {
+            Ok(said) => self.push_console(said, false),
+            Err(error) => self.push_console(error, true),
+        }
+    }
+
+    fn write_map(&mut self, file: &Path) -> Result<String, String> {
+        let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return Err("No scene is open.".into()) };
+        let lies = view.brush.canvas.land.as_ref().ok_or("Select a terrain first.")?;
+        let [low, high] = sculpt3d::write_map(document, &view.scene.world, lies, file)?;
+        Ok(format!("Exported {}. Black is {low:.2} m, white is {high:.2} m.", file.display()))
     }
 
     /// Goes on sculpting for the time of a frame, also where the pointer rests. Whether anything is sculpted.
@@ -571,6 +765,10 @@ impl EngineWorkspaceView {
             self.hover = Some(point);
             return self.begin_sculpting(tool, point, area, erase);
         }
+        if paints.is_placed() {
+            self.hover = Some(point);
+            return self.begin_placing(paints, point, area, erase);
+        }
         if let Paints::Biome(which) = paints {
             return self.begin_place(index, which, point, area, erase);
         }
@@ -580,6 +778,7 @@ impl EngineWorkspaceView {
             all.filter(|(_, component)| component.kind == kind).map(|(at, _)| at).collect::<Vec<_>>()
         };
         let components = match paints {
+            Paints::Ramp | Paints::Stamp(_) => vec![],
             Paints::Layer(_) | Paints::Land(_) => of(GROUND).into_iter().take(1).collect(),
             Paints::Density | Paints::Height => of(GRASS).into_iter().take(1).collect(),
             Paints::Kind(at) => of(KIND).into_iter().skip(at).take(1).collect(),
@@ -641,7 +840,7 @@ impl EngineWorkspaceView {
             Paints::Density | Paints::Everything | Paints::Kind(_) => density,
             Paints::Height if erase => 1.0,
             Paints::Height => height,
-            Paints::Layer(_) | Paints::Land(_) | Paints::Biome(_) => amount,
+            Paints::Layer(_) | Paints::Land(_) | Paints::Biome(_) | Paints::Ramp | Paints::Stamp(_) => amount,
         };
         view.brush.stroke = Some(Stroke { on, erase, strength, wanted, last: None, before });
         self.stroke(point, area);
@@ -682,6 +881,14 @@ impl EngineWorkspaceView {
         }
         let layer = view.brush.stroke.as_ref().is_some_and(|stroke| matches!(stroke.on, On::Ground(_) | On::Biome(_)));
         let ray = view.stage.camera.ray(point - area.min(), area.size());
+        if let Some(Stroke { on: On::Placed(placed), last, .. }) = &mut view.brush.stroke {
+            // It is done anew only where the pointer has moved by more than a hair.
+            if let Some(at) = placed.touch(ray, FAR).filter(|at| last.is_none_or(|last| last.distance(*at) > 0.02)) {
+                placed.show(document, at);
+                *last = Some(at);
+            }
+            return;
+        }
         let Some(at) = ground(&view.scene, &view.brush.canvas, layer, ray) else { return };
         let Brush { stroke, canvas, radius, wide, .. } = &mut view.brush;
         let Some(stroke) = stroke else { return };
@@ -690,7 +897,7 @@ impl EngineWorkspaceView {
         let (wanted, strength) = (stroke.wanted, stroke.strength);
         match &mut stroke.on {
             On::Ground(on) => on.dab(document, &places, radius, wanted, strength, stroke.erase),
-            On::Land(_) => {}
+            On::Land(_) | On::Placed(_) => {}
             On::Biome(place) => {
                 place.dab(document, (&mut view.scene.world, canvas), &places, (radius, strength), stroke.erase);
             }
@@ -722,6 +929,7 @@ impl EngineWorkspaceView {
         match stroke.on {
             On::Ground(on) => on.end(document, stroke.before, keep),
             On::Land(land) => land.end(document, stroke.before, keep),
+            On::Placed(placed) => placed.end(document, stroke.before, keep),
             On::Biome(place) => result = place.end(document, &mut view.scene.world, stroke.before, keep),
             On::Plants { index, painted, .. } if keep => {
                 let painted = painted.into_iter().map(|painted| (painted.paint, vec![painted.component])).collect();

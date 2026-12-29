@@ -7,7 +7,7 @@ use std::sync::Arc;
 use glam::{Affine3, Vec2, Vec3};
 use horizon::components3d::{AssetPath, Terrain3D, TerrainHeights3D};
 use horizon::scene::World;
-use horizon::terrain::{Area, Brush, Falloff, Heights, Reach, Shape, Tool};
+use horizon::terrain::{Area, Blend, Brush, Falloff, Form, HeightMap, Heights, Patch, Reach, Shape, Stamp, Tool};
 
 use super::document::{self, Document, Stroke as Step, block_text, next_revision, quoted};
 use super::grass3d::{Paints, Tab};
@@ -29,8 +29,31 @@ pub(super) fn tabs() -> Vec<Vec<Tab>> {
             tab(Tool::Smooth, "Smooth", "Smooth out height differences"),
             tab(Tool::Flatten, "Flatten", "Flatten to the height at the start of the stroke"),
         ],
-        vec![tab(Tool::Noise, "Roughen", "Add random noise to the height")],
+        vec![
+            tab(Tool::Noise, "Roughen", "Add random noise to the height"),
+            tab(Tool::Terrace, "Terrace", "Shape slopes into level steps. The third slider sets their height."),
+        ],
+        vec![
+            tab(Tool::Erode, "Erode", "Wash out valleys as rain does"),
+            Tab { paints: Paints::Ramp, name: "Ramp".into(), says: "Drag from the start to the end of an even slope".into() },
+        ],
+        vec![stamp(0), stamp(1), stamp(2)],
+        vec![stamp(3), stamp(4), stamp(MAP)],
     ]
+}
+
+/// The landforms to stamp, with their names.
+pub(super) const FORMS: [(Form, &str); 5] =
+    [(Form::Mountain, "Mountain"), (Form::Ridge, "Ridge"), (Form::Plateau, "Plateau"), (Form::Crater, "Crater"), (Form::Dunes, "Dunes")];
+/// The stamp of a file that somebody has chosen comes after them.
+pub(super) const MAP: usize = FORMS.len();
+
+fn stamp(which: usize) -> Tab {
+    let (name, says) = match FORMS.get(which) {
+        Some((_, name)) => (*name, "Click to place the landform, drag to move it. Ctrl: dig it out."),
+        None => ("Height Map", "Place a height map from a PNG or RAW file"),
+    };
+    Tab { paints: Paints::Stamp(which), name: name.into(), says: says.into() }
 }
 
 /// What Ctrl does with a tool.
@@ -40,7 +63,7 @@ pub(super) fn undoes(tool: Tool) -> &'static str {
         Tool::Lower => "raises, Shift smooths",
         Tool::Smooth => "roughens",
         Tool::Flatten => "has no effect, Shift smooths",
-        Tool::Noise => "smooths",
+        Tool::Noise | Tool::Terrace | Tool::Erode => "smooths",
     }
 }
 
@@ -86,10 +109,14 @@ impl Lies {
     }
 
     /// Where a ray meets the land.
-    pub fn touch(&self, world: &World, (from, along): (Vec3, Vec3), far: f32) -> Option<Vec3> {
+    pub fn touch(&self, world: &World, ray: (Vec3, Vec3), far: f32) -> Option<Vec3> {
+        self.touch_in(&self.heights(world)?, ray, far)
+    }
+
+    fn touch_in(&self, heights: &Heights, (from, along): (Vec3, Vec3), far: f32) -> Option<Vec3> {
         let back = self.place.inverse();
         let along = back.transform_vector3(along.normalize_or_zero());
-        let hit = self.heights(world)?.ray(back.transform_point3(from), along, far * along.length(), self.area)?;
+        let hit = heights.ray(back.transform_point3(from), along, far * along.length(), self.area)?;
         Some(self.place.transform_point3(hit.place))
     }
 
@@ -130,30 +157,159 @@ fn take_up(document: &mut Document, root: &Path, world: &World, lies: &Lies) -> 
     Ok(path)
 }
 
-/// Shapes the land along a line of the world as one step of undo, which begins at the text `before`. Whether anything is another
-/// height now.
-pub(super) fn shape(
-    document: &mut Document,
-    root: &Path,
-    world: &World,
-    lies: &Lies,
-    shape: Shape,
-    (line, reach): (&[Vec3], Reach),
-    before: String,
-) -> Result<bool, String> {
+/// Something that is done to the land in one go, with places and metres of the world.
+#[derive(Clone, Copy)]
+pub(super) enum Work<'a> {
+    /// Along a line, or around the one place in it.
+    Shape(Shape, &'a [Vec3], Reach),
+    /// The whole terrain.
+    Everywhere(Shape),
+    /// `at` and `turn` are those of the world, seen from above.
+    Stamp(&'a HeightMap, Stamp),
+    /// The whole terrain becomes what a map shows, from the height of its 0 to that of its 1.
+    Map(&'a HeightMap, [f32; 2]),
+}
+
+impl Work<'_> {
+    /// Does it, and gives what undoes it. `None` if nothing is another height.
+    fn on(self, heights: &mut Heights, lies: &Lies) -> Option<Patch> {
+        let (back, scale) = (lies.place.inverse(), lies.place.matrix3.x_axis.length().max(1e-6));
+        let up = lies.place.matrix3.y_axis.length().max(1e-6);
+        let own = |shape: Shape| match shape {
+            Shape::Raise(by) => Shape::Raise(by / up),
+            Shape::Terrace(step) => Shape::Terrace(step / up),
+            shape => shape,
+        };
+        match self {
+            Self::Shape(shape, line, reach) => {
+                let line: Vec<Vec3> = line.iter().map(|at| back.transform_point3(*at)).collect();
+                heights.shape(own(shape), &line, Reach { full: reach.full / scale, fade: reach.fade / scale }, lies.area)
+            }
+            Self::Everywhere(shape) => {
+                let middle = (lies.area.min + lies.area.max - 1).as_vec2() * 0.5 * lies.cell;
+                let far = lies.area.size().as_vec2().length() * lies.cell;
+                heights.shape(own(shape), &[Vec3::new(middle.x, 0.0, middle.y)], Reach { full: far, fade: 0.0 }, lies.area)
+            }
+            Self::Stamp(map, stamp) => {
+                let at = back.transform_point3(Vec3::new(stamp.at.x, 0.0, stamp.at.y));
+                let along = back.transform_vector3(Vec3::new(stamp.turn.cos(), 0.0, stamp.turn.sin()));
+                let (at, turn) = (Vec2::new(at.x, at.z), along.z.atan2(along.x));
+                heights.stamp(map, &Stamp { at, turn, size: stamp.size / scale, height: stamp.height / up, ..stamp }, lies.area)
+            }
+            Self::Map(map, range) => heights.take_map(map, range.map(|height| height / up), lies.area),
+        }
+    }
+}
+
+/// Does it as one step of undo, which begins at the text `before`. Whether anything is another height now.
+pub(super) fn work(document: &mut Document, root: &Path, world: &World, lies: &Lies, work: Work<'_>, before: String) -> Result<bool, String> {
     let path = take_up(document, root, world, lies)?;
-    let (back, scale) = (lies.place.inverse(), lies.place.matrix3.x_axis.length().max(1e-6));
-    let line: Vec<Vec3> = line.iter().map(|at| back.transform_point3(*at)).collect();
-    let reach = Reach { full: reach.full / scale, fade: reach.fade / scale };
-    let shape = if let Shape::Raise(by) = shape { Shape::Raise(by / lies.place.matrix3.y_axis.length().max(1e-6)) } else { shape };
     let mut patch = None;
     document.lands.change(&path, next_revision(), |heights| {
-        patch = heights.shape(shape, &line, reach, lies.area);
+        patch = work.on(heights, lies);
         patch.as_ref().map_or(Area::EMPTY, |patch| patch.area())
     });
     let Some(patch) = patch else { return Ok(false) };
     document.finish_stroke(before, Step::Sculpted(Arc::new(Sculpted { path, patch })));
     Ok(true)
+}
+
+/// What a press on the land places, a landform or a ramp. Until the button is let go it follows the pointer.
+pub(super) struct Placed {
+    path: String,
+    lies: Lies,
+    /// The land without it, which the pointer goes along. Otherwise it would climb its own mountain.
+    bare: Heights,
+    /// What takes back what is shown now.
+    shown: Option<Patch>,
+    pub what: Places,
+}
+
+pub(super) enum Places {
+    Stamp { map: Arc<HeightMap>, stamp: Stamp },
+    /// Where it begins, and by how many metres its other end is higher than the ground there.
+    Ramp { from: Vec3, higher: f32, reach: Reach },
+}
+
+/// The least length of a ramp, in metres.
+const LEAST_RAMP: f32 = 0.5;
+
+impl Placed {
+    pub fn begin(document: &mut Document, root: &Path, world: &World, lies: Lies, what: Places) -> Result<Self, String> {
+        let path = take_up(document, root, world, &lies)?;
+        let bare = document.lands.get(&path).ok_or("The terrain has no height data")?.heights.clone().with_cell(lies.cell);
+        Ok(Self { path, lies, bare, shown: None, what })
+    }
+
+    /// Where the pointer is on the land as it was.
+    pub fn touch(&self, ray: (Vec3, Vec3), far: f32) -> Option<Vec3> {
+        self.lies.touch_in(&self.bare, ray, far)
+    }
+
+    /// Shows it at a place in the world.
+    pub fn show(&mut self, document: &mut Document, at: Vec3) {
+        let mut ends = [at; 2];
+        let work = match &mut self.what {
+            Places::Stamp { map, stamp } => {
+                stamp.at = Vec2::new(at.x, at.z);
+                Work::Stamp(&**map, *stamp)
+            }
+            Places::Ramp { from, higher, reach } => {
+                if from.with_y(0.0).distance(at.with_y(0.0)) < LEAST_RAMP {
+                    return;
+                }
+                ends = [*from, at + Vec3::Y * *higher];
+                Work::Shape(Shape::Reach, &ends, *reach)
+            }
+        };
+        let (shown, lies) = (&mut self.shown, &self.lies);
+        document.lands.change(&self.path, next_revision(), |heights| {
+            let back = shown.take().map_or(Area::EMPTY, |mut patch| {
+                heights.swap(&mut patch);
+                patch.area()
+            });
+            *shown = work.on(heights, lies);
+            shown.as_ref().map_or(back, |patch| back.join(&patch.area()))
+        });
+    }
+
+    pub fn end(self, document: &mut Document, before: String, keep: bool) {
+        let Self { path, shown, .. } = self;
+        match shown {
+            Some(patch) if keep => document.finish_stroke(before, Step::Sculpted(Arc::new(Sculpted { path, patch }))),
+            Some(patch) => {
+                document.lands.step(&mut Sculpted { path, patch }, next_revision());
+                document.cancel_edit(before);
+            }
+            None => document.cancel_edit(before),
+        }
+    }
+}
+
+/// A stamp of a brush: so far to each side, so high, and turned by a share of a whole turn.
+pub(super) fn stamp_of(radius: f32, height: f32, turn: f32, digs: bool) -> Stamp {
+    let blend = if digs { Blend::Subtract } else { Blend::Add };
+    Stamp { at: Vec2::ZERO, size: Vec2::splat(radius * 2.0), turn: turn * std::f32::consts::TAU, height, fade: 0.15, blend }
+}
+
+/// Reads a height map. The name says what kind of file it is.
+pub(super) fn read_map(file: &Path) -> Result<HeightMap, String> {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let bytes = std::fs::read(file).map_err(|error| format!("Can't read {name}: {error}"))?;
+    HeightMap::read(&name, &bytes).map_err(|error| format!("Can't read {name}: {error}"))
+}
+
+/// Writes the land as a height map, and gives the heights in metres of its black and its white.
+pub(super) fn write_map(document: &Document, world: &World, lies: &Lies, file: &Path) -> Result<[f32; 2], String> {
+    // What is sculpted and not shown yet counts too.
+    let own = document.lands.get(lies.path.as_str()).map(|land| land.heights.clone());
+    let heights = own.or_else(|| lies.heights(world)).ok_or("The terrain has no height data")?;
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let (map, range) = heights.to_map(lies.area).ok_or("The terrain is too large for a height map. The limit is 8192 x 8192 heights.")?;
+    let bytes = map.write(&name).map_err(|error| format!("Can't write {name}: {error}"))?;
+    std::fs::write(file, bytes).map_err(|error| format!("Can't write {name}: {error}"))?;
+    let up = lies.place.matrix3.y_axis.length();
+    Ok(range.map(|height| height * up))
 }
 
 /// Gets the heights of a terrain ready for the brush. `world` has what its files say, or what was sculpted before.

@@ -34,6 +34,7 @@ mod ahead;
 mod cells;
 mod library3d;
 pub(crate) use copying::ASK as PASTE;
+pub(crate) use grass3d::MapAsked;
 pub(crate) use library3d::Shelf;
 pub(crate) mod listing;
 mod marker_checks;
@@ -721,6 +722,8 @@ pub(crate) struct EngineWorkspaceView {
     /// Files from outside the project that are being copied into it.
     incoming: Vec<incoming::Incoming>,
     files_to_open: Vec<(PathBuf, Option<(usize, usize)>)>,
+    /// A height map that the person is to be asked for.
+    asks_map: Option<MapAsked>,
     scripts: Vec<(Rc<document::Script>, PathBuf)>,
     behaviours: HashMap<String, (PathBuf, (usize, usize))>,
     prefab_target: Option<Option<usize>>,
@@ -834,6 +837,7 @@ impl EngineWorkspaceView {
             live: None,
             elsewhere: None,
             files_to_open: Vec::new(),
+            asks_map: None,
             incoming: Vec::new(),
             scripts: Vec::new(),
             behaviours: HashMap::new(),

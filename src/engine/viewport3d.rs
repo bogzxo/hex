@@ -45,7 +45,7 @@ use super::library3d::Library3D;
 use super::markers3d::Sight;
 use super::models::News;
 use super::gizmos3d::{self, Grip, Pull, Stand};
-use super::grass3d::{self, Brush, Mode, Paints, Tab};
+use super::grass3d::{self, Brush, MapAsked, Mode, Paints, Tab};
 use super::play::LivePoses;
 use super::path3d::{self, Bend};
 use super::presets3d::Presets;
@@ -134,6 +134,10 @@ pub(super) enum Chip {
     /// A mode of the brush, and a page of the single plants that it can paint. `None` closes them.
     Mode(Mode),
     Kinds(Option<usize>),
+    /// Does what the brush is set to on the whole terrain.
+    WholeLand,
+    /// Asks for a height map to stamp, or writes the terrain into one.
+    HeightMap(MapAsked),
     /// Between the sliders, where a click is not meant for the scene.
     Panel,
     /// The panel of a clip that is tried on.
@@ -299,6 +303,8 @@ fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brus
     if !kinds.is_empty() {
         high += TABS * (1 + open.len() + usize::from(page.is_some() && pages > 1)) as f32;
     }
+    let ends = if mode == Mode::Sculpt && rows.iter().flatten().any(|tab| matches!(tab.paints, Paints::Stamp(_))) { ends_of_sculpting(brush, active) } else { vec![] };
+    high += TABS * ends.len() as f32;
     let lacks = if mode == Mode::Biomes && matches!(active, Some(Paints::Biome(_))) { &*brush.lacks } else { &[] };
     let lines: Vec<_> = lacks.iter().flat_map(|lack| parts::wrap(ctx.font, lack, text::SMALL, PANEL.x - NOTE * 2.0)).collect();
     let note = if lines.is_empty() { 0.0 } else { lines.len() as f32 * NOTE_LINE + NOTE };
@@ -366,6 +372,9 @@ fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brus
     for tabs in others {
         row(ctx, choices(tabs, active), hits);
     }
+    for tabs in &ends {
+        row(ctx, tabs.iter().map(|(name, says, chip)| (&**name, *says, false, *chip)).collect(), hits);
+    }
     if kinds.is_empty() {
         return;
     }
@@ -383,6 +392,19 @@ fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brus
         let turn = |name, to: usize| (name, "More plant types", false, Chip::Kinds(Some(to % pages)));
         row(ctx, vec![turn("Previous", page + pages - 1), turn("Next", page + 1)], hits);
     }
+}
+
+/// What there is to press below the tools for the land, row after row.
+fn ends_of_sculpting(brush: &Brush, active: Option<Paints>) -> Vec<Vec<(String, &'static str, Chip)>> {
+    let mut rows = vec![];
+    if let Some(name) = brush.map_name(active) {
+        rows.push(vec![(name.to_owned(), "Choose another height map", Chip::HeightMap(MapAsked::Take))]);
+    }
+    if active.is_some_and(EngineWorkspaceView::works_everywhere) {
+        rows.push(vec![("Apply to Whole Terrain".to_owned(), "Apply the tool with these settings to the whole terrain", Chip::WholeLand)]);
+    }
+    rows.push(vec![("Export Height Map...".to_owned(), "Write the terrain to a PNG or RAW file with 16 bits per pixel", Chip::HeightMap(MapAsked::Give))]);
+    rows
 }
 
 /// The track of a slider in a panel.
@@ -1529,12 +1551,18 @@ impl EngineWorkspaceView {
             Chip::Axes => view.own_axes = !view.own_axes,
             Chip::Paints(paints) => {
                 view.brush.choose(paints);
+                let lacks_map = view.brush.lacks_map(paints);
                 if let Paints::Biome(which) = paints {
                     self.prepare_biome(which, true);
+                }
+                if lacks_map {
+                    self.ask_for_map(MapAsked::Take);
                 }
             }
             Chip::Mode(mode) => view.brush.turn_to(mode),
             Chip::Kinds(page) => view.brush.show_kinds(page),
+            Chip::WholeLand => self.work_everywhere(),
+            Chip::HeightMap(asked) => self.ask_for_map(asked),
             Chip::Slide(_) | Chip::Brush(_) | Chip::Panel => {}
             Chip::Tool(part) => self.press_tool(part),
             Chip::Clip(press) => {
@@ -4383,6 +4411,70 @@ mod tests {
         assert!(view.save());
         assert_eq!(std::fs::read_dir(root.join("terrain/Island_Terrain")).unwrap().count(), 0, "flat ground has no file");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A mountain and a ramp follow the pointer until the button is let go, and each is one step back. The whole terrain takes a tool at
+    /// once, and what is exported can be stamped again.
+    #[test]
+    fn landforms_and_ramps_are_placed_and_a_height_map_goes_out_and_in() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().to_path_buf();
+        let path = root.join("Island.scene.hor");
+        std::fs::write(&path, "scene 3d\n").unwrap();
+        let mut view = view();
+        *view.view3d.get_mut() = None;
+        view.set_workspace_data(Some(root.clone()), None);
+        view.load(path.clone());
+        assert!(view.create_blocks("Terrain: Small Terrain, 128 m"));
+        see_land(&mut view, &root, &path);
+        let height = |view: &EngineWorkspaceView, at: Vec2| {
+            view.document.as_ref().unwrap().lands.get("terrain/Island_Terrain").map_or(0.0, |land| land.heights.height_at(at))
+        };
+        let area = view.layout(BOUNDS).view;
+        let (middle, aside) = (area.center(), area.center() + Vec2::new(0.0, area.height * 0.2));
+
+        view.press_3d(Chip::Paints(Paints::Stamp(2)));
+        assert_eq!(view.paints(), Some(Paints::Stamp(2)));
+        view.view3d.get_mut().as_mut().unwrap().brush.slide(Paints::Stamp(2), 0, 0.3);
+        assert!(view.begin_stroke(middle, area, false, false));
+        let first = height(&view, Vec2::ZERO);
+        assert!(first > 10.0, "a plateau stands there while the button is held, {first}");
+        view.stroke(middle + Vec2::X * area.width * 0.3, area);
+        assert!(height(&view, Vec2::ZERO) < first, "it went along and left nothing behind");
+        view.stroke(middle, area);
+        assert!(view.end_stroke(true));
+        see_land(&mut view, &root, &path);
+        let plateau = height(&view, Vec2::ZERO);
+        assert!((plateau - first).abs() < 0.5, "{plateau} and {first}");
+
+        view.press_3d(Chip::Paints(Paints::Ramp));
+        view.view3d.get_mut().as_mut().unwrap().brush.slide(Paints::Ramp, 0, 0.3);
+        assert!(view.begin_stroke(middle, area, false, false));
+        view.stroke(aside, area);
+        assert!(view.end_stroke(false));
+        assert_eq!(height(&view, Vec2::ZERO), plateau, "Escape leaves nothing of a ramp");
+
+        view.press_3d(Chip::Paints(Paints::Land(horizon::terrain::Tool::Terrace)));
+        view.press_3d(Chip::WholeLand);
+        see_land(&mut view, &root, &path);
+        let file = root.join("land.png");
+        view.press_3d(Chip::HeightMap(MapAsked::Give));
+        assert_eq!(view.take_asked_map(), Some(MapAsked::Give));
+        view.with_map(MapAsked::Give, &file);
+        assert!(file.is_file());
+        let document = view.document.as_mut().unwrap();
+        document.undo();
+        document.undo();
+        assert_eq!(height(&view, Vec2::ZERO), 0.0);
+        see_land(&mut view, &root, &path);
+
+        view.press_3d(Chip::Paints(Paints::Stamp(5)));
+        assert_eq!(view.take_asked_map(), Some(MapAsked::Take), "there is none yet");
+        view.with_map(MapAsked::Take, &file);
+        view.press_3d(Chip::WholeLand);
+        let high = height(&view, Vec2::ZERO);
+        assert!(high > 10.0, "{high}");
+        assert_eq!(view.take_asked_map(), None);
     }
 
     #[test]
