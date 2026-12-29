@@ -429,6 +429,13 @@ impl EditorTab {
         &self.external_change
     }
 
+    /// The language of a tab without a file. One that isn't known leaves it as it is.
+    pub fn set_language(&mut self, language: &str) {
+        if self.widget.set_language_id(language) {
+            self.language_override = Some(language.to_owned());
+        }
+    }
+
     pub fn language_override(&self) -> Option<&str> {
         self.language_override.as_deref()
     }
