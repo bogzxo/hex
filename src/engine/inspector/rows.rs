@@ -69,7 +69,7 @@ impl Item {
                 let end = if before.is_some_and(Self::is_line) { space::INNER } else { 0.0 };
                 end + rows.part + if *is_open { space::TIGHT } else { space::INNER }
             }
-            Self::Note { .. } | Self::Group(_) | Self::Loads(_) => rows.line,
+            Self::Note { .. } | Self::Group { .. } | Self::Loads(_) => rows.line,
             Self::Control(control) => control.height(),
         }
     }
@@ -78,7 +78,7 @@ impl Item {
     fn is_line(&self) -> bool {
         match self {
             Self::Field { property, .. } => spot(property) == Spot::Line,
-            Self::Note { .. } | Self::Group(_) | Self::Rig(_) | Self::Area(_) | Self::Unpack(_) | Self::Loads(_) => true,
+            Self::Note { .. } | Self::Group { .. } | Self::Rig(_) | Self::Area(_) | Self::Unpack(_) | Self::Loads(_) => true,
             Self::Head { .. } | Self::Buttons { .. } | Self::Section { .. } | Self::Control(_) => false,
         }
     }
@@ -459,13 +459,22 @@ pub(in super::super) fn paint_items(
                     let hit = reason.at.as_ref().map_or(Hit::Note, |spot| Hit::Source(spot.file.clone(), spot.line));
                     brush.hit(area, hit, reason.more.clone());
                 }
-                Item::Group(name) => {
+                Item::Group { key, name, says, is_open } => {
                     // Nearer to what it is about than to what is above it.
                     let area = Rect::new(row.x, y + space::TIGHT, row.width, rows.line - space::TIGHT);
-                    let after = brush.word(area, name, text::SIDE, true) + space::INNER;
-                    if after < row.right() {
-                        brush.canvas.fill_rect(Rect::new(after, area.center().y, row.right() - after, line::THIN), t.faint_line());
+                    parts::fold(brush.canvas, t, Rect { width: icon::ARROW, ..area }, *is_open);
+                    let from = area.x + icon::ARROW + space::NEAR;
+                    let named = Rect::new(from, area.y, (area.right() - from).max(0.0), area.height);
+                    let after = brush.word(named, name, text::SIDE, brush.over(area) != State::Over) + space::INNER;
+                    let rest = Rect::new(after, area.y, (row.right() - after).max(0.0), area.height);
+                    let mut end = row.right();
+                    if !says.is_empty() {
+                        end = parts::word_at_end(brush.canvas, font, rest, says, text::SIDE, t.quiet()) - space::INNER;
                     }
+                    if after < end {
+                        brush.canvas.fill_rect(Rect::new(after, area.center().y, end - after, line::THIN), t.faint_line());
+                    }
+                    brush.hit(area, Hit::FoldGroup(Rc::clone(key)), if *is_open { "Collapse group" } else { "Expand group" });
                 }
                 Item::Field { property, label, raw, hint, is_set, overridden, picture, missing, mixed, when: _ } => {
                     let shown = Shown { property, raw, is_set: *is_set, mixed: *mixed, picture: picture.as_deref(), missing: *missing };

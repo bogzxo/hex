@@ -558,6 +558,7 @@ entity Hero: prefabs.Hero { position: (4, 0, 0) }
         assert_eq!(edits("{ density: 0.4 }", "{ density: 0.2, height: 3 }"), ["Sky Environment3D fog.density: 0.2, fog.height: 3"]);
         assert_eq!(edits("density: 0.1", "density: 0.3"), ["Far environment fog.density: 0.3"]);
         assert_eq!(edits("density: 1", "density: 2"), ["Far/Lamp fog density: 2"]);
+        assert_eq!(edits("    environment.fog.density: 0.1,\n", "    Model.soft.chest.stiffness: 4,\n"), ["Far/Model soft chest.stiffness: 4"]);
         assert_eq!(edits("strength: 2", "strength: 3"), ["Far/Room sky wind.strength: 3"]);
         // What is taken out is as it is by itself.
         let plain = edits("        fog: { density: 0.4 },\n", "");

@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use glam::{Affine3A, Vec3};
-use horizon::components3d::{AssetPath, BlockCsg3D, GroundMasks3D, KNEE, Mesh3D, PrototypeBlock3D, Scatter3D, ScatterCollision3D, Terrain3D, TerrainHeights3D};
+use horizon::components3d::{AssetPath, BlockCsg3D, GroundMasks3D, KNEE, Mesh3D, PrototypeBlock3D, Scatter3D, ScatterCollision3D, Terrain3D, TerrainHeights3D, TerrainHole3D};
 use horizon::scatter::Cut;
 use horizon::scene::EntityId;
 use horizon::scene_view::join;
@@ -30,8 +30,8 @@ pub(in crate::engine) use survey::{Field, Growth, Land, Placed, Thing, Water, Wa
 pub(in crate::engine) use touch::{Body, held_together, near_pairs};
 pub(in crate::engine) use walk::{OnFoot, Reached};
 
-/// How long models that nobody has cooked yet are waited for.
-const PATIENCE: Duration = Duration::from_secs(45);
+/// How long models that nobody has cooked yet are waited for. The larger trees take a minute on a PC that has other work, but only once.
+const PATIENCE: Duration = Duration::from_secs(120);
 /// Two floors that are nearer to each other are the same one, in metres.
 const SAME: f32 = 0.02;
 
@@ -116,6 +116,8 @@ impl Measurer {
     pub fn new(library: Rc<Library3D>, document: &Document, goes_on: &dyn Fn() -> bool) -> Self {
         let mut view = Viewport3D::new(library, &document.path);
         view.read_now(document);
+        document.masks.show(&mut view.scene.world);
+        document.lands.show(&mut view.scene.world);
         let missing = view.wait_for_shapes(true, goes_on);
         let world = &view.scene.world;
         let assets: HashSet<&str> = world.query::<Mesh3D>().map(|(_, mesh)| mesh.asset.as_str()).collect();
@@ -159,11 +161,19 @@ impl Measurer {
             if !goes_on() {
                 return Err("Stopped".to_owned());
             }
-            if Instant::now() >= end {
-                return Err(format!("{} can't be read or is still being prepared", waits.join(", ")));
-            }
             library.models.borrow_mut().need(library.scattered.get(), things.assets());
             library.models.borrow_mut().poll(&mut vec![]);
+            if !library.models.borrow().is_busy() {
+                // What came with this last look is there now.
+                let waits = things.ask(&library, document, &recipe)?;
+                if waits.is_empty() {
+                    break;
+                }
+                return Err(format!("{} can't be read", waits.join(", ")));
+            }
+            if Instant::now() >= end {
+                return Err(format!("{} is still being prepared, which happens once for each model. Try again in a minute", waits.join(", ")));
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
         let own = document.placed_by(group, &recipe);
@@ -305,7 +315,10 @@ impl Measurer {
             let (low, high) = own.span;
             let middle = (low + high) * 0.5;
             let named: HashSet<EntityId> = own.on.iter().flat_map(|index| self.family(*index)).collect();
-            let land = self.lands.iter().filter_map(|(_, land)| Some(land.at(world, middle)?.y)).reduce(f32::max);
+            // A hole takes away the ground that it lies on.
+            let is_hole = own.family.iter().any(|id| world.get::<TerrainHole3D>(*id).is_some());
+            let height = |land: &Lies| if is_hole { land.uncut(world, middle) } else { land.at(world, middle) };
+            let land = self.lands.iter().filter_map(|(_, land)| Some(height(land)?.y)).reduce(f32::max);
             let carries = |solid: &&Solid| {
                 let is_ground = if own.on.is_empty() { !placed.contains(&solid.id) } else { named.contains(&solid.id) };
                 solid.carries && is_ground && !own.family.contains(&solid.id)
@@ -479,6 +492,6 @@ mod tests {
         assert_eq!(lifts(&[(1, vec![]), (2, vec![])]), [-3.0, -5.0], "both stand on the floor");
         assert_eq!(lifts(&[(2, vec![1]), (1, vec![])]), [-3.0, -4.0], "the upper one stands on the lower one, which has come down first");
         assert_eq!(lifts(&[(2, vec![1])]), [-1.0]);
-        assert!(measurer.set_down(&document, &[(1, vec![])], &[0, 1]).unwrap_err().contains("Name what it stands on"));
+        assert!(measurer.set_down(&document, &[(1, vec![])], &[0, 1, 2]).unwrap_err().contains("Name what it stands on"));
     }
 }

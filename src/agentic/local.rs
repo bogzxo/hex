@@ -35,7 +35,7 @@ const LEFT_OUT: &str = "(This answer was taken out to save room. Call the tool a
 const STOPPED: &str = "stopped";
 
 /// The tools, the most useful first. A model with little room gets those that fit.
-const BY_USE: [&str; 30] = [
+const BY_USE: [&str; 31] = [
     "read_file",
     "search",
     "edit_file",
@@ -58,6 +58,7 @@ const BY_USE: [&str; 30] = [
     "time_travel",
     "rename",
     "quick_fix",
+    "world",
     "terrain",
     "assets",
     "history",

@@ -28,6 +28,7 @@ mod ground3d;
 mod grounds3d;
 mod person;
 mod prefab_picture;
+mod model_sets;
 mod models;
 pub(crate) mod incoming;
 mod inspector;
@@ -205,6 +206,8 @@ enum Hit {
     AddComponent,
     Component(String),
     FoldComponent(usize),
+    /// A group of fields, by the kind of its component and its name.
+    FoldGroup(Rc<str>),
     RemoveComponent(usize),
     Property(Property),
     Choice(Property, String),
@@ -2036,10 +2039,12 @@ impl EngineWorkspaceView {
                 let typed = !editor.text().is_empty();
                 self.edit = Some(editor);
                 let first = self.options(&Popup::Create).into_iter().next();
-                self.edit = None;
+                // What is made may open a list of its own.
+                (self.popup, self.edit) = (None, None);
                 if let Some((_, Hit::Create(kind))) = first.filter(|_| typed) {
                     self.create_beside(kind.as_deref());
                 }
+                return;
             }
             Edit::File if matches!(self.popup, Some(Popup::Scatter(..))) => {
                 let typed = !editor.text().trim().is_empty();
@@ -2095,7 +2100,11 @@ impl EngineWorkspaceView {
         }
         let chosen = self.selected().and_then(|id| Some((id, self.document.as_ref()?.entities.get(id)?)));
         let has = |kind: &str| chosen.is_some_and(|(_, node)| node.component(kind).is_some());
-        const STANDS_ALONE: [&str; 7] = ["DirectionalLight3D", "Environment3D", "Water3D", "River3D", "Road3D", "Fence3D", "Scatter3D"];
+        // The camera is what is chosen in a scene that was just opened.
+        const STANDS_ALONE: [&str; 16] = [
+            "Camera3D", "DirectionalLight3D", "OmniLight3D", "SpotLight3D", "LightProbeVolume3D", "ReflectionProbe3D", "Environment3D",
+            "EnvironmentVolume3D", "FogVolume3D", "Path3D", "Water3D", "River3D", "Road3D", "Fence3D", "Scatter3D", "TerrainHole3D",
+        ];
         let stands_alone = chosen.is_some_and(|(_, node)| node.parent.is_none()) && STANDS_ALONE.into_iter().any(has);
         let is_prefab = self.document.as_ref().is_some_and(|document| document.format.prefab());
         match kind {
@@ -2160,9 +2169,9 @@ impl EngineWorkspaceView {
             Some(Hit::Timeline) => self.press_timeline(point, ctx),
             Some(Hit::Note) => {}
             Some(Hit::Create(kind)) => {
+                // What is made may open a list of its own.
+                (self.popup, self.edit) = (None, None);
                 self.create_beside(kind.as_deref());
-                self.popup = None;
-                self.edit = None;
             }
             _ => {}
         }
@@ -3362,6 +3371,7 @@ mod script_saved_tests {
             self.ui.get_mut(self.id).unwrap()
         }
 
+        #[track_caller]
         pub(super) fn area(&self, wanted: impl Fn(&Hit) -> bool) -> Rect {
             self.view().hits.borrow().iter().rfind(|region| wanted(&region.hit)).expect("it is on show").area
         }
@@ -3955,7 +3965,12 @@ mod script_saved_tests {
         let kind = ground.component("PlantKind3D").unwrap();
         assert_eq!(document::field_value(&kind.fields, &document.source, &["density"]), Some("0"));
         assert!(document.entities[named(view, "Ground").unwrap()].component("TerrainLayer3D").is_some());
-        assert_eq!(document.entities.len(), 5);
+        assert_eq!(document.entities.len(), 7);
+        // A scene opens with its camera chosen, and a road below that would hang in the air and turn with it.
+        view.select(named(view, "Camera"));
+        view.create_beside(Some("Road3D"));
+        let road = named(view, "Road").unwrap();
+        assert_eq!(view.document.as_ref().unwrap().entities[road].parent, None);
     }
 
     #[test]
