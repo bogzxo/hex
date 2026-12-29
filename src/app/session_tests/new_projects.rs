@@ -2,6 +2,7 @@
 //! run. What the table of New Project says was proven is what passes here.
 
 use super::*;
+use horizon::graphics::{Filter, Image};
 use crate::engine::publish::{Event, Options, publish};
 
 /// The finished games to take apart: the type, a script and a line of it that runs in every step.
@@ -181,6 +182,130 @@ fn a_game_has_any_name_that_somebody_gives_it() {
             let report = publish(&options, &mut |event| if let Event::Log(line) = event { said.push(line) });
             let finished = report.unwrap_or_else(|why| panic!("{name}, {why}\n{}", said.join("\n"))).output;
             assert!(finished.exists() && finished.file_name().is_some_and(|file| file.to_string_lossy().starts_with(word)), "{}", finished.display());
+        }
+        end(window);
+    });
+}
+
+/// What a window of a program shows once it has a frame.
+fn frame_of(file: &Path) -> Option<[u32; 2]> {
+    // It is there before all of it is written.
+    let image = Image::decode(&fs::read(file).ok()?, Filter::Linear).ok()?;
+    let _ = fs::remove_file(file);
+    Some(image.size().to_array().map(|length| length as u32))
+}
+
+/// Makes a project of `one` with all that the window suggests, as most people do.
+fn suggested(window: &mut Window, one: &str) -> PathBuf {
+    app(window).new_project_open(Some(("hidl", one)));
+    window.frame();
+    let form = app(window).new_project_form().expect("the form");
+    assert_eq!(form.chosen_type().map(|chosen| chosen.id.as_str()), Some(one), "it is offered");
+    // Until it is known what is there, the form still says what it said of the folder before.
+    wait(window, "a free folder", |app| {
+        app.new_project_form().is_some_and(|form| form.place().says == "available" && !Path::new(&form.folder()).exists())
+    });
+    let project = PathBuf::from(app(window).new_project_form().expect("the form").folder());
+    keys(window, "Enter");
+    wait(window, "the project", |app| {
+        let failed = app.new_project_form().and_then(|form| form.failure()).map(|(why, _)| why.to_owned());
+        assert_eq!(failed, None);
+        app.primary_root().is_some_and(|root| root == project)
+    });
+    wait(window, "its first file", |app| app.editor.active_path().is_some_and(|file| file.starts_with(&project)));
+    // It keeps the keyboard until it is out of sight.
+    wait(window, "the form to go", |app| !app.shell_command_context().modal_open);
+    project
+}
+
+/// Where the new app keeps its tasks here. The home of a test has none of the folders that the system makes for a person.
+const KEPT: (&str, &str) = ("HIDL_DATA_DIR", "kept");
+
+/// Who sits before the window of the new app: writes a task down and closes the window.
+const ADDS_A_TASK: &str = "press title\ntype Milk\npress add\nshot FRAME\nclose\n";
+
+fn before_the_window(folder: &Path) {
+    let steps = ADDS_A_TASK.replace("FRAME", &folder.join("frame.png").display().to_string());
+    fs::write(folder.join("steps.txt"), steps).expect("the steps");
+}
+
+fn no_mistake(app: &HexApp) {
+    assert!(!app.tools.debug.is_trapped(), "{:?}", app.tools.debug.trap_text());
+}
+
+/// F5 on the desktop app of 5.0 ended with "No window available".
+#[test]
+fn f5_opens_the_window_of_a_new_desktop_app_and_its_buttons_stop_at_a_breakpoint() {
+    let test = "new_projects::f5_opens_the_window_of_a_new_desktop_app_and_its_buttons_stop_at_a_breakpoint";
+    alone_with(test, &["hidl", "horizon-app"], &[("HORIZON_STEPS", "steps.txt"), KEPT], |folder| {
+        before_the_window(folder);
+        let mut window = start(folder, &[]);
+        let project = named(&mut window, &folder.join("with spaces"), "desktop_app", "My Tasks", "MyTasks");
+        let script = project.join("scripts/Main.hor");
+        app(&mut window).dispatch(AppAction::OpenFile(script.clone()));
+        window.frame();
+        let line = window.text().lines().position(|line| line.contains("this.tasks.push(")).expect("the line") as u32;
+        app(&mut window).tools.debug.toggle_breakpoint(&script, line);
+        keys(&mut window, "F5");
+        wait(&mut window, "the stop", |app| {
+            no_mistake(app);
+            app.tools.debug.is_stopped() && app.tools.debug.active_location().is_some_and(|at| at.line == line as usize)
+        });
+        keys(&mut window, "F5");
+        wait(&mut window, "the end of it", |app| {
+            no_mistake(app);
+            !app.tools.debug.is_debugging()
+        });
+        assert_eq!(frame_of(&folder.join("frame.png")), Some([480, 560]));
+        // Without the debugger it is the same window.
+        keys(&mut window, "Ctrl+F5");
+        let frame = folder.join("frame.png");
+        wait(&mut window, "the window", |_| frame_of(&frame) == Some([480, 560]));
+        tests_pass(&mut window, 1);
+        end(window);
+    });
+}
+
+/// Every type of HIDL as it is offered, with nothing changed about it: F5 shows a window with something in it, or runs the program
+/// to its end.
+#[test]
+fn f5_starts_every_new_project_of_hidl_as_it_is_suggested() {
+    let test = "new_projects::f5_starts_every_new_project_of_hidl_as_it_is_suggested";
+    let files = [("HORIZON_STEPS", "steps.txt"), ("HORIZON_SCREENSHOT", "frame.png@1"), KEPT];
+    alone_with(test, &["hidl", "horizon-app", "horizon-player"], &files, |folder| {
+        before_the_window(folder);
+        let mut window = start(folder, &[]);
+        let frame = folder.join("frame.png");
+        let offered = crate::new_project::table().shown().language("hidl").expect("HIDL").types.clone();
+        for one in offered {
+            // A library has nothing to start, and an extension starts in Hex itself.
+            if matches!(one.id.as_str(), "library" | "extension") {
+                continue;
+            }
+            suggested(&mut window, &one.id);
+            keys(&mut window, "F5");
+            if one.id == "terminal" {
+                wait(&mut window, "what it prints", |app| {
+                    no_mistake(app);
+                    app.tools.debug.console().text().contains("Hello")
+                });
+            } else {
+                let mut size = None;
+                wait(&mut window, &format!("the window of {}", one.id), |app| {
+                    no_mistake(app);
+                    size = frame_of(&frame);
+                    size.is_some()
+                });
+                assert!(size.is_some_and(|size| size[0] > 100 && size[1] > 100), "{}, {size:?}", one.id);
+            }
+            // A program that has printed its lines stands at its last step, so that its values can still be looked at.
+            if app(&mut window).engine_has_child() || app(&mut window).tools.debug.is_debugging() {
+                keys(&mut window, "Shift+F5");
+            }
+            wait(&mut window, &format!("the end of {}", one.id), |app| {
+                no_mistake(app);
+                !app.engine_has_child() && !app.tools.debug.is_debugging()
+            });
         }
         end(window);
     });

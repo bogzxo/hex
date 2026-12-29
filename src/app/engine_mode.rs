@@ -1889,6 +1889,13 @@ impl super::HexApp {
             bridge_flag,
         }) = runner_for(&root, open.clone())
         else {
+            // A program of HIDL that is no game starts with the same keys, from the workspace that debugs it.
+            if open.is_none() && root.join("project.hor").is_file() && publish::entry_scene(&root).is_none() {
+                let start = if self.engine_state.undebugged { "run.without_debugging" } else { "debug.continue" };
+                self.engine_leave();
+                self.queue.push(AppAction::RunCommand(start.to_owned()));
+                return;
+            }
             self.set_status(
                 "Nothing to run: no Cargo.toml, project file or game project in this folder",
                 true,
