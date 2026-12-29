@@ -19,7 +19,7 @@ const SUNK: f32 = 0.5;
 /// The part of the smaller box that both have, from which on two things are looked at.
 const SHARED: f32 = 0.15;
 /// Leaves and branches of plants go through each other above this height, in metres.
-const CROWNS: f32 = 2.0;
+const CANOPY: f32 = 2.0;
 /// How deep in water something may stand, in metres.
 const WET: f32 = 0.3;
 /// The part of a road that has to be free, and how high over it somebody looks for obstacles.
@@ -161,7 +161,7 @@ impl Known {
             let shared = volume((low, high)) / volume(a.thing.span).min(volume(b.thing.span));
             // Crowns grow through each other and over roofs, trunks don't.
             let has_plant = is_plant(a.thing) || is_plant(b.thing);
-            if has_plant && low.y > a.thing.span.0.y.max(b.thing.span.0.y) + CROWNS || has_plant && !trunks_meet(a.thing, b.thing, &is_plant) {
+            if has_plant && low.y > a.thing.span.0.y.max(b.thing.span.0.y) + CANOPY || has_plant && !trunks_meet(a.thing, b.thing, &is_plant) {
                 continue;
             }
             if shared >= SHARED && a.is_through(b) {

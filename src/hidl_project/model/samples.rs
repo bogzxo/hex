@@ -35,12 +35,17 @@ impl SampleProject {
     /// What somebody reads who opens it without its module.
     #[must_use]
     pub fn missing(&self) -> String {
+        if self.module == FOREST && !cfg!(windows) {
+            return format!("{FOREST} is only available in Hex for Windows.");
+        }
         format!("Module not installed: {}. Install it from Help > Modules and Updates.", self.module)
     }
 }
 
 /// The module with the three games.
 const GAMES: &str = "Sample Games";
+/// The module with the landscape. The packages for Linux and macOS don't have it.
+const FOREST: &str = "Forest Sample";
 
 pub const SAMPLES: [SampleProject; 4] = [
     SampleProject {
@@ -92,7 +97,7 @@ pub const SAMPLES: [SampleProject; 4] = [
         default_name: "forest",
         default_namespace: "Forest",
         entry_scene: "scenes/Forest.scene.hor",
-        module: "Forest Sample",
+        module: FOREST,
         is_large: true,
     },
 ];
