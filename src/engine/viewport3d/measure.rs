@@ -8,17 +8,18 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use glam::{Affine3A, Vec3};
-use horizon::components3d::{AssetPath, Mesh3D, PrototypeBlock3D, Terrain3D, TerrainHeights3D};
+use horizon::components3d::{AssetPath, KNEE, Mesh3D, PrototypeBlock3D, Scatter3D, ScatterCollision3D, Terrain3D, TerrainHeights3D};
 use horizon::scene::EntityId;
 use horizon::scene_view::join;
 use horizon_ui::overlay::{Span, corners_of};
 
-use super::super::document::Document;
+use super::super::document::{Document, stem_of};
 use super::super::library3d::Library3D;
 use super::super::sculpt3d::Lies;
 use super::super::snap3d;
 use super::Viewport3D;
 use super::ground::{LEVEL, enters, meets, normal_of};
+use super::scatter::{Strewn, Things};
 
 /// How long models that nobody has cooked yet are waited for.
 const PATIENCE: Duration = Duration::from_secs(45);
@@ -62,6 +63,41 @@ pub(in crate::engine) struct Measurer {
     pub missing: Vec<String>,
 }
 
+/// What came of a recipe.
+pub(in crate::engine) struct Strewed {
+    strewn: Strewn,
+    recipe: Scatter3D,
+    /// What else is below the group, changed or added by somebody.
+    kept: usize,
+}
+
+impl Strewed {
+    /// All of it in a few sentences: what is there, what was left out and why, and which of them have colliders.
+    pub fn says(&self, name: &str) -> String {
+        let (answer, recipe) = (&self.strewn.answer, &self.recipe);
+        let mut many = vec![0_usize; recipe.models.len()];
+        for one in &answer.placed {
+            many[one.thing] += 1;
+        }
+        let each: Vec<String> = recipe.models.iter().zip(&many).map(|(model, many)| format!("{} {many}", stem_of(model))).collect();
+        let asked = answer.placed.len() + answer.left_out.len();
+        let mut said = format!("placed {} of {asked} below {name}: {}, on {} m².", answer.placed.len(), each.join(", "), answer.area.round());
+        if !answer.left_out.is_empty() {
+            let reasons: Vec<String> = self.strewn.reasons().into_iter().map(|(many, why)| format!("{many} {why}")).collect();
+            said += &format!(" Left out {}: {}.", answer.left_out.len(), reasons.join(", "));
+        }
+        said += &match (recipe.collision, self.strewn.solid(recipe)) {
+            (_, 0) => " None has a Collider3D.".to_owned(),
+            (ScatterCollision3D::Auto, solid) => format!(" {solid} have a Collider3D, because they are higher than {KNEE} m."),
+            (_, solid) => format!(" {solid} have a Collider3D."),
+        };
+        if self.kept > 0 {
+            said += &format!(" {} others below it stayed as they were, since they were changed or added by hand.", self.kept);
+        }
+        said
+    }
+}
+
 fn written(path: &PathBuf) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
@@ -91,6 +127,45 @@ impl Measurer {
     /// Whether the files of its models are still the ones that were read.
     pub fn is_fresh(&self) -> bool {
         self.files.iter().all(|(file, when)| written(file) == *when)
+    }
+
+    /// Places the things of a group anew by its recipe, writes them into the document and reads the scene with them. What was
+    /// known of its places before isn't true any more then.
+    pub fn strew(&mut self, document: &mut Document, group: usize, goes_on: &dyn Fn() -> bool) -> Result<Strewed, String> {
+        let view = &mut self.view;
+        let library = Rc::clone(&view.library);
+        let recipe = view.scene.id_of(group).and_then(|id| view.scene.world.get::<Scatter3D>(id)).cloned();
+        let mut recipe = recipe.ok_or("it has no Scatter3D")?;
+        if recipe.models.is_empty() {
+            return Err("it has no models".to_owned());
+        }
+        let shape = view.shape(document, Vec3::from(document.world3(group).translation), &recipe)?;
+        let mut things = Things::default();
+        let end = Instant::now() + PATIENCE;
+        loop {
+            let waits = things.ask(&library, document, &recipe)?;
+            if waits.is_empty() {
+                break;
+            }
+            if !goes_on() {
+                return Err("Stopped".to_owned());
+            }
+            if Instant::now() >= end {
+                return Err(format!("{} can't be read or is still being prepared", waits.join(", ")));
+            }
+            library.models.borrow_mut().need(library.scattered.get(), things.assets());
+            library.models.borrow_mut().poll(&mut vec![]);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let own = document.placed_by(group, &recipe);
+        let kept = document.children_of(group).count() - own.len();
+        let around = view.surroundings(document, &shape, &view.families(&own));
+        let strewn = view.strew(document, &shape, &recipe, &things, &around)?;
+        document.put_strewn(group, &mut recipe, &strewn.answer.placed, &strewn.heights)?;
+        view.read_now(document);
+        // The next group keeps clear of these, so the scene holds their models now.
+        view.wait_for_shapes(true, goes_on);
+        Ok(Strewed { strewn, recipe, kept })
     }
 
     fn triangles<'a>(&'a self, solid: &'a Solid) -> &'a [[Vec3; 3]] {

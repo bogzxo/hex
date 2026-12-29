@@ -17,6 +17,8 @@ use super::super::{path3d, prefabs, schema3d};
 use super::values::{Takes, flat};
 use super::{Scene, last_word, near};
 
+mod scatter;
+
 const BLOCK: &str = "PrototypeBlock3D";
 const MATERIAL: &str = "Material3D";
 
@@ -37,6 +39,7 @@ pub(crate) enum Do {
     Detach,
     Marker,
     Environment,
+    Scatter,
 }
 
 /// One change, as a call has it.
@@ -83,6 +86,8 @@ pub(crate) struct Edited {
     pub done: Vec<String>,
     /// Those that are to stand on the ground, which only somebody who knows the models can say.
     pub on_ground: Vec<String>,
+    /// The groups that things are scattered for, which takes the ground and the models as well.
+    pub scattered: Vec<String>,
 }
 
 fn three(numbers: &[f32], what: &str) -> Result<Vec3, String> {
@@ -120,7 +125,9 @@ impl Scene {
             match self.step(step) {
                 Ok((done, stands)) => {
                     edited.done.push(done);
-                    if step.on_ground {
+                    if let (Do::Scatter, [group, rest @ ..]) = (step.what, stands.as_slice()) {
+                        edited.strews(group.clone(), !rest.is_empty());
+                    } else if step.on_ground {
                         edited.on_ground.extend(stands);
                     }
                 }
@@ -269,6 +276,11 @@ impl Scene {
                     self.document.write_all(vec![(*id, Write::NoComponent(at))], true)?;
                 }
                 (format!("took {name} from {}", count(ids.len())), vec![])
+            }
+            Do::Scatter => {
+                let (path, is_low) = self.scatter(step)?;
+                // Named twice, it is put on the ground first.
+                (format!("wrote the recipe of {path}"), vec![path; 1 + usize::from(is_low)])
             }
             Do::Environment => {
                 self.environment(step)?;

@@ -19,7 +19,7 @@ use super::cells::{AREA, Planned, Reason};
 use super::conditions;
 use super::together::{self, Bases};
 use super::document::{
-    Component, Document, Entity, Given, SchemaField, Script, field_value, measure, origin_near, quoted, triple, unquote,
+    Component, Document, Entity, Given, SCATTER, SchemaField, Script, field_value, measure, origin_near, quoted, triple, unquote,
 };
 use super::ground3d::GROUND;
 use super::tags::{self, TAGS};
@@ -362,6 +362,8 @@ pub(super) enum Item {
     Rig(Rc<str>),
     /// Opens the scene file of an area, below its component.
     Area(Rc<str>),
+    /// Takes the recipe from a scattered group, whose number among the components this is, and leaves the objects.
+    Unpack(usize),
     /// One of the large controls of the tab Environment.
     Control(environment3d::Control),
     Field {
@@ -754,7 +756,7 @@ impl Inspector {
         let mut is_shared = true;
         for mut item in items {
             match &mut item {
-                Item::Head { .. } | Item::Rig(_) | Item::Area(_) | Item::Control(_) | Item::Loads(_) => continue,
+                Item::Head { .. } | Item::Rig(_) | Item::Area(_) | Item::Unpack(_) | Item::Control(_) | Item::Loads(_) => continue,
                 Item::Buttons { several, .. } => {
                     if others.iter().any(|other| doc.entities[other.id].base.is_none()) {
                         continue;
@@ -960,6 +962,9 @@ impl Inspector {
                 && !scene.is_empty()
             {
                 items.push(Item::Area(scene.into()));
+            }
+            if component.kind == SCATTER {
+                items.push(Item::Unpack(i));
             }
         }
         // Inherited prefab components not defined inline on the scene entity: their fields are

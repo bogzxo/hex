@@ -6,6 +6,8 @@ mod ground;
 pub(super) mod measure;
 mod over;
 mod repeat;
+pub(super) mod scatter;
+mod scattering;
 pub(super) mod surface;
 mod tool_panel;
 
@@ -55,6 +57,7 @@ use super::world3d::{DocumentWorld3D, Light};
 use super::{Hit, Popup, Region, label, pill, plates};
 pub(super) use arrange::{Arrange, shifted};
 pub(super) use over::says_of;
+pub(super) use scattering::Offers;
 
 /// Seconds from one frame to the next while the chosen figure plays its clip.
 const ACTING: f32 = 1.0 / 60.0;
@@ -434,6 +437,8 @@ enum Hold {
     SlideBrush(usize, Paints),
     /// Moves a slider of the panel for copies.
     SlideTool(u8),
+    /// Moves that panel, which was so far from the pointer.
+    MoveTool(Vec2),
     /// Paints grass.
     Brush,
     /// A marker that is being put down, which turns to the pointer.
@@ -592,6 +597,10 @@ pub(super) struct Viewport3D {
     pub(super) brush: Brush,
     /// Copies that are on show while their panel is open.
     copies: Option<repeat::Copies>,
+    /// The group that is chosen, if it is one that was scattered.
+    scattering: Option<scattering::Scattering>,
+    /// Where the panel of these two is.
+    tool_stands: tool_panel::Stands,
     /// Physics knows the colliders of the scene as they are, with the shapes of all models.
     ground_known: bool,
     /// Whether the scene was read since the last frame, by somebody who couldn't wait for the next one.
@@ -707,6 +716,8 @@ impl Viewport3D {
             trial: None,
             tries: None,
             copies: None,
+            scattering: None,
+            tool_stands: tool_panel::Stands::default(),
         }
     }
 
@@ -1446,11 +1457,14 @@ impl EngineWorkspaceView {
         self.paint_plates(ctx, &plates, hits);
         let first = hits.len();
         let below = view.under_the_plates(area);
-        if let Some(lines) = view.copies.as_ref().map(repeat::Copies::lines) {
-            let tracks = tool_panel::paint(ctx, below, &lines, self.pointer(), hits);
-            if let Some(copies) = &mut view.copies {
-                copies.tracks = tracks;
-            }
+        if let Some(lines) = view.tool_lines() {
+            let root = self.project.as_deref().unwrap_or(Path::new("."));
+            let picture = |ctx: &mut Paint<'_>, area: Rect, file: &Path| {
+                let file = root.join(file);
+                thumbs::paint(ctx.canvas, ctx.theme, area, &self.thumbs.of(&file), &file, false, 1.0);
+            };
+            let tracks = tool_panel::paint(ctx, below, &lines, &mut view.tool_stands, self.pointer(), &picture, hits);
+            view.keep_tracks(tracks);
         } else if brush_panel(below, 0.0).right() < area.right() {
             paint_brush(ctx, below, &rows, &view.brush, hits);
         }
@@ -1718,6 +1732,9 @@ impl EngineWorkspaceView {
         if view.stage.step(dt) {
             ctx.redraw();
             ctx.request_smooth();
+        }
+        if self.tend_scatter() {
+            ctx.redraw_after(LOADING);
         }
         if self.sculpt(self.view_area.get(), dt) {
             ctx.redraw();
@@ -2364,7 +2381,7 @@ impl EngineWorkspaceView {
     pub(super) fn release_3d(&mut self, keep: bool) {
         let Some(view) = self.view3d.get_mut() else { return };
         view.let_go();
-        if self.end_stroke(keep) || self.end_bend(keep) {
+        if self.end_area() || self.end_stroke(keep) || self.end_bend(keep) {
             return;
         }
         let Some(view) = self.view3d.get_mut() else { return };
@@ -2479,6 +2496,15 @@ impl EngineWorkspaceView {
                     ctx.redraw();
                     return true;
                 }
+                if let (true, false, MouseButton::Left, Some(Hit::View3D(Chip::Tool(tool_panel::Part::Grip)))) = (free, open, p.button, &hit) {
+                    if let Some(view) = self.view3d.get_mut() {
+                        let from = view.tool_stands.away - p.position;
+                        view.take_hold(Hold::MoveTool(from), p.position);
+                    }
+                    ctx.focus();
+                    ctx.capture();
+                    return true;
+                }
                 // Alt goes round what is chosen, whatever is under the pointer. After F that is a handle more often
                 // than not.
                 let Modifiers { alt, shift, .. } = event.modifiers;
@@ -2498,7 +2524,8 @@ impl EngineWorkspaceView {
                     && !self.space
                     && !event.modifiers.alt
                     && (!event.modifiers.shift || self.sculpts())
-                    && self.begin_stroke(p.position, area, event.modifiers.primary(), event.modifiers.shift);
+                    && (self.begin_area(p.position, area, event.modifiers.primary())
+                        || self.begin_stroke(p.position, area, event.modifiers.primary(), event.modifiers.shift));
                 let slides = !open && matches!(hit, Some(Hit::View3D(Chip::Brush(_))));
                 let paints = slides.then(|| self.paints().unwrap_or(Paints::Biome(0)));
                 let hand = self.space || tool == super::Tool::Hand;
@@ -2576,11 +2603,13 @@ impl EngineWorkspaceView {
                     Hold::Slide(which) => view.slide(which, p.position.x, area),
                     Hold::SlideBrush(which, paints) => view.slide_brush(paints, which, p.position.x, area),
                     Hold::SlideTool(which) => self.slide_tool(which, p.position.x),
+                    Hold::MoveTool(from) => view.tool_stands.away = p.position + from,
                     Hold::Frame(_) => {}
                     Hold::Mark => {
                         let ray = view.stage.ray(p.position, area);
                         self.turn_mark(p.position, ray);
                     }
+                    Hold::Brush if view.has_area() => self.draw_area(p.position, area),
                     Hold::Brush => self.stroke(p.position, area),
                     Hold::Grip => self.pull_3d(p.position, area, event.modifiers.primary(), event.modifiers.shift),
                 }
@@ -2689,7 +2718,7 @@ impl EngineWorkspaceView {
                     view.frame(selected.filter(|_| !event.modifiers.shift), area.size());
                     ctx.request_smooth();
                     true
-                } else if !open && self.brush_key(&event.event) {
+                } else if !open && (self.area_key(&event.event) || self.brush_key(&event.event)) {
                     true
                 } else {
                     false

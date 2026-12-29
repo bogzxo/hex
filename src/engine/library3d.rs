@@ -27,6 +27,8 @@ pub(super) struct Library3D {
     /// until the next is there.
     pub scene: OwnLayer,
     pub models: RefCell<Models>,
+    /// What keeps the models that somebody is about to scatter, which nothing in the scene has yet.
+    pub scattered: OwnLayer,
     /// What is cooked before a scene needs it.
     pub ahead: Ahead,
 }
@@ -61,6 +63,7 @@ impl Library3D {
             root: root.to_owned(),
             meshes: Meshes3D::shared(cooks.clone()),
             scene: OwnLayer::new(),
+            scattered: OwnLayer::new(),
             models: RefCell::new(Models::new(cooks.clone(), root)),
             ahead: Ahead::new(&cooks),
             cooks,

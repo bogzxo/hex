@@ -106,7 +106,7 @@ fn tidy(at: Vec3) -> Vec3 {
 
 impl Viewport3D {
     /// The terrains of the scene whose heights are read.
-    fn lands(&self) -> Vec<Lies> {
+    pub(super) fn lands(&self) -> Vec<Lies> {
         let world = &self.scene.world;
         if world.resources.get::<TerrainHeights3D>().is_none() {
             return vec![];

@@ -99,7 +99,7 @@ fn notice(view: &Viewport3D) -> Option<Notice> {
 impl EngineWorkspaceView {
     /// What one works with. `snap` is what the step of the grid says.
     pub(super) fn tools_3d<'a>(&self, view: &Viewport3D, snap: &'a str) -> Vec<Item<'a>> {
-        let works = if self.paintable().is_some() { Works::Painted } else { Works::Solid };
+        let works = if self.paintable().is_some() || view.has_area() { Works::Painted } else { Works::Solid };
         let mut items: Vec<_> = Tool::ALL.into_iter().map(|(tool, ..)| tool_item(tool, self.viewport.tool, works)).collect();
         let marks = "Place markers (M). Press M again to select the type.";
         items.push(Item::sign(Icon::MARKER, self.places_marks(), Hit::PlaceMarks, marks));
@@ -235,6 +235,13 @@ impl EngineWorkspaceView {
         self.lay_handles(over, theme, view, sight);
         over.notices.extend(notice(view));
         self.lay_brush(over, theme, view, sight, rows, pointer);
+        if let (Some(open), Some(document)) = (&view.scattering, &self.document) {
+            over.shapes.extend(open.shapes(theme));
+            if self.viewport.tool == Tool::Rect && view.has_area() {
+                over.shapes.extend(pointer.and_then(|point| view.area_ring(document, point, sight.area(), theme)));
+                over.plates.push(Plate::new(PlateCorner::BottomLeft).line("[ and ] change the brush size. Ctrl erases."));
+            }
+        }
         if let Some((Hold::Frame(from), to)) = view.hold {
             over.frame = Some(selection::frame(from, to));
         }

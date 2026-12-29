@@ -10,7 +10,7 @@ use super::{Document, Place3, entity_head, indented, is_place, joined};
 use crate::engine::pipeline;
 
 /// Below a parent of this size nothing has a place.
-const FLAT: f32 = 1e-9;
+pub(super) const FLAT: f32 = 1e-9;
 
 impl Document {
     fn header(&self) -> &'static str {

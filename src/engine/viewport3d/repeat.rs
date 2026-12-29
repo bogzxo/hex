@@ -190,6 +190,7 @@ impl EngineWorkspaceView {
     /// Opens the panel for copies of what is chosen, and shows the first ones.
     pub(in super::super) fn begin_array(&mut self) {
         self.end_array(true);
+        self.end_scatter(true);
         let chosen = self.chosen();
         let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return };
         if !view.scene.is_up_to_date(document) {
@@ -279,7 +280,11 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn press_tool(&mut self, part: Part) {
+        let Some(view) = self.view3d.get_mut() else { return };
         match part {
+            Part::Fold => view.tool_stands.is_folded = !view.tool_stands.is_folded,
+            Part::Grip => {}
+            part if view.copies.is_none() => self.press_scatter(part),
             Part::Press(CANCEL) => _ = self.end_array(false),
             Part::Press(APPLY) => _ = self.end_array(true),
             Part::Slide(_) => {}
@@ -293,7 +298,7 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn slide_tool(&mut self, which: u8, x: f32) {
-        let Some(copies) = self.view3d.get_mut().as_mut().and_then(|view| view.copies.as_mut()) else { return };
+        let Some(copies) = self.view3d.get_mut().as_mut().and_then(|view| view.copies.as_mut()) else { return self.slide_scatter(which, x) };
         let Some((_, track)) = copies.tracks.iter().find(|(known, _)| *known == which) else { return };
         let was = (copies.count, copies.gap, copies.radius, copies.away, copies.sweep);
         copies.slide(which, horizon_ui::look::parts::share_at(*track, x));

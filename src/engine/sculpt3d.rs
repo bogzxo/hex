@@ -69,7 +69,7 @@ impl Lies {
         self.path == terrain.heights && self.cell == terrain.cell && terrain.area() == Some(self.area) && self.place == place
     }
 
-    fn heights(&self, world: &World) -> Option<Heights> {
+    pub fn heights(&self, world: &World) -> Option<Heights> {
         Some(world.resources.get::<TerrainHeights3D>()?.get(&self.path)?.clone().with_cell(self.cell))
     }
 
@@ -104,7 +104,7 @@ impl Lies {
         self.over(&self.heights(world)?, place)
     }
 
-    fn over(&self, heights: &Heights, place: Vec3) -> Option<Vec3> {
+    pub fn over(&self, heights: &Heights, place: Vec3) -> Option<Vec3> {
         let own = self.place.inverse().transform_point3(place);
         let flat = Vec2::new(own.x, own.z);
         let is_there = self.area.contains(heights.corner(flat));

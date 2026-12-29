@@ -115,6 +115,7 @@ impl EngineWorkspaceView {
         ]);
         if self.is_3d() {
             menu.push(ContextMenuEntry::new("place-marker", "Place Markers").with_icon("location").with_shortcut("M"));
+            menu.push(ContextMenuEntry::new("scatter", "Scatter\u{2026}"));
             let is_group = id.is_some_and(|id| document.is_group(id));
             let arrange = vec![
                 one("set-down", "Snap to Ground").with_shortcut("End"),
@@ -151,6 +152,7 @@ impl EngineWorkspaceView {
             "from-view" => Arrange::FromView,
             "set-down" => Arrange::SetDown,
             "array" => Arrange::Array,
+            "scatter" => Arrange::Scatter,
             "mirror-0" => Arrange::Mirror(0),
             "mirror-1" => Arrange::Mirror(1),
             "mirror-2" => Arrange::Mirror(2),
@@ -176,7 +178,7 @@ mod tests {
         let shown = Shown::new("scene 3d\nentity Thing {\n    position: (0, 0, 0),\n}\n");
         let menu = shown.view().entity_menu(Some(0));
         let names: Vec<_> = menu.iter().map(|entry| entry.label.as_str()).collect();
-        assert_eq!(names, ["Cut", "Copy", "Paste", "Duplicate", "Rename", "Delete", "Create 3D", "Place Markers", "Arrange", "Prefab"]);
+        assert_eq!(names, ["Cut", "Copy", "Paste", "Duplicate", "Rename", "Delete", "Create 3D", "Place Markers", "Scatter\u{2026}", "Arrange", "Prefab"]);
         let longest = |menu: &[ContextMenuEntry]| menu.iter().map(|entry| entry.entries.len()).max().unwrap_or(0);
         let create = &menu[6].entries;
         assert!(create.len() <= 14 && longest(create) <= 14, "{} entries, up to {} in one of them", create.len(), longest(create));

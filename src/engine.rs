@@ -152,6 +152,8 @@ enum Hit {
     View3D(viewport3d::Chip),
     /// An entry of the menu "Arrange" of the 3D view.
     Arrange(viewport3d::Arrange),
+    /// An entry of a list of the panel for scattering.
+    Scatter(viewport3d::Offers, String),
     /// The icon of an entity in the 3D view.
     Mark(usize),
     /// Puts down markers, of the kind with this name or of the last one.
@@ -521,6 +523,8 @@ enum Popup {
     Tags(Property, Vec<String>),
     /// The kinds of markers.
     Kinds,
+    /// What the panel for scattering offers, each with what it is called in a recipe.
+    Scatter(viewport3d::Offers, Rc<[(String, String)]>),
 }
 
 /// How well a name fits what is typed, which is in lower case: 0 when that is a whole word of it, 1 when a word begins with
@@ -573,6 +577,7 @@ impl Popup {
             Self::Components => Some(Hit::AddComponent),
             Self::Options(property, _) | Self::Tags(property, _) => Some(Hit::Property(property.clone())),
             Self::Kinds => Some(Hit::PlaceMarks),
+            Self::Scatter(offers, _) => Some(EngineWorkspaceView::opener(*offers)),
             Self::Prefabs => None,
         }
     }
@@ -1665,7 +1670,7 @@ impl EngineWorkspaceView {
 
     pub(crate) fn history(&mut self, redo: bool) {
         // Copies whose panel is open are no step yet, and they are what somebody wants to take back.
-        if self.end_array(false) {
+        if self.end_array(false) || self.end_scatter(false) {
             return;
         }
         self.is_behind = true;
@@ -1905,6 +1910,11 @@ impl EngineWorkspaceView {
             Popup::Arrange => self.arrange_menu(),
             Popup::Tags(_, names) => self.tag_menu(names),
             Popup::Kinds => self.kind_menu(),
+            Popup::Scatter(offers, all) => {
+                let filter = self.edit.as_ref().map_or("", |edit| edit.text()).to_lowercase();
+                let all = all.iter().map(|(name, value)| (name.clone(), Hit::Scatter(*offers, value.clone())));
+                best_first(all, &filter).into_iter().take(MOST_FILES).collect()
+            }
             Popup::Prefabs => self
                 .scenes
                 .iter()
@@ -1935,6 +1945,7 @@ impl EngineWorkspaceView {
                 }
                 Some(self.project.as_deref()?.join(file))
             }
+            Hit::Scatter(viewport3d::Offers::Things, file) => Some(self.project.as_deref()?.join(file)),
             _ => None,
         }
     }
@@ -2017,6 +2028,15 @@ impl EngineWorkspaceView {
                     self.create_beside(kind.as_deref());
                 }
             }
+            Edit::File if matches!(self.popup, Some(Popup::Scatter(..))) => {
+                let typed = !editor.text().trim().is_empty();
+                self.edit = Some(editor);
+                let first = self.popup.as_ref().and_then(|popup| self.options(popup).into_iter().next());
+                (self.popup, self.edit) = (None, None);
+                if let Some((_, Hit::Scatter(offers, name))) = first.filter(|_| typed) {
+                    self.take_offer(offers, &name);
+                }
+            }
             Edit::File => {
                 let filter = editor.text().to_lowercase();
                 if let Some(Popup::Options(property, files)) = self.popup.take()
@@ -2054,6 +2074,9 @@ impl EngineWorkspaceView {
     /// What the plus button and the menu of an entity add. It goes under the chosen entity, but not under a sun, which is chosen in a new scene and
     /// would turn all of it. A layer goes to the chosen ground itself, as it paints no other.
     fn create_beside(&mut self, kind: Option<&str>) {
+        if kind == Some(document::SCATTER) && self.is_3d() {
+            return self.begin_scatter();
+        }
         if kind.is_some_and(|kind| self.create_blocks(kind)) {
             return;
         }
@@ -2822,7 +2845,7 @@ impl Widget for EngineWorkspaceView {
         if matches!(&event.event, InputEvent::Pointer(p) if p.phase == Phase::Down) {
             self.end_pick(true);
         }
-        if self.point_at_text(ctx, event) || self.array_before(ctx, event) {
+        if self.point_at_text(ctx, event) || self.array_before(ctx, event) || self.scatter_before(ctx, event) {
             return;
         }
         let layout = self.layout(area);

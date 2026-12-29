@@ -204,6 +204,12 @@ impl Desk {
             let heights: Vec<String> = lifts.iter().filter_map(|(name, _)| Some(format!("{name} at {}", scene.position(name).ok()?))).collect();
             edited.done.push(format!("on the ground: {}", heights.join(", ")));
         }
+        if !edited.scattered.is_empty() {
+            let placed = self.host.measuring.scatter(&game, &path, scene.text().to_owned(), edited.scattered, cancel);
+            let (text, said) = placed.map_err(|why| format!("{why} Nothing was changed."))?;
+            scene = Scene::read(&game, &path, &text)?;
+            edited.done.extend(said);
+        }
         let mut lines = Lines::new(MOST_DONE);
         lines.note(&format!("Changed {}:", folders.show(&path)));
         for done in &edited.done {

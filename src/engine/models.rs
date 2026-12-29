@@ -142,6 +142,13 @@ impl Models {
         }
     }
 
+    /// The viewport or panel on this layer has no models any more.
+    pub fn let_go(&mut self, layer: GpuLayer) {
+        if self.needed.get(&layer).is_some_and(|paths| !paths.is_empty()) {
+            self.need(layer, vec![]);
+        }
+    }
+
     /// The material that a model came with on the first of its slots that `taken`, the names of those with one of their own, leaves
     /// over, as an entity has it. An empty name there is that of the first slot. `None` until the model is cooked, and `Some(None)` where
     /// each slot has one.
@@ -160,6 +167,13 @@ impl Models {
         let library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
         let CookState::Ready(cooked) = library.state(self.models.get(asset)?.ticket)? else { return None };
         Some(cooked.collision.clone())
+    }
+
+    /// Why a model can't be shown.
+    pub fn fault(&self, asset: &str) -> Option<String> {
+        let library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
+        let CookState::Failed(why) = library.state(self.models.get(asset)?.ticket)? else { return None };
+        Some(format!("Can't read {asset}: {why}"))
     }
 
     /// The bones and the clips of a model, once it is there. `None` for one without bones.

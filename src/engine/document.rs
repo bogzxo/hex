@@ -18,6 +18,8 @@ use super::masks::{Mask, Masks, Painted};
 use super::schema3d;
 
 mod copies;
+mod strewn;
+pub use strewn::{SCATTER, is_prefab, recipe_fields, stem_of};
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const UNDO_LIMIT: usize = 80;
