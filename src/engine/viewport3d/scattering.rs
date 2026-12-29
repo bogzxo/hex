@@ -562,8 +562,14 @@ impl EngineWorkspaceView {
         let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.scattering.as_mut()) else { return };
         let recipe = &mut open.recipe;
         match part {
-            Part::Press(CANCEL) => return _ = self.end_scatter(false),
-            Part::Press(APPLY) if open.before.is_some() => return _ = self.end_scatter(true),
+            Part::Press(CANCEL) => {
+                self.end_scatter(false);
+                return;
+            }
+            Part::Press(APPLY) if open.before.is_some() => {
+                self.end_scatter(true);
+                return;
+            }
             Part::Press(APPLY) => open.around = None,
             Part::Press(LEFT_OUT) => return open.shows_left_out = !open.shows_left_out,
             Part::Press(ADD) => return self.offer(Offers::Things),
