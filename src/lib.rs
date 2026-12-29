@@ -16,6 +16,7 @@ pub mod extensions;
 pub mod finder_start;
 pub mod hidl_project;
 pub mod hidl_reference;
+mod jsonc;
 pub mod look;
 pub mod menus;
 pub mod modules;

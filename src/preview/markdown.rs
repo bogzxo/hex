@@ -1576,4 +1576,29 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn a_block_of_hidl_on_the_page_has_the_colors_of_the_editor() {
+        let code = "entity Door {\n    on change open { }\n}\nonce { }";
+        let colors = |fence: &str| {
+            let theme = Theme::default();
+            let mut ui = Ui::new();
+            let mut page = MarkdownPreview::new();
+            page.mount(&mut ui, None, &theme);
+            page.set_visible(&mut ui, true);
+            page.layout(&mut ui, Rect::new(0.0, 0.0, 1000.0, 800.0));
+            page.set_source(&mut ui, &format!("# Doors\n\n```{fence}\n{code}\n```\n"), &theme);
+            let runs = page.text_ids.iter().flat_map(|&id| ui.get::<RichText>(id).expect("a text").runs().to_vec());
+            runs.filter_map(|run| Some((run.text.trim().to_owned(), run.syntax?))).filter(|(word, _)| !word.is_empty()).collect::<Vec<_>>()
+        };
+        let read = horizon_syntax::Highlighter::new(horizon_syntax::Language::Hidl).highlight(code);
+        let editor = code.lines().zip(&read.lines).flat_map(|(line, spans)| {
+            spans.iter().map(|span| (line[span.start..span.end()].trim().to_owned(), span.kind)).filter(|(word, _)| !word.is_empty())
+        });
+        let editor = editor.collect::<Vec<_>>();
+        assert!(editor.len() > 5, "{editor:?}");
+        assert_eq!(colors("hidl"), editor);
+        assert_eq!(colors("hor"), editor);
+        assert_eq!(colors("text"), []);
+    }
 }

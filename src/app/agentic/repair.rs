@@ -353,8 +353,10 @@ impl HexApp {
         let title = title_from(&repair.stopped.why);
         let by_script = !read.told.contains("The program of");
         self.agentic_state.repairs.shown = Some(chat);
+        let default = self.agentic_default_of(kind);
         if let Some(chat) = self.agentic_state.fleet.chat_mut(chat) {
             chat.title = title;
+            (chat.model, chat.effort) = (default.model, default.effort);
             // Whoever said yes to the repair said yes to changes of files. The rest is asked as in every chat.
             chat.mode = PermissionMode::AcceptEdits;
         }

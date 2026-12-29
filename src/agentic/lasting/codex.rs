@@ -15,6 +15,8 @@ use crate::app::agent_tools::{ADDRESS, TICKET};
 
 /// The request for the list of models. It is no part of the conversation, so it isn't counted.
 const MODELS: &str = "models";
+/// And of the one for what the person has set in Codex.
+const SETTINGS: &str = "settings";
 
 /// What Hex waits for an answer to.
 enum Sent {
@@ -75,6 +77,11 @@ pub struct Codex {
     helpers: HashMap<String, Helper>,
     /// Its turn is over in this way, but some of its agents still work.
     waits: Option<Option<i32>>,
+    /// It is only to say its models, so no conversation begins.
+    only_models: bool,
+    /// Its list of models and the person's settings, which come one after the other.
+    offered: Option<Value>,
+    settings: Option<Value>,
 }
 
 /// What a mode lets it do by itself, when it asks, and whom. Left out, Codex may ask a second model and not the person.
@@ -108,7 +115,14 @@ impl Codex {
             stops: false,
             helpers: HashMap::new(),
             waits: None,
+            only_models: false,
+            offered: None,
+            settings: None,
         }
+    }
+
+    pub fn for_models(request: &TurnRequest) -> Self {
+        Self { only_models: true, ..Self::new(request) }
     }
 
     fn send(&mut self, what: Sent, method: &str, params: &Value, out: &mut Out) {
@@ -167,6 +181,18 @@ impl Codex {
     fn go_on(&mut self, out: &mut Out) {
         for ask in std::mem::take(&mut self.waiting) {
             self.say(ask, out);
+        }
+    }
+
+    /// Says the models as soon as it is also known which one the person has set.
+    fn offers(&mut self, out: &mut Out) {
+        if self.settings.is_none() {
+            return;
+        }
+        let Some(offered) = self.offered.take() else { return };
+        let models = models::of_codex(&offered, self.settings.as_ref().unwrap_or(&Value::Null));
+        if !models.is_empty() {
+            out.events.push(DriverEvent::Models(models));
         }
     }
 
@@ -308,14 +334,20 @@ impl Codex {
                 if error.is_none() && nobody && line.pointer("/result/requiresOpenaiAuth").and_then(Value::as_bool) == Some(true) {
                     out.signed_out = true;
                 } else {
+                    out.lines.push(json!({ "id": SETTINGS, "method": "config/read", "params": { "cwd": self.folder, "includeLayers": false } }));
                     out.lines.push(json!({ "id": MODELS, "method": "model/list", "params": {} }));
-                    self.begin_thread(out);
+                    if !self.only_models {
+                        self.begin_thread(out);
+                    }
                 }
             }
             Sent::Thread { carried_on } => match (text(line, "/result/thread/id"), error) {
                 (Some(thread), _) => {
                     self.thread = Some(thread.to_owned());
                     out.events.push(DriverEvent::Session(thread.to_owned()));
+                    if let Some(model) = text(line, "/result/model") {
+                        out.events.push(DriverEvent::Uses(model.to_owned()));
+                    }
                     self.go_on(out);
                 }
                 (None, Some(why)) if carried_on && (why.contains("no rollout found") || why.contains("not found")) => {
@@ -535,10 +567,15 @@ impl Tongue for Codex {
             (Some(method), Some(id)) => self.asks(id.clone(), method, params, out),
             (Some(method), None) => self.hears_news(method, params, out),
             (None, Some(id)) if id == MODELS => {
-                let models = line.get("result").map(models::of_codex).unwrap_or_default();
-                if !models.is_empty() {
-                    out.events.push(DriverEvent::Models(models));
-                }
+                self.offered = line.get("result").cloned();
+                self.offers(out);
+            }
+            // An older Codex doesn't know the question.
+            (None, Some(id)) if id == SETTINGS => {
+                // Nothing else that is set there is kept.
+                let set = |key: &str| line.pointer(&format!("/result/config/{key}")).cloned();
+                self.settings = Some(json!({ "config": { "model": set("model"), "model_reasoning_effort": set("model_reasoning_effort") } }));
+                self.offers(out);
             }
             (None, Some(id)) => self.hears_answer(id.as_u64().unwrap_or_default(), line, out),
             (None, None) => {}

@@ -117,7 +117,7 @@ impl Walk {
             } else if lower.ends_with(".csproj") {
                 self.csprojs.push(path);
             } else if lower.ends_with(".py")
-                && (lower.starts_with("test_") || lower.ends_with("_test.py"))
+                && (lower.starts_with("test_") || lower.ends_with("_test.py") || lower == OWN_NAME)
             {
                 self.python_files.push(path);
             } else if may_have_hidl_tests(&lower) {
@@ -547,6 +547,9 @@ const PYTHON_MARKERS: &[&str] = &[
     "conftest.py",
 ];
 
+/// How Django names the file with the tests of an app.
+const OWN_NAME: &str = "tests.py";
+
 fn python_projects(workspace: &Path, files: &[PathBuf]) -> Vec<TestProject> {
     let mut by_root: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
     for file in files {
@@ -555,9 +558,16 @@ fn python_projects(workspace: &Path, files: &[PathBuf]) -> Vec<TestProject> {
     }
     by_root
         .into_iter()
-        .map(|(root, files)| {
+        .filter_map(|(root, files)| {
+            let is_own = |file: &&PathBuf| file.file_name().is_some_and(|name| name.eq_ignore_ascii_case(OWN_NAME));
+            // Only the runner of a framework looks into these.
+            let has_runner = files.iter().any(|file| is_own(&file)) && super::runners::runner_of_stack(&root).is_some();
+            let files: Vec<&PathBuf> = files.iter().filter(|file| has_runner || !is_own(file)).collect();
+            if files.is_empty() {
+                return None;
+            }
             let mut tests = Vec::new();
-            for file in &files {
+            for file in files {
                 if let Some(source) = read_source(file) {
                     tests.extend(python_tests_in(&source, file, &root));
                 }
@@ -566,14 +576,14 @@ fn python_projects(workspace: &Path, files: &[PathBuf]) -> Vec<TestProject> {
                 .file_name()
                 .and_then(|n| n.to_str())
                 .map_or_else(|| "python".to_owned(), str::to_owned);
-            TestProject {
+            Some(TestProject {
                 id: id_of(&root),
                 name,
                 kind: TestKind::Python,
                 manifest: root.clone(),
                 root,
                 tests,
-            }
+            })
         })
         .collect()
 }

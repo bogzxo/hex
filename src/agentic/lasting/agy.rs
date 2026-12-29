@@ -219,6 +219,9 @@ impl Agy {
                     }
                 }
                 out.events.push(DriverEvent::Session(session));
+                if let Some(model) = self.set.get("model").filter(|model| !model.is_empty()) {
+                    out.events.push(DriverEvent::Uses(model.clone()));
+                }
                 let models = line.get("result").map(|result| models::of_agy(result, !carried_on)).unwrap_or_default();
                 if !models.is_empty() {
                     out.events.push(DriverEvent::Models(models));

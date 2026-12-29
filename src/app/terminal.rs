@@ -59,10 +59,12 @@ use crate::dock::BOTTOM_ID;
 use crate::menus::{TerminalState as TerminalInFront, of_terminal};
 use super::shell::keys_with_own;
 use horizon_ui::theme::Tone;
+use crate::app::tools::Waits;
 use crate::search::normalize_path_key;
 use crate::settings::keys_shown;
 use crate::testing::format_duration;
 use crate::tools::output::{OutputChannelId, OutputStream};
+use crate::tools::addresses::{Addresses, is_local};
 use crate::tools::launch::ProgramCall;
 use crate::tools::tasks::{HexTask, TaskGroup, TaskPlan, TaskTerminal, chain_command_line};
 use crate::vcs::NameFor;
@@ -159,6 +161,8 @@ pub(super) enum PromptPurpose {
     Git(PathBuf, NameFor),
     /// The address of a repository to copy.
     Clone,
+    /// The arguments of the program with this configuration, and what starts once they are known.
+    Arguments(String, Option<Waits>),
 }
 
 #[derive(Debug, Clone)]
@@ -213,6 +217,8 @@ pub(super) struct TerminalState {
     looked_for_plugins: bool,
     /// The folders that are open, for the terminal to know which files are the user's.
     own_folders: Rc<RefCell<Vec<PathBuf>>>,
+    /// Where the programs that Hex started in tabs say that they can be reached, the newest program last.
+    addresses: Rc<RefCell<Vec<(TerminalTabId, Addresses)>>>,
 }
 
 /// Whether Hex looks for a file that a program or a session names by itself. Another machine is only asked about what
@@ -228,6 +234,20 @@ impl TerminalState {
     /// Tabs created for tasks never get an interactive shell started by the auto-start rule.
     fn note_tab(&mut self, tab: TerminalTabId, panes: usize) {
         self.seen_panes.insert(tab, panes);
+    }
+
+    /// A program begins in `tab`, whose addresses are looked for from now on.
+    pub(super) fn addresses_of_new(&self, tab: TerminalTabId) {
+        self.forget_addresses(tab);
+        self.addresses.borrow_mut().push((tab, Addresses::default()));
+    }
+
+    fn forget_addresses(&self, tab: TerminalTabId) {
+        self.addresses.borrow_mut().retain(|(of, _)| *of != tab);
+    }
+
+    pub(super) fn addresses(&self) -> Vec<String> {
+        self.addresses.borrow().iter().rev().flat_map(|(_, found)| found.all()).cloned().collect()
     }
 }
 
@@ -289,6 +309,7 @@ impl super::HexApp {
         let folder = self.terminal_user_folder();
         let own = Rc::clone(&self.terminal_state.own_folders);
         let (began, has_the_window) = (Instant::now(), self.dusk_active());
+        let addresses = Rc::clone(&self.terminal_state.addresses);
         self.terminal_with(|term| {
             register_hex_commands(term.commands_mut());
             Self::dusk_dress_tabs(term, has_the_window);
@@ -296,6 +317,11 @@ impl super::HexApp {
             #[cfg(not(target_arch = "wasm32"))]
             term.set_find_program(crate::tools::catalog::locate_on_path);
             term.set_shell_folder(folder);
+            term.set_on_line(move |tab, line| {
+                if let Some((_, found)) = addresses.borrow_mut().iter_mut().find(|(of, _)| *of == tab) {
+                    found.read_line(line);
+                }
+            });
             term.set_file_exists(move |path| may_look_for(path, &own.borrow()) && Path::new(path).is_file());
         });
         self.terminal_use_keys();
@@ -811,14 +837,15 @@ impl super::HexApp {
     /// Resolves the default task of `group` and runs it in the terminal (`hex_run_to_terminal`).
     pub(super) fn terminal_run_group(&mut self, group: TaskGroup) -> bool {
         let active = self.editor.active_path().map(Path::to_path_buf);
+        self.tools_refresh_launch_summary();
         match self
             .tools
-            .plan_default_task(&group, active.as_deref(), cfg!(windows))
+            .plan_own_or_detected_task(&group, active.as_deref(), self.tools_state.project_summary.as_ref(), cfg!(windows))
         {
             Ok(Some(plan)) => self.terminal_run_task_plan(plan),
             Ok(None) => {
                 self.set_status(
-                    format!("No {} task in tasks.hor", group.as_str()),
+                    format!("No {} task in this folder", group.as_str()),
                     false,
                 );
                 false
@@ -948,8 +975,10 @@ impl super::HexApp {
         let chain = plan.chain.clone();
         let task_key = key.clone();
         let task_name = name.clone();
+        // A task that says `python` or `pytest` means those of its folder.
+        let environment = self.tools.python_for(&folder).variables();
         let launched = self.terminal_with(move |term| {
-            launch_task(term, &task_key, task_name, &folder_text, &chain, runner)
+            launch_task(term, &task_key, task_name, &folder_text, &chain, runner, environment)
         });
         let Some((tab, panes, command, result)) = launched else {
             self.set_status("No terminal available", true);
@@ -959,6 +988,7 @@ impl super::HexApp {
 
         match result {
             Ok(()) => {
+                self.terminal_state.addresses_of_new(tab);
                 self.terminal_problems.clear();
                 self.diagnostics_dirty = true;
                 self.tools.tasks.record_start(key.clone());
@@ -1022,6 +1052,7 @@ impl super::HexApp {
         if let Some(key) = &key {
             self.debug_task_finished(key, code);
         }
+        self.python_look_again();
         self.terminal_state.tasks_ended += 1;
         self.terminal_state.last_task = Some(match (&run, code) {
             (Some(run), 0) => (format!("done in {}", format_duration(run.began.elapsed())), Tone::Neutral),
@@ -1186,9 +1217,10 @@ impl super::HexApp {
                     }
                 }
                 TerminalEvent::LinkRequested { target } => self.terminal_open_url(&target),
-                TerminalEvent::TaskFinished {
-                    key, code, output, ..
-                } => self.terminal_task_finished(key, code, output),
+                TerminalEvent::TaskFinished { tab, key, code, output } => {
+                    self.terminal_state.forget_addresses(tab);
+                    self.terminal_task_finished(key, code, output);
+                }
                 TerminalEvent::ClipboardWrite(text) => {
                     if text.len() <= MAX_CLIPBOARD_BYTES {
                         self.terminal_state.pending_clipboard.push(text);
@@ -1221,6 +1253,7 @@ impl super::HexApp {
                 TerminalEvent::ZoomRequested { steps } => self.terminal_zoom(steps),
                 TerminalEvent::TabClosed { tab } => {
                     self.terminal_state.seen_panes.remove(&tab);
+                    self.terminal_state.forget_addresses(tab);
                 }
                 TerminalEvent::MenuRequested { at, of_tab } => self.terminal_open_menu(at, of_tab),
                 TerminalEvent::RenamePaneRequested { tab, current } => {
@@ -1423,6 +1456,11 @@ impl super::HexApp {
                 return;
             }
         };
+        // What runs on this machine was started by the person, and the click says which one is meant.
+        if is_local(&url) {
+            self.address_open(&url);
+            return;
+        }
         let question = Question::new("a link", "Open this link in your browser?", "The link was printed by a program in the terminal.", ["Open", "Cancel"]);
         let target = target.to_owned();
         self.ask(question.with_code(url.clone()), move |app, answer| {
@@ -1479,6 +1517,17 @@ impl super::HexApp {
             title: "Clone Repository".to_owned(),
             message: "Repository URL, or owner/name for GitHub".to_owned(),
             kind: PromptKind::Text { initial: typed },
+        });
+    }
+
+    /// Asks for the arguments of a program. `line` stands there already.
+    pub(super) fn terminal_ask_for_arguments(&mut self, id: String, name: &str, line: String, then: Option<Waits>) {
+        let does = if then.is_some() { "Enter starts the program, also without arguments" } else { "Leave empty for no arguments" };
+        self.terminal_open_prompt(PromptRequest {
+            purpose: PromptPurpose::Arguments(id, then),
+            title: format!("Arguments for {name}"),
+            message: does.to_owned(),
+            kind: PromptKind::Text { initial: line },
         });
     }
 
@@ -1574,6 +1623,11 @@ impl super::HexApp {
                     self.vcs_clone_from(&typed);
                 }
             }
+            PromptPurpose::Arguments(id, then) => {
+                if let Some(typed) = answer {
+                    self.tools_arguments_typed(id, &typed, then);
+                }
+            }
             PromptPurpose::RenamePane(tab) => {
                 if let Some(text) = answer {
                     self.terminal_with(|term| {
@@ -1652,6 +1706,7 @@ fn launch_task(
     folder: &str,
     chain: &[HexTask],
     runner: Runner,
+    environment: Vec<(String, Option<String>)>,
 ) -> (TerminalTabId, usize, String, Result<(), String>) {
     let usual = term.usual_profile().filter(|_| !matches!(runner, Runner::System));
     let profile = usual.cloned().unwrap_or_else(default_task_shell);
@@ -1674,7 +1729,17 @@ fn launch_task(
             };
             term.run_process_in_tab(tab, Some(key.to_owned()), config, Some(&profile))
         }
-        _ => term.run_task_in_tab(tab, Some(key.to_owned()), &profile, folder, &command),
+        _ => {
+            let (program, args) = horizon_ui::terminal_tabs::build_task_command(&profile, &command);
+            let config = horizon_terminal::host::TerminalProcessConfig {
+                command: program,
+                args,
+                cwd: Some(PathBuf::from(folder)),
+                env: environment,
+                ..Default::default()
+            };
+            term.run_process_in_tab(tab, Some(key.to_owned()), config, Some(&profile))
+        }
     };
     let result = result.map_err(|err| err.to_string());
     if result.is_ok() {
@@ -1691,6 +1756,7 @@ fn launch_task(
     _folder: &str,
     _chain: &[HexTask],
     _runner: Runner,
+    _environment: Vec<(String, Option<String>)>,
 ) -> (TerminalTabId, usize, String, Result<(), String>) {
     (
         TerminalTabId(0),

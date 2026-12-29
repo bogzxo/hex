@@ -165,7 +165,7 @@ fn facts_of(server: &str, root: &Path, python: Option<&Environment>) -> Vec<Fact
     match server {
         "python" => of_python(root, python),
         "csharp" => of_dotnet(root),
-        "typescript" | "svelte" => {
+        "typescript" | "svelte" | "vue" => {
             let mut facts = project("Project", &["tsconfig.json", "jsconfig.json"]);
             facts.extend(of_node(root));
             facts

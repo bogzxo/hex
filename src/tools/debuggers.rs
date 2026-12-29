@@ -1,6 +1,6 @@
 //! Debuggers that Hex can fetch by itself when somebody asks for it: CodeLLDB for Rust, C, C++ and D, netcoredbg for C# and F#,
-//! js-debug for JavaScript and TypeScript, Delve for Go. Nothing here starts on its own. The host calls [`fetch`] after a click on
-//! a button that says what it brings.
+//! js-debug for JavaScript and TypeScript, Delve for Go, and java-debug with the language server that it is a part of. Nothing here
+//! starts on its own. The host calls [`fetch`] after a click on a button that says what it brings.
 //!
 //! Each is of one version that was tried with Hex, and what came is only unpacked when it is that file to the last bit.
 
@@ -16,7 +16,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::catalog::{DebugAdapterSpec, locate_on_path};
 
-/// A debugger as its makers publish it, one file for each system.
+/// A debugger or a language server as its makers publish it, one file for each system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DebuggerDownload {
     /// The adapter of the catalog it stands in for.
@@ -26,13 +26,40 @@ pub struct DebuggerDownload {
     pub what: &'static str,
     /// What it is about as large as.
     pub size: &'static str,
-    repository: &'static str,
-    /// The release, as its tag is called.
-    version: &'static str,
+    /// The folder of the release on the net.
+    release: &'static str,
     file: &'static str,
     sha256: &'static str,
     /// The program in what was unpacked.
     program: &'static str,
+    /// What it doesn't work without. It is fetched too where it is missing.
+    needs: Option<&'static str>,
+}
+
+impl DebuggerDownload {
+    /// Who has it, for somebody who is asked whether it may be downloaded.
+    #[must_use]
+    pub fn site(&self) -> &'static str {
+        [("https://github.com/", "GitHub"), ("https://repo1.maven.org/", "Maven Central")]
+            .into_iter()
+            .find_map(|(address, site)| self.release.starts_with(address).then_some(site))
+            .unwrap_or("eclipse.org")
+    }
+
+    /// What is fetched with it on this computer.
+    #[must_use]
+    pub fn missing(&self) -> Option<Self> {
+        let needed = self.needs?;
+        let is_there = fetched(needed).is_some() || locate_on_path(needed).is_some();
+        download_for(needed).filter(|_| !is_there)
+    }
+
+    /// `CodeLLDB from GitHub (50 MB)`, with what else is fetched.
+    #[must_use]
+    pub fn says(&self) -> String {
+        let one = |download: &Self| format!("{} from {} ({})", download.title, download.site(), download.size);
+        self.missing().map_or_else(|| one(self), |other| format!("{} and {}", one(self), one(&other)))
+    }
 }
 
 /// A file for this system with its checksum, by the name that [`SYSTEM`] has.
@@ -88,11 +115,11 @@ pub fn download_for(adapter: &str) -> Option<DebuggerDownload> {
                 title: "CodeLLDB",
                 what: "Rust, C, C++ and D",
                 size: "50 MB",
-                repository: "vadimcn/codelldb",
-                version: "v1.12.3",
+                release: "https://github.com/vadimcn/codelldb/releases/download/v1.12.3",
                 file,
                 sha256,
                 program: if cfg!(windows) { "extension/adapter/codelldb.exe" } else { "extension/adapter/codelldb" },
+                needs: None,
             })
         }
         "netcoredbg" => {
@@ -102,11 +129,11 @@ pub fn download_for(adapter: &str) -> Option<DebuggerDownload> {
                 title: "netcoredbg",
                 what: "C# and F#",
                 size: "4 MB",
-                repository: "Samsung/netcoredbg",
-                version: "3.2.0-1092",
+                release: "https://github.com/Samsung/netcoredbg/releases/download/3.2.0-1092",
                 file,
                 sha256,
                 program: if cfg!(windows) { "netcoredbg/netcoredbg.exe" } else { "netcoredbg/netcoredbg" },
+                needs: None,
             })
         }
         // It runs in Node, so one file is for all systems.
@@ -115,11 +142,11 @@ pub fn download_for(adapter: &str) -> Option<DebuggerDownload> {
             title: "js-debug",
             what: "JavaScript and TypeScript",
             size: "2 MB",
-            repository: "microsoft/vscode-js-debug",
-            version: "v1.151.0",
+            release: "https://github.com/microsoft/vscode-js-debug/releases/download/v1.151.0",
             file: "js-debug-dap-v1.151.0.tar.gz",
             sha256: JS_DEBUG_SHA256,
             program: "js-debug/src/dapDebugServer.js",
+            needs: None,
         }),
         "delve" => {
             let (file, sha256) = here(&DELVE_FILES)?;
@@ -128,15 +155,47 @@ pub fn download_for(adapter: &str) -> Option<DebuggerDownload> {
                 title: "Delve",
                 what: "Go",
                 size: "13 MB",
-                repository: "go-delve/delve",
-                version: "v1.28.0",
+                release: "https://github.com/go-delve/delve/releases/download/v1.28.0",
                 file,
                 sha256,
                 program: if cfg!(windows) { "dlv.exe" } else { "dlv" },
+                needs: None,
             })
         }
+        // Both run in Java, so one file is for all systems.
+        "java-debug" => Some(DebuggerDownload {
+            adapter: "java-debug",
+            title: "java-debug",
+            what: "Java",
+            size: "3 MB",
+            release: "https://repo1.maven.org/maven2/com/microsoft/java/com.microsoft.java.debug.plugin/0.53.1",
+            file: JAVA_DEBUG,
+            sha256: "4f4778d452a6a0665536f43ce4e32403a24be6593336b80dc85a322912859e24",
+            program: JAVA_DEBUG,
+            needs: Some("jdtls"),
+        }),
+        "jdtls" => Some(DebuggerDownload {
+            adapter: "jdtls",
+            title: "Eclipse JDT",
+            what: "Java",
+            size: "51 MB",
+            release: "https://download.eclipse.org/jdtls/milestones/1.64.0",
+            file: "jdt-language-server-1.64.0-202612071418.tar.gz",
+            sha256: "3621cbc4649c676873676bfde8bcf07bf3ed08da19e04bd98ab8aff5debdf6fd",
+            program: "plugins/org.eclipse.equinox.launcher_1.8.0.v20260804-1928.jar",
+            needs: None,
+        }),
         _ => None,
     }
+}
+
+const JAVA_DEBUG: &str = "com.microsoft.java.debug.plugin-0.53.1.jar";
+
+/// The program of a download that is there.
+#[must_use]
+pub fn fetched(id: &str) -> Option<PathBuf> {
+    let path = folder()?.join(id).join(download_for(id)?.program);
+    path.is_file().then_some(path)
 }
 
 fn folder() -> Option<PathBuf> {
@@ -155,6 +214,11 @@ fn located_in(
 ) -> Option<DebugAdapterSpec> {
     let at = |path: PathBuf| {
         let mut spec = spec.clone();
+        if spec.id == "java-debug" {
+            // It is loaded by the language server. The port comes when that has started it.
+            spec.command = path.to_string_lossy().into_owned();
+            return spec;
+        }
         if spec.id == "js-debug" {
             spec.args = vec![path.to_string_lossy().into_owned(), ADAPTER_SERVES.to_owned(), "127.0.0.1".to_owned()];
             spec.command = "node".to_owned();
@@ -172,7 +236,7 @@ fn located_in(
         return None;
     }
     if let Some(configured) = configured {
-        let is_script = spec.id == "js-debug" && Path::new(configured).is_file();
+        let is_script = ["js-debug", "java-debug"].contains(&spec.id.as_str()) && Path::new(configured).is_file();
         return if is_script { Some(PathBuf::from(configured)) } else { locate_on_path(configured) }.map(at);
     }
     let fetched = || {
@@ -186,7 +250,7 @@ fn located_in(
 /// How long a download may stand still.
 const STANDS_STILL_SECONDS: u32 = 30;
 
-/// How many bytes of a download are there already.
+/// How many bytes of a download are there already, without what is fetched with it.
 pub fn so_far(download: &DebuggerDownload) -> Option<u64> {
     let file = folder()?.join(download.file);
     Some(fs::metadata(file).ok()?.len())
@@ -201,25 +265,28 @@ pub fn fetch(
     let work = move || {
         let _ = tx.send(folder().ok_or_else(|| "Hex has no data folder".to_owned()).and_then(|folder| {
             fs::create_dir_all(&folder).map_err(|err| err.to_string())?;
-            let file = folder.join(download.file);
-            let address = format!(
-                "https://github.com/{}/releases/download/{}/{}",
-                download.repository, download.version, download.file
-            );
-            download_to(&file, &address, STANDS_STILL_SECONDS)?;
-            if !is_that_file(&file, download.sha256) {
-                let _ = fs::remove_file(&file);
-                return Err(format!("the downloaded file doesn't match the published checksum of {}. It was deleted", download.title));
+            for one in download.missing().into_iter().chain([download]) {
+                fetch_into(&folder, one)?;
             }
-            let unpacked = unpack(&file, &folder.join(download.adapter), download.program);
-            let _ = fs::remove_file(&file);
-            unpacked
+            Ok(folder.join(download.adapter).join(download.program))
         }));
         done();
     };
     // Without a thread the sender is gone, which the host takes for a failure.
     let _ = thread::Builder::new().name("debugger-download".to_owned()).spawn(work);
     rx
+}
+
+fn fetch_into(folder: &Path, download: DebuggerDownload) -> Result<PathBuf, String> {
+    let file = folder.join(download.file);
+    download_to(&file, &format!("{}/{}", download.release, download.file), STANDS_STILL_SECONDS)?;
+    if !is_that_file(&file, download.sha256) {
+        let _ = fs::remove_file(&file);
+        return Err(format!("the downloaded file doesn't match the published checksum of {}. It was deleted", download.title));
+    }
+    let unpacked = unpack(&file, &folder.join(download.adapter), download.program);
+    let _ = fs::remove_file(&file);
+    unpacked
 }
 
 fn is_that_file(file: &Path, sha256: &str) -> bool {
@@ -268,7 +335,10 @@ fn unpack(file: &Path, to: &Path, program: &str) -> Result<PathBuf, String> {
     }
     fs::create_dir_all(&part).map_err(said)?;
     // The `tar` of Windows and macOS reads zip files too, the one of Linux doesn't.
-    if cfg!(target_os = "linux") && file.extension().is_some_and(|end| end != "gz") {
+    if file.ends_with(program) {
+        // It isn't packed.
+        fs::copy(file, part.join(program)).map_err(said)?;
+    } else if cfg!(target_os = "linux") && file.extension().is_some_and(|end| end != "gz") {
         run("unzip", |cmd| cmd.arg("-q").arg(file).arg("-d").arg(&part))?;
     } else {
         let tar = std::env::var_os("SystemRoot").map(|root| PathBuf::from(root).join("System32/tar.exe"));
@@ -324,9 +394,10 @@ mod tests {
         fs::write(&file, "abd").unwrap();
         assert!(!is_that_file(&file, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
         assert!(!is_that_file(&folder.path().join("none"), ""));
-        for adapter in ["lldb-dap", "netcoredbg", "js-debug", "delve"] {
+        for (adapter, site) in [("lldb-dap", "GitHub"), ("netcoredbg", "GitHub"), ("js-debug", "GitHub"), ("delve", "GitHub"), ("java-debug", "Maven Central"), ("jdtls", "eclipse.org")] {
             let download = download_for(adapter).unwrap();
-            assert!(download.sha256.len() == 64 && download.version.contains('.'), "{adapter}");
+            assert!(download.sha256.len() == 64 && download.release.contains('.'), "{adapter}");
+            assert!(download.says().starts_with(&format!("{} from {site} (", download.title)), "{}", download.says());
         }
     }
 
@@ -344,6 +415,17 @@ mod tests {
         if let Some(found) = found {
             assert_eq!((found.command.as_str(), Path::new(&found.args[0]), found.args[1].as_str()), ("node", path.as_path(), ADAPTER_SERVES));
         }
+    }
+
+    #[test]
+    fn a_plugin_is_put_there_as_it_comes() {
+        let folder = tempfile::tempdir().unwrap();
+        let (file, to) = (folder.path().join(JAVA_DEBUG), folder.path().join("java-debug"));
+        fs::write(&file, "a plugin").unwrap();
+        let there = unpack(&file, &to, JAVA_DEBUG).unwrap();
+        assert_eq!(fs::read_to_string(there).unwrap(), "a plugin");
+        let found = located_in(Some(folder.path()), &adapter("java-debug"), None).unwrap();
+        assert_eq!((Path::new(&found.command), found.args.len()), (to.join(JAVA_DEBUG).as_path(), 0));
     }
 
     #[test]

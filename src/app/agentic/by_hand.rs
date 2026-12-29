@@ -164,8 +164,7 @@ impl HexApp {
         }
         let id = self.agentic_state.fleet.new_chat(kind, clock_ms());
         let chat = self.agentic_state.fleet.chat_mut(id).ok_or("the chat is gone")?;
-        (chat.model, chat.mode) = (model.to_owned(), mode);
-        effort.clone_into(&mut self.agentic_state.effort);
+        (chat.model, chat.effort, chat.mode) = (model.to_owned(), effort.to_owned(), mode);
         self.agentic_state.dirty = true;
         Ok(id)
     }
@@ -297,7 +296,7 @@ impl HexApp {
             "program": chat.provider.id(),
             "version": provider.and_then(|provider| provider.version.clone()),
             "model": chat.model,
-            "effort": self.agentic_effort(chat.provider, &chat.model),
+            "effort": self.agentic_effort(chat),
             "mode": chat.mode.label(),
             "state": format!("{:?}", chat.state),
             "error": chat.messages.iter().rev().find(|message| message.error).map(|message| &message.text),

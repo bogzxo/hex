@@ -65,7 +65,11 @@ impl Names {
             "ident" => self.words.join("_"),
             "flat" => self.words.concat(),
             "pascal" => self.pascal(),
+            // As a text in code and in JSON.
+            "json" => serde_json::Value::from(self.name.as_str()).to_string(),
             "tool_version" => tool_version.to_owned(),
+            "python" => crate::tools::python::program().to_owned(),
+            "venv_python" => if cfg!(windows) { ".venv\\Scripts\\python.exe" } else { ".venv/bin/python" }.to_owned(),
             _ => return None,
         })
     }

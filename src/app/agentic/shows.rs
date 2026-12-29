@@ -214,6 +214,7 @@ impl HexApp {
 
     pub(super) fn agentic_push_snapshot(&mut self) {
         let Some(id) = self.agentic_state.widget else { return };
+        self.agentic_fill_models();
         let now = clock_ms();
         self.agentic_compare_scenes();
         let repairs = self.agentic_repairs_by_itself();
@@ -248,12 +249,7 @@ impl HexApp {
         let seen = selected.map(saw::of).unwrap_or_default().into_iter().map(|saw| ViewSaw { good: saw.good, runs: false, when: rows::clock(saw.at_ms, now), says: saw.says });
         let looks = selected.and_then(saw::runs).map(|says| ViewSaw { good: None, runs: true, says: says.to_owned(), when: "now".to_owned() });
 
-        let model = selected.map_or("", |chat| chat.model.as_str());
-        let model_options = self.agentic_model_options(provider);
-        let named = model_options.iter().find(|(value, _)| !model.is_empty() && value == model).map(|(_, name)| name.clone());
-        // One that the program doesn't offer any more is called as it was chosen.
-        let model_label = named.unwrap_or_else(|| if model.is_empty() { BY_ITSELF.to_owned() } else { model.to_owned() });
-        let (effort_index, efforts) = self.agentic_efforts();
+        let (model_label, effort_label) = self.agentic_model_labels();
         let works = selected.is_some_and(|chat| if chat.is_inside() { chat.is_running() } else { state.turns.contains_key(&chat.id) });
         let snapshot = ViewSnapshot {
             chats: chats.collect(),
@@ -277,11 +273,7 @@ impl HexApp {
             work: selected.map(|chat| self.agentic_work(&families, fleet.top(chat.id), now)).unwrap_or_default(),
             repairs,
             model_label,
-            model_value: model.to_owned(),
-            model_options,
-            effort_label: effort_name(&efforts[effort_index]),
-            effort_index,
-            effort_options: efforts.iter().map(|word| effort_name(word)).collect(),
+            effort_label,
             mode_value: selected.map_or(PermissionMode::Auto, |chat| chat.mode),
             has_commands: state.offered.contains_key(&provider),
             running: works,

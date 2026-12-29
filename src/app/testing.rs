@@ -307,6 +307,10 @@ impl super::HexApp {
 
     /// The workspace folders the tests are looked for under, followed when they change.
     fn testing_sync_roots(&mut self, now: bool) {
+        // Before the wait: a run that is asked for in this moment uses it.
+        if !self.tools.has_pythons(&self.testing_state.controller.pythons) {
+            self.testing_state.controller.pythons = self.tools.pythons();
+        }
         if !now && self.testing_state.roots_wait > 0.0 {
             return;
         }

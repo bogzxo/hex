@@ -103,6 +103,9 @@ pub struct ProjectType {
     pub debugs: String,
     #[serde(default)]
     pub tests: String,
+    /// What is loaded as soon as the project is made. The window shows it before the click.
+    #[serde(default)]
+    pub download: Option<Download>,
     /// What is loaded from the network after the project was made, by what and from where.
     #[serde(default)]
     pub later: String,
@@ -123,6 +126,19 @@ pub struct ProjectType {
     pub shows: String,
     /// What was tried, with which versions and when. Empty as long as nobody has.
     pub proven: String,
+}
+
+/// What a project can't be run without and is loaded from the network.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Download {
+    /// The address people know it by.
+    pub from: String,
+    pub says: String,
+    /// Run one after the other in the folder of the project, with the same places to be filled as in its files.
+    pub commands: Vec<String>,
+    #[serde(default)]
+    pub warns: String,
 }
 
 static TABLE: LazyLock<Table> = LazyLock::new(|| serde_json::from_str(include_str!("table.json")).expect("table.json is whole"));

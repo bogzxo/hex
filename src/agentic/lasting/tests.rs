@@ -69,11 +69,13 @@ impl StandIn {
         let me = std::env::current_exe().expect("this program");
         let (me, started, status) = (me.display(), folder.join("started.txt"), i32::from(!signed_in));
         let started = started.display();
+        let heard = folder.join("heard.txt");
+        let heard = heard.display();
         let test = "agentic::lasting::tests::the_stand_in --exact --ignored --nocapture";
         let (file, script) = if cfg!(windows) {
-            ("claude.cmd", format!("@echo off\r\necho [%*] tools %HEX_TOOLS%>> \"{started}\"\r\nif \"%1\"==\"auth\" exit /b {status}\r\nset STAND_IN={does}\r\nset STAND_IN_WORDS=%*\r\n\"{me}\" {test}\r\n"))
+            ("claude.cmd", format!("@echo off\r\necho [%*] tools %HEX_TOOLS%>> \"{started}\"\r\nif \"%1\"==\"auth\" exit /b {status}\r\nset STAND_IN={does}\r\nset STAND_IN_HEARD={heard}\r\nset STAND_IN_WORDS=%*\r\n\"{me}\" {test}\r\n"))
         } else {
-            ("claude", format!("#!/bin/sh\necho \"[$*] tools $HEX_TOOLS\" >> '{started}'\n[ \"$1\" = auth ] && exit {status}\nSTAND_IN='{does}' STAND_IN_WORDS=\"$*\" exec '{me}' {test}\n"))
+            ("claude", format!("#!/bin/sh\necho \"[$*] tools $HEX_TOOLS\" >> '{started}'\n[ \"$1\" = auth ] && exit {status}\nSTAND_IN='{does}' STAND_IN_HEARD='{heard}' STAND_IN_WORDS=\"$*\" exec '{me}' {test}\n"))
         };
         let program = folder.join(file);
         std::fs::write(&program, script).expect("written");
@@ -89,6 +91,11 @@ impl StandIn {
     /// The words of every start of it.
     pub fn starts(&self) -> Vec<String> {
         std::fs::read_to_string(self.folder.join("started.txt")).unwrap_or_default().lines().map(|line| line.trim().to_owned()).collect()
+    }
+
+    /// What it was asked, by the kind of each request.
+    pub fn heard(&self) -> Vec<String> {
+        std::fs::read_to_string(self.folder.join("heard.txt")).unwrap_or_default().lines().map(str::to_owned).collect()
     }
 }
 
@@ -121,8 +128,24 @@ fn the_stand_in() {
     for line in std::io::stdin().lines().map_while(Result::ok) {
         let line: Value = serde_json::from_str(&line).expect("JSON");
         let control = text(&line, "/request/subtype");
+        if let Ok(mut heard) = std::fs::OpenOptions::new().create(true).append(true).open(std::env::var("STAND_IN_HEARD").unwrap_or_default()) {
+            let _ = writeln!(heard, "{}", control.unwrap_or("a message"));
+        }
+        if does == "silent" {
+            continue;
+        }
+        if does == "ends" {
+            eprintln!("out of memory");
+            std::process::exit(7);
+        }
         if let Some(what) = control {
-            say(json!({ "type": "control_response", "response": { "subtype": "success", "request_id": line["request_id"], "response": {} } }));
+            let models = json!([
+                { "value": "default", "resolvedModel": "m-1", "displayName": "Default" },
+                { "value": "one", "resolvedModel": "m-1", "displayName": "One" },
+                { "value": "two", "resolvedModel": "m-2", "displayName": "Two" },
+            ]);
+            let answer = if does == "models" { json!({ "models": models }) } else { json!({}) };
+            say(json!({ "type": "control_response", "response": { "subtype": "success", "request_id": line["request_id"], "response": answer } }));
             if what == "interrupt" && does != "stubborn" {
                 say(json!({ "type": "result", "subtype": "error_during_execution", "is_error": true }));
             }

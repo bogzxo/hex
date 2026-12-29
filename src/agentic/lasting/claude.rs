@@ -40,6 +40,8 @@ pub struct Claude {
     session: Option<String>,
     mode: PermissionMode,
     model: String,
+    /// The one that answers, as it said last.
+    uses: String,
     /// Messages that it hasn't taken yet.
     unheard: usize,
     pieces: Pieces,
@@ -106,6 +108,7 @@ impl Claude {
             mode: request.mode,
             model: request.model.clone(),
             unheard: 0,
+            uses: String::new(),
             pieces: Pieces::default(),
             asked: HashMap::new(),
             questions: 0,
@@ -406,6 +409,11 @@ impl Tongue for Claude {
                 if let Some(session) = text(line, "/session_id").filter(|session| self.session.as_deref() != Some(session)) {
                     self.session = Some(session.to_owned());
                     out.events.push(DriverEvent::Session(session.to_owned()));
+                }
+                // Each turn says it again.
+                if let Some(model) = text(line, "/model").filter(|model| text(line, "/subtype") == Some("init") && self.uses != **model) {
+                    model.clone_into(&mut self.uses);
+                    out.events.push(DriverEvent::Uses(model.to_owned()));
                 }
                 if text(line, "/subtype") == Some("api_retry") {
                     let number = |key: &str| line.get(key).and_then(Value::as_u64);

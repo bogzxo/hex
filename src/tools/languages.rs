@@ -8,11 +8,12 @@ pub mod installs;
 mod tests;
 pub mod view;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::tools::catalog::{LanguageServerSpec, ServerCatalog, ToolRequirement, is_newer_version};
 use crate::tools::debuggers::download_for;
 use crate::tools::hidl::HIDL_SERVER_NAME;
+use crate::tools::python::Source;
 use crate::tools::setup_flow::{Does, Found, Program, Step};
 
 /// Python's debugger is a package of the Python that it debugs.
@@ -42,7 +43,7 @@ pub struct Language {
 }
 
 /// The languages that Hex knows by their names.
-const KNOWN: [(&str, &str, &[&str], &[&str], Formats); 18] = [
+const KNOWN: [(&str, &str, &[&str], &[&str], Formats); 21] = [
     ("c", "C and C++", &["cpp"], &["clang", "gcc"], Formats::AsItChecks),
     ("csharp", "C#", &["csharp"], &["dotnet"], Formats::AsItChecks),
     ("d", "D", &["d"], &["dcompiler"], Formats::AsItChecks),
@@ -59,7 +60,10 @@ const KNOWN: [(&str, &str, &[&str], &[&str], Formats); 18] = [
     ("shell", "Shell", &["bash"], &[], Formats::No),
     ("slang", "Slang", &["slang"], &[], Formats::AsItChecks),
     ("svelte", "Svelte", &["svelte"], &[], Formats::AsItChecks),
+    ("angular", "Angular", &["angular"], &[], Formats::No),
+    ("tailwind", "Tailwind CSS", &["tailwind"], &[], Formats::No),
     ("toml", "TOML", &["toml"], &[], Formats::AsItChecks),
+    ("vue", "Vue", &["vue", "vtsls"], &[], Formats::AsItChecks),
     ("yaml", "YAML", &["yaml"], &[], Formats::AsItChecks),
 ];
 
@@ -423,11 +427,14 @@ impl Language {
         match part.state {
             State::WaitsForTrust => part.good_for = format!("{name} can run code of the project, so it only starts in a folder you trust."),
             State::Missing | State::DoesNotRun => {
-                let own = spec.install.clone().map(|command| Step::install(name.clone(), Does::Run { command, folder: None }));
+                let download = download_for(&spec.command).filter(|_| spec.install.is_none());
+                let own = spec.install.clone().map(|command| Does::Run { command, folder: None });
+                let own = own.or_else(|| download.map(|download| Does::Fetch(download.adapter.to_owned()))).map(|does| Step::install(name.clone(), does));
                 (part.steps, part.page) = steps_to(&spec.tools, known, own, spec.releases_page());
                 let does = if self.is_run() { ", completes names and goes to definitions" } else { " and completes code" };
                 let shows = if self.is_run() { "shows errors while you type" } else { "shows errors" };
-                let from = part.steps.last().and_then(Step::line).map(|line| comes_from(&format!("server:{}", spec.name), line)).unwrap_or_default();
+                let from = part.steps.last().and_then(Step::line).map(|line| comes_from(&format!("server:{}", spec.name), line));
+                let from = from.or_else(|| download.map(|download| format!("{} from {}.", download.size, download.site()))).unwrap_or_default();
                 part.good_for = format!("{name} {shows}{does}. {from}{}", what_comes_first(&part.steps, &name));
             }
             _ => {}
@@ -472,7 +479,7 @@ impl Language {
                 part.good_for = format!("{name} adds {does}. {from}{into}{}", what_comes_first(&part.steps, name));
             } else if let Some(download) = download {
                 part.steps = vec![Step::install(name, Does::Fetch(download.adapter.to_owned()))];
-                part.good_for = format!("{name} adds {does}. {} from GitHub.", download.size);
+                part.good_for = format!("{name} adds {does}. {} from {}.", download.size, download.site());
             } else {
                 part.good_for = format!("{name} adds {does}.");
             }
@@ -496,11 +503,13 @@ impl Language {
     }
 }
 
-/// What installs Python's debugger: into the environment of the folder, if it has one that may be started.
+/// What installs Python's debugger: into the Python of the folder, if it has one that may be started.
 fn debugpy_step(found: &Found, catalog: &ServerCatalog) -> Step {
-    let (python, folder) = match (found.folder.usable_python(), &found.folder.path) {
-        (Some(environment), Some(root)) => {
-            let inside = environment.python.strip_prefix(root).unwrap_or(&environment.python);
+    let chosen = found.python.as_ref().filter(|python| python.source != Source::Machine).map(|python| PathBuf::from(&python.program));
+    let of_folder = chosen.or_else(|| Some(found.folder.usable_python()?.python.clone()));
+    let (python, folder) = match (of_folder, &found.folder.path) {
+        (Some(python), Some(root)) => {
+            let inside = python.strip_prefix(root).unwrap_or(&python);
             (inside.to_string_lossy().into_owned(), Some(root.clone()))
         }
         _ => (catalog.adapter(DEBUGPY).map_or("python", |adapter| adapter.command.as_str()).to_owned(), None),

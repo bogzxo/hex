@@ -43,7 +43,7 @@ fn a_session_begins_with_the_tools_and_is_set_before_the_first_words() {
     let server = &lines[1]["params"]["mcpServers"][0];
     assert_eq!((&server["name"], &server["env"][1]), (&json!(SERVER), &json!({ "name": "HEX_TICKET", "value": "secret-word" })));
     let there = hears(&mut agy, SESSION);
-    assert_eq!(there.events, [DriverEvent::Session("s-1".into())]);
+    assert_eq!(there.events, [DriverEvent::Session("s-1".into()), DriverEvent::Uses("neon".into())]);
     let set: Vec<_> = there.lines.iter().map(|line| (text(line, "/method").unwrap_or_default(), text(line, "/params/value").unwrap_or_default())).collect();
     let option = "session/set_config_option";
     assert_eq!(set, [(option, "carbon"), (option, "low"), (option, "plan"), ("session/prompt", "")]);

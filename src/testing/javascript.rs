@@ -13,15 +13,18 @@ use serde_json::Value;
 
 use super::model::{StackFrame, TestCase, TestKind, TestOutcome, TestProject, TestResult};
 use super::runners::{ParsedResult, PlannedCommand, Report, extract_frames};
-use crate::tools::node;
+use crate::tools::stacks::TestsWith;
+use crate::tools::{node, stacks};
 
 const ENDINGS: [&str; 8] = ["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
 /// Between the group and the test, as vitest writes it.
 const IN: &str = " > ";
 
 /// What runs the tests of a package.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 enum Runner {
+    /// The one that a stack has for it.
+    Stack(&'static TestsWith),
     Vitest,
     Jest,
     Mocha,
@@ -149,6 +152,12 @@ pub fn commands(project: &TestProject, names: Option<&[String]>, reports: &Path)
     let installed = |package: &str| node::program(root, package).map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
     let words = |all: &[&str]| all.iter().map(|&word| word.to_owned()).collect::<Vec<_>>();
     let (args, report) = match runner {
+        Runner::Stack(with) => {
+            let mut args = vec![installed(&with.package)];
+            args.extend(with.arguments.iter().chain(&with.report).map(|word| word.replace("{report}", &out)));
+            args.extend(pattern.map(|pattern| with.only.replace("{pattern}", &pattern)));
+            (args, Report::Jest(report))
+        }
         Runner::Vitest => {
             let mut args = vec![installed("vitest")];
             args.extend(words(&["run", "--reporter=default", "--reporter=json", &format!("--outputFile.json={out}")]));
@@ -193,6 +202,11 @@ pub fn debugged(project: &TestProject, test: &TestCase) -> Result<LaunchOptions,
     let program = |package: &str| node::program(root, package).ok_or_else(|| format!("{package} is not installed."));
     let folder = root.to_string_lossy();
     let mut options = match runner {
+        Runner::Stack(with) => {
+            let mut options = LaunchOptions::new(program(&with.package)?.to_string_lossy(), folder);
+            options.arguments = with.arguments.iter().cloned().chain([with.only.replace("{pattern}", &pattern)]).collect();
+            options
+        }
         Runner::Vitest => {
             let mut options = LaunchOptions::new(program("vitest")?.to_string_lossy(), folder);
             options.arguments = words(&["run", "--no-file-parallelism", "--test-timeout=0", "--hook-timeout=0", "-t", &pattern, file]);
@@ -225,6 +239,9 @@ fn unique() -> u64 {
 }
 
 fn runner_of(root: &Path, project: &TestProject) -> Result<Runner, String> {
+    if let Some(with) = stacks::tests_with(root).filter(|with| node::program(root, &with.package).is_some()) {
+        return Ok(Runner::Stack(with));
+    }
     if let Some((runner, _)) = INSTALLED.iter().find(|(_, package)| node::program(root, package).is_some()) {
         return Ok(*runner);
     }
@@ -398,6 +415,11 @@ mod tests {
         write("node_modules/vitest/vitest.mjs", "");
         let all = args(None).expect("a command");
         assert!(all.contains("vitest.mjs run --reporter=default --reporter=json") && !all.contains(" -t "), "{all}");
+        write("package.json", r#"{ "dependencies": { "@angular/core": "22" }, "devDependencies": { "vitest": "5" } }"#);
+        write("node_modules/@angular/cli/package.json", r#"{ "bin": { "ng": "./bin/ng.js" } }"#);
+        write("node_modules/@angular/cli/bin/ng.js", "");
+        let one = args(Some(&name)).expect("a command");
+        assert!(one.contains("ng.js test --watch=false --reporters=default --reporters=json --output-file=") && one.ends_with("--filter=^(?:cart (?:> )?adds)$"), "{one}");
     }
 
     #[test]

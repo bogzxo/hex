@@ -159,6 +159,9 @@ pub fn hidl_spec(command: impl Into<String>, args: Vec<String>) -> LanguageServe
         tools: Vec::new(),
         tools_optional: Vec::new(),
         project_checks: Vec::new(),
+        instead_for: Vec::new(),
+        beside_for: Vec::new(),
+        forwards: None,
     }
 }
 
