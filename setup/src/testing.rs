@@ -28,6 +28,8 @@ pub const POWER: &str = "HEXRS_TEST_POWER";
 pub const ROOM: &str = "HEXRS_TEST_ROOM";
 /// What the disk says is free, before anything is written.
 pub const FREE: &str = "HEXRS_TEST_FREE";
+/// How many milliseconds the disk needs for each change.
+pub const SLOW: &str = "HEXRS_TEST_SLOW";
 /// The public key that counts in this test.
 pub const KEY: &str = "HEXRS_TEST_KEY";
 /// The address of the list if nobody names one.
@@ -113,6 +115,9 @@ fn number(name: &str) -> Option<u64> {
 
 /// The next change is about to happen.
 pub(crate) fn step() {
+    if let Some(wait) = number(SLOW) {
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+    }
     if is_the_one(&run()) {
         end();
     }

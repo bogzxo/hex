@@ -4,7 +4,7 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Child, Command};
 
 /// The file of this program.
 pub(crate) fn own() -> io::Result<PathBuf> {
@@ -35,11 +35,16 @@ pub(crate) fn temporary() -> PathBuf {
 
 /// Starts a program and doesn't wait for it.
 pub(crate) fn launch(command: &mut Command) -> io::Result<()> {
+    start(command).map(drop)
+}
+
+/// Starts a program that somebody may wait for. A test that runs inside of itself only writes down that it would have been started.
+pub(crate) fn start(command: &mut Command) -> io::Result<Option<Child>> {
     #[cfg(feature = "testing")]
     if crate::testing::own().is_some() {
-        return crate::testing::launched(command);
+        return crate::testing::launched(command).map(|()| None);
     }
-    command.spawn().map(drop)
+    command.spawn().map(Some)
 }
 
 /// Deletes the file of this program when it has ended. Windows doesn't let a program do that while it runs.

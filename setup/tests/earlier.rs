@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 use common::*;
 use hexrs_setup::earlier::{INSTALLER, RECORD};
 use hexrs_setup::make::{may_be_published, package};
+use hexrs_setup::testing::{LIST, SLOW};
 
 const NUMBER: &str = "fedcba9876543210fedcba9876543210";
 
@@ -101,6 +102,55 @@ fn an_earlier_hex_stays_until_this_one_has_run() {
     person.earlier_is_gone(EARLIER);
     person.setup("--finish").well();
     person.kept_all(EARLIER);
+}
+
+/// This Hex is installed beside the earlier one, with the real installer, and hasn't run yet.
+fn installed_beside_the_earlier_one() -> (World, Server, Person) {
+    let mut world = World::new();
+    world.real_setup = true;
+    world.release("5.0.0");
+    let server = Server::new(world.published());
+    let person = Person::new(&world);
+    person.has_earlier(EARLIER);
+    person.setup("--modules engine").well();
+    person.earlier_is_whole(EARLIER);
+    (world, server, person)
+}
+
+#[test]
+fn the_earlier_one_goes_at_the_first_start_also_if_the_answer_about_updates_is_late() {
+    let (_world, server, person) = installed_beside_the_earlier_one();
+    server.plays("stable.json", Trick::Late(1500));
+    let told = person.tells_that_it_runs(&server.address, &[]);
+    assert!(told["error"].is_null(), "{told}");
+    until("the earlier Hex is removed at the first start", || person.state().earlier.is_empty());
+    person.earlier_is_gone(EARLIER);
+    person.kept_all(EARLIER);
+    assert!(person.state().looked.is_some(), "it didn't look for an update");
+}
+
+#[test]
+fn the_earlier_one_goes_at_the_first_start_also_on_a_slow_disk() {
+    let (_world, server, person) = installed_beside_the_earlier_one();
+    let told = person.tells_that_it_runs(&server.address, &[(SLOW, "150".into())]);
+    assert!(told["error"].is_null(), "looking for an update didn't wait for the disk: {told}");
+    until("the earlier Hex is removed at the first start", || person.state().earlier.is_empty());
+    person.earlier_is_gone(EARLIER);
+    person.kept_all(EARLIER);
+    assert!(person.state().looked.is_some(), "it didn't look for an update");
+}
+
+#[test]
+fn the_earlier_one_goes_also_if_another_window_looks_for_an_update() {
+    let (_world, server, person) = installed_beside_the_earlier_one();
+    person.runs_well_here();
+    server.plays("stable.json", Trick::Late(1500));
+    let mut other = person.command(person.starter("HexRS-Setup"));
+    let mut other = other.args(["--quiet", "--status", "--daily"]).env(LIST, &server.address).stdout(std::process::Stdio::null()).spawn().unwrap();
+    until("the other one asks", || !server.requests.lock().unwrap().is_empty());
+    person.setup("--finish").well();
+    person.earlier_is_gone(EARLIER);
+    assert!(other.wait().unwrap().success());
 }
 
 #[test]

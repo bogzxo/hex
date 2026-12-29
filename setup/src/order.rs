@@ -20,6 +20,9 @@ use crate::system::{self, System};
 /// Hex asks at every start, and the address is asked once in this time.
 const DAILY: Duration = Duration::from_secs(20 * 3600);
 
+/// How long the removal of an earlier Hex waits for an installer that works in the same folder, such as the search for an update of another window.
+const FINISH_WAITS: Duration = Duration::from_secs(120);
+
 /// What to do.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum What {
@@ -290,7 +293,9 @@ pub fn perform(order: &Order, arguments: &[String], trust: &Trust, system: &dyn 
         source_of(order)?.list(trust)?;
     }
     let explicit = order.from.is_some() || Source::attached_to(&own).is_some();
-    let mut work = Work::begin(&home, fresh, trust, system, talk)?.from(if explicit { Some(source_of(order)?) } else { None });
+    // Nobody sees this one work or starts it again, so it waits until another one is done.
+    let patience = if order.what == What::Finish { FINISH_WAITS } else { Work::WAITS };
+    let mut work = Work::begin_within(patience, &home, fresh, trust, system, talk)?.from(if explicit { Some(source_of(order)?) } else { None });
     let done = act(&mut work, order, &home, trust);
     if done.is_err() && fresh {
         work.leave();
@@ -381,9 +386,10 @@ fn status(order: &Order, home: &Home, trust: &Trust, system: &dyn System, talk: 
     let state = home.state(trust)?;
     let current = state.current.clone().ok_or_else(|| Fault::NotInstalled(home.root().into()))?;
     let mut answer = Status { version: version_of(&state, Some(&current)).unwrap_or_default(), ..Status::default() };
+    let mut removal = None;
     if order.ran {
         answer.updated_from = state.trial.as_ref().and_then(|_| version_of(&state, state.before.as_ref()));
-        start::runs_well(home, trust)?;
+        removal = start::runs_well(home, trust)?;
     }
     answer.returned = start::returned(home, trust)?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
@@ -395,6 +401,10 @@ fn status(order: &Order, home: &Home, trust: &Trust, system: &dyn System, talk: 
         Look::Now => true,
     };
     if looks {
+        // Only one of the two can work in the folder at a time, and the first start always has both to do.
+        if let Some(mut removal) = removal {
+            let _ = removal.wait();
+        }
         let found = look_for_update(order, home, now, trust, system, talk);
         match found {
             Ok(newer) => answer.newer = newer,

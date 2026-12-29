@@ -63,8 +63,16 @@ enum Way<'a> {
 }
 
 impl<'a> Work<'a> {
+    /// How long somebody who sees the installer waits for another one before it says so.
+    pub(crate) const WAITS: std::time::Duration = std::time::Duration::from_millis(300);
+
     /// Begins in a folder that has HexRS, or in a free one to install it there.
     pub fn begin(home: &Home, fresh: bool, trust: &'a Trust, system: &'a dyn System, talk: &'a mut dyn Talk) -> Result<Self> {
+        Self::begin_within(Self::WAITS, home, fresh, trust, system, talk)
+    }
+
+    /// The same, and waits this long for another installer in the same folder.
+    pub(crate) fn begin_within(patience: std::time::Duration, home: &Home, fresh: bool, trust: &'a Trust, system: &'a dyn System, talk: &'a mut dyn Talk) -> Result<Self> {
         let allowed = |kind: Kind| match (kind, fresh) {
             (Kind::Ours, _) | (Kind::Free, true) => Ok(()),
             (Kind::Free, false) => Err(Fault::NotInstalled(home.root().into())),
@@ -76,7 +84,7 @@ impl<'a> Work<'a> {
         }
         disk::make(&home.setup())?;
         disk::inside(&home.setup(), &Name::new("parts").expect("a good name"))?;
-        let lock = home.work()?;
+        let lock = home.work(patience)?;
         // Somebody may have been quicker.
         allowed(home.kind(trust)?)?;
         disk::make(&home.parts())?;

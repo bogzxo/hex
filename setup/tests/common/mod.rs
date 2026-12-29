@@ -191,7 +191,7 @@ impl World {
     /// The installer with everything in it, as it is in the package for an earlier Hex.
     pub fn offline(&self) -> PathBuf {
         let to = self.folder.path().join(format!("offline-{}{EXE}", fs::read_dir(self.folder.path()).unwrap().count()));
-        if self.small { fs::write(&to, "installer").unwrap() } else { drop(fs::copy(SETUP, &to).unwrap()) }
+        if self.small { fs::write(&to, "installer").unwrap() } else { fs::copy(SETUP, &to).map(drop).unwrap() }
         let signed = Source::Folder(self.list_file()).list(&Trust::of_the_test(&self.key.public())).unwrap();
         bundle(&signed, &self.published(), &to).unwrap();
         to
@@ -240,6 +240,8 @@ pub enum Trick {
     Silent { after: usize, times: u64 },
     /// Sends everybody to another place, as GitHub does.
     Moved,
+    /// Answers after so many milliseconds.
+    Late(u64),
 }
 
 /// The files that were asked for, each with the byte it should begin at.
@@ -324,6 +326,9 @@ fn answer(mut stream: TcpStream, folder: &Path, requests: &Mutex<Requests>, sent
     let Ok(mut bytes) = fs::read(folder.join(place)) else {
         return stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     };
+    if let Some(Trick::Late(wait)) = trick {
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+    }
     if let Some(Trick::Status(status, _)) = trick {
         return stream.write_all(format!("HTTP/1.1 {status} No\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes());
     }
@@ -435,7 +440,7 @@ impl Person {
     /// A program that knows only this profile.
     pub fn command(&self, program: impl AsRef<Path>) -> Command {
         let mut command = Command::new(program.as_ref());
-        for gone in ["HEX_RUST_DATA_DIR", "HEX_HOME", testing::LIST, testing::STOP, testing::POWER, testing::ROOM, testing::FREE] {
+        for gone in ["HEX_RUST_DATA_DIR", "HEX_HOME", testing::LIST, testing::STOP, testing::POWER, testing::ROOM, testing::FREE, testing::SLOW] {
             command.env_remove(gone);
         }
         let temp = self.place.path().join("temp");
@@ -506,7 +511,7 @@ impl Person {
     /// HexRS tells that it runs. What it starts then is only written down.
     #[track_caller]
     pub fn runs_well_here(&self) {
-        self.inside(&self.starter("bin/hex"), &[], |_, _| hexrs_setup::start::runs_well(&self.installed(), &self.trust()).map_or_else(|fault| fault.code(), |()| 0)).well();
+        self.inside(&self.starter("bin/hex"), &[], |_, _| hexrs_setup::start::runs_well(&self.installed(), &self.trust()).map_or_else(|fault| fault.code(), |_| 0)).well();
     }
 
     pub fn starter(&self, name: &str) -> PathBuf {
@@ -748,6 +753,16 @@ impl Person {
     pub fn runs_well_by_itself(&self) {
         let said: Said = self.command(self.starter("bin/hex")).arg("--runs-well").output().unwrap().into();
         said.well();
+    }
+
+    /// Hex tells for the first time since its start that it runs, and asks for an update in the same breath. Everything happens in programs of
+    /// their own, as on the computer of a person.
+    #[track_caller]
+    pub fn tells_that_it_runs(&self, address: &str, more: &[(&str, String)]) -> serde_json::Value {
+        let mut command = self.command(self.starter("HexRS-Setup"));
+        command.args(["--quiet", "--status", "--ran", "--daily"]).env(testing::LIST, address).envs(more.iter().map(|(name, value)| (*name, value)));
+        let said = Said::from(command.output().unwrap()).well();
+        serde_json::from_str(said.out.lines().last().unwrap()).unwrap()
     }
 
     /// All programs of the test that were started for this person, with what they were given.

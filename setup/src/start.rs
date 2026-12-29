@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 
 use crate::disk;
 use crate::earlier;
@@ -116,8 +116,9 @@ fn count(state: &mut State) {
 }
 
 /// HexRS calls this each time when it has run for [`LONG_ENOUGH`] or was closed in the usual way before. From then on its version is one to
-/// go back to, and an earlier Hex can go. A program of its own removes that, so that nobody waits for it.
-pub fn runs_well(home: &Home, trust: &Trust) -> Result<()> {
+/// go back to, and an earlier Hex can go. A program of its own removes that, so that Hex can be closed meanwhile. It is given back for whoever
+/// wants to work in the same folder afterwards.
+pub fn runs_well(home: &Home, trust: &Trust) -> Result<Option<Child>> {
     let state = home.state(trust)?;
     if state.trial.is_some() || state.current.as_ref().and_then(|name| state.sets.get(name)).is_some_and(|set| !set.good) {
         home.change(trust, |state| {
@@ -132,9 +133,9 @@ pub fn runs_well(home: &Home, trust: &Trust) -> Result<()> {
         let setup = home.starter("HexRS-Setup");
         let mut command = Command::new(&setup);
         command.args(["--quiet", "--finish"]).stdin(nothing()).stdout(nothing()).stderr(nothing());
-        process::launch(&mut command).map_err(|error| disk::fault(&setup, error))?;
+        return process::start(&mut command).map_err(|error| disk::fault(&setup, error));
     }
-    Ok(())
+    Ok(None)
 }
 
 /// What HexRS tells the user once, that it went back by itself.

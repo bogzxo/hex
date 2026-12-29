@@ -331,9 +331,9 @@ impl Home {
         Ok((state, result))
     }
 
-    /// For an installer, for as long as it works.
-    pub(crate) fn work(&self) -> Result<Lock> {
-        self.lock("work.lock", Duration::from_millis(300))
+    /// For an installer, for as long as it works. It waits this long for another one.
+    pub(crate) fn work(&self, patience: Duration) -> Result<Lock> {
+        self.lock("work.lock", patience)
     }
 
     fn lock(&self, name: &str, most: Duration) -> Result<Lock> {
