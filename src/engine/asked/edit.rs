@@ -992,6 +992,19 @@ mod tests {
     }
 
     #[test]
+    fn hair_is_set_by_the_names_that_the_inspector_has() {
+        let attach = json!({ "do": "attach", "entity": "Ground", "component": "Hair3D", "fields": { "groom": "models/figure.groom", "wave": 0.4 } });
+        let set = json!({ "do": "set", "entity": "Ground", "component": "Hair3D", "fields": { "length": 0.8, "color": "0x102030", "fringe": { "density": 1.4, "length": 0.6 }, "tail": { "length": 0.5 } } });
+        let (_, scene, _folder) = after(YARD, json!([attach.clone(), set]));
+        let text: String = scene.text().split_whitespace().collect::<Vec<_>>().join(" ");
+        for wanted in ["wave: 0.4", "length: 0.8", "color: 0x102030", "density: 1.4", "tail: { length: 0.5, }"] {
+            assert!(text.contains(wanted), "{wanted} in {text}");
+        }
+        let why = refused(json!([attach, { "do": "set", "entity": "Ground", "component": "Hair3D", "fields": { "fringe": { "colour": 1 } } }]));
+        assert!(why.contains("no field"), "{why}");
+    }
+
+    #[test]
     fn one_step_makes_a_row_a_ring_or_a_mirrored_copy() {
         let crate_at = |x: f32| json!({ "do": "add", "name": "Crate", "position": [x, 0, 0], "component": "PrototypeBlock3D" });
         let (edited, scene, _folder) = after(

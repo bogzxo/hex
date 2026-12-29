@@ -1106,6 +1106,36 @@ entity Lamp { position: (0, 3, 0), OmniLight3D light { range: 6 } }
     }
 
     #[test]
+    fn hair_changes_while_the_game_runs() {
+        use horizon::components3d::Hair3D;
+        let mut session = Session::new();
+        let mut document = session.told.clone();
+        let lift = document.entities.iter().position(|node| node.name == "Lift").unwrap();
+        document.add_component_with_fields(lift, "Hair3D", &[("groom", "\"models/figure.groom\"")]).unwrap();
+        session.tick(&document);
+        let hair = |session: &mut Session| {
+            let world = session.world();
+            let id = world.find("Lift").unwrap();
+            world.get::<Hair3D>(id).unwrap().clone()
+        };
+        let usual = hair(&mut session);
+        assert_eq!((usual.length, usual.tail.length), (1.0, 1.0));
+        let at = document.entities[lift].components.iter().position(|component| component.kind == "Hair3D").unwrap();
+        for (field, value) in [("wave", "0.6"), ("tip_thickness", "0.1"), ("fringe.density", "1.5"), ("tail.length", "0.4")] {
+            document.write_field(lift, Some(at), field, value.into()).unwrap();
+            session.tick(&document);
+        }
+        let now = hair(&mut session);
+        assert_eq!((now.wave, now.tip_thickness, now.fringe.density, now.tail.length), (0.6, 0.1, 1.5, 0.4));
+        assert_eq!((now.groom, now.fringe.length), (usual.groom.clone(), 1.0));
+        for field in ["wave", "tip_thickness", "fringe.density", "tail.length"] {
+            document.reset_field(lift, Some(at), field).unwrap();
+            session.tick(&document);
+        }
+        assert_eq!(hair(&mut session), usual);
+    }
+
+    #[test]
     fn what_comes_and_goes_in_the_scene_does_so_in_the_running_game() {
         let mut session = Session::new();
         let before = session.told.clone();

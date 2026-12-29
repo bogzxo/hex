@@ -299,6 +299,12 @@ mod tests {
         // All roots are on the head, and only the ponytail hangs below it.
         let roots = (0..30_000).map(|strand| groom.place(strand * 16).y);
         assert!(roots.fold(f32::MAX, f32::min) > 1.5, "a root below the neck");
+        // Each region of the head has enough of them for its density and length to be seen.
+        let regions = groom.regions();
+        for region in horizon::render3d::hair::HairRegion::ALL {
+            let count = regions.iter().filter(|(of, _)| *of == region).count();
+            assert!(count > 2500, "{count} strands in {region:?}");
+        }
         assert!(PREFAB.contains("Hair3D hair { groom: \"models/figure.groom\" }"));
     }
 
