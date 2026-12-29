@@ -745,7 +745,7 @@ mod tests {
         press(&mut shown, Part::Press(RUBBLE));
         until(&mut shown, "rubble", |open| !open.is_baking);
         assert!(folder.path().join("assets/breakables/wall.rubble.glb").is_file());
-        assert!(shown.source().contains("entity Wall Rubble"), "{}", shown.source());
+        assert!(shown.source().contains("entity \"Wall Rubble\""), "{}", shown.source());
         shown.view_mut().document.as_mut().unwrap().undo();
         assert_eq!(shown.source(), before, "one step for all of it");
 

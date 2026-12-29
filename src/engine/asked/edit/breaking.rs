@@ -104,7 +104,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let step = json!([{"do": "break", "entity": "Wall", "fields": {"chunks": 30, "pattern": "even"}, "simulate": {"cause": "hit", "impulse": 5000}, "bake": "both"}]);
         let (text, said) = broken(folder.path(), step).unwrap();
-        for says in ["Breakable3D ", "chunks: 30", "pattern: even", "baked: \"assets/breakables/wall.chunks.glb\"", "entity Wall Rubble", "wall.rubble.glb"] {
+        for says in ["Breakable3D ", "chunks: 30", "pattern: even", "baked: \"assets/breakables/wall.chunks.glb\"", "entity \"Wall Rubble\"", "wall.rubble.glb"] {
             assert!(text.contains(says), "{says}\n{text}");
         }
         assert!(said[0].starts_with("Wall: breaks into ") && said[0].contains("% broken, at rest after"), "{said:?}");

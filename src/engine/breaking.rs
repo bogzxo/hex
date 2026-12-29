@@ -233,7 +233,7 @@ pub(super) fn bake(root: &Path, file: &str, pieces: &PiecesOf, places: Option<&[
 mod tests {
     use super::*;
 
-    const WALL: &str = "scene 3d\n\nentity Stone Wall {\n    position: (1, 2, 3),\n    rotation: (0, 90, 0),\n    PrototypeBlock3D block { size: (3, 2, 0.3), surface: brick },\n}\n";
+    const WALL: &str = "scene 3d\n\nentity \"Stone Wall\" {\n    position: (1, 2, 3),\n    rotation: (0, 90, 0),\n    PrototypeBlock3D block { size: (3, 2, 0.3), surface: brick },\n}\n";
 
     #[test]
     fn names_of_files_come_from_the_model_or_the_entity() {
