@@ -30,6 +30,7 @@ impl HexApp {
             // It gets a moment to end by itself. Hex waits for that if it is closed right after.
             self.farewell.run("hex-close-agent", move || drop(program));
         }
+        self.agentic_end_asked();
         self.with_mounted_editor(|editor| editor.set_agent_hints(Vec::new()));
         self.agent_tools_close();
         // Chats that nobody has looked at in this session aren't read, and a list without them must not take their place.

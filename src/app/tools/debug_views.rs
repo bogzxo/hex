@@ -96,7 +96,7 @@ impl HexApp {
         let start = |config: crate::tools::LaunchConfiguration| Start {
             says: config.says(root),
             is_chosen: chosen.as_ref() == Some(&config.id),
-            name: config.name,
+            name: config.title(),
         };
         Some(all.into_iter().map(start).collect())
     }

@@ -72,7 +72,7 @@ impl HexApp {
             tools: None,
             history: Vec::new(),
             local: LocalSetup::default(),
-            effort: self.agentic_effort(provider, &chat.model),
+            effort: self.agentic_effort(chat),
             before: None,
             temp: None,
         };
@@ -108,7 +108,7 @@ impl HexApp {
         let folder = self.primary_root().unwrap_or_else(|| PathBuf::from("."));
         let now = clock_ms();
         let heard = self.agentic_state.fleet.chat(id).is_some_and(|chat| {
-            let effort = self.agentic_effort(chat.provider, &chat.model);
+            let effort = self.agentic_effort(chat);
             let request = TurnRequest {
                 provider: chat.provider,
                 program: None,
@@ -175,14 +175,7 @@ impl HexApp {
             }
         }
         for (provider, offers) in offers {
-            for offer in offers {
-                match offer {
-                    DriverEvent::Commands(commands) => drop(self.agentic_state.offered.insert(provider, commands)),
-                    DriverEvent::Models(models) => drop(self.agentic_state.models.learn(provider, models, Self::agentic_models_file().as_deref())),
-                    _ => {}
-                }
-            }
-            self.agentic_state.dirty = true;
+            self.agentic_hears_offers(provider, offers);
         }
         let folder = self.primary_root().unwrap_or_else(|| PathBuf::from("."));
         for (id, turn) in begun {

@@ -14,6 +14,7 @@ use std::time::Duration;
 use crate::tools::catalog::{DebugAdapterSpec, ServerCatalog, find_version, locate_in_dirs, refreshed_process_path};
 use crate::tools::debuggers;
 use crate::tools::languages::DEBUGPY;
+use crate::tools::python::Interpreter;
 use crate::tools::languages::folder::Folder;
 use crate::tools::lifecycle::ServerPolicy;
 use crate::tools::programs::{self, Real};
@@ -37,6 +38,8 @@ pub struct Found {
     pub servers: HashMap<String, Program>,
     pub debuggers: HashMap<String, Program>,
     pub folder: Folder,
+    /// The Python of the folder.
+    pub python: Option<Interpreter>,
 }
 
 /// What wakes the window when a thread has something to say.
@@ -83,10 +86,13 @@ enum Asked<'a> {
 }
 
 /// Looks for all tools, servers and debuggers and reads the folder in `root`. The project in it only decides which programs are
-/// started for their versions where `policy` trusts it. `adapter_paths` are the debuggers of the settings.
-pub fn look(catalog: &ServerCatalog, policy: &ServerPolicy, adapter_paths: BTreeMap<String, String>, root: Option<PathBuf>, wake: Wake) -> Receiver<Found> {
+/// started for their versions where `policy` trusts it. `adapter_paths` are the debuggers of the settings, and `python` is the one of
+/// the folder.
+pub fn look(catalog: &ServerCatalog, policy: &ServerPolicy, mut adapter_paths: BTreeMap<String, String>, root: Option<PathBuf>, python: Interpreter, wake: Wake) -> Receiver<Found> {
     let (policy, catalog) = (policy.clone(), catalog.clone());
     let (tell, found) = mpsc::channel();
+    // debugpy is a part of the Python that has it.
+    adapter_paths.insert(DEBUGPY.to_owned(), python.program.clone());
     thread::spawn(move || {
         let path_env = refreshed_process_path();
         let dirs: Vec<PathBuf> = std::env::split_paths(&path_env).collect();
@@ -112,7 +118,8 @@ pub fn look(catalog: &ServerCatalog, policy: &ServerPolicy, adapter_paths: BTree
                     let path = if *name == crate::tools::hidl::HIDL_SERVER_NAME {
                         crate::tools::hidl::resolve_hidl_binary(Some(command))
                     } else {
-                        locate_in_dirs(command, &dirs).filter(is_ours).and_then(|found| real(name, found))
+                        let found = locate_in_dirs(command, &dirs).filter(is_ours).and_then(|found| real(name, found));
+                        found.or_else(|| debuggers::fetched(command))
                     };
                     let version = path.as_deref().zip(spec.version_args.as_deref()).and_then(|(path, args)| probe_version(path, args, &path_env));
                     Program { path, version }
@@ -146,11 +153,12 @@ pub fn look(catalog: &ServerCatalog, policy: &ServerPolicy, adapter_paths: BTree
             all.lock().unwrap_or_else(PoisonError::into_inner).folder = folder;
         });
         let mut all = all.into_inner().unwrap_or_else(PoisonError::into_inner);
-        // The environment of the folder has a debugger of its own.
-        if let Some(environment) = all.folder.usable_python() {
+        // An environment says it with its files.
+        if let Some(environment) = python.environment() {
             let path = environment.has(DEBUGPY).then(|| environment.python.clone());
             all.debuggers.insert(DEBUGPY.to_owned(), Program { path, version: None });
         }
+        all.python = Some(python);
         let _ = tell.send(all);
         if let Some(wake) = wake {
             wake();
@@ -425,6 +433,7 @@ mod tests {
     #[test]
     fn a_program_that_a_project_names_is_only_started_where_the_project_is_trusted() {
         use crate::tools::programs::tests::Toolchains;
+        use crate::tools::python::Pythons;
         use crate::tools::{DocumentLifecycleOutcome, Tools};
         use std::time::{Duration, Instant};
 
@@ -436,7 +445,7 @@ mod tests {
         tools.catalog.remove_server(crate::tools::hidl::HIDL_SERVER_NAME);
         tools.set_workspace_roots(Some(there.project.clone()), Vec::new());
         let probed = |tools: &Tools| {
-            let answer = look(&tools.catalog, &tools.policy, BTreeMap::new(), Some(there.project.clone()), None);
+            let answer = look(&tools.catalog, &tools.policy, BTreeMap::new(), Some(there.project.clone()), Pythons::of_machine(), None);
             let found = answer.recv_timeout(Duration::from_secs(60)).expect("an answer").servers.remove("rust").expect("Rust");
             (found.path.expect("a server"), found.version.expect("a version"))
         };

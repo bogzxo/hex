@@ -63,6 +63,8 @@ pub enum DriverEvent {
     Failed(String),
     /// What the person can choose from there.
     Models(Vec<Model>),
+    /// The model that answers, as the program calls it, whether the person has chosen one or not.
+    Uses(String),
     /// The commands that a message to it can begin with.
     Commands(Vec<Command>),
     /// Nobody is signed in there, so nothing was asked.

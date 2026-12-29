@@ -1,22 +1,7 @@
+import greetings : greeting;
 import std.stdio : writeln;
 
-string greeting(string name)
+void main()
 {
-    return "Hello, " ~ name ~ "!";
-}
-
-unittest
-{
-    assert(greeting("Ada") == "Hello, Ada!");
-}
-
-version (unittest)
-{
-}
-else
-{
-    void main()
-    {
-        writeln(greeting("world"));
-    }
+    writeln(greeting("world"));
 }

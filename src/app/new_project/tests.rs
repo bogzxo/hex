@@ -108,12 +108,13 @@ fn a_project_is_made_and_opened_with_the_keyboard_alone() {
     desk.press(Key::Tab);
     desk.window.types(&work.join("tides").to_string_lossy());
     desk.wait("the look at the folder", |app| app.new_project_form().is_some_and(|form| form.place().says == "available"));
-    // Back to the name, down to the package.
+    // Back past the name to the types, and to the package beside the first one.
     desk.window.0.push_input(InputEvent::Modifiers(Modifiers { shift: true, ..Modifiers::default() }));
-    desk.press(Key::Tab);
-    desk.press(Key::Tab);
+    for _ in 0..3 {
+        desk.press(Key::Tab);
+    }
     desk.window.0.push_input(InputEvent::Modifiers(Modifiers::default()));
-    desk.press(Key::Down);
+    desk.press(Key::Right);
     desk.window.frame();
     assert_eq!(desk.form().chosen_type().map(|one| one.id.as_str()), Some("package"));
     desk.press(Key::Enter);

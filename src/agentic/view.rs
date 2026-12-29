@@ -104,8 +104,8 @@ pub enum AgenticEvent {
     /// Another tab of the column at the right.
     Side(Side),
     PickProvider(ProviderKind),
-    PickModel(String),
-    PickEffort(usize),
+    /// Opens the list of models at this place.
+    ChooseModel(horizon_core::Rect),
     PickMode(PermissionMode),
     AcceptChange(String),
     RejectChange(String),
@@ -237,11 +237,8 @@ pub struct ViewSnapshot {
     /// Whether an agent repairs a game by itself. `None` in a folder that isn't a game.
     pub repairs: Option<bool>,
     pub model_label: String,
-    pub model_value: String,
-    pub model_options: Vec<(String, String)>,
+    /// Empty where the program decides.
     pub effort_label: String,
-    pub effort_index: usize,
-    pub effort_options: Vec<String>,
     pub mode_value: PermissionMode,
     /// Its program has commands of its own, which a message can begin with.
     pub has_commands: bool,
@@ -276,11 +273,7 @@ impl Default for ViewSnapshot {
             work: ViewWork::default(),
             repairs: None,
             model_label: "Default model".to_owned(),
-            model_value: String::new(),
-            model_options: vec![(String::new(), "Default model".to_owned())],
-            effort_label: "Auto".to_owned(),
-            effort_index: 0,
-            effort_options: vec!["Auto".to_owned()],
+            effort_label: String::new(),
             mode_value: PermissionMode::Auto,
             has_commands: false,
             running: false,
@@ -419,7 +412,10 @@ impl Shown {
                 ChatComposerEvent::Send { text, .. } => wants.push(AgenticEvent::SendLater(text)),
                 ChatComposerEvent::Choose(at, place) => {
                     if let Some(choice) = CHOICES.get(at) {
-                        view.open_menu(menu::of_choice(&self.snap, *choice), place, Some(at));
+                        match menu::of_choice(&self.snap, *choice) {
+                            Some(entries) => view.open_menu(entries, place, Some(at)),
+                            None => wants.push(AgenticEvent::ChooseModel(place)),
+                        }
                     }
                 }
                 ChatComposerEvent::TakeBack(at) => wants.push(AgenticEvent::TakeBack(at)),

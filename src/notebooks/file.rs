@@ -1,13 +1,15 @@
-//! A notebook read from and written to the JSON of its `.ipynb` file (C# `NotebookFile`). Written
-//! the way Jupyter writes it (keys sorted, one space of indent, text as a list of its lines, a new
-//! line at the end), so a notebook saved from Hex and from Jupyter come out the same and a diff of
-//! one only shows what changed. Read in whatever shape nbformat allows (a string or a list of
-//! lines for any text).
+//! A notebook read from and written to the JSON of its `.ipynb` file (C# `NotebookFile`). A notebook that came out of a
+//! file goes back into it with only the bytes changed that somebody changed, see [`super::json`]. A new one is written
+//! the way Jupyter does it: keys sorted, one space of indent, text as a list of its lines, a new line at the end. Read
+//! in whatever shape nbformat allows (a string or a list of lines for any text).
 
-use serde::Serialize;
-use serde_json::{Map, Value, ser::PrettyFormatter};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-use super::model::{CellKind, Notebook, NotebookCell, new_id, text_of};
+use serde_json::{Map, Value};
+
+use super::json::{Entry, Form, after_space, changed, elements, inner_indent, members, with_entries};
+use super::model::{CellKind, InFile, Notebook, NotebookCell, new_id, text_of};
 
 /// Why a file is not a notebook Hex reads.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -20,6 +22,17 @@ pub enum NotebookError {
         "nbformat {0} isn't supported. Open and save the notebook in Jupyter to convert it to nbformat 4"
     )]
     TooOld(i64),
+    #[error("its cells are not a list of cells")]
+    NoCells,
+}
+
+/// The files of Windows begin with it now and then. It is no part of the JSON.
+const BYTE_ORDER_MARK: char = '\u{feff}';
+
+/// Where the object of `file` begins.
+fn start(file: &str) -> usize {
+    let mark = if file.starts_with(BYTE_ORDER_MARK) { BYTE_ORDER_MARK.len_utf8() } else { 0 };
+    after_space(file.as_bytes(), mark)
 }
 
 /// A notebook out of its file's text; an empty one for an empty file.
@@ -27,11 +40,12 @@ pub enum NotebookError {
 /// # Errors
 /// [`NotebookError`] for text that is not a notebook.
 pub fn read(json: &str) -> Result<Notebook, NotebookError> {
-    if json.trim().is_empty() {
+    let start = start(json);
+    if start == json.len() {
         return Ok(Notebook::empty());
     }
     let parsed: Value =
-        serde_json::from_str(json).map_err(|error| NotebookError::Json(error.to_string()))?;
+        serde_json::from_str(&json[start..]).map_err(|error| NotebookError::Json(error.to_string()))?;
     let Value::Object(top) = parsed else {
         return Err(NotebookError::NotAnObject);
     };
@@ -52,22 +66,44 @@ pub fn read(json: &str) -> Result<Notebook, NotebookError> {
     if notebook.format < 4 {
         return Err(NotebookError::TooOld(notebook.format));
     }
-    for (name, value) in &top {
+    let file: Arc<str> = json.into();
+    if let Some(cells) = top.get("cells") {
+        let cells: Vec<&Map<String, Value>> = cells
+            .as_array()
+            .and_then(|cells| cells.iter().map(Value::as_object).collect())
+            .ok_or(NotebookError::NoCells)?;
+        let places = cells_in(json, start);
+        let mut ids = HashSet::new();
+        for (cell, place) in cells.into_iter().zip(places) {
+            let mut cell = read_cell(cell);
+            // Some tools copy a cell with its id. A run has to find its own.
+            if !ids.insert(cell.id.clone()) {
+                cell.id = new_id();
+            }
+            cell.in_file = InFile::new(&file, place);
+            notebook.cells.push(cell);
+        }
+    }
+    for (name, value) in top {
         if !matches!(
             name.as_str(),
             "cells" | "metadata" | "nbformat" | "nbformat_minor"
         ) {
-            notebook.rest.insert(name.clone(), value.clone());
+            notebook.rest.insert(name, value);
         }
     }
-    if let Some(cells) = top.get("cells").and_then(Value::as_array) {
-        notebook.cells = cells
-            .iter()
-            .filter_map(Value::as_object)
-            .map(read_cell)
-            .collect();
-    }
+    notebook.in_file = InFile::new(&file, 0..json.len());
     Ok(notebook)
+}
+
+/// Where each cell stands in `file`, whose object begins at `start`.
+fn cells_in(file: &str, start: usize) -> Vec<std::ops::Range<usize>> {
+    // Of two entries with one name, the last one counts.
+    let Some(cells) = members(&file[start..]).into_iter().rfind(|member| member.key == "cells") else {
+        return Vec::new();
+    };
+    let from = start + cells.value.start;
+    elements(&file[from..start + cells.value.end]).into_iter().map(|at| from + at.start..from + at.end).collect()
 }
 
 fn read_cell(cell: &Map<String, Value>) -> NotebookCell {
@@ -198,33 +234,15 @@ fn write_cell(cell: &NotebookCell, minor: i64) -> Value {
     Value::Object(written)
 }
 
-/// `value` with every object's keys in order, as Python's `json.dumps(sort_keys=True)` has them.
-fn sorted(value: Value) -> Value {
-    match value {
-        Value::Object(map) => {
-            let mut entries: Vec<(String, Value)> = map.into_iter().collect();
-            entries.sort_by(|a, b| a.0.cmp(&b.0));
-            Value::Object(entries.into_iter().map(|(k, v)| (k, sorted(v))).collect())
-        }
-        Value::Array(items) => Value::Array(items.into_iter().map(sorted).collect()),
-        other => other,
-    }
-}
-
-/// The notebook's file text, the way Jupyter writes it.
+/// The notebook's file text. One that was read from a file differs from it only where it was changed.
 #[must_use]
 pub fn write(notebook: &Notebook) -> String {
+    if let Some((file, place)) = notebook.in_file.get() {
+        return write_into(notebook, file, &file[place.clone()]);
+    }
     let mut top = Map::new();
-    top.insert(
-        "cells".to_owned(),
-        Value::Array(
-            notebook
-                .cells
-                .iter()
-                .map(|cell| write_cell(cell, notebook.format_minor))
-                .collect(),
-        ),
-    );
+    let cells = notebook.cells.iter().map(|cell| write_cell(cell, notebook.format_minor)).collect();
+    top.insert("cells".to_owned(), Value::Array(cells));
     top.insert(
         "metadata".to_owned(),
         Value::Object(notebook.metadata.clone()),
@@ -237,20 +255,110 @@ pub fn write(notebook: &Notebook) -> String {
     for (name, value) in &notebook.rest {
         top.insert(name.clone(), value.clone());
     }
-
-    // Whatever order the maps keep, the file has the keys sorted.
-    let mut buffer = Vec::new();
-    let formatter = PrettyFormatter::with_indent(b" ");
-    let mut serializer = serde_json::Serializer::with_formatter(&mut buffer, formatter);
-    if sorted(Value::Object(top))
-        .serialize(&mut serializer)
-        .is_err()
-    {
-        return String::new();
-    }
-    let mut text = String::from_utf8(buffer).unwrap_or_default();
+    let mut text = Form::default().write(&Value::Object(top), "");
     text.push('\n');
     text
+}
+
+/// `notebook` in the text it was read from. `file` is what its cells know as their file.
+fn write_into(notebook: &Notebook, file: &Arc<str>, text: &str) -> String {
+    let start = start(text);
+    let object = &text[start..];
+    let object = &object[..object.trim_end().len()];
+    let form = Form::of(object);
+    let members = members(object);
+    let inner = inner_indent(object, members.first().map(|first| first.whole.start), "", &form);
+    let had_cells = members.iter().rposition(|member| member.key == "cells");
+    let mut entries: Vec<Entry> = Vec::with_capacity(members.len());
+    for (at, member) in members.iter().enumerate() {
+        let value = &object[member.value.clone()];
+        let now = if Some(at) == had_cells {
+            write_cells(notebook, file, start + member.value.start, value, &inner, &form)
+        } else if member.key == "metadata" {
+            // The rest at the top is never changed by Hex.
+            let was: Value = serde_json::from_str(value).unwrap_or_default();
+            if was.as_object().map_or(notebook.metadata.is_empty(), |was| *was == notebook.metadata) {
+                value.to_owned()
+            } else {
+                changed(value, &was, &Value::Object(notebook.metadata.clone()), &inner, &form)
+            }
+        } else {
+            value.to_owned()
+        };
+        entries.push(Entry { was: Some(at), text: format!("{}{now}", &object[member.whole.start..member.value.start]) });
+    }
+    let mut add = |name: &str, value: &Value| {
+        entries.push(Entry { was: None, text: form.entry(name, value, &inner) });
+    };
+    if had_cells.is_none() && !notebook.cells.is_empty() {
+        add("cells", &Value::Array(notebook.cells.iter().map(|cell| write_cell(cell, notebook.format_minor)).collect()));
+    }
+    if !notebook.metadata.is_empty() && !members.iter().any(|member| member.key == "metadata") {
+        add("metadata", &Value::Object(notebook.metadata.clone()));
+    }
+    let spots: Vec<_> = members.iter().map(|member| member.whole.clone()).collect();
+    format!("{}{}{}", &text[..start], with_entries(object, &spots, &entries, "", &form), &text[start + object.len()..])
+}
+
+/// The list of the cells, `list` in the file from `at` on.
+fn write_cells(notebook: &Notebook, file: &Arc<str>, at: usize, list: &str, indent: &str, form: &Form) -> String {
+    let spots = elements(list);
+    // Each place is taken once. A copy of a cell is a new one.
+    let mut free: HashMap<usize, usize> = spots.iter().enumerate().map(|(index, spot)| (at + spot.start, index)).collect();
+    let inner = inner_indent(list, spots.first().map(|first| first.start), indent, form);
+    let entries: Vec<Entry> = notebook
+        .cells
+        .iter()
+        .map(|cell| {
+            let place = cell.in_file.get().filter(|(of, _)| Arc::ptr_eq(of, file)).map(|(_, place)| place);
+            match place.and_then(|place| Some((free.remove(&place.start)?, place))) {
+                Some((was, place)) => {
+                    Entry { was: Some(was), text: cell_into(cell, &file[place.clone()], notebook.format_minor, &inner, form) }
+                }
+                None => Entry { was: None, text: form.write(&write_cell(cell, notebook.format_minor), &inner) },
+            }
+        })
+        .collect();
+    with_entries(list, &spots, &entries, indent, form)
+}
+
+/// `cell` in the `text` it was read from.
+fn cell_into(cell: &NotebookCell, text: &str, minor: i64, indent: &str, form: &Form) -> String {
+    let Ok(was @ Value::Object(_)) = serde_json::from_str::<Value>(text) else {
+        return form.write(&write_cell(cell, minor), indent);
+    };
+    let Value::Object(old) = &was else { return text.to_owned() };
+    let before = read_cell(old);
+    let mut now = old.clone();
+    let mut set = |name: &str, value: Value| {
+        now.insert(name.to_owned(), value);
+    };
+    if before.kind != cell.kind {
+        set("cell_type", Value::String(cell.kind.name().to_owned()));
+    }
+    if before.source != cell.source {
+        let whole = old.get("source").is_some_and(Value::is_string);
+        set("source", if whole { Value::String(cell.source.clone()) } else { lines(&cell.source) });
+    }
+    if before.metadata != cell.metadata {
+        set("metadata", Value::Object(cell.metadata.clone()));
+    }
+    let became_code = before.kind != cell.kind && cell.kind == CellKind::Code;
+    if before.execution_count != cell.execution_count || became_code {
+        set("execution_count", cell.execution_count.map_or(Value::Null, Value::from));
+    }
+    if before.outputs != cell.outputs || became_code {
+        let had: Vec<&Value> =
+            old.get("outputs").and_then(Value::as_array).into_iter().flatten().filter(|output| output.is_object()).collect();
+        let same = |output: &Value| before.outputs.iter().position(|before| before == output);
+        let outputs = cell.outputs.iter().map(|output| same(output).map_or_else(|| lined(output), |at| had[at].clone()));
+        set("outputs", Value::Array(outputs.collect()));
+    }
+    if before.kind != cell.kind && cell.kind != CellKind::Code {
+        now.remove("outputs");
+        now.remove("execution_count");
+    }
+    changed(text, &was, &Value::Object(now), indent, form)
 }
 
 #[cfg(test)]
@@ -326,7 +434,8 @@ mod tests {
 
     #[test]
     fn writing_what_was_read_reads_back_the_same() {
-        let nb = read(SAMPLE).expect("reads");
+        // Without the file it came from, as a new one.
+        let nb = Notebook { in_file: InFile::default(), ..read(SAMPLE).expect("reads") };
         let text = write(&nb);
         assert!(text.ends_with("}\n"));
         let again = read(&text).expect("reads again");

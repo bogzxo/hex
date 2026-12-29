@@ -19,25 +19,32 @@ fn made(window: &mut Window, folder: &Path, one: &str) -> PathBuf {
 
 /// The same with a name, and the word that its folder has from it.
 fn named(window: &mut Window, folder: &Path, one: &str, name: &str, word: &str) -> PathBuf {
+    let project = made_of(window, folder, "hidl", one, name);
+    assert_eq!(project, folder.join("work").join(word));
+    project
+}
+
+/// The same in any language.
+pub(super) fn made_of(window: &mut Window, folder: &Path, language: &str, one: &str, name: &str) -> PathBuf {
     let parent = folder.join("work");
     fs::create_dir_all(&parent).expect("a folder for it");
     let hex = app(window);
     hex.new_project_state.shows_all = true;
-    hex.new_project_open(Some(("hidl", one)));
+    hex.new_project_open(Some((language, one)));
     window.frame();
     let form = app(window).new_project_form().expect("the form");
     assert_eq!(form.chosen_type().map(|chosen| chosen.id.as_str()), Some(one));
     form.begin(name, &parent.display().to_string());
-    form.open_at("hidl", Some(one));
+    form.open_at(language, Some(one));
     wait(window, "the look at the folder", |app| app.new_project_form().is_some_and(|form| form.place().says == "available"));
+    let project = PathBuf::from(app(window).new_project_form().expect("the form").folder());
     keys(window, "Enter");
-    let project = parent.join(word);
     wait(window, "the project", |app| {
         let failed = app.new_project_form().and_then(|form| form.failure()).map(|(why, _)| why.to_owned());
         assert_eq!(failed, None);
         app.primary_root().is_some_and(|root| root == project)
     });
-    wait(window, "its first file", |app| app.editor.active_path().is_some_and(|file| file.starts_with(&project)));
+    wait(window, "its first file", |app| app.notebooks_is_active() || app.editor.active_path().is_some_and(|file| file.starts_with(&project)));
     project
 }
 

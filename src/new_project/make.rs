@@ -38,6 +38,8 @@ pub struct Made {
     pub folder: PathBuf,
     /// The file to begin with.
     pub opens: Option<PathBuf>,
+    /// The commands that load what it needs, to be run in its folder.
+    pub loads: Vec<String>,
     /// The project is there, but this about it didn't work.
     pub but: Option<String>,
 }
@@ -112,6 +114,13 @@ pub fn files_of(one: &ProjectType, name: &str, word: &str) -> Vec<String> {
     let mut paths: Vec<_> = templates(one).into_iter().map(|(path, _)| names.fill(path, "")).collect();
     paths.sort();
     paths
+}
+
+/// The commands that load what a type needs, as they will be run.
+#[must_use]
+pub fn loads_of(one: &ProjectType, name: &str, word: &str) -> Vec<String> {
+    let names = Names::of(name, word);
+    one.download.iter().flat_map(|download| &download.commands).map(|command| names.fill(command, "")).collect()
 }
 
 /// The paths and the texts that a type is written from, both with places to be filled.
@@ -241,5 +250,5 @@ pub fn make(one: &ProjectType, tool: Option<&Tool>, order: &Order, is_stopped: &
     let git = order.git && repository_around(&order.folder).is_none();
     let but = git.then(|| GitRepository::init(&order.folder).err()).flatten();
     let opens = (!one.opens.is_empty()).then(|| order.folder.join(names.fill(&one.opens, &version)));
-    Ok(Made { folder: order.folder.clone(), opens, but: but.map(|why| format!("git init failed: {why}")) })
+    Ok(Made { folder: order.folder.clone(), opens, loads: loads_of(one, name, word), but: but.map(|why| format!("git init failed: {why}")) })
 }

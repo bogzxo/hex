@@ -31,6 +31,10 @@ pub struct KeptStops {
     functions: Vec<String>,
     watches: Vec<String>,
     exceptions: BTreeMap<String, bool>,
+    /// What F5 starts there, when somebody chose it.
+    pub launch: Option<String>,
+    /// The arguments of its programs, by the ids of their configurations.
+    pub arguments: BTreeMap<String, Vec<String>>,
 }
 
 impl KeptStops {
@@ -175,6 +179,8 @@ impl DebugManager {
             functions: self.function_breakpoints.clone(),
             watches: watches.filter(|name| !self.pin_watches.contains(name)).cloned().collect(),
             exceptions: self.exception_choice.clone(),
+            launch: None,
+            arguments: BTreeMap::new(),
         }
     }
 

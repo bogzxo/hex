@@ -2,7 +2,57 @@
 
 Changes in Hex, by version.
 
-## Next release
+## HexRS 5.1
+
+Not yet released.
+
+### Projects
+
+- **Stacks:** Hex recognizes 55 frameworks and libraries, such as React, FastAPI, Spring Boot and Qt, from the files of a project and shows the name with it. Run and F5 use the command of the framework.
+- **New Project** offers more types, grouped by language. Where packages are needed, the window shows the command and the source before the project is created. A failed download leaves no project behind.
+- **Run, Test or Build:** libraries and test projects no longer offer Run. Run Task, Configure Tasks and F5 show the same commands, and only ones that exist in the project.
+- **Several programs:** a folder with a server and a page starts both with one F5.
+- **Arguments** for a program can be entered from the list of configurations.
+- **Docker and Compose:** Run Task offers build, start, stop and logs in a folder with a `Dockerfile` or a `compose.yaml`.
+- **CMake presets:** Hex configures, builds and tests with `CMakePresets.json`, which vcpkg projects need.
+- **Tauri:** F5 starts the program and its page. On Windows breakpoints also stop in the page.
+- **Plain web pages:** a folder with an `index.html` runs without Node.js. Hex serves it on this machine only and reloads the page when a file changes.
+- **.NET:** the SDK that Hex offers follows `global.json` and the target framework. The debugger starts the file that MSBuild names, not the newest DLL.
+- **ASP.NET Core:** F5 uses the address, variables and arguments of the first project profile in `launchSettings.json`, as `dotnet run` does.
+- **Rust:** the program to debug comes from Cargo. Where a project has several, Hex asks once and remembers the choice.
+
+### Python
+
+- **One interpreter for each project folder,** shown in the status bar and used for running, debugging, tests and tools.
+- FastAPI, Flask and Django servers start with their own command. Django tests run with `manage.py test` unless the project uses pytest.
+
+### Debugging
+
+- **Web pages:** F5 on a page starts the server, opens Chrome or Edge and stops at breakpoints in the code of the page. The browser uses a separate profile. Firefox isn't supported.
+- **Java:** programs and single tests with Gradle and Maven, including Spring Boot and JavaFX. The debugger and its language server are downloaded on a click (54 MB).
+- **Addresses:** the address of a running server is shown and opens with a click.
+
+### Agents
+
+- **Model and effort** are chosen from one searchable list: the models of all installed programs with their descriptions and effort levels, the ones used last on top, older ones behind Show Older. **Ctrl+Alt+M** opens it.
+- **Default models:** a model can be the default for its program or for the current project. New chats start with it.
+- A model that isn't in the list can be entered by name.
+- The effort level is kept with each chat. Before, it applied to all chats.
+
+### Markdown
+
+- Code blocks marked `hidl` or `hor` are highlighted as in the HIDL editor: in Markdown files, the preview, chats, and hover cards.
+- **Formulas:** Markdown pages draw LaTeX between `$` or `$$` and in `math` code blocks. The rules for dollar signs are those of GitHub. The context menu copies the LaTeX source. An invalid formula shows its source, the error and a link to the line.
+
+### Notebooks
+
+- Saving changes only the cells that were edited or run. All other bytes of the file are kept, including indentation, key order, line endings and unknown fields. Before, the whole file was reformatted.
+- Output with a progress bar is no longer inserted into the code of its cell when the notebook is opened.
+
+### Language servers
+
+- **Vue, Angular and Tailwind CSS:** completion, hover, navigation and problems in components, templates and class names. Install the servers in Languages and Tools.
+- A file can have several language servers. Their completions, hovers and problems appear together.
 
 ### Engine workspace
 

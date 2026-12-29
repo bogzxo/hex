@@ -572,7 +572,7 @@ fn resolve_path(raw: &str, base_dir: Option<&Path>) -> PathBuf {
     }
 }
 
-fn strip_ansi(input: &str) -> String {
+pub(super) fn strip_ansi(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     while let Some(c) = chars.next() {

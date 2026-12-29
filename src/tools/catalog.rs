@@ -5,13 +5,14 @@
 //!
 //! Nothing here spawns processes, probes versions by running binaries, or hits the network.
 
+use crate::tools::lsp::Forwards;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use horizon_tooling::dap_session::{CORECLR, DELVE, LLDB_DAP, NODE, PYTHON};
+use horizon_tooling::dap_session::{CORECLR, DELVE, JAVA, LLDB_DAP, NODE, PYTHON};
 use horizon_tooling::{ADAPTER_PORT, ClientOptions, ServerRegistration, ServerRegistry, extension_of};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -28,6 +29,11 @@ pub struct ToolRequirement {
     pub about: String,
     pub install_command: Option<String>,
     pub download_url: Option<String>,
+}
+
+/// Whether the name of a file has one of these endings.
+fn ends_in(path: &Path, endings: &[String]) -> bool {
+    !endings.is_empty() && extension_of(&path.to_string_lossy()).is_some_and(|ending| endings.iter().any(|known| known.eq_ignore_ascii_case(ending)))
 }
 
 /// One language server definition (matching `HexServerEntry` from `language_servers.hor`).
@@ -71,6 +77,15 @@ pub struct LanguageServerSpec {
     pub tools_optional: Vec<String>,
     /// Project check keys (e.g. `"dotnet-project"`, `"tsconfig"`).
     pub project_checks: Vec<String>,
+    /// The files that it has in place of the usual server, in projects of a stack that names it.
+    #[serde(default)]
+    pub instead_for: Vec<String>,
+    /// The files that it has beside their server, in projects of a stack that names it.
+    #[serde(default)]
+    pub beside_for: Vec<String>,
+    /// What it asks another server through Hex.
+    #[serde(default)]
+    pub forwards: Option<Forwards>,
 }
 
 impl LanguageServerSpec {
@@ -112,6 +127,16 @@ impl LanguageServerSpec {
         self.extensions
             .iter()
             .any(|known| known.eq_ignore_ascii_case(ext))
+    }
+
+    /// Whether it has `path` in place of the usual server, in the projects of its stack.
+    pub fn is_instead(&self, path: &Path) -> bool {
+        ends_in(path, &self.instead_for)
+    }
+
+    /// Whether it has `path` beside the usual server, in the projects of its stack.
+    pub fn is_beside(&self, path: &Path) -> bool {
+        ends_in(path, &self.beside_for)
     }
 
     /// Resolved LSP `languageId` for `path`.
@@ -194,6 +219,7 @@ impl LanguageServerSpec {
             .as_ref()
             .map(|value| replace_root_token(value, &root));
         options.pull_diagnostics = self.pull_diagnostics;
+        options.listens_to = self.forwards.iter().map(|forwards| forwards.asks.clone()).collect();
         options.allow_resource_operations = true;
         options.client_name = "Hex".to_owned();
         options.client_version = env!("CARGO_PKG_VERSION").to_owned();
@@ -246,7 +272,19 @@ pub enum ProjectKind {
     CMake,
     Go,
     Dub,
+    Java,
     Hidl,
+}
+
+/// What Run and F5 do with a project.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Does {
+    #[default]
+    Run,
+    /// It has tests and no program.
+    Test,
+    /// A library.
+    Build,
 }
 
 /// Discovered debug/run target in a workspace (no build or launch performed).
@@ -258,6 +296,17 @@ pub struct DiscoveredTarget {
     pub manifest_path: PathBuf,
     pub working_directory: PathBuf,
     pub program_hint: Option<PathBuf>,
+    #[serde(default)]
+    pub does: Does,
+    /// Which one of the programs of a package it is in Cargo, or the framework of a .NET project that has several.
+    #[serde(default)]
+    pub which: Option<String>,
+    /// The one of its project that starts when nobody says which.
+    #[serde(default)]
+    pub is_default: bool,
+    /// The id of the [stack](super::stacks) that it is built with.
+    #[serde(default)]
+    pub stack: Option<String>,
 }
 
 /// Summary of discovered language services, toolchains, and project files under a root.
@@ -273,10 +322,16 @@ pub struct ProjectSummary {
     pub compile_commands: Option<PathBuf>,
     pub tsconfigs: Vec<PathBuf>,
     pub python_configs: Vec<PathBuf>,
+    /// The files with tests in Python.
+    #[serde(default)]
+    pub python_tests: Vec<PathBuf>,
     pub go_modules: Vec<PathBuf>,
     #[serde(default)]
     pub node_packages: Vec<PathBuf>,
     pub dub_files: Vec<PathBuf>,
+    /// The `pom.xml` and `build.gradle` files.
+    #[serde(default)]
+    pub java_projects: Vec<PathBuf>,
     pub hidl_files: Vec<PathBuf>,
     pub available_servers: Vec<ServerAvailability>,
     pub debug_targets: Vec<DiscoveredTarget>,
@@ -497,15 +552,21 @@ impl ServerCatalog {
             } else if lower == "pyproject.toml"
                 || lower == "setup.py"
                 || lower == "requirements.txt"
+                || super::stacks::is_project_file(ProjectKind::Python, &lower)
             {
                 summary.python_configs.push(path.clone());
                 push_unique(&mut summary.project_kinds, ProjectKind::Python);
+            } else if super::targets::is_python_test(path) {
+                summary.python_tests.push(path.clone());
             } else if lower == "go.mod" || lower == "go.work" {
                 summary.go_modules.push(path.clone());
                 push_unique(&mut summary.project_kinds, ProjectKind::Go);
             } else if lower == "dub.json" || lower == "dub.sdl" {
                 summary.dub_files.push(path.clone());
                 push_unique(&mut summary.project_kinds, ProjectKind::Dub);
+            } else if ["pom.xml", "build.gradle", "build.gradle.kts"].contains(&lower.as_str()) {
+                summary.java_projects.push(path.clone());
+                push_unique(&mut summary.project_kinds, ProjectKind::Java);
             } else if lower.ends_with(".hor") {
                 summary.hidl_files.push(path.clone());
                 push_unique(&mut summary.project_kinds, ProjectKind::Hidl);
@@ -521,6 +582,7 @@ impl ServerCatalog {
         summary.go_modules.sort();
         summary.node_packages.sort();
         summary.dub_files.sort();
+        summary.java_projects.sort();
         summary.hidl_files.sort();
         summary.selected_solution = pick_solution(root, &summary.solutions);
 
@@ -545,53 +607,15 @@ impl ServerCatalog {
         super::places::remember(round, found.map(|server| (server.command.clone(), server.located_path.clone())));
 
         // Build debug target candidates.
-        for csproj in &summary.dotnet_projects {
-            let name = csproj
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("app")
-                .to_owned();
-            let dir = csproj.parent().unwrap_or(root).to_path_buf();
-            summary.debug_targets.push(DiscoveredTarget {
-                name,
-                kind: ProjectKind::DotNet,
-                adapter_id: Some("netcoredbg".to_owned()),
-                manifest_path: csproj.clone(),
-                working_directory: dir,
-                program_hint: None,
-            });
-        }
-        for cargo in &summary.cargo_manifests {
-            let dir = cargo.parent().unwrap_or(root).to_path_buf();
-            let name = dir
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("rust-app")
-                .to_owned();
-            summary.debug_targets.push(DiscoveredTarget {
-                name,
-                kind: ProjectKind::Cargo,
-                adapter_id: Some("lldb-dap".to_owned()),
-                manifest_path: cargo.clone(),
-                working_directory: dir,
-                program_hint: None,
-            });
-        }
-        for py in &summary.python_configs {
-            let dir = py.parent().unwrap_or(root).to_path_buf();
-            let name = dir
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("python-app")
-                .to_owned();
-            summary.debug_targets.push(DiscoveredTarget {
-                name,
-                kind: ProjectKind::Python,
-                adapter_id: Some("debugpy".to_owned()),
-                manifest_path: py.clone(),
-                working_directory: dir,
-                program_hint: None,
-            });
+        summary.debug_targets.extend(summary.dotnet_projects.iter().flat_map(|path| super::targets::of_dotnet(path)));
+        summary.debug_targets.extend(summary.cargo_manifests.iter().flat_map(|path| super::targets::of_cargo(path)));
+        // A project may have both a `pyproject.toml` and a `requirements.txt`.
+        let folders: std::collections::BTreeMap<&Path, &PathBuf> = summary.python_configs.iter().rev().filter_map(|path| Some((path.parent()?, path))).collect();
+        for (dir, config) in &folders {
+            // Those of a project further down are that one's.
+            let nearest = |test: &PathBuf| test.ancestors().skip(1).find(|folder| folders.contains_key(folder)) == Some(*dir);
+            let has_tests = summary.python_tests.iter().any(nearest);
+            summary.debug_targets.extend(super::targets::of_python(dir, config, has_tests));
         }
         // A list below another one belongs to that project.
         let is_root = |list: &&PathBuf| {
@@ -610,6 +634,7 @@ impl ServerCatalog {
             if programs.is_empty() {
                 programs.push((name, None));
             }
+            let is_only = programs.len() == 1;
             for (name, program_hint) in programs {
                 summary.debug_targets.push(DiscoveredTarget {
                     name,
@@ -618,12 +643,18 @@ impl ServerCatalog {
                     manifest_path: cmake.clone(),
                     working_directory: dir.clone(),
                     program_hint,
+                    does: Does::Run,
+                    which: None,
+                    is_default: is_only,
+                    stack: None,
                 });
             }
         }
         for module in summary.go_modules.iter().filter(|path| path.file_name().is_some_and(|name| name == "go.mod")) {
             let dir = module.parent().unwrap_or(root).to_path_buf();
-            for (name, program) in super::built::go_programs(&dir) {
+            let programs = super::built::go_programs(&dir);
+            let is_only = programs.len() == 1;
+            for (name, program) in programs {
                 summary.debug_targets.push(DiscoveredTarget {
                     name,
                     kind: ProjectKind::Go,
@@ -631,6 +662,10 @@ impl ServerCatalog {
                     manifest_path: module.clone(),
                     working_directory: dir.clone(),
                     program_hint: Some(program),
+                    does: Does::Run,
+                    which: None,
+                    is_default: is_only,
+                    stack: None,
                 });
             }
         }
@@ -644,27 +679,13 @@ impl ServerCatalog {
                     manifest_path: dub.clone(),
                     working_directory: dir,
                     program_hint: None,
+                    does: Does::Run,
+                    which: None,
+                    is_default: true,
+                    stack: None,
                 });
             }
         }
-        // Beside programs of another language a package of Node is mostly a tool or the page of the project, and F5 would ask every
-        // time which one is meant.
-        if summary.debug_targets.is_empty() && !summary.hidl_files.iter().any(|path| path.file_name().is_some_and(|name| name.eq_ignore_ascii_case(crate::tools::hidl::HIDL_PROJECT_FILE))) {
-            for package in &summary.node_packages {
-                let dir = package.parent().unwrap_or(root).to_path_buf();
-                if super::built::node_start(&dir).is_some() {
-                    summary.debug_targets.push(DiscoveredTarget {
-                        name: dir.file_name().map_or_else(|| "node-app".to_owned(), |name| name.to_string_lossy().into_owned()),
-                        kind: ProjectKind::NodeTypeScript,
-                        adapter_id: Some("js-debug".to_owned()),
-                        manifest_path: package.clone(),
-                        working_directory: dir,
-                        program_hint: None,
-                    });
-                }
-            }
-        }
-
         // A HIDL package is run and debugged through its `project.hor`.
         for manifest in summary.hidl_files.iter().filter(|p| {
             p.file_name()
@@ -683,7 +704,37 @@ impl ServerCatalog {
                 manifest_path: manifest.clone(),
                 working_directory: dir,
                 program_hint: None,
+                does: Does::Run,
+                which: None,
+                is_default: true,
+                stack: None,
             });
+        }
+
+        summary.debug_targets.extend(summary.java_projects.iter().filter_map(|path| super::targets::of_java(path)));
+        // Beside programs of another language a package of Node is mostly a tool or the page of the project, so F5 doesn't ask which
+        // one is meant.
+        let is_alone = !summary.debug_targets.iter().any(|target| target.does == Does::Run);
+        for package in &summary.node_packages {
+            let dir = package.parent().unwrap_or(root).to_path_buf();
+            if super::built::node_start(&dir).is_some() {
+                summary.debug_targets.push(DiscoveredTarget {
+                    name: dir.file_name().map_or_else(|| "node-app".to_owned(), |name| name.to_string_lossy().into_owned()),
+                    kind: ProjectKind::NodeTypeScript,
+                    adapter_id: Some("js-debug".to_owned()),
+                    manifest_path: package.clone(),
+                    working_directory: dir,
+                    program_hint: None,
+                    does: Does::Run,
+                    which: None,
+                    is_default: is_alone,
+                    stack: None,
+                });
+            }
+        }
+        super::stacks::name_targets(&mut summary.debug_targets);
+        if summary.debug_targets.is_empty() && summary.node_packages.is_empty() {
+            summary.debug_targets.extend(super::targets::of_page(root));
         }
 
         summary
@@ -1236,6 +1287,36 @@ fn replace_root_token(value: &Value, root: &str) -> Value {
     }
 }
 
+/// Puts the program that `python` finds in place of `{python}`. Without one the entry goes, and the server looks for itself.
+/// Puts the folder of a package of Node.js in the place of `{package <name> of <command>}`, and nothing where it isn't installed.
+pub(super) fn replace_package_tokens(value: &mut Value, folder_of: &dyn Fn(&str, &str) -> Option<String>) {
+    match value {
+        Value::Object(map) => map.values_mut().for_each(|value| replace_package_tokens(value, folder_of)),
+        Value::Array(list) => list.iter_mut().for_each(|value| replace_package_tokens(value, folder_of)),
+        Value::String(text) => replace_package_token(text, folder_of),
+        _ => {}
+    }
+}
+
+pub(super) fn replace_package_token(text: &mut String, folder_of: &dyn Fn(&str, &str) -> Option<String>) {
+    if let Some((package, command)) = text.strip_prefix("{package ").and_then(|rest| rest.strip_suffix('}')?.split_once(" of ")) {
+        *text = folder_of(package, command).unwrap_or_default();
+    }
+}
+
+pub(super) fn replace_python_token(value: &mut Value, python: &dyn Fn() -> Option<String>) {
+    let Value::Object(map) = value else { return };
+    map.retain(|_, value| {
+        if value.as_str() == Some("{python}") {
+            let found = python();
+            *value = found.clone().map_or(Value::Null, Value::String);
+            return found.is_some();
+        }
+        replace_python_token(value, python);
+        true
+    });
+}
+
 fn push_unique<T: PartialEq>(vec: &mut Vec<T>, item: T) {
     if !vec.contains(&item) {
         vec.push(item);
@@ -1498,6 +1579,12 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
     .map(|(k, v)| (k.to_owned(), v.to_owned()))
     .collect();
 
+    let mut vue_langs = ts_langs.clone();
+    vue_langs.insert(".vue".to_owned(), "vue".to_owned());
+    let mut tailwind_langs = ts_langs.clone();
+    let more = [(".ts", "typescript"), (".css", "css"), (".scss", "scss"), (".less", "less"), (".vue", "vue"), (".svelte", "svelte"), (".astro", "astro")];
+    tailwind_langs.extend(more.map(|(ending, language)| (ending.to_owned(), language.to_owned())));
+
     let css_langs: BTreeMap<String, String> = [(".scss", "scss"), (".less", "less")]
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
@@ -1524,6 +1611,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["dotnet"]),
             tools_optional: vec![],
             project_checks: s(&["dotnet-project", "dotnet-restore"]),
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "python".into(),
@@ -1539,12 +1629,15 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             version_args: None,
             reload_patterns: vec![],
             needs_patterns: vec![],
-            settings: None,
+            settings: Some(json!({ "python": { "pythonPath": "{python}" } })),
             initialization_options: None,
             pull_diagnostics: false,
             tools: s(&["node"]),
             tools_optional: vec![],
             project_checks: s(&["python-environment"]),
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "slang".into(),
@@ -1566,6 +1659,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: vec![],
             tools_optional: vec![],
             project_checks: vec![],
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "cpp".into(),
@@ -1595,6 +1691,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: vec![],
             tools_optional: s(&["cmake"]),
             project_checks: s(&["compile-commands"]),
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "typescript".into(),
@@ -1616,6 +1715,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["node"]),
             tools_optional: vec![],
             project_checks: s(&["tsconfig"]),
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "html".into(),
@@ -1651,6 +1753,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["node"]),
             tools_optional: vec![],
             project_checks: vec![],
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "css".into(),
@@ -1676,6 +1781,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["node"]),
             tools_optional: vec![],
             project_checks: vec![],
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "json".into(),
@@ -1697,6 +1805,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["node"]),
             tools_optional: vec![],
             project_checks: vec![],
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "markdown".into(),
@@ -1718,6 +1829,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: vec![],
             tools_optional: vec![],
             project_checks: vec![],
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "d".into(),
@@ -1751,6 +1865,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["dcompiler"]),
             tools_optional: vec![],
             project_checks: s(&["dub-project"]),
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "yaml".into(),
@@ -1772,6 +1889,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["node"]),
             tools_optional: vec![],
             project_checks: vec![],
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "go".into(),
@@ -1793,6 +1913,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["go"]),
             tools_optional: vec![],
             project_checks: s(&["go-module"]),
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "java".into(),
@@ -1809,11 +1932,15 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             reload_patterns: vec![],
             needs_patterns: vec![],
             settings: None,
-            initialization_options: None,
+            // Without this a changed `pom.xml` or `build.gradle` counts only after a question that Hex doesn't show.
+            initialization_options: Some(json!({ "settings": { "java": { "configuration": { "updateBuildConfiguration": "automatic" } } } })),
             pull_diagnostics: false,
             tools: s(&["jdk"]),
             tools_optional: vec![],
             project_checks: vec![],
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "rust".into(),
@@ -1835,6 +1962,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["rustup"]),
             tools_optional: vec![],
             project_checks: vec![],
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "bash".into(),
@@ -1856,6 +1986,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["node"]),
             tools_optional: s(&["shellcheck"]),
             project_checks: vec![],
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "toml".into(),
@@ -1877,6 +2010,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["cargo"]),
             tools_optional: vec![],
             project_checks: vec![],
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "docker".into(),
@@ -1898,6 +2034,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["node"]),
             tools_optional: vec![],
             project_checks: vec![],
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "svelte".into(),
@@ -1919,6 +2058,125 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["node"]),
             tools_optional: vec![],
             project_checks: vec![],
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
+        },
+        // The servers of stacks have no files of their own. The table of stacks says in which projects they are used.
+        LanguageServerSpec {
+            name: "vue".into(),
+            command: "vue-language-server".into(),
+            args: s(&["--stdio"]),
+            language_id: "vue".into(),
+            extensions: s(&[".vue"]),
+            language_ids: BTreeMap::new(),
+            about: "Vue components".into(),
+            install: Some("npm install -g @vue/language-server @vtsls/language-server".into()),
+            update: Some("npm install -g @vue/language-server@latest @vtsls/language-server@latest".into()),
+            repo: Some("vuejs/language-tools".into()),
+            version_args: Some(s(&["--version"])),
+            reload_patterns: s(&["tsconfig.json", "jsconfig.json"]),
+            needs_patterns: vec![],
+            settings: None,
+            initialization_options: None,
+            pull_diagnostics: false,
+            tools: s(&["node"]),
+            tools_optional: vec![],
+            project_checks: s(&["tsconfig"]),
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: Some(Forwards {
+                asks: "tsserver/request".into(),
+                answers: "tsserver/response".into(),
+                to: "vtsls".into(),
+                command: "typescript.tsserverRequest".into(),
+            }),
+        },
+        LanguageServerSpec {
+            name: "vtsls".into(),
+            command: "vtsls".into(),
+            args: s(&["--stdio"]),
+            language_id: "typescript".into(),
+            extensions: vec![],
+            language_ids: vue_langs,
+            about: "TypeScript in projects that use Vue. The compiler of TypeScript 7 doesn't read components yet.".into(),
+            install: Some("npm install -g @vtsls/language-server".into()),
+            update: Some("npm install -g @vtsls/language-server@latest".into()),
+            repo: Some("yioneko/vtsls".into()),
+            version_args: Some(s(&["--version"])),
+            reload_patterns: s(&["tsconfig.json", "jsconfig.json"]),
+            needs_patterns: vec![],
+            settings: Some(json!({
+                "vtsls": { "tsserver": { "globalPlugins": [{
+                    "name": "@vue/typescript-plugin",
+                    "location": "{package @vue/language-server of vue-language-server}",
+                    "languages": ["vue"],
+                    "configNamespace": "typescript",
+                    "enableForWorkspaceTypeScriptVersions": true
+                }] } }
+            })),
+            initialization_options: None,
+            pull_diagnostics: false,
+            tools: s(&["node"]),
+            tools_optional: vec![],
+            project_checks: s(&["tsconfig"]),
+            instead_for: s(&[".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"]),
+            beside_for: s(&[".vue"]),
+            forwards: None,
+        },
+        LanguageServerSpec {
+            name: "angular".into(),
+            command: "ngserver".into(),
+            args: s(&[
+                "--stdio",
+                "--tsProbeLocations",
+                "{package @angular/language-server of ngserver}",
+                "--ngProbeLocations",
+                "{package @angular/language-server of ngserver}",
+            ]),
+            language_id: "typescript".into(),
+            extensions: vec![],
+            language_ids: [(".html".to_owned(), "html".to_owned())].into(),
+            about: "Templates of Angular".into(),
+            install: Some("npm install -g @angular/language-server".into()),
+            update: Some("npm install -g @angular/language-server@latest".into()),
+            repo: Some("angular/angular".into()),
+            version_args: None,
+            reload_patterns: s(&["tsconfig.json"]),
+            needs_patterns: vec![],
+            settings: None,
+            initialization_options: None,
+            pull_diagnostics: false,
+            tools: s(&["node"]),
+            tools_optional: vec![],
+            project_checks: s(&["tsconfig"]),
+            instead_for: vec![],
+            beside_for: s(&[".html", ".ts"]),
+            forwards: None,
+        },
+        LanguageServerSpec {
+            name: "tailwind".into(),
+            command: "tailwindcss-language-server".into(),
+            args: s(&["--stdio"]),
+            language_id: "html".into(),
+            extensions: vec![],
+            language_ids: tailwind_langs,
+            about: "Classes of Tailwind CSS".into(),
+            install: Some("npm install -g @tailwindcss/language-server".into()),
+            update: Some("npm install -g @tailwindcss/language-server@latest".into()),
+            repo: Some("tailwindlabs/tailwindcss-intellisense".into()),
+            version_args: None,
+            reload_patterns: vec![],
+            needs_patterns: vec![],
+            settings: Some(json!({ "tailwindCSS": { "validate": true, "includeLanguages": {} }, "editor": { "tabSize": 2 } })),
+            initialization_options: None,
+            pull_diagnostics: false,
+            tools: s(&["node"]),
+            tools_optional: vec![],
+            project_checks: vec![],
+            instead_for: vec![],
+            beside_for: s(&[".html", ".htm", ".css", ".scss", ".less", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".vue", ".svelte", ".astro"]),
+            forwards: None,
         },
     ]
 }
@@ -1971,6 +2229,16 @@ pub fn default_debug_adapters() -> Vec<DebugAdapterSpec> {
             args: s(&["dap", &format!("--client-addr=127.0.0.1:{ADAPTER_PORT}")]),
             extensions: s(&[".go"]),
             install_hint: "Install Delve with `go install github.com/go-delve/delve/cmd/dlv@latest`.".into(),
+        },
+        DebugAdapterSpec {
+            id: super::java::DEBUGGER.into(),
+            display_name: "Java (java-debug)".into(),
+            dap_kind: JAVA.into(),
+            // The language server loads this file, so it is no program.
+            command: "com.microsoft.java.debug.plugin.jar".into(),
+            args: vec![],
+            extensions: s(&[".java"]),
+            install_hint: "Requires java-debug, the Java debugger of VS Code, and the Java language server.".into(),
         },
     ]
 }
