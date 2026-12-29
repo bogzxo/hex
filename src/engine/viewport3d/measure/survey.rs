@@ -281,10 +281,12 @@ impl Measurer {
         let world = self.world();
         let mut all = Vec::new();
         self.view.scene.each(&mut |seen| {
-            let Some(entity) = world.entity(seen.id).filter(|_| world.hierarchy_enabled(seen.id)) else { return };
+            if !world.hierarchy_enabled(seen.id) {
+                return;
+            }
             let kinds = seen.kinds().map(|kind| kind.rsplit('.').next().unwrap_or(kind).to_owned());
             let at = world.world_matrix(seen.id).map_or(Vec3::ZERO, |place| place.translation);
-            all.push(Placed { name: self.path_of(seen.id), at, kinds: kinds.collect(), tags: entity.tags.clone() });
+            all.push(Placed { name: self.path_of(seen.id), at, kinds: kinds.collect(), tags: seen.tags().to_vec() });
         });
         all
     }
