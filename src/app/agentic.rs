@@ -33,7 +33,7 @@ use crate::agentic::model::{
     Chat, ChatState, FileChange, Fleet, Message, PermissionMode, ProviderInfo, ProviderKind,
     ProviderStatus, Role, Side, title_from,
 };
-use crate::agentic::models::{BY_ITSELF, Command, Known, Model, effort_name};
+use crate::agentic::models::{Command, Known, Model, effort_name};
 use crate::agentic::providers::{self, LocalCheck, LocalSetup};
 use crate::agentic::receipts::{self, RunReceipt};
 use crate::agentic::steps::{self, Step};
@@ -51,12 +51,14 @@ pub(crate) mod permits;
 pub(in crate::app) mod agents;
 pub mod by_hand;
 mod changed_scenes;
+mod choosing;
 mod chats_file;
 mod follows;
 mod hears;
 mod local_page;
 mod names;
 mod off;
+mod offers;
 mod programs;
 mod reading;
 mod settles;
@@ -75,6 +77,9 @@ const WRITE: &str = "agentic.write";
 
 /// The command that puts the keyboard into the list of chats.
 const CHATS: &str = "agentic.chats";
+
+/// The command that opens the list of models.
+const MODELS: &str = "agentic.models";
 
 /// How often the view hears of the time that goes by, while an agent works and while none does.
 const AT_WORK_MS: u64 = 5_000;
@@ -193,12 +198,13 @@ pub(super) struct AgenticState {
     follows: follows::Follows,
     /// When the view was last given something, by the clock of the window.
     shown_ms: u64,
-    /// How much the agents are to think, in the word of their programs. Empty leaves it to them.
-    effort: String,
+    choosing: choosing::Choosing,
     /// What the programs offer.
     models: Known,
     /// The commands of their own that they know, as they said it since this Hex was started.
     offered: HashMap<ProviderKind, Vec<Command>>,
+    /// The programs that were asked for them in this run.
+    asked: HashMap<ProviderKind, offers::Asked>,
     names: names::Search,
     fleet_hidden: bool,
     data_size: Option<Receiver<u64>>,
@@ -276,6 +282,7 @@ pub(super) fn agentic_commands() -> Vec<CommandDescriptor> {
         cmd("agentic.previous", "Agents: Previous Chat", "Alt+PageUp"),
         cmd("agentic.next", "Agents: Next Chat", "Alt+PageDown"),
         cmd(CHATS, "Agents: Focus Chat List", "Alt+0"),
+        cmd(MODELS, "Agents: Select Model and Effort", "Ctrl+Alt+M"),
         cmd(agents::BRING_BACK, "Agents: Restore Deleted Chats", ""),
         cmd(WRITE, "Agents: Focus Message Input", "Alt+1"),
         cmd(Side::Changes.command(), "Agents: Changes", "Alt+2"),
@@ -376,6 +383,8 @@ impl super::HexApp {
             }
             self.ui.set_visible(id, true);
             self.ui.set_focus(Some(id));
+        } else {
+            self.agentic_close_models(false);
         }
         // Which workspace is seen is decided there, and without it the one that was left stays in the window.
         self.layout_dirty = true;
@@ -445,6 +454,10 @@ impl super::HexApp {
                 }
             }
             "agentic.stop" => self.agentic_stop_selected(),
+            MODELS => {
+                self.agentic_set_active(true);
+                self.agentic_open_models(None);
+            }
             "agentic.parent" => {
                 // The one that an agent works for, or the one that a chat is a copy of.
                 let above = |chat: &Chat| chat.helper.as_ref().map(|helper| helper.of).or(chat.parent);
@@ -513,12 +526,13 @@ impl super::HexApp {
 
     fn agentic_new_chat(&mut self) {
         self.agentic_wait_for_providers();
-        let now = clock_ms();
-        let provider = self
-            .agentic_state
-            .default_provider
-            .unwrap_or(ProviderKind::Local);
-        self.agentic_state.fleet.new_chat(provider, now);
+        let first = self.agentic_first_choice();
+        let state = &mut self.agentic_state;
+        state.choosing.has_begun();
+        let id = state.fleet.new_chat(first.kind, clock_ms());
+        if let Some(chat) = state.fleet.chat_mut(id) {
+            (chat.model, chat.effort) = (first.model, first.effort);
+        }
         self.agentic_state.dirty = true;
         self.agentic_save_chats();
     }
@@ -709,6 +723,9 @@ impl super::HexApp {
         self.agentic_poll_versions();
         self.agentic_poll_data_size();
         self.agentic_poll_turns();
+        if let Some(rest) = self.agentic_poll_models() {
+            c.commands.request_redraw_after(rest);
+        }
         timed("what a turn has changed", "settle", || self.agentic_poll_settled());
         if timed("the agents that wait", "look after", || self.agentic_poll_waits()) {
             c.commands.request_redraw_after(Duration::from_secs(1));
@@ -885,18 +902,11 @@ impl super::HexApp {
                 self.agentic_repair_command(repair::ALWAYS);
             }
             AgenticEvent::Follow => self.agentic_switch_following(),
-            AgenticEvent::PickProvider(kind) => self.agentic_pick_provider(kind),
-            AgenticEvent::PickModel(model) => {
-                if let Some(id) = self.agentic_state.fleet.selected
-                    && let Some(chat) = self.agentic_state.fleet.chat_mut(id)
-                {
-                    chat.model = model;
-                    self.agentic_save_chats();
-                }
+            AgenticEvent::PickProvider(kind) => {
+                self.agentic_pick_provider(kind);
+                self.agentic_ask_models(kind, true);
             }
-            AgenticEvent::PickEffort(idx) => {
-                self.agentic_state.effort = self.agentic_efforts().1.into_iter().nth(idx).unwrap_or_default();
-            }
+            AgenticEvent::ChooseModel(place) => self.agentic_open_models(Some(place)),
             AgenticEvent::PickMode(mode) => {
                 if let Some(id) = self.agentic_state.fleet.selected {
                     self.agentic_state.fleet.set_mode(id, mode);
@@ -988,16 +998,11 @@ impl super::HexApp {
 
     /// Another agent. One that has already said something stays with its chat, and the new one gets a chat of its own.
     fn agentic_pick_provider(&mut self, kind: ProviderKind) {
-        self.agentic_state.default_provider = Some(kind);
-        let Some(chat) = self.agentic_state.fleet.selected.and_then(|id| self.agentic_state.fleet.chat_mut(id)) else { return };
-        if chat.messages.is_empty() {
-            chat.provider = kind;
-            chat.model.clear();
-            if !chat.mode.is_for(kind) {
-                chat.mode = PermissionMode::default();
-            }
-        } else if chat.provider != kind {
-            self.agentic_new_chat();
+        let is_its_own = self.agentic_state.fleet.selected_chat().is_some_and(|chat| chat.provider == kind && !chat.messages.is_empty());
+        if is_its_own {
+            self.agentic_state.default_provider = Some(kind);
+        } else {
+            self.agentic_take(self.agentic_default_of(kind));
         }
     }
 
@@ -1381,11 +1386,11 @@ impl super::HexApp {
             (None, true) => title.to_owned(),
             (None, false) => format!("{title} (copy)"),
         };
-        let (provider, model, mode) = (original.provider, original.model.clone(), original.mode);
+        let (provider, model, effort, mode) = (original.provider, original.model.clone(), original.effort.clone(), original.mode);
         let id = self.agentic_state.fleet.new_chat(provider, clock_ms());
         if let Some(chat) = self.agentic_state.fleet.chat_mut(id) {
             chat.title = name;
-            chat.model = model;
+            (chat.model, chat.effort) = (model, effort);
             chat.mode = mode;
             chat.parent = Some(source);
             chat.messages = messages;
@@ -1420,33 +1425,6 @@ impl super::HexApp {
         }
         self.agentic_state.clipboard.push(markdown);
         self.set_status("Transcript copied", false);
-    }
-
-    fn agentic_model_options(&self, provider: ProviderKind) -> Vec<(String, String)> {
-        if provider != ProviderKind::Local {
-            return self.agentic_state.models.of(provider).into_iter().map(|model| (model.value, model.name)).collect();
-        }
-        let model = self.settings.borrow().local_ai_chat_model.clone();
-        let name = if model.is_empty() { "Local model".to_owned() } else { model.clone() };
-        vec![(model, name)]
-    }
-
-    /// The efforts that the model of the selected chat knows, the first one empty, and which of them is chosen. What was
-    /// chosen for another model and isn't known here is left to the program.
-    fn agentic_efforts(&self) -> (usize, Vec<String>) {
-        let state = &self.agentic_state;
-        let nobody = (state.default_provider.unwrap_or(ProviderKind::Local), "");
-        let (provider, model) = state.fleet.selected_chat().map_or(nobody, |chat| (chat.provider, chat.model.as_str()));
-        let mut words = vec![String::new()];
-        words.extend(state.models.efforts(provider, model));
-        let at = words.iter().position(|word| *word == state.effort).unwrap_or(0);
-        (at, words)
-    }
-
-    /// What a program hears of the chosen effort. Nothing, when the model doesn't know it.
-    fn agentic_effort(&self, provider: ProviderKind, model: &str) -> String {
-        let state = &self.agentic_state;
-        state.models.efforts(provider, model).into_iter().find(|word| *word == state.effort).unwrap_or_default()
     }
 
     fn agentic_models_file() -> Option<PathBuf> {
@@ -1672,7 +1650,7 @@ impl super::HexApp {
         chat.state = ChatState::Working;
         chat.turn_began_ms = Some(now);
         let model = chat.model.clone();
-        let effort = self.agentic_effort(provider, &model);
+        let effort = self.agentic_state.fleet.chat(id).map(|chat| self.agentic_effort(chat)).unwrap_or_default();
         // The project is read before the program hears anything.
         let before = self.agentic_follow_turn(id, &folder, &asked);
         self.agentic_state.ahead.remove(&id);
@@ -1700,7 +1678,7 @@ impl super::HexApp {
     /// The provider of the selected chat, or of the next one.
     fn agentic_provider(&self) -> ProviderKind {
         let state = &self.agentic_state;
-        state.fleet.selected_chat().map_or(state.default_provider.unwrap_or(ProviderKind::Local), |chat| chat.provider)
+        state.fleet.selected_chat().map_or_else(|| self.agentic_first_choice().kind, |chat| chat.provider)
     }
 
     /// What keeps the agent of the selected chat from an answer. A turn that failed says it in the chat itself.
@@ -1731,6 +1709,7 @@ impl super::HexApp {
         for (id, program) in programs {
             ends.insert(id, Box::new(move || drop(program)));
         }
+        self.agentic_end_asked();
         // What running turns had changed can still be taken back next time.
         self.agentic_settle_all(ends);
         let file = self.agentic_state.file.clone();
@@ -1825,6 +1804,9 @@ impl super::HexApp {
         }
         if let Some(file) = Self::agentic_models_file() {
             self.agentic_state.models = Known::read(&file);
+        }
+        if let Some(file) = Self::agentic_choices_file() {
+            self.agentic_state.choosing.read(&file);
         }
         let Some(path) = Self::agentic_limits_path() else {
             return;
@@ -2013,18 +1995,18 @@ mod tests {
             value: value.to_owned(),
             name: value.to_uppercase(),
             efforts: efforts.iter().map(|word| (*word).to_owned()).collect(),
+            ..Model::default()
         };
-        app.agentic_state.models.learn(kind, vec![model("", &["low"]), model("a", &["low", "max"]), model("b", &["low"])], None);
+        app.agentic_state.models.learn(kind, vec![model("a", &["low", "max"]), model("b", &["low"])], None);
         let chat = app.agentic_state.fleet.new_chat(kind, 1);
         app.agentic_state.fleet.selected = Some(chat);
-        app.agentic_state.fleet.chat_mut(chat).expect("the chat").model = "a".to_owned();
-        app.agentic_state.effort = "max".to_owned();
-        assert_eq!(app.agentic_efforts(), (2, vec![String::new(), "low".to_owned(), "max".to_owned()]));
-        assert_eq!((app.agentic_effort(kind, "a").as_str(), app.agentic_effort(kind, "b").as_str()), ("max", ""));
-        app.agentic_state.fleet.chat_mut(chat).expect("the chat").model = "b".to_owned();
-        assert_eq!(app.agentic_efforts().0, 0, "the pill says what is sent");
-        let named = app.agentic_model_options(kind);
-        assert_eq!(named[1], ("a".to_owned(), "A".to_owned()));
+        for (model, sent, shown) in [("a", "max", "Max"), ("b", "", "")] {
+            let chat = app.agentic_state.fleet.chat_mut(chat).expect("the chat");
+            (chat.model, chat.effort) = (model.to_owned(), "max".to_owned());
+            let chat = app.agentic_state.fleet.selected_chat().expect("the chat");
+            assert_eq!(app.agentic_effort(chat), sent);
+            assert_eq!(app.agentic_model_labels(), (model.to_uppercase(), shown.to_owned()), "the button says what is sent");
+        }
     }
 
     #[test]

@@ -19,6 +19,19 @@ What is listed here isn't ours and keeps its own licence. If a file has a licenc
 
 Hex is built with Horizon and has its fonts, icons and skins in the program: Inter, Hack, Cascadia Mono, Codicons, Devicon and others. Their authors and licences are in `THIRD_PARTY.md` of Horizon. The terms for `dxcompiler.dll`, which lies beside the program on Windows, are there too.
 
+## Loaded on request
+
+These programs aren't in this repository and don't come with Hex. Hex downloads one from its makers after a click on **Install**, and each keeps its own licence.
+
+| What | For | By | Licence |
+|---|---|---|---|
+| [CodeLLDB](https://github.com/vadimcn/codelldb) | Debugging Rust, C, C++ and D | Vadim Chugunov | MIT, with LLDB under Apache-2.0 with the LLVM exception |
+| [netcoredbg](https://github.com/Samsung/netcoredbg) | Debugging C# and F# | Samsung Electronics | MIT |
+| [js-debug](https://github.com/microsoft/vscode-js-debug) | Debugging JavaScript and TypeScript | Microsoft | MIT |
+| [Delve](https://github.com/go-delve/delve) | Debugging Go | Derek Parker and others | MIT |
+| [java-debug](https://github.com/microsoft/java-debug) | Debugging Java | Microsoft | EPL-1.0 |
+| [Eclipse JDT Language Server](https://github.com/eclipse-jdtls/eclipse.jdt.ls) | Java code intelligence | Eclipse Foundation, Red Hat and others | EPL-2.0 |
+
 ## Crates
 
 Hex is built with crates from [crates.io](https://crates.io). They aren't part of this repository and keep their own licences: MIT, Apache-2.0 (also with the LLVM exception), BSD-2-Clause, BSD-3-Clause, ISC, Zlib, BSL-1.0, Unlicense, MIT-0, CC0-1.0, Unicode-3.0 and, for `boolmesh` and `nucleo-matcher`, MPL-2.0. Where a crate offers several licences, one of these is taken. None of them is linked under the GPL or the AGPL.

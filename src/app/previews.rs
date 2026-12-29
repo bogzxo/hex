@@ -895,6 +895,9 @@ impl super::HexApp {
                 self.set_status("Code block copied", false);
             }
             other => {
+                if matches!(other, PreviewEvent::ShowSource { .. }) {
+                    self.previews_reveal_source();
+                }
                 if let Some(action) = other.into_app_action() {
                     self.queue.push(action);
                 }

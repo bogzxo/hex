@@ -18,6 +18,7 @@ pub mod looks;
 pub mod mentions;
 pub mod model;
 pub mod models;
+pub mod picker;
 pub mod providers;
 pub mod receipts;
 pub mod rows;

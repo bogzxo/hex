@@ -19,7 +19,12 @@
 //! Defaults are cheap, in-memory, and side-effect-free. Nothing starts a language server,
 //! debug adapter, build task, or network request until explicitly invoked by the host.
 
+pub mod addresses;
+pub mod arguments;
+pub mod browser;
+pub mod page_server;
 pub mod built;
+pub mod cargo;
 pub mod catalog;
 pub mod data_tip;
 pub mod debug;
@@ -27,10 +32,12 @@ pub mod debug_console;
 pub mod debug_panel;
 pub mod debug_tools;
 pub mod debuggers;
+pub mod dotnet;
 pub mod explain;
 pub mod hidl;
 pub mod hidl_ext;
 pub mod hidl_values;
+pub mod java;
 pub mod languages;
 pub mod launch;
 pub mod lifecycle;
@@ -41,21 +48,27 @@ pub mod output;
 pub mod places;
 pub mod problems;
 pub mod checked;
+pub mod cmake;
 pub mod problems_panel;
 pub mod programs;
+pub mod project_commands;
 pub mod python;
 pub mod ribbon;
 pub mod setup_flow;
 pub(crate) mod shell_help;
+pub mod stacks;
+pub mod targets;
 pub mod task_picker;
 pub mod tasks;
 pub mod time_travel;
 pub mod timeline;
+pub mod wanted;
 pub mod why_card;
 
 use horizon::core::diagnostics::SlowRender;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use horizon_text::TextStamp;
 use horizon_tooling::{
@@ -63,7 +76,7 @@ use horizon_tooling::{
     CustomRequest, DOCUMENT_COLOR_PROVIDER, DOCUMENT_LINK_PROVIDER, DocumentColorRequest,
     DocumentLink, DocumentLinkRequest, DocumentLinkResolveRequest, DocumentRequestParams,
     FileChange, HidlCapabilities, HidlCapabilitiesRequest, INLINE_VALUE_PROVIDER,
-    InlineValueParams, InlineValueRequest, LiveValuesParams, LiveValuesRequest, LspColor, LspRange,
+    InlineValueParams, InlineValueRequest, LiveValuesParams, LiveValuesRequest, LanguageServer, LspColor, LspRange,
     decode_result, encode_params, is_no_session,
 };
 use horizon_ui::editor::CodeEditor;
@@ -164,6 +177,8 @@ pub struct Tools {
     /// What the HIDL server said it can do (`hidl/capabilities`), once asked.
     hidl_capabilities: Option<HidlCapabilities>,
     launch: LaunchState,
+    /// Which Python somebody chose for a folder, by [`crate::settings::workspace_trust_key`].
+    pub chosen_pythons: BTreeMap<String, String>,
     build_problems: Vec<DiagnosticItem>,
     workspace_root: Option<PathBuf>,
     workspace_roots: Vec<PathBuf>,
@@ -174,6 +189,8 @@ pub struct Tools {
     unserved: HashMap<String, checked::Unserved>,
     /// The documents whose server waits for what rustup says about it.
     asked: Vec<Asked>,
+    /// The servers of pages without one of their own, by the folder.
+    pages: Mutex<BTreeMap<PathBuf, page_server::Served>>,
 }
 
 /// A document whose server is a program of rustup's that may only stand in for the real one.
@@ -202,6 +219,7 @@ impl Default for Tools {
             hidl_values: HidlValues::new(),
             hidl_capabilities: None,
             launch: LaunchState::default(),
+            chosen_pythons: BTreeMap::new(),
             build_problems: Vec::new(),
             workspace_root: None,
             workspace_roots: Vec::new(),
@@ -210,6 +228,7 @@ impl Default for Tools {
             missing_notices: Vec::new(),
             unserved: HashMap::new(),
             asked: Vec::new(),
+            pages: Mutex::default(),
         }
     }
 }
@@ -240,6 +259,45 @@ impl Tools {
 
     pub fn workspace_roots(&self) -> &[PathBuf] {
         &self.workspace_roots
+    }
+
+    /// The Python that runs the files of `place`, a file or a folder. Everything that starts one asks here: runs, the debugger, tests,
+    /// builds and notebooks.
+    #[must_use]
+    pub fn python_for(&self, place: &Path) -> python::Interpreter {
+        self.pythons().for_place(place)
+    }
+
+    /// The same for other threads, as it is now.
+    #[must_use]
+    pub fn pythons(&self) -> python::Pythons {
+        python::Pythons { chosen: self.chosen_pythons.clone(), roots: self.workspace_roots.clone(), trusted: self.policy.trusted_folders.clone() }
+    }
+
+    /// Whether `pythons` is still what [`Self::pythons`] says.
+    #[must_use]
+    pub fn has_pythons(&self, pythons: &python::Pythons) -> bool {
+        pythons.chosen == self.chosen_pythons && pythons.roots == self.workspace_roots && pythons.trusted == self.policy.trusted_folders
+    }
+
+    /// Fills the token of a server's settings that stands for the Python of its folder, and gives the server of Java its debugger.
+    fn made_whole(&self, mut spec: LanguageServerSpec, root: &Path) -> LanguageServerSpec {
+        if spec.language_id == java::LANGUAGE {
+            java::load_debugger(&mut spec, self.debug_adapter_paths().get(java::DEBUGGER).map(String::as_str));
+        }
+        let folder_of = |package: &str, command: &str| {
+            let place = places::place_of(self.policy.command_override(command).unwrap_or(command))?;
+            Some(node::package_of(&place, package)?.to_string_lossy().into_owned())
+        };
+        if let Some(settings) = &mut spec.settings {
+            let path = || self.python_for(root).path().map(|path| path.to_string_lossy().into_owned());
+            catalog::replace_python_token(settings, &path);
+            catalog::replace_package_tokens(settings, &folder_of);
+        }
+        for argument in &mut spec.args {
+            catalog::replace_package_token(argument, &folder_of);
+        }
+        spec
     }
 
     pub fn set_selected_solution(&mut self, solution: Option<PathBuf>) {
@@ -542,9 +600,50 @@ impl Tools {
         explicit_language_id: Option<&str>,
         allow_start: bool,
     ) -> DocumentLifecycleOutcome {
-        let outcome = self.serve(path, lines, explicit_language_id, allow_start);
+        let beside = self.servers_beside(path);
+        let mut text = None;
+        let taken = || {
+            let lines = lines();
+            text = (!beside.is_empty()).then(|| lines.clone());
+            lines
+        };
+        let outcome = self.serve(path, taken, explicit_language_id, allow_start);
         self.note_opened(path, &outcome);
+        if let (DocumentLifecycleOutcome::Started { .. }, Some(lines)) = (&outcome, text) {
+            self.join_servers(path, beside, &lines);
+        }
         outcome
+    }
+
+    /// The servers that the stacks of a project have beside the usual one of a file, such as the one of Tailwind CSS.
+    fn servers_beside(&self, path: &Path) -> Vec<LanguageServerSpec> {
+        if !self.catalog.servers().iter().any(|spec| spec.is_beside(path)) {
+            return Vec::new();
+        }
+        let names = stacks::around(path, &self.workspace_roots).into_iter().flat_map(|stack| &stack.servers);
+        let found = names.filter_map(|name| self.catalog.server(name));
+        found.filter(|spec| spec.is_beside(path) && self.policy.is_server_enabled(&spec.name)).cloned().collect()
+    }
+
+    /// Opens a document that has its server in those too.
+    fn join_servers(&mut self, path: &Path, beside: Vec<LanguageServerSpec>, lines: &[String]) {
+        for mut spec in beside {
+            let command = self.policy.command_override(&spec.name).unwrap_or_else(|| self.catalog.command_for(&spec)).to_owned();
+            let root = lifecycle::server_root_for(path, &self.workspace_roots, &spec);
+            // No test starts a server of this computer.
+            if !self.policy.trusts(&root) || crate::profile::in_test_run() && Path::new(&command).components().count() == 1 {
+                continue;
+            }
+            if places::place_of(&command).is_none() {
+                self.record_missing_server(path, &spec, &command, None);
+                continue;
+            }
+            if let Some(overlay) = self.policy.settings_overlay(&spec.name) {
+                spec.settings = Some(lifecycle::merge_json(spec.settings.take(), overlay));
+            }
+            let spec = self.made_whole(spec, &root);
+            self.lsp.join_with_spec(&spec, &command, &root, path, lines);
+        }
     }
 
     fn serve(
@@ -634,8 +733,31 @@ impl Tools {
                 if !allow_start {
                     return DocumentLifecycleOutcome::SkippedDeferred;
                 }
+                let spec = self.made_whole(spec, &root);
                 let server_key = self.lsp.start_with_spec(&spec, &command, &root, solution.as_deref(), path, lines());
                 DocumentLifecycleOutcome::Started { server_key, server_name: spec.name, root, solution }
+            }
+        }
+    }
+
+    /// The language server of Java for `folder`, which is started if it doesn't run. Its debugger is a part of it.
+    pub fn java_server(&mut self, folder: &Path) -> Result<Arc<LanguageServer>, LaunchRefusal> {
+        let unsupported = |why: &str| Err(LaunchRefusal::Unsupported(why.to_owned()));
+        self.resolve_adapter(java::DEBUGGER)?;
+        // The server is chosen by a file, and there may be none open.
+        match self.select_server_for_document(&folder.join("Main.java"), None) {
+            ServerSelection::NoServer | ServerSelection::Disabled { .. } => unsupported("Debugging Java requires the Java language server, which is turned off in Languages and Tools."),
+            ServerSelection::Selected { trusted: false, .. } => Err(LaunchRefusal::NotTrusted),
+            ServerSelection::Selected { located: None, command, .. } => {
+                if debuggers::fetched(java::SERVER).is_some() {
+                    return unsupported("Debugging Java requires JDK 21 or later. Install it in Languages and Tools.");
+                }
+                Err(LaunchRefusal::AdapterMissing { id: java::SERVER.to_owned(), adapter: "Java language server".to_owned(), looked_for: command, hint: "Install it in Languages and Tools.".to_owned() })
+            }
+            ServerSelection::Selected { spec, command, root, solution, .. } => {
+                let spec = self.made_whole(spec, &root);
+                let key = self.lsp.start_server(&spec, &command, &root, solution.as_deref());
+                self.lsp.server(&key).ok_or_else(|| LaunchRefusal::Unsupported("The Java language server didn't start.".to_owned()))
             }
         }
     }
@@ -983,6 +1105,36 @@ impl Tools {
         self.tasks.build_plan(&tasks, task, powershell).map(Some)
     }
 
+    /// The commands that the projects of the folder have, as they are started on this machine.
+    pub fn detected_tasks(&self, summary: &ProjectSummary) -> Vec<HexTask> {
+        let python = |place: &Path| self.python_for(place).program;
+        let is_there = |name: &str| catalog::locate_on_path(name).is_some();
+        let hidl = self.hidl_status().binary.map_or_else(
+            || vec!["hidl".to_owned()],
+            |binary| {
+                let before = hidl::with_embedded_prefix(&binary, Vec::new());
+                std::iter::once(binary.to_string_lossy().into_owned()).chain(before).collect()
+            },
+        );
+        project_commands::detected(summary, &project_commands::Programs { python: &python, hidl, is_there: &is_there })
+    }
+
+    /// The task of `group` that somebody wrote down, or else the one that the projects of the folder have.
+    pub fn plan_own_or_detected_task(
+        &mut self,
+        group: &TaskGroup,
+        active_file: Option<&Path>,
+        summary: Option<&ProjectSummary>,
+        powershell: bool,
+    ) -> Result<Option<TaskPlan>, String> {
+        if let Some(own) = self.plan_default_task(group, active_file, powershell)? {
+            return Ok(Some(own));
+        }
+        let detected = summary.map(|summary| self.detected_tasks(summary)).unwrap_or_default();
+        let task = detected.iter().find(|task| task.is_default && &task.group == group);
+        task.map(|task| self.tasks.build_plan(&detected, task, powershell)).transpose()
+    }
+
     /// Forwards document open notifications to an already-running server (if started).
     /// Call `lsp.start_for_document(...)` explicitly when the host wants to launch a server.
     pub fn on_document_edited(&mut self, path: &Path, lines: Vec<String>, now_ms: u64) {
@@ -1208,6 +1360,13 @@ impl Tools {
     pub fn commands(&self) -> Vec<CommandDescriptor> {
         let mut list = vec![
             CommandDescriptor {
+                id: "python.select",
+                label: "Python: Select Interpreter...",
+                category: "Python",
+                shortcut: "",
+                action: AppAction::RunCommand("python.select".into()),
+            },
+            CommandDescriptor {
                 id: "tasks.run_build_task",
                 label: "Run Build Task",
                 category: "Tasks",
@@ -1262,6 +1421,20 @@ impl Tools {
                 category: "Run",
                 shortcut: "Ctrl+F5",
                 action: AppAction::RunCommand("run.without_debugging".into()),
+            },
+            CommandDescriptor {
+                id: "run.open_address",
+                label: "Open Server Address in Browser",
+                category: "Run",
+                shortcut: "",
+                action: AppAction::RunCommand("run.open_address".into()),
+            },
+            CommandDescriptor {
+                id: "run.arguments",
+                label: "Program Arguments...",
+                category: "Run",
+                shortcut: "",
+                action: AppAction::RunCommand("run.arguments".into()),
             },
             CommandDescriptor {
                 id: "run.select_target",

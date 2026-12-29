@@ -97,10 +97,10 @@ pub(super) fn has_groups(component: &str) -> bool {
     all_fields(component).is_some_and(|fields| fields.iter().any(|field| field.name.contains('.')))
 }
 
-/// Whether the environment has such a group of fields.
+/// Whether a component has such a group of fields.
 pub(super) fn is_group(name: &str) -> bool {
     let of = |field: &Field| field.name.split_once('.').is_some_and(|(group, _)| group == name);
-    all_fields("Environment3D").is_some_and(|fields| fields.iter().any(of))
+    ["Environment3D", "SoftMotion3D"].iter().any(|kind| all_fields(kind).is_some_and(|fields| fields.iter().any(of)))
 }
 
 pub(super) fn field<R>(component: &str, name: &str, read: impl FnOnce(&Field) -> R) -> Option<R> {

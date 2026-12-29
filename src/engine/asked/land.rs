@@ -121,7 +121,9 @@ pub(crate) fn shape(folder: &Path, lent: &mut Lent, asked: &Shaping, goes_on: &d
     if asked.what == What::AddModels {
         return nature_set::add(folder);
     }
-    if asked.points.is_empty() || asked.points.len() > MOST_POINTS {
+    // A height map is of the whole terrain.
+    let is_whole = matches!(asked.what, What::HeightMap | What::Export);
+    if asked.points.is_empty() && !is_whole || asked.points.len() > MOST_POINTS {
         return Err(format!("Where? Give 1 to {MOST_POINTS} points, one centre or a line."));
     }
     if let Some(wrong) = [asked.radius, asked.amount].into_iter().flatten().find(|number| !number.is_finite() || *number <= 0.0) {
@@ -197,12 +199,16 @@ impl<'a> Land<'a> {
                 None => return Err(format!("The heights of {name} can't be read. problems of the scene may say why.")),
             }
         }
-        let first = spots[0].at;
-        let found = lands.iter().position(|(_, _, lies)| lies.at(world, first).is_some());
+        let first = spots.first().map(|spot| spot.at);
+        let found = match first {
+            Some(first) => lands.iter().position(|(_, _, lies)| lies.uncut(world, first).is_some()),
+            None => (lands.len() == 1).then_some(0),
+        };
         let Some(found) = found else {
             let all: Vec<String> = lands.iter().map(|(_, name, lies)| { let (low, high) = lies.reaches(); format!("{name} from {} to {}", flat(low), flat(high)) }).collect();
             document.cancel_edit(before);
-            return Err(format!("There is no terrain at {}. There is {}.", flat(first), all.join(", ")));
+            let why = first.map_or("Which terrain? Give a point on it.".to_owned(), |first| format!("There is no terrain at {}.", flat(first)));
+            return Err(format!("{why} There is {}.", all.join(", ")));
         };
         let (index, name, lies) = lands.swap_remove(found);
         // The others stay as they were in the file.
@@ -338,9 +344,7 @@ impl<'a> Land<'a> {
 
     /// A file of the project. A call reaches nothing outside of it.
     fn file(&self, name: &str) -> Result<PathBuf, String> {
-        let path = Path::new(name);
-        let is_inside = path.components().all(|part| matches!(part, std::path::Component::Normal(_)));
-        if is_inside { Ok(self.root.join(path)) } else { Err(format!("{name} isn't a path inside of the project, such as terrain/hills.png.")) }
+        if super::stays_inside(name) { Ok(self.root.join(name)) } else { Err(format!("{name} isn't a path inside of the project, such as terrain/hills.png.")) }
     }
 
     fn map_file(&self, asked: &Shaping) -> Result<(String, PathBuf), String> {
@@ -636,6 +640,7 @@ mod tests {
             assert!(doing(folder.path(), &mut lent, json!({"do": "export", "points": [[0, 0]], "with": outside})).is_err(), "{outside}");
         }
         assert!(doing(folder.path(), &mut lent, json!({"do": "export", "points": [[0, 0]], "with": "maps/hill.png"})).is_err(), "it is there already");
+        doing(folder.path(), &mut lent, json!({"do": "export", "points": [], "with": "maps/whole.png"})).expect("it is of the only terrain");
     }
 
     #[test]
@@ -656,7 +661,7 @@ mod tests {
         let (folder, mut lent) = yard();
         let said = doing(folder.path(), &mut lent, json!({"do": "paint", "points": [[0, 0]], "with": "meadow", "radius": 8})).expect("a meadow");
         assert!(said.starts_with("Painted Meadow on Land, 8 m around the point. No models for Meadow in this project"), "{said}");
-        assert!(said.ends_with("Install it from Help > Modules and Updates."), "{said}");
+        assert!(said.contains("The module Forest Sample contains models for all biomes."), "{said}");
         assert!(lent.text().contains("painted: "), "{}", lent.text());
         lent.document.undo();
         assert_eq!(lent.text(), YARD);
@@ -708,6 +713,20 @@ mod tests {
         assert!(lent.text().contains("Fence3D") && lent.text().contains("spacing: 4"), "{}", lent.text());
         lent.document.undo();
         assert_eq!(lent.text(), YARD);
+    }
+
+    /// The ground that a hole takes away is where it lies.
+    #[test]
+    fn a_hole_is_put_on_the_ground() {
+        let (folder, mut lent) = yard();
+        doing(folder.path(), &mut lent, json!({"do": "raise", "points": [[0, 0]], "radius": 30, "amount": 4})).expect("a hill");
+        let text = format!("{}\nentity Shaft {{\n    position: (0, 0, 0),\n    TerrainHole3D hole {{ size: (6, 6) }},\n}}\n", lent.text());
+        let mut document = Document::parse(lent.document.path.clone(), text).expect("a scene");
+        document.lands = lent.document.lands.clone();
+        let hole = document.entities.iter().position(|entity| entity.name == "Shaft").expect("the hole");
+        let measurer = super::super::super::viewport3d::measure::Measurer::new(Library3D::new(folder.path()), &document, &|| true);
+        let moved = measurer.set_down(&document, &[(hole, vec![])], &[hole]).expect("the hill");
+        assert!((moved[0].1 - 4.0).abs() < 0.1, "{moved:?}");
     }
 
     #[test]

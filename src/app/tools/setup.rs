@@ -207,7 +207,9 @@ impl super::super::HexApp {
     fn tools_look_for_programs(&mut self) {
         programs::forget();
         let paths = self.tools.debug_adapter_paths().clone();
-        let looks = look(&self.tools.catalog, &self.tools.policy, paths, self.primary_root(), self.tools.debug.waker());
+        let root = self.primary_root();
+        let python = self.tools.python_for(root.as_deref().unwrap_or(Path::new("")));
+        let looks = look(&self.tools.catalog, &self.tools.policy, paths, root, python, self.tools.debug.waker());
         self.tools_state.setup.looks = Some(looks);
         self.tools_state.setup.is_old = true;
     }
@@ -295,8 +297,11 @@ impl super::super::HexApp {
             self.tools_state.setup.is_old = true;
             let Heard::Ended { part, is_there, name } = heard else { continue };
             self.tools_state.setup.looks_again = true;
-            // It may be the debugger of the Python that was asked before.
+            // It may be the debugger of the Python that was asked before, or the one that the server of Java loads when it starts.
             self.tools_state.python_with_debugpy = None;
+            if is_there && self.tools_java_misses_debugger() {
+                self.tools_restart_servers_of(crate::tools::java::LANGUAGE);
+            }
             if is_there && !name.is_empty() {
                 self.set_status(format!("{name} installed"), false);
             }
@@ -307,6 +312,11 @@ impl super::super::HexApp {
                 self.shell_notify(NoticeSeverity::Error, format!("Can't install {what}. {why}"), vec![show]);
             }
         }
+    }
+
+    /// Looks for the programs again in the next frame, after one was installed.
+    pub(super) fn tools_look_again(&mut self) {
+        self.tools_state.setup.looks_again = true;
     }
 
     /// Takes what somebody found, and remembers the servers that weren't there before.

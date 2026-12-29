@@ -980,7 +980,7 @@ fn component_name(word: &str) -> bool {
 pub(super) const GROUND_COLORS: [&str; 2] = ["0x8a7660", "0x5f8046"];
 
 /// What an entity may have more than one of: a material for each slot of its model, and the layers of its ground.
-const SEVERAL: [&str; 3] = ["Material3D", "TerrainLayer3D", "PlantKind3D"];
+pub(super) const SEVERAL: [&str; 3] = ["Material3D", "TerrainLayer3D", "PlantKind3D"];
 
 /// The instance name given to a new `kind` component: its last word in lower camel case, made
 /// unique among `taken`.
@@ -1294,6 +1294,11 @@ impl Document {
     /// The terrains whose files don't have what was sculpted.
     pub(super) fn unsaved_lands(&self) -> impl Iterator<Item = (&str, &Land)> {
         self.lands.unsaved(&self.source)
+    }
+
+    /// When the last of its masks and heights was written, which have files of their own.
+    pub(super) fn ground_written(&self) -> Option<SystemTime> {
+        self.masks.written(&self.source).max(self.lands.written(&self.source))
     }
 
     /// The text its file has, as far as Hex knows.

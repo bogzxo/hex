@@ -365,6 +365,12 @@ pub(crate) fn scenes(root: &Path) -> Vec<PathBuf> {
     all
 }
 
+/// Whether a path that was asked for stays inside of the project. A drive such as `C:` is a plain name outside of Windows, and is
+/// refused there too, so that a call means the same everywhere.
+fn stays_inside(name: &str) -> bool {
+    !name.contains(':') && Path::new(name).components().all(|part| matches!(part, std::path::Component::Normal(_)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

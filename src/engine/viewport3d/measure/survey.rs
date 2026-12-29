@@ -32,6 +32,19 @@ pub(in crate::engine) struct Thing {
 }
 
 impl Thing {
+    /// What it is one of: its name without a number at its end, and the prefab, model or shape. Things that somebody has given
+    /// different names aren't alike, even if all of them are boxes.
+    pub fn kind(&self) -> String {
+        let name = self.name.rsplit('/').next().unwrap_or(&self.name);
+        let stem = name.trim_end_matches(|letter: char| letter.is_ascii_digit() || " _-.()".contains(letter));
+        let says_the_same = stem.is_empty() || self.what.get(..stem.len()).is_some_and(|begins| begins.eq_ignore_ascii_case(stem));
+        match (says_the_same, self.what.is_empty()) {
+            (true, false) => self.what.clone(),
+            (_, true) => if stem.is_empty() { name } else { stem }.to_owned(),
+            (false, false) => format!("{stem}, {}", self.what),
+        }
+    }
+
     /// Square metres of its box from above.
     pub fn ground(&self) -> f32 {
         let size = self.span.1 - self.span.0;
@@ -106,7 +119,7 @@ impl Land {
 }
 
 impl Measurer {
-    pub(super) fn world(&self) -> &World {
+    pub(in crate::engine) fn world(&self) -> &World {
         &self.view.scene.world
     }
 
@@ -268,10 +281,12 @@ impl Measurer {
         let world = self.world();
         let mut all = Vec::new();
         self.view.scene.each(&mut |seen| {
-            let Some(entity) = world.entity(seen.id).filter(|_| world.hierarchy_enabled(seen.id)) else { return };
+            if !world.hierarchy_enabled(seen.id) {
+                return;
+            }
             let kinds = seen.kinds().map(|kind| kind.rsplit('.').next().unwrap_or(kind).to_owned());
             let at = world.world_matrix(seen.id).map_or(Vec3::ZERO, |place| place.translation);
-            all.push(Placed { name: self.path_of(seen.id), at, kinds: kinds.collect(), tags: entity.tags.clone() });
+            all.push(Placed { name: self.path_of(seen.id), at, kinds: kinds.collect(), tags: seen.tags().to_vec() });
         });
         all
     }

@@ -39,6 +39,7 @@ mod no_ai;
 mod programs;
 mod rights;
 mod scripts;
+mod stacks;
 mod subagents;
 mod two_windows;
 
@@ -87,7 +88,8 @@ fn alone_with(test: &str, programs: &[&str], files: &[(&str, &str)], body: fn(&P
         }
     }
     let home = folder.join("home");
-    fs::create_dir_all(&home).expect("a home");
+    // Without this folder Edge waits forever, and programs in the terminal have no place for temporary files.
+    fs::create_dir_all(home.join("AppData/Local/Temp")).expect("a home");
     // What the engine compiles and cooks once is kept by what it was made from. In a new home every 3D game would begin with
     // nothing, which takes it 50 of the 69 seconds to its first frame on a busy computer.
     let kept = std::env::temp_dir().join("hex-tests-kept");
@@ -925,6 +927,30 @@ fn breakpoints_stay_while_the_changes_of_their_file_are_shown() {
         assert_eq!(lines(&mut window), [2, 3, 4], "back in the file");
         app(&mut window).dispatch(AppAction::SaveAll);
         wait(&mut window, "the saved file", |_| fs::read_to_string(&file).is_ok_and(|text| text.starts_with("new")));
+        end(window);
+    });
+}
+
+/// Somebody said which of several programs F5 starts, and is not asked again the next day.
+#[test]
+fn the_program_that_was_chosen_is_still_the_one_after_a_restart() {
+    alone("the_program_that_was_chosen_is_still_the_one_after_a_restart", &[], |folder| {
+        let project = folder.join("shop");
+        fs::create_dir_all(project.join("src/bin")).expect("a folder");
+        fs::write(project.join("Cargo.toml"), "[package]\nname = \"shop\"\n").expect("a file");
+        for name in ["shop", "till"] {
+            fs::write(project.join(format!("src/bin/{name}.rs")), "fn main() {}\n").expect("a file");
+        }
+        let mut window = start(folder, &[&project.display().to_string()]);
+        let id = format!("Rust:{}#till", project.join("Cargo.toml").display());
+        app(&mut window).dispatch(AppAction::RunCommand(format!("run.select_target:{id}")));
+        window.frame();
+        let chosen = app(&mut window).tools.selected_launch().map(str::to_owned);
+        assert!(chosen.is_some(), "{}", app(&mut window).status.message);
+        end(window);
+        let mut window = start(folder, &[&project.display().to_string()]);
+        window.frame();
+        assert_eq!(app(&mut window).tools.selected_launch().map(str::to_owned), chosen);
         end(window);
     });
 }

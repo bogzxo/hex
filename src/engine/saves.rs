@@ -712,11 +712,15 @@ impl EngineWorkspaceView {
         Ok(())
     }
 
-    /// An open document with all of its steps and strokes, to be changed outside of the window.
-    pub(crate) fn lend(&mut self, path: &Path) -> Option<Lent> {
-        // What was written into its file just now belongs to it.
+    /// What was written into the files of open documents just now belongs to them.
+    pub(super) fn reads_files_now(&mut self) {
         self.files_seen.0 = None;
         self.is_behind |= self.follow_files();
+    }
+
+    /// An open document with all of its steps and strokes, to be changed outside of the window.
+    pub(crate) fn lend(&mut self, path: &Path) -> Option<Lent> {
+        self.reads_files_now();
         let shown = if self.is_preview() { &self.play_document } else { &self.document };
         let mut open = shown.iter().chain(self.open_documents.values());
         open.find(|document| super::same_file(&document.path, path)).map(|document| Lent::of(document.clone()))
@@ -986,6 +990,39 @@ mod tests {
         assert!(view.save());
         assert_eq!(on_disk(), scene(4));
         assert!(view.unsaved_documents().is_empty());
+    }
+
+    /// Who has only painted or sculpted since would otherwise read that the last save was hours ago.
+    #[test]
+    fn the_time_of_a_save_is_that_of_the_newest_file_of_the_scene() {
+        let project = Project::new("newest");
+        let path = project.write("Main.scene.hor", &scene(1));
+        let picture = project.write("Ground.png", "");
+        let land = project.0.join("land");
+        fs::create_dir(&land).expect("a folder");
+        let hours_ago = |file: &Path, hours: u64| {
+            let time = std::time::SystemTime::now() - Duration::from_secs(hours * 3600);
+            fs::File::options().write(true).open(file).and_then(|file| file.set_modified(time)).expect("older");
+            super::super::modified(file)
+        };
+        let (text, paint) = (hours_ago(&path, 3), hours_ago(&picture, 2));
+        assert!(text.is_some() && text < paint);
+
+        let mut view = project.opened(&path);
+        view.files_seen.0 = None;
+        view.follow_files();
+        assert_eq!(view.last_written(&path), text);
+        let document = view.document.as_mut().expect("a scene");
+        document.masks.open("Ground.png", picture, GroundPaint::new([4, 4], Vec2::ONE), 1, false);
+        document.lands.open("land", land.clone(), Default::default(), None, 1);
+        assert_eq!(view.last_written(&path), text, "the scene names neither of them");
+        let mut name = |named: &str| {
+            view.document.as_mut().expect("a scene").source = format!("{}// {named}\n", scene(1));
+            view.last_written(&path)
+        };
+        assert_eq!(name("\"Ground.png\""), paint);
+        // The folder is new, as after a save that has left flat ground without a file.
+        assert_eq!(name("\"Ground.png\" \"land\""), super::super::modified(&land));
     }
 
     #[test]

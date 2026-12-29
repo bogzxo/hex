@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use glam::{Vec2, Vec3};
-use horizon::components3d::{DirectionalLight3D, Environment3D, LightProbeVolume3D, OmniLight3D, SpotLight3D};
+use horizon::components3d::{DirectionalLight3D, Environment3D, LightProbeVolume3D, OmniLight3D, Shore3D, Shores3D, SpotLight3D};
 use serde::Deserialize;
 
 use super::super::super::viewport3d::measure::{Land, OnFoot, Reached, Thing, Way};
@@ -17,6 +17,8 @@ const USUAL: f32 = 15.0;
 const MOST_THINGS: usize = 30;
 /// So many that are alike stand in one line.
 const ALIKE: usize = 4;
+/// With fewer things in it nothing is said about how many a hectare would have.
+const DENSE: usize = 5;
 /// A stretch of a way beside which nothing stands is told from this length on, as so many radii.
 const EMPTY: f32 = 2.0;
 /// The places that `find` gives when nobody says how many, and at most.
@@ -58,8 +60,12 @@ pub(super) struct Part {
     /// The corners of a box along x and z.
     low: Vec2,
     high: Vec2,
+    /// The edge of a water in pieces, which a box would be too large for.
+    edge: Vec<[Vec2; 2]>,
     pub radius: f32,
     pub says: String,
+    /// What distances to it are measured to.
+    to: String,
 }
 
 fn flat(at: Vec3) -> Vec2 {
@@ -73,30 +79,63 @@ fn beside(at: Vec2, from: Vec2, to: Vec2) -> (f32, f32) {
     ((from + way * part).distance(at), part)
 }
 
+fn edge_of(water: &str) -> String {
+    format!("the edge of {water}")
+}
+
 impl Part {
-    fn new(line: Vec<Vec3>, (low, high): (Vec2, Vec2), radius: f32, says: String) -> Self {
-        Self { line, low, high, radius, says }
+    fn new(line: Vec<Vec3>, (low, high): (Vec2, Vec2), radius: f32, says: String, to: String) -> Self {
+        Self { line, low, high, edge: vec![], radius, says, to }
+    }
+
+    /// Everything around a lake, the lake itself as well.
+    fn around(shore: &Shore3D, path: &str, radius: f32) -> Self {
+        let mut edge: Vec<[Vec2; 2]> = shore.lines.iter().flat_map(|line| line.windows(2)).map(|pair| [flat(pair[0]), flat(pair[1])]).collect();
+        // Where a river flows in there is no edge. The lake ends there all the same, or what is beside it would be inside.
+        let ends = shore.lines.iter().filter_map(|line| Some([flat(*line.first()?), flat(*line.last()?)])).filter(|[first, last]| first != last);
+        let ends: Vec<[Vec2; 2]> = ends.collect();
+        let next = |last: Vec2| ends.iter().map(|[first, _]| *first).min_by(|a, b| a.distance(last).total_cmp(&b.distance(last)));
+        edge.extend(ends.iter().filter_map(|[_, last]| Some([*last, next(*last)?])));
+        let [low, high] = edge.iter().flatten().fold([Vec2::INFINITY, Vec2::NEG_INFINITY], |[low, high], at| [low.min(*at), high.max(*at)]);
+        Self { edge, ..Self::new(vec![], (low, high), radius, format!("Within {} m of {path}", m(radius)), edge_of(path)) }
+    }
+
+    /// Whether a place is inside of its edge: a line from there to one side goes through it an odd number of times.
+    fn holds(&self, at: Vec2) -> bool {
+        let crosses = |[a, b]: &&[Vec2; 2]| (a.y > at.y) != (b.y > at.y) && at.x < a.x + (at.y - a.y) / (b.y - a.y) * (b.x - a.x);
+        self.edge.iter().filter(crosses).count() % 2 == 1
+    }
+
+    /// The pieces of its line or its edge.
+    fn pieces(&self) -> impl Iterator<Item = [Vec2; 2]> + '_ {
+        self.line.windows(2).map(|pair| [flat(pair[0]), flat(pair[1])]).chain(self.edge.iter().copied())
     }
 
     /// Metres from its middle line or its box to a place.
     pub fn away(&self, at: Vec2) -> f32 {
-        if self.line.is_empty() {
+        if self.line.is_empty() && self.edge.is_empty() {
             return at.clamp(self.low, self.high).distance(at);
         }
-        self.line.windows(2).map(|pair| beside(at, flat(pair[0]), flat(pair[1])).0).fold(f32::INFINITY, f32::min)
+        if self.holds(at) {
+            return 0.0;
+        }
+        self.pieces().map(|[from, to]| beside(at, from, to).0).fold(f32::INFINITY, f32::min)
     }
 
     /// The same to the nearest place of something.
     pub fn away_from(&self, thing: &Thing) -> f32 {
         let (low, high) = (flat(thing.span.0), flat(thing.span.1));
-        if self.line.is_empty() {
+        if self.line.is_empty() && self.edge.is_empty() {
             return (self.low - high).max(low - self.high).max(Vec2::ZERO).length();
         }
         let middle = (low + high) * 0.5;
+        if self.holds(middle) {
+            return 0.0;
+        }
         // The place on the line that is nearest to its middle, and from there to its box.
-        let near = self.line.windows(2).map(|pair| {
-            let (away, part) = beside(middle, flat(pair[0]), flat(pair[1]));
-            (away, flat(pair[0]).lerp(flat(pair[1]), part))
+        let near = self.pieces().map(|[from, to]| {
+            let (away, part) = beside(middle, from, to);
+            (away, from.lerp(to, part))
         });
         near.min_by(|a, b| a.0.total_cmp(&b.0)).map_or(f32::INFINITY, |(_, at)| at.clamp(low, high).distance(at))
     }
@@ -129,25 +168,29 @@ impl Part {
 
 impl Known {
     /// The part that a question means: around a place, along a line or around something.
-    pub(super) fn part(&self, spot: &Spot, radius: Option<f32>, ways: &[Way]) -> Result<Part, String> {
+    pub(super) fn part(&self, spot: &Spot, radius: Option<f32>, ways: &[Way], shores: &Shores3D) -> Result<Part, String> {
         let radius = radius.unwrap_or(USUAL).clamp(0.5, 5_000.0);
         match spot {
             Spot::At(numbers) => {
                 let (at, _) = point(numbers)?;
-                Ok(Part::new(vec![], (flat(at), flat(at)), radius, format!("Within {} m of {}", m(radius), xz(at))))
+                Ok(Part::new(vec![], (flat(at), flat(at)), radius, format!("Within {} m of {}", m(radius), xz(at)), xz(at)))
             }
             Spot::Name(name) => {
                 let index = self.scene.at(name)?;
                 let path = self.scene.path_of(index);
                 if let Some(way) = ways.iter().find(|way| way.name == path || way.name.starts_with(&format!("{path}/"))) {
                     let radius = radius + way.width[1] * 0.5;
-                    return Ok(Part::new(way.line.clone(), Default::default(), radius, format!("Along {path}, {} m long, up to {} m from its middle", m(way.length), m(radius))));
+                    return Ok(Part::new(way.line.clone(), Default::default(), radius, format!("Along {path}, {} m long, up to {} m from its middle", m(way.length), m(radius)), format!("the middle of {path}")));
+                }
+                let is_own = |shore: &&Shore3D| (self.measurer.path_of(shore.entity) + "/").starts_with(&format!("{path}/")) && !shore.lines.is_empty();
+                if let Some(shore) = shores.waters().iter().find(is_own) {
+                    return Ok(Part::around(shore, &path, radius));
                 }
                 let (low, high) = self.measurer.span(index).unwrap_or_else(|| {
                     let at = self.scene.world_of(index);
                     (at, at)
                 });
-                Ok(Part::new(vec![], (flat(low), flat(high)), radius, format!("Within {} m of {path}", m(radius))))
+                Ok(Part::new(vec![], (flat(low), flat(high)), radius, format!("Within {} m of {path}", m(radius)), path))
             }
         }
     }
@@ -156,7 +199,7 @@ impl Known {
     pub(super) fn area(&self, spot: &Spot, radius: Option<f32>) -> Result<(String, Option<Map>), String> {
         let (measurer, document) = (&self.measurer, &self.scene.document);
         let (shores, ways, things) = (measurer.shores(), measurer.ways(), measurer.things(document));
-        let part = self.part(spot, radius, &ways)?;
+        let part = self.part(spot, radius, &ways, &shores)?;
         let land = measurer.land(Some(part.corners()), &shores);
         let mut lines = vec![format!("{}:", part.says)];
         if let Some(land) = &land {
@@ -170,10 +213,11 @@ impl Known {
         let hectares = land.as_ref().map_or(1.0, |land| self.inside(land, &part).count() as f32 * land.survey.step().powi(2)) / 10_000.0;
         lines.push(match near.len() {
             0 => "Stands there: nothing.".to_owned(),
+            count if count < DENSE => format!("Stands there: {count}."),
             count => format!("Stands there: {count}, {} on a hectare.", m(count as f32 / hectares.max(1e-6))),
         });
-        let mut groups: BTreeMap<(&str, &str), Vec<(f32, &Thing)>> = BTreeMap::new();
-        near.iter().for_each(|(away, thing)| groups.entry((&thing.within, &thing.what)).or_default().push((*away, *thing)));
+        let mut groups: BTreeMap<(&str, String), Vec<(f32, &Thing)>> = BTreeMap::new();
+        near.iter().for_each(|(away, thing)| groups.entry((&thing.within, thing.kind())).or_default().push((*away, *thing)));
         let place = |away: f32, thing: &Thing| {
             let middle = (thing.span.0 + thing.span.1) * 0.5;
             match part.along(flat(middle)) {
@@ -182,15 +226,16 @@ impl Known {
             }
         };
         let mut told: Vec<(f32, String)> = Vec::new();
-        for ((within, what), all) in groups {
+        for ((within, kind), all) in groups {
             if all.len() >= ALIKE {
                 let within = if within.is_empty() { String::new() } else { format!(" in {within}") };
-                told.push((all[0].0, format!("{} {what}{within}, the nearest {} {}", all.len(), xz((all[0].1.span.0 + all[0].1.span.1) * 0.5), place(all[0].0, all[0].1))));
+                told.push((all[0].0, format!("{} {kind}{within}, the nearest {} {}", all.len(), xz((all[0].1.span.0 + all[0].1.span.1) * 0.5), place(all[0].0, all[0].1))));
             } else {
                 told.extend(all.iter().map(|(away, thing)| {
                     let (low, high) = thing.span;
                     let size = high - low;
-                    (*away, format!("{}, {what}, {} x {} x {} m at {}, {}", thing.name, m(size.x), m(size.y), m(size.z), xz((low + high) * 0.5), place(*away, thing)))
+                    let what = if thing.what.is_empty() { String::new() } else { format!(", {}", thing.what) };
+                    (*away, format!("{}{what}, {} x {} x {} m at {}, {}", thing.name, m(size.x), m(size.y), m(size.z), xz((low + high) * 0.5), place(*away, thing)))
                 }));
             }
         }
@@ -200,6 +245,11 @@ impl Known {
         lines.extend(self.empty_stretches(&part, &near));
 
         for shore in shores.waters() {
+            if part.to == edge_of(&measurer.path_of(shore.entity)) {
+                let surface = shore.lines.iter().flatten().next().map_or(0.0, |at| at.y);
+                lines.push(format!("Water: {} itself, its surface at {} m.", measurer.path_of(shore.entity), m(surface)));
+                continue;
+            }
             let edge = shore.lines.iter().flatten().map(|at| (part.away(flat(*at)), *at)).min_by(|a, b| a.0.total_cmp(&b.0));
             if let Some((away, at)) = edge.filter(|(away, _)| *away <= part.radius) {
                 lines.push(format!("Water: the edge of {} is {} m away at {}, its surface at {} m.", measurer.path_of(shore.entity), m(away), xz(at), m(at.y)));
@@ -375,8 +425,8 @@ impl Known {
         let (measurer, document) = (&self.measurer, &self.scene.document);
         let half = wish.size.clamp(0.5, 2_000.0) * 0.5;
         let (shores, ways, things) = (measurer.shores(), measurer.ways(), measurer.things(document));
-        let near = wish.near.as_ref().map(|spot| self.part(spot, wish.within.or(Some(f32::MAX)), &ways).map(|part| (part, spot))).transpose()?;
-        let away: Vec<Part> = wish.away_from.iter().map(|spot| self.part(spot, wish.distance.or(Some(30.0)), &ways)).collect::<Result<_, _>>()?;
+        let near = wish.near.as_ref().map(|spot| self.part(spot, wish.within.or(Some(f32::MAX)), &ways, &shores).map(|part| (part, spot))).transpose()?;
+        let away: Vec<Part> = wish.away_from.iter().map(|spot| self.part(spot, wish.distance.or(Some(30.0)), &ways, &shores)).collect::<Result<_, _>>()?;
         let land = measurer.land(None, &shores).ok_or("Room is looked for on a terrain, and the scene has none.")?;
         let survey = &land.survey;
         let slope = wish.slope.unwrap_or(LEVEL);
@@ -483,13 +533,14 @@ impl Known {
             let [low, high] = heights.fold([f32::MAX, f32::MIN], |[low, high], height| [low.min(height), high.max(height)]);
             let mut line = format!("{}. ({}, {}, {}), free for {} m around, {} m between its lowest and highest ground", number + 1, m(at.x), m(at.y), m(at.z), m(*room), m((high - low).max(0.0)));
             if let Some((part, _)) = &near {
-                line.push_str(&format!(", {} m from {}", m(part.away(flat(*at))), part.says.rsplit(" of ").next().unwrap_or_default().trim_start_matches("Along ").split(", ").next().unwrap_or_default()));
+                line.push_str(&format!(", {} m from {}", m(part.away(flat(*at))), part.to));
             }
             for (_, name, is_seen) in &seen {
                 line.push_str(&format!(", {} from {name}", if *is_seen { "seen" } else { "hidden" }));
             }
-            if let Some(water) = shores.nearest(*at) {
-                line.push_str(&format!(", {} m from {}", m(water.metres), measurer.path_of(water.entity)));
+            let water = shores.nearest(*at).map(|water| (water.metres, edge_of(&measurer.path_of(water.entity))));
+            if let Some((metres, edge)) = water.filter(|(_, edge)| near.as_ref().is_none_or(|(part, _)| part.to != *edge)) {
+                line.push_str(&format!(", {} m from {edge}", m(metres)));
             }
             says.iter().for_each(|more| line.push_str(&format!(", {more}")));
             lines.push(line + ".");

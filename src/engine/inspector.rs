@@ -355,7 +355,14 @@ pub(super) enum Item {
         more: &'static str,
     },
     /// The name of a group of parameters, above the first of them.
-    Group(Rc<str>),
+    Group {
+        /// The kind of the component and the group, which is what folds.
+        key: Rc<str>,
+        name: Rc<str>,
+        /// What somebody has set in it, while it is folded.
+        says: Rc<str>,
+        is_open: bool,
+    },
     /// When the entity is loaded and why, below the field that can change it.
     Loads(Rc<Reason>),
     /// Opens the rig of this model, below the mesh of an entity that moves its bones.
@@ -424,6 +431,14 @@ pub(super) fn is_open(property: &Property, raw: &str) -> bool {
     matches!(property.kind, Kind::Number | Kind::Bounded) && raw.trim() == "null"
 }
 
+/// The components whose groups are folded at first: they have many, and few of them are needed.
+const STARTS_FOLDED: [&str; 1] = ["SoftMotion3D"];
+
+/// The line above a group of a component of `kind`.
+fn group_line(kind: &str, group: &str) -> Item {
+    Item::Group { key: format!("{kind}.{group}").into(), name: environment3d::title(group).into(), says: "".into(), is_open: true }
+}
+
 /// What holds in place of a number that is open. The help of the field says more.
 fn left_open(key: &str) -> Missing {
     let text = match last(key) {
@@ -431,6 +446,7 @@ fn left_open(key: &str) -> Missing {
         "lod_error" | "triangle_budget" | "lod_distance" => "From quality preset",
         "focal_length" => "From field of view",
         "aperture" => "No depth of field",
+        "stiffness" | "damping" | "limit" => "From body type",
         _ => "Not set",
     };
     Missing { text, more: "", is_wrong: false }
@@ -446,6 +462,7 @@ struct Built {
     also: Vec<usize>,
     root: Option<PathBuf>,
     collapsed: HashSet<usize>,
+    flipped: HashSet<Rc<str>>,
     filter: String,
     stamps: Vec<(PathBuf, Option<SystemTime>)>,
     checked: Instant,
@@ -458,6 +475,8 @@ pub(super) struct Inspector {
     /// The size of the chosen entity where the file has none.
     pub plain_size: Cell<Option<Vec2>>,
     pub collapsed: HashSet<usize>,
+    /// The groups that are open though they start folded, and the other way round. They stay so for every entity.
+    pub flipped: HashSet<Rc<str>>,
     /// What the lines are searched for, here and in the tab Environment.
     pub filter: String,
     pub scroll: f32,
@@ -550,6 +569,7 @@ impl Inspector {
             && built.also == also
             && built.root.as_deref() == root
             && built.collapsed == self.collapsed
+            && built.flipped == self.flipped
             && built.filter == self.filter
             && built.plain_size == self.plain_size.get()
         {
@@ -577,6 +597,7 @@ impl Inspector {
             also: also.to_vec(),
             root: root.map(Path::to_path_buf),
             collapsed: self.collapsed.clone(),
+            flipped: self.flipped.clone(),
             filter: self.filter.clone(),
             stamps,
             checked: Instant::now(),
@@ -728,7 +749,7 @@ impl Inspector {
         for (place, item) in fields {
             let now = place.and_then(|at| script.fields[at].group.as_ref());
             if now != group {
-                items.extend(now.map(|name| Item::Group(Rc::clone(name))));
+                items.extend(now.map(|name| group_line(kind, name)));
                 group = now;
             }
             items.push(item);
@@ -788,7 +809,7 @@ impl Inspector {
                         }
                     }
                 }
-                Item::Note { .. } | Item::Group(_) | Item::Field { .. } => {}
+                Item::Note { .. } | Item::Group { .. } | Item::Field { .. } => {}
             }
             if is_shared {
                 shared.push(item);
@@ -926,7 +947,7 @@ impl Inspector {
             for field in &known {
                 let now = field.name.split_once('.').map(|(group, _)| group);
                 if now != group {
-                    items.extend(now.map(|name| Item::Group(environment3d::title(name).into())));
+                    items.extend(now.map(|name| group_line(&component.kind, name)));
                     group = now;
                 }
                 let written = field_value(&component.fields, &doc.source, &[&field.name]);
@@ -1028,7 +1049,7 @@ pub(super) fn leave_found(items: &mut Vec<Item>, filter: &str) {
                 name = Some(format!("{title} {more}"));
                 (part, group) = (Some(item), None);
             }
-            Item::Group(_) => group = Some(item),
+            Item::Group { .. } => group = Some(item),
             Item::Field { label, property, .. } => {
                 let Some(name) = &name else { continue };
                 let said = format!("{name} {label} {}", property.key).to_lowercase();
@@ -1072,7 +1093,7 @@ fn hide(items: &mut Vec<Item>) {
     items.retain(|_| *keep.next().expect("one for each"));
     let mut index = 0;
     let bare: Vec<_> = (0..items.len())
-        .map(|at| matches!(items[at], Item::Group(_)) && !matches!(items.get(at + 1), Some(Item::Field { .. })))
+        .map(|at| matches!(items[at], Item::Group { .. }) && !matches!(items.get(at + 1), Some(Item::Field { .. })))
         .collect();
     items.retain(|_| {
         index += 1;
@@ -1327,7 +1348,12 @@ impl Inspector {
         hits.push(Region::new(add, Hit::AddComponent, "Search components and workspace scripts"));
     }
 
-    /// Takes the lines out of the parts that are folded, which say in their own line what is in them.
+    fn is_group_open(&self, key: &str) -> bool {
+        let kind = key.split_once('.').map_or(key, |(kind, _)| kind);
+        self.flipped.contains(key) == STARTS_FOLDED.contains(&kind)
+    }
+
+    /// Takes the lines out of the parts and groups that are folded, which say in their own line what is in them.
     fn fold(&self, items: &mut Vec<Item>) {
         let mut kept = Vec::with_capacity(items.len());
         let mut left = std::mem::take(items).into_iter().peekable();
@@ -1339,6 +1365,18 @@ impl Inspector {
                 let summary = rows::summary(&lines);
                 *says = if says.is_empty() { summary.into() } else { format!("{says}, {summary}").into() };
                 *is_open = false;
+            }
+            if let Item::Group { key, says, is_open, .. } = &mut item
+                && !self.is_group_open(key)
+            {
+                // What the component has beside its groups can stand behind the last of them.
+                let group = |item: &Item| match item {
+                    Item::Field { property, .. } => Some(property.key.rsplit_once('.').map(|(group, _)| group.to_owned())),
+                    _ => None,
+                };
+                let own = left.peek().and_then(group);
+                let lines: Vec<_> = std::iter::from_fn(|| left.next_if(|item| own.is_some() && group(item) == own)).collect();
+                (*says, *is_open) = (rows::summary(&lines).into(), false);
             }
             kept.push(item);
         }
@@ -1420,6 +1458,42 @@ mod inherited_tests {
             let rigs = items.iter().filter(|item| matches!(item, Item::Rig(model) if &**model == "models/hero.glb"));
             assert_eq!(rigs.count(), wanted, "{beside}");
         }
+    }
+
+    #[test]
+    fn a_group_folds_and_says_what_is_set_in_it() {
+        let source = "scene 3d
+entity Hero {
+    Mesh3D mesh { asset: \"models/hero.glb\" },
+    SoftMotion3D soft { amount: 0.75, belly: { cover: 0.5 } },
+    Environment3D environment { fog: { density: 0.02 } },
+}
+";
+        let doc = Document::parse(std::env::temp_dir().join("hex-groups.scene.hor"), source.into()).unwrap();
+        let has = |items: &[Item], wanted: &str| items.iter().any(|item| matches!(item, Item::Field { property, .. } if &*property.key == wanted));
+        let group = |items: &[Item], wanted: &str| {
+            items.iter().find_map(|item| match item {
+                Item::Group { key, says, is_open, .. } if &**key == wanted => Some((says.to_string(), *is_open)),
+                _ => None,
+            })
+        };
+        let mut inspector = Inspector::default();
+        let items = inspector.items(&doc, 0, &[], None);
+        // Many groups of the same fields are folded at first, and what is in no group isn't.
+        assert!(has(&items, "amount") && !has(&items, "belly.cover") && has(&items, "fog.density"));
+        assert_eq!(group(&items, "SoftMotion3D.chest"), Some(("Default".into(), false)));
+        let (says, _) = group(&items, "SoftMotion3D.belly").unwrap();
+        assert!(says.starts_with("Cover "), "{says}");
+
+        inspector.flipped = ["SoftMotion3D.belly".into(), "Environment3D.fog".into()].into();
+        let items = inspector.items(&doc, 0, &[], None);
+        assert!(has(&items, "belly.cover") && has(&items, "belly.amount") && !has(&items, "chest.cover") && !has(&items, "fog.density"));
+        assert!(group(&items, "SoftMotion3D.belly").unwrap().1 && !group(&items, "Environment3D.fog").unwrap().1);
+        assert!(has(&items, "wind.strength"));
+
+        // A search finds what is folded.
+        inspector.filter = "cover".into();
+        assert!(has(&inspector.items(&doc, 0, &[], None), "chest.cover"));
     }
 
     #[test]

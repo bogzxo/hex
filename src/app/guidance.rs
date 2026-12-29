@@ -143,7 +143,7 @@ impl HexApp {
         } else {
             self.editor.active_path()
         };
-        let changed = self.guidance.readiness.tick(path, dt);
+        let changed = self.guidance.readiness.tick(path, || self.tools.pythons(), dt);
         if changed {
             self.guidance_refresh_bar();
         }
@@ -236,12 +236,13 @@ impl HexApp {
         };
         match self.guidance.readiness.handle(pressed) {
             Some(ReadinessEvent::Install { need, command, .. }) => {
-                self.guidance_install(need, command)
+                self.guidance_install(need, &command)
             }
             Some(ReadinessEvent::Run) => {
                 self.queue
                     .push(AppAction::RunCommand("run.start".to_owned()));
             }
+            Some(ReadinessEvent::Select) => self.queue.push(AppAction::RunCommand("python.select".to_owned())),
             Some(ReadinessEvent::Dismissed) | None => {}
         }
         self.guidance_refresh_bar();
@@ -280,6 +281,11 @@ impl HexApp {
         if !self.terminal_run_consented_plan(plan) {
             self.guidance_install_finished();
         }
+    }
+
+    /// Which Python runs a file, or what a project asks for, may be another one now.
+    pub(super) fn guidance_look_again(&mut self) {
+        self.guidance.readiness.look_again();
     }
 
     pub(super) fn guidance_install_finished(&mut self) {

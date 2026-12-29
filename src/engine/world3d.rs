@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use glam::Vec3;
-use horizon::assets2d::{Assets2D, ComponentSpec, EntitySpec, Registry, SceneAssets, SceneSpec, SpawnContext, SpawnReport, Transform3DSpec, project_layers};
+use horizon::assets2d::{Assets2D, ComponentNames, ComponentSpec, EntitySpec, Registry, SceneAssets, SceneSpec, SpawnContext, SpawnReport, Transform3DSpec, project_layers};
 use horizon::components3d::{DirectionalLight3D, Environment3D, EnvironmentPreset3D, OmniLight3D, SpotLight3D};
 use horizon::content::{ContentSource, ContentStore, DiskSource};
 use horizon::core::Color;
@@ -787,6 +787,29 @@ impl Apply<'_> {
                 self.world.remove(id);
             }
         }
+        self.names(node);
+    }
+
+    /// The layers of a ground go by the names that they have in the document, so a road finds the one that it is painted with.
+    fn names(&mut self, node: &Node) {
+        let is_layer = |spec: &ComponentSpec| spec.type_name.rsplit('.').next() == Some("TerrainLayer3D");
+        let known = self.world.get::<ComponentNames>(node.id);
+        if known.is_none() && !node.components.iter().any(|(spec, _)| is_layer(spec)) {
+            return;
+        }
+        // In the order of the world, where one that was made anew comes last.
+        let ids = self.world.entity(node.id).into_iter().flat_map(|entity| entity.component_ids());
+        let layers = ids.filter_map(|id| node.components.iter().find(|(spec, own)| *own == Some(id) && is_layer(spec)));
+        let entries: Vec<_> = layers.map(|(spec, _)| (spec.name.clone(), spec.type_name.clone())).collect();
+        if known.is_some_and(|known| known.entries == entries) {
+            return;
+        }
+        match self.world.get_mut::<ComponentNames>(node.id) {
+            Some(known) => known.entries = entries,
+            None => {
+                self.world.add(node.id, ComponentNames { entries });
+            }
+        }
     }
 
     /// Gives a component what is written now. A field that went away needs its default again, and then it is `anew`.
@@ -926,6 +949,21 @@ mod tests {
 
     fn block(world: &DocumentWorld3D, index: usize) -> &PrototypeBlock3D {
         world.world.get(world.id_of(index).unwrap()).unwrap()
+    }
+
+    /// Without them a road isn't painted, since it says which layer by its name.
+    #[test]
+    fn the_layers_of_a_terrain_have_their_names() {
+        let ground = "scene 3d\nentity Land {\n    Terrain3D ground { size: (32, 32) },\n    TerrainLayer3D grass {},\n    TerrainLayer3D earth { paint: red },\n}\n";
+        let (mut world, mut document) = open(ground.to_owned());
+        let names = |world: &DocumentWorld3D| {
+            let names = world.world.get::<ComponentNames>(world.id_of(0).unwrap()).unwrap();
+            names.entries.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(names(&world), ["grass", "earth"]);
+        document.preview_parts(0, &["TerrainLayer3D rock { paint: green }".to_owned()]).unwrap();
+        world.read(&document);
+        assert_eq!(names(&world), ["grass", "earth", "rock"]);
     }
 
     #[test]

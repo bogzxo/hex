@@ -14,7 +14,7 @@ use super::world3d::DocumentWorld3D;
 
 pub(super) const ROAD: &str = "Road3D";
 pub(super) const FENCE: &str = "Fence3D";
-const LAYER: &str = "TerrainLayer3D";
+pub(super) const LAYER: &str = "TerrainLayer3D";
 
 /// The layer that a terrain gets for a road when it has none that would do, and its color.
 const EARTH: (&str, &str) = ("earth", "0x6a5038");
@@ -75,6 +75,13 @@ fn plain(name: &str) -> String {
     name.to_lowercase().replace(['_', ' ', '-'], "")
 }
 
+/// Which part of the mask no layer of a terrain has yet. The base is none of them.
+pub(super) fn free_part(document: &Document, index: usize) -> Option<&'static str> {
+    let taken: Vec<GroundPart3D> = all_of(document, index, LAYER).map(|layer| part_of(document, index, layer)).collect();
+    let free = [("green", GroundPart3D::Green), ("blue", GroundPart3D::Blue), ("red", GroundPart3D::Red)];
+    free.into_iter().find(|(_, part)| !taken.contains(part)).map(|(name, _)| name)
+}
+
 /// Gets a terrain ready for a road, without a step of undo of its own: a layer to paint it with, a mask that says where that lies and
 /// a folder for the heights. Answers with the name of the layer.
 pub(super) fn pave(document: &mut Document, index: usize, root: &Path, terrain: &Terrain3D, paves: Paves<'_>) -> Result<String, String> {
@@ -91,10 +98,8 @@ pub(super) fn pave(document: &mut Document, index: usize, root: &Path, terrain: 
     let layer = match found {
         Some(layer) => layer,
         None => {
-            let taken: Vec<GroundPart3D> = all_of(document, index, LAYER).map(|layer| part_of(document, index, layer)).collect();
-            let free = [("green", GroundPart3D::Green), ("blue", GroundPart3D::Blue), ("red", GroundPart3D::Red)];
-            match free.into_iter().find(|(_, part)| !taken.contains(part)) {
-                Some((part, _)) => {
+            match free_part(document, index) {
+                Some(part) => {
                     let name = if let Paves::Same(name) = paves { name } else { EARTH.0 };
                     let fields = [format!("paint: {part}"), format!("base_color: {}", EARTH.1)];
                     document.preview_parts(index, &[block_text(&format!("{LAYER} {name}"), &fields)])?;

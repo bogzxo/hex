@@ -1,4 +1,4 @@
-//! The menus of the workspace: the model, the effort and what a chat may do at the composer, what can be done with a chat, an
+//! The menus of the workspace: what a chat may do at the composer, what can be done with a chat, an
 //! agent or several of them, and with something that was said.
 
 use horizon_ui::chat::{ChatList, ChatPart};
@@ -6,19 +6,18 @@ use horizon_ui::menus::MenuEntries;
 
 use super::messages::Said;
 use super::{AgenticEvent, ViewChat, ViewSnapshot};
-use crate::agentic::model::{PermissionMode, ProviderKind};
+use crate::agentic::model::PermissionMode;
 
 /// The buttons of the composer that open one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Menu {
-    /// Which agent, and which of its models.
+    /// Which agent, which of its models and how much it thinks.
     Model,
-    Effort,
     Mode,
 }
 
 /// In the order of the buttons.
-pub(super) const CHOICES: [Menu; 3] = [Menu::Model, Menu::Effort, Menu::Mode];
+pub(super) const CHOICES: [Menu; 2] = [Menu::Model, Menu::Mode];
 
 /// What an entry does.
 #[derive(Debug, Clone, PartialEq)]
@@ -181,43 +180,16 @@ pub(super) fn more(snap: &ViewSnapshot, list: &ChatList) -> MenuEntries<Pick> {
     menu
 }
 
-/// What a button of the composer offers.
-pub(super) fn of_choice(snap: &ViewSnapshot, menu: Menu) -> MenuEntries<Pick> {
-    let mut entries = MenuEntries::new();
-    match menu {
-        Menu::Model => {
-            for (value, name) in &snap.model_options {
-                put(&mut entries, name, AgenticEvent::PickModel(value.clone()), "", *value == snap.model_value);
-            }
-            entries.add_separator();
-            let is_empty = !snap.selected_chat.and_then(|id| chat_of(snap, id)).is_some_and(|chat| chat.has_messages);
-            for provider in &snap.providers {
-                let is_it = provider.kind == snap.provider;
-                let says = match (provider.ready, is_it) {
-                    (false, _) => provider.status.as_str(),
-                    (true, true) => "this chat",
-                    (true, false) if is_empty => "",
-                    (true, false) => "in a new chat",
-                };
-                put(&mut entries, &provider.title, AgenticEvent::PickProvider(provider.kind), says, is_it);
-            }
-            if snap.provider == ProviderKind::Local {
-                entries.add_separator();
-                entries.add("Set Up Local AI\u{2026}", Pick::Says(AgenticEvent::ProviderDetail(ProviderKind::Local)));
-            }
-        }
-        Menu::Effort => {
-            for (at, name) in snap.effort_options.iter().enumerate() {
-                put(&mut entries, name, AgenticEvent::PickEffort(at), "", at == snap.effort_index);
-            }
-        }
-        Menu::Mode => {
-            for mode in PermissionMode::ALL.into_iter().filter(|mode| mode.is_for(snap.provider)) {
-                put(&mut entries, mode.label(), AgenticEvent::PickMode(mode), mode.says(), mode == snap.mode_value);
-            }
-        }
+/// What a button of the composer offers in a menu. The models have a list of their own.
+pub(super) fn of_choice(snap: &ViewSnapshot, menu: Menu) -> Option<MenuEntries<Pick>> {
+    if menu == Menu::Model {
+        return None;
     }
-    entries
+    let mut entries = MenuEntries::new();
+    for mode in PermissionMode::ALL.into_iter().filter(|mode| mode.is_for(snap.provider)) {
+        put(&mut entries, mode.label(), AgenticEvent::PickMode(mode), mode.says(), mode == snap.mode_value);
+    }
+    Some(entries)
 }
 
 /// What can be done with something that was said, or with the code in it.

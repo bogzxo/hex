@@ -9,13 +9,13 @@ use horizon::scatter::{Repeat, mirrored};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::super::document::{COMPONENTS, Place3, Write, block_text, entries_of, instance_name, quoted};
+use super::super::document::{COMPONENTS, Place3, SEVERAL, Write, block_text, entries_of, instance_name, quoted};
 use super::super::environment3d::{self, ENVIRONMENT, WEATHERS};
 use super::super::inspector::LOADING;
 use super::super::viewport3d::surface::maps_of;
-use super::super::{path3d, prefabs, schema3d};
+use super::super::{path3d, prefabs, schema3d, ways};
 use super::values::{Takes, flat};
-use super::{Scene, last_word, near};
+use super::{Scene, last_word, near, stays_inside};
 
 mod breaking;
 mod scatter;
@@ -326,12 +326,14 @@ impl Scene {
                 if asked.is_empty() {
                     return Err("Which component? Give component and its fields.".to_owned());
                 }
-                for id in &ids {
-                    for (kind, fields) in &asked {
-                        self.attach(*id, kind, fields)?;
+                let mut kinds: Vec<String> = vec![];
+                for (kind, fields) in &asked {
+                    let mut said = String::new();
+                    for id in &ids {
+                        said = self.attach(*id, kind, step.name.as_deref(), fields)?;
                     }
+                    kinds.push(said);
                 }
-                let kinds: Vec<&str> = asked.iter().map(|(kind, _)| *kind).collect();
                 let paths: Vec<String> = ids.iter().map(|id| self.path_of(*id)).collect();
                 (format!("gave {} {}", paths.join(", "), kinds.join(", ")), paths)
             }
@@ -550,8 +552,7 @@ impl Scene {
         if step.count.is_some() || step.mirror.is_some() {
             return Err("Copy from the other scene first, and repeat or mirror it in a step of its own.".to_owned());
         }
-        let inside = |path: &Path| path.components().all(|part| matches!(part, std::path::Component::Normal(_)));
-        if !inside(Path::new(from)) {
+        if !stays_inside(from) {
             return Err(format!("from is a scene or prefab of this project, such as scenes/main.scene.hor, and {from} isn't."));
         }
         let path = self.root.join(from);
@@ -648,9 +649,30 @@ impl Scene {
         }
     }
 
-    fn attach(&mut self, id: usize, kind: &str, fields: &Map<String, Value>) -> Result<(), String> {
+    /// Answers with the kind, and with the name and the part of what an entity can have several of.
+    fn attach(&mut self, id: usize, kind: &str, name: Option<&str>, fields: &Map<String, Value>) -> Result<String, String> {
         self.check_kind(kind)?;
-        let fields = self.fields_of(kind, fields)?;
+        let mut fields = self.fields_of(kind, fields)?;
+        let mut lies = String::new();
+        // A second layer of the base would never be seen, and a rule by slope or altitude does nothing there.
+        if kind == ways::LAYER && !fields.iter().any(|(name, _)| name == "paint") && self.document.entities[id].components.iter().any(|part| part.kind == kind) {
+            let free = ways::free_part(&self.document, id);
+            let free = free.ok_or_else(|| format!("{} has a layer for each part of its mask, which is the most. Change one of them with set.", self.document.entities[id].name))?;
+            fields.insert(0, ("paint".to_owned(), free.to_owned()));
+            lies = format!(" on {free}");
+        }
+        if let Some(name) = name.filter(|_| SEVERAL.contains(&kind)) {
+            if !name.starts_with(|letter: char| letter.is_alphabetic()) || !name.chars().all(|letter| letter.is_alphanumeric() || letter == '_') {
+                return Err(format!("{name} can't be the name of a component. Use letters, digits and _."));
+            }
+            let node = &self.document.entities[id];
+            if node.components.iter().any(|part| part.name == name) {
+                return Err(format!("{} has a component {name} already. Change it with set.", node.name));
+            }
+            let entries = entries_of(fields.iter().map(|(key, value)| (key.as_str(), value.clone())).collect(), true);
+            self.document.add_parts(id, &[block_text(&format!("{kind} {name}"), &entries)])?;
+            return Ok(format!("{kind} {name}{lies}"));
+        }
         let has = |scene: &Self, kind: &str| scene.document.entities[id].components.iter().filter(|component| component.kind == kind).count();
         let count = has(self, kind);
         let beside: Vec<String> = path3d::beside(kind).into_iter().filter(|(_, part)| has(self, part) == 0).map(|(name, part)| block_text(&format!("{part} {name}"), &[])).collect();
@@ -662,7 +684,7 @@ impl Scene {
         if has(self, kind) == count {
             return Err(format!("{} has a {kind} already. Change it with set.", self.document.entities[id].name));
         }
-        Ok(())
+        Ok(format!("{kind}{lies}"))
     }
 
     /// Sets what a step names. Answers with the names of the fields.
@@ -1099,6 +1121,18 @@ mod tests {
         let text = scene.text();
         assert_eq!(text.matches("Environment3D").count(), 1, "{text}");
         assert!(text.contains("rain: 0.6") && text.contains("density: 0.02"), "{text}");
+    }
+
+    #[test]
+    fn a_layer_has_a_name_and_a_part_of_the_mask_of_its_own() {
+        const LAND: &str = "scene 3d\nentity Land {\n    Terrain3D ground { size: (32, 32) },\n    TerrainLayer3D grass {},\n}\n";
+        let layer = |name: &str| json!({ "do": "attach", "entity": "Land", "component": "TerrainLayer3D", "name": name, "fields": { "slope_min": 30 } });
+        let (edited, mut scene, _folder) = after(LAND, json!([layer("rock"), layer("cliff")]));
+        assert_eq!(edited.done, ["gave Land TerrainLayer3D rock on green", "gave Land TerrainLayer3D cliff on blue"]);
+        assert!(scene.text().contains("TerrainLayer3D rock {\n        paint: green,\n        slope_min: 30deg,"), "{}", scene.text());
+        assert!(scene.change(&steps(json!([layer("rock")]))).expect_err("twice").contains("already"));
+        assert!(scene.change(&steps(json!([layer("snow"), layer("sand")]))).expect_err("a fifth one").contains("which is the most"));
+        assert!(scene.change(&steps(json!([layer("wet sand")]))).expect_err("two words").contains("can't be the name"));
     }
 
     #[test]

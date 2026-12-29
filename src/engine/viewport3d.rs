@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
 use horizon::components3d::{Animator3D, AssetPath, BoneAttachment3D, Collider3D, Environment3D, EnvironmentPreset3D, EnvironmentPresets3D, GroundPart3D, Plants3D, Terrain3D, TerrainHeights3D, attach_to_bone};
-use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, PrototypeBlock3D, Quality3D, TerrainHole3D, Water3D, block_tree};
+use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, MotionTrial3D, PrototypeBlock3D, Quality3D, SoftMotion3D, TerrainHole3D, Water3D, block_tree, show_fences};
 use horizon::core::diagnostics::SlowRender;
 use horizon::scene3d::streaming::authored::height_grids;
 use horizon::scene3d::streaming::landscape;
@@ -705,6 +705,8 @@ pub(super) struct Viewport3D {
     stats: Stats3D,
     /// The chosen figures that play their clips, and for how long they have.
     acting: (Vec<EntityId>, f64, Instant),
+    /// Those of them whose soft motion somebody tunes. They run, stop, turn and jump on the spot, so that each value can be seen.
+    tuned: Vec<(EntityId, MotionTrial3D)>,
     /// The clip a model that landed stands with, and the entity.
     idle: Option<(usize, String)>,
     /// A clip from another file that is looked at on a figure.
@@ -756,6 +758,7 @@ impl Viewport3D {
             counts: false,
             stats: Stats3D::default(),
             acting: (vec![], 0.0, Instant::now()),
+            tuned: vec![],
             idle: None,
             trial: None,
             tries: None,
@@ -821,8 +824,8 @@ impl Viewport3D {
         }
     }
 
-    /// Lets the chosen figures play their clips. An editor has no ticks, so it tells them the time itself. All others
-    /// stand at the first moment.
+    /// Lets the chosen figures play their clips, and those with a [`SoftMotion3D`] go through all that it is there for. An editor has
+    /// no ticks, so it tells them the time itself. All others stand at the first moment.
     fn act(&mut self, chosen: &[usize]) {
         let world = &self.scene.world;
         let plays = |id: &EntityId| world.get::<Animator3D>(*id).is_some_and(|animator| animator.playing);
@@ -832,12 +835,28 @@ impl Viewport3D {
         let gone = last.elapsed().as_secs_f64().min(0.25);
         *last = Instant::now();
         *seconds = if *before == now { *seconds + gone } else { 0.0 };
+        let is_tuned = |id: &EntityId| now.contains(id) && self.scene.world.get::<SoftMotion3D>(*id).is_some();
+        let through: Vec<_> = self.tuned.extract_if(.., |(id, _)| !is_tuned(id)).collect();
+        let new = now.iter().filter(|id| is_tuned(id) && !self.tuned.iter().any(|(tuned, _)| tuned == *id));
+        let new: Vec<_> = new.map(|id| (*id, MotionTrial3D::default())).collect();
+        self.tuned.extend(new);
+        through.into_iter().for_each(|(id, trial)| trial.end(&mut self.scene.world, id));
+        if !self.tuned.is_empty() {
+            // It brings the bones of the models that are there.
+            self.library.provide(&mut self.scene.world);
+        }
+        let mut moved = vec![];
+        for (id, trial) in &mut self.tuned {
+            if trial.go_on(&mut self.scene.world, *id, gone as f32, true) {
+                moved.push(*id);
+            }
+        }
         for id in before.iter().filter(|id| !now.contains(id)) {
             if let Some(animator) = self.scene.world.get_mut::<Animator3D>(*id) {
                 animator.set_time(0.0);
             }
         }
-        for id in &now {
+        for id in now.iter().filter(|id| !moved.contains(id)) {
             if let Some(animator) = self.scene.world.get_mut::<Animator3D>(*id) {
                 animator.set_time(*seconds as f32 * animator.speed);
             }
@@ -845,7 +864,6 @@ impl Viewport3D {
         *before = now;
         let held: Vec<_> = self.scene.world.query::<BoneAttachment3D>().map(|(id, _)| id).collect();
         if !held.is_empty() {
-            // It brings the bones of the models that are there.
             self.library.provide(&mut self.scene.world);
             held.into_iter().for_each(|id| attach_to_bone(&mut self.scene.world, id));
         }
@@ -953,6 +971,8 @@ impl Viewport3D {
         if let Some(again) = self.scene.show_landscape(&self.library.meshes) {
             wake(frame, again);
         }
+        // Nothing ticks here, so somebody has to say when the fences follow their paths and the ground.
+        let waits_for_fences = show_fences(&mut self.scene.world);
         self.stage.draw(&self.scene.world, area, &[], card, frame);
         if let Some(own) = own {
             self.scene.take_off(own);
@@ -972,8 +992,12 @@ impl Viewport3D {
         let provide = |world: &mut World| library.provide(world);
         // The heights of land come from files, which may be others at any time.
         let has_land = self.scene.world.resources.get::<TerrainHeights3D>().is_some_and(|heights| !heights.is_empty());
-        if self.stage.extractor.waits_for_heights() || has_land {
+        if self.stage.extractor.waits_for_heights() || has_land || waits_for_fences {
             provide(&mut self.scene.world);
+        }
+        if waits_for_fences && !show_fences(&mut self.scene.world) {
+            // The model has a size now, and the rest of its fence is still to be seen.
+            frame.wake_after = Some(0.0);
         }
         let grows = !self.stage.extractor.grass().is_empty()
             || self.stage.extractor.needs_ground()
@@ -1327,7 +1351,7 @@ impl Viewport3D {
     /// How far a new block that would go to `low` and `high` has to be moved so that it stands beside the blocks that
     /// are there, not in them. A floor below it and a hall that has room for it are no reason to move.
     fn beside(&self, low: Vec3, high: Vec3) -> Vec3 {
-        const GAP: f32 = 0.5;
+        const APART: f32 = 0.5;
         const FLOOR: f32 = 0.25;
         let there: Vec<(Vec3, Vec3)> = (self.scene.world.query::<PrototypeBlock3D>())
             .filter(|(_, block)| block.csg == BlockCsg3D::None)
@@ -1350,7 +1374,7 @@ impl Viewport3D {
             let Some((from, to)) = in_the_way else { break };
             let on = (*to - low).max(Vec3::ZERO) * way.max(Vec3::ZERO) + (high - *from) * (-way).max(Vec3::ZERO);
             // Half a metre is as fine as one wants to see in the text.
-            moved += way * (((on.x + on.z + GAP) * 2.0).ceil() * 0.5);
+            moved += way * (((on.x + on.z + APART) * 2.0).ceil() * 0.5);
         }
         moved
     }
@@ -1511,7 +1535,8 @@ impl EngineWorkspaceView {
         if let Some(lines) = view.tool_lines() {
             let root = self.project.as_deref().unwrap_or(Path::new("."));
             let picture = |ctx: &mut Paint<'_>, area: Rect, file: &Path| {
-                let file = root.join(file);
+                // One of several models of a file has the picture of all.
+                let file = root.join(file.to_string_lossy().split('#').next().unwrap_or_default());
                 super::thumbs::paint(ctx.canvas, ctx.theme, area, &self.thumbs.of(&file), &file, false, 1.0);
             };
             let tracks = tool_panel::paint(ctx, below, &lines, &mut view.tool_stands, self.pointer(), &picture, hits);
@@ -2836,6 +2861,7 @@ pub(super) type Held = RefCell<Option<Box<Viewport3D>>>;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon::components3d::TrialPart3D;
     use horizon::scene_view::ViewCamera;
     use horizon::scene_view::SWAYING;
     use horizon::scene3d::ViewRequest3D;
@@ -3492,6 +3518,24 @@ mod tests {
         assert!(time(&seen) >= 0.5 && seen.next_picture() == Some(ACTING), "{}", time(&seen));
         seen.act(&[]);
         assert!(time(&seen) == 0.0 && seen.next_picture() != Some(ACTING));
+        // With soft motion to tune it goes through what that is for, on the spot, and stands as before when somebody is through.
+        document.bring_component(index, "SoftMotion3D", &[("amount", "1")], false).unwrap();
+        seen.read_now(document);
+        let place = seen.scene.world.spatial(id);
+        for _ in 0..40 {
+            seen.acting.2 = Instant::now() - Duration::from_millis(80);
+            seen.act(&[index]);
+        }
+        assert!(seen.tuned.len() == 1 && seen.tuned[0].1.part() == TrialPart3D::Walk && seen.next_picture() == Some(ACTING));
+        // A value that somebody pulls doesn't begin it anew.
+        let soft = document.entities[index].components.iter().position(|part| part.kind == "SoftMotion3D");
+        document.write_field(index, soft, "chest.amount", "2".into()).unwrap();
+        seen.read_now(document);
+        assert_eq!(seen.scene.world.get::<SoftMotion3D>(id).unwrap().chest.amount, 2.0);
+        seen.act(&[index]);
+        assert!(seen.tuned[0].1.part() == TrialPart3D::Walk);
+        seen.act(&[]);
+        assert!(seen.tuned.is_empty() && seen.scene.world.spatial(id) == place && time(&seen) == 0.0);
         seen.stage.wind.on = false;
         seen.act(&[index]);
         assert!(seen.acting.0.is_empty());
@@ -3591,7 +3635,7 @@ mod tests {
         world.read(document);
         assert!(world.problems.is_empty(), "{:?}", world.problems);
         // Of the weathers only the first is made, a scene has one. The last that came was the brook.
-        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 30);
+        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 33);
     }
 
     /// The entity stands on the surface, and one pulls at what lies below it.
@@ -4266,6 +4310,37 @@ mod tests {
         }
         let library = seen.library.clone();
         seen.brush.canvas.take(&seen.scene.world, seen.scene.id_of(0), |world| library.provide(world));
+    }
+
+    /// The viewport shows a fence as the game does, takes it along with its path, and a click on it chooses the path.
+    #[test]
+    fn a_fence_stands_along_its_path_and_follows_it() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("models")).unwrap();
+        std::fs::write(root.path().join("models/post.obj"), "v 0 0 0\nv 2 0 0\nv 2 1 0\nv 0 1 0.1\nf 1 2 3\nf 1 3 4\n").unwrap();
+        let text = |length: u32, model: &str| {
+            format!("scene 3d\n\nentity Way {{\n    Path3D path {{ points: [(0, 0, 0), ({length}, 0, 0)] }},\n    Fence3D fence {{ model: \"{model}\" }},\n}}\n")
+        };
+        let mut seen = Viewport3D::new(Library3D::new(root.path()), Path::new("Way.scene.hor"));
+        let mut sections = |text: String| {
+            seen.read_now(&Document::parse("Way.scene.hor".into(), text).unwrap());
+            assert!(seen.scene.problems.is_empty(), "{:?}", seen.scene.problems);
+            let camera = ViewRequest3D { camera: Some(seen.stage.camera.render_camera()), extent: [64, 64], ..ViewRequest3D::default() };
+            let started = Instant::now();
+            while show_fences(&mut seen.scene.world) {
+                seen.stage.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&camera));
+                seen.library.provide(&mut seen.scene.world);
+                assert!(started.elapsed().as_secs() < 20, "the model never came");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let way = seen.scene.id_of(0).unwrap();
+            let parts = seen.scene.world.children_of(way).unwrap().to_vec();
+            assert!(parts.iter().all(|part| seen.scene.index_of(*part) == Some(0)));
+            parts.iter().map(|part| seen.scene.world.world_matrix(*part).unwrap().translation.x.round() as i32).collect::<Vec<_>>()
+        };
+        assert_eq!(sections(text(20, "models/post.obj")), [0, 2, 4, 6, 8, 10, 12, 14, 16, 18]);
+        assert_eq!(sections(text(8, "models/post.obj")), [0, 2, 4, 6]);
+        assert!(sections(text(8, "")).is_empty());
     }
 
     /// A click on a kind of place brings what it needs, and one stroke paints all of it beside a path that stays free. One step back takes

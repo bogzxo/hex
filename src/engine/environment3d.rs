@@ -45,6 +45,14 @@ pub(super) fn title(group: &str) -> &str {
         "exposure" => "Exposure",
         "bloom" => "Bloom",
         "grading" => GRADING,
+        "chest" => "Chest",
+        "belly" => "Belly",
+        "buttocks" => "Buttocks",
+        "thighs" => "Thighs",
+        "calves" => "Calves",
+        "arms" => "Upper Arms",
+        "cheeks" => "Cheeks",
+        "neck" => "Neck (Animals)",
         other => other,
     }
 }
@@ -180,7 +188,7 @@ pub(super) const FOG_MENU: &str = "Fog Volume";
 pub(super) const FOGS: [(&str, &str, f32); 3] = [
     ("Ground Mist", "size: (20, 2, 20)\ndensity: 0.12\nedge_fade: 0.8", 1.0),
     ("Mist Over Water", "shape: sphere\nsize: (16, 2.5, 12)\ndensity: 0.15\nedge_fade: 0.9", 0.6),
-    ("Dust", "size: (8, 4, 8)\ndensity: 0.04\ncolor: 0xE8DCC4\nedge_fade: 0.4", 2.0),
+    ("Dusty Air", "size: (8, 4, 8)\ndensity: 0.04\ncolor: 0xE8DCC4\nedge_fade: 0.4", 2.0),
 ];
 
 /// A place with fog and colors of its own to begin with.

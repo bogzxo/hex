@@ -1,17 +1,20 @@
 //! Splits Markdown source into the blocks a preview lays out itself.
 //!
 //! Horizon's `RichText` renders headings, lists, quotes, rules, tables of text, fenced code, inline
-//! styles and links, but not pictures or collapsible sections. The C# preview handled those as
+//! styles, links and formulas, but not pictures or collapsible sections. The C# preview handled those as
 //! rich blocks beside the text (`NotebookController.MarkdownRich.cs`: `BuildMarkdownImageBlock`,
 //! `BuildDetailsBlock`). This splitter finds the same blocks:
 //!
 //! * a line made only of images (`![alt](src "title")`, `[![alt](src)](href)`, `<img ...>`,
 //!   `<a href><img></a>`, badge rows), each as an [`ImageRef`];
 //! * `<details>` / `<summary>` sections, with their content split again;
+//! * formulas with lines for themselves (`$$...$$` or a fence with the language `math`);
 //! * everything else stays Markdown text for `RichText`.
 //!
 //! Fenced code is never searched for blocks. HTML comments and bare layout tags (`<p align>`, `<div>`,
 //! `<br>`) are dropped. Pure functions over `&str`, no file system access.
+
+use horizon_ui::formulas;
 
 /// A picture named by the Markdown.
 #[derive(Debug, Clone, PartialEq)]
@@ -115,6 +118,8 @@ pub enum Block {
     Code { language: String, code: String },
     /// A table (`| a | b |` over `|---|---|`), laid out as a grid of cells.
     Table(TableBlock),
+    /// A formula in LaTeX, without its dollars, and the line it begins in, counted from 0.
+    Formula { latex: String, line: usize },
 }
 
 /// How a table column is aligned (`:---`, `:---:`, `---:`).
@@ -145,7 +150,7 @@ pub fn split_blocks(source: &str) -> Vec<Block> {
         blocks.push(Block::Frontmatter(entries));
         start = next;
     }
-    blocks.extend(parse(&lines[start..], 0));
+    blocks.extend(parse(&lines[start..], start, 0));
     blocks
 }
 
@@ -245,6 +250,7 @@ fn parse_frontmatter(lines: &[&str]) -> Option<(Vec<(String, String)>, usize)> {
 fn parse_alert(
     lines: &[&str],
     start: usize,
+    first_line: usize,
     depth: usize,
 ) -> Option<(AlertKind, Vec<Block>, usize)> {
     let first = lines.get(start)?.trim();
@@ -269,7 +275,7 @@ fn parse_alert(
         }
     }
     let refs: Vec<&str> = inner_lines.iter().map(String::as_str).collect();
-    let body = parse(&refs, depth + 1);
+    let body = parse(&refs, first_line + i - refs.len(), depth + 1);
     Some((kind, body, i))
 }
 
@@ -277,7 +283,8 @@ fn parse_alert(
 /// never end).
 const MAX_DEPTH: usize = 6;
 
-fn parse(lines: &[&str], depth: usize) -> Vec<Block> {
+/// `first_line` is where the first of `lines` stands in the document.
+fn parse(lines: &[&str], first_line: usize, depth: usize) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut text: Vec<String> = Vec::new();
     let mut fence: Option<(char, usize)> = None;
@@ -293,10 +300,8 @@ fn parse(lines: &[&str], depth: usize) -> Vec<Block> {
 
         if let Some((mark, run)) = fence {
             if closes_fence(trimmed, mark, run) {
-                blocks.push(Block::Code {
-                    language: std::mem::take(&mut language),
-                    code: code.join("\n"),
-                });
+                let line = first_line + i - code.len();
+                blocks.push(code_or_formula(std::mem::take(&mut language), code.join("\n"), line));
                 code.clear();
                 fence = None;
             } else {
@@ -326,11 +331,20 @@ fn parse(lines: &[&str], depth: usize) -> Vec<Block> {
                 continue;
             }
             if depth < MAX_DEPTH
-                && let Some((kind, body, next)) = parse_alert(lines, i, depth)
+                && let Some((kind, body, next)) = parse_alert(lines, i, first_line, depth)
             {
                 flush(&mut blocks, &mut text);
                 blocks.push(Block::Alert { kind, body });
                 i = next;
+                continue;
+            }
+            // One in a list or below an item stays in the text, or the list would end there
+            if indent == 0
+                && let Some((latex, count)) = formulas::block(&lines[i..])
+            {
+                flush(&mut blocks, &mut text);
+                blocks.push(Block::Formula { latex, line: first_line + i });
+                i += count;
                 continue;
             }
             if let Some((table, next)) = parse_table(lines, i) {
@@ -349,7 +363,7 @@ fn parse(lines: &[&str], depth: usize) -> Vec<Block> {
                 && let Some(end) = details_end(lines, i)
             {
                 flush(&mut blocks, &mut text);
-                blocks.push(build_details(&lines[i..=end], depth));
+                blocks.push(build_details(&lines[i..=end], first_line + i, depth));
                 i = end + 1;
                 continue;
             }
@@ -371,17 +385,23 @@ fn parse(lines: &[&str], depth: usize) -> Vec<Block> {
         } else {
             line.to_owned()
         });
-        i += 1;
+        // The other lines of a formula that began in this one are no tables, pictures or tags
+        let together = if indent < 4 { formulas::lines_together(&lines[i..]) } else { 1 };
+        text.extend(lines[i + 1..i + together].iter().map(|&line| line.to_owned()));
+        i += together;
     }
     if fence.is_some() {
         // A fence never closed runs to the end of the document, the way it reads in the editor
-        blocks.push(Block::Code {
-            language,
-            code: code.join("\n"),
-        });
+        let line = first_line + lines.len() - code.len();
+        blocks.push(code_or_formula(language, code.join("\n"), line));
     }
     flush(&mut blocks, &mut text);
     blocks
+}
+
+/// What a fence holds, whose first line of code is `line`.
+fn code_or_formula(language: String, code: String, line: usize) -> Block {
+    if language == "math" { Block::Formula { latex: code, line } } else { Block::Code { language, code } }
 }
 
 // ----- task lists -----
@@ -585,7 +605,7 @@ fn count_open_tags(lower: &str, tag: &str) -> usize {
         .count()
 }
 
-fn build_details(lines: &[&str], depth: usize) -> Block {
+fn build_details(lines: &[&str], first_line: usize, depth: usize) -> Block {
     let joined_owned = lines.join("\n");
     let joined = joined_owned.trim_start();
     let lower = joined.to_ascii_lowercase();
@@ -620,7 +640,7 @@ fn build_details(lines: &[&str], depth: usize) -> Block {
     Block::Details {
         summary,
         open,
-        body: parse(&body_lines, depth + 1),
+        body: parse(&body_lines, first_line + joined[..body_start].matches('\n').count(), depth + 1),
     }
 }
 
@@ -984,4 +1004,64 @@ fn inline_images_to_links(line: &str) -> String {
         at += c.len_utf8();
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The formulas of a document with their lines, those in alerts and sections too.
+    fn all_formulas(blocks: &[Block]) -> Vec<(String, usize)> {
+        let mut found = Vec::new();
+        for block in blocks {
+            match block {
+                Block::Formula { latex, line } => found.push((latex.trim().to_owned(), *line)),
+                Block::Alert { body, .. } | Block::Details { body, .. } => found.extend(all_formulas(body)),
+                _ => {}
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn a_formula_with_its_own_lines_is_a_block_and_knows_its_line() {
+        let source = "\
+---
+title: T
+---
+Text with $a$ in it.
+$$
+b
+$$
+
+```math
+c
+```
+
+> [!NOTE]
+> Said.
+> $$d$$
+
+<details>
+<summary>More</summary>
+
+$$e$$
+
+</details>
+";
+        let of = |latex: &str, line: usize| (latex.to_owned(), line);
+        assert_eq!(all_formulas(&split_blocks(source)), [of("b", 4), of("c", 9), of("d", 14), of("e", 19)]);
+        let at = |line: usize| source.lines().nth(line).unwrap();
+        assert_eq!((at(4), at(9), at(14), at(19)), ("$$", "c", "> $$d$$", "$$e$$"));
+    }
+
+    #[test]
+    fn the_lines_of_a_formula_in_a_text_stay_together() {
+        let source = "So $$\n![a](b.png)\n| a | b |\n|---|---|\n$$ is one.";
+        assert_eq!(split_blocks(source), [Block::Text(source.to_owned())]);
+        let list = "- first\n  $$\n  x\n  $$\n- second";
+        assert_eq!(split_blocks(list), [Block::Text(list.to_owned())]);
+        let money = "It costs $5.\n\n| a | b |\n|---|---|\n| $6 | 7$ |";
+        assert!(matches!(&split_blocks(money)[..], [Block::Text(_), Block::Table(_)]));
+    }
 }

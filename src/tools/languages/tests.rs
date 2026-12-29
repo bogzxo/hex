@@ -15,6 +15,7 @@ fn everything(catalog: &ServerCatalog, endings: &[&str], is_trusted: bool) -> Fo
         servers: catalog.servers().iter().map(|spec| there(&spec.name, "1.2.3")).collect(),
         debuggers: catalog.adapters().iter().map(|spec| there(&spec.id, "1.0")).collect(),
         folder: Folder { path: Some(PathBuf::from("C:/work")), is_trusted, endings, ..Folder::default() },
+        python: None,
     }
 }
 

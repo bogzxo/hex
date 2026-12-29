@@ -50,6 +50,7 @@ What an entity can have, with the page of its fields. A component of your own is
 | Component | |
 | --- | --- |
 | `Animator3D` | Plays animations of the model in the mesh of the same entity. |
+| `SoftMotion3D` | Adjusts the secondary motion of a character: follow-through of trunk, head and arms, landing, breathing, soft tissue, hair and skirts. Every `Mesh3D` with an `Animator3D` and a known skeleton has it by default, so add this only to change it. Feet and aim stay exact. |
 | `Locomotion3D` | Controls a walking figure: selects clips for the actual movement of its `CharacterBody3D`, rotates the model, keeps balance when pushed and runs orders, for example `walk_to`. Belongs on the entity of the `CharacterBody3D`, with the model on the same entity or below it. A script only has to set the `velocity` of the body. |
 | `FootPlacement3D` | Places the feet of the animated model on the ground, for example on stairs and slopes. Also smooths the steps of the `CharacterBody3D` above it. |
 | `Ragdoll3D` | Turns the model into a ragdoll that falls, starting with the pose and speed of the `Animator3D`. A `CharacterBody3D` on the entity or above it follows on the ground. |
@@ -72,17 +73,29 @@ What an entity can have, with the page of its fields. A component of your own is
 | `LightProbeVolume3D` | Bounced light for everything inside its box, including walls at its edge. |
 | `ReflectionProbe3D` | Reflections for everything inside its box. |
 
-## [3D: terrain, water, plants and particles](api-3d-world.md)
+## [3D: terrain, water, roads and large scenes](api-3d-world.md)
 
 | Component | |
 | --- | --- |
 | `Terrain3D` | Terrain with up to four materials, each a `TerrainLayer3D` on the same entity. Layers blend by height, so sand and grass fill the joints between stones first. Covers the mesh of the entity, or is a sculpted terrain of its own, see `heights`. |
 | `TerrainLayer3D` | A layer of the `Terrain3D` on the same entity. An entity can have several. |
+| `TerrainHole3D` | Cuts an opening into every `Terrain3D` above and below it, for example for a cellar or a tunnel entrance. The terrain isn't rendered there and has no collisions. The sculpted terrain itself isn't changed. |
 | `Water3D` | A lake, pool or pond with waves created by the wind. The entity is at the center of its surface. |
 | `Path3D` | A curve through the scene, for example for a river, a patrol or a moving platform. Only one per entity. |
 | `River3D` | A river or stream along the `Path3D` of the same entity, from its first to its last point. Carries floating objects. |
-| `PlantField3D` | Grass inside its box, plus the plants of every `PlantKind3D` on the same entity. Grows on static colliders. |
-| `PlantKind3D` | Plants or stones that grow in the `PlantField3D` of the same entity, for example ferns, flowers or bushes. An entity can have several, each with its own model. They have no collisions. |
-| `ParticleEmitter3D` | Emits particles, for example smoke, sparks, dust or rain. |
+| `Road3D` | A road along the `Path3D` of the same entity, as wide as the path. Levels and paints every `Terrain3D` below it. The sculpted and painted terrain itself isn't changed, so the ground follows the path and is as before without it. |
+| `Fence3D` | Repeats a model along the `Path3D` of the same entity, for example a fence, a wall or street lamps. The models follow the path and stand on the ground. The entity doesn't need a `Road3D`. |
 | `Streaming3D` | How much of a scene larger than 1 km is loaded around the camera. The scene is loaded in cells even without it. One per scene is enough. |
 | `Area3D` | A part of the scene in its own scene file, which can also be opened alone. The entities of the file are children of this entity. Only an entity at the root of the scene can have an area. |
+
+## [3D: plants, scattered models, landscapes and particles](api-3d-plants.md)
+
+| Component | |
+| --- | --- |
+| `PlantField3D` | Grass inside its box, plus the plants of every `PlantKind3D` on the same entity. Grows on static colliders. |
+| `PlantKind3D` | Plants or stones that grow in the `PlantField3D` of the same entity, for example ferns, flowers or bushes. An entity can have several, each with its own model. They have no collisions. |
+| `Scatter3D` | Places many models or prefabs at random, for example rocks along a river. Hex and agents place them as ordinary entities below this one, so the game has nothing to do. |
+| `Landscape3D` | A generated landscape around the origin with hills, rivers, forest and meadows, loaded in cells around the camera. Its plants and ground come from a `biome` prefab. One per scene. |
+| `TreeStand3D` | A group of trees in the biome of a `Landscape3D`, repeated all over the landscape. Every entity below it with a `Mesh3D` is a tree. |
+| `GroundCover3D` | A plant or stone on the ground of a `Landscape3D`, with the model of the `Mesh3D` on the same entity. Belongs in the biome. |
+| `ParticleEmitter3D` | Emits particles, for example smoke, sparks, dust or rain. |

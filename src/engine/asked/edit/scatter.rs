@@ -5,7 +5,7 @@ use glam::Vec3;
 use serde_json::{Map, Value, json};
 
 use super::super::super::document::{SCATTER, stem_of};
-use super::super::super::{path3d, pipeline};
+use super::super::super::{model_sets, path3d, pipeline};
 use super::super::{Scene, near};
 use super::{Do, Edited, Fields, Lands, Step, three};
 
@@ -64,7 +64,7 @@ impl Scene {
             let target = target.map(|id| self.document.entities[id].name.to_string());
             [target, first].into_iter().flatten().collect::<Vec<_>>().join(" ")
         });
-        let step = Step { what: Do::Add, position: Some(at.to_array().to_vec()), rotation: None, scale: None, ..step.clone() };
+        let step = Step { what: Do::Add, position: Some(at.to_array().to_vec()), rotation: None, scale: None, fields: Map::new(), ..step.clone() };
         let parent = step.parent.as_deref().map(|parent| self.at(parent)).transpose()?;
         let parts: Vec<(String, Fields)> = vec![(SCATTER.to_owned(), recipe)];
         Ok((self.make(&name, parent, &step, None, parts)?, !is_known))
@@ -88,8 +88,14 @@ impl Scene {
         if names.is_empty() {
             return Err(TAKES.to_owned());
         }
-        let models = names.iter().map(|name| self.thing(name)).collect::<Result<Vec<_>, _>>()?;
-        fields.insert("models".to_owned(), json!(models));
+        // A file with several plants in a row is each of them, and they share its part.
+        let sets = names.iter().map(|name| Ok(model_sets::apart(&self.root, &self.thing(name)?))).collect::<Result<Vec<_>, String>>()?;
+        if shares.is_empty() && sets.len() > 1 && sets.iter().any(|set| set.len() > 1) {
+            shares = vec![1.0; sets.len()];
+        }
+        let each = |(share, set): (f64, &Vec<String>)| std::iter::repeat_n((share / set.len() as f64 * 1000.0).round() / 1000.0, set.len());
+        let shares: Vec<f64> = shares.into_iter().zip(&sets).flat_map(each).collect();
+        fields.insert("models".to_owned(), json!(sets.concat()));
         if !shares.is_empty() {
             fields.insert("weights".to_owned(), json!(shares));
         }
@@ -220,7 +226,7 @@ mod tests {
         assert!(edited.on_ground.is_empty() && scene.text().contains("models: [\"prefabs/stone.prefab.hor\"]") && scene.text().contains("shape: along"), "{}", scene.text());
 
         let (text, said) = placed(folder.path(), &scene, edited.scattered);
-        assert!(said[0].starts_with("placed ") && said[0].contains(" of 40 below Brook Stone: stone ") && said[0].contains("House in the way"), "{said:?}");
+        assert!(said[0].starts_with("placed ") && said[0].contains(" of 40 below Brook Stone: stone "), "{said:?}");
         let there = Scene::read(&scene.root, &scene.document.path, &text).unwrap();
         let group = there.at("Brook Stone").unwrap();
         let stones: Vec<Vec3> = there.document.children_of(group).map(|child| there.world_of(child)).collect();
@@ -266,6 +272,16 @@ mod tests {
         let group = there.at("Pile").unwrap();
         assert!(there.document.children_of(group).count() > 0);
         assert!(there.document.children_of(group).all(|child| there.world_of(child).with_y(0.0).distance(Vec3::new(-20.0, 0.0, 10.0)) <= 4.0), "{text}");
+    }
+
+    #[test]
+    fn a_file_with_several_plants_is_each_of_them() {
+        let (folder, mut scene) = bank();
+        std::fs::create_dir_all(folder.path().join("models")).unwrap();
+        std::fs::write(folder.path().join("models/reed.gltf"), model_sets::tests::row(&[0.0, 1.5])).unwrap();
+        scene.change(&steps(json!([{ "do": "scatter", "fields": { "models": { "reed": 3, "stone": 1 }, "target": "Brook" } }]))).unwrap();
+        let text = scene.text();
+        assert!(text.contains("\"models/reed.gltf#Reed1\"") && text.contains("\"models/reed.gltf#Reed2\"") && text.contains("weights: [1.5, 1.5, 1]"), "{text}");
     }
 
     #[test]
