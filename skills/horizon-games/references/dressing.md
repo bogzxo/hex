@@ -23,6 +23,8 @@ Use `scatter` in `scene_edit` for everything that appears more than a few times.
 ]}
 ```
 
+- With a lake as `target` the distances count from the shore, where the water meets the ground. Reeds stand from -2 to 0 with `max_water_depth` 0.5, stones from 0 to 4.
+- The project has no plants or stones? `terrain` with `do: add_models` copies CC0 trees, bushes, reeds, trunks and rocks from the Forest Sample into `models/forest`.
 - The answer says how many were placed, how many were left out and why. Many left out means that the area is too small, too steep or too full: lower `count` instead of `spacing`.
 - To change a group, name it as `entity` with only the fields that change. Don't add a second group on top of it.
 - A few objects with a meaning, such as a fallen tree across the shore, a tent or a sign, are placed one by one with `add` and `on_ground`.
