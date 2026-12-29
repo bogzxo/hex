@@ -2849,6 +2849,13 @@ mod tests {
 
     const BOUNDS: Rect = Rect::new(0.0, 0.0, 1600.0, 900.0);
 
+    /// The renderer has a test that draws each of its views, so none in the menu may be missing there.
+    #[test]
+    fn the_menu_has_each_view_of_the_renderer_once() {
+        assert_eq!(VIEWS.len(), DebugView::ALL.len());
+        assert!(DebugView::ALL.iter().all(|view| VIEWS.iter().any(|(shown, _)| shown == view)));
+    }
+
     /// The view with a 3D document open, as it is once it was drawn. No GPU is needed for it.
     fn view() -> EngineWorkspaceView {
         let mut view = EngineWorkspaceView::new();
