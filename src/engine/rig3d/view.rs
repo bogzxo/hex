@@ -95,7 +95,7 @@ impl RigEditor {
             let joint = rig.joints_of(&rig.rest())[shape.joint as usize].translation.into();
             colliders::limit_shapes(shape, joint, world, theme.warning()).for_each(|line| shapes.push(line));
         }
-        ctx.canvas.clipped(view, |canvas| shapes.paint(canvas, sight));
+        shapes.paint_in(ctx.canvas, view, sight);
     }
 
     /// Whether the next click in the viewport maps a bone to what is selected.
