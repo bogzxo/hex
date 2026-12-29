@@ -84,11 +84,12 @@ const SECTIONS: &[Section] = &[
         folded: false,
     },
     Section {
-        title: "Rain and Snow",
+        title: "Rain, Snow and Mist",
         kind: ENVIRONMENT,
         of: Of::Named(&[
             "weather.rain",
             "weather.snow",
+            "weather.fog",
             "weather.thunder",
             "weather.temperature",
             "weather.dry_time",
