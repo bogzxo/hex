@@ -8,6 +8,7 @@
 | Hands, jacket, trousers and boots with their textures, changed in shape and colour | `Female_Adult_07` of the same, `Assets/Avatars/Adults/Female_Adult_07` | MIT, the same |
 | Hair, the scalp under it, roughness of skin and cloth | Made for this figure | Own work |
 | Proportions of the body: lengths, widths and girths from neck to feet | Fitted to the base mesh of MakeHuman, https://github.com/makehumancommunity/makehuman, which was set to the means of 110 women of 169.5 to 175.5 cm in ANSUR II, with a fuller bust and wider hips. ANSUR II is the body survey of the US Army of 2012, published by the OPEN Design Lab of Penn State, https://tools.openlab.psu.edu. Nothing of either is in the file, they were only the measure | Base mesh CC0 1.0, survey public |
+| `figure.groom`, her hair as strands | Made for this figure with `make_groom.py`, from the same strands as the hair cards | Own work |
 | Skeleton and weights | Those of Rocketbox, with the names, axes and twist of the bones changed | MIT, the same |
 | The clips `idle`, `walk`, `run`, `sprint`, `jump`, `fall`, `crouch` and `crouch_walk` | Made for this figure | Own work |
 | The clips `blink`, `smile` and `mouth_open` | Movements of her bones, fitted to the face shapes of Rocketbox | MIT, the same |

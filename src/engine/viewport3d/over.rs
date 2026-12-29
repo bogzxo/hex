@@ -365,6 +365,7 @@ impl EngineWorkspaceView {
 
 #[cfg(test)]
 mod tests {
+    use horizon::components3d::{AssetPath, LookFiles3D};
     use horizon::scene_view::ViewCamera;
     use horizon_input::InputEvent;
     use horizon_ui::accessibility::Role;
@@ -396,6 +397,28 @@ mod tests {
 
     fn camera(shown: &Shown) -> ViewCamera {
         shown.view().view3d.borrow().as_ref().unwrap().stage.camera.clone()
+    }
+
+    /// Nothing else in the scene needs a file, no land, no fence and nothing in a hand.
+    #[test]
+    fn the_viewport_reads_the_strands_of_hair() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("figure.groom"), include_bytes!("../character/figure.groom")).unwrap();
+        let mut shown = Shown::new("scene 3d\nentity A {\n    Hair3D hair { groom: \"figure.groom\" },\n}\n");
+        shown.view_mut().project = Some(folder.path().to_path_buf());
+        let began = std::time::Instant::now();
+        loop {
+            settings(&shown);
+            shown.frame();
+            let view = shown.view().view3d.borrow();
+            let files = view.as_ref().unwrap().scene.world.resources.get::<LookFiles3D>();
+            if let Some(groom) = files.and_then(|files| files.groom(&AssetPath::new("figure.groom"))) {
+                assert!(groom.strands() > 1000, "{} strands", groom.strands());
+                break;
+            }
+            assert!(began.elapsed().as_secs() < 20, "nobody has read the file");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
     #[test]

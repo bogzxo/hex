@@ -51,9 +51,10 @@ pub(crate) fn plain_figure() -> Vec<u8> {
 }
 /// Where the prefab looks for it.
 pub(crate) const FIGURE_PLACE: &str = "models/figure.glb";
-/// What goes with it: the license, which has to be wherever the figure is, the clips it takes from other files, and the list
+/// What goes with it: the strands of its hair, the license, which has to be wherever the figure is, the clips it takes from other files, and the list
 /// beside it that says so.
-pub(crate) const BESIDE: [(&str, &[u8]); 7] = [
+pub(crate) const BESIDE: [(&str, &[u8]); 8] = [
+    ("models/figure.groom", include_bytes!("character/figure.groom")),
     ("models/figure.license.txt", include_bytes!("character/figure.license.txt")),
     ("models/figure.clips.hor", include_bytes!("character/figure.clips.hor")),
     ("animations/laytoidle.glb", include_bytes!("character/animations/laytoidle.glb")),
@@ -276,6 +277,29 @@ mod tests {
         let arms: Vec<_> = scene.world.query::<horizon::components3d::SpringArm3D>().map(|(_, arm)| arm.layer).collect();
         assert_eq!(arms, [0b1001], "{:?}", scene.problems);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Every point of every strand hangs on bones of the figure, and the cards that the strands replace are there.
+    #[test]
+    fn the_strands_of_the_figure_fit_it() {
+        use horizon::render3d::hair::Groom;
+        let (_, file) = BESIDE.iter().find(|(place, _)| place.ends_with(".groom")).unwrap();
+        let groom = Groom::read(file).unwrap();
+        assert_eq!((groom.strands(), groom.points), (30_000, 16));
+        let end = 20 + u32::from_le_bytes(FIGURE[12..16].try_into().unwrap()) as usize;
+        let model: serde_json::Value = serde_json::from_slice(&FIGURE[20..end]).unwrap();
+        let names = |list: &str| model[list].as_array().unwrap().iter().filter_map(|one| one["name"].as_str()).map(str::to_owned).collect::<HashSet<_>>();
+        let (joints, materials) = (names("nodes"), names("materials"));
+        assert!(groom.bones.iter().all(|bone| joints.contains(bone)), "{:?}", groom.bones);
+        assert!(materials.contains(&groom.slot), "{} of {materials:?}", groom.slot);
+        for point in 0..groom.places.len() {
+            let (bones, share) = groom.bones_of(point);
+            assert!(bones.iter().all(|bone| usize::from(*bone) < groom.bones.len()) && (0.0..=1.0).contains(&share));
+        }
+        // All roots are on the head, and only the ponytail hangs below it.
+        let roots = (0..30_000).map(|strand| groom.place(strand * 16).y);
+        assert!(roots.fold(f32::MAX, f32::min) > 1.5, "a root below the neck");
+        assert!(PREFAB.contains("Hair3D hair { groom: \"models/figure.groom\" }"));
     }
 
     #[test]

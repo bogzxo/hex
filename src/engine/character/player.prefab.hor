@@ -61,6 +61,9 @@ entity {{entity}} {
     entity Figure {
         Mesh3D mesh { asset: "models/figure.glb" },
         Animator3D animator { clip: "idle" },
+        // Her hair as strands, in place of the hair cards of the model. The file was made for this figure, so leave this out for one
+        // of your own.
+        Hair3D hair { groom: "models/figure.groom" },
         // Each foot stands on its own step, and flat on a slope.
         FootPlacement3D feet {},
         // `active = true` from any script lets it fall, and `false` lets it get up again, with the clip for the side it lies on.
