@@ -1,7 +1,5 @@
 //! The color presets of `Hair3D` in the Inspector. A preset writes fields and nothing else, so each of them can be changed after it.
 
-use std::rc::Rc;
-
 use super::inspector::{Item, Kind, Property};
 use super::*;
 

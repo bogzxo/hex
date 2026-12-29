@@ -561,7 +561,7 @@ impl Inspector {
         self.scroll = self.scroll.max(bottom - self.room.get()).min(top).max(0.0);
     }
 
-    fn items(&self, doc: &Document, id: usize, also: &[usize], root: Option<&Path>) -> Rc<[Item]> {
+    pub(super) fn items(&self, doc: &Document, id: usize, also: &[usize], root: Option<&Path>) -> Rc<[Item]> {
         let mut built = self.built.borrow_mut();
         if let Some(built) = built.as_mut()
             && built.revision == doc.revision()
