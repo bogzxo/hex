@@ -31,7 +31,7 @@ type Wake = Arc<dyn Fn() + Send + Sync>;
 const FOR_THE_WINDOW: Duration = Duration::from_secs(20);
 
 /// The tools that run here. A program is only offered these.
-const TOOLS: [&str; 30] = [
+const TOOLS: [&str; 31] = [
     "problems",
     "symbol",
     "find_symbols",
@@ -48,6 +48,7 @@ const TOOLS: [&str; 30] = [
     "show",
     "scene_read",
     "scene_measure",
+    "world",
     "scene_edit",
     "terrain",
     "assets",
@@ -337,6 +338,7 @@ impl Host {
             "docs" => docs(arguments).into(),
             "scene_read" => desk.scene_read(arguments).into(),
             "scene_measure" => desk.scene_measure(arguments, cancel).into(),
+            "world" => desk.world(arguments, cancel),
             "scene_edit" => desk.scene_edit(arguments, cancel).into(),
             "terrain" => desk.terrain(arguments, cancel).into(),
             "assets" => desk.assets(arguments),
