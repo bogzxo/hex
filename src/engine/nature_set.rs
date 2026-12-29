@@ -70,7 +70,8 @@ impl Offer {
     pub fn says(&self) -> Option<String> {
         match self {
             Self::Nothing => None,
-            Self::Module => Some("The module Forest Sample contains models for all biomes. Install it from Help > Modules and Updates.".to_owned()),
+            Self::Module if cfg!(windows) => Some("The module Forest Sample contains models for all biomes. Install it from Help > Modules and Updates.".to_owned()),
+            Self::Module => Some("The module Forest Sample contains models for all biomes. It is only available in Hex for Windows.".to_owned()),
             Self::Copy(copy) => Some(format!("Forest Sample: {}, license {LICENSE}.", copy.size())),
             Self::Copies(place) => Some(format!("Copying models to {place}...")),
         }
