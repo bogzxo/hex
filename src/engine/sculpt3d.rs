@@ -135,7 +135,7 @@ impl Lies {
         let own = self.place.inverse().transform_point3(place);
         let flat = Vec2::new(own.x, own.z);
         let is_there = self.area.contains(heights.corner(flat));
-        is_there.then(|| self.place.transform_point3(Vec3::new(own.x, heights.height_at(flat), own.z)))
+        (is_there && !heights.is_hole_at(flat)).then(|| self.place.transform_point3(Vec3::new(own.x, heights.height_at(flat), own.z)))
     }
 }
 

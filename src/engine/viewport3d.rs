@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
 use horizon::components3d::{Animator3D, AssetPath, BoneAttachment3D, Collider3D, Environment3D, EnvironmentPreset3D, EnvironmentPresets3D, GroundPart3D, Plants3D, Terrain3D, TerrainHeights3D, attach_to_bone};
-use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, PrototypeBlock3D, Quality3D, Water3D, block_tree};
+use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, PrototypeBlock3D, Quality3D, TerrainHole3D, Water3D, block_tree};
 use horizon::core::diagnostics::SlowRender;
 use horizon::scene3d::streaming::authored::height_grids;
 use horizon::graphics::{Card, Filter, Image};
@@ -592,6 +592,8 @@ fn standing(normal: Vec3, aligned: bool) -> Quat {
 
 const BLOCK: &str = "PrototypeBlock3D";
 const WATER: &str = "Water3D";
+/// Metres of the box that shows where an opening in the terrain is.
+const HOLE_HIGH: f32 = 1.0;
 /// Metres above the ground at which a new water has its surface, so that it can be seen before there is a hollow for it.
 pub(super) const ABOVE_GROUND: f32 = 0.2;
 /// Metres above the ground at which a new lamp hangs. On it, it lights next to nothing.
@@ -1937,7 +1939,12 @@ impl EngineWorkspaceView {
             let Some(block) = node.component(BLOCK) else { return node.component(WATER).is_some() };
             document::field_value(&block.fields, &document.source, &["csg"]).is_some_and(|csg| csg.trim() == "subtract")
         };
-        self.chosen().into_iter().filter(cut).filter_map(|index| view.stand(document, index).block).collect()
+        let holes = self.chosen().into_iter().filter_map(|index| {
+            let id = view.scene.id_of(index)?;
+            let size = view.scene.world.get::<TerrainHole3D>(id)?.size.abs();
+            Some((view.scene.world.world_matrix(id)?.into(), Vec3::new(size.x, HOLE_HIGH, size.y) * 0.5))
+        });
+        self.chosen().into_iter().filter(cut).filter_map(|index| view.stand(document, index).block).chain(holes).collect()
     }
 
     /// What the model of an entity is made of, as the fields of a component. An entity that has a material for one slot gets the next.
