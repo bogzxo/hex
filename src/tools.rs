@@ -285,9 +285,17 @@ impl Tools {
         if spec.language_id == java::LANGUAGE {
             java::load_debugger(&mut spec, self.debug_adapter_paths().get(java::DEBUGGER).map(String::as_str));
         }
+        let folder_of = |package: &str, command: &str| {
+            let place = places::place_of(self.policy.command_override(command).unwrap_or(command))?;
+            Some(node::package_of(&place, package)?.to_string_lossy().into_owned())
+        };
         if let Some(settings) = &mut spec.settings {
             let path = || self.python_for(root).path().map(|path| path.to_string_lossy().into_owned());
             catalog::replace_python_token(settings, &path);
+            catalog::replace_package_tokens(settings, &folder_of);
+        }
+        for argument in &mut spec.args {
+            catalog::replace_package_token(argument, &folder_of);
         }
         spec
     }
@@ -592,9 +600,50 @@ impl Tools {
         explicit_language_id: Option<&str>,
         allow_start: bool,
     ) -> DocumentLifecycleOutcome {
-        let outcome = self.serve(path, lines, explicit_language_id, allow_start);
+        let beside = self.servers_beside(path);
+        let mut text = None;
+        let taken = || {
+            let lines = lines();
+            text = (!beside.is_empty()).then(|| lines.clone());
+            lines
+        };
+        let outcome = self.serve(path, taken, explicit_language_id, allow_start);
         self.note_opened(path, &outcome);
+        if let (DocumentLifecycleOutcome::Started { .. }, Some(lines)) = (&outcome, text) {
+            self.join_servers(path, beside, &lines);
+        }
         outcome
+    }
+
+    /// The servers that the stacks of a project have beside the usual one of a file, such as the one of Tailwind CSS.
+    fn servers_beside(&self, path: &Path) -> Vec<LanguageServerSpec> {
+        if !self.catalog.servers().iter().any(|spec| spec.is_beside(path)) {
+            return Vec::new();
+        }
+        let names = stacks::around(path, &self.workspace_roots).into_iter().flat_map(|stack| &stack.servers);
+        let found = names.filter_map(|name| self.catalog.server(name));
+        found.filter(|spec| spec.is_beside(path) && self.policy.is_server_enabled(&spec.name)).cloned().collect()
+    }
+
+    /// Opens a document that has its server in those too.
+    fn join_servers(&mut self, path: &Path, beside: Vec<LanguageServerSpec>, lines: &[String]) {
+        for mut spec in beside {
+            let command = self.policy.command_override(&spec.name).unwrap_or_else(|| self.catalog.command_for(&spec)).to_owned();
+            let root = lifecycle::server_root_for(path, &self.workspace_roots, &spec);
+            // No test starts a server of this computer.
+            if !self.policy.trusts(&root) || crate::profile::in_test_run() && Path::new(&command).components().count() == 1 {
+                continue;
+            }
+            if places::place_of(&command).is_none() {
+                self.record_missing_server(path, &spec, &command, None);
+                continue;
+            }
+            if let Some(overlay) = self.policy.settings_overlay(&spec.name) {
+                spec.settings = Some(lifecycle::merge_json(spec.settings.take(), overlay));
+            }
+            let spec = self.made_whole(spec, &root);
+            self.lsp.join_with_spec(&spec, &command, &root, path, lines);
+        }
     }
 
     fn serve(

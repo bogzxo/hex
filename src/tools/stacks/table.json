@@ -1,10 +1,10 @@
 {
   "stacks": [
     { "id": "next", "name": "Next.js", "kind": "NodeTypeScript", "needs": { "any": ["next"] }, "shows": "page" },
-    { "id": "nuxt", "name": "Nuxt", "kind": "NodeTypeScript", "needs": { "any": ["nuxt"] }, "shows": "page" },
+    { "id": "nuxt", "name": "Nuxt", "kind": "NodeTypeScript", "needs": { "any": ["nuxt"] }, "shows": "page", "servers": ["vtsls"] },
     { "id": "sveltekit", "name": "SvelteKit", "kind": "NodeTypeScript", "needs": { "any": ["@sveltejs/kit"] }, "shows": "page" },
     { "id": "astro", "name": "Astro", "kind": "NodeTypeScript", "needs": { "any": ["astro"] }, "shows": "page" },
-    { "id": "angular", "name": "Angular", "kind": "NodeTypeScript", "needs": { "any": ["@angular/core"] }, "shows": "page",
+    { "id": "angular", "name": "Angular", "kind": "NodeTypeScript", "needs": { "any": ["@angular/core"] }, "shows": "page", "servers": ["angular"],
       "tests_with": {
         "package": "@angular/cli",
         "arguments": ["test", "--watch=false"],
@@ -17,14 +17,17 @@
       "scripts": [["tauri:dev"], ["tauri", "dev"]], "opens": "tauri" },
     { "id": "nest", "name": "NestJS", "kind": "NodeTypeScript", "needs": { "any": ["@nestjs/core"] }, "shows": "server" },
     { "id": "react", "name": "React", "kind": "NodeTypeScript", "needs": { "any": ["react-dom"] }, "shows": "page" },
-    { "id": "vue", "name": "Vue", "kind": "NodeTypeScript", "needs": { "any": ["vue"] }, "shows": "page" },
+    { "id": "vue", "name": "Vue", "kind": "NodeTypeScript", "needs": { "any": ["vue"] }, "shows": "page", "servers": ["vtsls"] },
     { "id": "svelte", "name": "Svelte", "kind": "NodeTypeScript", "needs": { "any": ["svelte"] }, "shows": "page" },
     { "id": "express", "name": "Express", "kind": "NodeTypeScript", "needs": { "any": ["express"] }, "shows": "server" },
     { "id": "fastify", "name": "Fastify", "kind": "NodeTypeScript", "needs": { "any": ["fastify"] }, "shows": "server" },
     { "id": "hono", "name": "Hono", "kind": "NodeTypeScript", "needs": { "any": ["hono"] }, "shows": "server" },
     { "id": "vite", "name": "Vite", "kind": "NodeTypeScript", "needs": { "any": ["vite"] }, "shows": "page" },
     { "id": "page", "name": "Web Page", "kind": "NodeTypeScript", "needs": {}, "shows": "page", "is_served": true },
-    { "id": "tailwind", "name": "Tailwind CSS", "kind": "NodeTypeScript", "is_beside": true, "needs": { "any": ["tailwindcss"] } },
+    { "id": "tailwind", "name": "Tailwind CSS", "kind": "NodeTypeScript", "is_beside": true, "needs": { "any": ["tailwindcss"] }, "servers": ["tailwind"],
+      "settings": {
+        "css": { "css": { "lint": { "unknownAtRules": "ignore" } }, "scss": { "lint": { "unknownAtRules": "ignore" } }, "less": { "lint": { "unknownAtRules": "ignore" } } }
+      } },
 
     { "id": "fastapi", "name": "FastAPI", "kind": "Python", "needs": { "any": ["fastapi"] }, "shows": "server",
       "begins": {

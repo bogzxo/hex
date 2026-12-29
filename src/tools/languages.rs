@@ -43,7 +43,7 @@ pub struct Language {
 }
 
 /// The languages that Hex knows by their names.
-const KNOWN: [(&str, &str, &[&str], &[&str], Formats); 18] = [
+const KNOWN: [(&str, &str, &[&str], &[&str], Formats); 21] = [
     ("c", "C and C++", &["cpp"], &["clang", "gcc"], Formats::AsItChecks),
     ("csharp", "C#", &["csharp"], &["dotnet"], Formats::AsItChecks),
     ("d", "D", &["d"], &["dcompiler"], Formats::AsItChecks),
@@ -60,7 +60,10 @@ const KNOWN: [(&str, &str, &[&str], &[&str], Formats); 18] = [
     ("shell", "Shell", &["bash"], &[], Formats::No),
     ("slang", "Slang", &["slang"], &[], Formats::AsItChecks),
     ("svelte", "Svelte", &["svelte"], &[], Formats::AsItChecks),
+    ("angular", "Angular", &["angular"], &[], Formats::No),
+    ("tailwind", "Tailwind CSS", &["tailwind"], &[], Formats::No),
     ("toml", "TOML", &["toml"], &[], Formats::AsItChecks),
+    ("vue", "Vue", &["vue", "vtsls"], &[], Formats::AsItChecks),
     ("yaml", "YAML", &["yaml"], &[], Formats::AsItChecks),
 ];
 

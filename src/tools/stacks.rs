@@ -120,6 +120,12 @@ pub struct Stack {
     /// How the names of its Java libraries begin that only run as modules, also for a program that is no module.
     #[serde(default)]
     pub as_modules: Vec<String>,
+    /// The language servers of the catalog that its projects have beside the usual ones or in place of them.
+    #[serde(default)]
+    pub servers: Vec<String>,
+    /// What the usual servers are told in its projects, by their names.
+    #[serde(default)]
+    pub settings: HashMap<String, serde_json::Value>,
 }
 
 /// A program that runs tests with vitest inside, and reports them as vitest does.
@@ -335,6 +341,23 @@ pub fn find(kind: ProjectKind, folder: &Path, marks: &Marks) -> Found {
         } else {
             found.main = Some(stack);
         }
+    }
+    found
+}
+
+/// The stacks with something for the language server of `path`, of every project of Node.js between it and the open folder.
+#[must_use]
+pub fn around(path: &Path, open: &[PathBuf]) -> Vec<&'static Stack> {
+    let Some(root) = open.iter().filter(|root| path.starts_with(root)).max_by_key(|root| root.as_os_str().len()) else { return Vec::new() };
+    let mut found = Vec::new();
+    for folder in path.ancestors().skip(1).take_while(|folder| folder.starts_with(root)) {
+        let manifest = folder.join("package.json");
+        if !manifest.is_file() {
+            continue;
+        }
+        let marks = of_project(ProjectKind::NodeTypeScript, &manifest);
+        let has = |stack: &&Stack| stack.kind == ProjectKind::NodeTypeScript && !(stack.servers.is_empty() && stack.settings.is_empty()) && stack.is_in(folder, &marks);
+        found.extend(TABLE.stacks.iter().filter(has));
     }
     found
 }

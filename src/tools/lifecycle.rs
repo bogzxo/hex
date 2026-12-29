@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::tools::stacks;
 use crate::settings::workspace_trust_key;
 use crate::tools::catalog::{
     LanguageServerSpec, ServerCatalog, pick_solution, root_satisfies_needs,
@@ -61,6 +62,9 @@ impl AddedServerSpec {
             tools: Vec::new(),
             tools_optional: Vec::new(),
             project_checks: Vec::new(),
+            instead_for: Vec::new(),
+            beside_for: Vec::new(),
+            forwards: None,
         }
     }
 }
@@ -456,6 +460,8 @@ pub fn select_server(
             spec.handles_path(&bare) || effective_lang.is_some_and(|id| spec.reads_language(id))
         });
 
+    let added = matched.is_some();
+
     // 2. Built-in catalog: extension match wins over highlighter language (HexLanguages.cs:182-185).
     if matched.is_none() {
         matched = catalog.for_path(&bare).cloned();
@@ -484,6 +490,21 @@ pub fn select_server(
         return ServerSelection::Disabled {
             server_name: spec.name,
         };
+    }
+
+    // A stack can have a server that knows more of the same files. Without it the usual one is as good as before.
+    if !added {
+        let has_instead = catalog.servers().iter().any(|spec| spec.is_instead(&bare));
+        let is_told = stacks::table().stacks.iter().any(|stack| stack.settings.contains_key(&spec.name));
+        let stacks = if has_instead || is_told { stacks::around(&bare, workspace_roots) } else { Vec::new() };
+        let mut servers = stacks.iter().flat_map(|stack| &stack.servers).filter_map(|name| catalog.server(name));
+        let is_there = |spec: &LanguageServerSpec| super::places::place_of(policy.command_override(&spec.name).unwrap_or_else(|| catalog.command_for(spec))).is_some();
+        if let Some(instead) = servers.find(|spec| spec.is_instead(&bare) && policy.is_server_enabled(&spec.name) && is_there(spec)) {
+            spec = instead.clone();
+        }
+        for settings in stacks.iter().filter_map(|stack| stack.settings.get(&spec.name)) {
+            spec.settings = Some(merge_json(spec.settings.take(), settings));
+        }
     }
 
     // Apply per-server settings overlay on top of catalog defaults.
@@ -614,4 +635,37 @@ fn simple_glob_match(pattern: &str, text: &str) -> bool {
         pi += 1;
     }
     pi == p.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stack_brings_its_own_servers_along() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let shop = folder.path().join("shop");
+        std::fs::create_dir_all(shop.join("src")).expect("a folder");
+        let depends = |on: &str| std::fs::write(shop.join("package.json"), format!(r#"{{ "dependencies": {{ {on} }} }}"#)).expect("a file");
+        let roots = [folder.path().to_path_buf()];
+        // Any program that is there stands for the server.
+        let program = std::env::current_exe().expect("this test").to_string_lossy().into_owned();
+        let mut catalog = ServerCatalog::new();
+        let policy = ServerPolicy::default();
+        let chosen = |catalog: &ServerCatalog, file: &str| match select_server(catalog, &policy, &shop.join(file), &roots, None, None) {
+            ServerSelection::Selected { spec, .. } => spec,
+            other => panic!("{other:?}"),
+        };
+        depends(r#""vue": "^3""#);
+        assert_eq!(chosen(&catalog, "src/App.vue").name, "vue");
+        catalog.set_command_override("vtsls", program);
+        assert_eq!(chosen(&catalog, "src/main.ts").name, "vtsls", "it knows what a component is");
+        depends(r#""react-dom": "^19", "tailwindcss": "^4""#);
+        assert_eq!(chosen(&catalog, "src/main.ts").name, "typescript");
+        let css = chosen(&catalog, "src/style.css").settings.expect("settings");
+        assert_eq!(css["css"]["lint"]["unknownAtRules"], "ignore", "`@theme` is one of Tailwind");
+        assert_eq!(css["css"]["validate"], true);
+        depends(r#""react-dom": "^19""#);
+        assert!(chosen(&catalog, "src/style.css").settings.expect("settings")["css"].get("lint").is_none());
+    }
 }

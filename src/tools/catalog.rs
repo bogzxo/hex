@@ -5,6 +5,7 @@
 //!
 //! Nothing here spawns processes, probes versions by running binaries, or hits the network.
 
+use crate::tools::lsp::Forwards;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -28,6 +29,11 @@ pub struct ToolRequirement {
     pub about: String,
     pub install_command: Option<String>,
     pub download_url: Option<String>,
+}
+
+/// Whether the name of a file has one of these endings.
+fn ends_in(path: &Path, endings: &[String]) -> bool {
+    !endings.is_empty() && extension_of(&path.to_string_lossy()).is_some_and(|ending| endings.iter().any(|known| known.eq_ignore_ascii_case(ending)))
 }
 
 /// One language server definition (matching `HexServerEntry` from `language_servers.hor`).
@@ -71,6 +77,15 @@ pub struct LanguageServerSpec {
     pub tools_optional: Vec<String>,
     /// Project check keys (e.g. `"dotnet-project"`, `"tsconfig"`).
     pub project_checks: Vec<String>,
+    /// The files that it has in place of the usual server, in projects of a stack that names it.
+    #[serde(default)]
+    pub instead_for: Vec<String>,
+    /// The files that it has beside their server, in projects of a stack that names it.
+    #[serde(default)]
+    pub beside_for: Vec<String>,
+    /// What it asks another server through Hex.
+    #[serde(default)]
+    pub forwards: Option<Forwards>,
 }
 
 impl LanguageServerSpec {
@@ -112,6 +127,16 @@ impl LanguageServerSpec {
         self.extensions
             .iter()
             .any(|known| known.eq_ignore_ascii_case(ext))
+    }
+
+    /// Whether it has `path` in place of the usual server, in the projects of its stack.
+    pub fn is_instead(&self, path: &Path) -> bool {
+        ends_in(path, &self.instead_for)
+    }
+
+    /// Whether it has `path` beside the usual server, in the projects of its stack.
+    pub fn is_beside(&self, path: &Path) -> bool {
+        ends_in(path, &self.beside_for)
     }
 
     /// Resolved LSP `languageId` for `path`.
@@ -194,6 +219,7 @@ impl LanguageServerSpec {
             .as_ref()
             .map(|value| replace_root_token(value, &root));
         options.pull_diagnostics = self.pull_diagnostics;
+        options.listens_to = self.forwards.iter().map(|forwards| forwards.asks.clone()).collect();
         options.allow_resource_operations = true;
         options.client_name = "Hex".to_owned();
         options.client_version = env!("CARGO_PKG_VERSION").to_owned();
@@ -1262,6 +1288,22 @@ fn replace_root_token(value: &Value, root: &str) -> Value {
 }
 
 /// Puts the program that `python` finds in place of `{python}`. Without one the entry goes, and the server looks for itself.
+/// Puts the folder of a package of Node.js in the place of `{package <name> of <command>}`, and nothing where it isn't installed.
+pub(super) fn replace_package_tokens(value: &mut Value, folder_of: &dyn Fn(&str, &str) -> Option<String>) {
+    match value {
+        Value::Object(map) => map.values_mut().for_each(|value| replace_package_tokens(value, folder_of)),
+        Value::Array(list) => list.iter_mut().for_each(|value| replace_package_tokens(value, folder_of)),
+        Value::String(text) => replace_package_token(text, folder_of),
+        _ => {}
+    }
+}
+
+pub(super) fn replace_package_token(text: &mut String, folder_of: &dyn Fn(&str, &str) -> Option<String>) {
+    if let Some((package, command)) = text.strip_prefix("{package ").and_then(|rest| rest.strip_suffix('}')?.split_once(" of ")) {
+        *text = folder_of(package, command).unwrap_or_default();
+    }
+}
+
 pub(super) fn replace_python_token(value: &mut Value, python: &dyn Fn() -> Option<String>) {
     let Value::Object(map) = value else { return };
     map.retain(|_, value| {
@@ -1537,6 +1579,12 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
     .map(|(k, v)| (k.to_owned(), v.to_owned()))
     .collect();
 
+    let mut vue_langs = ts_langs.clone();
+    vue_langs.insert(".vue".to_owned(), "vue".to_owned());
+    let mut tailwind_langs = ts_langs.clone();
+    let more = [(".ts", "typescript"), (".css", "css"), (".scss", "scss"), (".less", "less"), (".vue", "vue"), (".svelte", "svelte"), (".astro", "astro")];
+    tailwind_langs.extend(more.map(|(ending, language)| (ending.to_owned(), language.to_owned())));
+
     let css_langs: BTreeMap<String, String> = [(".scss", "scss"), (".less", "less")]
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
@@ -1563,6 +1611,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["dotnet"]),
             tools_optional: vec![],
             project_checks: s(&["dotnet-project", "dotnet-restore"]),
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "python".into(),
@@ -1584,6 +1635,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["node"]),
             tools_optional: vec![],
             project_checks: s(&["python-environment"]),
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "slang".into(),
@@ -1605,6 +1659,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: vec![],
             tools_optional: vec![],
             project_checks: vec![],
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "cpp".into(),
@@ -1634,6 +1691,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: vec![],
             tools_optional: s(&["cmake"]),
             project_checks: s(&["compile-commands"]),
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "typescript".into(),
@@ -1655,6 +1715,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["node"]),
             tools_optional: vec![],
             project_checks: s(&["tsconfig"]),
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "html".into(),
@@ -1690,6 +1753,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["node"]),
             tools_optional: vec![],
             project_checks: vec![],
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "css".into(),
@@ -1715,6 +1781,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["node"]),
             tools_optional: vec![],
             project_checks: vec![],
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "json".into(),
@@ -1736,6 +1805,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["node"]),
             tools_optional: vec![],
             project_checks: vec![],
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "markdown".into(),
@@ -1757,6 +1829,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: vec![],
             tools_optional: vec![],
             project_checks: vec![],
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "d".into(),
@@ -1790,6 +1865,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["dcompiler"]),
             tools_optional: vec![],
             project_checks: s(&["dub-project"]),
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "yaml".into(),
@@ -1811,6 +1889,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["node"]),
             tools_optional: vec![],
             project_checks: vec![],
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "go".into(),
@@ -1832,6 +1913,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["go"]),
             tools_optional: vec![],
             project_checks: s(&["go-module"]),
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "java".into(),
@@ -1854,6 +1938,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["jdk"]),
             tools_optional: vec![],
             project_checks: vec![],
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "rust".into(),
@@ -1875,6 +1962,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["rustup"]),
             tools_optional: vec![],
             project_checks: vec![],
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "bash".into(),
@@ -1896,6 +1986,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["node"]),
             tools_optional: s(&["shellcheck"]),
             project_checks: vec![],
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "toml".into(),
@@ -1917,6 +2010,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["cargo"]),
             tools_optional: vec![],
             project_checks: vec![],
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "docker".into(),
@@ -1938,6 +2034,9 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["node"]),
             tools_optional: vec![],
             project_checks: vec![],
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
         },
         LanguageServerSpec {
             name: "svelte".into(),
@@ -1959,6 +2058,125 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             tools: s(&["node"]),
             tools_optional: vec![],
             project_checks: vec![],
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: None,
+        },
+        // The servers of stacks have no files of their own. The table of stacks says in which projects they are used.
+        LanguageServerSpec {
+            name: "vue".into(),
+            command: "vue-language-server".into(),
+            args: s(&["--stdio"]),
+            language_id: "vue".into(),
+            extensions: s(&[".vue"]),
+            language_ids: BTreeMap::new(),
+            about: "Vue components".into(),
+            install: Some("npm install -g @vue/language-server @vtsls/language-server".into()),
+            update: Some("npm install -g @vue/language-server@latest @vtsls/language-server@latest".into()),
+            repo: Some("vuejs/language-tools".into()),
+            version_args: Some(s(&["--version"])),
+            reload_patterns: s(&["tsconfig.json", "jsconfig.json"]),
+            needs_patterns: vec![],
+            settings: None,
+            initialization_options: None,
+            pull_diagnostics: false,
+            tools: s(&["node"]),
+            tools_optional: vec![],
+            project_checks: s(&["tsconfig"]),
+            instead_for: vec![],
+            beside_for: vec![],
+            forwards: Some(Forwards {
+                asks: "tsserver/request".into(),
+                answers: "tsserver/response".into(),
+                to: "vtsls".into(),
+                command: "typescript.tsserverRequest".into(),
+            }),
+        },
+        LanguageServerSpec {
+            name: "vtsls".into(),
+            command: "vtsls".into(),
+            args: s(&["--stdio"]),
+            language_id: "typescript".into(),
+            extensions: vec![],
+            language_ids: vue_langs,
+            about: "TypeScript in projects that use Vue. The compiler of TypeScript 7 doesn't read components yet.".into(),
+            install: Some("npm install -g @vtsls/language-server".into()),
+            update: Some("npm install -g @vtsls/language-server@latest".into()),
+            repo: Some("yioneko/vtsls".into()),
+            version_args: Some(s(&["--version"])),
+            reload_patterns: s(&["tsconfig.json", "jsconfig.json"]),
+            needs_patterns: vec![],
+            settings: Some(json!({
+                "vtsls": { "tsserver": { "globalPlugins": [{
+                    "name": "@vue/typescript-plugin",
+                    "location": "{package @vue/language-server of vue-language-server}",
+                    "languages": ["vue"],
+                    "configNamespace": "typescript",
+                    "enableForWorkspaceTypeScriptVersions": true
+                }] } }
+            })),
+            initialization_options: None,
+            pull_diagnostics: false,
+            tools: s(&["node"]),
+            tools_optional: vec![],
+            project_checks: s(&["tsconfig"]),
+            instead_for: s(&[".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"]),
+            beside_for: s(&[".vue"]),
+            forwards: None,
+        },
+        LanguageServerSpec {
+            name: "angular".into(),
+            command: "ngserver".into(),
+            args: s(&[
+                "--stdio",
+                "--tsProbeLocations",
+                "{package @angular/language-server of ngserver}",
+                "--ngProbeLocations",
+                "{package @angular/language-server of ngserver}",
+            ]),
+            language_id: "typescript".into(),
+            extensions: vec![],
+            language_ids: [(".html".to_owned(), "html".to_owned())].into(),
+            about: "Templates of Angular".into(),
+            install: Some("npm install -g @angular/language-server".into()),
+            update: Some("npm install -g @angular/language-server@latest".into()),
+            repo: Some("angular/angular".into()),
+            version_args: None,
+            reload_patterns: s(&["tsconfig.json"]),
+            needs_patterns: vec![],
+            settings: None,
+            initialization_options: None,
+            pull_diagnostics: false,
+            tools: s(&["node"]),
+            tools_optional: vec![],
+            project_checks: s(&["tsconfig"]),
+            instead_for: vec![],
+            beside_for: s(&[".html", ".ts"]),
+            forwards: None,
+        },
+        LanguageServerSpec {
+            name: "tailwind".into(),
+            command: "tailwindcss-language-server".into(),
+            args: s(&["--stdio"]),
+            language_id: "html".into(),
+            extensions: vec![],
+            language_ids: tailwind_langs,
+            about: "Classes of Tailwind CSS".into(),
+            install: Some("npm install -g @tailwindcss/language-server".into()),
+            update: Some("npm install -g @tailwindcss/language-server@latest".into()),
+            repo: Some("tailwindlabs/tailwindcss-intellisense".into()),
+            version_args: None,
+            reload_patterns: vec![],
+            needs_patterns: vec![],
+            settings: Some(json!({ "tailwindCSS": { "validate": true, "includeLanguages": {} }, "editor": { "tabSize": 2 } })),
+            initialization_options: None,
+            pull_diagnostics: false,
+            tools: s(&["node"]),
+            tools_optional: vec![],
+            project_checks: vec![],
+            instead_for: vec![],
+            beside_for: s(&[".html", ".htm", ".css", ".scss", ".less", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".vue", ".svelte", ".astro"]),
+            forwards: None,
         },
     ]
 }

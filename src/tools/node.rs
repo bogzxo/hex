@@ -42,6 +42,16 @@ pub fn manager(folder: &Path) -> &'static str {
     found.map_or("npm", |(_, manager)| manager)
 }
 
+/// The folder of `package`, of which `program` is a command that npm has installed. npm puts a script into the folder above
+/// `node_modules` on Windows, and a link to the file in the package elsewhere.
+#[must_use]
+pub fn package_of(program: &Path, package: &str) -> Option<PathBuf> {
+    let beside = program.parent()?;
+    let is_there = |folder: &PathBuf| folder.join("package.json").is_file();
+    let near = [beside.join("node_modules").join(package), beside.join("../lib/node_modules").join(package), beside.parent()?.join(package)];
+    near.into_iter().find(is_there).or_else(|| std::fs::canonicalize(program).ok()?.ancestors().map(Path::to_path_buf).find(is_there))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
