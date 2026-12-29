@@ -1,17 +1,16 @@
 # Sample games
 
-Three small 2D games made with Horizon and HIDL. Hex opens a copy of each, so you can take them apart.
+Three 2D Horizon and HIDL sample games. Hex opens an editable copy of each sample.
 
-| Folder | What it is |
-|---|---|
-| `super_solstice` | A platformer. Run, jump on enemies, hit blocks for coins and throw fireballs |
-| `rad_horizon_racer` | A race along the coast with a road that only looks as if it were in 3D |
-| `solstice_dungeon` | A dungeon seen from above, with dash combat, torches and enemies that find their way to you |
+| Folder | Description |
+| --- | --- |
+| `super_solstice` | Side-scrolling platformer with jumping, coins, enemies, and fireballs |
+| `rad_horizon_racer` | Pseudo-3D coastal racing game |
+| `solstice_dungeon` | Top-down dungeon with dash combat, torches, and pathfinding enemies |
 
-They are a module of Hex with a download of its own. Hex looks for them in `samples` beside the program, or where `HEX_SAMPLES` says.
+- Samples ship as an optional downloadable Hex module, located in `samples` beside the executable or at `HEX_SAMPLES`.
 
-## Licence
+## License
 
-The scripts, scenes, prefabs and layouts (`.hor`) are under the MIT licence, like Hex.
-
-The images in the `assets` folders aren't. They belong to their authors and are used here under a licence that the author of Hex holds. Look at them and play with them, but don't use them in a game of your own.
+- All `.hor` scripts, scenes, prefabs, and layouts are licensed under the MIT License like Hex.
+- **Asset restriction:** images under `assets/` aren't MIT-licensed—they belong to their respective authors under a license held by the Hex author and may be viewed and played here, not reused in your own games.

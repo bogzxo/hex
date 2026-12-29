@@ -1,47 +1,56 @@
-# Making a release for Windows
+# Making a release
 
-Everything up to the last step can be done again, and nothing before it can be seen by anybody.
+Every step before publishing the GitHub release is repeatable and invisible to users.
 
-1. Set the version in `Cargo.toml` and `setup/Cargo.toml` to the same three numbers, and write the change log under `## HexRS <version>`. The window for updates shows that part.
-2. Push Horizon and HIDL, run `packaging/pin.sh`, commit, and push the tag `v<version>`. GitHub builds the seven programs and `check_programs.ps1` looks at them. Load them into a folder, here `programs`.
-3. Collect the licences: `python packaging/licences.py --hex . --horizon ../horizon --hidl ../hidl --out build/licences`.
-4. If the programs get a signature for Windows, they get it now, because it changes them.
-5. Pack everything:
+## Release procedure
 
-       cargo run --manifest-path setup/Cargo.toml --release --features make --bin hexrs-pack -- list
-         --plan packaging/modules.json --changes CHANGELOG.md --version 5.0.0 --date 2027-01-03
-         --files programs --files build --files . --files <more> --kept <kept> --to publish
+1. Set the identical 3-part version in `Cargo.toml` and `setup/Cargo.toml`, and add release notes under `## HexRS <version>` in `CHANGELOG.md` (shown in the updater window).
+2. Push Horizon and HIDL, run `packaging/pin.sh`, commit, and push tag `v<version>` so GitHub builds the seven Windows binaries and verifies them with `check_programs.ps1`, then download them into `programs`.
+3. Collect third-party licenses: `python packaging/licences.py --hex . --horizon ../horizon --hidl ../hidl --out build/licences`.
+4. Apply Windows Authenticode signatures to the executables now, before packing, because signing modifies the binaries.
+5. Pack release artifacts from fresh clones (earlier `--files` roots take precedence):
 
-   What comes from the build and what is in a repository can be in different folders, the first one that has it counts. Take fresh clones, so that nothing of your own work gets in. `<kept>` has the files of each version. From the last two in it the changes are packed too, so it belongs into a backup. Nobody who already has a version loads all of the next one because of that.
-6. Sign the list: `hexrs-pack sign --to publish --kept <kept> --keys <keys>`. This looks through everything that was packed for a private key or a password first. A release for the public takes only a key that is built into the installer, and never one that was made for a test.
-7. Make the installers: `hexrs-pack finish --to publish --installer programs/hexrs-setup-window.exe --starter programs/hexrs-start-window.exe`. This checks the signature and every download as the installer does.
-8. Install from `publish` into a new folder and start it: `HexRS-Setup --quiet --into <new folder> --from publish/hexrs-windows-x64.json`.
-9. Make the release on GitHub with the tag, without the mark "Latest", and put every file of `publish` into it. The mark is set by hand when the installer has been seen and the change from Hex 4 was tried. Taking it off again stops that offer at once.
-10. Pack HIDL alone: `python packaging/hidl_alone.py --programs programs --licences build/licences --version 5.0.0 --out alone`. The package goes into a release in the repository of HIDL. In that of Hex earlier versions would take a `.zip` for their update.
-11. Build and pack Linux on Ubuntu 22.04, from the same three commits: `bash packaging/linux_build.sh <sources> <target> <programs> <web> <out>`. `<web>` is the page for games in a browser, the folder `targets/web` of the Windows release. It packs `HexRS-<version>-linux-x64.tar.gz` with every module and `hidl-<version>-linux-x64.tar.gz`. It checks that the programs run with glibc 2.35 and have no folder of whoever built them in them. `install.sh` in the archive is `packaging/linux_install.sh`. It puts the program into `~/.local/opt/hexrs`, never into `~/.local/share/hexrs`, where the settings are, and deletes only what its list names.
-12. Sign the archive for Linux and the package of HIDL: `hexrs-pack sign-file --files <file> --keys <keys>` writes `<file>.minisig`, which is published beside it. The archive and its `.sha256` go into the release of Hex.
-13. Build and pack macOS on GitHub: start the workflow `macos.yml` by hand on the commit of the release, with the profile `release`. With the profile `fast` it makes packages for a trial, which say so in their names. It runs `packaging/macos_programs.sh` and `packaging/macos_pack.sh`, tries the packages with `packaging/macos_trial.sh` on two versions of macOS and runs the tests of Hex, Horizon and HIDL on macOS and Linux. `HexRS-<version>-macos-arm64.dmg` goes into the release of Hex and `hidl-<version>-macos-arm64.tar.gz` into that of HIDL, each with its `.sha256`. Compare the checksums with the log of the run before you sign the files as in step 12. The app has a signature that names nobody, so macOS asks before the first start.
+```sh
+cargo run --manifest-path setup/Cargo.toml --release --features make --bin hexrs-pack -- list \
+  --plan packaging/modules.json --changes CHANGELOG.md --version 5.0.0 --date 2027-01-03 \
+  --files programs --files build --files . --files <more> --kept <kept> --to publish
+```
 
-`horizon-app.exe` runs programs in HIDL that have a window. `hidl` looks for it beside itself, so it comes with every package that has `hidl.exe`.
+   - `<kept>` stores files from previous versions to generate delta updates from the last two releases, so back it up safely.
+6. Sign the manifest: `hexrs-pack sign --to publish --kept <kept> --keys <keys>` (scans packed artifacts for private keys or passwords first; public releases must use a key embedded in the installer, never a test key).
+7. Build the installers: `hexrs-pack finish --to publish --installer programs/hexrs-setup-window.exe --starter programs/hexrs-start-window.exe` (verifies signatures and downloads identically to the installer).
+8. Test installation from `publish` into a clean directory: `HexRS-Setup --quiet --into <new folder> --from publish/hexrs-windows-x64.json`.
+9. Create the GitHub release on the tag without marking it "Latest", upload every file in `publish`, and set "Latest" manually only after verifying the installer and upgrading from Hex 4 (unchecking "Latest" stops the update offer immediately).
+10. Package standalone HIDL: `python packaging/hidl_alone.py --programs programs --licences build/licences --version 5.0.0 --out alone`. Publish this package in the HIDL repository, not Hex, because older Hex versions treat a `.zip` in the Hex release as an update.
+11. Build and package Linux on Ubuntu 22.04 from the exact same three commits: `bash packaging/linux_build.sh <sources> <target> <programs> <web> <out>` (where `<web>` is `targets/web` from the Windows release).
+    - Produces `HexRS-<version>-linux-x64.tar.gz` (all modules) and `hidl-<version>-linux-x64.tar.gz`, verifying glibc 2.35 compatibility and absence of builder paths.
+    - Embedded `install.sh` (`packaging/linux_install.sh`) installs into `~/.local/opt/hexrs` without touching settings in `~/.local/share/hexrs` and deletes only manifest-listed files.
+12. Sign the Linux and standalone HIDL archives: `hexrs-pack sign-file --files <file> --keys <keys>` writes `<file>.minisig` to upload alongside the archive and its `.sha256`.
+13. Trigger the `macos.yml` workflow manually on the release commit with profile `release` (profile `fast` produces labeled trial builds).
+    - Runs `packaging/macos_programs.sh`, `packaging/macos_pack.sh`, `packaging/macos_trial.sh` on two macOS versions, and the Hex, Horizon, and HIDL test suites on macOS and Linux.
+    - Compare checksums of `HexRS-<version>-macos-arm64.dmg` for Hex and `hidl-<version>-macos-arm64.tar.gz` for HIDL against the workflow log before signing via step 12.
+    - Unsigned app bundles prompt macOS Gatekeeper on first launch.
 
-`dxcompiler.dll` with its two texts `LICENSE.rtf` and `ThirdPartyNotices.rtf` comes from `rust/crates/horizon-graphics/vendor/dxc/x64` of Horizon. `hexrs-pack` refuses a release in which one of them isn't beside every program that draws in 3D. Hex takes them from there for a 3D game that it publishes.
+## Bundled runtime dependencies
 
-The names of the files that Hex up to 4.0.9 takes for its update are known to `hexrs-pack`. It refuses a folder with any other file of that kind.
+- `horizon-app.exe` runs windowed HIDL programs and must ship beside `hidl.exe` in every HIDL package.
+- `dxcompiler.dll`, `LICENSE.rtf`, and `ThirdPartyNotices.rtf` come from Horizon's `rust/crates/horizon-graphics/vendor/dxc/x64` (`hexrs-pack` rejects any release missing them beside 3D binaries, and Hex copies them into published 3D games).
+- `hexrs-pack` rejects unexpected legacy update filenames recognized by Hex `<= 4.0.9`.
 
 ## Keys
 
-`<keys>` is a folder outside of every repository. Its name and its place belong into no file and no message.
-
-- `hexrs-pack keys --to <keys> --copy <second folder>` makes two pairs, `main` and `spare`, and prints the public keys. These two go into `KEYS` in `setup/src/list.rs` before the programs of the release are built. The private ones are encrypted with a long random password each, which Windows encrypts for this account. If Windows is set up anew, these passwords can't be read any more, so set your own soon after.
-- `hexrs-pack password --keys <keys> --keys <second folder>` asks twice for a password, uses it for both keys in both folders and deletes the random ones. From then on `sign` asks for it.
-- `hexrs-pack check --keys <keys> --keys <second folder>` signs a text with every key in both folders and prints the public ones that accept it, to compare them with `KEYS`.
+- **Key secrecy:** `<keys>` must live outside every repository, and neither its path nor its contents belong in any file or message.
+- `hexrs-pack keys --to <keys> --copy <second folder>` creates `main` and `spare` key pairs and prints their public keys for `KEYS` in `setup/src/list.rs` (built into release installers).
+- **Windows DPAPI warning:** initial random private-key passwords are encrypted to the current Windows user account and become unreadable after an OS reinstall, so replace them promptly with your own password.
+- `hexrs-pack password --keys <keys> --keys <second folder>` sets a user password on both key folders and deletes the random passwords (`sign` prompts for it afterward).
+- `hexrs-pack check --keys <keys> --keys <second folder>` test-signs with every key in both folders and prints matching public keys to compare against `KEYS`.
 
 ### New keys
 
-1. Make them: `hexrs-pack keys --to <new keys> --copy <second folder>`.
-2. Let them count: `hexrs-pack change --keys <keys> --to <new keys> --kept <kept>` prints a few lines. Add them to the end of `setup/src/key_changes.txt` and commit. `KEYS` stays as it is, and nothing is ever taken out of `key_changes.txt`.
-3. Make the next release and sign it with the new keys. For everybody it is an ordinary update, also for somebody who leaves out this version. From then on the old keys count only for the releases before it.
+1. Generate new pairs: `hexrs-pack keys --to <new keys> --copy <second folder>`.
+2. Authorize them: run `hexrs-pack change --keys <keys> --to <new keys> --kept <kept>`, append its output to `setup/src/key_changes.txt`, and commit (keep `KEYS` unchanged and never remove lines from `key_changes.txt`).
+3. Publish and sign the next release with the new keys (all installations upgrade normally, even skipping versions, and old keys apply only to earlier releases).
 
-If the key `main` is lost, `--name spare` does the same with the other one. If both are lost, no installed Hex takes an update any more and everybody has to install it by hand.
-
-An installation learns of new keys with its next update and not before. So if somebody else has an old key, make that release at once.
+- **Key loss and compromise warnings:** if `main` is lost, pass `--name spare` to rotate with the backup key.
+- If both `main` and `spare` are lost, installed copies can no longer auto-update and require manual reinstallation.
+- Installations learn about key rotations only on their next update, so ship a rotated release immediately if a key is compromised.
