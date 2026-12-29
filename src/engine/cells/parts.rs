@@ -179,7 +179,7 @@ impl Planned {
             at.get(1).map_or_else(|| root.name.clone(), |inner| in_area(&root.name, &root.children[*inner].name))
         };
         let open = self.cells.iter().filter(|(key, _)| !loaded.contains(key)).flat_map(|(_, cell)| &cell.roots);
-        let grounds = units(&self.scene).filter(|(at, _)| is_split(&self.plan, at));
+        let grounds = units(&self.scene, &self.plan).filter(|(at, _)| is_split(&self.plan, at));
         let sections = |at: &[usize]| self.cells.keys().filter(|key| loaded.contains(key)).flat_map(|key| self.plan.sections(at, *key)).collect();
         LoadedPart { left_out: open.map(|at| name(at)).collect(), grounds: grounds.map(|(at, _)| (name(&at), sections(&at))).collect() }
     }

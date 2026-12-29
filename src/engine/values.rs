@@ -10,6 +10,7 @@ impl EngineWorkspaceView {
         match hit {
             Hit::Tag(tag, has) => self.press_tag(&tag, has),
             Hit::NewTag(tag) => self.make_tag(&tag),
+            Hit::Scatter(offers, name) => self.take_offer(offers, &name),
             Hit::TakeTag(tag) => self.press_tag(&tag, tags::Has::All),
             Hit::ManageTags => {
                 (self.popup, self.edit) = (None, None);
@@ -517,7 +518,9 @@ impl EngineWorkspaceView {
     /// The components that an entity of the open document can have.
     pub(super) fn component_kinds(&self) -> Vec<String> {
         if self.is_3d() {
-            schema3d::components().to_vec()
+            // A prefab can't have the contents of a scene in it.
+            let is_prefab = self.document.as_ref().is_some_and(|document| document.format.prefab());
+            schema3d::components().iter().filter(|kind| !is_prefab || *kind != cells::AREA).cloned().collect()
         } else {
             COMPONENTS.iter().map(|kind| (*kind).to_owned()).collect()
         }

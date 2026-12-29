@@ -13,10 +13,13 @@ use super::EngineWorkspaceView;
 use super::document::{self, Document};
 use super::gizmos::Tool;
 use super::viewport3d::ABOVE_GROUND;
+use super::ways;
 
 pub(super) const PATH: &str = "Path3D";
-/// The components that are as wide as the path beside them, and are nothing without one.
-const ALONG: &[&str] = &["River3D"];
+/// The components that are as wide as the path beside them.
+const WIDE: &[&str] = &["River3D", ways::ROAD];
+/// The components that are nothing without a path beside them.
+const ALONG: &[&str] = &["River3D", ways::ROAD, ways::FENCE];
 
 /// How far away the ground may be that a point is pulled over, in metres.
 const FAR: f32 = 1_000.0;
@@ -114,6 +117,16 @@ pub(super) fn lay(document: &mut Document, index: usize, height: impl Fn(Vec3) -
     new.write(&old, document, index)
 }
 
+/// Makes the path of an entity as wide as this, and where it is narrower or wider by itself by the same share.
+pub(super) fn widen(document: &mut Document, index: usize, width: f32) -> Result<(), String> {
+    let Some(old) = Path::of(document, index) else { return Ok(()) };
+    let mut new = old.clone();
+    let more = width / old.path.width.max(1.0e-6);
+    new.path.widths.iter_mut().for_each(|wide| *wide = (*wide * more * 100.0).round() / 100.0);
+    new.path.width = width;
+    new.write(&old, document, index)
+}
+
 impl Path {
     /// `None` without a path, and for one whose points can't be read.
     pub fn of(document: &Document, index: usize) -> Option<Self> {
@@ -131,8 +144,12 @@ impl Path {
         };
         let width = value("width").and_then(document::number).unwrap_or(usual.width);
         let closed = value("closed").is_some_and(|text| text.trim() == "true");
-        let wide = node.components.iter().any(|component| ALONG.contains(&&*component.kind));
+        let wide = node.components.iter().any(|component| WIDE.contains(&&*component.kind));
         Some(Self { component, place: document.world3(index).into(), path: Path3D { points, widths, width, closed }, wide })
+    }
+
+    pub fn width(&self) -> f32 {
+        self.path.width
     }
 
     /// Its points in the world.

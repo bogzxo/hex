@@ -89,6 +89,10 @@ struct Open {
     above: HashMap<u64, Vec<u64>>,
     /// The tools for code of each chat, which remember what they offered it.
     codes: HashMap<Option<u64>, Arc<Code>>,
+    /// The request that each chat works on now, by a number that no other request has.
+    requests: HashMap<u64, u64>,
+    /// The number of the newest request.
+    newest: u64,
 }
 
 impl Open {
@@ -217,6 +221,20 @@ impl Host {
 
     pub(super) fn forget_tickets(&self, chat: u64) {
         self.open().tickets.retain(|_, holder| *holder != Holder::Chat(chat));
+    }
+
+    /// The number of the request that a chat works on. Programs that aren't of Hex don't say where a request of theirs ends.
+    pub(super) fn request_of(&self, chat: Option<u64>) -> Option<u64> {
+        let mut open = self.open();
+        let next = open.newest + 1;
+        let request = *open.requests.entry(chat?).or_insert(next);
+        open.newest = open.newest.max(request);
+        Some(request)
+    }
+
+    /// What the chat changes from here on belongs to its next request.
+    pub(super) fn request_ended(&self, chat: u64) {
+        self.open().requests.remove(&chat);
     }
 
     /// Whether anybody may call.
@@ -466,6 +484,17 @@ mod tests {
     }
 
     /// Also reading needs a ticket, and each is new, for a chat as for programs from outside.
+    #[test]
+    fn each_request_of_a_chat_has_a_number_of_its_own() {
+        let host = Host::new().0;
+        let first = host.request_of(Some(7));
+        assert_eq!(first, host.request_of(Some(7)));
+        assert_ne!(first, host.request_of(Some(8)));
+        host.request_ended(7);
+        assert!(host.request_of(Some(7)) > host.request_of(Some(8)));
+        assert_eq!(host.request_of(None), None);
+    }
+
     #[test]
     fn nobody_hears_anything_without_a_ticket() {
         let folder = tempfile::tempdir().expect("a folder");

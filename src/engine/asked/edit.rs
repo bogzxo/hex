@@ -5,6 +5,7 @@ use std::path::Path;
 use glam::{Affine3A, Vec2, Vec3};
 use hidl_compiler::markers::{self, Shape};
 use horizon::assets2d::Loading;
+use horizon::scatter::{Repeat, mirrored};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -15,6 +16,8 @@ use super::super::viewport3d::surface::maps_of;
 use super::super::{path3d, prefabs, schema3d};
 use super::values::{Takes, flat};
 use super::{Scene, last_word, near};
+
+mod scatter;
 
 const BLOCK: &str = "PrototypeBlock3D";
 const MATERIAL: &str = "Material3D";
@@ -36,6 +39,7 @@ pub(crate) enum Do {
     Detach,
     Marker,
     Environment,
+    Scatter,
 }
 
 /// One change, as a call has it.
@@ -58,9 +62,58 @@ pub(crate) struct Step {
     /// In its parent, in degrees.
     pub rotation: Option<Vec<f32>>,
     pub scale: Option<Vec<f32>>,
-    pub on_ground: bool,
+    #[serde(deserialize_with = "stands")]
+    pub on_ground: Stands,
     pub material: Option<String>,
     pub slot: Option<String>,
+    /// Another scene that a copy is taken from.
+    pub from: Option<String>,
+    /// How many there are after a copy, with the original.
+    pub count: Option<usize>,
+    /// From one copy to the next, in metres.
+    pub step: Option<Vec<f32>>,
+    /// The point that copies go around, or that a mirror goes through.
+    pub around: Option<Vec<f32>>,
+    /// How far around they go, in degrees.
+    pub angle: Option<f32>,
+    /// The axis that a mirror looks along.
+    pub mirror: Option<String>,
+}
+
+/// What something is to stand on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum Stands {
+    #[default]
+    AsItIs,
+    /// The terrain, or the floor of a scene that has none.
+    Ground,
+    /// These entities, and the terrain beside them.
+    On(Vec<String>),
+}
+
+/// `true`, a name or a list of names.
+fn stands<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Stands, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged, expecting = "on_ground is true, or the name of what it stands on")]
+    enum Said {
+        Is(bool),
+        On(String),
+        OnOneOf(Vec<String>),
+    }
+    Ok(match Said::deserialize(from)? {
+        Said::Is(false) => Stands::AsItIs,
+        Said::Is(true) => Stands::Ground,
+        Said::On(name) => Stands::On(vec![name]),
+        Said::OnOneOf(names) => Stands::On(names),
+    })
+}
+
+/// An entity that is to stand on something.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Lands {
+    pub path: String,
+    /// What was named for it, empty for the ground.
+    pub on: Vec<String>,
 }
 
 /// What came of all steps.
@@ -69,7 +122,11 @@ pub(crate) struct Edited {
     /// What each step did, with the paths of what is there now.
     pub done: Vec<String>,
     /// Those that are to stand on the ground, which only somebody who knows the models can say.
-    pub on_ground: Vec<String>,
+    pub on_ground: Vec<Lands>,
+    /// All that the steps have put somewhere. None of it is the ground of another, unless a step names it.
+    pub placed: Vec<String>,
+    /// The groups that things are scattered for, which takes the ground and the models as well.
+    pub scattered: Vec<String>,
 }
 
 fn three(numbers: &[f32], what: &str) -> Result<Vec3, String> {
@@ -107,8 +164,14 @@ impl Scene {
             match self.step(step) {
                 Ok((done, stands)) => {
                     edited.done.push(done);
-                    if step.on_ground {
-                        edited.on_ground.extend(stands);
+                    if matches!(step.what, Do::Add | Do::Marker | Do::Move | Do::Copy | Do::Scatter) {
+                        edited.placed.extend(stands.iter().cloned());
+                    }
+                    if let (Do::Scatter, [group, rest @ ..]) = (step.what, stands.as_slice()) {
+                        edited.strews(group.clone(), !rest.is_empty());
+                    } else if step.on_ground != Stands::AsItIs {
+                        let on = if let Stands::On(names) = &step.on_ground { names.clone() } else { vec![] };
+                        edited.on_ground.extend(stands.into_iter().map(|path| Lands { path, on: on.clone() }));
                     }
                 }
                 Err(why) => {
@@ -162,11 +225,20 @@ impl Scene {
             }
             Do::Move => {
                 let ids = all(self)?;
-                if step.position.is_none() && step.rotation.is_none() && step.scale.is_none() && step.parent.is_none() && !step.on_ground {
+                if step.position.is_none() && step.rotation.is_none() && step.scale.is_none() && step.parent.is_none() && step.on_ground == Stands::AsItIs {
                     return Err("Where to? Give position, rotation, scale, parent or on_ground.".to_owned());
                 }
                 let paths = self.go(&ids, step)?;
                 (format!("moved {}", paths.join(", ")), paths)
+            }
+            Do::Copy if step.from.is_some() => {
+                let paths = self.copy_from(step)?;
+                (format!("copied {} from {} to {}", count(paths.len()), step.from.as_deref().unwrap_or_default(), paths.join(", ")), paths)
+            }
+            Do::Copy if step.count.is_some() || step.mirror.is_some() => {
+                let ids = all(self)?;
+                let paths = self.repeat(&ids, step)?;
+                (format!("made {} of {}: {}", if paths.len() == 1 { "1 copy".to_owned() } else { format!("{} copies", paths.len()) }, count(ids.len()), paths.join(", ")), paths)
             }
             Do::Copy => {
                 let id = one(self)?;
@@ -247,6 +319,11 @@ impl Scene {
                     self.document.write_all(vec![(*id, Write::NoComponent(at))], true)?;
                 }
                 (format!("took {name} from {}", count(ids.len())), vec![])
+            }
+            Do::Scatter => {
+                let (path, is_low) = self.scatter(step)?;
+                // Named twice, it is put on the ground first.
+                (format!("wrote the recipe of {path}"), vec![path; 1 + usize::from(is_low)])
             }
             Do::Environment => {
                 self.environment(step)?;
@@ -410,6 +487,59 @@ impl Scene {
             self.put(id, at, step.rotation.as_deref(), step.scale.as_deref())?;
         }
         Ok(paths)
+    }
+
+    /// Copies entities several times, in a line or around a point, or once behind a mirror.
+    fn repeat(&mut self, ids: &[usize], step: &Step) -> Result<Vec<String>, String> {
+        const MOST: usize = 1000;
+        if step.position.is_some() || step.rotation.is_some() || step.scale.is_some() || step.name.is_some() || step.parent.is_some() {
+            return Err("With count or mirror the copies follow from step or around. position, rotation, scale, name and parent are for one copy.".to_owned());
+        }
+        let around = step.around.as_deref().map(|at| three(at, "around")).transpose()?;
+        let by = if let Some(axis) = &step.mirror {
+            let normal = match axis.trim() {
+                "x" | "X" => Vec3::X,
+                "y" | "Y" => Vec3::Y,
+                "z" | "Z" => Vec3::Z,
+                _ => return Err("mirror is the axis it looks along: x, y or z.".to_owned()),
+            };
+            vec![mirrored(around.ok_or("Where is the mirror? Give around, a point it goes through.")?, normal)]
+        } else {
+            let count = step.count.unwrap_or(2);
+            if !(2..=MOST).contains(&count) {
+                return Err(format!("count is from 2 to {MOST}, with the original."));
+            }
+            match (around, &step.step) {
+                (Some(center), None) => Repeat::Ring { center, axis: Vec3::Y, sweep: step.angle.unwrap_or(360.0).to_radians() }.copies(count),
+                (None, Some(by)) => Repeat::Line { step: three(by, "step")? }.copies(count),
+                _ => return Err("How do the copies go on? Give either step, the way from one to the next, or around, a point.".to_owned()),
+            }
+        };
+        let made = self.document.copy_by(ids, &by)?;
+        Ok(made.into_iter().map(|id| self.path_of(id)).collect())
+    }
+
+    /// Copies entities out of the file of another scene or prefab. They stand where they stood there, or at the place of the step.
+    fn copy_from(&mut self, step: &Step) -> Result<Vec<String>, String> {
+        let from = step.from.as_deref().unwrap_or_default().trim();
+        if step.count.is_some() || step.mirror.is_some() {
+            return Err("Copy from the other scene first, and repeat or mirror it in a step of its own.".to_owned());
+        }
+        let inside = |path: &Path| path.components().all(|part| matches!(part, std::path::Component::Normal(_)));
+        if !inside(Path::new(from)) {
+            return Err(format!("from is a scene or prefab of this project, such as scenes/main.scene.hor, and {from} isn't."));
+        }
+        let path = self.root.join(from);
+        let text = std::fs::read_to_string(&path).map_err(|why| format!("{from} can't be read: {why}"))?;
+        let other = Self::read(&self.root, &path, &text)?;
+        let names = step.entity.iter().chain(&step.entities);
+        let ids = names.map(|name| other.at(name)).collect::<Result<Vec<_>, _>>()?;
+        if ids.is_empty() {
+            return Err("Which entities? Give entity or entities, by their names in the other scene.".to_owned());
+        }
+        let parent = step.parent.as_deref().map(str::trim).filter(|name| !name.is_empty()).map(|name| self.at(name)).transpose()?;
+        let new = self.document.paste(&other.document.copied_text(&ids)?, parent)?;
+        self.go(&new, &Step { parent: None, ..step.clone() })
     }
 
     // -- components ----------------------------------------------------------------------
@@ -815,6 +945,47 @@ mod tests {
     }
 
     #[test]
+    fn one_step_makes_a_row_a_ring_or_a_mirrored_copy() {
+        let crate_at = |x: f32| json!({ "do": "add", "name": "Crate", "position": [x, 0, 0], "component": "PrototypeBlock3D" });
+        let (edited, scene, _folder) = after(
+            YARD,
+            json!([
+                crate_at(1.0),
+                { "do": "copy", "entity": "Crate", "count": 4, "step": [0, 0, 2.5], "on_ground": true },
+                { "do": "copy", "entity": "Crate", "mirror": "x", "around": [0, 0, 0] },
+            ]),
+        );
+        assert_eq!(edited.done[1], "made 3 copies of 1 entity: Crate2, Crate3, Crate4");
+        let lands = |path: &str| Lands { path: path.to_owned(), on: vec![] };
+        assert_eq!(edited.on_ground, ["Crate2", "Crate3", "Crate4"].map(lands));
+        assert_eq!(edited.placed, ["Crate", "Crate2", "Crate3", "Crate4", "Crate5"]);
+        let at = |name: &str| scene.world_of(scene.at(name).unwrap());
+        assert!(at("Crate4").distance(Vec3::new(1.0, 0.0, 7.5)) < 1e-3 && at("Crate5").distance(Vec3::NEG_X) < 1e-3, "{}", scene.text());
+
+        let (_, scene, _folder) = after(YARD, json!([crate_at(4.0), { "do": "copy", "entity": "Crate", "count": 4, "around": [0, 0, 0] }]));
+        let sum: Vec3 = ["Crate", "Crate2", "Crate3", "Crate4"].iter().map(|name| scene.world_of(scene.at(name).unwrap())).sum();
+        assert!(sum.length() < 1e-3, "{}", scene.text());
+
+        assert!(refused(json!([{ "do": "copy", "entity": "Ground", "count": 3 }])).contains("either step"));
+        assert!(refused(json!([{ "do": "copy", "entity": "Ground", "mirror": "x" }])).contains("Where is the mirror"));
+        assert!(refused(json!([{ "do": "copy", "entity": "Ground", "count": 5000, "step": [1, 0, 0] }])).contains("from 2 to 1000"));
+    }
+
+    #[test]
+    fn entities_are_copied_out_of_another_scene() {
+        let (folder, mut scene) = project(YARD);
+        std::fs::write(folder.path().join("Other.scene.hor"), "scene 3d\n\nentity Camp {\n    position: (5, 0, 5),\n\n    entity Fire {\n        position: (1, 0, 0),\n        OmniLight3D light {},\n    }\n}\n").unwrap();
+        let copy = |name: &str, from: &str| steps(json!([{ "do": "copy", "from": from, "entity": name, "position": [20, 0, 0] }]));
+        let edited = scene.change(&copy("Camp", "Other.scene.hor")).unwrap();
+        assert_eq!(edited.done, ["copied 1 entity from Other.scene.hor to Camp"]);
+        assert!(scene.world_of(scene.at("Camp/Fire").unwrap()).distance(Vec3::new(21.0, 0.0, 0.0)) < 1e-3, "{}", scene.text());
+        for outside in ["../Other.scene.hor", "C:/Other.scene.hor"] {
+            assert!(scene.change(&copy("Camp", outside)).unwrap_err().contains("of this project"), "{outside}");
+        }
+        assert!(scene.change(&copy("Tent", "Other.scene.hor")).is_err());
+    }
+
+    #[test]
     fn things_are_added_at_a_place_of_the_world() {
         let (edited, scene, _folder) = after(
             YARD,
@@ -825,7 +996,7 @@ mod tests {
             ]),
         );
         assert_eq!(edited.done, ["added Lamps/Lamp2", "added Crate", "added OmniLight"]);
-        assert_eq!(edited.on_ground, ["OmniLight"]);
+        assert_eq!(edited.on_ground, [Lands { path: "OmniLight".to_owned(), on: vec![] }]);
         let text = scene.text();
         assert!(text.contains("entity Lamp2: prefabs.lamp {\n        position: (2, 0, 7),\n        rotation: (0, 90, 0),\n        tags: [night],\n    }"), "{text}");
         assert!(text.contains("PrototypeBlock3D prototypeBlock3D {\n        material: \"wood\",\n        size: (1, 1, 1),\n    },\n    RigidBody3D rigidBody3D {},"), "{text}");

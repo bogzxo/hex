@@ -7,6 +7,14 @@ Changes in Hex, by version.
 ### Engine workspace
 
 - **Large scenes:** scenes wider than 1,024 m are opened in cells. The tab Map in the dock shows them from above. Drag a rectangle to load that part for editing, select a cell to load or unload it, or choose Load Around Camera. Unloaded cells are displayed as simplified meshes, which are updated in the background after a change. Selecting an entity in the scene tree loads its cell. Saving a scene also prepares the simplified meshes of the changed cells for the game.
+- **Add menu:** commands are first, entities are in groups with a search. New entities stand on the ground in front of the camera.
+- **Copy and paste:** entities are copied as text, also between scenes. Arrange > Array makes copies in a line, a circle or mirrored, and Arrange > Mirror flips the selection.
+- **Scatter:** places many models or prefabs at random in a painted area, along a path or river, or around an entity or lake. The panel sets number, distance, scale, spacing, tilt and seed, and can change the group at any time.
+- **Roads and fences:** a road along a path levels and paints the terrain below it. A fence repeats a model along the path, on one side or on both.
+- **Terrain:** landforms, ramps, terraces and erosion as brushes or for the whole terrain, height maps with 16 bits in PNG and RAW files, openings, and layers by slope and height.
+- **Biomes:** the panel names the models that the project lacks. Copy Models to Project adds those of the module Forest Sample, all under CC0 1.0.
+- **Save as Prefab** links the original entity to the new prefab.
+- **Agents** have all of these tools. All changes of one request are one undo step.
 - **Inspector:** `loading` sets whether an entity is loaded always or near the camera. For `auto`, the line below names the reason, for example the script that uses the entity. Select it to open that line.
 - **Areas:** the component `Area3D` adds another scene file to the open scene. The button Open Area in the Inspector opens that file on its own.
 - **Profiler:** the number of loaded and waiting cells and their memory.

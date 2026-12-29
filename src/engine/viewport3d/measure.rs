@@ -8,17 +8,19 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use glam::{Affine3A, Vec3};
-use horizon::components3d::{AssetPath, Mesh3D, PrototypeBlock3D, Terrain3D, TerrainHeights3D};
+use horizon::components3d::{AssetPath, KNEE, Mesh3D, PrototypeBlock3D, Scatter3D, ScatterCollision3D, Terrain3D, TerrainHeights3D};
+use horizon::scatter::Cut;
 use horizon::scene::EntityId;
 use horizon::scene_view::join;
 use horizon_ui::overlay::{Span, corners_of};
 
-use super::super::document::Document;
+use super::super::document::{Document, stem_of};
 use super::super::library3d::Library3D;
 use super::super::sculpt3d::Lies;
 use super::super::snap3d;
 use super::Viewport3D;
 use super::ground::{LEVEL, enters, meets, normal_of};
+use super::scatter::{Strewn, Things};
 
 /// How long models that nobody has cooked yet are waited for.
 const PATIENCE: Duration = Duration::from_secs(45);
@@ -62,6 +64,41 @@ pub(in crate::engine) struct Measurer {
     pub missing: Vec<String>,
 }
 
+/// What came of a recipe.
+pub(in crate::engine) struct Strewed {
+    strewn: Strewn,
+    recipe: Scatter3D,
+    /// What else is below the group, changed or added by somebody.
+    kept: usize,
+}
+
+impl Strewed {
+    /// All of it in a few sentences: what is there, what was left out and why, and which of them have colliders.
+    pub fn says(&self, name: &str) -> String {
+        let (answer, recipe) = (&self.strewn.answer, &self.recipe);
+        let mut many = vec![0_usize; recipe.models.len()];
+        for one in &answer.placed {
+            many[one.thing] += 1;
+        }
+        let each: Vec<String> = recipe.models.iter().zip(&many).map(|(model, many)| format!("{} {many}", stem_of(model))).collect();
+        let asked = answer.placed.len() + answer.left_out.len();
+        let mut said = format!("placed {} of {asked} below {name}: {}, on {} m².", answer.placed.len(), each.join(", "), answer.area.round());
+        if !answer.left_out.is_empty() {
+            let reasons: Vec<String> = self.strewn.reasons().into_iter().map(|(many, why)| format!("{many} {why}")).collect();
+            said += &format!(" Left out {}: {}.", answer.left_out.len(), reasons.join(", "));
+        }
+        said += &match (recipe.collision, self.strewn.solid(recipe)) {
+            (_, 0) => " None has a Collider3D.".to_owned(),
+            (ScatterCollision3D::Auto, solid) => format!(" {solid} have a Collider3D, because they are higher than {KNEE} m."),
+            (_, solid) => format!(" {solid} have a Collider3D."),
+        };
+        if self.kept > 0 {
+            said += &format!(" {} others below it stayed as they were, since they were changed or added by hand.", self.kept);
+        }
+        said
+    }
+}
+
 fn written(path: &PathBuf) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
@@ -93,8 +130,52 @@ impl Measurer {
         self.files.iter().all(|(file, when)| written(file) == *when)
     }
 
+    /// Places the things of a group anew by its recipe, writes them into the document and reads the scene with them. What was
+    /// known of its places before isn't true any more then.
+    pub fn strew(&mut self, document: &mut Document, group: usize, goes_on: &dyn Fn() -> bool) -> Result<Strewed, String> {
+        let view = &mut self.view;
+        let library = Rc::clone(&view.library);
+        let recipe = view.scene.id_of(group).and_then(|id| view.scene.world.get::<Scatter3D>(id)).cloned();
+        let mut recipe = recipe.ok_or("it has no Scatter3D")?;
+        if recipe.models.is_empty() {
+            return Err("it has no models".to_owned());
+        }
+        let shape = view.shape(document, Vec3::from(document.world3(group).translation), &recipe)?;
+        let mut things = Things::default();
+        let end = Instant::now() + PATIENCE;
+        loop {
+            let waits = things.ask(&library, document, &recipe)?;
+            if waits.is_empty() {
+                break;
+            }
+            if !goes_on() {
+                return Err("Stopped".to_owned());
+            }
+            if Instant::now() >= end {
+                return Err(format!("{} can't be read or is still being prepared", waits.join(", ")));
+            }
+            library.models.borrow_mut().need(library.scattered.get(), things.assets());
+            library.models.borrow_mut().poll(&mut vec![]);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let own = document.placed_by(group, &recipe);
+        let kept = document.children_of(group).count() - own.len();
+        let around = view.surroundings(document, &shape, &view.families(&own));
+        let strewn = view.strew(document, &shape, &recipe, &things, &around)?;
+        document.put_strewn(group, &mut recipe, &strewn.answer.placed, &strewn.heights)?;
+        view.read_now(document);
+        // The next group keeps clear of these, so the scene holds their models now.
+        view.wait_for_shapes(true, goes_on);
+        Ok(Strewed { strewn, recipe, kept })
+    }
+
     fn triangles<'a>(&'a self, solid: &'a Solid) -> &'a [[Vec3; 3]] {
         solid.triangles.get_or_init(|| self.view.triangles(solid.id, Vec3::ZERO))
+    }
+
+    /// The edges of a lake, with the land to their left.
+    pub fn shore(&self, index: usize) -> Option<Vec<Vec<Cut>>> {
+        self.view.shore_of(index)
     }
 
     fn family(&self, index: usize) -> HashSet<EntityId> {
@@ -179,47 +260,69 @@ impl Measurer {
         found
     }
 
-    /// How far each of these goes up or down so that it stands on what is below it. Where nothing is below, it goes up to what
-    /// is above, since somebody gave it a height by guess. The lowest one goes first, so that what is to stand on it comes along.
-    pub fn set_down(&self, document: &Document, chosen: &[usize]) -> Result<Vec<(usize, f32)>, String> {
-        let mut own: Vec<(usize, HashSet<EntityId>, Span)> = Vec::new();
-        for index in chosen {
+    /// How far each of these goes up or down so that it stands on the ground: on the terrain at its place, or on the entities that
+    /// are named beside it. In a scene without a terrain there it is what lies below, or above if nothing does, since somebody gave
+    /// it a height by guess. That is never one of `placed`, which came together with it: reeds don't stand on reeds.
+    pub fn set_down(&self, document: &Document, chosen: &[(usize, Vec<usize>)], placed: &[usize]) -> Result<Vec<(usize, f32)>, String> {
+        struct Own<'a> {
+            index: usize,
+            on: &'a [usize],
+            family: HashSet<EntityId>,
+            span: Span,
+        }
+        let mut waiting: Vec<Own> = Vec::new();
+        for (index, on) in chosen {
             let at = Vec3::from(document.world3(*index).translation);
             // A lamp or a mark has no size.
-            own.push((*index, self.family(*index), self.span(*index).unwrap_or((at, at))));
+            waiting.push(Own { index: *index, on, family: self.family(*index), span: self.span(*index).unwrap_or((at, at)) });
         }
-        own.sort_by(|a, b| a.2.0.y.total_cmp(&b.2.0.y));
+        waiting.sort_by(|a, b| a.span.0.y.total_cmp(&b.span.0.y));
+        let placed: HashSet<EntityId> = placed.iter().flat_map(|index| self.family(*index)).collect();
         let world = &self.view.scene.world;
-        let mut moved: Vec<f32> = Vec::with_capacity(own.len());
-        for (number, (index, family, span)) in own.iter().enumerate() {
-            let middle = (span.0 + span.1) * 0.5;
-            let mut below: Vec<[Vec3; 3]> = Vec::new();
-            for solid in self.solids.iter().filter(|solid| solid.carries && !family.contains(&solid.id)) {
-                let by = match own.iter().position(|(_, family, _)| family.contains(&solid.id)) {
-                    // It still has to come down itself.
-                    Some(other) if other > number => continue,
-                    Some(other) => Vec3::Y * moved[other],
-                    None => Vec3::ZERO,
-                };
-                let (low, high) = solid.span;
-                if low.x < span.1.x + SAME && high.x > span.0.x - SAME && low.z < span.1.z + SAME && high.z > span.0.z - SAME && low.y + by.y <= span.1.y {
-                    below.extend(self.triangles(solid).iter().map(|triangle| triangle.map(|corner| corner + by)));
+        let mut moved: Vec<(Own, f32)> = Vec::with_capacity(waiting.len());
+        while !waiting.is_empty() {
+            // What something stands on goes first, and takes it along.
+            let is_carried = |own: &Own| waiting.iter().any(|other| other.index != own.index && own.on.contains(&other.index));
+            let own = waiting.remove(waiting.iter().position(|own| !is_carried(own)).unwrap_or(0));
+            let (low, high) = own.span;
+            let middle = (low + high) * 0.5;
+            let named: HashSet<EntityId> = own.on.iter().flat_map(|index| self.family(*index)).collect();
+            let land = self.lands.iter().filter_map(|(_, land)| Some(land.at(world, middle)?.y)).reduce(f32::max);
+            let carries = |solid: &&Solid| {
+                let is_ground = if own.on.is_empty() { !placed.contains(&solid.id) } else { named.contains(&solid.id) };
+                solid.carries && is_ground && !own.family.contains(&solid.id)
+            };
+            let surface = || {
+                let mut below: Vec<[Vec3; 3]> = Vec::new();
+                for solid in self.solids.iter().filter(carries) {
+                    let by = moved.iter().find(|(other, _)| other.family.contains(&solid.id)).map_or(Vec3::ZERO, |(_, by)| Vec3::Y * *by);
+                    let (from, to) = solid.span;
+                    // By guess it can be below what it names.
+                    let is_below = !own.on.is_empty() || from.y + by.y <= high.y;
+                    if is_below && from.x < high.x + SAME && to.x > low.x - SAME && from.z < high.z + SAME && to.z > low.z - SAME {
+                        below.extend(self.triangles(solid).iter().map(|triangle| triangle.map(|corner| corner + by)));
+                    }
                 }
-            }
-            let land = self.lands.iter().filter_map(|(_, land)| Some(land.at(world, middle)?.y)).filter(|height| *height <= middle.y + SAME);
-            let ground = snap3d::ground_under(*span, below.into_iter()).into_iter().chain(land).reduce(f32::max);
+                let top = below.iter().flatten().map(|corner| corner.y).reduce(f32::max)?;
+                let from = if own.on.is_empty() { own.span } else { (low.with_y(top), high.with_y(top + high.y - low.y)) };
+                snap3d::ground_under(from, below.into_iter())
+            };
             // The lowest thing above has an underside as well, and one stands on its top.
             let above = || {
-                let levels = self.levels_but(middle, family);
+                let without: HashSet<EntityId> = own.family.union(&placed).copied().collect();
+                let levels = self.levels_but(middle, &without);
                 let lowest = levels.last()?;
                 levels.iter().filter(|level| level.on == lowest.on).map(|level| level.height).reduce(f32::max)
             };
-            let ground = ground.or_else(above).ok_or_else(|| {
-                format!("No surface above or below {} at ({}, {}).", document.entities[*index].name, middle.x, middle.z)
+            let ground = if own.on.is_empty() { land.or_else(surface).or_else(above) } else { surface().or(land) };
+            let ground = ground.ok_or_else(|| {
+                let name = &document.entities[own.index].name;
+                format!("No ground above or below {name} at ({}, {}). Name what it stands on in on_ground, also if this call places it.", middle.x, middle.z)
             })?;
-            moved.push(ground - span.0.y);
+            let by = ground - low.y;
+            moved.push((own, by));
         }
-        Ok(own.into_iter().map(|(index, ..)| index).zip(moved).collect())
+        Ok(moved.into_iter().map(|(own, by)| (own.index, by)).collect())
     }
 }
 
@@ -328,14 +431,32 @@ mod tests {
     fn what_stands_nowhere_is_put_on_the_floor() {
         let (document, hall) = hall();
         // The crate is below the floor, where nothing carries it, so it goes up onto it.
-        let moved = hall.set_down(&document, &[3]).expect("a floor");
+        let moved = hall.set_down(&document, &[(3, vec![])], &[3]).expect("a floor");
         assert!((moved[0].1 - 3.5).abs() < 1e-3, "{moved:?}");
-        let moved = hall.set_down(&document, &[4]).expect("the table");
+        let moved = hall.set_down(&document, &[(4, vec![])], &[4]).expect("the table");
         assert!((moved[0].1 + 3.0).abs() < 1e-3, "{moved:?}");
         let near = hall.near(&document, Vec3::new(0.0, 6.5, 0.0), 3.0);
         assert_eq!(near.iter().map(|(index, _)| *index).collect::<Vec<_>>(), [4, 2, 1]);
         let (low, high) = hall.span(1).expect("a size");
         assert_eq!(high - low, Vec3::new(2.0, 1.0, 2.0));
         assert!(hall.span(4).is_none() && hall.missing.is_empty());
+    }
+    /// Reeds that came in one call stood on each other, and a camp on its own trees.
+    #[test]
+    fn what_comes_together_stands_beside_each_other_unless_it_names_the_other() {
+        const PILE: &str = "scene 3d\nentity Floor {\n    PrototypeBlock3D block { size: (40, 1, 40) },\n}\n\
+            entity Low {\n    position: (0, 4, 0),\n    PrototypeBlock3D block { size: (2, 1, 2) },\n}\n\
+            entity High {\n    position: (0.5, 6, 0),\n    PrototypeBlock3D block { size: (1, 1, 1) },\n}\n";
+        let document = Document::parse("Pile.scene.hor".into(), PILE.into()).expect("a scene");
+        let measurer = Measurer::new(Library3D::new(Path::new(".")), &document, &|| true);
+        let lifts = |chosen: &[(usize, Vec<usize>)]| {
+            let mut moved = measurer.set_down(&document, chosen, &[1, 2]).expect("a floor");
+            moved.sort_by_key(|(index, _)| *index);
+            moved.into_iter().map(|(_, by)| (by * 100.0).round() / 100.0).collect::<Vec<_>>()
+        };
+        assert_eq!(lifts(&[(1, vec![]), (2, vec![])]), [-3.0, -5.0], "both stand on the floor");
+        assert_eq!(lifts(&[(2, vec![1]), (1, vec![])]), [-3.0, -4.0], "the upper one stands on the lower one, which has come down first");
+        assert_eq!(lifts(&[(2, vec![1])]), [-1.0]);
+        assert!(measurer.set_down(&document, &[(1, vec![])], &[0, 1]).unwrap_err().contains("Name what it stands on"));
     }
 }

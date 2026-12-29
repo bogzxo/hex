@@ -15,6 +15,7 @@ use super::super::document::triple;
 use super::super::library3d::Library3D;
 use super::super::path3d;
 use super::super::viewport3d::measure::{Level, Measurer};
+use super::edit::Lands;
 use super::{Scene, flat};
 
 /// How long the models of a scene are kept after the last question.
@@ -49,9 +50,19 @@ pub(crate) struct Ask {
     /// The entity to which a distance is measured.
     pub to: Option<String>,
     pub count: Option<usize>,
-    /// Metres to the right of a path.
+    /// Metres to the right of a path, or outwards from its edge when `side` says which one.
     #[serde(default)]
     pub offset: f32,
+    pub side: Option<Edge>,
+}
+
+/// An edge of a path, as somebody sees it who goes along.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Edge {
+    Left,
+    Right,
+    Both,
 }
 
 /// What came of it.
@@ -60,11 +71,15 @@ pub(crate) enum Measured {
     Text(String),
     /// How far entities go up or down so that they stand on the ground.
     Lifts(Vec<(String, f32)>),
+    /// The scene with what was scattered in it, and what came of each group.
+    Scattered { text: String, said: Vec<String> },
 }
 
 enum Work {
     Ask(Ask),
-    SetDown(Vec<String>),
+    /// What is to stand on something, and what else was placed with it.
+    SetDown(Vec<Lands>, Vec<String>),
+    Scatter(Vec<String>),
 }
 
 /// A question on its way to the thread that knows the scene.
@@ -87,15 +102,25 @@ impl Measuring {
     pub(crate) fn ask(&self, folder: &Path, path: &Path, text: String, ask: Ask, cancel: &Cancel) -> Result<String, String> {
         match self.order(folder, path, text, Work::Ask(ask), cancel)? {
             Measured::Text(text) => Ok(text),
-            Measured::Lifts(_) => Err("Nothing was measured.".to_owned()),
+            _ => Err("Nothing was measured.".to_owned()),
         }
     }
 
-    /// How far these entities go up or down until they stand on something.
-    pub(crate) fn set_down(&self, folder: &Path, path: &Path, text: String, names: Vec<String>, cancel: &Cancel) -> Result<Vec<(String, f32)>, String> {
-        match self.order(folder, path, text, Work::SetDown(names), cancel)? {
+    /// How far these entities go up or down until they stand on the terrain, or on what each of them names. Nothing stands on what
+    /// was `placed` in the same call unless it names that.
+    pub(crate) fn set_down(&self, folder: &Path, path: &Path, text: String, lands: Vec<Lands>, placed: Vec<String>, cancel: &Cancel) -> Result<Vec<(String, f32)>, String> {
+        match self.order(folder, path, text, Work::SetDown(lands, placed), cancel)? {
             Measured::Lifts(lifts) => Ok(lifts),
-            Measured::Text(_) => Err("Nothing was measured.".to_owned()),
+            _ => Err("Nothing was measured.".to_owned()),
+        }
+    }
+
+    /// Places the things of these groups by their recipes. Answers with the text of the scene that has them, and with what was
+    /// placed for each group and what wasn't.
+    pub(crate) fn scatter(&self, folder: &Path, path: &Path, text: String, groups: Vec<String>, cancel: &Cancel) -> Result<(String, Vec<String>), String> {
+        match self.order(folder, path, text, Work::Scatter(groups), cancel)? {
+            Measured::Scattered { text, said } => Ok((text, said)),
+            _ => Err("Nothing was placed.".to_owned()),
         }
     }
 
@@ -143,7 +168,7 @@ fn serve(orders: &Receiver<Order>) {
                     // Nothing has to be loaded for a flat one.
                     return match &order.work {
                         Work::Ask(ask) => flat::answer(&scene, ask).map(Measured::Text),
-                        Work::SetDown(_) => Err("Only in a 3D scene are things put on the ground.".to_owned()),
+                        Work::SetDown(..) | Work::Scatter(_) => Err("Only in a 3D scene are things put on the ground.".to_owned()),
                     };
                 }
                 // Models that another program wrote anew are read anew.
@@ -157,10 +182,15 @@ fn serve(orders: &Receiver<Order>) {
                 }
                 known = Some(Known { scene, measurer });
             }
+            if let Work::Scatter(groups) = &order.work {
+                // It isn't the scene that was read any more afterwards. Its models stay in the library.
+                return known.take().ok_or("The scene can't be read.")?.scatter(groups, &|| !order.cancel.is_stopped());
+            }
             let known = known.as_ref().ok_or("The scene can't be read.")?;
             match &order.work {
                 Work::Ask(ask) => known.answer(ask).map(Measured::Text),
-                Work::SetDown(names) => known.lifts(names).map(Measured::Lifts),
+                Work::SetDown(lands, placed) => known.lifts(lands, placed).map(Measured::Lifts),
+                Work::Scatter(_) => Err("Nothing was placed.".to_owned()),
             }
         })();
         let _ = order.reply.send(answer);
@@ -223,11 +253,25 @@ impl Known {
         on.and_then(|index| paths.get(index)).cloned().unwrap_or_else(|| "the scene".to_owned())
     }
 
-    fn lifts(&self, names: &[String]) -> Result<Vec<(String, f32)>, String> {
-        let ids = names.iter().map(|name| self.scene.at(name)).collect::<Result<Vec<_>, _>>()?;
-        let moved = self.measurer.set_down(&self.scene.document, &ids)?;
+    fn lifts(&self, lands: &[Lands], placed: &[String]) -> Result<Vec<(String, f32)>, String> {
+        let at = |names: &[String]| names.iter().map(|name| self.scene.at(name)).collect::<Result<Vec<_>, _>>();
+        let ids = lands.iter().map(|one| Ok((self.scene.at(&one.path)?, at(&one.on)?))).collect::<Result<Vec<_>, String>>()?;
+        // A later step may have taken it away again.
+        let placed: Vec<usize> = placed.iter().filter_map(|name| self.scene.at(name).ok()).collect();
+        let moved = self.measurer.set_down(&self.scene.document, &ids, &placed)?;
         let paths = self.scene.paths();
         Ok(moved.into_iter().map(|(index, by)| (paths[index].clone(), by)).collect())
+    }
+
+    /// Places one group after the other, so that the second one keeps clear of the first.
+    fn scatter(mut self, groups: &[String], goes_on: &dyn Fn() -> bool) -> Result<Measured, String> {
+        let mut said = Vec::with_capacity(groups.len());
+        for name in groups {
+            let group = self.scene.at(name)?;
+            let strewed = self.measurer.strew(&mut self.scene.document, group, goes_on).map_err(|why| format!("{name}: {why}."))?;
+            said.push(strewed.says(name));
+        }
+        Ok(Measured::Scattered { text: self.scene.text().to_owned(), said })
     }
 
     fn answer(&self, ask: &Ask) -> Result<String, String> {
@@ -358,23 +402,54 @@ impl Known {
         let index = self.scene.at(entity)?;
         let count = ask.count.unwrap_or(10).clamp(1, MOST_POINTS);
         let line = path3d::Path::of(&self.scene.document, index).and_then(|path| path.line());
-        let (points, closed, what) = match &line {
-            Some(line) => (line.cuts().iter().map(|cut| cut.at).collect::<Vec<_>>(), line.is_closed(), "along"),
-            None => {
+        let length_of = |points: &[Vec3]| points.windows(2).map(|pair| pair[0].distance(pair[1])).sum::<f32>();
+        let shore = if line.is_none() { self.measurer.shore(index) } else { None };
+        let shore = shore.into_iter().flatten().map(|cuts| cuts.iter().map(|cut| cut.at).collect::<Vec<_>>());
+        let shore = shore.max_by(|a, b| length_of(a).total_cmp(&length_of(b)));
+        let is_shore = shore.is_some();
+        let (points, closed, what) = match (&line, shore) {
+            (Some(line), _) => (line.cuts().iter().map(|cut| cut.at).collect::<Vec<_>>(), line.is_closed(), "along"),
+            (None, Some(mut shore)) => {
+                // Its last place is its first one again.
+                let is_closed = shore.len() > 3 && shore[0].distance(shore[shore.len() - 1]) < 1.0e-3;
+                if is_closed {
+                    shore.pop();
+                }
+                (shore, is_closed, "along the shore of")
+            }
+            (None, None) => {
                 let (low, high) = self.measurer.span(index).ok_or_else(|| format!("{} has neither a Path3D nor a size.", paths[index]))?;
                 let corner = |x: f32, z: f32| Vec3::new(x, low.y, z);
                 (vec![corner(low.x, low.z), corner(low.x, high.z), corner(high.x, high.z), corner(high.x, low.z)], true, "around")
             }
         };
-        let length: f32 = points.windows(2).map(|pair| pair[0].distance(pair[1])).sum();
+        // How wide it is differs along a river.
+        let half = |at: Vec3| {
+            let cuts = line.as_ref().map_or(&[][..], |line| line.cuts());
+            cuts.iter().min_by(|a, b| a.at.distance_squared(at).total_cmp(&b.at.distance_squared(at))).map_or(0.0, |cut| cut.half)
+        };
+        if ask.side.is_some() && line.is_none() && !is_shore {
+            return Err(format!("{} has no Path3D, so it has no left and right side.", paths[index]));
+        }
+        let ways: &[f32] = match ask.side {
+            // The land is always to the left there.
+            _ if is_shore => &[-1.0],
+            None | Some(Edge::Right) => &[1.0],
+            Some(Edge::Left) => &[-1.0],
+            Some(Edge::Both) => &[-1.0, 1.0],
+        };
+        let length = length_of(&points);
         lines.note(&format!("{count} places {what} {}, {} m long. Position on the ground, then the rotation that looks along it:", paths[index], metres(length)));
         for (at, way) in spread(&points, closed, count) {
             let right = Vec3::new(-way.z, 0.0, way.x).normalize_or_zero();
-            let at = at + right * ask.offset;
-            let (height, what) = self.below(paths, at + Vec3::Y * 0.5, true, Some(index));
+            let edge = if ask.side.is_some() { half(at) } else { 0.0 };
             let turn = (-way.x).atan2(-way.z).to_degrees().round();
             let turn = if turn == 0.0 { 0.0 } else { turn };
-            lines.push(&format!("{} (0, {turn}, 0) {what}", place(at.with_y(height.unwrap_or(at.y)))));
+            for way in ways {
+                let at = at + right * (edge + ask.offset) * *way;
+                let (height, what) = self.below(paths, at + Vec3::Y * 0.5, true, Some(index));
+                lines.push(&format!("{} (0, {turn}, 0) {what}", place(at.with_y(height.unwrap_or(at.y)))));
+            }
         }
         Ok(())
     }
@@ -411,6 +486,10 @@ mod tests {
         let along = ask(json!({ "what": "along", "entity": "Way", "count": 3, "offset": 2 }));
         assert!(along.ends_with("(2, 0, 10) (0, 0, 0) Floor\n(2, 0, 5) (0, 0, 0) Floor\n(2, 0, 0) (0, 0, 0) Floor"), "{along}");
         assert!(ask(json!({ "what": "along", "entity": "Table", "count": 4 })).contains("4 places around Table"));
+        let edges = ask(json!({ "what": "along", "entity": "Way", "count": 1, "side": "both", "offset": 1 }));
+        let sides: Vec<&str> = edges.lines().skip(1).collect();
+        assert!(sides.len() == 2 && sides[0].starts_with("(-") && sides[1] == sides[0].replacen("(-", "(", 1), "{edges}");
+        assert!(asked(&measuring, json!({ "what": "along", "entity": "Table", "side": "left" })).is_err());
         for wrong in [json!({ "what": "ground" }), json!({ "what": "ray", "points": [[1, 2, 3]] }), json!({ "what": "size", "entity": "Tabel" })] {
             assert!(asked(&measuring, wrong.clone()).is_err(), "{wrong}");
         }
@@ -419,11 +498,19 @@ mod tests {
     #[test]
     fn things_are_put_on_the_ground_by_their_names() {
         let measuring = Measuring::default();
-        let names = vec!["Lamp".to_owned()];
-        let lifts = measuring.set_down(Path::new("."), Path::new("Yard.scene.hor"), YARD.to_owned(), names, &Cancel::default()).expect("the table is below");
-        assert!(lifts[0].0 == "Lamp" && (lifts[0].1 + 8.0).abs() < 1e-3, "{lifts:?}");
+        let lands = |path: &str, on: &[&str]| vec![Lands { path: path.to_owned(), on: on.iter().map(|&name| name.to_owned()).collect() }];
+        let lift = |on: &[&str], placed: &[&str]| {
+            let placed = placed.iter().map(|&name| name.to_owned()).collect();
+            let lifts = measuring.set_down(Path::new("."), Path::new("Yard.scene.hor"), YARD.to_owned(), lands("Lamp", on), placed, &Cancel::default());
+            lifts.expect("something is below")
+        };
+        let near = |lifts: &[(String, f32)], far: f32| lifts.len() == 1 && lifts[0].0 == "Lamp" && (lifts[0].1 - far).abs() < 1e-3;
+        assert!(near(&lift(&["Table"], &[]), -8.0), "{:?}", lift(&["Table"], &[]));
+        // What came in the same call is no ground, unless it is asked for by its name.
+        assert!(near(&lift(&["Floor"], &["Table", "Lamp"]), -9.0), "{:?}", lift(&["Floor"], &["Table", "Lamp"]));
+        assert!(near(&lift(&["Table"], &["Table", "Lamp"]), -8.0), "{:?}", lift(&["Table"], &["Table", "Lamp"]));
         let flat = "scene 2d\nentity A {}\n".to_owned();
-        assert!(measuring.set_down(Path::new("."), Path::new("A.scene.hor"), flat, vec!["A".to_owned()], &Cancel::default()).expect_err("no heights").contains("3D"));
+        assert!(measuring.set_down(Path::new("."), Path::new("A.scene.hor"), flat, lands("A", &[]), vec![], &Cancel::default()).expect_err("no heights").contains("3D"));
     }
 
     #[test]

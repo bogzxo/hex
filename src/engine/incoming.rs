@@ -12,22 +12,25 @@ use horizon_input::Modifiers;
 
 use super::{EngineWorkspaceView, clips};
 use super::assets_dock::Category;
+use super::nature_set::Offer;
 
 /// Formats of 3D programs that Hex can't read.
 const FOREIGN: [&str; 8] = ["blend", "dae", "3ds", "max", "stl", "ply", "usd", "usdz"];
 
 /// What was let go together, and where.
 pub(super) struct Incoming {
-    results: Receiver<Result<Arrived, String>>,
+    pub(super) results: Receiver<Result<Arrived, String>>,
     /// Only one alone goes into the scene, several would all stand in the same place.
-    place: Option<Vec2>,
+    pub(super) place: Option<Vec2>,
 }
 
-enum Arrived {
+pub(super) enum Arrived {
     /// It lies in the project now.
     File(PathBuf),
     /// It is there for its clips. It stays where it is until somebody takes one of them.
     Clips(PathBuf),
+    /// The models of the biomes are in the project, and this says how many.
+    Set(String),
 }
 
 /// Whether nothing but clips is read from such a file. A `.glb` may have a model or clips in it, or both.
@@ -266,7 +269,7 @@ pub(super) fn alike(a: &Path, b: &Path) -> bool {
 }
 
 /// Copies a file under a name that nobody looks at and gives it its own once all of it is there.
-fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(super) fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
     let folder = to.parent().unwrap_or(Path::new(""));
     std::fs::create_dir_all(folder)?;
     let part = folder.join(format!(".{}.part", to.file_name().unwrap_or_default().to_string_lossy()));
@@ -408,8 +411,14 @@ impl EngineWorkspaceView {
                         self.spawn_asset(file, None, world);
                     }
                 }
+                Ok(Arrived::Set(says)) => self.push_console(says, false),
                 Err(error) => self.push_console(error, true),
             }
+        }
+        // Whether they are there or not, the panel no longer says that they are on their way.
+        let is_copying = self.view3d.get_mut().as_ref().is_some_and(|view| matches!(view.brush.offer, Offer::Copies(_)));
+        if any && is_copying {
+            self.renew_biome();
         }
         any
     }

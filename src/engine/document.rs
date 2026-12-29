@@ -17,6 +17,10 @@ use super::lands::{Land, Lands, Sculpted};
 use super::masks::{Mask, Masks, Painted};
 use super::schema3d;
 
+mod copies;
+mod strewn;
+pub use strewn::{SCATTER, is_prefab, recipe_fields, stem_of};
+
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const UNDO_LIMIT: usize = 80;
 
@@ -1041,6 +1045,8 @@ pub(super) struct Document {
     pub(super) chosen: Vec<usize>,
     undo: Vec<Step>,
     redo: Vec<Step>,
+    /// The request of an agent whose changes are made now.
+    request: Option<u64>,
 }
 
 /// Where undo and redo go to.
@@ -1053,6 +1059,14 @@ struct Step {
     stroke: Option<Stroke>,
     /// What was written into other files together with this step.
     files: Option<Arc<[FileChange]>>,
+    /// The request of an agent that it was made for. Steps of one request go and come back together.
+    request: Option<u64>,
+}
+
+impl Step {
+    fn is_one_with(&self, other: &Self) -> bool {
+        self.request.is_some() && self.request == other.request
+    }
 }
 
 /// What a stroke has changed beside the text.
@@ -1159,6 +1173,7 @@ impl Document {
             chosen: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
+            request: None,
         })
     }
 
@@ -1370,10 +1385,21 @@ impl Document {
 
     /// The way back to a text in which was chosen what the view said last.
     fn step(&self, source: String, stroke: Option<Stroke>) -> Step {
-        Step { source, chosen: self.chosen.clone(), stroke, files: None }
+        Step { source, chosen: self.chosen.clone(), stroke, files: None, request: self.request }
+    }
+
+    /// Changes from here on belong to this request of an agent, until another one or `None` is said.
+    pub(super) fn works_for(&mut self, request: Option<u64>) {
+        self.request = request;
     }
 
     fn add_step(&mut self, step: Step) {
+        // The step before it leads back to the text before the whole request already.
+        let is_covered = step.stroke.is_none() && self.undo.last().is_some_and(|last| last.stroke.is_none() && last.is_one_with(&step));
+        if is_covered {
+            self.redo.clear();
+            return;
+        }
         if self.undo.len() >= UNDO_LIMIT {
             self.undo.remove(0);
         }
@@ -1486,21 +1512,29 @@ impl Document {
     }
 
     pub fn undo(&mut self) {
-        if let Some(step) = self.undo.pop() {
+        while let Some(step) = self.undo.pop() {
             let there = self.go_to(step, true);
+            let goes_on = self.undo.last().is_some_and(|next| next.is_one_with(&there));
             self.redo.push(there);
+            if !goes_on {
+                break;
+            }
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some(step) = self.redo.pop() {
+        while let Some(step) = self.redo.pop() {
             let there = self.go_to(step, false);
+            let goes_on = self.redo.last().is_some_and(|next| next.is_one_with(&there));
             self.undo.push(there);
+            if !goes_on {
+                break;
+            }
         }
     }
 
     /// Answers with the way back.
-    fn go_to(&mut self, Step { source, chosen, mut stroke, files }: Step, back: bool) -> Step {
+    fn go_to(&mut self, Step { source, chosen, mut stroke, files, request }: Step, back: bool) -> Step {
         match &mut stroke {
             Some(Stroke::Painted(painted)) => self.masks.step(painted, back, next_revision()),
             Some(Stroke::Sculpted(sculpted)) => self.lands.step(Arc::make_mut(sculpted), next_revision()),
@@ -1510,7 +1544,7 @@ impl Document {
         if source != here {
             let _ = self.replace_source(source);
         }
-        Step { source: here, chosen: std::mem::replace(&mut self.chosen, chosen), stroke, files }
+        Step { source: here, chosen: std::mem::replace(&mut self.chosen, chosen), stroke, files, request }
     }
 
     pub fn world(&self, index: usize) -> Affine2 {

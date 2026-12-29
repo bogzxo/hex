@@ -5,7 +5,12 @@ mod arrange;
 mod ground;
 pub(super) mod measure;
 mod over;
+mod repeat;
+pub(super) mod scatter;
+mod scattering;
+mod wayside;
 pub(super) mod surface;
+mod tool_panel;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -16,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
 use horizon::components3d::{Animator3D, AssetPath, BoneAttachment3D, Collider3D, Environment3D, EnvironmentPreset3D, EnvironmentPresets3D, GroundPart3D, Plants3D, Terrain3D, TerrainHeights3D, attach_to_bone};
-use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, PrototypeBlock3D, Quality3D, Water3D, block_tree};
+use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, PrototypeBlock3D, Quality3D, TerrainHole3D, Water3D, block_tree};
 use horizon::core::diagnostics::SlowRender;
 use horizon::scene3d::streaming::authored::height_grids;
 use horizon::scene3d::streaming::landscape;
@@ -40,12 +45,13 @@ use super::gizmos::Tool;
 use super::library3d::Library3D;
 use super::markers3d::Sight;
 use super::models::News;
+use super::nature_set::Offer;
 use super::gizmos3d::{self, Grip, Pull, Stand};
-use super::grass3d::{self, Brush, Mode, Paints, Tab};
+use super::grass3d::{self, Brush, MapAsked, Mode, Paints, Tab};
 use super::play::LivePoses;
 use super::path3d::{self, Bend};
 use super::presets3d::Presets;
-use horizon_ui::look::parts;
+use horizon_ui::look::{parts, text};
 use super::sculpt3d;
 use super::plates::Plates;
 use super::selection::{self, Along};
@@ -54,6 +60,7 @@ use super::world3d::{DocumentWorld3D, Light};
 use super::{Hit, Popup, Region, label, pill, plates};
 pub(super) use arrange::{Arrange, shifted};
 pub(super) use over::says_of;
+pub(super) use scattering::Offers;
 
 /// Seconds from one frame to the next while the chosen figure plays its clip.
 const ACTING: f32 = 1.0 / 60.0;
@@ -69,6 +76,9 @@ const FOOT: f32 = 92.0;
 /// The row with its modes, and one with tiles for the kinds of places.
 const MODES: f32 = 34.0;
 const TILES: f32 = 82.0;
+/// How far from the sides of the panel a note below them stands, and how high each of its lines is.
+const NOTE: f32 = 12.0;
+const NOTE_LINE: f32 = 16.0;
 
 /// What the view can show, as its menu has it.
 const VIEWS: &[(DebugView, &str)] = &[
@@ -126,10 +136,18 @@ pub(super) enum Chip {
     /// A mode of the brush, and a page of the single plants that it can paint. `None` closes them.
     Mode(Mode),
     Kinds(Option<usize>),
+    /// Does what the brush is set to on the whole terrain.
+    WholeLand,
+    /// Asks for a height map to stamp, or writes the terrain into one.
+    HeightMap(MapAsked),
+    /// Copies the models of the forest sample for the biomes.
+    CopyModels,
     /// Between the sliders, where a click is not meant for the scene.
     Panel,
     /// The panel of a clip that is tried on.
     Clip(clips::Press),
+    /// The panel of copies in a row.
+    Tool(tool_panel::Part),
 }
 
 /// How fine the picture is, as the sliders have it. They follow [`Settings3D`].
@@ -289,7 +307,17 @@ fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brus
     if !kinds.is_empty() {
         high += TABS * (1 + open.len() + usize::from(page.is_some() && pages > 1)) as f32;
     }
-    let panel = brush_panel(below, top + high);
+    let ends = if mode == Mode::Sculpt && rows.iter().flatten().any(|tab| matches!(tab.paints, Paints::Stamp(_))) { ends_of_sculpting(brush, active) } else { vec![] };
+    high += TABS * ends.len() as f32;
+    let is_biome = mode == Mode::Biomes && matches!(active, Some(Paints::Biome(_)));
+    let (lacks, offer) = if is_biome { (&*brush.lacks, brush.offer.says()) } else { (&[][..], None) };
+    let wrap = |ctx: &Paint<'_>, says: &str| parts::wrap(ctx.font, says, text::SMALL, PANEL.x - NOTE * 2.0);
+    let mut lines: Vec<_> = lacks.iter().flat_map(|lack| wrap(ctx, lack)).map(|line| (line, ctx.theme.warning())).collect();
+    lines.extend(offer.iter().flat_map(|says| wrap(ctx, says)).map(|line| (line, ctx.theme.quiet())));
+    let can_copy = is_biome && matches!(brush.offer, Offer::Copy(_));
+    let button = if can_copy { TABS } else { 0.0 };
+    let note = if lines.is_empty() { 0.0 } else { lines.len() as f32 * NOTE_LINE + NOTE } + button;
+    let panel = brush_panel(below, top + high + note);
     paint_panel(ctx, panel, hits);
     if modes.len() > 1 {
         let width = (panel.width - 12.0) / modes.len() as f32;
@@ -332,6 +360,15 @@ fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brus
             label(ctx.canvas, ctx.font, &name, rect.x + middle.max(2.0), looks.bottom() + 5.0, ctx.theme.text);
             hits.push(Region::new(rect, Hit::View3D(Chip::Paints(tab.paints)), tab.says.clone()));
         }
+        if can_copy {
+            let rect = Rect::new(panel.x + NOTE, panel.bottom() - button, panel.width - NOTE * 2.0, 24.0);
+            paint_choice(ctx, rect, "Copy Models to Project", false);
+            hits.push(Region::new(rect, Hit::View3D(Chip::CopyModels), "Copy the models of the Forest Sample into this project for all biomes"));
+        }
+        for (at, (line, color)) in lines.iter().enumerate() {
+            let row = Rect::new(panel.x + NOTE, panel.bottom() - note + at as f32 * NOTE_LINE, panel.width - NOTE * 2.0, NOTE_LINE);
+            parts::word(ctx.canvas, ctx.font, row, line, text::SMALL, *color);
+        }
         return;
     }
     let mut row = |ctx: &mut Paint<'_>, tabs: Vec<(&str, &str, bool, Chip)>, hits: &mut Vec<Region>| {
@@ -348,6 +385,9 @@ fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brus
     }
     for tabs in others {
         row(ctx, choices(tabs, active), hits);
+    }
+    for tabs in &ends {
+        row(ctx, tabs.iter().map(|(name, says, chip)| (&**name, *says, false, *chip)).collect(), hits);
     }
     if kinds.is_empty() {
         return;
@@ -366,6 +406,19 @@ fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brus
         let turn = |name, to: usize| (name, "More plant types", false, Chip::Kinds(Some(to % pages)));
         row(ctx, vec![turn("Previous", page + pages - 1), turn("Next", page + 1)], hits);
     }
+}
+
+/// What there is to press below the tools for the land, row after row.
+fn ends_of_sculpting(brush: &Brush, active: Option<Paints>) -> Vec<Vec<(String, &'static str, Chip)>> {
+    let mut rows = vec![];
+    if let Some(name) = brush.map_name(active) {
+        rows.push(vec![(name.to_owned(), "Choose another height map", Chip::HeightMap(MapAsked::Take))]);
+    }
+    if active.is_some_and(EngineWorkspaceView::works_everywhere) {
+        rows.push(vec![("Apply to Whole Terrain".to_owned(), "Apply the tool with these settings to the whole terrain", Chip::WholeLand)]);
+    }
+    rows.push(vec![("Export Height Map...".to_owned(), "Write the terrain to a PNG or RAW file with 16 bits per pixel", Chip::HeightMap(MapAsked::Give))]);
+    rows
 }
 
 /// The track of a slider in a panel.
@@ -419,6 +472,10 @@ enum Hold {
     Slide(usize),
     /// Moves a slider of the brush, for what it paints.
     SlideBrush(usize, Paints),
+    /// Moves a slider of the panel for copies.
+    SlideTool(u8),
+    /// Moves that panel, which was so far from the pointer.
+    MoveTool(Vec2),
     /// Paints grass.
     Brush,
     /// A marker that is being put down, which turns to the pointer.
@@ -549,6 +606,8 @@ fn standing(normal: Vec3, aligned: bool) -> Quat {
 
 const BLOCK: &str = "PrototypeBlock3D";
 const WATER: &str = "Water3D";
+/// Metres of the box that shows where an opening in the terrain is.
+const HOLE_HIGH: f32 = 1.0;
 /// Metres above the ground at which a new water has its surface, so that it can be seen before there is a hollow for it.
 pub(super) const ABOVE_GROUND: f32 = 0.2;
 /// Metres above the ground at which a new lamp hangs. On it, it lights next to nothing.
@@ -575,6 +634,13 @@ pub(super) struct Viewport3D {
     /// The models of the project, which others show too.
     pub(super) library: Rc<Library3D>,
     pub(super) brush: Brush,
+    /// Copies that are on show while their panel is open.
+    copies: Option<repeat::Copies>,
+    /// The group that is chosen, if it is one that was scattered.
+    scattering: Option<scattering::Scattering>,
+    wayside: Option<wayside::Wayside>,
+    /// Where the panel of these two is.
+    tool_stands: tool_panel::Stands,
     /// Physics knows the colliders of the scene as they are, with the shapes of all models.
     ground_known: bool,
     /// Whether the scene was read since the last frame, by somebody who couldn't wait for the next one.
@@ -689,6 +755,10 @@ impl Viewport3D {
             idle: None,
             trial: None,
             tries: None,
+            copies: None,
+            scattering: None,
+            wayside: None,
+            tool_stands: tool_panel::Stands::default(),
         }
     }
 
@@ -1431,7 +1501,15 @@ impl EngineWorkspaceView {
         self.paint_plates(ctx, &plates, hits);
         let first = hits.len();
         let below = view.under_the_plates(area);
-        if brush_panel(below, 0.0).right() < area.right() {
+        if let Some(lines) = view.tool_lines() {
+            let root = self.project.as_deref().unwrap_or(Path::new("."));
+            let picture = |ctx: &mut Paint<'_>, area: Rect, file: &Path| {
+                let file = root.join(file);
+                super::thumbs::paint(ctx.canvas, ctx.theme, area, &self.thumbs.of(&file), &file, false, 1.0);
+            };
+            let tracks = tool_panel::paint(ctx, below, &lines, &mut view.tool_stands, self.pointer(), &picture, hits);
+            view.keep_tracks(tracks);
+        } else if brush_panel(below, 0.0).right() < area.right() {
             paint_brush(ctx, below, &rows, &view.brush, hits);
         }
         if let Some(trial) = &view.trial {
@@ -1492,13 +1570,21 @@ impl EngineWorkspaceView {
             Chip::Axes => view.own_axes = !view.own_axes,
             Chip::Paints(paints) => {
                 view.brush.choose(paints);
+                let lacks_map = view.brush.lacks_map(paints);
                 if let Paints::Biome(which) = paints {
                     self.prepare_biome(which, true);
+                }
+                if lacks_map {
+                    self.ask_for_map(MapAsked::Take);
                 }
             }
             Chip::Mode(mode) => view.brush.turn_to(mode),
             Chip::Kinds(page) => view.brush.show_kinds(page),
+            Chip::WholeLand => self.work_everywhere(),
+            Chip::HeightMap(asked) => self.ask_for_map(asked),
+            Chip::CopyModels => self.bring_models(),
             Chip::Slide(_) | Chip::Brush(_) | Chip::Panel => {}
+            Chip::Tool(part) => self.press_tool(part),
             Chip::Clip(press) => {
                 if let Some(trial) = &mut view.trial
                     && trial.press(press)
@@ -1698,6 +1784,10 @@ impl EngineWorkspaceView {
             ctx.redraw();
             ctx.request_smooth();
         }
+        self.follow_way();
+        if self.tend_scatter() {
+            ctx.redraw_after(LOADING);
+        }
         if self.sculpt(self.view_area.get(), dt) {
             ctx.redraw();
             ctx.request_smooth();
@@ -1867,7 +1957,12 @@ impl EngineWorkspaceView {
             let Some(block) = node.component(BLOCK) else { return node.component(WATER).is_some() };
             document::field_value(&block.fields, &document.source, &["csg"]).is_some_and(|csg| csg.trim() == "subtract")
         };
-        self.chosen().into_iter().filter(cut).filter_map(|index| view.stand(document, index).block).collect()
+        let holes = self.chosen().into_iter().filter_map(|index| {
+            let id = view.scene.id_of(index)?;
+            let size = view.scene.world.get::<TerrainHole3D>(id)?.size.abs();
+            Some((view.scene.world.world_matrix(id)?.into(), Vec3::new(size.x, HOLE_HIGH, size.y) * 0.5))
+        });
+        self.chosen().into_iter().filter(cut).filter_map(|index| view.stand(document, index).block).chain(holes).collect()
     }
 
     /// What the model of an entity is made of, as the fields of a component. An entity that has a material for one slot gets the next.
@@ -2343,7 +2438,7 @@ impl EngineWorkspaceView {
     pub(super) fn release_3d(&mut self, keep: bool) {
         let Some(view) = self.view3d.get_mut() else { return };
         view.let_go();
-        if self.end_stroke(keep) || self.end_bend(keep) {
+        if self.end_area() || self.end_stroke(keep) || self.end_bend(keep) {
             return;
         }
         let Some(view) = self.view3d.get_mut() else { return };
@@ -2425,6 +2520,9 @@ impl EngineWorkspaceView {
         if let Some(index) = added {
             if stands {
                 self.lay_path(index, spot);
+                if kind == Some(super::ways::ROAD) {
+                    self.pave_new(index);
+                }
             }
             self.select(added);
         }
@@ -2448,6 +2546,25 @@ impl EngineWorkspaceView {
             InputEvent::Pointer(p) if p.phase == Phase::Down => {
                 let (bare, hit) = (bare(self, p.position), self.hit(p.position));
                 let free = self.view3d.get_mut().as_ref().is_some_and(|view| !view.stage.is_held());
+                if let (true, false, MouseButton::Left, Some(Hit::View3D(Chip::Tool(tool_panel::Part::Slide(which))))) = (free, open, p.button, &hit) {
+                    self.slide_tool(*which, p.position.x);
+                    if let Some(view) = self.view3d.get_mut() {
+                        view.take_hold(Hold::SlideTool(*which), p.position);
+                    }
+                    ctx.focus();
+                    ctx.capture();
+                    ctx.redraw();
+                    return true;
+                }
+                if let (true, false, MouseButton::Left, Some(Hit::View3D(Chip::Tool(tool_panel::Part::Grip)))) = (free, open, p.button, &hit) {
+                    if let Some(view) = self.view3d.get_mut() {
+                        let from = view.tool_stands.away - p.position;
+                        view.take_hold(Hold::MoveTool(from), p.position);
+                    }
+                    ctx.focus();
+                    ctx.capture();
+                    return true;
+                }
                 // Alt goes round what is chosen, whatever is under the pointer. After F that is a handle more often
                 // than not.
                 let Modifiers { alt, shift, .. } = event.modifiers;
@@ -2467,7 +2584,8 @@ impl EngineWorkspaceView {
                     && !self.space
                     && !event.modifiers.alt
                     && (!event.modifiers.shift || self.sculpts())
-                    && self.begin_stroke(p.position, area, event.modifiers.primary(), event.modifiers.shift);
+                    && (self.begin_area(p.position, area, event.modifiers.primary())
+                        || self.begin_stroke(p.position, area, event.modifiers.primary(), event.modifiers.shift));
                 let slides = !open && matches!(hit, Some(Hit::View3D(Chip::Brush(_))));
                 let paints = slides.then(|| self.paints().unwrap_or(Paints::Biome(0)));
                 let hand = self.space || tool == super::Tool::Hand;
@@ -2541,14 +2659,18 @@ impl EngineWorkspaceView {
                     return view.stage.event_in(ctx, event, area, |_| None) != CameraInput::Nothing;
                 };
                 *last = p.position;
-                match *hold {
+                let hold = *hold;
+                match hold {
                     Hold::Slide(which) => view.slide(which, p.position.x, area),
                     Hold::SlideBrush(which, paints) => view.slide_brush(paints, which, p.position.x, area),
+                    Hold::SlideTool(which) => self.slide_tool(which, p.position.x),
+                    Hold::MoveTool(from) => view.tool_stands.away = p.position + from,
                     Hold::Frame(_) => {}
                     Hold::Mark => {
                         let ray = view.stage.ray(p.position, area);
                         self.turn_mark(p.position, ray);
                     }
+                    Hold::Brush if view.has_area() => self.draw_area(p.position, area),
                     Hold::Brush => self.stroke(p.position, area),
                     Hold::Grip => self.pull_3d(p.position, area, event.modifiers.primary(), event.modifiers.shift),
                 }
@@ -2571,6 +2693,7 @@ impl EngineWorkspaceView {
                     self.choose_within(p.position, area);
                 }
                 self.let_mark_go(p.phase == Phase::Up);
+                self.end_way(p.phase == Phase::Up);
                 self.release_3d(p.phase == Phase::Up);
                 ctx.release();
                 ctx.request_smooth();
@@ -2657,7 +2780,7 @@ impl EngineWorkspaceView {
                     view.frame(selected.filter(|_| !event.modifiers.shift), area.size());
                     ctx.request_smooth();
                     true
-                } else if !open && self.brush_key(&event.event) {
+                } else if !open && (self.area_key(&event.event) || self.brush_key(&event.event)) {
                     true
                 } else {
                     false
@@ -4314,6 +4437,70 @@ mod tests {
         assert!(view.save());
         assert_eq!(std::fs::read_dir(root.join("terrain/Island_Terrain")).unwrap().count(), 0, "flat ground has no file");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A mountain and a ramp follow the pointer until the button is let go, and each is one step back. The whole terrain takes a tool at
+    /// once, and what is exported can be stamped again.
+    #[test]
+    fn landforms_and_ramps_are_placed_and_a_height_map_goes_out_and_in() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().to_path_buf();
+        let path = root.join("Island.scene.hor");
+        std::fs::write(&path, "scene 3d\n").unwrap();
+        let mut view = view();
+        *view.view3d.get_mut() = None;
+        view.set_workspace_data(Some(root.clone()), None);
+        view.load(path.clone());
+        assert!(view.create_blocks("Terrain: Small Terrain, 128 m"));
+        see_land(&mut view, &root, &path);
+        let height = |view: &EngineWorkspaceView, at: Vec2| {
+            view.document.as_ref().unwrap().lands.get("terrain/Island_Terrain").map_or(0.0, |land| land.heights.height_at(at))
+        };
+        let area = view.layout(BOUNDS).view;
+        let (middle, aside) = (area.center(), area.center() + Vec2::new(0.0, area.height * 0.2));
+
+        view.press_3d(Chip::Paints(Paints::Stamp(2)));
+        assert_eq!(view.paints(), Some(Paints::Stamp(2)));
+        view.view3d.get_mut().as_mut().unwrap().brush.slide(Paints::Stamp(2), 0, 0.3);
+        assert!(view.begin_stroke(middle, area, false, false));
+        let first = height(&view, Vec2::ZERO);
+        assert!(first > 10.0, "a plateau stands there while the button is held, {first}");
+        view.stroke(middle + Vec2::X * area.width * 0.3, area);
+        assert!(height(&view, Vec2::ZERO) < first, "it went along and left nothing behind");
+        view.stroke(middle, area);
+        assert!(view.end_stroke(true));
+        see_land(&mut view, &root, &path);
+        let plateau = height(&view, Vec2::ZERO);
+        assert!((plateau - first).abs() < 0.5, "{plateau} and {first}");
+
+        view.press_3d(Chip::Paints(Paints::Ramp));
+        view.view3d.get_mut().as_mut().unwrap().brush.slide(Paints::Ramp, 0, 0.3);
+        assert!(view.begin_stroke(middle, area, false, false));
+        view.stroke(aside, area);
+        assert!(view.end_stroke(false));
+        assert_eq!(height(&view, Vec2::ZERO), plateau, "Escape leaves nothing of a ramp");
+
+        view.press_3d(Chip::Paints(Paints::Land(horizon::terrain::Tool::Terrace)));
+        view.press_3d(Chip::WholeLand);
+        see_land(&mut view, &root, &path);
+        let file = root.join("land.png");
+        view.press_3d(Chip::HeightMap(MapAsked::Give));
+        assert_eq!(view.take_asked_map(), Some(MapAsked::Give));
+        view.with_map(MapAsked::Give, &file);
+        assert!(file.is_file());
+        let document = view.document.as_mut().unwrap();
+        document.undo();
+        document.undo();
+        assert_eq!(height(&view, Vec2::ZERO), 0.0);
+        see_land(&mut view, &root, &path);
+
+        view.press_3d(Chip::Paints(Paints::Stamp(5)));
+        assert_eq!(view.take_asked_map(), Some(MapAsked::Take), "there is none yet");
+        view.with_map(MapAsked::Take, &file);
+        view.press_3d(Chip::WholeLand);
+        let high = height(&view, Vec2::ZERO);
+        assert!(high > 10.0, "{high}");
+        assert_eq!(view.take_asked_map(), None);
     }
 
     #[test]

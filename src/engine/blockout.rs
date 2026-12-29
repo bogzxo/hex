@@ -29,7 +29,7 @@ pub(super) const SEEDS: &[Seed] = &[
         ],
     },
     Seed {
-        name: "Corridor with corner",
+        name: "Corridor with Corner",
         blocks: &[
             ("Floor", [0.0, -0.1, 0.0], 0.0, "box", [2.4, 0.2, 8.0], "material: \"slate\""),
             ("Outer", [-1.1, 1.5, 0.0], 90.0, "box", [8.0, 3.0, 0.2], ""),

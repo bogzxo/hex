@@ -5,16 +5,18 @@ use std::path::{Path, PathBuf};
 
 use glam::Vec3;
 use horizon::components3d::Terrain3D;
-use horizon::terrain::{Reach, Shape};
+use horizon::terrain::{Form, HeightMap, Reach, Shape};
 use serde::Deserialize;
 
-use super::super::document::{Document, triple};
+use super::super::document::Document;
 use super::super::grass3d::{self, Canvas3D, Paints};
 use super::super::ground3d::{self, GROUND, Kept, free_path};
 use super::super::library3d::Library3D;
-use super::super::sculpt3d::{self, Lies};
+use super::super::nature_set::{self, Offer};
+use super::super::sculpt3d::{self, Lies, Work};
 use super::super::viewport3d::Viewport3D;
-use super::super::{biomes3d, document};
+use super::super::ways::{self, FENCE, Paves, ROAD};
+use super::super::{biomes3d, document, path3d};
 
 /// The most points of a line.
 const MOST_POINTS: usize = 200;
@@ -34,6 +36,14 @@ pub(crate) enum What {
     Paint,
     River,
     Lake,
+    Road,
+    Fence,
+    Terrace,
+    Erode,
+    Stamp,
+    HeightMap,
+    Export,
+    AddModels,
 }
 
 /// A change of the land, as a call has it.
@@ -66,6 +76,11 @@ impl Lent {
     /// A document that nobody has open.
     pub(crate) fn from_file(path: &Path) -> Result<Self, String> {
         Document::load(path).map(Self::of)
+    }
+
+    /// What is changed in it from here on belongs to this request of an agent.
+    pub(crate) fn works_for(&mut self, request: Option<u64>) {
+        self.document.works_for(request);
     }
 
     pub(crate) fn text(&self) -> &str {
@@ -103,6 +118,9 @@ fn flat(at: Vec3) -> String {
 
 /// Changes the land of a document and answers with what was done. `folder` is that of the game.
 pub(crate) fn shape(folder: &Path, lent: &mut Lent, asked: &Shaping, goes_on: &dyn Fn() -> bool) -> Result<String, String> {
+    if asked.what == What::AddModels {
+        return nature_set::add(folder);
+    }
     if asked.points.is_empty() || asked.points.len() > MOST_POINTS {
         return Err(format!("Where? Give 1 to {MOST_POINTS} points, one centre or a line."));
     }
@@ -119,6 +137,13 @@ pub(crate) fn shape(folder: &Path, lent: &mut Lent, asked: &Shaping, goes_on: &d
         What::Paint => land.paint(asked, &spots, goes_on),
         What::River => land.river(asked, &spots),
         What::Lake => land.lake(asked, &spots),
+        What::Road => land.road(asked, &spots),
+        What::Fence => land.fence(asked, &spots),
+        What::Terrace | What::Erode => land.wear(asked, &spots),
+        What::Stamp => land.stamp(asked, &spots),
+        What::HeightMap => land.take_map(asked),
+        What::Export => land.give_map(asked),
+        What::AddModels => unreachable!("it needs no land"),
     };
     if done.is_err() {
         // A field that was written for this goes too.
@@ -219,8 +244,13 @@ impl<'a> Land<'a> {
 
     /// Changes the heights and says how high it is now at some of the places.
     fn change(&mut self, shape: Shape, line: &[Vec3], reach: Reach) -> Result<String, String> {
+        self.work(Work::Shape(shape, line, reach), line)
+    }
+
+    /// Does something to the land and says how high it is now at some places.
+    fn work(&mut self, work: Work<'_>, line: &[Vec3]) -> Result<String, String> {
         let old: Vec<Option<f32>> = line.iter().map(|at| self.height(*at)).collect();
-        let is_changed = sculpt3d::shape(self.document, &self.root, &self.view.scene.world, &self.lies, shape, (line, reach), self.before.clone())?;
+        let is_changed = sculpt3d::work(self.document, &self.root, &self.view.scene.world, &self.lies, work, self.before.clone())?;
         if !is_changed {
             return Err("The land is like that already, so nothing was changed.".to_owned());
         }
@@ -271,6 +301,77 @@ impl<'a> Land<'a> {
         Ok(format!("Smoothed {} within {} m. {heights}", self.name, metres(radius)))
     }
 
+    /// Steps, or what rain leaves.
+    fn wear(&mut self, asked: &Shaping, spots: &[Spot]) -> Result<String, String> {
+        let radius = asked.radius.unwrap_or(20.0);
+        let line: Vec<Vec3> = spots.iter().map(|spot| spot.at).collect();
+        let reach = Reach { full: radius * 0.7, fade: radius * 0.3 };
+        if asked.what == What::Terrace {
+            let step = asked.amount.unwrap_or(2.0);
+            let heights = self.change(Shape::Terrace(step), &line, reach)?;
+            return Ok(format!("Made steps of {} m on {} within {} m. {heights}", metres(step), self.name, metres(radius)));
+        }
+        let heights = self.change(Shape::Erode(asked.amount.unwrap_or(0.5).min(1.0), document::next_revision()), &line, reach)?;
+        Ok(format!("Eroded {} within {} m. {heights}", self.name, metres(radius)))
+    }
+
+    /// A landform or a height map of the project, around the first point. A second one says where its x goes.
+    fn stamp(&mut self, asked: &Shaping, spots: &[Spot]) -> Result<String, String> {
+        let (radius, height) = (asked.radius.unwrap_or(40.0), asked.amount.unwrap_or(20.0));
+        let name = asked.with.as_deref().map(str::trim).filter(|with| !with.is_empty()).unwrap_or("mountain");
+        let form = sculpt3d::FORMS.iter().find(|(_, known)| known.eq_ignore_ascii_case(name));
+        let map = match form {
+            Some((form, _)) => Form::map(*form, document::next_revision() as i32),
+            None if HeightMap::is_name(name) => sculpt3d::read_map(&self.file(name)?)?,
+            None => {
+                let known: Vec<String> = sculpt3d::FORMS.iter().map(|(_, name)| name.to_lowercase()).collect();
+                return Err(format!("There is no landform {name}. with is {}, or a height map of the project as .png, .raw or .r16.", known.join(", ")));
+            }
+        };
+        let at = spots[0].at;
+        let turn = spots.get(1).map_or(0.0, |to| (to.at.z - at.z).atan2(to.at.x - at.x));
+        let mut stamp = sculpt3d::stamp_of(radius, height, 0.0, false);
+        (stamp.at, stamp.turn) = (glam::Vec2::new(at.x, at.z), turn);
+        let heights = self.work(Work::Stamp(&map, stamp), &[at])?;
+        Ok(format!("Stamped {name} on {}, {} m high and {} m to each side. {heights}", self.name, metres(height), metres(radius)))
+    }
+
+    /// A file of the project. A call reaches nothing outside of it.
+    fn file(&self, name: &str) -> Result<PathBuf, String> {
+        let path = Path::new(name);
+        let is_inside = path.components().all(|part| matches!(part, std::path::Component::Normal(_)));
+        if is_inside { Ok(self.root.join(path)) } else { Err(format!("{name} isn't a path inside of the project, such as terrain/hills.png.")) }
+    }
+
+    fn map_file(&self, asked: &Shaping) -> Result<(String, PathBuf), String> {
+        let name = asked.with.as_deref().map(str::trim).filter(|with| HeightMap::is_name(with)).ok_or("with is the height map, a .png, .raw or .r16 file of the project.")?;
+        Ok((name.to_owned(), self.file(name)?))
+    }
+
+    /// The whole terrain becomes what a file shows.
+    fn take_map(&mut self, asked: &Shaping) -> Result<String, String> {
+        let (name, file) = self.map_file(asked)?;
+        let (map, height) = (sculpt3d::read_map(&file)?, asked.amount.unwrap_or(50.0));
+        let (low, high) = self.lies.reaches();
+        let places = [low.lerp(high, 0.25), low.lerp(high, 0.5), low.lerp(high, 0.75)];
+        let heights = self.work(Work::Map(&map, [0.0, height]), &places)?;
+        Ok(format!("{} has the heights of {name} now, black at 0 m and white at {} m. {heights}", self.name, metres(height)))
+    }
+
+    fn give_map(&mut self, asked: &Shaping) -> Result<String, String> {
+        let (name, file) = self.map_file(asked)?;
+        if file.exists() {
+            return Err(format!("{name} is there already. Give another name."));
+        }
+        if let Some(folder) = file.parent() {
+            std::fs::create_dir_all(folder).map_err(|error| format!("Can't create the folder of {name}: {error}"))?;
+        }
+        let [low, high] = sculpt3d::write_map(self.document, &self.view.scene.world, &self.lies, &file)?;
+        // A field that was written for looking at it goes again.
+        self.document.cancel_edit(self.before.clone());
+        Ok(format!("Wrote {} to {name}. Black is {} m, white is {} m.", self.name, metres(low), metres(high)))
+    }
+
     /// Paints with a layer of the ground or a whole biome, by the names that its tiles have.
     fn paint(&mut self, asked: &Shaping, spots: &[Spot], goes_on: &dyn Fn() -> bool) -> Result<String, String> {
         let (radius, amount) = (asked.radius.unwrap_or(5.0), asked.amount.unwrap_or(1.0).min(1.0));
@@ -312,7 +413,8 @@ impl<'a> Land<'a> {
             _ => unreachable!("only layers and biomes are offered"),
         }
         let where_to = if line.len() > 1 { "along the line" } else { "around the point" };
-        let lacks: String = lacks.iter().map(|lack| format!(" {lack}")).collect();
+        let offer = if lacks.is_empty() { String::new() } else { Offer::of(&self.root).tells() };
+        let lacks: String = lacks.iter().map(|lack| format!(" {lack}")).chain([offer]).collect();
         Ok(format!("Painted {name} on {}, {} m {where_to}.{lacks}", self.name, metres(radius)))
     }
 
@@ -337,8 +439,7 @@ impl<'a> Land<'a> {
             line[at].y = line[at].y.min(line[at - 1].y - 0.02);
         }
         let start = line[0];
-        let points: Vec<String> = line.iter().map(|at| triple(((*at - start) * 100.0).round() / 100.0)).collect();
-        let path = vec![format!("points: [{}]", points.join(", ")), format!("width: {}", metres(width))];
+        let path = vec![ways::points(&line), format!("width: {}", metres(width))];
         let name = self.document.free_name(self.document.root_of_prefab(), "River");
         self.document.preview_with(&name, start, None, &[("Path3D", path), ("River3D", vec![format!("depth: {}", metres(depth))])])?;
         self.document.finish_edit(self.before.clone());
@@ -348,6 +449,54 @@ impl<'a> Land<'a> {
         let worst = way.iter().map(|at| (surface(*at) - at.y, *at)).max_by(|a, b| a.0.total_cmp(&b.0)).filter(|(over, _)| *over > 0.3);
         let warns = worst.map_or(String::new(), |(over, at)| format!(" The land at {} is {} m lower than the water, so the river stands out there. Add a point there, or raise the land.", flat(at), metres(over)));
         Ok(format!("Added the river {name}, {} m wide and {} m deep, from {} m down to {} m. It digs its bed itself.{warns}", metres(width), metres(depth), metres(start.y), metres(line[line.len() - 1].y)))
+    }
+
+    /// A road levels and paints the ground below it by itself, so its path is all that is written.
+    fn road(&mut self, asked: &Shaping, spots: &[Spot]) -> Result<String, String> {
+        let width = asked.radius.unwrap_or(2.0) * 2.0;
+        let line = self.way(spots)?;
+        let name = self.document.free_name(self.document.root_of_prefab(), "Road");
+        let path = vec![ways::points(&line), format!("width: {}", metres(width))];
+        self.document.preview_with(&name, line[0], None, &[("Path3D", path), (ROAD, vec![])])?;
+        let parent = self.document.root_of_prefab();
+        let find = |document: &Document| document.entities.iter().position(|node| node.parent == parent && node.name == name);
+        let index = find(self.document).ok_or("The road can't be read.")?;
+        let course = path3d::Path::of(self.document, index).and_then(|path| path.line()).ok_or("The points don't form a curve.")?;
+        let wanted = asked.with.as_deref().map(str::trim).filter(|with| !with.is_empty());
+        let paves = wanted.map_or(Paves::Any, Paves::Named);
+        // The numbers of the entities in the scene are those before the road, which is the last one.
+        let layer = ways::pave_below(self.document, &self.view.scene, &self.root, &course, paves)?;
+        let index = find(self.document).ok_or("The road can't be read.")?;
+        let part = self.document.entities[index].components.iter().position(|part| part.kind == ROAD);
+        self.document.preview_field(index, part, "terrain_layer", document::quoted(&layer))?;
+        self.document.finish_edit(self.before.clone());
+        let waters: Vec<String> = ways::waters(&self.view.scene, &course).into_iter().map(|water| self.document.entities[water].name.clone()).collect();
+        let crosses = ways::crosses(&waters).map_or(String::new(), |said| format!(" {said} There is no bridge."));
+        Ok(format!("Added the road {name}, {} m wide and {} m long, painted with {layer}. The terrain follows its path by itself, so paint and flatten nothing below it.{crosses}", metres(width), metres(course.length().round())))
+    }
+
+    fn fence(&mut self, asked: &Shaping, spots: &[Spot]) -> Result<String, String> {
+        let line = self.way(spots)?;
+        let wanted = asked.with.as_deref().map(str::trim).filter(|with| !with.is_empty()).map(str::to_owned);
+        let model = wanted.or_else(|| ways::a_fence(&self.root)).ok_or("Which model? with is the file of one section or post, and assets finds one.")?;
+        if !self.root.join(model.split('#').next().unwrap_or(&model)).is_file() {
+            return Err(format!("There is no model {model}. assets finds one."));
+        }
+        let mut fields = vec![format!("model: {}", document::quoted(&model))];
+        fields.extend(asked.amount.map(|spacing| format!("spacing: {}", metres(spacing))));
+        let name = self.document.free_name(self.document.root_of_prefab(), "Fence");
+        self.document.preview_with(&name, line[0], None, &[("Path3D", vec![ways::points(&line)]), (FENCE, fields)])?;
+        self.document.finish_edit(self.before.clone());
+        Ok(format!("Added the fence {name} of {model}. It stands on the ground by itself."))
+    }
+
+    /// The points of something that goes from one place to another.
+    fn way(&self, spots: &[Spot]) -> Result<Vec<Vec3>, String> {
+        let line = self.line(spots)?;
+        if line.len() < 2 {
+            return Err("It goes from one point to another. Give two or more.".to_owned());
+        }
+        Ok(line)
     }
 
     /// Digs a basin and fills it up to a little below the lowest place of its shore.
@@ -418,6 +567,36 @@ mod tests {
     }
 
     #[test]
+    fn all_of_one_request_goes_and_comes_back_together() {
+        let (folder, mut lent) = yard();
+        let hill = |at: i32| json!({"do": "raise", "points": [[at, 0]], "radius": 10, "amount": 2});
+        doing(folder.path(), &mut lent, hill(-40)).expect("the hill of the person");
+        let of_the_person = lent.text().to_owned();
+        lent.works_for(Some(7));
+        doing(folder.path(), &mut lent, hill(0)).expect("a hill");
+        doing(folder.path(), &mut lent, hill(30)).expect("another hill");
+        for name in ["Camp", "Fire"] {
+            let more = format!("{}\nentity {name} {{\n}}\n", lent.text());
+            lent.document.change_text(more).expect("an entity");
+        }
+        doing(folder.path(), &mut lent, json!({"do": "paint", "points": [[0, 0]], "with": "earth"})).expect("a path");
+        lent.works_for(None);
+        let whole = lent.text().to_owned();
+        lent.document.undo();
+        assert_eq!(lent.text(), of_the_person);
+        assert_eq!(lent.document.steps(), [true, true]);
+        lent.document.redo();
+        assert_eq!((lent.text(), lent.document.steps()), (whole.as_str(), [true, false]));
+        lent.works_for(Some(8));
+        doing(folder.path(), &mut lent, hill(45)).expect("the next request");
+        lent.document.undo();
+        assert_eq!(lent.text(), whole, "the request before it stays");
+        lent.document.undo();
+        lent.document.undo();
+        assert_eq!(lent.text(), YARD);
+    }
+
+    #[test]
     fn a_slope_goes_from_the_ground_to_the_height_that_was_said() {
         let (folder, mut lent) = yard();
         let asked = json!({"do": "slope", "points": [[0, 0], [10, 0], [20, 10, 0]], "radius": 3});
@@ -425,6 +604,38 @@ mod tests {
         assert!(said.starts_with("Made a slope on Land from 0 m to 10 m, 27 degrees at its steepest, 3 m to each side"), "{said}");
         assert!(said.ends_with("Heights: (0, 0) from 0 to 0, (10, 0) from 0 to 5, (20, 0) from 0 to 10."), "{said}");
         assert!(doing(folder.path(), &mut lent, json!({"do": "slope", "points": [[0, 0]]})).expect_err("one point").contains("two or more"));
+    }
+
+    #[test]
+    fn landforms_steps_and_rain_are_one_step_each() {
+        let (folder, mut lent) = yard();
+        let said = doing(folder.path(), &mut lent, json!({"do": "stamp", "points": [[0, 0], [0, 10]], "with": "plateau", "amount": 12, "radius": 40})).expect("a plateau");
+        assert!(said.starts_with("Stamped plateau on Land, 12 m high and 40 m to each side. Heights: (0, 0) from 0 to 1"), "{said}");
+        let said = doing(folder.path(), &mut lent, json!({"do": "terrace", "points": [[0, 0]], "amount": 3, "radius": 60})).expect("steps");
+        assert!(said.starts_with("Made steps of 3 m on Land within 60 m."), "{said}");
+        doing(folder.path(), &mut lent, json!({"do": "erode", "points": [[0, 0]], "amount": 0.4, "radius": 60})).expect("valleys");
+        (0..3).for_each(|_| lent.document.undo());
+        assert_eq!(lent.text(), YARD);
+        let why = doing(folder.path(), &mut lent, json!({"do": "stamp", "points": [[0, 0]], "with": "volcano"})).expect_err("no volcano");
+        assert!(why.starts_with("There is no landform volcano. with is mountain, ridge, plateau, crater, dunes, or"), "{why}");
+        assert_eq!(lent.text(), YARD);
+    }
+
+    #[test]
+    fn the_land_goes_into_a_height_map_and_comes_back() {
+        let (folder, mut lent) = yard();
+        doing(folder.path(), &mut lent, json!({"do": "raise", "points": [[0, 0]], "radius": 50, "amount": 10})).expect("a hill");
+        let text = lent.text().to_owned();
+        let said = doing(folder.path(), &mut lent, json!({"do": "export", "points": [[0, 0]], "with": "maps/hill.png"})).expect("a file");
+        assert_eq!(said, "Wrote Land to maps/hill.png. Black is 0 m, white is 10 m.");
+        assert_eq!(lent.text(), text);
+        lent.document.undo();
+        let said = doing(folder.path(), &mut lent, json!({"do": "height_map", "points": [[0, 0]], "with": "maps/hill.png", "amount": 20})).expect("the hill");
+        assert!(said.contains("(0, 0) from 0 to 20"), "{said}");
+        for outside in ["../hill.png", "C:/hill.png", "/hill.png"] {
+            assert!(doing(folder.path(), &mut lent, json!({"do": "export", "points": [[0, 0]], "with": outside})).is_err(), "{outside}");
+        }
+        assert!(doing(folder.path(), &mut lent, json!({"do": "export", "points": [[0, 0]], "with": "maps/hill.png"})).is_err(), "it is there already");
     }
 
     #[test]
@@ -445,9 +656,12 @@ mod tests {
         let (folder, mut lent) = yard();
         let said = doing(folder.path(), &mut lent, json!({"do": "paint", "points": [[0, 0]], "with": "meadow", "radius": 8})).expect("a meadow");
         assert!(said.starts_with("Painted Meadow on Land, 8 m around the point. No models for Meadow in this project"), "{said}");
+        assert!(said.ends_with("Install it from Help > Modules and Updates."), "{said}");
         assert!(lent.text().contains("painted: "), "{}", lent.text());
         lent.document.undo();
         assert_eq!(lent.text(), YARD);
+        let why = doing(folder.path(), &mut lent, json!({"do": "add_models", "points": []})).expect_err("no sample here");
+        assert!(why.starts_with("The module Forest Sample"), "{why}");
     }
 
     #[test]
@@ -462,6 +676,38 @@ mod tests {
         assert!(said.starts_with("Added the lake Lake, 20 m across and 2 m deep, with its water at -0.2 m. Heights: (35, 35) from 0 to -2.2."), "{said}");
         lent.document.undo();
         assert!(!lent.text().contains("Water3D") && lent.text().contains("River3D"));
+    }
+
+    #[test]
+    fn a_road_has_what_it_needs_and_says_which_water_it_crosses() {
+        let (folder, mut lent) = yard();
+        doing(folder.path(), &mut lent, json!({"do": "river", "points": [[0, -40], [0, 40]]})).expect("a river");
+        let before = lent.text().to_owned();
+        let said = doing(folder.path(), &mut lent, json!({"do": "road", "points": [[-30, 0], [30, 0]], "radius": 1.5})).expect("a road");
+        assert!(said.starts_with("Added the road Road, 3 m wide and 60 m long, painted with earth."), "{said}");
+        assert!(said.contains("Crosses River."), "{said}");
+        for says in ["Road3D", "terrain_layer: \"earth\"", "mask: \"paint/"] {
+            assert!(lent.text().contains(says), "{says}\n{}", lent.text());
+        }
+        lent.document.undo();
+        assert_eq!(lent.text(), before, "one step for all of it");
+        let why = doing(folder.path(), &mut lent, json!({"do": "road", "points": [[-30, 0], [30, 0]], "with": "lava"})).expect_err("no lava");
+        assert!(why.contains("has no layer lava. It has earth."), "{why}");
+        assert_eq!(lent.text(), before);
+    }
+
+    #[test]
+    fn a_fence_is_of_a_model_that_is_there() {
+        let (folder, mut lent) = yard();
+        let asked = json!({"do": "fence", "points": [[-30, 0], [30, 0]], "amount": 4});
+        assert!(doing(folder.path(), &mut lent, asked.clone()).expect_err("no model").contains("Which model?"));
+        std::fs::create_dir(folder.path().join("models")).expect("a folder");
+        std::fs::write(folder.path().join("models/wood_fence.glb"), "").expect("a model");
+        let said = doing(folder.path(), &mut lent, asked).expect("a fence");
+        assert_eq!(said, "Added the fence Fence of models/wood_fence.glb. It stands on the ground by itself.");
+        assert!(lent.text().contains("Fence3D") && lent.text().contains("spacing: 4"), "{}", lent.text());
+        lent.document.undo();
+        assert_eq!(lent.text(), YARD);
     }
 
     #[test]

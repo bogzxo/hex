@@ -59,6 +59,8 @@ pub(super) enum ClipboardFor {
     Pasting,
     Comparing,
     Snippets,
+    /// Entities for the open scene, from its menu.
+    Scene,
     /// A right click in this tab of the terminal.
     Terminal(TerminalTabId),
 }
@@ -872,6 +874,7 @@ impl HexApp {
             ClipboardFor::Comparing if text.is_empty() => self.set_status("The clipboard contains no text to compare", true),
             ClipboardFor::Comparing => self.compare_with_clipboard(text),
             ClipboardFor::Snippets => self.snippets_take_clipboard(text),
+            ClipboardFor::Scene => self.engine_paste(text),
             ClipboardFor::Terminal(tab) => self.terminal_paste(tab, text),
             ClipboardFor::Pasting if text.is_empty() => {}
             ClipboardFor::Pasting => self.shell_paste_text(text),

@@ -5,7 +5,7 @@
 
 mod assets;
 mod differs;
-mod edit;
+pub(super) mod edit;
 mod flat;
 mod land;
 mod measure;

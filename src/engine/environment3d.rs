@@ -236,6 +236,8 @@ pub(super) enum Control {
     Weather(f32, bool),
     /// Which of the looks the scene has.
     Looks(Option<usize>),
+    /// The lights that don't shine, since the time of day brings a sun of its own.
+    Idle(Rc<str>),
     /// What there is to do when the scene has no environment.
     Add,
 }
@@ -247,6 +249,8 @@ pub(super) enum Press {
     Time,
     /// Takes the time of day out.
     NoTime,
+    /// Takes the lights out that don't shine.
+    NoLights,
     Weather,
     Look(usize),
     Preset(usize),
@@ -279,6 +283,7 @@ impl Control {
             Self::Time(_) => TIME_HIGH,
             Self::Weather(..) => WEATHER_HIGH,
             Self::Looks(_) => height::BUTTON + space::INNER,
+            Self::Idle(_) => height::BUTTON * 2.0 + space::EDGE,
             Self::Add => height::HEAD + height::BUTTON + space::EDGE,
         }
     }
@@ -417,6 +422,15 @@ impl Control {
                     press(one, Press::Look(at), "Sets saturation, contrast and white balance of the color grading");
                 }
             }
+            Self::Idle(ref names) => {
+                let line = Rect::new(area.x, area.y, area.width, height::BUTTON);
+                let said = format!("{names} has no effect with a time of day");
+                parts::word(canvas, font, line, &said, text::SIDE, t.warning());
+                let button = Rect::new(area.x, line.bottom(), area.width, height::BUTTON);
+                let name = format!("Remove {names}");
+                parts::button(canvas, font, t, button, Face::text(&name), Variant::Secondary, over(button));
+                press(button, Press::NoLights, "The time of day creates its own sun. Removes each DirectionalLight3D, and its entity if nothing else is in it.");
+            }
             Self::Add => {
                 parts::word(canvas, font, head, "No environment in this scene", text::NAME, t.quiet());
                 let button = Rect::new(area.x, area.y + height::HEAD, area.width, height::BUTTON);
@@ -489,6 +503,13 @@ fn find(doc: &Document, kind: &str) -> Option<(usize, usize)> {
     let first = found.next()?;
     let is_on = |id: usize| doc.entities[id].visible(&doc.source);
     if is_on(first.0) { Some(first) } else { found.find(|(id, _)| is_on(*id)).or(Some(first)) }
+}
+
+/// The lights that shine like a sun, each as its entity and component. Those that are switched off do nothing anyway.
+fn suns(doc: &Document) -> Vec<(usize, usize)> {
+    let on = doc.entities.iter().enumerate().filter(|(_, node)| node.visible(&doc.source));
+    let all = on.flat_map(|(id, node)| node.components.iter().enumerate().map(move |(at, part)| (id, at, part)));
+    all.filter(|(.., part)| part.kind == SUN).map(|(id, at, _)| (id, at)).collect()
 }
 
 /// The entity that has the environment of the scene.
@@ -614,6 +635,12 @@ impl EnvironmentTab {
             Control::Weather(share, is_one_of_it),
         ];
         let mut items: Vec<_> = controls.into_iter().map(Item::Control).collect();
+        let idle = if has_time { suns(doc) } else { vec![] };
+        if let [(first, _), more @ ..] = &*idle {
+            let name = &doc.entities[*first].name;
+            let names = if more.is_empty() { name.to_string() } else { format!("{name} and {} more", more.len()) };
+            items.insert(2, Item::Control(Control::Idle(names.into())));
+        }
         for (at, section) in SECTIONS.iter().enumerate() {
             let Some((id, component)) = find(doc, section.kind) else { continue };
             // With a time of day the sun is that of the sky, and the light in the scene doesn't shine.
@@ -823,6 +850,12 @@ impl EngineWorkspaceView {
             Press::NoTime => {
                 let place = find(self.document.as_ref()?, ENVIRONMENT)?;
                 let result = self.document.as_mut()?.reset_field(place.0, Some(place.1), TIME);
+                self.result(result);
+            }
+            Press::NoLights => {
+                let doc = self.document.as_mut()?;
+                let result = doc.take_components(&suns(doc));
+                self.select(None);
                 self.result(result);
             }
             Press::Time | Press::Weather => {
@@ -1270,6 +1303,25 @@ mod tests {
         let chip = shown.area(|hit| *hit == Hit::Environment(Press::Preset(noon))).center();
         shown.click(chip);
         assert_eq!(WEATHER.map(|key| value(&shown, key)), [0.18, 0.25, 0.0, 0.0, 0.0]);
+    }
+
+    /// The sun of a new scene does nothing any more once a preset has a time of day, and nobody should have to find that out.
+    #[test]
+    fn a_light_that_a_time_of_day_replaces_can_be_taken_out() {
+        let mut shown = open();
+        let is_offer = |region: &Region| region.hit == Hit::Environment(Press::NoLights);
+        assert!(!shown.view().hits.borrow().iter().any(is_offer), "it shines");
+        shown.view_mut().document.as_mut().unwrap().write_field(1, Some(0), TIME, "9".into()).unwrap();
+        shown.frame();
+        let before = shown.source();
+        let place = scrolls_to(&mut shown, |hit| *hit == Hit::Environment(Press::NoLights));
+        shown.click(place.center());
+        assert!(!shown.source().contains("Sun") && shown.source().contains("entity Eye"), "{}", shown.source());
+        shown.frame();
+        assert!(!shown.view().hits.borrow().iter().any(is_offer));
+        let document = shown.view_mut().document.as_mut().unwrap();
+        document.undo();
+        assert_eq!(document.source, before);
     }
 
     #[test]

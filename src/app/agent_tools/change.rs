@@ -16,6 +16,7 @@ use crate::agentic::changed::line_in;
 use crate::agentic::model::FileChange;
 use crate::agentic::rows;
 use crate::app::HexApp;
+use crate::app::engine_mode::is_entity_document;
 use crate::app::tools::tab_of;
 use crate::editor::{EditorError, LoadedFile, Prepared, SaveOutcome, TabId, encode_text, read_document_file, with_line_endings};
 use crate::words::joined;
@@ -162,6 +163,12 @@ impl HexApp {
         for it in plan.iter().filter(|it| !it.place.is_unsaved()) {
             let before = (!matches!(it.place, Place::New)).then_some(it.before.as_str());
             self.agentic_tool_changes(&it.path, who.chat, before, Some(&it.after));
+        }
+        // The Engine workspace takes the new text of a scene as a part of the step of this request.
+        if let Some(request) = self.agent_tools.host.as_ref().and_then(|host| host.request_of(who.chat)) {
+            for it in plan.iter().filter(|it| is_entity_document(&it.path)) {
+                self.engine_asked_for(&it.path, &it.after, request);
+            }
         }
         for at in 0..plan.len() {
             if let Err(why) = self.agent_make(&plan[at], false) {

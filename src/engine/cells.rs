@@ -14,7 +14,7 @@ use horizon::hidl::uses::{ScriptUses, Spot};
 use horizon::scene3d::streaming::authored::{CellInfo, Decision, Key, Plan, Why, plan};
 
 use self::parts::{Job, Part};
-use super::document::Document;
+use super::document::{Document, SCATTER};
 
 mod for_game;
 pub(super) mod parts;
@@ -212,6 +212,11 @@ fn read(root: &Path, scripts: &[PathBuf], layouts: &[String]) -> ScriptUses {
     ScriptUses::with_layouts(scripts, layouts.iter().cloned(), |path| text(&root.join(path)))
 }
 
+/// Whether an entity can have children in cells of their own. Whether it has, [`Plan::opens`] says.
+pub(super) fn can_open(entity: &EntitySpec) -> bool {
+    has(entity, AREA) || has(entity, SCATTER)
+}
+
 pub(super) fn has(entity: &EntitySpec, component: &str) -> bool {
     entity.components.iter().any(|own| own.type_name == component)
 }
@@ -227,12 +232,12 @@ fn models<'s>(entity: &'s EntitySpec, take: &mut dyn FnMut(&'s str)) {
     entity.children.iter().for_each(|child| models(child, take));
 }
 
-/// What goes into a cell as one: the entities at the root of the scene, and for an area those in it.
-fn units(scene: &SceneSpec) -> impl Iterator<Item = (Box<[usize]>, &EntitySpec)> {
+/// What goes into a cell as one: the entities at the root of the scene, and for an area or a scattered group those in it.
+fn units<'s>(scene: &'s SceneSpec, plan: &'s Plan) -> impl Iterator<Item = (Box<[usize]>, &'s EntitySpec)> {
     scene.entities.iter().enumerate().flat_map(|(at, entity)| {
-        let is_area = has(entity, AREA);
-        let own = (!is_area).then(|| (Box::from([at]), entity));
-        let inner = entity.children.iter().filter(move |_| is_area).enumerate();
+        let opens = plan.opens(at);
+        let own = (!opens).then(|| (Box::from([at]), entity));
+        let inner = entity.children.iter().filter(move |_| opens).enumerate();
         own.into_iter().chain(inner.map(move |(inner, entity)| (Box::from([at, inner]), entity)))
     })
 }
@@ -255,7 +260,7 @@ fn cells(scene: &SceneSpec, plan: &Plan, root: &Path) -> BTreeMap<Key, Cell> {
     }
     let mut cells: BTreeMap<_, _> = plan.cells.iter().map(|info| (info.key, (info, Vec::new(), Mark(DefaultHasher::new())))).collect();
     let mut written = HashMap::new();
-    for (at, entity) in units(scene) {
+    for (at, entity) in units(scene, plan) {
         let above = at.get(1).map(|_| &scene.entities[at[0]].transform3d);
         if is_split(plan, &at) {
             let ground = format!("{above:?}{entity:?}");

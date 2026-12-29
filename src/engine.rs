@@ -1,5 +1,6 @@
 //! Retained editor for Horizon scene and prefab documents.
 
+mod add_menu;
 #[cfg(test)]
 mod add_tests;
 mod anim_editor;
@@ -12,6 +13,7 @@ mod children;
 mod clips;
 mod color_value;
 mod conditions;
+mod copying;
 mod curve_popover;
 mod dock;
 mod document;
@@ -31,6 +33,8 @@ mod inspector;
 mod ahead;
 mod cells;
 mod library3d;
+pub(crate) use copying::ASK as PASTE;
+pub(crate) use grass3d::MapAsked;
 pub(crate) use library3d::Shelf;
 pub(crate) mod listing;
 mod marker_checks;
@@ -42,6 +46,7 @@ mod masks;
 mod menus;
 pub(crate) mod morph;
 pub(crate) mod moved;
+mod nature_set;
 mod nothing;
 mod particles3d;
 mod pipeline;
@@ -54,6 +59,7 @@ mod presets3d;
 mod project_names;
 pub(crate) mod publish;
 mod path3d;
+mod ways;
 mod rig3d;
 pub(crate) mod runtime;
 mod saves;
@@ -149,6 +155,8 @@ enum Hit {
     View3D(viewport3d::Chip),
     /// An entry of the menu "Arrange" of the 3D view.
     Arrange(viewport3d::Arrange),
+    /// An entry of a list of the panel for scattering.
+    Scatter(viewport3d::Offers, String),
     /// The icon of an entity in the 3D view.
     Mark(usize),
     /// Puts down markers, of the kind with this name or of the last one.
@@ -518,6 +526,8 @@ enum Popup {
     Tags(Property, Vec<String>),
     /// The kinds of markers.
     Kinds,
+    /// What the panel for scattering offers, each with what it is called in a recipe.
+    Scatter(viewport3d::Offers, Rc<[(String, String)]>),
 }
 
 /// How well a name fits what is typed, which is in lower case: 0 when that is a whole word of it, 1 when a word begins with
@@ -570,6 +580,7 @@ impl Popup {
             Self::Components => Some(Hit::AddComponent),
             Self::Options(property, _) | Self::Tags(property, _) => Some(Hit::Property(property.clone())),
             Self::Kinds => Some(Hit::PlaceMarks),
+            Self::Scatter(offers, _) => Some(EngineWorkspaceView::opener(*offers)),
             Self::Prefabs => None,
         }
     }
@@ -641,6 +652,7 @@ pub(crate) struct FolderNews {
 
 pub(crate) struct EngineWorkspaceView {
     told: bar::Told,
+    copied: copying::Copied,
     /// The open files as their tabs stand.
     order: RefCell<Vec<PathBuf>>,
     root: Option<PathBuf>,
@@ -711,6 +723,8 @@ pub(crate) struct EngineWorkspaceView {
     /// Files from outside the project that are being copied into it.
     incoming: Vec<incoming::Incoming>,
     files_to_open: Vec<(PathBuf, Option<(usize, usize)>)>,
+    /// A height map that the person is to be asked for.
+    asks_map: Option<MapAsked>,
     scripts: Vec<(Rc<document::Script>, PathBuf)>,
     behaviours: HashMap<String, (PathBuf, (usize, usize))>,
     prefab_target: Option<Option<usize>>,
@@ -824,6 +838,7 @@ impl EngineWorkspaceView {
             live: None,
             elsewhere: None,
             files_to_open: Vec::new(),
+            asks_map: None,
             incoming: Vec::new(),
             scripts: Vec::new(),
             behaviours: HashMap::new(),
@@ -833,6 +848,7 @@ impl EngineWorkspaceView {
             pictures: RefCell::new(None),
             located: RefCell::new(HashMap::new()),
             popover: None,
+            copied: copying::Copied::default(),
             picking: None,
             ghost: None,
             pending_pick: None,
@@ -1303,7 +1319,10 @@ impl EngineWorkspaceView {
             let waits = kept.map(|kept| kept.follow_file(text.clone()).is_err() && kept.dirty());
             let document = if shown { self.document.as_mut() } else { self.open_documents.get_mut(&path) };
             let Some(document) = document else { continue };
-            match document.follow_file(text) {
+            document.works_for(self.saves.request_of(&path, &text));
+            let followed = document.follow_file(text);
+            document.works_for(None);
+            match followed {
                 Ok(false) => {}
                 Ok(true) if shown => {
                     self.has_other_text(&chosen);
@@ -1659,6 +1678,10 @@ impl EngineWorkspaceView {
     }
 
     pub(crate) fn history(&mut self, redo: bool) {
+        // Copies whose panel is open are no step yet, and they are what somebody wants to take back.
+        if self.end_array(false) || self.end_scatter(false) {
+            return;
+        }
         self.is_behind = true;
         if self.editors.history(redo) {
             return;
@@ -1863,12 +1886,8 @@ impl EngineWorkspaceView {
                     Some(edit) if matches!(edit.kind, Edit::New) => edit.text().to_lowercase(),
                     _ => String::new(),
                 };
-                let all = std::iter::once(("Empty Entity".into(), Hit::Create(None)))
-                    .chain(self.block_menu())
-                    .chain([heading("With Component")])
-                    .chain(self.component_kinds().into_iter().map(|kind| (kind.clone(), Hit::Create(Some(kind)))));
                 // The headings say nothing over the few that are left.
-                best_first(all.filter(|(_, hit)| filter.is_empty() || *hit != Hit::Note), &filter)
+                best_first(self.all_to_add().filter(|(_, hit)| filter.is_empty() || *hit != Hit::Note), &filter)
             }
             Popup::Components => {
                 let filter = self
@@ -1876,7 +1895,9 @@ impl EngineWorkspaceView {
                     .as_ref()
                     .map_or("", |edit| edit.text())
                     .to_lowercase();
-                let all = self.component_kinds().into_iter().chain(self.scripts.iter().map(|(script, _)| script.name.clone()));
+                let is_below = self.selected().and_then(|id| self.document.as_ref()?.entities.get(id)?.parent).is_some();
+                let kinds = self.component_kinds().into_iter().filter(|kind| !is_below || kind != cells::AREA);
+                let all = kinds.chain(self.scripts.iter().map(|(script, _)| script.name.clone()));
                 best_first(all.map(|name| (name.clone(), Hit::Component(name))), &filter)
             }
             Popup::Options(property, choices) => {
@@ -1900,6 +1921,11 @@ impl EngineWorkspaceView {
             Popup::Arrange => self.arrange_menu(),
             Popup::Tags(_, names) => self.tag_menu(names),
             Popup::Kinds => self.kind_menu(),
+            Popup::Scatter(offers, all) => {
+                let filter = self.edit.as_ref().map_or("", |edit| edit.text()).to_lowercase();
+                let all = all.iter().map(|(name, value)| (name.clone(), Hit::Scatter(*offers, value.clone())));
+                best_first(all, &filter).into_iter().take(MOST_FILES).collect()
+            }
             Popup::Prefabs => self
                 .scenes
                 .iter()
@@ -1930,6 +1956,7 @@ impl EngineWorkspaceView {
                 }
                 Some(self.project.as_deref()?.join(file))
             }
+            Hit::Scatter(viewport3d::Offers::Things | viewport3d::Offers::Fences, file) => Some(self.project.as_deref()?.join(file)),
             _ => None,
         }
     }
@@ -2012,6 +2039,15 @@ impl EngineWorkspaceView {
                     self.create_beside(kind.as_deref());
                 }
             }
+            Edit::File if matches!(self.popup, Some(Popup::Scatter(..))) => {
+                let typed = !editor.text().trim().is_empty();
+                self.edit = Some(editor);
+                let first = self.popup.as_ref().and_then(|popup| self.options(popup).into_iter().next());
+                (self.popup, self.edit) = (None, None);
+                if let Some((_, Hit::Scatter(offers, name))) = first.filter(|_| typed) {
+                    self.take_offer(offers, &name);
+                }
+            }
             Edit::File => {
                 let filter = editor.text().to_lowercase();
                 if let Some(Popup::Options(property, files)) = self.popup.take()
@@ -2047,19 +2083,25 @@ impl EngineWorkspaceView {
     }
 
     /// What the plus button and the menu of an entity add. It goes under the chosen entity, but not under a sun, which is chosen in a new scene and
-    /// would turn all of it. A layer goes to the chosen ground itself, as it paints no other.
+    /// would turn all of it, nor under what lies in the land, such as a lake that was added before. A layer goes to the chosen ground itself, as it paints no other.
     fn create_beside(&mut self, kind: Option<&str>) {
+        if kind == Some(document::SCATTER) && self.is_3d() {
+            return self.begin_scatter();
+        }
         if kind.is_some_and(|kind| self.create_blocks(kind)) {
             return;
         }
         let chosen = self.selected().and_then(|id| Some((id, self.document.as_ref()?.entities.get(id)?)));
         let has = |kind: &str| chosen.is_some_and(|(_, node)| node.component(kind).is_some());
-        let sun = chosen.is_some_and(|(_, node)| node.parent.is_none()) && has("DirectionalLight3D");
+        const STANDS_ALONE: [&str; 7] = ["DirectionalLight3D", "Environment3D", "Water3D", "River3D", "Road3D", "Fence3D", "Scatter3D"];
+        let stands_alone = chosen.is_some_and(|(_, node)| node.parent.is_none()) && STANDS_ALONE.into_iter().any(has);
         let is_prefab = self.document.as_ref().is_some_and(|document| document.format.prefab());
         match kind {
             Some(layer @ "TerrainLayer3D") if has("Terrain3D") => self.add_component(layer),
             Some(plants @ grass3d::KIND) if has(grass3d::GRASS) => self.add_component(plants),
-            _ => self.create(self.selected().filter(|_| !sun || is_prefab), kind, Vec2::ZERO, None),
+            // The contents of another scene file are always at the root.
+            Some(cells::AREA) => self.create(None, kind, Vec2::ZERO, None),
+            _ => self.create(self.selected().filter(|_| !stands_alone || is_prefab), kind, Vec2::ZERO, None),
         }
     }
 
@@ -2220,13 +2262,7 @@ impl EngineWorkspaceView {
                 return true;
             }
         }
-        if let Some(id) = self.context.take() {
-            // The menu of one of several is that of them all.
-            if !self.also().contains(&id) {
-                self.select(Some(id).filter(|i| *i != usize::MAX));
-                self.remember_choice();
-            }
-        }
+        self.choose_of_menu();
         match id {
             "empty" => self.create_beside(None),
             "instantiate" => {
@@ -2241,21 +2277,29 @@ impl EngineWorkspaceView {
             }
             "rename" => self.rename(),
             "open" | "apply" | "revert" | "unpack" => self.prefab_command(id),
-            "set-down" => self.set_down_3d(),
             "play-from" => self.play_from = self.selected().and_then(|id| self.path_of(id)),
             "place-marker" => self.place_marks(),
-            "group" => self.arrange(viewport3d::Arrange::Group),
-            "ungroup" => self.arrange(viewport3d::Arrange::Ungroup),
-            "to-view" => self.arrange(viewport3d::Arrange::ToView),
-            "from-view" => self.arrange(viewport3d::Arrange::FromView),
+            add_menu::SEARCH => self.toggle_create(),
+            id if self.arrange_action(id) => {}
             "duplicate" => self.duplicate_chosen(),
             "delete" => self.delete_chosen(),
-            kind if self.component_kinds().iter().any(|known| known == kind) => {
+            id => {
+                let Some(kind) = id.strip_prefix(add_menu::CREATE) else { return false };
                 self.create_beside(Some(kind));
             }
-            _ => return false,
         }
         true
+    }
+
+    /// Chooses the entity whose menu was opened in the tree.
+    fn choose_of_menu(&mut self) {
+        // The menu of one of several is that of them all.
+        if let Some(id) = self.context.take()
+            && !self.also().contains(&id)
+        {
+            self.select(Some(id).filter(|i| *i != usize::MAX));
+            self.remember_choice();
+        }
     }
 
     /// The names that lead to an entity from the top, as the player takes them.
@@ -2274,45 +2318,6 @@ impl EngineWorkspaceView {
         let marks = self.marks.borrow();
         let is_place = marks.all().any(|(mark, _)| mark.index == id && mark.kind.is_some());
         self.path_of(id).filter(|_| is_place)
-    }
-
-    /// Gives the prefab of a copy the value the copy has in a field.
-    fn save_as_prefab(&mut self, id: usize) -> Result<(), String> {
-        use std::io::Write;
-        let doc = self.document.as_ref().ok_or("No scene")?;
-        let root = self.root.as_ref().ok_or("No workspace")?;
-        let name: String = doc.entities[id]
-            .name
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ') {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let path = Document::folder(root, true).join(format!("{}.prefab.hor", name.trim()));
-        let source = doc.prefab_source(id);
-        Document::parse(path.clone(), source.clone())?;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|error| match error.kind() {
-                std::io::ErrorKind::AlreadyExists => {
-                    format!("Prefab {} already exists. Rename the entity first.", name.trim())
-                }
-                _ => error.to_string(),
-            })?;
-        if let Err(error) = file.write_all(source.as_bytes()) {
-            let _ = std::fs::remove_file(path);
-            return Err(error.to_string());
-        }
-        let shown = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-        self.push_console(format!("Saved as {shown}"), false);
-        self.refresh_files();
-        Ok(())
     }
 }
 
@@ -2806,6 +2811,7 @@ impl Widget for EngineWorkspaceView {
         if self.document.is_none() {
             return Vec::new();
         }
+        self.copied.at.set(self.is_bare(layout.view, point).then_some(point));
         let id = if self.is_bare(layout.view, point) {
             // The click has chosen what it is about.
             self.selected()
@@ -2816,64 +2822,7 @@ impl Widget for EngineWorkspaceView {
         } else {
             return Vec::new();
         };
-        let prefab = id.is_some_and(|i| self.document.as_ref().unwrap().entities[i].base.is_some());
-        let mut entries = vec![];
-        // What one opens the menu of a marker for comes first.
-        if id.is_some() && self.place_to_play().is_some() {
-            let shortcut = if cfg!(target_os = "macos") { "Cmd+F5" } else { "Ctrl+F5" };
-            entries.push(ContextMenuEntry::new("play-from", "Play from Here").with_icon("play").with_shortcut(shortcut));
-        }
-        let first = entries.len();
-        entries.push(ContextMenuEntry::new("empty", "Create Empty Entity").with_icon("add").with_separator_before(first > 0));
-        if self.is_3d() {
-            entries.push(ContextMenuEntry::new("place-marker", "Place Markers").with_icon("location").with_shortcut("M"));
-        }
-        entries.extend(
-            self.component_kinds()
-                .into_iter()
-                .filter(|kind| {
-                    !matches!(&**kind, "RigidBody2D" | "Animator2D" | "RigidBody3D")
-                })
-                .map(|kind| {
-                    let title = format!("Create {} · {kind}", if self.is_3d() { "3D" } else { "2D" });
-                    ContextMenuEntry::new(kind, title)
-                }),
-        );
-        entries.extend([
-            ContextMenuEntry::new("instantiate", "Instantiate Prefab...").with_separator_before(true),
-            ContextMenuEntry::new("save-prefab", "Save as Prefab...").with_enabled(id.is_some()),
-            ContextMenuEntry::new("open", "Open Prefab").with_enabled(prefab),
-            ContextMenuEntry::new("apply", "Apply Overrides to Prefab").with_enabled(prefab),
-            ContextMenuEntry::new("revert", "Revert Overrides").with_enabled(prefab),
-            ContextMenuEntry::new("unpack", "Unpack Prefab").with_enabled(prefab),
-            ContextMenuEntry::new("duplicate", "Duplicate")
-                .with_shortcut(if cfg!(target_os = "macos") {
-                    "Cmd+D"
-                } else {
-                    "Ctrl+D"
-                })
-                .with_enabled(id.is_some())
-                .with_separator_before(true),
-            ContextMenuEntry::new("rename", "Rename")
-                .with_shortcut("F2")
-                .with_enabled(id.is_some()),
-            ContextMenuEntry::new("delete", "Delete")
-                .with_danger(true)
-                .with_enabled(id.is_some()),
-        ]);
-        if self.is_3d() {
-            let set_down = ContextMenuEntry::new("set-down", "Snap to Ground").with_shortcut("End").with_enabled(id.is_some());
-            let is_group = id.is_some_and(|id| self.document.as_ref().is_some_and(|document| document.is_group(id)));
-            let at = entries.len() - 2;
-            entries.splice(at..at, [
-                set_down,
-                ContextMenuEntry::new("group", "Group").with_enabled(id.is_some()),
-                ContextMenuEntry::new("ungroup", "Ungroup").with_enabled(is_group),
-                ContextMenuEntry::new("to-view", "Align with View").with_enabled(id.is_some()),
-                ContextMenuEntry::new("from-view", "Align View to Selection").with_enabled(id.is_some()),
-            ]);
-        }
-        entries
+        self.entity_menu(id)
     }
 
     fn on_context_menu_action(&mut self, id: &str, ctx: &mut EventCtx) -> bool {
@@ -2883,7 +2832,16 @@ impl Widget for EngineWorkspaceView {
             line.into_iter().for_each(|line| ctx.copy_text(line));
             return true;
         }
-        if self.context_action(id) {
+        let is_clipboard = matches!(id, "copy" | "cut" | "paste");
+        // The entity of a line of the tree is chosen first, as for all else in its menu.
+        if is_clipboard {
+            self.choose_of_menu();
+            match id {
+                "paste" => self.ask_to_paste(ctx),
+                id => _ = self.copy_to_clipboard(ctx, id == "cut"),
+            }
+        }
+        if is_clipboard || self.context_action(id) {
             if let Some(place) = self.play_from.take() {
                 ctx.emit(Action::Custom(format!("engine:run_from:{place}")));
             }
@@ -2901,7 +2859,7 @@ impl Widget for EngineWorkspaceView {
         if matches!(&event.event, InputEvent::Pointer(p) if p.phase == Phase::Down) {
             self.end_pick(true);
         }
-        if self.point_at_text(ctx, event) {
+        if self.point_at_text(ctx, event) || self.array_before(ctx, event) || self.scatter_before(ctx, event) {
             return;
         }
         let layout = self.layout(area);
@@ -3143,6 +3101,11 @@ impl Widget for EngineWorkspaceView {
                 ctx.consume();
                 ctx.redraw();
             }
+            InputEvent::Paste(text) if self.document.is_some() && !self.editors.is_in_front() => {
+                self.paste_entities(text, None);
+                ctx.consume();
+                ctx.redraw();
+            }
             InputEvent::Key { key, down, .. } => {
                 if *down && self.steer_menu(ctx, *key, event.time) {
                     ctx.consume();
@@ -3172,6 +3135,10 @@ impl Widget for EngineWorkspaceView {
                             ctx.copy_text(popover.value());
                         }
                     }
+                    Key::C if primary && self.copy_to_clipboard(ctx, false) => {}
+                    Key::X if primary && self.copy_to_clipboard(ctx, true) => {}
+                    // The text comes as an event of its own.
+                    Key::V if primary => {}
                     Key::F9 if self.edit_curve() => {}
                     Key::A if primary => self.choose_all(),
                     Key::S if primary => ctx.emit(Action::Custom("engine:shortcut-save".into())),
@@ -3361,6 +3328,13 @@ mod script_saved_tests {
             self.ui.update(&self.input, Self::BOUNDS, 0.6);
             self.input.end_frame();
             self.ui.draw(&mut Canvas::new(), 1.0);
+        }
+
+        /// The same with the 3D viewport, which is only there once the window has drawn it.
+        pub(super) fn look(&mut self) {
+            self.frame();
+            self.view().draw_3d(None, &mut horizon::Frame::default());
+            self.frame();
         }
 
         pub(super) fn send(&mut self, event: InputEvent) {
@@ -3559,7 +3533,8 @@ mod script_saved_tests {
         let names: Vec<_> = shown.view().options(&Popup::Create).into_iter().map(|(name, _)| name).collect();
         let at = |name: &str| names.iter().position(|other| other == name).unwrap_or_else(|| panic!("{name} in {names:?}"));
         assert!(at("Block") < at("Room") && at("Room") < at("Block Presets"));
-        assert!(at("Block Presets") < at("Room with Separate Walls") && at("Room with Separate Walls") < at("With Component"));
+        assert!(at("Block Presets") < at("Room with Separate Walls") && at("Room with Separate Walls") < at("Lights"));
+        assert!(at("Lights") < at("OmniLight3D") && at("OmniLight3D") < at("Physics") && at("Physics") < at("Collider3D"));
         let count = names.len();
         let mut once = names.clone();
         once.sort();
@@ -3946,7 +3921,7 @@ mod script_saved_tests {
     #[test]
     fn nothing_new_goes_under_the_sun() {
         let source = "scene 3d\nentity Sun {\n    rotation: (-0.8, 0, 0),\n    DirectionalLight3D light {},\n}\n\
-                      entity Hall {\n    position: (0, 0, 0),\n}\nentity Ground {\n    Terrain3D ground {},\n}\n";
+                      entity Hall {\n    position: (0, 0, 0),\n}\nentity Pond {\n    Water3D water {},\n}\nentity Ground {\n    Terrain3D ground {},\n}\n";
         let mut shown = Shown::new(source);
         let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
         let named = |view: &EngineWorkspaceView, name: &str| {
@@ -3956,6 +3931,10 @@ mod script_saved_tests {
         view.create_beside(Some("Camera3D"));
         let camera = named(view, "Camera").unwrap();
         assert_eq!(view.document.as_ref().unwrap().entities[camera].parent, None);
+        view.select(named(view, "Pond"));
+        view.create_beside(Some("Mesh3D"));
+        let model = named(view, "Mesh").unwrap();
+        assert_eq!(view.document.as_ref().unwrap().entities[model].parent, None);
         // A group is there to put things into.
         view.select(named(view, "Hall"));
         view.create_beside(Some("OmniLight3D"));
@@ -3975,21 +3954,6 @@ mod script_saved_tests {
         assert_eq!(document::field_value(&kind.fields, &document.source, &["density"]), Some("0"));
         assert!(document.entities[named(view, "Ground").unwrap()].component("TerrainLayer3D").is_some());
         assert_eq!(document.entities.len(), 5);
-    }
-
-    #[test]
-    fn a_prefab_is_saved_where_the_project_keeps_them() {
-        let root = std::env::temp_dir().join(format!("hex-save-prefab-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("prefabs")).unwrap();
-        let mut view = EngineWorkspaceView::new();
-        view.root = Some(root.clone());
-        let source = "scene 3d\nentity Crate {\n    position: (1, 0, 0),\n}\n";
-        view.document = Some(Document::parse(root.join("Test.scene.hor"), source.into()).unwrap());
-        view.save_as_prefab(0).unwrap();
-        assert!(root.join("prefabs/Crate.prefab.hor").is_file());
-        let why = view.save_as_prefab(0).unwrap_err();
-        assert!(why.contains("Prefab Crate already exists"), "{why}");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
