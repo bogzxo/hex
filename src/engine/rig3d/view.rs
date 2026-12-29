@@ -3,6 +3,7 @@
 use glam::{Affine3A, Vec2, Vec3};
 use horizon::motion::Role;
 use horizon::scene_view::CameraSight;
+use horizon_core::Rect;
 use horizon_ui::overlay::{Form, Shape, Shapes};
 use horizon_ui::{Paint, Theme};
 
@@ -73,9 +74,10 @@ impl RigEditor {
         strong.map_or(shape.clone(), |ink| shape.lined(1.5, ink))
     }
 
-    /// Draws the bones or the colliders over the model, those that are selected or under the pointer last. `pointer` is where
-    /// the mouse is, if it is over the viewport.
-    pub fn paint_view(&self, ctx: &mut Paint<'_>, sight: &CameraSight, world: &Affine3A, pointer: Option<Vec2>) {
+    /// Draws the bones or the colliders over the model, those that are selected or under the pointer last. They end at the
+    /// edge of `view`, since the model goes on beyond it when the camera is close. `pointer` is where the mouse is, if it is over
+    /// the viewport.
+    pub fn paint_view(&self, ctx: &mut Paint<'_>, view: Rect, sight: &CameraSight, world: &Affine3A, pointer: Option<Vec2>) {
         let (Some(edit), Some(rig)) = (&self.edit, &self.rig) else { return };
         let theme = *ctx.theme;
         let hot = pointer.filter(|_| !self.is_sliding()).and_then(|at| self.under(at, sight, world).first().copied());
@@ -93,7 +95,7 @@ impl RigEditor {
             let joint = rig.joints_of(&rig.rest())[shape.joint as usize].translation.into();
             colliders::limit_shapes(shape, joint, world, theme.warning()).for_each(|line| shapes.push(line));
         }
-        shapes.paint(ctx.canvas, sight);
+        ctx.canvas.clipped(view, |canvas| shapes.paint(canvas, sight));
     }
 
     /// Whether the next click in the viewport maps a bone to what is selected.
