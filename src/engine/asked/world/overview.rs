@@ -134,7 +134,7 @@ impl Known {
         }
         let map = reach.map(|reach| Map::of(reach, &land, (&things, &waters, &ways, &placed)));
         if let Some(count) = map.as_ref().map(|map| map.nameless).filter(|count| *count > 0) {
-            told.left.push(format!("{count} names on the map, for want of room"));
+            told.left.push(format!("{count} {} on the map, for want of room", if count == 1 { "name" } else { "names" }));
         }
         told.odd.retain(|line| !line.is_empty());
         let odd = std::mem::take(&mut told.odd);
