@@ -58,6 +58,9 @@ impl ContentSource for Open {
     fn resolve_path(&self, path: &str) -> String {
         self.disk.resolve_path(path)
     }
+    fn disk_path(&self, path: &str) -> Option<PathBuf> {
+        self.disk.disk_path(path)
+    }
     fn source_id(&self) -> u64 {
         self.disk.source_id()
     }
