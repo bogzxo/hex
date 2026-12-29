@@ -28,6 +28,8 @@ pub(in super::super) enum Arrange {
     Array,
     /// The panel for models and prefabs at random places.
     Scatter,
+    /// Lets the chosen thing break, with the panel for it.
+    Break,
     /// Another copy, as far from the last one as that is from what it was copied from.
     Again,
     /// Puts what is chosen where the view looks from, as one places a camera.
@@ -158,6 +160,7 @@ impl EngineWorkspaceView {
             Arrange::Mirror(axis) => self.mirror_chosen(axis),
             Arrange::Array => self.begin_array(),
             Arrange::Scatter => self.begin_scatter(),
+            Arrange::Break => self.begin_break(),
             Arrange::Again => self.copy_again(),
             Arrange::ToView => self.place_at_view(),
             Arrange::FromView => self.look_from_chosen(),

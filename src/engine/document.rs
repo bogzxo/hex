@@ -2059,6 +2059,11 @@ impl Document {
     }
 
     /// What the file has of an entity, with everything in it.
+    /// A component as at the beginning of a line.
+    pub(super) fn text_of_component(&self, component: &Component) -> String {
+        self.outdented(&component.range)
+    }
+
     pub fn text_of(&self, index: usize) -> &str {
         &self.source[self.entities[index].range.clone()]
     }

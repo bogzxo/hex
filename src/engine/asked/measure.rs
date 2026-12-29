@@ -12,6 +12,7 @@ use horizon_agent::Cancel;
 use horizon_agent::answer::Lines;
 use serde::Deserialize;
 
+use super::super::breaking::Order as Order3D;
 use super::super::document::triple;
 use super::super::library3d::Library3D;
 use super::super::path3d;
@@ -78,6 +79,7 @@ pub(crate) enum Measured {
     /// What a scene is like, with a map of it.
     World(String, Option<Box<Map>>),
     /// The scene with what was scattered in it, and what came of each group.
+    /// The same for what breaks.
     Scattered { text: String, said: Vec<String> },
 }
 
@@ -88,6 +90,7 @@ enum Work {
     /// What is to stand on something, and what else was placed with it.
     SetDown(Vec<Lands>, Vec<String>),
     Scatter(Vec<String>),
+    Break(Vec<(String, Order3D)>),
 }
 
 /// A question on its way to the thread that knows the scene.
@@ -148,6 +151,14 @@ impl Measuring {
         }
     }
 
+    /// Cuts what breaks, simulates it and writes its files. Answers with the scene afterwards and what came of each.
+    pub(crate) fn break_things(&self, folder: &Path, path: &Path, text: String, things: Vec<(String, Order3D)>, cancel: &Cancel) -> Result<(String, Vec<String>), String> {
+        match self.order(folder, path, text, Work::Break(things), cancel)? {
+            Measured::Scattered { text, said } => Ok((text, said)),
+            _ => Err("Nothing was cut.".to_owned()),
+        }
+    }
+
     fn order(&self, folder: &Path, path: &Path, text: String, work: Work, cancel: &Cancel) -> Result<Measured, String> {
         const GONE: &str = "Measuring ended unexpectedly. Try it once more.";
         let (reply, answer) = channel();
@@ -192,6 +203,7 @@ fn serve(orders: &Receiver<Order>) {
                     // Nothing has to be loaded for a flat one.
                     return match &order.work {
                         Work::Ask(ask) => flat::answer(&scene, ask).map(Measured::Text),
+                        Work::Break(_) => Err("Only things in 3D scenes break into chunks.".to_owned()),
                         Work::SetDown(..) | Work::Scatter(_) => Err("Only in a 3D scene are things put on the ground.".to_owned()),
                         Work::Stand(_) => Err("Only a 3D scene is seen from above or by a player.".to_owned()),
                         Work::World(..) => Err("The world is described for 3D scenes. For a flat one use `scene_read`.".to_owned()),
@@ -212,11 +224,14 @@ fn serve(orders: &Receiver<Order>) {
                 // It isn't the scene that was read any more afterwards. Its models stay in the library.
                 return known.take().ok_or("The scene can't be read.")?.scatter(groups, &|| !order.cancel.is_stopped());
             }
+            if let Work::Break(things) = &order.work {
+                return known.take().ok_or("The scene can't be read.")?.break_things(things, &|| !order.cancel.is_stopped());
+            }
             let known = known.as_ref().ok_or("The scene can't be read.")?;
             match &order.work {
                 Work::Ask(ask) => known.answer(ask).map(Measured::Text),
                 Work::SetDown(lands, placed) => known.lifts(lands, placed).map(Measured::Lifts),
-                Work::Scatter(_) => Err("Nothing was placed.".to_owned()),
+                Work::Scatter(_) | Work::Break(_) => Err("Nothing was placed.".to_owned()),
                 Work::Stand(stand) => known.stand(stand).map(|look| Measured::Stand(Box::new(look))),
                 Work::World(asked) => known.world(asked, &|| !order.cancel.is_stopped()).map(|(text, map)| Measured::World(text, map.map(Box::new))),
             }
@@ -298,6 +313,21 @@ impl Known {
             let group = self.scene.at(name)?;
             let strewed = self.measurer.strew(&mut self.scene.document, group, goes_on).map_err(|why| format!("{name}: {why}."))?;
             said.push(strewed.says(name));
+        }
+        Ok(Measured::Scattered { text: self.scene.text().to_owned(), said })
+    }
+
+    fn break_things(mut self, things: &[(String, Order3D)], goes_on: &dyn Fn() -> bool) -> Result<Measured, String> {
+        let mut said = Vec::with_capacity(things.len());
+        for (name, order) in things {
+            let index = self.scene.at(name)?;
+            let done = self.measurer.break_up(&mut self.scene.document, index, order, goes_on);
+            let done = done.map_err(|why| {
+                let why = why.trim_end_matches('.');
+                let hint = if why.contains("open edges") { " Give \"repair\": true in fields to close the model." } else { "" };
+                format!("{name}: {why}.{hint}")
+            })?;
+            said.push(format!("{name}: {done}"));
         }
         Ok(Measured::Scattered { text: self.scene.text().to_owned(), said })
     }

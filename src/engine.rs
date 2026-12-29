@@ -20,6 +20,7 @@ mod document;
 mod environment3d;
 mod file_editor;
 mod blockout;
+pub(crate) mod breaking;
 pub(crate) mod character;
 mod gizmos;
 mod gizmos3d;
@@ -1958,7 +1959,7 @@ impl EngineWorkspaceView {
                 }
                 Some(self.project.as_deref()?.join(file))
             }
-            Hit::Scatter(viewport3d::Offers::Things | viewport3d::Offers::Fences, file) => Some(self.project.as_deref()?.join(file)),
+            Hit::Scatter(viewport3d::Offers::Things | viewport3d::Offers::Fences | viewport3d::Offers::Interiors, file) => Some(self.project.as_deref()?.join(file)),
             _ => None,
         }
     }

@@ -213,6 +213,12 @@ impl Desk {
             scene = Scene::read(&game, &path, &text)?;
             edited.done.extend(said);
         }
+        if !edited.broken.is_empty() {
+            let broken = self.host.measuring.break_things(&game, &path, scene.text().to_owned(), edited.broken, cancel);
+            let (text, said) = broken.map_err(|why| format!("{why} The scene wasn't changed."))?;
+            scene = Scene::read(&game, &path, &text)?;
+            edited.done.extend(said);
+        }
         let mut lines = Lines::new(MOST_DONE);
         lines.note(&format!("Changed {}:", folders.show(&path)));
         for done in &edited.done {

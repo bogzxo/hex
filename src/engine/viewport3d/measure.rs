@@ -18,6 +18,7 @@ use horizon::scene::EntityId;
 use horizon::scene_view::join;
 use horizon_ui::overlay::{Span, corners_of};
 
+use super::super::breaking;
 use super::super::document::{Document, stem_of};
 use super::super::library3d::Library3D;
 use super::super::sculpt3d::Lies;
@@ -175,6 +176,13 @@ impl Measurer {
         // The next group keeps clear of these, so the scene holds their models now.
         view.wait_for_shapes(true, goes_on);
         Ok(Strewed { strewn, recipe, kept })
+    }
+
+    /// Cuts something that breaks, simulates it and writes its files, see [`carry_out`](breaking::carry_out).
+    pub fn break_up(&mut self, document: &mut Document, index: usize, order: &breaking::Order, goes_on: &dyn Fn() -> bool) -> Result<String, String> {
+        self.view.read_now(document);
+        let library = Rc::clone(&self.view.library);
+        breaking::carry_out(&library, &mut self.view.scene, document, index, order, goes_on)
     }
 
     fn triangles<'a>(&'a self, solid: &'a Solid) -> &'a [[Vec3; 3]] {
