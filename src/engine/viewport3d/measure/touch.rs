@@ -66,11 +66,11 @@ impl Measurer {
         for number in 0..49 {
             let share = Vec3::new((number % 7) as f32 + 1.0, 0.0, (number / 7) as f32 + 1.0) / 8.0;
             let at = low + (high - low) * share;
-            // From below: the underside of the floor, its top, then the ceiling.
-            let mut heights: Vec<f32> = body.levels(at);
-            heights.sort_by(f32::total_cmp);
-            heights.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
-            let Some((floor, above)) = heights.windows(2).map(|pair| (pair[0], pair[1])).find(|(floor, above)| above - floor > 1.5) else { continue };
+            // From below: the underside of the floor, its top, then the ceiling. Between an underside and a top it is solid.
+            let mut heights = body.levels(at);
+            heights.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let room = heights.windows(2).find(|pair| pair[0].1 && !pair[1].1 && pair[1].0 - pair[0].0 > 1.5);
+            let Some((floor, above)) = room.map(|pair| (pair[0].0, pair[1].0)) else { continue };
             for (_, land) in &self.lands {
                 if let Some(ground) = land.at(world, at).filter(|ground| ground.y > floor + 0.02 && ground.y < above) {
                     most = Some(most.unwrap_or(0.0).max(ground.y - floor));
@@ -82,11 +82,12 @@ impl Measurer {
 }
 
 impl Body<'_> {
-    /// How high its surfaces are above and below a place, those that one could stand on or that are over somebody.
-    fn levels(&self, at: Vec3) -> Vec<f32> {
+    /// How high its surfaces are above and below a place, those that one could stand on or that are over somebody. With
+    /// each whether it looks up.
+    fn levels(&self, at: Vec3) -> Vec<(f32, bool)> {
         let from = at.with_y(self.thing.span.1.y + 1.0);
         let triangles = self.corners.as_chunks::<3>().0.iter();
-        triangles.filter(|triangle| normal_of(triangle).y.abs() >= LEVEL).filter_map(|triangle| Some(from.y - meets(from, Vec3::NEG_Y, triangle)?)).collect()
+        triangles.filter(|triangle| normal_of(triangle).y.abs() >= LEVEL).filter_map(|triangle| Some((from.y - meets(from, Vec3::NEG_Y, triangle)?, normal_of(triangle).y > 0.0))).collect()
     }
 
     fn is_near(&self, other: &Self, within: f32) -> bool {
