@@ -5,16 +5,20 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use glam::Vec3;
-use horizon::assets2d::{Assets2D, ComponentSpec, EntitySpec, Registry, SceneSpec, SpawnContext, SpawnReport, Transform3DSpec, project_layers};
+use horizon::assets2d::{Assets2D, ComponentSpec, EntitySpec, Registry, SceneAssets, SceneSpec, SpawnContext, SpawnReport, Transform3DSpec, project_layers};
 use horizon::components3d::{DirectionalLight3D, Environment3D, EnvironmentPreset3D, OmniLight3D, SpotLight3D};
 use horizon::content::{ContentSource, ContentStore, DiskSource};
 use horizon::core::Color;
 use horizon::core::diagnostics::SlowRender;
 use horizon::nature::Weather;
+use horizon::scene_view::LOADING;
+use horizon::render3d::trial;
+use horizon::scene3d::Meshes3D;
 use horizon::scene3d::streaming::authored::show_sections;
+use horizon::scene3d::streaming::landscape;
 use horizon::terrain::Area;
 use horizon::scene::{Component, ComponentId, EntityId, Spatial, Transform3D, World};
 
@@ -68,6 +72,9 @@ impl ContentSource for Open {
         self.disk.last_write_time_utc(path)
     }
 }
+
+/// A landscape is made again this long after the last change, not at every step of a slider.
+const LAND_RESTS: Duration = Duration::from_millis(300);
 
 /// Scenes that are larger than this on an axis are loaded in cells.
 const LARGE: f32 = 1024.0;
@@ -170,6 +177,10 @@ pub(super) struct DocumentWorld3D {
     assets: Assets2D,
     registry: Registry,
     pub world: World,
+    /// When to look whether the scene has another landscape now.
+    land_due: Option<Instant>,
+    /// The sun and the sky have the daylight of a landscape.
+    has_daylight: bool,
     /// What the document says, with its prefabs filled in, for who asks more of it than a world tells.
     pub spec: Option<Arc<SceneSpec>>,
     part: Arc<LoadedPart>,
@@ -228,6 +239,8 @@ impl DocumentWorld3D {
             assets,
             registry,
             world,
+            land_due: None,
+            has_daylight: false,
             spec: None,
             part: Arc::default(),
             waits_for_part: false,
@@ -262,17 +275,21 @@ impl DocumentWorld3D {
             name_layers(&mut self.registry, &self.root);
             if before != self.registry.layers() {
                 // What stands there has the numbers of the old layers.
-                for node in self.nodes.drain(..) {
-                    self.world.destroy(node.id);
-                }
-                self.followed.clear();
-                self.ids.clear();
-                self.indices.clear();
+                self.take_all_away();
             } else if prefabs.is_empty() {
                 return;
             }
         }
         self.revision = 0;
+    }
+
+    fn take_all_away(&mut self) {
+        for node in self.nodes.drain(..) {
+            self.world.destroy(node.id);
+        }
+        self.followed.clear();
+        self.ids.clear();
+        self.indices.clear();
     }
 
     /// Has only this part of the scene in the world. Somebody chooses that for a large scene, see [`Self::wait_for_part`].
@@ -358,9 +375,54 @@ impl DocumentWorld3D {
         }
         let failures = edit.report.failures;
         self.problems.extend(failures.into_iter().map(|(entity, what, why)| format!("{entity}, {what}: {why}")));
+        let had_landscape = landscape::is_started(&self.world);
+        if landscape::wanted(&self.world).is_some() {
+            self.land_due = Some(Instant::now() + if had_landscape { LAND_RESTS } else { Duration::ZERO });
+        } else {
+            self.land_due = None;
+            landscape::stop(&mut self.world);
+            // Its daylight goes with it.
+            if std::mem::take(&mut self.has_daylight) {
+                self.take_all_away();
+                return self.show_part(document);
+            }
+        }
         self.link(document);
         self.shine();
         true
+    }
+
+    /// Shows the landscape of the scene as the engine does, and goes on with one that is loading. Call it before the world is
+    /// drawn. The answer is in how many seconds that has to be again.
+    pub fn show_landscape(&mut self, meshes: &Meshes3D) -> Option<f32> {
+        let now = Instant::now();
+        if self.land_due.is_some_and(|due| due <= now) {
+            self.land_due = None;
+            let path = self.source.text.lock().unwrap_or_else(PoisonError::into_inner).0.clone();
+            let scope = SceneAssets::new(&self.assets, &path);
+            match landscape::start(&mut self.world, &self.registry, &scope) {
+                Ok(_) => self.light_landscape(),
+                Err(why) => self.problems.push(why),
+            }
+        }
+        // The models of a landscape are cooked for it, so this comes before anybody asks for them.
+        trial::landscape(landscape::is_started(&self.world));
+        landscape::provide(&mut self.world, meshes);
+        let loads = landscape::waits(&self.world).then_some(LOADING);
+        loads.or(self.land_due.map(|due| due.saturating_duration_since(now).as_secs_f32()))
+    }
+
+    /// Whether the landscape of the scene isn't there yet.
+    pub fn waits_for_landscape(&self) -> bool {
+        self.land_due.is_some() || landscape::waits(&self.world)
+    }
+
+    /// Gives a landscape the daylight that it has in the game, as far as the scene doesn't say another.
+    fn light_landscape(&mut self) {
+        if let Some(spec) = self.spec.as_ref().filter(|_| landscape::is_started(&self.world)) {
+            Environment3D::streamed_scene_daylight(&mut self.world, spec);
+            self.has_daylight = true;
+        }
     }
 
     /// What of the document at `path` can't be read, as the list of problems has it.
@@ -604,6 +666,7 @@ impl DocumentWorld3D {
         }
         self.world.set_entity_enabled(self.sun, sun);
         self.world.set_entity_enabled(self.sky, sky);
+        self.light_landscape();
     }
 
     fn has<T: Component>(&self, there: &impl Fn(EntityId) -> bool) -> bool {
@@ -921,6 +984,49 @@ mod tests {
     }
 
     /// By their names, however they were moved, and with thousands beside each other too.
+    #[test]
+    fn a_landscape_follows_the_scene_and_takes_its_daylight_along() {
+        let root = std::env::temp_dir().join(format!("hex-landscape-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("prefabs")).unwrap();
+        let tree = "Mesh3D mesh { asset: \"models/tree.glb\" }";
+        let forest = format!("prefab 3d\nentity Forest {{\n    entity Ground {{ Terrain3D ground {{}} }},\n    entity Wood {{ TreeStand3D stand {{}}, entity Tree {{ {tree} }} }},\n}}\n");
+        std::fs::write(root.join("prefabs/forest.prefab.hor"), forest).unwrap();
+        let sky = "entity Sky { Environment3D sky {}, DirectionalLight3D sun {} }\n";
+        let land = |seed: u32| format!("entity Land {{ Landscape3D land {{ biome: \"prefabs/forest.prefab.hor\", size: 256, seed: {seed} }} }}\n");
+        let path = root.join("Valley.scene.hor");
+        let document = |text: String| Document::parse(path.clone(), format!("scene 3d\n{sky}{text}")).unwrap();
+        let cooks = horizon::assets3d::CookService::new(&root, horizon::core::threading::WorkScheduler::new(1));
+        let meshes = Meshes3D::shared(Arc::new(Mutex::new(cooks)));
+        let templates = |world: &DocumentWorld3D| world.world.iter().map(|(id, _)| id).filter(|id| landscape::is_template(&world.world, *id)).collect::<Vec<_>>();
+        let daylight = |world: &DocumentWorld3D| world.world.query::<DirectionalLight3D>().find(|(id, _)| world.is_of_the_document(*id)).unwrap().1.clone();
+
+        let mut world = DocumentWorld3D::new(&root);
+        assert!(world.read(&document(land(1))));
+        assert!(world.waits_for_landscape());
+        assert!(world.show_landscape(&meshes).is_some());
+        assert_eq!((templates(&world).len(), &world.problems), (3, &vec![]), "a tree, the canopy and the ground");
+        assert_ne!(daylight(&world), DirectionalLight3D::default());
+
+        // Another seed is waited for, as somebody may still be at the slider.
+        let first = templates(&world);
+        assert!(world.read(&document(land(2))));
+        world.show_landscape(&meshes);
+        assert!(!templates(&world).iter().any(|id| !first.contains(id)));
+        std::thread::sleep(LAND_RESTS);
+        world.show_landscape(&meshes);
+        assert!(!templates(&world).iter().any(|id| first.contains(id)));
+
+        assert!(world.read(&document(String::new())));
+        assert_eq!((world.show_landscape(&meshes), templates(&world).len()), (None, 0));
+        assert_eq!(daylight(&world), DirectionalLight3D::default());
+
+        assert!(world.read(&document(land(3).replace("forest.prefab", "gone.prefab"))));
+        world.show_landscape(&meshes);
+        assert!(world.problems.iter().any(|why| why.contains("gone.prefab.hor")), "{:?}", world.problems);
+        assert!(!world.waits_for_landscape());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn a_level_in_another_order_has_the_same_entities() {
         let scene = |order: &mut dyn Iterator<Item = usize>| {

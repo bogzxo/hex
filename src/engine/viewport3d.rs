@@ -19,6 +19,7 @@ use horizon::components3d::{Animator3D, AssetPath, BoneAttachment3D, Collider3D,
 use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, PrototypeBlock3D, Quality3D, Water3D, block_tree};
 use horizon::core::diagnostics::SlowRender;
 use horizon::scene3d::streaming::authored::height_grids;
+use horizon::scene3d::streaming::landscape;
 use horizon::graphics::{Card, Filter, Image};
 use horizon::Frame;
 use horizon::render3d::{Culled3D, CullingCounts, DebugView, PickAnswer, PickTicket, Settings3D, Stats3D};
@@ -872,6 +873,9 @@ impl Viewport3D {
         self.stage.detail = self.own_detail.then(|| self.detail.chosen());
         let own = tried.and_then(|(index, preset)| self.scene.put_on(index, preset));
         self.get_used_to_the_light(Instant::now());
+        if let Some(again) = self.scene.show_landscape(&self.library.meshes) {
+            wake(frame, again);
+        }
         self.stage.draw(&self.scene.world, area, &[], card, frame);
         if let Some(own) = own {
             self.scene.take_off(own);
@@ -1153,7 +1157,7 @@ impl Viewport3D {
         let world = &self.scene.world;
         let blocks = world.query::<PrototypeBlock3D>().filter(|(_, block)| block.csg == BlockCsg3D::None).map(|(id, _)| id);
         let models = world.query::<Mesh3D>().map(|(id, _)| id);
-        blocks.chain(models).filter(|id| world.hierarchy_enabled(*id)).collect()
+        blocks.chain(models).filter(|id| world.hierarchy_enabled(*id) && !landscape::is_template(world, *id)).collect()
     }
 
     /// Whether something can stand on it. The colliders of its entity or of the nearest one above say so, and without
@@ -1381,7 +1385,7 @@ impl EngineWorkspaceView {
 
     /// Whether the 3D view still waits for a part of its scene. It then shows models as coarse as they are at first.
     pub(crate) fn is_loading_3d(&self) -> bool {
-        self.is_preparing_3d() || self.is_3d() && self.view3d.borrow().as_ref().is_some_and(|view| view.stage.is_loading())
+        self.is_preparing_3d() || self.is_3d() && self.view3d.borrow().as_ref().is_some_and(|view| view.stage.is_loading() || view.scene.waits_for_landscape())
     }
 
     /// Whether proxies of a large scene are cooked for the viewport.
