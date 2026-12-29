@@ -144,17 +144,22 @@ fn changes_are_staged_committed_and_discarded_from_the_palette() {
         });
     };
     let last = || git(&project, &["log", "-1", "--format=%s"]);
+    // The tab takes the text of a file that changed on disk at some time, and says so where the next message is expected.
+    let reads = |window: &mut Window, whole: &str| {
+        until(window, |app| {
+            let tab = app.editor.active_tab().expect("main.rs").id();
+            app.documents_read_text(tab, |text| text.text() == whole) == Some(true)
+        });
+    };
+    // The repository was made after the tab was opened.
+    reads(&mut window, "ours\n");
     assert_eq!(run(&mut window, "vcs.stage_all"), "No unstaged changes");
     assert_eq!(run(&mut window, "vcs.open_changes"), "No changes in main.rs");
 
     fs::write(&main, "changed\n").unwrap();
     fs::write(project.join("new.rs"), "new\n").unwrap();
     knows(&mut window, 0, 2);
-    // The tab takes the new text at some time, and says so where the next message is expected.
-    until(&mut window, |app| {
-        let tab = app.editor.active_tab().expect("main.rs").id();
-        app.documents_read_text(tab, |text| text.text() == "changed\n") == Some(true)
-    });
+    reads(&mut window, "changed\n");
     assert_eq!(run(&mut window, "vcs.stage_file"), "Staged main.rs");
     knows(&mut window, 1, 1);
     assert_eq!(run(&mut window, "vcs.stage_file"), "No unstaged changes in main.rs");
