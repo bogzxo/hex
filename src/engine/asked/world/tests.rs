@@ -89,7 +89,7 @@ const LAND: &str = "scene 3d\nentity Land {\n    Terrain3D ground { size: (80, 8
     entity Lake {\n    position: (-20, 0.5, 0),\n    Water3D water { size: (16, 2, 16), shape: disc },\n}\n\
     entity Brook {\n    position: (-20, 0, 30),\n    Path3D path { points: [(0, 0, 0), (0, 0, -26)], width: 3 },\n    River3D river { depth: 0.6 },\n}\n\
     entity Begin {\n    position: (4, 0, 2),\n    PlayerStart start {},\n}\n\
-    entity Hut {\n    position: (14, 1.5, -20),\n    PrototypeBlock3D block { shape: hollow_room, size: (6, 3, 5), thickness: 0.2 },\n\
+    entity Hut {\n    position: (14, 1.5, -20),\n    PrototypeBlock3D block { shape: hollow_room, size: (6, 3, 5), thickness: 0.2, opening: (0, 0, WIDE, 2.2) },\n\
     entity Door {\n        position: (0, -0.4, 2.5),\n        PrototypeBlock3D block { size: (WIDE, 2.2, 1), csg: subtract },\n    }\n}\n\
     entity Crate {\n    position: (0, 0.5, -10),\n    PrototypeBlock3D block { size: (2, 2, 2) },\n}\n";
 
