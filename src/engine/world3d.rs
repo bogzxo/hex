@@ -1108,7 +1108,7 @@ mod tests {
         }
         assert_eq!(ends.len(), 2 + 2 * (11 + 5 * 2), "{ends:?}");
         for (field, end) in ends {
-            let is_usual = fields.iter().any(|known| known.name == field && known.value.parse::<f32>() == end.parse::<f32>());
+            let is_usual = fields.iter().any(|known| known.name == field && end.parse::<f32>().is_ok_and(|end| known.value.parse() == Ok(end)));
             document.write_field(0, Some(0), field, end.clone()).unwrap();
             world.read(&document);
             let now = hair(&world);
