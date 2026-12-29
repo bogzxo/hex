@@ -35,6 +35,8 @@ const THICK: (f32, f32) = (0.005, 1.0);
 const FORCES: [(f32, f32); 3] = [(10.0, 100_000.0), (0.5, 50.0), (100.0, 100_000.0)];
 /// Nothing is cut while a number is still being changed.
 const REST: Duration = Duration::from_millis(300);
+/// How long the chunks wait for geometry before they are drawn without a part of it.
+const PATIENCE: Duration = Duration::from_secs(1);
 /// Seconds that the chunks need to get apart. Whoever sees them go knows where each one belongs.
 const GOING: f32 = 0.35;
 /// One step of physics, and the most of them for one frame.
@@ -98,6 +100,8 @@ pub(super) struct Breaking {
     /// How far apart the chunks are to be, and how far they are.
     explode: f32,
     apart: f32,
+    /// Since when they wait for the last of their geometry.
+    waits: Option<Instant>,
     /// What it breaks into as far as that is known, and whether that is from the text as it is.
     look: Option<Result<Look3D, String>>,
     is_known: bool,
@@ -142,6 +146,7 @@ impl Breaking {
             picks: None,
             explode: 0.0,
             apart: 0.0,
+            waits: None,
             look: None,
             is_known: false,
             trial: None,
@@ -321,7 +326,8 @@ impl Viewport3D {
     /// Goes on with the preview and the simulation, and says how soon it has to be asked again.
     fn show_chunks(&mut self, dt: f32) -> Option<f32> {
         let is_held = self.drags();
-        let is_ready = !self.stage.extractor.is_loading();
+        let is_loaded = !self.stage.extractor.is_loading();
+        let has_all = self.stage.extractor.has_pieces_ready();
         let open = self.breaking.as_mut()?;
         let world = &mut self.scene.world;
         let settles = open.changed.is_some_and(|since| since.elapsed() < REST) || open.before.is_some() || is_held;
@@ -358,7 +364,13 @@ impl Viewport3D {
             }
         }
         let goal = if open.is_known && open.is_cut() && open.picks.is_none() && !settles { open.explode } else { 0.0 };
-        // They set off once they can be drawn, or one would only see where they end.
+        // They set off once they can be drawn without holes, or one would only see where they end. The memory for geometry may be too full
+        // for all of it, so nobody waits long.
+        if open.apart == goal || open.apart > 0.0 || !is_loaded || has_all {
+            open.waits = None;
+        }
+        let waits = is_loaded && !has_all && open.apart == 0.0 && open.apart != goal;
+        let is_ready = is_loaded && !(waits && open.waits.get_or_insert_with(Instant::now).elapsed() < PATIENCE);
         if open.apart > 0.0 || is_ready {
             let step = dt.min(0.05) / GOING;
             open.apart += (goal - open.apart).clamp(-step, step);
