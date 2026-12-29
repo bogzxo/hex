@@ -2,17 +2,21 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
-use horizon_tooling::RunInTerminal;
+use horizon_tooling::{LanguageServer, RunInTerminal};
 
 use crate::app::shell::{NoticeAction, NoticeSeverity};
 use crate::app::terminal::ProgramRun;
 use crate::bridge::{AppAction, BottomTab, DiagnosticItem};
 use crate::search::normalize_path_key;
 use crate::tools::debuggers::{DebuggerDownload, download_for, fetch};
-use crate::tools::LaunchConfiguration;
+use crate::tools::{LaunchConfiguration, LaunchRefusal};
+use crate::tools::catalog::ProjectKind;
+use crate::tools::java::{self, Prepared, Wanted};
 use crate::tools::launch::{ProgramCall, asks_where, said_where};
 use crate::tools::programs;
 
@@ -52,6 +56,22 @@ struct AskedWhere {
     /// What is said in front of the reason if nothing starts then.
     news: String,
     answer: Receiver<Result<PathBuf, String>>,
+}
+
+/// F5 that waits for the language server of Java, which builds the program. Letting go of it ends the questions.
+#[derive(Debug)]
+struct AskedJava {
+    config: LaunchConfiguration,
+    /// Those that were built before it.
+    built: Vec<String>,
+    answer: Receiver<Result<Prepared, String>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for AskedJava {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 /// Asks Cargo or MSBuild, which takes up to some seconds.
@@ -100,6 +120,7 @@ fn has_debugpy(python: &str) -> HasDebugpy {
 pub(in crate::app) struct DebuggersState {
     asked_python: Option<AskedPython>,
     asked_where: Option<AskedWhere>,
+    asked_java: Option<AskedJava>,
     fetching: Option<Receiver<Result<PathBuf, String>>>,
     /// The Python that debugpy goes into.
     python: Option<String>,
@@ -109,8 +130,10 @@ pub(in crate::app) struct DebuggersState {
     offered_for: Option<String>,
     /// The same for the debugger that is being installed.
     installs_for: Option<String>,
-    /// The one whose build is debugged as it is.
-    built: Option<String>,
+    /// Those whose builds are debugged as they are.
+    built: Vec<String>,
+    /// Those that were built before the one that is built now, for a start of several programs.
+    built_before: Vec<String>,
     /// Somebody was told of the errors and plays all the same.
     play_anyway: bool,
 }
@@ -128,15 +151,18 @@ fn script_errors(problems: Vec<DiagnosticItem>, root: &Path) -> Vec<DiagnosticIt
 }
 
 fn offer_of(download: &DebuggerDownload) -> String {
-    format!("The debugger for {} isn't installed. Hex can download {} from GitHub ({}).", download.what, download.title, download.size)
+    format!("The debugger for {} isn't installed. Hex can download {}.", download.what, download.says())
 }
 
 impl crate::app::HexApp {
     /// Whether F5 has to wait for a build, which it begins. It goes on when that is over. `built` is what was built
     /// last, or what somebody wants to debug as it is.
-    pub(super) fn debug_waits(&mut self, config: &LaunchConfiguration, built: Option<&str>) -> bool {
-        if built == Some(config.id.as_str()) {
+    pub(super) fn debug_waits(&mut self, config: &LaunchConfiguration, built: &[String]) -> bool {
+        if built.contains(&config.id) {
             return false;
+        }
+        if config.kind == ProjectKind::Java {
+            return self.debug_ask_java(config, built);
         }
         let call = match self.tools.debug_build(config) {
             Ok(Some(call)) => call,
@@ -152,13 +178,14 @@ impl crate::app::HexApp {
         let run = ProgramRun { call, environment: Vec::new() };
         let consented = self.tools.runs_without_trust(config);
         // Debugging goes on after the build also if somebody had to say first that it may run.
-        let (asked_for, before) = (config.clone(), built.map(str::to_owned));
+        let (asked_for, before) = (config.clone(), built.to_vec());
         let again = move |app: &mut Self| {
-            app.debug_waits(&asked_for, before.as_deref());
+            app.debug_waits(&asked_for, &before);
         };
         let folder = config.working_directory.clone();
         if self.from_the_beginning(again, |app| app.terminal_run_program(name.clone(), run, folder, BUILD_TAB, consented)) {
             self.tools_state.debuggers.building = Some(config.id.clone());
+            self.tools_state.debuggers.built_before = built.to_vec();
             self.set_status(format!("Building {name}. Debugging starts after the build."), false);
         }
         true
@@ -175,7 +202,8 @@ impl crate::app::HexApp {
         }
         // The build that failed may have left the program of the one before, whose place is known.
         let is_last_one = news.is_empty();
-        let config = self.debug_chosen_one().filter(|config| !(is_last_one && self.tools.knows_built(config)));
+        let config = self.debug_chosen_one().and_then(|config| config.parts().find(|part| part.id == built).cloned());
+        let config = config.filter(|config| !(is_last_one && self.tools.knows_built(config)));
         if let Some((config, call)) = config.and_then(|config| Some((config.clone(), asks_where(&config)?))) {
             self.debug_ask_where(config, call, news);
             return;
@@ -184,8 +212,10 @@ impl crate::app::HexApp {
     }
 
     fn debug_built(&mut self, built: String) {
-        self.tools_state.debuggers.building = None;
-        self.tools_state.debuggers.built = Some(built);
+        let state = &mut self.tools_state.debuggers;
+        state.building = None;
+        state.built = std::mem::take(&mut state.built_before);
+        state.built.push(built);
         self.tools_start_debugging();
     }
 
@@ -200,6 +230,75 @@ impl crate::app::HexApp {
         });
         self.tools_state.debuggers.asked_where = Some(AskedWhere { config, news: news.to_owned(), answer });
         self.set_status("Locating the build output...", false);
+    }
+
+    /// Lets the language server of Java build the program and say how it starts. The first time it reads the project before.
+    fn debug_ask_java(&mut self, config: &LaunchConfiguration, built: &[String]) -> bool {
+        let server = match self.debug_java_server(&config.working_directory) {
+            Ok(server) => server,
+            Err(refusal) => {
+                self.tools_launch_refused(refusal, false);
+                return true;
+            }
+        };
+        self.tools_start_goes_on();
+        self.save_all_now();
+        let (says, answer) = channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (is_stopped, woken) = (Arc::clone(&stop), self.tools.debug.waker());
+        let wanted = Wanted::of(config, self.editor.active_path().map(Path::to_path_buf));
+        self.set_status(if server.has_loaded() { format!("Building {}. Debugging starts after the build.", config.name) } else { format!("Loading {}. Debugging starts when the Java language server is ready.", config.name) }, false);
+        std::thread::spawn(move || {
+            let _ = says.send(java::prepare(&server, &wanted, &|| is_stopped.load(Ordering::Relaxed)));
+            if let Some(woken) = woken {
+                woken();
+            }
+        });
+        self.tools_state.debuggers.asked_java = Some(AskedJava { config: config.clone(), built: built.to_vec(), answer, stop });
+        true
+    }
+
+    /// The language server of Java for `folder` with its debugger, which may have come after the server was started.
+    pub(in crate::app) fn debug_java_server(&mut self, folder: &Path) -> Result<Arc<LanguageServer>, LaunchRefusal> {
+        if self.tools_java_misses_debugger() {
+            self.tools_restart_servers_of(java::LANGUAGE);
+        }
+        self.tools.java_server(folder)
+    }
+
+    /// Whether a language server of Java runs without the debugger that is there by now.
+    pub(super) fn tools_java_misses_debugger(&self) -> bool {
+        self.tools.lsp.runs_without(java::LANGUAGE, java::has_debugger) && self.tools.resolve_adapter(java::DEBUGGER).is_ok()
+    }
+
+    /// Whether F5 waited for the language server of Java, which it doesn't any more.
+    pub(super) fn debug_stop_waiting(&mut self) -> bool {
+        self.tools_state.debuggers.asked_java.take().is_some()
+    }
+
+    /// Goes on with F5 when the program in Java is built.
+    pub(super) fn debug_poll_java(&mut self) {
+        let Some(asked) = &self.tools_state.debuggers.asked_java else { return };
+        let said = match asked.answer.try_recv() {
+            Ok(said) => said,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("The question was interrupted.".to_owned()),
+        };
+        let Some(asked) = self.tools_state.debuggers.asked_java.take() else { return };
+        match said {
+            Ok(prepared) => {
+                self.tools.note_prepared(&asked.config, prepared);
+                if self.debug_may_go_on(&asked.config.id, "Build finished") {
+                    self.tools_state.debuggers.built_before.clone_from(&asked.built);
+                    self.debug_built(asked.config.id.clone());
+                }
+            }
+            Err(why) => {
+                self.set_status("Debugging not started", false);
+                let show = NoticeAction::new("Show Problems", AppAction::RevealBottomTab(BottomTab::Problems));
+                self.tools_say_refused(NoticeSeverity::Error, format!("Can't debug {}. {why}", asked.config.name), vec![show]);
+            }
+        }
     }
 
     /// Goes on with F5 when it is known where the program is.
@@ -234,7 +333,7 @@ impl crate::app::HexApp {
     fn debug_may_go_on(&mut self, asked: &str, news: &str) -> bool {
         let why = if self.tools.debug.is_debugging() || self.engine_has_child() {
             "Build result ignored, another session is running"
-        } else if self.debug_chosen().as_deref() != Some(asked) {
+        } else if !self.debug_chosen_one().is_some_and(|config| config.parts().any(|part| part.id == asked)) {
             "Build result ignored, the launch configuration has changed"
         } else {
             return true;
@@ -243,9 +342,9 @@ impl crate::app::HexApp {
         false
     }
 
-    /// The last build, which F5 doesn't have to do again. It counts for one start.
-    pub(super) fn debug_take_built(&mut self) -> Option<String> {
-        self.tools_state.debuggers.built.take()
+    /// The last builds, which F5 doesn't have to do again. They count for one start.
+    pub(super) fn debug_take_built(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.tools_state.debuggers.built)
     }
 
     /// A game whose scripts have errors ends before its first picture. This shows the first error instead of starting
@@ -514,6 +613,11 @@ impl crate::app::HexApp {
         self.tools_state.debuggers.fetching = None;
         match came {
             Ok(_) => {
+                // A server that runs already loads its debugger when it starts again, and one that came with it has files to serve.
+                if self.tools_java_misses_debugger() {
+                    self.tools_restart_servers_of(java::LANGUAGE);
+                }
+                self.tools_look_again();
                 self.debug_installed();
             }
             Err(why) => {
@@ -618,7 +722,7 @@ mod tests {
         app_.debug_task_finished(BUILD_TAB, 0);
         assert!(!app_.tools.debug.is_debugging());
         assert!(app_.shell_said().contains("Build result ignored"), "{}", app_.shell_said());
-        assert_eq!(app_.debug_take_built(), None, "the next F5 builds the other one");
+        assert!(app_.debug_take_built().is_empty(), "the next F5 builds the other one");
 
         // The button after a failed build says nothing of one that is done, and works when the file is back.
         app_.debug_run_command("debug.last_build");
@@ -631,9 +735,9 @@ mod tests {
         assert_eq!(app_.tools_state.debuggers.building, None, "it went on");
 
         // What was built counts for one start, also for one that is refused.
-        app_.tools_state.debuggers.built = Some(first);
+        app_.tools_state.debuggers.built = vec![first];
         app_.tools_start_debugging();
-        assert_eq!(app_.debug_take_built(), None);
+        assert!(app_.debug_take_built().is_empty());
         drop(window);
         let _ = std::fs::remove_dir_all(folder);
     }

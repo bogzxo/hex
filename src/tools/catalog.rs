@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use horizon_tooling::dap_session::{CORECLR, DELVE, LLDB_DAP, NODE, PYTHON};
+use horizon_tooling::dap_session::{CORECLR, DELVE, JAVA, LLDB_DAP, NODE, PYTHON};
 use horizon_tooling::{ADAPTER_PORT, ClientOptions, ServerRegistration, ServerRegistry, extension_of};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -246,6 +246,7 @@ pub enum ProjectKind {
     CMake,
     Go,
     Dub,
+    Java,
     Hidl,
 }
 
@@ -277,6 +278,9 @@ pub struct DiscoveredTarget {
     /// The one of its project that starts when nobody says which.
     #[serde(default)]
     pub is_default: bool,
+    /// The id of the [stack](super::stacks) that it is built with.
+    #[serde(default)]
+    pub stack: Option<String>,
 }
 
 /// Summary of discovered language services, toolchains, and project files under a root.
@@ -299,6 +303,9 @@ pub struct ProjectSummary {
     #[serde(default)]
     pub node_packages: Vec<PathBuf>,
     pub dub_files: Vec<PathBuf>,
+    /// The `pom.xml` and `build.gradle` files.
+    #[serde(default)]
+    pub java_projects: Vec<PathBuf>,
     pub hidl_files: Vec<PathBuf>,
     pub available_servers: Vec<ServerAvailability>,
     pub debug_targets: Vec<DiscoveredTarget>,
@@ -519,6 +526,7 @@ impl ServerCatalog {
             } else if lower == "pyproject.toml"
                 || lower == "setup.py"
                 || lower == "requirements.txt"
+                || super::stacks::is_project_file(ProjectKind::Python, &lower)
             {
                 summary.python_configs.push(path.clone());
                 push_unique(&mut summary.project_kinds, ProjectKind::Python);
@@ -530,6 +538,9 @@ impl ServerCatalog {
             } else if lower == "dub.json" || lower == "dub.sdl" {
                 summary.dub_files.push(path.clone());
                 push_unique(&mut summary.project_kinds, ProjectKind::Dub);
+            } else if ["pom.xml", "build.gradle", "build.gradle.kts"].contains(&lower.as_str()) {
+                summary.java_projects.push(path.clone());
+                push_unique(&mut summary.project_kinds, ProjectKind::Java);
             } else if lower.ends_with(".hor") {
                 summary.hidl_files.push(path.clone());
                 push_unique(&mut summary.project_kinds, ProjectKind::Hidl);
@@ -545,6 +556,7 @@ impl ServerCatalog {
         summary.go_modules.sort();
         summary.node_packages.sort();
         summary.dub_files.sort();
+        summary.java_projects.sort();
         summary.hidl_files.sort();
         summary.selected_solution = pick_solution(root, &summary.solutions);
 
@@ -608,6 +620,7 @@ impl ServerCatalog {
                     does: Does::Run,
                     which: None,
                     is_default: is_only,
+                    stack: None,
                 });
             }
         }
@@ -626,6 +639,7 @@ impl ServerCatalog {
                     does: Does::Run,
                     which: None,
                     is_default: is_only,
+                    stack: None,
                 });
             }
         }
@@ -642,30 +656,10 @@ impl ServerCatalog {
                     does: Does::Run,
                     which: None,
                     is_default: true,
+                    stack: None,
                 });
             }
         }
-        // Beside programs of another language a package of Node is mostly a tool or the page of the project, and F5 would ask every
-        // time which one is meant.
-        if summary.debug_targets.is_empty() && !summary.hidl_files.iter().any(|path| path.file_name().is_some_and(|name| name.eq_ignore_ascii_case(crate::tools::hidl::HIDL_PROJECT_FILE))) {
-            for package in &summary.node_packages {
-                let dir = package.parent().unwrap_or(root).to_path_buf();
-                if super::built::node_start(&dir).is_some() {
-                    summary.debug_targets.push(DiscoveredTarget {
-                        name: dir.file_name().map_or_else(|| "node-app".to_owned(), |name| name.to_string_lossy().into_owned()),
-                        kind: ProjectKind::NodeTypeScript,
-                        adapter_id: Some("js-debug".to_owned()),
-                        manifest_path: package.clone(),
-                        working_directory: dir,
-                        program_hint: None,
-                        does: Does::Run,
-                        which: None,
-                        is_default: true,
-                    });
-                }
-            }
-        }
-
         // A HIDL package is run and debugged through its `project.hor`.
         for manifest in summary.hidl_files.iter().filter(|p| {
             p.file_name()
@@ -687,7 +681,34 @@ impl ServerCatalog {
                 does: Does::Run,
                 which: None,
                 is_default: true,
+                stack: None,
             });
+        }
+
+        summary.debug_targets.extend(summary.java_projects.iter().filter_map(|path| super::targets::of_java(path)));
+        // Beside programs of another language a package of Node is mostly a tool or the page of the project, so F5 doesn't ask which
+        // one is meant.
+        let is_alone = !summary.debug_targets.iter().any(|target| target.does == Does::Run);
+        for package in &summary.node_packages {
+            let dir = package.parent().unwrap_or(root).to_path_buf();
+            if super::built::node_start(&dir).is_some() {
+                summary.debug_targets.push(DiscoveredTarget {
+                    name: dir.file_name().map_or_else(|| "node-app".to_owned(), |name| name.to_string_lossy().into_owned()),
+                    kind: ProjectKind::NodeTypeScript,
+                    adapter_id: Some("js-debug".to_owned()),
+                    manifest_path: package.clone(),
+                    working_directory: dir,
+                    program_hint: None,
+                    does: Does::Run,
+                    which: None,
+                    is_default: is_alone,
+                    stack: None,
+                });
+            }
+        }
+        super::stacks::name_targets(&mut summary.debug_targets);
+        if summary.debug_targets.is_empty() && summary.node_packages.is_empty() {
+            summary.debug_targets.extend(super::targets::of_page(root));
         }
 
         summary
@@ -1827,7 +1848,8 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             reload_patterns: vec![],
             needs_patterns: vec![],
             settings: None,
-            initialization_options: None,
+            // Without this a changed `pom.xml` or `build.gradle` counts only after a question that Hex doesn't show.
+            initialization_options: Some(json!({ "settings": { "java": { "configuration": { "updateBuildConfiguration": "automatic" } } } })),
             pull_diagnostics: false,
             tools: s(&["jdk"]),
             tools_optional: vec![],
@@ -1989,6 +2011,16 @@ pub fn default_debug_adapters() -> Vec<DebugAdapterSpec> {
             args: s(&["dap", &format!("--client-addr=127.0.0.1:{ADAPTER_PORT}")]),
             extensions: s(&[".go"]),
             install_hint: "Install Delve with `go install github.com/go-delve/delve/cmd/dlv@latest`.".into(),
+        },
+        DebugAdapterSpec {
+            id: super::java::DEBUGGER.into(),
+            display_name: "Java (java-debug)".into(),
+            dap_kind: JAVA.into(),
+            // The language server loads this file, so it is no program.
+            command: "com.microsoft.java.debug.plugin.jar".into(),
+            args: vec![],
+            extensions: s(&[".java"]),
+            install_hint: "Requires java-debug, the Java debugger of VS Code, and the Java language server.".into(),
         },
     ]
 }

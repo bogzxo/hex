@@ -24,6 +24,7 @@ use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::tasks::{TaskGroup, TaskPlan};
 use crate::tools::{DebugManagerEvent, ExtensionEvent, ProblemsPanel, Tools};
 
+mod addresses;
 pub(in crate::app) mod data_tip;
 mod debug_views;
 mod debuggers;
@@ -45,6 +46,7 @@ mod workspace_edits_tests;
 
 pub(super) use extras::{ExtrasState, FileAnswer, PanelIds};
 pub(super) use renamed_files::follow;
+pub(super) use run::Waits;
 pub(super) use workspace_edits::tab_of;
 pub(super) use sessions::{
     CodeActionsSession, CompletionSession, HoverSession, IntelligenceState,
@@ -278,6 +280,10 @@ impl super::HexApp {
             self.tools_select_launch(Some(argument));
             return true;
         }
+        if let Some(url) = cmd_id.strip_prefix(addresses::OPEN_THIS) {
+            self.address_open(url);
+            return true;
+        }
         if let Some(id) = cmd_id.strip_prefix(run::DEBUG_THIS) {
             self.tools_select_launch(Some(id));
             self.tools_start_debugging();
@@ -396,6 +402,14 @@ impl super::HexApp {
             }
             "run.select_target" => {
                 self.tools_select_launch(None);
+                true
+            }
+            "run.open_address" => {
+                self.addresses_open();
+                true
+            }
+            "run.arguments" => {
+                self.tools_change_arguments();
                 true
             }
             "run.show_targets" => {
@@ -732,6 +746,7 @@ impl super::HexApp {
         self.debug_poll_install();
         self.debug_poll_python();
         self.debug_poll_where();
+        self.debug_poll_java();
         self.python_poll();
         // 1. Flush any queued clipboard copy (e.g. `debug.copy_call_stack`).
         if let Some(text) = self.tools_state.pending_clipboard.take() {

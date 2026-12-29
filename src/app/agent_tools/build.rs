@@ -14,6 +14,7 @@ use crate::app::HexApp;
 use crate::bridge::{DiagnosticItem, Severity};
 use crate::engine::publish;
 use crate::testing::native::cmake_folder;
+use crate::tools::cmake::Preparation;
 use crate::testing::runners::hidl_program;
 use crate::testing::java;
 use crate::tools::output::{OutputChannelId, OutputStream};
@@ -172,12 +173,15 @@ fn steps(place: &Place, what: What, release: bool, pythons: &Pythons) -> Result<
         Kind::CMake => {
             let how = if release { "Release" } else { "Debug" };
             let made = cmake_folder(folder);
-            let into = made.clone().unwrap_or_else(|| folder.join("build"));
-            let into = into.to_string_lossy();
+            let first = Preparation::of(folder, release);
+            let into = made.as_ref().unwrap_or(&first.into).to_string_lossy();
             let build = step("cmake", &["--build", &into, "--config", how]);
             match made {
                 Some(_) => vec![build],
-                None => vec![step("cmake", &["-S", ".", "-B", &into, &format!("-DCMAKE_BUILD_TYPE={how}")]), build],
+                None => {
+                    let words = first.arguments(&into);
+                    vec![step("cmake", &words.iter().map(String::as_str).collect::<Vec<_>>()), build]
+                }
             }
         }
         Kind::Dub => {

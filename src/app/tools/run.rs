@@ -23,6 +23,8 @@ use horizon_ui::commands::Choice;
 
 use crate::app::dawn_extras::DawnPick;
 use crate::bridge::{AppAction, BottomTab, SidebarView};
+use crate::app::session::rust_hex_data_dir;
+use crate::tools::arguments;
 use crate::tools::debug::DebugLaunchConfig;
 use crate::tools::lifecycle::{DocumentLifecycleOutcome, ServerSelection};
 use crate::tools::launch::RunSource;
@@ -43,7 +45,7 @@ const SERVER: &str = "language server";
 
 /// What begins once the program that was debugged before is gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Waits {
+pub(in crate::app) enum Waits {
     Debug,
     Run,
     /// The last launch once more.
@@ -87,7 +89,7 @@ impl super::super::HexApp {
     }
 
     /// F5: goes on from a stop, or starts debugging.
-    pub(super) fn tools_debug_or_continue(&mut self) {
+    pub(in crate::app) fn tools_debug_or_continue(&mut self) {
         if self.tools.debug.is_stopped() || self.tools.debug.is_held_game() {
             self.tools.debug.continue_or_pause();
             self.tools_state.debug_panel_dirty = true;
@@ -221,6 +223,9 @@ impl super::super::HexApp {
             Ok(config) => config.is_single_file(),
             Err(_) => false,
         };
+        if chosen.as_ref().is_ok_and(|config| self.tools_asks_arguments(config, Waits::Debug)) {
+            return;
+        }
         let planned = self
             .tools
             .plan_debug(self.tools_state.project_summary.as_ref(), active.as_deref());
@@ -235,24 +240,30 @@ impl super::super::HexApp {
             }
             Err(refusal) => {
                 let unbuilt = matches!(refusal, LaunchRefusal::NotBuilt { .. });
-                if unbuilt && chosen.is_ok_and(|config| self.debug_waits(&config, built.as_deref())) {
+                if unbuilt && chosen.is_ok_and(|config| config.parts().any(|part| self.debug_waits(part, &built))) {
                     return;
                 }
                 self.tools_launch_refused(refusal, false);
                 return;
             }
         };
-        if plan.configuration.kind == ProjectKind::Python
-            && self.debug_asks_python(&plan.launch.adapter.command, &plan.configuration.id)
-        {
-            return;
+        let adapters = plan.launch.beside.iter().map(|(_, launch)| launch).chain([&plan.launch]);
+        for (part, launch) in plan.configuration.parts().zip(adapters) {
+            if part.kind == ProjectKind::Python && self.debug_asks_python(&launch.adapter.command, &part.id) {
+                return;
+            }
         }
-        if self.debug_waits(&plan.configuration, built.as_deref()) {
+        if plan.configuration.parts().any(|part| self.debug_waits(part, &built)) {
             return;
         }
         self.tools_start_goes_on();
         if self.editor.active_path().is_some() {
             self.save_all_now();
+        }
+        let mut plan = plan;
+        if let Err(why) = plan.launch.keep_page(rust_hex_data_dir(), "page") {
+            self.set_status(why, true);
+            return;
         }
         let name = plan.configuration.name.clone();
         let adapter = plan.launch.adapter.display_name.clone();
@@ -304,6 +315,8 @@ impl super::super::HexApp {
             return;
         }
         let mut stopped_any = self.tools_state.waits.take().is_some();
+        stopped_any |= self.debug_stop_waiting();
+        stopped_any |= self.tools.stop_pages();
         if self.tools.debug.is_debugging() {
             self.tools.debug.stop();
             self.tools.output.append_line(
@@ -472,14 +485,39 @@ impl super::super::HexApp {
         );
         let plan = match planned {
             Ok(plan) => plan,
+            Err(LaunchRefusal::Unsupported(why)) => {
+                let page = self.debug_chosen_one().filter(LaunchConfiguration::is_served);
+                let Some(page) = page else {
+                    self.tools_launch_refused(LaunchRefusal::Unsupported(why), true);
+                    return false;
+                };
+                return self.tools_show_page(&page);
+            }
             Err(refusal) => {
                 self.tools_launch_refused(refusal, true);
                 return false;
             }
         };
+        let asked = plan.configuration.as_ref().filter(|_| !matches!(plan.source, RunSource::RunTask(_)));
+        if asked.is_some_and(|config| self.tools_asks_arguments(config, Waits::Run)) {
+            return false;
+        }
         self.tools_start_goes_on();
         if self.editor.active_path().is_some() {
             self.save_all_now();
+        }
+        let own = plan.configuration.as_ref().filter(|config| matches!(plan.source, RunSource::ProjectCommand) && !config.beside.is_empty());
+        match own.map_or(Ok(Vec::new()), |config| self.tools.plans_beside(config, cfg!(windows))) {
+            Ok(others) => {
+                for other in others {
+                    self.tools.note_run_plan(&other);
+                    self.terminal_run_own_plan(other.task, false);
+                }
+            }
+            Err(refusal) => {
+                self.tools_launch_refused(refusal, true);
+                return false;
+            }
         }
         self.tools.note_run_plan(&plan);
         let name = plan.task.root_task.name.clone();
@@ -493,6 +531,21 @@ impl super::super::HexApp {
             self.set_status(format!("Running {name} in the terminal"), false);
         }
         started
+    }
+
+    /// Shows a page that Hex serves in the browser of the person.
+    fn tools_show_page(&mut self, page: &LaunchConfiguration) -> bool {
+        self.save_all_now();
+        match self.tools.serve_page(page) {
+            Ok(url) => {
+                self.address_open(&url);
+                true
+            }
+            Err(why) => {
+                self.set_status(why, true);
+                false
+            }
+        }
     }
 
     /// `debug.trust_workspace_and_run`: trusts the folders that were asked about, and goes on with what waited for it.
@@ -574,7 +627,7 @@ impl super::super::HexApp {
 
     /// Says why nothing started, in the status line and in Output, and does the one helpful
     /// thing that follows from it. `plain_run` is Ctrl+F5, as opposed to F5.
-    fn tools_launch_refused(&mut self, refusal: LaunchRefusal, plain_run: bool) {
+    pub(super) fn tools_launch_refused(&mut self, refusal: LaunchRefusal, plain_run: bool) {
         if matches!(&refusal, LaunchRefusal::NotTrusted) {
             let folders = self.tools.workspace_roots().to_vec();
             self.tools_ask_for_trust("The program", folders, move |app| {
@@ -652,6 +705,41 @@ impl super::super::HexApp {
         };
         let rows = all.iter().filter(|config| !runs || config.does == Does::Run).map(row).collect();
         self.dawn_pick("Select what to start", rows);
+    }
+
+    /// Asks for the arguments of a program that does little without them, once for each program. `then` starts after the answer.
+    fn tools_asks_arguments(&mut self, config: &LaunchConfiguration, then: Waits) -> bool {
+        // Whether the folder is trusted at all is the first question.
+        let asks = self.tools.wants_arguments(config) && self.tools.is_workspace_trusted();
+        if asks {
+            self.terminal_ask_for_arguments(config.id.clone(), &config.name, String::new(), Some(then));
+        }
+        asks
+    }
+
+    /// `run.arguments`: changes the arguments of what F5 starts.
+    pub(super) fn tools_change_arguments(&mut self) {
+        let Some(config) = self.debug_chosen_one() else {
+            self.set_status("Nothing here can be started, or several programs can. Select one under Run > Launch Configuration.", true);
+            return;
+        };
+        if config.does != Does::Run {
+            self.set_status(format!("{} isn't a program, so it takes no arguments", config.name), true);
+            return;
+        }
+        let now = self.tools.launch_arguments().get(&config.id).map(|words| arguments::join(words)).unwrap_or_default();
+        self.terminal_ask_for_arguments(config.id, &config.name, now, None);
+    }
+
+    /// Keeps the arguments for the project and starts what waited for them.
+    pub(in crate::app) fn tools_arguments_typed(&mut self, id: String, typed: &str, then: Option<Waits>) {
+        self.tools.set_launch_arguments(id, arguments::split(typed));
+        self.stops_note_launch();
+        match then {
+            Some(Waits::Run) => _ = self.tools_run_without_debugging(),
+            Some(_) => self.tools_start_debugging(),
+            None => self.set_status("Program arguments saved. The next start uses them.", false),
+        }
     }
 
     /// Lists what F5 can act on in the Debug output channel, the selected one marked.

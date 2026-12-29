@@ -7,19 +7,21 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use super::catalog::ProjectKind;
+use super::cmake::Preparation;
 use super::launch::ProgramCall;
-use super::node;
+use super::{node, stacks};
 use crate::testing::native::cmake_folder;
 
 /// Prepares the build if there is none, and leaves the kind of an older one as it is. The empty file asks CMake to write down
 /// what it builds and where.
 const CMAKE_SCRIPT: &str = r#"# Hex builds a project with this for its debugger.
-set(kind)
+set(first)
 if(NOT EXISTS "${INTO}/CMakeCache.txt")
-  set(kind -DCMAKE_BUILD_TYPE=Debug)
+  set(first ${FIRST})
 endif()
 file(WRITE "${INTO}/.cmake/api/v1/query/client-hex/codemodel-v2" "")
-execute_process(COMMAND "${CMAKE_COMMAND}" -S "${FROM}" -B "${INTO}" ${kind} RESULT_VARIABLE failed)
+execute_process(COMMAND "${CMAKE_COMMAND}" -S "${FROM}" -B "${INTO}" ${first} RESULT_VARIABLE failed)
 if(failed)
   message(FATAL_ERROR "CMake can't prepare the build.")
 endif()
@@ -36,10 +38,12 @@ pub fn cmake_build(folder: &Path) -> std::io::Result<ProgramCall> {
         std::fs::create_dir_all(script.parent().unwrap_or(&script))?;
         std::fs::write(&script, CMAKE_SCRIPT)?;
     }
-    let into = cmake_folder(folder).unwrap_or_else(|| folder.join("build"));
+    let first = Preparation::of(folder, false);
+    let into = cmake_folder(folder).unwrap_or_else(|| first.into.clone());
     // CMake takes a backslash for the beginning of a sign such as a line break.
     let plain = |path: &Path| path.to_string_lossy().replace('\\', "/");
-    let arguments = vec![format!("-DFROM={}", plain(folder)), format!("-DINTO={}", plain(&into)), "-P".to_owned(), plain(&script)];
+    let first = format!("-DFIRST={}", first.options().join(";"));
+    let arguments = vec![format!("-DFROM={}", plain(folder)), format!("-DINTO={}", plain(&into)), first, "-P".to_owned(), plain(&script)];
     Ok(ProgramCall { program: "cmake".to_owned(), arguments })
 }
 
@@ -140,18 +144,29 @@ pub fn go_programs(folder: &Path) -> Vec<(String, PathBuf)> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NodeStart {
     /// A script of its `package.json`, run by its package manager.
-    Script { manager: &'static str, name: &'static str },
+    Script { manager: &'static str, name: &'static str, arguments: Vec<&'static str> },
     File(PathBuf),
 }
 
 /// Scripts that start a package, the ones for working on it first. In Next.js and others `start` runs what `build` has made.
 pub const START_SCRIPTS: [&str; 4] = ["dev", "start:dev", "start", "serve"];
 
-/// What starts the package in `folder`: a script of [`START_SCRIPTS`], or else its main file.
+/// What starts the package in `folder`: a script of its stack or of [`START_SCRIPTS`], or else its main file.
 pub fn node_start(folder: &Path) -> Option<NodeStart> {
     let about = node::package(folder)?;
+    let stack = stacks::find(ProjectKind::NodeTypeScript, folder, &stacks::of_package(&about)).main;
+    let own = stack.into_iter().flat_map(|stack| &stack.scripts).find_map(|script| {
+        let (name, arguments) = script.split_first()?;
+        node::script(&about, name).map(|_| NodeStart::Script { manager: node::manager(folder), name, arguments: arguments.iter().map(String::as_str).collect() })
+    });
+    own.or_else(|| page_start(folder))
+}
+
+/// What only serves the page of a package whose own scripts start a program with it.
+pub fn page_start(folder: &Path) -> Option<NodeStart> {
+    let about = node::package(folder)?;
     if let Some(name) = START_SCRIPTS.into_iter().find(|name| node::script(&about, name).is_some()) {
-        return Some(NodeStart::Script { manager: node::manager(folder), name });
+        return Some(NodeStart::Script { manager: node::manager(folder), name, arguments: Vec::new() });
     }
     let main = about.get("main").and_then(Value::as_str);
     let names = main.into_iter().chain(["index.js", "server.js", "src/index.js", "index.ts", "src/index.ts"]);
@@ -236,7 +251,7 @@ mod tests {
 
         write(root, "web/package.json", r#"{ "scripts": { "dev": "vite", "start": "" } }"#);
         write(root, "web/pnpm-lock.yaml", "");
-        assert_eq!(node_start(&root.join("web")), Some(NodeStart::Script { manager: "pnpm", name: "dev" }));
+        assert_eq!(node_start(&root.join("web")), Some(NodeStart::Script { manager: "pnpm", name: "dev", arguments: Vec::new() }));
         write(root, "tool/package.json", r#"{ "main": "./lib/tool.js" }"#);
         assert_eq!(node_start(&root.join("tool")), None, "its file isn't there");
         let main = write(root, "tool/lib/tool.js", "");

@@ -19,6 +19,10 @@
 //! Defaults are cheap, in-memory, and side-effect-free. Nothing starts a language server,
 //! debug adapter, build task, or network request until explicitly invoked by the host.
 
+pub mod addresses;
+pub mod arguments;
+pub mod browser;
+pub mod page_server;
 pub mod built;
 pub mod cargo;
 pub mod catalog;
@@ -33,6 +37,7 @@ pub mod explain;
 pub mod hidl;
 pub mod hidl_ext;
 pub mod hidl_values;
+pub mod java;
 pub mod languages;
 pub mod launch;
 pub mod lifecycle;
@@ -43,6 +48,7 @@ pub mod output;
 pub mod places;
 pub mod problems;
 pub mod checked;
+pub mod cmake;
 pub mod problems_panel;
 pub mod programs;
 pub mod project_commands;
@@ -50,6 +56,7 @@ pub mod python;
 pub mod ribbon;
 pub mod setup_flow;
 pub(crate) mod shell_help;
+pub mod stacks;
 pub mod targets;
 pub mod task_picker;
 pub mod tasks;
@@ -61,6 +68,7 @@ pub mod why_card;
 use horizon::core::diagnostics::SlowRender;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use horizon_text::TextStamp;
 use horizon_tooling::{
@@ -68,7 +76,7 @@ use horizon_tooling::{
     CustomRequest, DOCUMENT_COLOR_PROVIDER, DOCUMENT_LINK_PROVIDER, DocumentColorRequest,
     DocumentLink, DocumentLinkRequest, DocumentLinkResolveRequest, DocumentRequestParams,
     FileChange, HidlCapabilities, HidlCapabilitiesRequest, INLINE_VALUE_PROVIDER,
-    InlineValueParams, InlineValueRequest, LiveValuesParams, LiveValuesRequest, LspColor, LspRange,
+    InlineValueParams, InlineValueRequest, LiveValuesParams, LiveValuesRequest, LanguageServer, LspColor, LspRange,
     decode_result, encode_params, is_no_session,
 };
 use horizon_ui::editor::CodeEditor;
@@ -181,6 +189,8 @@ pub struct Tools {
     unserved: HashMap<String, checked::Unserved>,
     /// The documents whose server waits for what rustup says about it.
     asked: Vec<Asked>,
+    /// The servers of pages without one of their own, by the folder.
+    pages: Mutex<BTreeMap<PathBuf, page_server::Served>>,
 }
 
 /// A document whose server is a program of rustup's that may only stand in for the real one.
@@ -218,6 +228,7 @@ impl Default for Tools {
             missing_notices: Vec::new(),
             unserved: HashMap::new(),
             asked: Vec::new(),
+            pages: Mutex::default(),
         }
     }
 }
@@ -269,8 +280,11 @@ impl Tools {
         pythons.chosen == self.chosen_pythons && pythons.roots == self.workspace_roots && pythons.trusted == self.policy.trusted_folders
     }
 
-    /// Fills the token of a server's settings that stands for the Python of its folder.
-    fn with_python(&self, mut spec: LanguageServerSpec, root: &Path) -> LanguageServerSpec {
+    /// Fills the token of a server's settings that stands for the Python of its folder, and gives the server of Java its debugger.
+    fn made_whole(&self, mut spec: LanguageServerSpec, root: &Path) -> LanguageServerSpec {
+        if spec.language_id == java::LANGUAGE {
+            java::load_debugger(&mut spec, self.debug_adapter_paths().get(java::DEBUGGER).map(String::as_str));
+        }
         if let Some(settings) = &mut spec.settings {
             let path = || self.python_for(root).path().map(|path| path.to_string_lossy().into_owned());
             catalog::replace_python_token(settings, &path);
@@ -670,9 +684,31 @@ impl Tools {
                 if !allow_start {
                     return DocumentLifecycleOutcome::SkippedDeferred;
                 }
-                let spec = self.with_python(spec, &root);
+                let spec = self.made_whole(spec, &root);
                 let server_key = self.lsp.start_with_spec(&spec, &command, &root, solution.as_deref(), path, lines());
                 DocumentLifecycleOutcome::Started { server_key, server_name: spec.name, root, solution }
+            }
+        }
+    }
+
+    /// The language server of Java for `folder`, which is started if it doesn't run. Its debugger is a part of it.
+    pub fn java_server(&mut self, folder: &Path) -> Result<Arc<LanguageServer>, LaunchRefusal> {
+        let unsupported = |why: &str| Err(LaunchRefusal::Unsupported(why.to_owned()));
+        self.resolve_adapter(java::DEBUGGER)?;
+        // The server is chosen by a file, and there may be none open.
+        match self.select_server_for_document(&folder.join("Main.java"), None) {
+            ServerSelection::NoServer | ServerSelection::Disabled { .. } => unsupported("Debugging Java requires the Java language server, which is turned off in Languages and Tools."),
+            ServerSelection::Selected { trusted: false, .. } => Err(LaunchRefusal::NotTrusted),
+            ServerSelection::Selected { located: None, command, .. } => {
+                if debuggers::fetched(java::SERVER).is_some() {
+                    return unsupported("Debugging Java requires JDK 21 or later. Install it in Languages and Tools.");
+                }
+                Err(LaunchRefusal::AdapterMissing { id: java::SERVER.to_owned(), adapter: "Java language server".to_owned(), looked_for: command, hint: "Install it in Languages and Tools.".to_owned() })
+            }
+            ServerSelection::Selected { spec, command, root, solution, .. } => {
+                let spec = self.made_whole(spec, &root);
+                let key = self.lsp.start_server(&spec, &command, &root, solution.as_deref());
+                self.lsp.server(&key).ok_or_else(|| LaunchRefusal::Unsupported("The Java language server didn't start.".to_owned()))
             }
         }
     }
@@ -1336,6 +1372,20 @@ impl Tools {
                 category: "Run",
                 shortcut: "Ctrl+F5",
                 action: AppAction::RunCommand("run.without_debugging".into()),
+            },
+            CommandDescriptor {
+                id: "run.open_address",
+                label: "Open Server Address in Browser",
+                category: "Run",
+                shortcut: "",
+                action: AppAction::RunCommand("run.open_address".into()),
+            },
+            CommandDescriptor {
+                id: "run.arguments",
+                label: "Program Arguments...",
+                category: "Run",
+                shortcut: "",
+                action: AppAction::RunCommand("run.arguments".into()),
             },
             CommandDescriptor {
                 id: "run.select_target",

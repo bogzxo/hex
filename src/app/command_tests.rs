@@ -274,6 +274,40 @@ fn commands_of_the_projects_are_listed_beside_the_tasks() {
 }
 
 #[test]
+fn a_command_line_program_asks_for_its_arguments_once() {
+    let (mut window, folder) = with_a_file("arguments");
+    let root = folder.join("project");
+    fs::create_dir_all(root.join("src")).expect("a folder");
+    fs::write(root.join("src/main.rs"), "fn main() {}").expect("a program");
+    fs::write(root.join("Cargo.toml"), "[package]\nname = \"notes\"\n[dependencies]\nclap = \"4\"").expect("a project");
+    app(&mut window).open_file_at(root.join("src/main.rs"), None, None);
+    app(&mut window).tools.trust_workspace(true);
+    window.frame();
+    for starts in ["run.without_debugging", "debug.continue"] {
+        run(&mut window, starts);
+        window.frame();
+        assert!(app(&mut window).terminal_prompt_open(), "{starts} asks first");
+        window.key(horizon_input::Key::Escape, None);
+        window.frame();
+        assert!(!app(&mut window).terminal_prompt_open() && app(&mut window).tools.launch_arguments().is_empty(), "{starts}");
+    }
+    run(&mut window, "run.arguments");
+    window.frame();
+    window.types("add 'two words'");
+    window.key(horizon_input::Key::Enter, None);
+    window.frame();
+    let app_ = app(&mut window);
+    assert_eq!(app_.tools.launch_arguments().values().collect::<Vec<_>>(), [&["add", "two words"]]);
+    let summary = app_.tools.discover_project(&root);
+    let config = app_.tools.chosen_launch(Some(&summary), None).expect("a program");
+    assert!(!app_.tools.wants_arguments(&config), "nobody is asked again");
+    let plan = app_.tools.plan_run(Some(&summary), None, false).expect("a plan");
+    assert!(plan.task.command_line.ends_with("-- add 'two words'"), "{}", plan.task.command_line);
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
 fn a_task_is_picked_from_the_list_of_everything() {
     let (mut window, folder) = with_a_file("pick-task");
     run(&mut window, "tasks.run_task");

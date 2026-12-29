@@ -1167,7 +1167,6 @@ fn execute(
     let mut last_exit = None;
     let mut error = None;
     let mut commands = commands;
-    let mut unittest = false;
     let mut index = 0;
     while index < commands.len() {
         if cancel.load(Ordering::SeqCst) {
@@ -1176,20 +1175,19 @@ fn execute(
         let command = commands[index].clone();
         index += 1;
         let _ = tx.send(RunMsg::Line(format!("> {}", command.display())));
-        match run_command(&command, project, unittest, tx, cancel) {
+        match run_command(&command, project, tx, cancel) {
             Ok((exit, no_pytest)) => {
                 last_exit = exit;
                 if command.is_needed && exit != Some(0) {
                     break;
                 }
                 if no_pytest
-                    && !unittest
+                    && !command.is_unittest
                     && let Some(python) = python
                 {
                     let _ = tx.send(RunMsg::Line(
                         "pytest isn't installed, using unittest".to_owned(),
                     ));
-                    unittest = true;
                     commands.push(runners::plan_unittest(project, names, python));
                 }
             }
@@ -1210,7 +1208,6 @@ fn execute(
 fn run_command(
     command: &PlannedCommand,
     project: &TestProject,
-    unittest: bool,
     tx: &crate::answers::Teller<RunMsg>,
     cancel: &Arc<AtomicBool>,
 ) -> Result<(Option<i32>, bool), String> {
@@ -1244,7 +1241,7 @@ fn run_command(
     drop(line_tx);
 
     let kind = project.kind;
-    let mut parser = OutputParser::new(kind, &command.cwd, unittest);
+    let mut parser = OutputParser::new(kind, &command.cwd, command.is_unittest);
     let mut no_pytest = false;
     let mut killed = false;
     let mut last_words = crate::tools::programs::LastWords::default();

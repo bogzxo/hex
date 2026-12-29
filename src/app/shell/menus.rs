@@ -255,6 +255,7 @@ impl HexApp {
             can_go_back: debug.can_step_back() || debug.can_reverse_continue(),
             launch: chosen.and_then(|chosen| launches.iter().position(|launch| launch.id == chosen.id)),
             launches: launches.into_iter().map(|launch| (launch.id.clone(), launch.title())).collect(),
+            address: self.addresses_said()[0].clone(),
             breakpoints: debug.breakpoint_count(),
             can_publish: self.engine_publish_what().is_some(),
             can_time_travel: has_hidl,

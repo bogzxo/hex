@@ -19,6 +19,7 @@ use crate::answers;
 use crate::bridge::AppAction;
 use crate::palette::PaletteCommand;
 use crate::settings::workspace_trust_key;
+use crate::tools::catalog::ServerCatalog;
 use crate::tools::python::{Interpreter, Pythons, Source};
 
 const USE: &str = "python.use:";
@@ -171,16 +172,22 @@ impl HexApp {
     pub(in crate::app) fn python_changed(&mut self) {
         self.tools_state.python_with_debugpy = None;
         self.python_look_again();
+        self.tools_restart_servers_of("python");
+    }
+
+    /// Starts the servers of a language that run again, for what they only read when they start.
+    pub(super) fn tools_restart_servers_of(&mut self, language: &str) {
+        let is_of = |catalog: &ServerCatalog, spec: Option<&str>| spec.and_then(|name| catalog.server(name)).is_some_and(|spec| spec.language_id == language);
         let servers = self.tools.lsp.running_servers().into_iter();
-        let of_python: Vec<String> = servers.filter(|it| self.tools.catalog.server(&it.name).is_some_and(|spec| spec.language_id == "python")).map(|it| it.key).collect();
-        if of_python.is_empty() {
+        let running: Vec<String> = servers.filter(|it| is_of(&self.tools.catalog, Some(&it.name))).map(|it| it.key).collect();
+        if running.is_empty() {
             return;
         }
-        for key in &of_python {
+        for key in &running {
             self.tools.lsp.stop_server(key);
         }
         for path in self.editor.open_paths() {
-            if self.tools.catalog.for_path(&path).is_some_and(|spec| spec.language_id == "python") {
+            if self.tools.catalog.for_path(&path).is_some_and(|spec| spec.language_id == language) {
                 self.tools_on_document_opened(&path);
             }
         }

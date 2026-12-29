@@ -15,7 +15,7 @@ use horizon::ui::FloatingWindow;
 use horizon::ui::file_browser::FileDialogRequest;
 use horizon_ui::look::files::kind_of;
 use horizon_ui::new_project::{
-    MissingTool, NewProject, OptionValue, PlaceSays, ProjectFact, ProjectForm, ProjectFormEvent, ProjectLanguage, ProjectOption,
+    MissingTool, NewProject, OptionValue, PlaceSays, ProjectDownload, ProjectFact, ProjectForm, ProjectFormEvent, ProjectLanguage, ProjectOption,
     ProjectProgress, ProjectType, SaysOf, Thumbnail,
 };
 use horizon_ui::theme::Tone;
@@ -28,6 +28,7 @@ use crate::bridge::{AppAction, CommandDescriptor};
 use crate::editor::write_atomic;
 use crate::hidl_project::TypingMode;
 use crate::modules::ModuleId;
+use crate::tools::tasks::{HexTask, TaskGroup, TaskPlan, TaskTerminal, chain_command_line};
 use crate::new_project::{self as projects, Choice, Found, Goes, Group, Made, Order, Place, Table, Tool};
 
 const LEAST: Vec2 = Vec2::new(720.0, 420.0);
@@ -45,6 +46,8 @@ const NAMESPACE: &str = "namespace";
 const TYPING: &str = "typing";
 /// Copies the skills that Hex ships into the project, for agents outside of Hex.
 const SKILLS: &str = "skills";
+/// The tab of the terminal that loads the packages of a new project.
+const LOADS_TAB: &str = "new project\ninstall";
 /// The thumbnails that types name in the table.
 static THUMBNAILS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/src/new_project/thumbnails");
 
@@ -257,7 +260,12 @@ impl HexApp {
                 group: group(one.group).to_owned(),
                 thumbnail: thumbnail.or_else(|| (!one.shows.is_empty()).then(letters)),
                 facts: facts_of(one),
-                download: None,
+                download: one.download.as_ref().map(|download| ProjectDownload {
+                    from: download.from.clone(),
+                    says: download.says.clone(),
+                    commands: projects::loads_of(one, NAME, "").join("\n"),
+                    warns: download.warns.clone(),
+                }),
                 later: one.later.clone(),
                 options: options.chain([GIT.to_owned()]).chain(has_skills.then(|| SKILLS.to_owned())).collect(),
             }
@@ -598,6 +606,27 @@ impl HexApp {
         }
     }
 
+    /// Runs what loads the packages of a new project in the terminal, where one sees how it goes. The files are all there already,
+    /// so when the network fails, the same can be done again with the task `install`.
+    fn new_project_load(&mut self, folder: &Path, commands: &[String]) {
+        let step = |command: &String| HexTask {
+            name: "Install Packages".to_owned(),
+            command: command.clone(),
+            folder: String::new(),
+            group: TaskGroup::Custom("install".to_owned()),
+            is_default: false,
+            depends_on: String::new(),
+            terminal: TaskTerminal::default(),
+            root: folder.to_path_buf(),
+        };
+        let chain: Vec<HexTask> = commands.iter().map(step).collect();
+        let Some(last) = chain.last().cloned() else { return };
+        let command_line = chain_command_line(&chain, self.terminal_tasks_use_powershell());
+        let plan = TaskPlan { root_task: last, chain, tab_id: LOADS_TAB.to_owned(), working_folder: folder.to_path_buf(), command_line };
+        // The commands stood beside the button that was pressed.
+        self.terminal_run_consented_plan(plan);
+    }
+
     /// Opens the project and the file to begin with. A game begins with its scene, which the Engine shows.
     fn new_project_show(&mut self, made: Made) {
         let again = made.clone();
@@ -611,6 +640,7 @@ impl HexApp {
         }
         let is_scene = made.opens.as_ref().is_some_and(|file| file.to_string_lossy().ends_with(".scene.hor"));
         self.queue.extend(made.opens.map(AppAction::OpenFile));
+        self.new_project_load(&made.folder, &made.loads);
         // It has just done so if it was open.
         if is_scene && !self.engine_on_show() && self.module_enabled(ModuleId::Engine) {
             self.queue.push(AppAction::RunCommand("engine.open_in_engine".to_owned()));

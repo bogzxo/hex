@@ -39,6 +39,7 @@ mod no_ai;
 mod programs;
 mod rights;
 mod scripts;
+mod stacks;
 mod subagents;
 mod two_windows;
 
@@ -82,7 +83,8 @@ fn alone(test: &str, programs: &[&str], body: fn(&Path)) {
         }
     }
     let home = folder.join("home");
-    fs::create_dir_all(&home).expect("a home");
+    // Without this folder Edge waits forever, and programs in the terminal have no place for temporary files.
+    fs::create_dir_all(home.join("AppData/Local/Temp")).expect("a home");
     // What the engine compiles and cooks once is kept by what it was made from. In a new home every 3D game would begin with
     // nothing, which takes it 50 of the 69 seconds to its first frame on a busy computer.
     let kept = std::env::temp_dir().join("hex-tests-kept");

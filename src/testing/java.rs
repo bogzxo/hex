@@ -118,6 +118,30 @@ pub fn commands(project: &TestProject, names: Option<&[String]>) -> Result<Vec<P
     Ok(vec![PlannedCommand::new(program, args, root).with_report(Report::JunitFolder(root.join(folder)))])
 }
 
+/// Lets the program that runs the tests wait until a debugger comes to `port`. Gradle only does that at a port of its own choice, unless
+/// a script in the file `script` tells it.
+pub fn waiting(mut command: PlannedCommand, port: u16, script: &Path) -> std::io::Result<PlannedCommand> {
+    if command.args.iter().any(|arg| arg == "cleanTest") {
+        let says = format!("allprojects {{\n    tasks.withType(Test).configureEach {{\n        debugOptions {{\n            enabled = true\n            server = true\n            suspend = true\n            port = {port}\n        }}\n    }}\n}}\n");
+        std::fs::write(script, says)?;
+        // What the test program says when it begins to wait is only shown with this.
+        command.args.extend(["--init-script".to_owned(), script.to_string_lossy().into_owned(), "--info".to_owned()]);
+    } else {
+        command.args.push(format!("-Dmaven.surefire.debug=-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:{port}"));
+    }
+    Ok(command)
+}
+
+/// Whether a Java program waits for its debugger at `port`, by a line that it wrote. Maven holds that line back until its end, so
+/// without one the port is looked at. It isn't connected to, as the program would take that for the debugger.
+#[must_use]
+pub fn is_waiting(line: Option<&str>, port: u16) -> bool {
+    let Some(line) = line else {
+        return std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).is_err_and(|why| why.kind() == std::io::ErrorKind::AddrInUse);
+    };
+    line.split_once("Listening for transport dt_socket at address: ").is_some_and(|(_, address)| address.trim().rsplit(':').next() == Some(&port.to_string()))
+}
+
 /// A result under the name that the test has here.
 #[must_use]
 pub fn result_of(case: super::junit::Case, project: &TestProject) -> ParsedResult {
@@ -162,6 +186,25 @@ mod tests {
     fn project(root: &Path, manifest: &str) -> TestProject {
         let file = root.join("src/test/java/com/shop/CartTest.java");
         TestProject { id: String::new(), name: "shop".to_owned(), kind: TestKind::Java, root: root.to_path_buf(), manifest: root.join(manifest), tests: tests_in(SOURCE, &file) }
+    }
+
+    #[test]
+    fn a_test_waits_for_its_debugger_at_the_port_it_is_given() {
+        let folder = tempfile::tempdir().unwrap();
+        let script = folder.path().join("waits.gradle");
+        let maven = waiting(PlannedCommand::new("mvn", vec!["-B".to_owned(), "test".to_owned()], folder.path()), 50123, &script).unwrap();
+        assert!(maven.args.last().unwrap().ends_with("suspend=y,address=127.0.0.1:50123") && !script.exists());
+        let gradle = waiting(PlannedCommand::new("gradle", vec!["cleanTest".to_owned(), "test".to_owned()], folder.path()), 50123, &script).unwrap();
+        assert!(gradle.args.contains(&script.to_string_lossy().into_owned()));
+        assert!(std::fs::read_to_string(&script).unwrap().contains("port = 50123"));
+        assert!(is_waiting(Some("[INFO] Listening for transport dt_socket at address: 50123"), 50123));
+        assert!(is_waiting(Some("Listening for transport dt_socket at address: 127.0.0.1:50123 "), 50123));
+        assert!(!is_waiting(Some("Listening for transport dt_socket at address: 5005"), 50123));
+        let listens = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listens.local_addr().unwrap().port();
+        assert!(is_waiting(None, port));
+        drop(listens);
+        assert!(!is_waiting(None, port));
     }
 
     #[test]

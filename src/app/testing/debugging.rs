@@ -6,16 +6,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-use horizon_tooling::LaunchOptions;
+use horizon_tooling::{LanguageServer, LaunchOptions};
 
 use crate::app::HexApp;
 use crate::engine::publish::{Target, locate_player};
 use crate::testing::debugged::{self, Ready};
-use crate::testing::{RunRequest, TestCase, TestProject};
+use crate::testing::{RunRequest, TestCase, TestKind, TestProject};
 use crate::tools::LaunchRefusal;
 use crate::tools::catalog::DebugAdapterSpec;
 use crate::tools::debug::DebugLaunchConfig;
 use crate::tools::hidl::HIDL_DAP_KIND;
+use crate::tools::java;
 
 /// A test that is made ready for the debugger. Letting go of it ends its build.
 pub(super) struct Readying {
@@ -69,8 +70,19 @@ impl HexApp {
         let stop = Arc::new(AtomicBool::new(false));
         let (is_stopped, woken, wanted) = (Arc::clone(&stop), self.tools.debug.waker(), test.clone());
         let pythons = self.tools.pythons();
+        let java = match self.testing_java(&project) {
+            Ok(java) => java,
+            Err(LaunchRefusal::AdapterMissing { id, .. }) if self.debug_offers(&id, "This test needs a debugger.") => {
+                self.set_status("The test wasn't started: its debugger is missing.", false);
+                return;
+            }
+            Err(refusal) => {
+                self.set_status(refusal.to_string(), true);
+                return;
+            }
+        };
         std::thread::spawn(move || {
-            let _ = says.send(debugged::ready(&project, &wanted, seed, &pythons, &|| is_stopped.load(Ordering::Relaxed)));
+            let _ = says.send(debugged::ready(&project, &wanted, seed, &pythons, java.as_deref(), &|| is_stopped.load(Ordering::Relaxed)));
             if let Some(woken) = woken {
                 woken();
             }
@@ -115,7 +127,7 @@ impl HexApp {
                     // debugpy is a part of the Python that has it, and that is the one the tests run with.
                     adapter.command.clone_from(python);
                 }
-                self.tools_debug_test(name, DebugLaunchConfig { adapter, options, terminate_on_stop: true });
+                self.tools_debug_test(name, DebugLaunchConfig { adapter, options, terminate_on_stop: true, page: None, beside: Vec::new() });
             }
             Ready::Scene { root, scene, test } => {
                 let mut adapter = player()?;
@@ -123,7 +135,13 @@ impl HexApp {
                 adapter.args = ["--project", &folder, "--scene", &scene, "--scene-test", &test, "--dap"].map(str::to_owned).to_vec();
                 let mut options = LaunchOptions::new(scene, folder);
                 options.kind = HIDL_DAP_KIND.to_owned();
-                self.tools_debug_test(name, DebugLaunchConfig { adapter, options, terminate_on_stop: true });
+                self.tools_debug_test(name, DebugLaunchConfig { adapter, options, terminate_on_stop: true, page: None, beside: Vec::new() });
+            }
+            Ready::Listens { port, options, runner } => {
+                let Some(adapter) = self.testing_debugger(java::DEBUGGER)? else { return Ok(()) };
+                let title = adapter.display_name.clone();
+                let begun = self.tools.debug_listening_test(name, java::listening(adapter, port, options), runner);
+                self.tools_debugging_began(name, &title, begun);
             }
             Ready::Waits { adapter, process, runner } => {
                 let Some(adapter) = self.testing_debugger(adapter)? else { return Ok(()) };
@@ -132,6 +150,11 @@ impl HexApp {
             }
         }
         Ok(())
+    }
+
+    /// The language server of Java, for a test that is debugged with it.
+    pub(in crate::app) fn testing_java(&mut self, project: &TestProject) -> Result<Option<Arc<LanguageServer>>, LaunchRefusal> {
+        if project.kind == TestKind::Java { self.debug_java_server(&project.root).map(Some) } else { Ok(None) }
     }
 
     /// The debugger of this name, or nothing when a card offers to get it.

@@ -9,9 +9,12 @@ use std::path::{Path, PathBuf};
 use super::built::{self, NodeStart};
 use super::cargo::Manifest;
 use super::catalog::{DiscoveredTarget, Does, ProjectKind, ProjectSummary};
+use super::cmake::Preparation;
 use super::hidl::HIDL_PROJECT_FILE;
 use super::launch::{LaunchConfiguration, ProgramCall, kind_label};
 use super::node;
+use super::stacks::{self, Begin};
+use super::targets::is_maven;
 use super::tasks::{HexTask, TaskGroup, TaskTerminal};
 
 /// How the programs are called.
@@ -36,7 +39,8 @@ impl Programs<'_> {
 struct Found {
     name: String,
     group: TaskGroup,
-    kind: ProjectKind,
+    /// What it is a command of, such as `cargo`.
+    of: &'static str,
     folder: PathBuf,
     call: ProgramCall,
     /// The name of the one that runs before, in the same folder.
@@ -73,9 +77,13 @@ pub fn call_of(config: &LaunchConfiguration, programs: &Programs<'_>) -> Option<
         (ProjectKind::DotNet, Does::Test) => call("dotnet", &["test", &entry]),
         (ProjectKind::DotNet, Does::Build) => call("dotnet", &["build", &entry]),
         (ProjectKind::Python, Does::Test) => tests_of_python(folder, &(programs.python)(folder)),
-        (ProjectKind::Python, _) => call(&(programs.python)(&config.entry), &[&entry]),
+        (ProjectKind::Python, _) => {
+            let python = (programs.python)(&config.entry);
+            let of_stack = config.stack.filter(|stack| !stack.run.is_empty()).and_then(|stack| Some(of_words(stack.fill(&stack.run, Some(&stack.begin(folder)?), &python))));
+            of_stack.unwrap_or_else(|| call(&python, &[&entry]))
+        }
         (ProjectKind::NodeTypeScript, _) => match built::node_start(folder)? {
-            NodeStart::Script { manager, name } => call(manager, &["run", name]),
+            NodeStart::Script { manager, name, arguments } => call(manager, &[&["run", name], &arguments[..]].concat()),
             NodeStart::File(file) => call("node", &[&relative(&file, folder)]),
         },
         (ProjectKind::Go, _) => {
@@ -84,9 +92,28 @@ pub fn call_of(config: &LaunchConfiguration, programs: &Programs<'_>) -> Option<
         }
         (ProjectKind::CMake, _) => call(&format!("./{}", relative(config.program.as_deref()?, folder)), &[]),
         (ProjectKind::Dub, _) => call("dub", &["run"]),
+        (ProjectKind::Java, does) => of_java_tool(&config.entry, match does {
+            Does::Run => super::targets::java_start(&config.entry, config.stack)?,
+            Does::Test => "test",
+            Does::Build => if is_maven(&config.entry) { "package" } else { "build" },
+        }),
         (ProjectKind::Hidl, _) => of_hidl(programs, "run"),
     };
     Some(found)
+}
+
+/// The command whose first word is the program.
+fn of_words(words: Vec<String>) -> ProgramCall {
+    let mut words = words.into_iter();
+    ProgramCall { program: words.next().unwrap_or_default(), arguments: words.collect() }
+}
+
+/// A task of Gradle or a goal of Maven, through the script that a project brings along for the version that it needs.
+fn of_java_tool(manifest: &Path, does: &str) -> ProgramCall {
+    let (script, otherwise) = if is_maven(manifest) { ("mvnw", "mvn") } else { ("gradlew", "gradle") };
+    let above = manifest.ancestors().skip(1).take(4).position(|folder| folder.join(script).is_file());
+    let program = above.map_or_else(|| otherwise.to_owned(), |levels| if levels == 0 { format!("./{script}") } else { format!("{}{script}", "../".repeat(levels)) });
+    call(&program, &[does])
 }
 
 /// What stands between the command of a project and the arguments for its program.
@@ -146,6 +173,9 @@ pub fn detected(summary: &ProjectSummary, programs: &Programs<'_>) -> Vec<HexTas
     of_dub(summary, &mut found);
     of_python(summary, programs, &mut found);
     of_node(summary, &mut found);
+    of_java(summary, &mut found);
+    of_stacks(summary, programs, &mut found);
+    of_files(summary, &mut found);
     for manifest in summary.hidl_files.iter().filter(|path| path.file_name().is_some_and(|name| name.eq_ignore_ascii_case(HIDL_PROJECT_FILE))) {
         let folder = manifest.parent().unwrap_or(&summary.root);
         for (name, command, group) in [("build", "check", TaskGroup::Build), ("test", "test", TaskGroup::Test)] {
@@ -173,7 +203,7 @@ pub fn detected(summary: &ProjectSummary, programs: &Programs<'_>) -> Vec<HexTas
 
 impl Found {
     fn new(name: &str, group: TaskGroup, kind: ProjectKind, folder: &Path, call: ProgramCall) -> Self {
-        Self { name: name.to_owned(), group, kind, folder: folder.to_path_buf(), call, after: None, is_main: true }
+        Self { name: name.to_owned(), group, of: kind_label(kind), folder: folder.to_path_buf(), call, after: None, is_main: true }
     }
 }
 
@@ -189,8 +219,8 @@ fn in_order(summary: &ProjectSummary, mut found: Vec<Found>) -> Vec<HexTask> {
         .map(|one| {
             let folder = relative(&one.folder, &summary.root);
             let of_folder = format!("{} ({folder})", one.name);
-            let of_kind = format!("{} ({})", one.name, kind_label(one.kind));
-            let of_both = format!("{} ({}, {folder})", one.name, kind_label(one.kind));
+            let of_kind = format!("{} ({})", one.name, one.of);
+            let of_both = format!("{} ({}, {folder})", one.name, one.of);
             let choices = if folder == "." { [one.name.clone(), of_kind, of_both] } else { [one.name.clone(), of_folder, of_both] };
             let free = choices.into_iter().find(|name| !names.contains(name));
             let name = free.unwrap_or_else(|| format!("{} {}", one.name, names.len()));
@@ -204,7 +234,7 @@ fn in_order(summary: &ProjectSummary, mut found: Vec<Found>) -> Vec<HexTask> {
         if is_default {
             have_default.push(one.group.clone());
         }
-        let before = |name: &str| found.iter().position(|other| other.name == name && other.kind == one.kind && other.folder == one.folder);
+        let before = |name: &str| found.iter().position(|other| other.name == name && other.of == one.of && other.folder == one.folder);
         tasks.push(HexTask {
             name: named[at].clone(),
             command: one.call.plain_line(cfg!(windows)),
@@ -267,9 +297,12 @@ fn of_cmake(summary: &ProjectSummary, found: &mut Vec<Found>) {
     let has_tests = summary.cmake_lists.iter().any(|path| std::fs::read_to_string(path).is_ok_and(|text| ["add_test", "discover_tests", "gtest_add_tests"].iter().any(|word| text.contains(word))));
     for path in summary.cmake_lists.iter().filter(|path| is_outermost(path, &summary.cmake_lists)) {
         let Some(folder) = path.parent() else { continue };
-        let into = crate::testing::native::cmake_folder(folder).map_or_else(|| "build".to_owned(), |into| relative(&into, folder));
+        let first = Preparation::of(folder, false);
+        let into = relative(&crate::testing::native::cmake_folder(folder).unwrap_or_else(|| first.into.clone()), folder);
+        let mut configure = first.arguments(&into);
+        configure.push("-DCMAKE_EXPORT_COMPILE_COMMANDS=ON".to_owned());
         let mut all = vec![
-            ("configure", TaskGroup::Custom(String::new()), None, call("cmake", &["-S", ".", "-B", &into, "-DCMAKE_BUILD_TYPE=Debug", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"])),
+            ("configure", TaskGroup::Custom(String::new()), None, ProgramCall { program: "cmake".to_owned(), arguments: configure }),
             ("build", TaskGroup::Build, Some("configure"), call("cmake", &["--build", &into, "--config", "Debug"])),
         ];
         if has_tests {
@@ -305,11 +338,60 @@ fn of_python(summary: &ProjectSummary, programs: &Programs<'_>, found: &mut Vec<
         let python = (programs.python)(folder);
         let is_of_it = |test: &PathBuf| test.ancestors().skip(1).find(|above| folders.contains(above)) == Some(*folder);
         if summary.python_tests.iter().any(is_of_it) {
-            found.push(Found::new("test", TaskGroup::Test, ProjectKind::Python, folder, tests_of_python(folder, &python)));
+            let stack = summary.debug_targets.iter().find(|target| target.kind == ProjectKind::Python && target.working_directory == *folder).and_then(|target| stacks::stack(target.stack.as_deref()?));
+            let of_stack = stack.filter(|stack| !stack.test.is_empty()).and_then(|stack| Some(of_words(stack.fill(&stack.test, Some(&stack.begin(folder)?), &python))));
+            found.push(Found::new("test", TaskGroup::Test, ProjectKind::Python, folder, of_stack.unwrap_or_else(|| tests_of_python(folder, &python))));
         }
         if folder.join("requirements.txt").is_file() {
             let install = call(&python, &["-m", "pip", "install", "-r", "requirements.txt"]);
             found.push(Found::new("install", TaskGroup::Custom(String::new()), ProjectKind::Python, folder, install));
+        }
+    }
+}
+
+fn of_java(summary: &ProjectSummary, found: &mut Vec<Found>) {
+    for path in summary.java_projects.iter().filter(|path| is_outermost(path, &summary.java_projects)) {
+        let Some(folder) = path.parent() else { continue };
+        for (name, does, group) in [("build", if is_maven(path) { "package" } else { "build" }, TaskGroup::Build), ("test", "test", TaskGroup::Test)] {
+            found.push(Found::new(name, group, ProjectKind::Java, folder, of_java_tool(path, does)));
+        }
+    }
+}
+
+/// What the stacks of the projects add, such as the migrations of a database.
+fn of_stacks(summary: &ProjectSummary, programs: &Programs<'_>, found: &mut Vec<Found>) {
+    let mut python: Vec<&PathBuf> = summary.python_configs.iter().collect();
+    python.dedup_by_key(|path| path.parent());
+    let projects = python.into_iter().map(|path| (ProjectKind::Python, path)).chain(summary.dotnet_projects.iter().map(|path| (ProjectKind::DotNet, path)));
+    for (kind, manifest) in projects {
+        let Some(folder) = manifest.parent() else { continue };
+        let all = stacks::of_manifest(kind, manifest);
+        for stack in all.main.iter().chain(&all.beside).filter(|stack| !stack.tasks.is_empty()) {
+            let begin = if stack.begins.is_some() { stack.begin(folder) } else { Some(Begin::of_manifest(manifest)) };
+            let Some(begin) = begin else { continue };
+            let python = (programs.python)(folder);
+            found.extend(stack.tasks.iter().map(|task| {
+                let call = of_words(stack.fill(&task.command, Some(&begin), &python));
+                Found::new(&task.name, TaskGroup::Custom(String::new()), kind, folder, call)
+            }));
+        }
+    }
+}
+
+/// The commands of files that belong to no project, in the folder itself and in those of its projects. They name what they are of,
+/// as `up` alone says nothing.
+fn of_files(summary: &ProjectSummary, found: &mut Vec<Found>) {
+    let mut folders = vec![summary.root.as_path()];
+    folders.extend(summary.debug_targets.iter().map(|target| target.working_directory.as_path()));
+    let mut seen = HashSet::new();
+    folders.retain(|folder| seen.insert(*folder));
+    for folder in folders {
+        for (of, file) in stacks::table().files.iter().filter_map(|of| Some((of, of.find(folder)?))) {
+            for task in &of.tasks {
+                let call = of_words(task.command.iter().map(|word| word.replace("{file}", file)).collect());
+                let name = format!("{} {}", of.name, task.name);
+                found.push(Found { name, group: TaskGroup::Custom(String::new()), of: &of.name, folder: folder.to_path_buf(), call, after: None, is_main: false });
+            }
         }
     }
 }
@@ -400,6 +482,59 @@ mod tests {
         let mut all: Vec<String> = commands(root).into_iter().map(line).collect();
         all.sort();
         all
+    }
+
+    #[test]
+    fn docker_has_its_commands_where_its_files_are() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = folder.path();
+        write(root, "compose.yaml", "services: {}\n");
+        write(root, "docker-compose.yml", "services: {}\n");
+        write(root, "api/go.mod", "module api\n");
+        write(root, "api/main.go", "package main\n");
+        write(root, "api/Dockerfile", "FROM scratch\n");
+        let all = said(root);
+        let docker: Vec<&str> = all.iter().filter(|one| one.contains("docker")).map(String::as_str).collect();
+        assert_eq!(
+            docker,
+            [
+                "Docker Compose down: docker compose down in .",
+                "Docker Compose logs: docker compose logs --follow in .",
+                "Docker Compose up: docker compose up --build in .",
+                "Docker image: docker build --file Dockerfile . in api",
+            ]
+        );
+        assert!(all.contains(&"run*: go run . in api".to_owned()), "{all:?}");
+    }
+
+    #[test]
+    fn a_stack_brings_its_own_commands() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = folder.path();
+        write(root, "manage.py", "os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'shop.settings')\n");
+        write(root, "requirements.txt", "Django==6.1\n");
+        write(root, "cart/tests/test_cart.py", "from django.test import TestCase\n");
+        assert_eq!(
+            said(root),
+            [
+                "install: python -m pip install -r requirements.txt in .",
+                "make migrations: python manage.py makemigrations in .",
+                "migrate: python manage.py migrate in .",
+                "run*: python manage.py runserver in .",
+                "test*: python manage.py test in .",
+            ]
+        );
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = folder.path();
+        write(root, "pom.xml", "<project><parent><artifactId>spring-boot-starter-parent</artifactId></parent></project>");
+        write(root, "mvnw", "");
+        assert_eq!(said(root), ["build*: ./mvnw package in .", "run*: ./mvnw spring-boot:run in .", "test*: ./mvnw test in ."]);
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = folder.path();
+        write(root, "package.json", r#"{ "scripts": { "dev": "vite", "tauri": "tauri" }, "devDependencies": { "@tauri-apps/cli": "2" } }"#);
+        assert!(said(root).contains(&"install: npm install in .".to_owned()), "{:?}", said(root));
+        let start = built::node_start(root);
+        assert_eq!(start, Some(NodeStart::Script { manager: "npm", name: "tauri", arguments: vec!["dev"] }));
     }
 
     /// `npm run build`, `npm test` and `npm start` were offered for each package, whatever it had.

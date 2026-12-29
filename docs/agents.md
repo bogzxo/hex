@@ -67,8 +67,8 @@ External agent CLIs forward this context—plus any files they read or command o
 |---|---|---|---|---|
 | Diagnostics, symbols, refs, rename, fixes | Yes | With configured LSP | With LSP | With LSP |
 | Run tests | Yes | Yes | Yes | Yes |
-| Debugger inspection | Yes | Yes | Yes | No |
-| Debug single test | Yes | Yes | No | No |
+| Debugger inspection | Yes | Yes | Yes | Yes |
+| Debug single test | Yes | Yes | No | Yes |
 | Time-travel, profiling, offline eval | Yes | No | No | No |
 | Headless game play, input, screenshots, scenes | Yes | No | No | No |
 

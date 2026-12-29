@@ -131,6 +131,19 @@
           "options": ["namespace"],
           "shows": "solstice",
           "proven": "Created, checked, run with F5, 3 tests passed. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "server",
+          "name": "Web Server",
+          "about": "HTTP, web sockets",
+          "says": "HTTP server with a page, a JSON endpoint and a chat over web sockets",
+          "words": ["http", "server", "websocket", "backend", "web"],
+          "group": "stacks",
+          "starts": "Starts the server at localhost:8080",
+          "tests": "1 unit test",
+          "files": "hidl/server",
+          "opens": "src/main.hor",
+          "proven": ""
         }
       ]
     },
@@ -216,6 +229,7 @@
           "about": "HTTP server, JSON",
           "says": "ASP.NET Core server with a JSON endpoint and a test project",
           "words": ["asp.net", "server", "rest", "http"],
+          "group": "stacks",
           "starts": "F5 opens localhost:5174",
           "tests": "1, xUnit",
           "later": "The first build of the tests loads xUnit from nuget.org.",
@@ -234,6 +248,48 @@
           "files": "csharp/tests",
           "opens": "FirstTests.cs",
           "proven": "Created, built, all tests passed. .NET SDK 11.0.100. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "blazor",
+          "name": "Blazor",
+          "about": "Web app in C#",
+          "says": "Web app with Blazor, rendered on the server and interactive",
+          "words": ["razor", "web", "asp.net", "frontend"],
+          "group": "stacks",
+          "starts": "Starts the server at localhost:5175",
+          "tests": "1, xUnit",
+          "later": "The first build loads the packages from nuget.org.",
+          "files": "csharp/blazor",
+          "opens": "{{pascal}}/Components/Pages/Home.razor",
+          "proven": "Created, stopped at a breakpoint with F5, 1 test passed. .NET SDK 11.0.100, netcoredbg 3.2.0. Windows 11, 29 Dec 2026."
+        },
+        {
+          "id": "wpf",
+          "name": "WPF",
+          "about": "Windows desktop app",
+          "says": "Windows desktop app with XAML and data binding",
+          "words": ["xaml", "desktop", "window", "windows"],
+          "group": "stacks",
+          "starts": "Builds it and opens the window",
+          "tests": "1, xUnit",
+          "later": "The first build loads the packages from nuget.org.",
+          "files": "csharp/wpf",
+          "opens": "{{pascal}}/MainWindow.xaml",
+          "proven": "Created, stopped at a breakpoint with F5, 1 test passed. .NET SDK 11.0.100, netcoredbg 3.2.0. Windows 11, 29 Dec 2026."
+        },
+        {
+          "id": "ef_core",
+          "name": "Web API with EF Core",
+          "about": "JSON server, SQLite",
+          "says": "ASP.NET Core server that keeps its data in SQLite through EF Core",
+          "words": ["entity framework", "database", "orm", "sql", "server"],
+          "group": "stacks",
+          "starts": "Starts the server at localhost:5176",
+          "tests": "1, xUnit",
+          "later": "The first build loads the packages from nuget.org.",
+          "files": "csharp/ef_core",
+          "opens": "{{pascal}}/Program.cs",
+          "proven": "Created, stopped at a breakpoint with F5, 1 test passed. .NET SDK 11.0.100, netcoredbg 3.2.0. Windows 11, 29 Dec 2026."
         }
       ]
     },
@@ -273,6 +329,61 @@
           "files": "cpp/library",
           "opens": "src/greeting.cpp",
           "proven": "Created, built, 1 test passed. clang 23.1.7, CMake 4.3.1. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "googletest",
+          "name": "GoogleTest",
+          "about": "Program with tests",
+          "says": "Command-line program with tests in GoogleTest",
+          "words": ["gtest", "tests", "unit"],
+          "group": "stacks",
+          "starts": "Builds and debugs it",
+          "tests": "1, GoogleTest",
+          "later": "The first build loads GoogleTest from github.com.",
+          "files": "cpp/googletest",
+          "opens": "src/main.cpp",
+          "proven": ""
+        },
+        {
+          "id": "vcpkg",
+          "name": "vcpkg",
+          "about": "Packages by manifest",
+          "says": "Program with fmt and GoogleTest from vcpkg, requires VCPKG_ROOT",
+          "words": ["packages", "fmt", "manifest"],
+          "group": "stacks",
+          "starts": "Builds and debugs it",
+          "tests": "1, GoogleTest",
+          "later": "The first build loads and compiles the packages in vcpkg.json.",
+          "files": "cpp/vcpkg",
+          "opens": "src/main.cpp",
+          "proven": ""
+        },
+        {
+          "id": "sdl3",
+          "name": "SDL3",
+          "about": "Window and drawing",
+          "says": "Program with SDL3 that opens a window and draws",
+          "words": ["game", "window", "graphics"],
+          "group": "stacks",
+          "starts": "Builds it and opens the window",
+          "tests": "1, CTest",
+          "later": "The first build loads the source code of SDL from github.com.",
+          "files": "cpp/sdl3",
+          "opens": "src/main.cpp",
+          "proven": ""
+        },
+        {
+          "id": "qt",
+          "name": "Qt Widgets",
+          "about": "Desktop app",
+          "says": "Desktop app with Qt 6, requires an installed Qt",
+          "words": ["desktop", "window", "gui"],
+          "group": "stacks",
+          "starts": "Builds it and opens the window",
+          "tests": "1, Qt Test",
+          "files": "cpp/qt",
+          "opens": "src/main.cpp",
+          "proven": ""
         }
       ]
     },
@@ -300,6 +411,20 @@
           "files": "d/program",
           "opens": "source/app.d",
           "proven": "Created, stopped at a breakpoint with F5 and ran to its end, 1 test passed. LDC 1.43.0, dub, lldb-dap 23.1.4. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "vibe",
+          "name": "vibe.d",
+          "about": "HTTP server, JSON",
+          "says": "HTTP server with vibe.d and a JSON endpoint",
+          "words": ["server", "rest", "http", "backend", "web"],
+          "group": "stacks",
+          "starts": "Starts the server at 127.0.0.1:8080",
+          "tests": "1, unittest",
+          "later": "The first build loads vibe.d from code.dlang.org.",
+          "files": "d/vibe",
+          "opens": "source/app.d",
+          "proven": ""
         }
       ]
     },
@@ -339,6 +464,55 @@
           "files": "go/module",
           "opens": "{{flat}}.go",
           "proven": "Created, 1 test passed. Go 1.27.5. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "http",
+          "name": "HTTP Server",
+          "about": "Standard library, JSON",
+          "says": "HTTP server with net/http and a JSON endpoint",
+          "words": ["server", "rest", "http", "backend", "web"],
+          "group": "stacks",
+          "starts": "Starts the server at localhost:8080",
+          "tests": "1, go test",
+          "files": "go/http",
+          "opens": "main.go",
+          "proven": ""
+        },
+        {
+          "id": "gin",
+          "name": "Gin",
+          "about": "HTTP server, JSON",
+          "says": "HTTP server with Gin and a JSON endpoint",
+          "words": ["server", "rest", "http", "backend", "web"],
+          "group": "stacks",
+          "starts": "Starts the server at localhost:8080",
+          "tests": "1, go test",
+          "download": {
+            "from": "proxy.golang.org",
+            "says": "Gin with the version in go.mod.",
+            "commands": ["go mod tidy"]
+          },
+          "files": "go/gin",
+          "opens": "main.go",
+          "proven": ""
+        },
+        {
+          "id": "cobra",
+          "name": "Cobra CLI",
+          "about": "Program with arguments",
+          "says": "Command-line program with Cobra and a subcommand",
+          "words": ["cli", "terminal", "arguments"],
+          "group": "stacks",
+          "starts": "Runs it, Program Arguments... sets the arguments",
+          "tests": "1, go test",
+          "download": {
+            "from": "proxy.golang.org",
+            "says": "Cobra with the version in go.mod.",
+            "commands": ["go mod tidy"]
+          },
+          "files": "go/cobra",
+          "opens": "main.go",
+          "proven": ""
         }
       ]
     },
@@ -356,9 +530,27 @@
           "about": "Static page",
           "says": "Static page with a stylesheet, no JavaScript",
           "words": ["site", "website", "css"],
+          "starts": "F5 opens it in a browser and reloads it after each change",
           "files": "html/page",
           "opens": "index.html",
           "proven": "Created and opened in the editor. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "tailwind",
+          "name": "Tailwind CSS",
+          "about": "Page, Vite",
+          "says": "Page styled with Tailwind CSS, served by Vite",
+          "words": ["css", "vite", "web"],
+          "group": "stacks",
+          "starts": "Starts the Vite server with live reload",
+          "download": {
+            "from": "npmjs.com",
+            "says": "The packages in package.json, with the versions that were tested.",
+            "commands": ["npm install"]
+          },
+          "files": "html/tailwind",
+          "opens": "index.html",
+          "proven": ""
         }
       ]
     },
@@ -400,6 +592,34 @@
           "files": "java/library",
           "opens": "src/main/java/{{flat}}/Greeting.java",
           "proven": ""
+        },
+        {
+          "id": "spring",
+          "name": "Spring Boot",
+          "about": "HTTP server, JSON",
+          "says": "HTTP server with Spring Boot and a JSON endpoint, built by Gradle",
+          "words": ["server", "rest", "http", "backend", "web"],
+          "group": "stacks",
+          "starts": "Starts the server at localhost:8080",
+          "tests": "1, JUnit",
+          "later": "The first build loads the libraries from Maven Central.",
+          "files": "java/spring",
+          "opens": "src/main/java/{{flat}}/Greetings.java",
+          "proven": ""
+        },
+        {
+          "id": "javafx",
+          "name": "JavaFX",
+          "about": "Desktop app",
+          "says": "Desktop app with JavaFX, built by Gradle",
+          "words": ["desktop", "window", "gui"],
+          "group": "stacks",
+          "starts": "Builds it and opens the window",
+          "tests": "1, JUnit",
+          "later": "The first build loads the libraries from Maven Central.",
+          "files": "java/javafx",
+          "opens": "src/main/java/{{flat}}/Main.java",
+          "proven": ""
         }
       ]
     },
@@ -422,6 +642,7 @@
           "about": "Static page",
           "says": "Static page with a stylesheet and a script",
           "words": ["site", "website", "html"],
+          "starts": "F5 opens it in a browser and reloads it after each change",
           "files": "javascript/page",
           "opens": "index.html",
           "proven": "Created and opened in the editor. Windows 11, 28 Dec 2026."
@@ -486,6 +707,95 @@
           "files": "python/package",
           "opens": "{{ident}}/__init__.py",
           "proven": "Created, 1 test passed. Python 3.13.15. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "fastapi",
+          "name": "FastAPI",
+          "about": "HTTP server, JSON",
+          "says": "HTTP server with FastAPI, a JSON endpoint and documentation at /docs",
+          "words": ["server", "rest", "http", "backend", "uvicorn", "web"],
+          "group": "stacks",
+          "starts": "Starts Uvicorn, which reloads on changes",
+          "tests": "1, pytest",
+          "download": {
+            "from": "pypi.org",
+            "says": "A virtual environment in .venv with the packages in requirements.txt.",
+            "commands": ["{{python}} -m venv .venv", "{{venv_python}} -m pip install -r requirements.txt"]
+          },
+          "files": "python/fastapi",
+          "opens": "main.py",
+          "proven": "Created, stopped at a breakpoint with F5, 1 test passed. Python 3.15.2, debugpy 1.8.23. Windows 11, 29 Dec 2026."
+        },
+        {
+          "id": "django",
+          "name": "Django",
+          "about": "Website with a database",
+          "says": "Website with Django, a SQLite database, a form and the admin pages",
+          "words": ["server", "web", "backend", "orm"],
+          "group": "stacks",
+          "starts": "Starts the development server",
+          "tests": "1, Django test runner",
+          "download": {
+            "from": "pypi.org",
+            "says": "A virtual environment in .venv with the packages in requirements.txt.",
+            "commands": ["{{python}} -m venv .venv", "{{venv_python}} -m pip install -r requirements.txt", "{{venv_python}} manage.py migrate"]
+          },
+          "files": "python/django",
+          "opens": "greetings/views.py",
+          "proven": "Created, stopped at a breakpoint with F5, 1 test passed. Python 3.15.2, debugpy 1.8.23. Windows 11, 29 Dec 2026."
+        },
+        {
+          "id": "flask",
+          "name": "Flask",
+          "about": "Small web server",
+          "says": "Web server with Flask, a page template and a JSON endpoint",
+          "words": ["server", "web", "http", "backend", "jinja"],
+          "group": "stacks",
+          "starts": "Starts the server, which reloads on changes",
+          "tests": "2, pytest",
+          "download": {
+            "from": "pypi.org",
+            "says": "A virtual environment in .venv with the packages in requirements.txt.",
+            "commands": ["{{python}} -m venv .venv", "{{venv_python}} -m pip install -r requirements.txt"]
+          },
+          "files": "python/flask",
+          "opens": "app.py",
+          "proven": "Created, stopped at a breakpoint with F5, 2 tests passed. Python 3.15.2, debugpy 1.8.23. Windows 11, 29 Dec 2026."
+        },
+        {
+          "id": "pandas",
+          "name": "Notebook with pandas",
+          "about": "Data analysis",
+          "says": "Notebook with pandas and Matplotlib, sample data and a tested module",
+          "words": ["jupyter", "data", "science", "ipynb", "matplotlib"],
+          "group": "stacks",
+          "tests": "1, pytest",
+          "download": {
+            "from": "pypi.org",
+            "says": "A virtual environment in .venv with the packages in requirements.txt.",
+            "commands": ["{{python}} -m venv .venv", "{{venv_python}} -m pip install -r requirements.txt"]
+          },
+          "files": "python/pandas",
+          "opens": "analysis.ipynb",
+          "proven": "Created, opened as a notebook, 1 test passed. Python 3.15.2. Windows 11, 29 Dec 2026."
+        },
+        {
+          "id": "react",
+          "name": "React with FastAPI",
+          "about": "Page and server",
+          "says": "Page with React in web and server with FastAPI in api, started together",
+          "words": ["fullstack", "typescript", "vite", "server", "web", "rest"],
+          "group": "stacks",
+          "starts": "Starts both, with breakpoints in the page and in the server",
+          "tests": "1, pytest and 1, Vitest",
+          "download": {
+            "from": "npmjs.com and pypi.org",
+            "says": "The packages in web/package.json, and a virtual environment in api/.venv with those in api/requirements.txt.",
+            "commands": ["npm install --prefix web", "{{python}} -m venv api/.venv", "{{python}} -m pip --python api/.venv install -r api/requirements.txt"]
+          },
+          "files": "python/react",
+          "opens": "web/src/App.tsx",
+          "proven": "Created, stopped at breakpoints in the page and in the server with F5, 2 tests passed. Python 3.15.2, debugpy 1.8.23, Node.js 26.12.1, js-debug 1.151.0, Edge 159. Windows 11, 29 Dec 2026."
         }
       ]
     },
@@ -536,6 +846,48 @@
           "files": "rust/workspace",
           "opens": "crates/{{kebab}}/src/main.rs",
           "proven": "Created, stopped at a breakpoint with F5, 1 test passed. Rust 1.100.1, lldb-dap 23.1.4. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "axum",
+          "name": "Axum",
+          "about": "HTTP server, JSON",
+          "says": "HTTP server with Axum and Tokio and a JSON endpoint",
+          "words": ["server", "rest", "http", "backend", "tokio", "web"],
+          "group": "stacks",
+          "starts": "Starts the server at 127.0.0.1:3000",
+          "tests": "1, cargo test",
+          "later": "The first build loads the crates from crates.io.",
+          "files": "rust/axum",
+          "opens": "src/main.rs",
+          "proven": ""
+        },
+        {
+          "id": "clap",
+          "name": "clap CLI",
+          "about": "Program with arguments",
+          "says": "Command-line program with clap and a subcommand",
+          "words": ["cli", "terminal", "arguments"],
+          "group": "stacks",
+          "starts": "Runs it, Program Arguments... sets the arguments",
+          "tests": "2, cargo test",
+          "later": "The first build loads the crates from crates.io.",
+          "files": "rust/clap",
+          "opens": "src/main.rs",
+          "proven": ""
+        },
+        {
+          "id": "bevy",
+          "name": "Bevy",
+          "about": "2D and 3D games",
+          "says": "Game with Bevy, a window and a player that moves",
+          "words": ["game", "ecs", "engine"],
+          "group": "stacks",
+          "starts": "Builds it and opens the window",
+          "tests": "1, cargo test",
+          "later": "The first build loads the crates from crates.io and takes several minutes.",
+          "files": "rust/bevy",
+          "opens": "src/main.rs",
+          "proven": ""
         }
       ]
     },
@@ -576,6 +928,169 @@
           "files": "typescript/library",
           "opens": "src/index.ts",
           "proven": "Created, 1 test passed. Node.js 26.12.1. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "react",
+          "name": "React",
+          "about": "Web app, Vite",
+          "says": "Web app with React and Vite, ESLint and a component test",
+          "words": ["vite", "jsx", "tsx", "frontend", "web"],
+          "group": "stacks",
+          "starts": "Starts the Vite server with live reload",
+          "tests": "1, Vitest",
+          "download": {
+            "from": "npmjs.com",
+            "says": "The packages in package.json, with the versions that were tested.",
+            "commands": ["npm install"]
+          },
+          "files": "typescript/react",
+          "opens": "src/App.tsx",
+          "proven": "Created, stopped at a breakpoint with F5, 1 test passed. Node.js 26.12.1, js-debug 1.151.0, Edge 159. Windows 11, 29 Dec 2026."
+        },
+        {
+          "id": "next",
+          "name": "Next.js",
+          "about": "React with a server",
+          "says": "React app with pages rendered on the server",
+          "words": ["react", "vercel", "fullstack", "web"],
+          "group": "stacks",
+          "starts": "Starts the development server",
+          "tests": "1, Vitest",
+          "download": {
+            "from": "npmjs.com",
+            "says": "The packages in package.json, with the versions that were tested.",
+            "commands": ["npm install"]
+          },
+          "files": "typescript/next",
+          "opens": "app/page.tsx",
+          "proven": "Created, stopped at a breakpoint with F5, 1 test passed. Node.js 26.12.1, js-debug 1.151.0. Windows 11, 29 Dec 2026."
+        },
+        {
+          "id": "vue",
+          "name": "Vue",
+          "about": "Web app, Vite",
+          "says": "Web app with Vue and Vite and a component test",
+          "words": ["vite", "frontend", "web"],
+          "group": "stacks",
+          "starts": "Starts the Vite server with live reload",
+          "tests": "1, Vitest",
+          "download": {
+            "from": "npmjs.com",
+            "says": "The packages in package.json, with the versions that were tested.",
+            "commands": ["npm install"]
+          },
+          "files": "typescript/vue",
+          "opens": "src/App.vue",
+          "proven": "Created, stopped at a breakpoint with F5, 1 test passed. Node.js 26.12.1, js-debug 1.151.0, Edge 159. Windows 11, 29 Dec 2026."
+        },
+        {
+          "id": "angular",
+          "name": "Angular",
+          "about": "Web app",
+          "says": "Web app with Angular and a component test",
+          "words": ["frontend", "web", "google"],
+          "group": "stacks",
+          "starts": "Starts the development server",
+          "tests": "1, Vitest",
+          "download": {
+            "from": "npmjs.com",
+            "says": "The packages in package.json, with the versions that were tested.",
+            "commands": ["npm install"]
+          },
+          "files": "typescript/angular",
+          "opens": "src/app/app.ts",
+          "proven": "Created, stopped at a breakpoint with F5, 1 test passed. Node.js 26.12.1, js-debug 1.151.0, Edge 159. Windows 11, 29 Dec 2026."
+        },
+        {
+          "id": "svelte",
+          "name": "Svelte",
+          "about": "Web app, Vite",
+          "says": "Web app with Svelte and Vite and a component test",
+          "words": ["vite", "frontend", "web"],
+          "group": "stacks",
+          "starts": "Starts the Vite server with live reload",
+          "tests": "1, Vitest",
+          "download": {
+            "from": "npmjs.com",
+            "says": "The packages in package.json, with the versions that were tested.",
+            "commands": ["npm install"]
+          },
+          "files": "typescript/svelte",
+          "opens": "src/App.svelte",
+          "proven": "Created, stopped at a breakpoint with F5, 1 test passed. Node.js 26.12.1, js-debug 1.151.0, Edge 159. Windows 11, 29 Dec 2026."
+        },
+        {
+          "id": "sveltekit",
+          "name": "SvelteKit",
+          "about": "Svelte with a server",
+          "says": "Svelte app with routes and data loaded on the server",
+          "words": ["svelte", "fullstack", "web"],
+          "group": "stacks",
+          "starts": "Starts the development server",
+          "tests": "1, Vitest",
+          "download": {
+            "from": "npmjs.com",
+            "says": "The packages in package.json, with the versions that were tested.",
+            "commands": ["npm install"]
+          },
+          "files": "typescript/sveltekit",
+          "opens": "src/routes/+page.svelte",
+          "proven": "Created, stopped at a breakpoint with F5, 1 test passed. Node.js 26.12.1, js-debug 1.151.0. Windows 11, 29 Dec 2026."
+        },
+        {
+          "id": "express",
+          "name": "Express",
+          "about": "HTTP server, JSON",
+          "says": "HTTP server with Express and a JSON endpoint",
+          "words": ["server", "rest", "http", "backend", "node"],
+          "group": "stacks",
+          "starts": "Starts the server, which restarts on changes",
+          "tests": "1, node:test",
+          "download": {
+            "from": "npmjs.com",
+            "says": "The packages in package.json, with the versions that were tested.",
+            "commands": ["npm install"]
+          },
+          "files": "typescript/express",
+          "opens": "src/app.ts",
+          "proven": "Created, stopped at a breakpoint with F5, 1 test passed. Node.js 26.12.1, js-debug 1.151.0. Windows 11, 29 Dec 2026."
+        },
+        {
+          "id": "electron",
+          "name": "Electron",
+          "about": "Desktop app",
+          "says": "Desktop app with a page as its window",
+          "words": ["desktop", "window"],
+          "group": "stacks",
+          "starts": "Compiles and opens the window",
+          "tests": "1, node:test",
+          "download": {
+            "from": "npmjs.com and github.com",
+            "says": "The packages in package.json and the Electron runtime, about 130 MB.",
+            "commands": ["npm install", "npx install-electron"]
+          },
+          "files": "typescript/electron",
+          "opens": "src/main.ts",
+          "proven": "Created, stopped at a breakpoint with F5, 1 test passed. Node.js 26.12.1, js-debug 1.151.0. Windows 11, 29 Dec 2026."
+        },
+        {
+          "id": "tauri",
+          "name": "Tauri",
+          "about": "Desktop app, Rust",
+          "says": "Desktop app with a page as its window and Rust behind it",
+          "words": ["desktop", "window", "rust"],
+          "group": "stacks",
+          "starts": "Compiles and opens the window",
+          "tests": "1, cargo test",
+          "download": {
+            "from": "npmjs.com",
+            "says": "The packages in package.json. The second command draws the icons of the program.",
+            "commands": ["npm install", "npm run tauri icon app-icon.svg"]
+          },
+          "later": "The first build loads Tauri and its crates from crates.io.",
+          "files": "typescript/tauri",
+          "opens": "src-tauri/src/main.rs",
+          "proven": ""
         }
       ]
     },

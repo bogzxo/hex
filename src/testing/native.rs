@@ -9,6 +9,7 @@ use regex::Regex;
 use super::model::{StackFrame, TestCase, TestKind, TestOutcome, TestProject, TestResult};
 use super::runners::{ParsedResult, PlannedCommand, Report, extract_frames};
 use crate::tools::catalog::locate_on_path;
+use crate::tools::cmake::Preparation;
 
 // ---------------------------------------------------------------------------------------------
 // C and C++
@@ -18,7 +19,8 @@ use crate::tools::catalog::locate_on_path;
 #[must_use]
 pub fn cmake_folder(folder: &Path) -> Option<PathBuf> {
     let below = |name: &str| std::fs::read_dir(folder.join(name)).into_iter().flatten().flatten().map(|entry| entry.path()).collect::<Vec<_>>();
-    let mut candidates = vec![folder.join("build")];
+    let mut candidates = crate::tools::cmake::folders(folder);
+    candidates.push(folder.join("build"));
     candidates.extend(below("build"));
     candidates.extend(below("out/build"));
     candidates.extend(below("").into_iter().filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("cmake-build"))));
@@ -83,11 +85,12 @@ pub fn ctest_commands(project: &TestProject, names: Option<&[String]>, reports: 
     }
     let root = project.root.as_path();
     let made = cmake_folder(root);
-    let into = made.clone().unwrap_or_else(|| root.join("build")).to_string_lossy().into_owned();
+    let first = Preparation::of(root, false);
+    let into = made.as_ref().unwrap_or(&first.into).to_string_lossy().into_owned();
     let words = |all: &[&str]| all.iter().map(|&word| word.to_owned()).collect::<Vec<_>>();
     let mut commands = Vec::new();
     if made.is_none() {
-        commands.push(PlannedCommand::new("cmake", words(&["-S", ".", "-B", &into, "-DCMAKE_BUILD_TYPE=Debug"]), root).needed());
+        commands.push(PlannedCommand::new("cmake", first.arguments(&into), root).needed());
     }
     commands.push(PlannedCommand::new("cmake", words(&["--build", &into, "--config", "Debug"]), root).needed());
     let report = reports.join(format!("ctest-{}.xml", std::process::id()));

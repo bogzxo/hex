@@ -49,6 +49,7 @@ impl crate::app::HexApp {
         // What was set before the first look stays when nothing is kept.
         if let Some(mut kept) = kept.or_else(|| looked.then(KeptStops::default)) {
             self.tools.select_launch(kept.launch.take());
+            self.tools.take_launch_arguments(std::mem::take(&mut kept.arguments));
             self.tools.debug.take_kept_stops(kept);
         }
         self.tools_state.last_gutter_path = None;
@@ -80,7 +81,7 @@ impl crate::app::HexApp {
         }
     }
 
-    /// What F5 starts was chosen, which is kept with them.
+    /// What F5 starts or its arguments were chosen, which is kept with them.
     pub(super) fn stops_note_launch(&mut self) {
         self.tools_state.stops.due = Some(Instant::now() + WRITTEN_AFTER);
     }
@@ -95,6 +96,7 @@ impl crate::app::HexApp {
         };
         let mut kept = self.tools.debug.kept_stops();
         kept.launch = self.tools.selected_launch().map(str::to_owned);
+        kept.arguments.clone_from(self.tools.launch_arguments());
         let text = kept.write();
         if let Err(err) = storage.write(&file, &text) {
             self.log_output(format!("[session] can't save the breakpoints: {err}"));

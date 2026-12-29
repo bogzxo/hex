@@ -50,8 +50,10 @@ toml = "0.8"
 # Whether a version of Python is one that a project allows.
 pep440_rs = { version = "0.7", default-features = false }
 regex = "1.13.2"
-# Plays a game that was published for the browser.
+# Serves a page that somebody works on, and a game that was published for the browser.
 http-range-header = "0.4"
+mime_guess = { version = "2", default-features = false }
+percent-encoding = "2"
 tiny_http = { version = "0.12", default-features = false }
 # Reads the answers of the model on this computer as they come.
 chunked_transfer = "1.5"

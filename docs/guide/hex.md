@@ -176,6 +176,14 @@ Conflicted files appear at the top of Source Control. The 3-way merge editor sho
 | `Ctrl+Shift+M` | Open Problems (**Errors**, **Warnings**, **Notes** filters; **Set Up** installs missing language tools; known diagnostics offer quick-fix and raw-message buttons) |
 
 - Inline variable values display beside paused lines.
+- **Web pages:** F5 on a project such as React or Vue starts its server, then opens the page in Chrome or Edge with a separate profile that Hex creates. Breakpoints hold in the page and in the server. Firefox isn't supported because js-debug can't control it.
+- **Plain web pages:** a folder with an `index.html` and no `package.json` runs without Node.js. Hex serves it on this machine only and reloads the page when a file changes.
+- **Tauri:** F5 starts the program and the server of its page. Breakpoints in the page work on Windows. macOS and Linux show the page with WebKit, which js-debug can't control.
+- **Java:** F5 needs the Java debugger, which is part of the Eclipse JDT Language Server. Hex offers to download both (54 MB). The first start takes longer because the language server reads the Gradle or Maven project.
+- **Several programs:** if a folder has a server and a page, F5 starts both. **Shift+F5** stops both.
+- **Addresses:** while a server runs, its address is in the status bar. Click it to open the page.
+- **Docker and Compose:** in a folder with a `Dockerfile` or a `compose.yaml`, **Run Task** offers build, start, stop and logs. Docker must be installed and running.
+- **CMake presets:** if a project has a `CMakePresets.json`, Hex configures, builds and tests with its presets.
 - Action prompts (such as Workspace Trust) stay in the lower-right corner until answered or dismissed. **Ctrl+Shift+A** runs the primary action of the latest notification, or focuses prompts that require confirmation. Click the status-bar bell for notification history.
 
 ## Terminal

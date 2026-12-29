@@ -19,6 +19,8 @@ pub struct Project {
     /// The packages it refers to, in lower case.
     pub packages: Vec<String>,
     is_test_project: Option<bool>,
+    /// The properties that are `true`, in lower case, such as `usewpf`.
+    switches: Vec<String>,
 }
 
 /// Packages that only a project with tests refers to, or their beginnings.
@@ -60,10 +62,20 @@ impl Project {
                 "IsTestProject" => self.is_test_project = Some(text.eq_ignore_ascii_case("true")),
                 "PackageReference" => self.packages.extend(node.attribute("Include").map(str::to_ascii_lowercase)),
                 "Sdk" if self.sdk.is_empty() => self.sdk = node.attribute("Name").unwrap_or_default().to_owned(),
+                name if text.eq_ignore_ascii_case("true") => self.switches.push(name.to_ascii_lowercase()),
+                // A project may take back what is said for the whole folder.
+                name if text.eq_ignore_ascii_case("false") => self.switches.retain(|one| !one.eq_ignore_ascii_case(name)),
                 _ => {}
             }
         }
         true
+    }
+
+    /// What it is known by: its packages, its SDK and what it switches on.
+    #[must_use]
+    pub fn marks(self) -> std::collections::HashSet<String> {
+        let sdk = self.sdk.split('/').next().unwrap_or_default().to_ascii_lowercase();
+        self.packages.into_iter().chain(self.switches).chain([sdk]).collect()
     }
 
     /// Whether F5 runs it, tests it or only builds it.
@@ -168,6 +180,30 @@ fn major_of(version: &str) -> Option<u32> {
     version.split('.').next()?.parse().ok()
 }
 
+/// How `dotnet run` starts a project, which its `launchSettings.json` says. A server without it is on another port, and it isn't told
+/// that it runs on the computer of a developer.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Profile {
+    pub arguments: String,
+    pub environment: Vec<(String, String)>,
+}
+
+/// The first profile that starts the project itself, as `dotnet run` takes it.
+#[must_use]
+pub fn profile(folder: &Path) -> Option<Profile> {
+    let text = std::fs::read_to_string(folder.join("Properties/launchSettings.json")).ok()?;
+    let settings = crate::jsonc::read(text.trim_start_matches('\u{feff}')).ok()?;
+    let of_project = settings["profiles"].as_object()?.iter().filter(|(_, profile)| profile["commandName"] == "Project");
+    // The names come sorted, and the first one in the file counts.
+    let (name, own) = of_project.min_by_key(|(name, _)| text.find(&format!("\"{name}\"")))?;
+    let mut environment = vec![("DOTNET_LAUNCH_PROFILE".to_owned(), name.clone())];
+    let is_named = |name: &str| own["environmentVariables"].get(name).is_some();
+    environment.extend(own["applicationUrl"].as_str().filter(|_| !is_named("ASPNETCORE_URLS")).map(|url| ("ASPNETCORE_URLS".to_owned(), url.to_owned())));
+    let variables = own["environmentVariables"].as_object().into_iter().flatten();
+    environment.extend(variables.filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned()))));
+    Some(Profile { arguments: own["commandLineArgs"].as_str().unwrap_or_default().to_owned(), environment })
+}
+
 /// Asks MSBuild where the debug build of a project puts its program. This builds nothing.
 #[must_use]
 pub fn asks_where(project: &Path, framework: Option<&str>) -> ProgramCall {
@@ -194,6 +230,29 @@ mod tests {
         std::fs::create_dir_all(path.parent().expect("a parent")).expect("a folder");
         std::fs::write(&path, format!("<Project Sdk=\"{sdk}\">{inside}</Project>")).expect("written");
         path
+    }
+
+    #[test]
+    fn a_server_starts_as_its_launch_settings_say() {
+        let folder = tempfile::tempdir().expect("a folder");
+        assert_eq!(profile(folder.path()), None);
+        std::fs::create_dir(folder.path().join("Properties")).expect("a folder");
+        let settings = r#"{
+            // Visual Studio writes the first one.
+            "profiles": {
+                "IIS Express": { "commandName": "IISExpress", "applicationUrl": "http://localhost:1" },
+                "http": {
+                    "commandName": "Project", "commandLineArgs": "--shop \"Tea house\"", "applicationUrl": "http://localhost:5175",
+                    "environmentVariables": { "ASPNETCORE_ENVIRONMENT": "Development" },
+                },
+                "alone": { "commandName": "Project", "applicationUrl": "https://localhost:2" }
+            }
+        }"#;
+        std::fs::write(folder.path().join("Properties/launchSettings.json"), format!("\u{feff}{settings}")).expect("written");
+        let found = profile(folder.path()).expect("a profile");
+        assert_eq!(found.arguments, "--shop \"Tea house\"");
+        let environment: Vec<_> = found.environment.iter().map(|(name, value)| format!("{name}={value}")).collect();
+        assert_eq!(environment, ["DOTNET_LAUNCH_PROFILE=http", "ASPNETCORE_URLS=http://localhost:5175", "ASPNETCORE_ENVIRONMENT=Development"]);
     }
 
     #[test]

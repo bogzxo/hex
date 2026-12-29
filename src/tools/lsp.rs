@@ -438,29 +438,7 @@ impl LspManager {
         path: &Path,
         lines: Vec<String>,
     ) -> String {
-        let key = make_server_key(&spec.name, root, solution);
-        if !self.servers.contains_key(&key) {
-            let args = spec.resolve_args(solution);
-            let options = spec.client_options(root, Some(command));
-            let server = Arc::new(LanguageServer::start(options, command, &args));
-            if let Some(ref cb) = self.woken {
-                let inner = Arc::clone(cb);
-                server.set_woken(move || inner());
-            }
-            self.servers.insert(
-                key.clone(),
-                ManagedServer {
-                    spec: spec.clone(),
-                    root: root.to_path_buf(),
-                    solution: solution.map(Path::to_path_buf),
-                    server,
-                    is_wanted: Arc::default(),
-                    failed_reported: false,
-                    work: None,
-                    rests: None,
-                },
-            );
-        }
+        let key = self.start_server(spec, command, root, solution);
 
         let path_str = path.to_string_lossy().into_owned();
         match self.documents.get_mut(&doc_key(path)) {
@@ -495,6 +473,44 @@ impl LspManager {
             },
         );
         key
+    }
+
+    /// Starts (or reuses) a server without a document, for what it knows of the whole folder. Gives its key.
+    pub fn start_server(&mut self, spec: &LanguageServerSpec, command: &str, root: &Path, solution: Option<&Path>) -> String {
+        let key = make_server_key(&spec.name, root, solution);
+        if !self.servers.contains_key(&key) {
+            let args = spec.resolve_args(solution);
+            let options = spec.client_options(root, Some(command));
+            let server = Arc::new(LanguageServer::start(options, command, &args));
+            if let Some(ref cb) = self.woken {
+                let inner = Arc::clone(cb);
+                server.set_woken(move || inner());
+            }
+            self.servers.insert(
+                key.clone(),
+                ManagedServer {
+                    spec: spec.clone(),
+                    root: root.to_path_buf(),
+                    solution: solution.map(Path::to_path_buf),
+                    server,
+                    is_wanted: Arc::default(),
+                    failed_reported: false,
+                    work: None,
+                    rests: None,
+                },
+            );
+        }
+        key
+    }
+
+    /// Whether a server of this language runs that was started without what `has` looks for in its spec.
+    pub fn runs_without(&self, language: &str, has: impl Fn(&LanguageServerSpec) -> bool) -> bool {
+        self.servers.values().any(|managed| managed.spec.language_id == language && !has(&managed.spec))
+    }
+
+    /// The server with this key.
+    pub fn server(&self, key: &str) -> Option<Arc<LanguageServer>> {
+        self.servers.get(key).map(|managed| Arc::clone(&managed.server))
     }
 
     pub fn document_server_key(&self, path: &Path) -> Option<&str> {

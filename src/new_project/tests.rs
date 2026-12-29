@@ -108,7 +108,9 @@ fn every_type_is_made_whole_under_any_name() {
                 assert_eq!(paths, files_of(one, name, ""), "{what}");
                 for (path, bytes) in &files {
                     let text = String::from_utf8_lossy(bytes);
-                    if path.contains("{{") || text.contains("{{") || !path.is_ascii() {
+                    // Pages of several stacks have double braces of their own, always with a space behind them.
+                    let is_open = |text: &str| text.split("{{").skip(1).any(|rest| rest.split_once("}}").is_some_and(|(what, _)| !what.is_empty() && what.chars().all(|c| c.is_ascii_lowercase() || c == '_')));
+                    if path.contains("{{") || is_open(&text) || !path.is_ascii() {
                         wrong.push(format!("{what} leaves something open in {path}"));
                     }
                 }
@@ -119,6 +121,39 @@ fn every_type_is_made_whole_under_any_name() {
                 assert!(refused.contains("never overwritten"), "{what}, {refused}");
                 assert!(inside(&root) == files, "{what}");
             }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What is loaded has to be the version that was tried, and the window names the commands before they run.
+#[test]
+fn a_stack_says_what_it_loads_and_pins_it() {
+    let folder = Folder::new("stacks");
+    let mut wrong = Vec::new();
+    for (language, one) in every().filter(|(_, one)| one.group == Group::Stacks) {
+        let id = format!("{}/{}", language.id, one.id);
+        let root = folder.0.join(id.replace('/', "_"));
+        let made = make(one, language.tool.as_ref(), &order("Coin Shop", root.clone()), &|| false).unwrap_or_else(|why| panic!("{id}, {why}"));
+        assert_eq!(made.loads, make::loads_of(one, "Coin Shop", ""), "{id}");
+        if made.loads.iter().any(|command| command.contains("{{") || command.trim().is_empty()) {
+            wrong.push(format!("{id} leaves something open in {:?}", made.loads));
+        }
+        let text = |file: &str| fs::read_to_string(root.join(file)).unwrap_or_default();
+        let packages: serde_json::Value = serde_json::from_str(&text("package.json")).unwrap_or_default();
+        for (name, version) in ["dependencies", "devDependencies"].iter().flat_map(|key| packages[key].as_object().into_iter().flatten()) {
+            if !version.as_str().is_some_and(|version| version.starts_with(|c: char| c.is_ascii_digit())) {
+                wrong.push(format!("{id} takes any {name}"));
+            }
+        }
+        for line in text("requirements.txt").lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
+            if !line.contains("==") {
+                wrong.push(format!("{id} takes any {line}"));
+            }
+        }
+        let needs_packages = !packages.is_null() || root.join("requirements.txt").is_file();
+        if needs_packages && one.download.is_none() {
+            wrong.push(format!("{id} doesn't say what it loads"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

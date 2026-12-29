@@ -10,7 +10,8 @@ use regex::Regex;
 
 use super::model::{StackFrame, TestCase, TestKind, TestOutcome, TestProject, TestResult, without_arguments};
 use super::{go, java, javascript, junit, native};
-use crate::tools::python;
+use crate::tools::catalog::ProjectKind;
+use crate::tools::{python, stacks};
 
 /// One process to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +23,8 @@ pub struct PlannedCommand {
     pub report: Option<Report>,
     /// The commands behind it make no sense when it fails, such as the tests of what can't be built.
     pub is_needed: bool,
+    /// It writes like `unittest`, which is read in another way than pytest.
+    pub is_unittest: bool,
 }
 
 /// A file with results, by the form it has.
@@ -76,7 +79,7 @@ impl Report {
 impl PlannedCommand {
     #[must_use]
     pub fn new(program: impl Into<String>, args: Vec<String>, cwd: &Path) -> Self {
-        Self { program: program.into(), args, cwd: cwd.to_path_buf(), report: None, is_needed: false }
+        Self { program: program.into(), args, cwd: cwd.to_path_buf(), report: None, is_needed: false, is_unittest: false }
     }
 
     #[must_use]
@@ -144,6 +147,9 @@ pub fn plan(
             vec![PlannedCommand::new("dotnet", args, &project.root).with_report(Report::Trx(reports.join(file)))]
         }
         TestKind::Python => {
+            if let Some(command) = plan_of_stack(project, names, python.unwrap_or_else(|| python::program())) {
+                return Ok(vec![command]);
+            }
             let mut args = vec![
                 "-m".to_owned(),
                 "pytest".to_owned(),
@@ -191,7 +197,36 @@ pub fn plan_unittest(
         },
     };
     let begin = ["-m", "unittest"].into_iter().chain(first).chain(["-v"]).map(str::to_owned);
-    PlannedCommand::new(python, begin.chain(rest).collect(), &project.root)
+    PlannedCommand { is_unittest: true, ..PlannedCommand::new(python, begin.chain(rest).collect(), &project.root) }
+}
+
+/// The framework of the project in `root` if it has a runner for its tests, and where its script is. A project that asks for a
+/// plugin of pytest for that keeps pytest.
+#[must_use]
+pub fn runner_of_stack(root: &Path) -> Option<(&'static stacks::Stack, stacks::Begin)> {
+    let marks = stacks::of_project(ProjectKind::Python, &root.join("pyproject.toml"));
+    let stack = stacks::find(ProjectKind::Python, root, &marks).main.filter(|stack| !stack.test.is_empty())?;
+    let is_replaced = stack.test_unless.iter().any(|package| marks.contains(package));
+    (!is_replaced).then(|| Some((stack, stack.begin(root)?)))?
+}
+
+/// The command of such a framework, for example `manage.py test`, which makes the database that the tests need. All these runners stand on `unittest` and write like it.
+#[must_use]
+pub fn plan_of_stack(project: &TestProject, names: Option<&[String]>, python: &str) -> Option<PlannedCommand> {
+    let (stack, begin) = runner_of_stack(&project.root)?;
+    // Its modules are named from the folder of its script.
+    let folder = begin.file.parent()?.to_path_buf();
+    let inside = begin.inside();
+    let mut words = stack.fill(&stack.test, Some(&begin), python).into_iter();
+    let program = words.next()?;
+    let script = begin.file.file_name()?.to_string_lossy().into_owned();
+    let words = words.map(|word| if !inside.is_empty() && word == format!("{inside}/{script}") { script.clone() } else { word });
+    let named = names.into_iter().flatten().map(|name| {
+        let name = name.replace('\\', "/");
+        unittest_id(name.strip_prefix(inside).map_or(&*name, |name| name.trim_start_matches('/')))
+    });
+    let args = words.chain(["-v".to_owned(), "2".to_owned()]).chain(named).collect();
+    Some(PlannedCommand { is_unittest: true, ..PlannedCommand::new(program, args, &folder) })
 }
 
 /// `dir/test_x.py::Class::test_y` as `dir.test_x.Class.test_y`.
@@ -546,6 +581,8 @@ impl OutputParser {
         known
             .iter()
             .find(|node| unittest_id(node) == dotted)
+            // A framework names its modules from a folder further down.
+            .or_else(|| known.iter().find(|node| unittest_id(node).ends_with(&format!(".{dotted}"))))
             .cloned()
     }
 }
@@ -843,6 +880,29 @@ mod tests {
         let project = python_project(folder.path(), &[("my-tests/test_sums.py", SUMS)]);
         assert_eq!(args(&project, None), "-m unittest discover -v -p test*.py");
         assert_eq!(args(&python_project(folder.path(), &[]), None), "-m unittest discover -v -p test*.py");
+    }
+
+    #[test]
+    fn a_framework_with_a_runner_of_its_own_runs_the_tests() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let write = |file: &str, text: &str| {
+            let path = folder.path().join(file);
+            std::fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
+            std::fs::write(path, text).expect("a file");
+        };
+        write("requirements.txt", "Django==6.1\n");
+        write("web/manage.py", "import os\nos.environ.setdefault('DJANGO_SETTINGS_MODULE', 'shop.settings')\n");
+        let project = python_project(folder.path(), &[("web/cart/tests.py", SUMS)]);
+        let names = [project.tests[0].full_name.clone()];
+        assert_eq!(names[0], "web/cart/tests.py::Sums::test_adds");
+        let command = plan(&project, Some(&names), &Default::default(), folder.path(), Some("python")).expect("a command").remove(0);
+        assert_eq!(command.args, ["manage.py", "test", "-v", "2", "cart.tests.Sums.test_adds"]);
+        assert_eq!((command.cwd, command.is_unittest), (folder.path().join("web"), true));
+        assert_eq!(OutputParser::unittest_to_node("cart.tests.Sums.test_adds", &names), Some(names[0].clone()));
+
+        write("requirements.txt", "Django==6.1\npytest-django\n");
+        let command = plan(&project, None, &Default::default(), folder.path(), Some("python")).expect("a command").remove(0);
+        assert_eq!(command.args[..2], ["-m", "pytest"]);
     }
 
     #[test]

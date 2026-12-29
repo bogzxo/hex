@@ -19,9 +19,15 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::PoisonError;
 
-use horizon_tooling::ADAPTER_PORT;
-use horizon_tooling::dap_session::{CORECLR, DELVE, LaunchOptions, NODE, PYTHON};
+use horizon_tooling::{ADAPTER_LISTENS, ADAPTER_PORT};
+use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
+use super::browser::{Page, WEBVIEW2_ARGUMENTS};
+use super::java::Prepared;
+use super::page_server::Served;
+use super::stacks::Shows;
+use horizon_tooling::dap_session::{CORECLR, DELVE, JAVA, LaunchOptions, NODE, PYTHON};
 
 use crate::tools::built::{self, NodeStart};
 use crate::tools::catalog::{DebugAdapterSpec, DiscoveredTarget, Does, ProjectKind, ProjectSummary, locate_on_path};
@@ -35,7 +41,8 @@ use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::programs::Started;
 use crate::tools::project_commands::{self, Programs, call_of};
 use crate::tools::tasks::{HexTask, TaskGroup, TaskPlan, TaskTerminal, chain_command_line};
-use crate::tools::{DapState, Tools, cargo, dotnet, targets, wanted};
+use crate::tools::stacks::{self, Stack};
+use crate::tools::{DapState, Tools, arguments as typed, cargo, dotnet, targets, wanted};
 
 /// Where a launch configuration came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +73,10 @@ pub struct LaunchConfiguration {
     pub which: Option<String>,
     /// The one of its project that starts when nobody says which.
     pub is_default: bool,
+    /// What the project is built with.
+    pub stack: Option<&'static Stack>,
+    /// Programs that start with this one, such as the server that a page asks.
+    pub beside: Vec<LaunchConfiguration>,
 }
 
 impl LaunchConfiguration {
@@ -87,7 +98,14 @@ impl LaunchConfiguration {
             does: target.does,
             which: target.which.clone(),
             is_default: target.is_default,
+            stack: target.stack.as_deref().and_then(stacks::stack),
+            beside: Vec::new(),
         }
+    }
+
+    /// All programs of it, the one that the others start with at the end.
+    pub fn parts(&self) -> impl Iterator<Item = &Self> {
+        self.beside.iter().chain([self])
     }
 
     /// Its name for a menu, with what is done to it unless it is run.
@@ -107,18 +125,37 @@ impl LaunchConfiguration {
 
     /// What it is and where, like `HIDL, game/project.hor`.
     pub fn says(&self, root: Option<&Path>) -> String {
+        if !self.beside.is_empty() {
+            let parts = [self].into_iter().chain(&self.beside);
+            let mut names: Vec<&str> = parts.filter_map(|part| part.stack).map(|stack| stack.name.as_str()).collect();
+            // The halves of Tauri have one name.
+            names.dedup();
+            return names.join(" and ");
+        }
         let shown = root
             .and_then(|r| self.entry.strip_prefix(r).ok())
             .unwrap_or(self.entry.as_path());
         let kind = self
             .file_language()
-            .map_or_else(|| kind_label(self.kind), FileLanguage::label);
+            .map_or_else(|| self.stack.map_or(kind_label(self.kind), |stack| stack.name.as_str()), FileLanguage::label);
         let what = match self.does {
             Does::Run => "",
             Does::Test => " tests",
             Does::Build => " library",
         };
         format!("{kind}{what}, {}", shown.display())
+    }
+
+    /// Whether it is a page with the program that shows it, which one script starts and the debugger one by one.
+    #[must_use]
+    fn is_opened(&self) -> bool {
+        !self.beside.is_empty() && self.stack.is_some_and(|stack| stack.opens.is_some())
+    }
+
+    /// Whether it is a page that Hex serves itself.
+    #[must_use]
+    pub fn is_served(&self) -> bool {
+        self.stack.is_some_and(|stack| stack.is_served)
     }
 
     /// Whether this is one source file run on its own, not through a project.
@@ -221,6 +258,7 @@ pub fn kind_label(kind: ProjectKind) -> &'static str {
         ProjectKind::CMake => "CMake",
         ProjectKind::Go => "Go",
         ProjectKind::Dub => "D",
+        ProjectKind::Java => "Java",
         ProjectKind::Hidl => "HIDL",
     }
 }
@@ -351,6 +389,8 @@ pub struct LaunchState {
     pending: bool,
     /// Where the last build of a configuration put its program, as Cargo or MSBuild said it.
     built: BTreeMap<String, PathBuf>,
+    /// How the program of a configuration in Java is started, as the language server said it after the last build.
+    prepared: BTreeMap<String, Prepared>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -364,7 +404,12 @@ pub fn configurations(
     roots: &[PathBuf],
 ) -> Vec<LaunchConfiguration> {
     let mut found: Vec<LaunchConfiguration> = Vec::new();
-    if let Some(config) = active_file.and_then(|file| active_file_configuration(file, roots)) {
+    if let Some(mut config) = active_file.and_then(|file| active_file_configuration(file, roots)) {
+        // A file of an application in Python isn't run by itself unless it is written for that, like a script for its database.
+        let of_application = config.kind == ProjectKind::Python
+            && summary.is_some_and(|summary| summary.debug_targets.iter().any(|target| target.kind == ProjectKind::Python && target.stack.is_some() && config.entry.starts_with(&target.working_directory)))
+            && !std::fs::read_to_string(&config.entry).is_ok_and(|text| text.contains("__main__"));
+        config.is_default = !of_application && config.is_default;
         // A source file of a project in the workspace is run through that project. Scripts are run
         // by themselves either way.
         let of_a_project = !matches!(config.kind, ProjectKind::Python | ProjectKind::Hidl)
@@ -376,20 +421,62 @@ pub fn configurations(
                         && (target.manifest_path == config.entry || is_file && config.entry.starts_with(&target.working_directory))
                 })
             });
-        if !of_a_project {
+        // A page of a project is shown by its server.
+        let is_shown = config.is_served() && summary.is_some_and(|summary| !summary.node_packages.is_empty() || summary.debug_targets.iter().any(|target| target.does == Does::Run && !targets::is_page(target)));
+        if !of_a_project && !is_shown {
             found.push(config);
         }
     }
     if let Some(summary) = summary {
         for target in &summary.debug_targets {
             let config = LaunchConfiguration::of_target(target);
-            if found.iter().all(|known| known.id != config.id) {
-                found.push(config);
+            match found.iter_mut().find(|known| known.id == config.id) {
+                // The file in front is where the application begins.
+                Some(known) if config.stack.is_some() && known.kind == ProjectKind::Python => *known = config,
+                Some(_) => {}
+                None => found.push(config),
             }
         }
     }
+    found.extend(opened(&found));
+    found.extend(together(&found));
     found
 }
+
+/// Pages with the program that shows each in its window. One F5 starts both.
+fn opened(all: &[LaunchConfiguration]) -> Vec<LaunchConfiguration> {
+    let with_window = |page: &LaunchConfiguration| {
+        let opens = page.stack?.opens.as_ref()?;
+        let shows = |one: &&LaunchConfiguration| one.does == Does::Run && one.stack.is_some_and(|stack| stack.id == *opens) && one.working_directory.starts_with(&page.working_directory);
+        let window = all.iter().find(shows)?;
+        Some(LaunchConfiguration { id: format!("{TOGETHER}{}+{}", page.id, window.id), is_default: true, beside: vec![window.clone()], ..page.clone() })
+    };
+    all.iter().filter_map(with_window).collect()
+}
+
+/// The page of a workspace with the servers beside it, which one F5 starts. With a single server that is what is meant.
+fn together(all: &[LaunchConfiguration]) -> Option<LaunchConfiguration> {
+    const MOST: usize = 4;
+    let shows = |what: Shows| {
+        let of_it = move |config: &&LaunchConfiguration| config.does == Does::Run && config.adapter_id.is_some() && config.stack.is_some_and(|stack| stack.shows == what);
+        all.iter().filter(of_it).cloned().collect::<Vec<_>>()
+    };
+    let (pages, servers) = (shows(Shows::Page), shows(Shows::Server));
+    let [page] = &pages[..] else { return None };
+    if servers.is_empty() || servers.len() > MOST {
+        return None;
+    }
+    let parts = || [page].into_iter().chain(&servers);
+    Some(LaunchConfiguration {
+        id: format!("{TOGETHER}{}", parts().map(|part| part.id.as_str()).collect::<Vec<_>>().join("+")),
+        name: parts().map(|part| part.name.as_str()).collect::<Vec<_>>().join(" + "),
+        is_default: servers.len() == 1,
+        beside: servers.clone(),
+        ..page.clone()
+    })
+}
+
+const TOGETHER: &str = "together:";
 
 /// The project file over a source file of `kind` (`Cargo.toml`, a `.csproj`, `dub.json`), looked for
 /// a few folders up. Reads folder listings only.
@@ -447,7 +534,16 @@ fn active_file_configuration(file: &Path, roots: &[PathBuf]) -> Option<LaunchCon
                 does: Does::Run,
                 which: None,
                 is_default: true,
+                stack: None,
+                beside: Vec::new(),
             })
+        }
+        "html" | "htm" => {
+            // From the root of the workspace if that is a page, as its files name each other from there.
+            let root = roots.iter().find(|root| file.starts_with(root) && root.join("index.html").is_file());
+            let mut config = LaunchConfiguration::of_target(&targets::page(file, root.unwrap_or(&folder)));
+            config.origin = LaunchOrigin::ActiveFile;
+            Some(config)
         }
         "hor" => {
             let is_manifest = file
@@ -482,6 +578,8 @@ fn active_file_configuration(file: &Path, roots: &[PathBuf]) -> Option<LaunchCon
                 does: Does::Run,
                 which: None,
                 is_default: true,
+                stack: None,
+                beside: Vec::new(),
             })
         }
         _ => {
@@ -520,6 +618,8 @@ fn active_file_configuration(file: &Path, roots: &[PathBuf]) -> Option<LaunchCon
                 does: Does::Run,
                 which: None,
                 is_default: true,
+                stack: None,
+                beside: Vec::new(),
             })
         }
     }
@@ -558,7 +658,8 @@ fn choose(
         return Ok(found.clone());
     }
     let own = configs.iter().find(|c| c.origin == LaunchOrigin::ActiveFile);
-    if let Some(own) = own.filter(|own| own.does == Does::Run) {
+    let is_part = |config: &LaunchConfiguration| config.is_single_file() && !config.is_default;
+    if let Some(own) = own.filter(|own| own.does == Does::Run && !is_part(own)) {
         return Ok(own.clone());
     }
     let over = |among: &[&LaunchConfiguration]| -> Vec<LaunchConfiguration> {
@@ -568,11 +669,17 @@ fn choose(
         around.filter(|c| Some(c.working_directory.components().count()) == deepest).map(|&c| c.clone()).collect()
     };
     for does in [&[Does::Run][..], &[Does::Test, Does::Build]] {
-        let among: Vec<&LaunchConfiguration> = configs.iter().filter(|c| does.contains(&c.does)).collect();
+        let among: Vec<&LaunchConfiguration> = configs.iter().filter(|c| does.contains(&c.does) && !is_part(c)).collect();
         if among.is_empty() {
             continue;
         }
         let around = over(&among);
+        // A page and its server belong together, whichever of them is on screen.
+        if let Some(all) = among.iter().find(|one| one.is_default && !one.beside.is_empty())
+            && (around.is_empty() || around.iter().any(|one| one.id == all.id || all.beside.contains(one)))
+        {
+            return Ok((*all).clone());
+        }
         if let Some(found) = the_one(&around.iter().collect::<Vec<_>>(), active_file) {
             return Ok(found.clone());
         }
@@ -606,6 +713,15 @@ fn python_script(config: &LaunchConfiguration) -> Result<(), LaunchRefusal> {
             config.entry.display()
         )))
     }
+}
+
+/// What would end the path of an address or stand for something else in it.
+const NOT_IN_A_PATH: &AsciiSet = &CONTROLS.add(b' ').add(b'#').add(b'?').add(b'%').add(b'"').add(b'<').add(b'>');
+
+/// A port that nothing listens on at the moment.
+pub fn free_port() -> Option<u16> {
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).ok()?;
+    Some(listener.local_addr().ok()?.port())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -677,7 +793,7 @@ pub(crate) fn command_line(program: &str, program_is_path: bool, args: &[String]
 /// The arguments of an adapter without the port it is reached on, which is only chosen when it starts.
 fn without_port(args: &[String]) -> Vec<String> {
     let mut shown: Vec<String> = Vec::with_capacity(args.len());
-    for arg in args {
+    for arg in args.iter().filter(|arg| !arg.starts_with(ADAPTER_LISTENS)) {
         if arg == ADAPTER_PORT {
             // "--port 4711" goes as a whole.
             shown.pop_if(|name| name.starts_with('-'));
@@ -926,14 +1042,24 @@ impl Tools {
         self.launch.selected = id;
     }
 
-    /// Arguments given to the program of a configuration.
+    /// Arguments given to the program of a configuration. None at all is a choice too, so nobody is asked again.
     pub fn set_launch_arguments(&mut self, id: impl Into<String>, arguments: Vec<String>) {
-        let id = id.into();
-        if arguments.is_empty() {
-            self.launch.arguments.remove(&id);
-        } else {
-            self.launch.arguments.insert(id, arguments);
-        }
+        self.launch.arguments.insert(id.into(), arguments);
+    }
+
+    /// What was chosen for the programs of the open folder, by the ids of their configurations.
+    pub const fn launch_arguments(&self) -> &BTreeMap<String, Vec<String>> {
+        &self.launch.arguments
+    }
+
+    /// Puts what was kept of a project in the place of what there is.
+    pub fn take_launch_arguments(&mut self, arguments: BTreeMap<String, Vec<String>>) {
+        self.launch.arguments = arguments;
+    }
+
+    /// Whether the program does little without arguments and nobody has said which it gets.
+    pub fn wants_arguments(&self, config: &LaunchConfiguration) -> bool {
+        config.does == Does::Run && config.stack.is_some_and(|stack| stack.asks_arguments) && !self.launch.arguments.contains_key(&config.id)
     }
 
     /// Points a debug adapter at an explicit executable (the `debugger_path` setting). The HIDL
@@ -1126,7 +1252,15 @@ impl Tools {
         if !self.runs_without_trust(&config) {
             self.require_trust()?;
         }
-        self.debug_plan_for(config)
+        self.debug_plan_for(config, None)
+    }
+
+    /// The same with other arguments than those that are kept for it, unless there are none.
+    pub(crate) fn debug_plan_with(&self, config: LaunchConfiguration, arguments: Vec<String>) -> Result<DebugPlan, LaunchRefusal> {
+        if !self.runs_without_trust(&config) {
+            self.require_trust()?;
+        }
+        self.debug_plan_for(config, Some(arguments).filter(|given| !given.is_empty()))
     }
 
     /// What `file` is debugged as, or without one what F5 would mean.
@@ -1135,7 +1269,7 @@ impl Tools {
         choose(&self.launch_configurations(summary, file), selected, file)
     }
 
-    fn debug_plan_for(&self, config: LaunchConfiguration) -> Result<DebugPlan, LaunchRefusal> {
+    fn debug_plan_for(&self, config: LaunchConfiguration, given: Option<Vec<String>>) -> Result<DebugPlan, LaunchRefusal> {
         let adapter_id = config.adapter_id.clone().ok_or_else(|| {
             LaunchRefusal::Unsupported(format!(
                 "No debug adapter available for {} projects. Use Ctrl+F5 or a task instead.",
@@ -1143,12 +1277,7 @@ impl Tools {
             ))
         })?;
         let mut adapter = self.resolve_adapter_for(&adapter_id, &config.entry)?;
-        let arguments = self
-            .launch
-            .arguments
-            .get(&config.id)
-            .cloned()
-            .unwrap_or_default();
+        let mut arguments = given.or_else(|| self.launch.arguments.get(&config.id).cloned()).unwrap_or_default();
         let folder = config.working_directory.to_string_lossy().into_owned();
         let mut notes = Vec::new();
         let options = match config.kind {
@@ -1186,6 +1315,15 @@ impl Tools {
                 python_script(&config)?;
                 let mut options = LaunchOptions::new(config.entry.to_string_lossy(), folder);
                 options.kind = PYTHON.to_owned();
+                if let Some((stack, begin)) = config.stack.filter(|stack| !stack.debug.is_empty()).and_then(|stack| Some((stack, stack.begin(&config.working_directory)?))) {
+                    let mut words = stack.fill(&stack.debug, Some(&begin), "").into_iter().peekable();
+                    if words.next_if(|word| word == "-m").is_some() {
+                        options.more = vec![("program".to_owned(), serde_json::Value::Null), ("module".to_owned(), words.next().into())];
+                    } else {
+                        options.program = config.working_directory.join(words.next().unwrap_or_default()).to_string_lossy().into_owned();
+                    }
+                    arguments = words.chain(arguments).collect();
+                }
                 notes.push("Python debugging requires debugpy. If the session ends immediately, run `pip install debugpy`.".to_owned());
                 options
             }
@@ -1194,6 +1332,12 @@ impl Tools {
                 notes.push(format!("Program: {}", dll.display()));
                 let mut options = LaunchOptions::new(dll.to_string_lossy(), folder);
                 options.kind = CORECLR.to_owned();
+                if let Some(profile) = dotnet::profile(&config.working_directory) {
+                    if arguments.is_empty() {
+                        arguments = typed::split(&profile.arguments);
+                    }
+                    options.environment = profile.environment;
+                }
                 options
             }
             ProjectKind::Cargo => {
@@ -1236,18 +1380,38 @@ impl Tools {
                 options.more.push(("mode".to_owned(), "debug".into()));
                 options
             }
+            ProjectKind::Java => {
+                let prepared = self.launch.prepared.get(&config.id);
+                let prepared = prepared.ok_or_else(|| LaunchRefusal::NotBuilt { what: config.name.clone(), hint: "The Java language server builds it when debugging starts.".to_owned() })?;
+                notes.push(format!("Program: {}", prepared.class));
+                adapter.args = vec![format!("{ADAPTER_LISTENS}{}", prepared.port)];
+                let mut options = LaunchOptions::new("", folder);
+                options.kind = JAVA.to_owned();
+                options.more = prepared.launch(&arguments);
+                options
+            }
+            ProjectKind::NodeTypeScript if config.is_served() => {
+                let mut options = LaunchOptions::new("", folder);
+                options.kind = NODE.to_owned();
+                options
+            }
             ProjectKind::NodeTypeScript => {
-                let start = if config.is_single_file() { Some(NodeStart::File(config.entry.clone())) } else { built::node_start(&config.working_directory) };
+                let start = match () {
+                    () if config.is_single_file() => Some(NodeStart::File(config.entry.clone())),
+                    () if config.is_opened() => built::page_start(&config.working_directory),
+                    () => built::node_start(&config.working_directory),
+                };
                 let mut options = LaunchOptions::new("", folder);
                 options.kind = NODE.to_owned();
                 match start {
                     Some(NodeStart::File(file)) => options.program = file.to_string_lossy().into_owned(),
-                    Some(NodeStart::Script { manager, name }) => {
-                        notes.push(format!("Start command: {manager} run {name}."));
+                    Some(NodeStart::Script { manager, name, arguments }) => {
+                        let words = [&["run", name], &arguments[..]].concat();
+                        notes.push(format!("Start command: {manager} {}.", words.join(" ")));
                         options.more = vec![
                             ("program".to_owned(), serde_json::Value::Null),
                             ("runtimeExecutable".to_owned(), manager.into()),
-                            ("runtimeArgs".to_owned(), vec!["run", name].into()),
+                            ("runtimeArgs".to_owned(), words.into()),
                         ];
                     }
                     None => {
@@ -1260,6 +1424,38 @@ impl Tools {
                 options
             }
         };
+        let node = config.stack.filter(|_| config.kind == ProjectKind::NodeTypeScript);
+        let shows = node.and_then(|stack| match (stack.shows, &stack.window_port) {
+            (Shows::Page, _) => Some(None),
+            (_, Some(flag)) => free_port().map(|port| Some((port, flag.replace("{port}", &port.to_string())))),
+            _ => None,
+        });
+        let mut page = shows.map(|window| {
+            let (port, flag) = window.unzip();
+            arguments.extend(flag);
+            Page { root: config.working_directory.clone(), profile: None, port, url: None }
+        });
+        // Between a script of npm and what its program gets.
+        let runner = options.more.iter().find(|(name, _)| name == "runtimeExecutable").and_then(|(_, runner)| runner.as_str());
+        if let Some(separator) = runner.filter(|_| !arguments.is_empty()).and_then(|runner| project_commands::separator(config.kind, runner)) {
+            arguments.insert(0, separator.to_owned());
+        }
+        let mut plans = config.beside.iter().map(|one| self.debug_plan_for(one.clone(), None)).collect::<Result<Vec<_>, _>>()?;
+        let window = plans.iter_mut().find(|plan| config.is_opened() && cfg!(windows) && plan.configuration.stack.is_some_and(|stack| stack.is_webview2));
+        if let Some((window, port)) = window.zip(free_port()) {
+            window.launch.options.environment.push((WEBVIEW2_ARGUMENTS.to_owned(), format!("--remote-debugging-port={port}")));
+            page = Some(Page { root: config.working_directory.clone(), profile: None, port: Some(port), url: None });
+        }
+        if let Some(page) = page.as_mut().filter(|_| config.is_served()) {
+            let url = self.serve_page(&config).map_err(LaunchRefusal::Unsupported)?;
+            notes.push(format!("Hex serves the page at {url}"));
+            page.url = Some(url);
+        }
+        for plan in &plans {
+            notes.push(format!("With {}: {}", plan.configuration.name, plan.command_line));
+            notes.extend(plan.notes.iter().cloned());
+        }
+        let beside = plans.into_iter().map(|plan| (plan.configuration.name, plan.launch)).collect();
         let mut options = options;
         options.arguments = arguments;
         let command_line = command_line(&adapter.command, true, &without_port(&adapter.args), cfg!(windows));
@@ -1269,10 +1465,42 @@ impl Tools {
                 adapter,
                 options,
                 terminate_on_stop: true,
+                page,
+                beside,
             },
             command_line,
             notes,
         })
+    }
+
+    /// Serves the page of `config` until [`stop_pages`](Self::stop_pages), and says where.
+    pub fn serve_page(&self, config: &LaunchConfiguration) -> Result<String, String> {
+        let mut pages = self.pages.lock().unwrap_or_else(PoisonError::into_inner);
+        let folder = &config.working_directory;
+        if !pages.contains_key(folder) {
+            let served = Served::new(folder, true).map_err(|why| format!("Can't serve {}: {why}", folder.display()))?;
+            pages.insert(folder.clone(), served);
+        }
+        let file = config.entry.strip_prefix(folder).map(|file| file.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+        let file = if file == "index.html" { String::new() } else { utf8_percent_encode(&file, NOT_IN_A_PATH).to_string() };
+        Ok(format!("{}{file}", pages[folder].address))
+    }
+
+    /// Where the pages are that Hex serves.
+    #[must_use]
+    pub fn page_addresses(&self) -> Vec<String> {
+        self.pages.lock().unwrap_or_else(PoisonError::into_inner).values().map(|page| page.address.clone()).collect()
+    }
+
+    /// Whether there was one to stop.
+    pub fn stop_pages(&mut self) -> bool {
+        !std::mem::take(self.pages.get_mut().unwrap_or_else(PoisonError::into_inner)).is_empty()
+    }
+
+    /// What Ctrl+F5 starts beside the program of `config`, each in a tab of its own.
+    pub fn plans_beside(&self, config: &LaunchConfiguration, powershell: bool) -> Result<Vec<RunPlan>, LaunchRefusal> {
+        let beside: &[_] = if config.is_opened() { &[] } else { &config.beside };
+        beside.iter().map(|one| self.project_plan(one, false, powershell)).collect()
     }
 
     /// The program of `config` where its last build has put it. A build that Hex didn't make is asked for by building again, which
@@ -1286,6 +1514,11 @@ impl Tools {
     /// Keeps where the last build of a configuration has put its program.
     pub fn note_built(&mut self, config: &LaunchConfiguration, place: PathBuf) {
         self.launch.built.insert(config.id.clone(), place);
+    }
+
+    /// Keeps what the language server said about a program in Java. It counts until the next build.
+    pub fn note_prepared(&mut self, config: &LaunchConfiguration, prepared: Prepared) {
+        self.launch.prepared.insert(config.id.clone(), prepared);
     }
 
     /// Whether it is known where the last build of a configuration has put its program.
@@ -1314,6 +1547,13 @@ impl Tools {
     pub fn debug_waiting_test(&mut self, name: &str, adapter: &DebugAdapterSpec, process: u32, runner: Started) -> Result<(), String> {
         let line = command_line(&adapter.command, true, &without_port(&adapter.args), cfg!(windows));
         self.begin_session(name, &adapter.display_name, &line, &[], |debug| debug.attach_test(adapter, process, runner))
+    }
+
+    /// Debugs a test that listens for its debugger, as `launch` says. `runner` has started it.
+    pub fn debug_listening_test(&mut self, name: &str, launch: DebugLaunchConfig, runner: Started) -> Result<(), String> {
+        let adapter = launch.adapter.display_name.clone();
+        let line = command_line(&launch.adapter.command, true, &without_port(&launch.adapter.args), cfg!(windows));
+        self.begin_session(name, &adapter, &line, &[], |debug| debug.launch_waiting(launch, runner))
     }
 
     fn begin_session(
@@ -1458,6 +1698,11 @@ impl Tools {
         if let Some(language) = config.file_language() {
             return self.single_file_plan(&config, language, consented, powershell);
         }
+        self.project_plan(&config, consented, powershell)
+    }
+
+    /// The own command of a project.
+    fn project_plan(&self, config: &LaunchConfiguration, consented: bool, powershell: bool) -> Result<RunPlan, LaunchRefusal> {
         let arguments = self
             .launch
             .arguments
@@ -1465,11 +1710,11 @@ impl Tools {
             .cloned()
             .unwrap_or_default();
         if config.kind == ProjectKind::Python && config.does == Does::Run {
-            python_script(&config)?;
+            python_script(config)?;
         }
         let python = |place: &Path| self.python_for(place).program;
         let programs = Programs { python: &python, ..Programs::by_name() };
-        let mut call = call_of(&config, &programs).ok_or_else(|| match config.kind {
+        let mut call = call_of(config, &programs).ok_or_else(|| match config.kind {
             ProjectKind::CMake => LaunchRefusal::NotBuilt {
                 what: config.name.clone(),
                 hint: "Build the project first (Run > Run Build Task).".to_owned(),
@@ -1482,7 +1727,7 @@ impl Tools {
         }
         let line = call.plain_line(powershell);
         Ok(self.run_plan(
-            &config,
+            config,
             vec![line],
             RunSource::ProjectCommand,
             consented,
@@ -1878,6 +2123,121 @@ mod launch_p0_tests {
         assert_eq!(runs(&mut tools, &found_in(root), None).expect("a plan"), "cargo run --bin shop");
     }
 
+    /// F5 ran the file in front, which defines an application and ends.
+    #[test]
+    fn an_application_in_python_is_started_by_its_server() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = folder.path();
+        write(root, "requirements.txt", "fastapi\nuvicorn\n");
+        let main = write(root, "app/main.py", "from fastapi import FastAPI\napp = FastAPI()\n");
+        let part = write(root, "app/orders.py", "def total(): return 1\n");
+        let script = write(root, "app/fill.py", "if __name__ == '__main__':\n    print('filled')\n");
+        let (mut tools, summary) = opened(root);
+        for file in [None, Some(main.as_path()), Some(part.as_path())] {
+            let line = runs(&mut tools, &summary, file).expect("it runs");
+            assert!(line.ends_with("-m uvicorn app.main:app --reload"), "{file:?}: {line}");
+        }
+        assert!(runs(&mut tools, &summary, Some(&script)).expect("it runs").contains("fill.py"));
+        let config = tools.chosen_launch(Some(&summary), Some(&main)).expect("one");
+        assert_eq!(config.says(Some(root)).replace('\\', "/"), "FastAPI, app/main.py");
+        // The debugger gets the module, without the watcher that would start the program a second time.
+        if let Ok(plan) = tools.debug_plan_of(config) {
+            assert_eq!(plan.launch.options.arguments, ["app.main:app"]);
+            assert!(plan.launch.options.more.contains(&("module".to_owned(), "uvicorn".into())));
+        }
+    }
+
+    /// F5 asked which of the two was meant, and the page was of no use without its server.
+    #[test]
+    fn a_page_and_the_server_beside_it_start_together() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = folder.path();
+        write(root, "api/requirements.txt", "fastapi\nuvicorn\n");
+        let api = write(root, "api/main.py", "from fastapi import FastAPI\napp = FastAPI()\n");
+        write(root, "web/package.json", r#"{ "scripts": { "dev": "vite" }, "dependencies": { "react-dom": "19" }, "devDependencies": { "vite": "8" } }"#);
+        let page = write(root, "web/src/App.tsx", "");
+        let tool = write(root, "tools/count/go.mod", "module count\n");
+        write(root, "tools/count/main.go", "package main\n");
+        let (mut tools, summary) = opened(root);
+        for file in [None, Some(api.as_path()), Some(page.as_path())] {
+            let config = tools.chosen_launch(Some(&summary), file).expect("both");
+            assert_eq!((config.name.as_str(), config.says(None).as_str()), ("web + api", "React and FastAPI"), "{file:?}");
+        }
+        assert_eq!(tools.chosen_launch(Some(&summary), Some(&tool)).expect("the tool").name, "count");
+        assert_eq!(runs(&mut tools, &summary, None).expect("a plan"), "npm run dev");
+        let config = tools.chosen_launch(Some(&summary), None).expect("both");
+        let beside = tools.plans_beside(&config, false).expect("a plan");
+        assert!(matches!(&beside[..], [plan] if plan.task.command_line.ends_with("-m uvicorn main:app --reload")), "{beside:?}");
+        if let Ok(plan) = tools.debug_plan_of(config) {
+            assert!(plan.launch.page.is_some());
+            let [(name, launch)] = &plan.launch.beside[..] else { panic!("one server") };
+            assert_eq!((name.as_str(), launch.options.kind.as_str()), ("api", PYTHON));
+        }
+
+        // One of them alone is still there, and with a second server somebody has to say which ones.
+        let page_alone = tools.launch_configurations(Some(&summary), None).into_iter().find(|config| config.name == "web").expect("the page");
+        tools.select_launch(Some(page_alone.id));
+        assert_eq!(tools.chosen_launch(Some(&summary), Some(&api)).expect("the page").name, "web");
+        tools.select_launch(None);
+        write(root, "mail/package.json", r#"{ "scripts": { "start": "node mail.js" }, "dependencies": { "express": "5" } }"#);
+        let summary = found_in(root);
+        assert_eq!(tools.chosen_launch(Some(&summary), Some(&api)).expect("its own").name, "api");
+        assert!(tools.launch_configurations(Some(&summary), None).iter().any(|config| config.beside.len() == 2));
+    }
+
+    /// A page without a server was nothing to start.
+    #[test]
+    fn a_page_alone_is_served_by_hex() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = folder.path();
+        write(root, "index.html", "<h1>Shop</h1>");
+        let about = write(root, "about us.html", "<h1>About</h1>");
+        let (mut tools, summary) = opened(root);
+        let config = tools.chosen_launch(Some(&summary), None).expect("the page");
+        assert!(config.is_served() && config.says(Some(root)) == "Web Page, index.html", "{}", config.says(Some(root)));
+        let address = tools.serve_page(&config).expect("an address");
+        assert_eq!(tools.page_addresses(), [address.clone()]);
+        let other = tools.chosen_launch(Some(&summary), Some(&about)).expect("the one on screen");
+        assert_eq!(tools.serve_page(&other).expect("the same server"), format!("{address}about%20us.html"));
+        assert!(tools.stop_pages() && tools.page_addresses().is_empty() && !tools.stop_pages());
+
+        // With something that serves it, that is what runs.
+        write(root, "package.json", r#"{ "scripts": { "dev": "vite" }, "devDependencies": { "vite": "8" } }"#);
+        let summary = found_in(root);
+        for file in [None, Some(about.as_path())] {
+            let config = tools.chosen_launch(Some(&summary), file).expect("the server");
+            assert!(!config.is_served(), "{config:?}");
+        }
+    }
+
+    /// The debugger of Node knew nothing of the half in Rust, and that half alone had no page.
+    #[test]
+    fn a_page_starts_with_the_program_that_shows_it() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = folder.path();
+        write(root, "package.json", r#"{ "name": "till", "scripts": { "dev": "vite", "tauri": "tauri" }, "devDependencies": { "@tauri-apps/cli": "2", "vite": "8" } }"#);
+        write(root, "src-tauri/Cargo.toml", "[package]\nname = \"till\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\ntauri = \"2\"\n");
+        let rust = write(root, "src-tauri/src/main.rs", "fn main() {}\n");
+        let page = write(root, "src/main.ts", "");
+        let (mut tools, summary) = opened(root);
+        for file in [None, Some(rust.as_path()), Some(page.as_path())] {
+            let config = tools.chosen_launch(Some(&summary), file).expect("both");
+            assert_eq!((config.beside.len(), config.says(None).as_str()), (1, "Tauri"), "{file:?}");
+        }
+        assert_eq!(runs(&mut tools, &summary, None).expect("a plan"), "npm run tauri dev");
+        let config = tools.chosen_launch(Some(&summary), None).expect("both");
+        assert!(tools.plans_beside(&config, false).expect("nothing more").is_empty(), "the script starts both");
+        tools.note_built(&config.beside[0], rust);
+        if let Ok(plan) = tools.debug_plan_of(config) {
+            assert!(plan.launch.options.more.iter().any(|(name, words)| name == "runtimeArgs" && *words == serde_json::json!(["run", "dev"])));
+            let [(_, window)] = &plan.launch.beside[..] else { panic!("one window") };
+            let port = plan.launch.page.and_then(|page| page.port);
+            assert_eq!(port.is_some(), cfg!(windows));
+            let listens = port.map(|port| (WEBVIEW2_ARGUMENTS.to_owned(), format!("--remote-debugging-port={port}")));
+            assert_eq!(window.options.environment.last(), listens.as_ref());
+        }
+    }
+
     #[test]
     fn a_run_task_goes_first_only_if_it_is_clear_which() {
         let folder = tempfile::tempdir().expect("a folder");
@@ -1969,6 +2329,7 @@ mod launch_p0_tests {
                 does: Does::Run,
                 which: Some("app".to_owned()),
                 is_default: true,
+                stack: None,
             });
         let tools = Tools::default();
         let inside = tools

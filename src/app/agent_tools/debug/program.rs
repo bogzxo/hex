@@ -14,13 +14,6 @@ use crate::tools::debug::{CausalWrite, parse_causal_write};
 const MOST_WRITES: usize = 6;
 const ONLY_HIDL: &str = "Only the debugger of HIDL keeps what was. In other languages a breakpoint further up and start get there again.";
 
-/// What a program was started with, to start it once more.
-#[derive(Clone)]
-pub(super) struct Start {
-    pub(super) adapter: DebugAdapterSpec,
-    pub(super) options: LaunchOptions,
-}
-
 impl Desk {
     /// Does something with the program that this chat debugs. `None` when there is none, so whoever asks means a game.
     pub(in crate::app::agent_tools) fn in_program<R>(&self, cancel: &Cancel, does: impl FnOnce(&mut Hand<'_>) -> Result<R, String>) -> Result<Option<R>, String> {
@@ -41,10 +34,10 @@ impl Desk {
         let (what, start) = (debugged.what.clone(), debugged.start.clone());
         let failed_before = debugged.stand.fault.is_some() || debugged.failed;
         drop(debugged);
-        let Some(Start { adapter, options }) = start else { return Err(format!("{what} was started by its own tool, so Hex can't start it again. debug with start does.")) };
+        let Some(start) = start else { return Err(format!("{what} was started by its own tool, so Hex can't start it again. debug with start does.")) };
         // Only a fault stops it now.
         let stops = std::mem::take(&mut slot.stops);
-        let said = self.launch(&mut slot, &adapter, options, what.clone(), None, cancel);
+        let said = self.launch(&mut slot, start, what.clone(), None, cancel);
         slot.stops = stops;
         let said = said?;
         let Some(debugged) = &slot.debugged else { return Ok(Some(said)) };

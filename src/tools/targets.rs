@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use super::cargo::Manifest;
 use super::catalog::{DiscoveredTarget, Does, ProjectKind};
 use super::dotnet::Project;
+use super::stacks::{self, Stack};
 
 /// Files that a program in Python begins with, the usual ones first.
 const PYTHON_STARTS: [&str; 6] = ["main.py", "app.py", "run.py", "__main__.py", "src/main.py", "src/app.py"];
@@ -27,7 +28,32 @@ fn unstarted(name: String, kind: ProjectKind, does: Does, manifest: &Path) -> Di
         does,
         which: None,
         is_default: false,
+        stack: None,
     }
+}
+
+/// The page in `folder` that nothing else builds or serves.
+#[must_use]
+pub fn of_page(folder: &Path) -> Option<DiscoveredTarget> {
+    let file = folder.join("index.html");
+    file.is_file().then(|| page(&file, folder))
+}
+
+/// The page in `file`, served from `folder`.
+#[must_use]
+pub fn page(file: &Path, folder: &Path) -> DiscoveredTarget {
+    DiscoveredTarget {
+        adapter_id: Some("js-debug".to_owned()),
+        is_default: true,
+        stack: stacks::table().stacks.iter().find(|stack| stack.is_served).map(|stack| stack.id.clone()),
+        working_directory: folder.to_path_buf(),
+        ..unstarted(name_of(folder), ProjectKind::NodeTypeScript, Does::Run, file)
+    }
+}
+
+#[must_use]
+pub fn is_page(target: &DiscoveredTarget) -> bool {
+    target.stack.as_deref().and_then(stacks::stack).is_some_and(|stack| stack.is_served)
 }
 
 /// The programs of the package in a `Cargo.toml`. A library is tested or built, and a manifest that only holds a workspace
@@ -98,9 +124,19 @@ pub fn of_dotnet(path: &Path) -> Vec<DiscoveredTarget> {
     here.iter().enumerate().map(|(at, framework)| program(format!("{name} ({framework})"), Some(framework), at == 0)).collect()
 }
 
-/// What the Python project in `folder` gives: the script that it begins with, or its tests.
+/// What the Python project in `folder` gives: the application of its stack, the script that it begins with, or its tests.
 #[must_use]
 pub fn of_python(folder: &Path, config: &Path, has_tests: bool) -> Option<DiscoveredTarget> {
+    let stack = stacks::of_manifest(ProjectKind::Python, config).main.filter(|stack| !stack.run.is_empty());
+    if let Some((stack, begin)) = stack.and_then(|stack| Some((stack, stack.begin(folder)?))) {
+        return Some(DiscoveredTarget {
+            adapter_id: Some("debugpy".to_owned()),
+            working_directory: folder.to_path_buf(),
+            is_default: true,
+            stack: Some(stack.id.clone()),
+            ..unstarted(name_of(folder), ProjectKind::Python, Does::Run, &begin.file)
+        });
+    }
     let begins = PYTHON_STARTS.iter().map(|name| folder.join(name)).find(|path| path.is_file());
     if let Some(script) = begins {
         return Some(DiscoveredTarget {
@@ -111,6 +147,38 @@ pub fn of_python(folder: &Path, config: &Path, has_tests: bool) -> Option<Discov
         });
     }
     has_tests.then(|| unstarted(name_of(folder), ProjectKind::Python, Does::Test, config))
+}
+
+/// What a `pom.xml` or `build.gradle` gives. A project that only holds others together gives nothing.
+#[must_use]
+pub fn of_java(path: &Path) -> Option<DiscoveredTarget> {
+    let folder = path.parent()?;
+    let runs = java_start(path, stacks::of_manifest(ProjectKind::Java, path).main).is_some();
+    let does = match (runs, folder.join("src/test").is_dir(), folder.join("src/main").is_dir()) {
+        (true, ..) => Does::Run,
+        (_, true, _) => Does::Test,
+        (_, _, true) => Does::Build,
+        _ => return None,
+    };
+    let adapter_id = runs.then(|| super::java::DEBUGGER.to_owned());
+    Some(DiscoveredTarget { is_default: runs, adapter_id, ..unstarted(name_of(folder), ProjectKind::Java, does, path) })
+}
+
+/// The task of Gradle or the goal of Maven that runs the program of a project: the one of its stack, or the one of the plugin for
+/// programs.
+#[must_use]
+pub fn java_start(manifest: &Path, stack: Option<&'static Stack>) -> Option<&'static str> {
+    let text = std::fs::read_to_string(manifest).ok()?;
+    if is_maven(manifest) {
+        return stack.and_then(|stack| stack.maven.as_deref()).or_else(|| text.contains("exec-maven-plugin").then_some("exec:java"));
+    }
+    let is_program = text.lines().map(str::trim).any(|line| ["application", "id(\"application\")", "id 'application'", "id \"application\""].contains(&line));
+    stack.and_then(|stack| stack.gradle.as_deref()).or_else(|| is_program.then_some("run"))
+}
+
+#[must_use]
+pub fn is_maven(manifest: &Path) -> bool {
+    manifest.extension().is_some_and(|ending| ending == "xml")
 }
 
 /// Whether a file has tests of Python by its name.

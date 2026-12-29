@@ -507,7 +507,16 @@ pub fn select_server(
         }
         found
     } else {
-        super::places::place_of(&command)
+        let mut found = super::places::place_of(&command);
+        if found.is_none()
+            && command == super::java::SERVER
+            && let Some((java, arguments)) = super::java::fetched_server(&root)
+        {
+            command = java.to_string_lossy().into_owned();
+            spec.args = arguments;
+            found = Some(java);
+        }
+        found
     };
     // First-party HIDL (`hidl.exe` module or embedded) auto-starts on any `.hor` file
     // (including standalone files without `project.hor`) unless the user explicitly disabled it.

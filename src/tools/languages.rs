@@ -424,11 +424,14 @@ impl Language {
         match part.state {
             State::WaitsForTrust => part.good_for = format!("{name} can run code of the project, so it only starts in a folder you trust."),
             State::Missing | State::DoesNotRun => {
-                let own = spec.install.clone().map(|command| Step::install(name.clone(), Does::Run { command, folder: None }));
+                let download = download_for(&spec.command).filter(|_| spec.install.is_none());
+                let own = spec.install.clone().map(|command| Does::Run { command, folder: None });
+                let own = own.or_else(|| download.map(|download| Does::Fetch(download.adapter.to_owned()))).map(|does| Step::install(name.clone(), does));
                 (part.steps, part.page) = steps_to(&spec.tools, known, own, spec.releases_page());
                 let does = if self.is_run() { ", completes names and goes to definitions" } else { " and completes code" };
                 let shows = if self.is_run() { "shows errors while you type" } else { "shows errors" };
-                let from = part.steps.last().and_then(Step::line).map(|line| comes_from(&format!("server:{}", spec.name), line)).unwrap_or_default();
+                let from = part.steps.last().and_then(Step::line).map(|line| comes_from(&format!("server:{}", spec.name), line));
+                let from = from.or_else(|| download.map(|download| format!("{} from {}.", download.size, download.site()))).unwrap_or_default();
                 part.good_for = format!("{name} {shows}{does}. {from}{}", what_comes_first(&part.steps, &name));
             }
             _ => {}
@@ -473,7 +476,7 @@ impl Language {
                 part.good_for = format!("{name} adds {does}. {from}{into}{}", what_comes_first(&part.steps, name));
             } else if let Some(download) = download {
                 part.steps = vec![Step::install(name, Does::Fetch(download.adapter.to_owned()))];
-                part.good_for = format!("{name} adds {does}. {} from GitHub.", download.size);
+                part.good_for = format!("{name} adds {does}. {} from {}.", download.size, download.site());
             } else {
                 part.good_for = format!("{name} adds {does}.");
             }

@@ -118,7 +118,8 @@ pub fn look(catalog: &ServerCatalog, policy: &ServerPolicy, mut adapter_paths: B
                     let path = if *name == crate::tools::hidl::HIDL_SERVER_NAME {
                         crate::tools::hidl::resolve_hidl_binary(Some(command))
                     } else {
-                        locate_in_dirs(command, &dirs).filter(is_ours).and_then(|found| real(name, found))
+                        let found = locate_in_dirs(command, &dirs).filter(is_ours).and_then(|found| real(name, found));
+                        found.or_else(|| debuggers::fetched(command))
                     };
                     let version = path.as_deref().zip(spec.version_args.as_deref()).and_then(|(path, args)| probe_version(path, args, &path_env));
                     Program { path, version }
