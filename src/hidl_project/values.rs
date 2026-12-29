@@ -334,6 +334,7 @@ fn usual_value(place: Place, name: &str) -> Option<Value> {
             return match name {
                 "typing" => Some(Value::String("checked".to_owned())),
                 "loading_screen" => Some(Value::Bool(true)),
+                "simulate_ahead" => Some(Value::Bool(false)),
                 _ => None,
             };
         }
@@ -377,6 +378,14 @@ pub fn usual(makes: Makes, options: &[ProjectOption], scenes: &[String]) -> Vec<
         Row::new(Place::Project, "loading_screen", "Loading Screen", Kind::Switch, "Shown until the first 3D scene is loaded.").only_if(is_game),
         on("loading_image", "Loading Screen Image", "PNG, JPEG or Aseprite file that replaces the Horizon logo, for example assets/loading.png.").only_if(is_game),
         on("loading_color", "Loading Screen Color", "Background color of the loading screen, for example #101014.").only_if(is_game),
+        Row::new(
+            Place::Project,
+            "simulate_ahead",
+            "Simulate Next Frame Ahead",
+            Kind::Switch,
+            "Simulates the next frame while the last one is rendered. Raises the frame rate of CPU-bound games, adds up to one frame of input delay.",
+        )
+        .only_if(is_game),
         Row::new(
             Place::Project,
             "keep",
@@ -635,7 +644,7 @@ mod tests {
     fn only_a_game_is_asked_about_what_only_a_game_has() {
         let shown = |makes| rows(makes).iter().filter(|row| row.is_shown()).map(Row::key).collect::<Vec<_>>();
         let (game, program, code) = (shown(Makes::Game), shown(Makes::Program), shown(Makes::Code));
-        for key in ["run.history", "run.snapshots", "project.entry_scene", "project.save_folder", "project.loading_screen", "project.loading_image", "project.keep"] {
+        for key in ["run.history", "run.snapshots", "project.entry_scene", "project.save_folder", "project.loading_screen", "project.loading_image", "project.simulate_ahead", "project.keep"] {
             assert!(game.iter().any(|one| one == key), "{key}");
             assert!(!program.iter().chain(&code).any(|one| one == key), "{key}");
         }
