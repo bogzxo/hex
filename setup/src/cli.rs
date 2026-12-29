@@ -25,7 +25,7 @@ Actions:
   --repair           verify all files against the signed list and download missing or damaged ones
   --go-back          use the previous version from the next start on
   --uninstall        uninstall Hex. Settings and projects are kept
-  --finish           remove Hex 4 if this version has run since it was installed. Hex does this on its own
+  --finish           list this version in Windows and remove Hex 4, if this version has run since it was installed. Hex does this on its own
   --list             list the installed version and all modules
   --status           print the state as one line of JSON. --daily or --now also checks for an update and downloads it
 

@@ -116,11 +116,12 @@ fn count(state: &mut State) {
 }
 
 /// HexRS calls this each time when it has run for [`LONG_ENOUGH`] or was closed in the usual way before. From then on its version is one to
-/// go back to, and an earlier Hex can go. A program of its own removes that, so that Hex can be closed meanwhile. It is given back for whoever
-/// wants to work in the same folder afterwards.
+/// go back to, the system lists it, and an earlier Hex can go. A program of its own does the last two, so that Hex can be closed meanwhile. It is
+/// given back for whoever wants to work in the same folder afterwards.
 pub fn runs_well(home: &Home, trust: &Trust) -> Result<Option<Child>> {
     let state = home.state(trust)?;
-    if state.trial.is_some() || state.current.as_ref().and_then(|name| state.sets.get(name)).is_some_and(|set| !set.good) {
+    let is_new = state.trial.is_some();
+    if is_new || state.current.as_ref().and_then(|name| state.sets.get(name)).is_some_and(|set| !set.good) {
         home.change(trust, |state| {
             let runs = state.trial.take().map(|trial| trial.set).or_else(|| state.current.clone());
             if let Some(set) = runs.and_then(|name| state.sets.get_mut(&name)) {
@@ -128,7 +129,7 @@ pub fn runs_well(home: &Home, trust: &Trust) -> Result<Option<Child>> {
             }
         })?;
     }
-    if !state.earlier.is_empty() {
+    if is_new || !state.earlier.is_empty() {
         let nothing = std::process::Stdio::null;
         let setup = home.starter("HexRS-Setup");
         let mut command = Command::new(&setup);
