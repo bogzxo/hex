@@ -13,6 +13,7 @@ use horizon::scene::World;
 use horizon::scene_view::{SceneView, Steering};
 use horizon::scene3d::Meshes3D;
 
+use super::ahead::Ahead;
 use super::models::Models;
 
 pub(super) struct Library3D {
@@ -25,6 +26,8 @@ pub(super) struct Library3D {
     /// until the next is there.
     pub scene: OwnLayer,
     pub models: RefCell<Models>,
+    /// What is cooked before a scene needs it.
+    pub ahead: Ahead,
 }
 
 /// Holds the models of the open project for everything in one window that shows them. Empty until something does.
@@ -51,12 +54,14 @@ impl Library3D {
     pub fn new(root: &Path) -> Rc<Self> {
         // Two for the files, and what the machine has to spare for the meshes.
         let workers = std::thread::available_parallelism().map_or(4, |count| (count.get() / 2).clamp(2, 6));
-        let cooks = Arc::new(Mutex::new(CookService::new(root, WorkScheduler::new(workers))));
+        // Somebody works beside it, also while a scene loads.
+        let cooks = Arc::new(Mutex::new(CookService::new(root, WorkScheduler::new(workers)).never_more()));
         Rc::new(Self {
             root: root.to_owned(),
             meshes: Meshes3D::shared(cooks.clone()),
             scene: OwnLayer::new(),
             models: RefCell::new(Models::new(cooks.clone(), root)),
+            ahead: Ahead::new(&cooks),
             cooks,
         })
     }

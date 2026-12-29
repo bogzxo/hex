@@ -2,6 +2,12 @@
 
 Changes in Hex, by version.
 
+## Next release
+
+### Engine workspace
+
+- **Models are prepared ahead.** Models of a project are processed in the background as soon as they are added, so scenes open without waiting. The status bar shows how many are left.
+
 ## HexRS 5.0.1
 
 Not yet released.

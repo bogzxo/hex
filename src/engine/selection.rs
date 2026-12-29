@@ -132,7 +132,13 @@ impl EngineWorkspaceView {
             (Some(_), others) => format!("{} selected", others + 1),
         };
         let count = document.entities.len();
-        [chosen, if count == 1 { "1 entity".to_owned() } else { format!("{count} entities") }]
+        let mut count = if count == 1 { "1 entity".to_owned() } else { format!("{count} entities") };
+        match self.left_to_cook() {
+            0 => {}
+            1 => count += " \u{b7} Cooking 1 asset",
+            left => count += &format!(" \u{b7} Cooking {left} assets"),
+        }
+        [chosen, count]
     }
 
     /// Everything that is chosen, with the one that has the handles at the end.

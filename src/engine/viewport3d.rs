@@ -565,6 +565,9 @@ struct Kept {
 }
 
 pub(super) struct Viewport3D {
+/// The camera moves while a scene loads, and then others are the nearest.
+const SORTED_EVERY: Duration = Duration::from_millis(500);
+
     /// The models of the project, which others show too.
     pub(super) library: Rc<Library3D>,
     pub(super) brush: Brush,
@@ -592,6 +595,8 @@ pub(super) struct Viewport3D {
     followed: Option<(u64, Option<usize>)>,
     dragged: Option<Dragged>,
     /// The path whose handle is held.
+    /// When the models that are still cooked were last put in the order of their distance.
+    sorted: Option<Instant>,
     pub(super) bend: Option<Bend>,
     dropped: Option<Dropped>,
     carried: Option<Carried>,
@@ -657,6 +662,7 @@ impl Viewport3D {
             followed: None,
             dragged: None,
             bend: None,
+            sorted: None,
             dropped: None,
             carried: None,
             landing: None,
@@ -869,6 +875,13 @@ impl Viewport3D {
         }
         let shown = frame.world3d.as_ref().and_then(|world| world.views.first());
         if let (false, Some(shown)) = (self.own_detail, shown) {
+        if let Some(shown) = shown
+            && self.stage.extractor.is_loading()
+            && self.sorted.is_none_or(|at| at.elapsed() > SORTED_EVERY)
+        {
+            self.sorted = Some(Instant::now());
+            self.library.meshes.nearest_first(&self.scene.world, shown.camera.position);
+        }
             self.detail = Detail::of(&shown.settings);
         }
         let library = &self.library;
@@ -1491,6 +1504,31 @@ impl EngineWorkspaceView {
     pub(super) fn tick_models(&mut self, ctx: &mut EventCtx) -> Vec<String> {
         let mut problems = Vec::new();
         let Some(library) = self.library3d.there() else { return problems };
+    /// Has the models of the project cooked that aren't yet, those of the open scene first. For a project with models, since one in 2D
+    /// has none, and a block is cooked in a moment.
+    pub(super) fn cook_ahead(&self) {
+        let Some(root) = &self.root else { return };
+        let place = |path: &PathBuf| Some(path.strip_prefix(root).ok()?.to_str()?.replace('\\', "/"));
+        let models: Vec<_> = self.files().iter().filter(|path| Category::path(path) == Some(Category::Models)).filter_map(place).collect();
+        if models.is_empty() {
+            return;
+        }
+        let open = self.document.as_ref().map(|document| &document.path);
+        let first = open.into_iter().chain(&self.first_scene);
+        let mut documents: Vec<String> = Vec::new();
+        for path in first.chain(&self.scenes).filter_map(place) {
+            if !documents.contains(&path) {
+                documents.push(path);
+            }
+        }
+        self.library_3d(root).ahead.look(root, documents, models);
+    }
+
+    /// How many assets are still cooked ahead.
+    pub(super) fn left_to_cook(&self) -> usize {
+        self.library3d.there().map_or(0, |library| library.ahead.left())
+    }
+
         let mut news = Vec::new();
         let mut models = library.models.borrow_mut();
         if models.poll(&mut news) {

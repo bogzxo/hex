@@ -28,6 +28,7 @@ mod prefab_picture;
 mod models;
 pub(crate) mod incoming;
 mod inspector;
+mod ahead;
 mod library3d;
 pub(crate) use library3d::Shelf;
 pub(crate) mod listing;
@@ -894,6 +895,7 @@ impl EngineWorkspaceView {
         self.lister.start(listing);
         self.read_first_scene();
         self.thumbs.clear();
+        self.cook_ahead();
         self.models_changed(&[]);
         self.scene_files_changed_3d(&[], true);
         self.editors.files_changed(&[]);
@@ -994,6 +996,9 @@ impl EngineWorkspaceView {
                     self.script_saved(&path, "");
                     scripts.push((path, None));
                 }
+        if !of(&[Category::Models, Category::Sprites, Category::Scenes, Category::Prefabs]).is_empty() {
+            self.cook_ahead();
+        }
                 Err(_) => {}
             }
         }
