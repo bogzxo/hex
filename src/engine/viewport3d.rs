@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
 use horizon::components3d::{Animator3D, AssetPath, BoneAttachment3D, Collider3D, Environment3D, EnvironmentPreset3D, EnvironmentPresets3D, GroundPart3D, Plants3D, Terrain3D, TerrainHeights3D, attach_to_bone};
-use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, PrototypeBlock3D, Quality3D, TerrainHole3D, Water3D, block_tree};
+use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, MotionTrial3D, PrototypeBlock3D, Quality3D, SoftMotion3D, TerrainHole3D, Water3D, block_tree};
 use horizon::core::diagnostics::SlowRender;
 use horizon::scene3d::streaming::authored::height_grids;
 use horizon::scene3d::streaming::landscape;
@@ -701,6 +701,8 @@ pub(super) struct Viewport3D {
     stats: Stats3D,
     /// The chosen figures that play their clips, and for how long they have.
     acting: (Vec<EntityId>, f64, Instant),
+    /// Those of them whose soft motion somebody tunes. They run, stop, turn and jump on the spot, so that each value can be seen.
+    tuned: Vec<(EntityId, MotionTrial3D)>,
     /// The clip a model that landed stands with, and the entity.
     idle: Option<(usize, String)>,
     /// A clip from another file that is looked at on a figure.
@@ -752,6 +754,7 @@ impl Viewport3D {
             counts: false,
             stats: Stats3D::default(),
             acting: (vec![], 0.0, Instant::now()),
+            tuned: vec![],
             idle: None,
             trial: None,
             tries: None,
@@ -815,8 +818,8 @@ impl Viewport3D {
         }
     }
 
-    /// Lets the chosen figures play their clips. An editor has no ticks, so it tells them the time itself. All others
-    /// stand at the first moment.
+    /// Lets the chosen figures play their clips, and those with a [`SoftMotion3D`] go through all that it is there for. An editor has
+    /// no ticks, so it tells them the time itself. All others stand at the first moment.
     fn act(&mut self, chosen: &[usize]) {
         let world = &self.scene.world;
         let plays = |id: &EntityId| world.get::<Animator3D>(*id).is_some_and(|animator| animator.playing);
@@ -826,12 +829,28 @@ impl Viewport3D {
         let gone = last.elapsed().as_secs_f64().min(0.25);
         *last = Instant::now();
         *seconds = if *before == now { *seconds + gone } else { 0.0 };
+        let is_tuned = |id: &EntityId| now.contains(id) && self.scene.world.get::<SoftMotion3D>(*id).is_some();
+        let through: Vec<_> = self.tuned.extract_if(.., |(id, _)| !is_tuned(id)).collect();
+        let new = now.iter().filter(|id| is_tuned(id) && !self.tuned.iter().any(|(tuned, _)| tuned == *id));
+        let new: Vec<_> = new.map(|id| (*id, MotionTrial3D::default())).collect();
+        self.tuned.extend(new);
+        through.into_iter().for_each(|(id, trial)| trial.end(&mut self.scene.world, id));
+        if !self.tuned.is_empty() {
+            // It brings the bones of the models that are there.
+            self.library.provide(&mut self.scene.world);
+        }
+        let mut moved = vec![];
+        for (id, trial) in &mut self.tuned {
+            if trial.go_on(&mut self.scene.world, *id, gone as f32, true) {
+                moved.push(*id);
+            }
+        }
         for id in before.iter().filter(|id| !now.contains(id)) {
             if let Some(animator) = self.scene.world.get_mut::<Animator3D>(*id) {
                 animator.set_time(0.0);
             }
         }
-        for id in &now {
+        for id in now.iter().filter(|id| !moved.contains(id)) {
             if let Some(animator) = self.scene.world.get_mut::<Animator3D>(*id) {
                 animator.set_time(*seconds as f32 * animator.speed);
             }
@@ -839,7 +858,6 @@ impl Viewport3D {
         *before = now;
         let held: Vec<_> = self.scene.world.query::<BoneAttachment3D>().map(|(id, _)| id).collect();
         if !held.is_empty() {
-            // It brings the bones of the models that are there.
             self.library.provide(&mut self.scene.world);
             held.into_iter().for_each(|id| attach_to_bone(&mut self.scene.world, id));
         }
@@ -2813,6 +2831,7 @@ pub(super) type Held = RefCell<Option<Box<Viewport3D>>>;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon::components3d::TrialPart3D;
     use horizon::scene_view::ViewCamera;
     use horizon::scene_view::SWAYING;
     use horizon::scene3d::ViewRequest3D;
@@ -3469,6 +3488,24 @@ mod tests {
         assert!(time(&seen) >= 0.5 && seen.next_picture() == Some(ACTING), "{}", time(&seen));
         seen.act(&[]);
         assert!(time(&seen) == 0.0 && seen.next_picture() != Some(ACTING));
+        // With soft motion to tune it goes through what that is for, on the spot, and stands as before when somebody is through.
+        document.bring_component(index, "SoftMotion3D", &[("amount", "1")], false).unwrap();
+        seen.read_now(document);
+        let place = seen.scene.world.spatial(id);
+        for _ in 0..40 {
+            seen.acting.2 = Instant::now() - Duration::from_millis(80);
+            seen.act(&[index]);
+        }
+        assert!(seen.tuned.len() == 1 && seen.tuned[0].1.part() == TrialPart3D::Walk && seen.next_picture() == Some(ACTING));
+        // A value that somebody pulls doesn't begin it anew.
+        let soft = document.entities[index].components.iter().position(|part| part.kind == "SoftMotion3D");
+        document.write_field(index, soft, "chest.amount", "2".into()).unwrap();
+        seen.read_now(document);
+        assert_eq!(seen.scene.world.get::<SoftMotion3D>(id).unwrap().chest.amount, 2.0);
+        seen.act(&[index]);
+        assert!(seen.tuned[0].1.part() == TrialPart3D::Walk);
+        seen.act(&[]);
+        assert!(seen.tuned.is_empty() && seen.scene.world.spatial(id) == place && time(&seen) == 0.0);
         seen.stage.wind.on = false;
         seen.act(&[index]);
         assert!(seen.acting.0.is_empty());
