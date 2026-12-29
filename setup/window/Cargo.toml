@@ -1,6 +1,6 @@
 [package]
 name = "hexrs-setup-window"
-version = "5.0.0"
+version = "5.0.1"
 edition = "2024"
 publish = false
 license = "MIT"
