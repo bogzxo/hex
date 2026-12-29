@@ -1501,7 +1501,7 @@ impl EngineWorkspaceView {
             let root = self.project.as_deref().unwrap_or(Path::new("."));
             let picture = |ctx: &mut Paint<'_>, area: Rect, file: &Path| {
                 let file = root.join(file);
-                thumbs::paint(ctx.canvas, ctx.theme, area, &self.thumbs.of(&file), &file, false, 1.0);
+                super::thumbs::paint(ctx.canvas, ctx.theme, area, &self.thumbs.of(&file), &file, false, 1.0);
             };
             let tracks = tool_panel::paint(ctx, below, &lines, &mut view.tool_stands, self.pointer(), &picture, hits);
             view.keep_tracks(tracks);
@@ -2655,7 +2655,8 @@ impl EngineWorkspaceView {
                     return view.stage.event_in(ctx, event, area, |_| None) != CameraInput::Nothing;
                 };
                 *last = p.position;
-                match *hold {
+                let hold = *hold;
+                match hold {
                     Hold::Slide(which) => view.slide(which, p.position.x, area),
                     Hold::SlideBrush(which, paints) => view.slide_brush(paints, which, p.position.x, area),
                     Hold::SlideTool(which) => self.slide_tool(which, p.position.x),

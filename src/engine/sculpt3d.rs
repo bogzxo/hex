@@ -248,7 +248,7 @@ impl Placed {
 
     /// Shows it at a place in the world.
     pub fn show(&mut self, document: &mut Document, at: Vec3) {
-        let mut ends = [at; 2];
+        let ends;
         let work = match &mut self.what {
             Places::Stamp { map, stamp } => {
                 stamp.at = Vec2::new(at.x, at.z);

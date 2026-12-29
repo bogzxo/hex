@@ -1695,6 +1695,7 @@ dependencies = [
  "horizon-physics2d",
  "horizon-physics3d",
  "horizon-render3d",
+ "horizon-scatter",
  "horizon-scene",
  "horizon-syntax",
  "horizon-terminal",
@@ -2027,6 +2028,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "horizon-scatter"
+version = "0.1.0"
+dependencies = [
+ "glam 0.34.3",
+]
+
+[[package]]
 name = "horizon-scene"
 version = "0.1.0"
 dependencies = [
@@ -2064,6 +2072,7 @@ dependencies = [
  "exr",
  "fastnoise-lite",
  "glam 0.34.3",
+ "image",
 ]
 
 [[package]]

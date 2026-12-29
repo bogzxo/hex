@@ -236,9 +236,13 @@ impl EngineWorkspaceView {
         over.notices.extend(notice(view));
         self.lay_brush(over, theme, view, sight, rows, pointer);
         if let (Some(open), Some(document)) = (&view.scattering, &self.document) {
-            over.shapes.extend(open.shapes(theme));
+            for shape in open.shapes(theme) {
+                over.shapes.push(shape);
+            }
             if self.viewport.tool == Tool::Rect && view.has_area() {
-                over.shapes.extend(pointer.and_then(|point| view.area_ring(document, point, sight.area(), theme)));
+                if let Some(ring) = pointer.and_then(|point| view.area_ring(document, point, sight.area(), theme)) {
+                    over.shapes.push(ring);
+                }
                 over.plates.push(Plate::new(PlateCorner::BottomLeft).line("[ and ] change the brush size. Ctrl erases."));
             }
         }

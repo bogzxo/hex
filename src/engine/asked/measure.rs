@@ -498,11 +498,19 @@ mod tests {
     #[test]
     fn things_are_put_on_the_ground_by_their_names() {
         let measuring = Measuring::default();
-        let names = vec!["Lamp".to_owned()];
-        let lifts = measuring.set_down(Path::new("."), Path::new("Yard.scene.hor"), YARD.to_owned(), names, &Cancel::default()).expect("the table is below");
-        assert!(lifts[0].0 == "Lamp" && (lifts[0].1 + 8.0).abs() < 1e-3, "{lifts:?}");
+        let lands = |path: &str, on: &[&str]| vec![Lands { path: path.to_owned(), on: on.iter().map(|&name| name.to_owned()).collect() }];
+        let lift = |on: &[&str], placed: &[&str]| {
+            let placed = placed.iter().map(|&name| name.to_owned()).collect();
+            let lifts = measuring.set_down(Path::new("."), Path::new("Yard.scene.hor"), YARD.to_owned(), lands("Lamp", on), placed, &Cancel::default());
+            lifts.expect("something is below")
+        };
+        let near = |lifts: &[(String, f32)], far: f32| lifts.len() == 1 && lifts[0].0 == "Lamp" && (lifts[0].1 - far).abs() < 1e-3;
+        assert!(near(&lift(&["Table"], &[]), -8.0), "{:?}", lift(&["Table"], &[]));
+        // What came in the same call is no ground, unless it is asked for by its name.
+        assert!(near(&lift(&["Floor"], &["Table", "Lamp"]), -9.0), "{:?}", lift(&["Floor"], &["Table", "Lamp"]));
+        assert!(near(&lift(&["Table"], &["Table", "Lamp"]), -8.0), "{:?}", lift(&["Table"], &["Table", "Lamp"]));
         let flat = "scene 2d\nentity A {}\n".to_owned();
-        assert!(measuring.set_down(Path::new("."), Path::new("A.scene.hor"), flat, vec!["A".to_owned()], &Cancel::default()).expect_err("no heights").contains("3D"));
+        assert!(measuring.set_down(Path::new("."), Path::new("A.scene.hor"), flat, lands("A", &[]), vec![], &Cancel::default()).expect_err("no heights").contains("3D"));
     }
 
     #[test]
