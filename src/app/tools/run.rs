@@ -19,16 +19,24 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use horizon_ui::commands::Choice;
+
+use crate::app::dawn_extras::DawnPick;
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::tools::debug::DebugLaunchConfig;
 use crate::tools::lifecycle::{DocumentLifecycleOutcome, ServerSelection};
 use crate::tools::launch::RunSource;
 use crate::tools::output::{OutputChannelId, OutputStream};
-use crate::tools::{HidlSource, LaunchRefusal, ProjectKind};
+use crate::tools::catalog::Does;
+use crate::tools::{HidlSource, LaunchConfiguration, LaunchRefusal, ProjectKind};
 use crate::words::counted;
 
 use super::super::HexApp;
 use super::super::shell::{NoticeAction, NoticeSeverity, Words};
+
+/// Begin the commands that choose what F5 and Ctrl+F5 start and start it at once, in front of its id.
+pub(super) const DEBUG_THIS: &str = "run.debug_target:";
+pub(super) const RUN_THIS: &str = "run.run_target:";
 
 /// What a question about a language server has in it.
 const SERVER: &str = "language server";
@@ -280,10 +288,13 @@ impl super::super::HexApp {
 
     /// The configuration F5 means now.
     pub(super) fn debug_chosen(&mut self) -> Option<String> {
+        self.debug_chosen_one().map(|config| config.id)
+    }
+
+    pub(super) fn debug_chosen_one(&mut self) -> Option<LaunchConfiguration> {
         self.tools_refresh_launch_summary();
         let active = self.active_or_scratch_hidl_path();
-        let chosen = self.tools.chosen_launch(self.tools_state.project_summary.as_ref(), active.as_deref());
-        chosen.ok().map(|config| config.id)
+        self.tools.chosen_launch(self.tools_state.project_summary.as_ref(), active.as_deref()).ok()
     }
 
     /// Shift+F5: unconditionally stops any active/starting/errored DAP session or running game.
@@ -590,7 +601,10 @@ impl super::super::HexApp {
             true,
         );
         match refusal {
-            LaunchRefusal::Ambiguous(_) => self.tools_list_launch_targets(),
+            LaunchRefusal::Ambiguous(_) => {
+                self.tools_pick_launch(plain_run);
+                return;
+            }
             LaunchRefusal::AdapterMissing { id, .. } if !plain_run && self.debug_offer_debugger(&id) => {
                 return;
             }
@@ -622,6 +636,23 @@ impl super::super::HexApp {
 
     // -----------------------------------------------------------------------------------------
     // Launch configuration selection
+
+    /// Asks which of several programs is meant. The chosen one starts, and it is the one of this folder from then on.
+    fn tools_pick_launch(&mut self, plain_run: bool) {
+        let active = self.editor.active_path().map(Path::to_path_buf);
+        let all = self.tools.launch_configurations(self.tools_state.project_summary.as_ref(), active.as_deref());
+        let runs = all.iter().any(|config| config.does == Does::Run);
+        let root = self.tools.workspace_root();
+        let command = if plain_run { RUN_THIS } else { DEBUG_THIS };
+        let row = |config: &LaunchConfiguration| {
+            let mut row = Choice::new("", config.name.clone());
+            row.detail = config.says(root);
+            row.icon = "play".to_owned();
+            (row, DawnPick::Run(format!("{command}{}", config.id)))
+        };
+        let rows = all.iter().filter(|config| !runs || config.does == Does::Run).map(row).collect();
+        self.dawn_pick("Select what to start", rows);
+    }
 
     /// Lists what F5 can act on in the Debug output channel, the selected one marked.
     pub(super) fn tools_list_launch_targets(&mut self) {
@@ -700,6 +731,7 @@ impl super::super::HexApp {
         };
         let config = configs[index].clone();
         self.tools.select_launch(Some(config.id.clone()));
+        self.stops_note_launch();
         let root = self.tools.workspace_root().map(Path::to_path_buf);
         self.set_status(
             format!("Launch configuration: {}", config.label(root.as_deref())),

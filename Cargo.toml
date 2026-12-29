@@ -46,6 +46,9 @@ include_dir = "0.7.4"
 # The system tells a window at rest what other programs change on the disk.
 notify = "9"
 roxmltree = "0.20"
+toml = "0.8"
+# Whether a version of Python is one that a project allows.
+pep440_rs = { version = "0.7", default-features = false }
 regex = "1.13.2"
 # Plays a game that was published for the browser.
 http-range-header = "0.4"

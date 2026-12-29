@@ -10,6 +10,7 @@ use horizon_ui::{Action, WidgetId};
 
 use super::super::HexApp;
 use crate::app::dawn_extras::CURRENT;
+use crate::app::tools::PythonSays as Says;
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::editor::{TextEncoding, legacy, line_ending_label};
 use horizon_ui::theme::Tone;
@@ -89,6 +90,9 @@ pub(super) struct StatusState {
     /// The item of the edit predictions, and what it was last written with.
     predictions: Option<usize>,
     predictions_shown: Option<String>,
+    /// The item of the Python that runs the file on screen, and what it was last written with.
+    python: Option<usize>,
+    python_shown: Says,
     /// What the indent item was last written with.
     indent_shown: Option<Indent>,
     /// The item for the selection and the zoom of code, and what it says.
@@ -127,6 +131,7 @@ enum Pressed {
     TabMoves,
     Bell,
     Predictions,
+    Python,
 }
 
 impl HexApp {
@@ -321,6 +326,7 @@ impl HexApp {
             let mode = |tip| bar.add_item("", true, true, tip);
             self.shell_state.status.modes = Some([COLUMNS_TIP, TAB_TIP].map(mode));
             self.shell_state.status.predictions = Some(bar.add_item("", true, true, ""));
+            self.shell_state.status.python = Some(bar.add_item("", true, true, ""));
             self.shell_state.status.bell = Some(bar.add_item("", true, true, BELL_TIP));
         }
         let has_told = self.shell_has_history();
@@ -332,6 +338,7 @@ impl HexApp {
             self.shell_state.status.has_told = has_told;
         }
         self.shell_sync_module_status_items(bar_id);
+        self.shell_sync_python_item(bar_id);
         self.shell_sync_modes(bar_id);
         let index = self.status_slots.indent;
         // Nothing with no document open.
@@ -398,6 +405,28 @@ impl HexApp {
         }
     }
 
+    /// The Python that runs the file on screen, for files of Python alone.
+    fn shell_sync_python_item(&mut self, bar_id: WidgetId) {
+        let says = if self.status_shows_document_fields() { self.python_status() } else { Default::default() };
+        let status = &mut self.shell_state.status;
+        let Some(index) = status.python else { return };
+        if status.python_shown == says {
+            return;
+        }
+        if let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id) {
+            bar.set_text(index, &says.text);
+            if let Some(slot) = bar.item_mut(index) {
+                slot.tooltip.clone_from(&says.tip);
+            }
+        }
+        status.python_shown = says;
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn shell_python_item(&self) -> Option<usize> {
+        self.shell_state.status.python
+    }
+
     /// Runs what a press of a status bar item does. Returns `true` when `widget` is the status
     /// bar (its action is consumed).
     ///
@@ -424,6 +453,7 @@ impl HexApp {
                 status.predictions.unwrap_or(usize::MAX),
                 Pressed::Predictions,
             ),
+            (status.python.unwrap_or(usize::MAX), Pressed::Python),
             (slots.branch, Pressed::Branch),
             (slots.message, Pressed::Message),
             (slots.cursor, Pressed::Caret),
@@ -469,6 +499,7 @@ impl HexApp {
                     self.dawn_language_mode();
                 }
             }
+            Pressed::Python => self.queue.push(AppAction::RunCommand("python.select".to_owned())),
             Pressed::Predictions => self
                 .queue
                 .push(AppAction::RunCommand("ai.toggle_predictions".to_owned())),

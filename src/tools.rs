@@ -20,6 +20,7 @@
 //! debug adapter, build task, or network request until explicitly invoked by the host.
 
 pub mod built;
+pub mod cargo;
 pub mod catalog;
 pub mod data_tip;
 pub mod debug;
@@ -27,6 +28,7 @@ pub mod debug_console;
 pub mod debug_panel;
 pub mod debug_tools;
 pub mod debuggers;
+pub mod dotnet;
 pub mod explain;
 pub mod hidl;
 pub mod hidl_ext;
@@ -43,18 +45,21 @@ pub mod problems;
 pub mod checked;
 pub mod problems_panel;
 pub mod programs;
+pub mod project_commands;
 pub mod python;
 pub mod ribbon;
 pub mod setup_flow;
 pub(crate) mod shell_help;
+pub mod targets;
 pub mod task_picker;
 pub mod tasks;
 pub mod time_travel;
 pub mod timeline;
+pub mod wanted;
 pub mod why_card;
 
 use horizon::core::diagnostics::SlowRender;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use horizon_text::TextStamp;
@@ -164,6 +169,8 @@ pub struct Tools {
     /// What the HIDL server said it can do (`hidl/capabilities`), once asked.
     hidl_capabilities: Option<HidlCapabilities>,
     launch: LaunchState,
+    /// Which Python somebody chose for a folder, by [`crate::settings::workspace_trust_key`].
+    pub chosen_pythons: BTreeMap<String, String>,
     build_problems: Vec<DiagnosticItem>,
     workspace_root: Option<PathBuf>,
     workspace_roots: Vec<PathBuf>,
@@ -202,6 +209,7 @@ impl Default for Tools {
             hidl_values: HidlValues::new(),
             hidl_capabilities: None,
             launch: LaunchState::default(),
+            chosen_pythons: BTreeMap::new(),
             build_problems: Vec::new(),
             workspace_root: None,
             workspace_roots: Vec::new(),
@@ -240,6 +248,34 @@ impl Tools {
 
     pub fn workspace_roots(&self) -> &[PathBuf] {
         &self.workspace_roots
+    }
+
+    /// The Python that runs the files of `place`, a file or a folder. Everything that starts one asks here: runs, the debugger, tests,
+    /// builds and notebooks.
+    #[must_use]
+    pub fn python_for(&self, place: &Path) -> python::Interpreter {
+        self.pythons().for_place(place)
+    }
+
+    /// The same for other threads, as it is now.
+    #[must_use]
+    pub fn pythons(&self) -> python::Pythons {
+        python::Pythons { chosen: self.chosen_pythons.clone(), roots: self.workspace_roots.clone(), trusted: self.policy.trusted_folders.clone() }
+    }
+
+    /// Whether `pythons` is still what [`Self::pythons`] says.
+    #[must_use]
+    pub fn has_pythons(&self, pythons: &python::Pythons) -> bool {
+        pythons.chosen == self.chosen_pythons && pythons.roots == self.workspace_roots && pythons.trusted == self.policy.trusted_folders
+    }
+
+    /// Fills the token of a server's settings that stands for the Python of its folder.
+    fn with_python(&self, mut spec: LanguageServerSpec, root: &Path) -> LanguageServerSpec {
+        if let Some(settings) = &mut spec.settings {
+            let path = || self.python_for(root).path().map(|path| path.to_string_lossy().into_owned());
+            catalog::replace_python_token(settings, &path);
+        }
+        spec
     }
 
     pub fn set_selected_solution(&mut self, solution: Option<PathBuf>) {
@@ -634,6 +670,7 @@ impl Tools {
                 if !allow_start {
                     return DocumentLifecycleOutcome::SkippedDeferred;
                 }
+                let spec = self.with_python(spec, &root);
                 let server_key = self.lsp.start_with_spec(&spec, &command, &root, solution.as_deref(), path, lines());
                 DocumentLifecycleOutcome::Started { server_key, server_name: spec.name, root, solution }
             }
@@ -983,6 +1020,36 @@ impl Tools {
         self.tasks.build_plan(&tasks, task, powershell).map(Some)
     }
 
+    /// The commands that the projects of the folder have, as they are started on this machine.
+    pub fn detected_tasks(&self, summary: &ProjectSummary) -> Vec<HexTask> {
+        let python = |place: &Path| self.python_for(place).program;
+        let is_there = |name: &str| catalog::locate_on_path(name).is_some();
+        let hidl = self.hidl_status().binary.map_or_else(
+            || vec!["hidl".to_owned()],
+            |binary| {
+                let before = hidl::with_embedded_prefix(&binary, Vec::new());
+                std::iter::once(binary.to_string_lossy().into_owned()).chain(before).collect()
+            },
+        );
+        project_commands::detected(summary, &project_commands::Programs { python: &python, hidl, is_there: &is_there })
+    }
+
+    /// The task of `group` that somebody wrote down, or else the one that the projects of the folder have.
+    pub fn plan_own_or_detected_task(
+        &mut self,
+        group: &TaskGroup,
+        active_file: Option<&Path>,
+        summary: Option<&ProjectSummary>,
+        powershell: bool,
+    ) -> Result<Option<TaskPlan>, String> {
+        if let Some(own) = self.plan_default_task(group, active_file, powershell)? {
+            return Ok(Some(own));
+        }
+        let detected = summary.map(|summary| self.detected_tasks(summary)).unwrap_or_default();
+        let task = detected.iter().find(|task| task.is_default && &task.group == group);
+        task.map(|task| self.tasks.build_plan(&detected, task, powershell)).transpose()
+    }
+
     /// Forwards document open notifications to an already-running server (if started).
     /// Call `lsp.start_for_document(...)` explicitly when the host wants to launch a server.
     pub fn on_document_edited(&mut self, path: &Path, lines: Vec<String>, now_ms: u64) {
@@ -1207,6 +1274,13 @@ impl Tools {
     /// Registers Hex's development tool commands with the original C# shortcuts.
     pub fn commands(&self) -> Vec<CommandDescriptor> {
         let mut list = vec![
+            CommandDescriptor {
+                id: "python.select",
+                label: "Python: Select Interpreter...",
+                category: "Python",
+                shortcut: "",
+                action: AppAction::RunCommand("python.select".into()),
+            },
             CommandDescriptor {
                 id: "tasks.run_build_task",
                 label: "Run Build Task",

@@ -235,28 +235,40 @@ fn a_snippet_is_picked_from_a_list() {
     let _ = fs::remove_dir_all(folder);
 }
 
-/// Hex asks what the tasks are for only where the folder doesn't say it, or says more than one.
+/// Without a project the first thing that was offered were tasks of Cargo.
 #[test]
-fn the_kind_of_a_folder_is_asked_only_if_it_is_unsure() {
+fn the_tasks_of_a_folder_are_the_commands_that_it_has() {
     let (mut window, folder) = with_a_file("configure-tasks");
     let root = folder.join("project");
+    let file = root.join(".hex/tasks.hor");
     run(&mut window, "tasks.configure_tasks");
-    let rows = app(&mut window).dawn_picker_rows();
-    assert_eq!((rows.len(), rows[0].as_str()), (8, "Cargo (Rust)"));
-    app(&mut window).dawn_close_picker(true);
-    assert!(!root.join(".hex/tasks.hor").exists());
+    assert!(!app(&mut window).dawn_picker_open(), "nothing is asked");
+    let text = fs::read_to_string(&file).expect("the file");
+    assert!(!text.contains("cargo") && text.contains("// hello: {"), "{text}");
+    assert!(crate::tools::parse_tasks_hor(&text, &root).expect("it reads").is_empty(), "{text}");
 
+    fs::remove_file(&file).expect("it goes");
     fs::write(root.join("go.mod"), "module lamp\n").expect("a project");
-    fs::write(root.join("package.json"), "{ \"name\": \"lamp\" }\n").expect("another one");
+    fs::write(root.join("package.json"), r#"{ "scripts": { "dev": "vite" } }"#).expect("another one");
     run(&mut window, "tasks.configure_tasks");
-    let rows = app(&mut window).dawn_picker_rows();
-    assert_eq!((rows[0].as_str(), rows[3].as_str(), rows.len()), ("Detected in This Folder", "Other", 10));
-    assert!(rows[1..3].contains(&"Go".to_owned()) && rows[1..3].contains(&"TypeScript / Node.js".to_owned()), "{rows:?}");
-    window.types("dub");
-    press(&mut window, KeyStroke::new(Key::Enter, false, false, false));
-    window.frame();
-    let text = fs::read_to_string(root.join(".hex/tasks.hor")).expect("the file");
-    assert!(text.contains("command: \"dub build\""), "{text}");
+    let text = fs::read_to_string(&file).expect("the file");
+    assert!(text.contains("command: \"go build ./...\"") && text.contains("command: \"npm run dev\"") && !text.contains("npm run build"), "{text}");
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
+fn commands_of_the_projects_are_listed_beside_the_tasks() {
+    let (mut window, folder) = with_a_file("detected-tasks");
+    let root = folder.join("project");
+    fs::write(root.join("package.json"), r#"{ "scripts": { "dev": "vite", "lint": "eslint ." } }"#).expect("a project");
+    run(&mut window, "tasks.run_task");
+    assert_eq!(app(&mut window).dawn_picker_rows(), ["Detected in This Folder", "dev", "lint", "Configure Tasks..."]);
+    app(&mut window).dawn_close_picker(true);
+    fs::write(root.join("tasks.hor"), "let tasks = { check: { command: \"npm run lint\" } };").expect("a file");
+    run(&mut window, "tasks.run_task");
+    let all = ["Other", "check", "Detected in This Folder", "dev", "Configure Tasks..."];
+    assert_eq!(app(&mut window).dawn_picker_rows(), all, "one that is written down is there once");
     drop(window);
     let _ = fs::remove_dir_all(folder);
 }

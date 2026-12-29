@@ -19,13 +19,12 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use horizon_tooling::ADAPTER_PORT;
 use horizon_tooling::dap_session::{CORECLR, DELVE, LaunchOptions, NODE, PYTHON};
 
 use crate::tools::built::{self, NodeStart};
-use crate::tools::catalog::{DebugAdapterSpec, ProjectKind, ProjectSummary, locate_on_path};
+use crate::tools::catalog::{DebugAdapterSpec, DiscoveredTarget, Does, ProjectKind, ProjectSummary, locate_on_path};
 use crate::tools::debug::{DebugLaunchConfig, DebugManager};
 use crate::tools::hidl::{
     HIDL_ADAPTER_ID, HIDL_COMMAND, HIDL_DAP_KIND, HIDL_PROJECT_FILE, HIDL_SERVER_NAME,
@@ -34,9 +33,9 @@ use crate::tools::hidl::{
 use crate::tools::languages::DEBUGPY;
 use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::programs::Started;
-use crate::tools::python::Environment;
+use crate::tools::project_commands::{self, Programs, call_of};
 use crate::tools::tasks::{HexTask, TaskGroup, TaskPlan, TaskTerminal, chain_command_line};
-use crate::tools::{DapState, Tools};
+use crate::tools::{DapState, Tools, cargo, dotnet, targets, wanted};
 
 /// Where a launch configuration came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,9 +60,46 @@ pub struct LaunchConfiguration {
     pub origin: LaunchOrigin,
     /// Which one it is of the programs of a project that has several: where it was built, or its folder in Go.
     pub program: Option<PathBuf>,
+    /// Whether it is run, or only tested or built.
+    pub does: Does,
+    /// The name of the program in Cargo, or the framework in .NET where a project has several.
+    pub which: Option<String>,
+    /// The one of its project that starts when nobody says which.
+    pub is_default: bool,
 }
 
 impl LaunchConfiguration {
+    /// What was found in the workspace.
+    #[must_use]
+    pub fn of_target(target: &DiscoveredTarget) -> Self {
+        // One of several programs has its name in the id too.
+        let which = target.which.clone().or_else(|| target.program_hint.as_ref().map(|_| target.name.clone()));
+        let which = which.map(|which| format!("#{which}")).unwrap_or_default();
+        Self {
+            id: format!("{}:{}{which}", kind_label(target.kind), target.manifest_path.display()),
+            name: target.name.clone(),
+            kind: target.kind,
+            adapter_id: target.adapter_id.clone(),
+            entry: target.manifest_path.clone(),
+            working_directory: target.working_directory.clone(),
+            origin: LaunchOrigin::Workspace,
+            program: target.program_hint.clone(),
+            does: target.does,
+            which: target.which.clone(),
+            is_default: target.is_default,
+        }
+    }
+
+    /// Its name for a menu, with what is done to it unless it is run.
+    #[must_use]
+    pub fn title(&self) -> String {
+        match self.does {
+            Does::Run => self.name.clone(),
+            Does::Test => format!("{} (tests)", self.name),
+            Does::Build => format!("{} (library)", self.name),
+        }
+    }
+
     /// `"name  (kind, relative/path)"` for lists.
     pub fn label(&self, root: Option<&Path>) -> String {
         format!("{}  ({})", self.name, self.says(root))
@@ -77,7 +113,12 @@ impl LaunchConfiguration {
         let kind = self
             .file_language()
             .map_or_else(|| kind_label(self.kind), FileLanguage::label);
-        format!("{kind}, {}", shown.display())
+        let what = match self.does {
+            Does::Run => "",
+            Does::Test => " tests",
+            Does::Build => " library",
+        };
+        format!("{kind}{what}, {}", shown.display())
     }
 
     /// Whether this is one source file run on its own, not through a project.
@@ -308,6 +349,8 @@ pub struct LaunchState {
     announced: bool,
     /// A session was asked for and has not ended yet.
     pending: bool,
+    /// Where the last build of a configuration put its program, as Cargo or MSBuild said it.
+    built: BTreeMap<String, PathBuf>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -327,8 +370,10 @@ pub fn configurations(
         let of_a_project = !matches!(config.kind, ProjectKind::Python | ProjectKind::Hidl)
             && summary.is_some_and(|summary| {
                 summary.debug_targets.iter().any(|target| {
+                    // A project that lies too deep to be found is another one than the one around it.
+                    let is_file = FileLanguage::of(&config.entry).is_some();
                     target.kind == config.kind
-                        && config.entry.starts_with(&target.working_directory)
+                        && (target.manifest_path == config.entry || is_file && config.entry.starts_with(&target.working_directory))
                 })
             });
         if !of_a_project {
@@ -337,23 +382,10 @@ pub fn configurations(
     }
     if let Some(summary) = summary {
         for target in &summary.debug_targets {
-            let entry = target.manifest_path.clone();
-            // One of several programs has its name in it too.
-            let which = target.program_hint.as_ref().map(|_| format!("#{}", target.name)).unwrap_or_default();
-            let id = format!("{}:{}{which}", kind_label(target.kind), entry.display());
-            if found.iter().any(|c| c.id == id) {
-                continue;
+            let config = LaunchConfiguration::of_target(target);
+            if found.iter().all(|known| known.id != config.id) {
+                found.push(config);
             }
-            found.push(LaunchConfiguration {
-                id,
-                name: target.name.clone(),
-                kind: target.kind,
-                adapter_id: target.adapter_id.clone(),
-                entry,
-                working_directory: target.working_directory.clone(),
-                origin: LaunchOrigin::Workspace,
-                program: target.program_hint.clone(),
-            });
         }
     }
     found
@@ -381,7 +413,7 @@ fn project_manifest_above(file: &Path, kind: ProjectKind) -> Option<PathBuf> {
                 .map(|entry| entry.path())
                 .find(|path| {
                     path.extension()
-                        .is_some_and(|e| e.eq_ignore_ascii_case("csproj"))
+                        .is_some_and(|e| e.eq_ignore_ascii_case("csproj") || e.eq_ignore_ascii_case("fsproj"))
                 })
         }),
         ProjectKind::Dub => folders.find_map(|folder| {
@@ -412,6 +444,9 @@ fn active_file_configuration(file: &Path, roots: &[PathBuf]) -> Option<LaunchCon
                 working_directory: folder,
                 origin: LaunchOrigin::ActiveFile,
                 program: None,
+                does: Does::Run,
+                which: None,
+                is_default: true,
             })
         }
         "hor" => {
@@ -444,12 +479,21 @@ fn active_file_configuration(file: &Path, roots: &[PathBuf]) -> Option<LaunchCon
                 working_directory,
                 origin: LaunchOrigin::ActiveFile,
                 program: None,
+                does: Does::Run,
+                which: None,
+                is_default: true,
             })
         }
         _ => {
             let language = FileLanguage::of(file)?;
             let kind = language.project_kind();
             let (entry, name, prefix) = match project_manifest_above(file, kind) {
+                Some(manifest) if matches!(kind, ProjectKind::Cargo | ProjectKind::DotNet) => {
+                    let found = if kind == ProjectKind::Cargo { targets::of_cargo(&manifest) } else { targets::of_dotnet(&manifest) };
+                    let configs: Vec<LaunchConfiguration> = found.iter().map(LaunchConfiguration::of_target).collect();
+                    let one = the_one(&configs.iter().collect::<Vec<_>>(), Some(file)).or_else(|| configs.first())?.clone();
+                    return Some(LaunchConfiguration { origin: LaunchOrigin::ActiveFile, ..one });
+                }
                 Some(manifest) => {
                     let name = manifest.parent()?.file_name().map_or_else(
                         || "project".to_owned(),
@@ -473,13 +517,36 @@ fn active_file_configuration(file: &Path, roots: &[PathBuf]) -> Option<LaunchCon
                 working_directory,
                 origin: LaunchOrigin::ActiveFile,
                 program: None,
+                does: Does::Run,
+                which: None,
+                is_default: true,
             })
         }
     }
 }
 
-/// Picks the configuration F5 acts on: the one chosen, else the file on screen's own, else the
-/// project over the file on screen, else the only one there is.
+/// The one that is meant of some configurations: the only one, the one that `file` belongs to, or the one that is the default.
+fn the_one<'a>(among: &[&'a LaunchConfiguration], file: Option<&Path>) -> Option<&'a LaunchConfiguration> {
+    if let [only] = among {
+        return Some(*only);
+    }
+    let of_file = |one: &&&LaunchConfiguration| file.is_some_and(|file| targets::belongs_to(one.kind, &one.working_directory, one.which.as_deref(), one.program.as_ref(), file));
+    if let Some(found) = among.iter().find(of_file) {
+        return Some(*found);
+    }
+    let mut defaults: Vec<&LaunchConfiguration> = among.iter().copied().filter(|one| one.is_default).collect();
+    // The program in the folder of a workspace goes before its helpers further down.
+    if let Some(top) = defaults.iter().copied().find(|top| defaults.iter().all(|other| *other == *top || other.working_directory != top.working_directory && other.working_directory.starts_with(&top.working_directory))) {
+        defaults = vec![top];
+    }
+    match defaults[..] {
+        [only] => Some(only),
+        _ => None,
+    }
+}
+
+/// Picks the configuration F5 acts on: the one chosen, else the file on screen's own, else the program of the project over it, else
+/// the program of the workspace. A library or tests are only meant where there is no program.
 fn choose(
     configs: &[LaunchConfiguration],
     selected: Option<&str>,
@@ -490,28 +557,39 @@ fn choose(
     {
         return Ok(found.clone());
     }
-    if let Some(own) = configs
-        .iter()
-        .find(|c| c.origin == LaunchOrigin::ActiveFile)
-    {
+    let own = configs.iter().find(|c| c.origin == LaunchOrigin::ActiveFile);
+    if let Some(own) = own.filter(|own| own.does == Does::Run) {
         return Ok(own.clone());
     }
-    if let Some(file) = active_file {
-        let over = configs
-            .iter()
-            .filter(|c| file.starts_with(&c.working_directory))
-            .max_by_key(|c| c.working_directory.as_os_str().len());
-        if let Some(found) = over {
+    let over = |among: &[&LaunchConfiguration]| -> Vec<LaunchConfiguration> {
+        let Some(file) = active_file else { return Vec::new() };
+        let around = among.iter().filter(|c| file.starts_with(&c.working_directory));
+        let deepest = around.clone().map(|c| c.working_directory.components().count()).max();
+        around.filter(|c| Some(c.working_directory.components().count()) == deepest).map(|&c| c.clone()).collect()
+    };
+    for does in [&[Does::Run][..], &[Does::Test, Does::Build]] {
+        let among: Vec<&LaunchConfiguration> = configs.iter().filter(|c| does.contains(&c.does)).collect();
+        if among.is_empty() {
+            continue;
+        }
+        let around = over(&among);
+        if let Some(found) = the_one(&around.iter().collect::<Vec<_>>(), active_file) {
             return Ok(found.clone());
         }
+        if !around.is_empty() {
+            return Err(LaunchRefusal::Ambiguous(around.iter().map(|c| c.name.clone()).collect()));
+        }
+        if let Some(found) = the_one(&among, None) {
+            return Ok(found.clone());
+        }
+        // The tests of a workspace of libraries say more than one of its builds.
+        let tests: Vec<&LaunchConfiguration> = among.iter().copied().filter(|c| c.does == Does::Test).collect();
+        if let [only] = tests[..] {
+            return Ok(only.clone());
+        }
+        return Err(LaunchRefusal::Ambiguous(among.iter().map(|c| c.name.clone()).collect()));
     }
-    match configs {
-        [] => Err(LaunchRefusal::NoTarget),
-        [only] => Ok(only.clone()),
-        many => Err(LaunchRefusal::Ambiguous(
-            many.iter().map(|c| c.name.clone()).collect(),
-        )),
-    }
+    Err(LaunchRefusal::NoTarget)
 }
 
 /// A Python configuration must be a script: a project file (`pyproject.toml`) is not one.
@@ -531,87 +609,30 @@ fn python_script(config: &LaunchConfiguration) -> Result<(), LaunchRefusal> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Built programs (read-only look at what a build left behind)
+// Built programs
 
-fn modified(path: &Path) -> SystemTime {
-    path.metadata()
-        .and_then(|m| m.modified())
-        .unwrap_or(SystemTime::UNIX_EPOCH)
-}
-
-fn find_named(folder: &Path, name: &str, depth: usize, found: &mut Vec<PathBuf>) {
-    if depth > 4 {
-        return;
+/// What says where the build of `config` has put its program, `None` for what is found without asking. It is meant for the moment
+/// after a build, when it only takes a moment itself.
+#[must_use]
+pub fn asks_where(config: &LaunchConfiguration) -> Option<ProgramCall> {
+    if config.is_single_file() || config.does != Does::Run {
+        return None;
     }
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            let skip = path
-                .file_name()
-                .is_some_and(|n| n.eq_ignore_ascii_case("ref") || n.eq_ignore_ascii_case("refint"));
-            if !skip {
-                find_named(&path, name, depth + 1, found);
-            }
-        } else if path
-            .file_name()
-            .is_some_and(|n| n.eq_ignore_ascii_case(name))
-        {
-            found.push(path);
-        }
+    match config.kind {
+        ProjectKind::Cargo => cargo::build_that_says_where(&config.entry, config.which.as_deref()),
+        ProjectKind::DotNet => Some(dotnet::asks_where(&config.entry, config.which.as_deref())),
+        _ => None,
     }
 }
 
-/// The newest `<project>.dll` under the project's `bin` folder.
-fn built_dotnet(project: &Path) -> Option<PathBuf> {
-    let name = format!("{}.dll", project.file_stem()?.to_string_lossy());
-    let mut found = Vec::new();
-    find_named(&project.parent()?.join("bin"), &name, 0, &mut found);
-    found.into_iter().max_by_key(|p| modified(p))
-}
-
-/// `[package] name` of a `Cargo.toml`, `None` for a workspace manifest without a package.
-fn cargo_package_name(manifest: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(manifest).ok()?;
-    let mut in_package = false;
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            in_package = line == "[package]";
-            continue;
-        }
-        if in_package
-            && let Some(rest) = line.strip_prefix("name")
-            && let Some(value) = rest.trim_start().strip_prefix('=')
-        {
-            return Some(value.trim().trim_matches('"').to_owned());
-        }
+/// The path in the answer to [`asks_where`].
+#[must_use]
+pub fn said_where(config: &LaunchConfiguration, answer: &str) -> Option<PathBuf> {
+    match config.kind {
+        ProjectKind::Cargo => cargo::built_in(answer, &config.entry, config.which.as_deref()?),
+        ProjectKind::DotNet => dotnet::said_where(answer),
+        _ => None,
     }
-    None
-}
-
-/// The newest debug build of a Cargo package (`target/debug/<name>[.exe]`, in the package's own
-/// `target` or a workspace's above it).
-fn built_cargo(manifest: &Path, name: &str) -> Option<PathBuf> {
-    let exe = if cfg!(windows) {
-        format!("{name}.exe")
-    } else {
-        name.to_owned()
-    };
-    let mut targets: Vec<PathBuf> = Vec::new();
-    if let Some(dir) = std::env::var_os("CARGO_TARGET_DIR") {
-        targets.push(PathBuf::from(dir));
-    }
-    for folder in manifest.parent()?.ancestors().take(6) {
-        targets.push(folder.join("target"));
-    }
-    targets
-        .into_iter()
-        .map(|t| t.join("debug").join(&exe))
-        .filter(|p| p.is_file())
-        .max_by_key(|p| modified(p))
 }
 
 /// The program that is meant of those that a project has: the only one, or the one called like the project.
@@ -676,6 +697,19 @@ pub struct ProgramCall {
 }
 
 impl ProgramCall {
+    /// The line as somebody would type it, with quotes only where a shell needs them.
+    #[must_use]
+    pub fn plain_line(&self, powershell: bool) -> String {
+        let is_plain = |word: &str| {
+            let letters = word.chars().all(|c| c.is_alphanumeric() || "_./\\:=+-".contains(c));
+            // PowerShell takes such an option apart, and only its own shell has a backslash that is nothing special.
+            letters && !word.is_empty() && (powershell || !word.contains('\\')) && !(powershell && word.starts_with('-') && word.contains(['.', ':']))
+        };
+        let program = if is_plain(&self.program) { self.program.clone() } else { command_line(&self.program, true, &[], powershell) };
+        let arguments = self.arguments.iter().map(|word| if is_plain(word) { word.clone() } else { quote(word, powershell) });
+        std::iter::once(program).chain(arguments).collect::<Vec<_>>().join(" ")
+    }
+
     pub fn line(&self, powershell: bool) -> String {
         command_line(&self.program, true, &self.arguments, powershell)
     }
@@ -709,19 +743,6 @@ fn single_file_built(language: FileLanguage, file: &Path) -> PathBuf {
         return program;
     }
     program.with_extension("").join(format!("{}.dll", file.file_stem().unwrap_or_default().to_string_lossy()))
-}
-
-/// The versions in the `sdk` folder beside `dotnet`, `None` when it can't be read.
-fn dotnet_sdks(dotnet: &Path) -> Option<Vec<String>> {
-    let real = dotnet.canonicalize().ok()?;
-    let entries = std::fs::read_dir(real.parent()?.join("sdk")).ok()?;
-    Some(
-        entries
-            .flatten()
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .filter(|name| name.starts_with(|c: char| c.is_ascii_digit()))
-            .collect(),
-    )
 }
 
 /// What runs `file`, or builds it with what a debugger needs when it is `debugged`, in order, each only when the one
@@ -832,7 +853,7 @@ fn single_file_commands(
             let install = "Running a single .cs file requires the .NET 10 SDK or later.";
             let dotnet = locate("dotnet").ok_or_else(|| missing("dotnet", install))?;
             let major = |v: &String| v.split('.').next().and_then(|n| n.parse::<u32>().ok());
-            if let Some(sdks) = dotnet_sdks(&dotnet)
+            if let Some(sdks) = wanted::installed_sdks(&dotnet)
                 && !sdks.iter().filter_map(major).any(|major| major >= 10)
             {
                 return Err(LaunchRefusal::Unsupported(format!(
@@ -1034,6 +1055,11 @@ impl Tools {
 
     /// The adapter of `id` with its command resolved to a file that exists.
     pub(crate) fn resolve_adapter(&self, id: &str) -> Result<DebugAdapterSpec, LaunchRefusal> {
+        self.resolve_adapter_for(id, self.workspace_root().unwrap_or(Path::new("")))
+    }
+
+    /// The same for what lies at `place`, as the debugger of Python is a part of the Python that runs it.
+    fn resolve_adapter_for(&self, id: &str, place: &Path) -> Result<DebugAdapterSpec, LaunchRefusal> {
         let mut spec = self
             .catalog
             .adapter(id)
@@ -1050,6 +1076,9 @@ impl Tools {
                 crate::modules::resolve_module_binary(crate::modules::ModuleId::Hidl, "hidl")
             })
         } else {
+            if spec.id == DEBUGPY {
+                spec.command = self.python_for(place).program;
+            }
             if let Some(found) = super::debuggers::located(&spec, configured.as_deref()) {
                 return Ok(found);
             }
@@ -1113,7 +1142,7 @@ impl Tools {
                 kind_label(config.kind)
             ))
         })?;
-        let mut adapter = self.resolve_adapter(&adapter_id)?;
+        let mut adapter = self.resolve_adapter_for(&adapter_id, &config.entry)?;
         let arguments = self
             .launch
             .arguments
@@ -1157,34 +1186,18 @@ impl Tools {
                 python_script(&config)?;
                 let mut options = LaunchOptions::new(config.entry.to_string_lossy(), folder);
                 options.kind = PYTHON.to_owned();
-                if let Some(python) = self.python_of_folder(&config.entry) {
-                    adapter.command = python;
-                }
                 notes.push("Python debugging requires debugpy. If the session ends immediately, run `pip install debugpy`.".to_owned());
                 options
             }
             ProjectKind::DotNet => {
-                let dll = built_dotnet(&config.entry).ok_or_else(|| LaunchRefusal::NotBuilt {
-                    what: config.name.clone(),
-                    hint: "Build the project first (Run > Run Build Task). If the assembly name differs from the project file name, launch the .dll by name."
-                        .to_owned(),
-                })?;
+                let dll = self.built_program(&config)?;
                 notes.push(format!("Program: {}", dll.display()));
                 let mut options = LaunchOptions::new(dll.to_string_lossy(), folder);
                 options.kind = CORECLR.to_owned();
                 options
             }
             ProjectKind::Cargo => {
-                let name = cargo_package_name(&config.entry).ok_or_else(|| {
-                    LaunchRefusal::Unsupported(format!(
-                        "{} has no [package] section, it is a workspace manifest. Open one of its member crates.",
-                        config.entry.display()
-                    ))
-                })?;
-                let exe = built_cargo(&config.entry, &name).ok_or_else(|| LaunchRefusal::NotBuilt {
-                        what: name.clone(),
-                        hint: "Build the project first (cargo build, or Run > Run Build Task).".to_owned(),
-                    })?;
+                let exe = self.built_program(&config)?;
                 notes.push(format!("Program: {}", exe.display()));
                 let mut options = LaunchOptions::new(exe.to_string_lossy(), folder);
                 options.kind.clone_from(&adapter.dap_kind);
@@ -1260,6 +1273,25 @@ impl Tools {
             command_line,
             notes,
         })
+    }
+
+    /// The program of `config` where its last build has put it. A build that Hex didn't make is asked for by building again, which
+    /// takes a moment when nothing changed.
+    fn built_program(&self, config: &LaunchConfiguration) -> Result<PathBuf, LaunchRefusal> {
+        let not_built = |hint: String| LaunchRefusal::NotBuilt { what: config.name.clone(), hint };
+        let place = self.launch.built.get(&config.id).ok_or_else(|| not_built("Build the project first (Run > Run Build Task).".to_owned()))?;
+        if place.is_file() { Ok(place.clone()) } else { Err(not_built(format!("{} doesn't exist. Build the project again.", place.display()))) }
+    }
+
+    /// Keeps where the last build of a configuration has put its program.
+    pub fn note_built(&mut self, config: &LaunchConfiguration, place: PathBuf) {
+        self.launch.built.insert(config.id.clone(), place);
+    }
+
+    /// Whether it is known where the last build of a configuration has put its program.
+    #[must_use]
+    pub fn knows_built(&self, config: &LaunchConfiguration) -> bool {
+        self.launch.built.contains_key(&config.id)
     }
 
     /// Starts the planned session: the one place a debug adapter process is created. The adapter
@@ -1400,7 +1432,11 @@ impl Tools {
         }
 
         let active = active_file.map(Path::to_path_buf);
-        match self.plan_default_task(&TaskGroup::Run, active.as_deref(), powershell) {
+        // Of several run tasks none is meant unless one is the default one.
+        let own = self.refresh_tasks(active.as_deref(), None);
+        let is_clear = own.iter().any(|task| task.group == TaskGroup::Run && task.is_default) || own.iter().filter(|task| task.group == TaskGroup::Run).count() == 1;
+        let planned = if is_clear { self.plan_default_task(&TaskGroup::Run, active.as_deref(), powershell) } else { Ok(None) };
+        match planned {
             Ok(Some(task)) => {
                 let name = task.root_task.name.clone();
                 return Ok(RunPlan {
@@ -1428,49 +1464,23 @@ impl Tools {
             .get(&config.id)
             .cloned()
             .unwrap_or_default();
-        let with_arguments = |mut base: Vec<String>| {
-            if !arguments.is_empty() {
-                base.push("--".to_owned());
-                base.extend(arguments.iter().cloned());
-            }
-            base
-        };
-        let entry = config.entry.to_string_lossy().into_owned();
-        let line = match config.kind {
-            ProjectKind::DotNet => command_line(
-                "dotnet",
-                false,
-                &with_arguments(vec!["run".to_owned(), "--project".to_owned(), entry]),
-                powershell,
-            ),
-            ProjectKind::Cargo => command_line(
-                "cargo",
-                false,
-                &with_arguments(vec!["run".to_owned(), "--manifest-path".to_owned(), entry]),
-                powershell,
-            ),
-            ProjectKind::Dub => {
-                let folder = config.working_directory.to_string_lossy().into_owned();
-                command_line(
-                    "dub",
-                    false,
-                    &with_arguments(vec!["run".to_owned(), format!("--root={folder}")]),
-                    powershell,
-                )
-            }
-            ProjectKind::Python => {
-                python_script(&config)?;
-                let mut args = vec![entry];
-                args.extend(arguments.iter().cloned());
-                command_line(&self.python_for(&config.entry), false, &args, powershell)
-            }
-            other => {
-                return Err(LaunchRefusal::Unsupported(format!(
-                    "No run command available for {} projects. Add a run task to tasks.hor (Configure Tasks), then press Ctrl+F5.",
-                    kind_label(other)
-                )));
-            }
-        };
+        if config.kind == ProjectKind::Python && config.does == Does::Run {
+            python_script(&config)?;
+        }
+        let python = |place: &Path| self.python_for(place).program;
+        let programs = Programs { python: &python, ..Programs::by_name() };
+        let mut call = call_of(&config, &programs).ok_or_else(|| match config.kind {
+            ProjectKind::CMake => LaunchRefusal::NotBuilt {
+                what: config.name.clone(),
+                hint: "Build the project first (Run > Run Build Task).".to_owned(),
+            },
+            _ => LaunchRefusal::Unsupported(format!("{} has nothing to run. Add a run task to tasks.hor (Configure Tasks), then press Ctrl+F5.", config.name)),
+        })?;
+        if config.does == Does::Run && !arguments.is_empty() {
+            call.arguments.extend(project_commands::separator(config.kind, &call.program).map(str::to_owned));
+            call.arguments.extend(arguments);
+        }
+        let line = call.plain_line(powershell);
         Ok(self.run_plan(
             &config,
             vec![line],
@@ -1480,24 +1490,6 @@ impl Tools {
         ))
     }
 
-    /// The Python that runs `file`: the one of the settings, that of an environment around the file, or the one of the computer.
-    fn python_for(&self, file: &Path) -> String {
-        let configured = self.launch.adapter_paths.get(DEBUGPY).cloned();
-        let of_computer = || self.catalog.adapter(DEBUGPY).map_or_else(|| "python".to_owned(), |adapter| adapter.command.clone());
-        configured.or_else(|| self.python_of_folder(file)).unwrap_or_else(of_computer)
-    }
-
-    /// The one of an environment around `file`. It comes with the folder, so only one that is trusted starts it, and the settings go
-    /// first.
-    fn python_of_folder(&self, file: &Path) -> Option<String> {
-        if self.launch.adapter_paths.contains_key(DEBUGPY) {
-            return None;
-        }
-        let mut around = self.workspace_roots.iter().filter(|root| file.starts_with(root) && self.policy.trusts(root));
-        let environment = Environment::for_file(file, around.next()?)?;
-        Some(environment.python.to_string_lossy().into_owned())
-    }
-
     /// What builds `config` before it is debugged, `None` for what isn't built. Nothing is started here.
     pub fn debug_build(&self, config: &LaunchConfiguration) -> Result<Option<ProgramCall>, LaunchRefusal> {
         if let Some(language) = config.file_language().filter(|language| language.is_built()) {
@@ -1505,10 +1497,22 @@ impl Tools {
             let steps = single_file_commands(language, file, &[], true, &|name| locate_on_path(name))?;
             return Ok(steps.into_iter().next());
         }
+        if config.does != Does::Run {
+            return Ok(None);
+        }
         let entry = config.entry.to_string_lossy().into_owned();
         let (program, arguments) = match config.kind {
-            ProjectKind::Cargo => ("cargo", vec!["build".to_owned(), "--manifest-path".to_owned(), entry]),
-            ProjectKind::DotNet => ("dotnet", vec!["build".to_owned(), entry]),
+            ProjectKind::Cargo => {
+                let manifest = cargo::Manifest::read(&config.entry);
+                let program = manifest.as_ref().and_then(|manifest| Some(manifest.arguments("build", manifest.program(config.which.as_deref())?)));
+                let arguments = program.ok_or_else(|| LaunchRefusal::Unsupported(format!("{} has no program to debug.", config.entry.display())))?;
+                ("cargo", arguments)
+            }
+            // `Release` may be what an environment variable asks for, and there the debugger finds little.
+            ProjectKind::DotNet => {
+                let framework = config.which.iter().flat_map(|name| ["--framework".to_owned(), name.clone()]);
+                ("dotnet", ["build".to_owned(), entry, "--configuration".to_owned(), "Debug".to_owned()].into_iter().chain(framework).collect())
+            }
             ProjectKind::CMake => {
                 let build = built::cmake_build(&config.working_directory);
                 return build.map(Some).map_err(|why| LaunchRefusal::Unsupported(format!("Can't prepare the build: {why}")));
@@ -1533,11 +1537,8 @@ impl Tools {
             .cloned()
             .unwrap_or_default();
         let locate = |name: &str| {
-            // A Python picked for debugging is the one to run with as well.
-            let picked = (name == "python").then(|| self.python_for(&config.entry));
-            picked
-                .and_then(|python| locate_on_path(&python))
-                .or_else(|| locate_on_path(name))
+            let of_folder = (name == "python").then(|| self.python_for(&config.entry).path()).flatten();
+            of_folder.or_else(|| locate_on_path(name))
         };
         let commands =
             single_file_commands(language, &config.entry, &arguments, false, &locate)?;
@@ -1562,18 +1563,23 @@ impl Tools {
     ) -> RunPlan {
         let root = config.working_directory.clone();
         let last = commands.len().saturating_sub(1);
+        let (verb, group) = match config.does {
+            Does::Run => ("Run", TaskGroup::Run),
+            Does::Test => ("Test", TaskGroup::Test),
+            Does::Build => ("Build", TaskGroup::Build),
+        };
         let chain: Vec<HexTask> = commands
             .into_iter()
             .enumerate()
             .map(|(step, command)| HexTask {
                 name: if step == last {
-                    format!("Run {}", config.name)
+                    format!("{verb} {}", config.name)
                 } else {
                     format!("Compile {}", config.name)
                 },
                 command,
                 folder: String::new(),
-                group: TaskGroup::Run,
+                group: group.clone(),
                 is_default: false,
                 depends_on: String::new(),
                 terminal: TaskTerminal::Panel,
@@ -1668,6 +1674,7 @@ impl Tools {
 #[cfg(test)]
 mod launch_p0_tests {
     use super::*;
+    use crate::tools::python::Environment;
 
     #[test]
     fn the_environment_of_a_trusted_folder_runs_and_debugs_its_scripts() {
@@ -1675,17 +1682,25 @@ mod launch_p0_tests {
         let root = folder.path().to_path_buf();
         crate::tools::python::tests::make(&root, &[]);
         let own = Environment::of(&root).expect("its environment").python.to_string_lossy().into_owned();
-        let script = root.join("src/main.py");
+        let script = root.join("main.py");
+        std::fs::write(&script, "print('it runs')\n").expect("a script");
         let mut tools = Tools::default();
-        tools.set_workspace_roots(Some(root), Vec::new());
-        assert_eq!(tools.python_of_folder(&script), None, "nobody trusts what lies in the folder yet");
-        assert_ne!(tools.python_for(&script), own);
+        tools.set_workspace_roots(Some(root.clone()), Vec::new());
+        let runs = |tools: &Tools| tools.python_for(&script).program;
+        assert_ne!(runs(&tools), own, "nobody trusts what lies in the folder yet");
         tools.trust_workspace(true);
-        assert_eq!(tools.python_of_folder(&script), Some(own.clone()));
-        assert_eq!(tools.python_for(&script), own);
+        assert_eq!(runs(&tools), own);
+        let config = tools.launch_for(None, Some(&script)).expect("a script can be run");
+        assert_eq!(tools.debug_plan_of(config).expect("a plan").launch.adapter.command, own);
         // The one that somebody chose goes first.
-        tools.set_debug_adapter_path(DEBUGPY, "C:/other/python.exe");
-        assert_eq!((tools.python_of_folder(&script), tools.python_for(&script)), (None, "C:/other/python.exe".to_owned()));
+        let other = root.with_extension("python.exe");
+        std::fs::write(&other, "").expect("another Python");
+        let other_program = other.to_string_lossy().into_owned();
+        tools.chosen_pythons.insert(crate::settings::workspace_trust_key(&root), other_program.clone());
+        assert_eq!(runs(&tools), other_program);
+        let config = tools.launch_for(None, Some(&script)).expect("a script can be run");
+        assert_eq!(tools.debug_plan_of(config).expect("a plan").launch.adapter.command, other_program);
+        std::fs::remove_file(&other).expect("it goes");
     }
 
     #[test]
@@ -1804,6 +1819,141 @@ mod launch_p0_tests {
         );
     }
 
+    use crate::tools::targets::tests::{found_in, write};
+
+    /// The tools for a folder that is trusted, with what was found in it.
+    fn opened(root: &Path) -> (Tools, ProjectSummary) {
+        let mut tools = Tools::default();
+        tools.set_workspace_roots(Some(root.to_path_buf()), Vec::new());
+        tools.trust_workspace(true);
+        (tools, found_in(root))
+    }
+
+    fn runs(tools: &mut Tools, summary: &ProjectSummary, file: Option<&Path>) -> Result<String, LaunchRefusal> {
+        Ok(tools.plan_run(Some(summary), file, true)?.task.command_line)
+    }
+
+    /// `dotnet run` was the answer for all of them.
+    #[test]
+    fn a_library_is_built_tests_are_run_and_beside_a_program_the_program_starts() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = folder.path();
+        write(root, "Cart/Cart.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>");
+        let source = write(root, "Cart/Cart.cs", "");
+        let (mut tools, summary) = opened(root);
+        assert_eq!(runs(&mut tools, &summary, Some(&source)).expect("a plan"), "dotnet build Cart.csproj");
+        let chosen = tools.chosen_launch(Some(&summary), None).expect("the only one");
+        assert_eq!((chosen.adapter_id, chosen.does), (None, Does::Build), "F5 builds it too");
+
+        write(root, "Cart.Tests/Cart.Tests.csproj", "<Project Sdk=\"MSTest.Sdk/4.0.0\"></Project>");
+        let summary = found_in(root);
+        assert_eq!(runs(&mut tools, &summary, None).expect("a plan"), "dotnet test Cart.Tests.csproj");
+
+        write(root, "Shop/Shop.csproj", "<Project Sdk=\"Microsoft.NET.Sdk.Web\"></Project>");
+        let summary = found_in(root);
+        assert_eq!(runs(&mut tools, &summary, Some(&source)).expect("a plan"), "dotnet run --project Shop.csproj");
+    }
+
+    #[test]
+    fn one_of_several_programs_is_the_one_of_the_file_or_the_chosen_one() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = folder.path();
+        write(root, "Cargo.toml", "[workspace]\nmembers = [\"shop\", \"cart\"]\n");
+        write(root, "shop/Cargo.toml", "[package]\nname = \"shop\"\n");
+        write(root, "shop/src/main.rs", "fn main() {}");
+        let till = write(root, "shop/src/bin/till.rs", "fn main() {}");
+        write(root, "cart/Cargo.toml", "[package]\nname = \"cart\"\n");
+        let library = write(root, "cart/src/lib.rs", "");
+        let (mut tools, summary) = opened(root);
+        assert_eq!(runs(&mut tools, &summary, Some(&till)).expect("a plan"), "cargo run --bin till");
+        let names = ["shop".to_owned(), "till".to_owned()].to_vec();
+        assert_eq!(runs(&mut tools, &summary, Some(&library)), Err(LaunchRefusal::Ambiguous(names)));
+        let of_till = tools.launch_configurations(Some(&summary), None).into_iter().find(|one| one.name == "till").expect("it is one");
+        let build = tools.debug_build(&of_till).expect("it can be built").expect("it has to be");
+        assert_eq!(build.arguments, ["build", "--bin", "till"]);
+        tools.select_launch(Some(of_till.id));
+        assert_eq!(runs(&mut tools, &summary, Some(&library)).expect("a plan"), "cargo run --bin till");
+        write(root, "shop/Cargo.toml", "[package]\nname = \"shop\"\ndefault-run = \"shop\"\n");
+        tools.select_launch(None);
+        assert_eq!(runs(&mut tools, &found_in(root), None).expect("a plan"), "cargo run --bin shop");
+    }
+
+    #[test]
+    fn a_run_task_goes_first_only_if_it_is_clear_which() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = folder.path();
+        write(root, "go.mod", "module shop\n");
+        write(root, "main.go", "package main\n");
+        let tasks = |second: &str| write(root, "tasks.hor", &format!("let tasks = {{ a: {{ command: \"one\", group: \"run\" }}{second} }};"));
+        tasks("");
+        let (mut tools, summary) = opened(root);
+        assert_eq!(runs(&mut tools, &summary, None).expect("a plan"), "one");
+        let file = tasks(", b: { command: \"two\", group: \"run\" }");
+        tools.tasks.invalidate(&file);
+        assert_eq!(runs(&mut tools, &summary, None).expect("a plan"), "go run .");
+    }
+
+    fn output(call: &ProgramCall, folder: &Path) -> String {
+        let mut command = horizon_tooling::process::hidden(&call.program);
+        // This test may have been built with one of them.
+        command.args(&call.arguments).current_dir(folder).env_remove("CARGO_TARGET_DIR").env_remove("CARGO_BUILD_TARGET_DIR");
+        let output = command.output().expect("it starts");
+        assert!(output.status.success(), "{call:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    /// It was looked for in `target/debug` under the name of the package.
+    #[test]
+    fn a_rust_program_is_debugged_where_cargo_has_put_it() {
+        if locate_on_path("cargo").is_none() {
+            return;
+        }
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = dunce::canonicalize(folder.path()).expect("it is there");
+        write(&root, ".cargo/config.toml", "[build]\ntarget-dir = \"elsewhere\"\n");
+        write(&root, "Cargo.toml", "[workspace]\nmembers = [\"shop\"]\nresolver = \"2\"\n");
+        write(&root, "shop/Cargo.toml", "[package]\nname = \"shop\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[[bin]]\nname = \"till\"\npath = \"src/main.rs\"\n");
+        write(&root, "shop/src/main.rs", "fn main() {}\n");
+        let (mut tools, summary) = opened(&root);
+        let config = tools.chosen_launch(Some(&summary), None).expect("the only program");
+        assert!(matches!(tools.built_program(&config), Err(LaunchRefusal::NotBuilt { .. })));
+        output(&tools.debug_build(&config).expect("a build").expect("a build"), &config.working_directory);
+        let said = output(&asks_where(&config).expect("Cargo knows"), &config.working_directory);
+        let place = said_where(&config, &said).expect("a path");
+        assert!(place.starts_with(root.join("elsewhere")), "{}", place.display());
+        tools.note_built(&config, place.clone());
+        assert_eq!(tools.built_program(&config).expect("it is there"), place);
+        std::fs::remove_file(&place).expect("it goes");
+        let why = tools.built_program(&config).expect_err("it is gone").to_string();
+        assert!(why.contains(&*place.to_string_lossy()), "{why}");
+    }
+
+    /// It was the newest DLL with the name of the project file, so one of a release build or none.
+    #[test]
+    fn a_dotnet_program_is_debugged_where_msbuild_says() {
+        let Some(sdks) = locate_on_path("dotnet").and_then(|dotnet| wanted::installed_sdks(&dotnet)) else { return };
+        // Older ones can't be asked for a property.
+        if !sdks.iter().filter_map(|version| version.split('.').next()?.parse::<u32>().ok()).any(|major| major >= 8) {
+            return;
+        }
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = dunce::canonicalize(folder.path()).expect("it is there");
+        let text = "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><AssemblyName>till</AssemblyName><TargetFrameworks>net8.0;net7.0</TargetFrameworks></PropertyGroup></Project>";
+        write(&root, "Shop/Shop.csproj", text);
+        write(&root, "Shop/bin/Release/net8.0/Shop.dll", "");
+        let (tools, summary) = opened(&root);
+        let first = tools.chosen_launch(Some(&summary), None).expect("the first framework");
+        assert_eq!(first.name, "Shop (net8.0)");
+        let build = tools.debug_build(&first).expect("a build").expect("a build").arguments.join(" ");
+        assert!(build.ends_with("--configuration Debug --framework net8.0"), "{build}");
+        for config in tools.launch_configurations(Some(&summary), None) {
+            let framework = config.which.clone().expect("it has several");
+            let said = output(&asks_where(&config).expect("MSBuild knows"), &config.working_directory);
+            let place = said_where(&config, &said).expect("a path");
+            assert_eq!(place, root.join("Shop/bin/Debug").join(framework).join("till.dll").components().collect::<PathBuf>());
+        }
+    }
+
     #[test]
     fn a_source_file_of_a_project_runs_through_the_project() {
         let mut summary = ProjectSummary::default();
@@ -1816,6 +1966,9 @@ mod launch_p0_tests {
                 manifest_path: PathBuf::from("/w/app/Cargo.toml"),
                 working_directory: PathBuf::from("/w/app"),
                 program_hint: None,
+                does: Does::Run,
+                which: Some("app".to_owned()),
+                is_default: true,
             });
         let tools = Tools::default();
         let inside = tools

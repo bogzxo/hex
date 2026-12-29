@@ -6,7 +6,7 @@
 //! thread. [`ReadinessLine::bar`] is what it says as a bar of Horizon UI. The host owns the
 //! placement and carries out [`ReadinessEvent`]s; nothing here installs or runs anything.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use horizon_ui::look::Variant;
@@ -14,6 +14,8 @@ use horizon_ui::notices::{NoticeBar, Pressed};
 
 use crate::tools::catalog::locate_on_path;
 use crate::tools::programs::{self, Real};
+use crate::tools::python::Pythons;
+use crate::tools::wanted::{Fit, Package};
 
 /// How often the tools are looked for again while something is being installed (seconds).
 const RECHECK_SECS: f32 = 3.0;
@@ -91,16 +93,19 @@ impl Language {
         }
     }
 
-    /// What a button offers to install, by the name it is known by.
+    /// Whether the files of a project say which version of the runner they need.
+    const fn has_versions(self) -> bool {
+        matches!(self, Self::Python | Self::CSharp)
+    }
+
+    /// What a button offers to install, by the name it is known by. For a runner with versions a project may want a certain one,
+    /// which [`Fit`] says.
     const fn package(self, need: Need) -> &'static str {
         match (need, self) {
-            // A package manager installs the version it has.
-            (Need::Runner, Self::Python) if cfg!(not(windows)) => "Python",
-            (Need::Runner, Self::CSharp) if cfg!(not(windows)) => ".NET SDK",
             (_, Self::C | Self::Cpp) if cfg!(target_os = "linux") => "Clang",
-            (Need::Runner, Self::Python) => "Python 3.12",
+            (Need::Runner, Self::Python) => "Python",
             (_, Self::C | Self::Cpp) => "LLVM",
-            (Need::Runner, Self::CSharp) => ".NET SDK 9",
+            (Need::Runner, Self::CSharp) => ".NET SDK",
             (Need::Runner, Self::Rust) => "Rust",
             (Need::Helper, Self::Python) => "pyright",
             (Need::Helper, Self::CSharp) => "csharp-ls",
@@ -121,23 +126,26 @@ impl Language {
     }
 
     /// The command that installs the compiler or interpreter, to be run where the user can watch it. On Linux and macOS it is
-    /// the one of the package manager that is there. If that needs the password, it asks in the terminal.
+    /// the one of the package manager that is there. If that needs the password, it asks in the terminal. Which version of Python
+    /// or .NET it is on Windows depends on the project, so [`Package`] has the command.
     #[must_use]
     pub fn install_command(self, need: Need) -> Option<&'static str> {
         if cfg!(not(windows)) {
             return managers::install_command(managers::manager(), self, need);
         }
         match (need, self) {
-            (Need::Runner, Self::Python) => Some("winget install -e --id Python.Python.3.12"),
             (Need::Runner, Self::C | Self::Cpp) => Some("winget install -e --id LLVM.LLVM"),
-            (Need::Runner, Self::CSharp) => Some("winget install -e --id Microsoft.DotNet.SDK.9"),
             (Need::Runner, Self::Rust) => Some("winget install -e --id Rustlang.Rustup"),
             (Need::Helper, Self::Python) => Some("pip install pyright"),
             (Need::Helper, Self::C | Self::Cpp) => Some("winget install -e --id LLVM.LLVM"),
             (Need::Helper, Self::CSharp) => Some("dotnet tool install --global csharp-ls"),
             (Need::Helper, Self::Rust) => Some("rustup component add rust-analyzer"),
-            (_, Self::Hidl) => None,
+            (Need::Runner, Self::Python | Self::CSharp) | (_, Self::Hidl) => None,
         }
+    }
+
+    fn fit(self, file: &Path, pythons: &Pythons) -> Fit {
+        if self == Self::Python { Fit::of_python(file, pythons) } else { Fit::of_dotnet(file) }
     }
 }
 
@@ -238,6 +246,10 @@ pub struct ReadinessLine {
     pub text: String,
     /// What the button installs, `None` for no button.
     pub add: Option<Need>,
+    /// What it is and the command for it.
+    package: Option<(String, String)>,
+    /// Whether another Python that is installed can be chosen.
+    pub select: bool,
     /// Whether the green Run button shows.
     pub run: bool,
     pub installing: bool,
@@ -250,8 +262,10 @@ pub enum ReadinessEvent {
     Install {
         language: Language,
         need: Need,
-        command: &'static str,
+        command: String,
     },
+    /// Choose another Python: `python.select`.
+    Select,
     /// The same as `F5`: `AppAction::RunCommand("run.start")`.
     Run,
     Dismissed,
@@ -269,6 +283,11 @@ pub struct Readiness {
     installed: Option<Language>,
     since_check: f32,
     current: Option<Language>,
+    /// The file on screen, if what it needs depends on its project, and what is known of that.
+    file: Option<PathBuf>,
+    fit: Option<Fit>,
+    fitting: Option<Receiver<Fit>>,
+    looks_again: bool,
     line: Option<ReadinessLine>,
 }
 
@@ -280,8 +299,8 @@ impl Readiness {
     }
 
     /// Call every frame with the active file. `true` when the line changed. Nothing is allocated
-    /// while the file's language and what is known about it stay the same.
-    pub fn tick(&mut self, active: Option<&Path>, dt: f32) -> bool {
+    /// while the file and what is known about it stay the same. `pythons` is asked when something is looked for.
+    pub fn tick(&mut self, active: Option<&Path>, pythons: impl Fn() -> Pythons, dt: f32) -> bool {
         let language = active.and_then(Language::of_path);
         let mut changed = false;
         if language != self.current {
@@ -294,12 +313,38 @@ impl Readiness {
             self.probe(language);
         }
 
+        let file = active.filter(|_| language.is_some_and(Language::has_versions));
+        if file != self.file.as_deref() {
+            // Another file of the same folder mostly needs the same, so the line stays until it is known better.
+            let is_beside = file.and_then(Path::parent) == self.file.as_deref().and_then(Path::parent);
+            self.file = file.map(Path::to_path_buf);
+            if !is_beside {
+                (self.fit, self.fitting) = (None, None);
+            }
+            self.looks_again = true;
+        }
+
         if let Some((installing, _)) = self.installing {
             self.since_check += dt;
             if self.since_check >= RECHECK_SECS {
                 self.since_check = 0.0;
                 self.probe(installing);
+                self.looks_again = true;
             }
+        }
+        if self.looks_again && self.fitting.is_none() {
+            self.looks_again = false;
+            self.look_at_file(&pythons);
+        }
+        match self.fitting.as_ref().map(Receiver::try_recv) {
+            Some(Ok(fit)) => {
+                self.fitting = None;
+                self.fit = Some(fit);
+                self.end_install_if_there();
+                changed = true;
+            }
+            Some(Err(TryRecvError::Disconnected)) => self.fitting = None,
+            Some(Err(TryRecvError::Empty)) | None => {}
         }
 
         let mut at = 0;
@@ -325,6 +370,24 @@ impl Readiness {
         changed
     }
 
+    /// Reads on a thread what the project of the file asks for and whether that is there.
+    fn look_at_file(&mut self, pythons: &impl Fn() -> Pythons) {
+        let (Some(language), Some(file)) = (self.current, self.file.clone()) else { return };
+        let pythons = pythons();
+        let (tx, rx) = crate::answers::channel();
+        let work = move || {
+            let _ = tx.send(language.fit(&file, &pythons));
+        };
+        if std::thread::Builder::new().name("hex-readiness".to_owned()).spawn(work).is_ok() {
+            self.fitting = Some(rx);
+        }
+    }
+
+    /// Another Python was chosen, or a file that says which version is needed has changed.
+    pub fn look_again(&mut self) {
+        self.looks_again = self.file.is_some();
+    }
+
     /// In how many seconds it wants to look again whether something is installed by now.
     #[must_use]
     pub fn looks_in(&self) -> Option<f32> {
@@ -334,7 +397,7 @@ impl Readiness {
     /// Whether a check is running or something installs. A check wakes the window when it ends.
     #[must_use]
     pub fn is_busy(&self) -> bool {
-        !self.probing.is_empty() || self.installing.is_some()
+        !self.probing.is_empty() || self.fitting.is_some() || self.looks_again || self.installing.is_some()
     }
 
     /// What was found for the language of a file, its runner and maybe what gives suggestions.
@@ -344,6 +407,10 @@ impl Readiness {
         let language = Language::of_path(file).expect("a language Hex knows");
         self.probing.retain(|(searched, _)| *searched != language);
         self.reports[language.index()] = Some(Report { runner: Some("1.0".to_owned()), helper });
+        if language.has_versions() {
+            (self.current, self.file, self.fitting, self.looks_again) = (Some(language), Some(file.to_path_buf()), None, false);
+            self.fit = Some(Fit { own: None, unmet: None, other_fits: false, package: None });
+        }
         self.line = self.compose();
     }
 
@@ -354,7 +421,7 @@ impl Readiness {
         let event = match line.meant(pressed)? {
             Pick::Install => {
                 let need = line.add?;
-                let command = language.install_command(need)?;
+                let (_, command) = line.package.clone()?;
                 self.installing = Some((language, need));
                 self.since_check = 0.0;
                 ReadinessEvent::Install {
@@ -364,6 +431,7 @@ impl Readiness {
                 }
             }
             Pick::Run => ReadinessEvent::Run,
+            Pick::Select => ReadinessEvent::Select,
             Pick::Close => {
                 self.dismissed[language.index()] = true;
                 ReadinessEvent::Dismissed
@@ -377,6 +445,7 @@ impl Readiness {
     pub fn install_finished(&mut self) {
         if let Some((language, _)) = self.installing.take() {
             self.probe(language);
+            self.look_again();
             self.line = self.compose();
         }
     }
@@ -390,18 +459,20 @@ impl Readiness {
         if report.helper && self.reports[language.index()].as_ref().is_some_and(|old| !old.helper) {
             self.installed = Some(language);
         }
-        if let Some((installing, need)) = self.installing
-            && installing == language
-        {
-            let there = match need {
-                Need::Runner => report.runner.is_some(),
-                Need::Helper => report.helper,
-            };
-            if there {
-                self.installing = None;
-            }
-        }
         self.reports[language.index()] = Some(report);
+        self.end_install_if_there();
+    }
+
+    fn end_install_if_there(&mut self) {
+        let Some((language, need)) = self.installing else { return };
+        let Some(report) = &self.reports[language.index()] else { return };
+        let there = match need {
+            Need::Runner => report.runner.is_some() && self.fit.as_ref().is_none_or(|fit| fit.unmet.is_none() || fit.other_fits),
+            Need::Helper => report.helper,
+        };
+        if there {
+            self.installing = None;
+        }
     }
 
     fn compose(&self) -> Option<ReadinessLine> {
@@ -415,38 +486,60 @@ impl Readiness {
         if language == Language::Hidl {
             return None;
         }
+        // What the project needs is known a moment later. Without it the button may offer the wrong version.
+        if language.has_versions() && self.fit.is_none() && self.file.is_some() {
+            return None;
+        }
         let name = language.tool_name();
-        let (text, add, run) = match &report.runner {
-            None => (format!("{name} not found"), Some(Need::Runner), false),
+        let fit = self.fit.as_ref().filter(|_| language.has_versions());
+        let own = fit.and_then(|fit| fit.own.as_deref());
+        let found = own.or(report.runner.as_deref());
+        let said = |version: &str| if version.is_empty() { name.to_owned() } else { format!("{name} {version}") };
+        let unmet = fit.and_then(|fit| fit.unmet.as_deref());
+        let (text, add, run) = match (found, unmet) {
+            (None, None) => (format!("{name} not found"), Some(Need::Runner), false),
+            (None, Some(unmet)) => (format!("{name} not found, {unmet}"), Some(Need::Runner), false),
+            // It may run all the same with Python. An SDK doesn't even build.
+            (Some(version), Some(unmet)) => (format!("{} found, {unmet}", said(version)), Some(Need::Runner), language == Language::Python),
             // Everything is there: the bar has no reason to stay.
-            Some(_) if report.helper => return None,
-            Some(version) => (
-                {
-                    let space = if version.is_empty() { "" } else { " " };
-                    let helper = match language {
-                        Language::C | Language::Cpp => "clangd",
-                        _ => language.package(Need::Helper),
-                    };
-                    format!(
-                        "{name}{space}{version} found \u{b7} Ready \u{b7} Install {helper} for code completion"
-                    )
-                },
-                Some(Need::Helper),
-                true,
-            ),
+            (Some(_), None) if report.helper => return None,
+            (Some(version), None) => {
+                let helper = match language {
+                    Language::C | Language::Cpp => "clangd",
+                    _ => language.package(Need::Helper),
+                };
+                (format!("{} found \u{b7} Ready \u{b7} Install {helper} for code completion", said(version)), Some(Need::Helper), true)
+            }
         };
+        let select = !installing && unmet.is_some() && fit.is_some_and(|fit| fit.other_fits);
+        let add = add.filter(|_| !installing && !select);
+        let package = add.and_then(|need| self.package(language, need, found.is_some()));
         let text = if installing {
             format!("Installing for {name}...")
         } else {
             text
         };
-        Some(ReadinessLine {
-            language,
-            text,
-            add: if installing { None } else { add },
-            run,
-            installing,
-        })
+        Some(ReadinessLine { language, text, add: add.filter(|_| package.is_some()), package, select, run, installing })
+    }
+
+    /// The name and the command of what is missing.
+    fn package(&self, language: Language, need: Need, is_found: bool) -> Option<(String, String)> {
+        let usual = || Some((language.package(need).to_owned(), language.install_command(need)?.to_owned()));
+        if need != Need::Runner || !language.has_versions() {
+            return usual();
+        }
+        // No file is known yet, or none asks for a certain version.
+        let fit = match &self.fit {
+            Some(fit) => fit.package.clone(),
+            None if language == Language::Python => Package::of_python(None),
+            None => Some(Package::of_dotnet(None)),
+        };
+        match fit {
+            Some(Package { name, command: Some(command) }) => Some((name, command)),
+            // The package manager has one version, which is of no use when that is the one that doesn't fit.
+            _ if !is_found => usual(),
+            _ => None,
+        }
     }
 
     fn probe(&mut self, language: Language) {
@@ -515,18 +608,14 @@ fn short_version(text: &str) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pick {
     Install,
+    Select,
     Run,
     Close,
 }
 
 impl ReadinessLine {
-    fn install(&self) -> Option<(Need, &'static str)> {
-        let need = self.add?;
-        Some((need, self.language.install_command(need)?))
-    }
-
     fn meant(&self, pressed: Pressed) -> Option<Pick> {
-        let choices = [self.install().map(|_| Pick::Install), self.run.then_some(Pick::Run)];
+        let choices = [self.package.as_ref().map(|_| Pick::Install), self.select.then_some(Pick::Select), self.run.then_some(Pick::Run)];
         match pressed {
             Pressed::Closed => Some(Pick::Close),
             Pressed::Choice(at) => choices.into_iter().flatten().nth(at),
@@ -537,9 +626,11 @@ impl ReadinessLine {
     #[must_use]
     pub fn bar(&self) -> NoticeBar {
         let mut bar = NoticeBar::new(&self.text).that_waits(self.installing);
-        if let Some((need, command)) = self.install() {
-            let says = format!("Install {}", self.language.package(need));
-            bar = bar.with_choice(says, format!("Runs `{command}` in a terminal"), Variant::Secondary);
+        if let Some((name, command)) = &self.package {
+            bar = bar.with_choice(format!("Install {name}"), format!("Runs `{command}` in a terminal"), Variant::Secondary);
+        }
+        if self.select {
+            bar = bar.with_choice("Select Interpreter...", "A Python that fits is installed", Variant::Secondary);
         }
         if self.run {
             bar = bar.with_choice("Run", "", Variant::Go);
@@ -580,6 +671,40 @@ mod tests {
         model.take(Language::Rust, Report { runner: Some("1.90".to_owned()), helper: true });
         assert_eq!(model.take_installed(), Some(Language::Rust));
         assert_eq!(model.take_installed(), None);
+    }
+
+    #[test]
+    fn a_version_that_does_not_fit_is_said_with_the_one_that_does() {
+        let mut model = Readiness { current: Some(Language::CSharp), file: Some(PathBuf::from("Shop/Program.cs")), ..Readiness::default() };
+        model.take(Language::CSharp, Report { runner: Some("9.0".to_owned()), helper: true });
+        assert_eq!(model.compose(), None, "nobody knows yet what the project needs");
+        let package = Package { name: ".NET SDK 10".to_owned(), command: Some("winget install 10".to_owned()) };
+        let fit = Fit { own: None, unmet: Some("10 required by Shop.csproj".to_owned()), other_fits: false, package: Some(package) };
+        model.fit = Some(fit.clone());
+        model.line = model.compose();
+        let line = model.line().expect("a line");
+        assert_eq!(line.text, ".NET SDK 9.0 found, 10 required by Shop.csproj");
+        assert_eq!(line.bar().choices().collect::<Vec<_>>(), ["Install .NET SDK 10"]);
+        let event = model.handle(Pressed::Choice(0));
+        assert!(matches!(event, Some(ReadinessEvent::Install { command, .. }) if command == "winget install 10"));
+        // The old one is still found while the new one is installed.
+        model.take(Language::CSharp, Report { runner: Some("9.0".to_owned()), helper: true });
+        assert!(model.installing.is_some());
+        model.fit = Some(Fit { unmet: None, ..fit });
+        model.end_install_if_there();
+        assert!(model.installing.is_none() && model.compose().is_none());
+    }
+
+    #[test]
+    fn an_installed_python_that_fits_is_offered_before_a_new_one() {
+        let mut model = Readiness { current: Some(Language::Python), file: Some(PathBuf::from("shop/main.py")), ..Readiness::default() };
+        model.take(Language::Python, Report { runner: Some("3.14".to_owned()), helper: true });
+        model.fit = Some(Fit { own: None, unmet: Some("<3.13 required by pyproject.toml".to_owned()), other_fits: true, package: None });
+        model.line = model.compose();
+        let line = model.line().expect("a line");
+        assert_eq!((line.text.as_str(), line.add), ("Python 3.14 found, <3.13 required by pyproject.toml", None));
+        assert_eq!(line.bar().choices().collect::<Vec<_>>(), ["Select Interpreter...", "Run"]);
+        assert_eq!(model.handle(Pressed::Choice(0)), Some(ReadinessEvent::Select));
     }
 
     #[test]

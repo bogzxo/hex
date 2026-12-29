@@ -254,7 +254,7 @@ impl HexApp {
             game_runs: self.engine_has_child(),
             can_go_back: debug.can_step_back() || debug.can_reverse_continue(),
             launch: chosen.and_then(|chosen| launches.iter().position(|launch| launch.id == chosen.id)),
-            launches: launches.into_iter().map(|launch| (launch.id, launch.name)).collect(),
+            launches: launches.into_iter().map(|launch| (launch.id.clone(), launch.title())).collect(),
             breakpoints: debug.breakpoint_count(),
             can_publish: self.engine_publish_what().is_some(),
             can_time_travel: has_hidl,

@@ -664,6 +664,13 @@ fn build_rows() -> Vec<SettingRow> {
             },
         },
         SettingRow {
+            key: "python_paths",
+            least: None,
+            most: None,
+            read: |s, values| read_string_map(values, "python_paths", &mut s.python_paths),
+            write: |s| write_string_map(&s.python_paths, true),
+        },
+        SettingRow {
             key: "language_server_paths",
             least: None,
             most: None,

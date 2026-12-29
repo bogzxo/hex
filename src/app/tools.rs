@@ -34,6 +34,8 @@ mod overlays;
 mod renamed_files;
 mod run;
 pub(in crate::app) mod sessions;
+mod pythons;
+pub(in crate::app) use pythons::Says as PythonSays;
 mod setup;
 mod task_files;
 pub(in crate::app) mod stop_menu;
@@ -96,6 +98,8 @@ pub(super) struct ToolsState {
     pub(super) checked: super::checked::CheckedState,
     /// What the language servers still need (the `⚠ Set Up` item and its dialog).
     pub(super) setup: setup::SetupState,
+    /// What the status bar says about the Python of the file on screen, and the list to choose one from.
+    pub(super) python: pythons::PythonState,
     /// The debugger that is being fetched and the build that F5 waits for.
     pub(super) debuggers: debuggers::DebuggersState,
     /// The box for a breakpoint's condition, message or count while it is open.
@@ -182,6 +186,8 @@ impl super::HexApp {
             self.tools.tasks.invalidate(path);
             let _ = self.tools.refresh_tasks(Some(path), None);
         }
+        // The project may ask for another version of .NET or Python now.
+        self.guidance_look_again();
     }
 
     /// Mirrors `HexLanguages.FollowMovedFiles` after Save As or file rename.
@@ -270,6 +276,16 @@ impl super::HexApp {
     pub(super) fn tools_handle_command(&mut self, cmd_id: &str) -> bool {
         if let Some(argument) = cmd_id.strip_prefix("run.select_target:") {
             self.tools_select_launch(Some(argument));
+            return true;
+        }
+        if let Some(id) = cmd_id.strip_prefix(run::DEBUG_THIS) {
+            self.tools_select_launch(Some(id));
+            self.tools_start_debugging();
+            return true;
+        }
+        if let Some(id) = cmd_id.strip_prefix(run::RUN_THIS) {
+            self.tools_select_launch(Some(id));
+            self.tools_run_without_debugging();
             return true;
         }
         if self.debug_run_command(cmd_id) || self.stop_run_command(cmd_id) {
@@ -386,6 +402,7 @@ impl super::HexApp {
                 self.tools_list_launch_targets();
                 true
             }
+            python if python.starts_with("python.") => self.python_run_command(python),
             "tools.trust_workspace" => {
                 self.tools_trust_workspace();
                 true
@@ -574,9 +591,10 @@ impl super::HexApp {
     pub(super) fn tools_run_build_task(&mut self) {
         let active = self.editor.active_path().map(Path::to_path_buf);
         let powershell = cfg!(windows);
+        self.tools_refresh_launch_summary();
         match self
             .tools
-            .plan_default_task(&TaskGroup::Build, active.as_deref(), powershell)
+            .plan_own_or_detected_task(&TaskGroup::Build, active.as_deref(), self.tools_state.project_summary.as_ref(), powershell)
         {
             Ok(Some(plan)) => {
                 self.tools.output.set_active_channel(OutputChannelId::Tasks);
@@ -596,26 +614,7 @@ impl super::HexApp {
                     .push(AppAction::RevealBottomTab(BottomTab::Output));
             }
             Ok(None) => {
-                self.tools_refresh_launch_summary();
-                let suggested = self
-                    .tools_state
-                    .project_summary
-                    .as_ref()
-                    .map(crate::tools::TaskManager::suggest_tasks)
-                    .unwrap_or_default();
-                // The usual build of such a project. Whoever asked to build has asked for this.
-                let build = suggested.into_iter().find(|t| t.group == TaskGroup::Build);
-                let powershell = self.terminal_tasks_use_powershell();
-                let plan = build.and_then(|build| {
-                    let tasks = &self.tools.tasks;
-                    tasks.build_plan(std::slice::from_ref(&build), &build, powershell).ok()
-                });
-                if let Some(plan) = plan {
-                    self.tools_state.pending_task_plan = Some(plan);
-                    return;
-                } else {
-                    self.set_status("No build task. Create one with Run > Configure Tasks.", false);
-                }
+                self.set_status("No build task. Create one with Run > Configure Tasks.", false);
                 self.queue
                     .push(AppAction::RevealBottomTab(BottomTab::Output));
             }
@@ -732,6 +731,8 @@ impl super::HexApp {
         self.stops_follow_typing();
         self.debug_poll_install();
         self.debug_poll_python();
+        self.debug_poll_where();
+        self.python_poll();
         // 1. Flush any queued clipboard copy (e.g. `debug.copy_call_stack`).
         if let Some(text) = self.tools_state.pending_clipboard.take() {
             c.commands.copy_text(text);

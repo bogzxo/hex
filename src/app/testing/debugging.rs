@@ -68,8 +68,9 @@ impl HexApp {
         let (says, said) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let (is_stopped, woken, wanted) = (Arc::clone(&stop), self.tools.debug.waker(), test.clone());
+        let pythons = self.tools.pythons();
         std::thread::spawn(move || {
-            let _ = says.send(debugged::ready(&project, &wanted, seed, &|| is_stopped.load(Ordering::Relaxed)));
+            let _ = says.send(debugged::ready(&project, &wanted, seed, &pythons, &|| is_stopped.load(Ordering::Relaxed)));
             if let Some(woken) = woken {
                 woken();
             }

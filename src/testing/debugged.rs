@@ -13,11 +13,12 @@ use horizon_tooling::LaunchOptions;
 use serde_json::Value;
 
 use super::model::{TestCase, TestKind, TestProject};
-use super::runners::{find_python, hidl_program};
+use super::runners::hidl_program;
 use super::{javascript, native};
 use crate::tools::catalog::locate_on_path;
 use crate::tools::hidl::{HIDL_ADAPTER_ID, HIDL_DAP_KIND};
 use crate::tools::programs::{self, Started};
+use crate::tools::python::Pythons;
 
 /// How long building the test may take.
 const TO_BUILD: Duration = Duration::from_secs(30 * 60);
@@ -35,12 +36,12 @@ pub enum Ready {
 }
 
 /// Builds the test and says how a debugger runs it. With the `seed` that it failed with it gets the same values again. `stop` ends
-/// the build.
-pub fn ready(project: &TestProject, test: &TestCase, seed: Option<u64>, stop: &dyn Fn() -> bool) -> Result<Ready, String> {
+/// the build. `pythons` says which Python the folder has.
+pub fn ready(project: &TestProject, test: &TestCase, seed: Option<u64>, pythons: &Pythons, stop: &dyn Fn() -> bool) -> Result<Ready, String> {
     match project.kind {
         TestKind::Hidl => hidl(project, test, seed, stop),
         TestKind::Rust => rust(project, test, stop),
-        TestKind::Python => python(project, test),
+        TestKind::Python => python(project, test, pythons),
         TestKind::Dotnet => dotnet(project, test, stop),
         TestKind::CTest => ctest(project, test, stop),
         TestKind::JavaScript => javascript::debugged(project, test).map(|options| Ready::Program { adapter: "js-debug", options }),
@@ -155,8 +156,9 @@ fn dotted(node: &str) -> String {
     if rest.is_empty() { file } else { format!("{file}.{}", rest.replace("::", ".")) }
 }
 
-fn python(project: &TestProject, test: &TestCase) -> Result<Ready, String> {
-    let python = find_python().ok_or("Python is not installed.")?;
+fn python(project: &TestProject, test: &TestCase, pythons: &Pythons) -> Result<Ready, String> {
+    let python = pythons.for_place(&project.root);
+    let python = python.path().ok_or("Python is not installed.")?.to_string_lossy().into_owned();
     let has = |module: &str| {
         let look = format!("import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('{module}') else 3)");
         let mut command = horizon_tooling::process::hidden(&python);
@@ -320,7 +322,7 @@ mod tests {
         let root = Path::new("game");
         let test = crate::testing::hidl::tests_in("test \"it adds\" (a: int in 0 to 9) { assert a + 1 > a; }\n", &root.join("Sums.hor"), "Sums.hor").remove(0);
         let project = TestProject { id: String::new(), name: String::new(), kind: TestKind::Hidl, root: root.to_path_buf(), manifest: root.join("project.hor"), tests: Vec::new() };
-        let of = |seed| match ready(&project, &test, seed, &|| false) {
+        let of = |seed| match ready(&project, &test, seed, &Pythons::default(), &|| false) {
             Ok(Ready::Program { adapter, options }) => (adapter, options.program, options.more),
             _ => panic!("it is no program"),
         };

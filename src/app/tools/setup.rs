@@ -207,7 +207,9 @@ impl super::super::HexApp {
     fn tools_look_for_programs(&mut self) {
         programs::forget();
         let paths = self.tools.debug_adapter_paths().clone();
-        let looks = look(&self.tools.catalog, &self.tools.policy, paths, self.primary_root(), self.tools.debug.waker());
+        let root = self.primary_root();
+        let python = self.tools.python_for(root.as_deref().unwrap_or(Path::new("")));
+        let looks = look(&self.tools.catalog, &self.tools.policy, paths, root, python, self.tools.debug.waker());
         self.tools_state.setup.looks = Some(looks);
         self.tools_state.setup.is_old = true;
     }

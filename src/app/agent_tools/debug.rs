@@ -1043,8 +1043,8 @@ impl Desk {
             Target::Test(project, test) => {
                 let what = format!("The test {}", test.full_name);
                 let (of, name) = (project.id.clone(), test.full_name.clone());
-                let seed = self.host.in_window(move |hex| hex.testing_controller().seed_of(&of, &name))?;
-                match debugged::ready(&project, &test, seed, &|| cancel.is_stopped())? {
+                let (seed, pythons) = self.host.in_window(move |hex| (hex.testing_controller().seed_of(&of, &name), hex.tools.pythons()))?;
+                match debugged::ready(&project, &test, seed, &pythons, &|| cancel.is_stopped())? {
                     Ready::Scene { root, scene, test } => return self.start_scene(slot, Some(&root.join(scene).to_string_lossy()), Some(&test), asked, cancel),
                     Ready::Program { adapter, options } => (adapter.to_owned(), options, what, None),
                     Ready::Waits { adapter, process, runner } => (adapter.to_owned(), LaunchOptions::new("", ""), what, Some((process, runner))),
@@ -1094,6 +1094,13 @@ impl Desk {
                 let end: Vec<String> = lines[lines.len().saturating_sub(40)..].iter().map(|line| short(line, 300)).collect();
                 return Err(format!("{} failed with {}, so nothing was started. `build` shows the errors in order.\n{}", step.shown(), ran.exit, end.join("\n")));
             }
+        }
+        if let Some(call) = crate::tools::launch::asks_where(config) {
+            let step = Step { program: call.program, args: call.arguments, folder: config.working_directory.clone() };
+            let said = step.run(TO_BUILD, cancel)?.lines.join("\n");
+            let place = crate::tools::launch::said_where(config, &said).ok_or_else(|| format!("{} didn't say where the program is, so nothing was started.\n{}", step.shown(), short(&said, LONGEST_REASON)))?;
+            let built = config.clone();
+            self.host.in_window(move |hex| hex.tools.note_built(&built, place))?;
         }
         Ok(())
     }

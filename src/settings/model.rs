@@ -847,6 +847,8 @@ pub struct HexSettings {
     /// The folders whose code may run, as [`workspace_trust_key`] writes them. Read from the user's own file only, never
     /// from a folder's `.hex/settings.hor`. Fed to `Tools::policy` and written back when a grant or a revoke changes it.
     pub trusted_folders: BTreeSet<String>,
+    /// The Python that was chosen for a folder, by [`workspace_trust_key`]. Read from the user's own file only, as the trust is.
+    pub python_paths: BTreeMap<String, String>,
 
     // ---- Languages & Files ----
     pub server_paths: BTreeMap<String, String>,
@@ -1130,6 +1132,7 @@ impl Default for HexSettings {
             hidl_live_values: true,
             exception_breakpoints: BTreeMap::new(),
             trusted_folders: BTreeSet::new(),
+            python_paths: BTreeMap::new(),
 
             server_paths: BTreeMap::new(),
             server_settings: BTreeMap::new(),

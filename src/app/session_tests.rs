@@ -923,6 +923,30 @@ fn breakpoints_stay_while_the_changes_of_their_file_are_shown() {
     });
 }
 
+/// Somebody said which of several programs F5 starts, and is not asked again the next day.
+#[test]
+fn the_program_that_was_chosen_is_still_the_one_after_a_restart() {
+    alone("the_program_that_was_chosen_is_still_the_one_after_a_restart", &[], |folder| {
+        let project = folder.join("shop");
+        fs::create_dir_all(project.join("src/bin")).expect("a folder");
+        fs::write(project.join("Cargo.toml"), "[package]\nname = \"shop\"\n").expect("a file");
+        for name in ["shop", "till"] {
+            fs::write(project.join(format!("src/bin/{name}.rs")), "fn main() {}\n").expect("a file");
+        }
+        let mut window = start(folder, &[&project.display().to_string()]);
+        let id = format!("Rust:{}#till", project.join("Cargo.toml").display());
+        app(&mut window).dispatch(AppAction::RunCommand(format!("run.select_target:{id}")));
+        window.frame();
+        let chosen = app(&mut window).tools.selected_launch().map(str::to_owned);
+        assert!(chosen.is_some(), "{}", app(&mut window).status.message);
+        end(window);
+        let mut window = start(folder, &[&project.display().to_string()]);
+        window.frame();
+        assert_eq!(app(&mut window).tools.selected_launch().map(str::to_owned), chosen);
+        end(window);
+    });
+}
+
 /// A file gets another name in Hex's list of files or in another program, and what names it goes along: files nobody has
 /// open, a scene with unsaved changes in the Engine, and a script with unsaved changes in a tab.
 #[test]

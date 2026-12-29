@@ -1,5 +1,5 @@
-//! Keeps the breakpoints, the watches and what else the debugger stops at for each project in a file of Hex's own, so
-//! that they are there when the project is opened again.
+//! Keeps the breakpoints, the watches, what else the debugger stops at and what F5 starts for each project in a file of Hex's own,
+//! so that they are there when the project is opened again.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -47,7 +47,8 @@ impl crate::app::HexApp {
         let text = self.session_state.storage.as_ref().and_then(|storage| storage.read(&file).ok());
         let kept = text.and_then(|text| KeptStops::read(&text));
         // What was set before the first look stays when nothing is kept.
-        if let Some(kept) = kept.or_else(|| looked.then(KeptStops::default)) {
+        if let Some(mut kept) = kept.or_else(|| looked.then(KeptStops::default)) {
+            self.tools.select_launch(kept.launch.take());
             self.tools.debug.take_kept_stops(kept);
         }
         self.tools_state.last_gutter_path = None;
@@ -79,6 +80,11 @@ impl crate::app::HexApp {
         }
     }
 
+    /// What F5 starts was chosen, which is kept with them.
+    pub(super) fn stops_note_launch(&mut self) {
+        self.tools_state.stops.due = Some(Instant::now() + WRITTEN_AFTER);
+    }
+
     fn stops_write_now(&mut self) {
         self.tools_state.stops.due = None;
         let project = self.tools_state.stops.project.clone();
@@ -87,7 +93,9 @@ impl crate::app::HexApp {
         else {
             return;
         };
-        let text = self.tools.debug.kept_stops().write();
+        let mut kept = self.tools.debug.kept_stops();
+        kept.launch = self.tools.selected_launch().map(str::to_owned);
+        let text = kept.write();
         if let Err(err) = storage.write(&file, &text) {
             self.log_output(format!("[session] can't save the breakpoints: {err}"));
         }

@@ -253,15 +253,6 @@ pub fn hidl_program() -> String {
     "hidl".to_owned()
 }
 
-/// A Python interpreter on PATH (`python`, `python3`, `py` on Windows), `None` when there is none.
-#[must_use]
-pub fn find_python() -> Option<String> {
-    python::NAMES_ON_PATH
-        .iter()
-        .find(|name| on_path(name))
-        .map(|name| (*name).to_owned())
-}
-
 /// Whether `program` is an executable file somewhere on PATH.
 #[must_use]
 pub fn on_path(program: &str) -> bool {
@@ -856,7 +847,7 @@ mod tests {
 
     #[test]
     fn python_without_pytest_says_what_passed_and_why_the_rest_did_not() {
-        let Some(python) = find_python() else {
+        let Some(python) = python::Pythons::of_machine().path().map(|path| path.to_string_lossy().into_owned()) else {
             return;
         };
         let folder = tempfile::tempdir().expect("a folder");

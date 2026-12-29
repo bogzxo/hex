@@ -10,8 +10,6 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
-use crate::tools::catalog::{ProjectKind, ProjectSummary};
-
 /// Default task file name (`tasks.hor` or `.hex/tasks.hor`).
 pub const TASKS_FILE: &str = "tasks.hor";
 
@@ -267,109 +265,6 @@ impl TaskManager {
             chain,
             command_line,
         })
-    }
-
-    /// Suggests standard build/test/run tasks from a discovered project when no `tasks.hor` exists.
-    pub fn suggest_tasks(summary: &ProjectSummary) -> Vec<HexTask> {
-        let mut suggested = Vec::new();
-        if summary.project_kinds.contains(&ProjectKind::Cargo) {
-            suggested.push(HexTask {
-                name: "build".into(),
-                command: "cargo build".into(),
-                folder: ".".into(),
-                group: TaskGroup::Build,
-                is_default: true,
-                depends_on: String::new(),
-                terminal: TaskTerminal::Panel,
-                root: summary.root.clone(),
-            });
-            suggested.push(HexTask {
-                name: "test".into(),
-                command: "cargo test".into(),
-                folder: ".".into(),
-                group: TaskGroup::Test,
-                is_default: true,
-                depends_on: String::new(),
-                terminal: TaskTerminal::Panel,
-                root: summary.root.clone(),
-            });
-            suggested.push(HexTask {
-                name: "run".into(),
-                command: "cargo run".into(),
-                folder: ".".into(),
-                group: TaskGroup::Run,
-                is_default: true,
-                depends_on: "build".into(),
-                terminal: TaskTerminal::Panel,
-                root: summary.root.clone(),
-            });
-        } else if summary.project_kinds.contains(&ProjectKind::DotNet) {
-            let target = summary
-                .selected_solution
-                .as_ref()
-                .or_else(|| summary.dotnet_projects.first())
-                .and_then(|p| p.strip_prefix(&summary.root).ok())
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_default();
-            let suffix = if target.is_empty() {
-                String::new()
-            } else {
-                format!(" {target}")
-            };
-            suggested.push(HexTask {
-                name: "build".into(),
-                command: format!("dotnet build{suffix}"),
-                folder: ".".into(),
-                group: TaskGroup::Build,
-                is_default: true,
-                depends_on: String::new(),
-                terminal: TaskTerminal::Panel,
-                root: summary.root.clone(),
-            });
-            suggested.push(HexTask {
-                name: "test".into(),
-                command: format!("dotnet test{suffix}"),
-                folder: ".".into(),
-                group: TaskGroup::Test,
-                is_default: true,
-                depends_on: String::new(),
-                terminal: TaskTerminal::Panel,
-                root: summary.root.clone(),
-            });
-        } else if summary.project_kinds.contains(&ProjectKind::CMake) {
-            suggested.push(HexTask {
-                name: "build".into(),
-                command: "cmake --build build".into(),
-                folder: ".".into(),
-                group: TaskGroup::Build,
-                is_default: true,
-                depends_on: String::new(),
-                terminal: TaskTerminal::Panel,
-                root: summary.root.clone(),
-            });
-        } else if summary.project_kinds.contains(&ProjectKind::Go) {
-            suggested.push(HexTask {
-                name: "build".into(),
-                command: "go build ./...".into(),
-                folder: ".".into(),
-                group: TaskGroup::Build,
-                is_default: true,
-                depends_on: String::new(),
-                terminal: TaskTerminal::Panel,
-                root: summary.root.clone(),
-            });
-            suggested.push(HexTask {
-                name: "test".into(),
-                command: "go test ./...".into(),
-                folder: ".".into(),
-                group: TaskGroup::Test,
-                is_default: true,
-                depends_on: String::new(),
-                terminal: TaskTerminal::Panel,
-                root: summary.root.clone(),
-            });
-        }
-        suggested
     }
 
     pub fn record_start(&mut self, tab_id: impl Into<String>) {

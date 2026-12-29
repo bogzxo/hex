@@ -249,6 +249,17 @@ pub enum ProjectKind {
     Hidl,
 }
 
+/// What Run and F5 do with a project.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Does {
+    #[default]
+    Run,
+    /// It has tests and no program.
+    Test,
+    /// A library.
+    Build,
+}
+
 /// Discovered debug/run target in a workspace (no build or launch performed).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoveredTarget {
@@ -258,6 +269,14 @@ pub struct DiscoveredTarget {
     pub manifest_path: PathBuf,
     pub working_directory: PathBuf,
     pub program_hint: Option<PathBuf>,
+    #[serde(default)]
+    pub does: Does,
+    /// Which one of the programs of a package it is in Cargo, or the framework of a .NET project that has several.
+    #[serde(default)]
+    pub which: Option<String>,
+    /// The one of its project that starts when nobody says which.
+    #[serde(default)]
+    pub is_default: bool,
 }
 
 /// Summary of discovered language services, toolchains, and project files under a root.
@@ -273,6 +292,9 @@ pub struct ProjectSummary {
     pub compile_commands: Option<PathBuf>,
     pub tsconfigs: Vec<PathBuf>,
     pub python_configs: Vec<PathBuf>,
+    /// The files with tests in Python.
+    #[serde(default)]
+    pub python_tests: Vec<PathBuf>,
     pub go_modules: Vec<PathBuf>,
     #[serde(default)]
     pub node_packages: Vec<PathBuf>,
@@ -500,6 +522,8 @@ impl ServerCatalog {
             {
                 summary.python_configs.push(path.clone());
                 push_unique(&mut summary.project_kinds, ProjectKind::Python);
+            } else if super::targets::is_python_test(path) {
+                summary.python_tests.push(path.clone());
             } else if lower == "go.mod" || lower == "go.work" {
                 summary.go_modules.push(path.clone());
                 push_unique(&mut summary.project_kinds, ProjectKind::Go);
@@ -545,53 +569,15 @@ impl ServerCatalog {
         super::places::remember(round, found.map(|server| (server.command.clone(), server.located_path.clone())));
 
         // Build debug target candidates.
-        for csproj in &summary.dotnet_projects {
-            let name = csproj
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("app")
-                .to_owned();
-            let dir = csproj.parent().unwrap_or(root).to_path_buf();
-            summary.debug_targets.push(DiscoveredTarget {
-                name,
-                kind: ProjectKind::DotNet,
-                adapter_id: Some("netcoredbg".to_owned()),
-                manifest_path: csproj.clone(),
-                working_directory: dir,
-                program_hint: None,
-            });
-        }
-        for cargo in &summary.cargo_manifests {
-            let dir = cargo.parent().unwrap_or(root).to_path_buf();
-            let name = dir
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("rust-app")
-                .to_owned();
-            summary.debug_targets.push(DiscoveredTarget {
-                name,
-                kind: ProjectKind::Cargo,
-                adapter_id: Some("lldb-dap".to_owned()),
-                manifest_path: cargo.clone(),
-                working_directory: dir,
-                program_hint: None,
-            });
-        }
-        for py in &summary.python_configs {
-            let dir = py.parent().unwrap_or(root).to_path_buf();
-            let name = dir
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("python-app")
-                .to_owned();
-            summary.debug_targets.push(DiscoveredTarget {
-                name,
-                kind: ProjectKind::Python,
-                adapter_id: Some("debugpy".to_owned()),
-                manifest_path: py.clone(),
-                working_directory: dir,
-                program_hint: None,
-            });
+        summary.debug_targets.extend(summary.dotnet_projects.iter().flat_map(|path| super::targets::of_dotnet(path)));
+        summary.debug_targets.extend(summary.cargo_manifests.iter().flat_map(|path| super::targets::of_cargo(path)));
+        // A project may have both a `pyproject.toml` and a `requirements.txt`.
+        let folders: std::collections::BTreeMap<&Path, &PathBuf> = summary.python_configs.iter().rev().filter_map(|path| Some((path.parent()?, path))).collect();
+        for (dir, config) in &folders {
+            // Those of a project further down are that one's.
+            let nearest = |test: &PathBuf| test.ancestors().skip(1).find(|folder| folders.contains_key(folder)) == Some(*dir);
+            let has_tests = summary.python_tests.iter().any(nearest);
+            summary.debug_targets.extend(super::targets::of_python(dir, config, has_tests));
         }
         // A list below another one belongs to that project.
         let is_root = |list: &&PathBuf| {
@@ -610,6 +596,7 @@ impl ServerCatalog {
             if programs.is_empty() {
                 programs.push((name, None));
             }
+            let is_only = programs.len() == 1;
             for (name, program_hint) in programs {
                 summary.debug_targets.push(DiscoveredTarget {
                     name,
@@ -618,12 +605,17 @@ impl ServerCatalog {
                     manifest_path: cmake.clone(),
                     working_directory: dir.clone(),
                     program_hint,
+                    does: Does::Run,
+                    which: None,
+                    is_default: is_only,
                 });
             }
         }
         for module in summary.go_modules.iter().filter(|path| path.file_name().is_some_and(|name| name == "go.mod")) {
             let dir = module.parent().unwrap_or(root).to_path_buf();
-            for (name, program) in super::built::go_programs(&dir) {
+            let programs = super::built::go_programs(&dir);
+            let is_only = programs.len() == 1;
+            for (name, program) in programs {
                 summary.debug_targets.push(DiscoveredTarget {
                     name,
                     kind: ProjectKind::Go,
@@ -631,6 +623,9 @@ impl ServerCatalog {
                     manifest_path: module.clone(),
                     working_directory: dir.clone(),
                     program_hint: Some(program),
+                    does: Does::Run,
+                    which: None,
+                    is_default: is_only,
                 });
             }
         }
@@ -644,6 +639,9 @@ impl ServerCatalog {
                     manifest_path: dub.clone(),
                     working_directory: dir,
                     program_hint: None,
+                    does: Does::Run,
+                    which: None,
+                    is_default: true,
                 });
             }
         }
@@ -660,6 +658,9 @@ impl ServerCatalog {
                         manifest_path: package.clone(),
                         working_directory: dir,
                         program_hint: None,
+                        does: Does::Run,
+                        which: None,
+                        is_default: true,
                     });
                 }
             }
@@ -683,6 +684,9 @@ impl ServerCatalog {
                 manifest_path: manifest.clone(),
                 working_directory: dir,
                 program_hint: None,
+                does: Does::Run,
+                which: None,
+                is_default: true,
             });
         }
 
@@ -1236,6 +1240,20 @@ fn replace_root_token(value: &Value, root: &str) -> Value {
     }
 }
 
+/// Puts the program that `python` finds in place of `{python}`. Without one the entry goes, and the server looks for itself.
+pub(super) fn replace_python_token(value: &mut Value, python: &dyn Fn() -> Option<String>) {
+    let Value::Object(map) = value else { return };
+    map.retain(|_, value| {
+        if value.as_str() == Some("{python}") {
+            let found = python();
+            *value = found.clone().map_or(Value::Null, Value::String);
+            return found.is_some();
+        }
+        replace_python_token(value, python);
+        true
+    });
+}
+
 fn push_unique<T: PartialEq>(vec: &mut Vec<T>, item: T) {
     if !vec.contains(&item) {
         vec.push(item);
@@ -1539,7 +1557,7 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             version_args: None,
             reload_patterns: vec![],
             needs_patterns: vec![],
-            settings: None,
+            settings: Some(json!({ "python": { "pythonPath": "{python}" } })),
             initialization_options: None,
             pull_diagnostics: false,
             tools: s(&["node"]),

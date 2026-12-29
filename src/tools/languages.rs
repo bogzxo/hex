@@ -8,11 +8,12 @@ pub mod installs;
 mod tests;
 pub mod view;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::tools::catalog::{LanguageServerSpec, ServerCatalog, ToolRequirement, is_newer_version};
 use crate::tools::debuggers::download_for;
 use crate::tools::hidl::HIDL_SERVER_NAME;
+use crate::tools::python::Source;
 use crate::tools::setup_flow::{Does, Found, Program, Step};
 
 /// Python's debugger is a package of the Python that it debugs.
@@ -496,11 +497,13 @@ impl Language {
     }
 }
 
-/// What installs Python's debugger: into the environment of the folder, if it has one that may be started.
+/// What installs Python's debugger: into the Python of the folder, if it has one that may be started.
 fn debugpy_step(found: &Found, catalog: &ServerCatalog) -> Step {
-    let (python, folder) = match (found.folder.usable_python(), &found.folder.path) {
-        (Some(environment), Some(root)) => {
-            let inside = environment.python.strip_prefix(root).unwrap_or(&environment.python);
+    let chosen = found.python.as_ref().filter(|python| python.source != Source::Machine).map(|python| PathBuf::from(&python.program));
+    let of_folder = chosen.or_else(|| Some(found.folder.usable_python()?.python.clone()));
+    let (python, folder) = match (of_folder, &found.folder.path) {
+        (Some(python), Some(root)) => {
+            let inside = python.strip_prefix(root).unwrap_or(&python);
             (inside.to_string_lossy().into_owned(), Some(root.clone()))
         }
         _ => (catalog.adapter(DEBUGPY).map_or("python", |adapter| adapter.command.as_str()).to_owned(), None),

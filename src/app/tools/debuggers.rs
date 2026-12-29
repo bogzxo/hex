@@ -13,7 +13,8 @@ use crate::bridge::{AppAction, BottomTab, DiagnosticItem};
 use crate::search::normalize_path_key;
 use crate::tools::debuggers::{DebuggerDownload, download_for, fetch};
 use crate::tools::LaunchConfiguration;
-use crate::tools::launch::ProgramCall;
+use crate::tools::launch::{ProgramCall, asks_where, said_where};
+use crate::tools::programs;
 
 /// Begins the commands that install a debugger, in front of the name of its adapter.
 const INSTALL: &str = "debug.install_debugger.";
@@ -42,6 +43,29 @@ struct AskedPython {
     /// The configuration that is debugged then.
     config: String,
     answer: Receiver<HasDebugpy>,
+}
+
+/// F5 that waits for the place where a build has put its program.
+#[derive(Debug)]
+struct AskedWhere {
+    config: LaunchConfiguration,
+    /// What is said in front of the reason if nothing starts then.
+    news: String,
+    answer: Receiver<Result<PathBuf, String>>,
+}
+
+/// Asks Cargo or MSBuild, which takes up to some seconds.
+fn where_it_is(config: &LaunchConfiguration, call: ProgramCall) -> Result<PathBuf, String> {
+    const PATIENCE: Duration = Duration::from_secs(120);
+    let mut command = horizon_tooling::process::hidden(&call.program);
+    command.args(&call.arguments).current_dir(&config.working_directory);
+    let line = call.plain_line(cfg!(windows));
+    let said = programs::ask(command, PATIENCE).ok_or_else(|| format!("{line} gave no answer"))?;
+    said_where(config, &said.out).ok_or_else(|| {
+        let all = format!("{}\n{}", said.err, said.out);
+        let why = all.lines().map(str::trim).find(|line| line.contains("error")).unwrap_or("no path in the output").to_owned();
+        format!("{line}: {why}")
+    })
 }
 
 /// Starts `python`, which takes a while the first time, so never on the window's thread.
@@ -75,6 +99,7 @@ fn has_debugpy(python: &str) -> HasDebugpy {
 #[derive(Debug, Default)]
 pub(in crate::app) struct DebuggersState {
     asked_python: Option<AskedPython>,
+    asked_where: Option<AskedWhere>,
     fetching: Option<Receiver<Result<PathBuf, String>>>,
     /// The Python that debugpy goes into.
     python: Option<String>,
@@ -145,10 +170,62 @@ impl crate::app::HexApp {
         let Some(built) = self.tools_state.debuggers.building.clone() else {
             return;
         };
-        if self.debug_may_go_on(&built, news) {
-            self.tools_state.debuggers.building = None;
-            self.tools_state.debuggers.built = Some(built);
-            self.tools_start_debugging();
+        if !self.debug_may_go_on(&built, news) {
+            return;
+        }
+        // The build that failed may have left the program of the one before, whose place is known.
+        let is_last_one = news.is_empty();
+        let config = self.debug_chosen_one().filter(|config| !(is_last_one && self.tools.knows_built(config)));
+        if let Some((config, call)) = config.and_then(|config| Some((config.clone(), asks_where(&config)?))) {
+            self.debug_ask_where(config, call, news);
+            return;
+        }
+        self.debug_built(built);
+    }
+
+    fn debug_built(&mut self, built: String) {
+        self.tools_state.debuggers.building = None;
+        self.tools_state.debuggers.built = Some(built);
+        self.tools_start_debugging();
+    }
+
+    fn debug_ask_where(&mut self, config: LaunchConfiguration, call: ProgramCall, news: &str) {
+        let (says, answer) = channel();
+        let (asked, woken) = (config.clone(), self.tools.debug.waker());
+        std::thread::spawn(move || {
+            let _ = says.send(where_it_is(&asked, call));
+            if let Some(woken) = woken {
+                woken();
+            }
+        });
+        self.tools_state.debuggers.asked_where = Some(AskedWhere { config, news: news.to_owned(), answer });
+        self.set_status("Locating the build output...", false);
+    }
+
+    /// Goes on with F5 when it is known where the program is.
+    pub(super) fn debug_poll_where(&mut self) {
+        let Some(asked) = &self.tools_state.debuggers.asked_where else {
+            return;
+        };
+        let said = match asked.answer.try_recv() {
+            Ok(said) => said,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("the question was interrupted".to_owned()),
+        };
+        let Some(AskedWhere { config, news, .. }) = self.tools_state.debuggers.asked_where.take() else {
+            return;
+        };
+        match said {
+            Ok(place) => {
+                self.tools.note_built(&config, place);
+                if self.debug_may_go_on(&config.id, &news) {
+                    self.debug_built(config.id);
+                }
+            }
+            Err(why) => {
+                self.set_status("Debugging not started", false);
+                self.tools_say_refused(NoticeSeverity::Error, format!("Can't find the program of {}. {why}", config.name), Vec::new());
+            }
         }
     }
 
@@ -385,8 +462,8 @@ impl crate::app::HexApp {
 
     fn debug_install(&mut self, adapter: &str) {
         if adapter == PYTHON {
-            let python = self.tools_state.debuggers.python.clone().unwrap_or_else(|| crate::tools::python::program().to_owned());
             let folder = self.primary_root().unwrap_or_else(std::env::temp_dir);
+            let python = self.tools_state.debuggers.python.clone().unwrap_or_else(|| self.tools.python_for(&folder).program);
             let args = ["-m", "pip", "install", "debugpy"].map(str::to_owned);
             let run = ProgramRun {
                 call: ProgramCall { program: python, arguments: args.to_vec() },
@@ -638,6 +715,54 @@ mod tests {
 
         app_.tools_state.python_with_debugpy = Some("python".to_owned());
         assert!(!app_.debug_asks_python("python", &chosen), "it has said so before");
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn of_several_programs_one_is_chosen_and_stays_chosen() {
+        let (mut window, folder) = with_a_file("several-programs");
+        let root = folder.join("project");
+        std::fs::create_dir_all(root.join("src/bin")).expect("a folder");
+        std::fs::write(root.join("src/bin/shop.rs"), "fn main() {}\n").expect("a file");
+        std::fs::write(root.join("src/bin/till.rs"), "fn main() {}\n").expect("a file");
+        let manifest = root.join("Cargo.toml");
+        std::fs::write(&manifest, "[package]\nname = \"shop\"\n").expect("a file");
+        // So that nothing is compiled or run here.
+        app(&mut window).tools.trust_workspace(false);
+        app(&mut window).open_file_at(manifest, None, None);
+        window.frame();
+        app(&mut window).tools_start_debugging();
+        window.frame();
+        assert_eq!(app(&mut window).dawn_picker_rows(), ["shop", "till"]);
+        window.types("till");
+        window.key(horizon_input::Key::Enter, None);
+        window.frame();
+        let chosen = app(&mut window).tools.selected_launch().map(str::to_owned).expect("it is chosen");
+        assert!(chosen.ends_with("Cargo.toml#till"), "{chosen}");
+        assert_eq!(app(&mut window).debug_chosen(), Some(chosen));
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// A build that says where the program is goes on with F5, and one that doesn't says why.
+    #[test]
+    fn the_answer_about_a_built_program_is_waited_for_beside_the_window() {
+        let (mut window, folder) = with_a_file("asked-where");
+        let app_ = app(&mut window);
+        app_.tools.trust_workspace(false);
+        let config = app_.debug_chosen_one().expect("the file in front");
+        let call = ProgramCall { program: "there-is-no-such-cargo".to_owned(), arguments: Vec::new() };
+        app_.tools_state.debuggers.building = Some(config.id.clone());
+        app_.debug_ask_where(config, call, "Build finished");
+        let since = Instant::now();
+        while app(&mut window).tools_state.debuggers.asked_where.is_some() {
+            assert!(since.elapsed() < Duration::from_secs(60), "no answer");
+            window.frame();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let said = app(&mut window).shell_said();
+        assert!(said.contains("Can't find the program of main.rs. there-is-no-such-cargo gave no answer"), "{said}");
         drop(window);
         let _ = std::fs::remove_dir_all(folder);
     }

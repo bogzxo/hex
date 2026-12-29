@@ -144,10 +144,13 @@ pub enum NodeStart {
     File(PathBuf),
 }
 
-/// What starts the package in `folder`: its `start` or `dev` script, or else its main file.
+/// Scripts that start a package, the ones for working on it first. In Next.js and others `start` runs what `build` has made.
+pub const START_SCRIPTS: [&str; 4] = ["dev", "start:dev", "start", "serve"];
+
+/// What starts the package in `folder`: a script of [`START_SCRIPTS`], or else its main file.
 pub fn node_start(folder: &Path) -> Option<NodeStart> {
     let about = node::package(folder)?;
-    if let Some(name) = ["start", "dev"].into_iter().find(|name| node::script(&about, name).is_some()) {
+    if let Some(name) = START_SCRIPTS.into_iter().find(|name| node::script(&about, name).is_some()) {
         return Some(NodeStart::Script { manager: node::manager(folder), name });
     }
     let main = about.get("main").and_then(Value::as_str);

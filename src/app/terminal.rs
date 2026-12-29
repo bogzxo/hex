@@ -811,14 +811,15 @@ impl super::HexApp {
     /// Resolves the default task of `group` and runs it in the terminal (`hex_run_to_terminal`).
     pub(super) fn terminal_run_group(&mut self, group: TaskGroup) -> bool {
         let active = self.editor.active_path().map(Path::to_path_buf);
+        self.tools_refresh_launch_summary();
         match self
             .tools
-            .plan_default_task(&group, active.as_deref(), cfg!(windows))
+            .plan_own_or_detected_task(&group, active.as_deref(), self.tools_state.project_summary.as_ref(), cfg!(windows))
         {
             Ok(Some(plan)) => self.terminal_run_task_plan(plan),
             Ok(None) => {
                 self.set_status(
-                    format!("No {} task in tasks.hor", group.as_str()),
+                    format!("No {} task in this folder", group.as_str()),
                     false,
                 );
                 false
@@ -948,8 +949,10 @@ impl super::HexApp {
         let chain = plan.chain.clone();
         let task_key = key.clone();
         let task_name = name.clone();
+        // A task that says `python` or `pytest` means those of its folder.
+        let environment = self.tools.python_for(&folder).variables();
         let launched = self.terminal_with(move |term| {
-            launch_task(term, &task_key, task_name, &folder_text, &chain, runner)
+            launch_task(term, &task_key, task_name, &folder_text, &chain, runner, environment)
         });
         let Some((tab, panes, command, result)) = launched else {
             self.set_status("No terminal available", true);
@@ -1022,6 +1025,7 @@ impl super::HexApp {
         if let Some(key) = &key {
             self.debug_task_finished(key, code);
         }
+        self.python_look_again();
         self.terminal_state.tasks_ended += 1;
         self.terminal_state.last_task = Some(match (&run, code) {
             (Some(run), 0) => (format!("done in {}", format_duration(run.began.elapsed())), Tone::Neutral),
@@ -1652,6 +1656,7 @@ fn launch_task(
     folder: &str,
     chain: &[HexTask],
     runner: Runner,
+    environment: Vec<(String, Option<String>)>,
 ) -> (TerminalTabId, usize, String, Result<(), String>) {
     let usual = term.usual_profile().filter(|_| !matches!(runner, Runner::System));
     let profile = usual.cloned().unwrap_or_else(default_task_shell);
@@ -1674,7 +1679,17 @@ fn launch_task(
             };
             term.run_process_in_tab(tab, Some(key.to_owned()), config, Some(&profile))
         }
-        _ => term.run_task_in_tab(tab, Some(key.to_owned()), &profile, folder, &command),
+        _ => {
+            let (program, args) = horizon_ui::terminal_tabs::build_task_command(&profile, &command);
+            let config = horizon_terminal::host::TerminalProcessConfig {
+                command: program,
+                args,
+                cwd: Some(PathBuf::from(folder)),
+                env: environment,
+                ..Default::default()
+            };
+            term.run_process_in_tab(tab, Some(key.to_owned()), config, Some(&profile))
+        }
     };
     let result = result.map_err(|err| err.to_string());
     if result.is_ok() {
@@ -1691,6 +1706,7 @@ fn launch_task(
     _folder: &str,
     _chain: &[HexTask],
     _runner: Runner,
+    _environment: Vec<(String, Option<String>)>,
 ) -> (TerminalTabId, usize, String, Result<(), String>) {
     (
         TerminalTabId(0),
