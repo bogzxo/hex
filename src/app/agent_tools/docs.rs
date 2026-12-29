@@ -98,7 +98,7 @@ mod tests {
         assert!(docs(json!({ "nam": "x" })).is_err());
         assert!(docs(json!({ "skill": "unity" })).is_err());
         let said = docs(json!({ "search": "whole number division int divide rounding" })).expect("something");
-        assert!(said.contains("between two of them gives a whole number") && said.len() < 4_000, "{} characters\n{said}", said.len());
+        assert!(said.contains("divides an `int` by an `int` into a whole number") && said.len() < 4_000, "{} characters\n{said}", said.len());
     }
 
     #[test]
