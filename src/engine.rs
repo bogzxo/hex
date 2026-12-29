@@ -703,6 +703,8 @@ pub(crate) struct EngineWorkspaceView {
     unread: Option<Unread>,
     /// The scene the project says the game starts with.
     first_scene: Option<PathBuf>,
+    /// Whether the folder is trusted, so that its models may be cooked before a scene shows them.
+    is_trusted: bool,
     /// Notices what other programs do in the folder of the project.
     lister: Lister,
     /// Files from outside the project that are being copied into it.
@@ -815,6 +817,7 @@ impl EngineWorkspaceView {
             files_unsure: false,
             unread: None,
             first_scene: None,
+            is_trusted: false,
             lister: Lister::alone(),
             play_keep: false,
             live: None,
@@ -895,7 +898,15 @@ impl EngineWorkspaceView {
         if let Some(path) = first {
             self.load(path);
         }
-        self.cook_ahead();
+        // Until somebody says so of this one.
+        self.is_trusted = false;
+    }
+
+    /// Nothing of a folder is worked on by itself before somebody trusts it.
+    pub(crate) fn set_trusted(&mut self, is_trusted: bool) {
+        if std::mem::replace(&mut self.is_trusted, is_trusted) != is_trusted {
+            self.cook_ahead();
+        }
     }
 
     fn refresh_files(&mut self) {

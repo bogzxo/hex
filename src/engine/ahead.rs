@@ -98,6 +98,7 @@ impl Shared {
 
 #[cfg(test)]
 mod tests {
+    use super::super::EngineWorkspaceView;
     use super::*;
     use horizon::assets3d::{AssetPath, CookState, MeshSource};
     use horizon::core::threading::WorkScheduler;
@@ -128,6 +129,12 @@ mod tests {
         }
         assert_eq!(cooks.lock().unwrap().stats().meshes_cooked, 2, "it was there");
         assert_eq!(ahead.left(), 0);
+        let mut view = EngineWorkspaceView::new();
+        view.set_workspace_data(Some(root.clone()), None);
+        view.cook_ahead();
+        assert!(view.library3d.there().is_none(), "nobody trusts the folder yet");
+        view.set_trusted(true);
+        assert!(view.library3d.there().is_some());
         _ = std::fs::remove_dir_all(root);
     }
 }

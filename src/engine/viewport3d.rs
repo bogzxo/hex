@@ -1507,7 +1507,7 @@ impl EngineWorkspaceView {
     /// Has the models of the project cooked that aren't yet, those of the open scene first. For a project with models, since one in 2D
     /// has none, and a block is cooked in a moment.
     pub(super) fn cook_ahead(&self) {
-        let Some(root) = &self.root else { return };
+        let Some(root) = self.root.as_ref().filter(|_| self.is_trusted) else { return };
         let place = |path: &PathBuf| Some(path.strip_prefix(root).ok()?.to_str()?.replace('\\', "/"));
         let models: Vec<_> = self.files().iter().filter(|path| Category::path(path) == Some(Category::Models)).filter_map(place).collect();
         if models.is_empty() {

@@ -2417,6 +2417,10 @@ impl super::HexApp {
 
     /// The part of this that the window does which shows the workspace.
     pub(super) fn engine_tick_workspace(&mut self) {
+        let is_trusted = self.tools.is_workspace_trusted();
+        if let Some(view) = workspace_mut!(self) {
+            view.set_trusted(is_trusted);
+        }
         let view = workspace!(self).filter(|_| self.engine_on_show());
         let unreadable = view.map_or_else(Vec::new, EngineWorkspaceView::unreadable_places);
         if unreadable != self.engine_state.unreadable {
