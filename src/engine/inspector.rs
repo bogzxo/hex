@@ -24,7 +24,7 @@ use super::document::{
 use super::ground3d::GROUND;
 use super::tags::{self, TAGS};
 use super::thumbs::{self, ThumbCache};
-use super::{Hit, Region, environment3d, pipeline, prefabs, scene_tree, schema3d};
+use super::{Hit, Region, environment3d, hair3d, pipeline, prefabs, scene_tree, schema3d};
 use horizon_ui::look::parts::{self as drawn, Face, Variant};
 use horizon_ui::look::{Icon, Rows, State, corner, height, line, space};
 pub(super) use rows::{paint_items, slider, summary};
@@ -738,6 +738,9 @@ impl Inspector {
     /// Puts the fields of a component of a script, which are the lines from `start` on, in the order of the script and
     /// under the names of their groups. What the script doesn't have comes first.
     fn arrange(&self, kind: &str, items: &mut Vec<Item>, start: usize) {
+        if kind == hair3d::KIND {
+            return hair3d::add_presets(items, start);
+        }
         let Some(script) = self.scripts.get(kind) else { return };
         let place = |item: &Item| match item {
             Item::Field { property, .. } => script.fields.iter().position(|field| field.name == last(&property.key)),
@@ -793,6 +796,9 @@ impl Inspector {
                     };
                 }
                 Item::Field { property, raw, hint, picture, missing, mixed, .. } if is_shared => {
+                    if hair3d::is_preset(property) {
+                        continue;
+                    }
                     if property.kind == Kind::Tags {
                         // Each chip says by itself whether all of them have it.
                         *raw = tags::of_all((doc, root), property, raw, &others, &mut bases).into();

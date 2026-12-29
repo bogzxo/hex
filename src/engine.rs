@@ -25,6 +25,7 @@ mod gizmos;
 mod gizmos3d;
 mod grass3d;
 mod ground3d;
+mod hair3d;
 mod grounds3d;
 mod person;
 mod prefab_picture;

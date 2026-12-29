@@ -158,6 +158,9 @@ impl EngineWorkspaceView {
             self.set_preset(&unquote(raw));
             return None;
         }
+        if hair3d::is_preset(property) {
+            return self.write_hair_preset(id, property, raw);
+        }
         if property.component.is_none() && &*property.key == "name" {
             let result = self.document.as_mut()?.rename(id, &unquote(raw));
             let fault = result.as_ref().err().cloned();
