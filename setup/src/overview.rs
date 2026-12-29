@@ -124,6 +124,7 @@ pub fn look(order: &Order, trust: &Trust, system: &dyn System) -> Result<Overvie
             list,
         })
     });
+    let kept = if installed.is_some() { None } else { crate::settings::choices(home.root()) };
     let earlier = system.earlier().into_iter().find(|root| *root != home.root() && matches!(crate::earlier::Earlier::read(root), Ok(Some(_))));
     // The folder itself may not be there yet.
     let there = home.root().ancestors().find(|folder| folder.is_dir()).unwrap_or(home.root());
@@ -136,7 +137,7 @@ pub fn look(order: &Order, trust: &Trust, system: &dyn System) -> Result<Overvie
         free,
         installed,
         earlier,
-        options: state.options,
+        options: kept.unwrap_or(state.options),
         is_inside: inside.is_some_and(|inside| inside == home.root()),
         is_offline: Source::attached_to(&own).is_some(),
     })

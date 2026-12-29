@@ -312,6 +312,31 @@ fn uninstalling_leaves_nothing_but_the_settings_and_foreign_files() {
     assert!(!person.settings().exists());
 }
 
+/// The shortcut on the desktop didn't come back.
+#[test]
+fn installing_again_starts_with_what_was_chosen_before() {
+    let world = World::with(&["5.0.0"]);
+    let person = Person::new(&world);
+    person.setup("--modules hidl --desktop --explorer --no-files").well();
+    person.setup("--uninstall").well();
+    assert!(person.entries().is_none());
+    person.setup("--modules hidl").well();
+    let entries = person.entries().unwrap();
+    assert!(entries.desktop && entries.explorer && !entries.files && entries.start_menu, "{entries:?}");
+    // What is said now counts, and is what the next one starts with.
+    person.setup("--uninstall").well();
+    person.setup("--modules hidl --no-desktop").well();
+    person.setup("--uninstall").well();
+    person.setup("--modules hidl").well();
+    let entries = person.entries().unwrap();
+    assert!(!entries.desktop && entries.explorer, "{entries:?}");
+    // Without the settings nothing is left of it.
+    person.setup("--uninstall --settings recycle").well();
+    person.setup("--modules hidl").well();
+    let entries = person.entries().unwrap();
+    assert!(!entries.explorer && entries.files, "{entries:?}");
+}
+
 #[test]
 fn uninstalling_from_inside_removes_the_program_that_does_it() {
     let mut world = World::new();

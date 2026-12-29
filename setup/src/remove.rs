@@ -74,6 +74,9 @@ impl Work<'_> {
         if let Err(why) = self.system.withdraw(&root) {
             self.talk.say(crate::source::Event::Note(&format!("A shortcut or registry entry couldn't be removed: {why}")));
         }
+        if let Some(folder) = settings.as_ref().filter(|_| state.current.is_some()) {
+            crate::settings::keep_choices(folder, &state.options);
+        }
         self.clear();
         let mut files = Vec::new();
         list_files(&root, &mut files);

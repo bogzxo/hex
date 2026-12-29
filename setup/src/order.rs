@@ -329,7 +329,8 @@ fn offer(work: &mut Work<'_>, order: &Order) -> Result<Option<Offer>> {
 fn act(work: &mut Work<'_>, order: &Order, home: &Home, trust: &Trust) -> Result<Answer> {
     let before = home.state(trust).ok();
     let installed = before.as_ref().is_some_and(|state| state.current.is_some());
-    let mut options = before.as_ref().map(|state| state.options.clone()).unwrap_or_default();
+    let kept = if installed { None } else { crate::settings::choices(home.root()) };
+    let mut options = kept.or_else(|| before.as_ref().map(|state| state.options.clone())).unwrap_or_default();
     let found = if order.what == What::Install { work.find_earlier(order.replaces.as_deref())? } else { None };
     if let Some((root, choices)) = found.filter(|_| !installed) {
         options.desktop = choices.desktop_hex;

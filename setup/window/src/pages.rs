@@ -389,7 +389,7 @@ impl Setup {
             page.quiet(&format!("Settings, keys, extensions and Time Machine, {}", size(*bytes)));
             page.space(6.0);
             let row = |stay: bool, name: &str, note: String| Row::new(Kind::Choice, Mark::Radio(self.keeps_settings == stay), name).note(note).lit(self.keeps_settings == stay).live(true);
-            page.row(row(true, "Keep", format!("Used again by a later installation. {}", short(folder))), Some(Act::Settings(true)));
+            page.row(row(true, "Keep", format!("Settings and installation options stay and are used by the next installation. {}", short(folder))), Some(Act::Settings(true)));
             page.space(4.0);
             page.row(row(false, "Move to Recycle Bin", "Includes the Time Machine with earlier versions of files and unsaved texts".into()), Some(Act::Settings(false)));
         }

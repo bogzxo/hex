@@ -1,4 +1,5 @@
-//! A copy of the settings from before an update, so that a version that doesn't start can't have spoiled them.
+//! A copy of the settings from before an update, so that a version that doesn't start can't have spoiled them. And what the user chose for an
+//! installation, for the next one after it was uninstalled.
 
 use std::fs;
 use std::io;
@@ -7,9 +8,27 @@ use std::path::{Path, PathBuf};
 use crate::disk;
 use crate::fault::Result;
 use crate::names::Name;
+use crate::state::Options;
 
 /// Settings, keys and lists of open files are small. What is larger is kept as it is and not copied.
 const MOST: u64 = 1 << 20;
+
+/// What was chosen for the installation that was uninstalled last.
+const CHOICES: &str = "installer.json";
+
+/// Keeps what was chosen beside the settings that stay. Without them there is nothing to come back to.
+pub(crate) fn keep_choices(settings: &Path, options: &Options) {
+    if settings.is_dir() {
+        // Uninstalling is done by then, and it is no fault if the next installation starts with the usual choices.
+        let _ = serde_json::to_vec_pretty(options).map(|text| fs::write(settings.join(CHOICES), text));
+    }
+}
+
+/// What was chosen for the installation before, if its settings are still there.
+pub(crate) fn choices(root: &Path) -> Option<Options> {
+    let kept = crate::system::settings_folder(root)?.join(CHOICES);
+    serde_json::from_slice(&disk::read_small(&kept, MOST).ok()?).ok()
+}
 
 fn copies(settings: &Path) -> PathBuf {
     settings.join("before-update")
