@@ -709,6 +709,8 @@ pub(crate) struct EngineWorkspaceView {
     play_keep: bool,
     /// The scene that runs, as the preview was last told of it.
     live: Option<Document>,
+    /// The open prefab, as the preview was last told of it, and the names that lead to its copies in the scene that runs.
+    copies: Option<(Document, Vec<Vec<String>>)>,
     /// The scene the running game went to, when it isn't the open one.
     elsewhere: Option<String>,
     /// Documents that a busy disk is still writing.
@@ -841,6 +843,7 @@ impl EngineWorkspaceView {
             lister: Lister::alone(),
             play_keep: false,
             live: None,
+            copies: None,
             elsewhere: None,
             files_to_open: Vec::new(),
             asks_map: None,
@@ -1226,7 +1229,7 @@ impl EngineWorkspaceView {
                 self.document = Some(document);
                 self.result(Ok(()));
             }
-            self.live = None;
+            (self.live, self.copies) = (None, None);
             self.eject = false;
             self.children.tree.get_mut().show_local();
             self.children.tree.get_mut().set_remote(Vec::new());
@@ -1239,8 +1242,23 @@ impl EngineWorkspaceView {
     /// From here on edits of the open document go to the preview, when it runs `scene`.
     pub(crate) fn follow_scene(&mut self, scene: &std::path::Path) {
         self.live = self.document.as_ref().filter(|document| same_file(&document.path, scene)).cloned();
+        self.copies = self.copies_in(scene);
         let inside = self.root.as_deref().and_then(|root| scene.strip_prefix(root).ok()).unwrap_or(scene);
         self.elsewhere = self.live.is_none().then(|| inside.to_string_lossy().replace('\\', "/"));
+    }
+
+    /// The open prefab as the game has read it, and the names that lead to its copies in `scene`. `None` without any.
+    fn copies_in(&self, scene: &std::path::Path) -> Option<(Document, Vec<Vec<String>>)> {
+        let (root, document) = (self.root.as_deref()?, self.document.as_ref()?);
+        if same_file(&document.path, scene) {
+            return None;
+        }
+        let running = Document::load(scene).ok()?;
+        let is_open = |base: &str| prefabs::locate(root, base).is_ok_and(|path| same_file(&path, &document.path));
+        let names = pipeline::numbered_paths(&running).into_iter().zip(&running.entities);
+        let copies: Vec<_> = names.filter(|(_, entity)| entity.base.as_deref().is_some_and(is_open)).map(|(names, _)| names).collect();
+        let read = Document::load(&document.path).ok()?;
+        (!copies.is_empty()).then_some((read, copies))
     }
 
     /// The names that lead to what is chosen, which stay when the text around it is another one.
@@ -1350,6 +1368,15 @@ impl EngineWorkspaceView {
 
     /// What the preview has not been told of yet.
     pub(crate) fn live_edits(&mut self) -> Vec<horizon::bridge::BridgeMessage> {
+        if let (Some((told, copies)), Some(doc)) = (&mut self.copies, &self.document) {
+            if !self.running || told.source == doc.source || told.path != doc.path {
+                return Vec::new();
+            }
+            let inspector = &self.inspector;
+            let edits = pipeline::live_edits(told, doc, &|script, field, given| inspector.script_default(script, field, given));
+            told.clone_from(doc);
+            return pipeline::in_copies(&edits, copies);
+        }
         let (Some(live), Some(doc)) = (&mut self.live, &self.document) else {
             return Vec::new();
         };
@@ -1399,6 +1426,7 @@ impl EngineWorkspaceView {
         self.children.tree.get_mut().set_remote(Vec::new());
         // The game read the file, which may be behind the document. The next look sends what differs.
         self.live = if is_open { Document::load(&path).ok() } else { None };
+        self.copies = self.copies_in(&path);
         self.elsewhere = (!is_open).then(|| scene.to_owned());
         self.push_console(format!("Scene changed to {scene}"), false);
     }
@@ -3243,6 +3271,38 @@ mod script_saved_tests {
         // Stop doesn't bring the old scene back.
         view.set_runtime(false, false);
         assert!(view.document.as_ref().unwrap().source.contains("Lamp"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_running_scene_hears_of_an_open_prefab_for_each_of_its_copies() {
+        let root = std::env::temp_dir().join(format!("hex-prefab-live-{}", std::process::id()));
+        for folder in ["scenes", "prefabs"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let (scene, prefab) = (root.join("scenes/Main.scene.hor"), root.join("prefabs/runner.prefab.hor"));
+        std::fs::write(&scene, "scene 3d\nentity Hall {\n    entity One: prefabs.runner {},\n}\nentity Two: prefabs.runner {}\nentity Other: prefabs.lamp {}\n").unwrap();
+        let runner = "prefab 3d\nentity Runner {\n    position: (0, 0, 0),\n    entity Model {\n        SoftMotion3D soft { chest: { amount: 1.5 } },\n    },\n}\n";
+        std::fs::write(&prefab, runner).unwrap();
+        let mut view = EngineWorkspaceView::new();
+        view.set_workspace_data(Some(root.clone()), None);
+        view.load(prefab.clone());
+        view.set_runtime(true, false);
+        view.follow_scene(&scene);
+        assert!(view.live_edits().is_empty(), "the game has read the prefab");
+        // The place of the root is that of each copy.
+        let changed = runner.replace("1.5", "2.5").replace("(0, 0, 0)", "(3, 0, 0)");
+        view.document = Some(Document::parse(prefab.clone(), changed).unwrap());
+        let edits = view.live_edits();
+        let told: Vec<_> = edits
+            .iter()
+            .map(|edit| match edit {
+                horizon::bridge::BridgeMessage::SetComponent { entity, component, fields } => format!("{} {component} {fields}", entity.join("/")),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(told, [r#"Hall/One/Model SoftMotion3D "chest.amount": 2.5"#, r#"Two/Model SoftMotion3D "chest.amount": 2.5"#]);
+        assert!(view.live_edits().is_empty(), "it is told once");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

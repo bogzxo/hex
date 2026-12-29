@@ -325,6 +325,29 @@ pub(super) fn live_edits(was: &Document, now: &Document, default: DefaultOf) -> 
     out
 }
 
+/// The `edits` of a prefab for each of its `copies` in the running scene. A copy has a place, tags and a layer of its own.
+/// Entities that came or went are in the game from its next start.
+pub(super) fn in_copies(edits: &[BridgeMessage], copies: &[Vec<String>]) -> Vec<BridgeMessage> {
+    let mut out = Vec::new();
+    for edit in edits {
+        let (BridgeMessage::SetComponent { entity: inside, component, .. } | BridgeMessage::RemoveComponent { entity: inside, component }) = edit
+        else {
+            continue;
+        };
+        if inside.len() == 1 && matches!(component.as_str(), "Transform2D" | "Transform3D" | "Entity") {
+            continue;
+        }
+        for copy in copies {
+            let mut edit = edit.clone();
+            if let BridgeMessage::SetComponent { entity, .. } | BridgeMessage::RemoveComponent { entity, .. } = &mut edit {
+                *entity = copy.iter().chain(inside.iter().skip(1)).cloned().collect();
+            }
+            out.push(edit);
+        }
+    }
+    out
+}
+
 /// What is another in the entity `id` than it was in `before`.
 fn changes_of(
     (was, before): (&Document, usize),
