@@ -3,6 +3,7 @@
 use super::*;
 use crate::agentic::lasting::tests::{ask, events, folder, here, request, said, tools};
 use crate::agentic::model::ProviderKind;
+use crate::agentic::models::Mark;
 
 fn hears(codex: &mut Codex, line: &str) -> Out {
     let mut out = Out::default();
@@ -40,11 +41,11 @@ const OVER: &str = r#"{"method":"turn/completed","params":{"threadId":"t-1","tur
 fn a_conversation_begins_with_the_tools_and_each_turn_with_its_rights() {
     let (_, lines) = codex(None, Ask { model: "m".into(), effort: Some("low".into()), ..ask("hello", PermissionMode::Plan) });
     let methods: Vec<_> = lines.iter().filter_map(|line| text(line, "/method")).collect();
-    assert_eq!(methods, ["initialize", "initialized", "account/read", "model/list", "thread/start", "turn/start"]);
-    let hex = &lines[4]["params"]["config"]["mcp_servers.hex"];
+    assert_eq!(methods, ["initialize", "initialized", "account/read", "config/read", "model/list", "thread/start", "turn/start"]);
+    let hex = &lines[5]["params"]["config"]["mcp_servers.hex"];
     assert_eq!((&hex["args"], &hex["enabled"], &hex["env_vars"]), (&json!(["--mcp"]), &json!(true), &json!(["HEX_TOOLS", "HEX_TICKET"])));
     assert!(!lines.iter().any(|line| line.to_string().contains("secret-word")), "the ticket goes only into the environment");
-    let turn = &lines[5]["params"];
+    let turn = &lines[6]["params"];
     assert_eq!((&turn["sandboxPolicy"], &turn["approvalPolicy"], &turn["approvalsReviewer"]), (&json!({ "type": "readOnly" }), &json!("never"), &json!("user")));
     assert_eq!((&turn["model"], &turn["effort"], &turn["input"][0]["text"]), (&json!("m"), &json!("low"), &json!("hello")));
     let beside = turn["input"][1]["text"].as_str().expect("what Hex says to it");
@@ -67,8 +68,8 @@ fn a_conversation_begins_with_the_tools_and_each_turn_with_its_rights() {
 #[test]
 fn a_conversation_that_is_gone_begins_anew_with_the_words_before() {
     let (_, lines) = codex(Some("t-0"), Ask { anew: "before, hello".into(), ..ask("hello", PermissionMode::Auto) });
-    assert_eq!((text(&lines[4], "/method"), text(&lines[4], "/params/threadId")), (Some("thread/resume"), Some("t-0")));
-    assert_eq!(text(&lines[5], "/params/input/0/text"), Some("hello"));
+    assert_eq!((text(&lines[5], "/method"), text(&lines[5], "/params/threadId")), (Some("thread/resume"), Some("t-0")));
+    assert_eq!(text(&lines[6], "/params/input/0/text"), Some("hello"));
     let mut codex = Codex::new(&TurnRequest { session: Some("t-0".into()), ..request(ProviderKind::Codex) });
     let mut out = Out::default();
     codex.begin(&mut out);
@@ -77,8 +78,8 @@ fn a_conversation_that_is_gone_begins_anew_with_the_words_before() {
     hears(&mut codex, r#"{"id":2,"result":{"account":null,"requiresOpenaiAuth":false}}"#);
     let there = hears(&mut codex, r#"{"error":{"code":-32600,"message":"no rollout found for thread id t-0"},"id":3}"#);
     assert_eq!(text(&there.lines[0], "/method"), Some("thread/start"));
-    let there = hears(&mut codex, r#"{"id":4,"result":{"thread":{"id":"t-2"}}}"#);
-    assert_eq!(there.events, [DriverEvent::Session("t-2".into())]);
+    let there = hears(&mut codex, r#"{"id":4,"result":{"thread":{"id":"t-2"},"model":"a"}}"#);
+    assert_eq!(there.events, [DriverEvent::Session("t-2".into()), DriverEvent::Uses("a".into())]);
     assert_eq!(text(&there.lines[0], "/params/input/0/text"), Some("before, hello"));
     // Started ahead, before anybody said something.
     let mut ahead = Codex::new(&TurnRequest { session: Some("t-0".into()), ..request(ProviderKind::Codex) });
@@ -155,6 +156,27 @@ fn nobody_signed_in_is_known_before_a_conversation_begins() {
     // It may also turn out later.
     let (mut codex, _) = self::codex(None, ask("hello", PermissionMode::Auto));
     assert!(hears(&mut codex, r#"{"method":"turn/completed","params":{"threadId":"t-1","turn":{"id":"u-1","status":"failed","error":{"message":"unexpected status 401 Unauthorized"}}}}"#).signed_out);
+}
+
+#[test]
+fn asked_for_its_models_only_it_begins_no_conversation() {
+    let mut codex = Codex::for_models(&request(ProviderKind::Codex));
+    codex.begin(&mut Out::default());
+    hears(&mut codex, r#"{"id":1,"result":{}}"#);
+    let there = hears(&mut codex, r#"{"id":2,"result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}}"#);
+    assert_eq!(there.lines.iter().map(|line| text(line, "/method")).collect::<Vec<_>>(), [Some("config/read"), Some("model/list")]);
+    let models = r#"{"id":"models","result":{"data":[{"model":"a","displayName":"A","isDefault":true}]}}"#;
+    assert!(events(&mut codex, models).is_empty(), "it isn't known yet which one is set");
+    let settings = r#"{"id":"settings","result":{"config":{"model":"mine","mcp_servers":{"a":{"env":{"KEY":"secret-word"}}}}}}"#;
+    let said = events(&mut codex, settings);
+    assert!(!format!("{said:?} {:?}", codex.settings).contains("secret-word"), "nothing else of the settings is kept");
+    let [DriverEvent::Models(models)] = &said[..] else { panic!("{said:?}") };
+    assert_eq!(models.iter().map(|model| (model.value.as_str(), model.mark)).collect::<Vec<_>>(), [("mine", Mark::Own), ("a", Mark::No)]);
+    // An older one has no such question.
+    let mut codex = Codex::for_models(&request(ProviderKind::Codex));
+    assert!(events(&mut codex, r#"{"id":"settings","error":{"message":"unknown method"}}"#).is_empty());
+    let list = r#"{"id":"models","result":{"data":[{"model":"a","displayName":"A","isDefault":true}]}}"#;
+    assert!(matches!(&events(&mut codex, list)[..], [DriverEvent::Models(models)] if models[0].mark == Mark::Recommended));
 }
 
 #[test]

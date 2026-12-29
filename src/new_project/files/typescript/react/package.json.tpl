@@ -1,0 +1,31 @@
+{
+  "name": "{{kebab}}",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "lint": "eslint .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@testing-library/dom": "10.4.1",
+    "@testing-library/react": "16.3.3",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.4.0",
+    "eslint": "10.17.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "jsdom": "31.3.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.79.0",
+    "vite": "8.4.6",
+    "vitest": "5.1.2"
+  }
+}

@@ -16,10 +16,12 @@ use super::{Known, last_word};
 const FLOATS: f32 = 0.05;
 /// As much of something may be in the ground, from 0 to 1.
 const SUNK: f32 = 0.5;
+/// The same for blocks. A rock looks right half in the ground, and a box doesn't.
+const BLOCK_SUNK: f32 = 0.2;
 /// The part of the smaller box that both have, from which on two things are looked at.
 const SHARED: f32 = 0.15;
 /// Leaves and branches of plants go through each other above this height, in metres.
-const CROWNS: f32 = 2.0;
+const CANOPY: f32 = 2.0;
 /// How deep in water something may stand, in metres.
 const WET: f32 = 0.3;
 /// The part of a road that has to be free, and how high over it somebody looks for obstacles.
@@ -59,7 +61,7 @@ impl Known {
     pub(super) fn check(&self, spot: Option<(&Spot, Option<f32>)>, goes_on: &dyn Fn() -> bool) -> Result<String, String> {
         let shores = self.measurer.shores();
         let ways = self.measurer.ways();
-        let part = spot.map(|(spot, radius)| self.part(spot, radius, &ways)).transpose()?;
+        let part = spot.map(|(spot, radius)| self.part(spot, radius, &ways, &shores)).transpose()?;
         let mut found = self.odd(part.as_ref(), &shores, &ways, goes_on)?;
         self.on_foot(part.as_ref(), &shores, &mut found, goes_on);
         self.costs(part.as_ref(), &mut found);
@@ -138,11 +140,16 @@ impl Known {
             let (thing, (low, high)) = (body.thing, body.thing.span);
             let at = xz((low + high) * 0.5);
             // A floor or a path is flat and may lie in the ground, so only what is seen of it says something.
-            if let Some(stands) = self.measurer.stands(body).filter(|stands| stands.sunk >= SUNK && high.y - low.y > 0.3) {
-                let how = if stands.sunk >= 1.0 { "is wholly below the ground".to_owned() } else { format!("is {:.0} % below the ground", stands.sunk * 100.0) };
-                all.push(format!("{} at {at} {how}", thing.name));
-            } else if let Some(above) = self.measurer.land_above_floor(body) {
+            let stands = self.measurer.stands(body).filter(|_| high.y - low.y > 0.3);
+            let is_sunk = |share: f32| stands.filter(|stands| stands.sunk >= share);
+            let above = if is_sunk(SUNK).is_none() { self.measurer.land_above_floor(body) } else { None };
+            let is_block = thing.parts.iter().all(|id| self.measurer.of::<PrototypeBlock3D>(*id).is_some());
+            if let Some(above) = above {
                 all.push(format!("the ground comes up to {} m through the floor of {} at {at}", m(above.max(0.1)), thing.name));
+            } else if let Some(stands) = is_sunk(if is_block { BLOCK_SUNK } else { SUNK }) {
+                let deep = stands.sunk * (high.y - low.y);
+                let how = if stands.sunk >= 1.0 { "is wholly below the ground".to_owned() } else { format!("is {} m in the ground, {:.0} % of its height", m(deep), stands.sunk * 100.0) };
+                all.push(format!("{} at {at} {how}", thing.name));
             }
         }
         all
@@ -161,14 +168,14 @@ impl Known {
             let shared = volume((low, high)) / volume(a.thing.span).min(volume(b.thing.span));
             // Crowns grow through each other and over roofs, trunks don't.
             let has_plant = is_plant(a.thing) || is_plant(b.thing);
-            if has_plant && low.y > a.thing.span.0.y.max(b.thing.span.0.y) + CROWNS || has_plant && !trunks_meet(a.thing, b.thing, &is_plant) {
+            if has_plant && low.y > a.thing.span.0.y.max(b.thing.span.0.y) + CANOPY || has_plant && !trunks_meet(a.thing, b.thing, &is_plant) {
                 continue;
             }
             if shared >= SHARED && a.is_through(b) {
                 let (small, large) = if a.thing.ground() < b.thing.ground() { (a.thing, b.thing) } else { (b.thing, a.thing) };
                 let is_twin = small.what == large.what && small.span.0.distance(large.span.0) < 0.02 && small.span.1.distance(large.span.1) < 0.02;
                 let how = if is_twin { "stands in the same place as" } else { "goes through" };
-                all.push((format!("{} {how} {} at {}", small.name, large.name, xz((low + high) * 0.5)), small.within.clone(), small.what.clone(), large.name.clone()));
+                all.push((format!("{} {how} {} at {}", small.name, large.name, xz((low + high) * 0.5)), small.within.clone(), small.kind(), large.name.clone()));
             }
         }
         // Many of a kind in the same thing are one line.
@@ -230,7 +237,12 @@ impl Known {
                     }
                 }
             }
-            all.extend(worst.into_iter().map(|(name, (free, at))| format!("{name} stands on {} at {} and leaves {} of its {} m", way.name, xz(at), m(free.max(0.0)), m(way.width[1]))));
+            // The place of the thing itself, unless it is so long that its middle is somewhere else.
+            let place = |name: &str, at: Vec3| {
+                let middle = bodies.iter().find(|body| body.thing.name == name).map(|body| (body.thing.span.0 + body.thing.span.1) * 0.5);
+                middle.filter(|middle| Vec2::new(middle.x - at.x, middle.z - at.z).length() <= way.width[1]).unwrap_or(at)
+            };
+            all.extend(worst.into_iter().map(|(name, (free, at))| format!("{name} stands on {} at {} and leaves {} of its {} m", way.name, xz(place(name, at)), m(free.max(0.0)), m(way.width[1]))));
         }
         all
     }
@@ -295,7 +307,11 @@ impl Known {
             }
         }
         let count = places.len();
+        let has_blocked = !all.is_empty();
         found.add(&format!("of {count} rooms, markers and tags not reached on foot"), all);
+        if has_blocked {
+            found.lines.push(format!("On foot is somebody {}", foot.says()));
+        }
     }
 
     /// What costs more in each frame than it shows.

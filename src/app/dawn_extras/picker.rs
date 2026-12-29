@@ -138,6 +138,7 @@ impl HexApp {
 
     /// Closes the overlay and gives the keyboard back to what had it.
     pub(in crate::app) fn dawn_close_picker(&mut self, restore_focus: bool) {
+        self.agentic_close_models(restore_focus);
         let Some(open) = self.dawn_state.picker.open.take() else {
             return;
         };

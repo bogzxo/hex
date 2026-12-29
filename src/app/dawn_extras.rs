@@ -126,7 +126,7 @@ pub(super) struct DawnState {
 impl HexApp {
     /// Whether one of this module's pickers is open (it owns the keyboard like the palette does).
     pub(super) fn dawn_picker_open(&self) -> bool {
-        self.dawn_state.picker.is_open()
+        self.dawn_state.picker.is_open() || self.agentic_models_open()
     }
 
     pub(super) fn dawn_picker_widget(&self) -> Option<horizon_ui::WidgetId> {
@@ -199,6 +199,7 @@ impl HexApp {
         action: &horizon_ui::Action,
     ) -> bool {
         self.dawn_picker_action(widget, action)
+            || self.agentic_models_action(widget, action)
             || self.dawn_note_action(widget, action)
             || self.dawn_onboarding_ui_action(widget, action)
     }

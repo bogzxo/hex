@@ -198,6 +198,8 @@ struct Talk {
     before: Vec<DriverEvent>,
     /// It was started ahead and couldn't begin. The next message starts it anew, and the chat hears why.
     useless: bool,
+    /// Why it ended before anybody asked it something.
+    over: Option<DriverEvent>,
     /// When the turn is over if nothing more is heard.
     rests: Option<Instant>,
     wake: Option<Wake>,
@@ -305,6 +307,7 @@ impl Talk {
             ended: false,
             before: Vec::new(),
             useless: false,
+            over: None,
             rests: None,
             wake,
         }
@@ -413,6 +416,19 @@ impl Lasting {
     /// listen, such as connecting to its servers, is over then when the message comes.
     pub fn ahead(request: &TurnRequest, wake: Option<Wake>) -> Self {
         Self::of(request, Talk::new(tongue_of(request), wake))
+    }
+
+    /// Starts a program that is only to say its models. It hears its first request, and of Codex the one for the models.
+    pub fn for_models(request: &TurnRequest, wake: Option<Wake>) -> Self {
+        let tongue = if request.provider == ProviderKind::Codex { Box::new(codex::Codex::for_models(request)) } else { tongue_of(request) };
+        Self::of(request, Talk::new(tongue, wake))
+    }
+
+    /// Why a program that was started ahead has ended or can't begin, if it said so.
+    pub fn why_over(&self) -> Option<DriverEvent> {
+        let mut talk = self.shared.talk();
+        let failed = talk.before.iter().find(|event| matches!(event, DriverEvent::Failed(_))).cloned();
+        failed.or_else(|| talk.over.take())
     }
 
     fn of(request: &TurnRequest, talk: Talk) -> Self {
@@ -617,6 +633,11 @@ fn live(shared: &Arc<Shared>, mut request: TurnRequest) {
             talk.tell(said);
         }
         talk.tell(DriverEvent::Finished { code });
+    } else {
+        talk.over = said;
+        if let Some(wake) = &talk.wake {
+            wake();
+        }
     }
 }
 

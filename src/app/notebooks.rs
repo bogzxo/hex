@@ -552,11 +552,10 @@ impl HexApp {
         let Some(open) = self.notebooks_state.open.as_mut() else {
             return false;
         };
-        let mut text = file::write(&open.notebook);
-        if open.on_disk.as_ref().is_some_and(|bytes| bytes.windows(2).any(|pair| pair == b"\r\n")) {
-            text = text.replace('\n', "\r\n");
-        }
-        if let Err(error) = write_atomic(&path, text.as_bytes()) {
+        let text = file::write(&open.notebook);
+        // A file that has these bytes already keeps its date too.
+        let same = std::fs::read(&path).is_ok_and(|bytes| bytes == text.as_bytes());
+        if !same && let Err(error) = write_atomic(&path, text.as_bytes()) {
             self.set_status(format!("Can't save {}: {error}", path.display()), true);
             return false;
         }
@@ -842,6 +841,33 @@ mod tests {
         assert!(hex.tools_handle_command("debug.trust_workspace_and_run"));
         assert!(hex.tools.policy.trusts(&project) && hex.tools_state.after_trust.is_none());
         assert!(hex.notebooks_state.kernel.is_none());
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// A file that Colab wrote. Its indent and the order of its keys aren't those of Jupyter.
+    #[test]
+    fn saving_a_notebook_writes_only_what_somebody_changed() {
+        let (mut window, folder) = with_a_file("faithful-notebook");
+        let path = folder.join("project").join("colab.ipynb");
+        let file = "{\r\n  \"nbformat\": 4,\r\n  \"nbformat_minor\": 0,\r\n  \"cells\": [\r\n    {\r\n      \"source\": [\r\n        \"a = 1\"\r\n      ],\r\n      \"cell_type\": \"markdown\",\r\n      \"metadata\": {}\r\n    }\r\n  ],\r\n  \"metadata\": {}\r\n}";
+        std::fs::write(&path, file).unwrap();
+        let hex = app(&mut window);
+        hex.notebooks_open(&path);
+        hex.notebooks_poll(1.0);
+        assert!(!hex.notebooks_unsaved(), "opening changes nothing");
+        assert!(hex.notebooks_save());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), file);
+
+        let tab = hex.notebooks_state.open.as_ref().expect("is open").tab;
+        hex.with_editor(|editor| {
+            let document = editor.tab_by_id_mut(tab).expect("has its tab").document_mut();
+            document.set_text(document.text().replace("a = 1", "a = 2"));
+        });
+        hex.notebooks_poll(1.0);
+        assert!(hex.notebooks_unsaved());
+        assert!(hex.notebooks_save());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), file.replace("a = 1", "a = 2"));
         drop(window);
         let _ = std::fs::remove_dir_all(folder);
     }

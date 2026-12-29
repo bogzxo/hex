@@ -26,9 +26,13 @@ use super::game::Game;
 use super::play::{Slot, end_of_test, held, new_lines, table};
 use super::run::Step;
 use crate::app::HexApp;
+use crate::app::session::rust_hex_data_dir;
 use crate::testing::debugged::{self, Ready};
 use crate::testing::{TestCase, TestProject};
-use crate::tools::catalog::DebugAdapterSpec;
+use crate::tools::browser::Opener;
+use crate::tools::catalog::ProjectKind;
+use crate::tools::debug::DebugLaunchConfig;
+use crate::tools::java;
 use crate::tools::launch::{LaunchConfiguration, LaunchRefusal};
 use crate::tools::programs::Started;
 
@@ -61,6 +65,14 @@ const LONGEST_REASON: usize = 2400;
 const WATCHED: &str = "\u{1}hex\u{1}";
 /// Between two of the values that a watched line logs.
 const NEXT: &str = " \u{1} ";
+
+/// A test that has begun and waits for a debugger, with the program that started it.
+enum Waiting {
+    /// The debugger goes into the process with this number.
+    Process(u32, Started),
+    /// The launch says where the test listens.
+    Listens(Started),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -146,7 +158,8 @@ pub(super) struct Debugged {
     wrote: VecDeque<String>,
     /// It ended with an error.
     failed: bool,
-    start: Option<program::Start>,
+    start: Option<DebugLaunchConfig>,
+    page: Opener,
     /// What started the process, such as `dotnet test`.
     _runner: Option<Started>,
 }
@@ -174,7 +187,7 @@ fn placed(stops: &Stops) -> Vec<(String, Vec<DebugBreakpoint>)> {
 
 impl Debugged {
     fn new(session: DebugSession, whose: Whose, what: String) -> Self {
-        Self { session: Arc::new(session), whose, what, stand: Stand::default(), frame: 0, said: VecDeque::new(), left_out: 0, wrote: VecDeque::new(), failed: false, start: None, _runner: None }
+        Self { session: Arc::new(session), whose, what, stand: Stand::default(), frame: 0, said: VecDeque::new(), left_out: 0, wrote: VecDeque::new(), failed: false, start: None, page: Opener::default(), _runner: None }
     }
 
     pub(super) const fn is_in_own_game(&self) -> bool {
@@ -216,6 +229,7 @@ impl Debugged {
                 DebugEventKind::Output if matches!(self.whose, Whose::Program) => {
                     if let Some((_, text)) = event.output() {
                         let text = text.to_owned();
+                        self.page.read(&text);
                         self.say(&text);
                     }
                 }
@@ -227,6 +241,9 @@ impl Debugged {
                 }
                 DebugEventKind::Output | DebugEventKind::BreakpointsChanged => {}
             }
+        }
+        if let Some(said) = self.page.open(&self.session) {
+            self.say(&said);
         }
         if self.stand.ended.is_none()
             && let Some(why) = self.session.failed()
@@ -964,6 +981,7 @@ impl Desk {
             wrote: VecDeque::new(),
             failed: false,
             start: None,
+            page: Opener::default(),
             _runner: None,
         };
         let mut hand = Hand { desk: self, debugged: &mut debugged, game: None, cancel };
@@ -1043,32 +1061,39 @@ impl Desk {
             Target::Test(project, test) => {
                 let what = format!("The test {}", test.full_name);
                 let (of, name) = (project.id.clone(), test.full_name.clone());
-                let seed = self.host.in_window(move |hex| hex.testing_controller().seed_of(&of, &name))?;
-                match debugged::ready(&project, &test, seed, &|| cancel.is_stopped())? {
+                let (seed, pythons) = self.host.in_window(move |hex| (hex.testing_controller().seed_of(&of, &name), hex.tools.pythons()))?;
+                let of = project.clone();
+                let java = self.host.in_window(move |hex| hex.testing_java(&of))?.map_err(|refusal| self.no_debugger(refusal))?;
+                match debugged::ready(&project, &test, seed, &pythons, java.as_deref(), &|| cancel.is_stopped())? {
                     Ready::Scene { root, scene, test } => return self.start_scene(slot, Some(&root.join(scene).to_string_lossy()), Some(&test), asked, cancel),
                     Ready::Program { adapter, options } => (adapter.to_owned(), options, what, None),
-                    Ready::Waits { adapter, process, runner } => (adapter.to_owned(), LaunchOptions::new("", ""), what, Some((process, runner))),
+                    Ready::Listens { port, options, runner } => {
+                        let adapter = self.host.in_window(move |hex| hex.tools.resolve_adapter(java::DEBUGGER))?.map_err(|refusal| self.no_debugger(refusal))?;
+                        return self.launch(slot, java::listening(adapter, port, options), what, Some(Waiting::Listens(runner)), cancel);
+                    }
+                    Ready::Waits { adapter, process, runner } => (adapter.to_owned(), LaunchOptions::new("", ""), what, Some(Waiting::Process(process, runner))),
                 }
             }
             Target::Program(config) => {
-                self.build_for_debugging(&config, cancel)?;
-                let (name, given) = (config.name.clone(), asked.args.clone());
-                let plan = self.host.in_window(move |hex| hex.tools.debug_plan_of(*config))?.map_err(|refusal| self.no_debugger(refusal))?;
-                let mut options = plan.launch.options;
-                if !given.is_empty() {
-                    options.arguments = given;
+                for part in config.parts() {
+                    self.build_for_debugging(part, cancel)?;
                 }
+                let (name, given) = (config.name.clone(), asked.args.clone());
+                let plan = self.host.in_window(move |hex| hex.tools.debug_plan_with(*config, given))?.map_err(|refusal| self.no_debugger(refusal))?;
+                let mut launch = plan.launch;
+                // The browser of the person's own session may still be open.
+                launch.keep_page(rust_hex_data_dir(), "page of an agent")?;
                 if let Some(input) = &asked.input {
-                    if plan.launch.adapter.id != crate::tools::hidl::HIDL_ADAPTER_ID {
+                    if launch.adapter.id != crate::tools::hidl::HIDL_ADAPTER_ID {
                         return Err("Only the debugger of HIDL can type into a program. Give this one a file or arguments, or start it in your own shell.".to_owned());
                     }
-                    options.more.push(("input".to_owned(), Value::from(input.as_str())));
+                    launch.options.more.push(("input".to_owned(), Value::from(input.as_str())));
                 }
-                return self.launch(slot, &plan.launch.adapter, options, name, None, cancel);
+                return self.launch(slot, launch, name, None, cancel);
             }
         };
         let spec = self.host.in_window(move |hex| hex.tools.resolve_adapter(&adapter))?.map_err(|refusal| self.no_debugger(refusal))?;
-        self.launch(slot, &spec, options, what, waits, cancel)
+        self.launch(slot, DebugLaunchConfig { adapter: spec, options, terminate_on_stop: true, page: None, beside: Vec::new() }, what, waits, cancel)
     }
 
     /// Why there is no debugger. When Hex can get it, the person is asked whether it should.
@@ -1084,6 +1109,13 @@ impl Desk {
 
     /// Builds what is debugged, if it is something that has to be built.
     fn build_for_debugging(&self, config: &LaunchConfiguration, cancel: &Cancel) -> Result<(), String> {
+        if config.kind == ProjectKind::Java {
+            let folder = config.working_directory.clone();
+            let server = self.host.in_window(move |hex| hex.debug_java_server(&folder))?.map_err(|refusal| self.no_debugger(refusal))?;
+            let prepared = java::prepare(&server, &java::Wanted::of(config, None), &|| cancel.is_stopped())?;
+            let built = config.clone();
+            return self.host.in_window(move |hex| hex.tools.note_prepared(&built, prepared));
+        }
         let asked = config.clone();
         let call = self.host.in_window(move |hex| hex.tools.debug_build(&asked))?.map_err(refused)?;
         if let Some(call) = call {
@@ -1095,30 +1127,40 @@ impl Desk {
                 return Err(format!("{} failed with {}, so nothing was started. `build` shows the errors in order.\n{}", step.shown(), ran.exit, end.join("\n")));
             }
         }
+        if let Some(call) = crate::tools::launch::asks_where(config) {
+            let step = Step { program: call.program, args: call.arguments, folder: config.working_directory.clone() };
+            let said = step.run(TO_BUILD, cancel)?.lines.join("\n");
+            let place = crate::tools::launch::said_where(config, &said).ok_or_else(|| format!("{} didn't say where the program is, so nothing was started.\n{}", step.shown(), short(&said, LONGEST_REASON)))?;
+            let built = config.clone();
+            self.host.in_window(move |hex| hex.tools.note_built(&built, place))?;
+        }
         Ok(())
     }
 
-    fn launch(&self, slot: &mut Slot, spec: &DebugAdapterSpec, mut options: LaunchOptions, what: String, waits: Option<(u32, Started)>, cancel: &Cancel) -> Result<String, String> {
-        if spec.id == crate::tools::hidl::HIDL_ADAPTER_ID {
-            options.kind = HIDL_KIND.to_owned();
+    fn launch(&self, slot: &mut Slot, mut config: DebugLaunchConfig, what: String, waits: Option<Waiting>, cancel: &Cancel) -> Result<String, String> {
+        if config.adapter.id == crate::tools::hidl::HIDL_ADAPTER_ID {
+            config.options.kind = HIDL_KIND.to_owned();
         } else {
-            options.kind.clone_from(&spec.dap_kind);
+            config.options.kind.clone_from(&config.adapter.dap_kind);
         }
-        // debugpy is a part of the Python that has it, and that is the one the tests run with.
-        let command = options.interpreter.as_ref().unwrap_or(&spec.command);
-        let session = DebugSession::start(command, &spec.args, crate::tools::hidl::debugger_folder(&options), true).map_err(|why| format!("{} didn't start: {why}", spec.display_name))?;
+        let session = config.begin(config.options.just_my_code).map_err(|why| format!("{} didn't start: {why}", config.adapter.display_name))?;
         let mut debugged = Debugged::new(session, Whose::Program, what);
-        debugged.start = waits.is_none().then(|| program::Start { adapter: spec.clone(), options: options.clone() });
+        debugged.start = waits.is_none().then(|| config.clone());
+        debugged.page = Opener::new(config.page, config.beside.iter().map(|(name, _)| name.as_str()));
         let stops = placed(&slot.stops);
         let waited = waits.is_some();
         match waits {
-            Some((process, runner)) => {
+            Some(Waiting::Process(process, runner)) => {
                 let mut attach = AttachOptions::new(process);
-                attach.kind.clone_from(&spec.dap_kind);
+                attach.kind.clone_from(&config.adapter.dap_kind);
                 debugged.session.attach(attach, stops);
                 debugged._runner = Some(runner);
             }
-            None => debugged.session.launch(options, stops),
+            Some(Waiting::Listens(runner)) => {
+                debugged.session.launch(config.options, stops);
+                debugged._runner = Some(runner);
+            }
+            None => debugged.session.launch(config.options, stops),
         }
         let mut hand = Hand { desk: self, debugged: &mut debugged, game: None, cancel };
         hand.until_begun()?;

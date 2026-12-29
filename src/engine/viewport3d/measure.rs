@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use glam::{Affine3A, Vec3};
-use horizon::components3d::{AssetPath, GroundMasks3D, KNEE, Mesh3D, PrototypeBlock3D, Scatter3D, ScatterCollision3D, Terrain3D, TerrainHeights3D};
+use horizon::components3d::{AssetPath, BlockCsg3D, GroundMasks3D, KNEE, Mesh3D, PrototypeBlock3D, Scatter3D, ScatterCollision3D, Terrain3D, TerrainHeights3D};
 use horizon::scatter::Cut;
 use horizon::scene::EntityId;
 use horizon::scene_view::join;
@@ -251,7 +251,12 @@ impl Measurer {
 
     /// The box of an entity with everything in it, as it stands in the world. `None` for one that has no size.
     pub fn span(&self, index: usize) -> Option<Span> {
-        join(self.view.scene.family(index).into_iter().filter_map(|id| self.view.exact_box(id)))
+        let world = &self.view.scene.world;
+        let own = self.view.scene.id_of(index);
+        // What is cut out of a block adds nothing to it, unless somebody asks for the cut itself.
+        let is_cut = |id: EntityId| world.get::<PrototypeBlock3D>(id).is_some_and(|block| block.csg == BlockCsg3D::Subtract);
+        let family = self.view.scene.family(index).into_iter().filter(|id| Some(*id) == own || !is_cut(*id));
+        join(family.filter_map(|id| self.view.exact_box(id)))
     }
 
     /// How far entities are from a place, those that are within `radius`, the nearest first.

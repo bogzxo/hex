@@ -10,6 +10,8 @@ use super::*;
 const MOST: f32 = 600.0;
 /// Metres above and below everything in it.
 const ABOVE: f32 = 4.0;
+/// Nobody needs more room to each side, in metres. A person goes through a door that is too narrow for larger figures of a game.
+const SLIM: f32 = 0.3;
 
 /// The ground of a scene for whoever walks, as an engine makes it for the figures of a game.
 pub(in crate::engine) struct OnFoot {
@@ -41,7 +43,7 @@ impl Measurer {
         }
         // A scene that has figures of its own says how large they are.
         let own = self.all::<NavMesh3D>().next().map(|(_, own)| own.clone()).unwrap_or_default();
-        let figure = Figure { radius: own.radius, height: own.height, step_height: own.step_height, slope_limit: own.slope_limit };
+        let figure = Figure { radius: own.radius.min(SLIM), height: own.height, step_height: own.step_height, slope_limit: own.slope_limit };
         let mut ground = Ground::new(low, high, figure).ok()?;
         let has_water = !shores.waters().is_empty();
         let is_deep = |at: Vec3| has_water && shores.at(at).is_some_and(|water| water.surface - at.y > own.wade_depth);
@@ -85,6 +87,7 @@ impl OnFoot {
         if !self.ground.holds(to) || !self.ground.holds(from) {
             return Reached::Unknown;
         }
+        let straight = from.distance(to);
         let Some(mut finder) = Finder::new(&self.ground) else { return Reached::Unknown };
         let Some((from, to)) = finder.stand(from, within).zip(finder.stand(to, within)) else { return Reached::NoGround };
         let mut way = Way::default();
@@ -96,8 +99,15 @@ impl OnFoot {
             return Reached::UpTo(way.end());
         }
         let mut last = from.place;
-        let metres = finder.corners(&way).into_iter().map(|corner| std::mem::replace(&mut last, corner).distance(corner)).sum();
-        Reached::After(metres)
+        let metres: f32 = finder.corners(&way).into_iter().map(|corner| std::mem::replace(&mut last, corner).distance(corner)).sum();
+        // The ground is made of cells, so its ends lie a little beside both places.
+        Reached::After(metres.max(straight))
+    }
+
+    /// Who walks, in words.
+    pub fn says(&self) -> String {
+        let Figure { radius, height, step_height, .. } = self.ground.figure();
+        format!("{} m wide and {height} m high, steps up to {step_height} m", radius * 2.0)
     }
 
     /// The ground that is nearest to a place.

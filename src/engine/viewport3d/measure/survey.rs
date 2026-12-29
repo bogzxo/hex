@@ -32,6 +32,19 @@ pub(in crate::engine) struct Thing {
 }
 
 impl Thing {
+    /// What it is one of: its name without a number at its end, and the prefab, model or shape. Things that somebody has given
+    /// different names aren't alike, even if all of them are boxes.
+    pub fn kind(&self) -> String {
+        let name = self.name.rsplit('/').next().unwrap_or(&self.name);
+        let stem = name.trim_end_matches(|letter: char| letter.is_ascii_digit() || " _-.()".contains(letter));
+        let says_the_same = stem.is_empty() || self.what.get(..stem.len()).is_some_and(|begins| begins.eq_ignore_ascii_case(stem));
+        match (says_the_same, self.what.is_empty()) {
+            (true, false) => self.what.clone(),
+            (_, true) => if stem.is_empty() { name } else { stem }.to_owned(),
+            (false, false) => format!("{stem}, {}", self.what),
+        }
+    }
+
     /// Square metres of its box from above.
     pub fn ground(&self) -> f32 {
         let size = self.span.1 - self.span.0;
@@ -106,7 +119,7 @@ impl Land {
 }
 
 impl Measurer {
-    pub(super) fn world(&self) -> &World {
+    pub(in crate::engine) fn world(&self) -> &World {
         &self.view.scene.world
     }
 

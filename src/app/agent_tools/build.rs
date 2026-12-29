@@ -14,10 +14,12 @@ use crate::app::HexApp;
 use crate::bridge::{DiagnosticItem, Severity};
 use crate::engine::publish;
 use crate::testing::native::cmake_folder;
-use crate::testing::runners::{find_python, hidl_program};
+use crate::tools::cmake::Preparation;
+use crate::testing::runners::hidl_program;
 use crate::testing::java;
 use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::problems::{parse_hidl_json, read_build_problems};
+use crate::tools::python::Pythons;
 use crate::tools::{TaskGroup, node};
 
 /// The longest that one program may take.
@@ -123,7 +125,7 @@ fn at_or_above(path: &Path, folders: &Folders) -> Vec<Place> {
 }
 
 /// The programs that do it, one after the other, or why there is none.
-fn steps(place: &Place, what: What, release: bool) -> Result<Vec<Step>, String> {
+fn steps(place: &Place, what: What, release: bool, pythons: &Pythons) -> Result<Vec<Step>, String> {
     let folder = place.folder.as_path();
     let file = place.file.to_string_lossy();
     let step = |program: &str, args: &[&str]| Step::new(folder, program, args);
@@ -171,12 +173,15 @@ fn steps(place: &Place, what: What, release: bool) -> Result<Vec<Step>, String> 
         Kind::CMake => {
             let how = if release { "Release" } else { "Debug" };
             let made = cmake_folder(folder);
-            let into = made.clone().unwrap_or_else(|| folder.join("build"));
-            let into = into.to_string_lossy();
+            let first = Preparation::of(folder, release);
+            let into = made.as_ref().unwrap_or(&first.into).to_string_lossy();
             let build = step("cmake", &["--build", &into, "--config", how]);
             match made {
                 Some(_) => vec![build],
-                None => vec![step("cmake", &["-S", ".", "-B", &into, &format!("-DCMAKE_BUILD_TYPE={how}")]), build],
+                None => {
+                    let words = first.arguments(&into);
+                    vec![step("cmake", &words.iter().map(String::as_str).collect::<Vec<_>>()), build]
+                }
             }
         }
         Kind::Dub => {
@@ -192,7 +197,7 @@ fn steps(place: &Place, what: What, release: bool) -> Result<Vec<Step>, String> 
             vec![step(&java::tool(folder, "gradlew", "gradle"), &[goal, "--console=plain", "-q"])]
         }
         Kind::Python => {
-            let python = find_python().ok_or("Python isn't installed here.")?;
+            let python = pythons.for_place(folder).path().ok_or("Python isn't installed here.")?.to_string_lossy().into_owned();
             let about = std::fs::read_to_string(folder.join("pyproject.toml")).unwrap_or_default();
             if !check {
                 if !about.contains("[build-system]") {
@@ -350,6 +355,7 @@ impl Desk {
         }
         // What the last build said is over with this one.
         self.host.in_window(|hex| hex.tools.clear_build_problems())?;
+        let pythons = self.host.in_window(|hex| hex.tools.pythons())?;
         let mut told_all = Vec::new();
         if asked.what == What::Build
             && asked.path.is_none()
@@ -359,7 +365,7 @@ impl Desk {
             return Ok(self.with_unsaved(told_all));
         }
         for place in &places {
-            let all = match steps(place, asked.what, asked.release) {
+            let all = match steps(place, asked.what, asked.release, &pythons) {
                 Ok(all) => all,
                 // One of several that has nothing to do is no reason to leave out the others.
                 Err(why) if places.len() > 1 => {
@@ -460,7 +466,7 @@ mod tests {
         let root = tempfile::tempdir().expect("a folder");
         let of = |file: &str, what, release| {
             let place = place_of(&root.path().join(file)).expect("a place");
-            steps(&place, what, release).map(|all| all.iter().map(Step::shown).collect::<Vec<_>>())
+            steps(&place, what, release, &Pythons::default()).map(|all| all.iter().map(Step::shown).collect::<Vec<_>>())
         };
         assert_eq!(of("Cargo.toml", What::Check, false).expect("steps"), ["cargo check --all-targets --message-format json"]);
         assert_eq!(of("Cargo.toml", What::Build, true).expect("steps"), ["cargo build --release --message-format json"]);

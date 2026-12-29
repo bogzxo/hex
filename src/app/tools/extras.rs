@@ -459,10 +459,6 @@ impl super::super::HexApp {
                 return true;
             }
         }
-        if let Some(of) = cmd_id.strip_prefix(super::task_files::WRITE) {
-            self.tools_write_tasks_for(of);
-            return true;
-        }
         if cmd_id.starts_with(RUN_COMMAND_PREFIX) {
             self.tools_run_task_by_command(cmd_id);
             return true;
@@ -656,22 +652,37 @@ impl super::super::HexApp {
     pub(super) fn tools_pick_task(&mut self) {
         let active = self.editor.active_path().map(Path::to_path_buf);
         let tasks = self.tools.refresh_tasks(active.as_deref(), None);
+        self.tools_refresh_launch_summary();
+        let mut detected = self.tools_detected_tasks();
+        // What somebody wrote down is there once.
+        detected.retain(|one| tasks.iter().all(|task| (&task.command, task.working_folder()) != (&one.command, one.working_folder())));
         let entries = TaskEntry::listed(tasks, &self.tools.tasks);
+        let detected = TaskEntry::listed(detected, &self.tools.tasks);
         let mut configure = Choice::new("", "Configure Tasks...");
-        configure.detail = if entries.is_empty() { "No tasks in this folder" } else { "" }.to_owned();
+        configure.detail = if entries.is_empty() && detected.is_empty() { "No tasks in this folder" } else { "" }.to_owned();
         configure.icon = "settings_gear".to_owned();
         configure.pinned = true;
-        let mut rows = Vec::with_capacity(entries.len() + 6);
-        for (at, entry) in entries.iter().enumerate() {
-            if at == 0 || entries[at - 1].group != entry.group {
-                let mut head = Choice::new("", entry.group.label());
-                head.header = true;
-                rows.push((head, DawnPick::Nothing));
-            }
+        let mut rows = Vec::with_capacity(entries.len() + detected.len() + 7);
+        let head = |text: &str| {
+            let mut head = Choice::new("", text);
+            head.header = true;
+            (head, DawnPick::Nothing)
+        };
+        let row = |entry: &TaskEntry| {
             let mut row = Choice::new("", entry.task.name.clone());
             row.detail = entry.detail();
             row.icon = entry.icon().to_owned();
-            rows.push((row, DawnPick::Run(entry.run_command())));
+            (row, DawnPick::Run(entry.run_command()))
+        };
+        for (at, entry) in entries.iter().enumerate() {
+            if at == 0 || entries[at - 1].group != entry.group {
+                rows.push(head(entry.group.label()));
+            }
+            rows.push(row(entry));
+        }
+        if !detected.is_empty() {
+            rows.push(head("Detected in This Folder"));
+            rows.extend(detected.iter().map(row));
         }
         rows.push((configure, DawnPick::Run("tasks.configure_tasks".to_owned())));
         self.dawn_pick("Select a task to run", rows);
@@ -681,9 +692,17 @@ impl super::super::HexApp {
     pub(super) fn tools_run_task_by_command(&mut self, cmd_id: &str) {
         let active = self.editor.active_path().map(Path::to_path_buf);
         let tasks = self.tools.refresh_tasks(active.as_deref(), None);
-        let Some(task) = task_for_run_command(cmd_id, &tasks).cloned() else {
-            self.set_status("The task is no longer in tasks.hor", true);
-            return;
+        let own = task_for_run_command(cmd_id, &tasks).cloned();
+        let (tasks, task) = if let Some(own) = own {
+            (tasks, own)
+        } else {
+            self.tools_refresh_launch_summary();
+            let detected = self.tools_detected_tasks();
+            let Some(task) = task_for_run_command(cmd_id, &detected).cloned() else {
+                self.set_status("The task doesn't exist any more", true);
+                return;
+            };
+            (detected, task)
         };
         match self.tools.tasks.build_plan(&tasks, &task, cfg!(windows)) {
             Ok(plan) => {
@@ -702,12 +721,18 @@ impl super::super::HexApp {
         }
     }
 
+    /// The commands that the projects of the folder have, as they were found the last time.
+    fn tools_detected_tasks(&self) -> Vec<crate::tools::HexTask> {
+        self.tools_state.project_summary.as_ref().map(|summary| self.tools.detected_tasks(summary)).unwrap_or_default()
+    }
+
     /// Runs the default task of a group (`Test`), or says there is none.
     fn tools_run_group_task(&mut self, group: TaskGroup, word: &str) {
         let active = self.editor.active_path().map(Path::to_path_buf);
+        self.tools_refresh_launch_summary();
         match self
             .tools
-            .plan_default_task(&group, active.as_deref(), cfg!(windows))
+            .plan_own_or_detected_task(&group, active.as_deref(), self.tools_state.project_summary.as_ref(), cfg!(windows))
         {
             Ok(Some(plan)) => {
                 if word == "test" {
@@ -715,7 +740,7 @@ impl super::super::HexApp {
                 }
                 self.terminal_run_task_plan(plan);
             }
-            Ok(None) => self.set_status(format!("No {word} task in tasks.hor"), false),
+            Ok(None) => self.set_status(format!("No {word} task in this folder"), false),
             Err(err) => self.set_status(err, true),
         }
     }
@@ -723,14 +748,18 @@ impl super::super::HexApp {
     /// Runs the first task that watches (a `watch` group, or a command like `dotnet watch`).
     fn tools_run_watch_task(&mut self) {
         let active = self.editor.active_path().map(Path::to_path_buf);
-        let tasks = self.tools.refresh_tasks(active.as_deref(), None);
+        let mut tasks = self.tools.refresh_tasks(active.as_deref(), None);
+        if !tasks.iter().any(is_watch) {
+            self.tools_refresh_launch_summary();
+            tasks = self.tools_detected_tasks();
+        }
         let Some(task) = tasks
             .iter()
             .find(|t| is_watch(t) && t.is_default)
             .or_else(|| tasks.iter().find(|t| is_watch(t)))
             .cloned()
         else {
-            self.set_status("No watch task in tasks.hor", false);
+            self.set_status("No watch task in this folder", false);
             return;
         };
         match self.tools.tasks.build_plan(&tasks, &task, cfg!(windows)) {

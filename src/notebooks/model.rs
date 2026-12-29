@@ -4,7 +4,34 @@
 //! newer) is kept as it was, so a notebook opened and saved by Hex only changes where it was
 //! changed. [`super::file`] reads and writes the JSON.
 
+use std::ops::Range;
+use std::sync::Arc;
+
 use serde_json::{Map, Value, json};
+
+/// Where something stands in the text of the file that it was read from, or nowhere yet. The text is shared by all the
+/// cells of a notebook. Two cells that say the same are equal wherever they stand.
+#[derive(Debug, Clone, Default)]
+pub struct InFile(Option<(Arc<str>, Range<usize>)>);
+
+impl InFile {
+    #[must_use]
+    pub fn new(file: &Arc<str>, place: Range<usize>) -> Self {
+        Self(Some((file.clone(), place)))
+    }
+
+    /// The text of the whole file and the place in it.
+    #[must_use]
+    pub const fn get(&self) -> Option<&(Arc<str>, Range<usize>)> {
+        self.0.as_ref()
+    }
+}
+
+impl PartialEq for InFile {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
 
 /// What a cell is: code run by the kernel, markdown shown written out, or raw text left as it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -50,6 +77,7 @@ pub struct NotebookCell {
     pub metadata: Map<String, Value>,
     /// Everything else the cell had in the file, written back as it came.
     pub rest: Map<String, Value>,
+    pub in_file: InFile,
 }
 
 impl NotebookCell {
@@ -225,6 +253,7 @@ pub struct Notebook {
     pub format_minor: i64,
     /// Everything else the file had at the top, written back as it came.
     pub rest: Map<String, Value>,
+    pub in_file: InFile,
 }
 
 impl Default for Notebook {
@@ -235,6 +264,7 @@ impl Default for Notebook {
             format: 4,
             format_minor: 5,
             rest: Map::new(),
+            in_file: InFile::default(),
         }
     }
 }

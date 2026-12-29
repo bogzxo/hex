@@ -351,7 +351,7 @@ impl HexSettings {
         let current_snapshot: BTreeMap<String, Value> = self.editor_values().into_iter().collect();
 
         for (key, value) in incoming {
-            if !is_workspace_key(&key) && !Self::discord_folder_may_set(&key, &value) {
+            if !is_workspace_key(&key) {
                 continue;
             }
             if let Some(user_val) = current_snapshot.get(&key) {

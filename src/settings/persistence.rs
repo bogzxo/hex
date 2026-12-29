@@ -926,4 +926,114 @@ mod tests {
         assert_eq!(load_from(&DiskStorage, &file).settings.motion_time, 300.0);
         let _ = std::fs::remove_dir_all(&folder);
     }
+
+    #[test]
+    fn unused_settings_load_without_error_and_leave_on_next_save() {
+        let removed: &[(&str, &str)] = &[
+            ("layers_height", "120"),
+            ("noon_fleet_width", "240"),
+            ("noon_context_width", "260"),
+            ("whats_changed_on_update", "false"),
+            ("macos_native_menu", "false"),
+            ("backdrop_wrap", "false"),
+            ("backdrop_terminal", "true"),
+            ("terminal_backdrop_scale", "0.8"),
+            ("terminal_backdrop_across", "0.2"),
+            ("terminal_backdrop_up", "0.3"),
+            ("terminal_backdrop_stretch", "1.5"),
+            ("backdrop_wrap_margin", "16"),
+            ("wrap_flow", "24"),
+            ("spell_check", "true"),
+            ("spell_check_language", "\"en-US\""),
+            ("visual_studio_keys_chosen", "true"),
+            ("agents_list_folds", "\"open\""),
+            ("agents_resume_after_limit", "false"),
+            ("agents_auto_settle_seconds", "60"),
+            ("mcp_hint_quiet", "true"),
+            ("render_scale_percent", "85"),
+            ("render_upscaler", "\"fsr1\""),
+            ("render_sharpness", "0.5"),
+            ("render_composition", "\"whole_frame\""),
+            ("notify_task_finished", "false"),
+            ("notify_agent_finished", "false"),
+            ("agents_reveal_terminal", "true"),
+            ("link_pair_biometrics", "false"),
+            ("spelling_system", "false"),
+            ("taskbar_progress", "false"),
+            ("low_latency", "true"),
+            ("edit_predictions_prompt_format", "\"qwen\""),
+            ("edit_predictions_kind", "\"fim\""),
+            ("edit_predictions_share", "true"),
+            ("edit_predictions_terminal", "true"),
+            ("edit_predictions_renames", "false"),
+            ("edit_predictions_far", "false"),
+            ("edit_predictions_system_prompt", "\"short\""),
+            ("edit_predictions_link_chat", "true"),
+            ("edit_predictions_notice_done", "true"),
+            ("llamacpp_autostart", "false"),
+            ("local_ai_favourites", "\"qwen\""),
+            ("discord_show_file", "false"),
+            ("discord_show_workspace", "false"),
+            ("discord_show_language_icon", "false"),
+            ("discord_idle_minutes", "20"),
+            ("discord_hide_globs", "[\"**/*.secret\"]"),
+            ("language_server_updates", "false"),
+            ("language_servers_checked", "\"2026-12-28\""),
+            ("backdrop_image", "\"C:/pictures/sea.png\""),
+            ("backdrop_scale", "0.9"),
+            ("backdrop_across", "0.1"),
+            ("backdrop_up", "0.2"),
+            ("backdrop_stretch", "1.2"),
+            ("backdrop_opacity", "0.4"),
+            ("extension_updates", "false"),
+            ("extensions_checked", "\"2026-12-28\""),
+        ];
+        assert_eq!(removed.len(), 57);
+        for (key, _) in removed {
+            assert!(is_gone(key) && is_known(key), "{key} should be retired");
+            assert!(super::super::table::row_of(key).is_none(), "{key} should have no active row");
+        }
+
+        let folder = tempfile::tempdir().expect("a folder");
+        let file = folder.path().join("settings.hor");
+        let mut body = String::from("let settings = {\n\teditor: {\n");
+        body.push_str("\t\ttab_size: 3,\n");
+        body.push_str("\t\tformat_on_save: true,\n");
+        body.push_str("\t\tcode_font: \"jetbrains\",\n");
+        body.push_str("\t\tagents_at_once: 4,\n");
+        body.push_str("\t\tof_tomorrow: 1,\n");
+        for (key, value) in removed {
+            body.push_str(&format!("\t\t{key}: {value},\n"));
+        }
+        body.push_str("\t},\n};\n");
+        std::fs::write(&file, &body).expect("written");
+
+        let mut loaded = load_from(&DiskStorage, &file);
+        assert!(loaded.load_error.is_none() && loaded.mistake.is_none(), "{:?}", loaded.load_error);
+        assert_eq!(loaded.settings.tab_size, 3);
+        assert!(loaded.settings.format_on_save);
+        assert_eq!(loaded.settings.code_font, "jetbrains");
+        assert_eq!(loaded.settings.agents_at_once, 4);
+
+        loaded.settings.tab_size = 5;
+        save_to(&DiskStorage, &file, &loaded.settings).expect("saved");
+
+        let text = std::fs::read_to_string(&file).expect("the file");
+        let sections = SettingsSections::try_read(&DiskStorage, &file)
+            .expect("valid settings")
+            .expect("sections");
+        let editor = SettingsSections::section(&sections, SettingsSections::EDITOR);
+        for (key, _) in removed {
+            assert!(!editor.iter().any(|(k, _)| k == key), "{key} was written back:\n{text}");
+            assert!(!text.contains(key), "{key} appeared in saved text:\n{text}");
+        }
+        assert!(editor.iter().any(|(k, v)| k == "of_tomorrow" && *v == Value::Number(1.0)), "{text}");
+
+        let reloaded = load_from(&DiskStorage, &file);
+        assert!(reloaded.load_error.is_none() && reloaded.mistake.is_none(), "{:?}", reloaded.load_error);
+        assert_eq!(reloaded.settings.tab_size, 5);
+        assert!(reloaded.settings.format_on_save);
+        assert_eq!(reloaded.settings.code_font, "jetbrains");
+        assert_eq!(reloaded.settings.agents_at_once, 4);
+    }
 }

@@ -86,9 +86,9 @@ impl HexApp {
             "" if provider == above.provider => above.model.clone(),
             asked => asked.to_owned(),
         };
-        let known = self.agentic_model_options(provider);
-        if !model.is_empty() && model != above.model && !known.is_empty() && !known.iter().any(|(value, _)| *value == model) {
-            let names: Vec<String> = known.iter().filter(|(value, _)| !value.is_empty()).map(|(value, _)| value.clone()).collect();
+        let known = state.models.of(provider);
+        if !model.is_empty() && model != above.model && !known.is_empty() && state.models.named(provider, &model).is_none() {
+            let names: Vec<String> = known.iter().map(|model| model.value.clone()).collect();
             return Err(format!("{} has no model {model}. It has {}.", provider.title(), joined(&names, "and")));
         }
         let program = fleet.program_of(of);
@@ -100,11 +100,13 @@ impl HexApp {
         }
 
         let now = clock_ms();
+        // The same model goes on thinking as much.
+        let effort = if provider == above.provider { above.effort.clone() } else { String::new() };
         let mode = above.mode;
         let Some(id) = self.agentic_state.fleet.new_helper(of, None, &wanted.name, task, now) else { return because("The chat is gone.") };
         if let Some(chat) = self.agentic_state.fleet.chat_mut(id) {
             chat.messages.iter_mut().for_each(|message| message.from = message.from.filter(|_| hears));
-            (chat.provider, chat.model, chat.mode) = (provider, model, mode_for(mode, provider));
+            (chat.provider, chat.model, chat.effort, chat.mode) = (provider, model, effort, mode_for(mode, provider));
             if let Some(helper) = &mut chat.helper {
                 (helper.turn, helper.unheard) = (turn, hears);
             }

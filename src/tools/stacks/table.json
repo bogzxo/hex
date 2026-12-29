@@ -1,0 +1,114 @@
+{
+  "stacks": [
+    { "id": "next", "name": "Next.js", "kind": "NodeTypeScript", "needs": { "any": ["next"] }, "shows": "page" },
+    { "id": "nuxt", "name": "Nuxt", "kind": "NodeTypeScript", "needs": { "any": ["nuxt"] }, "shows": "page", "servers": ["vtsls"] },
+    { "id": "sveltekit", "name": "SvelteKit", "kind": "NodeTypeScript", "needs": { "any": ["@sveltejs/kit"] }, "shows": "page" },
+    { "id": "astro", "name": "Astro", "kind": "NodeTypeScript", "needs": { "any": ["astro"] }, "shows": "page" },
+    { "id": "angular", "name": "Angular", "kind": "NodeTypeScript", "needs": { "any": ["@angular/core"] }, "shows": "page", "servers": ["angular"],
+      "tests_with": {
+        "package": "@angular/cli",
+        "arguments": ["test", "--watch=false"],
+        "report": ["--reporters=default", "--reporters=json", "--output-file={report}"],
+        "only": "--filter={pattern}"
+      } },
+    { "id": "react_native", "name": "React Native", "kind": "NodeTypeScript", "needs": { "any": ["react-native"] } },
+    { "id": "electron", "name": "Electron", "kind": "NodeTypeScript", "needs": { "any": ["electron"] }, "shows": "window", "window_port": "--remote-debugging-port={port}" },
+    { "id": "tauri_page", "name": "Tauri", "kind": "NodeTypeScript", "needs": { "any": ["@tauri-apps/cli", "@tauri-apps/api"] }, "shows": "window",
+      "scripts": [["tauri:dev"], ["tauri", "dev"]], "opens": "tauri" },
+    { "id": "nest", "name": "NestJS", "kind": "NodeTypeScript", "needs": { "any": ["@nestjs/core"] }, "shows": "server" },
+    { "id": "react", "name": "React", "kind": "NodeTypeScript", "needs": { "any": ["react-dom"] }, "shows": "page" },
+    { "id": "vue", "name": "Vue", "kind": "NodeTypeScript", "needs": { "any": ["vue"] }, "shows": "page", "servers": ["vtsls"] },
+    { "id": "svelte", "name": "Svelte", "kind": "NodeTypeScript", "needs": { "any": ["svelte"] }, "shows": "page" },
+    { "id": "express", "name": "Express", "kind": "NodeTypeScript", "needs": { "any": ["express"] }, "shows": "server" },
+    { "id": "fastify", "name": "Fastify", "kind": "NodeTypeScript", "needs": { "any": ["fastify"] }, "shows": "server" },
+    { "id": "hono", "name": "Hono", "kind": "NodeTypeScript", "needs": { "any": ["hono"] }, "shows": "server" },
+    { "id": "vite", "name": "Vite", "kind": "NodeTypeScript", "needs": { "any": ["vite"] }, "shows": "page" },
+    { "id": "page", "name": "Web Page", "kind": "NodeTypeScript", "needs": {}, "shows": "page", "is_served": true },
+    { "id": "tailwind", "name": "Tailwind CSS", "kind": "NodeTypeScript", "is_beside": true, "needs": { "any": ["tailwindcss"] }, "servers": ["tailwind"],
+      "settings": {
+        "css": { "css": { "lint": { "unknownAtRules": "ignore" } }, "scss": { "lint": { "unknownAtRules": "ignore" } }, "less": { "lint": { "unknownAtRules": "ignore" } } }
+      } },
+
+    { "id": "fastapi", "name": "FastAPI", "kind": "Python", "needs": { "any": ["fastapi"] }, "shows": "server",
+      "begins": {
+        "files": ["main.py", "app.py", "app/main.py", "src/main.py", "src/app/main.py", "api/main.py", "*/main.py", "*/app.py"],
+        "holds": "(?m)^(\\w+)\\s*(?::[^=\\n]+)?=\\s*(?:fastapi\\.)?FastAPI\\("
+      },
+      "run": ["{python}", "-m", "uvicorn", "{module}:{object}", "--reload"],
+      "debug": ["-m", "uvicorn", "{module}:{object}"] },
+    { "id": "django", "name": "Django", "kind": "Python", "needs": { "any": ["django"], "file": "manage.py" }, "shows": "server",
+      "begins": { "files": ["manage.py", "src/manage.py", "*/manage.py"], "holds": "DJANGO_SETTINGS_MODULE" },
+      "run": ["{python}", "{file}", "runserver"],
+      "debug": ["{file}", "runserver", "--noreload"],
+      "test": ["{python}", "{file}", "test"],
+      "test_unless": ["pytest-django"],
+      "tasks": [
+        { "name": "migrate", "command": ["{python}", "{file}", "migrate"] },
+        { "name": "make migrations", "command": ["{python}", "{file}", "makemigrations"] }
+      ] },
+    { "id": "flask", "name": "Flask", "kind": "Python", "needs": { "any": ["flask"] }, "shows": "server",
+      "begins": {
+        "files": ["app.py", "main.py", "wsgi.py", "run.py", "app/__init__.py", "src/app.py", "*/app.py", "*/__init__.py", "src/*/__init__.py"],
+        "holds": "(?m)^(\\w+)\\s*(?::[^=\\n]+)?=\\s*(?:flask\\.)?Flask\\(|^def (create_app|make_app)\\("
+      },
+      "run": ["{python}", "-m", "flask", "--app", "{module}:{object}", "run", "--debug"],
+      "debug": ["-m", "flask", "--app", "{module}:{object}", "run"] },
+    { "id": "streamlit", "name": "Streamlit", "kind": "Python", "needs": { "any": ["streamlit"] }, "shows": "server",
+      "begins": { "files": ["streamlit_app.py", "app.py", "main.py", "src/app.py"], "holds": "(?m)^\\s*(?:import|from) streamlit" },
+      "run": ["{python}", "-m", "streamlit", "run", "{file}"],
+      "debug": ["-m", "streamlit", "run", "{file}", "--server.fileWatcherType", "none"] },
+    { "id": "pyside", "name": "Qt for Python", "kind": "Python", "needs": { "any": ["pyside6", "pyqt6"] }, "shows": "window" },
+    { "id": "pytorch", "name": "PyTorch", "kind": "Python", "is_beside": true, "needs": { "any": ["torch"] } },
+    { "id": "pandas", "name": "pandas", "kind": "Python", "is_beside": true, "needs": { "any": ["pandas"] } },
+
+    { "id": "blazor", "name": "Blazor", "kind": "DotNet", "needs": { "any": ["microsoft.net.sdk.blazorwebassembly", "microsoft.aspnetcore.components.webassembly", "microsoft.aspnetcore.components.webassembly.server"], "source": { "files": ["Program.cs"], "holds": "AddRazorComponents|AddServerSideBlazor" } }, "shows": "server" },
+    { "id": "aspnet", "name": "ASP.NET Core", "kind": "DotNet", "needs": { "any": ["microsoft.net.sdk.web"] }, "shows": "server" },
+    { "id": "maui", "name": ".NET MAUI", "kind": "DotNet", "needs": { "any": ["usemaui"] }, "shows": "window" },
+    { "id": "winui", "name": "WinUI", "kind": "DotNet", "needs": { "any": ["usewinui", "microsoft.windowsappsdk"] }, "shows": "window" },
+    { "id": "avalonia", "name": "Avalonia", "kind": "DotNet", "needs": { "any": ["avalonia"] }, "shows": "window" },
+    { "id": "wpf", "name": "WPF", "kind": "DotNet", "needs": { "any": ["usewpf"] }, "shows": "window" },
+    { "id": "winforms", "name": "Windows Forms", "kind": "DotNet", "needs": { "any": ["usewindowsforms"] }, "shows": "window" },
+    { "id": "ef_core", "name": "EF Core", "kind": "DotNet", "is_beside": true,
+      "needs": { "any": ["microsoft.entityframeworkcore", "microsoft.entityframeworkcore.sqlite", "microsoft.entityframeworkcore.sqlserver", "npgsql.entityframeworkcore.postgresql"] },
+      "tasks": [{ "name": "update database", "command": ["dotnet", "ef", "database", "update", "--project", "{file}"] }] },
+
+    { "id": "tauri", "name": "Tauri", "kind": "Cargo", "needs": { "any": ["tauri"] }, "shows": "window", "is_webview2": true },
+    { "id": "bevy", "name": "Bevy", "kind": "Cargo", "needs": { "any": ["bevy"] }, "shows": "window" },
+    { "id": "leptos", "name": "Leptos", "kind": "Cargo", "needs": { "any": ["leptos"] }, "shows": "page" },
+    { "id": "axum", "name": "Axum", "kind": "Cargo", "needs": { "any": ["axum"] }, "shows": "server" },
+    { "id": "actix", "name": "Actix Web", "kind": "Cargo", "needs": { "any": ["actix-web"] }, "shows": "server" },
+    { "id": "egui", "name": "egui", "kind": "Cargo", "needs": { "any": ["eframe"] }, "shows": "window" },
+    { "id": "clap", "name": "clap", "kind": "Cargo", "needs": { "any": ["clap"] }, "asks_arguments": true },
+
+    { "id": "gin", "name": "Gin", "kind": "Go", "needs": { "any": ["github.com/gin-gonic/gin"] }, "shows": "server",
+      "port": "Listening and serving HTTP on \\S*:(\\d+)" },
+    { "id": "chi", "name": "chi", "kind": "Go", "needs": { "any": ["github.com/go-chi/chi"] }, "shows": "server" },
+    { "id": "echo", "name": "Echo", "kind": "Go", "needs": { "any": ["github.com/labstack/echo"] }, "shows": "server",
+      "port": "http server started on \\S*:(\\d+)" },
+    { "id": "fiber", "name": "Fiber", "kind": "Go", "needs": { "any": ["github.com/gofiber/fiber"] }, "shows": "server" },
+    { "id": "cobra", "name": "Cobra", "kind": "Go", "needs": { "any": ["github.com/spf13/cobra"] }, "asks_arguments": true },
+    { "id": "go_http", "name": "net/http", "kind": "Go", "needs": { "source": { "files": ["main.go", "server.go", "cmd/*/main.go"], "holds": "http\\.(?:ListenAndServe|Server\\{)" } }, "shows": "server" },
+
+    { "id": "qt", "name": "Qt", "kind": "CMake", "needs": { "any": ["qt6", "qt5", "qt"] }, "shows": "window" },
+    { "id": "sdl3", "name": "SDL3", "kind": "CMake", "needs": { "any": ["sdl3"] }, "shows": "window" },
+    { "id": "raylib", "name": "raylib", "kind": "CMake", "needs": { "any": ["raylib"] }, "shows": "window" },
+    { "id": "googletest", "name": "GoogleTest", "kind": "CMake", "is_beside": true, "needs": { "any": ["gtest", "googletest"] } },
+    { "id": "vcpkg", "name": "vcpkg", "kind": "CMake", "is_beside": true, "needs": { "file": "vcpkg.json" } },
+    { "id": "conan", "name": "Conan", "kind": "CMake", "is_beside": true, "needs": { "file": "conanfile.txt" } },
+
+    { "id": "vibe_d", "name": "vibe.d", "kind": "Dub", "needs": { "any": ["vibe-d", "vibe-http", "vibe-d:http"] }, "shows": "server" },
+
+    { "id": "spring", "name": "Spring Boot", "kind": "Java", "needs": { "any": ["org.springframework.boot", "spring-boot-starter-parent", "spring-boot-maven-plugin"] }, "shows": "server",
+      "port": "Tomcat started on port \\D*(\\d+)", "gradle": "bootRun", "maven": "spring-boot:run" },
+    { "id": "quarkus", "name": "Quarkus", "kind": "Java", "needs": { "any": ["io.quarkus", "quarkus-maven-plugin"] }, "shows": "server", "gradle": "quarkusDev", "maven": "quarkus:dev" },
+    { "id": "javafx", "name": "JavaFX", "kind": "Java", "needs": { "any": ["org.openjfx.javafxplugin", "javafx-maven-plugin", "javafx-controls"] }, "shows": "window", "gradle": "run", "maven": "javafx:run", "as_modules": ["javafx-"] }
+  ],
+  "files": [
+    { "name": "Docker Compose", "files": ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"],
+      "tasks": [{ "name": "up", "command": ["docker", "compose", "up", "--build"] },
+                { "name": "down", "command": ["docker", "compose", "down"] },
+                { "name": "logs", "command": ["docker", "compose", "logs", "--follow"] }] },
+    { "name": "Docker", "files": ["Dockerfile", "Containerfile"],
+      "tasks": [{ "name": "image", "command": ["docker", "build", "--file", "{file}", "."] }] }
+  ]
+}

@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use glam::{Vec2, Vec3};
 use hidl_compiler::markers;
 use horizon::components3d::{
-    DirectionalLight3D, Environment3D, EnvironmentVolume3D, LightProbeVolume3D, OmniLight3D, ReflectionProbe3D, SpotLight3D, Streaming3D,
+    DirectionalLight3D, Environment3D, EnvironmentVolume3D, LightProbeVolume3D, OmniLight3D, ReflectionProbe3D, SpotLight3D, Streaming3D, Survey3D,
 };
+use horizon::scene::EntityId;
 use horizon::nature::Weather;
 use horizon::scene_view::join;
 
@@ -117,7 +118,7 @@ impl Known {
             self.terrain(land, &mut told);
         }
         told.list("Water", waters.iter().map(|water| self.water(water, &ways, &waters)).collect(), MOST_PLACES, "waters");
-        let lines = ways.iter().filter(|way| !has(way, "River3D")).map(|way| way_line(way, &mut told.odd)).collect();
+        let lines = ways.iter().filter(|way| !has(way, "River3D")).map(|way| way_line(way, self.painted_along(way), &mut told.odd)).collect();
         told.list("Ways", lines, MOST_PLACES, "ways");
         self.plants(&fields, &placed, &mut told);
         if wide > LARGE {
@@ -200,8 +201,44 @@ impl Known {
         }
     }
 
+    /// The layer that lies along a way and not beside it, and on how much of its length. What a road is when nobody has built one.
+    fn painted_along(&self, way: &Way) -> Option<(String, f32)> {
+        /// So many places of it are looked at.
+        const LOOKS: usize = 48;
+        /// Metres beside it where the ground is that of the land again.
+        const BESIDE: f32 = 1.5;
+        let half = way.width[1] * 0.5;
+        let flat = |at: Vec3| Vec2::new(at.x, at.z);
+        let (mut on, mut all) = (BTreeMap::<String, usize>::new(), 0);
+        let step = (way.line.len() / LOOKS).max(1);
+        for pair in way.line.windows(2).step_by(step) {
+            let (at, along) = (flat(pair[0]), (flat(pair[1]) - flat(pair[0])).normalize_or_zero());
+            let reach = Vec2::splat(half + BESIDE * 2.0);
+            let Some(land) = Survey3D::of(self.measurer.world(), Some([at - reach, at + reach]), 0.5) else { continue };
+            let [mut inside, mut outside] = [[0.0_f32; 4]; 2];
+            let mut ground = None;
+            for (number, spot) in land.spots().iter().enumerate().filter_map(|(number, spot)| Some((number, spot.as_ref()?))) {
+                let Some(shares) = spot.shares else { continue };
+                let away = (land.place_of(number) - at).perp_dot(along).abs();
+                let sum = if away <= half * 0.6 { &mut inside } else if away >= half + BESIDE { &mut outside } else { continue };
+                ground = Some(spot.land);
+                sum.iter_mut().zip(shares).for_each(|(sum, share)| *sum += share);
+            }
+            let Some(ground) = ground else { continue };
+            let most = |sum: [f32; 4]| (0..4).max_by(|a, b| sum[*a].total_cmp(&sum[*b])).filter(|most| sum[*most] > 0.0);
+            all += 1;
+            if let Some(own) = most(inside).filter(|own| Some(*own) != most(outside)) {
+                *on.entry(self.layer_name(ground, own)).or_default() += 1;
+            }
+        }
+        let (layer, count) = on.into_iter().max_by_key(|(_, count)| *count)?;
+        // A stretch of another ground that it goes over isn't painted for it.
+        let share = count as f32 / all as f32;
+        (share >= 0.4).then_some((layer, share))
+    }
+
     /// The name that the scene has for a layer of a terrain, or else its color in the mask.
-    pub(super) fn layer_name(&self, land: horizon::scene::EntityId, part: usize) -> String {
+    pub(super) fn layer_name(&self, land: EntityId, part: usize) -> String {
         const COLORS: [&str; 4] = ["base", "red", "green", "blue"];
         let document = &self.scene.document;
         let index = self.measurer.index_of(land);
@@ -247,16 +284,16 @@ impl Known {
 
     /// What stands there: things that are alike in one line, others each in its own, the largest first.
     fn stands(&self, things: &[Thing], is_large: bool, told: &mut Told) {
-        let mut groups: BTreeMap<(&str, &str), Vec<&Thing>> = BTreeMap::new();
+        let mut groups: BTreeMap<(&str, String), Vec<&Thing>> = BTreeMap::new();
         for thing in things {
-            groups.entry((&thing.within, &thing.what)).or_default().push(thing);
+            groups.entry((&thing.within, thing.kind())).or_default().push(thing);
         }
         let mut lines: Vec<(f32, String)> = Vec::new();
-        for ((within, what), all) in groups {
+        for ((within, kind), all) in groups {
             if all.len() < ALIKE {
                 lines.extend(all.iter().map(|thing| {
                     let (low, high) = thing.span;
-                    let what = if what.is_empty() { String::new() } else { format!(", {what}") };
+                    let what = if thing.what.is_empty() { String::new() } else { format!(", {}", thing.what) };
                     (thing.ground(), format!("{}{what}, {} at {}, from {} m up", thing.name, size(high - low), xz((low + high) * 0.5), m(low.y)))
                 }));
                 continue;
@@ -267,7 +304,7 @@ impl Known {
             let area = ((high.x - low.x) * (high.z - low.z)).max(1.0);
             let dense = all.len() as f32 / area * 10_000.0;
             let most = all.iter().map(|thing| thing.ground()).sum();
-            lines.push((most, format!("{} {what}{within}, between {} and {}, {} on a hectare", all.len(), xz(low), xz(high), m(dense))));
+            lines.push((most, format!("{} {kind}{within}, between {} and {}, {} on a hectare", all.len(), xz(low), xz(high), m(dense))));
         }
         lines.sort_by(|a, b| b.0.total_cmp(&a.0));
         let most = if is_large { MOST_THINGS / 2 } else { MOST_THINGS };
@@ -378,9 +415,16 @@ impl Known {
         if !lamps.is_empty() {
             said.push(format!("{} lamps, {} with shadows", lamps.len(), lamps.iter().filter(|(_, shadows, _)| *shadows).count()));
         }
-        let probes: u64 = self.measurer.all::<LightProbeVolume3D>().map(|(_, volume)| volume.count()).sum();
-        if probes > 0 {
-            said.push(format!("{} light probes", number(probes)));
+        let probes: Vec<_> = self.measurer.all::<LightProbeVolume3D>().collect();
+        if !probes.is_empty() {
+            // Beside them there is no bounced light, so it is said where they are.
+            let place = |(id, volume): &(EntityId, &LightProbeVolume3D)| {
+                format!("{} x {} m around {}", m(volume.size.x), m(volume.size.z), xz(self.measurer.place_of(*id).translation.into()))
+            };
+            let some: Vec<String> = probes.iter().take(ALIKE).map(place).collect();
+            let more = if probes.len() > some.len() { format!(" and {} more volumes", probes.len() - some.len()) } else { String::new() };
+            let all = self.measurer.reaches().map_or(String::new(), |(low, high)| format!(" of the {} x {} m", m(high.x - low.x), m(high.z - low.z)));
+            said.push(format!("{} light probes on {}{more}{all}", number(probes.iter().map(|(_, volume)| volume.count()).sum()), some.join(", ")));
         }
         let mirrors = self.measurer.all::<ReflectionProbe3D>().count();
         if mirrors > 0 {
@@ -398,18 +442,20 @@ fn between([least, most]: [f32; 2]) -> String {
     if most - least < 0.05 { format!("{} m", m(most)) } else { format!("{} to {} m", m(least), m(most)) }
 }
 
-fn way_line(way: &Way, odd: &mut Vec<String>) -> String {
+fn way_line(way: &Way, painted: Option<(String, f32)>, odd: &mut Vec<String>) -> String {
     let (from, to) = (way.line.first().copied().unwrap_or_default(), way.line.last().copied().unwrap_or_default());
     let what = if has(way, "Road3D") {
-        "a road"
+        "a road".to_owned()
     } else if has(way, "Fence3D") {
-        "a fence"
+        "a fence".to_owned()
+    } else if let Some((layer, share)) = painted {
+        format!("a path with {layer} painted on the ground along {} of it,", percent(share))
     } else {
         // Whoever only walks along it needs no more.
         if way.name.to_lowercase().contains("road") {
-            odd.push(format!("{} is only a Path3D, so nothing of a road is to be seen", way.name));
+            odd.push(format!("{} is only a Path3D and nothing is painted along it, so no road is to be seen", way.name));
         }
-        "a path that draws nothing"
+        "a path that draws nothing".to_owned()
     };
     // Where it goes in between, so that nobody has to ask for a line that is nearly straight.
     let middle = way.line.get(way.line.len() / 2).copied().unwrap_or(from);
@@ -428,11 +474,11 @@ fn regions((low, high): (Vec3, Vec3), land: &Option<Land>, (things, waters, ways
             let corner = Vec2::new(x as f32, z as f32) * step;
             let is_in = |at: Vec3| at.x >= corner.x && at.x < corner.x + step && at.z >= corner.y && at.z < corner.y + step;
             let mut said = Vec::new();
-            let mut count: BTreeMap<&str, usize> = BTreeMap::new();
+            let mut count: BTreeMap<String, usize> = BTreeMap::new();
             for thing in things.iter().filter(|thing| is_in((thing.span.0 + thing.span.1) * 0.5)) {
-                *count.entry(&thing.what).or_default() += 1;
+                *count.entry(thing.kind()).or_default() += 1;
             }
-            let mut count: Vec<(&str, usize)> = count.into_iter().collect();
+            let mut count: Vec<(String, usize)> = count.into_iter().collect();
             count.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
             said.extend(count.iter().take(4).map(|(what, count)| format!("{count} {what}")));
             if count.len() > 4 {

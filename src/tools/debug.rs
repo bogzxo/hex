@@ -24,18 +24,21 @@ use std::time::{Duration, Instant};
 
 use horizon_text::TextStamp;
 use horizon_tooling::{
-    AttachOptions, DebugAnswer, DebugBreakpoint, DebugDataBreakpoint, DebugEvaluation, DebugEvent, DebugEventKind,
+    AttachOptions, BesideProgram, DebugAnswer, DebugBreakpoint, DebugDataBreakpoint, DebugEvaluation, DebugEvent, DebugEventKind,
     DebugEntity, DebugException, DebugFrame, DebugInstructionBreakpoint, DebugModule, DebugScope, DebugSession,
     DebugSource, DebugState, DebugThread, DebugTimeline, DebugVariable, ExceptionFilter,
     HitCondition, HitKind, LaunchOptions, PendingDebugRequest, RunInTerminal, RunInTerminalOutcome, parse_fix, parse_jump,
     parse_timeline,
 };
-use horizon_tooling::dap_session::{CODELLDB, PYTHON};
+use horizon_tooling::dap_session::{CODELLDB, JAVA, PYTHON};
 use horizon_ui::editor::{BreakpointMark, CodeEditor};
 use serde::{Deserialize, Serialize};
 
 use crate::bridge::{AppAction, DocumentLocation};
 use crate::tools::catalog::{DebugAdapterSpec, ServerCatalog};
+use crate::tools::addresses::Addresses;
+use crate::tools::browser::{Browser, NONE_INSTALLED, Opener, Page};
+use crate::tools::hidl::debugger_folder;
 use crate::tools::debug_console::{ConsoleCommand, DebugConsole, console_help, parse_console_line};
 use crate::tools::programs::Started;
 use crate::tools::ribbon::{MarkKind, Pins, TimeRibbon};
@@ -418,6 +421,48 @@ pub struct DebugLaunchConfig {
     pub adapter: DebugAdapterSpec,
     pub options: LaunchOptions,
     pub terminate_on_stop: bool,
+    /// The page that the program serves, which joins the session as soon as the program says where it can be reached.
+    pub page: Option<Page>,
+    /// Programs that start with it and are in the same session, with their names.
+    pub beside: Vec<(String, DebugLaunchConfig)>,
+}
+
+impl DebugLaunchConfig {
+    /// Gives the page a profile of its browser below `data`, by `whose` apart from that of others who debug it. A page that nothing
+    /// has to serve first is then what starts.
+    pub fn keep_page(&mut self, data: Option<PathBuf>, whose: &str) -> Result<(), String> {
+        let Some(page) = &mut self.page else { return Ok(()) };
+        page.keep_in(data, whose);
+        let Some(url) = page.url.take() else { return Ok(()) };
+        let browser = Browser::installed().ok_or(NONE_INSTALLED)?;
+        let launch = page.launch(&browser, &url);
+        self.options.kind = launch["type"].as_str().unwrap_or_default().to_owned();
+        let whole = launch.as_object().into_iter().flatten().filter(|(name, _)| *name != "type");
+        let own = whole.map(|(name, value)| (name.clone(), value.clone()));
+        self.options.more = ["program", "args", "cwd", "stopOnEntry"].map(|name| (name.to_owned(), serde_json::Value::Null)).into_iter().chain(own).collect();
+        self.page = None;
+        Ok(())
+    }
+
+    /// Starts the debugger, and those of the programs beside it. The program itself is launched with [`Self::options`] afterwards.
+    pub fn begin(&self, just_my_code: bool) -> std::io::Result<DebugSession> {
+        let beside = |(name, other): &(String, Self)| {
+            let mut options = other.options.clone();
+            options.just_my_code = just_my_code;
+            BesideProgram {
+                name: name.clone(),
+                command: other.adapter.command.clone(),
+                arguments: other.adapter.args.clone(),
+                folder: debugger_folder(&options).map(Path::to_path_buf),
+                kind: options.kind.clone(),
+                launch: options.into_launch(false),
+            }
+        };
+        // debugpy is a part of the Python that has it.
+        let command = self.options.interpreter.as_ref().unwrap_or(&self.adapter.command);
+        let others = self.beside.iter().map(beside).collect();
+        DebugSession::start_together(command, &self.adapter.args, debugger_folder(&self.options), self.terminate_on_stop, others)
+    }
 }
 
 /// The value under the mouse.
@@ -605,6 +650,10 @@ pub struct DebugManager {
     last_fix: Option<FixReport>,
     last_fix_failure: Option<FixFailure>,
     debug_revision: u64,
+    /// Where the program says that it can be reached.
+    addresses: Addresses,
+    /// The page of the program, until a browser shows it.
+    page: Opener,
     why: Option<WhyQuery>,
     /// What `hidl/functionCosts` last said, with the file it was asked about.
     function_costs: Option<(PathBuf, Vec<FunctionCost>)>,
@@ -726,6 +775,8 @@ impl DebugManager {
             last_fix: None,
             last_fix_failure: None,
             debug_revision: 0,
+            addresses: Addresses::default(),
+            page: Opener::default(),
             why: None,
             function_costs: None,
             costs_request: None,
@@ -1257,13 +1308,9 @@ impl DebugManager {
     }
 
     fn start(&mut self, config: DebugLaunchConfig) -> Result<(), String> {
-        let session = DebugSession::start(
-            &config.adapter.command,
-            &config.adapter.args,
-            crate::tools::hidl::debugger_folder(&config.options),
-            config.terminate_on_stop,
-        )
-        .map_err(|e| format!("can't start {}: {e}", config.adapter.command))?;
+        let session = config
+            .begin(self.just_my_code)
+            .map_err(|e| format!("can't start {}: {e}", config.adapter.command))?;
         let session = Arc::new(session);
         if let Some(ref cb) = self.woken {
             let inner = Arc::clone(cb);
@@ -1273,13 +1320,14 @@ impl DebugManager {
             session.set_initial_function_breakpoints(&self.function_breakpoints);
         }
         session.choose_exception_filters(self.exception_choice.clone());
-        if [CODELLDB, PYTHON].contains(&config.options.kind.as_str()) {
+        if [CODELLDB, PYTHON, JAVA].contains(&config.options.kind.as_str()) {
             session.route_reverse_requests(&["runInTerminal"]);
         }
         let initial_bps = self.enabled_dap_breakpoints();
         let mut options = config.options.clone();
         options.just_my_code = self.just_my_code;
         session.launch(options, initial_bps);
+        self.page = Opener::new(config.page.clone(), config.beside.iter().map(|(name, _)| name.as_str()));
         self.last_launch = Some(config);
         self.sessions += 1;
         self.session = Some(session);
@@ -1330,6 +1378,16 @@ impl DebugManager {
         self.attach(adapter, options)?;
         self.last_launch = None;
         self.runner = Some((runner, false));
+        Ok(())
+    }
+
+    /// Debugs a test that runs already and waits for a debugger where `config` says. `runner` has started it, and is ended with the
+    /// session.
+    pub fn launch_waiting(&mut self, config: DebugLaunchConfig, runner: Started) -> Result<(), String> {
+        self.launch(config)?;
+        // It is gone after this session, so there is nothing to start again.
+        self.last_launch = None;
+        self.runner = Some((runner, true));
         Ok(())
     }
 
@@ -2604,6 +2662,8 @@ impl DebugManager {
                             if cat == "stdout" {
                                 self.pending_print_mark = true;
                             }
+                            self.addresses.read(text);
+                            self.page.read(text);
                             self.console.push_output(text);
                             events.push(DebugManagerEvent::Output {
                                 category: cat.to_owned(),
@@ -2625,6 +2685,9 @@ impl DebugManager {
                         self.clear_runtime_state();
                     }
                 }
+            }
+            if let Some(said) = self.page.open(&session) {
+                self.console.push_info(said);
             }
             if let Some(err) = session.failed() {
                 // Report failure exactly once and tear down the broken DAP session so it never
@@ -2990,7 +3053,14 @@ impl DebugManager {
         }
     }
 
+    /// Where the program that is debugged says that it can be reached.
+    pub fn addresses(&self) -> &[String] {
+        self.addresses.all()
+    }
+
     fn clear_runtime_state(&mut self) {
+        self.addresses.clear();
+        self.page = Opener::default();
         self.runner = None;
         self.threads.clear();
         self.frames.clear();

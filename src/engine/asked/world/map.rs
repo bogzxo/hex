@@ -1,6 +1,8 @@
 //! A scene from above as a drawing: its ground with light and shade, water, ways, what stands there, the names that the text beside it
 //! has, and a grid with the numbers of x and z. Nothing is rendered for it, so parts that aren't loaded are on it too.
 
+use std::collections::HashMap;
+
 use glam::{IVec2, Vec2, Vec3};
 use horizon::desktop::encode_png_rgba;
 use horizon_graphics::{Font, GlyphStyle};
@@ -101,7 +103,9 @@ impl Map {
             names.push((one.at, &one.name, MARK));
         }
         // Of many that are alike the drawing is enough.
-        let is_single = |thing: &&&Thing| things.iter().filter(|other| other.what == thing.what && other.within == thing.within).take(4).count() < 4;
+        let mut alike: HashMap<(&str, String), usize> = HashMap::new();
+        things.iter().for_each(|thing| *alike.entry((&thing.within, thing.kind())).or_default() += 1);
+        let is_single = |thing: &&&Thing| alike.get(&(thing.within.as_str(), thing.kind())).is_none_or(|count| *count < 4);
         names.extend(things.iter().filter(is_single).map(|thing| (middle(thing.span), thing.name.as_str(), THING)));
         let font = Font::inter();
         let mut written: Vec<&str> = Vec::new();
@@ -279,13 +283,15 @@ impl Map {
         true
     }
 
+    /// Writes from the upper left corner of a line. Glyphs are placed from the line that letters stand on.
     fn write(&mut self, font: &Font, corner: IVec2, text: &str, paint: Paint) {
+        let base = corner.y + (font.ascent(1.0) * letter_scale(font)).round() as i32;
         let mut pen = corner.x as f32;
         for letter in text.chars() {
             if let Some(glyph) = font.glyph_coverage(letter, LETTERS, GlyphStyle::default(), None) {
                 for (at, much) in glyph.pixels.iter().enumerate() {
                     let (x, y) = (at as i32 % glyph.width as i32, at as i32 / glyph.width as i32);
-                    self.dab(pen as i32 + glyph.left + x, corner.y + glyph.top + y, paint, f32::from(*much) / 255.0);
+                    self.dab(pen as i32 + glyph.left + x, base + glyph.top + y, paint, f32::from(*much) / 255.0);
                 }
             }
             pen += advance(font, letter);
@@ -296,7 +302,11 @@ impl Map {
 /// How far the next letter is. The height of the letters is that of the line, as `glyph_coverage` has it.
 fn advance(font: &Font, letter: char) -> f32 {
     let mut own = [0; 4];
-    font.measure(letter.encode_utf8(&mut own), LETTERS / (font.ascent(1.0) + font.descent(1.0)).max(0.01)).x
+    font.measure(letter.encode_utf8(&mut own), letter_scale(font)).x
+}
+
+fn letter_scale(font: &Font) -> f32 {
+    LETTERS / (font.ascent(1.0) + font.descent(1.0)).max(0.01)
 }
 
 fn font_width(font: &Font, text: &str) -> i32 {

@@ -66,9 +66,7 @@ impl HexApp {
             heard.signed_out = None;
         }
         for (kind, models) in heard.learnt {
-            if self.agentic_state.models.learn(kind, models, Self::agentic_models_file().as_deref()) {
-                self.agentic_state.dirty = true;
-            }
+            self.agentic_learn_models(kind, models);
         }
         for (chat, number) in heard.withdrawn {
             self.agent_tools_withdraw(chat, number);
@@ -160,6 +158,7 @@ impl HexApp {
                 heard.signed_out = Some(chat.provider);
             }
             DriverEvent::Tool(text) => chat.messages.push(Message::new(Role::Tool, text, now)),
+            DriverEvent::Uses(model) => chat.uses = model,
             DriverEvent::Models(models) => heard.learnt.push((chat.provider, models)),
             DriverEvent::Commands(commands) => drop(self.agentic_state.offered.insert(chat.provider, commands)),
             DriverEvent::Plan(items) => chat.plan = items,

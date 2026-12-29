@@ -146,6 +146,8 @@ pub struct RunState {
     /// What can be started, by the id and the name, and which one is.
     pub launches: Vec<(String, String)>,
     pub launch: Option<usize>,
+    /// Where a server that runs can be reached, in a few words, empty without one.
+    pub address: String,
     pub breakpoints: usize,
     /// The project is one that can be published, and one whose runs are recorded.
     pub can_publish: bool,

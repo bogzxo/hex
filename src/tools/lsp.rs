@@ -7,6 +7,10 @@
 //!
 //! Nothing starts a language server until the host explicitly calls `start_for_document`.
 
+mod beside;
+
+pub use beside::Forwards;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
@@ -265,6 +269,10 @@ struct InFlightRequest {
     path: Option<PathBuf>,
     kind: LspRequestKind,
     pending: PendingRequest,
+    answer: Option<Answer>,
+    /// The other servers of the document that were asked the same.
+    rest: Vec<beside::Rest>,
+    asked: Instant,
 }
 
 /// Normalizes a document path into a stable lookup key (`/` separators, ASCII lowercase on Windows)
@@ -323,6 +331,8 @@ impl Edited {
 struct OpenDocument {
     path: PathBuf,
     server_key: String,
+    /// The servers that have it too.
+    beside: Vec<String>,
     edited: Option<Edited>,
     /// The state of the text the server has once `edited` is sent. `None` when that isn't known, the whole text goes
     /// out then.
@@ -337,6 +347,12 @@ struct OpenDocument {
     opened: Instant,
     /// The server has said what is wrong in it, or that nothing is.
     is_heard: bool,
+}
+
+impl OpenDocument {
+    fn is_in(&self, key: &str) -> bool {
+        self.server_key == key || self.beside.iter().any(|beside| beside == key)
+    }
 }
 
 struct ManagedServer {
@@ -373,8 +389,9 @@ const SILENCE_IS_CLEAN: Duration = Duration::from_secs(5);
 pub struct LspManager {
     servers: HashMap<String, ManagedServer>,
     documents: HashMap<String, OpenDocument>,
-    diagnostics: HashMap<String, (PathBuf, Vec<CodeDiagnostic>)>,
+    diagnostics: HashMap<String, beside::Problems>,
     in_flight: Vec<InFlightRequest>,
+    forwarded: Vec<beside::Forwarded>,
     extensions: Vec<InFlightExtension>,
     pending_reloads: HashMap<String, u64>,
     woken: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -407,6 +424,7 @@ impl LspManager {
             documents: HashMap::new(),
             diagnostics: HashMap::new(),
             in_flight: Vec::new(),
+            forwarded: Vec::new(),
             extensions: Vec::new(),
             pending_reloads: HashMap::new(),
             woken: None,
@@ -438,6 +456,48 @@ impl LspManager {
         path: &Path,
         lines: Vec<String>,
     ) -> String {
+        let key = self.start_server(spec, command, root, solution);
+
+        let path_str = path.to_string_lossy().into_owned();
+        match self.documents.get_mut(&doc_key(path)) {
+            // A server is told only once that a file is open. If the text is another one by now, that is an edit.
+            Some(doc) if doc.server_key == key => {
+                (doc.edited, doc.known, doc.send_at_ms) = (None, None, None);
+                for key in std::iter::once(&key).chain(&doc.beside) {
+                    if let Some(managed) = self.servers.get(key) {
+                        managed.server.change_lines(&doc.path.to_string_lossy(), lines.clone());
+                    }
+                }
+                return key;
+            }
+            Some(_) => self.close_document(path),
+            None => {}
+        }
+        if let Some(managed) = self.servers.get(&key) {
+            managed.server.open_lines(&path_str, lines);
+        }
+        self.documents.insert(
+            doc_key(path),
+            OpenDocument {
+                path: path.to_path_buf(),
+                server_key: key.clone(),
+                beside: Vec::new(),
+                edited: None,
+                known: None,
+                send_at_ms: None,
+                sent: None,
+                check: None,
+                pull_at_ms: None,
+                pulls_diagnostics: spec.pull_diagnostics,
+                opened: Instant::now(),
+                is_heard: false,
+            },
+        );
+        key
+    }
+
+    /// Starts (or reuses) a server without a document, for what it knows of the whole folder. Gives its key.
+    pub fn start_server(&mut self, spec: &LanguageServerSpec, command: &str, root: &Path, solution: Option<&Path>) -> String {
         let key = make_server_key(&spec.name, root, solution);
         if !self.servers.contains_key(&key) {
             let args = spec.resolve_args(solution);
@@ -461,40 +521,17 @@ impl LspManager {
                 },
             );
         }
-
-        let path_str = path.to_string_lossy().into_owned();
-        match self.documents.get_mut(&doc_key(path)) {
-            // A server is told only once that a file is open. If the text is another one by now, that is an edit.
-            Some(doc) if doc.server_key == key => {
-                (doc.edited, doc.known, doc.send_at_ms) = (None, None, None);
-                if let Some(managed) = self.servers.get(&key) {
-                    managed.server.change_lines(&doc.path.to_string_lossy(), lines);
-                }
-                return key;
-            }
-            Some(_) => self.close_document(path),
-            None => {}
-        }
-        if let Some(managed) = self.servers.get(&key) {
-            managed.server.open_lines(&path_str, lines);
-        }
-        self.documents.insert(
-            doc_key(path),
-            OpenDocument {
-                path: path.to_path_buf(),
-                server_key: key.clone(),
-                edited: None,
-                known: None,
-                send_at_ms: None,
-                sent: None,
-                check: None,
-                pull_at_ms: None,
-                pulls_diagnostics: spec.pull_diagnostics,
-                opened: Instant::now(),
-                is_heard: false,
-            },
-        );
         key
+    }
+
+    /// Whether a server of this language runs that was started without what `has` looks for in its spec.
+    pub fn runs_without(&self, language: &str, has: impl Fn(&LanguageServerSpec) -> bool) -> bool {
+        self.servers.values().any(|managed| managed.spec.language_id == language && !has(&managed.spec))
+    }
+
+    /// The server with this key.
+    pub fn server(&self, key: &str) -> Option<Arc<LanguageServer>> {
+        self.servers.get(key).map(|managed| Arc::clone(&managed.server))
     }
 
     pub fn document_server_key(&self, path: &Path) -> Option<&str> {
@@ -629,6 +666,7 @@ impl LspManager {
         }
         doc.sent.get_or_insert_with(Instant::now);
         let key = doc.server_key.clone();
+        let beside = (!doc.beside.is_empty()).then(|| (doc.path.clone(), edited.clone()));
         if let Some(managed) = self.servers.get(&key) {
             let path = doc.path.to_string_lossy();
             match edited {
@@ -644,11 +682,22 @@ impl LspManager {
                 doc.pull_at_ms = Some(0);
             }
         }
+        if let Some((name, edited)) = beside
+            && !self.send_beside(&name, &edited)
+            && let Some(doc) = self.documents.get_mut(&doc_key(path))
+        {
+            doc.known = None;
+            self.behind.push(doc.path.clone());
+        }
     }
 
     /// Notifies the language server that `path` was saved.
     pub fn save_document(&mut self, path: &Path, text: Option<String>) {
         self.flush_document(path);
+        let name = self.documents.get(&doc_key(path)).map_or_else(|| path.to_path_buf(), |doc| doc.path.clone());
+        for (_, server) in self.servers_beside(path) {
+            server.saved(&name.to_string_lossy(), text.clone());
+        }
         if let Some(doc) = self.documents.get(&doc_key(path))
             && let Some(managed) = self.servers.get(&doc.server_key)
         {
@@ -664,10 +713,12 @@ impl LspManager {
     /// Closes `path` in its language server and forgets its cached diagnostics.
     pub fn close_document(&mut self, path: &Path) {
         let key = doc_key(path);
-        if let Some(doc) = self.documents.remove(&key)
-            && let Some(managed) = self.servers.get(&doc.server_key)
-        {
-            managed.server.close(&doc.path.to_string_lossy());
+        if let Some(doc) = self.documents.remove(&key) {
+            for key in std::iter::once(&doc.server_key).chain(&doc.beside) {
+                if let Some(managed) = self.servers.get(key) {
+                    managed.server.close(&doc.path.to_string_lossy());
+                }
+            }
         }
         self.diagnostics.remove(&key);
     }
@@ -696,7 +747,7 @@ impl LspManager {
     /// What a server that does not run is, and a document it was started for.
     pub fn failed_server(&self, key: &str) -> Option<(&LanguageServerSpec, Option<&Path>)> {
         let managed = self.servers.get(key).filter(|m| m.server.failure().is_some())?;
-        let document = self.documents.values().find(|d| d.server_key == key);
+        let document = self.documents.values().find(|d| d.is_in(key));
         Some((&managed.spec, document.map(|d| d.path.as_path())))
     }
 
@@ -726,7 +777,18 @@ impl LspManager {
             .map(|(k, _)| k.clone())
             .collect();
         for k in detached {
-            self.documents.remove(&k);
+            let Some(document) = self.documents.remove(&k) else { continue };
+            for managed in document.beside.iter().filter_map(|key| self.servers.get(key)) {
+                managed.server.close(&document.path.to_string_lossy());
+            }
+        }
+        for (name, document) in &mut self.documents {
+            if let Some(at) = document.beside.iter().position(|beside| beside == key) {
+                document.beside.remove(at);
+                if self.diagnostics.get_mut(name).is_some_and(|problems| !problems.put(key, Vec::new())) {
+                    self.diagnostics.remove(name);
+                }
+            }
         }
         server
     }
@@ -788,7 +850,7 @@ impl LspManager {
                 let doc_count = self
                     .documents
                     .values()
-                    .filter(|d| d.server_key == *key)
+                    .filter(|d| d.is_in(key))
                     .count();
                 RunningServerInfo {
                     key: key.clone(),
@@ -850,15 +912,15 @@ impl LspManager {
     pub fn diagnostics_for(&self, path: &Path) -> &[CodeDiagnostic] {
         self.diagnostics
             .get(&doc_key(path))
-            .map(|(_, diags)| diags.as_slice())
+            .map(|problems| problems.all.as_slice())
             .unwrap_or(&[])
     }
 
     /// Converts all cached LSP diagnostics to shared `bridge::DiagnosticItem` entries.
     pub fn diagnostics_as_items(&self) -> Vec<DiagnosticItem> {
         let mut items = Vec::new();
-        for (path, diags) in self.diagnostics.values() {
-            for d in diags {
+        for beside::Problems { path, all, .. } in self.diagnostics.values() {
+            for d in all {
                 // `CodeDiagnostic` only says "information or hint" for LSP 3 and 4, so both are
                 // listed as information.
                 let severity = if d.hint {
@@ -890,8 +952,8 @@ impl LspManager {
     pub fn error_warning_counts(&self) -> (usize, usize) {
         let mut errors = 0usize;
         let mut warnings = 0usize;
-        for (_, diags) in self.diagnostics.values() {
-            for d in diags {
+        for problems in self.diagnostics.values() {
+            for d in &problems.all {
                 if d.hint {
                     continue;
                 }
@@ -943,7 +1005,7 @@ impl LspManager {
         // One that is still starting has not said yet, and a dot is one for all of them.
         self.server_for(path).is_some_and(|(_, m)| {
             m.server.triggers_completion(ch) || ch == '.' && !m.server.is_ready()
-        })
+        }) || self.servers_beside(path).iter().any(|(_, server)| server.triggers_completion(ch))
     }
 
     /// Whether a server that is ready has the file open.
@@ -967,83 +1029,33 @@ impl LspManager {
         word_start: u32,
         trigger: CompletionTrigger,
     ) -> Option<RequestId> {
-        self.flush_document(path);
-        let (key, srv) = self.server_for_cloned(path)?;
-        let req = srv.complete(
-            &path.to_string_lossy(),
-            line,
-            character,
-            word_start,
-            trigger,
-        );
-        Some(self.track(
-            key,
-            Some(path.to_path_buf()),
-            LspRequestKind::Completion,
-            req,
-        ))
+        self.ask_all(path, LspRequestKind::Completion, |server, path| {
+            Some(server.complete(path, line, character, word_start, trigger.clone()))
+        })
     }
 
     pub fn hover(&mut self, path: &Path, line: u32, character: u32) -> Option<RequestId> {
-        self.flush_document(path);
-        let (key, srv) = self.server_for_cloned(path)?;
-        let req = srv.hover(&path.to_string_lossy(), line, character)?;
-        Some(self.track(key, Some(path.to_path_buf()), LspRequestKind::Hover, req))
+        self.ask_all(path, LspRequestKind::Hover, |server, path| server.hover(path, line, character))
     }
 
     pub fn signature_help(&mut self, path: &Path, line: u32, character: u32) -> Option<RequestId> {
-        self.flush_document(path);
-        let (key, srv) = self.server_for_cloned(path)?;
-        let req = srv.signature_help(&path.to_string_lossy(), line, character)?;
-        Some(self.track(
-            key,
-            Some(path.to_path_buf()),
-            LspRequestKind::SignatureHelp,
-            req,
-        ))
+        self.ask_all(path, LspRequestKind::SignatureHelp, |server, path| server.signature_help(path, line, character))
     }
 
     pub fn definition(&mut self, path: &Path, line: u32, character: u32) -> Option<RequestId> {
-        self.flush_document(path);
-        let (key, srv) = self.server_for_cloned(path)?;
-        let req = srv.definition(&path.to_string_lossy(), line, character)?;
-        Some(self.track(
-            key,
-            Some(path.to_path_buf()),
-            LspRequestKind::Definition,
-            req,
-        ))
+        self.ask_all(path, LspRequestKind::Definition, |server, path| server.definition(path, line, character))
     }
 
     pub fn declaration(&mut self, path: &Path, line: u32, character: u32) -> Option<RequestId> {
-        self.flush_document(path);
-        let (key, srv) = self.server_for_cloned(path)?;
-        let req = srv.declaration(&path.to_string_lossy(), line, character)?;
-        Some(self.track(key, Some(path.to_path_buf()), LspRequestKind::Declaration, req))
+        self.ask_all(path, LspRequestKind::Declaration, |server, path| server.declaration(path, line, character))
     }
 
     pub fn type_definition(&mut self, path: &Path, line: u32, character: u32) -> Option<RequestId> {
-        self.flush_document(path);
-        let (key, srv) = self.server_for_cloned(path)?;
-        let req = srv.type_definition(&path.to_string_lossy(), line, character)?;
-        Some(self.track(
-            key,
-            Some(path.to_path_buf()),
-            LspRequestKind::TypeDefinition,
-            req,
-        ))
+        self.ask_all(path, LspRequestKind::TypeDefinition, |server, path| server.type_definition(path, line, character))
     }
 
     pub fn implementation(&mut self, path: &Path, line: u32, character: u32) -> Option<RequestId> {
-        self.flush_document(path);
-        let (key, srv) = self.server_for_cloned(path)?;
-        let req = srv.implementation(&path.to_string_lossy(), line, character)?;
-        Some(self.track(
-            key,
-            Some(path.to_path_buf()),
-            LspRequestKind::Implementation,
-            req,
-        ))
+        self.ask_all(path, LspRequestKind::Implementation, |server, path| server.implementation(path, line, character))
     }
 
     pub fn references(
@@ -1177,15 +1189,7 @@ impl LspManager {
     }
 
     pub fn prepare_rename(&mut self, path: &Path, line: u32, character: u32) -> Option<RequestId> {
-        self.flush_document(path);
-        let (key, srv) = self.server_for_cloned(path)?;
-        let req = srv.prepare_rename(&path.to_string_lossy(), line, character)?;
-        Some(self.track(
-            key,
-            Some(path.to_path_buf()),
-            LspRequestKind::PrepareRename,
-            req,
-        ))
+        self.ask_all(path, LspRequestKind::PrepareRename, |server, path| server.prepare_rename(path, line, character))
     }
 
     pub fn rename(
@@ -1322,7 +1326,13 @@ impl LspManager {
     /// `completionItem/resolve` for an item the document's server offered (its raw JSON, kept in
     /// the completion list). The answer is `Answer::CompletionResolved`.
     pub fn resolve_completion(&mut self, path: &Path, item: Value) -> Option<RequestId> {
-        let (key, srv) = self.server_for_cloned(path)?;
+        let (key, srv, item) = match beside::from_beside(&item) {
+            Some((key, item)) => (key.to_owned(), self.server(key)?, item.clone()),
+            None => {
+                let (key, srv) = self.server_for_cloned(path)?;
+                (key, srv, item)
+            }
+        };
         let req = srv.resolve_completion(item);
         Some(self.track(
             key,
@@ -1431,17 +1441,15 @@ impl LspManager {
             while let Some(pub_diag) = managed.server.take_diagnostics() {
                 let p = PathBuf::from(&pub_diag.path);
                 let dk = doc_key(&p);
-                if let Some(doc) = self.documents.get_mut(&dk) {
+                if let Some(doc) = self.documents.get_mut(&dk).filter(|doc| doc.server_key == *key) {
                     doc.is_heard = true;
                     if let Some(sent) = doc.sent.take() {
                         doc.check = Some(sent.elapsed());
                     }
                 }
-                if pub_diag.diagnostics.is_empty() {
+                let problems = self.diagnostics.entry(dk.clone()).or_insert_with(|| beside::Problems::new(p));
+                if !problems.put(key, pub_diag.diagnostics.clone()) {
                     self.diagnostics.remove(&dk);
-                } else {
-                    self.diagnostics
-                        .insert(dk, (p, pub_diag.diagnostics.clone()));
                 }
                 events.push(LspEvent::Diagnostics(pub_diag));
             }
@@ -1476,10 +1484,12 @@ impl LspManager {
             }
         }
 
+        self.forward();
+
         // 5. Collect completed in-flight requests without blocking.
         let mut at = 0;
         while at < self.in_flight.len() {
-            let Some(answer) = self.in_flight[at].pending.try_take() else {
+            let Some(answer) = self.in_flight[at].take_answer() else {
                 at += 1;
                 continue;
             };
@@ -1668,6 +1678,9 @@ impl LspManager {
             path,
             kind,
             pending,
+            answer: None,
+            rest: Vec::new(),
+            asked: Instant::now(),
         });
         id
     }
@@ -2043,8 +2056,9 @@ mod tests {
             documentation_url: None,
             source: String::new(),
         };
-        mgr.diagnostics
-            .insert(doc_key(&lower_slash), (lower_slash.clone(), vec![diag]));
+        let mut problems = beside::Problems::new(lower_slash.clone());
+        problems.put("server", vec![diag]);
+        mgr.diagnostics.insert(doc_key(&lower_slash), problems);
 
         assert_eq!(doc_key(&lower_slash), doc_key(&upper_back));
         assert_eq!(mgr.diagnostics_for(&upper_back).len(), 1);
@@ -2073,17 +2087,16 @@ mod tests {
         };
         let mut mgr = LspManager::new();
         let path = PathBuf::from("scripts/go.hor");
-        mgr.diagnostics.insert(
-            doc_key(&path),
-            (
-                path.clone(),
-                vec![
-                    diag(0, "boxed access (P001)", true, true),
-                    diag(1, "serial par map (P005)", true, false),
-                    diag(2, "unknown name (R001)", false, false),
-                ],
-            ),
+        let mut problems = beside::Problems::new(path.clone());
+        problems.put(
+            "server",
+            vec![
+                diag(0, "boxed access (P001)", true, true),
+                diag(1, "serial par map (P005)", true, false),
+                diag(2, "unknown name (R001)", false, false),
+            ],
         );
+        mgr.diagnostics.insert(doc_key(&path), problems);
         let items = mgr.diagnostics_as_items();
         let severities: Vec<_> = items.iter().map(|i| i.severity).collect();
         assert_eq!(

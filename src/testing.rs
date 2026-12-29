@@ -39,6 +39,8 @@ pub use panel::{CaseView, ProjectView, SuiteView, TestExplorerPanel, TestPanelAc
 
 use runners::{OutputParser, ParsedResult, PlannedCommand};
 
+use crate::tools::python::Pythons;
+
 /// How a repeat of the last run is made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LastRun {
@@ -134,7 +136,8 @@ pub struct TestController {
     notices: Vec<TestNotice>,
     output: Vec<String>,
     revision: u64,
-    python: Option<Option<String>>,
+    /// Which Python runs the tests of a folder. The window keeps it up to date.
+    pub pythons: Pythons,
 }
 
 impl TestController {
@@ -414,10 +417,6 @@ impl TestController {
         }
     }
 
-    fn python(&mut self) -> Option<String> {
-        self.python.get_or_insert_with(runners::find_python).clone()
-    }
-
     fn start(&mut self, queued: Queued) {
         let Queued { request, order } = queued;
         if order.as_ref().is_some_and(|order| order.stop.load(Ordering::SeqCst)) {
@@ -438,7 +437,7 @@ impl TestController {
         let reports = std::env::temp_dir().join("hex-tests");
         let _ = std::fs::create_dir_all(&reports);
         let python = if project.kind == TestKind::Python {
-            self.python()
+            self.pythons.for_place(&project.root).path().map(|path| path.to_string_lossy().into_owned())
         } else {
             None
         };
@@ -1168,7 +1167,6 @@ fn execute(
     let mut last_exit = None;
     let mut error = None;
     let mut commands = commands;
-    let mut unittest = false;
     let mut index = 0;
     while index < commands.len() {
         if cancel.load(Ordering::SeqCst) {
@@ -1177,20 +1175,19 @@ fn execute(
         let command = commands[index].clone();
         index += 1;
         let _ = tx.send(RunMsg::Line(format!("> {}", command.display())));
-        match run_command(&command, project, unittest, tx, cancel) {
+        match run_command(&command, project, tx, cancel) {
             Ok((exit, no_pytest)) => {
                 last_exit = exit;
                 if command.is_needed && exit != Some(0) {
                     break;
                 }
                 if no_pytest
-                    && !unittest
+                    && !command.is_unittest
                     && let Some(python) = python
                 {
                     let _ = tx.send(RunMsg::Line(
                         "pytest isn't installed, using unittest".to_owned(),
                     ));
-                    unittest = true;
                     commands.push(runners::plan_unittest(project, names, python));
                 }
             }
@@ -1211,7 +1208,6 @@ fn execute(
 fn run_command(
     command: &PlannedCommand,
     project: &TestProject,
-    unittest: bool,
     tx: &crate::answers::Teller<RunMsg>,
     cancel: &Arc<AtomicBool>,
 ) -> Result<(Option<i32>, bool), String> {
@@ -1245,7 +1241,7 @@ fn run_command(
     drop(line_tx);
 
     let kind = project.kind;
-    let mut parser = OutputParser::new(kind, &command.cwd, unittest);
+    let mut parser = OutputParser::new(kind, &command.cwd, command.is_unittest);
     let mut no_pytest = false;
     let mut killed = false;
     let mut last_words = crate::tools::programs::LastWords::default();
