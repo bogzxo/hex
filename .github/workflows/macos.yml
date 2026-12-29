@@ -100,13 +100,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - what: hex-ide
-            folder: hex
-          - what: horizon-player
-            folder: horizon/rust
-          - what: horizon-app hidl
-            folder: horizon/rust
+        # A trial builds all of them on one machine, because GitHub often has few Macs. A release takes three and is through sooner.
+        include: ${{ fromJSON(inputs.profile == 'release' && '[{"what":"hex-ide","folder":"hex"},{"what":"horizon-player","folder":"horizon/rust"},{"what":"horizon-app hidl","folder":"horizon/rust"}]' || '[{"what":"horizon-player hex-ide horizon-app hidl","folder":"hex"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
