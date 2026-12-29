@@ -9,7 +9,7 @@ use crate::agentic::picker::Trouble;
 use crate::app::HexApp;
 
 /// How long a program has to say its models.
-const TO_ANSWER: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 10 });
+const TO_ANSWER: Duration = Duration::from_secs(10);
 /// A list that was said longer ago is asked for again.
 const FRESH: Duration = Duration::from_secs(60 * 60);
 /// Characters of a program's own words that fit into the menu.
@@ -207,7 +207,7 @@ mod tests {
     fn why_there_are_no_models_is_said_and_it_is_only_tried_again_when_the_person_wants_it() {
         for (name, does, signed_in, says) in [
             ("models-nobody", "models", false, "Not signed in to Claude Code"),
-            ("models-silent", "silent", true, "Claude Code: no answer within 3 seconds"),
+            ("models-silent", "silent", true, "Claude Code: no answer within 10 seconds"),
             ("models-ends", "ends", true, "Claude Code ended with exit code 7: out of memory"),
         ] {
             let stand_in = StandIn::new(name, does, signed_in);
