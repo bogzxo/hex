@@ -518,7 +518,9 @@ impl EngineWorkspaceView {
     /// The components that an entity of the open document can have.
     pub(super) fn component_kinds(&self) -> Vec<String> {
         if self.is_3d() {
-            schema3d::components().to_vec()
+            // A prefab can't have the contents of a scene in it.
+            let is_prefab = self.document.as_ref().is_some_and(|document| document.format.prefab());
+            schema3d::components().iter().filter(|kind| !is_prefab || *kind != cells::AREA).cloned().collect()
         } else {
             COMPONENTS.iter().map(|kind| (*kind).to_owned()).collect()
         }

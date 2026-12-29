@@ -162,6 +162,7 @@ mod tests {
 
         // Another scene has something else there, so they stand where one looks, together as they were.
         let mut other = Shown::new("scene 3d\n\nentity Floor {\n    position: (0, 1, 0),\n    PrototypeBlock3D block { size: (40, 2, 40) },\n}\n");
+        other.look();
         other.send(InputEvent::Paste(text));
         assert_eq!(names(&other), ["Floor", "Crate", "Lamp"]);
         assert!((at(&other, 1).y - 2.5).abs() < 1e-3, "{}", other.source());

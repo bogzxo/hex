@@ -1895,7 +1895,9 @@ impl EngineWorkspaceView {
                     .as_ref()
                     .map_or("", |edit| edit.text())
                     .to_lowercase();
-                let all = self.component_kinds().into_iter().chain(self.scripts.iter().map(|(script, _)| script.name.clone()));
+                let is_below = self.selected().and_then(|id| self.document.as_ref()?.entities.get(id)?.parent).is_some();
+                let kinds = self.component_kinds().into_iter().filter(|kind| !is_below || kind != cells::AREA);
+                let all = kinds.chain(self.scripts.iter().map(|(script, _)| script.name.clone()));
                 best_first(all.map(|name| (name.clone(), Hit::Component(name))), &filter)
             }
             Popup::Options(property, choices) => {
@@ -2096,6 +2098,8 @@ impl EngineWorkspaceView {
         match kind {
             Some(layer @ "TerrainLayer3D") if has("Terrain3D") => self.add_component(layer),
             Some(plants @ grass3d::KIND) if has(grass3d::GRASS) => self.add_component(plants),
+            // The contents of another scene file are always at the root.
+            Some(cells::AREA) => self.create(None, kind, Vec2::ZERO, None),
             _ => self.create(self.selected().filter(|_| !sun || is_prefab), kind, Vec2::ZERO, None),
         }
     }
@@ -3323,6 +3327,13 @@ mod script_saved_tests {
             self.ui.update(&self.input, Self::BOUNDS, 0.6);
             self.input.end_frame();
             self.ui.draw(&mut Canvas::new(), 1.0);
+        }
+
+        /// The same with the 3D viewport, which is only there once the window has drawn it.
+        pub(super) fn look(&mut self) {
+            self.frame();
+            self.view().draw_3d(None, &mut horizon::Frame::default());
+            self.frame();
         }
 
         pub(super) fn send(&mut self, event: InputEvent) {

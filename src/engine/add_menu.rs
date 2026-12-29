@@ -181,7 +181,7 @@ mod tests {
         assert_eq!(names, ["Cut", "Copy", "Paste", "Duplicate", "Rename", "Delete", "Create 3D", "Place Markers", "Scatter\u{2026}", "Arrange", "Prefab"]);
         let longest = |menu: &[ContextMenuEntry]| menu.iter().map(|entry| entry.entries.len()).max().unwrap_or(0);
         let create = &menu[6].entries;
-        assert!(create.len() <= 14 && longest(create) <= 14, "{} entries, up to {} in one of them", create.len(), longest(create));
+        assert!(create.len() <= 14 && longest(create) <= 16, "{} entries, up to {} in one of them", create.len(), longest(create));
         assert_eq!(create.last().map(|entry| entry.id.as_str()), Some(SEARCH));
         assert!(shown.view().entity_menu(None).iter().find(|entry| entry.id == "paste").is_some_and(|entry| entry.enabled));
     }

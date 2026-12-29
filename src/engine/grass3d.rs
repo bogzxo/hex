@@ -1091,6 +1091,7 @@ mod tests {
         const LAND: &str = "scene 3d\n\nentity Land {\n    Terrain3D ground { size: (32, 32) },\n}\n\n\
             entity Rock {\n    position: (0, 1, -60),\n    PrototypeBlock3D block { size: (60, 60, 1) },\n}\n";
         let mut shown = Shown::new(LAND);
+        shown.look();
         shown.view_mut().viewport.tool = Tool::Rect;
         let view = shown.view_mut();
         let document = view.document.as_ref().unwrap();

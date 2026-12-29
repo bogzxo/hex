@@ -381,7 +381,7 @@ mod tests {
 
     fn open(chosen: &[usize]) -> Shown {
         let mut shown = Shown::new(POST);
-        shown.frame();
+        shown.look();
         shown.view_mut().choose(chosen.to_vec());
         shown.view_mut().begin_array();
         shown.frame();
