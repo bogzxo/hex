@@ -277,7 +277,64 @@ fn only_types_that_were_tried_are_there() {
     let ids = |table: &Table| table.languages.iter().flat_map(|one| one.types.iter().map(|of| (one.id.clone(), of.id.clone()))).collect::<Vec<_>>();
     let shown = desk.app().new_project_table();
     assert!(shown.languages.iter().flat_map(|one| &one.types).all(|one| !one.proven.is_empty() || one.id == "empty"));
-    assert_eq!(ids(&shown), ids(&projects::table().shown()));
+    let mut tried = projects::table().shown();
+    tried.keep_samples(is_installed);
+    assert_eq!(ids(&shown), ids(&tried));
+}
+
+/// The entry of the Bistro sample is in Hex before its module exists.
+#[test]
+fn a_sample_that_no_list_names_is_nowhere() {
+    let mut desk = Desk::new("no-list");
+    desk.app().new_project_state.shows_all = false;
+    assert!(!is_installed("bistro") && projects::table().shown().find("hidl", "bistro").is_some());
+    assert!(desk.app().new_project_table().find("hidl", "bistro").is_none());
+    assert!(!HexApp::engine_commands().iter().any(|command| command.id == "sample.open_bistro"));
+    let app = desk.app();
+    let offered = crate::menus::palette_commands(&app.shell_menu_state(), &app.shell_menu_keys());
+    assert!(!offered.iter().any(|command| command.label.contains("Bistro")));
+}
+
+/// Its size stands beside the button, and creating the project asks the installer for the module first.
+#[cfg(windows)]
+#[test]
+fn a_sample_that_the_list_names_is_downloaded_with_its_first_project() {
+    let mut desk = Desk::new("list");
+    desk.app().new_project_state.shows_all = false;
+    let (installer, asked) = (desk.folder.0.join("setup.cmd"), desk.folder.0.join("asked.txt"));
+    fs::write(&installer, "@echo off\r\necho %*>>\"%~dp0asked.txt\"\r\necho no connection 1>&2\r\nexit /b 24\r\n").expect("written");
+    let module = Offered { id: "bistro".to_owned(), name: "Bistro Sample".to_owned(), load: 287_400_000 };
+    desk.app().updates.answered(installer, vec![module]);
+    let work = desk.folder.0.join("work");
+    desk.app().new_project_open(Some(("hidl", "bistro")));
+    desk.form().set_parent(&work.to_string_lossy());
+    desk.window.frame();
+    let one = desk.form().chosen_type().expect("the sample").clone();
+    assert_eq!(one.name, "Bistro");
+    let download = one.download.expect("its module isn't installed");
+    assert_eq!(download.says, "Installs the module Bistro Sample, 288 MB. Remove it in Help > Modules and Updates.");
+    assert!(!asked.exists(), "nothing is loaded before somebody wants it");
+    desk.window.types("street");
+    desk.press(Key::Enter);
+    assert_eq!(desk.is_made().as_deref(), Some("Can't download Bistro Sample: no connection"));
+    assert_eq!(fs::read_to_string(asked).expect("asked").trim(), "--quiet --add bistro");
+    assert!(!work.join("street").exists());
+}
+
+/// Windows has a program for it that waits and one that ends well.
+#[cfg(windows)]
+#[test]
+fn a_download_that_is_stopped_ends_at_once() {
+    let run = |line: &str, is_stopped: bool| {
+        let mut command = horizon_tooling::process::hidden("cmd");
+        command.args(["/c", line]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+        add_module(command, "Bistro Sample", &AtomicBool::new(is_stopped))
+    };
+    assert_eq!(run("exit /b 0", false), Ok(()));
+    let since = Instant::now();
+    assert_eq!(run("ping -n 20 127.0.0.1", true), Err(projects::STOPPED.to_owned()));
+    assert!(since.elapsed() < Duration::from_secs(5));
+    assert_eq!(run("exit /b 3", false), Err("Can't download Bistro Sample: the installer failed".to_owned()));
 }
 
 /// For a language of which nothing was tried yet.

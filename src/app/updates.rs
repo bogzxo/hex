@@ -53,6 +53,17 @@ struct Status {
     updated_from: Option<String>,
     /// Why it isn't known whether there is an update.
     error: Option<String>,
+    /// What this version could have as well.
+    modules: Vec<Offered>,
+}
+
+/// A module that the list of this version has and that isn't installed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub(super) struct Offered {
+    pub(super) id: String,
+    pub(super) name: String,
+    /// Bytes to load.
+    pub(super) load: u64,
 }
 
 /// A version that isn't loaded.
@@ -155,6 +166,25 @@ impl Updates {
         self.programs().is_some()
     }
 
+    /// The module with this name in the list, if the installer can add it.
+    pub(super) fn offers(&self, id: &str) -> Option<&Offered> {
+        self.status.modules.iter().find(|module| module.id == id)
+    }
+
+    /// What adds a module to this Hex while it runs.
+    pub(super) fn adds(&mut self, id: &str) -> Option<Command> {
+        let mut command = Programs::command(&self.programs()?.installer);
+        command.args(["--quiet", "--add", id]).stderr(Stdio::piped());
+        Some(command)
+    }
+
+    /// As if the installer had answered with these modules.
+    #[cfg(test)]
+    pub(super) fn answered(&mut self, installer: PathBuf, modules: Vec<Offered>) {
+        self.programs = Some(Some(Programs { hex: installer.clone(), installer }));
+        self.status.modules = modules;
+    }
+
     fn programs(&mut self) -> Option<&Programs> {
         self.programs
             .get_or_insert_with(|| {
@@ -248,7 +278,11 @@ impl HexApp {
                 let error = status.error.clone();
                 // Without an answer from the network, what was found before still holds.
                 let before = self.updates.status.newer.take().filter(|_| error.is_some() && status.ready.is_none());
+                let has_others = status.modules != self.updates.status.modules;
                 self.updates.status = Status { newer: status.newer.clone().or(before), ..status };
+                if has_others {
+                    self.new_project_offer_again();
+                }
                 if look == Look::Now {
                     self.updates_say(error);
                 }

@@ -1904,7 +1904,7 @@ impl EngineWorkspaceView {
                         .map(|(i, p)| (self.short_path(p), Hit::Scene(i))),
                 );
                 items.push(heading("Sample Games"));
-                let samples = crate::hidl_project::samples::SAMPLES.iter();
+                let samples = crate::hidl_project::samples::listed();
                 items.extend(samples.map(|sample| (sample.title.to_owned(), Hit::OpenSample(sample.slug))));
                 items
             }

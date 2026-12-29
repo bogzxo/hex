@@ -556,6 +556,25 @@ fn hex_asks_once_a_day_and_an_update_is_loaded_by_itself() {
 }
 
 #[test]
+fn hex_is_told_which_modules_its_list_has_beside_the_installed_ones() {
+    let world = World::with(&["5.0.0"]);
+    let person = Person::new(&world);
+    person.setup("--modules hidl").well();
+    let offered = || {
+        let told = status(&person, "");
+        told["modules"].as_array().unwrap().iter().map(|module| (module["id"].as_str().unwrap().to_owned(), module["load"].as_u64().unwrap())).collect::<Vec<_>>()
+    };
+    let before = offered();
+    assert_eq!(before.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["engine", "grounds", "browser"]);
+    assert!(before.iter().all(|(_, load)| *load > 0), "{before:?}");
+    assert!(before[2].1 > before[0].1, "the browser target needs the engine: {before:?}");
+    person.setup("--add engine").well();
+    let after = offered();
+    assert_eq!(after.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["grounds", "browser"]);
+    assert_eq!(after[1].1, before[2].1 - before[0].1, "the engine is there now");
+}
+
+#[test]
 fn whoever_loads_updates_by_hand_is_only_told_of_them() {
     let mut world = World::with(&["5.0.0"]);
     let server = Server::new(world.published());

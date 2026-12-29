@@ -23,6 +23,7 @@ pub enum ProjectTemplate {
     SampleRadHorizonRacer,
     SampleSolsticeDungeon,
     SampleForest,
+    SampleBistro,
 }
 
 impl ProjectTemplate {
@@ -36,11 +37,12 @@ impl ProjectTemplate {
     ];
 
     /// Sample games shown in the lower sample strip.
-    pub const SAMPLES: [Self; 4] = [
+    pub const SAMPLES: [Self; 5] = [
         Self::SampleSuperSolstice,
         Self::SampleRadHorizonRacer,
         Self::SampleSolsticeDungeon,
         Self::SampleForest,
+        Self::SampleBistro,
     ];
 
     #[must_use]
@@ -50,6 +52,7 @@ impl ProjectTemplate {
             Self::SampleRadHorizonRacer => Some("rad_horizon_racer"),
             Self::SampleSolsticeDungeon => Some("solstice_dungeon"),
             Self::SampleForest => Some("forest"),
+            Self::SampleBistro => Some("bistro"),
             _ => None,
         }
     }
@@ -66,6 +69,7 @@ impl ProjectTemplate {
             Self::SampleRadHorizonRacer => "Rad Horizon Racer",
             Self::SampleSolsticeDungeon => "Solstice Dungeon",
             Self::SampleForest => "Forest",
+            Self::SampleBistro => "Bistro",
         }
     }
 
@@ -81,6 +85,7 @@ impl ProjectTemplate {
             Self::SampleRadHorizonRacer => "Pseudo-3D",
             Self::SampleSolsticeDungeon => "Action RPG",
             Self::SampleForest => "Landscape",
+            Self::SampleBistro => "Destruction",
         }
     }
 
@@ -96,6 +101,7 @@ impl ProjectTemplate {
             Self::SampleRadHorizonRacer => "\u{2691}",
             Self::SampleSolsticeDungeon => "\u{2694}",
             Self::SampleForest => "\u{25B2}",
+            Self::SampleBistro => "\u{25C8}",
         }
     }
 
@@ -123,6 +129,7 @@ impl ProjectTemplate {
             }
             Self::SampleSolsticeDungeon => "Dash combat, torches, and enemies\nthat find their way to you.",
             Self::SampleForest => "Walk through 14 km of hills, rivers\nand forest generated from a seed.",
+            Self::SampleBistro => "Paris street at night in heavy rain,\nwith windows, glass and furniture that break.",
         }
     }
 
@@ -137,6 +144,7 @@ impl ProjectTemplate {
             Self::SampleRadHorizonRacer => "scenes/CoastHighway.scene.hor",
             Self::SampleSolsticeDungeon => "scenes/Dungeon1.scene.hor",
             Self::SampleForest => "scenes/Forest.scene.hor",
+            Self::SampleBistro => "scenes/Bistro.scene.hor",
         }
     }
 }
@@ -283,7 +291,8 @@ pub fn scaffold_project(
         | ProjectTemplate::SampleSuperSolstice
         | ProjectTemplate::SampleRadHorizonRacer
         | ProjectTemplate::SampleSolsticeDungeon
-        | ProjectTemplate::SampleForest => {}
+        | ProjectTemplate::SampleForest
+        | ProjectTemplate::SampleBistro => {}
         ProjectTemplate::CliScript => {
             let cli_src = format!(
                 r#"namespace {ns};

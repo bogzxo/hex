@@ -152,6 +152,19 @@ pub struct Status {
     pub updated_from: Option<String>,
     /// Why it isn't known whether there is an update.
     pub error: Option<String>,
+    /// The modules in the list of this version that aren't installed.
+    pub modules: Vec<Offered>,
+}
+
+/// A module that could be added.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Offered {
+    /// Its name for the command line.
+    pub id: String,
+    /// What it is called.
+    pub name: String,
+    /// The bytes to load.
+    pub load: u64,
 }
 
 /// A version that isn't loaded.
@@ -159,7 +172,7 @@ pub struct Status {
 pub struct Newer {
     /// Its name.
     pub version: String,
-    /// The bytes to load.
+    /// The bytes to load, with the modules that it needs.
     pub load: u64,
 }
 
@@ -414,7 +427,22 @@ fn status(order: &Order, home: &Home, trust: &Trust, system: &dyn System, talk: 
     }
     let state = home.state(trust)?;
     answer.ready = version_of(&state, state.next.as_ref());
+    answer.modules = offered(&state, home, trust);
     Ok(answer)
+}
+
+/// What the version that starts now could have as well. Without a readable list there is nothing to offer.
+fn offered(state: &State, home: &Home, trust: &Trust) -> Vec<Offered> {
+    let Some((name, set)) = state.current.as_ref().and_then(|name| Some((name, state.sets.get(name)?))) else { return Vec::new() };
+    let Ok(signed) = home.stored(name, trust) else { return Vec::new() };
+    let list = signed.list();
+    let missing = list.modules.iter().filter(|module| !set.modules.contains(&module.id));
+    let offer = |module: &crate::list::Module| {
+        let mut new = list.with_needs(std::slice::from_ref(&module.id)).ok()?;
+        new.retain(|id| !set.modules.contains(id));
+        Some(Offered { id: module.id.clone(), name: module.name.clone(), load: crate::overview::load_of(list, &new) })
+    };
+    missing.filter_map(offer).collect()
 }
 
 /// Gives back what is there and wasn't loaded. As long as there is something like that, or if this fails, the next start asks again.

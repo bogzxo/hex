@@ -283,8 +283,9 @@ fn f5_starts_every_new_project_of_hidl_as_it_is_suggested() {
         before_the_window(folder);
         let mut window = start(folder, &[]);
         let frame = folder.join("frame.png");
-        let offered = crate::new_project::table().shown().language("hidl").expect("HIDL").types.clone();
-        for one in offered {
+        let mut offered = crate::new_project::table().shown();
+        offered.keep_samples(crate::hidl_project::samples::is_installed);
+        for one in offered.language("hidl").expect("HIDL").types.clone() {
             // A library has nothing to start, and an extension starts in Hex itself.
             if matches!(one.id.as_str(), "library" | "extension") {
                 continue;
