@@ -165,7 +165,7 @@ impl HexApp {
             self.agentic_tool_changes(&it.path, who.chat, before, Some(&it.after));
         }
         // The Engine workspace takes the new text of a scene as a part of the step of this request.
-        if let Some(request) = self.agent_tools.host.as_ref().and_then(|host| host.request_of(who.chat)) {
+        if let Some(request) = self.agent_tools.host.as_ref().map(|host| host.request_of(who.chat)) {
             for it in plan.iter().filter(|it| is_entity_document(&it.path)) {
                 self.engine_asked_for(&it.path, &it.after, request);
             }

@@ -116,20 +116,20 @@ impl Desk {
 
     /// What the person has in front of them, if it is this scene.
     fn person_at(&self, path: &Path) -> Result<Option<PersonAt>, String> {
-        let request = self.host.request_of(self.chat);
-        let person = self.host.in_window(move |hex| hex.engine_person_at(request))?;
+        let requests = self.host.requests_of(self.chat);
+        let person = self.host.in_window(move |hex| hex.engine_person_at(&requests))?;
         Ok(person.filter(|person| horizon_agent::place::real(&person.scene).is_some_and(|scene| scene == path)))
     }
 
     fn last_step(&self, person: &PersonAt, path: &Path) -> Result<String, String> {
-        let Some((before, after, is_stroke)) = person.last_step() else {
+        let Some((before, after, ground)) = person.last_step() else {
             return Ok("Last change by the person: none since the scene was opened.".to_owned());
         };
-        let lines = self.differences(path, before, after)?;
-        Ok(match (lines.as_slice(), is_stroke) {
-            ([], true) => "Last change by the person: a brush stroke on the terrain.".to_owned(),
-            ([], false) => "Last change by the person: nothing that an entity says.".to_owned(),
-            (lines, _) => format!("Last change by the person:\n  {}", lines.join("\n  ")),
+        let mut lines = self.differences(path, before, after)?;
+        lines.extend_from_slice(ground);
+        Ok(match lines.as_slice() {
+            [] => "Last change by the person: nothing that an entity says.".to_owned(),
+            lines => format!("Last change by the person:\n  {}", lines.join("\n  ")),
         })
     }
 
@@ -142,28 +142,38 @@ impl Desk {
     fn changed(&self, asked: &Asked, path: &Path, cancel: &Cancel) -> Result<Answer, String> {
         let now = self.text(path)?;
         let shown = self.folders().show(path);
-        let (before, after, since) = match asked.since {
-            Since::Commit => (committed(path)?, now, "the last commit"),
+        let (before, after, since, ground) = match asked.since {
+            Since::Commit => (committed(path)?, now, "the last commit", vec![]),
             Since::Request | Since::Person => {
                 let person = self.person_at(path)?.ok_or_else(|| format!("{shown} isn't open in the Engine workspace, which keeps its steps. Ask with since: commit."))?;
                 match asked.since {
                     Since::Person => match person.last_step() {
-                        Some((before, after, _)) => (before.to_owned(), after.to_owned(), "the last step of the person"),
+                        Some((before, after, ground)) => (before.to_owned(), after.to_owned(), "the last step of the person", ground.to_vec()),
                         None => return Ok(Answer::text("The person has changed nothing since the scene was opened.")),
                     },
                     _ => match person.before {
-                        Some(before) => (before, now, "your request began"),
-                        None => return Ok(Answer::text(format!("You have changed nothing in {shown} for this request."))),
+                        Some(before) => (before, now, if self.chat.is_some() { "your request began" } else { "the first change by a program outside of Hex" }, person.ground),
+                        None => {
+                            let who = if self.chat.is_some() { "this request" } else { "a program outside of Hex" };
+                            return Ok(Answer::text(format!("The Engine workspace has no change to {shown} by {who} since the scene was opened. since: commit compares with the last commit.")));
+                        }
                     },
                 }
             }
         };
-        let lines = self.differences(path, &before, &after)?;
+        let mut lines = self.differences(path, &before, &after)?;
+        let is_only_ground = lines.is_empty();
+        lines.extend(ground);
+        // A commit has the ground in other files than the scene.
+        let left_out = if asked.since == Since::Commit { "\nSculpted and painted ground isn't compared with a commit." } else { "" };
         let of = if asked.since == Since::Person { "with" } else { "since" };
         if lines.is_empty() {
-            return Ok(Answer::text(format!("No entity of {shown} is different {of} {since}. Painted and sculpted ground isn't in the text of a scene.")));
+            return Ok(Answer::text(format!("No entity of {shown} is different {of} {since}.{left_out}")));
         }
-        let text = format!("{} changes in {shown} {of} {since}:\n  {}", lines.len(), lines.join("\n  "));
+        let text = format!("Different in {shown} {of} {since}:\n  {}{left_out}", lines.join("\n  "));
+        if is_only_ground {
+            return Ok(Answer::text(format!("{text}\nNo frames, because the ground before isn't kept as a file. Use `screenshot`.")));
+        }
         let look = match self.look(asked.camera.as_deref())? {
             Some(look) => look,
             None => Look::default(),
