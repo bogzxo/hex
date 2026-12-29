@@ -1858,7 +1858,7 @@ fn is_never_text(path: &Path) -> bool {
         "png", "jpg", "jpeg", "gif", "bmp", "tga", "webp", "avif", "heic", "hdr", "exr", "pfm", "ico", "icns", "tif", "tiff", "psd",
         "xcf", "dds", "ktx", "ktx2", "wav", "mp3", "ogg", "opus", "flac", "m4a", "aac", "mp4", "mkv", "webm", "mov", "avi", "wmv",
         // Fonts, models and documents.
-        "ttf", "otf", "ttc", "woff", "woff2", "eot", "glb", "fbx", "blend", "uasset", "umap", "hpak", "pdf", "doc", "docx", "xls",
+        "ttf", "otf", "ttc", "woff", "woff2", "eot", "glb", "groom", "fbx", "blend", "uasset", "umap", "hpak", "pdf", "doc", "docx", "xls",
         "xlsx", "ppt", "pptx", "odt", "ods", "db", "sqlite", "sqlite3", "mdb",
     ];
     path.extension().and_then(|ending| ending.to_str()).is_some_and(|ending| ENDINGS.iter().any(|known| ending.eq_ignore_ascii_case(known)))
