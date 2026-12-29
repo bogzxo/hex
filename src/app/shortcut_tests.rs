@@ -29,6 +29,11 @@ pub(super) const TEXT: &str = "fn main() {\n    one(1);\n    two(2);\n    three(
 
 /// A window with a file open and the keyboard in it.
 pub(super) fn with_a_file(name: &str) -> (Window, std::path::PathBuf) {
+    with_a_file_in(name, |_, _| ())
+}
+
+/// The same, after `prepares` has changed Hex or its folder before the first frame.
+pub(super) fn with_a_file_in(name: &str, prepares: impl FnOnce(&mut HexApp, &Path)) -> (Window, std::path::PathBuf) {
     let folder = std::env::temp_dir().join(format!("hex-keys-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     let project = folder.join("project");
@@ -37,6 +42,7 @@ pub(super) fn with_a_file(name: &str) -> (Window, std::path::PathBuf) {
     fs::write(&file, TEXT).expect("a file");
     let mut app = HexApp::new(LaunchOptions::default());
     app.test_data_dir = Some(folder.join("data"));
+    prepares(&mut app, &folder);
     let mut window = Window(GameEngine::new(Default::default()));
     window.0.set_scene(app);
     window.frame();

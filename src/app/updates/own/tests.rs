@@ -138,3 +138,149 @@ fn a_hex_from_a_build_looks_for_nothing() {
     std::fs::write(folder.path().join("THIRD_PARTY.md"), "").expect("written");
     assert_eq!(Own::of(folder.path(), folder.path()).is_some(), PLATFORM.is_some());
 }
+
+/// Hex itself, from its first frame to its end, as somebody starts it: with the start screen, whose first frame asks for the installer
+/// before Hex looks for its updates.
+#[cfg(any(all(target_os = "linux", target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64")))]
+mod started {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::HexApp;
+    use crate::app::args::LaunchOptions;
+    use crate::app::shortcut_tests::app;
+    use crate::app::typing_tests::Window;
+    use crate::app::updates::Package;
+    use crate::bridge::AppAction;
+
+    /// For each test how often Hex has looked, and whether it has no connection.
+    static LOOKS: [AtomicUsize; 5] = [const { AtomicUsize::new(0) }; 5];
+    static IS_OFFLINE: [AtomicBool; 5] = [const { AtomicBool::new(false) }; 5];
+
+    fn counted<const TEST: usize>(address: &str) -> Result<Option<Vec<u8>>, String> {
+        LOOKS[TEST].fetch_add(usize::from(!address.ends_with(".minisig")), Ordering::Relaxed);
+        if IS_OFFLINE[TEST].load(Ordering::Relaxed) { no_connection(address) } else { released(address) }
+    }
+
+    fn looks<const TEST: usize>() -> usize {
+        LOOKS[TEST].load(Ordering::Relaxed)
+    }
+
+    /// Hex from a package, with its settings in this folder, after its first frame.
+    fn starts<const TEST: usize>(folder: &TempDir) -> Window {
+        std::fs::write(folder.path().join("THIRD_PARTY.md"), "").expect("written");
+        let mut hex = HexApp::new(LaunchOptions::default());
+        hex.test_data_dir = Some(folder.path().join("data"));
+        hex.updates.package = Some(Package {
+            program: folder.path().join("hex-ide"),
+            suffix: "",
+            looks: |own| Own { platform: "linux-x64", keys: [KEY, ""], version: "5.1.0", loads: counted::<TEST>, ..own },
+        });
+        let mut window = Window(horizon::GameEngine::new(Default::default()));
+        window.0.set_scene(hex);
+        window.frame();
+        window
+    }
+
+    fn until(window: &mut Window, what: &str, is_so: impl Fn(&mut HexApp) -> bool) {
+        let end = Instant::now() + Duration::from_secs(30);
+        while !is_so(app(window)) {
+            assert!(Instant::now() < end, "{what} never happens");
+            std::thread::sleep(Duration::from_millis(5));
+            window.frame();
+        }
+    }
+
+    fn at(window: &mut Window, clock: u64) {
+        app(window).test_clock = Some(clock);
+        window.frame();
+        until(window, "an answer", |hex| hex.updates.asked.is_none());
+    }
+
+    /// Until its start is done, and what the status bar says then.
+    fn runs(window: &mut Window) -> String {
+        for clock in [100_000, 101_000, 101_010] {
+            at(window, clock);
+        }
+        app(window).updates.item().0
+    }
+
+    const FOUND: &str = "Update 5.1.1 Available";
+
+    #[test]
+    fn the_third_the_sixth_and_the_ninth_start_look() {
+        let folder = tempfile::tempdir().expect("a folder");
+        for number in 1..=9 {
+            let mut window = starts::<0>(&folder);
+            assert_eq!(runs(&mut window), if number < 3 { "" } else { FOUND }, "start {number}");
+            assert_eq!(looks::<0>(), number / 3, "start {number}");
+            drop(window);
+        }
+        assert!(folder.path().join("data").is_dir(), "it counts in its own folder");
+    }
+
+    #[test]
+    fn a_failed_look_is_repeated_by_the_next_start() {
+        let folder = tempfile::tempdir().expect("a folder");
+        IS_OFFLINE[1].store(true, Ordering::Relaxed);
+        for (number, so_far) in [(1, 0), (2, 0), (3, 1), (4, 2)] {
+            assert_eq!(runs(&mut starts::<1>(&folder)), "");
+            assert_eq!(looks::<1>(), so_far, "start {number}");
+        }
+        IS_OFFLINE[1].store(false, Ordering::Relaxed);
+        for (number, so_far) in [(5, 3), (6, 3), (7, 3), (8, 4)] {
+            assert_eq!(runs(&mut starts::<1>(&folder)), FOUND);
+            assert_eq!(looks::<1>(), so_far, "start {number}");
+        }
+    }
+
+    #[test]
+    fn switched_off_in_the_settings_it_stays_off() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut window = starts::<2>(&folder);
+        runs(&mut window);
+        app(&mut window).dispatch(AppAction::RunCommand("settings.open".to_owned()));
+        until(&mut window, "the switch", |hex| hex.settings_window().is_some_and(|settings| settings.page().value_of("updates.look").is_some()));
+        assert!(app(&mut window).settings_window().expect("the settings").page_mut().enter("updates.look", horizon_hidl::Value::Bool(false)));
+        window.frame();
+        drop(window);
+        for _ in 0..4 {
+            assert_eq!(runs(&mut starts::<2>(&folder)), "");
+        }
+        let mut window = starts::<2>(&folder);
+        runs(&mut window);
+        at(&mut window, 25 * 3_600_000);
+        assert_eq!(looks::<2>(), 0);
+    }
+
+    #[test]
+    fn hex_looks_after_a_day_without_another_start() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut window = starts::<3>(&folder);
+        runs(&mut window);
+        let hour = 3_600_000;
+        for (clock, so_far) in [(23 * hour, 0), (24 * hour + 200_000, 1), (31 * hour, 1)] {
+            at(&mut window, clock);
+            assert_eq!(looks::<3>(), so_far, "after {} hours", clock / hour);
+        }
+        assert_eq!(app(&mut window).updates.item().0, FOUND);
+    }
+
+    /// Whoever closes Hex at once has started it, and whoever opens a second window hasn't.
+    #[test]
+    fn a_short_start_counts_and_a_second_window_doesn_t() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let first = starts::<4>(&folder);
+        for _ in 0..4 {
+            runs(&mut starts::<4>(&folder));
+        }
+        drop(first);
+        drop(starts::<4>(&folder));
+        assert_eq!(looks::<4>(), 0);
+        assert_eq!(runs(&mut starts::<4>(&folder)), FOUND);
+        assert_eq!(looks::<4>(), 1);
+    }
+}
