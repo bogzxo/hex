@@ -4,6 +4,8 @@ Changes in Hex, by version.
 
 ## HexRS 5.0.1
 
+Not yet released.
+
 ### Installation
 
 - **Update from Hex 4:** Hex 4 is removed after the first start of Hex 5. Before, it could stay until the second start.
