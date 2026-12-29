@@ -840,7 +840,13 @@ fn both_stages_are_drawn_over_the_model() {
         for part in [None, Some(Part::Role(FOREARMS[0])), Some(Part::Role(Role::Head))] {
             editor.select(part);
             for eye in [&eye, &inside] {
-                paint(view, |ctx| editor.paint_view(ctx, eye, &place(), Some(view.center())));
+                paint(view, |ctx| {
+                    // Without any room nothing is drawn, so nothing gets past the edge of the viewport.
+                    editor.paint_view(ctx, Rect { width: 0.0, ..view }, eye, &place(), Some(view.center()));
+                    assert_eq!(ctx.canvas.batch_count(), 0);
+                    editor.paint_view(ctx, view, eye, &place(), Some(view.center()));
+                    assert_ne!(ctx.canvas.batch_count(), 0);
+                });
             }
         }
     }

@@ -454,7 +454,7 @@ impl FileEditor for RigTab {
         let is_up = self.room.is_some() && self.falls.is_none();
         let pointer = self.pointer.filter(|at| is_up && view.contains(*at) && !in_corner(at) && !self.stage.is_held());
         if is_up {
-            self.editor.paint_view(ctx, &sight, &self.place(), pointer);
+            self.editor.paint_view(ctx, view, &sight, &self.place(), pointer);
         }
         self.preview.paint(ctx, view);
         if let Some((at, name)) = pointer.and_then(|at| Some((at, self.editor.hint_at(at, &sight, &self.place())?))) {
