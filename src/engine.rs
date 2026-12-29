@@ -2083,7 +2083,7 @@ impl EngineWorkspaceView {
     }
 
     /// What the plus button and the menu of an entity add. It goes under the chosen entity, but not under a sun, which is chosen in a new scene and
-    /// would turn all of it. A layer goes to the chosen ground itself, as it paints no other.
+    /// would turn all of it, nor under what lies in the land, such as a lake that was added before. A layer goes to the chosen ground itself, as it paints no other.
     fn create_beside(&mut self, kind: Option<&str>) {
         if kind == Some(document::SCATTER) && self.is_3d() {
             return self.begin_scatter();
@@ -2093,14 +2093,15 @@ impl EngineWorkspaceView {
         }
         let chosen = self.selected().and_then(|id| Some((id, self.document.as_ref()?.entities.get(id)?)));
         let has = |kind: &str| chosen.is_some_and(|(_, node)| node.component(kind).is_some());
-        let sun = chosen.is_some_and(|(_, node)| node.parent.is_none()) && has("DirectionalLight3D");
+        const STANDS_ALONE: [&str; 7] = ["DirectionalLight3D", "Environment3D", "Water3D", "River3D", "Road3D", "Fence3D", "Scatter3D"];
+        let stands_alone = chosen.is_some_and(|(_, node)| node.parent.is_none()) && STANDS_ALONE.into_iter().any(has);
         let is_prefab = self.document.as_ref().is_some_and(|document| document.format.prefab());
         match kind {
             Some(layer @ "TerrainLayer3D") if has("Terrain3D") => self.add_component(layer),
             Some(plants @ grass3d::KIND) if has(grass3d::GRASS) => self.add_component(plants),
             // The contents of another scene file are always at the root.
             Some(cells::AREA) => self.create(None, kind, Vec2::ZERO, None),
-            _ => self.create(self.selected().filter(|_| !sun || is_prefab), kind, Vec2::ZERO, None),
+            _ => self.create(self.selected().filter(|_| !stands_alone || is_prefab), kind, Vec2::ZERO, None),
         }
     }
 
@@ -3920,7 +3921,7 @@ mod script_saved_tests {
     #[test]
     fn nothing_new_goes_under_the_sun() {
         let source = "scene 3d\nentity Sun {\n    rotation: (-0.8, 0, 0),\n    DirectionalLight3D light {},\n}\n\
-                      entity Hall {\n    position: (0, 0, 0),\n}\nentity Ground {\n    Terrain3D ground {},\n}\n";
+                      entity Hall {\n    position: (0, 0, 0),\n}\nentity Pond {\n    Water3D water {},\n}\nentity Ground {\n    Terrain3D ground {},\n}\n";
         let mut shown = Shown::new(source);
         let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
         let named = |view: &EngineWorkspaceView, name: &str| {
@@ -3930,6 +3931,10 @@ mod script_saved_tests {
         view.create_beside(Some("Camera3D"));
         let camera = named(view, "Camera").unwrap();
         assert_eq!(view.document.as_ref().unwrap().entities[camera].parent, None);
+        view.select(named(view, "Pond"));
+        view.create_beside(Some("Mesh3D"));
+        let model = named(view, "Mesh").unwrap();
+        assert_eq!(view.document.as_ref().unwrap().entities[model].parent, None);
         // A group is there to put things into.
         view.select(named(view, "Hall"));
         view.create_beside(Some("OmniLight3D"));

@@ -135,7 +135,7 @@ impl EngineWorkspaceView {
             ContextMenuEntry::new("instantiate", "Instantiate Prefab\u{2026}"),
             one("save-prefab", "Save as Prefab"),
             of_copy("open", "Open Prefab").with_separator_before(true),
-            of_copy("apply", "Apply Overrides to Prefab"),
+            of_copy("apply", "Apply Overrides"),
             of_copy("revert", "Revert Overrides"),
             of_copy("unpack", "Unpack Prefab"),
         ];
