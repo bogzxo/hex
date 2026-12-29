@@ -675,7 +675,7 @@ const DEEP: usize = 5;
 const MOST: usize = 20_000;
 
 /// The file of a project that lies least deep and has one of `words` in its name, as a scene names it.
-fn find(root: &Path, words: &[&str], endings: &[&str]) -> Option<String> {
+pub(super) fn find(root: &Path, words: &[&str], endings: &[&str]) -> Option<String> {
     // Masks and heights are no pictures of a ground, and those of a model belong to it.
     const NOT_THERE: [&str; 4] = ["paint", "terrain", "textures", "nature"];
     // One that goes along with a picture, and is none by itself.
@@ -733,13 +733,13 @@ fn text(document: &Document, (index, component): (usize, usize), key: &str) -> O
 }
 
 /// The components of a kind that an entity has, by their places.
-fn all_of<'a>(document: &'a Document, index: usize, kind: &'a str) -> impl Iterator<Item = usize> + 'a {
+pub(super) fn all_of<'a>(document: &'a Document, index: usize, kind: &'a str) -> impl Iterator<Item = usize> + 'a {
     let all = document.entities[index].components.iter().enumerate();
     all.filter(move |(_, component)| component.kind == kind).map(|(at, _)| at)
 }
 
 /// Which part of the mask a layer lies on.
-fn part_of(document: &Document, index: usize, layer: usize) -> GroundPart3D {
+pub(super) fn part_of(document: &Document, index: usize, layer: usize) -> GroundPart3D {
     match text(document, (index, layer), "paint").as_deref() {
         Some("red") => GroundPart3D::Red,
         Some("green") => GroundPart3D::Green,

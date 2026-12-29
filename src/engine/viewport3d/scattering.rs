@@ -16,6 +16,7 @@ use super::super::document::{Document, SCATTER, recipe_fields, stem_of};
 use super::super::{Category, Edit, EngineWorkspaceView, Hit, Popup, Tool, path3d, pipeline};
 use super::scatter::{Strewn, Surroundings, Things};
 use super::tool_panel::{Line, Part, Tracks, grown, share_of, stepped};
+use super::wayside::{self, Wayside};
 use super::{Chip, Viewport3D};
 
 const SHAPES: [&str; 3] = ["Area", "Along", "Around"];
@@ -60,6 +61,9 @@ pub(in super::super) enum Offers {
     Things,
     Targets,
     Colliders,
+    /// The terrain layers that a road can be painted with, and the models of a fence.
+    Layers,
+    Fences,
 }
 
 pub(super) struct Scattering {
@@ -288,7 +292,7 @@ impl Scattering {
 impl Viewport3D {
     /// The lines of the panel that is open, of copies or of a group that is scattered.
     pub(super) fn tool_lines(&self) -> Option<Vec<Line>> {
-        self.copies.as_ref().map(super::repeat::Copies::lines).or_else(|| self.scattering.as_ref().map(Scattering::lines))
+        self.copies.as_ref().map(super::repeat::Copies::lines).or_else(|| self.scattering.as_ref().map(Scattering::lines)).or_else(|| self.wayside.as_ref().map(Wayside::lines))
     }
 
     /// Whether the group that is chosen has an area, which a brush draws.
@@ -301,6 +305,8 @@ impl Viewport3D {
             copies.tracks = tracks;
         } else if let Some(scattering) = &mut self.scattering {
             scattering.tracks = tracks;
+        } else if let Some(wayside) = &mut self.wayside {
+            wayside.tracks = tracks;
         }
     }
 }
@@ -569,7 +575,7 @@ impl EngineWorkspaceView {
     }
 
     /// Opens a list for the panel.
-    fn offer(&mut self, offers: Offers) {
+    pub(super) fn offer(&mut self, offers: Offers) {
         if matches!(&self.popup, Some(Popup::Scatter(open, _)) if *open == offers) {
             (self.popup, self.edit) = (None, None);
             return;
@@ -585,11 +591,16 @@ impl EngineWorkspaceView {
             Offers::Things => ADD,
             Offers::Targets => TARGET,
             Offers::Colliders => COLLIDERS,
+            Offers::Layers => wayside::LAYER,
+            Offers::Fences => wayside::MODEL,
         })))
     }
 
     /// The models and prefabs of the project, or what a group can go along or around.
     fn to_offer(&self, offers: Offers) -> Vec<(String, String)> {
+        if matches!(offers, Offers::Layers | Offers::Fences) {
+            return self.offers_of_way(offers);
+        }
         let view = self.view3d.borrow();
         let Some(open) = view.as_ref().and_then(|view| view.scattering.as_ref()) else { return vec![] };
         let entry = |name: String| (name.clone(), name);
@@ -605,6 +616,7 @@ impl EngineWorkspaceView {
                 files.filter(|file| !open.recipe.models.contains(file)).map(entry).collect()
             }
             Offers::Colliders => COLLISIONS.iter().map(|(_, name, _)| entry((*name).to_owned())).collect(),
+            Offers::Layers | Offers::Fences => vec![],
             Offers::Targets => {
                 let Some(document) = &self.document else { return vec![] };
                 let is_along = open.recipe.shape == ScatterShape3D::Along;
@@ -625,6 +637,9 @@ impl EngineWorkspaceView {
     /// An entry of these lists was chosen.
     pub(in super::super) fn take_offer(&mut self, offers: Offers, name: &str) {
         (self.popup, self.edit) = (None, None);
+        if matches!(offers, Offers::Layers | Offers::Fences) {
+            return self.take_offer_of_way(offers, name);
+        }
         let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.scattering.as_mut()) else { return };
         match offers {
             Offers::Things => {
@@ -645,6 +660,7 @@ impl EngineWorkspaceView {
                 open.recipe.target = name.to_owned();
                 open.around = None;
             }
+            Offers::Layers | Offers::Fences => return,
         }
         self.strew_again();
     }
@@ -836,6 +852,27 @@ mod tests {
         let document = shown.view_mut().document.as_mut().unwrap();
         document.undo();
         assert_eq!(document.source, empty, "one step for all of it");
+    }
+
+    #[test]
+    fn a_road_stays_free_without_being_named() {
+        let (_folder, mut shown) = bank(None);
+        shown.view_mut().end_scatter(true);
+        shown.view_mut().choose(vec![1]);
+        shown.view_mut().document.as_mut().unwrap().bring_component(1, "Road3D", &[], true).unwrap();
+        shown.frame();
+        shown.view_mut().choose(vec![2]);
+        shown.frame();
+        take(&mut shown);
+        let area = shown.view().view_area.get();
+        shown.view_mut().begin_area(area.center(), area, false);
+        shown.view_mut().end_area();
+        shown.frame();
+        shown.frame();
+        let there = stones(&shown);
+        assert!(!there.is_empty(), "{:?}", open(&shown, |open| open.fault.clone()));
+        let is_on = |at: &Vec3| at.x.abs() < 2.0 && (-20.0..20.0).contains(&at.z);
+        assert!(!there.iter().any(is_on), "{there:?}");
     }
 
     #[test]

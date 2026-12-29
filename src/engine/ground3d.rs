@@ -74,15 +74,8 @@ pub(super) struct Stroke {
     changed: Option<PixelRect>,
 }
 
-/// Finds the mask of a ground and gets it ready to be painted. One that has none yet gets a file of its own.
-pub(super) fn begin(
-    document: &mut Document,
-    (index, component): (usize, usize),
-    root: &Path,
-    ground: &Terrain3D,
-    frame: GroundFrame,
-    layer: GroundPart3D,
-) -> Result<Stroke, String> {
+/// Finds the mask of a ground and gets it ready to be painted. One that has none yet gets a file of its own. Answers with its path.
+pub(super) fn mask(document: &mut Document, (index, component): (usize, usize), root: &Path, ground: &Terrain3D) -> Result<String, String> {
     let fields = &document.entities[index].components[component].fields;
     let named = document::field_value(fields, &document.source, &["mask"]).map(document::unquote).unwrap_or_default();
     let metres = ground.size.abs().max(Vec2::splat(0.01));
@@ -109,6 +102,19 @@ pub(super) fn begin(
     if path != named {
         document.preview_field(index, Some(component), "mask", document::quoted(&path))?;
     }
+    Ok(path)
+}
+
+/// Begins to paint on a ground.
+pub(super) fn begin(
+    document: &mut Document,
+    (index, component): (usize, usize),
+    root: &Path,
+    ground: &Terrain3D,
+    frame: GroundFrame,
+    layer: GroundPart3D,
+) -> Result<Stroke, String> {
+    let path = mask(document, (index, component), root, ground)?;
     let old = document.masks.get(&path).ok_or("The terrain has no mask")?.paint.clone();
     Ok(Stroke { path, frame, layer, old, changed: None })
 }

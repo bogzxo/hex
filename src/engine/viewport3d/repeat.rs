@@ -284,7 +284,8 @@ impl EngineWorkspaceView {
         match part {
             Part::Fold => view.tool_stands.is_folded = !view.tool_stands.is_folded,
             Part::Grip => {}
-            part if view.copies.is_none() => self.press_scatter(part),
+            part if view.copies.is_none() && view.scattering.is_some() => self.press_scatter(part),
+            part if view.copies.is_none() => self.press_way(part),
             Part::Press(CANCEL) => _ = self.end_array(false),
             Part::Press(APPLY) => _ = self.end_array(true),
             Part::Slide(_) => {}
@@ -298,7 +299,11 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn slide_tool(&mut self, which: u8, x: f32) {
-        let Some(copies) = self.view3d.get_mut().as_mut().and_then(|view| view.copies.as_mut()) else { return self.slide_scatter(which, x) };
+        let Some(view) = self.view3d.get_mut() else { return };
+        let is_way = view.copies.is_none() && view.scattering.is_none();
+        let Some(copies) = &mut view.copies else {
+            return if is_way { self.slide_way(which, x) } else { self.slide_scatter(which, x) };
+        };
         let Some((_, track)) = copies.tracks.iter().find(|(known, _)| *known == which) else { return };
         let was = (copies.count, copies.gap, copies.radius, copies.away, copies.sweep);
         copies.slide(which, horizon_ui::look::parts::share_at(*track, x));

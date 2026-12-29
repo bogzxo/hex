@@ -8,13 +8,14 @@ use horizon::components3d::Terrain3D;
 use horizon::terrain::{Reach, Shape};
 use serde::Deserialize;
 
-use super::super::document::{Document, triple};
+use super::super::document::Document;
 use super::super::grass3d::{self, Canvas3D, Paints};
 use super::super::ground3d::{self, GROUND, Kept, free_path};
 use super::super::library3d::Library3D;
 use super::super::sculpt3d::{self, Lies};
 use super::super::viewport3d::Viewport3D;
-use super::super::{biomes3d, document};
+use super::super::ways::{self, FENCE, Paves, ROAD};
+use super::super::{biomes3d, document, path3d};
 
 /// The most points of a line.
 const MOST_POINTS: usize = 200;
@@ -34,6 +35,8 @@ pub(crate) enum What {
     Paint,
     River,
     Lake,
+    Road,
+    Fence,
 }
 
 /// A change of the land, as a call has it.
@@ -124,6 +127,8 @@ pub(crate) fn shape(folder: &Path, lent: &mut Lent, asked: &Shaping, goes_on: &d
         What::Paint => land.paint(asked, &spots, goes_on),
         What::River => land.river(asked, &spots),
         What::Lake => land.lake(asked, &spots),
+        What::Road => land.road(asked, &spots),
+        What::Fence => land.fence(asked, &spots),
     };
     if done.is_err() {
         // A field that was written for this goes too.
@@ -342,8 +347,7 @@ impl<'a> Land<'a> {
             line[at].y = line[at].y.min(line[at - 1].y - 0.02);
         }
         let start = line[0];
-        let points: Vec<String> = line.iter().map(|at| triple(((*at - start) * 100.0).round() / 100.0)).collect();
-        let path = vec![format!("points: [{}]", points.join(", ")), format!("width: {}", metres(width))];
+        let path = vec![ways::points(&line), format!("width: {}", metres(width))];
         let name = self.document.free_name(self.document.root_of_prefab(), "River");
         self.document.preview_with(&name, start, None, &[("Path3D", path), ("River3D", vec![format!("depth: {}", metres(depth))])])?;
         self.document.finish_edit(self.before.clone());
@@ -353,6 +357,54 @@ impl<'a> Land<'a> {
         let worst = way.iter().map(|at| (surface(*at) - at.y, *at)).max_by(|a, b| a.0.total_cmp(&b.0)).filter(|(over, _)| *over > 0.3);
         let warns = worst.map_or(String::new(), |(over, at)| format!(" The land at {} is {} m lower than the water, so the river stands out there. Add a point there, or raise the land.", flat(at), metres(over)));
         Ok(format!("Added the river {name}, {} m wide and {} m deep, from {} m down to {} m. It digs its bed itself.{warns}", metres(width), metres(depth), metres(start.y), metres(line[line.len() - 1].y)))
+    }
+
+    /// A road levels and paints the ground below it by itself, so its path is all that is written.
+    fn road(&mut self, asked: &Shaping, spots: &[Spot]) -> Result<String, String> {
+        let width = asked.radius.unwrap_or(2.0) * 2.0;
+        let line = self.way(spots)?;
+        let name = self.document.free_name(self.document.root_of_prefab(), "Road");
+        let path = vec![ways::points(&line), format!("width: {}", metres(width))];
+        self.document.preview_with(&name, line[0], None, &[("Path3D", path), (ROAD, vec![])])?;
+        let parent = self.document.root_of_prefab();
+        let find = |document: &Document| document.entities.iter().position(|node| node.parent == parent && node.name == name);
+        let index = find(self.document).ok_or("The road can't be read.")?;
+        let course = path3d::Path::of(self.document, index).and_then(|path| path.line()).ok_or("The points don't form a curve.")?;
+        let wanted = asked.with.as_deref().map(str::trim).filter(|with| !with.is_empty());
+        let paves = wanted.map_or(Paves::Any, Paves::Named);
+        // The numbers of the entities in the scene are those before the road, which is the last one.
+        let layer = ways::pave_below(self.document, &self.view.scene, &self.root, &course, paves)?;
+        let index = find(self.document).ok_or("The road can't be read.")?;
+        let part = self.document.entities[index].components.iter().position(|part| part.kind == ROAD);
+        self.document.preview_field(index, part, "terrain_layer", document::quoted(&layer))?;
+        self.document.finish_edit(self.before.clone());
+        let waters: Vec<String> = ways::waters(&self.view.scene, &course).into_iter().map(|water| self.document.entities[water].name.clone()).collect();
+        let crosses = ways::crosses(&waters).map_or(String::new(), |said| format!(" {said} There is no bridge."));
+        Ok(format!("Added the road {name}, {} m wide and {} m long, painted with {layer}. The terrain follows its path by itself, so paint and flatten nothing below it.{crosses}", metres(width), metres(course.length().round())))
+    }
+
+    fn fence(&mut self, asked: &Shaping, spots: &[Spot]) -> Result<String, String> {
+        let line = self.way(spots)?;
+        let wanted = asked.with.as_deref().map(str::trim).filter(|with| !with.is_empty()).map(str::to_owned);
+        let model = wanted.or_else(|| ways::a_fence(&self.root)).ok_or("Which model? with is the file of one section or post, and assets finds one.")?;
+        if !self.root.join(model.split('#').next().unwrap_or(&model)).is_file() {
+            return Err(format!("There is no model {model}. assets finds one."));
+        }
+        let mut fields = vec![format!("model: {}", document::quoted(&model))];
+        fields.extend(asked.amount.map(|spacing| format!("spacing: {}", metres(spacing))));
+        let name = self.document.free_name(self.document.root_of_prefab(), "Fence");
+        self.document.preview_with(&name, line[0], None, &[("Path3D", vec![ways::points(&line)]), (FENCE, fields)])?;
+        self.document.finish_edit(self.before.clone());
+        Ok(format!("Added the fence {name} of {model}. It stands on the ground by itself."))
+    }
+
+    /// The points of something that goes from one place to another.
+    fn way(&self, spots: &[Spot]) -> Result<Vec<Vec3>, String> {
+        let line = self.line(spots)?;
+        if line.len() < 2 {
+            return Err("It goes from one point to another. Give two or more.".to_owned());
+        }
+        Ok(line)
     }
 
     /// Digs a basin and fills it up to a little below the lowest place of its shore.
@@ -497,6 +549,38 @@ mod tests {
         assert!(said.starts_with("Added the lake Lake, 20 m across and 2 m deep, with its water at -0.2 m. Heights: (35, 35) from 0 to -2.2."), "{said}");
         lent.document.undo();
         assert!(!lent.text().contains("Water3D") && lent.text().contains("River3D"));
+    }
+
+    #[test]
+    fn a_road_has_what_it_needs_and_says_which_water_it_crosses() {
+        let (folder, mut lent) = yard();
+        doing(folder.path(), &mut lent, json!({"do": "river", "points": [[0, -40], [0, 40]]})).expect("a river");
+        let before = lent.text().to_owned();
+        let said = doing(folder.path(), &mut lent, json!({"do": "road", "points": [[-30, 0], [30, 0]], "radius": 1.5})).expect("a road");
+        assert!(said.starts_with("Added the road Road, 3 m wide and 60 m long, painted with earth."), "{said}");
+        assert!(said.contains("Crosses River."), "{said}");
+        for says in ["Road3D", "terrain_layer: \"earth\"", "mask: \"paint/"] {
+            assert!(lent.text().contains(says), "{says}\n{}", lent.text());
+        }
+        lent.document.undo();
+        assert_eq!(lent.text(), before, "one step for all of it");
+        let why = doing(folder.path(), &mut lent, json!({"do": "road", "points": [[-30, 0], [30, 0]], "with": "lava"})).expect_err("no lava");
+        assert!(why.contains("has no layer lava. It has earth."), "{why}");
+        assert_eq!(lent.text(), before);
+    }
+
+    #[test]
+    fn a_fence_is_of_a_model_that_is_there() {
+        let (folder, mut lent) = yard();
+        let asked = json!({"do": "fence", "points": [[-30, 0], [30, 0]], "amount": 4});
+        assert!(doing(folder.path(), &mut lent, asked.clone()).expect_err("no model").contains("Which model?"));
+        std::fs::create_dir(folder.path().join("models")).expect("a folder");
+        std::fs::write(folder.path().join("models/wood_fence.glb"), "").expect("a model");
+        let said = doing(folder.path(), &mut lent, asked).expect("a fence");
+        assert_eq!(said, "Added the fence Fence of models/wood_fence.glb. It stands on the ground by itself.");
+        assert!(lent.text().contains("Fence3D") && lent.text().contains("spacing: 4"), "{}", lent.text());
+        lent.document.undo();
+        assert_eq!(lent.text(), YARD);
     }
 
     #[test]

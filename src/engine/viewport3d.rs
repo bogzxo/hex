@@ -8,6 +8,7 @@ mod over;
 mod repeat;
 pub(super) mod scatter;
 mod scattering;
+mod wayside;
 pub(super) mod surface;
 mod tool_panel;
 
@@ -599,6 +600,7 @@ pub(super) struct Viewport3D {
     copies: Option<repeat::Copies>,
     /// The group that is chosen, if it is one that was scattered.
     scattering: Option<scattering::Scattering>,
+    wayside: Option<wayside::Wayside>,
     /// Where the panel of these two is.
     tool_stands: tool_panel::Stands,
     /// Physics knows the colliders of the scene as they are, with the shapes of all models.
@@ -717,6 +719,7 @@ impl Viewport3D {
             tries: None,
             copies: None,
             scattering: None,
+            wayside: None,
             tool_stands: tool_panel::Stands::default(),
         }
     }
@@ -1733,6 +1736,7 @@ impl EngineWorkspaceView {
             ctx.redraw();
             ctx.request_smooth();
         }
+        self.follow_way();
         if self.tend_scatter() {
             ctx.redraw_after(LOADING);
         }
@@ -2463,6 +2467,9 @@ impl EngineWorkspaceView {
         if let Some(index) = added {
             if stands {
                 self.lay_path(index, spot);
+                if kind == Some(super::ways::ROAD) {
+                    self.pave_new(index);
+                }
             }
             self.select(added);
         }
@@ -2632,6 +2639,7 @@ impl EngineWorkspaceView {
                     self.choose_within(p.position, area);
                 }
                 self.let_mark_go(p.phase == Phase::Up);
+                self.end_way(p.phase == Phase::Up);
                 self.release_3d(p.phase == Phase::Up);
                 ctx.release();
                 ctx.request_smooth();

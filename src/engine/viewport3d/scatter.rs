@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use glam::{Affine3A, Vec2, Vec3};
 use horizon::components3d::{Mesh3D, PrototypeBlock3D, River3D, Scatter3D, ScatterShape3D, Water3D};
-use horizon::nature::Waters;
+use horizon::nature::{Line, Waters};
 use horizon::scatter::{Answer, Cut, Ground, Obstacle, Placed, Shape, Spot, Thing, Why, scatter};
 use horizon::scene::{EntityId, World};
 use horizon::terrain::Heights;
@@ -15,6 +15,7 @@ use horizon_ui::overlay::Span;
 use super::super::document::{Document, is_prefab};
 use super::super::library3d::Library3D;
 use super::super::sculpt3d::Lies;
+use super::super::ways::ROAD;
 use super::super::world3d::DocumentWorld3D;
 use super::super::{path3d, pipeline};
 use super::Viewport3D;
@@ -205,6 +206,10 @@ impl Things {
     }
 }
 
+fn strip(line: &Line) -> Obstacle {
+    Obstacle::Strip(line.cuts().iter().map(|cut| Vec3::new(cut.at.x, cut.at.z, cut.half)).collect())
+}
+
 /// The box of the lowest part of something.
 fn foot(points: &[Vec3]) -> Option<(Span, f32)> {
     let around = |points: &mut dyn Iterator<Item = Vec3>| points.map(|at| (at, at)).reduce(|a: Span, b| (a.0.min(b.0), a.1.max(b.1)));
@@ -321,7 +326,7 @@ impl Viewport3D {
             let path: Vec<String> = avoided.split('/').map(str::to_owned).collect();
             let index = document.at_path(&path).ok_or_else(|| format!("Can't find {avoided}"))?;
             if let Some(line) = path3d::Path::of(document, index).and_then(|path| path.line()) {
-                obstacles.push(Obstacle::Strip(line.cuts().iter().map(|cut| Vec3::new(cut.at.x, cut.at.z, cut.half)).collect()));
+                obstacles.push(strip(&line));
             } else if let Some((low, high)) = self.zone_of(document, index) {
                 let (middle, half) = ((low + high) * 0.5, (high - low) * 0.5);
                 obstacles.push(Obstacle::Block { at: Vec2::new(middle.x, middle.z), along: Vec2::X, half: Vec2::new(half.x, half.z), heights: [low.y, high.y] });
@@ -329,6 +334,15 @@ impl Viewport3D {
                 continue;
             }
             ways.push(avoided.clone());
+        }
+        // A road is kept free without being named, unless somebody wants the things on it.
+        let is_on = |path: &str| recipe.target == path && recipe.min_distance < 0.0;
+        for index in (0..document.entities.len()).filter(|index| document.entities[*index].component(ROAD).is_some()) {
+            let path = pipeline::path(document, index).join("/");
+            if let Some(line) = path3d::Path::of(document, index).and_then(|path| path.line()).filter(|_| !is_on(&path)) {
+                obstacles.push(strip(&line));
+                ways.push(path);
+            }
         }
         let heights = things.iter().map(|thing| thing.height).collect();
         Ok(Strewn { answer: scatter(shape, &things, &recipe.recipe(), &obstacles, &around.grounds), ways, heights })

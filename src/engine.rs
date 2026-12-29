@@ -57,6 +57,7 @@ mod presets3d;
 mod project_names;
 pub(crate) mod publish;
 mod path3d;
+mod ways;
 mod rig3d;
 pub(crate) mod runtime;
 mod saves;
@@ -1948,7 +1949,7 @@ impl EngineWorkspaceView {
                 }
                 Some(self.project.as_deref()?.join(file))
             }
-            Hit::Scatter(viewport3d::Offers::Things, file) => Some(self.project.as_deref()?.join(file)),
+            Hit::Scatter(viewport3d::Offers::Things | viewport3d::Offers::Fences, file) => Some(self.project.as_deref()?.join(file)),
             _ => None,
         }
     }
