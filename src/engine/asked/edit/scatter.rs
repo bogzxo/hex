@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 use super::super::super::document::{SCATTER, stem_of};
 use super::super::super::{path3d, pipeline};
 use super::super::{Scene, near};
-use super::{Do, Edited, Fields, Step, three};
+use super::{Do, Edited, Fields, Lands, Step, three};
 
 impl Scene {
     /// Writes a new group or changes the recipe of one. Answers with its path and whether it still has to be put on the ground.
@@ -155,7 +155,7 @@ impl Edited {
     /// Notes a group that things are placed for when all steps are done.
     pub(super) fn strews(&mut self, group: String, is_low: bool) {
         if is_low {
-            self.on_ground.push(group.clone());
+            self.on_ground.push(Lands { path: group.clone(), on: vec![] });
         }
         if !self.scattered.contains(&group) {
             self.scattered.push(group);
@@ -243,7 +243,7 @@ mod tests {
     fn an_area_is_of_the_world_and_its_group_goes_on_the_ground() {
         let (folder, mut scene) = bank();
         let edited = scene.change(&steps(json!([{ "do": "scatter", "name": "Pile", "fields": { "models": { "stone": 2 }, "area": [[-20, 10, 4]], "count": 6 } }]))).unwrap();
-        assert_eq!(edited.on_ground, ["Pile"]);
+        assert_eq!(edited.on_ground, [Lands { path: "Pile".to_owned(), on: vec![] }]);
         assert!(scene.text().contains("area: [(0, 0, 4)]") && scene.text().contains("position: (-20, 0, 10)") && scene.text().contains("weights: [2]"), "{}", scene.text());
         let (text, _) = placed(folder.path(), &scene, edited.scattered);
         let there = Scene::read(&scene.root, &scene.document.path, &text).unwrap();

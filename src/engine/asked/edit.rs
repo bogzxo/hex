@@ -62,7 +62,8 @@ pub(crate) struct Step {
     /// In its parent, in degrees.
     pub rotation: Option<Vec<f32>>,
     pub scale: Option<Vec<f32>>,
-    pub on_ground: bool,
+    #[serde(deserialize_with = "stands")]
+    pub on_ground: Stands,
     pub material: Option<String>,
     pub slot: Option<String>,
     /// Another scene that a copy is taken from.
@@ -79,13 +80,51 @@ pub(crate) struct Step {
     pub mirror: Option<String>,
 }
 
+/// What something is to stand on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum Stands {
+    #[default]
+    AsItIs,
+    /// The terrain, or the floor of a scene that has none.
+    Ground,
+    /// These entities, and the terrain beside them.
+    On(Vec<String>),
+}
+
+/// `true`, a name or a list of names.
+fn stands<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Stands, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged, expecting = "on_ground is true, or the name of what it stands on")]
+    enum Said {
+        Is(bool),
+        On(String),
+        OnOneOf(Vec<String>),
+    }
+    Ok(match Said::deserialize(from)? {
+        Said::Is(false) => Stands::AsItIs,
+        Said::Is(true) => Stands::Ground,
+        Said::On(name) => Stands::On(vec![name]),
+        Said::OnOneOf(names) => Stands::On(names),
+    })
+}
+
+/// An entity that is to stand on something.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Lands {
+    pub path: String,
+    /// What was named for it, empty for the ground.
+    pub on: Vec<String>,
+}
+
 /// What came of all steps.
 #[derive(Debug, Default)]
 pub(crate) struct Edited {
     /// What each step did, with the paths of what is there now.
     pub done: Vec<String>,
     /// Those that are to stand on the ground, which only somebody who knows the models can say.
-    pub on_ground: Vec<String>,
+    pub on_ground: Vec<Lands>,
+    /// All that the steps have put somewhere. None of it is the ground of another, unless a step names it.
+    pub placed: Vec<String>,
     /// The groups that things are scattered for, which takes the ground and the models as well.
     pub scattered: Vec<String>,
 }
@@ -125,10 +164,14 @@ impl Scene {
             match self.step(step) {
                 Ok((done, stands)) => {
                     edited.done.push(done);
+                    if matches!(step.what, Do::Add | Do::Marker | Do::Move | Do::Copy | Do::Scatter) {
+                        edited.placed.extend(stands.iter().cloned());
+                    }
                     if let (Do::Scatter, [group, rest @ ..]) = (step.what, stands.as_slice()) {
                         edited.strews(group.clone(), !rest.is_empty());
-                    } else if step.on_ground {
-                        edited.on_ground.extend(stands);
+                    } else if step.on_ground != Stands::AsItIs {
+                        let on = if let Stands::On(names) = &step.on_ground { names.clone() } else { vec![] };
+                        edited.on_ground.extend(stands.into_iter().map(|path| Lands { path, on: on.clone() }));
                     }
                 }
                 Err(why) => {
@@ -182,7 +225,7 @@ impl Scene {
             }
             Do::Move => {
                 let ids = all(self)?;
-                if step.position.is_none() && step.rotation.is_none() && step.scale.is_none() && step.parent.is_none() && !step.on_ground {
+                if step.position.is_none() && step.rotation.is_none() && step.scale.is_none() && step.parent.is_none() && step.on_ground == Stands::AsItIs {
                     return Err("Where to? Give position, rotation, scale, parent or on_ground.".to_owned());
                 }
                 let paths = self.go(&ids, step)?;
@@ -913,7 +956,9 @@ mod tests {
             ]),
         );
         assert_eq!(edited.done[1], "made 3 copies of 1 entity: Crate2, Crate3, Crate4");
-        assert_eq!(edited.on_ground, ["Crate2", "Crate3", "Crate4"]);
+        let lands = |path: &str| Lands { path: path.to_owned(), on: vec![] };
+        assert_eq!(edited.on_ground, ["Crate2", "Crate3", "Crate4"].map(lands));
+        assert_eq!(edited.placed, ["Crate", "Crate2", "Crate3", "Crate4", "Crate5"]);
         let at = |name: &str| scene.world_of(scene.at(name).unwrap());
         assert!(at("Crate4").distance(Vec3::new(1.0, 0.0, 7.5)) < 1e-3 && at("Crate5").distance(Vec3::NEG_X) < 1e-3, "{}", scene.text());
 
@@ -951,7 +996,7 @@ mod tests {
             ]),
         );
         assert_eq!(edited.done, ["added Lamps/Lamp2", "added Crate", "added OmniLight"]);
-        assert_eq!(edited.on_ground, ["OmniLight"]);
+        assert_eq!(edited.on_ground, [Lands { path: "OmniLight".to_owned(), on: vec![] }]);
         let text = scene.text();
         assert!(text.contains("entity Lamp2: prefabs.lamp {\n        position: (2, 0, 7),\n        rotation: (0, 90, 0),\n        tags: [night],\n    }"), "{text}");
         assert!(text.contains("PrototypeBlock3D prototypeBlock3D {\n        material: \"wood\",\n        size: (1, 1, 1),\n    },\n    RigidBody3D rigidBody3D {},"), "{text}");

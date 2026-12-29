@@ -15,6 +15,7 @@ use super::super::document::triple;
 use super::super::library3d::Library3D;
 use super::super::path3d;
 use super::super::viewport3d::measure::{Level, Measurer};
+use super::edit::Lands;
 use super::{Scene, flat};
 
 /// How long the models of a scene are kept after the last question.
@@ -76,7 +77,8 @@ pub(crate) enum Measured {
 
 enum Work {
     Ask(Ask),
-    SetDown(Vec<String>),
+    /// What is to stand on something, and what else was placed with it.
+    SetDown(Vec<Lands>, Vec<String>),
     Scatter(Vec<String>),
 }
 
@@ -104,9 +106,10 @@ impl Measuring {
         }
     }
 
-    /// How far these entities go up or down until they stand on something.
-    pub(crate) fn set_down(&self, folder: &Path, path: &Path, text: String, names: Vec<String>, cancel: &Cancel) -> Result<Vec<(String, f32)>, String> {
-        match self.order(folder, path, text, Work::SetDown(names), cancel)? {
+    /// How far these entities go up or down until they stand on the terrain, or on what each of them names. Nothing stands on what
+    /// was `placed` in the same call unless it names that.
+    pub(crate) fn set_down(&self, folder: &Path, path: &Path, text: String, lands: Vec<Lands>, placed: Vec<String>, cancel: &Cancel) -> Result<Vec<(String, f32)>, String> {
+        match self.order(folder, path, text, Work::SetDown(lands, placed), cancel)? {
             Measured::Lifts(lifts) => Ok(lifts),
             _ => Err("Nothing was measured.".to_owned()),
         }
@@ -165,7 +168,7 @@ fn serve(orders: &Receiver<Order>) {
                     // Nothing has to be loaded for a flat one.
                     return match &order.work {
                         Work::Ask(ask) => flat::answer(&scene, ask).map(Measured::Text),
-                        Work::SetDown(_) | Work::Scatter(_) => Err("Only in a 3D scene are things put on the ground.".to_owned()),
+                        Work::SetDown(..) | Work::Scatter(_) => Err("Only in a 3D scene are things put on the ground.".to_owned()),
                     };
                 }
                 // Models that another program wrote anew are read anew.
@@ -186,7 +189,7 @@ fn serve(orders: &Receiver<Order>) {
             let known = known.as_ref().ok_or("The scene can't be read.")?;
             match &order.work {
                 Work::Ask(ask) => known.answer(ask).map(Measured::Text),
-                Work::SetDown(names) => known.lifts(names).map(Measured::Lifts),
+                Work::SetDown(lands, placed) => known.lifts(lands, placed).map(Measured::Lifts),
                 Work::Scatter(_) => Err("Nothing was placed.".to_owned()),
             }
         })();
@@ -250,9 +253,12 @@ impl Known {
         on.and_then(|index| paths.get(index)).cloned().unwrap_or_else(|| "the scene".to_owned())
     }
 
-    fn lifts(&self, names: &[String]) -> Result<Vec<(String, f32)>, String> {
-        let ids = names.iter().map(|name| self.scene.at(name)).collect::<Result<Vec<_>, _>>()?;
-        let moved = self.measurer.set_down(&self.scene.document, &ids)?;
+    fn lifts(&self, lands: &[Lands], placed: &[String]) -> Result<Vec<(String, f32)>, String> {
+        let at = |names: &[String]| names.iter().map(|name| self.scene.at(name)).collect::<Result<Vec<_>, _>>();
+        let ids = lands.iter().map(|one| Ok((self.scene.at(&one.path)?, at(&one.on)?))).collect::<Result<Vec<_>, String>>()?;
+        // A later step may have taken it away again.
+        let placed: Vec<usize> = placed.iter().filter_map(|name| self.scene.at(name).ok()).collect();
+        let moved = self.measurer.set_down(&self.scene.document, &ids, &placed)?;
         let paths = self.scene.paths();
         Ok(moved.into_iter().map(|(index, by)| (paths[index].clone(), by)).collect())
     }

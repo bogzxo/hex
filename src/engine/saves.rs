@@ -95,9 +95,18 @@ pub(super) struct Saves {
     lands: Files<Land>,
     /// The text each file got last from here. Who has the same file open as text knows by it whose change it was.
     written: HashMap<PathBuf, String>,
+    /// The text that an agent has just given a file, and the request it did that for.
+    asked: HashMap<PathBuf, (String, u64)>,
 }
 
 impl Saves {
+    /// The request of an agent that a file got this text for. Line ends don't count.
+    pub fn request_of(&mut self, path: &Path, text: &str) -> Option<u64> {
+        let key = self.asked.keys().find(|asked| super::same_file(asked, path))?.clone();
+        let (given, request) = self.asked.remove(&key)?;
+        given.lines().eq(text.lines()).then_some(request)
+    }
+
     /// The file at `path` has a text of another program, and its document has unsaved changes.
     pub fn changed(&mut self, path: PathBuf) {
         self.news.push(SaveNews::Changed(path));
@@ -672,6 +681,11 @@ impl EngineWorkspaceView {
         self.unsaved_open_documents().find(|document| super::same_file(&document.path, path)).map(|document| document.source.clone())
     }
 
+    /// An agent gives a scene this text for a request. Its document takes it as a part of the step of that request.
+    pub(crate) fn asked_for(&mut self, path: &Path, text: &str, request: u64) {
+        self.saves.asked.insert(path.to_owned(), (text.to_owned(), request));
+    }
+
     /// Gives an open document with unsaved changes the text `to`, as one step of undo. It stays unsaved.
     pub(crate) fn change_unsaved(&mut self, path: &Path, from: &str, to: String) -> Result<(), String> {
         self.is_behind = true;
@@ -688,7 +702,10 @@ impl EngineWorkspaceView {
         if document.source != from {
             return Err("it was changed in the meantime. Read it again.".into());
         }
-        document.change_text(to)?;
+        document.works_for(self.saves.request_of(path, &to));
+        let changed = document.change_text(to);
+        document.works_for(None);
+        changed?;
         if shown {
             self.has_other_text(&chosen);
         }
@@ -696,14 +713,17 @@ impl EngineWorkspaceView {
     }
 
     /// An open document with all of its steps and strokes, to be changed outside of the window.
-    pub(crate) fn lend(&self, path: &Path) -> Option<Lent> {
+    pub(crate) fn lend(&mut self, path: &Path) -> Option<Lent> {
+        // What was written into its file just now belongs to it.
+        self.files_seen.0 = None;
+        self.is_behind |= self.follow_files();
         let shown = if self.is_preview() { &self.play_document } else { &self.document };
         let mut open = shown.iter().chain(self.open_documents.values());
         open.find(|document| super::same_file(&document.path, path)).map(|document| Lent::of(document.clone()))
     }
 
     /// Takes back a document that was lent, or one that nobody had open. It is saved if it was saved before.
-    pub(crate) fn take_lent(&mut self, lent: Lent) -> Result<(), String> {
+    pub(crate) fn take_lent(&mut self, mut lent: Lent) -> Result<(), String> {
         self.is_behind = true;
         if self.is_preview() {
             return Err("a preview is running. Stop the preview or keep its changes first.".into());
@@ -716,8 +736,12 @@ impl EngineWorkspaceView {
         let chosen = if shown { self.chosen_paths() } else { Vec::new() };
         match self.document.iter_mut().chain(self.open_documents.values_mut()).find(|document| document.path == path) {
             Some(document) if document.state() != lent.state => return Err(CHANGED_MEANWHILE.into()),
-            Some(document) => *document = lent.document,
+            Some(document) => {
+                *document = lent.document;
+                document.works_for(None);
+            }
             None => {
+                lent.document.works_for(None);
                 self.open_documents.insert(path.clone(), lent.document);
             }
         }

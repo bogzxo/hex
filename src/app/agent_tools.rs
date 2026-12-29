@@ -406,6 +406,9 @@ impl HexApp {
 
     /// The turn of a chat is over, so nobody waits for an answer in it.
     pub(super) fn agent_tools_turn_ended(&mut self, chat: u64) {
+        if let Some(host) = &self.agent_tools.host {
+            host.request_ended(chat);
+        }
         self.agent_tools_nobody_waits(|asked| asked.chat == Some(chat));
     }
 

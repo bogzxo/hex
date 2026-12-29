@@ -147,14 +147,17 @@ impl Desk {
                 return Err(format!("{shown} has changes in its tab that aren't saved. Terrain is changed in the Engine workspace, so save the tab first."));
             }
             let is_saved = lent.is_saved();
+            let request = self.host.request_of(self.chat);
+            lent.works_for(request);
             let said = shape(&game, &mut lent, &asked, &|| !cancel.is_stopped())?;
             if cancel.is_stopped() {
                 return Err("Stopped. Nothing was changed.".to_owned());
             }
             match self.host.in_window(move |hex| hex.engine_take_lent(lent))? {
                 Ok(()) => {
+                    let whole = if request.is_some() { "all changes of this request" } else { "this" };
                     let rest = if is_saved { "" } else { " The scene had unsaved changes, so this isn't saved either." };
-                    return Ok(format!("{shown}: {said} It is one step of undo in the Engine workspace.{rest}"));
+                    return Ok(format!("{shown}: {said} One Undo in the Engine workspace takes back {whole}.{rest}"));
                 }
                 // The person did something in the same second.
                 Err(why) if again && why == CHANGED_MEANWHILE => again = false,
@@ -198,7 +201,7 @@ impl Desk {
         let mut scene = Scene::read(&game, &path, &before)?;
         let mut edited = scene.change(&asked.steps)?;
         if !edited.on_ground.is_empty() {
-            let lifts = self.host.measuring.set_down(&game, &path, scene.text().to_owned(), edited.on_ground, cancel);
+            let lifts = self.host.measuring.set_down(&game, &path, scene.text().to_owned(), edited.on_ground, edited.placed, cancel);
             let lifts = lifts.map_err(|why| format!("{why} Nothing was changed."))?;
             scene.lift(&lifts)?;
             let heights: Vec<String> = lifts.iter().filter_map(|(name, _)| Some(format!("{name} at {}", scene.position(name).ok()?))).collect();

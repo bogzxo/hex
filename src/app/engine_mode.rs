@@ -1523,8 +1523,15 @@ impl super::HexApp {
     }
 
     /// A copy of a scene that the workspace has open, with its steps of undo and what was sculpted in it.
-    pub(super) fn engine_lend(&self, path: &Path) -> Option<Lent> {
-        workspace!(self)?.lend(path)
+    pub(super) fn engine_lend(&mut self, path: &Path) -> Option<Lent> {
+        workspace_mut!(self)?.lend(path)
+    }
+
+    /// An agent is about to give a scene this text for a request.
+    pub(super) fn engine_asked_for(&mut self, path: &Path, text: &str, request: u64) {
+        if let Some(view) = workspace_mut!(self) {
+            view.asked_for(path, text, request);
+        }
     }
 
     /// Puts such a copy, or a scene that wasn't open, in its place with what was changed in it. The workspace needn't be on show.

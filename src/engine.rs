@@ -1313,7 +1313,10 @@ impl EngineWorkspaceView {
             let waits = kept.map(|kept| kept.follow_file(text.clone()).is_err() && kept.dirty());
             let document = if shown { self.document.as_mut() } else { self.open_documents.get_mut(&path) };
             let Some(document) = document else { continue };
-            match document.follow_file(text) {
+            document.works_for(self.saves.request_of(&path, &text));
+            let followed = document.follow_file(text);
+            document.works_for(None);
+            match followed {
                 Ok(false) => {}
                 Ok(true) if shown => {
                     self.has_other_text(&chosen);

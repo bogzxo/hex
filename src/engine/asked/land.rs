@@ -68,6 +68,11 @@ impl Lent {
         Document::load(path).map(Self::of)
     }
 
+    /// What is changed in it from here on belongs to this request of an agent.
+    pub(crate) fn works_for(&mut self, request: Option<u64>) {
+        self.document.works_for(request);
+    }
+
     pub(crate) fn text(&self) -> &str {
         &self.document.source
     }
@@ -415,6 +420,36 @@ mod tests {
         lent.document.undo();
         assert_eq!(lent.text(), YARD);
         assert!(!lent.document.dirty());
+    }
+
+    #[test]
+    fn all_of_one_request_goes_and_comes_back_together() {
+        let (folder, mut lent) = yard();
+        let hill = |at: i32| json!({"do": "raise", "points": [[at, 0]], "radius": 10, "amount": 2});
+        doing(folder.path(), &mut lent, hill(-40)).expect("the hill of the person");
+        let of_the_person = lent.text().to_owned();
+        lent.works_for(Some(7));
+        doing(folder.path(), &mut lent, hill(0)).expect("a hill");
+        doing(folder.path(), &mut lent, hill(30)).expect("another hill");
+        for name in ["Camp", "Fire"] {
+            let more = format!("{}\nentity {name} {{\n}}\n", lent.text());
+            lent.document.change_text(more).expect("an entity");
+        }
+        doing(folder.path(), &mut lent, json!({"do": "paint", "points": [[0, 0]], "with": "earth"})).expect("a path");
+        lent.works_for(None);
+        let whole = lent.text().to_owned();
+        lent.document.undo();
+        assert_eq!(lent.text(), of_the_person);
+        assert_eq!(lent.document.steps(), [true, true]);
+        lent.document.redo();
+        assert_eq!((lent.text(), lent.document.steps()), (whole.as_str(), [true, false]));
+        lent.works_for(Some(8));
+        doing(folder.path(), &mut lent, hill(45)).expect("the next request");
+        lent.document.undo();
+        assert_eq!(lent.text(), whole, "the request before it stays");
+        lent.document.undo();
+        lent.document.undo();
+        assert_eq!(lent.text(), YARD);
     }
 
     #[test]
