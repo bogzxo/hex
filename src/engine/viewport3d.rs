@@ -2,6 +2,7 @@
 //! the canvas shows. Nothing of it exists until such a document is on show.
 
 mod arrange;
+mod breaking;
 mod ground;
 pub(super) mod measure;
 mod over;
@@ -639,6 +640,9 @@ pub(super) struct Viewport3D {
     /// The group that is chosen, if it is one that was scattered.
     scattering: Option<scattering::Scattering>,
     wayside: Option<wayside::Wayside>,
+    breaking: Option<breaking::Breaking>,
+    /// Chunks or rubble that are being written.
+    baking: Option<breaking::Baking>,
     /// Where the panel of these two is.
     tool_stands: tool_panel::Stands,
     /// Physics knows the colliders of the scene as they are, with the shapes of all models.
@@ -761,6 +765,8 @@ impl Viewport3D {
             copies: None,
             scattering: None,
             wayside: None,
+            breaking: None,
+            baking: None,
             tool_stands: tool_panel::Stands::default(),
         }
     }
@@ -880,6 +886,7 @@ impl Viewport3D {
         if self.path == path {
             return;
         }
+        self.leave_chunks();
         self.presets = None;
         // The game may be over by the time somebody comes back.
         self.followed = None;
@@ -1810,6 +1817,14 @@ impl EngineWorkspaceView {
             ctx.request_smooth();
         }
         self.follow_way();
+        match self.follow_break(dt) {
+            Some(0.0) => {
+                ctx.redraw();
+                ctx.request_smooth();
+            }
+            Some(again) => ctx.redraw_after(again),
+            None => {}
+        }
         if self.tend_scatter() {
             ctx.redraw_after(LOADING);
         }
@@ -2597,6 +2612,13 @@ impl EngineWorkspaceView {
                 // Alt goes round what is chosen, whatever is under the pointer. After F that is a handle more often
                 // than not.
                 let Modifiers { alt, shift, .. } = event.modifiers;
+                if bare && free && !alt && !self.space && p.button == MouseButton::Left && self.picks_of_break(p.position, area) {
+                    self.popover = None;
+                    ctx.focus();
+                    ctx.consume();
+                    ctx.redraw();
+                    return true;
+                }
                 let placing = bare && free && !alt && !self.space && p.button == MouseButton::Left && self.places_marks();
                 let grabbed = bare
                     && free
@@ -2723,6 +2745,7 @@ impl EngineWorkspaceView {
                 }
                 self.let_mark_go(p.phase == Phase::Up);
                 self.end_way(p.phase == Phase::Up);
+                self.end_break(p.phase == Phase::Up);
                 self.release_3d(p.phase == Phase::Up);
                 ctx.release();
                 ctx.request_smooth();

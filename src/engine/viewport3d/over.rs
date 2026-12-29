@@ -246,6 +246,13 @@ impl EngineWorkspaceView {
                 over.plates.push(Plate::new(PlateCorner::BottomLeft).line("[ and ] change the brush size. Ctrl erases."));
             }
         }
+        if let (Some(open), Some(index)) = (&view.breaking, self.selected())
+            && let Some(place) = view.scene.id_of(index).and_then(|id| view.scene.world.world_matrix(id))
+        {
+            for shape in open.shapes(place.into(), theme) {
+                over.shapes.push(shape);
+            }
+        }
         if let Some((Hold::Frame(from), to)) = view.hold {
             over.frame = Some(selection::frame(from, to));
         }

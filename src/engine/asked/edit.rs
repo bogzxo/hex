@@ -17,6 +17,7 @@ use super::super::{path3d, prefabs, schema3d, ways};
 use super::values::{Takes, flat};
 use super::{Scene, last_word, near, stays_inside};
 
+mod breaking;
 mod scatter;
 
 const BLOCK: &str = "PrototypeBlock3D";
@@ -40,6 +41,7 @@ pub(crate) enum Do {
     Marker,
     Environment,
     Scatter,
+    Break,
 }
 
 /// One change, as a call has it.
@@ -78,6 +80,9 @@ pub(crate) struct Step {
     pub angle: Option<f32>,
     /// The axis that a mirror looks along.
     pub mirror: Option<String>,
+    /// What happens to a copy of something that breaks, and which files are written of it.
+    pub simulate: Option<breaking::Simulate>,
+    pub bake: Option<breaking::Bakes>,
 }
 
 /// What something is to stand on.
@@ -127,6 +132,8 @@ pub(crate) struct Edited {
     pub placed: Vec<String>,
     /// The groups that things are scattered for, which takes the ground and the models as well.
     pub scattered: Vec<String>,
+    /// What is to break, by its path, which takes the models as well.
+    pub broken: Vec<(String, super::super::breaking::Order)>,
 }
 
 fn three(numbers: &[f32], what: &str) -> Result<Vec3, String> {
@@ -161,7 +168,8 @@ impl Scene {
     pub(crate) fn change(&mut self, steps: &[Step]) -> Result<Edited, String> {
         let (before, mut edited) = (self.document.clone(), Edited::default());
         for (number, step) in steps.iter().enumerate() {
-            match self.step(step) {
+            let result = if step.what == Do::Break { self.break_all(step, &mut edited) } else { self.step(step) };
+            match result {
                 Ok((done, stands)) => {
                     edited.done.push(done);
                     if matches!(step.what, Do::Add | Do::Marker | Do::Move | Do::Copy | Do::Scatter) {
@@ -191,6 +199,22 @@ impl Scene {
             self.put(id, Some(at), None, None)?;
         }
         Ok(())
+    }
+
+    /// Lets everything that a step names break, and keeps for later what the models are needed for.
+    fn break_all(&mut self, step: &Step, edited: &mut Edited) -> Result<(String, Vec<String>), String> {
+        let names: Vec<&String> = step.entity.iter().chain(&step.entities).collect();
+        if names.is_empty() {
+            return Err("Which entities? Give entity or entities.".to_owned());
+        }
+        let mut paths = Vec::with_capacity(names.len());
+        for name in names {
+            let (path, order) = self.break_up(self.at(name)?, step)?;
+            edited.broken.retain(|(known, _)| *known != path);
+            edited.broken.push((path.clone(), order));
+            paths.push(path);
+        }
+        Ok((format!("breakable: {}", paths.join(", ")), vec![]))
     }
 
     /// Answers with what was done and the paths of the entities that it was done to.
@@ -327,6 +351,7 @@ impl Scene {
                 // Named twice, it is put on the ground first.
                 (format!("wrote the recipe of {path}"), vec![path; 1 + usize::from(is_low)])
             }
+            Do::Break => return Err("A break is a step of its own.".to_owned()),
             Do::Environment => {
                 self.environment(step)?;
                 let path = environment3d::entity(&self.document).map(|id| self.path_of(id)).unwrap_or_default();
