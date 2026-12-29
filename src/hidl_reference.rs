@@ -119,6 +119,7 @@ impl Reference {
             reads.line(line);
         }
         reads.end_of_section();
+        reads.fill_alike();
         let title = reads.title;
         self.titles.push(title);
     }
@@ -314,6 +315,8 @@ struct Reads<'a> {
     owner: Option<String>,
     /// A name whose text still goes on.
     described: Option<Entry>,
+    /// Groups whose fields are in the section of another one, and the link to that.
+    alike: Vec<(Entry, String)>,
     cells: Option<Cells>,
     section: Section,
     /// The lines of an example, and whether it is HIDL.
@@ -333,6 +336,7 @@ impl<'a> Reads<'a> {
             group: String::new(),
             owner: None,
             described: None,
+            alike: Vec::new(),
             cells: None,
             section,
             fence: None,
@@ -465,6 +469,19 @@ impl<'a> Reads<'a> {
         }
     }
 
+    /// Gives each group the fields of the one that it shares a section with.
+    fn fill_alike(&mut self) {
+        for (group, link) in std::mem::take(&mut self.alike) {
+            let is_shared = |entry: &&Entry| entry.owner.as_deref().is_some_and(|owner| link_to(owner) == link) && entry.worlds == group.worlds;
+            let fields: Vec<_> = self.all.entries.iter().filter(is_shared).cloned().collect();
+            let name = group.name.clone();
+            self.all.add(group);
+            for field in fields {
+                self.all.add(Entry { name: format!("{name}.{}", field.last()), owner: Some(name.clone()), ..field });
+            }
+        }
+    }
+
     fn has_tables(&self) -> bool {
         [ENGINE, LIBRARY, EXTENSIONS].contains(&self.path)
     }
@@ -481,11 +498,18 @@ impl<'a> Reads<'a> {
         };
         let cell = |at: Option<usize>| at.and_then(|at| written.get(at)).map(String::as_str).unwrap_or_default();
         let ty = plain(cell(cells.ty));
-        // It has a heading of its own, which says what is in it.
+        let last = cell(written.len().checked_sub(1));
         if ty == "a group" {
+            // It has a heading of its own, which says what is in it, or shares the one of a group with the same fields.
+            let name = self.whole_name(name_of(between_backticks(cell(Some(0))).next().unwrap_or_default()));
+            let link = cell(cells.ty).split_once("(#").and_then(|(_, link)| link.strip_suffix(')'));
+            if let Some(link) = link.filter(|link| *link != link_to(&name)) {
+                let (worlds, group, owner) = (self.worlds.clone(), self.group.clone(), self.owner.clone());
+                let entry = Entry { name, declared: String::new(), says: last.to_owned(), usual: String::new(), worlds, group, owner };
+                self.alike.push((entry, link.to_owned()));
+            }
             return;
         }
-        let last = cell(written.len().checked_sub(1));
         let says = if cells.is_keys { format!("Keys: {last}") } else { last.to_owned() };
         for code in between_backticks(cell(Some(0))) {
             let (name, shown) = match self.path {
@@ -535,6 +559,11 @@ fn cells_of(line: &str) -> Vec<String> {
     let cells: Vec<String> = inner.split('|').map(|cell| cell.trim().replace(BAR, "|")).collect();
     // The line below the names of the columns.
     if cells.iter().all(|cell| !cell.is_empty() && cell.bytes().all(|byte| byte == b'-')) { Vec::new() } else { cells }
+}
+
+/// How a page links to the heading with this name.
+fn link_to(name: &str) -> String {
+    name.replace('.', "").to_lowercase()
 }
 
 fn between_backticks(text: &str) -> impl Iterator<Item = &str> {
