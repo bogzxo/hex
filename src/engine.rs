@@ -86,6 +86,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use glam::Vec2;
+use horizon_core::diagnostics::SlowRender;
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Draw2D, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
@@ -910,6 +911,7 @@ impl EngineWorkspaceView {
     }
 
     fn refresh_files(&mut self) {
+        let _slow = SlowRender::scope("the files of a project", "list");
         let listing = self.root.as_deref().map(Listing::of).unwrap_or_default();
         self.show_files(listing.paths());
         self.lister.start(listing);
@@ -1561,6 +1563,7 @@ impl EngineWorkspaceView {
             self.push_console("Stop the preview before switching documents.".into(), true);
             return;
         }
+        let _slow = SlowRender::scope("a scene file", "open");
         self.editors.go_behind();
         if self.document.as_ref().is_some_and(|doc| doc.path == path) {
             return;

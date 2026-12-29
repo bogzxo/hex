@@ -25,6 +25,8 @@ impl HexApp {
             Some("the start of the game")
         } else if workspace!(self).is_some_and(EngineWorkspaceView::is_loading_3d) {
             Some("the 3D scene")
+        } else if workspace!(self).is_some_and(EngineWorkspaceView::is_cooking_cells) {
+            Some("the proxies of the cells")
         } else if server_starts() {
             Some("the language server")
         } else {

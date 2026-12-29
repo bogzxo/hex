@@ -80,6 +80,8 @@ struct Cell {
     roots: Vec<Box<[usize]>>,
     /// Another one with each change of what is in the cell, apart from the heights of a terrain.
     mark: u64,
+    /// The meshes that it is in from afar, this one first and then each larger one.
+    branch: Vec<Key>,
 }
 
 /// Why an entity is loaded as it is, for the line below `loading`.
@@ -274,7 +276,7 @@ fn cells(scene: &SceneSpec, plan: &Plan, root: &Path) -> BTreeMap<Key, Cell> {
             written.entry(path).or_insert_with(|| modified(path)).hash(&mut mark.0);
         });
     }
-    let cell = |(key, (info, roots, mark)): (Key, (&CellInfo, _, Mark))| (key, Cell { info: info.clone(), roots, mark: mark.0.finish() });
+    let cell = |(key, (info, roots, mark)): (Key, (&CellInfo, _, Mark))| (key, Cell { info: info.clone(), roots, mark: mark.0.finish(), branch: plan.proxy_branch(key) });
     cells.into_iter().map(cell).collect()
 }
 

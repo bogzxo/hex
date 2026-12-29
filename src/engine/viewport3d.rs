@@ -1384,6 +1384,11 @@ impl EngineWorkspaceView {
         self.is_preparing_3d() || self.is_3d() && self.view3d.borrow().as_ref().is_some_and(|view| view.stage.is_loading())
     }
 
+    /// Whether proxies of a large scene are cooked for the viewport.
+    pub(crate) fn is_cooking_cells(&self) -> bool {
+        self.is_3d() && self.cells.is_cooking()
+    }
+
     /// Shows the layer that [`draw_3d`](Self::draw_3d) has filled by the time the canvas is drawn.
     pub(super) fn paint_3d(&self, ctx: &mut Paint<'_>, area: Rect, hits: &mut Vec<Region>) {
         // What the renderer did comes over the link that drawing uses too, so it is read here and not in a tick.

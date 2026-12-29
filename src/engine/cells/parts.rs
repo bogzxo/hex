@@ -1,7 +1,8 @@
-//! What of a large scene is loaded in the viewport. Somebody chooses that on the map in the dock. The other cells are shown as a proxy,
-//! which is one mesh for all that is in them, and those are cooked again when something in their cell changes.
+//! What of a large scene is loaded in the viewport. Somebody chooses that on the map in the dock. The other cells are shown as proxies.
+//! Each is one mesh for all that is in a cell, or far from the camera for all that is in up to eight by eight of them, as in a game.
+//! They are cooked again when something in their cells changes.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,7 +26,11 @@ use crate::words::counted;
 
 /// The side of the smallest cell in meters.
 const CELL: f32 = 128.0;
-/// So many cells are cooked before the first of them are shown.
+/// Larger proxies are for what is further away than so many times their side. That is the measure of the engine.
+const SIDES_AWAY: f32 = 2.5;
+/// The proxies are chosen again when the camera has moved so many meters.
+const MOVES: f32 = 64.0;
+/// So many proxies are cooked before the first of them are shown.
 const AT_ONCE: usize = 8;
 /// How often it looks whether a model is there.
 const LOOKS: Duration = Duration::from_millis(15);
@@ -47,8 +52,9 @@ pub(super) struct Part {
     loaded: HashSet<Key>,
     /// The rectangle that was drawn for it.
     outline: Option<Rect>,
+    cover: Cover,
     proxies: Proxies,
-    /// The mark that each cell had when its proxy was cooked.
+    /// The mark that the cells of each proxy had when it was cooked.
     cooked: HashMap<Key, u64>,
     /// The heights as they were seen last, with the number that they had, and whether all files of them were read.
     pub grids: Grids,
@@ -58,6 +64,15 @@ pub(super) struct Part {
     sculpted: HashMap<Key, u64>,
     /// The scene as its file has it, for the game.
     pub saved: Option<Saved>,
+}
+
+/// The proxies that belong where nothing is loaded.
+#[derive(Default)]
+struct Cover {
+    keys: BTreeSet<Key>,
+    /// The loaded cells, and all larger ones with a loaded one in them.
+    taken: HashSet<Key>,
+    eye: Vec2,
 }
 
 /// The map as the dock shows it.
@@ -74,7 +89,7 @@ pub(in crate::engine) struct CellMap {
 /// Proxies that a thread cooks. It stops when this goes.
 pub(super) struct Job {
     told: Receiver<(Proxies, Vec<Key>)>,
-    /// What the viewport is still waiting for, with the mark that each cell had.
+    /// What the viewport is still waiting for, with the mark that the cells of each had.
     wanted: Vec<(Key, u64)>,
     stops: Arc<AtomicBool>,
 }
@@ -118,6 +133,12 @@ pub(super) fn area_of(key: Key) -> Rect {
 fn leaves(key: Key) -> impl Iterator<Item = Key> {
     let side = 1 << key.level;
     (0..side).flat_map(move |z| (0..side).map(move |x| Key { x: key.x + x, z: key.z + z, level: 0 }))
+}
+
+/// The four that a larger one is made of.
+fn quarters(key: Key) -> impl Iterator<Item = Key> {
+    let (level, side) = (key.level - 1, 1 << (key.level - 1));
+    [(0, 0), (side, 0), (0, side), (side, side)].into_iter().map(move |(x, z)| Key { x: key.x + x, z: key.z + z, level })
 }
 
 /// Whether an area is nearer to `at` than `distance`.
@@ -169,25 +190,70 @@ impl Planned {
 }
 
 impl Part {
-    /// The cells whose proxies are missing or older than what is in them, without those that are loaded.
-    fn stale(&self, planned: &Planned) -> Vec<(Key, u64)> {
-        let cells = planned.cells.iter().filter(|(key, _)| !self.loaded.contains(key)).map(|(key, cell)| (*key, self.mark(*key, cell)));
-        cells.filter(|(key, mark)| self.cooked.get(key) != Some(mark)).collect()
+    /// Chooses the proxies for somebody there. Returns whether others are wanted than before.
+    fn choose(&mut self, planned: &Planned, eye: Vec2) -> bool {
+        let loaded = self.loaded.iter().filter_map(|key| planned.cells.get(key));
+        let taken: HashSet<Key> = loaded.flat_map(|cell| cell.branch.iter().copied()).collect();
+        let is_far = |key: Key| !is_near(area_of(key), eye, planned.plan.distance.max(area_of(key).width * SIDES_AWAY));
+        let largest = |cell: &Cell| cell.branch.iter().rev().copied().find(|key| key.level == 0 || !taken.contains(key) && is_far(*key));
+        let keys = planned.cells.iter().filter(|(key, _)| !self.loaded.contains(key)).filter_map(|(_, cell)| largest(cell)).collect();
+        let is_other = self.cover.keys != keys;
+        self.cover = Cover { keys, taken, eye };
+        is_other
     }
 
-    /// Another one with each change of what is in the cell, the heights of its terrain too.
-    fn mark(&self, key: Key, cell: &Cell) -> u64 {
-        cell.mark.wrapping_add(self.sculpted.get(&key).copied().unwrap_or_default())
+    /// The chosen proxies that are missing or older than what is in their cells.
+    fn stale(&self, planned: &Planned) -> Vec<(Key, u64)> {
+        let marked = self.cover.keys.iter().map(|key| (*key, self.mark(planned, *key)));
+        marked.filter(|(key, mark)| self.cooked.get(key) != Some(mark)).collect()
+    }
+
+    /// Another one with each change of what is in the cells of this proxy, the heights of their terrain too.
+    fn mark(&self, planned: &Planned, key: Key) -> u64 {
+        let sculpted = |cell: &Key| self.sculpted.get(cell).copied().unwrap_or_default();
+        let marks = leaves(key).filter_map(|cell| Some(planned.cells.get(&cell)?.mark.wrapping_add(sculpted(&cell))));
+        marks.fold(0, |all: u64, mark| all.wrapping_mul(31).wrapping_add(mark))
+    }
+
+    /// The proxies to show. Where a chosen one isn't cooked yet, those stay that were there before, larger or smaller ones.
+    fn shown(&self, planned: &Planned) -> HashSet<Key> {
+        let mut shown = HashSet::new();
+        for root in planned.cells.values().filter_map(|cell| cell.branch.last()).collect::<BTreeSet<_>>() {
+            self.place(*root, false, &mut shown);
+        }
+        shown
+    }
+
+    fn place(&self, key: Key, is_below: bool, shown: &mut HashSet<Key>) {
+        let is_chosen = self.cover.keys.contains(&key);
+        let is_there = self.cooked.contains_key(&key) && !self.cover.taken.contains(&key);
+        if is_there && (is_chosen || is_below || !self.is_covered(key)) {
+            shown.insert(key);
+        } else if key.level > 0 {
+            quarters(key).for_each(|quarter| self.place(quarter, is_below || is_chosen, shown));
+        }
+    }
+
+    /// Whether all proxies that are chosen for this area are there.
+    fn is_covered(&self, key: Key) -> bool {
+        if self.cover.keys.contains(&key) {
+            return self.cooked.contains_key(&key);
+        }
+        key.level == 0 || quarters(key).all(|quarter| self.is_covered(quarter))
     }
 
     fn map(&self, planned: &Planned) -> CellMap {
+        // With whether there is an older one.
+        let stale = self.stale(planned);
+        let cells = stale.iter().flat_map(|(key, _)| leaves(*key).map(move |cell| (cell, key)));
+        let waits: HashMap<Key, bool> = cells.map(|(cell, key)| (cell, self.cooked.contains_key(key))).collect();
         let region = |(key, cell): (&Key, &Cell)| {
             let is_loaded = self.loaded.contains(key);
-            let (tone, state) = match (is_loaded, self.cooked.get(key)) {
+            let (tone, state) = match (is_loaded, waits.get(key)) {
                 (true, _) => (Tone::Neutral, "loaded"),
-                (false, None) => (Tone::Info, "not loaded, no proxy yet"),
-                (false, Some(mark)) if *mark != self.mark(*key, cell) => (Tone::Warning, "not loaded, proxy out of date"),
-                (false, Some(_)) => (Tone::Neutral, "not loaded, proxy shown"),
+                (false, None) => (Tone::Neutral, "not loaded, proxy shown"),
+                (false, Some(false)) => (Tone::Info, "not loaded, no proxy yet"),
+                (false, Some(true)) => (Tone::Warning, "not loaded, proxy out of date"),
             };
             let count = counted(cell.info.count, "object");
             Region {
@@ -202,7 +268,7 @@ impl Part {
             outline: self.outline,
             loaded: planned.cells.keys().filter(|key| self.loaded.contains(key)).count(),
             all: planned.cells.len(),
-            left: self.stale(planned).len(),
+            left: stale.len(),
         }
     }
 }
@@ -269,6 +335,12 @@ impl Cells {
             }
             (part.grids, part.seen) = (grids, Some(version));
         }
+        if (news || self.is_other_part || part.cover.eye.distance(eye) > MOVES) && part.choose(&planned, eye) {
+            self.is_other_part = true;
+            if self.job.as_ref().is_some_and(|job| !job.wanted.iter().any(|(key, _)| part.cover.keys.contains(key))) {
+                self.job = None;
+            }
+        }
         if let Some(job) = &mut self.job {
             let (cooked, is_over) = job.news();
             for (proxies, keys) in cooked {
@@ -288,7 +360,7 @@ impl Cells {
         if is_ground_read && self.job.is_none() && self.due.is_none() && self.at_work.is_none() {
             let mut stale = part.stale(&planned);
             if !stale.is_empty() {
-                let far = |key: &Key| planned.cells[key].area().center().distance_squared(eye);
+                let far = |key: &Key| area_of(*key).center().distance_squared(eye);
                 stale.sort_by(|(one, _), (other, _)| far(one).total_cmp(&far(other)));
                 let keys = stale.iter().map(|(key, _)| *key).collect();
                 self.job = Order { planned, grids: part.grids.clone(), keys, cooks: Arc::downgrade(cooks) }.begin();
@@ -297,6 +369,11 @@ impl Cells {
                 }
             }
         }
+    }
+
+    /// Whether a thread cooks proxies that somebody will see.
+    pub fn is_cooking(&self) -> bool {
+        self.job.is_some()
     }
 
     /// Whether [`show`](Self::show) has anything to do.
@@ -316,8 +393,12 @@ impl Cells {
             return None;
         };
         scene.load_part(planned.part(&part.loaded));
-        let shown: Vec<_> = planned.cells.keys().filter(|key| !part.loaded.contains(key) && part.cooked.contains_key(key)).copied().collect();
-        show_proxies(&mut scene.world, &part.proxies, &shown);
+        let shown = part.shown(planned);
+        show_proxies(&mut scene.world, &part.proxies, &shown.iter().copied().collect::<Vec<_>>());
+        // The others are read again when they are wanted.
+        let is_kept = |key: &Key| shown.contains(key) || part.cover.keys.contains(key);
+        part.proxies.keep(|key| is_kept(&key));
+        part.cooked.retain(|key, _| is_kept(key));
         Some(part.map(planned))
     }
 }
@@ -457,13 +538,46 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn what_is_far_away_is_shown_in_larger_pieces() {
+        let source = "scene 3d\nentity Land { Terrain3D ground { size: (4096, 4096), cell: 2, heights: \"terrain/Land\" } }\n";
+        let (planned, _) = planned(source, "");
+        let eye = Vec2::new(-1500.0, -1500.0);
+        let mut part = Part { loaded: planned.around(eye), ..Part::default() };
+        let is_whole = |part: &Part, shown: &HashSet<Key>| {
+            let mut cells: Vec<Key> = shown.iter().flat_map(|key| leaves(*key)).chain(part.loaded.iter().copied()).collect();
+            let count = cells.len();
+            cells.sort();
+            cells.dedup();
+            count == cells.len() && count == planned.cells.len()
+        };
+        assert!(part.choose(&planned, eye));
+        assert!(!part.choose(&planned, eye));
+        assert!(is_whole(&part, &part.cover.keys.iter().copied().collect()));
+        assert!(part.cover.keys.len() < 200, "{} instead of {}", part.cover.keys.len(), planned.cells.len());
+        assert!((0..4).all(|level| part.cover.keys.iter().any(|key| key.level == level)));
+        assert!(part.shown(&planned).is_empty());
+        part.cooked.extend(part.stale(&planned));
+        assert!(is_whole(&part, &part.shown(&planned)));
+        // On the way nothing goes before what comes in its place is there.
+        let eye = Vec2::new(1500.0, 1500.0);
+        part.choose(&planned, eye);
+        assert!(!part.stale(&planned).is_empty());
+        assert!(is_whole(&part, &part.shown(&planned)));
+        part.cooked.extend(part.stale(&planned));
+        let shown = part.shown(&planned);
+        assert!(is_whole(&part, &shown) && shown.iter().all(|key| part.cover.keys.contains(key)));
+    }
+
+    #[test]
     fn a_proxy_is_out_of_date_when_something_in_its_cell_changed() {
         let (before, _) = planned(SCENE, "");
         let mut part = Part::default();
+        part.choose(&before, Vec2::ZERO);
         assert_eq!(part.stale(&before).len(), 2);
         part.cooked.extend(part.stale(&before));
         assert!(part.stale(&before).is_empty());
         let (after, _) = planned(&SCENE.replace("OmniLight3D light {}", "OmniLight3D light { range: 4 }"), "");
+        part.choose(&after, Vec2::ZERO);
         let map = part.map(&after);
         assert_eq!((map.loaded, map.all, map.left), (0, 2, 1));
         let warned: Vec<_> = map.regions.iter().filter(|region| region.tone == Tone::Warning).map(|region| &*region.says).collect();
