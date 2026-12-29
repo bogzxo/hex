@@ -25,6 +25,9 @@ const SIDES: [(ScatterSide3D, &str); 3] = [(ScatterSide3D::Both, "Both"), (Scatt
 const BRUSH: (f32, f32) = (0.5, 50.0);
 /// What the far end of the distance goes to. Its slider begins at the edge itself.
 const FAR: f32 = 50.0;
+/// How far into the water or onto the road it goes, and the part of the slider for that.
+const INTO: (f32, f32) = (5.0, 0.25);
+const DEEP: f32 = 3.0;
 const GAP: f32 = 10.0;
 const SCALE: (f32, f32) = (0.1, 10.0);
 const COUNT: (f32, f32) = (1.0, MOST as f32);
@@ -46,6 +49,7 @@ const SEED: u8 = 13;
 const CANCEL: u8 = 14;
 const APPLY: u8 = 15;
 const COLLIDERS: u8 = 16;
+const WATER: u8 = 17;
 /// Which of them get a collider, with the words of the list and of the panel.
 const COLLISIONS: [(ScatterCollision3D, &str, &str); 3] =
     [(ScatterCollision3D::Auto, "Auto, above 0.5 m", "Auto"), (ScatterCollision3D::None, "None", "None"), (ScatterCollision3D::All, "All", "All")];
@@ -107,6 +111,23 @@ fn metres(value: f32) -> String {
 /// A slider that is finer where the numbers are small, from 0.
 fn squared(most: f32, share: f32) -> f32 {
     stepped(share * share * most)
+}
+
+/// The distance at a part of its slider, and back. From an edge it goes to both sides.
+fn away_at(is_from_edge: bool, share: f32) -> f32 {
+    const SNAPS: f32 = 0.01;
+    let (into, from) = if is_from_edge { INTO } else { (0.0, 0.0) };
+    if (share - from).abs() < SNAPS {
+        0.0
+    } else if share < from {
+        -stepped((1.0 - share / from) * into)
+    } else {
+        squared(FAR, (share - from) / (1.0 - from))
+    }
+}
+fn share_away(is_from_edge: bool, metres: f32) -> f32 {
+    let (into, from) = if is_from_edge { INTO } else { (1.0, 0.0) };
+    if metres < 0.0 { from * (1.0 + metres / into).max(0.0) } else { from + (1.0 - from) * (metres / FAR).sqrt() }
 }
 
 impl Scattering {
@@ -181,10 +202,14 @@ impl Scattering {
         lines.push(Line::Slide(AMOUNT, format!("Count  {}", recipe.count), count, "Number of objects"));
         if recipe.shape != ScatterShape3D::Area {
             let [near, far] = recipe.distance();
-            let share = |value: f32| (value.max(0.0) / FAR).sqrt();
+            let share = |value: f32| share_away(recipe.from_edge, value);
             let said = format!("Distance  {} to {} m", metres(near), metres(far));
-            let from = if recipe.from_edge { "Distance from the edge" } else { "Distance from the center" };
+            let from = if recipe.from_edge { "Distance from the edge. Negative values are in the water or on the road." } else { "Distance from the center" };
             lines.push(Line::Range([NEAR, REACH], said, [share(near), share(far)], from));
+            if near < 0.0 && recipe.from_edge {
+                let deep = (recipe.max_water_depth / DEEP).clamp(0.0, 1.0);
+                lines.push(Line::Slide(WATER, format!("Water Depth  up to {} m", metres(recipe.max_water_depth)), deep, "Deepest water in which objects are placed"));
+            }
         }
         let [small, large] = self.sizes();
         let shares = [small, large].map(|size| share_of(SCALE, size.max(SCALE.0)));
@@ -244,8 +269,15 @@ impl Scattering {
             SMALL => sizes(size(share).min(large), large),
             LARGE => sizes(small, size(share).max(small)),
             AMOUNT => recipe.count = grown(COUNT, share).round() as u32,
-            NEAR => (recipe.min_distance, recipe.max_distance) = (squared(FAR, share).min(far), far),
-            REACH => (recipe.min_distance, recipe.max_distance) = (near, squared(FAR, share).max(near)),
+            NEAR => {
+                (recipe.min_distance, recipe.max_distance) = (away_at(recipe.from_edge, share).min(far), far);
+                // Without any depth nothing would stand there.
+                if recipe.min_distance < 0.0 && recipe.max_water_depth <= 0.0 {
+                    recipe.max_water_depth = 0.5;
+                }
+            }
+            REACH => (recipe.min_distance, recipe.max_distance) = (near, away_at(recipe.from_edge, share).max(near)),
+            WATER => recipe.max_water_depth = stepped(share * DEEP),
             SPACING => recipe.spacing = squared(GAP, share),
             TILT => recipe.random_tilt = (share * 90.0).round(),
             _ => {
@@ -852,6 +884,20 @@ mod tests {
         let document = shown.view_mut().document.as_mut().unwrap();
         document.undo();
         assert_eq!(document.source, empty, "one step for all of it");
+    }
+
+    #[test]
+    fn the_distance_goes_to_both_sides_of_an_edge() {
+        for metres in [-5.0, -2.5, 0.0, 0.3, 5.0, 50.0] {
+            let there = away_at(true, share_away(true, metres));
+            assert!((there - metres).abs() <= 0.05, "{metres} became {there}");
+        }
+        assert_eq!((away_at(true, 0.0), away_at(true, 0.25), away_at(false, 0.0)), (-5.0, 0.0, 0.0));
+        let recipe = Scatter3D { shape: ScatterShape3D::Around, target: "Lake".into(), ..Scatter3D::default() };
+        let mut open = Scattering::new(vec![], recipe, 0);
+        let has_depth = |open: &Scattering| open.lines().iter().any(|line| matches!(line, Line::Slide(WATER, ..)));
+        assert!(!has_depth(&open) && open.slide(NEAR, 0.1) && has_depth(&open));
+        assert!(open.recipe.min_distance < 0.0 && open.recipe.max_water_depth == 0.5);
     }
 
     #[test]

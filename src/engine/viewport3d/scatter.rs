@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use glam::{Affine3A, Vec2, Vec3};
-use horizon::components3d::{Mesh3D, PrototypeBlock3D, River3D, Scatter3D, ScatterShape3D, Water3D};
+use horizon::components3d::{Mesh3D, PrototypeBlock3D, River3D, Scatter3D, ScatterShape3D, Shores3D, Water3D};
 use horizon::nature::{Line, Waters};
 use horizon::scatter::{Answer, Cut, Ground, Obstacle, Placed, Shape, Spot, Thing, Why, scatter};
 use horizon::scene::{EntityId, World};
@@ -273,6 +273,11 @@ impl Viewport3D {
             ScatterShape3D::Around if recipe.target.is_empty() => Shape::Around { center: group, distance },
             ScatterShape3D::Around => {
                 let target = Self::target(document, recipe)?;
+                if recipe.from_edge
+                    && let Some(lines) = self.shore_of(target)
+                {
+                    return Ok(Shape::Shore { lines, distance });
+                }
                 let at = Vec3::from(document.world3(target).translation);
                 let boxes = self.scene.family(target).into_iter().filter_map(|id| self.box_of(id));
                 let around = boxes.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).unwrap_or((at, at));
@@ -280,6 +285,18 @@ impl Viewport3D {
                 Shape::Around { center: ((around.0 + around.1) * 0.5).with_y(around.0.y), distance: distance.map(|metres| metres + edge) }
             }
         })
+    }
+
+    /// The edge of a lake where its water meets the ground. `None` for anything else.
+    pub(in crate::engine) fn shore_of(&self, index: usize) -> Option<Vec<Vec<Cut>>> {
+        let world = &self.scene.world;
+        let lakes: HashSet<EntityId> = self.scene.family(index).into_iter().filter(|id| world.get::<Water3D>(*id).is_some()).collect();
+        if lakes.is_empty() {
+            return None;
+        }
+        let shores = Shores3D::of(world);
+        let lines: Vec<_> = shores.waters().iter().filter(|shore| lakes.contains(&shore.entity)).flat_map(|shore| shore.cuts()).collect();
+        (!lines.is_empty()).then_some(lines)
     }
 
     /// What is there around a shape. What is in `without` isn't, as the things that a recipe has placed before.

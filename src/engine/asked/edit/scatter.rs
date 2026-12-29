@@ -240,6 +240,22 @@ mod tests {
     }
 
     #[test]
+    fn stones_lie_around_a_lake_and_reeds_stand_in_it() {
+        let (folder, mut scene) = bank();
+        let lake = json!([{ "do": "add", "name": "Lake", "components": { "Water3D": { "size": [20, 1, 20], "shape": "disc" } }, "position": [-20, 0.2, 0] }]);
+        scene.change(&steps(lake)).unwrap();
+        for (name, near, far, deep) in [("Stones", 0.5, 3.0, 0.0), ("Reeds", -3.0, 0.0, 0.5)] {
+            let fields = json!({ "models": ["stone"], "target": "Lake", "count": 30, "min_distance": near, "max_distance": far, "max_water_depth": deep });
+            let edited = scene.change(&steps(json!([{ "do": "scatter", "name": name, "fields": fields }]))).unwrap();
+            let (text, said) = placed(folder.path(), &scene, edited.scattered);
+            let there = Scene::read(&scene.root, &scene.document.path, &text).unwrap();
+            let group = there.at(name).unwrap();
+            let away: Vec<f32> = there.document.children_of(group).map(|child| there.world_of(child).with_y(0.0).distance(Vec3::X * -20.0) - 10.0).collect();
+            assert!(away.len() > 20 && away.iter().all(|away| (near - 0.2..=far + 0.2).contains(away)), "{said:?} {away:?}");
+        }
+    }
+
+    #[test]
     fn an_area_is_of_the_world_and_its_group_goes_on_the_ground() {
         let (folder, mut scene) = bank();
         let edited = scene.change(&steps(json!([{ "do": "scatter", "name": "Pile", "fields": { "models": { "stone": 2 }, "area": [[-20, 10, 4]], "count": 6 } }]))).unwrap();

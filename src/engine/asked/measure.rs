@@ -402,9 +402,22 @@ impl Known {
         let index = self.scene.at(entity)?;
         let count = ask.count.unwrap_or(10).clamp(1, MOST_POINTS);
         let line = path3d::Path::of(&self.scene.document, index).and_then(|path| path.line());
-        let (points, closed, what) = match &line {
-            Some(line) => (line.cuts().iter().map(|cut| cut.at).collect::<Vec<_>>(), line.is_closed(), "along"),
-            None => {
+        let length_of = |points: &[Vec3]| points.windows(2).map(|pair| pair[0].distance(pair[1])).sum::<f32>();
+        let shore = if line.is_none() { self.measurer.shore(index) } else { None };
+        let shore = shore.into_iter().flatten().map(|cuts| cuts.iter().map(|cut| cut.at).collect::<Vec<_>>());
+        let shore = shore.max_by(|a, b| length_of(a).total_cmp(&length_of(b)));
+        let is_shore = shore.is_some();
+        let (points, closed, what) = match (&line, shore) {
+            (Some(line), _) => (line.cuts().iter().map(|cut| cut.at).collect::<Vec<_>>(), line.is_closed(), "along"),
+            (None, Some(mut shore)) => {
+                // Its last place is its first one again.
+                let is_closed = shore.len() > 3 && shore[0].distance(shore[shore.len() - 1]) < 1.0e-3;
+                if is_closed {
+                    shore.pop();
+                }
+                (shore, is_closed, "along the shore of")
+            }
+            (None, None) => {
                 let (low, high) = self.measurer.span(index).ok_or_else(|| format!("{} has neither a Path3D nor a size.", paths[index]))?;
                 let corner = |x: f32, z: f32| Vec3::new(x, low.y, z);
                 (vec![corner(low.x, low.z), corner(low.x, high.z), corner(high.x, high.z), corner(high.x, low.z)], true, "around")
@@ -415,15 +428,17 @@ impl Known {
             let cuts = line.as_ref().map_or(&[][..], |line| line.cuts());
             cuts.iter().min_by(|a, b| a.at.distance_squared(at).total_cmp(&b.at.distance_squared(at))).map_or(0.0, |cut| cut.half)
         };
-        if ask.side.is_some() && line.is_none() {
+        if ask.side.is_some() && line.is_none() && !is_shore {
             return Err(format!("{} has no Path3D, so it has no left and right side.", paths[index]));
         }
         let ways: &[f32] = match ask.side {
+            // The land is always to the left there.
+            _ if is_shore => &[-1.0],
             None | Some(Edge::Right) => &[1.0],
             Some(Edge::Left) => &[-1.0],
             Some(Edge::Both) => &[-1.0, 1.0],
         };
-        let length: f32 = points.windows(2).map(|pair| pair[0].distance(pair[1])).sum();
+        let length = length_of(&points);
         lines.note(&format!("{count} places {what} {}, {} m long. Position on the ground, then the rotation that looks along it:", paths[index], metres(length)));
         for (at, way) in spread(&points, closed, count) {
             let right = Vec3::new(-way.z, 0.0, way.x).normalize_or_zero();

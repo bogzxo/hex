@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use glam::{Affine3A, Vec3};
 use horizon::components3d::{AssetPath, KNEE, Mesh3D, PrototypeBlock3D, Scatter3D, ScatterCollision3D, Terrain3D, TerrainHeights3D};
+use horizon::scatter::Cut;
 use horizon::scene::EntityId;
 use horizon::scene_view::join;
 use horizon_ui::overlay::{Span, corners_of};
@@ -170,6 +171,11 @@ impl Measurer {
 
     fn triangles<'a>(&'a self, solid: &'a Solid) -> &'a [[Vec3; 3]] {
         solid.triangles.get_or_init(|| self.view.triangles(solid.id, Vec3::ZERO))
+    }
+
+    /// The edges of a lake, with the land to their left.
+    pub fn shore(&self, index: usize) -> Option<Vec<Vec<Cut>>> {
+        self.view.shore_of(index)
     }
 
     fn family(&self, index: usize) -> HashSet<EntityId> {
