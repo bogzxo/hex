@@ -415,7 +415,7 @@ impl Maker<'_> {
         let file = frame.file.as_deref();
         let line = ListLine {
             name: frame.name.clone(),
-            note: file.map(|file| title(Path::new(file))).unwrap_or_default(),
+            note: file.map(|file| title(Path::new(file))).or_else(|| frame.source.as_ref()?.origin.clone()).unwrap_or_default(),
             says: file.map(|_| (numbered(frame.line), tone)).into_iter().collect(),
             depth,
             keeps_room: true,

@@ -24,6 +24,7 @@ use horizon::components3d::{Animator3D, AssetPath, BoneAttachment3D, Collider3D,
 use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, PrototypeBlock3D, Quality3D, TerrainHole3D, Water3D, block_tree};
 use horizon::core::diagnostics::SlowRender;
 use horizon::scene3d::streaming::authored::height_grids;
+use horizon::scene3d::streaming::landscape;
 use horizon::graphics::{Card, Filter, Image};
 use horizon::Frame;
 use horizon::render3d::{Culled3D, CullingCounts, DebugView, PickAnswer, PickTicket, Settings3D, Stats3D};
@@ -942,6 +943,9 @@ impl Viewport3D {
         self.stage.detail = self.own_detail.then(|| self.detail.chosen());
         let own = tried.and_then(|(index, preset)| self.scene.put_on(index, preset));
         self.get_used_to_the_light(Instant::now());
+        if let Some(again) = self.scene.show_landscape(&self.library.meshes) {
+            wake(frame, again);
+        }
         self.stage.draw(&self.scene.world, area, &[], card, frame);
         if let Some(own) = own {
             self.scene.take_off(own);
@@ -1223,7 +1227,7 @@ impl Viewport3D {
         let world = &self.scene.world;
         let blocks = world.query::<PrototypeBlock3D>().filter(|(_, block)| block.csg == BlockCsg3D::None).map(|(id, _)| id);
         let models = world.query::<Mesh3D>().map(|(id, _)| id);
-        blocks.chain(models).filter(|id| world.hierarchy_enabled(*id)).collect()
+        blocks.chain(models).filter(|id| world.hierarchy_enabled(*id) && !landscape::is_template(world, *id)).collect()
     }
 
     /// Whether something can stand on it. The colliders of its entity or of the nearest one above say so, and without
@@ -1451,7 +1455,7 @@ impl EngineWorkspaceView {
 
     /// Whether the 3D view still waits for a part of its scene. It then shows models as coarse as they are at first.
     pub(crate) fn is_loading_3d(&self) -> bool {
-        self.is_preparing_3d() || self.is_3d() && self.view3d.borrow().as_ref().is_some_and(|view| view.stage.is_loading())
+        self.is_preparing_3d() || self.is_3d() && self.view3d.borrow().as_ref().is_some_and(|view| view.stage.is_loading() || view.scene.waits_for_landscape())
     }
 
     /// Whether proxies of a large scene are cooked for the viewport.
@@ -1999,13 +2003,14 @@ impl EngineWorkspaceView {
         let weathers = environment3d::WEATHERS.iter().map(|(name, _)| makes(environment3d::WEATHER_MENU, name));
         let lands = sculpt3d::LANDS.iter().map(|(name, _)| makes("Terrain", name));
         let volumes = environment3d::VOLUMES.iter().map(|ready| makes(environment3d::VOLUME_MENU, ready.name));
+        let fogs = environment3d::FOGS.iter().map(|(name, ..)| makes(environment3d::FOG_MENU, name));
         let player = (PLAYER.to_owned(), Hit::Create(Some(PLAYER.to_owned())));
         let blocks = [player, super::heading("Terrain")].into_iter().chain(lands);
         let blocks = blocks.chain([super::heading("Block")]).chain(shapes);
         let blocks = blocks.chain([super::heading("Block Presets")]).chain(seeds);
         let effects = blocks.chain([super::heading("Fire and Smoke")]).chain(effects);
         let everywhere = effects.chain([super::heading("Weather and Water")]).chain(weathers).chain(waters);
-        everywhere.chain([super::heading("Local Fog and Color")]).chain(volumes).collect()
+        everywhere.chain([super::heading("Local Fog and Color")]).chain(fogs).chain(volumes).collect()
     }
 
     /// Makes what an entry of [`block_menu`](Self::block_menu) stands for. `false` when it is none.
@@ -2057,6 +2062,9 @@ impl EngineWorkspaceView {
                 Some(emitter) => document.create_3d(None, name, Some(emitter), at, None),
                 None => document.create_group(name, at, effect.children()),
             }
+        } else if what == environment3d::FOG_MENU {
+            let Some((_, fields, above)) = environment3d::FOGS.iter().find(|(known, ..)| *known == name) else { return false };
+            document.create_3d(None, name, Some((environment3d::FOG, fields)), place + Vec3::Y * *above, None)
         } else if what == "Water" {
             let Some((_, parts)) = particles3d::WATERS.iter().find(|(known, _)| *known == name) else { return false };
             document.create_group(name, place + Vec3::Y * ABOVE_GROUND, particles3d::components(parts))

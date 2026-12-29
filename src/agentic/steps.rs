@@ -225,7 +225,7 @@ impl Step {
             "symbol" | "find_symbols" | "docs" | "show" => "info",
             "search" => "search",
             "history" => "git-commit",
-            "scene_read" | "scene_measure" | "scene_edit" | "terrain" | "assets" => "symbol-misc",
+            "scene_read" | "scene_measure" | "world" | "scene_edit" | "terrain" | "assets" => "symbol-misc",
             "screenshot" | "film" => "device-camera",
             "play" | "send_input" | "evaluate" => "play",
             "debug" | "crash" => "debug-alt",
@@ -325,6 +325,17 @@ fn words(tool: &str, arguments: &Map<String, Value>, runs: bool) -> String {
         "show" => format!("{} you {}{}", verb("Showing", "Showed"), word("entity").unwrap_or_else(|| file("path", "a place")), number("line").map(|line| format!(", line {line}")).unwrap_or_default()),
         "scene_read" => format!("{} {}{}", verb("Reading", "Read"), word("entity").unwrap_or_else(|| "the scene".to_owned()), of("scene", if word("entity").is_some() { " in " } else { " " })),
         "scene_measure" => format!("{} in the scene{}", verb("Measuring", "Measured"), of("scene", " ")),
+        "world" => {
+            let what = match arguments.get("what").and_then(Value::as_str).unwrap_or_default() {
+                "area" => "part of the scene",
+                "find" => "scene for a free place",
+                "selection" => "selection",
+                "changed" => "changes of the scene",
+                "check" => "scene for mistakes",
+                _ => "whole scene",
+            };
+            format!("{} the {what}", verb("Checking", "Checked"))
+        }
         "scene_edit" => {
             let steps = arguments.get("steps").and_then(Value::as_array).map_or(0, Vec::len);
             let steps = match steps {

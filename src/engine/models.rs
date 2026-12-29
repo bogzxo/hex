@@ -169,6 +169,13 @@ impl Models {
         Some(cooked.collision.clone())
     }
 
+    /// Triangles of a model as its file has them, all of its parts together.
+    pub fn triangles(&self, asset: &str) -> Option<u64> {
+        let library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
+        let CookState::Ready(cooked) = library.state(self.models.get(asset)?.ticket)? else { return None };
+        Some(cooked.mesh.header().source_triangles)
+    }
+
     /// Why a model can't be shown.
     pub fn fault(&self, asset: &str) -> Option<String> {
         let library = self.library.lock().unwrap_or_else(PoisonError::into_inner);

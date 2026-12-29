@@ -505,6 +505,7 @@ fn title_of(key: &str) -> String {
     match key {
         "wind.strength" => return "Wind".into(),
         "weather.volume" => return "Sound".into(),
+        "weather.fog" => return "Mist".into(),
         _ => {}
     }
     match name {

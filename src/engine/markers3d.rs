@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use glam::{Affine3A, Quat, Vec2, Vec3};
-use horizon::components3d::{Collider3D, EnvironmentVolume3D};
+use horizon::components3d::{Collider3D, EnvironmentVolume3D, FogShape3D, FogVolume3D};
 use horizon::render3d::{PickAnswer, PickTicket};
 use horizon::scene::EntityId;
 use horizon::scene3d::Extractor3D;
@@ -20,7 +20,7 @@ use horizon_ui::overlay::{self, Form, Plate, PlateCorner, PlateSign, Sign, SignP
 use hidl_compiler::markers::{self, Shape};
 
 use super::document::{Document, Place3, instance_name};
-use super::environment3d::VOLUME;
+use super::environment3d::{FOG, VOLUME};
 use super::project_names::{Index, ProjectNames, Rule};
 use super::viewport3d::OverScene;
 use super::world3d::DocumentWorld3D;
@@ -56,6 +56,7 @@ const OF_ENGINE: &[(&str, &str, u32)] = &[
     ("AudioSource3D", "sound", 0x5CCFCB),
     ("AudioListener3D", "radio", 0x5CCFCB),
     (VOLUME, CLOUD, 0x5CCFCB),
+    (FOG, CLOUD, 0xC9C4DA),
 ];
 
 /// The icon of a place with fog and colors of its own. No kind of marker can have it.
@@ -199,7 +200,7 @@ fn collect(scene: &DocumentWorld3D, document: &Document, index: &Index) -> Vec<M
             let marker = &kind.kind.marker;
             (Some(kind.kind.name.clone()), Some(marker.icon), marker.color, marker.shape)
         } else if let Some((kind, icon, color)) = OF_ENGINE.iter().find(|(kind, ..)| node.kinds().any(|one| one == *kind)) {
-            (None, Some(*icon), *color, if *kind == VOLUME { Shape::Volume } else { Shape::Point })
+            (None, Some(*icon), *color, if [VOLUME, FOG].contains(kind) { Shape::Volume } else { Shape::Point })
         } else if is_own && node.kinds().next().is_none() && node.is_leaf() && document.entities[at].base.is_none() {
             (None, None, 0xC9C4DA, Shape::Point)
         } else {
@@ -322,7 +323,11 @@ impl Marks {
             let is_marked = is_chosen || under == Some(id);
             let color = if is_behind(mark) && !is_chosen { mark.color.with_alpha(HIDDEN) } else { mark.color };
             match mark.shape {
-                Shape::Volume => volume(scene, mark, place, color, is_marked).for_each(|shape| over.shapes.push(shape)),
+                Shape::Volume => {
+                    volume(scene, mark, place, color, is_marked).for_each(|shape| over.shapes.push(shape));
+                    let fog = scene.world.get::<FogVolume3D>(mark.id).into_iter();
+                    fog.flat_map(|fog| fog_shapes(fog, place, color, is_marked)).for_each(|shape| over.shapes.push(shape));
+                }
                 Shape::Figure => over.shapes.push(figure(place, color)),
                 Shape::Point => {}
             }
@@ -370,6 +375,20 @@ fn volume<'a>(scene: &'a DocumentWorld3D, mark: &'a Mark, place: Affine3A, color
         });
         own.into_iter().chain(around)
     })
+}
+
+/// The outline of the fog of a place, and for a marked one the part inside of it where the fog has its full density.
+fn fog_shapes(fog: &FogVolume3D, place: Affine3A, color: Color, is_marked: bool) -> impl Iterator<Item = overlay::Shape> + use<> {
+    let half = fog.size.abs() * 0.5;
+    let form = |half| match fog.shape {
+        FogShape3D::Box => Form::Box { place, half },
+        FogShape3D::Sphere => Form::Ellipsoid { place, half },
+    };
+    let (fill, line) = if is_marked { (0.14, 1.8) } else { (0.07, 1.0) };
+    let whole = overlay::Shape::new(form(half)).filled(color.with_alpha(color.a * fill)).lined(line, color);
+    let full = 1.0 - fog.edge_fade.clamp(0.0, 1.0);
+    let inner = (is_marked && full > 0.0 && full < 1.0).then(|| overlay::Shape::new(form(half * full)).lined(1.0, color.with_alpha(color.a * 0.4)));
+    [whole].into_iter().chain(inner)
 }
 
 /// Half of the box around a collider.
@@ -642,6 +661,28 @@ mod tests {
                 ("Child", 6, Some("KillZone"), Some("danger")),
             ]
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn fog_is_shown_as_large_as_it_is() {
+        let scene = "scene 3d\nentity Pond {\n    position: (0, 1, -8),\n    FogVolume3D mist { shape: sphere, size: (6, 2, 4), edge_fade: 0.5 },\n}\n";
+        let (root, names, document, world) = project("fog", scene);
+        let marks = collect(&world, &document, &names.index);
+        assert_eq!((marks[0].shape, marks[0].icon), (Shape::Volume, Some(CLOUD)));
+        let fog = world.world.get::<FogVolume3D>(marks[0].id).unwrap();
+        let halves = |fog: &FogVolume3D, is_marked| {
+            let half = |shape: overlay::Shape| match shape.form {
+                Form::Box { half, .. } => ("box", half),
+                Form::Ellipsoid { half, .. } => ("sphere", half),
+                other => panic!("{other:?}"),
+            };
+            fog_shapes(fog, Affine3A::IDENTITY, Color::WHITE, is_marked).map(half).collect::<Vec<_>>()
+        };
+        let whole = ("sphere", Vec3::new(3.0, 1.0, 2.0));
+        assert_eq!(halves(fog, false), [whole]);
+        assert_eq!(halves(fog, true), [whole, ("sphere", Vec3::new(1.5, 0.5, 1.0))]);
+        assert_eq!(halves(&FogVolume3D { edge_fade: 0.0, ..Default::default() }, true), [("box", Vec3::new(5.0, 2.0, 5.0))]);
         let _ = std::fs::remove_dir_all(root);
     }
 

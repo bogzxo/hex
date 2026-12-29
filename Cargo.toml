@@ -45,6 +45,8 @@ glam = { version = "0.34.3", features = ["bytemuck"] }
 include_dir = "0.7.4"
 # The system tells a window at rest what other programs change on the disk.
 notify = "9"
+# Whether things in a scene go through each other. The release that rapier3d brings.
+parry3d = { version = "=0.31.1", features = ["enhanced-determinism"] }
 roxmltree = "0.20"
 regex = "1.13.2"
 # Plays a game that was published for the browser.

@@ -26,6 +26,7 @@ mod run;
 mod run_tests;
 mod scene;
 mod touched;
+mod world;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

@@ -503,6 +503,7 @@ impl super::HexApp {
                 "Sample: Open Solstice Dungeon (Top-Down 2D)",
                 "",
             ),
+            command("sample.open_forest", "Sample: Open Forest (Streamed 3D Landscape)", ""),
         ]
     }
 
@@ -803,6 +804,11 @@ impl super::HexApp {
     /// Where the person looks from in the Engine workspace.
     pub(super) fn engine_person_looks(&self) -> Option<horizon::bridge::drive::Look> {
         workspace!(self)?.person_looks()
+    }
+
+    /// What the person has selected and changed there, and the scene before a request of an agent.
+    pub(super) fn engine_person_at(&self, request: Option<u64>) -> Option<crate::engine::PersonAt> {
+        workspace!(self)?.person_at(request)
     }
 
     /// Streams for the debugger that looks into the scripts of the running game.
@@ -1447,7 +1453,7 @@ impl super::HexApp {
         true
     }
 
-    /// Open one of the three sample games in Hex by cloning it into a writable user
+    /// Open one of the sample games in Hex by cloning it into a writable user
     /// workspace (`%LOCALAPPDATA%\HexRS\sample_workspaces\<slug>`) so saving scenes,
     /// `.hex/settings.hor`, and publishing never dirty the module they come from.
     pub(super) fn engine_open_sample(&mut self, slug: &str) {
@@ -1455,6 +1461,14 @@ impl super::HexApp {
             self.set_status(format!("Unknown sample game '{slug}'."), true);
             return;
         };
+        if sample.is_large {
+            if crate::hidl_project::samples::is_installed(slug) {
+                self.new_project_open(Some(("hidl", slug)));
+            } else {
+                self.set_status(sample.missing(), true);
+            }
+            return;
+        }
         // Beside the rest of what this Hex keeps, so a run with its own data folder stays in it.
         let base = super::session::rust_hex_data_dir().unwrap_or_else(|| std::env::temp_dir().join("HexRS"));
         let dir = base.join("sample_workspaces").join(slug);
@@ -1921,6 +1935,13 @@ impl super::HexApp {
             bridge_flag,
         }) = runner_for(&root, open.clone())
         else {
+            // A program of HIDL that is no game starts with the same keys, from the workspace that debugs it.
+            if open.is_none() && root.join("project.hor").is_file() && publish::entry_scene(&root).is_none() {
+                let start = if self.engine_state.undebugged { "run.without_debugging" } else { "debug.continue" };
+                self.engine_leave();
+                self.queue.push(AppAction::RunCommand(start.to_owned()));
+                return;
+            }
             self.set_status(
                 "Nothing to run: no Cargo.toml, project file or game project in this folder",
                 true,

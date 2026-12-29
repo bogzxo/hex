@@ -45,7 +45,7 @@ pub enum What {
     Options,
     /// Takes it off the computer.
     Uninstall,
-    /// Removes an earlier Hex, if this one has run.
+    /// Lists this version in the system and removes an earlier Hex, if this one has run.
     Finish,
     /// Says what is installed. Only the command line does that.
     List,

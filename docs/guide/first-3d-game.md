@@ -103,6 +103,8 @@ Environment3D environment {
 - `wind.strength` (`0`–`1`, `1` = 17 m/s gale with gusts; `0.3` is windy) and `wind.direction` (degrees) affect plants, smoke, and light outdoor rigid bodies.
 - `weather.rain` / `weather.snow` (`0`–`1`) fall around the camera. Rain wets surfaces (slippery; dries over `weather.dry_time` seconds, faster in heat/wind); snow melts when `weather.temperature > 0`. `grading.storm_response` scales storm desaturation/cooling (`0` disables).
 
+Add **Ground Mist**, **Mist Over Water** or **Dust** from **Local Fog and Color** for fog in one place (`FogVolume3D`). The viewport shows its outline, and for the selected one the inner part with full density. **Shafts** in the group **Fog** of the Environment tab sets the strength of light shafts.
+
 Add **Local Fog and Color** presets (`EnvironmentVolume3D` + sensor `Collider3D`) for interiors or valleys:
 
 ```hidl

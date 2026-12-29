@@ -603,6 +603,25 @@ fn hex_is_told_once_that_it_was_updated_or_went_back() {
     assert_eq!(status(&person, "--now")["newer"]["version"], "5.0.2", "somebody asked");
 }
 
+#[test]
+fn windows_lists_the_new_version_after_its_first_start() {
+    let mut world = World::new();
+    world.real_setup = true;
+    world.release("5.0.0");
+    let server = Server::new(world.published());
+    let person = Person::with(&world, "HexRS", server.address.clone());
+    person.setup("--modules hidl --desktop").well();
+    person.starts("5.0.0");
+    person.tells_that_it_runs(&server.address, &[]);
+    world.release("5.0.1");
+    person.setup("--update").well();
+    assert_eq!(person.entries().unwrap().version, "5.0.0", "the new one hasn't run yet");
+    person.starts("5.0.1");
+    person.tells_that_it_runs(&server.address, &[]);
+    until("the new version is listed", || person.entries().unwrap().version == "5.0.1");
+    assert!(person.entries().unwrap().desktop, "the shortcut stays");
+}
+
 /// The usual address is that of the newest release on GitHub. One that came without a list must not look like a fault.
 #[test]
 fn a_release_without_a_list_is_no_update() {

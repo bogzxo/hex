@@ -7,6 +7,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use glam::Vec3;
+use horizon::bridge::drive::Look;
 use horizon_agent::Cancel;
 use horizon_agent::answer::Lines;
 use serde::Deserialize;
@@ -16,6 +17,7 @@ use super::super::library3d::Library3D;
 use super::super::path3d;
 use super::super::viewport3d::measure::{Level, Measurer};
 use super::edit::Lands;
+use super::world::{Map, Stand, Whole};
 use super::{Scene, flat};
 
 /// How long the models of a scene are kept after the last question.
@@ -71,12 +73,18 @@ pub(crate) enum Measured {
     Text(String),
     /// How far entities go up or down so that they stand on the ground.
     Lifts(Vec<(String, f32)>),
+    /// A camera, and where it is in words.
+    Stand(Box<(Look, String)>),
+    /// What a scene is like, with a map of it.
+    World(String, Option<Box<Map>>),
     /// The scene with what was scattered in it, and what came of each group.
     Scattered { text: String, said: Vec<String> },
 }
 
 enum Work {
     Ask(Ask),
+    Stand(Stand),
+    World(Whole),
     /// What is to stand on something, and what else was placed with it.
     SetDown(Vec<Lands>, Vec<String>),
     Scatter(Vec<String>),
@@ -115,6 +123,22 @@ impl Measuring {
         }
     }
 
+    /// The camera for a place that hangs on what the scene is like there.
+    pub(crate) fn stand(&self, folder: &Path, path: &Path, text: String, stand: Stand, cancel: &Cancel) -> Result<(Look, String), String> {
+        match self.order(folder, path, text, Work::Stand(stand), cancel)? {
+            Measured::Stand(look) => Ok(*look),
+            _ => Err("Nothing was measured.".to_owned()),
+        }
+    }
+
+    /// Answers a question about the world of a scene, with a map where that says more.
+    pub(crate) fn world(&self, folder: &Path, path: &Path, text: String, asked: Whole, cancel: &Cancel) -> Result<(String, Option<Map>), String> {
+        match self.order(folder, path, text, Work::World(asked), cancel)? {
+            Measured::World(text, map) => Ok((text, map.map(|map| *map))),
+            _ => Err("Nothing was measured.".to_owned()),
+        }
+    }
+
     /// Places the things of these groups by their recipes. Answers with the text of the scene that has them, and with what was
     /// placed for each group and what wasn't.
     pub(crate) fn scatter(&self, folder: &Path, path: &Path, text: String, groups: Vec<String>, cancel: &Cancel) -> Result<(String, Vec<String>), String> {
@@ -147,9 +171,9 @@ impl Measuring {
 }
 
 /// A scene that was read for a question.
-struct Known {
-    scene: Scene,
-    measurer: Measurer,
+pub(super) struct Known {
+    pub(super) scene: Scene,
+    pub(super) measurer: Measurer,
 }
 
 fn serve(orders: &Receiver<Order>) {
@@ -169,6 +193,8 @@ fn serve(orders: &Receiver<Order>) {
                     return match &order.work {
                         Work::Ask(ask) => flat::answer(&scene, ask).map(Measured::Text),
                         Work::SetDown(..) | Work::Scatter(_) => Err("Only in a 3D scene are things put on the ground.".to_owned()),
+                        Work::Stand(_) => Err("Only a 3D scene is seen from above or by a player.".to_owned()),
+                        Work::World(..) => Err("The world is described for 3D scenes. For a flat one use `scene_read`.".to_owned()),
                     };
                 }
                 // Models that another program wrote anew are read anew.
@@ -191,6 +217,8 @@ fn serve(orders: &Receiver<Order>) {
                 Work::Ask(ask) => known.answer(ask).map(Measured::Text),
                 Work::SetDown(lands, placed) => known.lifts(lands, placed).map(Measured::Lifts),
                 Work::Scatter(_) => Err("Nothing was placed.".to_owned()),
+                Work::Stand(stand) => known.stand(stand).map(|look| Measured::Stand(Box::new(look))),
+                Work::World(asked) => known.world(asked, &|| !order.cancel.is_stopped()).map(|(text, map)| Measured::World(text, map.map(Box::new))),
             }
         })();
         let _ = order.reply.send(answer);
@@ -203,12 +231,12 @@ pub(super) fn metres(value: f32) -> String {
 }
 
 /// A place in whole centimetres.
-fn place(at: Vec3) -> String {
+pub(super) fn place(at: Vec3) -> String {
     triple((at * 100.0).round() / 100.0)
 }
 
 /// A point of a call. One of two numbers has no height.
-fn point(numbers: &[f32]) -> Result<(Vec3, bool), String> {
+pub(super) fn point(numbers: &[f32]) -> Result<(Vec3, bool), String> {
     match numbers {
         _ if numbers.iter().any(|number| !number.is_finite()) => Err("A point is made of numbers.".to_owned()),
         [x, z] => Ok((Vec3::new(*x, 0.0, *z), false)),

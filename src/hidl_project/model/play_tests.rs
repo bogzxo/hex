@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use glam::Vec2;
 use horizon::bridge::{BridgeMessage, InputEvent};
 
-use super::{ProjectTemplate, TypingMode, scaffold_project};
+use super::{ProjectTemplate, TypingMode, installed_samples, scaffold_project};
 use crate::app::session_tests::built;
 use crate::engine::runtime::Runtime;
 
@@ -260,7 +260,7 @@ fn the_scripts_of_the_first_lesson_are_written_as_hidl_fmt_writes_them() {
 #[test]
 fn every_sample_is_checked_and_played() {
     let made = Made::new("samples");
-    for template in ProjectTemplate::SAMPLES {
+    for template in installed_samples() {
         works(&made.project(template, &format!("{template:?}"), TypingMode::Checked));
     }
 }

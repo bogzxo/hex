@@ -256,12 +256,17 @@ impl Work<'_> {
         Ok(found.into_iter().next())
     }
 
-    /// Removes the earlier Hex, if this one has shown that it runs. Before that, and as long as the earlier one runs, nothing happens. If it
-    /// was stopped in the middle, it goes on when it is called again.
+    /// Lists this version in the system and removes the earlier Hex, if this one has shown that it runs. Before that, and as long as the earlier
+    /// one runs, nothing is removed. If it was stopped in the middle, it goes on when it is called again.
     pub fn finish(&mut self) -> Result<Done> {
         let state = self.home.state(self.trust)?;
         let runs = state.trial.is_none() && state.current.as_ref().and_then(|name| state.sets.get(name)).is_some_and(|set| set.good);
-        if !runs || state.earlier.is_empty() {
+        if !runs {
+            return Ok(Done::Nothing);
+        }
+        if state.earlier.is_empty() {
+            // While an update waited for its first start, the version before was the one to list.
+            self.enter();
             return Ok(Done::Nothing);
         }
         for root in &state.earlier {
