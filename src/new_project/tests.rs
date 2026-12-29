@@ -80,8 +80,8 @@ fn the_table_is_whole() {
         if one.about.chars().count() > 26 {
             wrong.push(format!("{id} says too much below its name"));
         }
-        if one.says.is_empty() || one.says.ends_with('.') || one.about.ends_with('.') {
-            wrong.push(format!("{id}, descriptions should be short phrases without trailing periods"));
+        if one.says.is_empty() || one.says.ends_with('.') != one.says.contains(". ") || one.about.ends_with('.') {
+            wrong.push(format!("{id}, descriptions should be short phrases without trailing periods, or whole sentences if there is more than one"));
         }
         if one.files.is_some() && one.hidl.is_some() {
             wrong.push(format!("{id} is made in two ways"));
