@@ -62,6 +62,8 @@ chunked_transfer = "1.5"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.10.9"
+# Whether a release is ours, on systems without the installer. It is what the installer uses.
+minisign-verify = "0.3.2"
 thiserror = "2.0.21"
 unicode-segmentation = "1.14.0"
 web-time = "1.1.0"

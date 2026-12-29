@@ -1582,6 +1582,7 @@ dependencies = [
  "http-range-header",
  "include_dir",
  "mime_guess",
+ "minisign-verify",
  "notify",
  "parry3d",
  "pep440_rs",
@@ -2689,6 +2690,12 @@ dependencies = [
  "mime",
  "unicase",
 ]
+
+[[package]]
+name = "minisign-verify"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beec7eed7f5c4e28fcd0d431e33deda1cc005573e05cf652d00039e7a8877075"
 
 [[package]]
 name = "miniz_oxide"

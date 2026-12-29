@@ -43,7 +43,7 @@ pub struct Options {
     pub explorer: bool,
     /// More endings for which it is offered under "Open with", taken over from an earlier Hex.
     pub endings: Vec<String>,
-    /// Look for updates once a day.
+    /// Look for updates at every third start.
     pub look: bool,
     /// Load them in the background. Otherwise Hex only says that there is one.
     pub load: bool,
@@ -113,6 +113,9 @@ pub struct State {
     pub seen: Option<(u64, Digest)>,
     /// When the address was asked last for an update, in seconds since 1970.
     pub looked: Option<u64>,
+    /// How often the user has started Hex since then. A state from before 5.1 doesn't have it.
+    #[serde(default)]
+    pub starts: u32,
     /// Versions that aren't offered.
     pub skipped: Vec<String>,
     /// The new version hasn't shown yet that it runs.

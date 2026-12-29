@@ -27,7 +27,9 @@ Actions:
   --uninstall        uninstall Hex. Settings and projects are kept
   --finish           list this version in Windows and remove Hex 4, if this version has run since it was installed. Hex does this on its own
   --list             list the installed version and all modules
-  --status           print the state as one line of JSON. --daily or --now also checks for an update and downloads it
+  --set              only change the integration options that are given
+  --status           print the state as one line of JSON. --third, --daily or --now also checks for an update and downloads it.
+                     --started counts a start of Hex, --third checks at every third one
 
 Options:
   --into FOLDER      installation folder
@@ -41,7 +43,7 @@ Integration, each with its opposite, such as --desktop and --no-desktop:
   --files            open .hor files with Hex (default)
   --images           list Hex under Open With for images
   --explorer         add Open in Hex to the context menu of files and folders
-  --look             check for updates daily (default)
+  --look             check for updates at every third start (default)
   --load             download updates in the background (default)
 
 An installed Hex 4 is replaced: it is removed after the new version has run once. Its settings are kept.
@@ -79,9 +81,12 @@ pub fn read(arguments: &[String]) -> std::result::Result<Order, String> {
             "--finish" => order.what = what(What::Finish),
             "--list" => order.what = what(What::List),
             "--status" => order.what = what(What::Status),
+            "--set" => order.what = what(What::Options),
+            "--third" => order.look = Look::Third,
             "--daily" => order.look = Look::Daily,
             "--now" => order.look = Look::Now,
             "--ran" => order.ran = true,
+            "--started" => order.started = true,
             "--modules" => order.modules = Some(several(next()?)),
             "--everything" => order.everything = true,
             "--add" => (order.what, order.add) = (What::Change, several(next()?)),

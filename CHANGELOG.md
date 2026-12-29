@@ -6,6 +6,12 @@ Changes in Hex, by version.
 
 Not yet released.
 
+### Updates
+
+- **Every third start** checks for updates, and once a day if Hex stays open. Before, it was once a day. A failed check is repeated at the next start.
+- **Settings** has switches for the check and for downloading updates automatically.
+- **macOS and Linux:** Hex shows when a new version is available and opens the download page. Updates aren't installed automatically there.
+
 ### Projects
 
 - **Stacks:** Hex recognizes 55 frameworks and libraries, such as React, FastAPI, Spring Boot and Qt, from the files of a project and shows the name with it. Run and F5 use the command of the framework.

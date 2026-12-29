@@ -20,6 +20,8 @@ const TRIES: u32 = 2;
 /// HexRS sets this in the environment of the starter for "Restart Now", and closes itself then. The starter waits for that, as otherwise it
 /// would find the old version still at work and start it once more.
 pub const RESTART: &str = "HEXRS_RESTART";
+/// The starter sets this for a Hex that starts again by itself, since that is no start of the user.
+pub const AGAIN: &str = "HEXRS_STARTED_AGAIN";
 /// How long it waits. Whoever still answers a question about unsaved files by then gets the new version at the next start.
 const CLOSES_WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
 /// How long a program has to run until a new version counts as good. HexRS calls [`runs_well`] then, or when it is closed before.
@@ -162,13 +164,18 @@ pub fn main(trust: &Trust) -> Result<i32> {
     let home = Home::new(root)?;
     let starter = own.file_stem().and_then(|name| name.to_str()).unwrap_or_default();
     let is_hex = ["hex", "hexrs"].contains(&starter.to_ascii_lowercase().as_str());
-    if is_hex && std::env::var_os(RESTART).is_some() {
+    let is_again = is_hex && std::env::var_os(RESTART).is_some();
+    if is_again {
         wait_until_closed(&home, trust)?;
     }
     let start = choose(&home, starter, is_hex, trust)?;
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
     let mut command = Command::new(&start.program);
-    command.args(&arguments).env_remove(RESTART);
+    // A terminal in Hex passes on what Hex got, so it is taken away as well.
+    command.args(&arguments).env_remove(RESTART).env_remove(AGAIN);
+    if is_again {
+        command.env(AGAIN, "1");
+    }
     // Portable, with the settings beside the versions and not in one of them.
     if std::env::var_os("HEX_RUST_DATA_DIR").is_none() && std::env::var_os("HEX_HOME").is_none() && root.join("data").is_dir() {
         command.env("HEX_RUST_DATA_DIR", root.join("data"));

@@ -465,7 +465,7 @@ impl HexApp {
             return true;
         };
         if self.updates_is_item(*index) {
-            self.updates_ask_to_restart();
+            self.updates_press_item();
             return true;
         }
         let slots = &self.status_slots;
