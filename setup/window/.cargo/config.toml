@@ -1,0 +1,3 @@
+# A build for tests writes only below this folder. Any other program takes no notice of it.
+[env]
+HEXRS_TEST_HOME = { value = "target/test-home", relative = true }

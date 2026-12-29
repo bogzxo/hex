@@ -1,17 +1,16 @@
-//! Keyboard shortcut bindings, Visual Studio key layer, conflict detection,
-//! filter parsing, and `dawn_keys.hor` persistence.
+//! Keyboard shortcut bindings, Visual Studio key layer, conflict detection, and `dawn_keys.hor` persistence.
 //!
 //! Port of `DawnScene.Keys.cs`, `DawnScene.Keys.VisualStudio.cs`, and
 //! `DawnScene.KeysWindow.Conflicts.cs`.
 
 use super::shared::{Entries, FileMistake, LastSynced, common_after, merged, taken_from};
-use crate::app::commands::canonical_command_id;
+use crate::app::commands::{canonical_command_id, key_place, keys_clash};
 use crate::bridge::{AppAction, CommandDescriptor};
 use horizon_hidl::{HidlDocument, HidlObject, Value, read_some_declarations};
 use horizon_ui::commands::{KeyChord, format_chord, parse_chord, tidy_shortcut};
 use horizon_ui::settings::{SettingsReadError, SettingsStorage};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io,
     path::Path,
 };
@@ -20,152 +19,20 @@ use thiserror::Error;
 /// Errors returned by explicit keybinding file operations.
 #[derive(Debug, Error)]
 pub enum KeybindingsError {
-    #[error("keys parse error: {0}")]
+    #[error("can't parse the key bindings: {0}")]
     Parse(String),
     #[error("{0}")]
     Mistake(FileMistake),
-    #[error("keys I/O error: {0}")]
+    #[error("can't access the key bindings: {0}")]
     Io(#[from] io::Error),
 }
 
-/// Filter tokens accepted by the Keyboard Shortcuts search box.
-pub const MODIFIED_TOKEN: &str = "@modified";
-pub const CONFLICTS_TOKEN: &str = "@conflicts";
-pub const SOURCE_TOKEN: &str = "@source:";
-pub const WHEN_TOKEN: &str = "@when:";
-
-/// Where a shortcut binding originated (shown in the Source column).
+/// Who a command has its keys from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum KeySource {
     #[default]
     Default,
     User,
-    Extension,
-}
-
-impl KeySource {
-    pub fn parse(word: &str) -> Option<Self> {
-        match word.trim().to_ascii_lowercase().as_str() {
-            "default" => Some(Self::Default),
-            "user" => Some(Self::User),
-            "extension" => Some(Self::Extension),
-            _ => None,
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Default => "Default",
-            Self::User => "User",
-            Self::Extension => "Extension",
-        }
-    }
-}
-
-/// Context scope in which a shortcut is active (`when` clause).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum KeyWhen {
-    #[default]
-    Global,
-    Editor,
-    Designer,
-    Terminal,
-    Palette,
-    Settings,
-}
-
-impl KeyWhen {
-    pub fn parse(word: &str) -> Option<Self> {
-        match word.trim().to_ascii_lowercase().as_str() {
-            "global" | "always" => Some(Self::Global),
-            "editor" | "code" => Some(Self::Editor),
-            "designer" | "layout" => Some(Self::Designer),
-            "terminal" | "dusk" => Some(Self::Terminal),
-            "palette" => Some(Self::Palette),
-            "settings" => Some(Self::Settings),
-            _ => None,
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Global => "",
-            Self::Editor => "editor",
-            Self::Designer => "designer",
-            Self::Terminal => "terminal",
-            Self::Palette => "palette",
-            Self::Settings => "settings",
-        }
-    }
-
-    /// Two bindings clash when either is global or both target the same context.
-    pub const fn overlaps(self, other: Self) -> bool {
-        matches!(self, Self::Global)
-            || matches!(other, Self::Global)
-            || (self as u8) == (other as u8)
-    }
-}
-
-/// Resolution choice when a new shortcut collides with an existing command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum KeyClash {
-    Replace,
-    KeepBoth,
-    Cancel,
-}
-
-/// Parsed filter query from the Keyboard Shortcuts search bar.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct KeysFilter {
-    pub words: Vec<String>,
-    pub modified: bool,
-    pub conflicts: bool,
-    pub source: Option<KeySource>,
-    pub when: Option<KeyWhen>,
-    pub unknown: bool,
-}
-
-impl KeysFilter {
-    /// Parses plain search words plus `@modified`, `@conflicts`, `@source:*`, and `@when:*`.
-    pub fn parse(typed: &str) -> Self {
-        let mut out = Self::default();
-        for word in typed.split_whitespace() {
-            if word.eq_ignore_ascii_case(MODIFIED_TOKEN) {
-                out.modified = true;
-            } else if word.eq_ignore_ascii_case(CONFLICTS_TOKEN) {
-                out.conflicts = true;
-            } else if let Some(rest) = strip_prefix_ignore_ascii_case(word, WHEN_TOKEN) {
-                if rest.is_empty() {
-                    continue;
-                }
-                if let Some(parsed) = KeyWhen::parse(rest) {
-                    out.when = Some(parsed);
-                } else {
-                    out.unknown = true;
-                }
-            } else if let Some(rest) = strip_prefix_ignore_ascii_case(word, SOURCE_TOKEN) {
-                if rest.is_empty() {
-                    continue;
-                }
-                if let Some(parsed) = KeySource::parse(rest) {
-                    out.source = Some(parsed);
-                } else {
-                    out.unknown = true;
-                }
-            } else {
-                out.words.push(word.to_ascii_lowercase());
-            }
-        }
-        out
-    }
-}
-
-fn strip_prefix_ignore_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    if s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix) {
-        Some(&s[prefix.len()..])
-    } else {
-        None
-    }
 }
 
 /// A shortcut contributed by an enabled extension (read-only in Keyboard Shortcuts UI).
@@ -190,18 +57,8 @@ pub struct KeyBindingEntry {
     pub category: String,
     pub default_shortcut: String,
     pub shortcut: String,
-    pub when: KeyWhen,
     pub source: KeySource,
     pub while_typing: bool,
-}
-
-/// A detected shortcut collision between two bindings (exact or chord-prefix overlap).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeyConflict {
-    pub command_id: String,
-    pub label: String,
-    pub shortcut: String,
-    pub conflicts_with: Vec<String>,
 }
 
 /// `text` with the shortcuts in it written the way this system writes them.
@@ -581,8 +438,6 @@ pub struct Keybindings {
     extension_keys: Vec<ExtensionShortcut>,
     /// Whether the Visual Studio layer is currently applied.
     visual_studio_layer_on: bool,
-    /// Keys removed from defaults during layer/rebind updates.
-    keys_taken: HashSet<String>,
     synced: LastSynced<Entries<String>>,
 }
 
@@ -601,7 +456,6 @@ impl Keybindings {
             layer_keys: Vec::new(),
             extension_keys: Vec::new(),
             visual_studio_layer_on: false,
-            keys_taken: HashSet::new(),
             synced: LastSynced::default(),
         }
     }
@@ -622,7 +476,6 @@ impl Keybindings {
                     category: cmd.category.to_string(),
                     default_shortcut: tidy.clone(),
                     shortcut: tidy,
-                    when: KeyWhen::Global,
                     source: KeySource::Default,
                     while_typing: true,
                 }
@@ -634,7 +487,6 @@ impl Keybindings {
             layer_keys: Vec::new(),
             extension_keys: Vec::new(),
             visual_studio_layer_on: false,
-            keys_taken: HashSet::new(),
             synced: LastSynced::default(),
         }
     }
@@ -698,7 +550,6 @@ impl Keybindings {
         }
         self.rebound.clear();
         self.layer_keys.clear();
-        self.keys_taken.clear();
         self.visual_studio_layer_on = visual_studio;
 
         if visual_studio {
@@ -724,7 +575,7 @@ impl Keybindings {
     }
 
     /// Rebinds a command (by its id) to `written` (`""` clears the shortcut).
-    /// When `keep_others` is `false`, overlapping conflicting commands have their key cleared.
+    /// When `keep_others` is `false`, the others with the same keys lose them where both could be meant.
     pub fn rebind(&mut self, command: &str, written: &str, keep_others: bool) -> bool {
         let wanted = command.to_string();
         let Some(target_idx) = self.entries.iter().position(|e| e.command_id == wanted) else {
@@ -740,12 +591,6 @@ impl Keybindings {
             }
         };
 
-        let target_when = self.entries[target_idx].when;
-        let old_shortcut = self.entries[target_idx].shortcut.clone();
-        if !old_shortcut.is_empty() {
-            self.keys_taken.insert(old_shortcut);
-        }
-
         let tidy = parsed.map(format_chord).unwrap_or_default();
         if let Some(new_chord) = parsed {
             if !keep_others {
@@ -757,7 +602,7 @@ impl Keybindings {
                         *idx != target_idx
                             && other.command_id != wanted
                             && !other.shortcut.is_empty()
-                            && other.when.overlaps(target_when)
+                            && key_place(&other.command_id).meets(key_place(&wanted))
                             && parse_chord(&other.shortcut)
                                 .is_some_and(|other_chord| chords_overlap(new_chord, other_chord))
                     })
@@ -771,7 +616,6 @@ impl Keybindings {
                     self.rebound.push((other_command, String::new()));
                 }
             }
-            self.keys_taken.insert(tidy.clone());
         }
 
         self.rebound.retain(|(c, _)| c != &wanted);
@@ -785,24 +629,24 @@ impl Keybindings {
         true
     }
 
-    /// Resets a single command back to its default shortcut (removing any hand override).
+    /// The keys a command has without anybody's change, which are those of the layer while it is on.
+    pub fn usual_shortcut_of(&self, command: &str) -> Option<&str> {
+        let of_layer = self.layer_keys.iter().find(|(of, _)| of == command).map(|(_, keys)| keys);
+        of_layer.or_else(|| Some(&self.entries.iter().find(|entry| entry.command_id == command)?.default_shortcut)).map(String::as_str)
+    }
+
+    /// Gives a command its usual keys back.
     pub fn reset_command(&mut self, command: &str) -> bool {
-        let Some(default_key) = self
-            .entries
-            .iter()
-            .find(|e| e.command_id == command)
-            .map(|e| e.default_shortcut.clone())
-        else {
+        let Some(usual) = self.usual_shortcut_of(command).map(str::to_owned) else {
             return false;
         };
-        self.rebound.retain(|(c, _)| c != command);
-        self.layer_keys.retain(|(c, _)| c != command);
-        for entry in &mut self.entries {
-            if entry.command_id == command {
-                entry.shortcut = default_key.clone();
-                entry.source = KeySource::Default;
-            }
-        }
+        let Some(entry) = self.entries.iter_mut().find(|entry| entry.command_id == command) else {
+            return false;
+        };
+        entry.shortcut = usual;
+        entry.source = KeySource::Default;
+        self.rebound.retain(|(of, _)| of != command);
+        self.rebound.extend(self.layer_keys.iter().find(|(of, _)| of == command).cloned());
         true
     }
 
@@ -814,111 +658,36 @@ impl Keybindings {
         self.apply_layer(layer, true);
     }
 
-    /// Returns the labels of all overlapping commands (including extension shortcuts) for a candidate binding of `command`.
-    pub fn overlaps_on(&self, tidy: &str, command: &str) -> Vec<String> {
-        let Some(chord) = parse_chord(tidy) else {
-            return Vec::new();
+    /// The commands that have keys `command` would share if it had `keys` too, where both can be meant.
+    pub fn others_on(&self, keys: KeyChord, command: &str) -> Vec<&KeyBindingEntry> {
+        let place = key_place(command);
+        let is_one = |entry: &&KeyBindingEntry| {
+            entry.command_id != command
+                && parse_chord(&entry.shortcut).is_some_and(|other| chords_overlap(keys, other))
+                && key_place(&entry.command_id).meets(place)
         };
-        let when = self
-            .entries
-            .iter()
-            .find(|e| e.command_id == command)
-            .map(|e| e.when)
-            .unwrap_or(KeyWhen::Global);
-
-        let mut clashes = Vec::new();
-        for entry in &self.entries {
-            if entry.command_id == command || entry.shortcut.is_empty() {
-                continue;
-            }
-            if !entry.when.overlaps(when) {
-                continue;
-            }
-            if let Some(other) = parse_chord(&entry.shortcut)
-                && chords_overlap(chord, other)
-                && !clashes.contains(&entry.label)
-            {
-                clashes.push(entry.label.clone());
-            }
-        }
-        for ext in &self.extension_keys {
-            if let Some(other) = parse_chord(&ext.key)
-                && chords_overlap(chord, other)
-            {
-                let name = ext.display_name();
-                if !clashes.contains(&name) {
-                    clashes.push(name);
-                }
-            }
-        }
-        clashes
+        self.entries.iter().filter(is_one).collect()
     }
 
-    /// Returns all current shortcut conflicts across entries and extension shortcuts.
-    pub fn conflicts(&self) -> Vec<KeyConflict> {
-        let mut out = Vec::new();
-        for entry in &self.entries {
-            if entry.shortcut.is_empty() {
-                continue;
-            }
-            let others = self.overlaps_on(&entry.shortcut, &entry.command_id);
-            if !others.is_empty() {
-                out.push(KeyConflict {
-                    command_id: entry.command_id.clone(),
-                    label: entry.label.clone(),
-                    shortcut: entry.shortcut.clone(),
-                    conflicts_with: others,
-                });
-            }
-        }
-        out
+    /// The extensions' shortcuts that `keys` would take away, since a command of Hex goes first.
+    pub fn extensions_on(&self, keys: KeyChord) -> impl Iterator<Item = &ExtensionShortcut> {
+        self.extension_keys.iter().filter(move |shortcut| parse_chord(&shortcut.key).is_some_and(|other| chords_overlap(keys, other)))
     }
 
-    /// Returns entries matching a parsed [`KeysFilter`].
-    pub fn filtered<'a>(&'a self, filter: &KeysFilter) -> Vec<&'a KeyBindingEntry> {
-        if filter.unknown {
-            return Vec::new();
+    /// The commands of which nobody can say whether they or another one with the same keys is meant.
+    pub fn conflicts(&self) -> HashSet<&str> {
+        let with_keys: Vec<_> =
+            self.entries.iter().filter_map(|entry| Some((entry.command_id.as_str(), parse_chord(&entry.shortcut)?))).collect();
+        let mut by_first: HashMap<_, Vec<_>> = HashMap::new();
+        for &(command, keys) in &with_keys {
+            by_first.entry(keys.first).or_default().push((command, keys));
         }
-        let in_conflict: HashSet<String> = if filter.conflicts {
-            self.conflicts().into_iter().map(|c| c.command_id).collect()
-        } else {
-            HashSet::new()
+        let is_unclear = |&(command, keys): &(&str, KeyChord)| {
+            by_first[&keys.first]
+                .iter()
+                .any(|&(other, others)| other != command && chords_overlap(keys, others) && keys_clash(command, other))
         };
-
-        self.entries
-            .iter()
-            .filter(|entry| {
-                if filter.modified && entry.source != KeySource::User {
-                    return false;
-                }
-                if filter.conflicts && !in_conflict.contains(&entry.command_id) {
-                    return false;
-                }
-                if let Some(src) = filter.source
-                    && entry.source != src
-                {
-                    return false;
-                }
-                if let Some(when) = filter.when
-                    && entry.when != when
-                {
-                    return false;
-                }
-                if !filter.words.is_empty() {
-                    let hay = format!(
-                        "{} {} {} {}",
-                        entry.label.to_ascii_lowercase(),
-                        entry.category.to_ascii_lowercase(),
-                        entry.shortcut.to_ascii_lowercase(),
-                        entry.command_id.to_ascii_lowercase()
-                    );
-                    if !filter.words.iter().all(|w| hay.contains(w)) {
-                        return false;
-                    }
-                }
-                true
-            })
-            .collect()
+        with_keys.iter().copied().filter(is_unclear).map(|(command, _)| command).collect()
     }
 
     /// Loads user overrides from `dawn_keys.hor` and applies them.
@@ -1026,7 +795,7 @@ fn read_some_keys(text: &str) -> (Vec<(String, String)>, Option<SettingsReadErro
     let (globals, wrong) = read_some_declarations("keys", text);
     let mut wrong = wrong.map(|wrong| SettingsReadError { message: wrong.message, line: wrong.line, column: wrong.column });
     let Some(Value::Object(entries)) = globals.into_iter().find(|(name, _)| name == "keys").map(|(_, value)| value) else {
-        let nothing = || SettingsReadError { message: "it needs `let keys = { ... };`".to_owned(), line: 0, column: 0 };
+        let nothing = || SettingsReadError { message: "missing declaration `let keys = { ... };`".to_owned(), line: 0, column: 0 };
         return (Vec::new(), Some(wrong.unwrap_or_else(nothing)));
     };
     let mut keys = Vec::with_capacity(entries.len());
@@ -1037,7 +806,7 @@ fn read_some_keys(text: &str) -> (Vec<(String, String)>, Option<SettingsReadErro
             let quoted = format!("\"{command}\"");
             let has_it = |line: &str| line.contains(&quoted) || line.trim_start().starts_with(command.as_str());
             let line = text.lines().position(has_it).map_or(0, |line| line + 1);
-            let message = format!("the key of {command} has to stand in quotes");
+            let message = format!("the key of {command} must be a quoted string");
             wrong = Some(SettingsReadError { message, line, column: usize::from(line > 0) });
         }
     }
@@ -1089,8 +858,8 @@ pub fn write_keys_hor(hand_keys: &[(String, String)]) -> Result<String, Keybindi
         keys = keys.add(command, key.as_str());
     }
     HidlDocument::new()
-        .comment("Keyboard shortcuts changed from the defaults, a command by its id and the key it is on, \"\" for none.")
-        .comment("The Keyboard Shortcuts page writes this, and it can be edited by hand. It shows the id of the selected command, and Ctrl+Shift+C there copies it.")
+        .comment("Custom keyboard shortcuts, command ID and key, \"\" for none.")
+        .comment("Written by the Keyboard Shortcuts page, can also be edited by hand. Ctrl+Shift+C on that page copies the ID of the selected command.")
         .declare("keys", keys, None)
         .write()
         .map_err(|e| KeybindingsError::Parse(e.to_string()))

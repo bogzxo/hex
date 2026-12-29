@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::bridge::{AppAction, BottomTab, SidebarView};
+use crate::tools::debug::DebugLaunchConfig;
 use crate::tools::lifecycle::{DocumentLifecycleOutcome, ServerSelection};
 use crate::tools::launch::RunSource;
 use crate::tools::output::{OutputChannelId, OutputStream};
@@ -31,6 +32,15 @@ use super::super::shell::{NoticeAction, NoticeSeverity, Words};
 
 /// What a question about a language server has in it.
 const SERVER: &str = "language server";
+
+/// What begins once the program that was debugged before is gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Waits {
+    Debug,
+    Run,
+    /// The last launch once more.
+    Again,
+}
 
 /// A running game, as the debugger knows it.
 #[derive(Debug, Clone, Copy)]
@@ -80,7 +90,7 @@ impl super::super::HexApp {
             self.tools_stop_debugging();
         }
         if self.engine_has_child() {
-            self.set_status("The game is already running (Shift+F5 stops it).", false);
+            self.set_status(self.with_keys("The game is already running. {keys} stops it.", "debug.stop"), false);
             return;
         }
         // The game before was stopped, and its debugger only hasn't heard of it yet.
@@ -88,21 +98,44 @@ impl super::super::HexApp {
             self.tools.debug.stop();
         }
         if self.tools.debug.is_running() {
-            self.set_status(
-                "A debug session is already running (Shift+F5 stops it).",
-                false,
-            );
+            self.set_status(self.with_keys("A debug session is already running. {keys} stops it.", "debug.stop"), false);
             return;
         }
         if self.tools.debug.is_debugging() {
-            self.set_status("The debug session is still starting.", false);
+            self.set_status("The debug session is still starting", false);
             return;
         }
-        self.tools_start_debugging();
+        if !self.tools_waits_for_the_last(Waits::Debug) {
+            self.tools_start_debugging();
+        }
+    }
+
+    /// Whether the program that was debugged before is still ending, so that `what` begins once it is gone. Until then its file can't
+    /// be written by a compiler and its port is taken.
+    pub(super) fn tools_waits_for_the_last(&mut self, what: Waits) -> bool {
+        if !self.tools.debug.is_leaving() {
+            return false;
+        }
+        self.tools_state.waits = Some(what);
+        self.set_status("The previous program is still exiting.", false);
+        true
+    }
+
+    /// Every frame. The end of a session wakes the window.
+    pub(super) fn tools_start_what_waits(&mut self) {
+        if self.tools_state.waits.is_none() || self.tools.debug.is_leaving() {
+            return;
+        }
+        match self.tools_state.waits.take() {
+            Some(Waits::Debug) => self.tools_start_debugging(),
+            Some(Waits::Run) => drop(self.tools_run_without_debugging()),
+            Some(Waits::Again) => self.tools_launch_again(),
+            None => {}
+        }
     }
 
     /// Ensures the bottom `Output` tab is visible without toggling it closed if already open.
-    fn ensure_bottom_output(&mut self) {
+    pub(in crate::app) fn ensure_bottom_output(&mut self) {
         if !(self.bottom_visible && self.bottom_tab == BottomTab::Output) {
             self.queue
                 .push(AppAction::RevealBottomTab(BottomTab::Output));
@@ -153,6 +186,9 @@ impl super::super::HexApp {
     pub(in crate::app) fn tools_start_debugging(&mut self) {
         // It counts for this start, whatever becomes of it.
         let built = self.debug_take_built();
+        if self.extensions_start_open_one() {
+            return;
+        }
         if let Some(root) = self.game_2d_root() {
             self.save_all_now();
             if self.debug_errors_stop_the_game(&root, true) {
@@ -212,10 +248,23 @@ impl super::super::HexApp {
         }
         let name = plan.configuration.name.clone();
         let adapter = plan.launch.adapter.display_name.clone();
-        match self.tools.start_debugging(plan) {
+        let begun = self.tools.start_debugging(plan);
+        self.tools_debugging_began(&name, &adapter, begun);
+    }
+
+    /// Debugs a test that is built already.
+    pub(in crate::app) fn tools_debug_test(&mut self, name: &str, launch: DebugLaunchConfig) {
+        let adapter = launch.adapter.display_name.clone();
+        let begun = self.tools.debug_test(name, launch);
+        self.tools_debugging_began(name, &adapter, begun);
+    }
+
+    /// Says what became of the start of a session, and shows where it goes on.
+    pub(in crate::app) fn tools_debugging_began(&mut self, name: &str, adapter: &str, begun: Result<(), String>) {
+        match begun {
             Ok(()) => {
                 self.set_status(
-                    format!("Starting {adapter} for {name}; the session is live once it confirms."),
+                    format!("Starting {adapter} for {name}..."),
                     false,
                 );
                 self.ensure_bottom_output();
@@ -227,7 +276,6 @@ impl super::super::HexApp {
             }
         }
         self.tools_state.debug_panel_dirty = true;
-        self.tools_state.output_panel_dirty = true;
     }
 
     /// The configuration F5 means now.
@@ -244,17 +292,16 @@ impl super::super::HexApp {
         if self.engine_let_end() {
             return;
         }
-        let mut stopped_any = false;
+        let mut stopped_any = self.tools_state.waits.take().is_some();
         if self.tools.debug.is_debugging() {
             self.tools.debug.stop();
             self.tools.output.append_line(
                 OutputChannelId::Debug,
-                "Debug session stopped.",
+                "Debug session stopped",
                 OutputStream::System,
                 false,
             );
             self.tools_state.debug_panel_dirty = true;
-            self.tools_state.output_panel_dirty = true;
             stopped_any = true;
         }
         if self.engine_has_child() {
@@ -262,9 +309,9 @@ impl super::super::HexApp {
             stopped_any = true;
         }
         if stopped_any {
-            self.set_status("Stopped.", false);
+            self.set_status("Stopped", false);
         } else {
-            self.set_status("No active debug session or running game to stop.", false);
+            self.set_status("No debug session or game to stop", false);
         }
     }
 
@@ -316,16 +363,15 @@ impl super::super::HexApp {
     /// nothing up.
     fn tools_say_of_game(&mut self, answered: bool) {
         let said = if answered {
-            "The game answered. It stops from now on where it should."
+            "The game is connected to the debugger. Breakpoints are active."
         } else {
-            "Still waiting for the game to answer the debugger. It stops nowhere until it does."
+            "Waiting for the game to connect to the debugger. Breakpoints are inactive until then."
         };
         self.tools
             .output
             .append_line(OutputChannelId::Debug, said, OutputStream::System, true);
         self.set_status(said, false);
         self.tools_state.debug_panel_dirty = true;
-        self.tools_state.output_panel_dirty = true;
     }
 
     /// The longest to wait for a word from a game whose scripts are looked into. Nothing it says
@@ -346,12 +392,12 @@ impl super::super::HexApp {
     /// `debug.detach`: the program goes on without the debugger.
     pub(super) fn tools_detach_debugger(&mut self) {
         if !self.tools.debug.is_debugging() {
-            self.set_status("No debug session to leave.", false);
+            self.set_status("No debug session to detach from", false);
             return;
         }
         self.tools.debug.detach();
         self.tools_state.debug_panel_dirty = true;
-        self.set_status("The program goes on without the debugger.", false);
+        self.set_status("Debugger detached, the program continues to run", false);
     }
 
     /// Ctrl+Shift+F5: the last launch again, or a first start when nothing ran yet.
@@ -365,20 +411,37 @@ impl super::super::HexApp {
             return;
         }
         if !self.tools.debug.is_debugging() {
-            self.tools_start_debugging();
+            if !self.tools_waits_for_the_last(Waits::Debug) {
+                self.tools_start_debugging();
+            }
             return;
         }
+        // What can't be started again goes on, and is told why. A test that is watched knows by itself how it begins again, and has
+        // neither a port nor a program that is built.
+        if self.tools.can_launch_again() {
+            self.tools.debug.stop();
+            self.tools_state.debug_panel_dirty = true;
+            if self.tools_waits_for_the_last(Waits::Again) {
+                return;
+            }
+        }
+        self.tools_launch_again();
+    }
+
+    fn tools_launch_again(&mut self) {
         match self.tools.restart_debugging() {
-            Ok(()) => self.set_status("Restarting the debug session.", false),
+            Ok(()) => self.set_status("Restarting the debug session", false),
             Err(error) => self.set_status(error, true),
         }
         self.tools_state.debug_panel_dirty = true;
-        self.tools_state.output_panel_dirty = true;
     }
 
     /// Ctrl+F5: the selected configuration run without the debugger, in the terminal (or
     /// `horizon-player.exe` for 2D Engine game projects). Returns whether it was handed over.
     pub(super) fn tools_run_without_debugging(&mut self) -> bool {
+        if self.extensions_start_open_one() {
+            return true;
+        }
         if let Some(root) = self.game_2d_root() {
             self.save_all_now();
             if self.debug_errors_stop_the_game(&root, false) {
@@ -408,7 +471,6 @@ impl super::super::HexApp {
             self.save_all_now();
         }
         self.tools.note_run_plan(&plan);
-        self.tools_state.output_panel_dirty = true;
         let name = plan.task.root_task.name.clone();
         // The terminal host starts the process and says why when it cannot.
         let started = if matches!(plan.source, RunSource::RunTask(_)) {
@@ -417,7 +479,7 @@ impl super::super::HexApp {
             self.terminal_run_own_plan(plan.task, plan.consented)
         };
         if started {
-            self.set_status(format!("{name}: running in the terminal."), false);
+            self.set_status(format!("Running {name} in the terminal"), false);
         }
         started
     }
@@ -456,9 +518,9 @@ impl super::super::HexApp {
     ) {
         let named: Vec<String> = folders.iter().map(|folder| folder.display().to_string()).collect();
         let words = Words {
-            title: format!("{doing} can run code of {}", if named.len() == 1 { "this folder" } else { "these folders" }),
+            title: format!("{doing} executes code from {}", if named.len() == 1 { "this folder" } else { "these folders" }),
             place: named.join("\n"),
-            reason: "Trust it only if you know where the code is from. Nothing was started yet.".to_owned(),
+            reason: "Only trust code from a source you know. Nothing has been started yet.".to_owned(),
         };
         let said = words.text();
         let asked = self.tools_state.after_trust.as_ref().is_some_and(|before| before.said == said);
@@ -466,9 +528,8 @@ impl super::super::HexApp {
             self.tools_forget_trust_question();
         }
         self.tools_state.after_trust = Some(AfterTrust { said: said.clone(), folders, then: Box::new(then) });
-        self.tools_state.debug_trust_needed = true;
         self.tools_state.debug_panel_dirty = true;
-        self.set_status(format!("{doing} waits, as this folder is not trusted yet."), false);
+        self.set_status(format!("{doing} is blocked until you trust this folder"), false);
         let label = if doing.contains(SERVER) { "Trust and Start" } else { "Trust and Run" };
         let yes = NoticeAction::new(label, AppAction::RunCommand("debug.trust_workspace_and_run".to_owned()));
         if !asked {
@@ -517,7 +578,7 @@ impl super::super::HexApp {
         let unsaved = matches!(&refusal, LaunchRefusal::NoTarget)
             && self.editor.active_tab().is_some_and(|t| t.path().is_none());
         let text = if unsaved {
-            "Save this file first (Ctrl+S): its extension says how to run it.".to_owned()
+            self.with_keys("Save this file first ({keys}). The file extension determines how to run it.", "file.save")
         } else {
             refusal.to_string()
         };
@@ -528,7 +589,6 @@ impl super::super::HexApp {
             OutputStream::Stderr,
             true,
         );
-        self.tools_state.output_panel_dirty = true;
         match refusal {
             LaunchRefusal::Ambiguous(_) => self.tools_list_launch_targets(),
             LaunchRefusal::AdapterMissing { id, .. } if !plain_run && self.debug_offer_debugger(&id) => {
@@ -536,7 +596,7 @@ impl super::super::HexApp {
             }
             LaunchRefusal::AdapterMissing { .. } if !plain_run => {
                 self.ensure_bottom_output();
-                self.set_status("Not started: the debug adapter is missing.", false);
+                self.set_status("Not started: debug adapter missing", false);
                 self.tools_say_refused(
                     NoticeSeverity::Error,
                     text,
@@ -554,7 +614,7 @@ impl super::super::HexApp {
     }
 
     /// Reads what the open folder holds and which tools are installed, for a command that needs it.
-    pub(super) fn tools_refresh_launch_summary(&mut self) {
+    pub(in crate::app) fn tools_refresh_launch_summary(&mut self) {
         if let Some(root) = self.tools.workspace_root().map(Path::to_path_buf) {
             self.tools_state.project_summary = Some(self.tools.discover_project(&root));
         }
@@ -587,7 +647,7 @@ impl super::super::HexApp {
         } else {
             self.tools.output.append_line(
                 OutputChannelId::Debug,
-                "Launch configurations (run.select_target:N picks one; plain run.select_target steps to the next):",
+                "Launch configurations (run.select_target:N selects one, run.select_target cycles):",
                 OutputStream::System,
                 false,
             );
@@ -605,7 +665,6 @@ impl super::super::HexApp {
                 );
             }
         }
-        self.tools_state.output_panel_dirty = true;
         self.queue
             .push(AppAction::RevealBottomTab(BottomTab::Output));
     }
@@ -636,7 +695,7 @@ impl super::super::HexApp {
             ),
         };
         let Some(index) = index else {
-            self.set_status("No such launch configuration. Show Launch Configurations lists them.", true);
+            self.set_status("Unknown launch configuration. Run \"Show Launch Configurations\" for a list.", true);
             return;
         };
         let config = configs[index].clone();
@@ -657,11 +716,11 @@ impl super::super::HexApp {
     pub(super) fn tools_trust_workspace(&mut self) {
         let folders = self.tools.workspace_roots().to_vec();
         if folders.is_empty() {
-            self.set_status("Open a folder first. A single file is asked about when something wants to run it.", false);
+            self.set_status("Open a folder first. For single files, Hex asks before running them.", false);
             return;
         }
         if self.tools.is_workspace_trusted() {
-            self.set_status("This workspace is already trusted.", false);
+            self.set_status("This workspace is already trusted", false);
             return;
         }
         self.tools_forget_trust_question();
@@ -669,30 +728,30 @@ impl super::super::HexApp {
     }
 
     /// The user said yes to `folders`. The servers of the open files start.
-    fn tools_trust(&mut self, folders: &[PathBuf]) {
+    pub(in crate::app) fn tools_trust(&mut self, folders: &[PathBuf]) {
         for folder in folders {
             self.tools.policy.set_trust(folder, true);
             self.tools.output.append_line(
                 OutputChannelId::LanguageServers,
-                format!("{} is trusted now: language servers may start there, and its code may run.", folder.display()),
+                format!("{} is now trusted. Language servers can start and its code can run.", folder.display()),
                 OutputStream::System,
                 false,
             );
         }
-        self.tools_state.debug_trust_needed = false;
         self.tools_state.debug_panel_dirty = true;
+        self.settings_files_keep_trust();
         crate::tools::shell_help::trust(&self.tools.policy.trusted_folders);
         let paths: Vec<PathBuf> = self.editor.open_paths();
         for path in paths {
             self.tools_on_document_opened(&path);
         }
-        self.tools_state.output_panel_dirty = true;
-        self.set_status("Trusted: language servers, debugging and running are allowed. Revoke Workspace Trust undoes it.", false);
+        self.set_status("Workspace trusted. Language servers, debugging and running are enabled. \"Revoke Workspace Trust\" reverts this.", false);
     }
 
     /// Takes the trust back: stops the debug session and the servers that only trust let start.
-    pub(super) fn tools_untrust_workspace(&mut self) {
+    pub(in crate::app) fn tools_untrust_workspace(&mut self) {
         self.tools.trust_workspace(false);
+        self.settings_files_keep_trust();
         crate::tools::shell_help::trust(&self.tools.policy.trusted_folders);
         self.tools_forget_trust_question();
         self.tools.debug.stop();
@@ -711,8 +770,7 @@ impl super::super::HexApp {
             OutputStream::System,
             false,
         );
-        self.tools_state.output_panel_dirty = true;
-        self.set_status("Workspace trust revoked.", false);
+        self.set_status("Workspace trust revoked", false);
     }
 
     // -----------------------------------------------------------------------------------------
@@ -722,7 +780,7 @@ impl super::super::HexApp {
     /// first, as servers run code of the project. A disabled server stays disabled.
     pub(super) fn tools_start_language_server(&mut self) {
         let Some(path) = self.editor.active_path().map(Path::to_path_buf) else {
-            self.set_status("Open a file to start its language server.", false);
+            self.set_status("Open a file to start its language server", false);
             return;
         };
         let info = self.with_editor(|ed| {
@@ -733,12 +791,12 @@ impl super::super::HexApp {
             Some((tab.document().lines().to_vec(), tab.language_id()))
         });
         let Some((lines, lang)) = info else {
-            self.set_status("The file on screen is not open in the editor.", true);
+            self.set_status("The active file isn't open in the editor", true);
             return;
         };
         if let Some(name) = self.tools.lsp.server_name_of_document(&path) {
             self.set_status(
-                format!("The {} is already running for this file.", self.tools_server_title(&name)),
+                format!("The {} is already running for this file", self.tools_server_title(&name)),
                 false,
             );
             return;
@@ -748,12 +806,12 @@ impl super::super::HexApp {
             .select_server_for_document(&path, Some(lang.as_str()))
         {
             ServerSelection::NoServer => {
-                self.set_status("There is no language server for this kind of file.", false);
+                self.set_status("No language server for this file type", false);
                 return;
             }
             ServerSelection::Disabled { server_name } => {
                 self.set_status(
-                    format!("The {} is turned off in settings.", self.tools_server_title(&server_name)),
+                    format!("The {} is turned off in Settings", self.tools_server_title(&server_name)),
                     true,
                 );
                 return;
@@ -769,24 +827,23 @@ impl super::super::HexApp {
         self.tools_record_outcomes(vec![outcome.clone()]);
         match outcome {
             DocumentLifecycleOutcome::Started { server_name, .. } => {
-                self.set_status(format!("Started the {}.", self.tools_server_title(&server_name)), false);
+                self.set_status(format!("Started the {}", self.tools_server_title(&server_name)), false);
             }
-            DocumentLifecycleOutcome::Missing(_) | DocumentLifecycleOutcome::Failed { .. } => {}
+            DocumentLifecycleOutcome::Missing(_) => {}
             DocumentLifecycleOutcome::Asking { server_name } => {
-                self.set_status(format!("Looking for the {}\u{2026}", self.tools_server_title(&server_name)), false);
+                self.set_status(format!("Searching for the {}...", self.tools_server_title(&server_name)), false);
             }
             DocumentLifecycleOutcome::MissingAlreadyNotified { server_name, .. } => {
                 self.set_status(
-                    format!("The {} is not installed. Output > Language Servers says more.", self.tools_server_title(&server_name)),
+                    format!("The {} isn't installed. See Output > Language Servers.", self.tools_server_title(&server_name)),
                     true,
                 );
             }
             _ => self.set_status(
-                "No language server was started for this file; see Output > Language Servers.",
+                "No language server started for this file. See Output > Language Servers.",
                 true,
             ),
         }
-        self.tools_state.output_panel_dirty = true;
     }
 
     /// Asks before a server starts in `root`, which isn't trusted. After a yes the open files get theirs.
@@ -796,19 +853,30 @@ impl super::super::HexApp {
         self.tools_ask_for_trust(&format!("The {}", self.tools_server_title(server)), vec![folder], |_| {});
     }
 
-    /// A server as people know it, `Rust language server (rust-analyzer)`.
+    /// A server as people know it with its program, `Rust language server (rust-analyzer)`.
     pub(in crate::app) fn tools_server_title(&self, server: &str) -> String {
-        let catalog = &self.tools.catalog;
-        let Some(spec) = catalog.server(server) else { return format!("{SERVER} {server}") };
+        let name = self.tools_server_name(server);
+        if self.tools.catalog.server(server).is_none() { name } else { format!("{name} ({})", self.tools_server_program(server)) }
+    }
+
+    /// A server as people know it, `Rust language server`.
+    pub(in crate::app) fn tools_server_name(&self, server: &str) -> String {
+        let Some(spec) = self.tools.catalog.server(server) else { return format!("{SERVER} {server}") };
         let language = self.editor.name_of_language(&spec.language_id).unwrap_or_else(|| server.to_owned());
-        let program = Path::new(catalog.command_for(spec)).file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        format!("{language} {SERVER} ({program})")
+        format!("{language} {SERVER}")
+    }
+
+    /// The program of a server, `rust-analyzer`.
+    pub(in crate::app) fn tools_server_program(&self, server: &str) -> String {
+        let catalog = &self.tools.catalog;
+        let command = catalog.server(server).map_or(server, |spec| catalog.command_for(spec));
+        Path::new(command).file_stem().unwrap_or_default().to_string_lossy().into_owned()
     }
 
     /// Stops the language server serving the file on screen.
     pub(super) fn tools_stop_language_server(&mut self) {
         let Some(path) = self.editor.active_path().map(Path::to_path_buf) else {
-            self.set_status("Open a file to stop its language server.", false);
+            self.set_status("Open a file to stop its language server", false);
             return;
         };
         match self.tools.lsp.server_key_of_document(&path) {
@@ -816,14 +884,13 @@ impl super::super::HexApp {
                 self.tools.lsp.stop_server(&key);
                 self.tools.output.append_line(
                     OutputChannelId::LanguageServers,
-                    format!("Stopped language server '{key}' by explicit command."),
+                    format!("Language server '{key}' stopped by command."),
                     OutputStream::System,
                     false,
                 );
-                self.tools_state.output_panel_dirty = true;
-                self.set_status(format!("Stopped language server '{key}'."), false);
+                self.set_status(format!("Language server '{key}' stopped"), false);
             }
-            None => self.set_status("No language server is running for this file.", false),
+            None => self.set_status("No language server running for this file", false),
         }
     }
 
@@ -840,7 +907,7 @@ impl super::super::HexApp {
             if self.tools.is_workspace_trusted() {
                 "trusted"
             } else {
-                "NOT trusted (servers, tests, F5 and everything else that runs its code ask first)"
+                "not trusted (language servers, tests, F5 and all other code execution require confirmation)"
             }
         ));
 
@@ -866,17 +933,17 @@ impl super::super::HexApp {
         let hidl = self.tools.hidl_status();
         lines.push(match (&hidl.binary, &hidl.source) {
             (Some(path), Some(source)) => format!(
-                "HIDL: {} ({}). Language server `hidl lsp --stdio`, debug adapter `hidl debug`, and `hidl build` are built in.",
+                "HIDL: {} ({}). Built in: language server `hidl lsp --stdio`, debug adapter `hidl debug`, compiler `hidl build`.",
                 path.display(),
                 match source {
-                    HidlSource::Configured => "set in settings",
-                    HidlSource::Bundled => "built into HexRS",
-                    HidlSource::Path => "found on PATH",
+                    HidlSource::Configured => "set in Settings",
+                    HidlSource::Bundled => "built in",
+                    HidlSource::Path => "from PATH",
                 }
             ),
             _ => match &hidl.configured {
-                Some(set) => format!("HIDL: the configured path '{set}' does not exist; neither .hor language support nor HIDL debugging can start."),
-                None => "HIDL: unavailable (could not locate running HexRS executable).".to_owned(),
+                Some(set) => format!("HIDL: configured path '{set}' doesn't exist. Language support and debugging for .hor files are unavailable."),
+                None => "HIDL: unavailable (Hex executable not found)".to_owned(),
             },
         });
 
@@ -913,7 +980,6 @@ impl super::super::HexApp {
                 false,
             );
         }
-        self.tools_state.output_panel_dirty = true;
         self.queue
             .push(AppAction::RevealBottomTab(BottomTab::Output));
     }

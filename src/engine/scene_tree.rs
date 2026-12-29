@@ -1,61 +1,29 @@
-use std::sync::LazyLock;
+//! The scene tree of the Engine workspace: its lines, and what somebody wants done with the entities in it.
 
-use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use glam::Vec2;
 use horizon::ui::EmptyState;
-use horizon_core::{Color, Rect};
-use horizon_ui::Paint;
-use horizon_ui::motion::ScrollEase;
+use horizon_input::{Key, Modifiers};
+use horizon_ui::EventCtx;
+use horizon_ui::controls::Tool;
+use horizon_ui::lists::{Landing, LineInk, LinePart, LineSign, LineSource, LineTool, ListLine, Taken};
+use horizon_ui::look::{Icon, Ink};
+use horizon_ui::theme::Tone;
+use horizon_ui::view::{Asks, Field, Parts, Rows, Said, Spot, ViewModel};
 
 use super::document::{Document, Entity, is_place};
 use super::tags;
-use super::thumbs::{self, Thumb, ThumbCache};
-use super::{Hint, Hit, Region};
-use horizon_ui::look::parts::{self, Face, Variant};
-use horizon_ui::look::{Density, Icon, OFF, State, height, icon, line, space, text};
+use super::thumbs::{Thumb, ThumbCache};
 
-static NO_ENTITIES: LazyLock<EmptyState> = LazyLock::new(|| {
-    EmptyState::new(
-        "symbol-class",
-        "No entities",
-        "Drag an asset into the view to add one.",
-    )
-});
-
-/// What the wheel counts by in all panes of the workspace. A row of the tree is as high as the theme says.
-pub(super) const ROW: f32 = 24.0;
 /// Siblings whose names differ only in a trailing number fold into one row from this many.
 const GROUP: usize = 4;
-
-enum Row {
-    Entity {
-        id: usize,
-        depth: usize,
-        name: Rc<str>,
-    },
-    /// A run of numbered siblings, such as `RoadStrip0` to `RoadStrip95`.
-    Group {
-        key: u64,
-        depth: usize,
-        name: Rc<str>,
-        members: Rc<[usize]>,
-        open: bool,
-    },
-}
-
-/// The rows as last listed, with what they were listed from.
-struct Rows {
-    revision: u64,
-    filter: String,
-    collapsed: u64,
-    expanded: u64,
-    rows: Rc<[Row]>,
-}
+/// How many pixels an image beside a name needs at most, on a screen with twice as many of them.
+const SMALL_IMAGE: f32 = 32.0;
+/// How much of the height of a line at its upper and its lower edge is for what goes beside it.
+const QUARTER: f32 = 0.25;
 
 /// What an entity is, by the first of these components it has. A lamp in its case is a lamp, and a player with a hull a
 /// player.
@@ -144,58 +112,411 @@ fn group_key(doc: &Document, parent: Option<usize>, prefix: &str) -> u64 {
     hasher.finish()
 }
 
-/// A number for a set that does not depend on the order it is walked in.
-fn fingerprint<T: Hash>(set: &HashSet<T>) -> u64 {
-    set.iter().fold(set.len() as u64, |sum, item| {
-        let mut hasher = DefaultHasher::new();
-        item.hash(&mut hasher);
-        sum.wrapping_add(hasher.finish())
-    })
+/// Something the tree wants of the workspace, which has the document.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Wish {
+    /// This entity is chosen, and nothing else.
+    Choose(usize),
+    /// This one as well, or no longer.
+    ChooseAlso(usize),
+    /// All between it and the one that was chosen last.
+    ChooseUpTo(usize),
+    /// Its script, or its name where it has none.
+    Open(usize),
+    Show(usize),
+    Lock(usize),
+    Rename(usize, String),
+    Move {
+        id: usize,
+        parent: Option<usize>,
+        before: Option<usize>,
+        /// Its place in the new parent is the number it had, and not the place in the world.
+        keeps_numbers: bool,
+    },
+    /// The list with what can be added.
+    Add,
 }
 
-#[derive(Default)]
-pub(super) struct SceneTree {
-    pub filter: String,
-    pub collapsed: HashSet<usize>,
-    /// The groups that are open.
-    pub expanded: HashSet<u64>,
-    listed: RefCell<Option<Rows>>,
-    pub offset: f32,
-    pub ease: ScrollEase,
-    pub remote: bool,
-    pub remote_rows: Vec<(usize, String, bool)>,
-    hovered: Option<usize>,
-    glow: f32,
-    /// How high a row was when it was painted last.
-    row: Cell<Option<f32>>,
-}
-
-/// What the tree shows besides itself.
-pub(super) struct Shown<'a> {
+/// What the workspace knows that the tree shows.
+pub(super) struct Now<'a> {
     pub doc: Option<&'a Document>,
-    /// The picture of each entity of `doc` that has one, by its index.
-    pub pictures: &'a [Option<Rc<Path>>],
-    pub thumbs: &'a ThumbCache,
+    /// The small image of each entity of `doc` that has one, by its index.
+    pub pictures: &'a Rc<[Option<Rc<Path>>]>,
     pub selected: Option<usize>,
     /// Others that are chosen with it.
     pub also: &'a [usize],
-    pub playing: bool,
-    /// The search is being typed.
-    pub searching: bool,
-    pub pointer: Option<Vec2>,
-    pub drag: Option<Vec2>,
-    /// Where an asset is dragged over the tree, to become a child of the row under it.
-    pub drop: Option<Vec2>,
+    pub running: bool,
+}
+
+#[derive(Clone)]
+struct Row {
+    name: Rc<str>,
+    depth: usize,
+    of: Of,
+}
+
+#[derive(Clone)]
+enum Of {
+    Entity {
+        id: usize,
+        sign: Icon,
+        picture: Option<Rc<Path>>,
+        /// Whether its children are shown, for one that has some.
+        is_open: Option<bool>,
+        differs: bool,
+        is_seen: bool,
+        is_locked: bool,
+    },
+    /// A run of numbered siblings, such as `RoadStrip0` to `RoadStrip95`.
+    Group { key: u64, members: Rc<[usize]>, is_open: bool },
+    /// Of the running game, where it is switched on.
+    Remote(bool),
+}
+
+/// A line whatever stands above it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum At {
+    Entity(usize),
+    Group(u64),
+}
+
+impl Row {
+    fn at(&self) -> Option<At> {
+        match &self.of {
+            Of::Entity { id, .. } => Some(At::Entity(*id)),
+            Of::Group { key, .. } => Some(At::Group(*key)),
+            Of::Remote(_) => None,
+        }
+    }
+
+    const fn is_open(&self) -> Option<bool> {
+        match &self.of {
+            Of::Entity { is_open, .. } => *is_open,
+            Of::Group { is_open, .. } => Some(*is_open),
+            Of::Remote(_) => None,
+        }
+    }
+}
+
+/// The rows as the list draws them. Only those in sight are made, and only for them an image is asked for.
+struct Lines {
+    rows: Rc<[Row]>,
+    chosen: Rc<HashSet<usize>>,
+    thumbs: Rc<ThumbCache>,
+}
+
+impl LineSource for Lines {
+    fn count(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn id(&self, at: usize) -> Option<u64> {
+        match self.rows.get(at)?.at()? {
+            At::Entity(id) => Some(id as u64),
+            At::Group(key) => Some(key | 1 << 63),
+        }
+    }
+
+    fn parent(&self, at: usize) -> Option<usize> {
+        let depth = self.rows.get(at)?.depth;
+        self.rows[..at].iter().rposition(|above| above.is_open().is_some() && above.depth < depth)
+    }
+
+    fn line(&self, at: usize) -> ListLine {
+        let Some(row) = self.rows.get(at) else { return ListLine::default() };
+        let line = ListLine { name: row.name.to_string(), depth: row.depth, keeps_room: true, ..ListLine::default() };
+        let quiet = Ink::Tone(Tone::Neutral);
+        match &row.of {
+            Of::Remote(is_on) => ListLine { is_quiet: !is_on, keeps_room: false, ..line },
+            Of::Group { members, is_open, .. } => ListLine {
+                sign: Some(LineSign::Icon(Icon::GROUP, quiet)),
+                opens: Some(*is_open),
+                note: members.len().to_string(),
+                // The name of a closed one says that something in it is chosen.
+                tone: (!is_open && members.iter().any(|id| self.chosen.contains(id))).then_some(Tone::Accent),
+                ..line
+            },
+            Of::Entity { id, sign, picture, is_open, differs, is_seen, is_locked } => {
+                let picture = picture.as_deref().and_then(|path| match self.thumbs.of(path) {
+                    Thumb::Ready(shot) => Some(shot.over(SMALL_IMAGE).clone()),
+                    _ => None,
+                });
+                let (eye, see) = if *is_seen { (Icon::EYE, "Hide") } else { (Icon::EYE_OFF, "Show") };
+                let lock = if *is_locked { "Unlock" } else { "Lock: not selectable in the viewport" };
+                ListLine {
+                    sign: Some(LineSign::Icon(*sign, quiet)),
+                    picture,
+                    opens: *is_open,
+                    mark: differs.then_some((Tone::Accent, "differs from its prefab")),
+                    is_selected: self.chosen.contains(id),
+                    strength: if *is_seen { LineInk::Full } else { LineInk::Off },
+                    // Only where somebody looks, or where the state isn't the usual one.
+                    tools: vec![
+                        LineTool::new(eye, see).on(!is_seen),
+                        LineTool::new(Icon::LOCK, lock).on(*is_locked).faint(!is_locked),
+                    ],
+                    ..line
+                }
+            }
+        }
+    }
+}
+
+/// What the rows were made from.
+#[derive(Clone, PartialEq)]
+struct Listed {
+    path: PathBuf,
+    revision: u64,
+    pictures: *const [Option<Rc<Path>>],
+}
+
+const HEAD: &str = "head";
+const SEARCH: &str = "search";
+const TREE: &str = "tree";
+const NOTHING: &str = "nothing";
+/// The buttons in the head.
+const ADD: &str = "add";
+const FIND: &str = "find";
+const REMOTE: &str = "remote";
+const LOCAL: &str = "local";
+
+/// The scene tree. What it does to the scene it leaves in [`Self::take_wishes`].
+pub(super) struct SceneTree {
+    filter: String,
+    is_searching: bool,
+    collapsed: HashSet<usize>,
+    /// The groups that are open.
+    expanded: HashSet<u64>,
+    /// Whether it shows the entities of the running game.
+    is_remote: bool,
+    is_running: bool,
+    remote_rows: Vec<(usize, String, bool)>,
+    listed: Option<Listed>,
+    rows: Rc<[Row]>,
+    chosen: Rc<HashSet<usize>>,
+    /// The parent of each entity.
+    parents: Rc<[Option<usize>]>,
+    selected: Option<usize>,
+    lines: Rc<Lines>,
+    thumbs: Rc<ThumbCache>,
+    /// How many images had been made when the lines were.
+    turn: u64,
+    /// Where the keyboard is.
+    at: Option<At>,
+    /// Where something of another panel would land.
+    landing: Option<Landing>,
+    wrong: Option<String>,
+    asks: Asks,
+    wishes: Vec<Wish>,
 }
 
 impl SceneTree {
-    pub fn list(bounds: Rect) -> Rect {
-        let head = height::HEAD + space::HAIR;
-        Rect::new(bounds.x, bounds.y + head, bounds.width, (bounds.height - head).max(0.0))
+    pub fn new(thumbs: Rc<ThumbCache>) -> Self {
+        let (rows, chosen): (Rc<[Row]>, Rc<HashSet<usize>>) = Default::default();
+        let lines = Rc::new(Lines { rows: Rc::clone(&rows), chosen: Rc::clone(&chosen), thumbs: Rc::clone(&thumbs) });
+        Self {
+            filter: String::new(),
+            is_searching: false,
+            collapsed: HashSet::new(),
+            expanded: HashSet::new(),
+            is_remote: false,
+            is_running: false,
+            remote_rows: Vec::new(),
+            listed: None,
+            rows,
+            chosen,
+            parents: Rc::from([]),
+            selected: None,
+            lines,
+            thumbs,
+            turn: 0,
+            at: None,
+            landing: None,
+            wrong: None,
+            asks: Asks::default(),
+            wishes: Vec::new(),
+        }
     }
 
-    fn row(&self) -> f32 {
-        self.row.get().unwrap_or(Density::Comfortable.row() - line::THIN)
+    /// The list, for who has to know where a line is.
+    pub const LIST: &'static str = TREE;
+    pub const HEAD: &'static str = HEAD;
+
+    pub fn has_wishes(&self) -> bool {
+        !self.wishes.is_empty()
+    }
+
+    pub fn take_wishes(&mut self) -> Vec<Wish> {
+        std::mem::take(&mut self.wishes)
+    }
+
+    /// Another scene is open. Nothing of the folds and of the search belongs to it.
+    pub fn begin_anew(&mut self) {
+        self.collapsed.clear();
+        self.expanded.clear();
+        self.end_search();
+        self.listed = None;
+        self.at = None;
+        self.asks.top(TREE);
+    }
+
+    /// The rows are made anew from the document with the next [`Self::learn`].
+    fn forget(&mut self) {
+        self.listed = None;
+    }
+
+    /// Whether [`Self::learn`] would change anything.
+    pub fn is_behind(&self, now: &Now<'_>) -> bool {
+        self.is_running != now.running
+            || self.selected != now.selected
+            || self.listed != now.listed()
+            || self.turn != self.thumbs.turn()
+            || !self.has_chosen(now)
+    }
+
+    fn has_chosen(&self, now: &Now<'_>) -> bool {
+        let all = || now.selected.iter().chain(now.also.iter().filter(|id| Some(**id) != now.selected));
+        all().count() == self.chosen.len() && all().all(|id| self.chosen.contains(id))
+    }
+
+    /// Takes what the workspace knows by now.
+    pub fn learn(&mut self, now: &Now<'_>) {
+        self.is_running = now.running;
+        self.is_remote &= now.running;
+        let is_other = self.listed != now.listed();
+        if is_other {
+            self.listed = now.listed();
+            self.parents = now.doc.map_or_else(|| Rc::from([]), |doc| doc.entities.iter().map(|node| node.parent).collect());
+        }
+        if !self.has_chosen(now) {
+            self.chosen = Rc::new(now.selected.into_iter().chain(now.also.iter().copied()).collect());
+        }
+        if self.selected != now.selected {
+            self.selected = now.selected;
+            self.at = now.selected.map(At::Entity);
+        }
+        if is_other {
+            self.rows = self.list(now).into();
+        }
+        self.renew();
+    }
+
+    /// The images of files may be others now.
+    pub fn look_again(&mut self) {
+        self.renew();
+    }
+
+    /// Whether a line shows an image, so that a file is worth another look.
+    pub fn has_pictures(&self) -> bool {
+        let is_one = |row: &Row| matches!(&row.of, Of::Entity { picture: Some(_), .. });
+        !self.is_remote && self.rows.iter().any(is_one)
+    }
+
+    /// The lines are made anew from the same rows, each when it comes into sight.
+    fn renew(&mut self) {
+        self.turn = self.thumbs.turn();
+        self.lines = Rc::new(Lines {
+            rows: Rc::clone(&self.rows),
+            chosen: Rc::clone(&self.chosen),
+            thumbs: Rc::clone(&self.thumbs),
+        });
+    }
+
+    /// What the running game has. Nothing can be done with it from here.
+    pub fn set_remote(&mut self, rows: Vec<(usize, String, bool)>) {
+        if self.remote_rows != rows {
+            self.remote_rows = rows;
+            if self.is_remote {
+                self.forget();
+            }
+        }
+    }
+
+    /// Goes back to the entities of the file.
+    pub fn show_local(&mut self) {
+        if std::mem::take(&mut self.is_remote) {
+            self.forget();
+        }
+    }
+
+    pub fn is_remote(&self) -> bool {
+        self.is_remote
+    }
+
+    pub fn begin_search(&mut self) {
+        self.is_searching = true;
+        self.asks.keyboard(SEARCH);
+    }
+
+    fn end_search(&mut self) {
+        self.is_searching = false;
+        if !std::mem::take(&mut self.filter).is_empty() {
+            self.forget();
+        }
+    }
+
+    /// Lets somebody type another name over the one of an entity.
+    pub fn begin_rename(&mut self, id: usize) {
+        if let Some(line) = self.line_of(At::Entity(id)) {
+            self.wrong = None;
+            self.asks.write(TREE, line, LinePart::Name, &*self.rows[line].name, "Entity name");
+            self.asks.keyboard(TREE);
+        }
+    }
+
+    /// Marks where something of another panel would land, see [`Self::parent_for`].
+    pub fn set_landing(&mut self, landing: Option<Landing>) {
+        self.landing = landing;
+    }
+
+    pub fn landing(&self) -> Option<Landing> {
+        self.landing
+    }
+
+    /// The entity that something let go over a line becomes a child of, `None` for one beside the outermost, and `Err` where it
+    /// can't land.
+    pub fn parent_for(&self, line: Option<usize>) -> Result<Option<usize>, ()> {
+        let Some(row) = line.and_then(|line| self.rows.get(line)) else {
+            return if self.is_remote { Err(()) } else { Ok(None) };
+        };
+        match &row.of {
+            Of::Entity { id, .. } => Ok(Some(*id)),
+            // Beside the members of a group.
+            Of::Group { members, .. } => Ok(members.first().and_then(|first| *self.parents.get(*first)?)),
+            Of::Remote(_) => Err(()),
+        }
+    }
+
+    /// The entity on a line, for the menu that opens there.
+    pub fn entity_on(&self, line: usize) -> Option<usize> {
+        match self.rows.get(line)?.of {
+            Of::Entity { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Opens what hides an entity and brings it into view.
+    pub fn reveal(&mut self, doc: &Document, id: usize) {
+        self.end_search();
+        self.show_local();
+        let mut current = Some(id).filter(|id| *id < doc.entities.len());
+        while let Some(index) = current {
+            let node = &doc.entities[index];
+            if let Some(prefix) = numbered(&node.name) {
+                self.expanded.insert(group_key(doc, node.parent, prefix));
+            }
+            if let Some(parent) = node.parent {
+                self.collapsed.remove(&parent);
+            }
+            current = node.parent;
+        }
+        self.at = Some(At::Entity(id));
+        self.forget();
+        self.asks.reveal(TREE);
+    }
+
+    fn line_of(&self, wanted: At) -> Option<usize> {
+        self.rows.iter().position(|row| row.at() == Some(wanted))
     }
 
     fn matching(&self, doc: &Document, id: usize) -> bool {
@@ -203,13 +524,8 @@ impl SceneTree {
         self.filter.split_whitespace().all(|word| {
             let word = word.to_lowercase();
             if let Some(kind) = word.strip_prefix("t:") {
-                node.components
-                    .iter()
-                    .any(|c| c.kind.to_lowercase().contains(kind))
-                    || node
-                        .base
-                        .as_ref()
-                        .is_some_and(|b| b.to_lowercase().contains(kind))
+                let mut kinds = node.components.iter().map(|part| &*part.kind).chain(node.base.as_deref());
+                kinds.any(|own| own.to_lowercase().contains(kind))
             } else if let Some(tag) = word.strip_prefix("tag:") {
                 tags::of(node, &doc.source).any(|one| one.to_lowercase() == tag)
             } else {
@@ -218,30 +534,22 @@ impl SceneTree {
         })
     }
 
-    /// The rows to show, listed again only when the text, the filter or a fold changed.
-    fn rows(&self, doc: &Document) -> Rc<[Row]> {
-        let collapsed = fingerprint(&self.collapsed);
-        let expanded = fingerprint(&self.expanded);
-        if let Some(listed) = self.listed.borrow().as_ref()
-            && listed.revision == doc.revision()
-            && listed.filter == self.filter
-            && listed.collapsed == collapsed
-            && listed.expanded == expanded
-        {
-            return Rc::clone(&listed.rows);
+    fn list(&self, now: &Now<'_>) -> Vec<Row> {
+        if self.is_remote {
+            let filter = self.filter.trim().to_lowercase();
+            let found = self.remote_rows.iter().filter(|(_, name, _)| name.to_lowercase().contains(&filter));
+            return found.map(|(depth, name, is_on)| Row { name: name.as_str().into(), depth: *depth, of: Of::Remote(*is_on) }).collect();
         }
-        let rows: Rc<[Row]> = self.list_rows(doc).into();
-        *self.listed.borrow_mut() = Some(Rows {
-            revision: doc.revision(),
-            filter: self.filter.clone(),
-            collapsed,
-            expanded,
-            rows: Rc::clone(&rows),
-        });
-        rows
-    }
-
-    fn list_rows(&self, doc: &Document) -> Vec<Row> {
+        let Some(doc) = now.doc else { return Vec::new() };
+        let mut children: Vec<Vec<usize>> = vec![Vec::new(); doc.entities.len()];
+        let mut roots = Vec::new();
+        for (id, entity) in doc.entities.iter().enumerate() {
+            match entity.parent {
+                Some(parent) => children[parent].push(id),
+                None => roots.push(id),
+            }
+        }
+        let listing = Listing { doc, pictures: now.pictures, children };
         // A search lists every match by itself, so that none hides in a group.
         if !self.filter.trim().is_empty() {
             let mut shown = vec![false; doc.entities.len()];
@@ -253,370 +561,293 @@ impl SceneTree {
                     }
                 }
             }
-            return shown
-                .iter()
-                .enumerate()
-                .filter(|(_, shown)| **shown)
-                .map(|(id, _)| Row::Entity {
-                    id,
-                    depth: doc.depth(id),
-                    name: doc.entities[id].name.as_str().into(),
-                })
-                .collect();
-        }
-        let mut children: Vec<Vec<usize>> = vec![Vec::new(); doc.entities.len()];
-        let mut roots = Vec::new();
-        for (id, entity) in doc.entities.iter().enumerate() {
-            match entity.parent {
-                Some(parent) => children[parent].push(id),
-                None => roots.push(id),
-            }
+            let found = (0..doc.entities.len()).filter(|id| shown[*id]);
+            return found.map(|id| listing.row(id, doc.depth(id), None)).collect();
         }
         let mut rows = Vec::new();
-        self.list_siblings(doc, &children, None, &roots, 0, &mut rows);
+        self.list_siblings(&listing, None, &roots, 0, &mut rows);
         rows
     }
 
-    fn list_siblings(
-        &self,
-        doc: &Document,
-        children: &[Vec<usize>],
-        parent: Option<usize>,
-        siblings: &[usize],
-        depth: usize,
-        rows: &mut Vec<Row>,
-    ) {
+    fn list_siblings(&self, listing: &Listing<'_>, parent: Option<usize>, siblings: &[usize], depth: usize, rows: &mut Vec<Row>) {
+        let name = |id: usize| listing.doc.entities[id].name.as_str();
         let mut at = 0;
         while at < siblings.len() {
-            let prefix = numbered(&doc.entities[siblings[at]].name);
-            let run = prefix.map_or(1, |prefix| {
-                siblings[at..]
-                    .iter()
-                    .take_while(|&&id| numbered(&doc.entities[id].name) == Some(prefix))
-                    .count()
-            });
+            let prefix = numbered(name(siblings[at]));
+            let run = prefix.map_or(1, |prefix| siblings[at..].iter().take_while(|&&id| numbered(name(id)) == Some(prefix)).count());
             let members = &siblings[at..at + run];
             at += run;
-            let (mut inner, mut open) = (depth, true);
-            if run >= GROUP
-                && let Some(prefix) = prefix
-            {
-                let key = group_key(doc, parent, prefix);
-                open = self.expanded.contains(&key);
-                inner += 1;
+            let mut inner = depth;
+            if let Some(prefix) = prefix.filter(|_| run >= GROUP) {
+                let key = group_key(listing.doc, parent, prefix);
+                let is_open = self.expanded.contains(&key);
                 let title = prefix.trim_end_matches(['_', '-', ' ', '.']);
-                rows.push(Row::Group {
-                    key,
-                    depth,
-                    name: title.into(),
-                    members: members.into(),
-                    open,
-                });
-            }
-            if !open {
-                continue;
+                rows.push(Row { name: title.into(), depth, of: Of::Group { key, members: members.into(), is_open } });
+                if !is_open {
+                    continue;
+                }
+                inner += 1;
             }
             for &id in members {
-                rows.push(Row::Entity {
-                    id,
-                    depth: inner,
-                    name: doc.entities[id].name.as_str().into(),
-                });
-                if !self.collapsed.contains(&id) {
-                    self.list_siblings(doc, children, Some(id), &children[id], inner + 1, rows);
+                let children = &listing.children[id];
+                let is_open = !self.collapsed.contains(&id);
+                rows.push(listing.row(id, inner, (!children.is_empty()).then_some(is_open)));
+                if is_open {
+                    self.list_siblings(listing, Some(id), children, inner + 1, rows);
                 }
             }
         }
     }
 
-    /// The entity the members of the group `key` are children of.
-    pub fn group_parent(&self, doc: &Document, key: u64) -> Option<usize> {
-        self.rows(doc).iter().find_map(|row| match row {
-            Row::Group {
-                key: found,
-                members,
-                ..
-            } if *found == key => doc.entities[*members.first()?].parent,
-            _ => None,
+    fn switch(&mut self, line: usize) {
+        let Some(row) = self.rows.get(line) else { return };
+        self.at = row.at();
+        match self.at {
+            Some(At::Entity(id)) if row.is_open().is_some() => {
+                if !self.collapsed.remove(&id) {
+                    self.collapsed.insert(id);
+                }
+            }
+            Some(At::Group(key)) => {
+                if !self.expanded.remove(&key) {
+                    self.expanded.insert(key);
+                }
+            }
+            _ => return,
+        }
+        self.forget();
+    }
+
+    fn take(&mut self, line: usize, how: Taken) {
+        let Some(row) = self.rows.get(line) else { return };
+        self.at = row.at();
+        let id = match self.at {
+            Some(At::Entity(id)) => id,
+            // Nothing is behind the name of a group but what is in it. With the keys for several it stays as it is.
+            Some(At::Group(_)) if !matches!(how, Taken::Also | Taken::UpTo) => return self.switch(line),
+            _ => return,
+        };
+        self.wish(match how {
+            Taken::Pressed => Wish::Choose(id),
+            Taken::Also => Wish::ChooseAlso(id),
+            Taken::UpTo => Wish::ChooseUpTo(id),
+            Taken::Twice => Wish::Open(id),
+            Taken::Entered | Taken::Beside => return self.begin_rename(id),
+        });
+    }
+
+    fn wish(&mut self, wish: Wish) {
+        // A press on another line says that it is chosen, and then that it was taken.
+        if self.wishes.last() != Some(&wish) {
+            self.wishes.push(wish);
+        }
+    }
+
+    /// Whether an entity is another one or somewhere in it.
+    fn is_in(&self, id: usize, holder: usize) -> bool {
+        let up = |id: &usize| self.parents.get(*id).copied().flatten();
+        std::iter::successors(Some(id), up).any(|id| id == holder)
+    }
+
+    /// Where the entity on a line lands when it is let go over another one, so far down in its line, or below them all.
+    fn lands_over(&self, from: usize, over: Option<(usize, f32)>) -> Option<Landing> {
+        let id = self.entity_on(from)?;
+        let Some((line, down)) = over else { return Some(Landing::All) };
+        let Of::Entity { id: target, is_open, .. } = self.rows.get(line)?.of else { return None };
+        if self.is_in(target, id) {
+            return None;
+        }
+        Some(match down {
+            down if down < QUARTER => Landing::Before(line),
+            down if down <= 1.0 - QUARTER => Landing::Line(line),
+            // Its children are below it already, so it comes before them.
+            _ if is_open == Some(true) => Landing::Before(line + 1),
+            _ => Landing::After(line),
         })
     }
 
-    /// Opens what hides `id` and scrolls it into a list `height` high.
-    pub fn reveal(&mut self, doc: &Document, id: usize, height: f32) {
-        let mut current = Some(id);
-        while let Some(index) = current.filter(|&index| index < doc.entities.len()) {
-            let node = &doc.entities[index];
-            if let Some(prefix) = numbered(&node.name) {
-                self.expanded.insert(group_key(doc, node.parent, prefix));
-            }
-            if let Some(parent) = node.parent {
-                self.collapsed.remove(&parent);
-            }
-            current = node.parent;
-        }
-        let rows = self.rows(doc);
-        let found = rows
-            .iter()
-            .position(|row| matches!(row, Row::Entity { id: at, .. } if *at == id));
-        if let Some(found) = found {
-            let row = self.row();
-            let top = found as f32 * row;
-            self.ease.stop();
-            // Not `clamp`: a list lower than one row would have the bounds the wrong way round.
-            self.offset = self.offset.max(top + row - height).min(top).max(0.0);
-        }
-    }
-
-    pub fn max_scroll(&self, doc: Option<&Document>, bounds: Rect) -> f32 {
-        let count = if self.remote {
-            let filter = self.filter.to_lowercase();
-            self.remote_rows
-                .iter()
-                .filter(|(_, name, _)| filter.is_empty() || name.to_lowercase().contains(&filter))
-                .count()
-        } else {
-            doc.map_or(0, |doc| self.rows(doc).len())
+    /// Where that is in the scene: the new parent, and the sibling that it would stand before.
+    fn place_of(&self, lands: Landing) -> Option<(Option<usize>, Option<usize>)> {
+        let entity = |line: usize| match &self.rows.get(line)?.of {
+            Of::Entity { id, .. } => Some(*id),
+            Of::Group { members, .. } => members.first().copied(),
+            Of::Remote(_) => None,
         };
-        (count as f32 * self.row() - Self::list(bounds).height).max(0.0)
-    }
-
-    pub fn tick(&mut self, hovered: Option<usize>, dt: f32) -> bool {
-        if self.hovered != hovered {
-            self.hovered = hovered;
-            self.glow = 0.0;
-        }
-        if hovered.is_none() || self.glow >= 1.0 {
-            return false;
-        }
-        self.glow += (1.0 - self.glow) * (1.0 - (-18.0 * dt.max(0.0)).exp());
-        if self.glow > 0.99 {
-            self.glow = 1.0;
-        }
-        true
-    }
-
-    pub fn paint(&self, ctx: &mut Paint<'_>, bounds: Rect, shown: &Shown<'_>, hits: &mut Vec<Region>) {
-        self.row.set(Some(ctx.theme.rows().list));
-        ctx.canvas.fill_rect(bounds, ctx.theme.panel());
-        self.paint_head(ctx, bounds, shown, hits);
-        let list = Self::list(bounds);
-        match shown.doc {
-            _ if self.remote && shown.playing => self.paint_remote(ctx, bounds, list),
-            Some(doc) => self.paint_rows(ctx, list, doc, shown, hits),
-            None => {}
-        }
-    }
-
-    /// The title, or the search in its place while there is one.
-    fn paint_head(&self, ctx: &mut Paint<'_>, bounds: Rect, shown: &Shown<'_>, hits: &mut Vec<Region>) {
-        let t = ctx.theme;
-        let head = Rect::new(bounds.x, bounds.y, bounds.width, height::HEAD);
-        let button = |right: f32| Rect::new(right - height::BUTTON, head.center().y - height::BUTTON * 0.5, height::BUTTON, height::BUTTON);
-        let over = |area: Rect| State::over(shown.pointer.is_some_and(|point| area.contains(point)));
-        let add = button(head.right() - space::NEAR);
-        parts::button(ctx.canvas, ctx.font, t, add, Face::icon(Icon::ADD), Variant::Ghost, over(add));
-        hits.push(Region::new(add, Hit::AddEntity, "Add an entity"));
-        const FILTER: &str = "Search by name, t:Component or tag:value";
-        if shown.searching || !self.filter.is_empty() {
-            let field = Rect::new(head.x + space::INNER, add.y + line::THIN, add.x - head.x - space::INNER - space::TIGHT, height::BUTTON - line::MARK);
-            let (typed, close) = parts::search(ctx.canvas, ctx.font, t, field, (&self.filter, "", true), shown.pointer);
-            hits.push(Region::new(typed, Hit::FilterTree, FILTER));
-            hits.extend(close.map(|close| Region::new(close, Hit::EndTreeSearch, "End the search")));
-            return;
-        }
-        let find = button(add.x);
-        parts::button(ctx.canvas, ctx.font, t, find, Face::icon(Icon::SEARCH), Variant::Ghost, over(find));
-        hits.push(Region::new(find, Hit::FilterTree, FILTER));
-        let mut right = find.x - space::TIGHT;
-        if shown.playing {
-            let choices = [
-                (true, "Remote", "The entities of the running game"),
-                (false, "Local", "The entities of the scene file"),
-            ];
-            for (remote, name, hint) in choices {
-                let wide = parts::button_width(ctx.font, Face::text(name), Variant::Ghost);
-                let area = Rect::new(right - wide, head.center().y - height::CHIP * 0.5, wide, height::CHIP);
-                right = area.x - space::HAIR;
-                let weight = if self.remote == remote { Variant::Chosen } else { Variant::Ghost };
-                parts::button(ctx.canvas, ctx.font, t, area, Face::text(name), weight, over(area));
-                hits.push(Region::new(area, Hit::Remote(remote), hint));
+        let parent = |id: usize| self.parents.get(id).copied().flatten();
+        Some(match lands {
+            Landing::All => (None, None),
+            Landing::Line(line) => (Some(entity(line)?), None),
+            Landing::Before(line) => {
+                let next = entity(line)?;
+                (parent(next), Some(next))
             }
-        }
-        let title = Rect::new(head.x + space::EDGE, head.y, (right - head.x - space::EDGE).max(0.0), head.height);
-        // Without room for all of it the title says nothing that the rows don't.
-        if parts::bold().measure("Scene Tree", text::NAME).x <= title.width {
-            parts::word(ctx.canvas, parts::bold(), title, "Scene Tree", text::NAME, t.ink());
-        }
+            Landing::After(line) => {
+                let last = entity(line)?;
+                let holder = parent(last);
+                (holder, (last + 1..self.parents.len()).find(|other| self.parents[*other] == holder))
+            }
+        })
     }
 
-    /// What the running game has, which nothing can be done with from here.
-    fn paint_remote(&self, ctx: &mut Paint<'_>, bounds: Rect, list: Rect) {
-        let (t, high) = (ctx.theme, self.row());
-        let offset = self.offset.min(self.max_scroll(None, bounds));
-        let filter = self.filter.to_lowercase();
-        ctx.canvas.clipped(list, |canvas| {
-            if self.remote_rows.is_empty() {
-                let area = Rect::new(list.x + space::EDGE, list.y, (list.width - space::EDGE * 2.0).max(0.0), high);
-                parts::word(canvas, ctx.font, area, "Waiting for the game", text::NAME, t.quiet());
-            }
-            let rows = self.remote_rows.iter().filter(|(_, name, _)| filter.is_empty() || name.to_lowercase().contains(&filter));
-            for (at, (depth, name, enabled)) in rows.enumerate().skip((offset / high) as usize) {
-                let y = list.y + at as f32 * high - offset;
-                if y > list.bottom() {
-                    break;
-                }
-                let x = list.x + space::EDGE + (*depth as f32 * space::STEP).min(list.width * 0.45);
-                let area = Rect::new(x, y, (list.right() - space::EDGE - x).max(0.0), high);
-                parts::word(canvas, ctx.font, area, name, text::NAME, if *enabled { t.ink() } else { t.quiet() });
-            }
-        });
+    /// Where in the head the button for something new is, for the list that opens below it.
+    pub fn add_button(&self) -> usize {
+        if self.is_running { 3 } else { 1 }
     }
 
-    fn paint_rows(&self, ctx: &mut Paint<'_>, list: Rect, doc: &Document, shown: &Shown<'_>, hits: &mut Vec<Region>) {
-        let (t, font, high) = (ctx.theme, ctx.font, self.row());
-        let rows = self.rows(doc);
-        if rows.is_empty() && self.filter.is_empty() {
-            NO_ENTITIES.paint_at(ctx.canvas, font, t, list, State::Rest);
+    fn head_tools(&self) -> Vec<Tool> {
+        let icon = |id, icon, tip| Tool::new(id, "").with_icon(Some(icon)).with_tip(tip);
+        let mut tools = Vec::new();
+        if self.is_running {
+            tools.push(Tool::choice(REMOTE, "Remote", self.is_remote).with_tip("Entities of the running game"));
+            tools.push(Tool::choice(LOCAL, "Local", !self.is_remote).with_tip("Entities of the scene file"));
         }
-        let offset = self.offset.min((rows.len() as f32 * high - list.height).max(0.0));
-        let is_chosen = |id: usize| shown.selected == Some(id) || shown.also.contains(&id);
-        ctx.canvas.clipped(list, |canvas| {
-            for (at, entry) in rows.iter().enumerate().skip((offset / high) as usize) {
-                let row = Rect::new(list.x + space::NEAR, list.y + high * at as f32 - offset, list.width - space::NEAR * 2.0, high);
-                if row.y >= list.bottom() {
-                    break;
+        tools.push(icon(FIND, Icon::SEARCH, "Search by name, t:Component or tag:value"));
+        tools.push(icon(ADD, Icon::ADD, "Add an entity"));
+        debug_assert_eq!(tools.iter().position(|tool| tool.id == ADD), Some(self.add_button()));
+        tools
+    }
+}
+
+impl Now<'_> {
+    fn listed(&self) -> Option<Listed> {
+        let doc = self.doc?;
+        Some(Listed { path: doc.path.clone(), revision: doc.revision(), pictures: Rc::as_ptr(self.pictures) })
+    }
+}
+
+/// What the rows of a document are made from.
+struct Listing<'a> {
+    doc: &'a Document,
+    pictures: &'a [Option<Rc<Path>>],
+    children: Vec<Vec<usize>>,
+}
+
+impl Listing<'_> {
+    fn row(&self, id: usize, depth: usize, is_open: Option<bool>) -> Row {
+        let node = &self.doc.entities[id];
+        let picture = self.pictures.get(id).cloned().flatten().filter(|_| node.base.is_none());
+        let of = Of::Entity {
+            id,
+            sign: sign(node, !self.children[id].is_empty()),
+            picture,
+            is_open,
+            differs: differs(node),
+            is_seen: node.visible(&self.doc.source),
+            is_locked: node.locked(&self.doc.source),
+        };
+        Row { name: node.name.as_str().into(), depth, of }
+    }
+}
+
+impl ViewModel for SceneTree {
+    /// The workspace has the menu, as it is the same one as in the viewport.
+    type Pick = ();
+
+    fn build(&self, parts: &mut Parts) {
+        parts.head(HEAD, "Scene Tree", self.head_tools());
+        if self.is_searching || !self.filter.is_empty() {
+            parts.field(SEARCH, Field { hint: "Name, t:Component or tag:value", is_search: true, ..Field::new(&self.filter) });
+        }
+        let is_empty = self.rows.is_empty();
+        if is_empty && self.filter.is_empty() && !self.is_remote && self.listed.is_some() {
+            let says = || {
+                EmptyState::new(
+                    "symbol-class",
+                    "Empty scene",
+                    "Drag an asset into the viewport, or add an entity with +",
+                )
+            };
+            return parts.own(NOTHING, None, says, |_| ());
+        }
+        let lines: Rc<dyn LineSource> = Rc::<Lines>::clone(&self.lines);
+        let empty = match (self.is_remote, self.filter.is_empty()) {
+            (_, false) => "No matching entities",
+            (true, true) => "Waiting for the game",
+            (false, true) => "",
+        };
+        let at = self.at.and_then(|at| self.line_of(at));
+        parts.list(TREE, Rows::new(lines).chosen(at).several().landing(self.landing).empty(empty).wrong(self.wrong.clone()));
+    }
+
+    fn heard(&mut self, part: &'static str, said: Said, _ctx: &mut EventCtx) {
+        match (part, said) {
+            (HEAD, Said::Pressed(id)) => match id.as_str() {
+                ADD => self.wish(Wish::Add),
+                FIND if self.is_searching => self.end_search(),
+                FIND => self.begin_search(),
+                id => {
+                    self.is_remote = id == REMOTE;
+                    self.forget();
                 }
-                let (Row::Entity { depth, .. } | Row::Group { depth, .. }) = entry;
-                let x = row.x + space::INNER + (*depth as f32 * space::STEP).min(row.width * 0.32);
-                let arrow = Rect::new(x, row.y, icon::ARROW, high);
-                let picture = Rect::new(arrow.right() + space::INNER, row.y, icon::USUAL, high);
-                let name_at = picture.right() + space::INNER;
-                if shown.drop.is_some_and(|point| row.contains(point) && list.contains(point)) {
-                    parts::row(canvas, t, row, true, 1.0);
-                    canvas.stroke_rect(row, horizon_ui::look::corner::FIELD, line::THIN, t.ring());
-                }
-                let (id, name) = match entry {
-                    Row::Entity { id, name, .. } => (*id, name),
-                    Row::Group { key, name, members, open, .. } => {
-                        // The name of a closed one says that something in it is chosen.
-                        let holds = !*open && members.iter().any(|id| is_chosen(*id));
-                        let ink = if holds { t.chosen_ink() } else { t.ink() };
-                        parts::fold(canvas, t, arrow, *open);
-                        parts::sign(canvas, picture, Icon::GROUP, icon::USUAL, if holds { ink } else { t.quiet() });
-                        let room = Rect::new(name_at, row.y, (row.right() - space::INNER - name_at).max(0.0), high);
-                        let end = parts::word(canvas, font, room, name, text::NAME, ink) + space::INNER;
-                        let room = Rect::new(end, row.y, (room.right() - end).max(0.0), high);
-                        parts::word(canvas, font, room, &members.len().to_string(), text::NAME, t.quiet());
-                        if let Some(area) = row.intersection(list) {
-                            hits.push(Region::new(area, Hit::Group(*key), Rc::clone(name)));
-                        }
-                        continue;
-                    }
-                };
-                let node = &doc.entities[id];
-                let (is_chosen, is_over) = (is_chosen(id), self.hovered == Some(id));
-                let (is_seen, is_locked) = (node.visible(&doc.source), node.locked(&doc.source));
-                parts::row(canvas, t, row, is_chosen, if is_over { self.glow } else { 0.0 });
-                if let Some(point) = shown.drag.filter(|point| row.contains(*point)) {
-                    let y = if point.y < row.y + space::TIGHT { row.y } else { row.bottom() - line::MARK };
-                    canvas.fill_rect(Rect::new(row.x, y, row.width, line::MARK), t.ring());
-                }
-                let is_parent = doc.entities.get(id + 1).is_some_and(|child| child.parent == Some(id));
-                if is_parent {
-                    parts::fold(canvas, t, arrow, !self.collapsed.contains(&id));
-                }
-                let far = |ink: Color| if is_seen { ink } else { ink.with_alpha(ink.a * OFF) };
-                let thumb = shown.pictures.get(id).and_then(Option::as_deref).filter(|_| node.base.is_none());
-                match thumb.map(|path| (path, shown.thumbs.of(path))) {
-                    Some((path, thumb @ Thumb::Ready(_))) => {
-                        let area = Rect::new(picture.x, row.center().y - icon::USUAL * 0.5, icon::USUAL, icon::USUAL);
-                        thumbs::paint(canvas, t, area, &thumb, path, true, if is_seen { 1.0 } else { OFF });
-                    }
-                    _ => {
-                        let ink = if is_chosen { t.chosen_ink() } else { t.quiet() };
-                        parts::sign(canvas, picture, sign(node, is_parent), icon::USUAL, far(ink));
-                    }
-                }
-                let lock = Rect::new(row.right() - space::TIGHT - space::APART, row.y, space::APART, high);
-                let eye = Rect::new(lock.x - space::APART, row.y, space::APART, high);
-                // Only where somebody looks, or where the state isn't the usual one.
-                let is_near = is_chosen || is_over;
-                let (shows_eye, shows_lock) = (is_near || !is_seen, is_near || is_locked);
-                let quiet = if is_chosen { t.chosen_ink() } else { t.quiet() };
-                if shows_eye {
-                    parts::sign(canvas, eye, if is_seen { Icon::EYE } else { Icon::EYE_OFF }, icon::USUAL, quiet);
-                }
-                if shows_lock {
-                    parts::sign(canvas, lock, Icon::LOCK, icon::USUAL, quiet.with_alpha(quiet.a * if is_locked { 1.0 } else { OFF }));
-                }
-                let end = if shows_eye { eye.x } else if shows_lock { lock.x } else { row.right() - space::INNER };
-                let marks = if differs(node) { space::INNER } else { 0.0 };
-                let room = Rect::new(name_at, row.y, (end - name_at - marks).max(0.0), high);
-                let ink = if is_chosen { t.chosen_ink() } else { t.ink() };
-                let after = parts::word(canvas, font, room, name, text::NAME, far(ink));
-                if marks > 0.0 {
-                    parts::dot(canvas, t, Vec2::new(after + space::NEAR, row.center().y));
-                }
-                if is_parent && let Some(area) = arrow.expand(space::TIGHT).intersection(row).and_then(|area| area.intersection(list)) {
-                    hits.push(Region::new(area, Hit::Fold(id), "Show or hide its children"));
-                }
-                // A row is added before its trailing controls so that the controls win.
-                if let Some(area) = Rect::new(picture.x - space::TIGHT, row.y, row.right() - picture.x + space::TIGHT, high).intersection(list) {
-                    // The whole name is only worth a hint where the row cuts it off.
-                    let is_cut = font.measure(name, text::NAME).x > room.width;
-                    hits.push(Region::new(area, Hit::Entity(id), if is_cut { Hint::Kept(Rc::clone(name)) } else { Hint::Static("") }));
-                }
-                if let Some(area) = eye.intersection(list) {
-                    hits.push(Region::new(area, Hit::Visibility(id), if is_seen { "Hide" } else { "Show" }));
-                }
-                if let Some(area) = lock.intersection(list) {
-                    let hint = if is_locked { "Unlock" } else { "Lock, so that a click in the view doesn't choose it" };
-                    hits.push(Region::new(area, Hit::Lock(id), hint));
+            },
+            (SEARCH, Said::Typed(text)) => {
+                self.filter = text;
+                self.is_searching = true;
+                self.forget();
+                self.asks.top(TREE);
+            }
+            (SEARCH, Said::Entered) => self.asks.keyboard(TREE),
+            (TREE, Said::Chose(Some(line))) => {
+                self.at = self.rows.get(line).and_then(Row::at);
+                if let Some(At::Entity(id)) = self.at {
+                    self.wish(Wish::Choose(id));
                 }
             }
-        });
+            (TREE, Said::Took(line, how)) => self.take(line, how),
+            (TREE, Said::Switched(line)) => {
+                // The arrow of a line leaves what is chosen as it is.
+                if let Some(id) = self.entity_on(line)
+                    && self.wishes.last() == Some(&Wish::Choose(id))
+                {
+                    self.wishes.pop();
+                }
+                self.switch(line);
+            }
+            (TREE, Said::Tool(line, which)) => {
+                if let Some(id) = self.entity_on(line) {
+                    self.wish(if which == 0 { Wish::Show(id) } else { Wish::Lock(id) });
+                }
+            }
+            (TREE, Said::Writing(name)) => self.wrong = name.trim().is_empty().then(|| "Entity name required".to_owned()),
+            (TREE, Said::Wrote(line, name)) => {
+                if let Some(id) = self.entity_on(line) {
+                    self.wish(Wish::Rename(id, name));
+                }
+                self.wrong = None;
+            }
+            (TREE, Said::GaveUp) => self.wrong = None,
+            (TREE, Said::Dropped { lands, keys, .. }) => {
+                let id = self.at.and_then(|at| self.line_of(at)).and_then(|from| self.entity_on(from));
+                if let Some((id, (parent, before))) = id.zip(self.place_of(lands)) {
+                    self.wish(Wish::Move { id, parent, before, keeps_numbers: keys.alt });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn asks(&mut self) -> &mut Asks {
+        &mut self.asks
+    }
+
+    fn key(&mut self, spot: Spot, key: Key, _mods: Modifiers, _ctx: &mut EventCtx) -> bool {
+        if key == Key::Escape && spot == Spot::Field(SEARCH) {
+            self.end_search();
+            self.asks.keyboard(TREE);
+            return true;
+        }
+        false
+    }
+
+    fn carries(&self, _list: &'static str, line: usize) -> Option<String> {
+        self.entity_on(line)?;
+        Some(self.rows[line].name.to_string())
+    }
+
+    fn lands_at(&self, _list: &'static str, over: Option<(usize, f32)>, _copies: bool) -> Option<Landing> {
+        self.lands_over(self.line_of(self.at?)?, over)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_copy_is_marked_only_when_it_says_something_else_than_its_prefab() {
-        let source = "scene 3d\nentity Moved: prefabs.coin {\n    position: (1, 2, 3),\n    locked: true,\n}\n\
-            entity Turned: prefabs.coin {\n    position: (1, 2, 3),\n    rotation: (0, 90, 0),\n}\n\
-            entity Bigger: prefabs.coin {\n    zone.radius: 2,\n}\nentity Plain {\n    scale: (2, 2, 2),\n}\n";
-        let document = Document::parse("Test.scene.hor".into(), source.into()).unwrap();
-        let marked: Vec<_> = document.entities.iter().map(differs).collect();
-        assert_eq!(marked, [false, true, true, false]);
-    }
-
-    #[test]
-    fn the_filter_finds_an_entity_by_each_of_its_tags() {
-        let source = "scene 3d\nentity Hero {\n    tags: [player, Night],\n}\nentity Coin {\n    tags: [pickup],\n}\nentity Night {\n}\n";
-        let document = Document::parse("Test.scene.hor".into(), source.into()).unwrap();
-        for (filter, wanted) in [("tag:player", vec!["Hero"]), ("tag:night", vec!["Hero"]), ("tag:pickup", vec!["Coin"]), ("tag:play", vec![])] {
-            let tree = SceneTree { filter: filter.into(), ..Default::default() };
-            let found: Vec<_> = (0..document.entities.len()).filter(|&id| tree.matching(&document, id)).map(|id| &*document.entities[id].name).collect();
-            assert_eq!(found, wanted, "{filter}");
-        }
-    }
-
-    #[test]
-    fn an_entity_shows_what_it_is() {
-        let source = "scene 3d\nentity Yard {\n    entity Wall {\n        PrototypeBlock3D block {},\n    },\n}\n\
-            entity Lantern {\n    PrototypeBlock3D case {},\n    OmniLight3D light {},\n}\n\
-            entity Spot {\n}\nentity Coin: prefabs.coin {\n}\n";
-        let document = Document::parse("Test.scene.hor".into(), source.into()).unwrap();
-        let signs: Vec<_> = (0..document.entities.len())
-            .map(|id| {
-                let is_parent = document.entities.get(id + 1).is_some_and(|child| child.parent == Some(id));
-                (&*document.entities[id].name, sign(&document.entities[id], is_parent))
-            })
-            .collect();
-        let wanted =
-            [("Yard", Icon::GROUP), ("Wall", Icon::BLOCK), ("Lantern", Icon::LIGHT), ("Spot", Icon::ENTITY), ("Coin", Icon::PREFAB)];
-        assert_eq!(signs, wanted);
-    }
-}
+mod tests;

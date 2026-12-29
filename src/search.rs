@@ -3,29 +3,31 @@
 //! Direct Rust port of C# `Hex.Core/Search/*` and `Hex.Dawn/Code/DawnScene.Search*.cs`.
 //! Exposes a pure headless model ([`SearchState`]), cancellable workspace
 //! scanning ([`SearchRunner`], [`search_workspace`]), targeted BOM/encoding-preserving replacement
-//! ([`replace_in`]), and a self-contained [`SearchPanel`] widget implementing `horizon_ui::Widget`.
+//! ([`replace_in`]), and the view Search ([`SearchPanel`]).
 //!
 //! Actual editor buffer ownership stays with the editor owner: open-buffer searches read snapshots
 //! passed in, and replacements delegate open files to caller callbacks. The find box of a file is the code editor's own.
 
 mod engine;
 mod glob;
+mod hits;
 mod panel;
 mod quick_open;
 mod script_symbols;
 
 pub use engine::{
-    FileGroup, MAX_READ_BYTES, MOST_FOUND, OpenText, ReplacedFile, SearchOutcome, SearchResult, SearchRunner, SearchSaid,
+    ClosedFiles, FileGroup, LeftOut, MAX_READ_BYTES, MAX_READ_BYTES_LARGE, MOST_FOUND, OpenText, ReplacedFile, SearchOutcome,
+    SearchRequest, SearchResult, SearchRunner, SearchSaid,
     WalkedFile, all_matches_into, build_regex, group_results, is_text_file, is_whole_word, is_word_char,
-    normalize_path_key, relative_to, replace_in, replace_in_file, replace_in_text,
+    normalize_path_key, relative_to, replace_in, replace_in_file, replace_in_open, replace_in_text,
     replacement_text, search_workspace, walk_quick_open_files, walk_text_files,
 };
 pub use glob::{Excludes, Glob, IgnoreFile, Scope, USUAL_FILES_EXCLUDE, USUAL_SEARCH_EXCLUDE};
 pub use horizon_text::FindOptions;
-pub use panel::SearchPanel;
+pub use panel::{Search, SearchPanel};
 pub use quick_open::{
     FileArena, GO_TO_ALL_MOST, IndexedFile, QuickOpenFile, QuickOpenMode, QuickOpenSymbol,
-    SYMBOL_INDEX_MAX_BYTES, SYMBOL_INDEX_MAX_SYMBOLS, SymbolEntry, SymbolKind, compare_go_to_all,
+    SYMBOL_INDEX_MAX_BYTES, SYMBOL_INDEX_MAX_SYMBOLS, SymbolEntry, SymbolKind, SymbolsLeftOut, compare_go_to_all,
     extract_document_symbols, filter_files, filter_indexed_files, filter_symbols,
     filter_symbols_cancellable, first_document_symbols, fuzzy_score, go_to_all, has_symbol_outline,
     index_files, index_symbols_in_parts, index_workspace_symbols, loose_score, name_score,
@@ -36,6 +38,7 @@ use crate::bridge::{ActionQueue, AppAction, DocumentLocation};
 use crate::words::counted;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 /// The command the "Open in Multibuffer" button asks the host for (C# `OpenSearchMultibuffer`).
@@ -50,6 +53,30 @@ pub struct ReplaceConfirmation {
     pub match_count: usize,
     pub file_count: usize,
     pub replacement: String,
+    /// The search ended at [`MOST_FOUND`], so there are more of them than are listed.
+    pub is_part: bool,
+}
+
+/// A Replace All that has changed the open files and still has to write the closed ones.
+#[derive(Debug)]
+pub struct ReplacingAll {
+    done: Vec<ReplacedFile>,
+    closed: ClosedFiles,
+    /// Path key -> the name a file is listed under.
+    relative_of: HashMap<String, String>,
+}
+
+impl ReplacingAll {
+    /// How many files are still to be written.
+    #[must_use]
+    pub fn files_left(&self) -> usize {
+        self.closed.len()
+    }
+
+    /// Writes them, see [`ClosedFiles::write`]. Can run on any thread.
+    pub fn write(&mut self, keep: impl FnMut(&Path, &str) -> Result<(), String>) {
+        self.done.extend(std::mem::take(&mut self.closed).write(keep));
+    }
 }
 
 /// A place said the way a person would, a folder by its name (`DawnScene.WhereLabel`).
@@ -65,7 +92,7 @@ fn where_label(roots: &[PathBuf]) -> String {
 }
 
 fn hits_said(count: usize) -> String {
-    counted(count, "hit")
+    counted(count, "match")
 }
 
 fn files_said(count: usize) -> String {
@@ -75,20 +102,56 @@ fn files_said(count: usize) -> String {
 impl ReplaceConfirmation {
     /// The question Replace All asks (`search.replace_ask`).
     pub fn question(&self) -> String {
-        format!(
-            "Replace {} in {} with '{}'? Files that are open can be undone and stay unsaved, the others are saved at once.",
+        let mut asks = format!(
+            "Replace {} in {} with '{}'? Open files can be undone and stay unsaved. All other files are saved immediately, Time Machine keeps their previous version.",
             hits_said(self.match_count),
             files_said(self.file_count),
             self.replacement
-        )
+        );
+        if self.is_part {
+            asks += &format!(" The search is limited to {MOST_FOUND} matches. Matches beyond that aren't replaced.");
+        }
+        asks
     }
 }
 
 /// What the line under the fields says before anything was looked for.
-pub const SEARCH_HINT: &str = "Looks through every file of the project. References to a name are listed here too.";
+pub const SEARCH_HINT: &str = "Searches all project files. References are listed here too.";
 
 /// How many matches are listed while a search still goes on. Each frame that brings some lists them all anew.
 const MOST_ARRIVING: usize = 2_000;
+
+/// What the results become with the text that is there to replace them.
+#[derive(Clone, Debug)]
+pub struct Becomes {
+    with: String,
+    options: FindOptions,
+    query: String,
+    /// Made from the query, for one that is a regular expression.
+    regex: Option<regex::Regex>,
+}
+
+impl PartialEq for Becomes {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.with, self.options, &self.query) == (&other.with, other.options, &other.query)
+    }
+}
+
+impl Becomes {
+    /// What one becomes, as much of it as fits a row. `None` for one whose lines aren't known.
+    pub fn of(&self, result: &SearchResult) -> Option<String> {
+        let (text, start, length) = match &result.over_lines {
+            Some(over) if over.text.is_empty() => return None,
+            Some(over) => (over.text.as_str(), 0, over.text.len()),
+            None => (result.line_text.as_str(), result.match_start, result.length),
+        };
+        let with = replacement_text(text, start, length, &self.with, self.regex.as_ref(), self.options);
+        Some(match with.split_once('\n') {
+            Some((first, _)) => format!("{first}\u{2026}"),
+            None => with,
+        })
+    }
+}
 
 /// Where the file of a result comes up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +176,8 @@ pub struct SearchState {
     exclude_glob: String,
     /// Whether only the files that are open in tabs are searched.
     only_open: bool,
+    /// Whether files are searched too that are usually too large.
+    reads_large: bool,
     options: FindOptions,
     /// The field for what comes in place of a hit has the keyboard, so the hits show what they become even without a text in it.
     is_replacing: bool,
@@ -120,20 +185,24 @@ pub struct SearchState {
     excludes: Excludes,
     debounce_remaining: Option<f32>,
     runner: SearchRunner,
-    results: Vec<SearchResult>,
+    /// The list shows them as they are here, so another list of them is another one.
+    results: Rc<Vec<SearchResult>>,
     /// What the running search has found by the place of its file. Empty before it found anything, while the results
     /// of the last one are still listed.
     arriving: BTreeMap<usize, Vec<SearchResult>>,
     /// The matches and files somebody took out since the search began. It still tells of them.
     dismissed: HashSet<(String, Option<(usize, usize)>)>,
-    groups: Vec<FileGroup>,
+    groups: Rc<Vec<FileGroup>>,
     collapsed_keys: HashSet<String>,
     selected_index: Option<usize>,
-    /// The selected one was opened, and isn't only lit because it is the first.
+    /// Somebody went to the selected one, and it isn't only lit because it is the first.
+    is_picked: bool,
+    /// The selected one was opened.
     is_visited: bool,
     error: Option<String>,
     truncated: bool,
     files_scanned: usize,
+    left_out: LeftOut,
     /// How long the last search took.
     took: Option<Duration>,
     last_search: Option<(String, FindOptions)>,
@@ -161,22 +230,25 @@ impl SearchState {
             include_glob: String::new(),
             exclude_glob: String::new(),
             only_open: false,
+            reads_large: false,
             options: FindOptions::default(),
             is_replacing: false,
             scope_expanded: false,
             excludes: Excludes::usual(),
             debounce_remaining: None,
             runner: SearchRunner::new(),
-            results: Vec::new(),
+            results: Rc::default(),
             arriving: BTreeMap::new(),
             dismissed: HashSet::new(),
-            groups: Vec::new(),
+            groups: Rc::default(),
             collapsed_keys: HashSet::new(),
             selected_index: None,
+            is_picked: false,
             is_visited: false,
             error: None,
             truncated: false,
             files_scanned: 0,
+            left_out: LeftOut::default(),
             took: None,
             last_search: None,
             last_regex: None,
@@ -257,6 +329,16 @@ impl SearchState {
         self.files_scanned
     }
 
+    /// The files that the last search didn't look into.
+    pub fn left_out(&self) -> LeftOut {
+        self.left_out
+    }
+
+    /// Whether files are searched too that are usually too large.
+    pub fn reads_large(&self) -> bool {
+        self.reads_large
+    }
+
     pub fn pending_confirmation(&self) -> Option<&ReplaceConfirmation> {
         self.pending_confirm.as_ref()
     }
@@ -290,20 +372,26 @@ impl SearchState {
         let searched = self.last_search.is_some() || self.runner.is_running();
         self.runner.cancel();
         self.pending_confirm = None;
-        self.results.clear();
-        self.groups.clear();
-        self.selected_index = None;
-        self.error = None;
-        self.truncated = false;
-        self.files_scanned = 0;
-        self.last_search = None;
-        self.last_regex = None;
-        self.scan_started_at = None;
+        self.forget();
         self.debounce_remaining = if searched && !self.query.is_empty() {
             Some(SEARCH_DEBOUNCE_SECS)
         } else {
             self.debounce_remaining
         };
+    }
+
+    /// Lists nothing any more, as if nothing had been looked for.
+    fn forget(&mut self) {
+        self.results = Rc::default();
+        self.groups = Rc::default();
+        self.selected_index = None;
+        self.error = None;
+        self.truncated = false;
+        self.files_scanned = 0;
+        self.left_out = LeftOut::default();
+        self.last_search = None;
+        self.last_regex = None;
+        self.scan_started_at = None;
     }
 
     /// The rules the next search walk uses.
@@ -329,6 +417,7 @@ impl SearchState {
         let next = glob.into();
         if self.include_glob != next {
             self.include_glob = next;
+            self.pending_confirm = None;
             self.debounce_remaining = Some(SEARCH_DEBOUNCE_SECS);
         }
     }
@@ -337,6 +426,7 @@ impl SearchState {
         let next = glob.into();
         if self.exclude_glob != next {
             self.exclude_glob = next;
+            self.pending_confirm = None;
             self.debounce_remaining = Some(SEARCH_DEBOUNCE_SECS);
         }
     }
@@ -412,6 +502,15 @@ impl SearchState {
         }
     }
 
+    /// Searches the files too that are usually too large, or leaves them out again.
+    pub fn toggle_reads_large(&mut self) {
+        self.reads_large = !self.reads_large;
+        self.pending_confirm = None;
+        if !self.query.is_empty() {
+            self.debounce_remaining = Some(0.0);
+        }
+    }
+
     pub fn set_scope_expanded(&mut self, expanded: bool) {
         self.scope_expanded = expanded;
     }
@@ -453,7 +552,7 @@ impl SearchState {
                 .push(AppAction::RunCommand(OPEN_MULTIBUFFER_COMMAND.to_owned()));
         } else {
             self.actions.push(AppAction::StatusMessage {
-                text: "No search results to open in Multibuffer.".to_owned(),
+                text: "No search results to open in a multibuffer".to_owned(),
                 is_error: true,
             });
         }
@@ -488,28 +587,24 @@ impl SearchState {
         self.pending_confirm = None;
         if self.query.is_empty() {
             self.runner.cancel();
-            self.results.clear();
-            self.groups.clear();
-            self.selected_index = None;
-            self.error = None;
-            self.truncated = false;
-            self.files_scanned = 0;
-            self.last_search = None;
-            self.last_regex = None;
-            self.scan_started_at = None;
+            self.forget();
             return;
         }
         self.remember_search(roots);
-        self.runner.start(
-            roots.to_vec(),
-            self.query.clone(),
-            self.options,
-            self.include_glob.clone(),
-            self.exclude_glob.clone(),
-            self.only_open,
-            self.excludes.clone(),
-            open_buffers.clone(),
-        );
+        self.runner.start(self.request(roots), open_buffers.clone());
+    }
+
+    fn request(&self, roots: &[PathBuf]) -> SearchRequest {
+        SearchRequest {
+            roots: roots.to_vec(),
+            query: self.query.clone(),
+            options: self.options,
+            include: self.include_glob.clone(),
+            exclude: self.exclude_glob.clone(),
+            only_open: self.only_open,
+            reads_large: self.reads_large,
+            excludes: self.excludes.clone(),
+        }
     }
 
     /// Runs a synchronous search (useful for deterministic headless callers).
@@ -518,29 +613,11 @@ impl SearchState {
         self.pending_confirm = None;
         self.runner.cancel();
         if self.query.is_empty() {
-            self.results.clear();
-            self.groups.clear();
-            self.selected_index = None;
-            self.error = None;
-            self.truncated = false;
-            self.files_scanned = 0;
-            self.last_search = None;
-            self.last_regex = None;
-            self.scan_started_at = None;
+            self.forget();
             return;
         }
         self.remember_search(roots);
-        let outcome = search_workspace(
-            roots,
-            &self.query,
-            self.options,
-            &self.include_glob,
-            &self.exclude_glob,
-            self.only_open,
-            &self.excludes,
-            open_buffers,
-            None,
-        );
+        let outcome = search_workspace(&self.request(roots), open_buffers, None);
         self.apply_outcome(outcome);
     }
 
@@ -579,7 +656,8 @@ impl SearchState {
         true
     }
 
-    /// Lists other results. What is selected stays selected when it is still among them.
+    /// Lists other results. What somebody went to stays selected when it is still among them, else the first one is, whichever
+    /// file was read first.
     fn show(&mut self, mut results: Vec<SearchResult>) {
         if !self.dismissed.is_empty() {
             results.retain(|result| {
@@ -589,10 +667,12 @@ impl SearchState {
             });
         }
         let place = |result: &SearchResult| (result.path.clone(), result.line, result.column);
-        let selected = self.selected_index.and_then(|at| self.results.get(at)).map(place);
-        self.results = results;
+        let selected = self.selected_index.filter(|_| self.is_picked || self.is_visited);
+        let selected = selected.and_then(|at| self.results.get(at)).map(place);
+        self.results = Rc::new(results);
         self.rebuild_groups();
         let kept = selected.and_then(|selected| self.results.iter().position(|result| place(result) == selected));
+        self.is_picked &= kept.is_some();
         self.is_visited &= kept.is_some();
         self.selected_index = kept.or((!self.results.is_empty()).then_some(0));
     }
@@ -602,16 +682,19 @@ impl SearchState {
         self.error = outcome.error;
         self.truncated = outcome.truncated;
         self.files_scanned = outcome.files_scanned;
+        self.left_out = outcome.left_out;
         self.took = Some(outcome.took);
         self.show(outcome.results);
     }
 
     fn rebuild_groups(&mut self) {
         let mut groups = group_results(&self.results);
-        for g in &mut groups {
-            g.collapsed = self.collapsed_keys.contains(&normalize_path_key(&g.path));
+        if !self.collapsed_keys.is_empty() {
+            for g in &mut groups {
+                g.collapsed = self.collapsed_keys.contains(&normalize_path_key(&g.path));
+            }
         }
-        self.groups = groups;
+        self.groups = Rc::new(groups);
     }
 
     // --- Result management & navigation ---
@@ -621,7 +704,7 @@ impl SearchState {
         if !self.collapsed_keys.remove(&key) {
             self.collapsed_keys.insert(key.clone());
         }
-        for g in &mut self.groups {
+        for g in Rc::make_mut(&mut self.groups) {
             if normalize_path_key(&g.path) == key {
                 g.collapsed = !g.collapsed;
             }
@@ -632,7 +715,7 @@ impl SearchState {
     pub fn dismiss_result(&mut self, path: &Path, line: usize, column: usize) -> bool {
         let key = normalize_path_key(path);
         let before = self.results.len();
-        self.results.retain(|r| {
+        Rc::make_mut(&mut self.results).retain(|r| {
             !(normalize_path_key(&r.path) == key && r.line == line && r.column == column)
         });
         if self.results.len() == before {
@@ -649,7 +732,7 @@ impl SearchState {
     pub fn dismiss_file(&mut self, path: &Path) -> bool {
         let key = normalize_path_key(path);
         let before = self.results.len();
-        self.results.retain(|r| normalize_path_key(&r.path) != key);
+        Rc::make_mut(&mut self.results).retain(|r| normalize_path_key(&r.path) != key);
         if self.results.len() == before {
             return false;
         }
@@ -665,6 +748,7 @@ impl SearchState {
             return None;
         }
         self.selected_index = Some(index);
+        self.is_picked = true;
         Some(self.results[index].location())
     }
 
@@ -695,6 +779,7 @@ impl SearchState {
             next = (next + 1) % count;
         }
         self.selected_index = Some(next);
+        self.is_picked = true;
         Some(self.results[next].location())
     }
 
@@ -715,6 +800,7 @@ impl SearchState {
             prev = if prev == 0 { count - 1 } else { prev - 1 };
         }
         self.selected_index = Some(prev);
+        self.is_picked = true;
         Some(self.results[prev].location())
     }
 
@@ -757,57 +843,62 @@ impl SearchState {
     /// What a match will become under the replace box, as much of it as fits a row. `None` while the replace row is
     /// closed or nothing was searched.
     pub fn replace_preview(&self, result: &SearchResult) -> Option<String> {
+        self.becomes()?.of(result)
+    }
+
+    /// The same for all matches. `None` while the replace row is closed or nothing was searched.
+    pub fn becomes(&self) -> Option<Becomes> {
         if self.replace_text.is_empty() && !self.is_replacing {
             return None;
         }
-        self.last_search.as_ref()?;
-        let (text, start, length) = match &result.over_lines {
-            Some(over) if over.text.is_empty() => return None,
-            Some(over) => (over.text.as_str(), 0, over.text.len()),
-            None => (result.line_text.as_str(), result.match_start, result.length),
-        };
-        let with = replacement_text(text, start, length, &self.replace_text, self.last_regex.as_ref(), self.options);
-        Some(match with.split_once('\n') {
-            Some((first, _)) => format!("{first}\u{2026}"),
-            None => with,
+        let (query, _) = self.last_search.as_ref()?;
+        Some(Becomes {
+            with: self.replace_text.clone(),
+            options: self.options,
+            query: query.clone(),
+            regex: self.last_regex.clone(),
         })
     }
 
     /// Explicitly replaces one listed match (leaving open buffers owned by the editor via
-    /// `open_text` / `rewrite_open`).
-    pub fn replace_single<FOpen, FRewrite>(
+    /// `open_text` / `rewrite_open`). A closed file is only written after `keep` has kept its text.
+    pub fn replace_single<FOpen, FRewrite, FKeep>(
         &mut self,
         index: usize,
         open_text: FOpen,
         rewrite_open: FRewrite,
+        keep: FKeep,
     ) -> Option<ReplacedFile>
     where
         FOpen: FnMut(&Path) -> Option<String>,
         FRewrite: FnMut(&Path, String),
+        FKeep: FnMut(&Path, &str) -> Result<(), String>,
     {
-        self.replace_single_checked(index, |_| None, open_text, rewrite_open)
+        self.replace_single_checked(index, |_| None, open_text, rewrite_open, keep)
     }
 
     /// [`Self::replace_single`] that first asks `stale` about the match's file: a returned reason
     /// leaves the file untouched and is reported in the status line (the host passes what it knows
     /// of unsaved edits and files changed on disk since the scan).
-    pub fn replace_single_checked<FStale, FOpen, FRewrite>(
+    pub fn replace_single_checked<FStale, FOpen, FRewrite, FKeep>(
         &mut self,
         index: usize,
         mut stale: FStale,
         open_text: FOpen,
         rewrite_open: FRewrite,
+        keep: FKeep,
     ) -> Option<ReplacedFile>
     where
         FStale: FnMut(&Path) -> Option<String>,
         FOpen: FnMut(&Path) -> Option<String>,
         FRewrite: FnMut(&Path, String),
+        FKeep: FnMut(&Path, &str) -> Result<(), String>,
     {
         let (query, options) = self.last_search.clone()?;
         let item = self.results.get(index)?.clone();
         if let Some(reason) = stale(&item.path) {
             self.actions.push(AppAction::StatusMessage {
-                text: format!("Not replaced in {}: {reason}", item.relative),
+                text: format!("Nothing replaced in {}: {reason}", item.relative),
                 is_error: true,
             });
             return None;
@@ -819,11 +910,12 @@ impl SearchState {
             options,
             open_text,
             rewrite_open,
+            keep,
         );
         let outcome = outcomes.into_iter().next()?;
         if let Some(err) = &outcome.error {
             self.actions.push(AppAction::StatusMessage {
-                text: format!("Could not write {}: {err}", item.relative),
+                text: format!("Can't write {}: {err}", item.relative),
                 is_error: true,
             });
         } else if outcome.count > 0 {
@@ -850,6 +942,7 @@ impl SearchState {
             match_count: self.results.len(),
             file_count: self.groups.len(),
             replacement: self.replace_text.clone(),
+            is_part: self.truncated,
         });
         self.pending_confirm.as_ref()
     }
@@ -859,50 +952,36 @@ impl SearchState {
         self.pending_confirm = None;
     }
 
-    /// Executes Replace All after explicit user confirmation (`DawnScene.ReplaceListed`).
-    /// Open buffers are updated via `rewrite_open` so the editor keeps undo/dirty ownership.
-    pub fn confirm_replace_all<FOpen, FRewrite>(
-        &mut self,
-        open_text: FOpen,
-        rewrite_open: FRewrite,
-    ) -> Vec<ReplacedFile>
-    where
-        FOpen: FnMut(&Path) -> Option<String>,
-        FRewrite: FnMut(&Path, String),
-    {
-        self.confirm_replace_all_checked(|_| None, open_text, rewrite_open)
-    }
-
-    /// [`Self::confirm_replace_all`] that first asks `stale` about every listed file. A returned
+    /// Begins Replace All after explicit user confirmation (`DawnScene.ReplaceListed`).
+    /// Open buffers are updated via `rewrite_open` so the editor keeps undo/dirty ownership. The closed files are still to be
+    /// written with [`ReplacingAll::write`], and [`Self::finish_replace_all`] says what came of it.
+    ///
+    /// First asks `stale` about every listed file. A returned
     /// reason leaves that file entirely untouched (no write to disk, no change to a buffer) and is
     /// reported in one status line, so a file edited or changed on disk after the scan is never
     /// overwritten from out-of-date match positions. The host should search again afterwards.
-    pub fn confirm_replace_all_checked<FStale, FOpen, FRewrite>(
+    pub fn begin_replace_all<FStale, FOpen, FRewrite>(
         &mut self,
         mut stale: FStale,
         open_text: FOpen,
         rewrite_open: FRewrite,
-    ) -> Vec<ReplacedFile>
+    ) -> Option<ReplacingAll>
     where
         FStale: FnMut(&Path) -> Option<String>,
         FOpen: FnMut(&Path) -> Option<String>,
         FRewrite: FnMut(&Path, String),
     {
-        let Some((query, options)) = self.last_search.clone() else {
-            self.pending_confirm = None;
-            return Vec::new();
-        };
+        self.pending_confirm = None;
+        let (query, options) = self.last_search.clone()?;
         if self.results.is_empty() {
-            self.pending_confirm = None;
-            return Vec::new();
+            return None;
         }
         let with = self.replace_text.clone();
-        self.pending_confirm = None;
 
         let mut skipped: Vec<(String, String)> = Vec::new();
         let mut skipped_keys: HashSet<String> = HashSet::new();
         let mut taken: Vec<SearchResult> = Vec::with_capacity(self.results.len());
-        for item in &self.results {
+        for item in self.results.iter() {
             let key = normalize_path_key(&item.path);
             if skipped_keys.contains(&key) {
                 continue;
@@ -924,7 +1003,7 @@ impl SearchState {
             let more = skipped.len().saturating_sub(shown.len());
             self.actions.push(AppAction::StatusMessage {
                 text: format!(
-                    "Left {} alone: {}{}",
+                    "Skipped {}: {}{}",
                     crate::words::counted(skipped.len(), "file"),
                     shown.join(", "),
                     if more > 0 {
@@ -937,23 +1016,29 @@ impl SearchState {
             });
         }
 
-        let relative_of: HashMap<String, &str> = taken
+        let relative_of = taken
             .iter()
-            .map(|item| (normalize_path_key(&item.path), item.relative.as_str()))
+            .map(|item| (normalize_path_key(&item.path), item.relative.clone()))
             .collect();
-        let done = replace_in(&taken, &query, &with, options, open_text, rewrite_open);
+        let (done, closed) = replace_in_open(&taken, &query, &with, options, open_text, rewrite_open);
+        Some(ReplacingAll { done, closed, relative_of })
+    }
+
+    /// Reports a Replace All whose files have been written, every one that wasn't by its name.
+    pub fn finish_replace_all(&mut self, all: ReplacingAll) -> Vec<ReplacedFile> {
+        let ReplacingAll { done, relative_of, .. } = all;
         let mut total_replaced = 0usize;
         let mut files_changed = 0usize;
+        let mut files_failed = 0usize;
         for file in &done {
             if let Some(err) = &file.error {
+                files_failed += 1;
                 let shown = relative_of
                     .get(&normalize_path_key(&file.path))
-                    .map_or_else(
-                        || file.path.display().to_string(),
-                        |name| (*name).to_owned(),
-                    );
+                    .cloned()
+                    .unwrap_or_else(|| file.path.display().to_string());
                 self.actions.push(AppAction::StatusMessage {
-                    text: format!("Could not write {shown}: {err}"),
+                    text: format!("Can't write {shown}: {err}"),
                     is_error: true,
                 });
             } else if file.count > 0 {
@@ -963,15 +1048,31 @@ impl SearchState {
         }
         let label = hits_said(total_replaced);
         let files_label = files_said(files_changed);
+        // The status bar shows only this last one, the names are in Output.
+        let failed = match files_failed {
+            0 => String::new(),
+            _ => format!("; {} not changed, see Output", files_said(files_failed)),
+        };
         self.actions.push(AppAction::StatusMessage {
-            text: format!("Replaced {label} in {files_label}"),
-            is_error: total_replaced == 0,
+            text: format!("Replaced {label} in {files_label}{failed}"),
+            is_error: total_replaced == 0 || files_failed > 0,
         });
         // Clear replaced entries; caller should trigger `search_now` with fresh open buffers.
-        self.results.clear();
-        self.groups.clear();
+        self.results = Rc::default();
+        self.groups = Rc::default();
         self.selected_index = None;
         done
+    }
+
+    /// What wasn't searched and why, `""` when all of it was. Files without text are only of interest where nothing was found.
+    pub fn left_out_text(&self) -> String {
+        if self.is_scanning() || self.last_search.is_none() {
+            return String::new();
+        }
+        let binary = if self.results.is_empty() { self.left_out.binary } else { 0 };
+        let left_out = LeftOut { binary, ..self.left_out };
+        let most_read = if self.reads_large { MAX_READ_BYTES_LARGE } else { MAX_READ_BYTES };
+        left_out.says(most_read, "not searched")
     }
 
     /// What the line under the fields says: the mistake in a regular expression, that it is looking, how many hits there are in
@@ -994,12 +1095,12 @@ impl SearchState {
             return SEARCH_HINT.to_owned();
         }
         if self.results.is_empty() && self.only_open {
-            return "No hits in the files that are open.".to_owned();
+            return "No matches in open files".to_owned();
         }
         if self.results.is_empty() {
-            return "No hits. The fields for files and the setting search_exclude can leave some out.".to_owned();
+            return "No matches. Files can be excluded by the fields above and by the setting search_exclude.".to_owned();
         }
-        let more = if self.truncated { ", and there are more" } else { "" };
+        let more = if self.truncated { ", result limit reached" } else { "" };
         let files = counted(self.groups.len(), if self.only_open { "open file" } else { "file" });
         format!("{} in {files}{more}", hits_said(self.results.len()))
     }
@@ -1034,7 +1135,7 @@ mod arriving_tests {
         tell.send(SearchSaid::Found(vec![(7, vec![hit("h.rs", 1), hit("h.rs", 4)])])).unwrap();
         assert!(state.poll_results());
         assert!(state.is_scanning() && !state.can_replace());
-        assert_eq!(state.summary_text(), "2 hits in 1 file so far...");
+        assert_eq!(state.summary_text(), "2 matches in 1 file so far...");
         state.select_index(1);
 
         tell.send(SearchSaid::Found(vec![(2, vec![hit("c.rs", 9)])])).unwrap();
@@ -1048,6 +1149,19 @@ mod arriving_tests {
         assert!(state.poll_results());
         assert!(!state.is_scanning());
         assert_eq!((state.results().len(), state.selected_index()), (4, Some(3)));
+    }
+
+    #[test]
+    fn the_first_hit_is_lit_whichever_file_was_read_first() {
+        let (tell, runner) = SearchRunner::told();
+        let mut state = SearchState { runner, ..SearchState::new() };
+        tell.send(SearchSaid::Found(vec![(7, vec![hit("h.rs", 1)])])).unwrap();
+        assert!(state.poll_results());
+        assert_eq!(state.selected_index(), Some(0));
+        let results = vec![hit("a.rs", 1), hit("h.rs", 1)];
+        tell.send(SearchSaid::Done(SearchOutcome { results, ..SearchOutcome::default() })).unwrap();
+        assert!(state.poll_results());
+        assert_eq!(state.selected_index(), Some(0), "nobody went to the one of h.rs");
     }
 
     #[test]

@@ -10,7 +10,7 @@
 //! - `terminal_handle_file_drop(point, paths) -> bool`: call for dropped files before opening
 //!   the file; `true` means a terminal pane took the path (typed at its prompt, quoted for that
 //!   shell). `terminal_file_drag_hover(Some(point), n)` / `(None, 0)` while files are held.
-//! - `terminal_run_command(id)` for the palette, `terminal_find()`, `terminal_kill_active()`,
+//! - `terminal_run_command(id)` for the palette, `terminal_find()`,
 //!   `terminal_run_named("next_tab" | "previous_tab" | "rename_tab" | "previous_command" |
 //!   "next_command" | ...)` for menu items and palette entries.
 //! - `terminal_file_saved(path)` after a save, for the user's `keys.hor`.
@@ -27,14 +27,7 @@
 mod old_plugins;
 
 /// What a new `keys.hor` of the terminal begins with.
-const KEYS_STARTER: &str = "\
-// Keys over the terminal's own: a command by its name and the key it is on
-// (\"\" for none), written like Ctrl+Shift+T. Delete or change the line below.
-
-let keys = {
-    find: \"Ctrl+F\",
-};
-";
+const KEYS_STARTER: &str = "// Overrides for the terminal's shortcuts: command name and key, written like Ctrl+Shift+T,\n// \"\" for none.\n\nlet keys = {\n    find: \"Ctrl+F\",\n};\n";
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -43,33 +36,33 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use glam::Vec2;
-use horizon::layout::Style;
 use horizon::prelude::*;
-use horizon::ui::lists::TabStripView;
-use horizon::ui::platform::{ConfirmAlertRequest, PlatformDialogs};
-use horizon::ui::{Action, WidgetId};
-use horizon_core::{Color, Rect};
-use horizon_graphics::{Font, TextOptions};
-use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
+use horizon::ui::commands::Choice;
+use horizon::ui::controls::Toolbar;
+use horizon::ui::look::space;
+use horizon::ui::palette::{CommandPalette, PaletteRow};
+use horizon::ui::terminal_tabs::{TerminalEvent, TerminalTabId, TerminalTabs, same_path};
+use horizon::ui::{Action, Widget as _, WidgetId};
+use horizon_terminal::commands::TerminalCommands;
 use horizon_terminal::intellisense::is_on_another_machine;
+use horizon_terminal::line_syntax::{ShellKind, shell_kind_of};
 use horizon_terminal::problems::links::TerminalLink;
 use horizon_terminal::split_tree::SplitOrientation;
-use horizon_ui::{Cursor, EventCtx, Paint, Widget};
 
+use super::ask::Question;
+use super::navigation::list_place;
 use super::panels::route_terminal_event;
 use super::previews::{open_external_url, validate_external};
 use super::shell::ClipboardFor;
 use crate::bridge::{AppAction, BottomTab};
 use crate::dock::BOTTOM_ID;
+use crate::menus::{TerminalState as TerminalInFront, of_terminal};
+use super::shell::keys_with_own;
 use horizon_ui::theme::Tone;
 use crate::search::normalize_path_key;
+use crate::settings::keys_shown;
 use crate::testing::format_duration;
-use crate::terminal::{
-    ASK_AGENT_ACTION, Terminal, TerminalEvent, TerminalTabId, same_path, shell_kind_of,
-};
-use crate::theme::{TerminalMenu, build_terminal_menu};
 use crate::tools::output::{OutputChannelId, OutputStream};
-use crate::tools::catalog::locate_on_path;
 use crate::tools::launch::ProgramCall;
 use crate::tools::tasks::{HexTask, TaskGroup, TaskPlan, TaskTerminal, chain_command_line};
 use crate::vcs::NameFor;
@@ -91,15 +84,51 @@ pub(super) const TERMINAL_COMMANDS: &[(&str, &str)] = &[
     ("terminal.previous_tab", "Terminal: Previous Terminal"),
     ("terminal.rename_tab", "Terminal: Rename Terminal..."),
     ("terminal.toggle_zoom", "Terminal: Toggle Maximized Pane"),
+    ("terminal.focus_left", "Terminal: Focus Left Pane"),
+    ("terminal.focus_right", "Terminal: Focus Right Pane"),
+    ("terminal.focus_up", "Terminal: Focus Pane Above"),
+    ("terminal.focus_down", "Terminal: Focus Pane Below"),
+    ("terminal.zoom_in", "Terminal: Increase Font Size"),
+    ("terminal.zoom_out", "Terminal: Decrease Font Size"),
+    ("terminal.zoom_reset", "Terminal: Reset Font Size"),
     ("terminal.previous_command", "Terminal: Go to Previous Command"),
     ("terminal.next_command", "Terminal: Go to Next Command"),
     ("terminal.select_output", "Terminal: Select Output of Last Command"),
     ("terminal.copy_output", "Terminal: Copy Output of Last Command"),
-    ("terminal.rerun", "Terminal: Run Last Command Again"),
+    ("terminal.rerun", "Terminal: Rerun Last Command"),
+    ("terminal.rerun_on_save", "Terminal: Run Last Command on Save"),
+    ("terminal.first_error", "Terminal: Go to First Error of Last Command"),
+    ("terminal.ask_agent", "Terminal: Ask Agent About Last Error"),
     ("terminal.history_search", "Terminal: Run Recent Command..."),
     ("terminal.scroll_top", "Terminal: Scroll to Top"),
     ("terminal.scroll_bottom", "Terminal: Scroll to Bottom"),
 ];
+
+/// The commands of Hex that keep their keys while the keyboard is in the terminal. They come back as
+/// [`TerminalEvent::CommandTriggered`].
+const HEX_COMMANDS: &[(&str, &str, &str)] = &[
+    ("hex_panel", "Toggle Panel", "Ctrl+J"),
+    ("hex_terminal", "Toggle Terminal", ""),
+    ("hex_next_part", "Focus Next Part", "F6"),
+    ("hex_previous_part", "Focus Previous Part", "Shift+F6"),
+    ("hex_terminal_focus", "Focus Terminal", "Ctrl+`"),
+    ("hex_new_terminal", "New Terminal", "Ctrl+Shift+`"),
+    ("hex_run", "Run", "F5"),
+    ("hex_stop", "Stop Debugging", "Shift+F5"),
+    ("hex_palette", "Command Palette", "F1"),
+    ("hex_run_to_terminal", "Run in Terminal", ""),
+];
+
+const NO_COMMAND: &str = "No previous command, or shell integration isn't active";
+
+/// The name of the button that asks an agent about a command that failed.
+const ASK_AGENT: &str = "ask_agent_to_fix";
+
+fn register_hex_commands(commands: &mut TerminalCommands) {
+    for &(name, title, key) in HEX_COMMANDS {
+        commands.register(name, title, || {}, key, None);
+    }
+}
 
 /// Largest clipboard payload a terminal (OSC 52 / copy) may hand to the OS clipboard.
 const MAX_CLIPBOARD_BYTES: usize = 1 << 20;
@@ -208,10 +237,48 @@ impl super::HexApp {
     /* ---------------------------------------------------------------------------------------- */
 
     /// Runs `f` against the mounted terminal dock, `None` before the UI is built.
-    pub(super) fn terminal_with<R>(&mut self, f: impl FnOnce(&mut Terminal) -> R) -> Option<R> {
+    pub(super) fn terminal_with<R>(&mut self, f: impl FnOnce(&mut TerminalTabs) -> R) -> Option<R> {
         let id = self.terminal_panel?;
-        self.with_bottom_ui(|ui| ui.get_mut::<Terminal>(id).map(f))
+        self.with_bottom_ui(|ui| ui.get_mut::<TerminalTabs>(id).map(f))
             .flatten()
+    }
+
+    /// Only looks at the terminals, which draws nothing again.
+    pub(super) fn terminal_read<R>(&self, f: impl FnOnce(&TerminalTabs) -> R) -> Option<R> {
+        self.read_bottom_ui(|ui| self.terminal_panel.and_then(|id| ui.get::<TerminalTabs>(id)).map(f)).flatten()
+    }
+
+    /// The buttons of the terminal in the head of the panel, while the terminal is what it shows. In the Terminal workspace they
+    /// are in the row of the tabs.
+    pub(super) fn terminal_show_tools(&mut self) {
+        let is_shown = self.bottom_visible && self.bottom_tab == BottomTab::Terminal && !self.dusk_active();
+        let (Some(bar), Some(strip)) = (self.bottom_tools, self.bottom_tabs) else {
+            return;
+        };
+        let tools = if is_shown { self.terminal_read(TerminalTabs::tools).unwrap_or_default() } else { Vec::new() };
+        let is_the_same = |ui: &horizon_ui::Ui| ui.get::<Toolbar>(bar).is_none_or(|bar| bar.tools() == tools);
+        if self.read_bottom_ui(is_the_same).unwrap_or(true) {
+            return;
+        }
+        let bar_width = Toolbar::new(tools.clone()).measure(&horizon_graphics::Font::ui(), Vec2::MAX).x;
+        self.with_bottom_ui(|ui| {
+            if let Some(bar) = ui.get_mut::<Toolbar>(bar) {
+                bar.set_tools(tools);
+            }
+            if let Some(style) = ui.style_mut(strip) {
+                style.margin.right = super::PANEL_BUTTONS_W + bar_width;
+            }
+        });
+        self.layout_dirty = true;
+        self.ui.request_redraw();
+    }
+
+    /// One of these buttons was pressed.
+    pub(super) fn terminal_press_tool(&mut self, tool: &str) {
+        let place = self.bottom_tools.and_then(|bar| self.read_bottom_ui(|ui| ui.bounds(bar)).flatten()).unwrap_or_default();
+        self.terminal_with(|term| term.press_tool(tool, vec2(place.right(), place.bottom() + space::HAIR)));
+        // The press took the keyboard from the terminal.
+        self.terminal_take_keyboard();
     }
 
     /// One-time wiring right after `build_ui` mounts the terminal: the settings, which were read before there was a
@@ -221,7 +288,13 @@ impl super::HexApp {
         self.preferences_apply_terminal(&settings, true, false);
         let folder = self.terminal_user_folder();
         let own = Rc::clone(&self.terminal_state.own_folders);
+        let (began, has_the_window) = (Instant::now(), self.dusk_active());
         self.terminal_with(|term| {
+            register_hex_commands(term.commands_mut());
+            Self::dusk_dress_tabs(term, has_the_window);
+            term.set_time(move || began.elapsed().as_secs_f64(), crate::words::time_of_day);
+            #[cfg(not(target_arch = "wasm32"))]
+            term.set_find_program(crate::tools::catalog::locate_on_path);
             term.set_shell_folder(folder);
             term.set_file_exists(move |path| may_look_for(path, &own.borrow()) && Path::new(path).is_file());
         });
@@ -238,7 +311,7 @@ impl super::HexApp {
         {
             return false;
         }
-        self.tools_hide_bottom_widgets();
+        self.tools_hide_values();
         self.terminal_show();
         true
     }
@@ -294,7 +367,7 @@ impl super::HexApp {
         }
         let news = super::session::rust_hex_data_dir().and_then(|data| old_plugins::news(&data));
         if let Some(news) = news {
-            let guide = AppAction::RunCommand(super::hidl_project::EXTENSIONS_GUIDE.to_owned());
+            let guide = AppAction::RunCommand(super::help::EXTENSIONS_GUIDE.to_owned());
             let open = super::shell::NoticeAction::new("Writing an Extension", guide);
             self.shell_notify(super::shell::NoticeSeverity::Warning, news, vec![open]);
         }
@@ -331,20 +404,11 @@ impl super::HexApp {
 
     /// Makes the Terminal bottom tab visible and focused (no shell started here).
     pub(super) fn terminal_reveal(&mut self) {
-        self.tools_hide_bottom_widgets();
+        self.tools_hide_values();
         self.bottom_tab = BottomTab::Terminal;
         self.bottom_visible = true;
         self.dock.set_tool_panel_visible(BOTTOM_ID, true);
-        let tabs = self.bottom_tabs;
-        self.with_bottom_ui(|pane_ui| {
-            if let Some(strip) = tabs.and_then(|id| pane_ui.get_mut::<TabStripView>(id))
-                && let Some(pos) = BottomTab::ALL
-                    .iter()
-                    .position(|t| *t == BottomTab::Terminal)
-            {
-                strip.strip.set_active(pos);
-            }
-        });
+        self.bottom_mark_tab(BottomTab::Terminal);
         self.sync_bottom_visibility();
         self.terminal_take_keyboard();
         self.layout_dirty = true;
@@ -377,7 +441,8 @@ impl super::HexApp {
     /// `AppAction::ToggleOrFocusTerminal`: hides the panel when the terminal is already the
     /// visible bottom tab, otherwise shows it and starts a shell if none is running.
     pub(super) fn terminal_toggle_or_focus(&mut self) {
-        if self.terminal_visible() {
+        // In the workspace of the terminal there is nothing it could make room for.
+        if self.terminal_visible() && !self.dusk_active() {
             self.bottom_visible = false;
             self.dock.set_tool_panel_visible(BOTTOM_ID, false);
             self.sync_bottom_visibility();
@@ -501,21 +566,21 @@ impl super::HexApp {
             })
             .unwrap_or_default();
         if listed.is_empty() {
-            self.set_status("No shells were found on this machine", true);
+            self.set_status("No shells found", true);
             return;
         }
         let (ids, labels): (Vec<String>, Vec<String>) = listed.into_iter().unzip();
         self.terminal_open_prompt(PromptRequest {
             purpose: PromptPurpose::Shell(ids),
             title: "Select Shell".to_owned(),
-            message: "Open a new terminal with:".to_owned(),
+            message: "Select a shell for the new terminal".to_owned(),
             kind: PromptKind::Choice { items: labels },
         });
     }
 
     /// Moves keyboard focus between the editor and the terminal (`hex_terminal_focus`).
     pub(super) fn terminal_toggle_focus(&mut self) {
-        if self.terminal_visible() && self.terminal_is_focused() {
+        if self.terminal_visible() && self.terminal_is_focused() && !self.dusk_active() {
             self.focus_editor_slot();
         } else {
             self.terminal_show();
@@ -524,7 +589,7 @@ impl super::HexApp {
 
     /// Closes every terminal tab and its PTY (call on exit; `Terminal` also does this on drop).
     pub(super) fn terminal_shutdown(&mut self) {
-        self.terminal_with(Terminal::close_all_tabs);
+        self.terminal_with(TerminalTabs::close_all_tabs);
         self.terminal_state.seen_panes.clear();
     }
 
@@ -535,7 +600,7 @@ impl super::HexApp {
     }
 
     fn terminal_visible(&self) -> bool {
-        self.bottom_visible && self.bottom_tab == BottomTab::Terminal && self.tools_state.panel_ids.in_front.is_none()
+        self.bottom_visible && self.bottom_tab == BottomTab::Terminal && !self.tools_state.panel_ids.shows_values
     }
 
     /// Files dropped on the window at `point` (UI space, the same as the terminal's pane
@@ -559,7 +624,7 @@ impl super::HexApp {
             }
             Some(false) => {
                 self.set_status(
-                    "Nothing was typed: the shell has ended or the path cannot be typed safely",
+                    "Nothing inserted: the shell has exited or the path contains unsafe characters",
                     true,
                 );
                 true
@@ -579,7 +644,7 @@ impl super::HexApp {
     /// and leaves the keyboard in the pane; `Enter`/`F3` and `Shift+Enter`/`Shift+F3` step.
     pub(super) fn terminal_find(&mut self) {
         self.terminal_show();
-        self.terminal_with(Terminal::begin_find);
+        self.terminal_with(TerminalTabs::begin_find);
     }
 
     /// Runs the selected text in a shell, or the line with the caret when nothing is selected. The keyboard stays in the
@@ -590,7 +655,7 @@ impl super::HexApp {
             if selected.is_empty() { code.document().line_at(code.caret_position().line).to_owned() } else { selected }
         });
         let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
-            self.set_status("There is nothing to run here", false);
+            self.set_status("Nothing to run", false);
             return;
         };
         let only_tasks = self.terminal_with(|term| term.tab_count() > 0 && !term.show_a_shell()).unwrap_or(false);
@@ -623,10 +688,18 @@ impl super::HexApp {
             _ => {}
         }
         if self.terminal_with(|term| term.active_tab().is_none()).unwrap_or(true) {
-            self.set_status("No terminal is open", false);
+            self.set_status("No terminal open", false);
             return true;
         }
         self.terminal_show();
+        if name == "rerun_on_save" {
+            self.terminal_toggle_on_save();
+            return true;
+        }
+        if name == "ask_agent" {
+            self.terminal_ask_about_last();
+            return true;
+        }
         if name == "paste" {
             if let Some(tab) = self.terminal_with(|term| term.active_tab_id()).flatten() {
                 self.shell_ask_clipboard(ClipboardFor::Terminal(tab));
@@ -635,53 +708,90 @@ impl super::HexApp {
         }
         if !self.terminal_run_named(name) {
             let said = match name {
-                "copy" => "Nothing is selected in the terminal",
-                "find_next" | "find_previous" => "Nothing found in the terminal",
-                "next_tab" | "previous_tab" => "There is only this one terminal",
-                "previous_command" | "next_command" | "select_output" | "copy_output" | "rerun" => {
-                    "No command to go to, or this shell doesn't tell where its commands begin"
-                }
-                _ => "The terminal can't do that now",
+                "copy" => "No selection in the terminal",
+                "find_next" | "find_previous" => "No matches in the terminal",
+                "next_tab" | "previous_tab" => "No other terminal",
+                "previous_command" | "next_command" | "select_output" | "copy_output" | "rerun" => NO_COMMAND,
+                "focus_left" | "focus_right" | "focus_up" | "focus_down" => "No terminal pane in that direction",
+                "first_error" => "No error with a file location in the output of the last command",
+                _ => "Not available in the current state of the terminal",
             };
             self.set_status(said, false);
         }
         true
     }
 
-    fn terminal_open_menu(&mut self, at: Vec2, of_tab: bool) {
-        let keybindings = std::rc::Rc::clone(&self.keybindings);
-        let menu = self.terminal_with(|term| {
-            let pane = (!of_tab).then(|| TerminalMenu {
-                has_selection: term.active_pane().is_some_and(|pane| pane.has_selection()),
-                is_split: term.active_tab().is_some_and(|tab| tab.pane_count() > 1),
-            });
-            let keybindings = keybindings.borrow();
-            build_terminal_menu(pane, &|id| {
-                // The terminal has the first word on a key while the keyboard is in it.
-                let own = match id {
-                    "terminal.paste" => "Ctrl+Shift+V",
-                    "terminal.split" => term.key_of("split_right"),
-                    "terminal.new" => term.key_of("new_tab"),
-                    _ => term.key_of(id.trim_start_matches("terminal.")),
-                };
-                if own.is_empty() { keybindings.shortcut_of(id).unwrap_or_default().to_owned() } else { own.to_owned() }
-            })
+    /// The last command runs again at every save, or no longer.
+    fn terminal_toggle_on_save(&mut self) {
+        let outcome = self.terminal_with(|term| {
+            let tab = term.active_tab_id()?;
+            let before = term.on_save_in(tab).map(str::to_owned);
+            let is_on = term.toggle_on_save(tab)?;
+            let command = if is_on { term.on_save_in(tab).map(str::to_owned) } else { before };
+            Some((is_on, one_line(&command.unwrap_or_default())))
         });
-        if let Some((model, actions)) = menu {
-            self.shell_open_terminal_menu_at(at, model, actions);
+        match outcome.flatten() {
+            Some((true, command)) => self.set_status(format!("{command} now runs on every save"), false),
+            Some((false, command)) => self.set_status(format!("{command} no longer runs on save"), false),
+            None => self.set_status(NO_COMMAND, false),
         }
+    }
+
+    /// An agent is asked what the last command failed with, as with the button below it.
+    fn terminal_ask_about_last(&mut self) {
+        if !self.terminal_has_agents() {
+            self.set_status("Agents are disabled", false);
+            return;
+        }
+        let has_failed = self.terminal_menu_state().has_failed;
+        match self.terminal_read(TerminalTabs::active_tab_id).flatten() {
+            Some(tab) if has_failed => self.terminal_block_action(tab, ASK_AGENT),
+            _ => self.set_status("The last command in this terminal didn't fail", false),
+        }
+    }
+
+    /// What the menus say about the terminal in front.
+    pub(super) fn terminal_menu_state(&self) -> TerminalInFront {
+        let of_tab = |term: &TerminalTabs| {
+            let Some(tab) = term.active_tab() else { return TerminalInFront::default() };
+            let pane = tab.active_pane();
+            TerminalInFront {
+                is_open: true,
+                has_selection: pane.is_some_and(|pane| pane.has_selection()),
+                panes: tab.pane_count(),
+                has_failed: pane.and_then(|pane| pane.last_run()).is_some_and(|block| block.failed()),
+                runs_on_save: term.on_save_in(tab.id).is_some(),
+                is_dropped_down: false,
+            }
+        };
+        let state = self.terminal_read(of_tab).unwrap_or_default();
+        TerminalInFront { is_dropped_down: self.dusk_quake_open(), ..state }
+    }
+
+    /// The keys that the terminal has for the commands of the menus, by the ids that they have there.
+    pub(super) fn terminal_menu_keys(&self) -> HashMap<String, String> {
+        let key = |term: &TerminalTabs, id: &str| match id {
+            "terminal.paste" => "Ctrl+Shift+V".to_owned(),
+            "terminal.split" => term.key_of("split_right").to_owned(),
+            "terminal.new" => term.key_of("new_tab").to_owned(),
+            id => term.key_of(id.trim_start_matches("terminal.")).to_owned(),
+        };
+        let ids = TERMINAL_COMMANDS.iter().map(|&(id, _)| id).chain(["terminal.new", "terminal.split"]);
+        let keys = self.terminal_read(|term| ids.map(|id| (id.to_owned(), key(term, id))).filter(|(_, key)| !key.is_empty()).collect::<Vec<_>>());
+        keys.unwrap_or_default().into_iter().map(|(id, key)| (id, keys_shown(&key))).collect()
+    }
+
+    fn terminal_open_menu(&mut self, at: Vec2, of_tab: bool) {
+        let (keys, own) = (self.shell_menu_keys(), self.terminal_menu_keys());
+        let pane = (!of_tab).then(|| self.terminal_menu_state());
+        let menu = of_terminal(pane, self.terminal_has_agents(), &|action| keys_with_own(&own, action, &keys));
+        self.shell_open_terminal_menu_at(at, menu);
     }
 
     /// Runs a terminal command by its name (`next_tab`, `previous_command`, `rename_tab`, ...),
     /// for menu items and palette entries.
     pub(super) fn terminal_run_named(&mut self, name: &str) -> bool {
         self.terminal_with(|term| term.run_command(name))
-            .unwrap_or(false)
-    }
-
-    /// Kills the active terminal tab and the shell in it (C# tab menu "Kill").
-    pub(super) fn terminal_kill_active(&mut self) -> bool {
-        self.terminal_with(Terminal::close_active_tab)
             .unwrap_or(false)
     }
 
@@ -708,7 +818,7 @@ impl super::HexApp {
             Ok(Some(plan)) => self.terminal_run_task_plan(plan),
             Ok(None) => {
                 self.set_status(
-                    format!("No {} task found in tasks.hor", group.as_str()),
+                    format!("No {} task in tasks.hor", group.as_str()),
                     false,
                 );
                 false
@@ -778,7 +888,7 @@ impl super::HexApp {
                 .usual_profile()
                 .cloned()
                 .unwrap_or_else(default_task_shell);
-            shell_kind_of(&profile) == "powershell"
+            shell_kind_of(&profile) == ShellKind::PowerShell
         })
         .unwrap_or(cfg!(windows))
     }
@@ -799,7 +909,7 @@ impl super::HexApp {
         }
         if !folder.is_dir() {
             self.set_status(
-                format!("Task '{name}': folder {} does not exist", folder.display()),
+                format!("Task '{name}': folder {} doesn't exist", folder.display()),
                 true,
             );
             return false;
@@ -814,19 +924,18 @@ impl super::HexApp {
 
         let trusted = consented || self.tools.is_workspace_trusted();
         if !trusted {
-            let request = ConfirmAlertRequest::new(
-                "Run task from an untrusted workspace?",
-                format!(
-                    "Task: {name}\nFolder: {}\nCommand: {}\n\nThis workspace is not trusted. \
-                     Only run commands you understand.",
-                    folder.display(),
-                    plan.command_line.trim()
-                ),
+            let question = Question::careful(
+                format!("run {name} {}", plan.command_line),
+                format!("Run {name} from an untrusted folder?"),
+                format!("Folder: {}. Only run commands you understand.", folder.display()),
+                ["Run", "Don't Run"],
             )
-            .with_labels("Run Task", "Cancel")
-            .critical(true);
-            if !PlatformDialogs::confirm_alert(&request) {
-                self.set_status(format!("Task '{name}' was not run"), false);
+            .with_code(plan.command_line.trim());
+            let (planned, by) = (plan.clone(), runner.clone());
+            let again = move |app: &mut Self| {
+                app.terminal_start_task_plan(planned.clone(), by.clone(), false);
+            };
+            if self.from_the_beginning(again, |app| app.answer_to(question)).is_none() {
                 return false;
             }
         }
@@ -843,7 +952,7 @@ impl super::HexApp {
             launch_task(term, &task_key, task_name, &folder_text, &chain, runner)
         });
         let Some((tab, panes, command, result)) = launched else {
-            self.set_status("The terminal is not available", true);
+            self.set_status("No terminal available", true);
             return false;
         };
         self.terminal_state.note_tab(tab, panes);
@@ -862,16 +971,16 @@ impl super::HexApp {
                     OutputStream::System,
                     false,
                 );
-                self.set_status(format!("Running task '{name}'…"), false);
+                self.set_status(format!("Running task '{name}'..."), false);
                 true
             }
             Err(message) => {
                 self.terminal_log(
-                    format!("Task '{name}' could not start: {message}"),
+                    format!("Can't start the task '{name}': {message}"),
                     OutputStream::Stderr,
                     true,
                 );
-                self.set_status(format!("Task '{name}' could not start: {message}"), true);
+                self.set_status(format!("Can't start the task '{name}': {message}"), true);
                 false
             }
         }
@@ -894,7 +1003,7 @@ impl super::HexApp {
             }
         }
         if cancelled == 0 && self.terminal_state.running_tasks.is_empty() {
-            self.set_status("No task is running", false);
+            self.set_status("No task running", false);
         }
         cancelled
     }
@@ -922,9 +1031,9 @@ impl super::HexApp {
         });
         let name = run.map(|r| r.name);
         let (line, is_error) = match (&name, code) {
-            (Some(n), 0) => (format!("Task '{n}' finished successfully"), false),
+            (Some(n), 0) => (format!("Task '{n}' finished"), false),
             (Some(n), -1) => (
-                format!("Task '{n}' was cancelled or ended abnormally"),
+                format!("Task '{n}' was canceled or terminated"),
                 true,
             ),
             (Some(n), c) => (format!("Task '{n}' failed with exit code {c}"), true),
@@ -961,7 +1070,6 @@ impl super::HexApp {
         self.tools
             .output
             .append_line(OutputChannelId::Tasks, text, stream, is_error);
-        self.tools_state.output_panel_dirty = true;
     }
 
     /* ---------------------------------------------------------------------------------------- */
@@ -978,7 +1086,7 @@ impl super::HexApp {
         }
 
         let events = self
-            .terminal_with(Terminal::take_events)
+            .terminal_with(TerminalTabs::take_events)
             .unwrap_or_default();
         if !events.is_empty() {
             self.terminal_route_events(events);
@@ -1000,7 +1108,7 @@ impl super::HexApp {
     /// Whether another question or a list has the keyboard now. `palette` says it as of the last frame until this one has begun, and
     /// what is chosen from a list often asks something in between.
     fn terminal_prompt_must_wait(&self) -> bool {
-        self.terminal_state.prompt.is_some() || self.nav_picker_open() || self.shell_command_palette_open() || self.dawn_picker_open()
+        self.terminal_state.prompt.is_some() || self.nav_picker_open() || self.dawn_picker_open()
     }
 
     /// After the user explicitly used the terminal, tabs and splits created with the dock's own
@@ -1034,10 +1142,6 @@ impl super::HexApp {
     pub(super) fn terminal_handle_actions(&mut self, raw: Vec<String>) {
         let mut events = Vec::new();
         for action in raw {
-            if action == "terminal.new-tab" {
-                self.terminal_open_empty_tab();
-                continue;
-            }
             if let Some(Some(event)) = self.terminal_with(|term| term.handle_action(&action)) {
                 events.push(event);
             }
@@ -1090,7 +1194,7 @@ impl super::HexApp {
                         self.terminal_state.pending_clipboard.push(text);
                     } else {
                         self.set_status(
-                            "Terminal clipboard write was too large and was dropped",
+                            "Clipboard write from the terminal rejected: too large",
                             true,
                         );
                     }
@@ -1101,7 +1205,7 @@ impl super::HexApp {
                     self.terminal_open_prompt(PromptRequest {
                         purpose: PromptPurpose::Rename(tab),
                         title: "Rename Terminal".to_owned(),
-                        message: "Tab name (empty for automatic):".to_owned(),
+                        message: "Leave empty for an automatic name".to_owned(),
                         kind: PromptKind::Text { initial: current },
                     });
                 }
@@ -1123,7 +1227,7 @@ impl super::HexApp {
                     self.terminal_open_prompt(PromptRequest {
                         purpose: PromptPurpose::RenamePane(tab),
                         title: "Rename Pane".to_owned(),
-                        message: "Pane name (empty for automatic):".to_owned(),
+                        message: "Leave empty for an automatic name".to_owned(),
                         kind: PromptKind::Text { initial: current },
                     });
                 }
@@ -1134,20 +1238,20 @@ impl super::HexApp {
                         self.terminal_open_prompt(PromptRequest {
                             purpose: PromptPurpose::Command(names),
                             title: "Terminal Commands".to_owned(),
-                            message: "Run:".to_owned(),
+                            message: "Select a terminal command".to_owned(),
                             kind: PromptKind::Choice { items: labels },
                         });
                     }
                 }
                 TerminalEvent::HistorySearchRequested { lines } => {
                     if lines.is_empty() {
-                        self.set_status("Nothing was run in the open terminals yet", false);
+                        self.set_status("No command history in the open terminals", false);
                     } else {
                         let items = lines.iter().map(|l| one_line(l)).collect();
                         self.terminal_open_prompt(PromptRequest {
                             purpose: PromptPurpose::History(lines),
                             title: "Recent Commands".to_owned(),
-                            message: "Put on the prompt:".to_owned(),
+                            message: "Select a command to insert at the prompt".to_owned(),
                             kind: PromptKind::Choice { items },
                         });
                     }
@@ -1156,9 +1260,11 @@ impl super::HexApp {
                     if let Some(path) = self.terminal_user_keys_file() {
                         routed.push(AppAction::OpenFile(path));
                     } else {
-                        self.set_status("No folder is available for the terminal's keys.hor", true);
+                        self.set_status("No folder available for the terminal's keys.hor", true);
                     }
                 }
+                TerminalEvent::NewRequested => self.terminal_new_tab(None),
+                TerminalEvent::SplitRequested => self.terminal_split(SplitOrientation::Horizontal),
                 TerminalEvent::BlockAction { tab, action } => {
                     self.terminal_block_action(tab, &action);
                 }
@@ -1172,7 +1278,7 @@ impl super::HexApp {
                     if path.is_file() {
                         routed.push(AppAction::OpenFileAt { path, line, column });
                     } else {
-                        self.set_status(format!("{} was not found", path.display()), true);
+                        self.set_status(format!("{} not found", path.display()), true);
                     }
                 }
                 TerminalEvent::SessionDirty => self.session_on_terminal_session_dirty(),
@@ -1191,13 +1297,13 @@ impl super::HexApp {
             None => (action, None),
         };
         match name {
-            ASK_AGENT_ACTION => {
+            ASK_AGENT => {
                 let report = self
                     .terminal_with(|term| term.failure_report(tab, row))
                     .flatten();
                 match report {
                     Some(report) => self.agentic_ask(report),
-                    None => self.set_status("That command is no longer in the terminal", true),
+                    None => self.set_status("The command is no longer in the terminal", true),
                 }
             }
             "rerun" => {
@@ -1209,7 +1315,7 @@ impl super::HexApp {
         }
     }
 
-    /// A file of the workspace was written: the commands set to run on save are typed again.
+    /// A file of the workspace was written: the commands that run at every save are typed again.
     pub(super) fn terminal_rerun_on_save(&mut self, path: &Path) {
         if !self
             .workspace_folders()
@@ -1218,11 +1324,11 @@ impl super::HexApp {
         {
             return;
         }
-        let Some((typed, waiting)) = self.terminal_with(Terminal::rerun_saved_blocks) else {
+        let Some((typed, waiting)) = self.terminal_with(TerminalTabs::run_on_save) else {
             return;
         };
         if typed == 0 && waiting > 0 {
-            self.set_status("Rerun on save waits for an empty terminal prompt", false);
+            self.set_status("The command that runs on save waits for an empty prompt in its terminal", false);
         }
     }
 
@@ -1237,6 +1343,7 @@ impl super::HexApp {
             "hex_new_terminal" => routed.push(AppAction::NewTerminal),
             "hex_run" => routed.push(AppAction::RunCommand("debug.continue".to_owned())),
             "hex_stop" => routed.push(AppAction::RunCommand("debug.stop".to_owned())),
+            "hex_palette" => routed.push(AppAction::ToggleCommandPalette),
             "hex_run_to_terminal" => {
                 self.terminal_run_group(TaskGroup::Run);
             }
@@ -1246,7 +1353,7 @@ impl super::HexApp {
 
     /// Resolves a clicked file link to an editor location (relative paths are resolved against
     /// the terminal's folder, then the workspace root). Only existing files open.
-    fn terminal_file_link_action(&mut self, link: &TerminalLink) -> Option<AppAction> {
+    pub(super) fn terminal_file_link_action(&mut self, link: &TerminalLink) -> Option<AppAction> {
         let Some(file) = link.file.as_deref() else {
             self.terminal_open_url(&link.target);
             return None;
@@ -1285,24 +1392,18 @@ impl super::HexApp {
     /// Opens an `http(s)` link in the system browser after an explicit click.
     /// A shell without bracketed paste runs every line that is pasted at once, before anybody has read it there.
     fn terminal_ask_about_lines(&mut self, tab: TerminalTabId, text: &str) {
-        const SHOWN: usize = 5;
+        const SHOWN: usize = 60;
         let lines: Vec<&str> = text.trim_end().lines().collect();
-        let mut preview: String = lines
-            .iter()
-            .take(SHOWN)
-            .map(|line| one_line(line).chars().take(100).chain(['\n']).collect::<String>())
-            .collect();
+        let mut shown: Vec<String> = lines.iter().take(SHOWN).map(|line| one_line(line)).collect();
         if lines.len() > SHOWN {
-            preview.push_str(&format!("and {} more\n", lines.len() - SHOWN));
+            shown.push(format!("and {} more", lines.len() - SHOWN));
         }
-        let request = ConfirmAlertRequest::new(
-            format!("Paste {} lines into the terminal?", lines.len()),
-            format!("{preview}\nThe shell runs each line at once."),
-        )
-        .with_labels("Paste", "Cancel");
-        if PlatformDialogs::confirm_alert(&request) {
-            self.terminal_with(|term| term.paste_in(tab, text, true));
-        }
+        let heading = format!("Paste {} lines into the terminal?", lines.len());
+        let question = Question::careful("lines to paste", heading, "The shell executes each line immediately.", ["Paste", "Don't Paste"]);
+        let text = text.to_owned();
+        self.ask_if(question.with_code(shown.join("\n")), move |app| {
+            app.terminal_with(|term| term.paste_in(tab, &text, true));
+        });
     }
 
     /// The text of the clipboard, which a right click asked for.
@@ -1318,27 +1419,25 @@ impl super::HexApp {
             Ok(url) => url.to_owned(),
             Err(reason) => {
                 self.terminal_state.last_refused_url = Some(target.to_owned());
-                self.set_status(format!("Link not opened: {reason}"), true);
+                self.set_status(format!("Link blocked: {reason}"), true);
                 return;
             }
         };
-        let request = ConfirmAlertRequest::new(
-            "Open this link in your browser?",
-            format!("{url}\n\nA program in the terminal printed this link."),
-        )
-        .with_labels("Open", "Cancel");
-        if !PlatformDialogs::confirm_alert(&request) {
-            self.terminal_state.last_refused_url = Some(url);
-            self.set_status("Link not opened", false);
-            return;
-        }
-        match open_external_url(&url) {
-            Ok(()) => self.set_status(format!("Opened {target}"), false),
-            Err(reason) => {
-                self.terminal_state.last_refused_url = Some(target.to_owned());
-                self.set_status(format!("Link not opened: {reason}"), true);
+        let question = Question::new("a link", "Open this link in your browser?", "The link was printed by a program in the terminal.", ["Open", "Cancel"]);
+        let target = target.to_owned();
+        self.ask(question.with_code(url.clone()), move |app, answer| {
+            if answer != Some(0) {
+                app.terminal_state.last_refused_url = Some(url);
+                return;
             }
-        }
+            match open_external_url(&url) {
+                Ok(()) => app.set_status(format!("Opened {target}"), false),
+                Err(reason) => {
+                    app.terminal_state.last_refused_url = Some(target);
+                    app.set_status(format!("Link blocked: {reason}"), true);
+                }
+            }
+        });
     }
 
     fn terminal_restart_shell(&mut self, tab: TerminalTabId) {
@@ -1378,7 +1477,7 @@ impl super::HexApp {
         self.terminal_open_prompt(PromptRequest {
             purpose: PromptPurpose::Clone,
             title: "Clone Repository".to_owned(),
-            message: "Address, or owner/name for one on GitHub:".to_owned(),
+            message: "Repository URL, or owner/name for GitHub".to_owned(),
             kind: PromptKind::Text { initial: typed },
         });
     }
@@ -1398,24 +1497,26 @@ impl super::HexApp {
             self.terminal_state.prompt_queue.push_back(request);
             return;
         }
-        let widget = PromptWidget::new(&request);
-        let screen = self.ui.viewport();
-        let size = vec2(
-            PromptWidget::WIDTH.min(screen.width.max(320.0)),
-            widget.height().min(screen.height.max(160.0)),
-        );
+        let list = match request.kind {
+            PromptKind::Text { initial } => {
+                let mut line = CommandPalette::of_a_host(request.title.as_str()).that_takes_text();
+                line.set_rows(vec![PaletteRow::head(request.title)]);
+                line.set_foot([("Enter", "done"), ("Escape", "cancel")], request.message);
+                line.set_query(initial.replace(['\r', '\n'], " "));
+                line
+            }
+            PromptKind::Choice { items } => {
+                let rows = items.into_iter().enumerate().map(|(at, name)| Choice::new(at.to_string(), name));
+                let mut list = CommandPalette::new(rows.collect());
+                list.set_hint(request.message);
+                list.set_answers(false);
+                list
+            }
+        };
+        let place = list_place(self.shell_frame_insets().top, self.ui.viewport());
         let previous_focus = self.ui.focused();
-        let id = self.ui.add(widget);
-        self.ui.set_style(
-            id,
-            Style {
-                anchor: Origin::Top,
-                pivot: Some(Origin::Top),
-                position: vec2(0.0, self.shell_frame_insets().top + 12.0),
-                size,
-                ..Default::default()
-            },
-        );
+        let id = self.ui.add(list);
+        self.ui.set_style(id, place);
         let z = self.popup_next_z();
         self.ui.set_z(id, z);
         self.ui.set_modal(id, true);
@@ -1429,7 +1530,7 @@ impl super::HexApp {
 
     fn terminal_close_prompt(&mut self) -> Option<PromptPurpose> {
         let overlay = self.terminal_state.prompt.take()?;
-        self.ui.remove(overlay.widget);
+        self.ui.dismiss(overlay.widget);
         self.ui.set_keyboard_focus(overlay.previous_focus);
         Some(overlay.purpose)
     }
@@ -1531,6 +1632,7 @@ pub(super) struct ProgramRun {
 }
 
 /// What runs the commands of a task.
+#[derive(Debug, Clone)]
 enum Runner {
     /// The shell of the usual profile, for what a user or a workspace wrote.
     Usual,
@@ -1544,7 +1646,7 @@ enum Runner {
 /// Returns `(tab, pane_count, command_line, result)`.
 #[cfg(not(target_arch = "wasm32"))]
 fn launch_task(
-    term: &mut Terminal,
+    term: &mut TerminalTabs,
     key: &str,
     name: String,
     folder: &str,
@@ -1556,7 +1658,7 @@ fn launch_task(
     // Re-join the dependency chain for the shell that will actually parse it.
     let command = match &runner {
         Runner::Program(run) => run.call.line(cfg!(windows)),
-        _ => chain_command_line(chain, shell_kind_of(&profile) == "powershell"),
+        _ => chain_command_line(chain, shell_kind_of(&profile) == ShellKind::PowerShell),
     };
     let tab = term.task_tab(key, name, folder, None);
     let panes = term.tab(tab).map_or(1, |t| t.pane_count());
@@ -1564,7 +1666,7 @@ fn launch_task(
     let result = match runner {
         Runner::Program(ProgramRun { call, environment }) => {
             let config = horizon_terminal::host::TerminalProcessConfig {
-                command: locate_on_path(&call.program).map_or(call.program, |at| at.to_string_lossy().into_owned()),
+                command: call.program,
                 args: call.arguments,
                 cwd: Some(PathBuf::from(folder)),
                 env: environment,
@@ -1583,7 +1685,7 @@ fn launch_task(
 
 #[cfg(target_arch = "wasm32")]
 fn launch_task(
-    _term: &mut Terminal,
+    _term: &mut TerminalTabs,
     _key: &str,
     _name: String,
     _folder: &str,
@@ -1594,71 +1696,71 @@ fn launch_task(
         TerminalTabId(0),
         0,
         String::new(),
-        Err("tasks need a native terminal".to_owned()),
+        Err("tasks require a native terminal".to_owned()),
     )
 }
 
 /// Starts the shell of `tab` again in the tab's folder.
 #[cfg(not(target_arch = "wasm32"))]
-fn restart_in_tab(term: &mut Terminal, tab: TerminalTabId) -> Option<Result<(), String>> {
+fn restart_in_tab(term: &mut TerminalTabs, tab: TerminalTabId) -> Option<Result<(), String>> {
     term.select_tab(tab);
     let profile = term.profile_of(tab).or_else(|| term.usual_profile()).cloned()?;
     let cwd = term.tab(tab).and_then(|t| t.active_cwd());
     Some(
         term.start_shell_in_tab(tab, &profile, cwd.as_deref())
-            .map_err(|err| format!("Cannot restart shell: {err}")),
+            .map_err(|err| format!("Can't restart the shell: {err}")),
     )
 }
 
 #[cfg(target_arch = "wasm32")]
-fn restart_in_tab(_term: &mut Terminal, _tab: TerminalTabId) -> Option<Result<(), String>> {
+fn restart_in_tab(_term: &mut TerminalTabs, _tab: TerminalTabId) -> Option<Result<(), String>> {
     None
 }
 
 /// Starts `profile` (or the usual one) in tab `id`'s active pane.
 #[cfg(not(target_arch = "wasm32"))]
 fn start_in_tab(
-    term: &mut Terminal,
+    term: &mut TerminalTabs,
     id: TerminalTabId,
     profile: Option<horizon_terminal::profiles::TerminalProfile>,
     cwd: Option<String>,
 ) -> Result<(), String> {
     let Some(profile) = profile.or_else(|| term.usual_profile().cloned()) else {
-        return Err("No shell profile is available".to_owned());
+        return Err("No shell profile available".to_owned());
     };
     term.start_shell_in_tab(id, &profile, cwd.as_deref())
-        .map_err(|err| format!("Cannot start {}: {err}", profile.name))
+        .map_err(|err| format!("Can't start {}: {err}", profile.name))
 }
 
 #[cfg(target_arch = "wasm32")]
 fn start_in_tab(
-    _term: &mut Terminal,
+    _term: &mut TerminalTabs,
     _id: TerminalTabId,
     _profile: Option<horizon_terminal::profiles::TerminalProfile>,
     _cwd: Option<String>,
 ) -> Result<(), String> {
-    Err("A native shell is not available in the browser".to_owned())
+    Err("Native shells aren't available in the browser".to_owned())
 }
 
 /// Starts a shell in the active pane unless one is attached.
 #[cfg(not(target_arch = "wasm32"))]
 fn start_active(
-    term: &mut Terminal,
+    term: &mut TerminalTabs,
     profile: Option<horizon_terminal::profiles::TerminalProfile>,
     cwd: Option<String>,
 ) -> Result<(), String> {
     term.ensure_shell_in_active_pane(profile.as_ref(), cwd.as_deref())
         .map(|_| ())
-        .map_err(|err| format!("Cannot start shell: {err}"))
+        .map_err(|err| format!("Can't start the shell: {err}"))
 }
 
 #[cfg(target_arch = "wasm32")]
 fn start_active(
-    _term: &mut Terminal,
+    _term: &mut TerminalTabs,
     _profile: Option<horizon_terminal::profiles::TerminalProfile>,
     _cwd: Option<String>,
 ) -> Result<(), String> {
-    Err("A native shell is not available in the browser".to_owned())
+    Err("Native shells aren't available in the browser".to_owned())
 }
 
 /* ------------------------------------------------------------------------------------------- */
@@ -1668,408 +1770,7 @@ fn start_active(
 /// What a program in a terminal prints may only lead to the web, never to the mail program.
 fn validate_url(target: &str) -> Result<&str, &'static str> {
     let url = validate_external(target)?;
-    if url.to_ascii_lowercase().starts_with("mailto:") { Err("only http and https links are opened") } else { Ok(url) }
-}
-
-/* ------------------------------------------------------------------------------------------- */
-/* Prompt widget                                                                                */
-/* ------------------------------------------------------------------------------------------- */
-
-/// Compact modal card: a single-line text field or a list of choices.
-///
-/// Emits `Action::Submitted(text)` / `Action::Submitted(index)` on Enter (or a click on a row)
-/// and `Action::Custom("dismiss")` on Escape.
-struct PromptWidget {
-    title: String,
-    message: String,
-    kind: PromptWidgetKind,
-}
-
-enum PromptWidgetKind {
-    Text {
-        text: String,
-        /// Byte offset of the caret inside `text` (always on a char boundary).
-        caret: usize,
-    },
-    Choice {
-        items: Vec<String>,
-        selected: usize,
-        scroll: usize,
-    },
-}
-
-impl PromptWidget {
-    const WIDTH: f32 = 520.0;
-    const PAD: f32 = 14.0;
-    const TITLE_PX: f32 = 14.0;
-    const BODY_PX: f32 = 12.5;
-    const HINT_PX: f32 = 11.0;
-    const ROW_H: f32 = 26.0;
-    const FIELD_H: f32 = 30.0;
-    const MAX_ROWS: usize = 10;
-
-    fn new(request: &PromptRequest) -> Self {
-        let kind = match &request.kind {
-            PromptKind::Text { initial } => {
-                let text = initial.replace(['\r', '\n'], " ");
-                let caret = text.len();
-                PromptWidgetKind::Text { text, caret }
-            }
-            PromptKind::Choice { items } => PromptWidgetKind::Choice {
-                items: items.clone(),
-                selected: 0,
-                scroll: 0,
-            },
-        };
-        Self {
-            title: request.title.clone(),
-            message: request.message.clone(),
-            kind,
-        }
-    }
-
-    fn header_height(&self) -> f32 {
-        let message = if self.message.is_empty() { 0.0 } else { 22.0 };
-        Self::PAD + 24.0 + message
-    }
-
-    fn rows(&self) -> usize {
-        match &self.kind {
-            PromptWidgetKind::Choice { items, .. } => items.len().clamp(1, Self::MAX_ROWS),
-            PromptWidgetKind::Text { .. } => 0,
-        }
-    }
-
-    fn height(&self) -> f32 {
-        let body = match &self.kind {
-            PromptWidgetKind::Text { .. } => Self::FIELD_H + 10.0,
-            PromptWidgetKind::Choice { .. } => self.rows() as f32 * Self::ROW_H + 6.0,
-        };
-        self.header_height() + body + 26.0 + Self::PAD
-    }
-
-    fn body_rect(&self, bounds: Rect) -> Rect {
-        let top = bounds.y + self.header_height();
-        let height = match &self.kind {
-            PromptWidgetKind::Text { .. } => Self::FIELD_H,
-            PromptWidgetKind::Choice { .. } => self.rows() as f32 * Self::ROW_H,
-        };
-        Rect::new(
-            bounds.x + Self::PAD,
-            top,
-            (bounds.width - Self::PAD * 2.0).max(0.0),
-            height,
-        )
-    }
-
-    fn submit_payload(&self) -> String {
-        match &self.kind {
-            PromptWidgetKind::Text { text, .. } => text.clone(),
-            PromptWidgetKind::Choice { selected, .. } => selected.to_string(),
-        }
-    }
-
-    fn move_selection(&mut self, delta: isize, absolute: Option<usize>) {
-        let rows = self.rows();
-        if let PromptWidgetKind::Choice {
-            items,
-            selected,
-            scroll,
-        } = &mut self.kind
-        {
-            let last = items.len().saturating_sub(1);
-            let next = match absolute {
-                Some(i) => i.min(last),
-                None => (*selected as isize + delta).clamp(0, last as isize) as usize,
-            };
-            *selected = next;
-            if next < *scroll {
-                *scroll = next;
-            } else if next >= *scroll + rows {
-                *scroll = next + 1 - rows;
-            }
-        }
-    }
-
-    fn insert(&mut self, incoming: &str) {
-        if let PromptWidgetKind::Text { text, caret } = &mut self.kind {
-            let clean: String = incoming
-                .chars()
-                .map(|c| {
-                    if c == '\n' || c == '\r' || c == '\t' {
-                        ' '
-                    } else {
-                        c
-                    }
-                })
-                .filter(|c| !c.is_control())
-                .collect();
-            if clean.is_empty() {
-                return;
-            }
-            text.insert_str(*caret, &clean);
-            *caret += clean.len();
-        }
-    }
-
-    fn edit_key(&mut self, key: Key) -> bool {
-        let PromptWidgetKind::Text { text, caret } = &mut self.kind else {
-            return false;
-        };
-        match key {
-            Key::Backspace => {
-                if *caret > 0 {
-                    let start = prev_boundary(text, *caret);
-                    text.replace_range(start..*caret, "");
-                    *caret = start;
-                }
-            }
-            Key::Delete => {
-                if *caret < text.len() {
-                    let end = next_boundary(text, *caret);
-                    text.replace_range(*caret..end, "");
-                }
-            }
-            Key::Left => *caret = prev_boundary(text, *caret),
-            Key::Right => *caret = next_boundary(text, *caret),
-            Key::Home => *caret = 0,
-            Key::End => *caret = text.len(),
-            _ => return false,
-        }
-        true
-    }
-}
-
-fn prev_boundary(text: &str, from: usize) -> usize {
-    text[..from]
-        .char_indices()
-        .next_back()
-        .map_or(0, |(i, _)| i)
-}
-
-fn next_boundary(text: &str, from: usize) -> usize {
-    text[from..]
-        .chars()
-        .next()
-        .map_or(from, |c| from + c.len_utf8())
-}
-
-/// Shortens `text` with an ellipsis so it is at most `max_w` wide at `px`.
-fn draw_line(ctx: &mut Paint<'_>, text: &str, px: f32, at: Vec2, color: Color) {
-    if text.is_empty() {
-        return;
-    }
-    let layout = ctx.font.layout_shared(text, px, &TextOptions::default());
-    ctx.canvas
-        .draw_text(ctx.font, &layout, at, px, ctx.scale, color);
-}
-
-impl Widget for PromptWidget {
-    fn measure(&self, _font: &Font, _available: Vec2) -> Vec2 {
-        Vec2::new(Self::WIDTH, self.height())
-    }
-
-    fn focusable(&self) -> bool {
-        true
-    }
-
-    fn accepts_text(&self) -> bool {
-        matches!(self.kind, PromptWidgetKind::Text { .. })
-    }
-
-    fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
-        match &self.kind {
-            PromptWidgetKind::Text { .. } => self
-                .body_rect(bounds)
-                .contains(point)
-                .then_some(Cursor::Text),
-            PromptWidgetKind::Choice { .. } => self
-                .body_rect(bounds)
-                .contains(point)
-                .then_some(Cursor::Pointer),
-        }
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        if !ctx.enabled {
-            return;
-        }
-        match &event.event {
-            InputEvent::Key {
-                key, down: true, ..
-            } => {
-                match *key {
-                    Key::Escape => ctx.emit(Action::Custom("dismiss".to_owned())),
-                    Key::Enter | Key::KeypadEnter => {
-                        ctx.emit(Action::Submitted(self.submit_payload()));
-                    }
-                    Key::Up => self.move_selection(-1, None),
-                    Key::Down => self.move_selection(1, None),
-                    Key::PageUp => self.move_selection(-(Self::MAX_ROWS as isize), None),
-                    Key::PageDown => self.move_selection(Self::MAX_ROWS as isize, None),
-                    Key::Home if matches!(self.kind, PromptWidgetKind::Choice { .. }) => {
-                        self.move_selection(0, Some(0));
-                    }
-                    Key::End if matches!(self.kind, PromptWidgetKind::Choice { .. }) => {
-                        self.move_selection(0, Some(usize::MAX));
-                    }
-                    other => {
-                        self.edit_key(other);
-                    }
-                }
-                ctx.consume();
-                ctx.redraw();
-            }
-            InputEvent::Text(text) | InputEvent::Paste(text) => {
-                if matches!(self.kind, PromptWidgetKind::Text { .. }) {
-                    let line = text.lines().next().unwrap_or("");
-                    self.insert(line);
-                    ctx.consume();
-                    ctx.redraw();
-                }
-            }
-            InputEvent::Pointer(pointer)
-                if pointer.phase == Phase::Down && pointer.button == MouseButton::Left =>
-            {
-                let body = self.body_rect(ctx.bounds);
-                let hit = match &self.kind {
-                    PromptWidgetKind::Choice { items, scroll, .. }
-                        if body.contains(pointer.position) =>
-                    {
-                        let row = ((pointer.position.y - body.y) / Self::ROW_H) as usize;
-                        let index = *scroll + row;
-                        (index < items.len()).then_some(index)
-                    }
-                    _ => None,
-                };
-                if let Some(index) = hit {
-                    self.move_selection(0, Some(index));
-                    ctx.emit(Action::Submitted(self.submit_payload()));
-                }
-                ctx.consume();
-                ctx.redraw();
-            }
-            _ => {}
-        }
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let bounds = ctx.bounds;
-        if bounds.is_empty() {
-            return;
-        }
-        let theme = ctx.theme;
-        ctx.canvas.rounded_rect(bounds, 6.0, theme.border);
-        let inner = Rect::new(
-            bounds.x + 1.0,
-            bounds.y + 1.0,
-            (bounds.width - 2.0).max(0.0),
-            (bounds.height - 2.0).max(0.0),
-        );
-        ctx.canvas.rounded_rect(inner, 5.0, theme.surface);
-
-        let text_w = (bounds.width - Self::PAD * 2.0).max(0.0);
-        let title = horizon_ui::look::parts::fit(ctx.font, &self.title, Self::TITLE_PX, text_w);
-        draw_line(
-            ctx,
-            &title,
-            Self::TITLE_PX,
-            Vec2::new(bounds.x + Self::PAD, bounds.y + Self::PAD),
-            theme.text,
-        );
-        if !self.message.is_empty() {
-            let message = horizon_ui::look::parts::fit(ctx.font, &self.message, Self::BODY_PX, text_w);
-            draw_line(
-                ctx,
-                &message,
-                Self::BODY_PX,
-                Vec2::new(bounds.x + Self::PAD, bounds.y + Self::PAD + 24.0),
-                theme.muted,
-            );
-        }
-
-        let body = self.body_rect(bounds);
-        match &self.kind {
-            PromptWidgetKind::Text { text, caret } => {
-                ctx.canvas.rounded_rect(body, 4.0, theme.border);
-                let field = Rect::new(
-                    body.x + 1.0,
-                    body.y + 1.0,
-                    (body.width - 2.0).max(0.0),
-                    (body.height - 2.0).max(0.0),
-                );
-                ctx.canvas.rounded_rect(field, 3.0, theme.background);
-                let avail = (field.width - 16.0).max(8.0);
-                // Scroll the visible text so the caret stays inside the field.
-                let mut start = 0;
-                while start < *caret
-                    && ctx.font.measure(&text[start..*caret], Self::BODY_PX).x > avail
-                {
-                    start = next_boundary(text, start);
-                }
-                let shown = horizon_ui::look::parts::fit(ctx.font, &text[start..], Self::BODY_PX, avail);
-                let line_h = ctx.font.line_height(Self::BODY_PX);
-                let y = field.y + ((field.height - line_h) * 0.5).max(0.0);
-                draw_line(
-                    ctx,
-                    &shown,
-                    Self::BODY_PX,
-                    Vec2::new(field.x + 8.0, y),
-                    theme.text,
-                );
-                let caret_x =
-                    field.x + 8.0 + ctx.font.measure(&text[start..*caret], Self::BODY_PX).x;
-                ctx.canvas.fill_rect(
-                    Rect::new(caret_x.min(field.right() - 4.0), y, 1.5, line_h),
-                    theme.accent,
-                );
-            }
-            PromptWidgetKind::Choice {
-                items,
-                selected,
-                scroll,
-            } => {
-                let rows = self.rows();
-                for (row, index) in (*scroll..items.len()).take(rows).enumerate() {
-                    let rect = Rect::new(
-                        body.x,
-                        body.y + row as f32 * Self::ROW_H,
-                        body.width,
-                        Self::ROW_H,
-                    );
-                    if index == *selected {
-                        ctx.canvas
-                            .rounded_rect(rect, 3.0, theme.accent.with_alpha(0.28));
-                    }
-                    let label =
-                        horizon_ui::look::parts::fit(ctx.font, &items[index], Self::BODY_PX, rect.width - 16.0);
-                    let line_h = ctx.font.line_height(Self::BODY_PX);
-                    draw_line(
-                        ctx,
-                        &label,
-                        Self::BODY_PX,
-                        Vec2::new(
-                            rect.x + 8.0,
-                            rect.y + ((rect.height - line_h) * 0.5).max(0.0),
-                        ),
-                        theme.text,
-                    );
-                }
-            }
-        }
-
-        let hint = match self.kind {
-            PromptWidgetKind::Text { .. } => "Enter to confirm · Esc to cancel",
-            PromptWidgetKind::Choice { .. } => "↑↓ to move · Enter to choose · Esc to cancel",
-        };
-        draw_line(
-            ctx,
-            hint,
-            Self::HINT_PX,
-            Vec2::new(bounds.x + Self::PAD, bounds.bottom() - Self::PAD - 12.0),
-            theme.muted,
-        );
-    }
+    if url.to_ascii_lowercase().starts_with("mailto:") { Err("only http and https links are allowed") } else { Ok(url) }
 }
 
 #[cfg(test)]
@@ -2079,8 +1780,8 @@ mod tests {
     use crate::app::pointer_tests::pointer;
     use crate::app::shortcut_tests::{app, with_a_file};
     use crate::app::tab_tests::tap;
-    use crate::terminal::TerminalEvent;
-    use crate::theme::{TerminalMenu, build_terminal_menu};
+    use horizon_ui::terminal_tabs::TerminalEvent;
+    use crate::menus::{TerminalState, of_terminal};
 
     #[test]
     fn a_link_in_the_terminal_leads_to_the_web_only() {
@@ -2136,15 +1837,15 @@ mod tests {
     #[test]
     fn the_menu_of_the_terminal_has_what_can_be_done_there() {
         let rows = |pane| {
-            let (menu, actions) = build_terminal_menu(pane, &|_| String::new());
+            let (menu, actions) = of_terminal(pane, true, &|_| None).into_parts();
             let rows: Vec<_> = menu.items.iter().filter(|row| !row.label.is_empty()).map(|row| (row.label.clone(), row.enabled)).collect();
             assert_eq!(rows.len(), actions.len(), "each does something");
             rows
         };
-        let of_pane = rows(Some(TerminalMenu { has_selection: false, is_split: true }));
+        let of_pane = rows(Some(TerminalState { panes: 2, ..TerminalState::default() }));
         assert_eq!(of_pane[0], ("Copy".to_owned(), false));
         assert!(of_pane.contains(&("Close Pane".to_owned(), true)));
-        let alone = rows(Some(TerminalMenu { has_selection: true, is_split: false }));
+        let alone = rows(Some(TerminalState { has_selection: true, panes: 1, ..TerminalState::default() }));
         assert_eq!((alone[0].1, alone.len()), (true, of_pane.len() - 1));
         assert_eq!(rows(None)[0].0, "New Terminal", "a tab has nothing to copy");
     }

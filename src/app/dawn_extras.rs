@@ -21,16 +21,19 @@ mod bookmarks;
 mod clips;
 mod focus;
 mod history;
-pub(super) use self::history::{Kept, kept_of};
+pub(super) use self::history::{Kept, keep_version, kept_of};
+#[cfg(test)]
+pub(super) use self::history::folder_of;
 // The lesson and the scratchpad's evaluator are self-contained modules of their own; they are
 // declared here, by path, because this module is their only user.
 #[path = "lessons.rs"]
-mod lessons;
+pub(super) mod lessons;
 mod live;
 #[path = "../tools/live_scratch.rs"]
 mod live_scratch;
 mod macros;
 mod note;
+pub(super) use self::note::NOTE_Z;
 pub(in crate::app) mod onboarding;
 mod picker;
 mod scratch;
@@ -45,15 +48,15 @@ use crate::bridge::AppAction;
 use crate::editor::TabId;
 use crate::settings::Settings;
 
-pub(super) use self::picker::DawnPick;
+pub(super) use self::picker::{CURRENT, DawnPick};
 
 /// The Rust Hex data folder's `sub` folder (never C# Hex's), `None` without a data folder.
-fn data_folder(sub: &str) -> Option<PathBuf> {
+pub(super) fn data_folder(sub: &str) -> Option<PathBuf> {
     Some(super::session::rust_hex_data_dir()?.join(sub))
 }
 
 /// FNV-1a of a string as 16 hex digits: names the folder of a file's history and a workspace's note.
-fn key_of(text: &str) -> String {
+pub(crate) fn key_of(text: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in text.bytes() {
         hash ^= u64::from(byte);
@@ -63,7 +66,7 @@ fn key_of(text: &str) -> String {
 }
 
 /// Milliseconds since the Unix epoch.
-fn now_unix_ms() -> u64 {
+pub(super) fn now_unix_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
@@ -250,6 +253,7 @@ impl HexApp {
             "dawn.carets_line_ends" => self.dawn_edit(|ed| ed.carets_at_line_ends()),
             // View
             "dawn.quick_note" => self.dawn_note_toggle(),
+            "view.show_tip" => self.dawn_show_tip(),
             "dawn.zen" => self.dawn_zen_toggle(),
             "dawn.focus" => self.dawn_stage_toggle(),
             "dawn.word_wrap" => self.dawn_switch("Word wrap", |settings| &mut settings.wrap_code),
@@ -290,6 +294,15 @@ impl HexApp {
         }
     }
 
+    /// The tooltip of what has the keyboard, for somebody who has no pointer on it. In code that is what the pointer would show there.
+    fn dawn_show_tip(&mut self) {
+        if self.shell_command_context().editor_focused {
+            self.queue.push(AppAction::RunCommand("lsp.hover".to_owned()));
+        } else if !self.ui.show_tip_of_focus() {
+            self.set_status("No tooltip for the focused element", false);
+        }
+    }
+
     /// Something of the editor on or off, saved with the rest of the settings.
     pub(super) fn dawn_switch(&mut self, name: &str, setting: fn(&mut Settings) -> &mut bool) {
         let on = {
@@ -311,38 +324,45 @@ impl HexApp {
             all
         };
         self.preferences_refresh();
-        self.set_status(if all { "Whitespace shown" } else { "Whitespace shown in what is selected" }, false);
+        self.set_status(if all { "Whitespace shown" } else { "Whitespace shown in the selection" }, false);
     }
 
-    /// `Ctrl+K M`: the language of the active document, picked from the editor's list.
-    fn dawn_language_mode(&mut self) {
-        let (languages, current) =
-            self.with_editor(|ed| (ed.available_languages(), ed.active_language_id()));
-        let mut rows: Vec<(horizon_ui::commands::Choice, DawnPick)> = Vec::new();
+    /// `Ctrl+K M`: the language of the active document, picked from all there are.
+    pub(super) fn dawn_language_mode(&mut self) {
+        let (mut languages, current, label) =
+            self.with_editor(|ed| (ed.available_languages(), ed.active_language_id(), ed.active_language_label()));
+        self.mount_active_editor();
+        if self.editor.is_empty() {
+            return;
+        }
+        languages.sort_by_key(|language| language.name.to_lowercase());
         let mut auto = horizon_ui::commands::Choice::new("auto", "Auto Detect");
         auto.icon = "wand".to_owned();
-        rows.push((auto, DawnPick::Language(None)));
-        for language in languages {
-            let mut choice =
-                horizon_ui::commands::Choice::new(language.id.clone(), language.name.clone());
-            choice.detail = language.id.clone();
+        auto.detail = format!("now {label}");
+        let row = |language: horizon_syntax::CodeLanguage| {
+            let mut choice = horizon_ui::commands::Choice::new(language.id.clone(), language.name);
+            choice.quiet = language.id.clone();
             if language.id == current {
-                choice.quiet = "current".to_owned();
+                choice.detail = CURRENT.to_owned();
             }
-            rows.push((choice, DawnPick::Language(Some(language.id))));
-        }
-        self.dawn_pick("Select Language Mode", rows);
+            (choice, DawnPick::Language(Some(language.id)))
+        };
+        let rows = std::iter::once((auto, DawnPick::Language(None))).chain(languages.into_iter().map(row)).collect();
+        self.dawn_pick("Select a language for this file", rows);
     }
 
-    /// Switch Editor View: the markdown preview or the layout designer of the file, back and forth.
+    /// Switch Editor View: the preview of Markdown or the cells of a table back and forth, and a layout as code, as both, and as a design.
     fn dawn_switch_view(&mut self) {
-        let ran = if self.designer_active() {
-            self.designer_run_command("designer.toggle")
+        let ran = if let Some(mode) = self.designer_mode() {
+            self.designer_show(mode.next());
+            true
+        } else if self.table_is_possible() {
+            self.table_run_command("table.toggle")
         } else {
             self.previews_run_command("preview.toggle")
         };
         if !ran {
-            self.set_status("This file has no other view", false);
+            self.set_status("No other view for this file", false);
         }
     }
 
@@ -357,11 +377,13 @@ impl HexApp {
             self.set_status("No problems", false);
             return;
         }
-        let here = self.active_location();
+        let here = self.active_location().map(|at| {
+            let column = self.rooms_column_at(&at.path, at.line, at.column);
+            (at.path, at.line, column)
+        });
         let key = |p: &crate::bridge::DiagnosticItem| (p.path.clone(), p.line, p.column);
         let pick = match here {
             Some(at) => {
-                let at = (at.path, at.line, at.column);
                 if forward {
                     problems
                         .iter()
@@ -378,7 +400,8 @@ impl HexApp {
             None => problems.first(),
         };
         if let Some(problem) = pick {
-            let (path, line, column) = (problem.path.clone(), problem.line, problem.column);
+            let (path, line) = (problem.path.clone(), problem.line);
+            let column = self.rooms_byte_at(&path, line, problem.column);
             self.queue.push(AppAction::OpenFileAt { path: path.clone(), line, column });
             self.intelligence_show_problem(path, line);
         }

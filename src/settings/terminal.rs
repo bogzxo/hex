@@ -9,7 +9,7 @@
 //!   values in the file are kept as they are, like every key this port doesn't know.
 //! * Windows-only rows (`wsl`) are shown only on Windows.
 //! * Nothing here touches the disk or the terminal widget: the host applies the settings it reads
-//!   (`Terminal::apply_settings`) after a change.
+//!   (`TerminalTabs::apply_settings`) after a change.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -22,53 +22,100 @@ use horizon_terminal::settings::{
 use horizon_ui::settings::{SettingKind, SettingsSections, SettingsSource, UiSetting};
 
 use super::choices::{HostChoices, font_choices, known_choices, profile_choices};
-use super::model::{HexSettings, SettingsScope, USUAL_TERMINAL_THEME};
-use super::ui::SettingsChangeNotice;
+use super::model::{HexSettings, USUAL_TERMINAL_THEME};
+use crate::theme::TERMINAL_PX;
 
 /// Settings of the terminal's own window, and of its own command line in place of the one of a shell. Hex has neither.
 const HIDDEN: &[&str] = &["theme", "scale", "quake_key", "history", "history_size"];
 
-/// How far apart the ends of a number can be for it to be a slider.
-const SLIDES_UP_TO: f32 = 3.0;
-const SLIDER_STEPS: f32 = 100.0;
-
 /// The terminal settings with Hex's defaults (nothing read, nothing on disk).
 #[must_use]
 pub fn usual_terminal_settings() -> TerminalSettings {
-    TerminalSettings::with_theme_defaults(Platform::current(), USUAL_TERMINAL_THEME, true)
+    let mut usual = TerminalSettings::with_theme_defaults(Platform::current(), USUAL_TERMINAL_THEME, true);
+    // The terminal is written in the font of code.
+    usual.font.clear();
+    usual
 }
 
 /// The group (section of the window) of a terminal setting, `Group` of `TerminalSettingsForm`.
 #[must_use]
 pub fn terminal_group(key: &str) -> &'static str {
     match key {
-        "theme" | "scale" | "font" | "text_scale" | "terminal_minimap" => "Display",
+        "theme" | "scale" | "font" | "text_scale" | "line_spacing" | "terminal_minimap" => "Display",
         "animations" | "animation_time" | "cursor_glide" => "Animation",
         "profile" | "wsl" | "close_on_exit" | "start_in" | "shell_integration" => "Shell",
         "highlight_line" | "plain_profiles" | "completion" | "completion_tools"
         | "highlight_output" => "Highlighting",
         "copy_on_select" | "right_click_paste" | "multi_line_paste_warning" | "bell" | "clipboard_write"
-        | "quake_key" => "Input and bell",
+        | "quake_key" => "Input and Bell",
         "scrollback" | "restore_sessions" => "Scrollback",
         _ => "Plugins",
     }
 }
 
-/// A row's title from its key: the words with a capital first.
-fn title_of(key: &str) -> String {
+/// What a setting is called here and what it does. Horizon describes them for a terminal in a window of its own.
+fn words_of(info: &TerminalSettingInfo) -> (&str, &str) {
+    match info.key {
+        "profile" => ("Default Shell", "Shell started in new terminals"),
+        "font" => ("Font", "Monospaced fonts only"),
+        "text_scale" => ("Font Size", "Font size of the terminal in pixels. Default: 15."),
+        "line_spacing" => ("Line Spacing", "Line height as a multiple of the font height. 1 is the minimum of the font."),
+        "terminal_minimap" => ("Minimap", "Shows an overview of the terminal content with a marker for each command"),
+        "scrollback" => ("Scrollback", "Number of lines kept above the visible area"),
+        "restore_sessions" => ("Restore Sessions", "Reopens the terminals of the last session at startup"),
+        "animations" => ("Animations", "Animates tabs and splits"),
+        "animation_time" => ("Animation Duration", "Duration of tab and split animations"),
+        "cursor_glide" => ("Smooth Cursor Movement", "Duration of the cursor movement animation. 0 ms turns it off."),
+        "wsl" => ("WSL Shells", "Lists all installed WSL distributions as shells for new terminals"),
+        "close_on_exit" => (
+            "Close on Exit",
+            "Closes the terminal when its shell exits. After an error it stays open, Enter restarts the shell.",
+        ),
+        "start_in" => ("Working Directory", "Initial working directory of new terminals"),
+        "shell_integration" => (
+            "Shell Integration",
+            "Detects where commands start and whether they failed. Doesn't modify your shell profile.",
+        ),
+        "highlight_line" => (
+            "Highlight Commands",
+            "Colors the command line while you type. Valid commands are green, unknown ones red.",
+        ),
+        "plain_profiles" => (
+            "Shells Without Highlighting",
+            if cfg!(windows) { "Shells excluded from command highlighting, such as pwsh or wsl:Ubuntu" } else { "Shells excluded from command highlighting, such as zsh" },
+        ),
+        "completion" => (
+            "Suggest Commands",
+            if cfg!(windows) {
+                "Suggests files and commands while you type in cmd and bash. Tab accepts."
+            } else {
+                "Suggests files and commands while you type in bash and zsh. Tab accepts."
+            },
+        ),
+        "completion_tools" => ("Completion Sources", "Programs that Hex runs with --help to suggest their subcommands and flags"),
+        "highlight_output" => ("Highlight Output", "Colors paths, errors and numbers in uncolored output"),
+        "copy_on_select" => ("Copy on Select", "Copies text as soon as it is selected"),
+        "right_click_paste" => ("Paste on Right Click", "Right click pastes. With a selection it copies."),
+        "multi_line_paste_warning" => (
+            "Confirm Multi-Line Paste",
+            "Asks before pasting several lines, since some shells run each line immediately",
+        ),
+        "bell" => ("Bell", "Response to the bell character"),
+        "clipboard_write" => (
+            "Allow Clipboard Access",
+            "Lets programs write to the clipboard (OSC 52), for example vim over SSH. A malicious program could replace its content.",
+        ),
+        key => (key, &info.help),
+    }
+}
+
+/// What the choices of a setting are called here.
+fn choice_names(key: &str) -> &'static [&'static str] {
     match key {
-        "terminal_minimap" => return "Minimap".to_owned(),
-        "wsl" => return "WSL profiles".to_owned(),
-        "multi_line_paste_warning" => return "Multi-line paste warning".to_owned(),
-        "clipboard_write" => return "Programs may set the clipboard".to_owned(),
-        _ => {}
+        "start_in" => &["Project Folder", "Folder of the Active File"],
+        "bell" => &["Flash", "Sound", "None"],
+        _ => &[],
     }
-    let mut title = key.replace('_', " ");
-    if let Some(first) = title.get(..1) {
-        let upper = first.to_uppercase();
-        title.replace_range(..1, &upper);
-    }
-    title
 }
 
 fn shown(info: &TerminalSettingInfo, platform: Platform) -> bool {
@@ -110,46 +157,36 @@ pub fn terminal_catalog_with(choices: &HostChoices, current: &TerminalSettings) 
     let mut rows = Vec::new();
     for info in described(platform).into_iter().filter(|info| shown(info, platform)) {
         let group = format!("Terminal · {}", terminal_group(info.key));
-        let title = title_of(info.key);
+        let (title, help) = words_of(&info);
+        let plain = |kind| UiSetting::new(info.key, title, kind, help);
+        let picked = |(values, labels): (Vec<String>, Vec<String>)| plain(SettingKind::Choice).choices(values).choice_labels(labels);
         let row = match info.kind {
-            TermKind::Flag => UiSetting::new(info.key, title, SettingKind::Flag, info.help.clone()),
-            TermKind::Text => match info.key {
-                "font" => {
-                    let (values, labels) = font_choices(&text_now(current, "font"), choices);
-                    UiSetting::new(info.key, title, SettingKind::Choice, info.help.clone())
-                        .choices(values)
-                        .choice_labels(labels)
-                }
-                "profile" => {
-                    let (values, labels) = profile_choices(&text_now(current, "profile"), choices);
-                    UiSetting::new(info.key, title, SettingKind::Choice, info.help.clone())
-                        .choices(values)
-                        .choice_labels(labels)
-                }
-                _ => UiSetting::new(info.key, title, SettingKind::Text, info.help.clone()),
-            },
-            TermKind::Choice => UiSetting::new(info.key, title, SettingKind::Choice, info.help.clone())
-                .choices(info.choices.clone().unwrap_or_default()),
-            TermKind::List => UiSetting::new(info.key, title, SettingKind::List, info.help.clone()),
-            TermKind::Whole => UiSetting::new(info.key, title, SettingKind::Whole, info.help.clone())
-                .range(info.least, info.most),
-            TermKind::Number => {
-                let slides = info.most > info.least && info.most - info.least <= SLIDES_UP_TO;
-                let mut row = UiSetting::new(info.key, title, SettingKind::Number, info.help.clone())
-                    .range(info.least, info.most)
-                    .step(if slides {
-                        (info.most - info.least) / SLIDER_STEPS
-                    } else {
-                        0.01
-                    });
-                if slides {
-                    row = row.slider();
-                }
-                if info.key.ends_with("_glide") || info.key.ends_with("_time") {
-                    row = row.unit("s");
-                }
-                row
+            TermKind::Flag => plain(SettingKind::Flag),
+            TermKind::Text if info.key == "font" => picked(font_choices(&text_now(current, "font"), choices)),
+            TermKind::Text if info.key == "profile" => picked(profile_choices(&text_now(current, "profile"), choices)),
+            TermKind::Text => plain(SettingKind::Text),
+            TermKind::Choice => {
+                let names = choice_names(info.key).iter().copied();
+                plain(SettingKind::Choice).choices(info.choices.clone().unwrap_or_default()).choice_labels(names)
             }
+            TermKind::List => plain(SettingKind::List),
+            TermKind::Whole => plain(SettingKind::Whole).range(info.least, info.most),
+            TermKind::Number if info.key == "text_scale" => {
+                plain(SettingKind::Number).range(info.least, info.most).step(0.5 / TERMINAL_PX).shown(TERMINAL_PX, "px")
+            }
+            TermKind::Number if info.key == "line_spacing" => {
+                plain(SettingKind::Number).range(info.least, info.most).step(0.05).unit("\u{d7}")
+            }
+            // All others are times in seconds.
+            TermKind::Number => plain(SettingKind::Number).range(info.least, info.most).step(0.01).shown(1000.0, "ms"),
+        };
+        let row = if info.key == "scrollback" { row.unit("lines") } else { row };
+        let row = match info.key {
+            "animation_time" => row.depends_on("animations"),
+            "plain_profiles" => row.depends_on("highlight_line"),
+            // These are run.
+            "completion_tools" => row.depends_on("completion").stays_here(),
+            _ => row,
         };
         rows.push(row.group(group).keywords("terminal"));
     }
@@ -157,15 +194,12 @@ pub fn terminal_catalog_with(choices: &HostChoices, current: &TerminalSettings) 
 }
 
 /// `horizon_ui::settings::SettingsSource` over the terminal settings held by a shared
-/// [`HexSettings`]. A change lands in the store at once (the host applies it to the terminal when
-/// it sees the panel's `SettingChanged`) and is saved with the rest of the settings.
+/// [`HexSettings`]. A change lands in the store at once, the host applies it to the terminal when
+/// it sees the panel's `SettingChanged`, and it is saved with the rest of the settings.
 pub struct TerminalSettingsSource {
     settings: Rc<RefCell<HexSettings>>,
     catalog: Vec<UiSetting>,
     usual: TerminalSettings,
-    /// The `version` of what the machine offered when the catalog was built.
-    choices_version: u32,
-    pub on_notice: Option<Box<dyn FnMut(SettingsChangeNotice)>>,
 }
 
 impl TerminalSettingsSource {
@@ -179,23 +213,6 @@ impl TerminalSettingsSource {
             settings,
             catalog,
             usual: usual_terminal_settings(),
-            choices_version: choices.version,
-            on_notice: None,
-        }
-    }
-
-    /// The `version` of the machine's choices the rows were built from.
-    pub fn choices_version(&self) -> u32 {
-        self.choices_version
-    }
-
-    fn emit(&mut self, key: &str, value: Option<Value>) {
-        if let Some(callback) = self.on_notice.as_mut() {
-            callback(SettingsChangeNotice::Applied {
-                key: key.to_owned(),
-                scope: SettingsScope::User,
-                value,
-            });
         }
     }
 }
@@ -226,18 +243,7 @@ impl SettingsSource for TerminalSettingsSource {
     }
 
     fn set(&mut self, key: &str, value: Value) {
-        let changed = {
-            let mut settings = self.settings.borrow_mut();
-            let before = settings.terminal.get(key);
-            if !settings.terminal.set(key, value) {
-                return;
-            }
-            !same(&before, &settings.terminal.get(key))
-        };
-        if changed {
-            let now = self.settings.borrow().terminal.get(key);
-            self.emit(key, now);
-        }
+        self.settings.borrow_mut().terminal.set(key, value);
     }
 
     fn reset(&mut self, key: &str) {
@@ -273,7 +279,7 @@ pub fn terminal_entries_for_write(
     let help_of = |key: &str| {
         info.iter()
             .find(|i| i.key == key)
-            .map(|i| i.help.clone())
+            .map(|i| words_of(i).1.to_owned())
             .filter(|help| !help.is_empty())
     };
     let usual = usual_terminal_settings();

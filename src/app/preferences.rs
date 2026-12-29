@@ -8,7 +8,7 @@
 //! Every effect is a *diff*: [`PreferencesState`] remembers the derived values last applied and
 //! only the groups that changed touch their views, so a frame without a preference change costs
 //! one cheap comparison every quarter second and nothing else. Edits made in the mounted
-//! [`SettingsPanel`] (and Cancel / Defaults / Save, which replace the model in place) arrive as
+//! [`SettingsPanel`] arrive as
 //! [`SettingsPanelEvent`]s and are applied in the same tick; startup applies everything once.
 //!
 //! Secrets never leave the settings model: nothing here reads or forwards
@@ -22,23 +22,24 @@ use std::rc::Rc;
 
 use horizon::ui::platform::{AppearancePreferences, PlatformAppearance};
 use horizon_graphics::Font;
+use horizon_ui::compare::CompareLook;
 use horizon_ui::editor::{CaretStyle, CodeEditor, FastCaret, WhitespaceMode};
+use horizon_ui::look::Density;
 use horizon_ui::settings::{DiskStorage, SettingsStorage};
 
 use super::commands::canonical_command_id;
-use crate::bridge::{AppAction, SidebarView};
-use crate::editor::{DiffLook, EditorViewConfig, SaveTransforms, SideBySideDiff, TabId};
-use crate::palette::PaletteSignal;
+use crate::bridge::AppAction;
+use crate::editor::{EditorViewConfig, SaveTransforms, SideBySideDiff, TabId};
 use crate::search::{Excludes, SearchPanel};
 use crate::settings::appearance;
 use crate::settings::{
     AddedServer, ExtensionSettingsGroup, ExtensionShortcut, Keybindings, LEAST_INTERFACE_SIZE, MOST_INTERFACE_SIZE,
-    Settings, SettingsPanel, SettingsPanelEvent, SettingsPanelTab, StatusTone,
-    editorconfig_for_path, mode_of,
+    Settings, SettingsPanel, SettingsPanelEvent,
+    editorconfig_for_path, installed_font, mode_of,
 };
-use crate::terminal::Terminal;
+use horizon_ui::terminal_tabs::TerminalTabs;
 use crate::theme::{CodeFont, Theme as HexTheme, ThemeMode, resolve_exact, resolve_variant};
-use crate::tools::AddedServerSpec;
+use crate::tools::{AddedServerSpec, DebugPanel};
 use crate::vcs::{SmartCommitMode, SourceControlView};
 use crate::workspace::ExplorerPanel;
 use horizon_terminal::settings::TerminalSettings;
@@ -61,6 +62,8 @@ struct LookKey {
     aero_color: String,
     aero_intensity: u32,
     code_font: String,
+    interface_font: String,
+    row_density: String,
 }
 
 impl LookKey {
@@ -72,6 +75,8 @@ impl LookKey {
             aero_color: s.aero_color.clone(),
             aero_intensity: s.aero_intensity.to_bits(),
             code_font: s.code_font.clone(),
+            interface_font: s.interface_font.clone(),
+            row_density: s.row_density.clone(),
         }
     }
 }
@@ -147,7 +152,7 @@ struct Applied {
     shows_hidden: bool,
     git: GitKey,
     git_blame: bool,
-    /// Bits of `ui_animation`, `scroll_speed` and `middle_scroll_speed`.
+    /// Bits of `motion_speed`, `scroll_speed` and `middle_scroll_speed`.
     speeds: [u32; 3],
     /// `(trim_whitespace, final_newline)`, what a manual save tidies.
     save: (bool, bool),
@@ -165,6 +170,7 @@ impl Applied {
     fn of(s: &Settings, base: &EditorViewConfig, base_font_px: f32) -> Self {
         let editor = EditorViewConfig {
             base_font_px,
+            line_spacing: s.line_height,
             tab_size: s.tab_size.clamp(TAB_SIZES.0, TAB_SIZES.1) as usize,
             word_wrap: s.wrap_code,
             minimap: s.minimap,
@@ -184,7 +190,7 @@ impl Applied {
             sticky_scroll: s.sticky_scroll,
             column_selection: s.column_selection,
             problems_in_lines: s.problems_in_lines,
-            diff: DiffLook {
+            diff: CompareLook {
                 unified: s.diff_unified,
                 ignore_space: s.diff_ignore_whitespace,
                 hide_unchanged: s.diff_hide_unchanged,
@@ -217,7 +223,7 @@ impl Applied {
             shows_hidden: s.show_hidden_files,
             git: GitKey::of(s),
             git_blame: s.git_blame,
-            speeds: [s.ui_animation(), s.scroll_speed, s.middle_scroll_speed].map(f32::to_bits),
+            speeds: [s.motion_speed(), s.scroll_speed, s.middle_scroll_speed].map(f32::to_bits),
             save: (s.trim_whitespace, s.final_newline),
             caret: (
                 s.cursor_style.clone(),
@@ -289,6 +295,10 @@ pub(super) struct PreferencesState {
     /// The shared registry was seeded from the command catalog (done once per run).
     keys_seeded: bool,
     applied: Option<Applied>,
+    /// The font that the interface has now, as the settings name it.
+    interface_font: Option<String>,
+    /// A file with settings of another computer that was picked and is still to be asked about.
+    pub(super) profile: Option<PathBuf>,
     clock: f32,
     /// Tabs whose indentation (`.editorconfig` / detection / settings) was already worked out.
     indented_tabs: Vec<u64>,
@@ -405,7 +415,7 @@ impl super::HexApp {
                     }
                 }
             }
-            self.preferences_rebaseline_panel();
+            self.preferences_refresh_panel();
         }
         self.preferences_sync_extension_keys();
     }
@@ -420,7 +430,7 @@ impl super::HexApp {
         self.preferences_sync_extension_keys();
         self.preferences_apply();
         self.preferences_on_keybindings_changed();
-        self.preferences_rebaseline_panel();
+        self.preferences_refresh_panel();
     }
 
     // ------------------------------------------------------------------------------------------
@@ -434,6 +444,7 @@ impl super::HexApp {
         if !self.preferences_state.started {
             return;
         }
+        self.profile_tick();
         let mut changed = self.preferences_poll_panel();
         self.preferences_state.clock += dt;
         if self.preferences_state.clock >= POLL_SECS {
@@ -443,10 +454,9 @@ impl super::HexApp {
         if changed {
             self.preferences_apply();
         }
-        self.preferences_preview_pump();
         self.preferences_sync_center_face();
         self.preferences_text_pass();
-        self.auto_save_tick(dt);
+        self.auto_save_tick();
     }
 
     /// Puts the caret look (`cursor_style`, `caret_glide`) on an editor the app just created or
@@ -459,9 +469,18 @@ impl super::HexApp {
         style_caret(editor, &s.cursor_style, glide);
     }
 
+    /// Whether nothing slides and fades with this setting. The system decides as long as somebody didn't.
+    fn has_less_motion(&self, motion: &str) -> bool {
+        match motion {
+            "reduced" => true,
+            "full" => false,
+            _ => self.preferences_state.os_accessibility.reduce_motion,
+        }
+    }
+
     /// Effective caret glide duration (`0.0` when reduced motion is enabled, else clamped setting).
     fn effective_caret_glide(&self, s: &Settings) -> f32 {
-        if s.motion == "reduced" || self.preferences_state.os_accessibility.reduce_motion {
+        if self.has_less_motion(&s.motion) {
             0.0
         } else {
             clamped_glide(s.caret_glide)
@@ -551,7 +570,7 @@ impl super::HexApp {
     /// and it is saved with the rest. Returns whether the theme was applied.
     pub(super) fn preferences_select_theme(&mut self, key: &str) -> bool {
         let Some(canonical) = resolve_exact(key) else {
-            self.set_status(format!("Cannot switch theme: unknown theme '{key}'"), true);
+            self.set_status(format!("Can't change the theme: unknown theme '{key}'"), true);
             return false;
         };
         self.preferences_pick_theme(canonical);
@@ -590,22 +609,8 @@ impl super::HexApp {
     // Live preview before commit
     // ------------------------------------------------------------------------------------------
 
-    /// Carries out what the palette said since the last call. A preview is always ended before
-    /// the command that follows it is dispatched, because the dispatch calls this first.
-    pub(super) fn preferences_preview_pump(&mut self) {
-        while let Some(signal) = crate::palette::take_signal() {
-            match signal {
-                PaletteSignal::Preview(id) => self.preferences_preview(id),
-                PaletteSignal::EndPreview => self.preferences_preview_end(),
-                PaletteSignal::ShortcutTip { id, label, keys } => {
-                    self.nav_shortcut_tip(id, &label, &keys);
-                }
-            }
-        }
-    }
-
     /// Shows what `id` would do, without saving it. Whatever was showing is put back first.
-    fn preferences_preview(&mut self, id: String) {
+    pub(super) fn preferences_preview(&mut self, id: String) {
         if self
             .preferences_state
             .preview
@@ -645,7 +650,7 @@ impl super::HexApp {
     }
 
     /// Puts the settings back the way they were before the preview.
-    fn preferences_preview_end(&mut self) {
+    pub(super) fn preferences_preview_end(&mut self) {
         let Some(preview) = self.preferences_state.preview.take() else {
             return;
         };
@@ -712,7 +717,7 @@ impl super::HexApp {
 
         // 3. Motion.
         if previous.as_ref().is_none_or(|p| p.motion != next.motion) {
-            let reduced = next.motion == "reduced" || self.preferences_state.os_accessibility.reduce_motion;
+            let reduced = self.has_less_motion(&next.motion);
             let mut appearance = self.ui.appearance();
             if appearance.reduce_motion != reduced {
                 appearance.reduce_motion = reduced;
@@ -759,6 +764,7 @@ impl super::HexApp {
             };
             self.editor.set_save_transforms(transforms);
         }
+        self.editor.set_uses_editorconfig(next.indent.3);
 
         // Caret: style and glide on every tab's editor, held-key speed for all of them.
         if previous
@@ -775,9 +781,7 @@ impl super::HexApp {
             .is_none_or(|p| p.caret != next.caret || p.motion != next.motion)
         {
             let style = next.caret.0.clone();
-            let glide = if next.motion == "reduced"
-                || self.preferences_state.os_accessibility.reduce_motion
-            {
+            let glide = if self.has_less_motion(&next.motion) {
                 0.0
             } else {
                 f32::from_bits(next.caret.1)
@@ -939,9 +943,8 @@ impl super::HexApp {
         self.preferences_state.trust_root = root;
     }
 
-    /// Puts the terminal store on the dock and its panes (`Terminal::apply_settings`), and the
-    /// text size when `text_scale` moved off the usual 0.16 or was edited. Never starts, restarts
-    /// or closes a shell.
+    /// Puts the terminal store on the dock and its panes (`TerminalTabs::apply_settings`), and the
+    /// text size at the start and when it was edited. Never starts, restarts or closes a shell.
     pub(super) fn preferences_apply_terminal(
         &mut self,
         settings: &TerminalSettings,
@@ -950,21 +953,35 @@ impl super::HexApp {
     ) {
         const USUAL_TEXT_SCALE: f32 = 0.16;
         let zoom = TerminalSettings::clamp_text_scale(settings.text_scale) / USUAL_TEXT_SCALE;
-        let resize = scale_changed || (first && (zoom - 1.0).abs() > 1e-3);
-        let face = self.theme.terminal_font_face();
-        let px = resize.then(|| self.theme.typography().terminal_px(&face, zoom));
+        // Later on the size is only set when its setting changed, or it would undo the zoom of the keys.
+        let px = (first || scale_changed).then(|| self.theme.typography().terminal_px(zoom));
+        let face = self.preferences_terminal_face();
+        let has_agents = self.terminal_has_agents();
         self.terminal_with(|term| {
             term.apply_settings(settings);
+            term.set_offers_agent(has_agents);
+            term.set_font(face);
             if let Some(px) = px {
                 term.set_font_size(px);
             }
         });
     }
 
+    /// Whether a command that failed offers to be given to an agent.
+    pub(super) fn terminal_has_agents(&self) -> bool {
+        self.module_enabled(crate::modules::ModuleId::Agentic)
+    }
+
+    /// The font of the terminal, which is that of code while nobody chose another one.
+    fn preferences_terminal_face(&self) -> Font {
+        let own = self.settings.borrow().terminal.font.clone();
+        if own.is_empty() { self.theme.terminal_font_face() } else { CodeFont::from_name(&own).load() }
+    }
+
     /// Resolves the theme the settings ask for and puts it on the UI, the code font, the
     /// terminal and the welcome page. An unknown or unreadable theme keeps the current one.
     fn preferences_apply_look(&mut self) {
-        let (family, mode_name, material, aero_color, aero_intensity, font_name) = {
+        let (family, mode_name, material, aero_color, aero_intensity, font_name, interface_font, density) = {
             let s = self.settings.borrow();
             (
                 s.theme.clone(),
@@ -973,6 +990,8 @@ impl super::HexApp {
                 s.aero_color.clone(),
                 s.aero_intensity,
                 s.code_font.clone(),
+                s.interface_font.clone(),
+                Density::of(&s.row_density).unwrap_or_default(),
             )
         };
         let mode = ThemeMode::from_name(&mode_name).unwrap_or_default();
@@ -981,7 +1000,7 @@ impl super::HexApp {
         let mut theme = match HexTheme::resolve(&family, mode, system_dark) {
             Ok(theme) => theme,
             Err(err) => {
-                self.set_status(format!("Theme '{family}' unavailable: {err}"), true);
+                self.set_status(format!("Can't load the theme '{family}': {err}"), true);
                 return;
             }
         };
@@ -996,11 +1015,17 @@ impl super::HexApp {
             self.window_focused,
             self.preferences_state.os_accessibility.reduce_transparency,
         );
-        theme.set_code_font(CodeFont::from_name(&font_name).unwrap_or_default());
+        theme.set_code_font(CodeFont::from_name(&font_name));
+        theme.set_density(density);
 
         self.theme = theme;
+        if self.preferences_state.interface_font.as_ref() != Some(&interface_font) {
+            // One that isn't there any more leaves the one that comes with Hex.
+            Font::set_ui(installed_font(&interface_font).map(|font| font.own).as_ref());
+            self.preferences_state.interface_font = Some(interface_font);
+        }
         // The dock host hands the theme to its pane UIs (`Widget::theme_changed`).
-        self.theme.apply_to_ui(&mut self.ui);
+        self.theme.apply_to_ui_with_fonts(&mut self.ui);
         self.engine_window_dress();
         self.chrome_sync_activity_surface();
 
@@ -1010,28 +1035,35 @@ impl super::HexApp {
             self.theme.typography().ui_font(),
         ));
         self.preferences_sync_center_face();
+        let menus = self.theme.typography().ui_font();
+        self.with_center_ui(|center| center.set_menu_font(Some(menus)));
 
         // Terminal: the monospace face and a palette from the new theme.
         let term_id = self.terminal_panel;
-        let face = self.theme.terminal_font_face();
+        let face = self.preferences_terminal_face();
         let ui_theme = *self.theme.ui_theme();
         self.with_bottom_ui(|ui| {
-            if let Some(term) = term_id.and_then(|id| ui.get_mut::<Terminal>(id)) {
+            if let Some(term) = term_id.and_then(|id| ui.get_mut::<TerminalTabs>(id)) {
                 term.set_font(face);
                 term.set_theme(&ui_theme);
             }
         });
 
-        let (vcs, face) = (self.vcs_panel, self.theme.code_font_face());
+        let (vcs, debugger, face) = (self.vcs_panel, self.debug_panel, self.theme.code_font_face());
         self.with_sidebar_ui(|ui| {
             if let Some(view) = vcs.and_then(|id| ui.get_mut::<SourceControlView>(id)) {
-                view.set_code_font(face);
+                view.set_code_font(&face);
+            }
+            if let Some(view) = debugger.and_then(|id| ui.get_mut::<DebugPanel>(id)) {
+                view.set_code_font(&face);
             }
         });
+        self.logs_take_font();
 
         // Menus, welcome page and palette were built with the old theme's colors.
         self.shell_on_theme_changed();
         self.previews_apply_theme();
+        self.table_apply_theme();
         self.layout_dirty = true;
         self.tabs_dirty = true;
     }
@@ -1055,155 +1087,64 @@ impl super::HexApp {
     // Settings panel events
     // ------------------------------------------------------------------------------------------
 
-    /// Drains the mounted panel's events. Returns whether the model may have changed.
+    /// Does what the Settings window asks for. Returns whether a setting is another one.
     fn preferences_poll_panel(&mut self) -> bool {
-        let os = self.preferences_state.os_accessibility;
-        let floating_id = self.subwindows_settings_widget();
-        let events = if let Some(id) = floating_id {
-            if let Some(panel) = self.ui.get_mut::<SettingsPanel>(id) {
-                panel.set_os_accessibility(os);
-                panel.take_events()
-            } else {
-                Vec::new()
-            }
-        } else {
-            let panel_id = self.settings_panel;
-            self.with_sidebar_ui(|ui| {
-                if let Some(panel) = panel_id.and_then(|id| ui.get_mut::<SettingsPanel>(id)) {
-                    panel.set_os_accessibility(os);
-                }
-            });
-            self.with_sidebar_ui(|ui| {
-                panel_id
-                    .and_then(|id| ui.get_mut::<SettingsPanel>(id))
-                    .map(SettingsPanel::take_events)
-            })
-            .flatten()
-            .unwrap_or_default()
-        };
-        if events.is_empty() {
+        let window = self.subwindows_settings_widget().and_then(|id| self.ui.get::<SettingsPanel>(id));
+        if !window.is_some_and(SettingsPanel::has_events) {
             return false;
         }
-
-        let mut model_changed = false;
-        let mut keys_changed = false;
+        let events = self.settings_window().map(SettingsPanel::take_events).unwrap_or_default();
+        let (mut settings_changed, mut keys_changed) = (false, false);
         for event in events {
             match event {
-                SettingsPanelEvent::SettingChanged { .. } => model_changed = true,
+                SettingsPanelEvent::SettingsChanged => settings_changed = true,
                 SettingsPanelEvent::KeybindingsChanged => keys_changed = true,
-                SettingsPanelEvent::Cancelled => {
-                    model_changed = true;
-                    keys_changed = true;
+                SettingsPanelEvent::KeyNotKept => {
+                    self.set_status("The API key is kept until Hex is closed. Hex has no secure storage for it yet.", true);
                 }
-                SettingsPanelEvent::DefaultsRestored { tab, .. } => match tab {
-                    SettingsPanelTab::KeyboardShortcuts => keys_changed = true,
-                    SettingsPanelTab::Preferences => model_changed = true,
-                },
-                SettingsPanelEvent::Saved { credential_warning } => {
-                    model_changed = true;
-                    keys_changed = true;
-                    self.session_state.controller.mark_dirty();
-                    if credential_warning {
-                        self.set_status(
-                            "Settings saved; the API key was not stored (no secure credential store available)",
-                            true,
-                        );
-                    }
-                }
-                SettingsPanelEvent::SaveFailed { message } => {
-                    self.settings_files_save_failed(&message);
-                }
-                SettingsPanelEvent::Notice {
-                    tone,
-                    message,
-                    undo_command,
-                } => {
-                    let severity = match tone {
-                        StatusTone::Error => super::shell::NoticeSeverity::Error,
-                        StatusTone::Warning => super::shell::NoticeSeverity::Warning,
-                        StatusTone::Info | StatusTone::Success => {
-                            super::shell::NoticeSeverity::Info
-                        }
-                    };
-                    let actions = undo_command
-                        .map(|cmd| {
-                            vec![super::shell::NoticeAction::new(
-                                "Undo",
-                                AppAction::RunCommand(cmd),
-                            )]
-                        })
-                        .unwrap_or_default();
-                    self.set_status(
-                        message.clone(),
-                        severity == super::shell::NoticeSeverity::Error,
-                    );
-                    if !actions.is_empty() || severity != super::shell::NoticeSeverity::Info {
-                        self.shell_notify(severity, message, actions);
-                    }
-                }
+                SettingsPanelEvent::SaveFailed { message } => self.settings_files_save_failed(&message),
+                SettingsPanelEvent::CanTakeBack { message } => self.preferences_say_with_undo(message, "settings.take_back"),
+                SettingsPanelEvent::Project(changes) => self.project_page_change(&changes),
+                SettingsPanelEvent::MendProject(help) => self.project_page_mend(help),
+                SettingsPanelEvent::Run(command) => self.queue.push(AppAction::RunCommand(command)),
                 SettingsPanelEvent::CloseRequested => {
-                    // In its window Escape closes that window. In the side bar it goes back to
-                    // the Explorer.
-                    if !self.subwindows_close_settings() {
-                        self.queue
-                            .push(AppAction::RevealSidebarView(SidebarView::Explorer));
-                    }
+                    self.subwindows_close_settings();
                 }
             }
+        }
+        if settings_changed || keys_changed {
+            self.session_state.controller.mark_dirty();
         }
         if keys_changed {
             self.preferences_on_keybindings_changed();
         }
-        model_changed
+        settings_changed
     }
 
-    pub(super) fn preferences_rebaseline_panel(&mut self) {
-        if let Some(id) = self.subwindows_settings_widget() {
-            if let Some(panel) = self.ui.get_mut::<SettingsPanel>(id) {
-                panel.rebaseline();
-            }
-            return;
-        }
-        let panel_id = self.settings_panel;
-        self.with_sidebar_ui(|ui| {
-            if let Some(panel) = panel_id.and_then(|id| ui.get_mut::<SettingsPanel>(id)) {
-                panel.rebaseline();
-            }
-        });
+    fn preferences_say_with_undo(&mut self, message: String, undo: &str) {
+        let undo = super::shell::NoticeAction::new("Undo", AppAction::RunCommand(undo.to_owned()));
+        self.shell_notify(super::shell::NoticeSeverity::Info, message, vec![undo]);
     }
 
-    /// Gives the Settings window a row for every setting of an extension. `are_theirs` if an extension just changed one
-    /// itself, which is no edit that Cancel would take back.
-    pub(super) fn preferences_show_extension_settings(
-        &mut self,
-        groups: Vec<ExtensionSettingsGroup>,
-        are_theirs: bool,
-    ) {
-        if !are_theirs && self.settings.borrow().extension_schema == groups {
-            return;
+    /// Shows the settings and the keys as they are now, if the Settings window was opened.
+    pub(super) fn preferences_refresh_panel(&mut self) {
+        if let Some(panel) = self.settings_window() {
+            panel.refresh();
         }
-        let mut groups = Some(groups);
-        let mut show = |panel: &mut SettingsPanel| {
-            if are_theirs {
-                panel.keep_extension_values();
-            }
-            panel.set_extension_settings(groups.take().unwrap_or_default());
-        };
-        if let Some(panel) =
-            self.subwindows_settings_widget().and_then(|id| self.ui.get_mut::<SettingsPanel>(id))
-        {
-            show(panel);
-        } else {
-            let id = self.settings_panel;
-            self.with_sidebar_ui(|ui| {
-                if let Some(panel) = id.and_then(|id| ui.get_mut::<SettingsPanel>(id)) {
-                    show(panel);
-                }
-            });
-        }
-        // Without a window it is there when one opens.
-        if let Some(groups) = groups {
+    }
+
+    /// Gives the Settings window a row for every setting of an extension. `are_theirs` if an extension just changed one itself.
+    pub(super) fn preferences_show_extension_settings(&mut self, groups: Vec<ExtensionSettingsGroup>, are_theirs: bool) {
+        let is_new = self.settings.borrow().extension_schema != groups;
+        if is_new {
             self.settings.borrow_mut().extension_schema = groups;
+            if let Some(panel) = self.settings_window() {
+                panel.show_extension_settings();
+            }
+        } else if are_theirs {
+            self.preferences_refresh_panel();
+        } else {
+            return;
         }
         self.preferences_sync_extension_keys();
     }
@@ -1223,9 +1164,9 @@ impl super::HexApp {
                 })
             })
             .collect();
-        let mut registry = self.keybindings.borrow_mut();
-        if registry.extension_keys() != keys.as_slice() {
-            registry.set_extension_keys(keys);
+        if self.keybindings.borrow().extension_keys() != keys.as_slice() {
+            self.keybindings.borrow_mut().set_extension_keys(keys);
+            self.preferences_refresh_panel();
         }
     }
 
@@ -1357,7 +1298,7 @@ impl super::HexApp {
             .find(|preset| preset.name.eq_ignore_ascii_case(name.trim()))
         else {
             self.set_status(
-                format!("There is no appearance preset named '{name}'."),
+                format!("No appearance preset named '{name}'"),
                 true,
             );
             return false;
@@ -1373,13 +1314,7 @@ impl super::HexApp {
         };
         self.preferences_state.preset_undo = Some(undo);
         self.preferences_after_appearance_change();
-        self.set_status(
-            format!(
-                "Applied the appearance preset {}. Run Undo Preset Change to go back.",
-                preset.name
-            ),
-            false,
-        );
+        self.preferences_say_with_undo(format!("Preset applied: {}", preset.name), "appearance.undo_preset");
         true
     }
 
@@ -1387,7 +1322,7 @@ impl super::HexApp {
     /// applied changed. Returns whether there was one.
     pub(super) fn preferences_undo_preset(&mut self) -> bool {
         let Some(undo) = self.preferences_state.preset_undo.take() else {
-            self.set_status("There is no preset change to undo.", false);
+            self.set_status("No preset change to undo", false);
             return false;
         };
         {
@@ -1397,7 +1332,7 @@ impl super::HexApp {
         }
         self.preferences_after_appearance_change();
         self.set_status(
-            format!("Undid the appearance preset {}.", undo.applied),
+            format!("Preset reverted: {}", undo.applied),
             false,
         );
         true
@@ -1413,16 +1348,17 @@ impl super::HexApp {
         match result {
             Ok(kept) => {
                 self.session_state.controller.mark_dirty();
-                self.set_status(format!("Saved the appearance preset {kept}."), false);
+                self.preferences_refresh_panel();
+                self.set_status(format!("Preset saved: {kept}"), false);
                 true
             }
             Err(appearance::PresetError::Empty) => {
-                self.set_status("Give the preset a name.", true);
+                self.set_status("Enter a name for the preset", true);
                 false
             }
             Err(appearance::PresetError::BuiltIn) => {
                 self.set_status(
-                    format!("{name} is a preset HexRS comes with; pick another name."),
+                    format!("{name} is a built-in preset. Choose another name."),
                     true,
                 );
                 false
@@ -1435,9 +1371,10 @@ impl super::HexApp {
         let removed = appearance::delete_preset(&mut self.settings.borrow_mut(), name);
         if removed {
             self.session_state.controller.mark_dirty();
-            self.set_status(format!("Deleted the appearance preset {name}."), false);
+            self.preferences_refresh_panel();
+            self.set_status(format!("Preset deleted: {name}"), false);
         } else {
-            self.set_status(format!("There is no saved preset named '{name}'."), true);
+            self.set_status(format!("No saved preset named '{name}'"), true);
         }
         removed
     }
@@ -1454,6 +1391,9 @@ impl super::HexApp {
         }
         let prev = self.preferences_state.os_accessibility;
         self.preferences_state.os_accessibility = os;
+        if let Some(panel) = self.settings_window() {
+            panel.set_system(os);
+        }
         if prev.reduce_transparency != os.reduce_transparency {
             self.preferences_on_focus_changed(self.window_focused);
         }
@@ -1464,6 +1404,11 @@ impl super::HexApp {
             }
             self.preferences_apply();
         }
+    }
+
+    /// What the system asks of every program.
+    pub(super) fn preferences_system(&self) -> appearance::OsAccessibility {
+        self.preferences_state.os_accessibility
     }
 
     /// Whether the OS currently asks for reduced transparency.
@@ -1502,6 +1447,7 @@ impl super::HexApp {
         if let Some(applied) = self.preferences_state.applied.as_mut() {
             applied.look = LookKey::of(&self.settings.borrow());
         }
+        self.preferences_refresh_panel();
         self.session_state.controller.mark_dirty();
     }
 }
@@ -1515,6 +1461,7 @@ fn text_size_of(id: &str) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::SettingsPanelTab;
 
     #[test]
     fn detects_tabs_and_spaces_like_csharp() {
@@ -1555,7 +1502,7 @@ mod tests {
         let view = horizon_core::Rect::new(0.0, 0.0, 1440.0, 900.0);
         let mut app = crate::HexApp::new(crate::app::args::LaunchOptions::default());
         app.sidebar_visible = false;
-        app.subwindows_open_settings();
+        app.subwindows_open_settings(SettingsPanelTab::Preferences);
         app.ui.update(&InputState::default(), view, 1.0 / 60.0);
         let mut escape = InputState::default();
         escape.push(InputEvent::Key {
@@ -1578,7 +1525,7 @@ mod tests {
 
         let view = horizon_core::Rect::new(0.0, 0.0, 1440.0, 900.0);
         let mut app = crate::HexApp::new(crate::app::args::LaunchOptions::default());
-        app.subwindows_open_settings();
+        app.subwindows_open_settings(SettingsPanelTab::Preferences);
         app.ui.update(&InputState::default(), view, 1.0 / 60.0);
         let id = app.subwindows_settings_widget().expect("the Settings window");
         let types = |app: &mut crate::HexApp, text: &str| {
@@ -1589,12 +1536,12 @@ mod tests {
         };
         types(&mut app, "tab");
         let panel = app.ui.get_mut::<SettingsPanel>(id).expect("the settings");
-        assert_eq!(panel.settings_page().search_text(), "tab");
-        panel.refresh_modules();
+        assert_eq!(panel.page().search_text(), "tab");
+        panel.set_modules(crate::modules::ModuleRegistry::new());
         types(&mut app, " size");
         let panel = app.ui.get_mut::<SettingsPanel>(id).expect("the settings");
-        assert_eq!(panel.settings_page().search_text(), "tab size");
-        assert!(panel.settings_page().keys_shown().iter().any(|key| key == "tab_size"));
+        assert_eq!(panel.page().search_text(), "tab size");
+        assert!(panel.page().keys_shown().iter().any(|key| key == "tab_size"));
     }
 
     #[test]
@@ -1604,5 +1551,36 @@ mod tests {
         assert!(!state.keys_seeded);
         assert!(state.applied.is_none());
         assert!(state.indented_tabs.is_empty());
+    }
+
+    /// Each of them changes what is on the screen at once and goes back again.
+    #[test]
+    fn fonts_and_the_height_of_lines_count_at_once() {
+        let mut app = crate::HexApp::new(crate::app::args::LaunchOptions::default());
+        app.preferences_apply();
+        let wide = |font: &Font| font.measure("illustrated", 20.0).x;
+        let (interface, code) = (wide(&app.ui.font), wide(&app.preferences_terminal_face()));
+        assert_eq!(app.editor.config().line_spacing, horizon_ui::editor::LINE_SPACING);
+
+        app.settings.borrow_mut().line_height = 2.0;
+        app.settings.borrow_mut().terminal.font = "cascadia_mono".to_owned();
+        app.preferences_apply();
+        assert_eq!(app.editor.config().line_spacing, 2.0);
+        assert_ne!(wide(&app.preferences_terminal_face()), code);
+        assert_eq!(wide(&app.theme.terminal_font_face()), code, "the one of code is another setting");
+
+        if cfg!(windows) {
+            app.settings.borrow_mut().interface_font = "Segoe UI".to_owned();
+            app.preferences_apply();
+            assert_ne!(wide(&app.ui.font), interface);
+            // Letters that aren't all as wide as each other lie over each other in the cells of a terminal.
+            app.settings.borrow_mut().code_font = "Segoe UI".to_owned();
+            app.preferences_apply();
+            let face = app.theme.terminal_font_face();
+            assert_eq!(face.measure("i", 20.0).x, face.measure("W", 20.0).x);
+        }
+        app.settings.borrow_mut().interface_font = "a font that nobody has".to_owned();
+        app.preferences_apply();
+        assert_eq!(wide(&app.ui.font), interface, "the one that comes with Hex");
     }
 }

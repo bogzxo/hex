@@ -85,13 +85,13 @@ impl Gate {
     /// The place that `raw` names, if the extension may read there. Says why not otherwise.
     pub fn reach(&self, raw: &str) -> Result<Reached, String> {
         let path = self.named(raw)?;
-        let real = self.followed(&path).ok_or_else(|| format!("{raw} leads out of the folders that are open"))?;
+        let real = self.followed(&path).ok_or_else(|| format!("{raw} leads outside the workspace folders"))?;
         let is_on_screen = self.on_screen.as_deref().is_some_and(|file| parts(&real_of(file)) == parts(&real));
         if !is_on_screen && !self.roots().any(|root| is_within(&real, &real_of(root))) {
-            return Err(format!("{raw} isn't in a folder that is open"));
+            return Err(format!("{raw} is outside the workspace folders"));
         }
         if self.is_private(&real) {
-            return Err(format!("{raw} belongs to HexRS itself"));
+            return Err(format!("{raw} belongs to Hex"));
         }
         Ok(Reached { path, real, is_on_screen })
     }
@@ -115,29 +115,29 @@ impl Gate {
 
     fn may_change(&self, place: &Reached, is_typed: bool) -> Result<(), String> {
         let real = &place.real;
-        let refused = |why: &str| Err(format!("{} can't be changed by an extension, {why}", place.path.display()));
+        let refused = |why: &str| Err(format!("Extensions can't change {}: {why}", place.path.display()));
         let kept = self.kept.as_deref().map(real_of).filter(|kept| is_within(real, kept));
         // Hex's profile can have such a name itself.
         let skipped = kept.as_ref().map_or(0, |kept| parts(kept).len());
         let mut names = parts(real).into_iter().skip(skipped).chain(parts(&place.path).into_iter().skip(skipped));
         let is_config = is_config_of_git(real) || is_config_of_git(&place.path);
         if names.any(|name| is_of_git_or_hex(&name)) || is_config || would_be_a_repository(real) {
-            return refused("it belongs to git or to HexRS");
+            return refused("it belongs to Git or to Hex");
         }
         if kept.is_some() {
             return Ok(());
         }
         if is_within(real, &real_of(&self.own)) {
-            return refused("it lies in the folder of the extension itself. What it keeps goes into hex.kept_folder()");
+            return refused("it is in the extension's own folder. Save data in hex.kept_folder()");
         }
         if self.is_in_profile(real) && !(is_typed && self.is_text_of_the_user(real)) {
-            return refused("it is where HexRS keeps its own files");
+            return refused("it is in the data folder of Hex");
         }
         if self.guarded.extensions.iter().any(|folder| is_within(real, folder)) {
             return refused("it belongs to an extension");
         }
         if self.is_part_of_the_program(real) {
-            return refused("it belongs to the program of HexRS");
+            return refused("it belongs to the installation of Hex");
         }
         Ok(())
     }
@@ -148,7 +148,7 @@ impl Gate {
         let is_plain = !name.is_empty() && names.all(|part| matches!(part, Component::Normal(name) if is_a_name(name)));
         // Only what comes with Hex looks for a file in a folder.
         if !is_plain || !self.is_part_of_hex && name.contains(['/', '\\']) {
-            return Err(format!("{name} is no name of a file"));
+            return Err(format!("{name} isn't a valid file name"));
         }
         let from = self.reach(from)?;
         let mut at = if from.real.is_dir() { Some(from.path.as_path()) } else { from.path.parent() };
@@ -181,19 +181,19 @@ impl Gate {
     /// What `raw` means, without a look at the disk.
     fn named(&self, raw: &str) -> Result<PathBuf, String> {
         if raw.trim().is_empty() {
-            return Err("a path is needed".to_owned());
+            return Err("path required".to_owned());
         }
         let given = Path::new(raw);
         if let Some(Component::Prefix(drive)) = given.components().next() {
             let drive = drive_of(drive.kind());
             let is_known = drive.is_some() && self.roots().chain(self.on_screen.as_deref()).any(|root| drive_in(root) == drive);
             if !is_known || !given.has_root() {
-                return Err(format!("{raw} is on another computer or drive than the folders that are open"));
+                return Err(format!("{raw} is on a different drive or computer than the workspace folders"));
             }
         }
         let names_a_file = |part: Component| !matches!(part, Component::Normal(name) if !is_a_name(name));
         if !given.components().all(names_a_file) {
-            return Err(format!("{raw} isn't a path that a file can have"));
+            return Err(format!("{raw} isn't a valid path"));
         }
         Ok(cleaned(&self.own.join(given)))
     }
@@ -375,7 +375,7 @@ mod tests {
             "D:x",
             "C:x",
         ] {
-            assert!(here.named(raw).unwrap_err().contains("another computer or drive"), "{raw}");
+            assert!(here.named(raw).unwrap_err().contains("on a different drive or computer"), "{raw}");
             assert!(here.reach(raw).is_err(), "{raw}");
         }
         assert_eq!(here.named("c:/work/a/../b.txt"), Ok(PathBuf::from(r"c:\work\b.txt")));
@@ -409,7 +409,7 @@ mod tests {
             "a\u{0}b",
             "a\nb",
         ] {
-            assert!(here.named(&format!("C:/work/{name}")).unwrap_err().contains("isn't a path"), "{name}");
+            assert!(here.named(&format!("C:/work/{name}")).unwrap_err().contains("isn't a valid path"), "{name}");
         }
         for name in ["console.txt", ".config/x.hor", "com.txt", "com10", "a..b", "Ünï çødé.txt"] {
             assert!(here.named(&format!("C:/work/{name}")).is_ok(), "{name}");
@@ -464,7 +464,7 @@ mod tests {
                 "ALL.HEX-WORKSPACE",
             ] {
                 let refused = writes(&gate, &at(&format!("open/{name}"))).unwrap_err();
-                assert!(refused.contains("belongs to git or to HexRS") && refused.contains("open"), "{name}: {refused}");
+                assert!(refused.contains("belongs to Git or to Hex") && refused.contains("open"), "{name}: {refused}");
             }
         }
         // Not even if that folder itself is open, or the repository has another name.
@@ -484,7 +484,7 @@ mod tests {
         let (folder, mut gate, at) = place();
         for name in [".gitconfig", ".GitConfig", ".gitconfig.local", "gitconfig", ".config/git/config", "git/config"] {
             let refused = writes(&gate, &at(&format!("open/{name}"))).unwrap_err();
-            assert!(refused.contains("belongs to git or to HexRS"), "{name}: {refused}");
+            assert!(refused.contains("belongs to Git or to Hex"), "{name}: {refused}");
             gate.on_screen = Some(folder.path().join("open").join(name));
             assert!(gate.may_type().is_err(), "{name}");
         }
@@ -507,7 +507,7 @@ mod tests {
                 fs::create_dir_all(Path::new(&raw).parent().unwrap()).unwrap();
                 fs::write(raw, "ref: refs/heads/main\n").unwrap();
             }
-            assert!(writes(&gate, &at(&format!("{name}/{last}"))).unwrap_err().contains("belongs to git"), "{last}");
+            assert!(writes(&gate, &at(&format!("{name}/{last}"))).unwrap_err().contains("belongs to Git"), "{last}");
             assert!(writes(&gate, &at(&format!("{name}/{last}/deeper/x"))).is_err() || last == "HEAD", "{last}");
             assert_eq!(writes(&gate, &at(&format!("{name}/config"))), Ok(()), "it isn't one yet");
             assert!(!folder.path().join(&name).join(last).exists());
@@ -546,7 +546,7 @@ mod tests {
             assert!(refused.contains(name.rsplit('/').next().unwrap()), "{name}: {refused}");
         }
         for name in ["data/settings.hor", "data/extensions/other/main.hor", "data/extension_files/other/a.txt"] {
-            assert!(gate.reach(&at(name)).unwrap_err().contains("belongs to HexRS itself"), "{name}");
+            assert!(gate.reach(&at(name)).unwrap_err().contains("belongs to Hex"), "{name}");
         }
         // A project that lies below the program is one all the same.
         gate.open.push(folder.path().join("program/tools"));
@@ -583,7 +583,7 @@ mod tests {
         let outside = at("secret.txt");
         let names = ["", ".", "..", "../secret.txt", "../../../x", ".config/x.hor", "/x", &outside, "//host/a/b"];
         for name in names {
-            assert!(find(&gate, name).unwrap_err().contains("no name of a file"), "{name}");
+            assert!(find(&gate, name).unwrap_err().contains("isn't a valid file name"), "{name}");
         }
         // What comes with Hex looks for a file in a folder too, and still can't leave.
         gate.is_part_of_hex = true;
@@ -602,9 +602,10 @@ mod tests {
             std::os::unix::fs::symlink(to, &from).unwrap();
             #[cfg(windows)]
             {
-                // One of these needs no rights that a user doesn't have, but it takes a `/` for an option.
-                let to = to.to_string_lossy().replace('/', "\\");
-                let made = horizon_tooling::process::hidden("cmd").args(["/c", "mklink", "/J"]).arg(&from).arg(to).output().unwrap();
+                // One of these needs no rights that a user doesn't have, but it takes a `/` for an option. The folder for
+                // what is temporary can have some, as a shell writes it.
+                let [from, to] = [from.as_path(), to].map(|path| path.to_string_lossy().replace('/', "\\"));
+                let made = horizon_tooling::process::hidden("cmd").args(["/c", "mklink", "/J"]).args([from, to]).output().unwrap();
                 assert!(made.status.success(), "{made:?}");
             }
         };
@@ -614,7 +615,7 @@ mod tests {
         link(&folder.path().join("open/sub"), "fine");
         link(&folder.path().join("open/circle"), "circle");
         assert!(gate.reach(&at("open/out/secret.txt")).is_err());
-        assert!(writes(&gate, &at("open/inner/config")).unwrap_err().contains("belongs to git"));
+        assert!(writes(&gate, &at("open/inner/config")).unwrap_err().contains("belongs to Git"));
         assert_eq!(writes(&gate, &at("open/fine/a.txt")), Ok(()));
         assert!(gate.reach(&at("open/circle/a.txt")).is_err());
         assert!(gate.reach(&at("open/../secret.txt")).is_err());

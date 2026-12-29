@@ -8,13 +8,18 @@
 //! `launch` or `attach`.
 
 mod kept;
+mod stop_field;
 mod values;
 
 pub use kept::KeptStops;
+pub use stop_field::StopField;
+pub use values::ValueChange;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use horizon_text::TextStamp;
@@ -32,6 +37,7 @@ use serde::{Deserialize, Serialize};
 use crate::bridge::{AppAction, DocumentLocation};
 use crate::tools::catalog::{DebugAdapterSpec, ServerCatalog};
 use crate::tools::debug_console::{ConsoleCommand, DebugConsole, console_help, parse_console_line};
+use crate::tools::programs::Started;
 use crate::tools::ribbon::{MarkKind, Pins, TimeRibbon};
 use crate::tools::timeline::TimelineView;
 
@@ -62,17 +68,6 @@ pub(crate) fn debug_source_identity(path: &Path) -> PathBuf {
 
 pub(crate) fn same_debug_source(left: &Path, right: &Path) -> bool {
     left == right || debug_source_identity(left) == debug_source_identity(right)
-}
-
-/// Returns true when a DAP thread name represents an off-thread worker pool lane rather than the
-/// main simulation thread.
-pub(crate) fn is_worker_thread_name(name: &str) -> bool {
-    let lower = name.trim().to_ascii_lowercase();
-    lower.contains("worker")
-        || lower.starts_with("pool")
-        || lower.contains("thread func")
-        || lower.starts_with("job ")
-        || lower.starts_with("job#")
 }
 
 /// The name of a thread as the panel shows it. CodeLLDB puts its own number and that of the system in front of it, and
@@ -156,7 +151,7 @@ pub fn parse_causal_write(body: &serde_json::Value) -> Result<CausalWrite, Strin
     let no_write = || {
         body.get("reason")
             .and_then(serde_json::Value::as_str)
-            .unwrap_or("No write of this value is recorded.")
+            .unwrap_or("No write of this value recorded.")
             .to_owned()
     };
     if body.get("found").and_then(serde_json::Value::as_bool) == Some(false) {
@@ -187,84 +182,6 @@ pub fn parse_causal_write(body: &serde_json::Value) -> Result<CausalWrite, Strin
     })
 }
 
-/// A failed HIDL test that is being watched: the debugger runs a harness that is the test file
-/// with a `main` added, and every path and line is shown as the test file's own.
-#[derive(Debug, Clone)]
-struct WatchedTest {
-    original: PathBuf,
-    harness: PathBuf,
-    function: Option<String>,
-    command: PathBuf,
-    /// The lines of the original file, past which a frame is in the added `main`.
-    lines: u32,
-    /// Where a frame in the added `main` is shown: the test's own header.
-    header: u32,
-}
-
-impl WatchedTest {
-    fn to_harness<'a>(&'a self, path: &'a Path) -> &'a Path {
-        if same_debug_source(path, &self.original) {
-            &self.harness
-        } else {
-            path
-        }
-    }
-
-    fn show_frames(&self, frames: &mut [DebugFrame]) {
-        for frame in frames {
-            if frame
-                .file
-                .as_deref()
-                .is_some_and(|file| same_debug_source(Path::new(file), &self.harness))
-            {
-                frame.file = Some(self.original.to_string_lossy().into_owned());
-                if frame.line >= self.lines {
-                    frame.line = self.header;
-                    frame.column = 0;
-                }
-            }
-        }
-    }
-}
-
-/// The `test_*` functions of a HIDL source, with their 0-based header lines.
-pub fn hidl_test_functions(source: &str) -> Vec<(u32, &str)> {
-    source
-        .lines()
-        .enumerate()
-        .filter_map(|(at, line)| {
-            let name = function_header(line)?;
-            name.starts_with("test_")
-                .then_some((u32::try_from(at).ok()?, name))
-        })
-        .collect()
-}
-
-/// The harness of a test file: its own lines unchanged, with a `main` after them that calls the
-/// test and faults where it answers `false`. `None` when there is no such test.
-pub fn watch_harness(source: &str, function: Option<&str>) -> Option<String> {
-    let tests: Vec<&str> = hidl_test_functions(source)
-        .into_iter()
-        .map(|(_, name)| name)
-        .filter(|name| function.is_none_or(|wanted| wanted == *name))
-        .collect();
-    if tests.is_empty() {
-        return None;
-    }
-    let mut harness = source.replace("func main(", "func hex_watched_main(");
-    if !harness.ends_with('\n') {
-        harness.push('\n');
-    }
-    harness.push_str("\nfunc main(): int {\n    var zero = 0;\n");
-    for name in tests {
-        harness.push_str("    if (!");
-        harness.push_str(name);
-        harness.push_str("()) { return 1 / zero; }\n");
-    }
-    harness.push_str("    return 0;\n}\n");
-    Some(harness)
-}
-
 /// What one function of a file cost, in counts. Time is not measured, so it is never shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionCost {
@@ -282,9 +199,9 @@ pub struct FunctionCost {
 impl FunctionCost {
     fn new(name: String, line: usize, runs: u64, allocations: u64, statements: u64) -> Self {
         let label = match allocations {
-            0 => format!("runs {runs}\u{d7}"),
-            1 => format!("runs {runs}\u{d7} \u{b7} 1 allocation"),
-            more => format!("runs {runs}\u{d7} \u{b7} {more} allocations"),
+            0 => format!("{runs} calls"),
+            1 => format!("{runs} calls \u{b7} 1 allocation"),
+            more => format!("{runs} calls \u{b7} {more} allocations"),
         };
         Self {
             name,
@@ -312,9 +229,14 @@ pub(crate) fn without_attributes(line: &str) -> &str {
     rest
 }
 
-/// The name a line declares a function with, `None` for any other line.
+/// The name a line declares a function with, or the sentence of a test of HIDL, `None` for any other line.
 pub(crate) fn function_header(line: &str) -> Option<&str> {
-    let mut words = without_attributes(line)
+    let line = without_attributes(line);
+    if let Some(sentence) = line.strip_prefix("test").and_then(|rest| rest.trim_start().strip_prefix('"')) {
+        let is_end = |(at, _): &(usize, &str)| sentence[..*at].bytes().rev().take_while(|&byte| byte == b'\\').count() % 2 == 0;
+        return sentence.match_indices('"').find(is_end).map(|(at, _)| &sentence[..at]);
+    }
+    let mut words = line
         .split(|c: char| c.is_whitespace() || c == '(' || c == '<')
         .filter(|word| !word.is_empty())
         .skip_while(|word| matches!(*word, "pub" | "private" | "export" | "async" | "once" | "static" | "extern"));
@@ -370,12 +292,6 @@ pub fn is_unset(value: &str, type_name: Option<&str>) -> bool {
 /// What the panels write for a value, `not set` for a variable without one.
 pub fn shown_value<'a>(value: &'a str, type_name: Option<&str>) -> &'a str {
     if is_unset(value, type_name) { "not set" } else { value }
-}
-
-/// How far behind the start of `name =` the value goes. A space at the end of a text has no width of its own.
-pub fn value_offset(font: &horizon_graphics::Font, size: f32, name: &str) -> f32 {
-    let width = |text: &str| font.measure(text, size).x;
-    width(name) + width("= =") - width("==")
 }
 
 /// Whether a step overtook the request, so there is no answer and nothing went wrong.
@@ -594,7 +510,7 @@ pub fn parse_hit_condition(text: &str) -> Result<Option<HitCondition>, String> {
         let count = rest
             .trim()
             .parse::<u32>()
-            .map_err(|_| format!("'{text}' is not a hit count (5, >=5 or %5)"))?;
+            .map_err(|_| format!("'{text}' isn't a valid hit count. Use 5, >=5 or %5."))?;
         return Ok(Some(HitCondition {
             kind: HitKind::AtLeast,
             count: count.saturating_add(1),
@@ -608,7 +524,7 @@ pub fn parse_hit_condition(text: &str) -> Result<Option<HitCondition>, String> {
     };
     match digits.trim().parse::<u32>() {
         Ok(count) if count > 0 => Ok(Some(HitCondition { kind, count })),
-        _ => Err(format!("'{text}' is not a hit count (5, >=5 or %5)")),
+        _ => Err(format!("'{text}' isn't a valid hit count. Use 5, >=5 or %5.")),
     }
 }
 
@@ -635,6 +551,12 @@ pub enum DebugManagerEvent {
 struct InFlightDebug {
     kind: DebugRequestKind,
     pending: PendingDebugRequest,
+}
+
+/// A session that was told to end.
+struct Leaving {
+    thread: JoinHandle<()>,
+    has_left: Arc<AtomicBool>,
 }
 
 /// Host-callable DAP coordinator. Cheap and side-effect-free when constructed via `Default`.
@@ -669,6 +591,8 @@ pub struct DebugManager {
     just_my_code: bool,
     hex_locals: bool,
     woken: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// The sessions that still end, which takes a program that doesn't answer three seconds.
+    leaving: Vec<Leaving>,
     timeline_view: TimelineView,
     timeline_total_steps: Option<u64>,
     queued_jump: Option<DebugRequestKind>,
@@ -699,7 +623,8 @@ pub struct DebugManager {
     /// Marks waiting for the timeline to say where they happened.
     pending_stop_mark: Option<MarkKind>,
     pending_print_mark: bool,
-    watched: Option<WatchedTest>,
+    /// What started the test host that is debugged, and whether that went on from where it waited.
+    runner: Option<(Started, bool)>,
     /// The session looks into the scripts of the game that runs.
     game: bool,
     game_asked: Option<Instant>,
@@ -708,8 +633,7 @@ pub struct DebugManager {
 }
 
 /// What to do instead of going back by a line where it isn't possible.
-const NOT_IN_A_GAME: &str = "A game goes back by whole ticks and not by lines, with Step Back or along the timeline, while it is held. \
-                             How far back it can go is set in Script Execution Settings.";
+const NOT_IN_A_GAME: &str = "Games step back by whole ticks, not by lines. Pause the game, then use Step Back or the timeline. Set the recorded time in Project Settings, under Scripts · Development.";
 
 /// After how long without an answer from the game Hex says that it waits.
 const GAME_ANSWERS: Duration = Duration::from_secs(5);
@@ -759,13 +683,13 @@ impl DebugManager {
                 ExceptionFilter {
                     id: UNCAUGHT.to_owned(),
                     label: "Uncaught Errors".to_owned(),
-                    description: "Stop where a script fails and nothing catches the error".to_owned(),
+                    description: "Pauses on script errors that aren't caught".to_owned(),
                     default: true,
                 },
                 ExceptionFilter {
                     id: CAUGHT.to_owned(),
                     label: "Caught Errors".to_owned(),
-                    description: "Stop where a script fails, also when it catches the error".to_owned(),
+                    description: "Pauses on all script errors, including caught ones".to_owned(),
                     default: false,
                 },
             ],
@@ -784,6 +708,7 @@ impl DebugManager {
             just_my_code: true,
             hex_locals: false,
             woken: None,
+            leaving: Vec::new(),
             timeline_view: TimelineView::default(),
             timeline_total_steps: None,
             queued_jump: None,
@@ -807,7 +732,7 @@ impl DebugManager {
             position_known: false,
             pending_stop_mark: None,
             pending_print_mark: false,
-            watched: None,
+            runner: None,
             game: false,
             game_asked: None,
             game_missed: false,
@@ -932,6 +857,11 @@ impl DebugManager {
     /// The values that are others than at the stop before, by the number of what holds them and their place in there.
     pub fn changed_values(&self) -> &HashSet<(i32, usize)> {
         self.seen.changed()
+    }
+
+    /// The same values with their names and what they were before.
+    pub fn value_changes(&self) -> Vec<ValueChange> {
+        self.seen.changes()
     }
 
     /// Opens or closes a scope or a value, and asks for what is in it. At the next stop it is still open.
@@ -1300,6 +1230,16 @@ impl DebugManager {
     // -----------------------------------------------------------------------
     // Session lifecycle & execution controls (explicit host calls only)
 
+    /// The session at work, for whoever looks into the same program beside the person.
+    pub fn session(&self) -> Option<Arc<DebugSession>> {
+        self.session.clone()
+    }
+
+    /// How often the program has stopped in this session.
+    pub fn stops_so_far(&self) -> u64 {
+        self.stops
+    }
+
     /// Which session this is, counted from the first one started.
     pub fn session_number(&self) -> u64 {
         self.sessions
@@ -1310,85 +1250,14 @@ impl DebugManager {
         self.start(config)
     }
 
-    /// Runs one failed test of a HIDL test file under the debugger. The session records its
-    /// history, so it stops at the failure ready to step back. `function` is the failed `test_*`
-    /// function, or `None` to run the file's tests until one fails.
-    pub fn watch_it_fail(
-        &mut self,
-        command: PathBuf,
-        file: &Path,
-        function: Option<&str>,
-    ) -> Result<(), String> {
-        let source = std::fs::read_to_string(file)
-            .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-        let function = function.filter(|name| {
-            hidl_test_functions(&source)
-                .iter()
-                .any(|(_, known)| known == name)
-        });
-        let harness_text = watch_harness(&source, function)
-            .ok_or_else(|| format!("{} has no test_ function to watch", file.display()))?;
-        let header = hidl_test_functions(&source)
-            .into_iter()
-            .find(|(_, name)| function.is_none_or(|wanted| wanted == *name))
-            .map_or(0, |(line, _)| line);
-        let folder = file.parent().unwrap_or(Path::new(".")).to_path_buf();
-        let stem = file
-            .file_stem()
-            .map(|stem| stem.to_string_lossy().replace('.', "-"))
-            .unwrap_or_default();
-        // Imports are found from the program's folder, so only a file without any can move away
-        let imports = source.lines().any(|line| {
-            let line = line.trim_start();
-            line.starts_with("import ") || line.starts_with("use ")
-        });
-        let harness = if imports {
-            folder.join(format!(".hex-watch-{stem}.hor"))
-        } else {
-            let temp = std::env::temp_dir().join("hex-watch");
-            std::fs::create_dir_all(&temp).map_err(|e| format!("cannot make {temp:?}: {e}"))?;
-            temp.join(format!("{}-{stem}.hor", std::process::id()))
-        };
-        self.stop();
-        std::fs::write(&harness, harness_text)
-            .map_err(|e| format!("cannot write {}: {e}", harness.display()))?;
-        let mut adapter = crate::tools::hidl::hidl_adapter(command.to_string_lossy());
-        adapter.args = crate::tools::hidl::with_embedded_prefix(&command, adapter.args);
-        let mut options = LaunchOptions::new(harness.to_string_lossy(), folder.to_string_lossy());
-        options.kind = crate::tools::hidl::HIDL_DAP_KIND.to_owned();
-        self.watched = Some(WatchedTest {
-            original: file.to_path_buf(),
-            harness,
-            function: function.map(str::to_owned),
-            command,
-            lines: u32::try_from(source.lines().count()).unwrap_or(u32::MAX),
-            header,
-        });
-        let started = self.start(DebugLaunchConfig {
-            adapter,
-            options,
-            terminate_on_stop: true,
-        });
-        if started.is_err() {
-            self.forget_watched();
-        }
-        started
-    }
-
-    fn forget_watched(&mut self) {
-        if let Some(watched) = self.watched.take() {
-            // Only ever the harness this session wrote
-            let _ = std::fs::remove_file(watched.harness);
-        }
-    }
-
     fn start(&mut self, config: DebugLaunchConfig) -> Result<(), String> {
         let session = DebugSession::start(
             &config.adapter.command,
             &config.adapter.args,
+            crate::tools::hidl::debugger_folder(&config.options),
             config.terminate_on_stop,
         )
-        .map_err(|e| format!("failed to start {}: {e}", config.adapter.command))?;
+        .map_err(|e| format!("can't start {}: {e}", config.adapter.command))?;
         let session = Arc::new(session);
         if let Some(ref cb) = self.woken {
             let inner = Arc::clone(cb);
@@ -1405,10 +1274,7 @@ impl DebugManager {
         let mut options = config.options.clone();
         options.just_my_code = self.just_my_code;
         session.launch(options, initial_bps);
-        // A watched test is restarted from its file, not from the harness that is removed
-        if self.watched.is_none() {
-            self.last_launch = Some(config);
-        }
+        self.last_launch = Some(config);
         self.sessions += 1;
         self.session = Some(session);
         Ok(())
@@ -1433,8 +1299,8 @@ impl DebugManager {
         mut options: AttachOptions,
     ) -> Result<(), String> {
         self.stop();
-        let session = DebugSession::start(&adapter.command, &adapter.args, false)
-            .map_err(|e| format!("failed to start {}: {e}", adapter.command))?;
+        let session = DebugSession::start(&adapter.command, &adapter.args, None, false)
+            .map_err(|e| format!("can't start {}: {e}", adapter.command))?;
         let session = Arc::new(session);
         if let Some(ref cb) = self.woken {
             let inner = Arc::clone(cb);
@@ -1448,6 +1314,16 @@ impl DebugManager {
         session.attach(options, self.enabled_dap_breakpoints());
         self.sessions += 1;
         self.session = Some(session);
+        Ok(())
+    }
+
+    /// Puts the debugger on a test host that waits for one. `runner` has started it, and is ended with the session.
+    pub fn attach_test(&mut self, adapter: &DebugAdapterSpec, process: u32, runner: Started) -> Result<(), String> {
+        let mut options = AttachOptions::new(process);
+        options.kind.clone_from(&adapter.dap_kind);
+        self.attach(adapter, options)?;
+        self.last_launch = None;
+        self.runner = Some((runner, false));
         Ok(())
     }
 
@@ -1542,17 +1418,23 @@ impl DebugManager {
     }
 
     pub fn restart(&mut self) -> Result<(), String> {
-        if let Some(watched) = self.watched.clone() {
-            return self.watch_it_fail(
-                watched.command,
-                &watched.original,
-                watched.function.as_deref(),
-            );
-        }
         let Some(cfg) = self.last_launch.clone() else {
-            return Err("no previous debug launch configuration".to_owned());
+            return Err("no previous debug session to restart".to_owned());
         };
         self.launch(cfg)
+    }
+
+    /// Whether there is a launch to repeat.
+    pub const fn can_launch_again(&self) -> bool {
+        self.last_launch.is_some()
+    }
+
+    /// A program that says nothing, with a debugger that waits for it.
+    #[cfg(test)]
+    pub(crate) fn attach_silent_program(&mut self) -> std::io::PipeWriter {
+        let connection = self.attach_silent_game();
+        self.game = false;
+        connection
     }
 
     /// A game that says nothing. It is connected until what is returned is dropped.
@@ -1612,7 +1494,7 @@ impl DebugManager {
 
     pub fn run_to_cursor(&mut self, path: &Path, line: u32) -> Option<i64> {
         let s = self.session.clone()?;
-        let pending = s.run_to(&self.adapter_path(path).to_string_lossy(), line);
+        let pending = s.run_to(&path.to_string_lossy(), line);
         let id = pending.id();
         self.in_flight.push(InFlightDebug {
             kind: DebugRequestKind::RunTo,
@@ -1625,7 +1507,7 @@ impl DebugManager {
         let game = self.is_game();
         if let Some(session) = self.take_session() {
             session.stop();
-            Self::part_from(session, game);
+            self.part_from(session, game);
         }
     }
 
@@ -1644,22 +1526,41 @@ impl DebugManager {
         session
     }
 
-    /// Waits for the last answer of a session that was told to end. That of a game comes over the
-    /// link the window reads, so the window can't be what waits for it.
-    fn part_from(session: Arc<DebugSession>, game: bool) {
-        if !game {
-            return session.dispose();
+    /// Waits for the last answer of a session that was told to end, on a thread of its own, since a debugger whose program doesn't
+    /// answer takes seconds, and the answer of a game comes over the link that the window reads.
+    fn part_from(&mut self, session: Arc<DebugSession>, game: bool) {
+        let (has_left, woken) = (Arc::new(AtomicBool::new(false)), self.woken.clone());
+        let left = Arc::clone(&has_left);
+        let work = move || {
+            session.dispose();
+            left.store(true, Ordering::Release);
+            if let Some(woken) = woken {
+                woken();
+            }
+        };
+        // Without a thread the session ends when it is dropped, which is here.
+        let thread = std::thread::Builder::new().name("debugger-leaves".to_owned()).spawn(work);
+        self.leaving.retain(|leaving| !leaving.has_left.load(Ordering::Acquire));
+        if let Some(thread) = thread.ok().filter(|_| !game) {
+            self.leaving.push(Leaving { thread, has_left });
         }
-        let _ = std::thread::Builder::new()
-            .name("debugger-leaves".to_owned())
-            .spawn(move || session.dispose());
+    }
+
+    /// Whether a program that was debugged is still ending. What is built or started meanwhile could find its file or its port taken.
+    pub fn is_leaving(&self) -> bool {
+        self.leaving.iter().any(|leaving| !leaving.has_left.load(Ordering::Acquire))
+    }
+
+    /// What waits until the sessions that still end are gone.
+    pub fn take_leaving(&mut self) -> impl Iterator<Item = JoinHandle<()>> + use<> {
+        std::mem::take(&mut self.leaving).into_iter().map(|leaving| leaving.thread)
     }
 
     pub fn detach(&mut self) {
         let game = self.is_game();
         if let Some(session) = self.session.take() {
             session.detach_without_terminating();
-            Self::part_from(session, game);
+            self.part_from(session, game);
         }
         self.clear_runtime_state();
     }
@@ -2032,35 +1933,27 @@ impl DebugManager {
     /// answers the request and the session stays at the fault with the old code.
     pub fn fix_and_resume(&mut self, path: &Path, source: &str) -> Result<i64, String> {
         if !self.is_hidl() {
-            return Err("fix and resume needs a HIDL debug session".to_owned());
+            return Err("Fix and Resume requires a HIDL debug session".to_owned());
         }
         if self.is_game() {
-            return Err("Save the script. The running game takes it by itself.".to_owned());
+            return Err("Save the script. The running game reloads it automatically.".to_owned());
         }
         if !self.is_stopped() {
-            return Err("stop the entry before fixing it".to_owned());
+            return Err("pause the program before you apply a fix".to_owned());
         }
         let s = self
             .session
             .clone()
             .ok_or_else(|| "no active debug session".to_owned())?;
         self.last_fix_failure = None;
-        // A fix of a watched test replaces the harness, which needs its added `main`
-        let pending = match &self.watched {
-            Some(watched) if same_debug_source(path, &watched.original) => {
-                let harness = watch_harness(source, watched.function.as_deref())
-                    .ok_or("the watched test is no longer in the file")?;
-                s.fix_and_resume(&watched.harness.to_string_lossy(), &harness)
-            }
-            _ => s.fix_and_resume(&path.to_string_lossy(), source),
-        };
+        let pending = s.fix_and_resume(&path.to_string_lossy(), source);
         let id = pending.id();
         self.in_flight.push(InFlightDebug {
             kind: DebugRequestKind::FixAndResume(path.to_path_buf()),
             pending,
         });
         self.console
-            .push_info(format!("Fixing {} and resuming...", path.display()));
+            .push_info(format!("Applying the fix to {}...", path.display()));
         Ok(id)
     }
 
@@ -2087,7 +1980,7 @@ impl DebugManager {
             Some(text) => text,
             None => match std::fs::read_to_string(path) {
                 Ok(text) => text,
-                Err(error) => return Some(Err(format!("cannot read {}: {error}", path.display()))),
+                Err(error) => return Some(Err(format!("can't read {}: {error}", path.display()))),
             },
         };
         Some(self.fix_and_resume(path, &source))
@@ -2097,7 +1990,7 @@ impl DebugManager {
     /// entry goes on. A budget fault cannot be patched.
     pub fn patch_fault(&mut self, expression: &str) -> Result<i64, String> {
         if !self.is_trapped() {
-            return Err("the session is not stopped on a runtime error".to_owned());
+            return Err("the program isn't paused on a script error".to_owned());
         }
         let s = self
             .session
@@ -2115,7 +2008,7 @@ impl DebugManager {
     /// `hidl/abandon`: ends the entry that trapped.
     pub fn abandon_entry(&mut self) -> Result<i64, String> {
         if !self.is_trapped() {
-            return Err("the session is not stopped on a runtime error".to_owned());
+            return Err("the program isn't paused on a script error".to_owned());
         }
         let s = self
             .session
@@ -2136,7 +2029,7 @@ impl DebugManager {
             return None;
         }
         let mut args = serde_json::json!({
-            "path": self.adapter_path(path).to_string_lossy(),
+            "path": path.to_string_lossy(),
         });
         if let Some(step) = up_to {
             args["upTo"] = serde_json::json!(step);
@@ -2208,7 +2101,7 @@ impl DebugManager {
             ..
         }) = &self.why
         else {
-            return Err("Ask a value why first.".to_owned());
+            return Err("Select a value with Why first.".to_owned());
         };
         let name = name.clone();
         let before = write.previous_step.unwrap_or(write.step);
@@ -2224,16 +2117,16 @@ impl DebugManager {
     ) -> Result<(), String> {
         let name = name.trim();
         if name.is_empty() {
-            return Err("Ask about a variable's name.".to_owned());
+            return Err("Why requires the name of a variable.".to_owned());
         }
         if !self.is_hidl() {
-            return Err("Asking why needs a HIDL debug session.".to_owned());
+            return Err("Why requires a HIDL debug session.".to_owned());
         }
         if self.is_game() {
-            return Err("A running game does not keep what wrote its values.".to_owned());
+            return Err("Running games don't record which statement set a value.".to_owned());
         }
         if !self.is_stopped() {
-            return Err("Pause the program to ask why.".to_owned());
+            return Err("Pause the program first.".to_owned());
         }
         let session = self
             .session
@@ -2291,16 +2184,9 @@ impl DebugManager {
         why.outcome = match answer.map_err(str::to_owned).and_then(parse_causal_write) {
             // An adapter that does not know `beforeStep` answers with the same write again
             Ok(write) if why.before_step.is_some_and(|before| write.step >= before) => {
-                WhyOutcome::NotFound("No earlier change is recorded.".to_owned())
+                WhyOutcome::NotFound("No earlier change recorded.".to_owned())
             }
-            Ok(mut write) => {
-                if let Some(watched) = &self.watched
-                    && same_debug_source(&write.path, &watched.harness)
-                {
-                    write.path = watched.original.clone();
-                }
-                WhyOutcome::Found(write)
-            }
+            Ok(write) => WhyOutcome::Found(write),
             Err(message) => WhyOutcome::NotFound(message),
         };
         self.debug_revision += 1;
@@ -2317,7 +2203,7 @@ impl DebugManager {
         }
         if let Ok(id) = self.extension_request(
             "hidl/functionCosts",
-            serde_json::json!({ "path": self.adapter_path(path).to_string_lossy() }),
+            serde_json::json!({ "path": path.to_string_lossy() }),
         ) {
             self.costs_request = Some((id, path.to_path_buf()));
         }
@@ -2350,6 +2236,16 @@ impl DebugManager {
         } else {
             self.timeline_view.current
         }
+    }
+
+    /// The same in words, like `tick 412`. Nothing for a program without a history.
+    pub fn said_position(&self) -> Option<String> {
+        if self.is_game() {
+            return self.ribbon.game().map(|game| format!("tick {}", game.tick));
+        }
+        let unit = if self.timeline_total_steps.is_some() { "step" } else { "tick" };
+        (self.is_hidl() && self.is_stopped() && self.timeline_view.timeline.is_some())
+            .then(|| format!("{unit} {}", self.history_position()))
     }
 
     pub fn pins(&self) -> &Pins {
@@ -2465,7 +2361,7 @@ impl DebugManager {
                         let _ = self.evaluate_console(&expression, frame_id);
                     }
                     _ => self.console.push_error(
-                        "The program is not stopped. An expression is evaluated in the frame it is stopped in.",
+                        "The program isn't paused. Expressions are evaluated in the paused stack frame.",
                     ),
                 }
             }
@@ -2488,13 +2384,13 @@ impl DebugManager {
             ConsoleCommand::Timeline => {
                 if self.request_timeline(0, 64).is_none() {
                     self.console
-                        .push_error("The timeline needs a HIDL debug session.");
+                        .push_error("The timeline requires a HIDL debug session.");
                 }
             }
             ConsoleCommand::JumpToTick(tick) => {
                 if self.jump_to_tick(tick).is_none() {
                     self.console
-                        .push_error("Going to a tick needs a HIDL debug session.");
+                        .push_error("Going to a tick requires a HIDL debug session.");
                 }
             }
             ConsoleCommand::Patch(expression) => {
@@ -2520,21 +2416,21 @@ impl DebugManager {
                         }
                         Err(error) => self
                             .console
-                            .push_error(format!("cannot read {}: {error}", path.display())),
+                            .push_error(format!("can't read {}: {error}", path.display())),
                     },
-                    None => self.console.push_error(":fix needs a file"),
+                    None => self.console.push_error(":fix requires a file"),
                 }
             }
             ConsoleCommand::Watch(expression) => {
                 let index = self.add_watch(expression.clone());
-                self.console.push_info(format!("Watching {expression}"));
+                self.console.push_info(format!("Watch added: {expression}"));
                 self.evaluate_watch(index);
             }
             ConsoleCommand::Values => {
                 actions.push(AppAction::RunCommand("hidl.live_values".into()))
             }
             ConsoleCommand::Unknown(word) => self.console.push_error(format!(
-                "Unknown console command ':{word}'. :help lists them."
+                "Unknown console command ':{word}'. Type :help for a list."
             )),
         }
         actions
@@ -2542,14 +2438,14 @@ impl DebugManager {
 
     fn say_cannot_go_back(&mut self) {
         let why = if !self.is_stopped() {
-            "The program is not stopped.".to_owned()
+            "The program isn't paused.".to_owned()
         } else if self.is_game() {
             NOT_IN_A_GAME.to_owned()
         } else if self.session.as_ref().is_some_and(|s| !s.can_step_back()) {
-            "This debugger cannot step backwards.".to_owned()
+            "This debugger doesn't support stepping back.".to_owned()
         } else {
             self.reverse_unavailable_reason().map_or_else(
-                || "Going back is not possible here.".to_owned(),
+                || "Stepping back isn't available here.".to_owned(),
                 str::to_owned,
             )
         };
@@ -2558,17 +2454,6 @@ impl DebugManager {
 
     // -----------------------------------------------------------------------
     // Breakpoint editing helpers (hit counts as text, bulk edits)
-
-    /// Sets a breakpoint's hit count from what is typed (`5`, `>=5`, `%5`; empty removes it).
-    pub fn set_breakpoint_hit_condition_text(
-        &mut self,
-        path: &Path,
-        line: u32,
-        text: &str,
-    ) -> Result<bool, String> {
-        let parsed = parse_hit_condition(text)?;
-        Ok(self.set_breakpoint_hit_condition(path, line, parsed))
-    }
 
     /// Enables or disables every breakpoint.
     pub fn set_all_breakpoints_enabled(&mut self, enabled: bool) {
@@ -2660,11 +2545,14 @@ impl DebugManager {
             }
             while let Some(ev) = session.take_event() {
                 match ev.kind {
+                    // A test host stops by itself once a debugger is there, in code whose source isn't here.
+                    DebugEventKind::Stopped
+                        if self.runner.as_mut().is_some_and(|(_, went_on)| !std::mem::replace(went_on, true))
+                            && !ev.frames.iter().take(3).any(|frame| frame.file.as_deref().is_some_and(|file| Path::new(file).is_file())) =>
+                    {
+                        session.continue_execution();
+                    }
                     DebugEventKind::Stopped => {
-                        let mut ev = ev;
-                        if let Some(watched) = &self.watched {
-                            watched.show_frames(&mut ev.frames);
-                        }
                         self.frames = ev.frames.clone();
                         self.active_frame_index = 0;
                         self.active_thread_id = session.selected_thread();
@@ -2686,7 +2574,7 @@ impl DebugManager {
                             None
                         };
                         if let Some(text) = self.trap_text() {
-                            self.console.push_error(format!("Stopped on a runtime error: {text}"));
+                            self.console.push_error(format!("Paused on a script error: {text}"));
                         }
                         refresh_on_stop = true;
                         // A debugger that took a breakpoint as it was asked for says nothing of it, nor how often one with a condition is met.
@@ -2738,7 +2626,7 @@ impl DebugManager {
                 events.push(DebugManagerEvent::Failed(err));
                 self.session = None;
                 session.stop();
-                Self::part_from(session.clone(), self.game);
+                self.part_from(session.clone(), self.game);
                 self.clear_runtime_state();
             }
         }
@@ -2779,9 +2667,6 @@ impl DebugManager {
                         DebugAnswer::ThreadSelected(Some(frames)),
                     ) if current_frame => {
                         self.frames = frames.clone();
-                        if let Some(watched) = &self.watched {
-                            watched.show_frames(&mut self.frames);
-                        }
                         self.active_frame_index = 0;
                         load_scopes = self.frames.first().map(|frame| frame.id);
                     }
@@ -2839,16 +2724,16 @@ impl DebugManager {
                     (
                         DebugRequestKind::SetVariable | DebugRequestKind::SetExpression,
                         DebugAnswer::Failed(message),
-                    ) => self.console.push_error(format!("Not changed: {message}")),
+                    ) => self.console.push_error(format!("Can't set the value: {message}")),
                     (DebugRequestKind::SetVariable | DebugRequestKind::SetExpression, _) => set = true,
                     (DebugRequestKind::AskOfChanges(name), answer) => match answer {
                         DebugAnswer::DataBreakpointInfo(Some(info)) if info.data_id.is_some() => {
                             to_watch = Some((name.clone(), info.clone()));
                         }
                         DebugAnswer::Failed(why) => {
-                            self.console.push_error(format!("{name} can't be watched: {why}"));
+                            self.console.push_error(format!("Can't break on changes of {name}: {why}"));
                         }
-                        _ => self.console.push_error(format!("{name} can't be watched.")),
+                        _ => self.console.push_error(format!("Can't break on changes of {name}.")),
                     },
                     (DebugRequestKind::StopAtChanges, _) => self.debug_revision += 1,
                     (DebugRequestKind::Timeline, DebugAnswer::Custom { body, .. }) => {
@@ -2872,9 +2757,9 @@ impl DebugManager {
                         let landed = parse_jump(body).map_or(*asked, |jump| jump.tick);
                         self.timeline_view.scrubbing = None;
                         self.console.push_info(if landed == *asked {
-                            format!("Going to the entry of tick {landed}")
+                            format!("Going to tick {landed}")
                         } else {
-                            format!("Going to tick {landed}, the nearest retained one to {asked}")
+                            format!("Going to tick {landed}, the nearest recorded tick to {asked}")
                         });
                         self.debug_revision += 1;
                     }
@@ -2890,12 +2775,12 @@ impl DebugManager {
                         let fix = parse_fix(body);
                         self.console.push_info(if fix.pending {
                             format!(
-                                "{} fixed; the host re-runs the tick at its next boundary.",
+                                "Fix applied to {}. The tick runs again at its next start.",
                                 path.display()
                             )
                         } else {
                             format!(
-                                "{} fixed; running again from the start of the entry.",
+                                "Fix applied to {}. The call runs again from its start.",
                                 path.display()
                             )
                         });
@@ -2911,13 +2796,13 @@ impl DebugManager {
                     }
                     (DebugRequestKind::PatchFault(expression), DebugAnswer::Custom { .. }) => {
                         self.console
-                            .push_info(format!("Continued with {expression} in place of the error."));
+                            .push_info(format!("Continued with {expression} as the result of the failed expression."));
                     }
                     (DebugRequestKind::AbandonEntry, DebugAnswer::Custom { .. }) => {
-                        self.console.push_info("Entry abandoned.");
+                        self.console.push_info("Failed call skipped.");
                     }
                     (DebugRequestKind::FixAndResume(path), DebugAnswer::Failed(message)) => {
-                        self.console.push_error(format!("Not fixed: {message}"));
+                        self.console.push_error(format!("Can't apply the fix: {message}"));
                         self.last_fix_failure = Some(FixFailure {
                             path: path.clone(),
                             message: message.clone(),
@@ -3045,13 +2930,6 @@ impl DebugManager {
         events
     }
 
-    /// The name the adapter knows a file by: the harness for a watched test.
-    fn adapter_path<'a>(&'a self, path: &'a Path) -> &'a Path {
-        self.watched
-            .as_ref()
-            .map_or(path, |watched| watched.to_harness(path))
-    }
-
     fn breakpoint_mut(&mut self, path: &Path, line: u32) -> Option<&mut BreakpointSpec> {
         self.breakpoints
             .get_mut(path)?
@@ -3069,7 +2947,7 @@ impl DebugManager {
                     .map(BreakpointSpec::to_dap)
                     .collect();
                 (
-                    self.adapter_path(path).to_string_lossy().into_owned(),
+                    path.to_string_lossy().into_owned(),
                     enabled,
                 )
             })
@@ -3088,11 +2966,11 @@ impl DebugManager {
             .filter(|b| b.enabled)
             .map(BreakpointSpec::to_dap)
             .collect();
-        session.set_breakpoints(&self.adapter_path(path).to_string_lossy(), enabled);
+        session.set_breakpoints(&path.to_string_lossy(), enabled);
     }
 
     fn refresh_breakpoint_statuses(&mut self, session: &DebugSession, path: &Path) {
-        let file_str = self.adapter_path(path).to_string_lossy().into_owned();
+        let file_str = path.to_string_lossy().into_owned();
         if let Some(list) = self.breakpoints.get_mut(path) {
             for bp in list.iter_mut() {
                 if let Some(status) = session.breakpoint_status(&file_str, bp.line) {
@@ -3107,7 +2985,7 @@ impl DebugManager {
     }
 
     fn clear_runtime_state(&mut self) {
-        self.forget_watched();
+        self.runner = None;
         self.threads.clear();
         self.frames.clear();
         self.clear_frame_values();
@@ -3183,7 +3061,7 @@ mod tests {
         let mut debug = DebugManager::new();
         let _connection = debug.attach_silent_game();
         assert!(!debug.step_back(), "it says nothing of a history");
-        assert!(debug.reverse_unavailable_reason().is_some_and(|why| why.contains("Script Execution Settings")));
+        assert!(debug.reverse_unavailable_reason().is_some_and(|why| why.contains("Project Settings")));
 
         let mut game = GameTime { oldest: 40, tick: 41, is_held: false };
         debug.ribbon_mut().set_game(Some(game));
@@ -3244,17 +3122,6 @@ mod tests {
     }
 
     #[test]
-    fn the_watch_harness_keeps_the_file_lines_and_calls_the_failed_test() {
-        let source =
-            "var total = 0;\nfunc test_one(): bool => true;\nfunc test_two(): bool => false;\n";
-        let harness = watch_harness(source, Some("test_two")).expect("a harness");
-        assert!(harness.starts_with(source));
-        assert!(harness.contains("if (!test_two()) { return 1 / zero; }"));
-        assert!(!harness.contains("!test_one()"));
-        assert_eq!(watch_harness("var x = 1;", None), None);
-    }
-
-    #[test]
     fn reads_a_causal_write_in_both_shapes() {
         let write = parse_causal_write(&serde_json::json!({
             "found": true, "path": "a.hor", "line": 41, "old": "6", "new": "-4",
@@ -3304,7 +3171,7 @@ mod tests {
         };
         let costs = function_costs(&lines, &[row(5, 1, 0), row(1, 60, 12), row(2, 60, 0)]);
         assert_eq!(costs.len(), 2);
-        assert_eq!(costs[0].label, "runs 60\u{d7} \u{b7} 12 allocations");
+        assert_eq!(costs[0].label, "60 calls \u{b7} 12 allocations");
         assert_eq!((costs[1].name.as_str(), costs[1].runs), ("b", 1));
     }
 
@@ -3330,14 +3197,5 @@ mod tests {
         ] {
             assert_eq!(exception_filter_text(label), shown);
         }
-    }
-
-    #[test]
-    fn classifies_simulation_vs_worker_threads() {
-        assert!(!is_worker_thread_name("Simulation"));
-        assert!(!is_worker_thread_name("Main Thread"));
-        assert!(is_worker_thread_name("Worker #1"));
-        assert!(is_worker_thread_name("worker-2 (generate_chunk)"));
-        assert!(is_worker_thread_name("Pool 3"));
     }
 }

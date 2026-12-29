@@ -9,7 +9,9 @@ use std::path::PathBuf;
 
 use glam::{Affine2, Vec2, Vec3};
 use horizon::bridge::BridgeMessage;
+use horizon::bridge::drive::Look;
 use horizon::scene::Transform3D;
+use horizon::scene_view::ViewCamera;
 use horizon_core::Rect;
 use horizon_ui::{Action, EventCtx, LineHeat, Paint};
 use serde_json::Value;
@@ -27,7 +29,7 @@ use super::{Drag, EngineWorkspaceView, Hit, Region, label, prefabs};
 const FARTHEST_MATCH: f32 = 256.0;
 
 /// What a game can do that didn't come out the same when it was played again.
-const FEW_TICKS: &str = "Only about one tick a second can be shown.";
+const FEW_TICKS: &str = "Only about one tick per second is available";
 
 /// A pose as the bridge writes a `transform2D`.
 struct LivePose {
@@ -296,7 +298,7 @@ impl PlayState {
 
     pub fn set_history(&mut self, history: History) {
         if self.history.and_then(|before| before.differs_at) != history.differs_at {
-            self.note = history.differs_at.map_or_else(String::new, |tick| format!("Tick {tick} came out differently when it was played again."));
+            self.note = history.differs_at.map_or_else(String::new, |tick| format!("Replay diverged at tick {tick}"));
         }
         self.history = Some(history);
         self.tick_text.clear();
@@ -444,6 +446,67 @@ impl EngineWorkspaceView {
                 game_zoom(view.size(), self.viewport.zoom, self.game_view_size()),
             )
         })
+    }
+
+    /// Where the person looks from at the scene, whether a game runs or not.
+    pub(crate) fn person_looks(&self) -> Option<Look> {
+        if self.document.as_ref()?.is_3d() {
+            let held = self.view3d.borrow();
+            let camera = &held.as_ref()?.stage.camera;
+            return Some(Look {
+                from: Some(camera.position.to_array().to_vec()),
+                at: Some((camera.position + camera.ahead() * 10.0).to_array()),
+                fov: Some(camera.fov),
+                ..Look::default()
+            });
+        }
+        let view = self.view_area.get();
+        let zoom = (view.width > 1.0).then(|| game_zoom(view.size(), self.viewport.zoom, self.game_view_size()))?;
+        Some(Look { from: Some(self.viewport.to_world(view, view.center()).to_array().to_vec()), zoom: Some(zoom), ..Look::default() })
+    }
+
+    /// Looks at the scene from there. `false` where it has no such place any more.
+    pub(crate) fn look_as(&mut self, look: &Look) -> bool {
+        let Some(document) = &self.document else { return false };
+        let from = look.from.as_deref().unwrap_or_default();
+        let entity = look.entity.as_deref().map(|name| name.trim().trim_matches('/'));
+        let is_it = |path: &Vec<String>| {
+            let path = path.join("/");
+            entity.is_some_and(|name| path.strip_suffix(name).is_some_and(|before| before.is_empty() || before.ends_with('/')))
+        };
+        let index = pipeline::numbered_paths(document).iter().position(is_it);
+        if !document.is_3d() {
+            let from = match (from, index) {
+                (&[x, y, ..], _) => Vec2::new(x, y),
+                (_, Some(index)) => document.world(index).translation,
+                _ => return false,
+            };
+            self.viewport.pan = Vec2::new(-from.x, from.y) * self.viewport.zoom;
+            return true;
+        }
+        let place = index.map(|index| (document.world3(index), document.entities[index].component("Camera3D").is_some()));
+        let (from, to) = match (from, place) {
+            (&[x, y, z], _) => {
+                let from = Vec3::new(x, y, z);
+                (from, look.at.map_or(from + Vec3::NEG_Z, Vec3::from))
+            }
+            (_, Some((place, true))) => {
+                let from = Vec3::from(place.translation);
+                (from, from + place.transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Z))
+            }
+            // Any other entity was to fill the frame, so it is looked at from a few steps away.
+            (_, Some((place, false))) => {
+                let at = Vec3::from(place.translation);
+                (at + Vec3::new(3.0, 2.0, 4.0), at)
+            }
+            _ => return false,
+        };
+        let Some(view) = self.view3d.get_mut() else { return false };
+        let (speed, fov) = (view.stage.camera.speed, view.stage.camera.fov);
+        view.stage.camera = ViewCamera::towards(from, to);
+        (view.stage.camera.speed, view.stage.camera.fov) = (speed, look.fov.unwrap_or(fov));
+        view.stage.extractor.cut();
+        true
     }
 
     /// The size of the view the scene's own camera draws, when the scene has one that says.
@@ -641,12 +704,20 @@ impl EngineWorkspaceView {
             bar.expand(7.0),
             Hit::Timeline,
             if thin > 0.0 {
-                "Drag to rewind the game, its variables with it. A green mark is a snapshot. Where the line is thin, only \
-                 about one tick a second can be shown"
+                "Drag to rewind the game including its variables. Green: snapshot. Thin line: about one tick per second available."
             } else {
-                "Drag to rewind the game, its variables with it. A green mark is a snapshot"
+                "Drag to rewind the game including its variables. Green: snapshot."
             },
         ));
+    }
+
+    /// A press on the timeline goes there, and on with the pointer.
+    pub(super) fn press_timeline(&mut self, point: Vec2, ctx: &mut EventCtx) {
+        let area = self.hits.borrow().iter().rfind(|region| region.hit == Hit::Timeline).map(|region| region.area);
+        let Some(area) = area else { return };
+        self.drag = Some(Drag::Timeline { area });
+        self.scrub_timeline(point.x, area);
+        self.ask_rewind(ctx);
     }
 
     /// Goes to the tick under `x` on the timeline whose hit area is `area`.
@@ -681,6 +752,7 @@ impl EngineWorkspaceView {
 
     /// The timeline asked from elsewhere, as by the debugger's ribbon.
     pub(crate) fn rewound_to(&mut self, tick: u64) {
+        self.is_behind = true;
         if let Some(mut history) = self.play.history {
             history.tick = tick.clamp(history.oldest, history.newest.max(history.oldest));
             self.play.set_history(history);
@@ -748,7 +820,7 @@ impl EngineWorkspaceView {
             }
             None => {
                 self.push_console(
-                    "No script of this entity was found in the workspace.".into(),
+                    "No script of this entity found in the workspace".into(),
                     false,
                 );
                 false
@@ -957,7 +1029,7 @@ entity Lamp { position: (0, 3, 0), OmniLight3D light { range: 6 } }
 
         /// What Hex does in a tick: the edits go out, and the game is asked how it stands.
         fn tick(&mut self, document: &Document) {
-            for edit in pipeline::live_edits(&self.told, document, &|_, _| None) {
+            for edit in pipeline::live_edits(&self.told, document, &|_, _, _| None) {
                 self.link.send(&edit).unwrap();
             }
             self.told = document.clone();

@@ -6,19 +6,20 @@
 //! sizes, stacks and grids, fill and padding), good for placing and picking, not a substitute for running the layout.
 //!
 //! [`LivePreview`] is the real thing: the layout with the values of its `@preview`, built and painted by the code a
-//! running game shows it with, in the font and the colours of a game. The host asks for it only for a layout it
-//! [trusts](super::session::Trust), because it reads the files the layout names. It never forwards input.
+//! running game shows it with, in the font and the colors of a game. It is only made for a layout that the host
+//! [trusts](super::session::Trust), because it reads the files the layout names. It never gets input.
 
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use glam::{Affine2, Vec2};
+use glam::Vec2;
 use horizon_core::Rect;
-use horizon_graphics::Canvas;
+use horizon_hidl::Value as HidlValue;
 use horizon_input::InputState;
-use horizon_ui::layout_script::{Design, LayoutDocument, LayoutView};
+use horizon_ui::layout_script::{Design, LayoutDocument, LayoutView, TreePart};
 use horizon_ui::skin::AssetResolver;
 use horizon_ui::Ui;
 
@@ -375,7 +376,7 @@ fn place(
 
 /// Where a component sits in what it is inside of, for writing `pos` and `size` back after a handle moved it. `parent`
 /// is the rectangle the parent has on the screen (`None` for a component on the screen itself).
-pub fn placement_of(shape: &LayoutShape, name: &str, parent: Option<Rect>, design: (f32, f32)) -> Option<super::resize::Placement> {
+pub fn placement_of(shape: &LayoutShape, name: &str, parent: Option<Rect>, design: (f32, f32)) -> Option<super::placing::Placement> {
     let part = shape.find(name)?;
     let holder = part.parent().and_then(|holder| shape.find(holder));
     let ordered = holder.is_some_and(|holder| !matches!(flow_of(holder), Flow::Free));
@@ -393,7 +394,7 @@ pub fn placement_of(shape: &LayoutShape, name: &str, parent: Option<Rect>, desig
     };
     let anchor = origin_of(part, "anchor").unwrap_or((0.5, 0.5));
     let pivot = origin_of(part, "pivot").unwrap_or(anchor);
-    Some(super::resize::Placement { anchor, pivot, content, ordered })
+    Some(super::placing::Placement { anchor, pivot, content, ordered })
 }
 
 /// The content rectangle of a component: its rectangle inside of its padding.
@@ -412,9 +413,35 @@ pub fn content_of(part: &LayoutPart, rect: Rect) -> Rect {
 /// A layout built by the engine into a [`Ui`] of its own, for a layout the host trusts. Read-only: it paints and is
 /// asked where things are, and is given no input.
 pub struct LivePreview {
-    ui: RefCell<Ui>,
+    ui: Rc<RefCell<Ui>>,
     layout: LayoutView,
     size: (f32, f32),
+    hidden: HashSet<(usize, usize)>,
+    /// How solid the hidden ones were before.
+    solid: HashMap<(usize, usize), f32>,
+    /// Evaluated property values for each component, by its 1-based `(line, column)`.
+    values: HashMap<(usize, usize), Vec<(String, String)>>,
+}
+
+fn collect_values(part: &TreePart, out: &mut HashMap<(usize, usize), Vec<(String, String)>>) {
+    let entries: Vec<_> = part
+        .properties
+        .iter()
+        .filter(|(key, _)| !part.unknown.contains(key))
+        .map(|(key, value)| {
+            let text = match value {
+                HidlValue::String(text) => text.clone(),
+                other => horizon::hidl::write_value(other),
+            };
+            (key.clone(), text)
+        })
+        .collect();
+    if !entries.is_empty() {
+        out.entry(part.at).or_insert(entries);
+    }
+    for child in &part.children {
+        collect_values(child, out);
+    }
 }
 
 impl LivePreview {
@@ -424,6 +451,8 @@ impl LivePreview {
         let base = path.and_then(Path::parent);
         let files = |name: &str| LayoutDocument::parse(&read_include(base, name)?).map(Arc::new);
         let tree = LayoutDocument::parse(text)?.preview(&files)?;
+        let mut values = HashMap::new();
+        collect_values(&tree.root, &mut values);
         let project = path.and_then(|path| path.ancestors().find(|folder| folder.join("project.hor").is_file()));
         let assets = project.or(base).map(|folder| Rc::new(Pictures(folder.to_path_buf())) as Rc<dyn AssetResolver>);
 
@@ -433,10 +462,18 @@ impl LivePreview {
         ui.update(&InputState::default(), Rect::new(0.0, 0.0, design.0, design.1), 0.0);
 
         Ok(Self {
-            ui: RefCell::new(ui),
+            ui: Rc::new(RefCell::new(ui)),
             layout,
             size: design,
+            hidden: HashSet::new(),
+            solid: HashMap::new(),
+            values,
         })
+    }
+
+    /// What a property evaluated to in the preview, for the component written at a line and a column (1-based).
+    pub fn value_at(&self, place: (usize, usize), key: &str) -> Option<&str> {
+        self.values.get(&place)?.iter().find(|(name, _)| name == key).map(|(_, value)| value.as_str())
     }
 
     /// The screen the layout is laid out on.
@@ -450,23 +487,34 @@ impl LivePreview {
         self.ui.borrow().bounds(*id)
     }
 
-    /// Where the innermost component under a point of the screen is written.
-    pub fn place_under(&self, point: Vec2) -> Option<(usize, usize)> {
+    /// Where the component written at a line and a column is, and whether the program shows it.
+    pub fn place_at(&self, place: (usize, usize)) -> Option<(Rect, bool)> {
+        let (_, id) = self.layout.places().iter().find(|(at, _)| *at == place)?;
         let ui = self.ui.borrow();
-        let under = |id| ui.is_visible(id) && ui.bounds(id).is_some_and(|rect| rect.contains(point));
-        let mut places = self.layout.places().iter().rev();
-        places.find(|(_, id)| under(*id)).map(|(place, _)| *place)
+        Some((ui.bounds(*id)?, ui.is_visible(*id)))
     }
 
-    /// Paints the layout with its screen's top left at `origin` and every layout unit `zoom` pixels, cut off at `clip`.
-    pub fn paint(&self, canvas: &mut Canvas, clip: Rect, origin: Vec2, zoom: f32) {
+    /// The layout as it was built, to draw it.
+    pub fn ui(&self) -> Rc<RefCell<Ui>> {
+        Rc::clone(&self.ui)
+    }
+
+    /// Leaves out the components that are written at these places, and shows all others again.
+    pub fn hide(&mut self, places: HashSet<(usize, usize)>) {
+        if places == self.hidden {
+            return;
+        }
         let mut ui = self.ui.borrow_mut();
-        let matrix = Affine2::from_scale_angle_translation(Vec2::splat(zoom), 0.0, origin);
-        canvas.clipped(clip, |canvas| {
-            canvas.transformed(matrix, |canvas| {
-                ui.draw(canvas, 1.0);
-            });
-        });
+        for (place, id) in self.layout.places() {
+            if places.contains(place) && !self.hidden.contains(place) {
+                self.solid.insert(*place, ui.opacity(*id));
+                ui.set_opacity(*id, 0.0);
+            } else if let Some(solid) = self.solid.remove(place).filter(|_| !places.contains(place)) {
+                ui.set_opacity(*id, solid);
+            }
+        }
+        drop(ui);
+        self.hidden = places;
     }
 }
 
@@ -489,10 +537,10 @@ fn inside(name: &str) -> Option<&Path> {
 /// An include read from inside of the folder of the layout: a relative path with no way out of it.
 fn read_include(base: Option<&Path>, name: &str) -> Result<String, String> {
     let Some(base) = base else {
-        return Err(format!("'{name}' can't be included: the layout is not in a file"));
+        return Err(format!("'{name}' can't be included: the layout isn't saved to a file"));
     };
     let Some(relative) = inside(name) else {
-        return Err(format!("'{name}' is outside of the layout's folder"));
+        return Err(format!("'{name}' is outside the layout's folder"));
     };
     std::fs::read_to_string(base.join(relative)).map_err(|error| format!("'{name}' can't be read: {error}"))
 }
@@ -505,11 +553,18 @@ mod tests {
     fn the_preview_is_what_a_game_lays_out_with_the_samples() {
         let text = "layout\n@preview { scene.Hero.coins: 7 }\nstack hud {\n    anchor: top_left,\n    padding: 10,\n    \
                     label coins { text: $\"COINS {scene.Hero.coins}\" },\n    spacer gap { size: 40x20 },\n}\n";
-        let live = LivePreview::build(text, None, (800.0, 600.0)).unwrap();
+        let mut live = LivePreview::build(text, None, (800.0, 600.0)).unwrap();
         let (coins, gap) = (live.rect_at((6, 5)).unwrap(), live.rect_at((7, 5)).unwrap());
         assert_eq!((coins.x, coins.y, gap.width, gap.height), (10.0, 10.0, 40.0, 20.0));
         assert!(gap.y >= coins.y + coins.height);
-        assert_eq!(live.place_under(Vec2::new(12.0, 12.0)), Some((6, 5)));
+        assert_eq!(live.place_at((6, 5)), Some((coins, true)));
+        live.hide(HashSet::from([(6, 5)]));
+        live.hide(HashSet::from([(7, 5)]));
+        let shown = |live: &LivePreview, place| {
+            let (_, id) = *live.layout.places().iter().find(|(at, _)| *at == place).unwrap();
+            live.ui().borrow().opacity(id)
+        };
+        assert_eq!((shown(&live, (6, 5)), shown(&live, (7, 5))), (1.0, 0.0), "only what is hidden now is out of sight");
         let error = LivePreview::build("let a = compositor.stack({});", None, (0.0, 0.0)).err().unwrap();
         assert!(error.contains("layout"), "{error}");
     }

@@ -1,0 +1,600 @@
+{
+  "languages": [
+    {
+      "id": "hidl",
+      "name": "HIDL",
+      "needs": "included with Hex",
+      "file": "a.hor",
+      "about": "Games, apps, command-line tools",
+      "words": ["horizon", "game"],
+      "types": [
+        {
+          "id": "game_3d",
+          "name": "3D Game",
+          "about": "Character, coins, gate",
+          "says": "Blockout level with a character controller, coins and a gate",
+          "words": ["scene", "fps", "platformer"],
+          "starts": "F5 runs the game",
+          "tests": "2 headless tests",
+          "hidl": "scene_3d",
+          "opens": "scenes/Main.scene.hor",
+          "options": ["namespace", "typing"],
+          "shows": "3D",
+          "proven": "Created, checked, run with F5, 2 tests passed. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "game_2d",
+          "name": "2D Game",
+          "about": "Character, ground, coins",
+          "says": "Platformer level with a character controller and coins",
+          "words": ["sprite", "platformer", "pixel"],
+          "starts": "F5 runs the game",
+          "tests": "1 headless test",
+          "hidl": "scene_2d",
+          "opens": "scenes/Main.scene.hor",
+          "options": ["namespace", "typing"],
+          "shows": "2D",
+          "proven": "Created, checked, run with F5, 1 test passed. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "desktop_app",
+          "name": "Desktop App",
+          "about": "Window with controls",
+          "says": "GUI application with buttons and text, publishes as a single executable",
+          "words": ["gui", "window", "ui"],
+          "starts": "F5 opens the window",
+          "hidl": "desktop_app",
+          "opens": "scripts/Main.hor",
+          "options": ["namespace", "typing"],
+          "shows": "UI",
+          "proven": "Created, checked, run with F5. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "terminal",
+          "name": "Console App",
+          "about": "Command-line program",
+          "says": "Command-line program, publishes as a single executable",
+          "words": ["cli", "console", "script", "command line"],
+          "starts": "F5 runs it in the terminal",
+          "tests": "1 unit test",
+          "hidl": "terminal",
+          "opens": "src/main.hor",
+          "options": ["namespace", "typing"],
+          "shows": ">_",
+          "proven": "Created, checked, stopped at a breakpoint with F5 and ran to its end, 1 test passed. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "library",
+          "name": "Library",
+          "about": "Reusable code",
+          "says": "Reusable functions with a test",
+          "words": ["module", "package"],
+          "tests": "1 unit test",
+          "hidl": "library",
+          "opens": "src/lib.hor",
+          "options": ["namespace", "typing"],
+          "shows": "=> a + b",
+          "proven": "Created, checked, 1 test passed. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "extension",
+          "name": "Hex Extension",
+          "about": "Command for Hex",
+          "says": "Adds a command to the palette, with a keyboard shortcut",
+          "words": ["plugin", "addon", "add-on"],
+          "starts": "F5 runs it in the current Hex",
+          "tests": "1 unit test",
+          "files": "hidl/extension",
+          "opens": "main.hor",
+          "goes": "extensions",
+          "shows": "@",
+          "proven": "Created, loaded into Hex with F5, 1 test passed. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "rad_horizon_racer",
+          "name": "Rad Horizon Racer",
+          "about": "2D racing game",
+          "says": "Coast road with hills, traffic and turbo",
+          "words": ["sample", "car"],
+          "group": "games",
+          "starts": "F5 runs the game",
+          "hidl": "rad_horizon_racer",
+          "opens": "scenes/CoastHighway.scene.hor",
+          "options": ["namespace"],
+          "shows": "racer",
+          "proven": "Created, checked, stopped at a breakpoint with F5, 3 tests passed. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "solstice_dungeon",
+          "name": "Solstice Dungeon",
+          "about": "2D action game",
+          "says": "Dash combat, torch lighting and enemies with pathfinding",
+          "words": ["sample", "rpg"],
+          "group": "games",
+          "starts": "F5 runs the game",
+          "hidl": "solstice_dungeon",
+          "opens": "scenes/Dungeon1.scene.hor",
+          "options": ["namespace"],
+          "shows": "dungeon",
+          "proven": "Created, checked, stopped at a breakpoint with F5, 4 tests passed. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "super_solstice",
+          "name": "Super Solstice",
+          "about": "2D platformer",
+          "says": "Platformer with enemies, coin blocks and fireballs",
+          "words": ["sample", "platformer"],
+          "group": "games",
+          "starts": "F5 runs the game",
+          "hidl": "super_solstice",
+          "opens": "scenes/Level1.scene.hor",
+          "options": ["namespace"],
+          "shows": "solstice",
+          "proven": "Created, checked, run with F5, 3 tests passed. Windows 11, 28 Dec 2026."
+        }
+      ]
+    },
+    {
+      "id": "c",
+      "name": "C",
+      "file": "a.c",
+      "about": "Console apps and libraries",
+      "tool": {
+        "name": "clang",
+        "command": "clang",
+        "without": "21.0",
+        "setup": "cpp",
+        "builds_with": "CMake"
+      },
+      "types": [
+        {
+          "id": "program",
+          "name": "Console App",
+          "about": "Command-line program",
+          "says": "Command-line program, built with CMake",
+          "words": ["console", "cli", "cmake"],
+          "starts": "F5 builds and runs it in the terminal",
+          "tests": "1, CTest",
+          "files": "c/program",
+          "opens": "src/main.c",
+          "proven": ""
+        },
+        {
+          "id": "library",
+          "name": "Library",
+          "about": "Reusable code",
+          "says": "Library with a public header, built with CMake",
+          "words": ["cmake"],
+          "tests": "1, CTest",
+          "files": "c/library",
+          "opens": "src/greeting.c",
+          "proven": "Created, built, 1 test passed. clang 23.1.7, CMake 4.3.1. Windows 11, 28 Dec 2026."
+        }
+      ]
+    },
+    {
+      "id": "csharp",
+      "name": "C#",
+      "file": "a.cs",
+      "about": "Console apps, libraries, web APIs",
+      "words": ["dotnet", "cs", ".net"],
+      "tool": {
+        "name": ".NET",
+        "command": "dotnet",
+        "without": "10.0",
+        "setup": "dotnet"
+      },
+      "types": [
+        {
+          "id": "console",
+          "name": "Console App",
+          "about": "Command-line program",
+          "says": "Command-line program with a test project",
+          "words": ["cli", "program", "terminal"],
+          "starts": "F5 builds and runs it in the terminal",
+          "tests": "1, xUnit",
+          "later": "The first build of the tests loads xUnit from nuget.org.",
+          "files": "csharp/console",
+          "opens": "{{pascal}}/Program.cs",
+          "proven": "Created, stopped at a breakpoint with F5 and ran to its end, 1 test passed. .NET SDK 11.0.100, netcoredbg 3.2.0. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "library",
+          "name": "Class Library",
+          "about": "Reusable code",
+          "says": "Class library with a test project",
+          "words": ["dll", "nuget"],
+          "tests": "1, xUnit",
+          "later": "The first build of the tests loads xUnit from nuget.org.",
+          "files": "csharp/library",
+          "opens": "{{pascal}}/Greeting.cs",
+          "proven": "Created, built, 1 test passed. .NET SDK 11.0.100. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "web_api",
+          "name": "Web API",
+          "about": "HTTP server, JSON",
+          "says": "ASP.NET Core server with a JSON endpoint and a test project",
+          "words": ["asp.net", "server", "rest", "http"],
+          "starts": "F5 opens localhost:5174",
+          "tests": "1, xUnit",
+          "later": "The first build of the tests loads xUnit from nuget.org.",
+          "files": "csharp/web_api",
+          "opens": "{{pascal}}/Program.cs",
+          "proven": "Created, stopped at a breakpoint with F5 and served, 1 test passed. .NET SDK 11.0.100, netcoredbg 3.2.0. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "tests",
+          "name": "Test Project",
+          "about": "xUnit tests",
+          "says": "Test project for existing code",
+          "words": ["xunit", "unit"],
+          "tests": "3, xUnit",
+          "later": "The first build of the tests loads xUnit from nuget.org.",
+          "files": "csharp/tests",
+          "opens": "FirstTests.cs",
+          "proven": "Created, built, all tests passed. .NET SDK 11.0.100. Windows 11, 28 Dec 2026."
+        }
+      ]
+    },
+    {
+      "id": "cpp",
+      "name": "C++",
+      "file": "a.cpp",
+      "about": "Console apps and libraries",
+      "words": ["cpp", "cxx"],
+      "tool": {
+        "name": "clang",
+        "command": "clang",
+        "without": "21.0",
+        "setup": "cpp",
+        "builds_with": "CMake"
+      },
+      "types": [
+        {
+          "id": "program",
+          "name": "Console App",
+          "about": "Command-line program",
+          "says": "Command-line program, built with CMake",
+          "words": ["console", "cli", "cmake"],
+          "starts": "F5 builds and runs it in the terminal",
+          "tests": "1, CTest",
+          "files": "cpp/program",
+          "opens": "src/main.cpp",
+          "proven": ""
+        },
+        {
+          "id": "library",
+          "name": "Library",
+          "about": "Reusable code",
+          "says": "Library with a public header, built with CMake",
+          "words": ["cmake"],
+          "tests": "1, CTest",
+          "files": "cpp/library",
+          "opens": "src/greeting.cpp",
+          "proven": "Created, built, 1 test passed. clang 23.1.7, CMake 4.3.1. Windows 11, 28 Dec 2026."
+        }
+      ]
+    },
+    {
+      "id": "d",
+      "name": "D",
+      "file": "a.d",
+      "about": "Console apps",
+      "words": ["dlang", "dub"],
+      "tool": {
+        "name": "D",
+        "command": "dmd",
+        "without": "2.110",
+        "setup": "dcompiler"
+      },
+      "types": [
+        {
+          "id": "program",
+          "name": "Console App",
+          "about": "Command-line program",
+          "says": "Command-line program, built with Dub",
+          "words": ["console", "cli", "dub"],
+          "starts": "F5 builds and runs it in the terminal",
+          "tests": "1, dub test",
+          "files": "d/program",
+          "opens": "source/app.d",
+          "proven": "Created, stopped at a breakpoint with F5 and ran to its end, 1 test passed. LDC 1.43.0, dub, lldb-dap 23.1.4. Windows 11, 28 Dec 2026."
+        }
+      ]
+    },
+    {
+      "id": "go",
+      "name": "Go",
+      "file": "a.go",
+      "about": "Console apps and modules",
+      "words": ["golang"],
+      "tool": {
+        "name": "Go",
+        "command": "go",
+        "args": ["version"],
+        "without": "1.25",
+        "setup": "go"
+      },
+      "types": [
+        {
+          "id": "program",
+          "name": "Console App",
+          "about": "Command-line program",
+          "says": "Command-line program",
+          "words": ["console", "cli"],
+          "starts": "F5 builds and runs it in the terminal",
+          "tests": "1, go test",
+          "files": "go/program",
+          "opens": "main.go",
+          "proven": ""
+        },
+        {
+          "id": "module",
+          "name": "Module",
+          "about": "Reusable code",
+          "says": "Package for other Go modules",
+          "words": ["library", "package"],
+          "tests": "1, go test",
+          "files": "go/module",
+          "opens": "{{flat}}.go",
+          "proven": "Created, 1 test passed. Go 1.27.5. Windows 11, 28 Dec 2026."
+        }
+      ]
+    },
+    {
+      "id": "html",
+      "name": "HTML and CSS",
+      "needs": "any browser",
+      "file": "a.html",
+      "about": "Static web pages",
+      "words": ["web", "css", "site"],
+      "types": [
+        {
+          "id": "page",
+          "name": "Web Page",
+          "about": "Static page",
+          "says": "Static page with a stylesheet, no JavaScript",
+          "words": ["site", "website", "css"],
+          "files": "html/page",
+          "opens": "index.html",
+          "proven": "Created and opened in the editor. Windows 11, 28 Dec 2026."
+        }
+      ]
+    },
+    {
+      "id": "java",
+      "name": "Java",
+      "file": "a.java",
+      "about": "Console apps and libraries",
+      "words": ["jvm", "gradle"],
+      "tool": {
+        "name": "Java",
+        "command": "java",
+        "without": "25.0",
+        "setup": "jdk",
+        "builds_with": "Gradle"
+      },
+      "types": [
+        {
+          "id": "program",
+          "name": "Console App",
+          "about": "Command-line program",
+          "says": "Command-line program, built with Gradle",
+          "words": ["console", "cli", "gradle"],
+          "starts": "gradle run, in the terminal",
+          "tests": "1, JUnit",
+          "later": "The first build loads JUnit from repo.maven.apache.org.",
+          "files": "java/program",
+          "opens": "src/main/java/{{flat}}/Main.java",
+          "proven": ""
+        },
+        {
+          "id": "library",
+          "name": "Library",
+          "about": "Reusable code",
+          "says": "Class library, built with Gradle",
+          "words": ["gradle", "jar"],
+          "tests": "1, JUnit",
+          "later": "The first build loads JUnit from repo.maven.apache.org.",
+          "files": "java/library",
+          "opens": "src/main/java/{{flat}}/Greeting.java",
+          "proven": ""
+        }
+      ]
+    },
+    {
+      "id": "javascript",
+      "name": "JavaScript",
+      "file": "a.js",
+      "about": "Web pages and Node.js apps",
+      "words": ["js", "node", "web"],
+      "tool": {
+        "name": "Node",
+        "command": "node",
+        "without": "24.0",
+        "setup": "node"
+      },
+      "types": [
+        {
+          "id": "page",
+          "name": "Web Page",
+          "about": "Static page",
+          "says": "Static page with a stylesheet and a script",
+          "words": ["site", "website", "html"],
+          "files": "javascript/page",
+          "opens": "index.html",
+          "proven": "Created and opened in the editor. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "program",
+          "name": "Node.js App",
+          "about": "Command-line program",
+          "says": "Command-line program for Node.js",
+          "words": ["console", "cli", "server"],
+          "starts": "F5 runs it in the terminal",
+          "tests": "1, npm test",
+          "files": "javascript/program",
+          "opens": "src/main.js",
+          "proven": "Created, stopped at a breakpoint with F5 and ran to its end, 1 test passed. Node.js 26.12.1, js-debug 1.151.0. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "library",
+          "name": "Library",
+          "about": "npm package",
+          "says": "npm package with a test",
+          "words": ["npm", "package", "module"],
+          "tests": "1, npm test",
+          "files": "javascript/library",
+          "opens": "src/index.js",
+          "proven": "Created, 1 test passed. Node.js 26.12.1. Windows 11, 28 Dec 2026."
+        }
+      ]
+    },
+    {
+      "id": "python",
+      "name": "Python",
+      "file": "a.py",
+      "about": "Console apps and packages",
+      "words": ["py"],
+      "tool": {
+        "name": "Python",
+        "command": "python",
+        "without": "3.13",
+        "setup": "python"
+      },
+      "types": [
+        {
+          "id": "program",
+          "name": "Console App",
+          "about": "Command-line program",
+          "says": "Command-line program",
+          "words": ["script", "console", "cli"],
+          "starts": "F5 runs it in the terminal",
+          "tests": "1, unittest",
+          "files": "python/program",
+          "opens": "main.py",
+          "proven": "Created, stopped at a breakpoint with F5 and ran to its end, 1 test passed. Python 3.13.15, debugpy 1.8.22. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "package",
+          "name": "Package",
+          "about": "Reusable code",
+          "says": "Installable package with a test",
+          "words": ["library", "module", "pypi"],
+          "tests": "1, unittest",
+          "files": "python/package",
+          "opens": "{{ident}}/__init__.py",
+          "proven": "Created, 1 test passed. Python 3.13.15. Windows 11, 28 Dec 2026."
+        }
+      ]
+    },
+    {
+      "id": "rust",
+      "name": "Rust",
+      "file": "a.rs",
+      "about": "CLI apps, libraries, workspaces",
+      "words": ["cargo", "rs"],
+      "tool": {
+        "name": "Rust",
+        "command": "cargo",
+        "without": "1.92",
+        "setup": "cargo"
+      },
+      "types": [
+        {
+          "id": "program",
+          "name": "Console App",
+          "about": "Binary crate",
+          "says": "Command-line program, a binary crate",
+          "words": ["binary", "console", "cli", "crate"],
+          "starts": "F5 builds and runs it in the terminal",
+          "tests": "1 unit test",
+          "files": "rust/program",
+          "opens": "src/main.rs",
+          "proven": "Created, stopped at a breakpoint with F5, 1 test passed. Rust 1.100.1, lldb-dap 23.1.4. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "library",
+          "name": "Library",
+          "about": "Library crate",
+          "says": "Library crate with documentation tests",
+          "words": ["crate"],
+          "tests": "1 unit test, 1 doctest",
+          "files": "rust/library",
+          "opens": "src/lib.rs",
+          "proven": "Created, built, 1 test passed. Rust 1.100.1. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "workspace",
+          "name": "Workspace",
+          "about": "Binary and library crate",
+          "says": "Workspace with a binary crate and the library crate it uses",
+          "words": ["crates", "monorepo"],
+          "starts": "F5 builds and runs it in the terminal",
+          "tests": "1 unit test",
+          "files": "rust/workspace",
+          "opens": "crates/{{kebab}}/src/main.rs",
+          "proven": "Created, stopped at a breakpoint with F5, 1 test passed. Rust 1.100.1, lldb-dap 23.1.4. Windows 11, 28 Dec 2026."
+        }
+      ]
+    },
+    {
+      "id": "typescript",
+      "name": "TypeScript",
+      "file": "a.ts",
+      "about": "Node.js apps and libraries",
+      "words": ["ts", "node", "web"],
+      "tool": {
+        "name": "Node",
+        "command": "node",
+        "without": "24.0",
+        "setup": "node"
+      },
+      "types": [
+        {
+          "id": "program",
+          "name": "Node.js App",
+          "about": "Command-line program",
+          "says": "Command-line program, run by Node.js without a build step",
+          "words": ["console", "cli", "server"],
+          "starts": "F5 runs it in the terminal",
+          "tests": "1, npm test",
+          "later": "npm install loads TypeScript and the types of Node from registry.npmjs.org, for better hints in the editor. It runs without them.",
+          "files": "typescript/program",
+          "opens": "src/main.ts",
+          "proven": "Created, stopped at a breakpoint with F5 and ran to its end, 1 test passed. Node.js 26.12.1, js-debug 1.151.0. Windows 11, 28 Dec 2026."
+        },
+        {
+          "id": "library",
+          "name": "Library",
+          "about": "npm package",
+          "says": "npm package with a test",
+          "words": ["npm", "package", "module"],
+          "tests": "1, npm test",
+          "later": "npm install loads TypeScript and the types of Node from registry.npmjs.org, for better hints in the editor. It runs without them.",
+          "files": "typescript/library",
+          "opens": "src/index.ts",
+          "proven": "Created, 1 test passed. Node.js 26.12.1. Windows 11, 28 Dec 2026."
+        }
+      ]
+    },
+    {
+      "id": "none",
+      "name": "Other Language",
+      "file": "",
+      "about": "Empty project",
+      "words": ["nothing", "blank", "empty", "folder", "git"],
+      "types": [
+        {
+          "id": "empty",
+          "name": "Empty Project",
+          "about": "No template",
+          "says": "Empty folder, optionally with a Git repository",
+          "opens": "",
+          "proven": "Created and opened. Windows 11, 28 Dec 2026."
+        }
+      ]
+    }
+  ]
+}

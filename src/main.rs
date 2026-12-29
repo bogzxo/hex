@@ -7,7 +7,7 @@ use hex_ide::{CodeWindow, HexApp};
 use hex_ide::app::args::{HELP_TEXT, parse_args};
 use hex_ide::app::single_instance;
 use hex_ide::modules::{ModuleId, ModuleRegistry, resolve_module_binary};
-use horizon::core::diagnostics::StartupTrace;
+use horizon::core::diagnostics::{SlowRender, StartupTrace};
 use horizon::desktop::{BoundsStore, WindowBounds, WindowIconSource};
 use horizon::prelude::{EngineConfig, GameEngine};
 use horizon::ui::platform::{NativeDialogs, PlatformDialogs};
@@ -18,20 +18,23 @@ const BESIDE: i32 = 32;
 fn run_external_hidl(args: impl IntoIterator<Item = std::ffi::OsString>) -> i32 {
     let Some(bin) = resolve_module_binary(ModuleId::Hidl, "hidl") else {
         eprintln!(
-            "hex-ide: external HIDL module not installed (expected hidl executable under modules/hidl/ or D:\\Dev\\rust\\bin)."
+            "hex-ide: hidl is missing from the Hex folder. Reinstall Hex."
         );
         return 127;
     };
     match horizon_tooling::process::hidden(bin).args(args).status() {
         Ok(status) => status.code().unwrap_or(1),
         Err(err) => {
-            eprintln!("hex-ide: failed to launch hidl module: {err}");
+            eprintln!("hex-ide: can't start the HIDL module: {err}");
             1
         }
     }
 }
 
 fn main() -> Result<(), horizon::RunError> {
+    // Before `put_right`, which may start a thread.
+    #[cfg(target_os = "linux")]
+    horizon::graphics::cpu_vulkan::limit_vector_width();
     hex_ide::finder_start::put_right();
     StartupTrace::begin();
     // External HIDL toolchain dispatch (decoupled from hex-ide.exe so Cranelift/Salsa stay out).
@@ -62,13 +65,14 @@ fn main() -> Result<(), horizon::RunError> {
         return Ok(());
     }
     if options.show_version {
-        println!("HexRS {}", hex_ide::VERSION);
+        println!("Hex {}", hex_ide::VERSION);
         return Ok(());
     }
 
-    // C# `--mcp`: the MCP server on stdio for agents, no window.
+    hex_ide::keep_profile_private();
+    // The tools of the Hex that has the folder open, for the program that started this one.
     if options.mcp {
-        if let Err(err) = hex_ide::app::agentic::run_mcp_stdio() {
+        if let Err(err) = hex_ide::app::agent_tools::run_mcp_stdio() {
             eprintln!("hex-ide: mcp: {err}");
             std::process::exit(1);
         }
@@ -80,31 +84,11 @@ fn main() -> Result<(), horizon::RunError> {
         registry.apply_cli_overrides(&options.module_overrides);
         registry.apply_raw_args(&raw_args);
         registry.discover();
-        println!(
-            "The modules of HexRS {} (ABI {}):",
-            env!("CARGO_PKG_VERSION"),
-            hex_ide::modules::HOST_ABI
-        );
-        println!(
-            "  {:<12} {:<10} {:<14} {:<10} REPO",
-            "ID", "ENABLED", "INSTALL", "VERSION"
-        );
+        println!("Modules of Hex {}:", env!("CARGO_PKG_VERSION"));
+        println!("  {:<12} {:<10} INSTALLED", "ID", "ENABLED");
+        let said = |is_so| if is_so { "yes" } else { "no" };
         for id in ModuleId::ALL {
-            let enabled = if registry.is_enabled(id) { "yes" } else { "no" };
-            let state = registry.install_state(id);
-            let ver = match state {
-                hex_ide::modules::ModuleInstallState::Installed { version, .. } => version.as_str(),
-                hex_ide::modules::ModuleInstallState::BuiltIn => env!("CARGO_PKG_VERSION"),
-                _ => "-",
-            };
-            println!(
-                "  {:<12} {:<10} {:<14} {:<10} {}",
-                id.id(),
-                enabled,
-                state.badge(),
-                ver,
-                id.github_repo()
-            );
+            println!("  {:<12} {:<10} {}", id.id(), said(registry.is_enabled(id)), said(!registry.is_missing(id)));
         }
         return Ok(());
     }
@@ -114,6 +98,10 @@ fn main() -> Result<(), horizon::RunError> {
         return Ok(());
     }
 
+    // Whoever says that Hex stood still has the reason in its log.
+    if !SlowRender::is_on() {
+        SlowRender::set_threshold_ms(1000.0);
+    }
     // The longest part of a start, so it begins before the settings and the session are read.
     horizon::prepare_graphics();
     options.notice = hex_ide::take_earlier_settings_along();
@@ -123,6 +111,8 @@ fn main() -> Result<(), horizon::RunError> {
     let mut config = EngineConfig::new("HexRS", width, height).application();
     config.window.decorations = cfg!(target_os = "macos");
     config.window.resizable = true;
+    // An answer that wakes nobody would otherwise only show once somebody moves the mouse.
+    config.look_every = Some(std::time::Duration::from_millis(500));
 
     let mut engine = GameEngine::new(config);
     // The program draws the frame (C# `DesktopWindow`): resize edges, minimum size, window buttons. On the Mac the

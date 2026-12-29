@@ -1,26 +1,21 @@
-//! "Performance Overview" (`N30`): a card, opened from the Hex mark in the title bar, with this
-//! machine's own numbers: how long the window took to open, the memory Hex holds, the last frame's
-//! time, and what each helper process (language servers, debuggers) holds next to it.
+//! What Hex itself needs of this computer, for the card "Performance Overview": how long the window took to open, the memory it
+//! holds, how long its frames take, and what each program that it started holds, such as language servers and debuggers.
 //!
-//! Memory is read once a second off the UI thread and only while the card is open; closed, the
-//! whole thing is two stored numbers.
+//! Memory is read once a second off the UI thread and only while the card is open. While it is closed, the whole thing is two
+//! numbers.
 
+use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
-use glam::{Vec2, vec2};
-use horizon_graphics::Font;
-use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
-use horizon_ui::{Action, Elevation, EventCtx, Paint, Widget};
+use horizon_ui::details::{Block, Page, PageRow};
 
 use crate::tools::programs;
 
-/// The card's width.
-pub const CARD_W: f32 = 340.0;
-/// [`Action::Custom`] the card emits for `Esc` or a click outside it.
-pub const ACTION_CLOSE: &str = "lightness.close";
-
 const SAMPLE_SECS: f32 = 1.0;
-const ROW_H: f32 = 22.0;
+/// So many of the last frames are looked at.
+pub const FRAMES: usize = 70;
+/// A frame that takes longer is seen, on a display with 60 of them in a second.
+pub const FRAME_MS: f32 = 1000.0 / 60.0;
 
 /// A helper process the host started, with the name to show for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +35,8 @@ struct Sample {
 pub struct Lightness {
     window_ms: Option<f32>,
     frame_ms: f32,
+    /// The last ones, while the card is open.
+    recent: VecDeque<f32>,
     open: bool,
     since: f32,
     reading: Option<Receiver<Sample>>,
@@ -53,9 +50,13 @@ impl Lightness {
         self.window_ms.get_or_insert(ms);
     }
 
-    /// How long the last frame took to build. Stored, nothing more.
+    /// How long the last frame took to build.
     pub fn frame(&mut self, ms: f32) {
         self.frame_ms = ms;
+        if self.open {
+            self.recent.truncate(FRAMES - 1);
+            self.recent.push_front(ms);
+        }
     }
 
     #[must_use]
@@ -73,6 +74,7 @@ impl Lightness {
         self.open = false;
         self.reading = None;
         self.sample = Sample::default();
+        self.recent = VecDeque::new();
     }
 
     /// Call every frame. `helpers` is asked for only when a sample is due. `true` when the
@@ -110,35 +112,32 @@ impl Lightness {
         changed
     }
 
-    /// The card's lines: label and value.
+    /// What the card says below its graph.
     #[must_use]
-    pub fn rows(&self) -> Vec<(String, String)> {
-        let mut rows = vec![
-            (
-                "Window opened in".to_owned(),
-                self.window_ms
-                    .map_or_else(|| "not measured".to_owned(), |ms| format!("{ms:.0} ms")),
-            ),
-            (
-                "Memory held by HexRS".to_owned(),
-                self.sample
-                    .hex_bytes
-                    .map_or_else(|| "reading\u{2026}".to_owned(), mebibytes),
-            ),
-            ("Last frame".to_owned(), format!("{:.1} ms", self.frame_ms)),
+    pub fn page(&self) -> Page {
+        let row = |name: &str, says: String| Block::Row(PageRow::value(name, says));
+        let mut page = Page::new("performance", "", "");
+        page.blocks = vec![
+            row("Last frame", milliseconds(self.frame_ms)),
+            row("Slowest frame", milliseconds(self.recent.iter().copied().fold(self.frame_ms, f32::max))),
+            row("Memory", self.sample.hex_bytes.map_or_else(|| "reading...".to_owned(), megabytes)),
+            row("Startup time", self.window_ms.map_or_else(|| "not measured".to_owned(), |ms| format!("{ms:.0} ms"))),
         ];
-        rows.extend(
-            self.sample
-                .helpers
-                .iter()
-                .map(|(name, bytes)| (format!("Helper: {name}"), mebibytes(*bytes))),
-        );
-        rows
+        if !self.sample.helpers.is_empty() {
+            page.blocks.push(Block::section("Memory of child processes"));
+            page.blocks.extend(self.sample.helpers.iter().map(|(name, bytes)| row(name, megabytes(*bytes))));
+        }
+        page
     }
 }
 
-fn mebibytes(bytes: u64) -> String {
-    format!("{:.0} MiB", bytes as f64 / (1024.0 * 1024.0))
+/// `0.2 ms`, `18 ms`.
+fn milliseconds(ms: f32) -> String {
+    if ms < 10.0 { format!("{ms:.1} ms") } else { format!("{ms:.0} ms") }
+}
+
+fn megabytes(bytes: u64) -> String {
+    format!("{:.0} MB", bytes as f64 / (1024.0 * 1024.0))
 }
 
 /// Resident memory of this process and of `helpers`.
@@ -216,82 +215,6 @@ fn tasklist_row(line: &str) -> Option<(u32, u64)> {
     Some((pid, kib * 1024))
 }
 
-/// The card. Give it [`Lightness::rows`] when the numbers change.
-#[derive(Default)]
-pub struct LightnessCard {
-    rows: Vec<(String, String)>,
-}
-
-impl LightnessCard {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn set_rows(&mut self, rows: Vec<(String, String)>) {
-        self.rows = rows;
-    }
-
-    #[must_use]
-    pub fn desired_height(&self) -> f32 {
-        48.0 + self.rows.len() as f32 * ROW_H
-    }
-}
-
-impl Widget for LightnessCard {
-    fn visual_outset(&self) -> f32 {
-        Elevation::E3.outset()
-    }
-
-    fn focusable(&self) -> bool {
-        true
-    }
-
-    fn measure(&self, _font: &Font, _available: Vec2) -> Vec2 {
-        vec2(CARD_W, self.desired_height())
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let (font, theme, b) = (ctx.font, ctx.theme, ctx.bounds);
-        horizon_ui::look::parts::lifted(ctx.canvas, theme, b, 12.0, theme.elevated, Elevation::E3);
-        ctx.canvas.text(
-            &font.semibold(),
-            "Performance Overview",
-            vec2(b.x + 16.0, b.y + 12.0),
-            14.0,
-            theme.text,
-        );
-        let mut y = b.y + 40.0;
-        for (label, value) in &self.rows {
-            ctx.canvas
-                .text(font, label, vec2(b.x + 16.0, y), 12.5, theme.muted);
-            let width = font.measure(value, 12.5).x;
-            ctx.canvas.text(
-                font,
-                value,
-                vec2(b.x + b.width - 16.0 - width, y),
-                12.5,
-                theme.text,
-            );
-            y += ROW_H;
-        }
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        let close = match &event.event {
-            InputEvent::Key { key, down, .. } => *down && *key == Key::Escape,
-            InputEvent::Pointer(p) if p.phase == Phase::Down && p.button == MouseButton::Left => {
-                !ctx.bounds.contains(p.position)
-            }
-            _ => false,
-        };
-        if close {
-            ctx.emit(Action::Custom(ACTION_CLOSE.to_owned()));
-            ctx.consume();
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,6 +234,25 @@ mod tests {
         assert!(!lightness.tick(5.0, || panic!("not asked while closed")));
         lightness.window_opened(120.0);
         lightness.window_opened(999.0);
-        assert_eq!(lightness.rows()[0].1, "120 ms");
+        assert!(format!("{:?}", lightness.page()).contains("120 ms"));
+    }
+
+    #[test]
+    fn the_slowest_frame_is_one_of_the_last_ones() {
+        let mut lightness = Lightness::default();
+        lightness.open();
+        for ms in [0.2, 18.0, 5.5, 0.3] {
+            lightness.frame(ms);
+        }
+        let said = format!("{:?}", lightness.page());
+        assert!(said.contains("0.3 ms") && said.contains("18 ms"), "{said}");
+        for _ in 0..FRAMES - 2 {
+            lightness.frame(0.4);
+        }
+        let said = format!("{:?}", lightness.page());
+        assert!(said.contains("5.5 ms") && !said.contains("18 ms"), "it was long ago: {said}");
+        lightness.close();
+        lightness.frame(0.4);
+        assert_eq!(lightness.recent.capacity(), 0, "nothing is kept while nobody looks");
     }
 }

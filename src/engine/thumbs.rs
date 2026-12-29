@@ -3,7 +3,7 @@
 //! finished image each; painting then is a single image draw. A hit allocates nothing and reads
 //! no disk: whether a file changed is asked of the worker too.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -13,6 +13,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use glam::{Affine2, Vec2};
+use horizon::assets3d::thumbnails::{ThumbnailStore, shrink};
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Filter, Image};
 use horizon_ui::Theme;
@@ -44,6 +45,11 @@ const MOST_FRAMES: usize = 32;
 /// The largest file read while the pointer waits, and the most texels kept for one card.
 const PERFORM_FILE: u64 = 4 * 1024 * 1024;
 const PERFORM_TEXELS: u64 = 4 * 1024 * 1024;
+
+/// Where Hex keeps thumbnails that took a while to make.
+pub(super) fn kept() -> ThumbnailStore {
+    ThumbnailStore::new(crate::app::session::data_root_dir().map(|data| data.join("thumbnails")))
+}
 
 #[derive(Clone, Debug)]
 pub(crate) enum Thumb {
@@ -157,21 +163,29 @@ impl Inner {
 pub(crate) struct ThumbCache {
     inner: RefCell<Inner>,
     /// Pictures that were made elsewhere.
-    given: HashMap<PathBuf, Shot>,
+    given: RefCell<HashMap<PathBuf, Shot>>,
     /// Those of them that have a large one, the oldest first.
-    large: VecDeque<PathBuf>,
+    large: RefCell<VecDeque<PathBuf>>,
+    /// Goes up when any of them is another one.
+    turn: Cell<u64>,
 }
 
 impl ThumbCache {
     /// The directory prefab and texture references start from.
-    pub(crate) fn set_root(&mut self, root: Option<&Path>) {
-        let inner = self.inner.get_mut();
+    pub(crate) fn set_root(&self, root: Option<&Path>) {
+        let mut inner = self.inner.borrow_mut();
         if inner.root.as_deref() != root {
             inner.root = root.map(Arc::from);
             inner.entries.clear();
-            self.given.clear();
-            self.large.clear();
+            self.given.borrow_mut().clear();
+            self.large.borrow_mut().clear();
+            self.turn.set(self.turn.get() + 1);
         }
+    }
+
+    /// How often any of them changed, for who keeps what it drew with them.
+    pub(super) fn turn(&self) -> u64 {
+        self.turn.get()
     }
 
     /// The thumbnail of the picture or prefab at `path`. Allocation-free on a hit. Queues work
@@ -235,21 +249,23 @@ impl ThumbCache {
     }
 
     /// Takes a picture that was made elsewhere, as those of models are, which come from their cooked mesh.
-    pub(super) fn give(&mut self, path: PathBuf, picture: Image) {
-        self.large.retain(|other| *other != path);
-        self.large.push_back(path.clone());
-        self.given.insert(path, Shot::new(picture));
+    pub(super) fn give(&self, path: PathBuf, picture: Image) {
+        let (mut given, mut large) = (self.given.borrow_mut(), self.large.borrow_mut());
+        large.retain(|other| *other != path);
+        large.push_back(path.clone());
+        given.insert(path, Shot::new(picture));
         // The model isn't drawn again, so its small one stays.
-        if self.large.len() > MOST_LARGE
-            && let Some(shot) = self.large.pop_front().and_then(|oldest| self.given.get_mut(&oldest))
+        if large.len() > MOST_LARGE
+            && let Some(shot) = large.pop_front().and_then(|oldest| given.get_mut(&oldest))
         {
             shot.large = None;
         }
+        self.turn.set(self.turn.get() + 1);
     }
 
     /// The thumbnail of a file of any kind; one with no picture to make shows its type.
     pub(crate) fn of(&self, path: &Path) -> Thumb {
-        if let Some(picture) = self.given.get(path) {
+        if let Some(picture) = self.given.borrow().get(path) {
             Thumb::Ready(picture.clone())
         } else if drawable(path) {
             self.get(path)
@@ -258,8 +274,8 @@ impl ThumbCache {
         }
     }
 
-    /// Takes the finished work. True when a shown thumbnail changed.
-    pub(crate) fn poll(&self) -> bool {
+    /// Takes the finished work, see [`Self::turn`].
+    pub(crate) fn poll(&self) {
         let mut inner = self.inner.borrow_mut();
         let mut changed = false;
         while let Some(Ok(done)) = inner.results.as_ref().map(Receiver::try_recv) {
@@ -276,8 +292,8 @@ impl ThumbCache {
         }
         if changed {
             inner.drop_large();
+            self.turn.set(self.turn.get() + 1);
         }
-        changed
     }
 
     /// Whether the worker still owes an answer, so that another frame is wanted.
@@ -286,8 +302,9 @@ impl ThumbCache {
     }
 
     /// Makes every thumbnail again when it is next shown.
-    pub(super) fn clear(&mut self) {
-        self.inner.get_mut().entries.clear();
+    pub(super) fn clear(&self) {
+        self.inner.borrow_mut().entries.clear();
+        self.turn.set(self.turn.get() + 1);
     }
 }
 
@@ -400,14 +417,14 @@ fn work_3d(jobs: &Receiver<Job>, done: &SyncSender<Done>) {
         let mut files = vec![job.path.to_path_buf()];
         let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let root = prefabs::base_dir(job.root.as_deref(), &job.path);
-            let root = root.as_deref().or(job.path.parent()).ok_or("The prefab has no directory")?;
+            let root = root.as_deref().or(job.path.parent()).ok_or("The prefab has no folder")?;
             prefab_picture::draw(root, &job.path, &mut files)
         }));
         let thumb = match drawn {
             Ok(Ok(Some(picture))) => Thumb::Ready(Shot::new(picture)),
             Ok(Ok(None)) => Thumb::Icon,
             Ok(Err(why)) => missing(why),
-            Err(_) => missing("The prefab could not be drawn"),
+            Err(_) => missing("Can't render the prefab"),
         };
         let stamps = files.into_iter().map(|file| (mtime(&file), file)).map(|(time, file)| (file, time)).collect();
         if done.send(Done { path: job.path, built: Some((thumb, stamps)) }).is_err() {
@@ -434,11 +451,11 @@ fn work(jobs: &Receiver<Job>, done: &SyncSender<Done>) {
                 // There is room for every job that can be on its way, so this thread never waits for the other.
                 let (send, jobs) = sync_channel(CAPACITY * 2);
                 let done = done.clone();
-                _ = std::thread::Builder::new().name("prefab pictures".into()).spawn(move || work_3d(&jobs, &done));
+                _ = std::thread::Builder::new().name("prefab thumbnails".into()).spawn(move || work_3d(&jobs, &done));
                 send
             });
             if let Err(error) = slow.send(job) {
-                let built = Some((missing("The prefab could not be drawn"), Arc::from([])));
+                let built = Some((missing("Can't render the prefab"), Arc::from([])));
                 if done.send(Done { path: error.0.path, built }).is_err() {
                     break;
                 }
@@ -448,7 +465,7 @@ fn work(jobs: &Receiver<Job>, done: &SyncSender<Done>) {
         let built = (!unchanged).then(|| {
             // A broken file must not take the worker with it.
             std::panic::catch_unwind(|| build(&job.path, job.root.as_deref()))
-                .unwrap_or_else(|_| (missing("The file could not be drawn"), Arc::from([])))
+                .unwrap_or_else(|_| (missing("Can't render the file"), Arc::from([])))
         });
         if done
             .send(Done {
@@ -537,7 +554,7 @@ fn read_sheet(path: &Path) -> Result<SheetClip, String> {
         .map_err(|error| format!("{name}: {error}"))?
         .len();
     if size > 1024 * 1024 {
-        return Err(format!("{name} is larger than 1 MiB"));
+        return Err(format!("{name} exceeds 1 MiB"));
     }
     let source: String = std::fs::read_to_string(path)
         .map_err(|error| format!("{name}: {error}"))?
@@ -549,7 +566,7 @@ fn read_sheet(path: &Path) -> Result<SheetClip, String> {
         .and_then(|rest| rest.strip_prefix('"'))
         .and_then(|rest| rest.split_once('"'))
         .map(|(file, _)| file)
-        .ok_or_else(|| format!("{name} names no image"))?;
+        .ok_or_else(|| format!("{name} doesn't reference an image"))?;
     let picture = path.parent().unwrap_or(Path::new("")).join(file);
     let (image_part, sprites) = source
         .find("sprites")
@@ -660,10 +677,14 @@ impl Performer {
         })
     }
 
-    pub fn paint(&self, canvas: &mut Canvas, area: Rect) {
-        let at = (self.started.elapsed().as_secs_f32() * PERFORM_FPS) as usize % self.frames.len();
-        let (image, source) = &self.frames[at];
-        canvas.sprite(image, *source, fit(area, source.size()), Color::WHITE);
+    /// Which of its frames is on show.
+    pub fn at(&self) -> usize {
+        (self.started.elapsed().as_secs_f32() * PERFORM_FPS) as usize % self.frames.len()
+    }
+
+    /// The image with the frame that is on show, and the texels of it.
+    pub fn now(&self) -> &(Image, Rect) {
+        &self.frames[self.at()]
     }
 
     /// Seconds until the next frame.
@@ -777,54 +798,9 @@ fn load_file(path: &Path) -> Result<Image, String> {
         .map_err(|error| format!("{name}: {error}"))?
         .len();
     if size > MAX_FILE {
-        return Err(format!("{name} is larger than 32 MiB"));
+        return Err(format!("{name} exceeds 32 MiB"));
     }
     Image::load(path, Filter::Nearest).map_err(|error| format!("{name}: {error}"))
-}
-
-/// A picture as it is if it fits, else averaged down to `side` with its aspect kept.
-pub(super) fn shrink(image: &Image, side: u32) -> Image {
-    let (width, height) = (image.width(), image.height());
-    if width <= side && height <= side {
-        return image.clone();
-    }
-    let scale = side as f32 / width.max(height) as f32;
-    let new_width = ((width as f32 * scale).round() as u32).clamp(1, side);
-    let new_height = ((height as f32 * scale).round() as u32).clamp(1, side);
-    let pixels = image.rgba();
-    let mut out = vec![0u8; (new_width * new_height * 4) as usize];
-    // The source texels of one destination texel along an axis.
-    let span = |at: u32, from: u32, to: u32| {
-        let first = (u64::from(at) * u64::from(from) / u64::from(to)) as u32;
-        let end = (u64::from(at + 1) * u64::from(from) / u64::from(to)) as u32;
-        first..end.clamp(first + 1, from)
-    };
-    for y in 0..new_height {
-        for x in 0..new_width {
-            let mut color = [0u64; 3];
-            let (mut alpha, mut count) = (0u64, 0u64);
-            for source_y in span(y, height, new_height) {
-                for source_x in span(x, width, new_width) {
-                    let at = ((source_y * width + source_x) * 4) as usize;
-                    let texel = &pixels[at..at + 4];
-                    // Weighted by coverage, so clear texels don't darken the edges.
-                    for channel in 0..3 {
-                        color[channel] += u64::from(texel[channel]) * u64::from(texel[3]);
-                    }
-                    alpha += u64::from(texel[3]);
-                    count += 1;
-                }
-            }
-            let at = ((y * new_width + x) * 4) as usize;
-            if alpha > 0 {
-                for channel in 0..3 {
-                    out[at + channel] = (color[channel] / alpha) as u8;
-                }
-                out[at + 3] = (alpha / count.max(1)) as u8;
-            }
-        }
-    }
-    Image::from_rgba(new_width, new_height, out, Filter::Linear).unwrap_or_else(|_| image.clone())
 }
 
 struct Sprite {
@@ -844,7 +820,7 @@ fn composite(path: &Path, root: Option<&Path>, stamps: &mut Vec<Stamp>) -> Resul
     // A prefab's references start from its own project, which may be nested in the workspace.
     let project = prefabs::base_dir(root, path)
         .or_else(|| path.parent().map(Path::to_path_buf))
-        .ok_or("The prefab has no directory")?;
+        .ok_or("The prefab has no folder")?;
     let root = project.as_path();
     let doc = Document::load(path)?;
     if doc.entities.is_empty() {
@@ -928,7 +904,7 @@ fn composite(path: &Path, root: Option<&Path>, stamps: &mut Vec<Stamp>) -> Resul
             let watched = root.join(&sprite.asset);
             stamps.push((watched.clone(), mtime(&watched)));
             if found.is_none() {
-                return Err(format!("There is no image '{}'", sprite.asset));
+                return Err(format!("Image not found: '{}'", sprite.asset));
             }
             load_picture(&watched).map(|image| {
                 let pixels = image.rgba();
@@ -1148,7 +1124,7 @@ pub(super) mod tests {
             "prefabs/both.prefab.hor",
             b"prefab 2d\nentity Both : \"prefabs.block\" {\n  entity child {\n    position: (2, 0),\n    Sprite2D sprite { asset: \"block.png\", tint: 0x00FF00, flip_x: true },\n  },\n}\n",
         );
-        let mut cache = ThumbCache::default();
+        let cache = ThumbCache::default();
         cache.set_root(Some(&folder.0));
         let image = ready(wait(&cache, &path));
         // Two 2x1 sprites side by side, with a 2 px rim.
@@ -1169,7 +1145,7 @@ pub(super) mod tests {
             "prefabs/dot.prefab.hor",
             b"prefab 2d\nentity Dot {\n  Sprite2D sprite { asset: \"dot.png\" },\n}\n",
         );
-        let mut cache = ThumbCache::default();
+        let cache = ThumbCache::default();
         cache.set_root(Some(&folder.0));
         assert_eq!(texel(&ready(wait(&cache, &path)), 2, 2), RED);
         let before = mtime(&picture);

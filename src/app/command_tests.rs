@@ -8,7 +8,7 @@ use horizon::GameEngine;
 use horizon_input::Key;
 use horizon_text::TextPosition;
 use horizon_ui::Action;
-use horizon_ui::commands::parse_chord;
+use horizon_ui::commands::{KeyStroke, parse_chord};
 use horizon_ui::panels::StatusBar;
 use horizon_ui::recalled::Recalled;
 
@@ -235,6 +235,57 @@ fn a_snippet_is_picked_from_a_list() {
     let _ = fs::remove_dir_all(folder);
 }
 
+/// Hex asks what the tasks are for only where the folder doesn't say it, or says more than one.
+#[test]
+fn the_kind_of_a_folder_is_asked_only_if_it_is_unsure() {
+    let (mut window, folder) = with_a_file("configure-tasks");
+    let root = folder.join("project");
+    run(&mut window, "tasks.configure_tasks");
+    let rows = app(&mut window).dawn_picker_rows();
+    assert_eq!((rows.len(), rows[0].as_str()), (8, "Cargo (Rust)"));
+    app(&mut window).dawn_close_picker(true);
+    assert!(!root.join(".hex/tasks.hor").exists());
+
+    fs::write(root.join("go.mod"), "module lamp\n").expect("a project");
+    fs::write(root.join("package.json"), "{ \"name\": \"lamp\" }\n").expect("another one");
+    run(&mut window, "tasks.configure_tasks");
+    let rows = app(&mut window).dawn_picker_rows();
+    assert_eq!((rows[0].as_str(), rows[3].as_str(), rows.len()), ("Detected in This Folder", "Other", 10));
+    assert!(rows[1..3].contains(&"Go".to_owned()) && rows[1..3].contains(&"TypeScript / Node.js".to_owned()), "{rows:?}");
+    window.types("dub");
+    press(&mut window, KeyStroke::new(Key::Enter, false, false, false));
+    window.frame();
+    let text = fs::read_to_string(root.join(".hex/tasks.hor")).expect("the file");
+    assert!(text.contains("command: \"dub build\""), "{text}");
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_task_is_picked_from_the_list_of_everything() {
+    let (mut window, folder) = with_a_file("pick-task");
+    run(&mut window, "tasks.run_task");
+    assert_eq!(app(&mut window).dawn_picker_rows(), ["Configure Tasks..."]);
+    assert_eq!(app(&mut window).dawn_picker().rows()[0].says, "No tasks in this folder");
+    app(&mut window).dawn_close_picker(true);
+
+    let text = r#"let tasks = {
+        "tests again": { command: "cargo watch -x test", group: "test" },
+        "docs": { command: "cargo doc", group: "build" },
+        "everything": { command: "ninja all", group: "build", default: true },
+        "quick": { command: "cargo test --lib", group: "test" },
+    };"#;
+    fs::write(folder.join("project").join("tasks.hor"), text).expect("a file");
+    run(&mut window, "tasks.run_task");
+    let all = ["Build", "everything", "docs", "Test", "quick", "Watch", "tests again", "Configure Tasks..."];
+    assert_eq!(app(&mut window).dawn_picker_rows(), all);
+    window.types("cargo");
+    window.frame();
+    assert_eq!(app(&mut window).dawn_picker_rows(), ["docs", "quick", "tests again", "Configure Tasks..."]);
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
 #[test]
 fn a_snippet_goes_around_what_is_selected() {
     let (mut window, folder) = with_a_file("surround");
@@ -281,7 +332,7 @@ fn a_snippet_knows_the_file_the_day_and_the_clipboard() {
 fn what_the_editor_shows_is_switched_and_marked_in_the_menu() {
     let (mut window, folder) = with_a_file("view-switches");
     let shows = |window: &mut Window| {
-        let shows = app(window).shell_menu_state().editor_shows;
+        let shows = app(window).shell_menu_state().shows;
         app(window).mount_active_editor();
         let text = [shows.word_wrap, shows.minimap, shows.whitespace, shows.sticky_scroll];
         (text, shows.breadcrumbs, shows.column_selection)
@@ -410,6 +461,45 @@ fn go_to_definition_on_the_definition_itself_lists_where_it_is_used() {
     let _ = fs::remove_dir_all(folder);
 }
 
+/// A server that is still starting, or at work on a large project, neither answers nor reads what it is sent. A pipe holds a
+/// few kilobytes, so whoever writes more into it than that waits as well.
+#[test]
+fn a_silent_server_keeps_no_frame_waiting() {
+    let (mut window, folder) = with_a_file("silent-server");
+    let file = folder.join("project").join("main.rs");
+    let lines = TEXT.split('\n').map(str::to_owned).collect();
+    let server = app(&mut window).tools.lsp.open_over_pipes(&file, lines);
+    let held = server.hold_back();
+    let long = "// A comment that the server doesn't get to read.\n".repeat(4000);
+    app(&mut window).with_mounted_editor(|code| code.document_mut().replace(&format!("{TEXT}{long}")));
+    let mut longest = Duration::ZERO;
+    let mut timed = |window: &mut Window, does: &dyn Fn(&mut Window)| {
+        let start = Instant::now();
+        does(window);
+        longest = longest.max(start.elapsed());
+        for _ in 0..3 {
+            let start = Instant::now();
+            window.frame();
+            longest = longest.max(start.elapsed());
+        }
+    };
+    timed(&mut window, &|_| {});
+    for command in [
+        "lsp.go_to_definition", "lsp.go_to_implementation", "lsp.go_to_type_definition", "lsp.find_references", "lsp.hover",
+        "lsp.trigger_completion", "lsp.code_actions", "lsp.format_document", "lsp.organize_imports", "lsp.rename",
+    ] {
+        timed(&mut window, &|window| run(window, command));
+        timed(&mut window, &|window| window.key(Key::Escape, None));
+    }
+    timed(&mut window, &|window| window.types("q"));
+    assert!(window.text().contains('q') && !TEXT.contains('q'), "what is typed is there at once");
+    // Hex waits longer than this for an answer, so a frame that did would be longer too.
+    assert!(longest < Duration::from_secs(5), "{longest:?}");
+    drop(held);
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
 /// Two commands with the same keys would leave one of them without any.
 #[test]
 fn the_shortcuts_taken_from_vs_code_belong_to_one_command_each() {
@@ -435,12 +525,37 @@ fn the_shortcuts_taken_from_vs_code_belong_to_one_command_each() {
         ("edit.unfold_regions", "Ctrl+K Ctrl+9"),
         ("edit.fold_comments", "Ctrl+K Ctrl+/"),
         ("edit.fold_selection", "Ctrl+K Ctrl+,"),
+        ("view.show_tip", "Ctrl+K Ctrl+I"),
     ] {
         let chord = parse_chord(keys);
         assert!(chord.is_some(), "{keys}");
         let with = app.commands.iter().filter(|one| parse_chord(one.shortcut) == chord);
         assert_eq!(with.map(|one| one.id).collect::<Vec<_>>(), [command], "{keys}");
     }
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+/// Without a pointer on an icon nothing said what it is.
+#[test]
+fn the_tooltip_of_what_has_the_keyboard_is_shown_with_the_keys() {
+    let (mut window, folder) = with_a_file("tip-keys");
+    // From the text to the next control that says something of itself.
+    window.click(800.0, 300.0);
+    app(&mut window).ui.focus_first();
+    let mut said = None;
+    for _ in 0..40 {
+        chord(&mut window, "Ctrl+K Ctrl+I");
+        said = app(&mut window).ui.tip_shown().map(str::to_owned);
+        if said.is_some() {
+            break;
+        }
+        app(&mut window).ui.focus_next();
+    }
+    assert!(said.is_some_and(|said| !said.trim().is_empty()), "no control says what it is");
+    press(&mut window, KeyStroke::new(Key::Escape, false, false, false));
+    window.frame();
+    assert_eq!(app(&mut window).ui.tip_shown(), None, "it goes with the next key");
     drop(window);
     let _ = fs::remove_dir_all(folder);
 }

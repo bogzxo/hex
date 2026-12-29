@@ -9,7 +9,7 @@ use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase};
 use horizon_ui::settings::LineEdit;
 use horizon_ui::{EventCtx, Paint, Theme};
 
-use super::{Edit, EngineWorkspaceView, Hit, Region, environment3d, inspector, marker_list};
+use super::{Edit, EngineWorkspaceView, Hit, Region, environment3d, inspector};
 use horizon_ui::look::parts;
 use horizon_ui::look::{Icon, State, corner, height, icon, line, space, text};
 
@@ -58,11 +58,6 @@ impl Field {
 
     pub fn text(&self) -> &str {
         self.line.text()
-    }
-
-    /// Whether what is typed next stands before everything else.
-    pub fn is_at_start(&self) -> bool {
-        self.line.selection().map_or(self.line.caret(), |(from, _)| from) == 0
     }
 
     /// Answers whether there was something to put in.
@@ -205,18 +200,12 @@ impl Editor {
     /// What the field says while nothing is in it, or above it when something is there from the beginning.
     pub fn asks(&self) -> &str {
         match &self.kind {
-            Edit::Name(_) => "Entity name",
-            Edit::Tree => "Name, t:Component or tag:value",
-            Edit::Assets => "Search assets",
             Edit::Values => "Search properties",
-            Edit::Component => "Find a component",
-            Edit::New => "Find what to make",
-            Edit::File => "Find a file",
-            Edit::State(_) => "New name of the snapshot",
-            Edit::Tag => "Find or make a tag",
-            Edit::Find => "Search places",
-            Edit::Rename(..) => "New name in every file",
-            Edit::DeclareTag => "New tag",
+            Edit::Component => "Search components",
+            Edit::New => "Search entity types",
+            Edit::File => "Search files",
+            Edit::State(_) => "Snapshot name",
+            Edit::Tag => "Find or create a tag",
             Edit::Preset => "New preset",
             Edit::Field(_, property) => &property.key,
         }
@@ -226,7 +215,6 @@ impl Editor {
     pub fn opened_by(&self) -> Option<Hit> {
         match &self.kind {
             Edit::State(_) => Some(Hit::PlayMenu),
-            Edit::DeclareTag => Some(Hit::Listed(marker_list::Press::DeclareTag)),
             Edit::Preset => Some(Hit::Environment(environment3d::Press::SavePreset)),
             _ => None,
         }
@@ -234,7 +222,7 @@ impl Editor {
 
     /// Whether something is looked for, and not written.
     pub fn searches(&self) -> bool {
-        matches!(self.kind, Edit::Tree | Edit::Assets | Edit::Values | Edit::Component | Edit::New | Edit::File | Edit::Tag | Edit::Find)
+        matches!(self.kind, Edit::Values | Edit::Component | Edit::New | Edit::File | Edit::Tag)
     }
 }
 
@@ -250,16 +238,8 @@ impl EngineWorkspaceView {
     pub(super) fn edit_spot(&self, editor: &Editor, hits: &[Region]) -> Option<Rect> {
         let find = |hit: &Hit| hits.iter().rfind(|region| region.hit == *hit).map(|region| region.area);
         match &editor.kind {
-            Edit::Name(id) => {
-                let row = find(&Hit::Entity(*id))?;
-                Some(Rect::new(row.x + 21.0, row.y + 1.0, (row.width - 63.0).max(40.0), row.height - 2.0))
-            }
-            Edit::Tree => find(&Hit::FilterTree),
-            Edit::Assets => find(&Hit::AssetSearch),
             Edit::Values => find(&Hit::FindValues),
-            Edit::Component | Edit::New | Edit::File | Edit::State(_) | Edit::Tag | Edit::DeclareTag | Edit::Preset => None,
-            Edit::Find => find(&Hit::Listed(marker_list::Press::Search)),
-            Edit::Rename(_, name) => find(&Hit::Listed(marker_list::Press::Show(marker_list::Show::Tag(name.clone())))),
+            Edit::Component | Edit::New | Edit::File | Edit::State(_) | Edit::Tag | Edit::Preset => None,
             Edit::Field(_, property) => {
                 let field = find(&Hit::Property(property.clone()))?;
                 let Some((axis, count)) = editor.axis.as_ref().map(|part| part.0).zip(property.kind.axes()) else {
@@ -275,7 +255,7 @@ impl EngineWorkspaceView {
 
     /// The field with what is typed in it.
     pub(super) fn paint_typed(&self, ctx: &mut Paint<'_>, editor: &Editor, field: Rect) {
-        let hint = if editor.differs { "Different" } else { editor.asks() };
+        let hint = if editor.differs { "Mixed" } else { editor.asks() };
         let looks = Looks { hint, searches: editor.searches(), is_wrong: editor.fault.is_some() };
         self.typed.set(Some(editor.field.paint((&mut *ctx.canvas, ctx.font, ctx.theme), field, looks, self.typed.get())));
     }
@@ -338,24 +318,9 @@ impl EngineWorkspaceView {
         editor.is_touched = true;
         editor.fault = None;
         let text = editor.field.text();
-        match editor.kind {
-            Edit::Tree => {
-                text.clone_into(&mut self.tree.filter);
-                self.tree.offset = 0.0;
-            }
-            Edit::Assets => {
-                text.clone_into(&mut self.dock.search);
-                self.dock.offset = 0.0;
-            }
-            Edit::Values => {
-                text.clone_into(&mut self.inspector.filter);
-                (self.inspector.scroll, self.environment.scroll) = (0.0, 0.0);
-            }
-            Edit::Find => {
-                text.clone_into(&mut self.list.search);
-                self.dock.offset = 0.0;
-            }
-            _ => {}
+        if matches!(editor.kind, Edit::Values) {
+            text.clone_into(&mut self.inspector.filter);
+            (self.inspector.scroll, self.environment.scroll) = (0.0, 0.0);
         }
     }
 }
@@ -365,7 +330,7 @@ mod tests {
     use glam::Vec2;
 
     use super::*;
-    use crate::engine::script_saved_tests::Shown;
+    use crate::engine::script_saved_tests::{COMMAND, Shown};
 
     const SCENE: &str = "scene 2d\nentity A {\n  position: (1234, 2)\n}\n";
 
@@ -410,10 +375,10 @@ mod tests {
     #[test]
     fn what_was_there_comes_back_and_then_nothing_is_written() {
         let mut shown = opened();
-        press(&mut shown, &[Key::ControlLeft, Key::C]);
+        press(&mut shown, &[COMMAND, Key::C]);
         assert_eq!(shown.ui.clipboard_text(), Some("1234"), "all of it is marked when a field opens");
         shown.type_in("7");
-        press(&mut shown, &[Key::ControlLeft, Key::Z]);
+        press(&mut shown, &[COMMAND, Key::Z]);
         assert_eq!(text_of(&shown), "1234");
         let tree = shown.view().layout(Shown::BOUNDS).tree;
         shown.click(Vec2::new(tree.center().x, tree.bottom() - 4.0));

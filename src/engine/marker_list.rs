@@ -1,35 +1,23 @@
-//! The tab Markers: the kinds and tags of the project on the left, and on the right every place of the scene or of the
-//! whole project that has one, with what is wrong with it. A tag gets another name here, in every file that says it.
+//! The tab Markers of the dock: every place of the scene or of the whole project that has a kind of marker or a tag, with what is wrong
+//! with it. A tag gets another name here, in every file that says it.
+//!
+//! Here is what the workspace knows and does for it. How it is shown is in `panel`.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use glam::Vec2;
 use horizon::hidl::{Value, write_value};
 use horizon::scene::EntityId;
-use horizon_core::{Color, Rect};
-use horizon_graphics::Canvas;
-use horizon_ui::Paint;
 
-use super::assets_dock::{AssetsDock, Category};
+use self::panel::Now;
+use super::assets_dock::{Category, Tab};
 use super::document::{Document, FileChange, unquote};
-use super::markers3d::{color_of, paint_disc};
 use super::project_names::{Listed, Renaming, What, why_no_name, with_tag, without_tag};
-use super::{Edit, EngineWorkspaceView, Hit, Region, same_file, tags};
-use horizon_ui::look::parts::{self, Face, Variant};
-use horizon_ui::look::{Icon, State, height, icon, line, space, text};
-use crate::words::counted;
+use super::{EngineWorkspaceView, same_file, tags};
 
-/// The kinds and tags at the left, which never take more than this share of a narrow window.
-const LEFT: f32 = 252.0;
-const LEFT_SHARE: f32 = 0.4;
-/// The columns of the table, and the search above it.
-const COLUMNS: [f32; 5] = [0.24, 0.2, 0.15, 0.17, 0.24];
-const SEARCH: [f32; 2] = [100.0, 260.0];
-/// How wide each side of the switch between the scene and the project is.
-const SIDE: f32 = 104.0;
+pub(super) mod panel;
 
 /// Which places the list has.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -42,26 +30,36 @@ pub(super) enum Show {
     Tag(String),
 }
 
+/// What somebody wants done with the markers. A row is meant by its number among all of the listing.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Press {
     Show(Show),
     /// Shows a kind in the view, or no longer.
-    Eye(String),
+    Hide(String),
     /// Lets clicks through a kind, or no longer.
     Lock(String),
+    NewKind,
     EditKind(String),
-    RenameTag(String),
+    /// Looks for all that has to change for another name of a tag.
+    RenameTag(String, String),
     DropTag(String),
-    DeclareTag,
-    Search,
-    EndSearch,
+    DeclareTag(String),
+    Search(String),
     OfProject(bool),
+    /// Puts down markers in the view, of the last kind or of this one.
+    Place,
+    PlaceKind(String),
     ChooseAll,
     MendAll,
-    /// A line of the table, by its number among all rows.
-    Row(usize),
     Mend(usize),
-    /// Does what the bar with a new name asks about.
+    Row(usize),
+    /// Together with those that are chosen, or no longer.
+    RowAlso(usize),
+    /// With all between it and the one that was chosen last.
+    RowsUpTo(usize),
+    /// Chooses it and moves the view there, or opens its file.
+    GoTo(usize),
+    /// Does what the question about a new name is for.
     Rename,
     Dismiss,
 }
@@ -102,9 +100,6 @@ pub(super) struct MarkerList {
     pub show: Show,
     pub of_project: bool,
     pub search: String,
-    /// How far the left side is scrolled, and how far it can be.
-    pub left: f32,
-    pub left_over: Cell<f32>,
     listing: RefCell<(Option<Key>, Rc<Listing>)>,
     picked: RefCell<Picked>,
     /// A new name that was looked for, and waits for somebody to say yes.
@@ -112,22 +107,6 @@ pub(super) struct MarkerList {
     pub is_looking: bool,
     /// Where a choice with Shift begins.
     from: Option<usize>,
-}
-
-/// A line at the left: what it shows, what stands in it, and its buttons from the right on, each with whether it is set.
-struct Line<'a> {
-    show: Show,
-    name: &'a str,
-    count: usize,
-    ink: Color,
-    hint: String,
-    buttons: Vec<(Icon, bool, Press, String)>,
-}
-
-impl<'a> Line<'a> {
-    fn new(show: Show, name: &'a str, count: usize, hint: impl Into<String>) -> Self {
-        Self { show, name, count, ink: Color::WHITE, hint: hint.into(), buttons: vec![] }
-    }
 }
 
 fn shown_value(value: &Value) -> String {
@@ -285,350 +264,63 @@ impl EngineWorkspaceView {
         picked
     }
 
-    pub(super) fn paint_markers(&self, ctx: &mut Paint<'_>, dock: Rect, hits: &mut Vec<Region>) {
-        let t = ctx.theme;
-        let body = AssetsDock::inside(dock);
-        let left = Rect::new(body.x - space::INNER, body.y, LEFT.min(body.width * LEFT_SHARE), body.height);
-        let right = Rect::new(left.right() + space::STEP, body.y, (body.right() - left.right() - space::STEP).max(0.0), body.height);
+    /// Tells the tab what is new, as long as it is open.
+    pub(super) fn update_markers(&mut self) {
+        if self.children.dock.get().tab != Tab::Markers {
+            return;
+        }
         let listing = self.listing();
-        self.paint_kinds(ctx, left, &listing, hits);
-        ctx.canvas.fill_rect(Rect::new(left.right() + space::INNER, body.y, line::THIN, body.height), t.line());
-        if self.list.asked.is_some() || self.list.is_looking {
-            self.paint_new_name(ctx, right, hits);
-        } else {
-            let picked = self.picked_rows(&listing);
-            self.paint_marker_tools(ctx, AssetsDock::tools(dock), &listing, &picked, hits);
-            self.paint_places(ctx, right, &listing, &picked, hits);
-        }
-    }
-
-    /// The left side: everything, what is wrong, the kinds and the tags.
-    fn paint_kinds(&self, ctx: &mut Paint<'_>, area: Rect, listing: &Listing, hits: &mut Vec<Region>) {
-        let (t, font) = (ctx.theme, ctx.font);
-        let high = t.rows().list;
-        let index = &self.names.index;
-        let keeps = &self.marks.borrow().keeps;
-        let wrong = if self.list.of_project { 0 } else { self.checks.count() };
-        let count = 4 + index.kinds.len() + index.tags.len();
-        self.list.left_over.set((count as f32 * high - area.height).max(0.0));
-        let top = area.y - self.list.left.min(self.list.left_over.get());
-        let mut rows = 0;
-        let mut next = || {
-            rows += 1;
-            Rect::new(area.x, top + (rows - 1) as f32 * high, area.width, high)
+        let picked = self.picked_rows(&listing);
+        let (chosen, is_3d, is_placing) = (self.chosen(), self.is_3d(), self.places_marks());
+        let marks = self.marks.borrow();
+        let now = Now {
+            listing,
+            picked,
+            show: &self.list.show,
+            of_project: self.list.of_project,
+            search: &self.list.search,
+            index: &self.names.index,
+            keeps: &marks.keeps,
+            faults: self.checks.all(),
+            is_checked: self.checks.is_done(),
+            asked: self.list.asked.as_ref(),
+            is_looking: self.list.is_looking,
+            chosen: &chosen,
+            is_3d,
+            is_placing,
+            names: self.names.revision,
+            root: self.root.as_deref(),
         };
-        let (ink, hint) = match (wrong, self.checks.is_done()) {
-            _ if self.list.of_project => (t.quiet(), "Only the open scene is checked"),
-            (_, false) => (t.quiet(), "The scene is being looked through"),
-            (0, _) => (t.quiet(), "Nothing is wrong with the markers of this scene"),
-            _ => (t.held(), "What is in a wall, below the ground, in the air or there twice"),
-        };
-        let all = Line { ink: t.ink(), ..Line::new(Show::All, "All markers and tags", listing.rows.len(), "Every place with a kind or a tag") };
-        self.paint_line(ctx, (next(), area), all, |canvas, spot| parts::sign(canvas, spot, Icon::LIST, icon::USUAL, t.quiet()), hits);
-        let faulty = Line { ink, ..Line::new(Show::Wrong, "Problems", wrong, hint) };
-        self.paint_line(ctx, (next(), area), faulty, |canvas, spot| parts::sign(canvas, spot, Icon::WARNING, icon::USUAL, ink), hits);
-
-        self.paint_heading(ctx, (next(), area), "Kinds", Hit::NewKind, "Make a new kind of marker", hits);
-        for kind in &index.kinds {
-            let name = &kind.kind.name;
-            let marker = &kind.kind.marker;
-            let lacks = listing.lacks.get(name);
-            let is_asked = index.asks_kind(name);
-            let (is_hidden, is_locked) = (keeps.hidden.contains(name), keeps.locked.contains(name));
-            let ink = if lacks.is_some() { t.held() } else if is_hidden || !is_asked { t.quiet() } else { t.ink() };
-            let hint = match lacks {
-                Some(lacks) => format!("{lacks}. Twice opens the kind"),
-                None if !is_asked => format!("No script asks for {name}. Twice opens the kind"),
-                None => format!("{name}. Twice opens the kind"),
-            };
-            let eye = if is_hidden { (Icon::EYE_OFF, "Show them in the viewport") } else { (Icon::EYE, "Hide them in the viewport") };
-            let lock = if is_locked { "Let clicks choose them" } else { "Let clicks go through them" };
-            let buttons = vec![
-                (Icon::LOCK, is_locked, Press::Lock(name.clone()), lock.to_owned()),
-                (eye.0, is_hidden, Press::Eye(name.clone()), eye.1.to_owned()),
-                (Icon::EDIT, false, Press::EditKind(name.clone()), format!("Change {name}")),
-            ];
-            let count = listing.of_kind.get(name).copied().unwrap_or(0);
-            let one = Line { ink, buttons, ..Line::new(Show::Kind(name.clone()), name, count, hint) };
-            self.paint_line(
-                ctx,
-                (next(), area),
-                one,
-                |canvas, spot| paint_disc(canvas, font, spot, Some(marker.icon), color_of(marker.color), false),
-                hits,
-            );
-        }
-        self.paint_heading(ctx, (next(), area), "Tags", Hit::Listed(Press::DeclareTag), "Make a new tag", hits);
-        for tag in &index.tags {
-            let (places, scripts) = index.uses(tag);
-            let count = listing.of_tag.get(tag).copied().unwrap_or(0);
-            let is_asked = index.asks_tag(tag);
-            let hint = if is_asked {
-                format!("{tag}: {places} in scenes and prefabs, {scripts} in scripts")
-            } else {
-                format!("No script asks for {tag}. {places} in scenes and prefabs")
-            };
-            let mut buttons = vec![(Icon::EDIT, false, Press::RenameTag(tag.clone()), format!("Rename {tag} in every file"))];
-            if places + scripts + count == 0 {
-                buttons.insert(0, (Icon::TRASH, false, Press::DropTag(tag.clone()), format!("Take {tag} out of the project. Nothing has it")));
-            }
-            let ink = if is_asked { t.ink() } else { t.quiet() };
-            let one = Line { ink, buttons, ..Line::new(Show::Tag(tag.clone()), tag, count, hint) };
-            self.paint_line(ctx, (next(), area), one, |_, _| {}, hits);
+        let is_behind = self.children.dock.get().marks.is_behind(&now);
+        if is_behind {
+            self.children.dock.get_mut().marks.learn(&now);
         }
     }
 
-    /// The name of a group at the left with its plus.
-    fn paint_heading(&self, ctx: &mut Paint<'_>, (row, area): (Rect, Rect), said: &str, hit: Hit, hint: &'static str, hits: &mut Vec<Region>) {
-        let Some(seen) = row.intersection(area) else { return };
-        let t = ctx.theme;
-        let plus = Rect::new(row.right() - row.height, row.y, row.height, row.height);
-        let is_over = self.pointer().is_some_and(|point| plus.contains(point) && seen.contains(point));
-        ctx.canvas.clipped(seen, |canvas| {
-            let words = Rect::new(row.x + space::INNER, row.y, (plus.x - row.x - space::INNER).max(0.0), row.height);
-            parts::word(canvas, parts::bold(), words, said, text::NAME, t.ink());
-            parts::button(canvas, ctx.font, t, plus, Face::icon(Icon::ADD), Variant::Ghost, State::over(is_over));
-        });
-        if let Some(seen) = plus.intersection(area) {
-            hits.push(Region::new(seen, hit, hint));
-        }
-    }
-
-    /// A line of the left side with its count. Its buttons come with the pointer, unless they say something that is set.
-    fn paint_line(
-        &self,
-        ctx: &mut Paint<'_>,
-        (row, area): (Rect, Rect),
-        what: Line<'_>,
-        sign: impl FnOnce(&mut Canvas, Rect),
-        hits: &mut Vec<Region>,
-    ) {
-        let Some(seen) = row.intersection(area) else { return };
-        let (t, font) = (ctx.theme, ctx.font);
-        let is_over = |place: Rect| self.pointer().is_some_and(|point| place.contains(point) && seen.contains(point));
-        let is_chosen = self.list.show == what.show;
-        hits.push(Region::new(seen, Hit::Listed(Press::Show(what.show)), what.hint));
-        ctx.canvas.clipped(seen, |canvas| {
-            parts::row(canvas, t, row, is_chosen, if is_over(row) { 1.0 } else { 0.0 });
-            let mut end = row.right() - space::TIGHT;
-            for (icon, is_set, press, hint) in what.buttons {
-                let place = Rect::new(end - row.height, row.y, row.height, row.height);
-                end = place.x;
-                if !is_set && !is_over(row) {
-                    continue;
-                }
-                parts::sign(canvas, place, icon, icon::USUAL, if is_set || is_over(place) { t.ink() } else { t.quiet() });
-                if let Some(seen) = place.intersection(area) {
-                    hits.push(Region::new(seen, Hit::Listed(press), hint));
-                }
-            }
-            let spot = Rect::new(row.x + space::INNER, row.center().y - icon::USUAL * 0.5, icon::USUAL, icon::USUAL);
-            sign(canvas, spot);
-            let from = spot.right() + space::INNER;
-            let count = if what.count == 0 { String::new() } else { what.count.to_string() };
-            let wide = font.measure(&count, text::SIDE).x;
-            let words = Rect::new(from, row.y, (end - space::INNER - wide - from).max(0.0), row.height);
-            let ink = if is_chosen { t.chosen_ink() } else { what.ink };
-            let at = parts::word(canvas, font, words, what.name, text::NAME, ink) + space::INNER;
-            parts::word(canvas, font, Rect::new(at, row.y, wide, row.height), &count, text::SIDE, t.quiet());
-        });
-    }
-
-    /// The search, the scene or the project, and what can be done with all that are shown, in the line of the tabs.
-    fn paint_marker_tools(&self, ctx: &mut Paint<'_>, mut area: Rect, listing: &Listing, picked: &[usize], hits: &mut Vec<Region>) {
-        let (t, font) = (ctx.theme, ctx.font);
-        let pointer = self.pointer();
-        let over = |place: Rect| State::over(pointer.is_some_and(|point| place.contains(point)));
-        if self.is_3d() {
-            let face = Face::text("Place").with_icon(Icon::MARKER).with_keys("M");
-            let weight = if self.places_marks() { Variant::Chosen } else { Variant::Secondary };
-            let button = parts::at_end(&mut area, parts::button_width(font, face, weight));
-            parts::button(ctx.canvas, font, t, button, face, weight, over(button));
-            hits.push(Region::new(button, Hit::PlaceMarks, "Put down markers in the viewport (M)"));
-        }
-        let fixable = |row: &Row| row.id.is_some_and(|id| self.checks.of(id).iter().any(|fault| fault.fix().is_some()));
-        let wrong = picked.iter().filter(|at| self.checks.count() > 0 && fixable(&listing.rows[**at])).count();
-        let fix = format!("Fix {wrong}");
-        let choose = format!("Select {}", picked.len());
-        for (press, said, hint, is_shown) in [
-            (Press::MendAll, fix, "Set them on the ground, move them out of walls and apart", wrong > 0),
-            (Press::ChooseAll, choose, "Select every place on show, to change them together", !self.list.of_project && !picked.is_empty()),
-        ] {
-            if is_shown {
-                let face = Face::text(&said);
-                let button = parts::at_end(&mut area, parts::button_width(font, face, Variant::Ghost));
-                parts::button(ctx.canvas, font, t, button, face, Variant::Ghost, over(button));
-                hits.push(Region::new(button, Hit::Listed(press), hint));
-            }
-        }
-        let sides = parts::at_end(&mut area, SIDE * 2.0);
-        parts::segments(ctx.canvas, font, t, sides, &["Scene", "Project"], Some(usize::from(self.list.of_project)), pointer);
-        for (at, hint) in
-            ["The places of the open scene, with those that its prefabs bring", "The places of every scene and prefab"].into_iter().enumerate()
-        {
-            let place = Rect::new(sides.x + at as f32 * SIDE, sides.y, SIDE, sides.height);
-            hits.push(Region::new(place, Hit::Listed(Press::OfProject(at == 1)), hint));
-        }
-        let wide = area.width.clamp(SEARCH[0], SEARCH[1]);
-        let field = parts::at_end(&mut area, wide);
-        let (typed, close) = parts::search(ctx.canvas, font, t, field, (&self.list.search, "Search markers", false), pointer);
-        hits.push(Region::new(typed, Hit::Listed(Press::Search), "Search names, kinds, tags and values"));
-        hits.extend(close.map(|close| Region::new(close, Hit::Listed(Press::EndSearch), "End the search")));
-    }
-
-    /// The table of the places.
-    fn paint_places(&self, ctx: &mut Paint<'_>, area: Rect, listing: &Listing, picked: &[usize], hits: &mut Vec<Region>) {
-        let (t, font) = (ctx.theme, ctx.font);
-        let high = t.rows().list;
-        let widths = COLUMNS.map(|share| share * area.width);
-        let cell = |row: Rect, column: usize| {
-            let x = row.x + widths[..column].iter().sum::<f32>() + space::INNER;
-            Rect::new(x, row.y, (widths[column] - space::INNER * 2.0).max(0.0), row.height)
-        };
-        let titles = Rect::new(area.x, area.y, area.width, high);
-        for (column, title) in ["Name", if self.list.of_project { "File" } else { "Problem" }, "Kind", "Tags", "Values"].into_iter().enumerate() {
-            parts::word(ctx.canvas, font, cell(titles, column), title, text::SIDE, t.quiet());
-        }
-        let table = Rect::new(area.x, titles.bottom(), area.width, (area.height - high).max(0.0));
-        self.dock.over.set((picked.len() as f32 * high - table.height).max(0.0));
-        if picked.is_empty() {
-            let says = match &self.list.show {
-                _ if !self.list.search.is_empty() => "Nothing has that name, kind, tag or value",
-                Show::Wrong => "Nothing is wrong here",
-                _ if self.names.index.kinds.is_empty() => {
-                    "There is no kind of marker yet. The plus beside Kinds makes one, with an icon, a color and values"
-                }
-                _ => "Nothing here yet. Press M in the viewport and click where one belongs",
-            };
-            let words = Rect::new(table.x + space::INNER, table.y, table.width - space::INNER, high);
-            parts::word(ctx.canvas, font, words, says, text::NAME, t.quiet());
-            return;
-        }
-        let offset = self.dock.offset.min(self.dock.over.get());
-        let chosen: std::collections::HashSet<usize> = self.chosen().into_iter().collect();
-        let first = (offset / high) as usize;
-        for (number, &at) in picked.iter().enumerate().skip(first) {
-            let place = Rect::new(table.x, table.y + number as f32 * high - offset, table.width, high);
-            if place.y > table.bottom() {
-                break;
-            }
-            let Some(seen) = place.intersection(table) else { continue };
-            let row = &listing.rows[at];
-            let is_over = self.pointer().is_some_and(|point| seen.contains(point));
-            let is_chosen = row.index.is_some_and(|index| chosen.contains(&index));
-            let faults = row.id.map(|id| self.checks.of(id)).unwrap_or_default();
-            hits.push(Region::new(seen, Hit::Listed(Press::Row(at)), "Twice goes there"));
-            ctx.canvas.clipped(seen, |canvas| {
-                parts::row(canvas, t, place, is_chosen, if is_over { 1.0 } else { 0.0 });
-                let mut name = cell(place, 0);
-                if let Some(kind) = row.kind.as_ref().and_then(|kind| self.names.index.kind(kind)) {
-                    let disc = Rect::new(name.x, name.center().y - icon::USUAL * 0.5, icon::USUAL, icon::USUAL);
-                    paint_disc(canvas, font, disc, Some(kind.kind.marker.icon), color_of(kind.kind.marker.color), false);
-                }
-                let indent = icon::USUAL + space::INNER;
-                (name.x, name.width) = (name.x + indent, (name.width - indent).max(0.0));
-                parts::word(canvas, font, name, &row.name, text::NAME, if is_chosen { t.chosen_ink() } else { t.ink() });
-                let (second, ink) = match (&row.place, faults) {
-                    (Some((path, _)), _) => (self.short_path(path), t.quiet()),
-                    (None, []) => (String::new(), t.quiet()),
-                    (None, [fault]) => (fault.short(), t.held()),
-                    (None, [fault, rest @ ..]) => (format!("{}, and {} more", fault.short(), rest.len()), t.held()),
-                };
-                parts::word(canvas, font, cell(place, 1), &second, text::SIDE, ink);
-                parts::word(canvas, font, cell(place, 2), row.kind.as_deref().unwrap_or_default(), text::SIDE, t.ink());
-                let mut rest = cell(place, 3);
-                for tag in &row.tags {
-                    let wide = tags::chip(canvas, font, t, rest, tag) + space::TIGHT;
-                    (rest.x, rest.width) = (rest.x + wide, rest.width - wide);
-                    if rest.width <= space::APART {
-                        break;
-                    }
-                }
-                let values: Vec<_> = row.fields.iter().map(|(name, value)| format!("{name} {value}")).collect();
-                parts::word(canvas, font, cell(place, 4), &values.join(",  "), text::SIDE, t.quiet());
-            });
-            if let Some(fault) = faults.first()
-                && let Some(seen) = cell(place, 1).intersection(table)
-            {
-                let press = if fault.fix().is_some() { Press::Mend(at) } else { Press::Row(at) };
-                hits.push(Region::new(seen, Hit::Listed(press), fault.says()));
-            }
-        }
-    }
-
-    /// What a new name would change, before anything is written.
-    fn paint_new_name(&self, ctx: &mut Paint<'_>, area: Rect, hits: &mut Vec<Region>) {
-        let (t, font) = (ctx.theme, ctx.font);
-        let high = t.rows().list;
-        let head = Rect::new(area.x + space::INNER, area.y, (area.width - space::INNER).max(0.0), height::BUTTON);
-        let Some(asked) = &self.list.asked else {
-            parts::word(ctx.canvas, font, head, "Looking through the files of the project\u{2026}", text::NAME, t.quiet());
-            return;
-        };
-        let mut right = head.right();
-        // It writes many files, so neither of the two is the one to press without reading.
-        for (press, said, hint) in
-            [(Press::Rename, "Rename", "Writes all these files. One undo takes it back"), (Press::Dismiss, "Cancel", "Nothing is changed")]
-        {
-            let face = Face::text(said);
-            let wide = parts::button_width(font, face, Variant::Secondary);
-            let button = Rect::new(right - wide, head.y, wide, head.height);
-            let is_over = self.pointer().is_some_and(|point| button.contains(point));
-            parts::button(ctx.canvas, font, t, button, face, Variant::Secondary, State::over(is_over));
-            hits.push(Region::new(button, Hit::Listed(press), hint));
-            right = button.x - space::NEAR;
-        }
-        let title = Rect::new(head.x, head.y, (right - head.x).max(0.0), head.height);
-        let from = parts::word(ctx.canvas, parts::bold(), title, &asked.title(), text::NAME, t.ink()) + space::GAP;
-        parts::word(ctx.canvas, font, Rect::new(from, head.y, (right - from).max(0.0), head.height), &asked.says(), text::NAME, t.quiet());
-
-        let table = Rect::new(area.x, head.bottom() + space::NEAR, area.width, (area.bottom() - head.bottom() - space::NEAR).max(0.0));
-        let places = asked.places.iter().map(|(path, count)| (self.short_path(path), counted(*count, "place"), t.ink()));
-        let left = asked.left.iter().map(|path| {
-            (self.short_path(path), "stays as it is, since it may mean something else there".to_owned(), t.held())
-        });
-        let lines: Vec<_> = left.chain(places).collect();
-        self.dock.over.set((lines.len() as f32 * high - table.height).max(0.0));
-        let offset = self.dock.offset.min(self.dock.over.get());
-        ctx.canvas.clipped(table, |canvas| {
-            for (number, (path, says, ink)) in lines.iter().enumerate() {
-                let row = Rect::new(table.x + space::INNER, table.y + number as f32 * high - offset, table.width - space::INNER, high);
-                if row.intersection(table).is_none() {
-                    continue;
-                }
-                let end = parts::word(canvas, font, row, path, text::NAME, *ink) + space::GAP;
-                parts::word(canvas, font, Rect::new(end, row.y, (row.right() - end).max(0.0), high), says, text::SIDE, t.quiet());
-            }
-        });
-    }
-
-    /// Something in the tab was pressed.
-    pub(super) fn press_listed(&mut self, press: Press, double: bool) {
+    /// Does what somebody wanted in the tab.
+    pub(super) fn press_listed(&mut self, press: Press) {
         match press {
-            Press::Show(Show::Kind(kind)) if double => self.edit_kind(&kind),
-            Press::Show(Show::Tag(tag)) if double => self.rename_tag(tag),
-            Press::Show(show) => {
-                self.list.show = show;
-                self.dock.offset = 0.0;
-            }
-            Press::Eye(kind) => self.keep_kind(kind, |keeps| &mut keeps.hidden),
+            Press::Show(show) => self.list.show = show,
+            Press::Hide(kind) => self.keep_kind(kind, |keeps| &mut keeps.hidden),
             Press::Lock(kind) => self.keep_kind(kind, |keeps| &mut keeps.locked),
+            Press::NewKind => self.new_kind(),
             Press::EditKind(kind) => self.edit_kind(&kind),
-            Press::RenameTag(tag) => self.rename_tag(tag),
+            Press::RenameTag(from, to) => {
+                let result = self.look_for_name(What::Tag, &from, &to);
+                self.result(result);
+            }
             Press::DropTag(tag) => {
                 let result = self.drop_tag(&tag);
                 self.result(result);
             }
-            Press::DeclareTag => self.begin_edit(Edit::DeclareTag, String::new()),
-            Press::Search => self.begin_edit(Edit::Find, self.list.search.clone()),
-            Press::EndSearch => {
-                self.list.search.clear();
-                self.dock.offset = 0.0;
+            Press::DeclareTag(tag) => {
+                let result = self.declare_tag(&tag);
+                self.result(result);
             }
-            Press::OfProject(of_project) => {
-                self.list.of_project = of_project;
-                self.dock.offset = 0.0;
-            }
+            Press::Search(text) => self.list.search = text,
+            Press::OfProject(of_project) => self.list.of_project = of_project,
+            Press::Place => self.place_marks(),
+            Press::PlaceKind(kind) => self.place_kind(&kind),
             Press::ChooseAll => {
                 let listing = self.listing();
                 let mut chosen: Vec<_> = self.picked_rows(&listing).iter().filter_map(|at| listing.rows[*at].index).collect();
@@ -644,7 +336,22 @@ impl EngineWorkspaceView {
                 let id = self.listing().rows.get(at).and_then(|row| row.id);
                 self.mend_marks(&id.into_iter().collect::<Vec<_>>());
             }
-            Press::Row(at) => self.press_row(at, double),
+            Press::Row(at) => {
+                if let Some(index) = self.index_of_row(at) {
+                    self.list.from = Some(at);
+                    self.select(Some(index));
+                    self.reveal(index);
+                }
+            }
+            Press::RowAlso(at) => {
+                if let Some(index) = self.index_of_row(at) {
+                    self.list.from = Some(at);
+                    self.choose_also(index);
+                    self.reveal(index);
+                }
+            }
+            Press::RowsUpTo(at) => self.choose_rows_up_to(at),
+            Press::GoTo(at) => self.go_to_row(at),
             Press::Rename => {
                 if let Some(asked) = self.list.asked.take() {
                     let result = self.apply_new_name(asked);
@@ -655,6 +362,11 @@ impl EngineWorkspaceView {
         }
     }
 
+    /// The number of a row in the open document, for one that is there.
+    fn index_of_row(&self, at: usize) -> Option<usize> {
+        self.listing().rows.get(at)?.index
+    }
+
     fn keep_kind(&mut self, kind: String, of: impl Fn(&mut super::markers3d::Keeps) -> &mut std::collections::HashSet<String>) {
         let set = of(&mut self.marks.get_mut().keeps);
         if !set.remove(&kind) {
@@ -663,37 +375,29 @@ impl EngineWorkspaceView {
         self.keep_marks();
     }
 
-    fn press_row(&mut self, at: usize, double: bool) {
+    fn choose_rows_up_to(&mut self, at: usize) {
+        let listing = self.listing();
+        let Some(index) = listing.rows.get(at).and_then(|row| row.index) else { return };
+        let picked = self.picked_rows(&listing);
+        let of = |wanted: usize| picked.iter().position(|at| *at == wanted);
+        let Some((from, to)) = self.list.from.and_then(of).zip(of(at)) else { return self.press_listed(Press::Row(at)) };
+        let between = picked[from.min(to)..=from.max(to)].iter().filter_map(|at| listing.rows[*at].index);
+        let mut chosen: Vec<_> = between.filter(|one| *one != index).collect();
+        chosen.push(index);
+        self.choose(chosen);
+        self.reveal(index);
+    }
+
+    fn go_to_row(&mut self, at: usize) {
         let listing = self.listing();
         let Some(row) = listing.rows.get(at) else { return };
-        let Some(index) = row.index else {
-            if double && let Some((path, names)) = row.place.clone() {
-                self.go_to_place(path, &names);
+        match (row.index, &row.place) {
+            (Some(index), _) => {
+                self.press_listed(Press::Row(at));
+                self.fly_to(row.id, index);
             }
-            return;
-        };
-        if self.shift
-            && let Some(from) = self.list.from
-        {
-            let picked = self.picked_rows(&listing);
-            let of = |wanted: usize| picked.iter().position(|at| *at == wanted);
-            if let (Some(a), Some(b)) = (of(from), of(at)) {
-                let mut chosen: Vec<_> =
-                    picked[a.min(b)..=a.max(b)].iter().filter_map(|at| listing.rows[*at].index).filter(|one| *one != index).collect();
-                chosen.push(index);
-                self.choose(chosen);
-            }
-            return;
-        }
-        self.list.from = Some(at);
-        if self.primary {
-            self.choose_also(index);
-        } else {
-            self.select(Some(index));
-        }
-        self.reveal(index);
-        if double {
-            self.fly_to(row.id, index);
+            (None, Some((path, names))) => self.go_to_place(path.clone(), names),
+            (None, None) => {}
         }
     }
 
@@ -721,14 +425,10 @@ impl EngineWorkspaceView {
             // A figure is seen as a whole, and a bit of what is around it.
             Some(at) => {
                 let middle = glam::Vec3::from(at) + glam::Vec3::Y * 0.9;
-                view.stage.eye.frame(middle - glam::Vec3::splat(1.6), middle + glam::Vec3::splat(1.6), area.size());
+                view.stage.camera.frame(middle - glam::Vec3::splat(1.6), middle + glam::Vec3::splat(1.6), area.size());
             }
             None => view.frame(Some(index), area.size()),
         }
-    }
-
-    pub(super) fn rename_tag(&mut self, tag: String) {
-        self.begin_edit(Edit::Rename(What::Tag, tag.clone()), tag);
     }
 
     /// Starts to look for all that has to change for a new name.
@@ -740,11 +440,11 @@ impl EngineWorkspaceView {
             return Err(why);
         }
         if self.is_preview() {
-            return Err("Keep Changes or stop the preview first.".into());
+            return Err("Stop the preview or use Keep Changes first".into());
         }
-        let Some(root) = self.project.clone().or_else(|| self.root.clone()) else { return Err("Open a project first.".into()) };
+        let Some(root) = self.project.clone().or_else(|| self.root.clone()) else { return Err("Open a project first".into()) };
         let shown = self.document.as_ref().map(|document| (document.path.clone(), document.source.clone()));
-        self.names.look_for(&root, &self.dock.files, shown, None, vec![(what, from.to_owned(), to.to_owned())]);
+        self.names.look_for(&root, &self.files(), shown, None, vec![(what, from.to_owned(), to.to_owned())]);
         (self.list.is_looking, self.list.asked) = (true, None);
         Ok(())
     }
@@ -756,7 +456,7 @@ impl EngineWorkspaceView {
         let others: Vec<_> = asked.changes.iter().filter(|change| Some(*change) != shown.as_ref()).cloned().collect();
         let was_clean = self.document.as_ref().is_some_and(|document| !document.dirty());
         self.write_with_files(others, |document| match &shown {
-            Some(change) if change.before != document.source => Err("The open scene has changed in the meantime. Try it again.".into()),
+            Some(change) if change.before != document.source => Err("The open scene was changed in the meantime. Try again.".into()),
             Some(change) => document.change_text(change.after.clone()),
             None => Ok(()),
         })?;
@@ -793,15 +493,12 @@ impl EngineWorkspaceView {
         if let Some(why) = why_no_name(tag) {
             return Err(why);
         }
-        let Some((path, before)) = self.project_manifest() else { return Err("There is no project.hor here.".into()) };
+        let Some((path, before)) = self.project_manifest() else { return Err("No project.hor in this folder".into()) };
         let after = with_tag(&before, tag)?;
         if after == before {
-            return Err(format!("There is a tag {tag} already."));
+            return Err(format!("Tag {tag} already exists"));
         }
-        self.write_with_files(vec![FileChange { path, before, after }], |_| Ok(()))?;
-        // It is the last one, and a low panel doesn't reach that far.
-        self.list.left = f32::MAX;
-        Ok(())
+        self.write_with_files(vec![FileChange { path, before, after }], |_| Ok(()))
     }
 
     /// Takes a tag that nobody has out of the project.
@@ -810,7 +507,7 @@ impl EngineWorkspaceView {
             document.entities.iter().any(|entity| tags::of(entity, &document.source).any(|one| one == tag))
         });
         if is_open || self.names.index.uses(tag) != (0, 0) {
-            return Err(format!("{tag} is still in use."));
+            return Err(format!("Tag {tag} is in use"));
         }
         let Some((path, before)) = self.project_manifest() else { return Ok(()) };
         let after = without_tag(&before, tag);
@@ -824,7 +521,7 @@ impl EngineWorkspaceView {
     /// Takes what the threads found, and looks through the scene as long as the tab is open. When to come back.
     pub(super) fn tick_names(&mut self) -> Option<f32> {
         let root = self.project.clone().or_else(|| self.root.clone());
-        let is_new = self.names.poll(root.as_deref(), &self.dock.files);
+        let is_new = self.names.poll(root.as_deref(), &self.files());
         self.put_waiting();
         if let Some(found) = self.names.found() {
             self.list.is_looking = false;
@@ -844,19 +541,9 @@ impl EngineWorkspaceView {
             });
             if is_ready { self.fly_to(None, index) } else { self.goes_to = Some(index) }
         }
-        let is_open = self.dock.tab == super::Tab::Markers && !self.list.of_project;
+        let is_open = self.children.dock.get().tab == Tab::Markers && !self.list.of_project;
         let checks = is_open && self.is_3d() && self.check_marks();
         if is_new || self.names.is_busy() || checks || self.goes_to.is_some() { Some(0.03) } else { None }
-    }
-
-    /// The scroll wheel over the left side of the tab. Whether it was there.
-    pub(super) fn scroll_kinds(&mut self, dock: Rect, at: Vec2, delta: f32) -> bool {
-        if self.dock.tab != super::Tab::Markers || at.x > dock.x + LEFT.min(dock.width * LEFT_SHARE) + space::STEP {
-            return false;
-        }
-        let over = self.list.left_over.get();
-        self.list.left = (self.list.left.min(over) - delta).clamp(0.0, over);
-        true
     }
 
     /// Whether a file belongs to what the names are read from.
@@ -925,7 +612,7 @@ mod tests {
             let mut shown = Shown::new("scene 2d\nentity A {}\n");
             let view = shown.view_mut();
             view.set_workspace_data(Some(root.clone()), Some(root.join("scenes/Main.scene.hor")));
-            view.dock.tab = super::super::Tab::Markers;
+            view.dock_mut().tab = Tab::Markers;
             let mut project = Self { root, shown };
             project.settle();
             project
@@ -953,10 +640,30 @@ mod tests {
             self.shown.view_mut()
         }
 
+        /// Does what the panel says after a press in it.
         fn press(&mut self, press: Press) {
-            let area = self.shown.area(|hit| *hit == Hit::Listed(press.clone()));
+            self.view().press_listed(press);
+            self.shown.frame();
+        }
+
+        /// Presses the control with this name, with the real pointer.
+        fn click(&mut self, name: &str) {
+            let area = self.shown.in_dock(name);
             self.shown.click(area.center());
             self.shown.frame();
+        }
+
+        fn key(&mut self, key: Key) {
+            self.shown.send(InputEvent::key(key, true));
+        }
+
+        /// What the card does when somebody begins with a kill zone and adds it.
+        fn adds_a_kill_zone(&mut self) {
+            let view = self.view();
+            view.new_kind();
+            let (mut card, _) = view.take_kind_card().expect("a card is asked for");
+            card.begin_with(1);
+            view.write_kind(&mut card).unwrap();
         }
 
         fn on_disk(&self) -> Vec<String> {
@@ -997,7 +704,7 @@ mod tests {
         assert!(matches!(project.faults("High")[..], [Fault::InAir(high)] if (high - 3.0).abs() < 0.01));
         assert!(project.faults("North").is_empty() && project.faults("Post / Stand").is_empty());
         let lacks = project.view().listing().lacks.clone();
-        assert_eq!(lacks["SpawnPoint"], "No SpawnPoint here has team blue");
+        assert_eq!(lacks["SpawnPoint"], "Missing SpawnPoint with team blue");
 
         for (search, wanted) in [("NIGHT", &["North", "Post / Stand", "Lamp"][..]), ("spawnp", &["North", "High", "Post / Stand"]), ("x", &[])] {
             project.view().list.search = search.into();
@@ -1021,7 +728,7 @@ mod tests {
         project.press(Press::OfProject(true));
         assert_eq!(project.rows(), ["Stand", "North", "High", "Lamp", "Far"]);
         let far = project.at("Far");
-        project.view().press_row(far, true);
+        project.press(Press::GoTo(far));
         project.settle();
         let view = project.view();
         assert!(view.document.as_ref().unwrap().path.ends_with("Other.scene.hor"));
@@ -1032,21 +739,23 @@ mod tests {
     fn a_tag_gets_another_name_in_every_file_and_one_undo_takes_it_back() {
         let mut project = Project::new("rename");
         let before = project.on_disk();
-        project.press(Press::Show(Show::Tag("night".into())));
-        project.press(Press::RenameTag("night".into()));
+        // Its name is typed over in its line.
+        project.click("night");
+        assert_eq!(project.view().list.show, Show::Tag("night".into()));
+        project.key(Key::F2);
         project.shown.type_in("dark");
-        project.shown.send(InputEvent::key(Key::Enter, true));
+        project.key(Key::Enter);
         project.settle();
         // Nothing is written before somebody says so.
         assert_eq!(project.on_disk(), before);
         let asked = project.view().list.asked.as_ref().expect("a question");
         assert_eq!(asked.places.iter().map(|(_, count)| count).sum::<usize>(), 5, "{:?}", asked.places);
-        project.press(Press::Dismiss);
+        project.click("Cancel");
         assert!(project.view().list.asked.is_none());
 
         project.view().look_for_name(What::Tag, "night", "dark").unwrap();
         project.settle();
-        project.press(Press::Rename);
+        project.click("Rename");
         project.settle();
         let renamed = with_new_name("night", "dark");
         assert_eq!(project.on_disk(), renamed);
@@ -1074,7 +783,7 @@ mod tests {
     fn a_kind_gets_another_name_where_it_is_declared_and_used() {
         let mut project = Project::new("kind");
         let before = project.on_disk();
-        project.press(Press::Eye("SpawnPoint".into()));
+        project.press(Press::Hide("SpawnPoint".into()));
         project.view().look_for_name(What::Kind, "SpawnPoint", "TeamStart").unwrap();
         project.settle();
         project.press(Press::Rename);
@@ -1107,18 +816,15 @@ mod tests {
     fn a_ready_kind_comes_with_what_it_does() {
         use glam::Vec3;
 
-        use super::super::marker_kinds::Press as Kinds;
         let mut project = Project::new("ready");
         let script = project.root.join("scripts/Markers.hor");
         // The project has no tag for who plays yet, and the behaviour asks for it.
         std::fs::write(project.root.join("project.hor"), MANIFEST.replace("player, ", "")).unwrap();
         let files = project.on_disk();
-        project.view().new_kind();
-        project.view().press_kind(Kinds::Ready(1));
-        project.view().press_kind(Kinds::Write);
-        assert!(project.view().kind_dialog.is_none(), "it is written");
+        project.adds_a_kill_zone();
+        assert!(!project.view().has_kind(), "it is written");
         project.settle();
-        assert!(std::fs::read_to_string(&script).unwrap().contains("behaviour KillZoneRule()"));
+        assert!(std::fs::read_to_string(&script).unwrap().contains("behaviour KillZoneRule {"));
         assert!(project.on_disk()[0].contains("night, player]"));
         // It goes along with one that is placed, and with no other kind.
         let end = |project: &Project| project.shown.source().split("entity ").last().unwrap().to_owned();
@@ -1139,11 +845,8 @@ mod tests {
 
     #[test]
     fn a_marker_right_after_its_kind_was_made_has_all_that_belongs_to_it() {
-        use super::super::marker_kinds::Press as Kinds;
         let mut project = Project::new("at-once");
-        project.view().new_kind();
-        project.view().press_kind(Kinds::Ready(1));
-        project.view().press_kind(Kinds::Write);
+        project.adds_a_kill_zone();
         project.view().put_mark("KillZone", glam::Vec3::new(4.0, 0.0, 9.0), None);
         project.settle();
         let placed = project.shown.source().split("entity ").last().unwrap().to_owned();
@@ -1181,19 +884,24 @@ mod tests {
     #[test]
     fn tags_come_and_go_with_one_undo_each() {
         let mut project = Project::new("declared");
-        project.press(Press::DeclareTag);
-        project.shown.type_in("wet");
-        project.shown.send(InputEvent::key(Key::Enter, true));
+        project.press(Press::DeclareTag("wet".into()));
         project.settle();
         assert_eq!(project.on_disk()[0], MANIFEST.replace("night]", "night, wet]"));
         assert!(project.view().declare_tag("wet").is_err());
-        // One that is in use has no button to throw it away.
-        let has = |project: &Project, tag: &str| {
-            let wanted = Hit::Listed(Press::DropTag(tag.into()));
-            project.shown.view().hits.borrow().iter().any(|region| region.hit == wanted)
-        };
-        assert!(has(&project, "wet") && !has(&project, "night"));
-        project.press(Press::DropTag("wet".into()));
+        // One that is in use can't be thrown away.
+        project.press(Press::DropTag("night".into()));
+        project.settle();
+        assert_eq!(project.on_disk()[0], MANIFEST.replace("night]", "night, wet]"));
+        assert!(project.view().said().last().is_some_and(|line| line.contains("is in use")));
+        let tags = project.shown.in_dock("Tags").center();
+        project.shown.send(InputEvent::moved(tags));
+        project.shown.send(InputEvent::Scroll(horizon_input::Scroll {
+            delta: glam::Vec2::new(0.0, -120.0),
+            unit: horizon_input::ScrollUnit::Pixels,
+            phase: horizon_input::ScrollPhase::None,
+        }));
+        project.click("wet");
+        project.key(Key::Delete);
         project.settle();
         assert_eq!(project.on_disk()[0], MANIFEST);
         project.view().history(false);
@@ -1201,6 +909,43 @@ mod tests {
         project.view().history(false);
         assert_eq!(project.on_disk()[0], MANIFEST);
         assert_eq!(project.shown.source(), MAIN);
+    }
+
+    #[test]
+    fn the_panel_does_with_the_pointer_and_the_keys_what_it_says() {
+        let mut project = Project::new("panel");
+        project.click("SpawnPoint");
+        assert_eq!(project.view().list.show, Show::Kind("SpawnPoint".into()));
+        project.click("All Markers");
+        project.click("Lamp");
+        let lamp = project.view().listing().rows[project.at("Lamp")].index;
+        assert_eq!(project.view().selected(), lamp, "a row chooses its entity");
+        // The arrow keys go through the rows, and what they are at is chosen in the scene as well.
+        project.key(Key::Up);
+        assert_eq!(project.view().selected(), project.view().listing().rows[project.at("Post / Stand")].index);
+        project.click("Project");
+        assert!(project.view().list.of_project && project.rows().contains(&"Far".to_owned()));
+        project.click("Scene");
+        project.click("Search markers");
+        project.shown.type_in("high");
+        assert_eq!(project.rows(), ["High"]);
+        project.click("Select 1");
+        assert_eq!(project.view().chosen(), [2]);
+    }
+
+    /// The button places the last kind. Without one it opens the list of them, and one of these is placed then.
+    #[test]
+    fn the_button_of_the_panel_places_a_kind() {
+        let mut project = Project::new("placed");
+        project.click("Place");
+        assert!(!project.view().places_marks());
+        // The first entry is the only kind there is.
+        project.key(Key::Down);
+        project.key(Key::Enter);
+        assert!(project.view().places_marks());
+        project.view().end_placing();
+        project.click("Place");
+        assert!(project.view().places_marks(), "it is the last one now");
     }
 
     #[test]
@@ -1278,7 +1023,7 @@ mod tests {
             times.min().unwrap().as_secs_f64() * 1000.0
         };
         let still = quickest(&|_, _| {});
-        let turned = quickest(&|project, turn| project.view().view3d.get_mut().as_mut().unwrap().stage.eye.at.y += turn as f32 * 0.1);
+        let turned = quickest(&|project, turn| project.view().view3d.get_mut().as_mut().unwrap().stage.camera.position.y += turn as f32 * 0.1);
         let searched = quickest(&|project, turn| project.view().list.search = format!("p{turn}"));
         let moved = quickest(&|project, turn| {
             let document = project.view().document.as_mut().unwrap();

@@ -7,11 +7,11 @@
 //! The mounted editor stays authoritative: nothing here swaps, owns or copies an editor widget.
 //! The Markdown page only reads the document held by the mounted editor slot, and a picture tab is
 //! an ordinary read-only, empty `Editor` tab (never written to, never saved, never dirty) whose
-//! center is covered by a `PictureView`. Diff, split, merge, extension and welcome views win over
+//! center is covered by an `ImageInspector`. Diff, split, merge, extension and welcome views win over
 //! previews: nothing is shown while any of them owns the center.
 //!
 //! Markdown opens as the page, as C# Hex's does (`DawnScene.Code.cs`: "Markdown comes up as it
-//! reads"), with a Source / Preview / Side by Side toolbar floating at the top right of the center.
+//! reads"). Text, Both and Preview are the views of the file at the right end of the tabs (`file_views.rs`).
 //! In side by side the page and the code editor follow each other's scrolling by fraction. A picture
 //! tab is a path-bound placeholder tab (`Editor::open_placeholder`), so `open_paths()`-based session
 //! restore (which calls `previews_open_picture`), Copy Path, reopening a closed tab and the rest see
@@ -30,8 +30,6 @@
 //! - Tab strip, title and status bar: `previews_tab_name`, `previews_status_override`.
 //! - Clipboard: each frame `for text in self.previews_take_clipboard() { c.commands.copy_text(text) }`
 //!   where a `SceneContext` is at hand (the way the terminal does it).
-//! - Goto line / search result into a Markdown tab: `self.previews_reveal_source()` after the tab is
-//!   active, so the line is seen in the code and not hidden behind the page.
 
 mod followed;
 pub(super) mod pairs;
@@ -42,14 +40,17 @@ use std::time::SystemTime;
 
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
-use horizon::ui::controls::Button;
 use horizon::ui::editor::CodeEditor;
-use horizon::ui::platform::{ConfirmAlertRequest, PlatformDialogs};
-use horizon::ui::{Action, Elevation, Paint, Ui, Widget, WidgetId};
+use super::ask::Question;
+use horizon::ui::{Action, Ui, Widget, WidgetId};
+use horizon_ui::containers::Splitter;
+use horizon_ui::controls::{Tool, Toolbar};
+use horizon_ui::image_tools::{ImageTool, Overlay, PairMode};
+use horizon_ui::look::space;
 
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::dock::DockWorkbenchHost;
-use crate::editor::{SplitDrag, SplitHandle, TabId};
+use crate::editor::TabId;
 use crate::preview::{
     MarkdownPreview, PictureError, PicturePreview, PictureSummary, PreviewEvent, PreviewLayout,
     PreviewMode, is_markdown_path, is_picture_path,
@@ -61,21 +62,14 @@ use crate::theme::Theme;
 const MARKDOWN_OPEN_MODE: PreviewMode = PreviewMode::Preview;
 /// How far the page and the code may differ in scroll fraction before one is taken to have moved.
 const SYNC_EPSILON: f32 = 0.002;
-/// Depth of the floating toolbars: above the page, the picture and the editor.
+/// Depth of the floating toolbar: above the page, the picture and the editor.
 const TOOLBAR_Z: i32 = 60;
-/// Room between a toolbar and the top and right edges of what it floats on. The right is wider so
-/// the toolbar clears a scrollbar.
-const TOOLBAR_TOP: f32 = 12.0;
-const TOOLBAR_RIGHT: f32 = 22.0;
-/// Room inside a toolbar round its buttons, and between them.
-const TOOLBAR_PAD: f32 = 6.0;
-const TOOLBAR_GAP: f32 = 4.0;
+/// The room between a toolbar and the right edge of what it floats on, which has a scroll bar.
+const TOOLBAR_RIGHT: f32 = space::EDGE + space::INNER;
 /// Seconds between looks at a shown picture's file for changes.
 const PICTURE_WATCH_SECONDS: f32 = 1.0;
 /// Longest address handed to the operating system.
 const MAX_URL_LEN: usize = 2048;
-/// Longest address shown in the confirmation.
-const SHOWN_URL_LEN: usize = 240;
 
 /// One picture tab: the decoded picture, its viewer widget and the file it came from.
 struct PicturePane {
@@ -83,6 +77,14 @@ struct PicturePane {
     preview: PicturePreview,
     stamp: Option<SystemTime>,
     applied: Option<Rect>,
+}
+
+/// The line between the code and its page, with the room both have and the share it was given last. Another share is one that
+/// somebody dragged it to.
+struct PreviewLine {
+    id: WidgetId,
+    room: Rect,
+    ratio: f32,
 }
 
 /// Per-instance host state for previews inside `HexApp`.
@@ -101,9 +103,7 @@ pub(super) struct PreviewsState {
     scrolls: HashMap<TabId, f32>,
     pictures: HashMap<TabId, PicturePane>,
     pairs: HashMap<TabId, pairs::PairPane>,
-    handle: Option<WidgetId>,
-    handle_rect: Option<Rect>,
-    drag: SplitDrag,
+    line: Option<PreviewLine>,
     slot_rect: Option<Rect>,
     focus_pending: bool,
     watch_clock: f32,
@@ -113,284 +113,39 @@ pub(super) struct PreviewsState {
     clipboard: Vec<String>,
     /// Placeholder tabs whose picture could not be read: not tried again every frame.
     failed: HashSet<TabId>,
-    markdown_bar: Option<Toolbar>,
-    picture_bar: Option<Toolbar>,
-    pair_bar: Option<Toolbar>,
+    bar: Option<FloatingBar>,
 }
 
-/// One button of a floating toolbar.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Tool {
-    Source,
-    Page,
-    Split,
-    Fit,
-    Actual,
-    ZoomOut,
-    ZoomIn,
-    Turn,
-    Checker,
-    Grid,
-    ExposureDown,
-    ExposureUp,
-    Tone,
-    Beside,
-    Swipe,
-    Difference,
-}
-
-impl Tool {
-    const MARKDOWN: [Self; 3] = [Self::Source, Self::Page, Self::Split];
-    const PICTURE: [Self; 10] = [
-        Self::Fit,
-        Self::Actual,
-        Self::ZoomOut,
-        Self::ZoomIn,
-        Self::Turn,
-        Self::Checker,
-        Self::Grid,
-        Self::ExposureDown,
-        Self::ExposureUp,
-        Self::Tone,
-    ];
-
-    /// The ways to look at two versions of an image.
-    const COMPARING: [Self; 3] = [Self::Beside, Self::Swipe, Self::Difference];
-    const PAIR: [Self; 9] = [
-        Self::Beside,
-        Self::Swipe,
-        Self::Difference,
-        Self::Fit,
-        Self::Actual,
-        Self::ZoomOut,
-        Self::ZoomIn,
-        Self::Checker,
-        Self::Grid,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Source => "Source",
-            Self::Page => "Preview",
-            Self::Split => "Split",
-            Self::Fit => "Fit",
-            Self::Actual => "1:1",
-            Self::ZoomOut => "-",
-            Self::ZoomIn => "+",
-            Self::Turn => "Turn",
-            Self::Checker => "α",
-            Self::Grid => "Grid",
-            Self::ExposureDown => "EV-",
-            Self::ExposureUp => "EV+",
-            Self::Tone => "Tone",
-            Self::Beside => "Side by Side",
-            Self::Swipe => "Swipe",
-            Self::Difference => "Difference",
-        }
-    }
-
-    fn icon(self) -> Option<&'static str> {
-        match self {
-            Self::Source => Some("code"),
-            Self::Page => Some("preview"),
-            Self::Split => Some("layout"),
-            Self::Turn => Some("redo"),
-            Self::Checker => Some("eye"),
-            Self::Grid => Some("table"),
-            _ => None,
-        }
-    }
-
-    fn tip(self) -> &'static str {
-        match self {
-            Self::Source => "Edit the Markdown text; F7 switches between source and preview",
-            Self::Page => "Read Markdown natively; F7 switches between source and preview",
-            Self::Split => "Source and preview side by side, scrolling together",
-            Self::Fit => "Fit the image to the window (0)",
-            Self::Actual => "One image pixel to one screen pixel (1)",
-            Self::ZoomOut => "Zoom out (-)",
-            Self::ZoomIn => "Zoom in (+)",
-            Self::Turn => "Rotate the image 90° clockwise (R)",
-            Self::Checker => "Checkerboard behind transparent parts (B)",
-            Self::Grid => "Grid between image pixels when zoomed in far (G)",
-            Self::ExposureDown => "HDR: a quarter stop darker, Shift a whole stop ([)",
-            Self::ExposureUp => "HDR: a quarter stop brighter, Shift a whole stop (])",
-            Self::Tone => "HDR: Reinhard, ACES or Linear tone map (T)",
-            Self::Beside => "Both versions beside each other (S)",
-            Self::Swipe => "The new version over the old one, with a line to drag (W)",
-            Self::Difference => "Mark the pixels that differ (D)",
-        }
-    }
-}
-
-/// Elevated `E2` backdrop painted beneath a floating preview toolbar (with an optional `sunken`
-/// segmented track and `raised` active thumb for Markdown mode switching).
-struct ToolbarBackdrop {
-    segmented: bool,
-    active_rect: Option<Rect>,
-}
-
-impl Widget for ToolbarBackdrop {
-    fn visual_outset(&self) -> f32 {
-        Elevation::E2.outset()
-    }
-
-    fn measure(&self, _font: &horizon::graphics::Font, available: Vec2) -> Vec2 {
-        available
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let b = ctx.bounds;
-        if b.is_empty() {
-            return;
-        }
-        horizon_ui::look::parts::lifted(ctx.canvas, ctx.theme, b, 8.0, ctx.theme.elevated, Elevation::E2);
-        if self.segmented {
-            let track = Rect::new(
-                b.x + 3.0,
-                b.y + 3.0,
-                (b.width - 6.0).max(0.0),
-                (b.height - 6.0).max(0.0),
-            );
-            ctx.canvas.rounded_rect(track, 6.0, ctx.theme.field());
-            if let Some(active) = self.active_rect {
-                let thumb = Rect::new(b.x + active.x, b.y + active.y, active.width, active.height);
-                horizon_ui::look::parts::lifted(ctx.canvas, ctx.theme, thumb, 5.0, ctx.theme.filled(), Elevation::E1);
-            }
-        }
-    }
-}
-
-/// A row of flat buttons on an elevated `E2` surface, floating over the top right of the center.
-struct Toolbar {
-    panel: WidgetId,
-    segmented: bool,
-    buttons: Vec<(WidgetId, Tool, f32)>,
-    height: f32,
+/// The buttons over the top right of an image.
+struct FloatingBar {
+    id: WidgetId,
     rect: Option<Rect>,
-    local_rects: Vec<Rect>,
 }
 
-impl Toolbar {
-    fn mount(ui: &mut Ui, _theme: &Theme, tools: &[Tool], segmented: bool) -> Self {
-        let panel = ui.add(ToolbarBackdrop {
-            segmented,
-            active_rect: None,
-        });
-        ui.set_z(panel, TOOLBAR_Z);
-        let mut buttons = Vec::with_capacity(tools.len());
-        let mut height = 0.0f32;
-        for &tool in tools {
-            let mut button = Button::new(tool.label());
-            button.set_variant(horizon_ui::look::Variant::Ghost);
-            if segmented {
-                button.set_suppress_selected_fill(true);
-            }
-            if let Some(icon) = tool.icon() {
-                let _ = button.set_icon(icon);
-            }
-            let size = button.measure(&ui.font, vec2(4096.0, 4096.0));
-            height = height.max(size.y);
-            let id = ui.add(button);
-            ui.set_z(id, TOOLBAR_Z + 1);
-            ui.set_tooltip(id, Some(tool.tip()));
-            buttons.push((id, tool, size.x));
-        }
-        Self {
-            panel,
-            segmented,
-            buttons,
-            height,
-            rect: None,
-            local_rects: Vec::new(),
-        }
+impl FloatingBar {
+    fn mount(ui: &mut Ui) -> Self {
+        let id = ui.add(Toolbar::default().floating());
+        ui.set_z(id, TOOLBAR_Z);
+        Self { id, rect: None }
     }
 
-    fn restyle(&self, _ui: &mut Ui, _theme: &Theme) {}
-
-    fn owns(&self, id: WidgetId) -> Option<Tool> {
-        self.buttons
-            .iter()
-            .find(|(b, ..)| *b == id)
-            .map(|(_, tool, _)| *tool)
-    }
-
-    fn show(&mut self, ui: &mut Ui, visible: bool) {
-        set_shown(ui, self.panel, visible);
-        for (id, ..) in &self.buttons {
-            set_shown(ui, *id, visible);
+    /// Puts the bar at the top right of `anchor`, with a second row where there is no room for all of `tools` in one.
+    fn place(&mut self, ui: &mut Ui, anchor: Rect, tools: Vec<Tool>) {
+        if ui.get::<Toolbar>(self.id).is_some_and(|bar| bar.tools() != tools)
+            && let Some(bar) = ui.get_mut::<Toolbar>(self.id)
+        {
+            bar.set_tools(tools);
+            self.rect = None;
         }
-    }
-
-    /// Floats the bar at the top right of `anchor`, wrapping cleanly to a second row if narrow so
-    /// no button ever clips past the viewport edge (e.g. at 1024×720).
-    fn place(&mut self, ui: &mut Ui, anchor: Rect, selected: impl Fn(Tool) -> bool) {
-        let max_row_w = (anchor.width - TOOLBAR_RIGHT - 8.0).max(160.0);
-        let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
-        let mut cur_w = TOOLBAR_PAD * 2.0;
-        let mut widest = 0.0f32;
-        for (idx, (_, _, w)) in self.buttons.iter().enumerate() {
-            let add_w = *w
-                + if rows.last().is_some_and(|r| !r.is_empty()) {
-                    TOOLBAR_GAP
-                } else {
-                    0.0
-                };
-            if rows.last().is_some_and(|r| !r.is_empty()) && cur_w + add_w > max_row_w {
-                widest = widest.max(cur_w);
-                rows.push(vec![idx]);
-                cur_w = TOOLBAR_PAD * 2.0 + *w;
-            } else {
-                rows.last_mut().unwrap().push(idx);
-                cur_w += add_w;
-            }
-        }
-        widest = widest.max(cur_w);
-        let height = rows.len() as f32 * self.height
-            + rows.len().saturating_sub(1) as f32 * TOOLBAR_GAP
-            + TOOLBAR_PAD * 2.0;
-        let rect = Rect::new(
-            (anchor.right() - TOOLBAR_RIGHT - widest).max(anchor.x + 8.0),
-            anchor.y + TOOLBAR_TOP,
-            widest,
-            height,
-        );
+        let room = vec2((anchor.width - TOOLBAR_RIGHT - space::INNER).max(160.0), anchor.height);
+        let size = ui.get::<Toolbar>(self.id).map_or(Vec2::ZERO, |bar| bar.measure(&ui.font, room));
+        let left = (anchor.right() - TOOLBAR_RIGHT - size.x).max(anchor.x + space::INNER);
+        let rect = Rect::from_min_size(vec2(left, anchor.y + space::GAP), size);
         if self.rect != Some(rect) {
-            ui.set_style(self.panel, pane_style(rect));
-            self.local_rects.resize(self.buttons.len(), Rect::ZERO);
-            let mut ry = rect.y + TOOLBAR_PAD;
-            for row in &rows {
-                let mut rx = rect.x + TOOLBAR_PAD;
-                for &idx in row {
-                    let (id, _, w) = &self.buttons[idx];
-                    let br = Rect::new(rx, ry, *w, self.height);
-                    ui.set_style(*id, pane_style(br));
-                    self.local_rects[idx] =
-                        Rect::new(br.x - rect.x, br.y - rect.y, br.width, br.height);
-                    rx += w + TOOLBAR_GAP;
-                }
-                ry += self.height + TOOLBAR_GAP;
-            }
+            ui.set_style(self.id, pane_style(rect));
             self.rect = Some(rect);
         }
-        self.show(ui, true);
-        let mut active_rect = None;
-        for (idx, (id, tool, _)) in self.buttons.iter().enumerate() {
-            let on = selected(*tool);
-            if on && self.segmented {
-                active_rect = self.local_rects.get(idx).copied();
-            }
-            if ui.get::<Button>(*id).is_some_and(|b| b.selected() != on)
-                && let Some(b) = ui.get_mut::<Button>(*id)
-            {
-                b.set_selected(on);
-            }
-        }
-        if self.segmented
-            && let Some(backdrop) = ui.get_mut::<ToolbarBackdrop>(self.panel)
-        {
-            backdrop.active_rect = active_rect;
-        }
+        set_shown(ui, self.id, true);
     }
 }
 
@@ -445,7 +200,6 @@ struct Parts<'a> {
     theme: &'a Theme,
     state: &'a mut PreviewsState,
     /// The document body in window space (the center `Ui` is positioned relative to its corner).
-    window_body: Rect,
     /// Where the editor of the group with the keyboard is, from that corner.
     body: Rect,
     /// The tab of the other group, and where its editor is.
@@ -520,9 +274,10 @@ impl Parts<'_> {
         let usable = body.width > 1.0 && body.height > 1.0;
         let mut say = None;
 
-        // The divider's hand-off is taken every frame so a stale drag never lands later.
-        let reset = st.drag.take_reset();
-        let pointer_x = st.drag.take_pointer().map(|pointer| pointer.x);
+        let dragged = st.line.as_ref().and_then(|line| {
+            let ratio = ui.get::<Splitter>(line.id)?.ratio;
+            (ratio != line.ratio).then_some(ratio)
+        });
 
         let layout = match view {
             View::Markdown { id, .. } => {
@@ -530,12 +285,10 @@ impl Parts<'_> {
                     .layouts
                     .entry(*id)
                     .or_insert_with(|| PreviewLayout::new(MARKDOWN_OPEN_MODE));
-                if entry.mode() == PreviewMode::SideBySide && !entry.is_stacked(body) {
-                    if reset {
-                        entry.set_ratio(0.5);
-                    } else if let Some(x) = pointer_x {
-                        entry.drag_to(body, vec2(x - self.window_body.x, 0.0));
-                    }
+                if entry.mode() == PreviewMode::SideBySide
+                    && let Some(ratio) = dragged
+                {
+                    entry.set_ratio(ratio);
                 }
                 Some(*entry)
             }
@@ -574,7 +327,7 @@ impl Parts<'_> {
                                 pane.applied = None;
                                 (format!("Reloaded {}", summary.status()), false)
                             }
-                            Err(err) => (format!("Image not reloaded: {err}"), true),
+                            Err(err) => (format!("Can't reload the image: {err}"), true),
                         });
                     }
                 }
@@ -696,87 +449,47 @@ impl Parts<'_> {
         }
 
         // ---- the divider ----------------------------------------------------------------------
-        let want_divider = match (view, layout, rects) {
-            (View::Markdown { .. }, Some(l), Some(r)) if usable && !l.is_stacked(body) => r.divider,
+        let want_line = match (view, layout) {
+            (View::Markdown { .. }, Some(layout)) if usable => layout.line(body),
             _ => None,
         };
-        match want_divider {
-            Some(r) => {
-                let handle = *st
-                    .handle
-                    .get_or_insert_with(|| ui.add(SplitHandle::new(st.drag.clone())));
-                if st.handle_rect != Some(r) {
-                    ui.set_style(handle, pane_style(r));
-                    st.handle_rect = Some(r);
+        match want_line {
+            Some(wanted) => {
+                let line = st.line.get_or_insert_with(|| {
+                    let (id, ratio) = (ui.add(wanted.clone()), wanted.ratio);
+                    PreviewLine { id, room: Rect::ZERO, ratio }
+                });
+                if line.room != body {
+                    ui.set_style(line.id, pane_style(body));
+                    line.room = body;
                 }
-                set_shown(ui, handle, true);
+                let is_as_wanted = |line: &Splitter| line.axis == wanted.axis && line.ratio == wanted.ratio;
+                if !ui.get::<Splitter>(line.id).is_some_and(is_as_wanted)
+                    && let Some(line) = ui.get_mut::<Splitter>(line.id)
+                {
+                    line.axis = wanted.axis;
+                    line.ratio = wanted.ratio;
+                }
+                line.ratio = wanted.ratio;
+                set_shown(ui, line.id, true);
             }
             None => {
-                if let Some(handle) = st.handle {
-                    set_shown(ui, handle, false);
+                if let Some(line) = &st.line {
+                    set_shown(ui, line.id, false);
                 }
             }
         }
 
-        // ---- the toolbars ---------------------------------------------------------------------
-        let markdown_anchor = match (view, mode) {
-            (View::Markdown { .. }, Some(mode)) if usable => {
-                Some(if mode == PreviewMode::SideBySide {
-                    rects.and_then(|r| r.preview).unwrap_or(body)
-                } else {
-                    body
-                })
-            }
+        // ---- the toolbar ----------------------------------------------------------------------
+        let tools = match (active_picture.filter(|_| usable), active_pair) {
+            (Some(id), _) => st.pictures.get(&id).and_then(|pane| pane.preview.tools(ui)),
+            (_, Some(id)) => st.pair_tools(ui, id),
             _ => None,
         };
-        match markdown_anchor {
-            Some(anchor) => {
-                let bar = st
-                    .markdown_bar
-                    .get_or_insert_with(|| Toolbar::mount(ui, theme, &Tool::MARKDOWN, true));
-                bar.place(ui, anchor, |tool| match tool {
-                    Tool::Source => mode == Some(PreviewMode::Source),
-                    Tool::Page => mode == Some(PreviewMode::Preview),
-                    Tool::Split => mode == Some(PreviewMode::SideBySide),
-                    _ => false,
-                });
-            }
-            None => {
-                if let Some(bar) = &mut st.markdown_bar {
-                    bar.show(ui, false);
-                }
-            }
-        }
-        match active_picture {
-            Some(id) if usable => {
-                let (checker, grid) = st.pictures.get(&id).map_or((false, false), |p| {
-                    (p.preview.checkerboard(ui), p.preview.pixel_grid(ui))
-                });
-                let bar = st
-                    .picture_bar
-                    .get_or_insert_with(|| Toolbar::mount(ui, theme, &Tool::PICTURE, false));
-                bar.place(ui, body, |tool| match tool {
-                    Tool::Checker => checker,
-                    Tool::Grid => grid,
-                    _ => false,
-                });
-            }
-            _ => {
-                if let Some(bar) = &mut st.picture_bar {
-                    bar.show(ui, false);
-                }
-            }
-        }
-        if let Some(id) = active_pair {
-            let on = Tool::PAIR.map(|tool| st.is_on_in_pair(ui, id, tool).then_some(tool));
-            let has_two = st.has_two(ui, id);
-            let bar = st.pair_bar.get_or_insert_with(|| Toolbar::mount(ui, theme, &Tool::PAIR, false));
-            bar.place(ui, body, |tool| on.contains(&Some(tool)));
-            for (button, ..) in bar.buttons.iter().filter(|(_, tool, _)| Tool::COMPARING.contains(tool)) {
-                ui.set_enabled(*button, has_two);
-            }
-        } else if let Some(bar) = &mut st.pair_bar {
-            bar.show(ui, false);
+        match (tools, &mut st.bar) {
+            (Some(tools), bar) => bar.get_or_insert_with(|| FloatingBar::mount(ui)).place(ui, body, tools),
+            (None, Some(bar)) => set_shown(ui, bar.id, false),
+            (None, None) => {}
         }
         say
     }
@@ -794,13 +507,11 @@ impl super::HexApp {
         let beside = beside.filter(|_| !self.extensions_overlay_active());
         let wb_id = self.workbench_host?;
         let wb = self.ui.get_mut::<DockWorkbenchHost>(wb_id)?;
-        let window_body = wb.center_rects().1;
         let ui = wb.ensure_center_ui();
         Some(Parts {
             ui,
             theme: &self.theme,
             state: &mut self.previews_state,
-            window_body,
             body,
             beside,
         })
@@ -900,7 +611,7 @@ impl super::HexApp {
         };
         let p = self.previews_parts()?;
         let line = p.state.pictures.get(&id)?.preview.info_line(&*p.ui)?;
-        Some((line, "Picture"))
+        Some((line, "Texture"))
     }
 
     /// Restyles previews after a theme change.
@@ -910,16 +621,6 @@ impl super::HexApp {
         };
         if p.state.markdown_mounted {
             p.state.markdown.apply_theme(p.ui, p.theme);
-        }
-        for pane in p.state.pictures.values_mut() {
-            pane.preview.apply_theme(p.ui, p.theme);
-        }
-        p.state.style_pairs(p.ui, p.theme);
-        for bar in [&p.state.markdown_bar, &p.state.picture_bar, &p.state.pair_bar]
-            .into_iter()
-            .flatten()
-        {
-            bar.restyle(p.ui, p.theme);
         }
     }
 
@@ -997,7 +698,7 @@ impl super::HexApp {
             Some(Ok(loaded)) => loaded,
             Some(Err(err)) => {
                 self.set_status(
-                    format!("{} couldn't be read as an image: {err}", file_label(path)),
+                    format!("Can't read {} as an image: {err}", file_label(path)),
                     true,
                 );
                 return true;
@@ -1025,7 +726,7 @@ impl super::HexApp {
     ) -> Option<Result<(PicturePreview, PictureSummary), PictureError>> {
         let p = self.previews_parts()?;
         let mut preview = PicturePreview::new();
-        preview.mount(p.ui, None, p.theme);
+        preview.mount(p.ui, None);
         if let Some(root) = preview.root() {
             p.ui.set_visible(root, false);
         }
@@ -1077,7 +778,7 @@ impl super::HexApp {
             Some(Err(err)) => {
                 self.previews_state.failed.insert(id);
                 self.set_status(
-                    format!("{} couldn't be read as an image: {err}", file_label(&path)),
+                    format!("Can't read {} as an image: {err}", file_label(&path)),
                     true,
                 );
             }
@@ -1129,18 +830,6 @@ impl super::HexApp {
         };
         let say = match self.previews_parts() {
             Some(mut p) => {
-                // Advance animated 45° out-of-gamut HDR zebras automatically each frame.
-                if let View::Picture(id) = view
-                    && let Some(root) = p
-                        .state
-                        .pictures
-                        .get(&id)
-                        .and_then(|pane| pane.preview.root())
-                    && let Some(pic_view) = p.ui.get_mut::<crate::preview::PictureView>(root)
-                    && pic_view.tick_hdr(dt)
-                {
-                    p.ui.request_redraw();
-                }
                 p.apply(&view, slot, split, zoom, dt, crumb_top, roots)
             }
             None => None,
@@ -1165,16 +854,8 @@ impl super::HexApp {
         widget: WidgetId,
         action: &Action,
     ) -> bool {
-        let tool = [
-            &self.previews_state.markdown_bar,
-            &self.previews_state.picture_bar,
-            &self.previews_state.pair_bar,
-        ]
-        .into_iter()
-        .flatten()
-        .find_map(|bar| bar.owns(widget));
-        if let Some(tool) = tool {
-            if matches!(action, Action::Pressed) {
+        if self.previews_state.bar.as_ref().is_some_and(|bar| bar.id == widget) {
+            if let Some(tool) = ImageTool::of(action) {
                 self.previews_run_tool(tool);
             }
             return true;
@@ -1193,11 +874,8 @@ impl super::HexApp {
                         .handle_action(p.ui, widget, action),
                 )
             } else {
-                p.state
-                    .pictures
-                    .values_mut()
-                    .find(|pane| pane.preview.has_widget(widget))
-                    .map(|pane| pane.preview.handle_action(widget, action))
+                // An image changes by itself.
+                p.state.pictures.values().any(|pane| pane.preview.has_widget(widget)).then_some(None)
             }
         };
         let Some(event) = event else {
@@ -1214,7 +892,7 @@ impl super::HexApp {
             PreviewEvent::OpenExternal(url) => self.previews_open_external(&url),
             PreviewEvent::CopyText(text) => {
                 self.previews_state.clipboard.push(text);
-                self.set_status("Copied code block.", false);
+                self.set_status("Code block copied", false);
             }
             other => {
                 if matches!(other, PreviewEvent::ShowSource { .. }) {
@@ -1237,27 +915,15 @@ impl super::HexApp {
         let url = match validate_external(target) {
             Ok(url) => url.to_owned(),
             Err(reason) => {
-                self.set_status(format!("Link not opened: {reason}"), true);
+                self.set_status(format!("Link blocked: {reason}"), true);
                 return;
             }
         };
-        let mut shown: String = url.chars().take(SHOWN_URL_LEN).collect();
-        if shown.len() < url.len() {
-            shown.push('…');
-        }
-        let request = ConfirmAlertRequest::new(
-            "Open link?",
-            format!("The preview links to:\n\n{shown}\n\nOpen it with the default program?"),
-        )
-        .with_labels("Open", "Cancel");
-        if !PlatformDialogs::confirm_alert(&request) {
-            self.set_status("Link not opened", false);
-            return;
-        }
-        match open_external_url(&url) {
-            Ok(()) => self.set_status(format!("Opened {shown}"), false),
-            Err(reason) => self.set_status(format!("Link not opened: {reason}"), true),
-        }
+        let question = Question::new("a link", "Open this link?", "It opens in the default application.", ["Open", "Cancel"]);
+        self.ask_if(question.with_code(url.clone()), move |app| match open_external_url(&url) {
+            Ok(()) => app.set_status(format!("Opened {url}"), false),
+            Err(reason) => app.set_status(format!("Link blocked: {reason}"), true),
+        });
     }
 
     // ------------------------------------------------------------------
@@ -1280,11 +946,11 @@ impl super::HexApp {
         }
         vec![
             command("preview.toggle", "View: Toggle Markdown Preview", "F7"),
-            command("preview.show_source", "View: Markdown Source", ""),
-            command("preview.show_page", "View: Markdown Preview", ""),
+            command("preview.show_source", "View: Show Markdown Source", ""),
+            command("preview.show_page", "View: Show Markdown Preview", ""),
             command(
                 "preview.side_by_side",
-                "View: Markdown Preview Side by Side",
+                "View: Show Markdown Source and Preview",
                 "",
             ),
             command("preview.picture_fit", "View: Image Fit to Window", ""),
@@ -1292,7 +958,7 @@ impl super::HexApp {
             command("preview.picture_cover", "View: Image Fill Window", ""),
             command("preview.picture_zoom_in", "View: Image Zoom In", ""),
             command("preview.picture_zoom_out", "View: Image Zoom Out", ""),
-            command("preview.picture_turn", "View: Image Turn Clockwise", ""),
+            command("preview.picture_turn", "View: Image Rotate Clockwise", ""),
             command(
                 "preview.picture_checkerboard",
                 "View: Image Toggle Checkerboard",
@@ -1304,8 +970,8 @@ impl super::HexApp {
                 "",
             ),
             command("preview.compare_beside", "View: Compare Images Side by Side", ""),
-            command("preview.compare_swipe", "View: Compare Images with a Swipe", ""),
-            command("preview.compare_difference", "View: Mark the Pixels That Differ", ""),
+            command("preview.compare_swipe", "View: Compare Images with Swipe", ""),
+            command("preview.compare_difference", "View: Highlight Differing Pixels", ""),
             command(
                 "preview.picture_exposure_down",
                 "View: HDR Image Exposure Down",
@@ -1354,28 +1020,22 @@ impl super::HexApp {
                 layout.set_mode(next);
                 next
             }),
-            "preview.picture_fit" => self.previews_run_tool(Tool::Fit),
-            "preview.picture_actual" => self.previews_run_tool(Tool::Actual),
-            "preview.picture_zoom_in" => self.previews_run_tool(Tool::ZoomIn),
-            "preview.picture_zoom_out" => self.previews_run_tool(Tool::ZoomOut),
-            "preview.picture_turn" => self.previews_run_tool(Tool::Turn),
-            "preview.picture_checkerboard" => self.previews_run_tool(Tool::Checker),
-            "preview.picture_grid" => self.previews_run_tool(Tool::Grid),
-            "preview.compare_beside" => self.previews_run_tool(Tool::Beside),
-            "preview.compare_swipe" => self.previews_run_tool(Tool::Swipe),
-            "preview.compare_difference" => self.previews_run_tool(Tool::Difference),
-            "preview.picture_exposure_down" => self.previews_run_tool(Tool::ExposureDown),
-            "preview.picture_exposure_up" => self.previews_run_tool(Tool::ExposureUp),
-            "preview.picture_tonemap" => self.previews_run_tool(Tool::Tone),
-            "preview.picture_false_color" => {
-                self.previews_picture_op(|pane, ui| pane.preview.toggle_overlay(ui, 0));
-            }
-            "preview.picture_zebras" => {
-                self.previews_picture_op(|pane, ui| pane.preview.toggle_overlay(ui, 1));
-            }
-            "preview.picture_split" => {
-                self.previews_picture_op(|pane, ui| pane.preview.toggle_overlay(ui, 2));
-            }
+            "preview.picture_fit" => self.previews_run_tool(ImageTool::Fit),
+            "preview.picture_actual" => self.previews_run_tool(ImageTool::RealSize),
+            "preview.picture_zoom_in" => self.previews_run_tool(ImageTool::ZoomIn),
+            "preview.picture_zoom_out" => self.previews_run_tool(ImageTool::ZoomOut),
+            "preview.picture_turn" => self.previews_run_tool(ImageTool::Turn),
+            "preview.picture_checkerboard" => self.previews_run_tool(ImageTool::Checks),
+            "preview.picture_grid" => self.previews_run_tool(ImageTool::Grid),
+            "preview.compare_beside" => self.previews_run_tool(ImageTool::Mode(PairMode::SideBySide)),
+            "preview.compare_swipe" => self.previews_run_tool(ImageTool::Mode(PairMode::Swipe)),
+            "preview.compare_difference" => self.previews_run_tool(ImageTool::Mode(PairMode::Difference)),
+            "preview.picture_exposure_down" => self.previews_run_tool(ImageTool::Darker),
+            "preview.picture_exposure_up" => self.previews_run_tool(ImageTool::Brighter),
+            "preview.picture_tonemap" => self.previews_run_tool(ImageTool::ToneMap),
+            "preview.picture_false_color" => self.previews_run_tool(ImageTool::Overlay(Overlay::FalseColor)),
+            "preview.picture_zebras" => self.previews_run_tool(ImageTool::Overlay(Overlay::Zebras)),
+            "preview.picture_split" => self.previews_run_tool(ImageTool::Overlay(Overlay::Split)),
             "preview.picture_cover" => {
                 self.previews_picture_op(|pane, ui| {
                     pane.preview.cover(ui);
@@ -1389,54 +1049,18 @@ impl super::HexApp {
 
     /// Carries out a toolbar button, or the command that stands for it, and gives the keyboard back
     /// to what the button was beside.
-    fn previews_run_tool(&mut self, tool: Tool) {
+    fn previews_run_tool(&mut self, tool: ImageTool) {
         if let View::Pair(id) = self.previews_view() {
             self.previews_run_pair_tool(id, tool);
-            self.previews_state.focus_pending = true;
-            return;
-        }
-        match tool {
-            Tool::Source => self.previews_set_mode(PreviewMode::Source),
-            Tool::Page => self.previews_set_mode(PreviewMode::Preview),
-            Tool::Split => self.previews_set_mode(PreviewMode::SideBySide),
-            Tool::Fit => self.previews_picture_op(|pane, ui| {
-                pane.preview.fit(ui);
-                None
-            }),
-            Tool::Actual => self.previews_picture_op(|pane, ui| {
-                pane.preview.actual_size(ui);
-                None
-            }),
-            Tool::ZoomIn => self.previews_picture_op(|pane, ui| {
-                pane.preview.zoom_steps(ui, 1);
-                None
-            }),
-            Tool::ZoomOut => self.previews_picture_op(|pane, ui| {
-                pane.preview.zoom_steps(ui, -1);
-                None
-            }),
-            Tool::Turn => self.previews_picture_op(|pane, ui| {
-                pane.preview.turn(ui);
-                None
-            }),
-            Tool::Checker => self.previews_picture_op(|pane, ui| {
-                let on = pane.preview.toggle_checkerboard(ui);
-                Some(format!("Checkerboard {}", if on { "on" } else { "off" }))
-            }),
-            Tool::Grid => self.previews_picture_op(|pane, ui| {
-                let on = pane.preview.toggle_pixel_grid(ui);
-                Some(format!("Pixel grid {}", if on { "on" } else { "off" }))
-            }),
-            Tool::ExposureDown => {
-                self.previews_picture_op(|pane, ui| pane.preview.step_exposure(ui, -1, false));
-            }
-            Tool::ExposureUp => {
-                self.previews_picture_op(|pane, ui| pane.preview.step_exposure(ui, 1, false));
-            }
-            Tool::Tone => self.previews_picture_op(|pane, ui| pane.preview.cycle_tonemap(ui)),
-            Tool::Beside | Tool::Swipe | Tool::Difference => {
-                self.set_status("Open the change of an image, or compare two images in the Explorer, first.", true);
-            }
+        } else if matches!(tool, ImageTool::Mode(_)) {
+            self.set_status("Open an image diff, or compare two images in the Explorer", true);
+        } else {
+            self.previews_picture_op(|pane, ui| {
+                if tool.is_for_light() && !pane.preview.is_hdr(ui) {
+                    return Some("Requires an HDR image".to_owned());
+                }
+                pane.preview.press(ui, tool)
+            });
         }
         self.previews_state.focus_pending = true;
     }
@@ -1448,23 +1072,24 @@ impl super::HexApp {
         std::mem::take(&mut self.previews_state.clipboard)
     }
 
-    /// Shows the code of the active Markdown tab when only the page is up: for a goto-line or a
-    /// search hit that would otherwise land behind the page. Side by side and source are left as
-    /// they are.
+    /// Shows the code of a Markdown file whose page covers it, after somebody went to a line of it.
     pub(super) fn previews_reveal_source(&mut self) {
-        let alone = match self.previews_view() {
-            View::Markdown { id, .. } => {
-                self.previews_state
-                    .layouts
-                    .get(&id)
-                    .map_or(MARKDOWN_OPEN_MODE, PreviewLayout::mode)
-                    == PreviewMode::Preview
-            }
-            _ => false,
-        };
-        if alone {
+        if matches!(self.previews_view(), View::Markdown { .. }) && self.previews_covers_editor() {
             self.previews_set_mode(PreviewMode::Source);
         }
+    }
+
+    /// How the active Markdown file is shown. Nothing for any other tab, and beside another group, where there is no room.
+    pub(super) fn previews_mode(&self) -> Option<PreviewMode> {
+        let tab = self.editor.active_tab().filter(|tab| !tab.is_diff() && tab.path().is_some_and(is_markdown_path))?;
+        let layout = self.previews_state.layouts.get(&tab.id());
+        (!self.editor.is_split()).then(|| layout.map_or(MARKDOWN_OPEN_MODE, PreviewLayout::mode))
+    }
+
+    /// The same for a choice somewhere else in the window, which says whether the keyboard goes along to what is shown.
+    pub(super) fn previews_show(&mut self, mode: PreviewMode, takes_keyboard: bool) {
+        self.previews_set_mode(mode);
+        self.previews_state.focus_pending = takes_keyboard;
     }
 
     fn previews_set_mode(&mut self, mode: PreviewMode) {
@@ -1481,11 +1106,11 @@ impl super::HexApp {
             .filter(|t| !t.is_diff() && t.path().is_some_and(is_markdown_path))
             .map(|t| (t.id(), t.name().to_owned()))
         else {
-            self.set_status("Open a Markdown file to preview it.", true);
+            self.set_status("Open a Markdown file to show its preview", true);
             return;
         };
         if self.editor.is_split() {
-            self.set_status("Close the split editor to preview Markdown.", true);
+            self.set_status("Close the split editor to preview Markdown", true);
             return;
         }
         let layout = self
@@ -1512,7 +1137,7 @@ impl super::HexApp {
         op: impl FnOnce(&mut PicturePane, &mut Ui) -> Option<String>,
     ) {
         let View::Picture(id) = self.previews_view() else {
-            self.set_status("Open an image first.", true);
+            self.set_status("Open an image first", true);
             return;
         };
         let say = self.previews_parts().and_then(|p| {
@@ -1541,7 +1166,7 @@ pub(crate) fn validate_external(target: &str) -> Result<&str, &'static str> {
         || lower.starts_with("https://")
         || lower.starts_with("mailto:"))
     {
-        return Err("only http, https and mail links are opened");
+        return Err("only http, https and mailto links are allowed");
     }
     if url
         .chars()
@@ -1581,7 +1206,7 @@ pub(crate) fn open_external_url(target: &str) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|err| format!("cannot start the program: {err}"))?;
+        .map_err(|err| format!("can't start the program: {err}"))?;
     // Reap the launcher without blocking the UI thread.
     std::thread::spawn(move || {
         let _ = child.wait();
@@ -1592,5 +1217,5 @@ pub(crate) fn open_external_url(target: &str) -> Result<(), String> {
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn open_external_url(target: &str) -> Result<(), String> {
     validate_external(target).map_err(str::to_owned)?;
-    Err("links cannot be opened from this build".to_owned())
+    Err("links can't be opened in this build".to_owned())
 }

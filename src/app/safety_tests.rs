@@ -11,7 +11,7 @@ use horizon_text::TextPosition;
 use horizon_ui::commands::KeyStroke;
 
 use crate::app::commands::{CommandContext, resolve_command_action};
-use crate::app::shortcut_tests::{LEAVE_ALONE, TEXT, app, begin_again, press, with_a_file};
+use crate::app::shortcut_tests::{LEAVE_ALONE, TEXT, app, begin_again, list_answers, press, with_a_file};
 use crate::app::tools::sessions::RenameSession;
 use crate::app::typing_tests::Window;
 use crate::bridge::{AppAction, SidebarView};
@@ -120,6 +120,9 @@ const NEED_MESS: &[&str] = &[
 ];
 const MESS: &str = "fn Main_One() {\n\tone(1);  \n\tone(1);  \n}\u{200b}\n";
 
+/// These open the settings of the project as text, and make the file they open where there is none.
+const MAKE_A_FILE: &[&str] = &["settings.open_project_file"];
+
 /// The keys the text itself changes something for.
 fn writes(stroke: KeyStroke) -> bool {
     let KeyStroke {
@@ -211,10 +214,12 @@ fn commands_on_the_text(part: Part) {
             set(&mut window, given);
         }
         app(&mut window).dispatch(command.action.clone());
-        if id == "edit.paste" {
-            // The clipboard of Windows holds what somebody copied last, or nothing. The text comes from here instead.
-            assert_eq!(app(&mut window).shell_take_clipboard_requests(), 1);
-            app(&mut window).shell_clipboard_text("pasted");
+        // The clipboard of Windows holds what somebody copied last, or nothing. The text comes from here instead, and a
+        // command that asks gets its answer, or it would take the one of the next.
+        let asked = app(&mut window).shell_take_clipboard_requests();
+        assert!(id != "edit.paste" || asked == 1, "{asked}");
+        for _ in 0..asked {
+            app(&mut window).shell_clipboard_text(if id == "edit.paste" { "pasted" } else { "" });
         }
         window.frame();
         window.frame();
@@ -226,15 +231,16 @@ fn commands_on_the_text(part: Part) {
         if main(&mut window) && text(&mut window).as_deref() != Some(given) {
             changed.push(id);
             press(&mut window, UNDO);
-            if text(&mut window).as_deref() != Some(given) {
-                wrong.push(format!("one undo does not take back {id}"));
+            let after = text(&mut window);
+            if after.as_deref() != Some(given) {
+                wrong.push(format!("one undo does not take back {id}: {after:?}"));
             }
         }
         if given != TEXT {
             set(&mut window, TEXT);
         }
         let disk: Vec<_> = on_disk(&folder).into_values().collect();
-        if disk != before {
+        if disk != before && !MAKE_A_FILE.contains(&id) {
             wrong.push(format!("{id} changes the files"));
         }
         for _ in 0..2 {
@@ -327,7 +333,7 @@ pub(super) const PLACES: &[Place] = &[
     Place {
         name: "settings",
         open: |window, _| start(window, AppAction::OpenSettings),
-        there: |ctx| ctx.modal_open || ctx.text_focused || ctx.settings_focused,
+        there: |ctx| ctx.modal_open || ctx.text_focused,
     },
     Place {
         name: "name in the tree",
@@ -379,6 +385,7 @@ pub(super) fn go_to(window: &mut Window, folder: &Path, place: &Place) {
     let typed = if place.name == "command palette" { "zqzq" } else { "two" };
     window.0.push_input(InputEvent::Text(typed.to_owned()));
     window.frame();
+    list_answers(window);
 }
 
 /// Every key in one of the places. The commands they start are only listened to, what those do to the
@@ -397,13 +404,15 @@ fn keys_in(place: &Place, part: Part) -> Vec<String> {
             before = on_disk(&folder);
         }
         app(&mut window).shell_state.heard = Some(Vec::new());
-        // Ctrl+Backspace has emptied the palette before the Enter of the keypad comes, which then runs the first command.
-        let runs = place.name == "command palette" && matches!(stroke.key, Key::Enter | Key::KeypadEnter);
+        // Ctrl+Backspace has emptied the palette before the Enter of the keypad comes, which then runs the first command. And Tab
+        // has gone on to the field of Replace, where Enter replaces. That field is always there now, below that of Find.
+        let runs = matches!(place.name, "command palette" | "find") && matches!(stroke.key, Key::Enter | Key::KeypadEnter);
         if runs || !keyboard_is_there(&mut window, place) {
             go_to(&mut window, &folder, place);
             app(&mut window).shell_state.heard = Some(Vec::new());
         }
         press(&mut window, stroke);
+        list_answers(&mut window);
         let now = text(&mut window);
         if now.as_deref() != Some(TEXT) {
             wrong.push(format!("{}: {stroke:?} makes it {now:?}", place.name));

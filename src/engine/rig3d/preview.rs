@@ -7,19 +7,17 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Instant;
 
 use glam::Vec2;
-use horizon::graphics::GpuLayer;
+use horizon::graphics::OwnLayer;
 use horizon::motion::{self, ByHand, Carry, Mapping, MotionError, carry_over};
 use horizon::render3d::nanite::mesh3d::import::{FolderFiles, NoFiles};
 use horizon::render3d::nanite::mesh3d::rig::Clip;
 use horizon_core::Rect;
+use horizon::scene_view::paint_layer;
 use horizon_ui::Paint;
+use horizon_ui::overlay::note;
 
 use super::super::character::FIGURE;
-use super::super::label;
-use super::super::stage3d::paint_layer;
-use horizon_ui::look::parts::fit;
 
-pub(super) const LAYER: GpuLayer = GpuLayer(3);
 /// The clip of the player character that is shown.
 const WALK: &str = "walk";
 const SIZE: Vec2 = Vec2::new(190.0, 240.0);
@@ -32,6 +30,7 @@ type Bones = [ByHand; 2];
 
 #[derive(Default)]
 pub(super) struct Preview {
+    pub layer: OwnLayer,
     makes: Option<Receiver<Result<Clip, String>>>,
     made_of: Option<Bones>,
     clip: Option<Arc<Clip>>,
@@ -45,13 +44,13 @@ pub(super) struct Preview {
 /// The walk as the model would do it.
 fn make(root: &Path, model: &str, [cooked, now]: &Bones) -> Result<Clip, String> {
     let says = |error: MotionError| match error {
-        MotionError::FourLegs => "No walk preview for quadrupeds".into(),
-        MotionError::Unknown { .. } => "A walk preview needs all bones".into(),
+        MotionError::FourLegs => "Walk preview isn't available for quadrupeds".into(),
+        MotionError::Unknown { .. } => "Walk preview requires all bones to be mapped".into(),
         error => error.to_string(),
     };
     let from = motion::read("figure.glb", FIGURE, &NoFiles, &ByHand::default()).map_err(says)?;
-    let clip = from.rig.clips.iter().find(|clip| clip.name == WALK).or(from.rig.clips.first()).ok_or("There is no walk")?;
-    let cannot = |error: std::io::Error| format!("{model} can't be read: {error}");
+    let clip = from.rig.clips.iter().find(|clip| clip.name == WALK).or(from.rig.clips.first()).ok_or("Walk animation not found")?;
+    let cannot = |error: std::io::Error| format!("Can't read {model}: {error}");
     let bytes = std::fs::read(root.join(model)).map_err(cannot)?;
     let files = FolderFiles::in_project(root, model).map_err(cannot)?;
     // The joints have to come in the order that they have in the model as it is cooked.
@@ -72,7 +71,7 @@ impl Preview {
             let made = match makes.try_recv() {
                 Err(TryRecvError::Empty) => return false,
                 Ok(made) => made,
-                Err(TryRecvError::Disconnected) => Err("The walk could not be made".into()),
+                Err(TryRecvError::Disconnected) => Err("Can't create the walk animation".into()),
             };
             (self.makes, is_new) = (None, true);
             (self.clip, self.wrong) = match made {
@@ -88,7 +87,7 @@ impl Preview {
             let (root, model, failed): (PathBuf, _, _) = (root.to_owned(), model.to_owned(), send.clone());
             let work = move || drop(send.send(make(&root, &model, &bones)));
             if let Err(error) = std::thread::Builder::new().name("walk".into()).spawn(work) {
-                let _ = failed.send(Err(format!("There is no thread for it: {error}")));
+                let _ = failed.send(Err(format!("Can't start a thread: {error}")));
             }
             self.makes = Some(receive);
         }
@@ -123,17 +122,13 @@ impl Preview {
         let theme = *ctx.theme;
         let Some(area) = self.area(view) else {
             if let Some(why) = self.wrong.as_ref().filter(|_| view.width >= ROOM.x) {
-                let text = fit(ctx.font, why, 13.0, SIZE.x * 1.6);
-                let size = ctx.font.measure(&text, 13.0);
-                let at = Vec2::new(view.right() - size.x - EDGE - 8.0, view.bottom() - size.y - EDGE - 5.0);
-                // On a floor in the sun nobody could read it without that.
-                ctx.canvas.fill_rect(Rect::new(at.x - 8.0, at.y - 5.0, size.x + 16.0, size.y + 10.0), theme.surface);
-                label(ctx.canvas, ctx.font, &text, at.x, at.y, theme.quiet());
+                note(ctx.canvas, ctx.font, &theme, view.max(), why, view.expand(-EDGE));
             }
             return;
         };
-        paint_layer(ctx, LAYER, area);
+        paint_layer(ctx, self.layer.get(), area);
         ctx.canvas.stroke_rect(area, 0.0, 1.0, theme.border);
-        label(ctx.canvas, ctx.font, if self.is_paused { "Walk, paused" } else { "Walk" }, area.x + 8.0, area.y + 6.0, theme.text);
+        let says = if self.is_paused { "Walk, paused" } else { "Walk" };
+        note(ctx.canvas, ctx.font, &theme, area.min(), says, area.expand(-6.0));
     }
 }

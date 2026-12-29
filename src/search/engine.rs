@@ -5,6 +5,7 @@
 use crate::bridge::DocumentLocation;
 use crate::editor::legacy;
 use crate::search::glob::{Excludes, IgnoreFile, Scope};
+use crate::words::counted;
 use horizon_text::{FindOptions, pattern_over_lines};
 use regex::{Regex, RegexBuilder};
 use std::collections::{HashMap, HashSet};
@@ -19,8 +20,11 @@ use std::time::{Duration, Instant, SystemTime};
 /// Maximum matches listed by a workspace search (`HexSearch.MOST_FOUND`).
 pub const MOST_FOUND: usize = 20_000;
 
-/// Maximum file size scanned during Find in Files (`HexSearch.MOST_READ = 4 MiB`).
+/// Larger files than this are left out of a search, until somebody wants them searched too.
 pub const MAX_READ_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The same once they are wanted. One of them is read at a time.
+pub const MAX_READ_BYTES_LARGE: u64 = 256 * 1024 * 1024;
 
 /// Maximum compiled regex size to prevent unbounded memory use.
 const MAX_REGEX_SIZE: usize = 4 * 1024 * 1024;
@@ -97,7 +101,8 @@ impl SearchResult {
 pub struct FileGroup {
     pub path: PathBuf,
     pub relative: String,
-    pub matches: Vec<SearchResult>,
+    /// The places of its matches among all results. They stand one after the other there.
+    pub matches: std::ops::Range<usize>,
     pub collapsed: bool,
 }
 
@@ -109,22 +114,18 @@ impl FileGroup {
     }
 }
 
-/// Groups flat search results by file while preserving encounter order.
+/// The files of the results, which come file by file.
 pub fn group_results(results: &[SearchResult]) -> Vec<FileGroup> {
     let mut groups: Vec<FileGroup> = Vec::new();
-    let mut by_path: HashMap<String, usize> = HashMap::new();
-    for item in results {
-        let key = normalize_path_key(&item.path);
-        if let Some(&idx) = by_path.get(&key) {
-            groups[idx].matches.push(item.clone());
-        } else {
-            by_path.insert(key, groups.len());
-            groups.push(FileGroup {
+    for (at, item) in results.iter().enumerate() {
+        match groups.last_mut().filter(|group| group.path == item.path) {
+            Some(group) => group.matches.end = at + 1,
+            None => groups.push(FileGroup {
                 path: item.path.clone(),
                 relative: item.relative.clone(),
-                matches: vec![item.clone()],
+                matches: at..at + 1,
                 collapsed: false,
-            });
+            }),
         }
     }
     groups
@@ -145,6 +146,62 @@ pub struct OpenText {
     pub text: String,
 }
 
+/// What to look for, and where.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchRequest {
+    pub roots: Vec<PathBuf>,
+    pub query: String,
+    pub options: FindOptions,
+    /// Only files that go with these patterns, all of them without one.
+    pub include: String,
+    pub exclude: String,
+    /// Only the files that are open in tabs.
+    pub only_open: bool,
+    /// Also files over [`MAX_READ_BYTES`].
+    pub reads_large: bool,
+    pub excludes: Excludes,
+}
+
+impl SearchRequest {
+    /// The size from which on a file is left out.
+    pub const fn most_read(&self) -> u64 {
+        if self.reads_large { MAX_READ_BYTES_LARGE } else { MAX_READ_BYTES }
+    }
+}
+
+/// The files that were not looked into, by the reason.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    /// Over the size that is read.
+    pub large: usize,
+    /// Not a text, whatever its name says.
+    pub binary: usize,
+    pub unreadable: usize,
+}
+
+impl std::ops::AddAssign for LeftOut {
+    fn add_assign(&mut self, more: Self) {
+        self.large += more.large;
+        self.binary += more.binary;
+        self.unreadable += more.unreadable;
+    }
+}
+
+impl LeftOut {
+    /// What is said of them, `""` when nothing was left out. `most_read` is the size that was the limit, and `not_done` what
+    /// didn't happen to them, such as `not searched`.
+    #[must_use]
+    pub fn says(&self, most_read: u64, not_done: &str) -> String {
+        let of = |many: usize, what: String| (many > 0).then(|| format!("{} {what}", counted(many, "file")));
+        let all = [
+            of(self.large, format!("over {} MB {not_done}", most_read >> 20)),
+            of(self.binary, format!("with binary content {not_done}")),
+            of(self.unreadable, "can't be read".to_owned()),
+        ];
+        all.into_iter().flatten().collect::<Vec<_>>().join(", ")
+    }
+}
+
 /// Outcome of a workspace search pass.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SearchOutcome {
@@ -154,6 +211,7 @@ pub struct SearchOutcome {
     pub cancelled: bool,
     pub files_scanned: usize,
     pub files_matched: usize,
+    pub left_out: LeftOut,
     pub took: Duration,
 }
 
@@ -603,6 +661,8 @@ fn replace_over_lines(
 
 /// Replaces specified occurrences on disk while preserving BOM and original encoding (UTF-8,
 /// UTF-16LE/BE, or Latin-1 fallback). Does not write the file if `count == 0`.
+///
+/// `keep` gets the text from before and keeps it somewhere. The file is only written if it could.
 pub fn replace_in_file(
     path: &Path,
     wanted: &HashSet<(usize, usize)>,
@@ -610,6 +670,7 @@ pub fn replace_in_file(
     with: &str,
     options: FindOptions,
     compiled: Option<&Regex>,
+    keep: &mut dyn FnMut(&Path, &str) -> Result<(), String>,
 ) -> io::Result<usize> {
     let bytes = fs::read(path)?;
     let (encoding, bom_len, text) = decode_text_bytes(&bytes, path);
@@ -620,37 +681,87 @@ pub fn replace_in_file(
     // Bytes that no text has were replaced when it was read, and would stay so in the file.
     let whole = encode_text_bytes(&bytes[..bom_len], encoding, &text).is_ok_and(|same| same == bytes);
     if !whole {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "not all of it can be read as text, so nothing was replaced"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "the file contains bytes that aren't valid text. Nothing was replaced"));
     }
     let encoded = encode_text_bytes(&bytes[..bom_len], encoding, &swapped)?;
+    keep(path, &text).map_err(io::Error::other)?;
     // A full disk must not leave half of the file.
     crate::editor::write_atomic(path, &encoded).map_err(io::Error::other)?;
     Ok(count)
 }
 
-/// Applies explicit user-triggered replacement over `results`.
-/// Open editor buffers are delegated to `open_text` / `rewrite_open` so the editor keeps buffer
-/// and undo ownership; closed files are rewritten on disk preserving encoding and line endings.
-pub fn replace_in<FOpen, FRewrite>(
+/// The files of a replacement that are open nowhere. Many of them take a while, so [`Self::write`] can run on another thread.
+#[derive(Debug, Default)]
+pub struct ClosedFiles {
+    files: Vec<(PathBuf, HashSet<(usize, usize)>)>,
+    query: String,
+    with: String,
+    options: FindOptions,
+    compiled: Option<Regex>,
+}
+
+impl ClosedFiles {
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.files.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    /// Rewrites the files on disk, each with its encoding and line endings, and only after `keep` has kept its text from before.
+    pub fn write(self, mut keep: impl FnMut(&Path, &str) -> Result<(), String>) -> Vec<ReplacedFile> {
+        let Self { files, query, with, options, compiled } = self;
+        let mut done = Vec::with_capacity(files.len());
+        for (path, wanted) in files {
+            let replaced = replace_in_file(&path, &wanted, &query, &with, options, compiled.as_ref(), &mut keep);
+            let (count, error) = match replaced {
+                Ok(count) => (count, None),
+                Err(err) => (0, Some(err.to_string())),
+            };
+            done.push(ReplacedFile { path, count, error });
+        }
+        done
+    }
+}
+
+/// Applies explicit user-triggered replacement over `results`: first in the open files, then in the closed ones, see
+/// [`replace_in_open`] and [`ClosedFiles::write`].
+pub fn replace_in(
     results: &[SearchResult],
     query: &str,
     with: &str,
     options: FindOptions,
-    mut open_text: FOpen,
-    mut rewrite_open: FRewrite,
-) -> Vec<ReplacedFile>
-where
-    FOpen: FnMut(&Path) -> Option<String>,
-    FRewrite: FnMut(&Path, String),
-{
+    open_text: impl FnMut(&Path) -> Option<String>,
+    rewrite_open: impl FnMut(&Path, String),
+    keep: impl FnMut(&Path, &str) -> Result<(), String>,
+) -> Vec<ReplacedFile> {
+    let (mut done, closed) = replace_in_open(results, query, with, options, open_text, rewrite_open);
+    done.extend(closed.write(keep));
+    done
+}
+
+/// Replaces `results` in the open files and returns the closed ones, which are still as they were.
+/// Open editor buffers are delegated to `open_text` / `rewrite_open` so the editor keeps buffer
+/// and undo ownership.
+pub fn replace_in_open(
+    results: &[SearchResult],
+    query: &str,
+    with: &str,
+    options: FindOptions,
+    mut open_text: impl FnMut(&Path) -> Option<String>,
+    mut rewrite_open: impl FnMut(&Path, String),
+) -> (Vec<ReplacedFile>, ClosedFiles) {
     let mut done = Vec::new();
     if query.is_empty() {
-        return done;
+        return (done, ClosedFiles::default());
     }
     let compiled = if options.regex {
         match build_regex(query, options) {
             Ok(re) => Some(re),
-            Err(_) => return done,
+            Err(_) => return (done, ClosedFiles::default()),
         }
     } else {
         None
@@ -671,41 +782,30 @@ where
         }
     }
 
+    let mut files = Vec::new();
     for key in order {
         let Some((path, wanted)) = grouped.remove(&key) else {
             continue;
         };
-        if let Some(text) = open_text(&path) {
-            let (swapped, count) =
-                replace_in_text(&text, &wanted, query, with, options, compiled.as_ref());
-            if count > 0 {
-                rewrite_open(&path, swapped);
-            }
-            done.push(ReplacedFile {
-                path,
-                count,
-                error: None,
-            });
-        } else {
-            match replace_in_file(&path, &wanted, query, with, options, compiled.as_ref()) {
-                Ok(count) => done.push(ReplacedFile {
-                    path,
-                    count,
-                    error: None,
-                }),
-                Err(err) => done.push(ReplacedFile {
-                    path,
-                    count: 0,
-                    error: Some(err.to_string()),
-                }),
-            }
+        let Some(text) = open_text(&path) else {
+            files.push((path, wanted));
+            continue;
+        };
+        let (swapped, count) =
+            replace_in_text(&text, &wanted, query, with, options, compiled.as_ref());
+        if count > 0 {
+            rewrite_open(&path, swapped);
         }
+        done.push(ReplacedFile {
+            path,
+            count,
+            error: None,
+        });
     }
-
-    done
+    (done, ClosedFiles { files, query: query.to_owned(), with: with.to_owned(), options, compiled })
 }
 
-/// Enumerates searchable text files across `roots`, respecting excludes, `.gitignore` chains,
+/// Enumerates the files across `roots` that can have text in them, respecting excludes, `.gitignore` chains,
 /// repository worktree copies, and cooperative cancellation.
 pub fn walk_text_files(
     roots: &[PathBuf],
@@ -715,8 +815,7 @@ pub fn walk_text_files(
     walk_files(roots, excludes, cancel, false)
 }
 
-/// Enumerates text files plus image/HDR media files for `Ctrl+P` Quick Open so picture and HDR
-/// previews open directly while workspace text search stays strictly on [`is_text_file`].
+/// The same with images for Quick Open, which opens them in their viewer.
 pub fn walk_quick_open_files(
     roots: &[PathBuf],
     excludes: &Excludes,
@@ -937,7 +1036,7 @@ impl Walk<'_> {
                     continue;
                 }
                 let path = entry.path();
-                if !is_text_file(&path, &name)
+                if is_never_text(&path)
                     && !(self.include_media && is_quick_open_media_file(&path))
                 {
                     continue;
@@ -1205,36 +1304,24 @@ fn scan_all_lines_for_hits(
 /// Uses a multi-threaded raw-byte Boyer-Moore-Horspool scanner with per-worker reused scratch
 /// buffers for ASCII literal queries, checking only the first 512 bytes for NUL binary early-exit
 /// and deferring UTF-8 decoding and line splitting until a real byte hit occurs.
-#[allow(clippy::too_many_arguments)]
 pub fn search_workspace(
-    roots: &[PathBuf],
-    query: &str,
-    options: FindOptions,
-    include: &str,
-    exclude: &str,
-    only_open: bool,
-    excludes: &Excludes,
+    request: &SearchRequest,
     open_buffers: &HashMap<String, OpenText>,
     cancel: Option<&AtomicBool>,
 ) -> SearchOutcome {
-    search_and_tell(roots, query, options, include, exclude, only_open, excludes, open_buffers, cancel, &|_, _| {})
+    search_and_tell(request, open_buffers, cancel, &|_, _| {})
 }
 
 /// [`search_workspace`] that tells what it found in a file as soon as it has read it, with the place the file has
 /// among all of them. It is told from many threads and in no order.
-#[allow(clippy::too_many_arguments)]
 fn search_and_tell(
-    roots: &[PathBuf],
-    query: &str,
-    options: FindOptions,
-    include: &str,
-    exclude: &str,
-    only_open: bool,
-    excludes: &Excludes,
+    request: &SearchRequest,
     open_buffers: &HashMap<String, OpenText>,
     cancel: Option<&AtomicBool>,
     tell: &(dyn Fn(usize, &[SearchResult]) + Sync),
 ) -> SearchOutcome {
+    let (roots, query, options) = (request.roots.as_slice(), request.query.as_str(), request.options);
+    let most_read = request.most_read();
     let began = Instant::now();
     let mut outcome = SearchOutcome::default();
     if query.is_empty() {
@@ -1253,15 +1340,15 @@ fn search_and_tell(
         None
     };
 
-    let scope = Scope::parse(include, exclude);
-    let walked = if only_open {
+    let scope = Scope::parse(&request.include, &request.exclude);
+    let walked = if request.only_open {
         // Somebody who has a file open wants it searched, also where the settings leave its folder out.
         let mut open: Vec<_> = open_buffers.iter().collect();
         open.sort_unstable_by_key(|(key, _)| *key);
         let open = open.into_iter().map(|(_, file)| (file.path.clone(), file.text.len() as u64));
         open.map(|(path, length)| WalkedFile { path, length, modified: None }).collect()
     } else {
-        walk_text_files(roots, excludes, cancel)
+        walk_text_files(roots, &request.excludes, cancel)
     };
     if is_cancelled(cancel) {
         outcome.cancelled = true;
@@ -1297,15 +1384,21 @@ fn search_and_tell(
     let total_hits = AtomicUsize::new(0);
     let truncated_flag = AtomicBool::new(false);
     let cancelled_flag = AtomicBool::new(false);
+    // Twelve of the largest files at once would need gigabytes.
+    let reads_large = Mutex::new(());
 
-    let run_worker = || -> (usize, usize, Vec<(usize, Vec<SearchResult>)>) {
+    let run_worker = || -> (usize, usize, LeftOut, Vec<(usize, Vec<SearchResult>)>) {
         let mut scratch: Vec<u8> = Vec::with_capacity(64 * 1024);
         let mut line_matches: Vec<(usize, usize)> = Vec::new();
         let mut local_scanned = 0usize;
         let mut local_matched = 0usize;
+        let mut left_out = LeftOut::default();
         let mut local_hits: Vec<(usize, Vec<SearchResult>)> = Vec::new();
 
         loop {
+            if scratch.capacity() as u64 > MAX_READ_BYTES * 2 {
+                scratch = Vec::new();
+            }
             if is_cancelled(cancel) {
                 cancelled_flag.store(true, Ordering::Relaxed);
                 break;
@@ -1355,13 +1448,28 @@ fn search_and_tell(
                     );
                 }
             } else {
-                if file.length > MAX_READ_BYTES {
+                // A file whose name says nothing is looked at first. Nobody is told that one full of data isn't searched.
+                let name = file.path.file_name().unwrap_or_default().to_string_lossy();
+                let is_named_a_text = is_text_file(&file.path, &name);
+                if !is_named_a_text && begins_with_data(&file.path) {
                     continue;
                 }
+                if file.length > most_read {
+                    left_out.large += 1;
+                    continue;
+                }
+                let is_large = file.length > MAX_READ_BYTES;
+                let _one_at_a_time = is_large.then(|| reads_large.lock().unwrap_or_else(PoisonError::into_inner));
                 let Some(len) = read_raw_into(&file.path, &mut scratch) else {
+                    left_out.unreadable += 1;
                     continue;
                 };
-                if len as u64 > MAX_READ_BYTES || is_binary_prefix(&scratch) {
+                if len as u64 > most_read {
+                    left_out.large += 1;
+                    continue;
+                }
+                if is_binary_prefix(&scratch) {
+                    left_out.binary += 1;
                     continue;
                 }
                 let has_utf16_bom =
@@ -1393,6 +1501,7 @@ fn search_and_tell(
                     let (_, _, text) = decode_text_bytes(&scratch, &file.path);
                     if text.contains('\0') {
                         local_scanned -= 1;
+                        left_out.binary += usize::from(is_named_a_text);
                         continue;
                     }
                     hit = scan_text_lines_for_hits(
@@ -1420,12 +1529,13 @@ fn search_and_tell(
             }
         }
 
-        (local_scanned, local_matched, local_hits)
+        (local_scanned, local_matched, left_out, local_hits)
     };
 
     let mut per_file_hits: Vec<(usize, Vec<SearchResult>)> = Vec::new();
     if worker_count <= 1 {
-        let (scanned, matched, hits) = run_worker();
+        let (scanned, matched, left_out, hits) = run_worker();
+        outcome.left_out = left_out;
         outcome.files_scanned = scanned;
         outcome.files_matched = matched;
         per_file_hits = hits;
@@ -1434,7 +1544,8 @@ fn search_and_tell(
             let handles: Vec<_> = (0..worker_count).map(|_| scope.spawn(run_worker)).collect();
             handles.into_iter().filter_map(|h| h.join().ok()).collect()
         });
-        for (scanned, matched, hits) in outputs {
+        for (scanned, matched, left_out, hits) in outputs {
+            outcome.left_out += left_out;
             outcome.files_scanned += scanned;
             outcome.files_matched += matched;
             per_file_hits.extend(hits);
@@ -1546,22 +1657,11 @@ impl SearchRunner {
         self.rx = None;
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn start(
-        &mut self,
-        roots: Vec<PathBuf>,
-        query: String,
-        options: FindOptions,
-        include: String,
-        exclude: String,
-        only_open: bool,
-        excludes: Excludes,
-        open_buffers: HashMap<String, OpenText>,
-    ) {
+    pub fn start(&mut self, request: SearchRequest, open_buffers: HashMap<String, OpenText>) {
         self.cancel();
         let cancel = Arc::new(AtomicBool::new(false));
         self.active_cancel = Some(Arc::clone(&cancel));
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = crate::answers::channel();
         self.rx = Some(rx);
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -1569,36 +1669,15 @@ impl SearchRunner {
             let _ = std::thread::Builder::new()
                 .name("hex-search".to_owned())
                 .spawn(move || {
-                    let outcome = search_and_tell(
-                        &roots,
-                        &query,
-                        options,
-                        &include,
-                        &exclude,
-                        only_open,
-                        &excludes,
-                        &open_buffers,
-                        Some(&cancel),
-                        &|at, found| {
-                            let _ = tx.send(SearchSaid::Found(vec![(at, found.to_vec())]));
-                        },
-                    );
+                    let outcome = search_and_tell(&request, &open_buffers, Some(&cancel), &|at, found| {
+                        let _ = tx.send(SearchSaid::Found(vec![(at, found.to_vec())]));
+                    });
                     let _ = tx.send(SearchSaid::Done(outcome));
                 });
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let outcome = search_workspace(
-                &roots,
-                &query,
-                options,
-                &include,
-                &exclude,
-                only_open,
-                &excludes,
-                &open_buffers,
-                Some(&cancel),
-            );
+            let outcome = search_workspace(&request, &open_buffers, Some(&cancel));
             let _ = tx.send(SearchSaid::Done(outcome));
         }
     }
@@ -1671,6 +1750,12 @@ fn read_raw_into(path: &Path, buf: &mut Vec<u8>) -> Option<usize> {
     buf.clear();
     let mut file = File::open(path).ok()?;
     file.read_to_end(buf).ok()
+}
+
+/// Whether the file is none with text, by its first bytes. One that can't be read isn't said to be.
+fn begins_with_data(path: &Path) -> bool {
+    let mut first = Vec::with_capacity(512);
+    File::open(path).is_ok_and(|file| file.take(512).read_to_end(&mut first).is_ok() && is_binary_prefix(&first))
 }
 
 #[allow(dead_code)]
@@ -1746,7 +1831,7 @@ fn encode_text_bytes(bom: &[u8], encoding: TextEncoding, text: &str) -> io::Resu
         TextEncoding::Legacy(encoding) => {
             let bytes = legacy::encode(text, encoding).map_err(|ch| {
                 let name = legacy::label(encoding);
-                io::Error::new(io::ErrorKind::InvalidData, format!("it is in {name}, which has no {ch}. Save it as UTF-8 first"))
+                io::Error::new(io::ErrorKind::InvalidData, format!("encoding {name} can't represent {ch}. Save as UTF-8 first"))
             })?;
             out.extend_from_slice(&bytes);
         }
@@ -1759,7 +1844,27 @@ fn encode_text_bytes(bom: &[u8], encoding: TextEncoding, text: &str) -> io::Resu
     Ok(out)
 }
 
-/// Conservative text-file extension/name predicate matching Hex's `UIFileKinds.IsText`.
+/// Whether the ending is that of a format without text, so that nobody has to look into the file. Every other one can have some,
+/// whatever its language is.
+fn is_never_text(path: &Path) -> bool {
+    const ENDINGS: &[&str] = &[
+        // Programs and what compilers make.
+        "exe", "dll", "pdb", "lib", "ilk", "exp", "o", "a", "so", "dylib", "class", "jar", "war", "pyc", "pyo", "pyd", "wasm", "node",
+        "rlib", "rmeta", "snk", "suo",
+        // Archives and installers.
+        "zip", "7z", "rar", "gz", "tgz", "bz2", "xz", "zst", "lz4", "tar", "cab", "iso", "dmg", "msi", "deb", "rpm", "apk", "aab", "ipa",
+        "nupkg", "whl",
+        // Images, sound and film.
+        "png", "jpg", "jpeg", "gif", "bmp", "tga", "webp", "avif", "heic", "hdr", "exr", "pfm", "ico", "icns", "tif", "tiff", "psd",
+        "xcf", "dds", "ktx", "ktx2", "wav", "mp3", "ogg", "opus", "flac", "m4a", "aac", "mp4", "mkv", "webm", "mov", "avi", "wmv",
+        // Fonts, models and documents.
+        "ttf", "otf", "ttc", "woff", "woff2", "eot", "glb", "fbx", "blend", "uasset", "umap", "hpak", "pdf", "doc", "docx", "xls",
+        "xlsx", "ppt", "pptx", "odt", "ods", "db", "sqlite", "sqlite3", "mdb",
+    ];
+    path.extension().and_then(|ending| ending.to_str()).is_some_and(|ending| ENDINGS.iter().any(|known| ending.eq_ignore_ascii_case(known)))
+}
+
+/// Whether the name says that a file is a text. What says nothing can be one all the same.
 pub fn is_text_file(path: &Path, name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     if matches!(
@@ -1984,7 +2089,14 @@ mod tests {
             (b"Tuer dash\r\n".to_vec(), "\u{2014}", Some("Tuer \u{2014}\r\n".as_bytes().to_vec())),
         ] {
             fs::write(&file, &bytes).expect("written");
-            let done = replace_in_file(&file, &wanted, "dash", with, FindOptions::default(), None);
+            let mut kept = Vec::new();
+            let mut keep = |_: &Path, text: &str| {
+                kept.push(text.to_owned());
+                Ok(())
+            };
+            let done = replace_in_file(&file, &wanted, "dash", with, FindOptions::default(), None, &mut keep);
+            // A version is only kept of a file that is written then.
+            assert_eq!(kept.len(), usize::from(replaced.is_some()), "{bytes:?}");
             assert_eq!(done.ok(), replaced.as_ref().map(|_| 1), "{bytes:?}");
             assert_eq!(fs::read(&file).expect("the file"), replaced.unwrap_or(bytes));
         }
@@ -1998,8 +2110,8 @@ mod tests {
         fs::write(folder.join("old.txt"), b"// eine lange Zeile\n// die Gr\xf6\xdfe der T\xfcr\n").expect("written");
         for (query, column) in [("Gr\u{f6}\u{df}e", 7), ("der", 15), ("DER", 15)] {
             let options = FindOptions { match_case: query != "DER", ..FindOptions::default() };
-            let roots = [folder.clone()];
-            let found = search_workspace(&roots, query, options, "", "", false, &Excludes::default(), &HashMap::new(), None);
+            let request = SearchRequest { roots: vec![folder.clone()], query: query.to_owned(), options, ..SearchRequest::default() };
+            let found = search_workspace(&request, &HashMap::new(), None);
             let places: Vec<_> = found.results.iter().map(|hit| (hit.line, hit.column, hit.length)).collect();
             assert_eq!(places, [(1, column, query.len())], "{query}");
             assert_eq!(found.results[0].line_text, "// die Gr\u{f6}\u{df}e der T\u{fc}r");
@@ -2019,8 +2131,8 @@ mod tests {
             let text = "  if one {\n    return;\n}\nif two { return; }\nif three {\nreturn;\n}".replace('\n', ending);
             fs::write(&file, &text).expect("written");
             let search = |query: &str| {
-                let roots = [folder.clone()];
-                search_workspace(&roots, query, options, "", "", false, &Excludes::default(), &HashMap::new(), None).results
+                let request = SearchRequest { roots: vec![folder.clone()], query: query.to_owned(), options, ..SearchRequest::default() };
+                search_workspace(&request, &HashMap::new(), None).results
             };
             let found = search(query);
             let places: Vec<_> = found.iter().map(|hit| (hit.line, hit.column, hit.length, hit.end())).collect();
@@ -2029,7 +2141,7 @@ mod tests {
             assert_eq!(found[0].over_lines.as_ref().map(|over| over.text.as_str()), Some("if one {\n    return;\n}"));
 
             // Only the one that was asked for, with a new line in what is put in.
-            let done = replace_in(&found[..1], query, r"guard($1);\n// $1", options, |_| None, |_, _| {});
+            let done = replace_in(&found[..1], query, r"guard($1);\n// $1", options, |_| None, |_, _| {}, |_, _| Ok(()));
             assert_eq!((done[0].count, &done[0].error), (1, &None));
             let rest = "if two { return; }\nif three {\nreturn;\n}";
             let wanted = format!("  guard(one);\n// one\n{rest}").replace('\n', ending);
@@ -2038,7 +2150,7 @@ mod tests {
             // A line by itself can become two as well, and a group can go in with a large letter.
             let found = search(r"\{ (\w+)");
             assert_eq!(found[0].over_lines, None);
-            replace_in(&found, r"\{ (\w+)", r"{\n\t\u$1", options, |_| None, |_, _| {});
+            replace_in(&found, r"\{ (\w+)", r"{\n\t\u$1", options, |_| None, |_, _| {}, |_, _| Ok(()));
             let wanted = wanted.replace("{ return", &format!("{{{ending}\tReturn"));
             assert_eq!(fs::read_to_string(&file).expect("the file"), wanted);
         }
@@ -2063,9 +2175,9 @@ mod tests {
         ]);
         let roots = [folder.clone()];
         let search = |include: &str, only_open: bool| -> Vec<(PathBuf, usize)> {
-            let options = FindOptions::default();
-            let found =
-                search_workspace(&roots, "needle", options, include, "", only_open, &Excludes::default(), &open, None);
+            let (roots, include) = (roots.to_vec(), include.to_owned());
+            let request = SearchRequest { roots, query: "needle".to_owned(), include, only_open, ..SearchRequest::default() };
+            let found = search_workspace(&request, &open, None);
             found.results.into_iter().map(|hit| (hit.path, hit.line)).collect()
         };
         // Told apart by what is in the editor and not by what is on the disk, and in the order of their paths.
@@ -2075,6 +2187,38 @@ mod tests {
         assert_eq!(search("", true), wanted);
         assert_eq!(search("src/**", true), [(of("src/b.rs"), 1)]);
         assert_eq!(search("", false).len(), 3, "all of the folder");
+        fs::remove_dir_all(folder).expect("removed");
+    }
+
+    /// What isn't looked into is counted, and a large file is searched once somebody wants it.
+    #[test]
+    fn files_that_are_left_out_are_counted_by_the_reason() {
+        let folder = std::env::temp_dir().join(format!("hex-search-large-{}", std::process::id()));
+        fs::create_dir_all(&folder).expect("a folder");
+        let large = "// nothing here\n".repeat(MAX_READ_BYTES as usize / 16 + 1) + "needle\n";
+        fs::write(folder.join("large.rs"), large).expect("written");
+        fs::write(folder.join("small.rs"), "needle\n").expect("written");
+        fs::write(folder.join("binary.txt"), b"needle\0\x01\x02").expect("written");
+        // Names that say nothing. Only what has text counts, and an image isn't looked into.
+        for name in ["main.zig", "Justfile", ".prettierrc"] {
+            fs::write(folder.join(name), "needle\n").expect("written");
+        }
+        fs::write(folder.join("level.dat"), b"needle\0\x01\x02").expect("written");
+        fs::write(folder.join("large.dat"), vec![0; MAX_READ_BYTES as usize + 1]).expect("written");
+        fs::write(folder.join("image.png"), "needle\n").expect("written");
+        let search = |reads_large: bool| {
+            let request = SearchRequest { roots: vec![folder.clone()], query: "needle".to_owned(), reads_large, ..SearchRequest::default() };
+            let found = search_workspace(&request, &HashMap::new(), None);
+            let files: Vec<String> = found.results.iter().map(|hit| hit.relative.clone()).collect();
+            (files, found.left_out)
+        };
+        let (files, left_out) = search(false);
+        assert_eq!(files, [".prettierrc", "Justfile", "main.zig", "small.rs"]);
+        assert_eq!(left_out, LeftOut { large: 1, binary: 1, unreadable: 0 });
+        assert_eq!(left_out.says(MAX_READ_BYTES, "not searched"), "1 file over 4 MB not searched, 1 file with binary content not searched");
+        let (files, left_out) = search(true);
+        assert_eq!(files, [".prettierrc", "Justfile", "large.rs", "main.zig", "small.rs"]);
+        assert_eq!(left_out, LeftOut { binary: 1, ..LeftOut::default() });
         fs::remove_dir_all(folder).expect("removed");
     }
 
@@ -2157,22 +2301,14 @@ mod tests {
 
         let excludes = Excludes::usual();
         let empty_bufs = HashMap::new();
-        let out = search_workspace(
-            std::slice::from_ref(&root),
-            "NEEDLE",
-            FindOptions {
-                match_case: false,
-                whole_word: true,
-                regex: false,
-                ..Default::default()
-            },
-            "",
-            "",
-            false,
-            &excludes,
-            &empty_bufs,
-            None,
-        );
+        let request = SearchRequest {
+            roots: vec![root.clone()],
+            query: "NEEDLE".to_owned(),
+            options: FindOptions { whole_word: true, ..FindOptions::default() },
+            excludes,
+            ..SearchRequest::default()
+        };
+        let out = search_workspace(&request, &empty_bufs, None);
         let _ = fs::remove_dir_all(&root);
 
         assert_eq!(out.files_matched, 6);

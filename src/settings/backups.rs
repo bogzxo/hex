@@ -35,6 +35,8 @@ pub const BACKUP_AFTER: Duration = Duration::from_secs(1);
 pub const BACKUP_AGAIN: Duration = Duration::from_secs(5);
 /// Where copies go that can't be read, for a person to look at.
 const UNREADABLE: &str = "unreadable";
+/// Copies of a text that Hex may have ended with, below the root.
+const NOT_OPENED: &str = "not opened";
 /// Where scenes wait whose project isn't open. Any Hex may take one from there.
 const WAITING: &str = "waiting";
 const RUN: &str = "run-";
@@ -70,32 +72,42 @@ pub struct BackupRestoreReport {
     pub waiting: Vec<String>,
     /// Copies that could not be read and where they are now.
     pub unreadable: Vec<PathBuf>,
+    /// Names of texts that were not opened, since Hex may end with one of them, and where their copies are now.
+    pub not_opened: Vec<(String, PathBuf)>,
+}
+
+/// Moves a copy into `folder`, under a name that is free there. Where it is then.
+fn move_into(folder: &Path, copy: PathBuf) -> PathBuf {
+    let _ = fs::create_dir_all(folder);
+    let named = |n: usize| folder.join(format!("{}-{n}.hor", std::process::id()));
+    let free = (0..).map(named).find(|file| !file.exists());
+    free.filter(|place| fs::rename(&copy, place).is_ok()).unwrap_or(copy)
 }
 
 /// What is said when unsaved text can't be kept. `names` are the tabs it is about, none for all of them. The system's
 /// own words only stand where Hex has none for it.
 pub fn no_copy(names: &[String], error: &io::Error) -> String {
     let of = match names {
-        [] => "your unsaved text".to_owned(),
-        names => format!("the unsaved text of {}", names.join(", ")),
+        [] => "unsaved changes".to_owned(),
+        names => format!("unsaved changes in {}", names.join(", ")),
     };
-    let start = format!("HexRS can't keep a copy of {of}");
+    let start = format!("Can't back up {of}");
     match error.kind() {
         io::ErrorKind::StorageFull => {
-            format!("{start}, the disk is full. Save your files, or free some space.")
+            format!("{start}: disk full. Save your files or free up disk space.")
         }
         io::ErrorKind::QuotaExceeded => {
             format!(
-                "{start}, your room on the disk is used up. Save your files, or free some space."
+                "{start}: disk quota exceeded. Save your files or free up disk space."
             )
         }
         io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
             format!(
-                "{start}, it may not write to its own folder. Save your files yourself until that is changed."
+                "{start}: no write permission for the Hex data folder. Save your files manually until this is fixed."
             )
         }
         _ => format!(
-            "{start}. Save your files yourself until that works again. The system says: {error}"
+            "{start}: {error}. Save your files manually until this is fixed."
         ),
     }
 }
@@ -543,14 +555,7 @@ impl UnsavedBackups {
                 .and_then(|raw| String::from_utf8(raw).ok());
             match read.and_then(|raw| parse_backup_text(&raw, mine.clone())) {
                 Some(entry) => entries.push(entry),
-                None => {
-                    let aside = root.join(UNREADABLE);
-                    let _ = fs::create_dir_all(&aside);
-                    let named = |n: usize| aside.join(format!("{}-{n}.hor", std::process::id()));
-                    let free = (n..).map(named).find(|file| !file.exists());
-                    let place = free.filter(|place| fs::rename(&mine, place).is_ok());
-                    unreadable.push(place.unwrap_or(mine));
-                }
+                None => unreadable.push(move_into(&root.join(UNREADABLE), mine)),
             }
         }
         for (folder, lock_file, lock) in empty {
@@ -566,6 +571,13 @@ impl UnsavedBackups {
             let _ = lock.unlock();
         }
         (entries, unreadable)
+    }
+
+    /// Puts a copy where no Hex takes it from. Its name and where it is now.
+    pub fn keep_aside(&self, entry: BackupEntry) -> (String, PathBuf) {
+        let place = self.root.as_ref().map(|root| root.join(NOT_OPENED));
+        let at = place.map_or(entry.backup_file.clone(), |place| move_into(&place, entry.backup_file));
+        (entry.name, at)
     }
 
     /// Puts the copy of a scene where every Hex looks that opens a project. Its time stays.
@@ -716,8 +728,8 @@ impl UnsavedBackups {
         match tab.diff() {
             // The right side of a comparison is the file itself and can be typed into.
             Some(diff) => (
-                format!("{}-diff", backup_key_of(Some(&diff.path), "")),
-                Some(&diff.path),
+                format!("{}-diff", backup_key_of(Some(diff.path()), "")),
+                Some(diff.path()),
                 diff.right_editor().document().version(),
             ),
             None => (

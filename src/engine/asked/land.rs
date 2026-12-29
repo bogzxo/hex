@@ -1,0 +1,474 @@
+//! Changes that an agent makes to the land: hills, slopes, what lies and grows on it, rivers and lakes. All of one call is one
+//! step of undo, and the numbers of a call are metres.
+
+use std::path::{Path, PathBuf};
+
+use glam::Vec3;
+use horizon::components3d::Terrain3D;
+use horizon::terrain::{Reach, Shape};
+use serde::Deserialize;
+
+use super::super::document::{Document, triple};
+use super::super::grass3d::{self, Canvas3D, Paints};
+use super::super::ground3d::{self, GROUND, Kept, free_path};
+use super::super::library3d::Library3D;
+use super::super::sculpt3d::{self, Lies};
+use super::super::viewport3d::Viewport3D;
+use super::super::{biomes3d, document};
+
+/// The most points of a line.
+const MOST_POINTS: usize = 200;
+/// Metres from the shore down to the water of a lake, so that it doesn't run over.
+const SHORE: f32 = 0.2;
+/// How much farther than its radius flat ground runs out into the land around it.
+const RUNS_OUT: f32 = 0.5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum What {
+    Raise,
+    Lower,
+    Flatten,
+    Smooth,
+    Slope,
+    Paint,
+    River,
+    Lake,
+}
+
+/// A change of the land, as a call has it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Shaping {
+    pub scene: Option<String>,
+    #[serde(rename = "do")]
+    pub what: What,
+    pub points: Vec<Vec<f32>>,
+    pub radius: Option<f32>,
+    pub amount: Option<f32>,
+    pub with: Option<String>,
+}
+
+/// An open document with its steps and everything that was painted in it, to be changed outside of the window.
+pub(crate) struct Lent {
+    pub(in crate::engine) document: Document,
+    /// What the window had when it was lent.
+    pub(in crate::engine) state: u64,
+    /// Whether its files had all of it.
+    pub(in crate::engine) was_saved: bool,
+}
+
+impl Lent {
+    pub(in crate::engine) fn of(document: Document) -> Self {
+        Self { state: document.state(), was_saved: !document.dirty(), document }
+    }
+
+    /// A document that nobody has open.
+    pub(crate) fn from_file(path: &Path) -> Result<Self, String> {
+        Document::load(path).map(Self::of)
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.document.source
+    }
+
+    pub(crate) fn is_saved(&self) -> bool {
+        self.was_saved
+    }
+}
+
+/// A place of a call. Without a height it is on the land.
+struct Spot {
+    at: Vec3,
+    is_high: bool,
+}
+
+fn spot(numbers: &[f32]) -> Result<Spot, String> {
+    match *numbers {
+        [x, z] if x.is_finite() && z.is_finite() => Ok(Spot { at: Vec3::new(x, 0.0, z), is_high: false }),
+        [x, y, z] if x.is_finite() && y.is_finite() && z.is_finite() => Ok(Spot { at: Vec3::new(x, y, z), is_high: true }),
+        _ => Err(format!("{numbers:?} is no point. One is [x, z] or [x, y, z].")),
+    }
+}
+
+/// Centimetres are enough for whoever reads it.
+fn metres(number: f32) -> String {
+    let rounded = (number * 100.0).round() / 100.0;
+    format!("{}", if rounded == 0.0 { 0.0 } else { rounded })
+}
+
+fn flat(at: Vec3) -> String {
+    format!("({}, {})", metres(at.x), metres(at.z))
+}
+
+/// Changes the land of a document and answers with what was done. `folder` is that of the game.
+pub(crate) fn shape(folder: &Path, lent: &mut Lent, asked: &Shaping, goes_on: &dyn Fn() -> bool) -> Result<String, String> {
+    if asked.points.is_empty() || asked.points.len() > MOST_POINTS {
+        return Err(format!("Where? Give 1 to {MOST_POINTS} points, one centre or a line."));
+    }
+    if let Some(wrong) = [asked.radius, asked.amount].into_iter().flatten().find(|number| !number.is_finite() || *number <= 0.0) {
+        return Err(format!("{wrong} is too little. radius and amount are more than 0."));
+    }
+    let spots = asked.points.iter().map(|numbers| spot(numbers)).collect::<Result<Vec<_>, _>>()?;
+    let mut land = Land::find(folder, &mut lent.document, &spots, goes_on)?;
+    let before = land.before.clone();
+    let done = match asked.what {
+        What::Raise | What::Lower => land.raise(asked, &spots),
+        What::Flatten | What::Slope => land.even(asked, &spots),
+        What::Smooth => land.smooth(asked, &spots),
+        What::Paint => land.paint(asked, &spots, goes_on),
+        What::River => land.river(asked, &spots),
+        What::Lake => land.lake(asked, &spots),
+    };
+    if done.is_err() {
+        // A field that was written for this goes too.
+        lent.document.cancel_edit(before);
+    }
+    done
+}
+
+/// A terrain that is worked on.
+struct Land<'a> {
+    document: &'a mut Document,
+    view: Viewport3D,
+    root: PathBuf,
+    index: usize,
+    lies: Lies,
+    name: String,
+    /// The text before anything was changed.
+    before: String,
+}
+
+impl<'a> Land<'a> {
+    /// Reads the scene and finds the terrain at the first of these places.
+    fn find(root: &Path, document: &'a mut Document, spots: &[Spot], goes_on: &dyn Fn() -> bool) -> Result<Self, String> {
+        if !document.is_3d() {
+            return Err("Only 3D scenes have land.".to_owned());
+        }
+        let grounds: Vec<(usize, usize)> = document.entities.iter().enumerate().filter_map(|(index, entity)| Some((index, entity.components.iter().position(|part| part.kind == GROUND)?))).collect();
+        if grounds.is_empty() {
+            return Err("This scene has no terrain. scene_edit adds one: do add, name Land, component Terrain3D, fields {\"size\": [128, 128]}. Its layers are components TerrainLayer3D.".to_owned());
+        }
+        let before = document.source.clone();
+        // One that was level so far has no files. It gets a folder for them.
+        for (index, component) in &grounds {
+            let fields = &document.entities[*index].components[*component].fields;
+            let named = document::field_value(fields, &document.source, &["heights"]).map(document::unquote).unwrap_or_default();
+            if named.is_empty() {
+                let name = document.entities[*index].name.clone();
+                let folder = free_path(document, Kept::Land, &name, root);
+                document.preview_field(*index, Some(*component), "heights", document::quoted(&folder))?;
+            }
+        }
+        let mut view = Viewport3D::new(Library3D::new(root), &document.path);
+        view.settle(document, false, goes_on);
+        let world = &view.scene.world;
+        let mut lands = Vec::new();
+        for (index, _) in &grounds {
+            let lies = view.scene.id_of(*index).and_then(|id| Lies::of(world, world.get::<Terrain3D>(id)?, world.world_matrix(id)?));
+            let name = document.entities[*index].name.clone();
+            match lies {
+                Some(lies) => lands.push((*index, name, lies)),
+                None => return Err(format!("The heights of {name} can't be read. problems of the scene may say why.")),
+            }
+        }
+        let first = spots[0].at;
+        let found = lands.iter().position(|(_, _, lies)| lies.at(world, first).is_some());
+        let Some(found) = found else {
+            let all: Vec<String> = lands.iter().map(|(_, name, lies)| { let (low, high) = lies.reaches(); format!("{name} from {} to {}", flat(low), flat(high)) }).collect();
+            document.cancel_edit(before);
+            return Err(format!("There is no terrain at {}. There is {}.", flat(first), all.join(", ")));
+        };
+        let (index, name, lies) = lands.swap_remove(found);
+        // The others stay as they were in the file.
+        if grounds.len() > 1 {
+            Self::only(document, &before, index)?;
+            view.settle(document, false, goes_on);
+        }
+        Ok(Self { document, view, root: root.to_path_buf(), index, lies, name, before })
+    }
+
+    /// Takes back the folders of terrains that nobody shapes now.
+    fn only(document: &mut Document, before: &str, index: usize) -> Result<(), String> {
+        let part = |document: &Document| document.entities[index].components.iter().position(|part| part.kind == GROUND);
+        let Some(component) = part(document) else { return Ok(()) };
+        let folder = document::field_value(&document.entities[index].components[component].fields, &document.source, &["heights"]).map(str::to_owned);
+        document.cancel_edit(before.to_owned());
+        if let (Some(folder), Some(component)) = (folder, part(document)) {
+            document.preview_field(index, Some(component), "heights", folder)?;
+        }
+        Ok(())
+    }
+
+    /// How high the land is at a place.
+    fn height(&self, at: Vec3) -> Option<f32> {
+        self.lies.at(&self.view.scene.world, at).map(|at| at.y)
+    }
+
+    /// The places of a call on the land, or as high as the call says.
+    fn line(&self, spots: &[Spot]) -> Result<Vec<Vec3>, String> {
+        let on = |spot: &Spot| {
+            if spot.is_high {
+                return Ok(spot.at);
+            }
+            let height = self.height(spot.at).ok_or_else(|| format!("{} is beyond the edge of {}.", flat(spot.at), self.name))?;
+            Ok(spot.at.with_y(height))
+        };
+        spots.iter().map(on).collect()
+    }
+
+    /// Changes the heights and says how high it is now at some of the places.
+    fn change(&mut self, shape: Shape, line: &[Vec3], reach: Reach) -> Result<String, String> {
+        let old: Vec<Option<f32>> = line.iter().map(|at| self.height(*at)).collect();
+        let is_changed = sculpt3d::shape(self.document, &self.root, &self.view.scene.world, &self.lies, shape, (line, reach), self.before.clone())?;
+        if !is_changed {
+            return Err("The land is like that already, so nothing was changed.".to_owned());
+        }
+        self.document.lands.show(&mut self.view.scene.world);
+        let shown = line.iter().zip(old).filter_map(|(at, old)| Some(format!("{} from {} to {}", flat(*at), metres(old?), metres(self.height(*at)?))));
+        let shown: Vec<String> = shown.collect();
+        let more = shown.len().saturating_sub(6);
+        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+        Ok(format!("Heights: {}{more}.", shown[..shown.len().min(6)].join(", ")))
+    }
+
+    fn raise(&mut self, asked: &Shaping, spots: &[Spot]) -> Result<String, String> {
+        let (radius, amount) = (asked.radius.unwrap_or(10.0), asked.amount.unwrap_or(1.0));
+        let is_down = asked.what == What::Lower;
+        let line: Vec<Vec3> = spots.iter().map(|spot| spot.at).collect();
+        let heights = self.change(Shape::Raise(if is_down { -amount } else { amount }), &line, Reach { full: 0.0, fade: radius })?;
+        Ok(format!("{} {} by {} m, with {} m to the edge. {heights}", if is_down { "Lowered" } else { "Raised" }, self.name, metres(amount), metres(radius)))
+    }
+
+    /// A floor at one level, or a slope through the heights of its points.
+    fn even(&mut self, asked: &Shaping, spots: &[Spot]) -> Result<String, String> {
+        let radius = asked.radius.unwrap_or(4.0);
+        let mut line = self.line(spots)?;
+        let reach = Reach { full: radius, fade: radius * RUNS_OUT };
+        let runs = format!("{} m to each side, and it runs out over {} m more", metres(reach.full), metres(reach.fade));
+        if asked.what == What::Flatten {
+            let level = line[0].y;
+            line.iter_mut().for_each(|at| at.y = level);
+            let heights = self.change(Shape::Reach, &line, reach)?;
+            return Ok(format!("Flattened {} at {} m, {runs}. {heights}", self.name, metres(level)));
+        }
+        let [first, .., last] = line[..] else { return Err("A slope goes from one point to another. Give two or more.".to_owned()) };
+        // Points between without a height of their own lie on the slope and not on the ground that was there.
+        let way: Vec<f32> = std::iter::once(0.0).chain(line.windows(2).scan(0.0, |way, ends| { *way += ends[0].with_y(0.0).distance(ends[1].with_y(0.0)); Some(*way) })).collect();
+        let whole = way.last().copied().filter(|whole| *whole > 0.1).ok_or("The points of a slope are at the same place.")?;
+        for (number, at) in line.iter_mut().enumerate().filter(|(number, _)| !spots[*number].is_high) {
+            at.y = first.y + (last.y - first.y) * way[number] / whole;
+        }
+        let steepest = line.windows(2).map(|ends| ((ends[1].y - ends[0].y).abs() / ends[0].with_y(0.0).distance(ends[1].with_y(0.0)).max(0.01)).atan().to_degrees()).fold(0.0, f32::max);
+        let heights = self.change(Shape::Reach, &line, reach)?;
+        Ok(format!("Made a slope on {} from {} m to {} m, {steepest:.0} degrees at its steepest, {runs}. {heights}", self.name, metres(first.y), metres(last.y)))
+    }
+
+    fn smooth(&mut self, asked: &Shaping, spots: &[Spot]) -> Result<String, String> {
+        let radius = asked.radius.unwrap_or(10.0);
+        let line: Vec<Vec3> = spots.iter().map(|spot| spot.at).collect();
+        let heights = self.change(Shape::Smooth(asked.amount.unwrap_or(0.5)), &line, Reach { full: 0.0, fade: radius })?;
+        Ok(format!("Smoothed {} within {} m. {heights}", self.name, metres(radius)))
+    }
+
+    /// Paints with a layer of the ground or a whole biome, by the names that its tiles have.
+    fn paint(&mut self, asked: &Shaping, spots: &[Spot], goes_on: &dyn Fn() -> bool) -> Result<String, String> {
+        let (radius, amount) = (asked.radius.unwrap_or(5.0), asked.amount.unwrap_or(1.0).min(1.0));
+        let tabs = grass3d::rows(self.document, self.index, &self.view.scene).into_iter().flatten();
+        let tabs: Vec<(String, Paints)> = tabs.filter(|tab| matches!(tab.paints, Paints::Layer(_) | Paints::Biome(_))).map(|tab| (tab.name.to_string(), tab.paints)).collect();
+        let known = || tabs.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
+        let wanted = asked.with.as_deref().map(str::trim).filter(|with| !with.is_empty()).ok_or_else(|| format!("With what? {} has {}.", self.name, known()))?;
+        let is = |name: &str| name.to_lowercase().replace(['_', ' '], "") == wanted.to_lowercase().replace(['_', ' '], "");
+        let (name, paints) = tabs.iter().find(|(name, _)| is(name)).cloned().ok_or_else(|| format!("{} has no {wanted}. It has {}. scene_edit attaches a TerrainLayer3D for another one.", self.name, known()))?;
+        let line = self.line(spots)?;
+        let mut lacks = Vec::new();
+        if let Paints::Biome(which) = paints {
+            lacks = biomes3d::prepare(self.document, self.index, which, &self.root, &self.view.scene)?;
+            // Trunks and bridges keep plants off, so their models have to be there.
+            self.view.settle(self.document, true, goes_on);
+        }
+        let on = self.places(&line, radius);
+        let world = &self.view.scene.world;
+        let id = self.view.scene.id_of(self.index).ok_or("The terrain can't be read.")?;
+        let (Some(terrain), Some(place)) = (world.get::<Terrain3D>(id), world.world_matrix(id)) else { return Err("The terrain can't be read.".to_owned()) };
+        match paints {
+            Paints::Layer(layer) => {
+                let component = self.document.entities[self.index].components.iter().position(|part| part.kind == GROUND).ok_or("The terrain can't be read.")?;
+                let mut stroke = ground3d::begin(self.document, (self.index, component), &self.root, terrain, terrain.frame(&place), layer)?;
+                stroke.dab(self.document, &on, radius, amount, 1.0, false);
+                if !stroke.has_changed() {
+                    stroke.end(self.document, self.before.clone(), false);
+                    return Err(format!("There is {name} already, so nothing was changed."));
+                }
+                stroke.end(self.document, self.before.clone(), true);
+            }
+            Paints::Biome(which) => {
+                let mut board = Canvas3D::default();
+                board.take(world, Some(id), |world| self.view.library.provide(world));
+                let mut stroke = biomes3d::begin(self.document, self.index, which, amount, (&self.root, &self.view.scene, (terrain, place)))?;
+                stroke.dab(self.document, (&mut self.view.scene.world, &board), &on, (radius, 1.0), false);
+                stroke.end(self.document, &mut self.view.scene.world, self.before.clone(), true)?;
+            }
+            _ => unreachable!("only layers and biomes are offered"),
+        }
+        let where_to = if line.len() > 1 { "along the line" } else { "around the point" };
+        let lacks: String = lacks.iter().map(|lack| format!(" {lack}")).collect();
+        Ok(format!("Painted {name} on {}, {} m {where_to}.{lacks}", self.name, metres(radius)))
+    }
+
+    /// Places on the land from one end of a line to the other, close enough together to be one stroke.
+    fn places(&self, line: &[Vec3], radius: f32) -> Vec<Vec3> {
+        let mut all = vec![line[0]];
+        for ends in line.windows(2) {
+            let count = (ends[0].distance(ends[1]) / (radius * 0.25).max(0.1)).ceil().clamp(1.0, 2000.0) as u32;
+            all.extend((1..=count).map(|number| ends[0].lerp(ends[1], number as f32 / count as f32)));
+        }
+        self.lies.below(&self.view.scene.world, all.into_iter())
+    }
+
+    /// A river digs its bed itself. Its path is its surface, so it goes down all the way.
+    fn river(&mut self, asked: &Shaping, spots: &[Spot]) -> Result<String, String> {
+        let (width, depth) = (asked.radius.unwrap_or(2.0) * 2.0, asked.amount.unwrap_or(1.0));
+        let mut line = self.line(spots)?;
+        if line.len() < 2 {
+            return Err("A river flows from its first point to its last. Give two or more.".to_owned());
+        }
+        for at in 1..line.len() {
+            line[at].y = line[at].y.min(line[at - 1].y - 0.02);
+        }
+        let start = line[0];
+        let points: Vec<String> = line.iter().map(|at| triple(((*at - start) * 100.0).round() / 100.0)).collect();
+        let path = vec![format!("points: [{}]", points.join(", ")), format!("width: {}", metres(width))];
+        let name = self.document.free_name(self.document.root_of_prefab(), "River");
+        self.document.preview_with(&name, start, None, &[("Path3D", path), ("River3D", vec![format!("depth: {}", metres(depth))])])?;
+        self.document.finish_edit(self.before.clone());
+        // Where the land is lower than the water there is no bank to hold it.
+        let way = self.places(&line, 4.0);
+        let surface = |at: Vec3| line.windows(2).map(|ends| near_line(ends, at)).min_by(|a, b| a.0.total_cmp(&b.0)).map_or(at.y, |(_, height)| height);
+        let worst = way.iter().map(|at| (surface(*at) - at.y, *at)).max_by(|a, b| a.0.total_cmp(&b.0)).filter(|(over, _)| *over > 0.3);
+        let warns = worst.map_or(String::new(), |(over, at)| format!(" The land at {} is {} m lower than the water, so the river stands out there. Add a point there, or raise the land.", flat(at), metres(over)));
+        Ok(format!("Added the river {name}, {} m wide and {} m deep, from {} m down to {} m. It digs its bed itself.{warns}", metres(width), metres(depth), metres(start.y), metres(line[line.len() - 1].y)))
+    }
+
+    /// Digs a basin and fills it up to a little below the lowest place of its shore.
+    fn lake(&mut self, asked: &Shaping, spots: &[Spot]) -> Result<String, String> {
+        let (radius, depth) = (asked.radius.unwrap_or(10.0), asked.amount.unwrap_or(2.0));
+        let [spot] = spots else { return Err("A lake has one point, its middle.".to_owned()) };
+        let shore = (0..64).filter_map(|number| {
+            let (sin, cos) = (number as f32 / 64.0 * std::f32::consts::TAU).sin_cos();
+            self.height(spot.at + Vec3::new(cos, 0.0, sin) * radius)
+        });
+        let (low, high) = shore.fold((f32::MAX, f32::MIN), |(low, high), height| (low.min(height), high.max(height)));
+        if low > high {
+            return Err(format!("A lake of {} m around {} is larger than {}.", metres(radius), flat(spot.at), self.name));
+        }
+        let level = if spot.is_high { spot.at.y } else { ((low - SHORE) * 100.0).round() / 100.0 };
+        let middle = spot.at.with_y(level);
+        let size = format!("size: ({0}, {1}, {0})", metres(radius * 2.0), metres(depth + 0.5));
+        let name = self.document.free_name(self.document.root_of_prefab(), "Lake");
+        self.document.preview_with(&name, middle, None, &[("Water3D", vec![size, "shape: disc".into()])])?;
+        let reach = Reach { full: radius * 0.5, fade: radius * 0.5 };
+        let heights = self.change(Shape::Reach, &[middle.with_y(level - depth)], reach)?;
+        let warns = if spot.is_high && level > low { format!(" The shore is only {} m high at its lowest, so the water stands out there.", metres(low)) } else { String::new() };
+        Ok(format!("Added the lake {name}, {} m across and {} m deep, with its water at {} m. {heights}{warns}", metres(radius * 2.0), metres(depth), metres(level)))
+    }
+}
+
+/// How far a place is from a part of a line seen from above, and how high the line is there.
+fn near_line(ends: &[Vec3], at: Vec3) -> (f32, f32) {
+    let (from, along, at) = (ends[0].with_y(0.0), (ends[1] - ends[0]).with_y(0.0), at.with_y(0.0));
+    let share = ((at - from).dot(along) / along.length_squared().max(1e-9)).clamp(0.0, 1.0);
+    ((from + along * share).distance(at), ends[0].y + (ends[1].y - ends[0].y) * share)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    const YARD: &str = "scene 3d\n\nentity Land {\n    Terrain3D ground { size: (128, 128) },\n    TerrainLayer3D grass { base_color: 0x4a7a3a },\n    TerrainLayer3D earth { paint: red, base_color: 0x6a5038 },\n}\n";
+
+    fn yard() -> (tempfile::TempDir, Lent) {
+        let folder = tempfile::tempdir().expect("a folder");
+        std::fs::write(folder.path().join("project.hor"), "").expect("a project");
+        let path = folder.path().join("Yard.scene.hor");
+        std::fs::write(&path, YARD).expect("a scene");
+        let lent = Lent::from_file(&path).expect("a scene");
+        (folder, lent)
+    }
+
+    fn doing(root: &Path, lent: &mut Lent, asked: serde_json::Value) -> Result<String, String> {
+        shape(root, lent, &serde_json::from_value(asked).expect("a call"), &|| true)
+    }
+
+    #[test]
+    fn a_hill_is_as_high_as_asked_and_goes_with_one_step_of_undo() {
+        let (folder, mut lent) = yard();
+        let said = doing(folder.path(), &mut lent, json!({"do": "raise", "points": [[10, -5]], "radius": 20, "amount": 4})).expect("a hill");
+        assert_eq!(said, "Raised Land by 4 m, with 20 m to the edge. Heights: (10, -5) from 0 to 4.");
+        assert!(lent.text().contains("heights: \"terrain/Yard_Land\""), "{}", lent.text());
+        assert_eq!(lent.document.unsaved_lands().count(), 1);
+        let said = doing(folder.path(), &mut lent, json!({"do": "lower", "points": [[10, -5]], "radius": 20, "amount": 1})).expect("lower");
+        assert!(said.ends_with("(10, -5) from 4 to 3."), "{said}");
+        lent.document.undo();
+        lent.document.undo();
+        assert_eq!(lent.text(), YARD);
+        assert!(!lent.document.dirty());
+    }
+
+    #[test]
+    fn a_slope_goes_from_the_ground_to_the_height_that_was_said() {
+        let (folder, mut lent) = yard();
+        let asked = json!({"do": "slope", "points": [[0, 0], [10, 0], [20, 10, 0]], "radius": 3});
+        let said = doing(folder.path(), &mut lent, asked).expect("a slope");
+        assert!(said.starts_with("Made a slope on Land from 0 m to 10 m, 27 degrees at its steepest, 3 m to each side"), "{said}");
+        assert!(said.ends_with("Heights: (0, 0) from 0 to 0, (10, 0) from 0 to 5, (20, 0) from 0 to 10."), "{said}");
+        assert!(doing(folder.path(), &mut lent, json!({"do": "slope", "points": [[0, 0]]})).expect_err("one point").contains("two or more"));
+    }
+
+    #[test]
+    fn a_layer_is_painted_by_its_name_and_an_unknown_one_changes_nothing() {
+        let (folder, mut lent) = yard();
+        let why = doing(folder.path(), &mut lent, json!({"do": "paint", "points": [[0, 0]], "with": "lava"})).expect_err("no lava");
+        assert!(why.starts_with("Land has no lava. It has ") && why.contains("earth") && why.contains("Fir Forest"), "{why}");
+        assert_eq!(lent.text(), YARD);
+        let said = doing(folder.path(), &mut lent, json!({"do": "paint", "points": [[-20, 0], [20, 0]], "with": "Earth", "radius": 3})).expect("a path");
+        assert_eq!(said, "Painted earth on Land, 3 m along the line.");
+        assert!(lent.text().contains("mask: ") && lent.document.unsaved_masks().count() == 1, "{}", lent.text());
+        lent.document.undo();
+        assert_eq!(lent.text(), YARD);
+    }
+
+    #[test]
+    fn a_biome_brings_what_it_needs_in_the_same_step() {
+        let (folder, mut lent) = yard();
+        let said = doing(folder.path(), &mut lent, json!({"do": "paint", "points": [[0, 0]], "with": "meadow", "radius": 8})).expect("a meadow");
+        assert!(said.starts_with("Painted Meadow on Land, 8 m around the point. No models for Meadow in this project"), "{said}");
+        assert!(lent.text().contains("painted: "), "{}", lent.text());
+        lent.document.undo();
+        assert_eq!(lent.text(), YARD);
+    }
+
+    #[test]
+    fn a_river_goes_down_and_a_lake_lies_below_its_shore() {
+        let (folder, mut lent) = yard();
+        let hill = json!({"do": "raise", "points": [[-40, 0]], "radius": 30, "amount": 6});
+        doing(folder.path(), &mut lent, hill).expect("a hill");
+        let said = doing(folder.path(), &mut lent, json!({"do": "river", "points": [[-40, 0], [-20, 5], [0, 0], [30, 2]], "radius": 1.5})).expect("a river");
+        assert!(said.starts_with("Added the river River, 3 m wide and 1 m deep, from 6 m down to "), "{said}");
+        assert!(lent.text().contains("River3D") && lent.text().contains("points: [(0, 0, 0), (20, "), "{}", lent.text());
+        let said = doing(folder.path(), &mut lent, json!({"do": "lake", "points": [[35, 35]], "radius": 10, "amount": 2})).expect("a lake");
+        assert!(said.starts_with("Added the lake Lake, 20 m across and 2 m deep, with its water at -0.2 m. Heights: (35, 35) from 0 to -2.2."), "{said}");
+        lent.document.undo();
+        assert!(!lent.text().contains("Water3D") && lent.text().contains("River3D"));
+    }
+
+    #[test]
+    fn who_asks_for_another_place_hears_where_the_land_is() {
+        let (folder, mut lent) = yard();
+        let why = doing(folder.path(), &mut lent, json!({"do": "raise", "points": [[500, 0]]})).expect_err("nothing there");
+        assert_eq!(why, "There is no terrain at (500, 0). There is Land from (-64, -64) to (64, 64).");
+        assert_eq!(lent.text(), YARD);
+    }
+}

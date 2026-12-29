@@ -70,7 +70,7 @@ impl Default for Light {
 /// A shape of the physics or of a fight, by the name of its component.
 #[derive(Clone, Debug)]
 pub(super) struct Collider {
-    name: String,
+    pub name: String,
     /// Its component, without the `2D`.
     pub kind: String,
     pub size: Vec2,
@@ -129,7 +129,7 @@ pub(super) fn base_dir(workspace: Option<&Path>, doc: &Path) -> Option<PathBuf> 
 pub(super) fn locate(root: &Path, base: &str) -> Result<PathBuf, String> {
     let clean = unquote(base).trim().to_owned();
     if clean.is_empty() {
-        return Err("The prefab reference is empty".into());
+        return Err("Empty prefab reference".into());
     }
     let canon_root = root.canonicalize().map_err(|error| error.to_string())?;
     let mut candidates = Vec::new();
@@ -158,7 +158,7 @@ pub(super) fn locate(root: &Path, base: &str) -> Result<PathBuf, String> {
     Err(if outside {
         "The prefab is outside the workspace".into()
     } else {
-        format!("There is no prefab '{clean}'")
+        format!("Prefab not found: '{clean}'")
     })
 }
 

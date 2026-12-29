@@ -40,7 +40,7 @@ impl HexApp {
         self.vcs_state.has_read_trusted = true;
         let Some(folder) = super::super::session::rust_hex_data_dir() else { return };
         for why in trust::keep_in(&folder) {
-            let text = format!("HexRS can't read which repositories you trust, so it asks again. {why}");
+            let text = format!("Can't read the list of trusted repositories, so Hex asks again. {why}");
             self.shell_notify(NoticeSeverity::Warning, text, vec![]);
         }
         // A single file can have been opened before.
@@ -60,8 +60,8 @@ impl HexApp {
             choices.push(DialogChoice::new(TRUST).risky(true));
         }
         let without = question.can_go_without().then(|| match question.doing() {
-            "Continue" => "Continue without the Project's Hooks".to_owned(),
-            doing => format!("{doing} without the Project's Hooks"),
+            "Continue" => "Continue without Hooks".to_owned(),
+            doing => format!("{doing} without Hooks"),
         });
         choices.extend(without.clone().map(DialogChoice::new));
         choices.push(DialogChoice::new(CANCEL));
@@ -98,10 +98,10 @@ impl HexApp {
     /// Lists what was trusted. A row takes it back.
     pub(super) fn vcs_list_trusted(&mut self) {
         let rows = trust::trusted().into_iter().map(|(about, place)| {
-            let mut choice = Choice::new("t", format!("Revoke trust of  {place}"));
+            let mut choice = Choice::new("t", format!("Revoke Trust:  {place}"));
             choice.detail = match about {
-                About::Settings => "its settings may start programs",
-                About::Hooks => "its files may run as hooks",
+                About::Settings => "its settings can start programs",
+                About::Hooks => "its files can run as hooks",
             }
             .to_owned();
             choice.icon = "git-branch".to_owned();
@@ -109,15 +109,15 @@ impl HexApp {
         });
         let rows: Vec<_> = rows.collect();
         if rows.is_empty() {
-            return self.set_status("You haven't trusted any repository.", false);
+            return self.set_status("No trusted repositories", false);
         }
         self.dawn_pick("Trusted Repositories", rows);
     }
 
     pub(in crate::app) fn vcs_stop_trusting(&mut self, about: About, place: &str) {
         match trust::take_back(about, place) {
-            Ok(()) => self.set_status(format!("{place} isn't trusted any more."), false),
-            Err(why) => self.set_status(format!("It is trusted again when HexRS starts the next time. {why}"), true),
+            Ok(()) => self.set_status(format!("Trust revoked: {place}"), false),
+            Err(why) => self.set_status(format!("Trust is revoked for this session only, the change can't be saved. {why}"), true),
         }
         self.vcs.borrow_mut().request_refresh_all();
     }
@@ -127,9 +127,9 @@ fn text_of(question: &Question) -> (String, String) {
     let name = |asked: &Asked| asked.folder.file_name().unwrap_or(asked.folder.as_os_str()).to_string_lossy().into_owned();
     let is_about_hooks = question.asked.iter().all(|asked| asked.about == About::Hooks);
     let heading = match question.asked.as_slice() {
-        [asked] if is_about_hooks => format!("Run the hooks of \"{}\"?", name(asked)),
+        [asked] if is_about_hooks => format!("Run the Git hooks of \"{}\"?", name(asked)),
         [asked] => format!("Trust \"{}\"?", name(asked)),
-        _ => "Trust what git would run?".to_owned(),
+        _ => "Trust these Git settings and hooks?".to_owned(),
     };
     let mut message = String::new();
     for asked in &question.asked {
@@ -139,18 +139,17 @@ fn text_of(question: &Question) -> (String, String) {
         }
         let what = match (&asked.why, asked.about) {
             (Some(why), _) => why.clone(),
-            (None, About::Hooks) => format!("Git runs these files as hooks when something changes there.\n{names}"),
-            (None, About::Settings) => format!("Git would go by these settings and files, and some of them can start programs.\n{names}"),
+            (None, About::Hooks) => format!("Git executes these files as hooks when something changes in the repository.\n{names}"),
+            (None, About::Settings) => format!("Git applies these settings and files. Some of them can start programs.\n{names}"),
         };
         message += &format!("{}\n{what}\n\n", asked.folder.display());
     }
     message += match (question.can_be_trusted(), is_about_hooks) {
         (true, true) => {
-            "If you trust them, programs of this project may run, also ones that these files start. It holds until one of \
-             these files changes."
+            "If you trust them, programs of this project can run, including programs started by these files. Trust ends when one of these files changes."
         }
-        (true, false) => "If you trust it, programs of this project may run. It holds until something of this changes.",
-        (false, _) => "HexRS can't ask you to trust this, since it can't tell what would run.",
+        (true, false) => "If you trust it, programs of this project can run. Trust ends when any of this changes.",
+        (false, _) => "This can't be trusted, because Hex can't determine what would run.",
     };
     (heading, message)
 }

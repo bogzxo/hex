@@ -214,8 +214,12 @@ fn a_command_that_opens_a_side_panels_box_gives_it_the_keyboard() {
         window.frame();
     }
 
-    // No file open, the keyboard last in the middle of the window.
-    window.click(800.0, 300.0);
+    // No file open, the keyboard last on the start screen, whose corner has nothing to press. While the side bar slides in,
+    // the first of its cards goes past the middle of the window, and a click there opens the lesson.
+    window.comes_to_rest();
+    let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+    let corner = app.welcome.root().and_then(|root| app.ui.bounds(root)).expect("the start screen").min();
+    window.click(corner.x + 4.0, corner.y + 4.0);
     run(&mut window, AppAction::OpenFindInFiles);
     window.types("jump");
     assert_eq!(searched(&mut window).0, "jump", "with no file open");
@@ -315,15 +319,15 @@ fn the_search_keeps_to_the_open_files_when_told_to() {
         }
     }
     // The find bar of a file calls them hits as well.
-    assert_eq!(found(&mut window, 2), "2 hits in 2 files");
+    assert_eq!(found(&mut window, 2), "2 matches in 2 files");
     window.holding(false, true);
     window.key(Key::O, None);
     window.holding(false, false);
-    assert_eq!(found(&mut window, 1), "1 hit in 1 open file");
+    assert_eq!(found(&mut window, 1), "1 match in 1 open file");
     window.holding(false, true);
     window.key(Key::O, None);
     window.holding(false, false);
-    assert_eq!(found(&mut window, 2), "2 hits in 2 files");
+    assert_eq!(found(&mut window, 2), "2 matches in 2 files");
     let _ = fs::remove_dir_all(&folder);
 }
 
@@ -506,7 +510,7 @@ fn a_letter_typed_after_unsaved_text_came_back_is_added_to_it() {
 /// macOS puts its three buttons at the left of the bar, everywhere else Hex draws its own at the right.
 #[test]
 fn the_title_bar_has_the_buttons_of_the_system() {
-    use horizon::desktop::DesktopSnapshot;
+    use horizon::desktop::{DesktopSnapshot, FrameInsets};
     use horizon_ui::panels::TitleBar;
 
     let folder = std::env::temp_dir().join(format!("hex-typing-bar-{}", std::process::id()));
@@ -530,9 +534,11 @@ fn the_title_bar_has_the_buttons_of_the_system() {
     let mac = cfg!(target_os = "macos");
     let (own, left) = bar(false);
     assert_eq!(own, !mac);
-    assert_eq!(left, if mac { 114.0 } else { 42.0 });
+    // The mark has a square of the bar for itself, and the bar is 44 high now.
+    let buttons = if mac { FrameInsets::MACOS_TRAFFIC_LIGHTS.leading } else { 0.0 };
+    assert_eq!(left, 44.0 + buttons);
     // In full screen the system takes its buttons away.
-    assert_eq!(bar(true).1, 42.0);
+    assert_eq!(bar(true).1, 44.0);
     assert_eq!(bar(false).1, left);
     let _ = fs::remove_dir_all(&folder);
 }

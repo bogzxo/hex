@@ -507,6 +507,7 @@ fn problems(path: &Path, lines: usize) -> Vec<DiagnosticItem> {
             } else {
                 Severity::Warning
             },
+            source: String::new(),
         })
         .collect()
 }

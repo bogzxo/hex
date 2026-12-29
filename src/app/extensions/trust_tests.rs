@@ -151,7 +151,7 @@ fn a_new_extension_runs_only_after_a_yes_and_then_at_each_start() {
     let question = ask(&mut window, "marks");
     assert!(question.contains("Trust \"marks\"?"), "{question}");
     assert!(question.contains(&*place.own("marks").file_name().unwrap().to_string_lossy()), "{question}");
-    assert!(question.contains("extensions") && question.contains("can read and change files"), "{question}");
+    assert!(question.contains("extensions") && question.contains("read and write access to the open folders"), "{question}");
     for no in [Key::Escape, Key::Enter, Key::Space] {
         if !is_asked(&mut window) {
             ask(&mut window, "marks");
@@ -206,9 +206,9 @@ fn an_extension_that_has_changed_is_asked_about_again() {
         assert!(!runs(&mut window, "marks"), "{what}");
         assert_eq!(trust_in(&mut window, "marks"), Trust::Changed, "{what}");
         let said = app(&mut window).shell_said();
-        assert!(said.contains("\"marks\" has changed since you trusted it"), "{what}: {said}");
+        assert!(said.contains("The extension \"marks\" has changed since you trusted it"), "{what}: {said}");
         let question = ask(&mut window, "marks");
-        assert!(question.contains("\"marks\" has changed"), "{what}: {question}");
+        assert!(question.contains("Files of \"marks\" have changed"), "{what}: {question}");
         say_yes(&mut window);
         assert!(runs(&mut window, "marks"), "{what}");
     }
@@ -273,7 +273,7 @@ fn a_record_that_cannot_be_read_trusts_nothing() {
         assert!(!runs(&mut window, "marks"), "{what}");
         assert_eq!(trust_in(&mut window, "marks"), Trust::Missing, "{what}");
         let said = app(&mut window).shell_said();
-        assert!(said.contains("can't read which of your extensions it may run"), "{what}: {said}");
+        assert!(said.contains("Can't read the list of trusted extensions"), "{what}: {said}");
         assert_eq!(fs::read(place.record()).unwrap(), bytes, "{what}: it is left as it is");
     }
 
@@ -411,14 +411,14 @@ fn the_question_says_what_it_can_do_and_where_its_settings_lead() {
     let place = Place::new().with("marks", settings, MARK);
     let mut window = place.start();
     let question = ask(&mut window, "marks");
-    assert!(question.contains("can't start programs itself, but it can change files that other programs run"), "{question}");
+    assert!(question.contains("can't start processes, but it can modify files that other programs execute"), "{question}");
     assert!(!question.contains("Word list"), "{question}");
     tap(&mut window, Key::Escape);
     window.frame();
     let home = Value::String("C:/Users/somebody".to_owned());
     app(&mut window).extensions.set_setting_value("marks", "file", home).unwrap();
     let question = ask(&mut window, "marks");
-    assert!(question.contains("reaches C:/Users/somebody") && question.contains("\"Word list\""), "{question}");
+    assert!(question.contains("gets access to C:/Users/somebody") && question.contains("\"Word list\""), "{question}");
 
     // Nothing in a name or a path turns the letters round or begins a line of its own.
     assert_eq!(super::trust::shown("C:/a\u{202e}b\nc"), "C:/a\u{fffd}b\u{fffd}c");
@@ -497,7 +497,7 @@ fn trust_taken_back_in_one_window_counts_in_the_other() {
     assert!(!runs(&mut second, "one") && runs(&mut second, "two"));
     assert_eq!(trust_in(&mut second, "one"), Trust::Missing);
     let said = mistakes(&mut second);
-    assert!(said.iter().any(|said| said.contains("taken back in another window")), "{said:?}");
+    assert!(said.iter().any(|said| said.contains("revoked in another window")), "{said:?}");
 
     app(&mut first).extensions.take_trust_back("two").unwrap();
     command(&mut second, "two", "Mark");

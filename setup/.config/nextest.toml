@@ -1,0 +1,19 @@
+# `cargo nextest run` gives each test a process of its own.
+nextest-version = "0.9.100"
+
+[profile.default]
+fail-fast = false
+# A test that takes a minute hangs. It is ended with all that it started, fails under its name, and the others go on.
+slow-timeout = { period = "30s", terminate-after = 2 }
+failure-output = "immediate-final"
+
+# Each of these works on six threads and writes some thousand files, and Windows looks into every one of them. With a dozen of them at once each
+# takes nine times as long as alone.
+[[profile.default.overrides]]
+filter = "binary(=ends) & test(/^(while_|whoever_stops_)/)"
+threads-required = 6
+
+# These start real programs, which Windows looks into before each start.
+[[profile.default.overrides]]
+filter = "test(/really_ended_from_outside/)"
+threads-required = 3

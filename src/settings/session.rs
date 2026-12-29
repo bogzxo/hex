@@ -15,12 +15,13 @@ use super::model::{
     LEAST_INTERFACE_SIZE, MOST_INTERFACE_SIZE, RECENT_FILE, RECENT_FOLDERS_FILE, SESSION_FILE, SETTINGS_FILE,
     UnavailableCredentialStore, portable_path_str,
 };
-use super::panel::SettingsPanel;
+use super::panel::SettingsFiles;
 use super::persistence::{load_with_legacy, save_to_with_store};
 use super::shared::FileMistake;
+use super::starts::Start;
 use super::text::load_texts;
 use crate::bridge::{AppSnapshot, BottomTab, SidebarView};
-use crate::dock::Dock;
+use crate::dock::{DEFAULT_BOTTOM_RATIO, Dock};
 use crate::editor::{Editor, EditorError, TabId};
 use horizon_hidl::{HidlDocument, HidlObject, Value, run_with_host};
 use horizon_text::{TextDocument, TextPosition};
@@ -40,11 +41,15 @@ use thiserror::Error;
 
 pub const DOCK_LAYOUT_FILE: &str = "dawn_panels.json";
 const SESSION_LOCK: &str = "hex_session.lock";
+const START_FILE: &str = "hex_start.txt";
+/// After so many starts in a row that didn't get done the unsaved text isn't opened either. The last two were without the folder
+/// and its files, so it can be the reason.
+const TEXT_WAITS_AFTER: u32 = 3;
 pub const SESSION_SAVE_EVERY: Duration = Duration::from_secs(3);
 
 /// How many files are kept, and as many folders.
 pub const MAX_RECENT: usize = 40;
-/// How many of them the welcome page and the File menu have. The list of the command has them all.
+/// How many of them the File menu has. The list of the command has them all.
 pub const SHOWN_RECENT: usize = 8;
 /// Hex's texts, in the `localisation` folder of the settings folder.
 pub const TEXT_FILE: &str = "en-gb.hor";
@@ -61,9 +66,9 @@ pub const MAX_PANEL: f32 = 520.0;
 
 #[derive(Debug, Error)]
 pub enum SessionError {
-    #[error("session parse error: {0}")]
+    #[error("can't parse the session: {0}")]
     Parse(String),
-    #[error("session I/O error: {0}")]
+    #[error("can't access the session: {0}")]
     Io(#[from] std::io::Error),
 }
 
@@ -164,7 +169,16 @@ pub struct EngineWindowPlace {
     pub bounds: WindowBounds,
 }
 
-/// So many projects have a place for that window. The one used longest ago gives way.
+/// How the preview beside the text of a scene was left in a project.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScenePreview {
+    pub project: PathBuf,
+    pub is_open: bool,
+    /// As large as somebody made it, `None` for as large as it comes.
+    pub size: Option<[f32; 2]>,
+}
+
+/// So many projects have a place for that window, and a preview. The one used longest ago gives way.
 const MOST_ENGINE_WINDOWS: usize = 30;
 
 // ---- Open document references (Editor owns live documents) --------------------------------------
@@ -404,7 +418,7 @@ impl DockSnapshot {
         let bottom_ratio = if self.bottom_height > 0.0 {
             (self.bottom_height / safe_h).clamp(0.10, 0.55)
         } else {
-            0.225
+            DEFAULT_BOTTOM_RATIO
         };
         (sidebar_ratio, props_ratio, bottom_ratio)
     }
@@ -473,7 +487,7 @@ impl DockSnapshot {
             _ => 0.0,
         };
         let bottom_height = match bottom_ratio {
-            Some(r) if (0.0..0.95).contains(&r) && (r - 0.225).abs() > 0.002 => {
+            Some(r) if (0.0..0.95).contains(&r) && (r - DEFAULT_BOTTOM_RATIO).abs() > 0.002 => {
                 (r * safe_h).clamp(MIN_PANEL, MAX_PANEL)
             }
             _ => 0.0,
@@ -529,6 +543,8 @@ pub struct SessionState {
     pub ui_scale: Option<f32>,
     /// Where the window of the Engine workspace is, for the projects used last. The latest is the first.
     pub engine_windows: Vec<EngineWindowPlace>,
+    /// The previews of scenes, as each project has them. The latest is the first.
+    pub scene_previews: Vec<ScenePreview>,
     /// The split editor, `None` for one pane.
     pub split: Option<SplitSnapshot>,
     pub dock: DockSnapshot,
@@ -558,6 +574,7 @@ impl Default for SessionState {
             window_bounds: None,
             ui_scale: None,
             engine_windows: Vec::new(),
+            scene_previews: Vec::new(),
             split: None,
             dock: DockSnapshot::default(),
             dock_layout_json: None,
@@ -628,6 +645,7 @@ impl SessionState {
             window_bounds: None,
             ui_scale: None,
             engine_windows: Vec::new(),
+            scene_previews: Vec::new(),
             split: None,
             dock,
             dock_layout_json: None,
@@ -717,6 +735,19 @@ impl SessionState {
                     .add("bounds", bounds_object(&window.bounds))
             })
             .collect();
+        let scene_previews: Vec<HidlObject> = self
+            .scene_previews
+            .iter()
+            .map(|preview| {
+                let object = HidlObject::new()
+                    .add("project", preview.project.to_string_lossy().as_ref())
+                    .add("is_open", preview.is_open);
+                match preview.size {
+                    Some([width, height]) => object.add("width", width).add("height", height),
+                    None => object,
+                }
+            })
+            .collect();
 
         let dock = HidlObject::new()
             .add("sidebar_on_right", self.dock.sidebar_on_right)
@@ -751,6 +782,7 @@ impl SessionState {
                 self.active_document_index.map(|i| i as i32).unwrap_or(-1),
             )
             .add("engine_windows", engine_windows)
+            .add("scene_previews", scene_previews)
             .add("dock", dock)
             .add("active_sidebar_view", sidebar_view_key(self.active_sidebar_view))
             .add("active_bottom_tab", bottom_tab_key(self.active_bottom_tab))
@@ -788,7 +820,7 @@ impl SessionState {
         }
 
         HidlDocument::new()
-            .comment("HexRS editor session state (open tabs, active tab, window bounds, dock layout).")
+            .comment("Session state of the editor: open tabs, active tab, window bounds, dock layout.")
             .declare("session", root, None)
             .write()
             .map_err(|e| SessionError::Parse(e.to_string()))
@@ -803,7 +835,7 @@ impl SessionState {
 
         let Some((_, Value::Object(entries))) = globals.iter().find(|(k, _)| k == "session") else {
             return Err(SessionError::Parse(
-                "session file must declare `let session = { ... };`.".to_string(),
+                "The session file must declare `let session = { ... };`".to_string(),
             ));
         };
 
@@ -984,6 +1016,24 @@ impl SessionState {
             }
         }
 
+        let mut scene_previews = Vec::new();
+        if let Some(Value::Array(items)) = get("scene_previews") {
+            for item in items {
+                let Value::Object(props) = item else {
+                    continue;
+                };
+                let of = |name: &str| props.iter().find(|(key, _)| key == name).map(|(_, value)| value);
+                let long = |name: &str| of(name).and_then(Value::as_f64).map(|long| long as f32).filter(|long| *long > 0.0);
+                if let Some(project) = of("project").and_then(Value::as_str).filter(|project| !project.is_empty()) {
+                    scene_previews.push(ScenePreview {
+                        project: PathBuf::from(project),
+                        is_open: of("is_open").and_then(Value::as_bool).unwrap_or(false),
+                        size: long("width").zip(long("height")).map(|(width, height)| [width, height]),
+                    });
+                }
+            }
+        }
+
         let dock = match get("dock") {
             Some(Value::Object(d)) => {
                 let b = |k: &str, default: bool| {
@@ -1043,6 +1093,7 @@ impl SessionState {
             window_bounds,
             ui_scale,
             engine_windows,
+            scene_previews,
             split,
             dock,
             dock_layout_json,
@@ -1195,6 +1246,8 @@ pub struct SessionPaths {
     pub session_file: PathBuf,
     /// Locked by the window that writes the session.
     pub session_lock: PathBuf,
+    /// There while a start isn't done, see [`Start`].
+    pub start_file: PathBuf,
     pub dock_layout_file: PathBuf,
     pub backups_folder: PathBuf,
     /// Hex's texts, `localisation/en-gb.hor` (what a user changes to say things their way).
@@ -1214,6 +1267,7 @@ impl SessionPaths {
             recent_folders_file: dir.join(RECENT_FOLDERS_FILE),
             session_file: dir.join(SESSION_FILE),
             session_lock: dir.join(SESSION_LOCK),
+            start_file: dir.join(START_FILE),
             dock_layout_file: dir.join(DOCK_LAYOUT_FILE),
             backups_folder: dir.join("backups"),
             text_file: dir.join("localisation").join(TEXT_FILE),
@@ -1239,6 +1293,10 @@ pub struct StartupReport {
     pub bottom_tab: Option<BottomTab>,
     /// The last run ended in the Engine workspace.
     pub engine_open: bool,
+    /// How many starts right before this one ended before they were done.
+    pub failed_starts: u32,
+    /// What was open last and isn't opened now, since the start before didn't get done.
+    pub left_out: Option<Box<SessionState>>,
     /// Files a preview shows (pictures) that were open: the host opens them as picture tabs, in
     /// this order, then puts the active tab back with [`Self::active_path`].
     pub placeholders: Vec<PathBuf>,
@@ -1269,6 +1327,93 @@ pub struct SessionSaveReport {
     pub errors: Vec<String>,
 }
 
+/// Opens the files of a session in their order, each as it was left, and the split of the editor.
+fn bring_back(session: &SessionState, storage: &dyn SettingsStorage, editor: &mut Editor, report: &mut StartupReport) {
+    let documents = &session.open_documents;
+    // Restore open documents in exact persisted order with pin, caret, scroll, language.
+    let mut active_target_index: Option<usize> = None;
+    // Tab id of each restored entry by its place in the saved list, for the split.
+    let mut restored_tabs: Vec<Option<TabId>> = vec![None; documents.len()];
+    for (saved_idx, doc) in documents.iter().enumerate() {
+        if !storage.exists(&doc.path) {
+            report.skipped_documents.push(doc.path.clone());
+            continue;
+        }
+        if session.active_document_index == Some(saved_idx) {
+            report.active_path = Some(doc.path.clone());
+        }
+        // A picture is no text: the host opens it as a picture tab.
+        if doc.placeholder {
+            report.placeholders.push(doc.path.clone());
+            report.restored_documents += 1;
+            continue;
+        }
+        // A binary file that was open was opened as text, so it is not asked about again.
+        let opened = match editor.open(&doc.path) {
+            Err(EditorError::BinaryFile { .. }) => editor.open_binary_as_text(&doc.path),
+            opened => opened,
+        };
+        match opened {
+            Ok(tab_id) => {
+                if let Some((tab_pos, _)) = editor.tab_by_id(tab_id) {
+                    // Only pinned tabs: unpinning a tab also moves it, to the front.
+                    if doc.pinned {
+                        let _ = editor.pin_tab(tab_pos, true);
+                    } else if doc.preview {
+                        editor.restore_preview(tab_id);
+                    }
+                    if let Some(lang) = &doc.language_override {
+                        let _ = editor.set_active_language_id(Some(lang));
+                    }
+                    editor.go_to_position(doc.cursor_line, doc.cursor_column);
+                    if let Some(tab) = editor.tab_by_id_mut(tab_id) {
+                        // Before the text is scrolled, since what is folded takes no room.
+                        doc.folds.close_in(tab.editor_mut());
+                        if doc.scroll_pixels > 0.0 {
+                            tab.editor_mut().set_scroll_pixels(doc.scroll_pixels);
+                        }
+                    }
+                    if session.active_document_index == Some(saved_idx) {
+                        active_target_index = Some(tab_pos);
+                    }
+                    restored_tabs[saved_idx] = Some(tab_id);
+                    report.restored_documents += 1;
+                }
+            }
+            Err(err) => {
+                report.skipped_documents.push(doc.path.clone());
+                report
+                    .warnings
+                    .push(format!("Can't restore '{}': {err}", doc.path.display()));
+            }
+        }
+    }
+    if let Some(active_idx) = active_target_index {
+        let _ = editor.select_tab(active_idx);
+    }
+
+    // The split editor: the active document stays the first pane, the saved second one
+    // opens beside it.
+    if let Some(split) = session.split
+        && active_target_index.is_some()
+        && let Some(Some(secondary)) = restored_tabs.get(split.secondary).copied()
+        && editor.open_to_side(secondary)
+    {
+        editor.set_split_ratio(split.ratio);
+        editor.set_split_stacked(split.stacked);
+        editor.set_active_pane_left(split.active_left);
+        editor.focus_split_pane(split.focus_secondary);
+        // A session of before the groups had tabs of their own names none, so all are where the active one is.
+        let here = usize::from(!split.active_left);
+        let groups = documents.iter().zip(&restored_tabs).enumerate().filter_map(|(place, (doc, tab))| {
+            let group = if place == split.secondary { 1 - here } else { here };
+            let usual = [group == 0, group == 1];
+            Some(((*tab)?, if doc.groups == [false; 2] { usual } else { doc.groups }))
+        });
+        editor.restore_groups(groups);
+    }
+}
+
 /// Whether a window of Hex has the session in the data folder `root` now.
 pub fn has_a_window(root: &Path) -> bool {
     let mut claim = Claim::default();
@@ -1287,6 +1432,7 @@ pub struct SessionController {
     recent_files: Recents,
     recent_folders: Recents,
     claim: Claim,
+    start: Start,
     backups: UnsavedBackups,
     /// What [`Self::watch`] saw last.
     watched: Option<u64>,
@@ -1301,6 +1447,7 @@ pub struct SessionController {
     /// sets them with [`Self::set_picture_tabs`]).
     pictures: Vec<(TabId, PathBuf)>,
     engine_windows: Vec<EngineWindowPlace>,
+    scene_previews: Vec<ScenePreview>,
     dirty: bool,
 }
 
@@ -1320,6 +1467,7 @@ impl SessionController {
             recent_files: Recents::default(),
             recent_folders: Recents::default(),
             claim: Claim::default(),
+            start: Start::default(),
             backups: UnsavedBackups::new(None),
             watched: None,
             copies_due: None,
@@ -1330,6 +1478,7 @@ impl SessionController {
             last_saved_dock_json: None,
             pictures: Vec::new(),
             engine_windows: Vec::new(),
+            scene_previews: Vec::new(),
             dirty: false,
         }
     }
@@ -1354,12 +1503,15 @@ impl SessionController {
         self.paths.as_ref()
     }
 
-    /// Tells a new Settings window where its files are, so that it writes a change as soon as it is made.
-    pub fn connect(&self, panel: &mut SettingsPanel) {
-        if let (Some(paths), Some(storage)) = (&self.paths, &self.storage) {
-            let (settings, keys) = (paths.settings_file.clone(), paths.keys_file.clone());
-            panel.configure_persistence(Rc::clone(storage), Some(settings), Some(keys), Some(Rc::clone(&self.credential_store)));
-        }
+    /// Where the Settings window writes a change, as soon as it is made.
+    pub fn files(&self) -> Option<SettingsFiles> {
+        let (paths, storage) = (self.paths.as_ref()?, self.storage.as_ref()?);
+        Some(SettingsFiles {
+            storage: Rc::clone(storage),
+            settings: paths.settings_file.clone(),
+            keys: paths.keys_file.clone(),
+            secrets: Rc::clone(&self.credential_store),
+        })
     }
 
     /// Asks for the session, before [`Self::startup`]. Another window may have it.
@@ -1372,6 +1524,16 @@ impl SessionController {
     /// Whether the session belongs to another window.
     pub fn is_beside(&self) -> bool {
         self.claim.is_beside()
+    }
+
+    /// Once in every frame, with the time in milliseconds. After how long it wants one, `None` when the start is done.
+    pub fn start_tick(&mut self, now: u64) -> Option<u64> {
+        self.start.tick(now)
+    }
+
+    /// Hex ends, and not by a crash.
+    pub fn start_is_done(&mut self) {
+        self.start.done();
     }
 
     pub fn recent_files(&self) -> &RecentFiles {
@@ -1410,6 +1572,20 @@ impl SessionController {
         }
     }
 
+    /// The preview of scenes in a project, as it was left.
+    pub fn scene_preview(&self, project: &Path) -> Option<&ScenePreview> {
+        self.scene_previews.iter().find(|preview| preview.project == project)
+    }
+
+    pub fn keep_scene_preview(&mut self, preview: ScenePreview) {
+        if self.scene_preview(&preview.project) != Some(&preview) {
+            self.scene_previews.retain(|kept| kept.project != preview.project);
+            self.scene_previews.insert(0, preview);
+            self.scene_previews.truncate(MOST_ENGINE_WINDOWS);
+            self.dirty = true;
+        }
+    }
+
     pub fn remember_file(&mut self, path: impl Into<PathBuf>) {
         self.recent_files.remember(path.into());
         self.dirty = true;
@@ -1418,6 +1594,13 @@ impl SessionController {
     pub fn remember_folder(&mut self, folder: impl Into<PathBuf>) {
         self.recent_folders.remember(folder.into());
         self.dirty = true;
+    }
+
+    /// Whether this file or folder was open lately.
+    #[must_use]
+    pub fn is_recent(&self, path: &Path) -> bool {
+        let mut all = self.recent_files.list().entries().iter().chain(self.recent_folders.list().entries());
+        all.any(|entry| same_path(entry, path))
     }
 
     /// Takes a file or folder that isn't there any more out of the recent ones.
@@ -1533,6 +1716,7 @@ impl SessionController {
             window_bounds,
             ui_scale: resolved_scale,
             engine_windows: self.engine_windows.clone(),
+            scene_previews: self.scene_previews.clone(),
             split,
             dock: dock_snap,
             dock_layout_json,
@@ -1591,7 +1775,7 @@ impl SessionController {
 
         // 1b. Hex's texts, when the user has a file of their own (the English is in the code).
         if let Err(err) = load_texts(storage.as_ref(), &paths.text_file) {
-            report.warnings.push(format!("texts not read: {err}"));
+            report.warnings.push(format!("Can't read the localization file: {err}"));
         }
 
         // 2. Keybindings (dawn_keys.hor) + Visual Studio layer.
@@ -1617,11 +1801,17 @@ impl SessionController {
             && let Ok(json) = storage.read(&paths.dock_layout_file)
         {
             if let Err(err) = dock.load_layout_json(&json) {
-                report.warnings.push(format!("dock layout ignored: {err}"));
+                report.warnings.push(format!("Dock layout ignored: {err}"));
             } else {
                 self.last_saved_dock_json = Some(json);
             }
         }
+
+        // A window beside another one opens nothing of the last session.
+        if !self.is_beside() {
+            report.failed_starts = self.start.begin(&paths.start_file);
+        }
+        let is_careful = report.failed_starts > 0;
 
         // 5. Session restore (only when settings.reopen_last is enabled).
         let mut session_loaded: Option<SessionState> = None;
@@ -1629,6 +1819,7 @@ impl SessionController {
             match SessionState::load_from(storage.as_ref(), &paths.session_file) {
                 Ok(Some(session)) => {
                     self.engine_windows = session.engine_windows.clone();
+                    self.scene_previews = session.scene_previews.clone();
                     if self.is_beside() {
                         // Where they were is worth knowing, but they belong to the other Hex.
                         self.engine_windows.iter_mut().for_each(|window| window.is_out = false);
@@ -1654,19 +1845,19 @@ impl SessionController {
             {
                 report
                     .warnings
-                    .push(format!("session dock layout ignored: {err}"));
+                    .push(format!("Dock layout of the session ignored: {err}"));
             }
             report.window_bounds = session.window_bounds;
             report.sidebar_view = Some(session.active_sidebar_view);
             report.open_parts.clone_from(&session.open_parts);
             report.bottom_tab = Some(session.active_bottom_tab);
-            report.engine_open = session.engine_open;
+            report.engine_open = session.engine_open && !is_careful;
             Recalled::Searches.restore(session.searches.clone());
             Recalled::Replacements.restore(session.replacements.clone());
             if let Some(scale) = session.ui_scale {
                 report.ui_scale = scale.clamp(LEAST_INTERFACE_SIZE, MOST_INTERFACE_SIZE);
             }
-            if cli_folder.is_none() {
+            if cli_folder.is_none() && !is_careful {
                 if let Some(ws) = &session.last_workspace
                     && storage.exists(ws)
                 {
@@ -1684,93 +1875,12 @@ impl SessionController {
                 (cli_folder, session.last_workspace.as_deref()),
                 (Some(asked), Some(last)) if !same_path(asked, last)
             );
-            let documents: &[OpenDocumentRef] = if elsewhere {
-                &[]
-            } else {
-                &session.open_documents
-            };
-
-            // Restore open documents in exact persisted order with pin, caret, scroll, language.
-            let mut active_target_index: Option<usize> = None;
-            // Tab id of each restored entry by its place in the saved list, for the split.
-            let mut restored_tabs: Vec<Option<TabId>> = vec![None; documents.len()];
-            for (saved_idx, doc) in documents.iter().enumerate() {
-                if !storage.exists(&doc.path) {
-                    report.skipped_documents.push(doc.path.clone());
-                    continue;
-                }
-                if session.active_document_index == Some(saved_idx) {
-                    report.active_path = Some(doc.path.clone());
-                }
-                // A picture is no text: the host opens it as a picture tab.
-                if doc.placeholder {
-                    report.placeholders.push(doc.path.clone());
-                    report.restored_documents += 1;
-                    continue;
-                }
-                // A binary file that was open was opened as text, so it is not asked about again.
-                let opened = match editor.open(&doc.path) {
-                    Err(EditorError::BinaryFile { .. }) => editor.open_binary_as_text(&doc.path),
-                    opened => opened,
-                };
-                match opened {
-                    Ok(tab_id) => {
-                        if let Some((tab_pos, _)) = editor.tab_by_id(tab_id) {
-                            // Only pinned tabs: unpinning a tab also moves it, to the front.
-                            if doc.pinned {
-                                let _ = editor.pin_tab(tab_pos, true);
-                            } else if doc.preview {
-                                editor.restore_preview(tab_id);
-                            }
-                            if let Some(lang) = &doc.language_override {
-                                let _ = editor.set_active_language_id(Some(lang));
-                            }
-                            editor.go_to_position(doc.cursor_line, doc.cursor_column);
-                            if let Some(tab) = editor.tab_by_id_mut(tab_id) {
-                                // Before the text is scrolled, since what is folded takes no room.
-                                doc.folds.close_in(tab.editor_mut());
-                                if doc.scroll_pixels > 0.0 {
-                                    tab.editor_mut().set_scroll_pixels(doc.scroll_pixels);
-                                }
-                            }
-                            if session.active_document_index == Some(saved_idx) {
-                                active_target_index = Some(tab_pos);
-                            }
-                            restored_tabs[saved_idx] = Some(tab_id);
-                            report.restored_documents += 1;
-                        }
-                    }
-                    Err(err) => {
-                        report.skipped_documents.push(doc.path.clone());
-                        report
-                            .warnings
-                            .push(format!("could not restore '{}': {err}", doc.path.display()));
-                    }
-                }
-            }
-            if let Some(active_idx) = active_target_index {
-                let _ = editor.select_tab(active_idx);
-            }
-
-            // The split editor: the active document stays the first pane, the saved second one
-            // opens beside it.
-            if let Some(split) = session.split
-                && active_target_index.is_some()
-                && let Some(Some(secondary)) = restored_tabs.get(split.secondary).copied()
-                && editor.open_to_side(secondary)
-            {
-                editor.set_split_ratio(split.ratio);
-                editor.set_split_stacked(split.stacked);
-                editor.set_active_pane_left(split.active_left);
-                editor.focus_split_pane(split.focus_secondary);
-                // A session of before the groups had tabs of their own names none, so all are where the active one is.
-                let here = usize::from(!split.active_left);
-                let groups = documents.iter().zip(&restored_tabs).enumerate().filter_map(|(place, (doc, tab))| {
-                    let group = if place == split.secondary { 1 - here } else { here };
-                    let usual = [group == 0, group == 1];
-                    Some(((*tab)?, if doc.groups == [false; 2] { usual } else { doc.groups }))
-                });
-                editor.restore_groups(groups);
+            if !elsewhere && !is_careful {
+                bring_back(&session, storage.as_ref(), editor, &mut report);
+            } else if !elsewhere && recover {
+                let mut left = session.clone();
+                left.last_workspace = left.last_workspace.filter(|folder| cli_folder.is_none() && storage.exists(folder));
+                report.left_out = Some(Box::new(left));
             }
             self.last_saved_session = Some(session);
         }
@@ -1793,7 +1903,11 @@ impl SessionController {
 
         // 7. The unsaved text of a Hex that did not end properly.
         if recover {
-            let (entries, unreadable) = self.backups.take_over();
+            let (mut entries, unreadable) = self.backups.take_over();
+            let mut not_opened = Vec::new();
+            if report.failed_starts >= TEXT_WAITS_AFTER {
+                not_opened = std::mem::take(&mut entries).into_iter().map(|entry| self.backups.keep_aside(entry)).collect();
+            }
             // The caret may have moved on since the text was copied, and then the session is the newer
             // one. When the texts are not the same, the copy of a later one was still being written.
             let saved = fs::metadata(&paths.session_file).and_then(|m| m.modified());
@@ -1811,6 +1925,16 @@ impl SessionController {
             report.backups = self.backups.restore_into_editor(entries, editor, &newer);
             report.backups.scenes = scenes;
             report.backups.unreadable = unreadable;
+            report.backups.not_opened = not_opened;
+        }
+
+        // What came back with its unsaved text is open.
+        if let Some(left) = &mut report.left_out {
+            let is_open = |path: &Path| editor.tabs().iter().any(|tab| tab.path().is_some_and(|open| same_path(open, path)));
+            let is_there = |document: &OpenDocumentRef| is_open(&document.path) || !storage.exists(&document.path);
+            if left.last_workspace.is_none() && left.open_documents.iter().all(is_there) {
+                report.left_out = None;
+            }
         }
 
         // 8. Explicit CLI files open last so they stay active in front of restored tabs.
@@ -1826,7 +1950,7 @@ impl SessionController {
                 Err(err) => {
                     report
                         .warnings
-                        .push(format!("could not open '{}': {err}", path.display()));
+                        .push(format!("Can't open '{}': {err}", path.display()));
                     continue;
                 }
             }
@@ -1837,6 +1961,15 @@ impl SessionController {
             self.recent_files.remember(path.clone());
         }
 
+        report
+    }
+
+    /// Opens the files that were left out, see [`StartupReport::left_out`].
+    pub fn bring_back(&self, left: &SessionState, editor: &mut Editor) -> StartupReport {
+        let mut report = StartupReport::default();
+        if let Some(storage) = &self.storage {
+            bring_back(left, storage.as_ref(), editor, &mut report);
+        }
         report
     }
 
@@ -1979,7 +2112,7 @@ impl SessionController {
                     self.last_saved_dock_json = Some(json.clone());
                     report.dock_saved = true;
                 }
-                Err(err) => report.errors.push(format!("dock save failed: {err}")),
+                Err(err) => report.errors.push(format!("Can't save the dock layout: {err}")),
             }
         }
 
@@ -2031,6 +2164,7 @@ impl SessionController {
             ui_scale,
             solution_path,
         );
+        self.start.done();
         let (Some(paths), Some(storage)) = (self.paths.clone(), self.storage.clone()) else {
             return report;
         };
@@ -2040,7 +2174,7 @@ impl SessionController {
         if !self.backups.flush(Duration::from_secs(5)) {
             report
                 .errors
-                .push("the copies of unsaved text took too long".to_owned());
+                .push("Timeout while backing up unsaved changes".to_owned());
         }
 
         match save_to_with_store(
@@ -2072,5 +2206,25 @@ impl SessionController {
         // Another window may go on with the session now.
         self.claim.give_back();
         report
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_has_its_preview_as_it_was_left() {
+        let mut controller = SessionController::new();
+        let one = |project: &str, is_open, size| ScenePreview { project: project.into(), is_open, size };
+        controller.keep_scene_preview(one("D:/yard", true, None));
+        controller.keep_scene_preview(one("D:/hall", true, Some([520.0, 330.0])));
+        controller.keep_scene_preview(one("D:/yard", false, None));
+        assert_eq!(controller.scene_previews.len(), 2, "each project once");
+
+        let session = SessionState { scene_previews: controller.scene_previews.clone(), ..SessionState::default() };
+        let text = session.to_hidl().expect("a text");
+        let read = SessionState::from_hidl(&text).expect("what was written");
+        assert_eq!(read.scene_previews, [one("D:/yard", false, None), one("D:/hall", true, Some([520.0, 330.0]))], "{text}");
     }
 }

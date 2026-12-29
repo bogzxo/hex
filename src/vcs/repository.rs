@@ -13,7 +13,7 @@ use super::graph::{GIT_GRAPH_LOG_FORMAT, GitGraphRow, build_graph_layout, parse_
 use super::guard;
 use super::line_staging::build_patch_for_line_range;
 use super::merge::{
-    DiskKind, DiskStamp, GitOperation, GitUnmergedFile, MergeModel, MergeRefusal,
+    DiskKind, DiskStamp, GitOperation, GitUnmergedFile, MergeFile, MergeRefusal,
     MergeRefusalKind, MergeSessionData, parse_unmerged_stages,
 };
 use super::process::{self, DEFAULT_TIMEOUT, NETWORK_TIMEOUT};
@@ -21,7 +21,7 @@ use super::stash::{GitStashEntry, STASH_LIST_FORMAT};
 use super::trust::{self, AtHand};
 use super::view::RefKind;
 use super::status::{
-    GitBranch, GitCommitOfFile, GitLogCommit, GitStatus, GitTag, find_repository_root,
+    Compared, GitBranch, GitCommitOfFile, GitLogCommit, GitStatus, GitTag, find_repository_root,
     repo_relative,
 };
 use crate::editor::{TextEncoding, decode_bytes, detect_encoding, encode_text, legacy};
@@ -124,12 +124,20 @@ impl GitRepository {
             return Err(res.said());
         }
         let mut status = GitStatus::parse(&self.root, &res.output);
+        let has_two_sides = status.has_two_sides();
         if status.has_changed_lines() {
             // Without it the files are there all the same, only not how much is new in them.
-            let count = ["diff", "--numstat", "-z", "-M", "--no-ext-diff", "--no-textconv", "HEAD", "--"];
-            let counted = process::run(&self.root, &count, None, DEFAULT_TIMEOUT);
-            if counted.ok() {
-                status.count_lines(&counted.output);
+            let mut count = |between: &[&str], compared| {
+                let arguments = [&["diff", "--numstat", "-z", "-M", "--no-ext-diff", "--no-textconv"][..], between, &["--"]].concat();
+                let counted = process::run(&self.root, &arguments, None, DEFAULT_TIMEOUT);
+                if counted.ok() {
+                    status.count_lines(&counted.output, compared);
+                }
+            };
+            count(&["HEAD"], Compared::CommitAndFiles);
+            if has_two_sides {
+                count(&["--cached"], Compared::CommitAndStaged);
+                count(&[], Compared::StagedAndFiles);
             }
         }
         Ok(status)
@@ -239,12 +247,12 @@ impl GitRepository {
     }
 
     /// What a version of a file holds, `None` when the file isn't in it.
-    fn bytes_of(&self, spec: &str) -> Option<Vec<u8>> {
+    pub(super) fn bytes_of(&self, spec: &str) -> Option<Vec<u8>> {
         process::run_bytes(&self.root, &["show", spec], DEFAULT_TIMEOUT).ok()
     }
 
     /// The text of a version of `path` and its encoding. One from before Unicode is the one the file in the folder has.
-    fn text_of(&self, bytes: &[u8], path: &Path) -> (String, TextEncoding) {
+    pub(super) fn text_of(&self, bytes: &[u8], path: &Path) -> (String, TextEncoding) {
         if (bytes.is_ascii() || (detect_encoding(bytes) == TextEncoding::Utf8 && std::str::from_utf8(bytes).is_err()))
             && let encoding @ TextEncoding::Legacy(old) = self.encoding_on_disk(path)
             && let Some(text) = legacy::decode(bytes, old)
@@ -331,33 +339,14 @@ impl GitRepository {
         let limit = format!("--max-count={max_count}");
         let fmt = format!("--format={GIT_GRAPH_LOG_FORMAT}");
         let mut args = vec!["log", &limit, "--topo-order", "--decorate=short", &fmt];
-        args.push(rev.unwrap_or("--all"));
+        match rev {
+            Some(rev) => args.push(rev),
+            // A stash and the notes of commits are commits as well, but nobody made them as a part of the history.
+            None => args.extend(["--exclude=refs/stash", "--exclude=refs/notes/*", "--all"]),
+        }
         let res = process::run(&self.root, &args, None, DEFAULT_TIMEOUT);
         if res.ok() {
             Ok(build_graph_layout(parse_graph_log(&res.output)))
-        } else {
-            Err(res.said())
-        }
-    }
-
-    /// Reads full commit details and patch for `hash`.
-    pub fn show_commit(&self, hash: &str) -> Result<String, String> {
-        process::validate_ref(hash)?;
-        let res = process::run(
-            &self.root,
-            &[
-                "show",
-                "--stat",
-                "--patch",
-                "--no-color",
-                "--format=%H%n%an <%ae>%n%ad%n%n%B",
-                hash,
-            ],
-            None,
-            DEFAULT_TIMEOUT,
-        );
-        if res.ok() {
-            Ok(res.output)
         } else {
             Err(res.said())
         }
@@ -394,7 +383,7 @@ impl GitRepository {
         if !res.ok() {
             // A file that another program holds stops git after the stash is made, with a part of the files gone.
             if self.stash_list().is_ok_and(|now| now.len() > before) {
-                return Err(format!("{IN_THE_STASH}stash@{{0}}, but git could not finish.\n\n{}", res.said()));
+                return Err(format!("{IN_THE_STASH}stash@{{0}}, but Git couldn't finish.\n\n{}", res.said()));
             }
             return Err(res.said());
         }
@@ -419,10 +408,10 @@ impl GitRepository {
     /// stays in the stash and the error names it.
     pub fn stash_bring_back(&self, message: &str) -> Result<(), String> {
         let entries = self.stash_list().map_err(|error| {
-            format!("{IN_THE_STASH}stash@{{0}} \"{message}\", since git could not list the stashes.\n\n{error}")
+            format!("{IN_THE_STASH}stash@{{0}} \"{message}\", because Git can't list the stashes.\n\n{error}")
         })?;
         let Some(entry) = entries.iter().find(|entry| entry.short_message() == message.trim()) else {
-            return Err(format!("The stash \"{message}\" is not in the list any more, something else has taken it."));
+            return Err(format!("The stash \"{message}\" no longer exists."));
         };
         let name = format!("stash@{{{}}}", entry.index);
         let mut res = process::run(&self.root, &["stash", "pop", "--index", "--quiet", &name], None, DEFAULT_TIMEOUT);
@@ -433,7 +422,7 @@ impl GitRepository {
         if res.ok() {
             return Ok(());
         }
-        Err(format!("{IN_THE_STASH}{name} \"{message}\", since they did not come back cleanly.\n\n{}", res.said()))
+        Err(format!("{IN_THE_STASH}{name} \"{message}\", because they can't be applied without conflicts.\n\n{}", res.said()))
     }
 
     /// Whether a file in this stash was staged in a version that is neither the committed one nor the one on disk.
@@ -453,22 +442,6 @@ impl GitRepository {
     /// Drops `stash@{index}`.
     pub fn stash_drop(&self, index: usize) -> Result<(), String> {
         self.run_stash_verb("drop", index)
-    }
-
-    /// Returns the unified patch for `stash@{index}` (including untracked files).
-    pub fn stash_show(&self, index: usize) -> Result<String, String> {
-        let spec = format!("stash@{{{index}}}");
-        let res = process::run(
-            &self.root,
-            &["stash", "show", "-p", "--no-color", "--include-untracked", &spec],
-            None,
-            DEFAULT_TIMEOUT,
-        );
-        if res.ok() {
-            Ok(res.output)
-        } else {
-            Err(res.said())
-        }
     }
 
     /// Applies a unified diff patch directly to the index (`git apply --cached --unidiff-zero -`).
@@ -497,7 +470,7 @@ impl GitRepository {
     ) -> Result<(), String> {
         let rel = self.relative(path);
         let patch = build_patch_for_line_range(&rel, before, after, start_line, end_line, false)
-            .ok_or_else(|| "No changed lines in selection.".to_owned())?;
+            .ok_or_else(|| "The selection contains no changed lines.".to_owned())?;
         self.stage_patch(&patch)
     }
 
@@ -512,7 +485,7 @@ impl GitRepository {
     ) -> Result<(), String> {
         let rel = self.relative(path);
         let patch = build_patch_for_line_range(&rel, before, after, start_line, end_line, true)
-            .ok_or_else(|| "No changed lines in selection.".to_owned())?;
+            .ok_or_else(|| "The selection contains no changed lines.".to_owned())?;
         self.unstage_patch(&patch)
     }
 
@@ -527,7 +500,7 @@ impl GitRepository {
     ) -> Result<(), String> {
         let rel = self.relative(path);
         let patch = build_patch_for_line_range(&rel, before, after, start_line, end_line, true)
-            .ok_or_else(|| "No changed lines in selection.".to_owned())?;
+            .ok_or_else(|| "The selection contains no changed lines.".to_owned())?;
         self.revert_patch(&patch)
     }
 
@@ -615,7 +588,7 @@ impl GitRepository {
     /// Commits staged changes with `message` using `--cleanup=whitespace` (preserves `#` headings).
     pub fn commit(&self, message: &str, no_verify: bool, sign_off: bool) -> Result<(), String> {
         if message.trim().is_empty() {
-            return Err("Commit message cannot be empty.".to_owned());
+            return Err("The commit message is empty.".to_owned());
         }
         let mut args = vec!["commit", "--file=-", "--cleanup=whitespace"];
         if no_verify {
@@ -637,14 +610,14 @@ impl GitRepository {
         }
         let status = run(&["status", "--porcelain"]);
         let clean = status.ok() && status.output.trim().is_empty();
-        if clean { "There are no changes to commit." } else { "Nothing is staged. Stage the changes to commit first." }
+        if clean { "No changes to commit." } else { "No staged changes. Stage changes to commit them." }
             .to_owned()
     }
 
     /// Amends HEAD with `message` and any currently staged changes.
     pub fn amend(&self, message: &str) -> Result<(), String> {
         if message.trim().is_empty() {
-            return Err("Commit message cannot be empty.".to_owned());
+            return Err("The commit message is empty.".to_owned());
         }
         let res = process::run(
             &self.root,
@@ -658,7 +631,7 @@ impl GitRepository {
     /// Undoes HEAD via `git reset --soft HEAD~1`, refusing unborn or initial commits.
     pub fn undo_last_commit(&self) -> Result<(), String> {
         if !self.has_commit() {
-            return Err("There's no commit to undo yet.".to_owned());
+            return Err("No commit to undo.".to_owned());
         }
         let has_parent = process::run(
             &self.root,
@@ -668,7 +641,7 @@ impl GitRepository {
         )
         .ok();
         if !has_parent {
-            return Err("That's the first commit; there's nothing before it to go back to.".to_owned());
+            return Err("The first commit can't be undone.".to_owned());
         }
         let res = process::run(
             &self.root,
@@ -793,7 +766,7 @@ impl GitRepository {
                 || st.mine.as_ref().is_some_and(|s| s.is_unsupported_mode())
                 || st.theirs.as_ref().is_some_and(|s| s.is_unsupported_mode())
             {
-                return Err("Resolve this symbolic link, folder, or submodule with Git.".to_owned());
+                return Err("Resolve this symbolic link, folder or submodule in the terminal.".to_owned());
             }
             let base = match &st.base {
                 Some(b) => self.read_blob(&b.object_id)?,
@@ -809,19 +782,17 @@ impl GitRepository {
             };
             let mine_deleted = st.mine.is_none();
             let theirs_deleted = st.theirs.is_none();
-            let model = if mine_deleted || theirs_deleted {
-                MergeModel::binary(base, mine, theirs)
+            let file = if mine_deleted || theirs_deleted {
+                MergeFile::binary(base, mine, theirs)
             } else {
-                MergeModel::from_three_bytes(&base, &mine, &theirs, "Current", "Base", "Incoming")
+                MergeFile::from_three_bytes(&base, &mine, &theirs)
             };
             return Ok(MergeSessionData {
                 repo: Some(self.root.clone()),
                 path: path.to_path_buf(),
                 title,
-                mine_label: "Current (HEAD)".to_owned(),
-                theirs_label: "Incoming".to_owned(),
-                base_label: "Base".to_owned(),
-                model,
+                sides: self.sides_of(&rel),
+                file,
                 stages,
                 mine_deleted,
                 theirs_deleted,
@@ -836,19 +807,17 @@ impl GitRepository {
             len: raw.len() as u64,
             ..disk
         };
-        let (text, enc) = super::merge::text_of(&raw, None).ok_or_else(|| "It isn't a text file.".to_owned())?;
-        let model = MergeModel::from_markers(&text, enc);
-        if model.conflict_count() == 0 {
-            return Err("No merge conflict markers found in file.".to_owned());
+        let (text, enc) = super::merge::text_of(&raw, None).ok_or_else(|| "Not a text file.".to_owned())?;
+        let file = MergeFile::from_markers(&text, enc);
+        if file.texts().is_none_or(|texts| texts.conflict_count() == 0) {
+            return Err("No conflict markers found in the file.".to_owned());
         }
         Ok(MergeSessionData {
             repo: Some(self.root.clone()),
             path: path.to_path_buf(),
             title,
-            mine_label: "Current".to_owned(),
-            theirs_label: "Incoming".to_owned(),
-            base_label: "Base".to_owned(),
-            model,
+            sides: self.sides_of(&rel),
+            file,
             stages: None,
             mine_deleted: false,
             theirs_deleted: false,
@@ -887,7 +856,7 @@ impl GitRepository {
             return Err(MergeRefusal::new(
                 MergeRefusalKind::WrongPath,
                 format!(
-                    "{} is not a file inside repository {}; nothing was changed.",
+                    "{} isn't a file in the repository {}. Nothing was changed.",
                     path.display(),
                     self.root.display()
                 ),
@@ -898,7 +867,7 @@ impl GitRepository {
                 return Err(MergeRefusal::new(
                     MergeRefusalKind::WrongPath,
                     format!(
-                        "This merge session is for {} but the save targets {rel}; nothing was changed.",
+                        "This merge session is for {}, but the save is for {rel}. Nothing was changed.",
                         expected.path
                     ),
                 ));
@@ -907,7 +876,7 @@ impl GitRepository {
         let current = self.read_unmerged_stages(path).map_err(|error| {
             MergeRefusal::new(
                 MergeRefusalKind::Git,
-                format!("Could not read the Git index for {name}: {error}"),
+                format!("Can't read the Git index for {name}: {error}"),
             )
         })?;
         match (expected_stages, current.as_ref()) {
@@ -915,9 +884,7 @@ impl GitRepository {
                 return Err(MergeRefusal::new(
                     MergeRefusalKind::IndexResolved,
                     format!(
-                        "{name} is no longer conflicted in the Git index (it was resolved, or the \
-                         merge/rebase ended, outside this editor). Nothing was saved. Your choices \
-                         stay in this editor; copy what you need, then refresh Source Control."
+                        "{name} no longer has a conflict in the Git index. It was resolved, or the merge or rebase ended outside this editor. Nothing was saved. Copy what you need from this editor, then refresh Source Control."
                     ),
                 ));
             }
@@ -925,9 +892,7 @@ impl GitRepository {
                 return Err(MergeRefusal::new(
                     MergeRefusalKind::IndexChanged,
                     format!(
-                        "The Git conflict stages for {name} changed since the merge editor opened \
-                         (another merge, rebase step, or checkout). Nothing was saved. Reopen the \
-                         merge editor from Source Control; your merge result stays here until you close it."
+                        "The conflict in {name} has changed since this editor was opened, for example through another merge, rebase step or checkout. Nothing was saved. Reopen the merge editor from Source Control. Your result stays here until you close it."
                     ),
                 ));
             }
@@ -945,14 +910,14 @@ impl GitRepository {
         let now = DiskStamp::capture(path).map_err(|error| {
             MergeRefusal::new(
                 MergeRefusalKind::DiskUnreadable,
-                format!("Could not read {name} to check it before saving: {error}"),
+                format!("Can't read {name} before saving: {error}"),
             )
         })?;
         if !matches!(now.kind, DiskKind::File | DiskKind::Missing) {
             return Err(MergeRefusal::new(
                 MergeRefusalKind::DiskChanged,
                 format!(
-                    "{name} is now {} on disk; refusing to write through it. Nothing was saved.",
+                    "{name} is now {} on disk. Hex doesn't write through it. Nothing was saved.",
                     now.kind.label()
                 ),
             ));
@@ -961,9 +926,7 @@ impl GitRepository {
             return Err(MergeRefusal::new(
                 MergeRefusalKind::DiskChanged,
                 format!(
-                    "{name} was changed outside the merge editor ({}). Nothing was saved. Close this \
-                     editor and reopen the conflict to merge against the current file; your choices \
-                     stay here until you close it.",
+                    "{name} was changed outside the merge editor ({}). Nothing was saved. Close this editor and reopen the conflict to merge with the current file. Your choices stay here until you close it.",
                     now.difference_from(expected_disk)
                 ),
             ));
@@ -992,7 +955,7 @@ impl GitRepository {
         if !res.ok() {
             return Err(MergeRefusal::new(
                 MergeRefusalKind::Git,
-                format!("git add failed for {rel}: {}", res.said()),
+                format!("Can't stage {rel} (git add): {}", res.said()),
             ));
         }
         match self.read_unmerged_stages(path) {
@@ -1003,7 +966,7 @@ impl GitRepository {
             )),
             Err(error) => Err(MergeRefusal::new(
                 MergeRefusalKind::Git,
-                format!("Staged {rel} but could not confirm the index: {error}"),
+                format!("{rel} is staged, but the index can't be verified: {error}"),
             )),
         }
     }
@@ -1027,7 +990,7 @@ impl GitRepository {
 
     fn apply_patch(&self, patch: &str, args: &[&str]) -> Result<(), String> {
         if patch.is_empty() {
-            return Err("Empty patch.".to_owned());
+            return Err("The patch is empty.".to_owned());
         }
         let index = args.contains(&"--cached");
         let bytes = bytes_of_patch(patch, |name| self.form_to_write(&self.root.join(name), index))?;
@@ -1247,7 +1210,7 @@ pub(super) fn explain_network(said: String) -> String {
     ];
     if signs_in.iter().any(|sign| lower.contains(sign)) {
         format!(
-            "{said}\n\nHex runs git without a terminal, so it cannot ask for a password here. Sign in once from a terminal with Git Credential Manager (or use an SSH key), then try again."
+            "{said}\n\nHex runs Git without a terminal, so Git can't ask for a password. Sign in once in a terminal with Git Credential Manager, or use an SSH key, then try again."
         )
     } else {
         said
@@ -1340,6 +1303,26 @@ mod tests {
         let settings = ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"];
         let done = hidden("git").args(settings).args(arguments).current_dir(folder).output().expect("git runs");
         assert!(done.status.success(), "git {arguments:?}: {done:?}");
+    }
+
+    #[test]
+    fn the_history_has_no_stash_in_it() {
+        let root = std::env::temp_dir().join(format!("hex-no-stash-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("a folder");
+        make(&root, &[("main", "one", &[("a.txt", "one\n")]), ("other", "theirs", &[("b.txt", "theirs\n")])]);
+        fs::write(root.join("a.txt"), "two\n").expect("a change");
+        git(&root, &["stash", "push", "-q", "-m", "later"]);
+        git(&root, &["notes", "add", "-m", "a note", "main"]);
+        let hex = GitRepository::new(&root);
+        let subjects = |revision| {
+            let rows = hex.graph(10, revision).expect("the history");
+            rows.into_iter().map(|row| row.commit.subject).collect::<Vec<_>>()
+        };
+        assert_eq!(subjects(None), ["theirs", "one"]);
+        assert_eq!(subjects(Some("main")), ["one"]);
+        assert_eq!(hex.stash_list().map(|stashes| stashes.len()), Ok(1), "the stash is still there");
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// After every action Hex asks for the state. On Windows each program costs a tenth of a second there.

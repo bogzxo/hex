@@ -154,7 +154,7 @@ impl Parts {
         depth: usize,
     ) -> Result<(), String> {
         if depth > MOST_BASES {
-            return Err(format!("The prefab {base} is made of itself"));
+            return Err(format!("The prefab {base} contains itself"));
         }
         let prefab = load(base)?;
         if !prefab.format.prefab() || prefab.entities.is_empty() {
@@ -452,8 +452,11 @@ pub(super) fn field_value<'a>(fields: &[Field], source: &'a str, keys: &[&str]) 
         .map(|f| &source[f.value.clone()])
 }
 
+/// A number as a file has it, `1_000` too.
 pub(super) fn number(value: &str) -> Option<f32> {
-    let number = value.trim().parse::<f32>().ok()?;
+    let value = value.trim();
+    let number = if value.contains('_') && !value.starts_with('_') { value.replace('_', "").parse::<f32>() } else { value.parse() };
+    let number = number.ok()?;
     number.is_finite().then_some(number)
 }
 
@@ -478,34 +481,7 @@ pub(super) fn vector(value: &str) -> Option<Vec2> {
 }
 
 /// A 3D scene that shows something when it is played.
-const NEW_3D: &str = "\
-scene 3d
-
-entity Camera {
-    position: (6, 4, 8),
-    rotation: (-20, 37, 0),
-    Camera3D view {},
-}
-
-entity Sun {
-    position: (0, 10, 0),
-    rotation: (-48, 38, 0),
-    DirectionalLight3D light {},
-}
-
-entity Sky {
-    Environment3D environment {},
-}
-
-// Gives what stands in this box the light that floors and walls throw back.
-entity Light {
-    position: (0, 1.5, 0),
-    LightProbeVolume3D probes {
-        size: (25, 5, 25),
-        spacing: 2,
-    },
-}
-";
+const NEW_3D: &str = "scene 3d\n\nentity Camera {\n    position: (6, 4, 8),\n    rotation: (-20, 37, 0),\n    Camera3D view {},\n}\n\nentity Sun {\n    position: (0, 10, 0),\n    rotation: (-48, 38, 0),\n    DirectionalLight3D light {},\n}\n\nentity Sky {\n    Environment3D environment {},\n}\n\n// Indirect lighting for everything inside this volume\nentity Light {\n    position: (0, 1.5, 0),\n    LightProbeVolume3D probes {\n        size: (25, 5, 25),\n        spacing: 2,\n    },\n}\n";
 
 pub(super) fn vector3(value: &str) -> Option<Vec3> {
     let (_, value) = value.split_once('(').or_else(|| value.split_once('['))?;
@@ -688,7 +664,7 @@ fn removed_inside(name: &str) -> String {
 impl<'a> Parser<'a> {
     fn new(source: &'a str) -> Result<Self, String> {
         if source.len() > MAX_BYTES {
-            return Err("Scene document is larger than 8 MiB".into());
+            return Err("Scene file exceeds 8 MiB".into());
         }
         let mut tokens: Vec<Token> = Vec::new();
         let mut stack: Vec<(usize, u8)> = Vec::new();
@@ -709,7 +685,7 @@ impl<'a> Parser<'a> {
                     i = source[i + 2..]
                         .find("*/")
                         .map(|n| i + n + 4)
-                        .ok_or_else(|| on_line(source, start, "the comment that begins here has no end"))?;
+                        .ok_or_else(|| on_line(source, start, "unterminated block comment"))?;
                     continue;
                 }
                 b'"' => {
@@ -722,23 +698,23 @@ impl<'a> Parser<'a> {
                                 break;
                             }
                             Some(_) => i += 1,
-                            None => return Err(on_line(source, start, "the text that begins here has no closing quote")),
+                            None => return Err(on_line(source, start, "unterminated string literal")),
                         }
                     }
                 }
                 b @ (b'{' | b'[' | b'(') => {
                     if stack.len() >= 128 {
-                        return Err(on_line(source, start, "too many brackets inside of each other"));
+                        return Err(on_line(source, start, "brackets nested too deeply"));
                     }
                     stack.push((tokens.len(), b));
                     i += 1;
                 }
                 b @ (b'}' | b']' | b')') => {
                     let Some((open, left)) = stack.pop() else {
-                        return Err(on_line(source, start, &format!("nothing was opened that this '{}' closes", b as char)));
+                        return Err(on_line(source, start, &format!("unmatched closing '{}'", b as char)));
                     };
                     if !matches!((left, b), (b'{', b'}') | (b'[', b']') | (b'(', b')')) {
-                        return Err(on_line(source, start, &format!("a '{}' is closed by this '{}'", left as char, b as char)));
+                        return Err(on_line(source, start, &format!("mismatched brackets: '{}' closed by '{}'", left as char, b as char)));
                     }
                     tokens[open].close = Some(tokens.len());
                     i += 1;
@@ -760,7 +736,7 @@ impl<'a> Parser<'a> {
             });
         }
         if let Some((open, bracket)) = stack.pop() {
-            let why = format!("the '{}' here is never closed", bracket as char);
+            let why = format!("unclosed '{}'", bracket as char);
             return Err(on_line(source, tokens[open].range.start, &why));
         }
         Ok(Self {
@@ -895,7 +871,7 @@ impl<'a> Parser<'a> {
                 let (kind, name, block) = (self.text(member), self.text(member + 1), member + 2);
                 if kind == "remove" && component_word(name) {
                     if name.contains('.') {
-                        let why = format!("Write '{}' instead of 'remove {name}'", removed_inside(name));
+                        let why = format!("Use '{}' instead of 'remove {name}'", removed_inside(name));
                         return Err(on_line(self.source, self.tokens[member].range.start, &why));
                     }
                     removed.push((self.tokens[member].range.start..self.tokens[member + 1].range.end, name.to_owned()));
@@ -941,15 +917,15 @@ impl<'a> Parser<'a> {
         let format = match self.text(0) {
             "scene" => Format::Scene,
             "prefab" => Format::Prefab,
-            _ => return Err("A document begins with 'scene 2d', 'scene 3d', 'prefab 2d' or 'prefab 3d'".into()),
+            _ => return Err("Expected 'scene 2d', 'scene 3d', 'prefab 2d' or 'prefab 3d' at the start of the document".into()),
         };
         let solid = match self.text(1) {
             "2d" => false,
             "3d" => true,
-            _ => return Err(format!("Write '{0} 2d' or '{0} 3d' in the first line", self.text(0))),
+            _ => return Err(format!("Expected '{0} 2d' or '{0} 3d' in the first line", self.text(0))),
         };
         if self.text(2) == "{" {
-            return Err("The entities of a document have no braces around them".into());
+            return Err("Entities at document level aren't wrapped in braces".into());
         }
         self.read(2, self.tokens.len(), None)?;
         Ok((format, solid, self.entities))
@@ -1275,7 +1251,7 @@ impl Document {
                 Err(error) => return Err(error.to_string()),
             }
         }
-        Err("Too many documents with that name".into())
+        Err("Too many documents with this name".into())
     }
 
     /// Two documents with the same revision have the same text and entities.
@@ -1347,7 +1323,7 @@ impl Document {
         let _slow = SlowRender::scope("the text of a scene", "change");
         edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
         if edits.windows(2).any(|pair| pair[1].0.end > pair[0].0.start) {
-            return Err("Two changes of the text are in the same place".into());
+            return Err("Conflicting edits at the same position".into());
         }
         // From the front to the back, so that a thousand of them don't move a long text a thousand times.
         let added: usize = edits.iter().map(|(_, text)| text.len()).sum();
@@ -1447,7 +1423,7 @@ impl Document {
             return Ok(false);
         }
         if self.dirty() {
-            return Err("It was changed by another program and has unsaved changes here.".into());
+            return Err("The file was changed on disk and has unsaved changes here".into());
         }
         self.take_file(text)?;
         Ok(true)
@@ -1502,6 +1478,11 @@ impl Document {
         self.rename_strokes(old, new);
         self.masks.rename(old, new, root);
         self.lands.rename(old, new, root);
+    }
+
+    /// Whether there is a step back and one forward.
+    pub fn steps(&self) -> [bool; 2] {
+        [!self.undo.is_empty(), !self.redo.is_empty()]
     }
 
     pub fn undo(&mut self) {
@@ -1579,7 +1560,7 @@ impl Document {
             ("scale", old.scale, value.scale, PLACES + tens(1.0 / smaller)),
         ];
         if values.iter().any(|(_, _, new, _)| !new.is_finite()) {
-            return Err("This place is not a number".into());
+            return Err("Invalid number in position".into());
         }
         let values = values.map(|(key, old, new, places)| (key, triple_to(old, places), triple_to(new, places)));
         let changed = values.into_iter().filter(|(_, old, new)| old != new).map(|(key, _, new)| (key, new));
@@ -1813,7 +1794,7 @@ impl Document {
 
     fn transform_edits(&self, index: usize, value: Transform) -> Result<Vec<Change>, String> {
         if self.solid {
-            return Err("A place in a 3D document has three numbers".into());
+            return Err("A 3D position has three numbers".into());
         }
         let node = &self.entities[index];
         let old = node.transform(&self.source);
@@ -1918,7 +1899,7 @@ impl Document {
     }
 
     /// The entity of a prefab that all others are in. A game takes only a prefab with one entity at the top.
-    fn root_of_prefab(&self) -> Option<usize> {
+    pub(super) fn root_of_prefab(&self) -> Option<usize> {
         self.entities.iter().position(|node| node.parent.is_none()).filter(|_| self.format.prefab())
     }
 
@@ -2002,12 +1983,17 @@ impl Document {
         turn: Option<Vec3>,
         parts: &[(&str, Vec<String>)],
     ) -> Result<(), String> {
+        self.as_one_edit(|document| document.preview_with(name, at, turn, parts))
+    }
+
+    /// The same without a step of undo, for a change that goes on.
+    pub(super) fn preview_with(&mut self, name: &str, at: Vec3, turn: Option<Vec3>, parts: &[(&str, Vec<String>)]) -> Result<(), String> {
         let parent = self.root_of_prefab();
         let mut entries = vec![format!("position: {}", triple(self.below_the_root(at)))];
         entries.extend(turn.map(|turn| format!("rotation: {}", triple(turn))));
         entries.extend(parts.iter().map(|(kind, fields)| block_text(&format!("{kind} {}", instance_name(kind, &[])), fields)));
         let text = block_text(&entity_head(&self.free_name(parent, name), None), &entries);
-        self.patch(self.insertion(parent, &text), true)
+        self.patch(self.insertion(parent, &text), false)
     }
 
     /// A new entity of a 3D document with children that are written as at the beginning of a line.
@@ -2087,7 +2073,7 @@ impl Document {
 
     pub fn delete_all(&mut self, chosen: &[usize]) -> Result<(), String> {
         if self.root_of_prefab().is_some_and(|root| chosen.contains(&root)) {
-            return Err("The root of a prefab can't be deleted. Delete what is in it, or its file in the Explorer.".into());
+            return Err("The root of a prefab can't be deleted. Delete its children, or the file in the Explorer.".into());
         }
         let removal = |id: usize| self.removal(&self.entities[id].range);
         self.take_out(self.topmost(chosen).into_iter().map(removal).collect())
@@ -2098,13 +2084,13 @@ impl Document {
         let paths: Vec<_> = self.topmost(chosen).iter().map(|id| super::pipeline::path(self, *id)).collect();
         let mut copies = Vec::with_capacity(paths.len());
         for path in &paths {
-            let index = self.at_path(path).ok_or("What is copied can't be found")?;
+            let index = self.at_path(path).ok_or("Copied entity not found")?;
             let copy = self.copy_to_drag(index)?;
             copies.push(super::pipeline::path(self, copy));
         }
         // A copy moves what stands after it.
         let found: Option<Vec<_>> = copies.iter().map(|path| self.at_path(path)).collect();
-        found.ok_or_else(|| "The copies can't be found".into())
+        found.ok_or_else(|| "Copies not found".into())
     }
 
     /// The entity that the names from the root down lead to.
@@ -2121,14 +2107,14 @@ impl Document {
     /// index of the copy.
     pub fn copy_to_drag(&mut self, index: usize) -> Result<usize, String> {
         if self.root_of_prefab() == Some(index) {
-            return Err("The root of a prefab can't be duplicated, since a prefab has only one. Duplicate what is in it, or its file in the Explorer.".into());
+            return Err("The root of a prefab can't be duplicated, a prefab has exactly one root. Duplicate its children, or the file in the Explorer.".into());
         }
         let (parent, count) = (self.entities[index].parent, self.entities.len());
         let name = self.free_name(parent, &self.entities[index].name);
         self.patch(self.insertion(parent, &self.renamed(index, &name)), false)?;
         let copy = |node: &Entity| node.name == name && node.parent == parent;
         let found = self.entities.iter().rposition(copy).filter(|_| self.entities.len() > count);
-        found.ok_or_else(|| "The copy can't be found".into())
+        found.ok_or_else(|| "Copy not found".into())
     }
 
     /// The text of an entity as at the beginning of a line, with another name.
@@ -2173,7 +2159,7 @@ impl Document {
         if self.at_path(&path) == Some(index) {
             return Ok(path);
         }
-        Err(format!("There are two with the path {}. Give one of them another name first", path.join("/")))
+        Err(format!("Duplicate path {}. Rename one of the entities first.", path.join("/")))
     }
 
     /// Puts several below a new entity at this place of the world. They stay where they are. Answers with where the new
@@ -2186,13 +2172,13 @@ impl Document {
         let parent = parent.or_else(|| self.root_of_prefab().filter(|root| !goes.contains(root)));
         let above = parent.map_or(Affine3A::IDENTITY, |parent| self.world3(parent));
         if goes.is_empty() || above.matrix3.determinant().abs() < 1e-9 {
-            return Err("There is nothing to put into a group".into());
+            return Err("Nothing to group".into());
         }
         let paths = goes.iter().map(|id| self.only_path(*id)).collect::<Result<Vec<_>, _>>()?;
         let name = self.free_name(parent, "Group");
         let mut group = parent.map_or(vec![], |parent| super::pipeline::path(self, parent));
         group.push(name.clone());
-        let lost = || "What goes into the group can't be found".to_owned();
+        let lost = || "Entities to group not found".to_owned();
         self.as_one_edit(|document| {
             let place = format!("position: {}", triple(above.inverse().transform_point3(at)));
             let text = block_text(&entity_head(&name, None), &[place]);
@@ -2210,13 +2196,13 @@ impl Document {
     /// Takes everything out of the groups among `chosen`, which are gone then. Answers with where it is now.
     pub fn ungroup(&mut self, chosen: &[usize]) -> Result<Vec<usize>, String> {
         if self.root_of_prefab().is_some_and(|root| chosen.contains(&root) && self.is_group(root)) {
-            return Err("The root of a prefab can't be ungrouped, since a prefab has one entity that holds all others.".into());
+            return Err("The root of a prefab can't be ungrouped, a prefab has exactly one root.".into());
         }
         let groups = chosen.iter().filter(|id| self.is_group(**id)).map(|id| self.only_path(*id));
         let mut groups = groups.collect::<Result<Vec<_>, _>>()?;
         groups.sort_by_key(Vec::len);
         let mut free: Vec<Vec<String>> = Vec::new();
-        let lost = || "What is in the group can't be found".to_owned();
+        let lost = || "Entities in the group not found".to_owned();
         self.as_one_edit(|document| {
             // The innermost first, so that a group in a group is still where its path says.
             for path in groups.iter().rev() {
@@ -2270,7 +2256,7 @@ impl Document {
         let mut ancestor = parent;
         while let Some(id) = ancestor {
             if id == index {
-                return Err("An entity cannot be parented to its own subtree".into());
+                return Err("An entity can't be parented to its own descendant".into());
             }
             ancestor = self.entities[id].parent;
         }
@@ -2280,7 +2266,7 @@ impl Document {
         let name = if node.parent == parent { node.name.clone() } else { self.free_name(parent, &node.name) };
         let mut text = self.renamed(index, &name);
         if !keep_local && node.parent != parent {
-            let flat = "Cannot reparent under a zero-scale transform";
+            let flat = "Can't reparent under a parent with zero scale";
             // Where it is now is written into the text of the entity by itself.
             let header = if self.solid { "scene 3d" } else { "scene 2d" };
             // With its path, since a copy needs only what differs from what its prefab says.
@@ -2315,7 +2301,7 @@ impl Document {
         self.patch(insertion, false)?;
         // Without one that it stands before, it is the last below its parent.
         let last = || self.entities.iter().rposition(|node| node.parent == parent);
-        before.or_else(last).ok_or_else(|| "What was moved can't be found".into())
+        before.or_else(last).ok_or_else(|| "Moved entity not found".into())
     }
 
     #[cfg(test)]
@@ -2359,7 +2345,12 @@ impl Document {
 
     /// Adds components that are written already as a scene has them, all of them as one edit.
     pub(super) fn add_parts(&mut self, index: usize, parts: &[String]) -> Result<(), String> {
-        self.as_one_edit(|document| document.patch(document.append(&document.entities[index].block, parts), false))
+        self.as_one_edit(|document| document.preview_parts(index, parts))
+    }
+
+    /// The same without a step of undo, for a change that goes on.
+    pub(super) fn preview_parts(&mut self, index: usize, parts: &[String]) -> Result<(), String> {
+        self.patch(self.append(&self.entities[index].block, parts), false)
     }
 
     fn component_edits(&self, index: usize, kind: &str, fields: &[(&str, &str)]) -> Vec<Change> {
@@ -2546,7 +2537,7 @@ impl Document {
             return prefab.preview_field(entity, component, key, value);
         };
         if !parts.has(component) {
-            return Err("The prefab lacks this component".into());
+            return Err("The prefab doesn't have this component".into());
         }
         let key = format!("{}.{key}", component.name);
         let (entity, component, key) = prefab.overridden(0, &key);
@@ -2767,7 +2758,10 @@ pub(super) struct SchemaField {
     /// Its default, or what a value of its type begins with, as a document writes it. Empty for a type that has no such
     /// beginning, as an enum.
     pub value: String,
-    pub range: Option<(f32, f32)>,
+    /// Whether `value` stands like this in the script. `Mood.Calm` is only `Calm` here, and no field of that name is meant.
+    pub is_as_written: bool,
+    /// The ends of its range as they are written, `0` and `max` of `in 0 to max`.
+    pub ends: Option<[String; 2]>,
     /// Whether a document can give it: the fields of a component and the parameters of a behaviour.
     pub is_given: bool,
     /// Whether it has no default, so that somebody has to give a value.
@@ -2789,6 +2783,43 @@ pub(super) struct Script {
     pub fields: Vec<SchemaField>,
     /// The components it expects beside it, each by the name it uses and its kind.
     pub expects: Vec<(String, String)>,
+}
+
+/// What a document has for the field of that name, if it has anything.
+pub(super) type Given<'a, 'text> = &'a (dyn Fn(&str) -> Option<&'text str> + 'a);
+
+impl Script {
+    pub fn field(&self, name: &str) -> Option<&SchemaField> {
+        self.fields.iter().find(|field| field.name == name)
+    }
+
+    /// What the field `name` has while no document says it. That can be what another one has, as in `current: int = max`.
+    /// `None` if it comes down to a value that somebody has to give.
+    pub fn default_of<'a, 'text: 'a>(&'a self, name: &str, given: Given<'_, 'text>) -> Option<&'a str> {
+        let mut field = self.field(name)?;
+        // Fields that name each other in a circle have no value.
+        for _ in &self.fields {
+            let Some(other) = self.field(&field.value).filter(|_| field.is_as_written) else {
+                return (!field.is_needed).then_some(&*field.value);
+            };
+            if let Some(raw) = given(&other.name) {
+                return Some(raw);
+            }
+            field = other;
+        }
+        None
+    }
+
+    /// The ends of the range of the field `name`, if both are plain numbers, or fields that have one, and the first one is
+    /// smaller.
+    pub fn range_of(&self, name: &str, given: Given<'_, '_>) -> Option<(f32, f32)> {
+        let ends = self.field(name)?.ends.as_ref()?;
+        let [first, last] = ends.each_ref().map(|end| match self.field(end) {
+            Some(field) => number(given(&field.name).or_else(|| self.default_of(end, given))?),
+            None => number(end),
+        });
+        Some((first?, last?)).filter(|(first, last)| first < last)
+    }
 }
 
 /// A default of a script as a document writes it: `Mood.Calm` is `Calm` there and `vec2(1, 0)` is `(1, 0)`. The files of a
@@ -2901,7 +2932,6 @@ pub(super) fn script_components(source: &str) -> Vec<Script> {
         let target = (parser.text(behind) == "for").then(|| parser.text(behind + 1).to_owned());
         let members = parser.members(at + 2);
         let mut fields = Vec::new();
-        let mut range = None;
         // A group goes on until the next one begins.
         let mut group: Option<Rc<str>> = None;
         let mut when = None;
@@ -2918,7 +2948,6 @@ pub(super) fn script_components(source: &str) -> Vec<Script> {
                 let (first, last) = (&parser.tokens[open].range, &parser.tokens[parser.close(open)].range);
                 let inside = source[first.end..last.start].trim();
                 match key {
-                    "@range" => range = vector(&source[first.start..last.end]).filter(|v| v.x < v.y).map(|v| (v.x, v.y)),
                     "@group" => group = Some(unquote(inside).into()),
                     "@when" => when = Some(inside.into()),
                     _ => {}
@@ -2951,6 +2980,17 @@ pub(super) fn script_components(source: &str) -> Vec<Script> {
                 _ => "",
             };
             let mut end = i + 3;
+            let mut ends = None;
+            if members.get(end).is_some_and(|&token| parser.text(token) == "in") {
+                let goes_on = |&&token: &&usize| !matches!(parser.text(token), "=" | "," | ";");
+                let count = members[end + 1..].iter().take_while(goes_on).count();
+                if count > 0 {
+                    let (first, last) = (members[end + 1], members[end + count]);
+                    let range = &source[parser.tokens[first].range.start..parser.tokens[parser.close(last)].range.end];
+                    ends = range.split_once(" to ").map(|(first, last)| [first, last].map(|end| end.trim().to_owned()));
+                }
+                end += 1 + count;
+            }
             let has_default = members.get(end).is_some_and(|&token| parser.text(token) == "=") && end + 1 < members.len();
             let raw = if has_default {
                 let a = members[end + 1];
@@ -2976,7 +3016,8 @@ pub(super) fn script_components(source: &str) -> Vec<Script> {
                 name: key.to_owned(),
                 of: kind.to_owned(),
                 value: as_document(raw).to_owned(),
-                range: range.take(),
+                is_as_written: as_document(raw) == raw,
+                ends,
                 is_given,
                 is_needed: is_given && !is_component && !has_default,
                 note: note_above(source, parser.tokens[from.take().unwrap_or(members[i])].range.start),
@@ -3054,7 +3095,7 @@ mod tests {
                 "prefabs.thing" => "prefab 2d\n\nentity Thing: prefabs.base {\n    Sprite2D look {},\n    entity Arm {\n        Sprite2D hand {},\n    },\n}\n",
                 "prefabs.base" => "prefab 2d\n\nentity Base {\n    Collider2D zone {},\n}\n",
                 "prefabs.loop" => "prefab 2d\n\nentity Loop: prefabs.loop {}\n",
-                _ => return Err(format!("There is no prefab '{base}'")),
+                _ => return Err(format!("Prefab not found: '{base}'")),
             };
             Ok(Rc::new(Document::parse(format!("{base}.prefab.hor").into(), source.into())?))
         };
@@ -3209,9 +3250,9 @@ entity Three: prefabs.thing {{}}
     fn a_part_of_a_child_is_taken_away_in_the_child() {
         let read = |inside: &str| Document::parse("Main.scene.hor".into(), format!("scene 2d\n\nentity A: prefabs.thing {{\n{inside}}}\n"));
         let why = read("    remove look,\n    remove Arm.hand,\n").err().unwrap();
-        assert_eq!(why, "line 5: Write 'entity Arm { remove hand, }' instead of 'remove Arm.hand'");
+        assert_eq!(why, "line 5: Use 'entity Arm { remove hand, }' instead of 'remove Arm.hand'");
         let why = read("    remove Arm.Ring.gold,\n").err().unwrap();
-        assert_eq!(why, "line 4: Write 'entity Arm { entity Ring { remove gold, }, }' instead of 'remove Arm.Ring.gold'");
+        assert_eq!(why, "line 4: Use 'entity Arm { entity Ring { remove gold, }, }' instead of 'remove Arm.Ring.gold'");
         let written = read("    remove look,\n    entity Arm {\n        remove hand,\n    },\n").unwrap();
         assert!(written.entities[0].removed_names().eq(["look"]) && written.entities[1].removed_names().eq(["hand"]));
     }
@@ -3331,12 +3372,12 @@ entity Three: prefabs.thing {{}}
 
     #[test]
     fn a_behaviours_parameters_are_its_fields() {
-        let source = "behaviour Hero(\n    @range(80, 260) walk_speed: f32 = 145,\n    jump_velocity: f32 = 375,\n) for prefabs.player {\n    var facing: f32 = 1.0;\n}\n";
+        let source = "behaviour Hero(\n    walk_speed: f32 in 80 to 260 = 145,\n    jump_velocity: f32 = 375,\n) for prefabs.player {\n    var facing: f32 = 1.0;\n}\n";
         let found = script_components(source);
         let fields: Vec<_> = found[0]
             .fields
             .iter()
-            .map(|field| (field.name.as_str(), field.value.as_str(), field.range))
+            .map(|field| (field.name.as_str(), field.value.as_str(), found[0].range_of(&field.name, &|_| None)))
             .collect();
         assert_eq!((&*found[0].name, found[0].target.as_deref()), ("Hero", Some("prefabs.player")));
         assert_eq!(
@@ -3717,7 +3758,7 @@ entity Yard {
     fn a_group_never_takes_another_one_of_the_same_name() {
         let input = "scene 3d\n\nentity Lamp {\n    position: (1, 0, 0),\n}\n\nentity Lamp {\n    position: (2, 0, 0),\n}\n";
         let mut document = doc(input);
-        assert!(document.group(&[1], Vec3::ZERO).unwrap_err().contains("another name"));
+        assert!(document.group(&[1], Vec3::ZERO).unwrap_err().contains("Rename one of the entities"));
         assert_eq!(document.source, input);
         assert!(document.group(&[0], Vec3::ZERO).is_ok());
     }
@@ -3912,7 +3953,7 @@ entity Yard {
     #[test]
     fn what_stands_above_a_parameter_explains_it() {
         let found = script_components(
-            "/// Moves.\nbehaviour Mover(\n    /// Metres in a second,\n    /// uphill too.\n    ///\n    /// Ice doubles it.\n    @range(0, 20) speed: float = 4,\n    /// How high.\n    @range(0, 3)\n    @unit(m) jump: float = 1, steps: int = 2,\n    // Nobody's business.\n    way: vec2,\n) { }\n/// One line.\ncomponent Lamp { glow: float }",
+            "/// Moves.\nbehaviour Mover(\n    /// Metres in a second,\n    /// uphill too.\n    ///\n    /// Ice doubles it.\n    speed: float in 0 to 20 = 4,\n    /// How high.\n    @group(\"Air\")\n    @when(steps > 0) jump: float in 0 to 3 = 1, steps: int = 2,\n    // Nobody's business.\n    way: vec2,\n) { }\n/// One line.\ncomponent Lamp { glow: float }",
         );
         let notes = |script: usize| found[script].fields.iter().map(|field| &*field.note).collect::<Vec<_>>();
         assert_eq!(notes(0), ["Metres in a second, uphill too.\nIce doubles it.", "How high.", "", ""]);
@@ -3922,7 +3963,7 @@ entity Yard {
     #[test]
     fn annotations_say_the_group_and_the_condition() {
         let found = script_components(
-            "behaviour Slime(\n    way: f32 = 60,\n    @group(\"Jump\") jumps: bool = false,\n    @when(jumps && kind == ranged) @range(0, 900) speed: f32 = 300,\n    /// How far.\n    @group(\"Shot (far)\") @when(!jumps)\n    reach: f32 = 5, last: int = 1,\n) { }\ncomponent Lamp { glow: float, @group(\"Light\") @when(glow != 0) wide: bool }",
+            "behaviour Slime(\n    way: f32 = 60,\n    @group(\"Jump\") jumps: bool = false,\n    @when(jumps && kind == ranged) speed: f32 in 0 to 900 = 300,\n    /// How far.\n    @group(\"Shot (far)\") @when(!jumps)\n    reach: f32 = 5, last: int = 1,\n) { }\ncomponent Lamp { glow: float, @group(\"Light\") @when(glow != 0) wide: bool }",
         );
         let said = |script: usize| -> Vec<_> {
             let fields = found[script].fields.iter();
@@ -3939,17 +3980,30 @@ entity Yard {
             ]
         );
         assert_eq!(said(1), [("glow", None, None), ("wide", Some("Light"), Some("glow != 0"))]);
-        assert_eq!((found[0].fields[2].range, &*found[0].fields[3].note), (Some((0.0, 900.0)), "How far."));
+        assert_eq!((found[0].range_of("speed", &|_| None), &*found[0].fields[3].note), (Some((0.0, 900.0)), "How far."));
     }
 
     #[test]
     fn script_schema_keeps_range_and_defaults() {
         let schemas = script_components(
-            "behaviour Movement { @range(0, 20) speed: float = 4, active: bool, offset: vec2 }",
+            "behaviour Movement { speed: float in 0 to 20 = 4, active: bool, offset: vec2 }",
         );
         assert_eq!(schemas[0].name, "Movement");
         let fields = &schemas[0].fields;
-        assert_eq!(fields[0].range, Some((0.0, 20.0)));
+        assert_eq!(schemas[0].range_of("speed", &|_| None), Some((0.0, 20.0)));
+        let ends = |range: &str| {
+            let bar = &script_components(&format!("component Bar {{ now: int in {range}, last: int = 7 }}"))[0];
+            bar.fields.iter().map(|field| (bar.range_of(&field.name, &|_| None), field.value.clone())).collect::<Vec<_>>()
+        };
+        assert_eq!(ends("-5 to 3 = 1"), [(Some((-5.0, 3.0)), "1".to_owned()), (None, "7".to_owned())]);
+        // What isn't a number here has no slider, and the value behind it is still the right one.
+        for range in ["0 to max = 1", "0.. = 1", "0 to list.length - 1 = 1"] {
+            assert_eq!(ends(range), [(None, "1".to_owned()), (None, "7".to_owned())], "{range}");
+        }
+        assert_eq!(ends("0 to 3"), [(Some((0.0, 3.0)), "0".to_owned()), (None, "7".to_owned())]);
+        assert_eq!(ends("0.5 to 1_000 = 1")[0].0, Some((0.5, 1000.0)));
+        // Another field can be an end.
+        assert_eq!(ends("0 to last = 1")[0], (Some((0.0, 7.0)), "1".to_owned()));
         assert_eq!(
             (
                 fields[0].value.as_str(),
@@ -3958,6 +4012,30 @@ entity Yard {
             ),
             ("4", "false", "(0, 0)")
         );
+    }
+
+    #[test]
+    fn a_default_and_an_end_follow_the_field_they_name() {
+        let script = &script_components(
+            "component Health { max: int in 1 to 30 = 6, current: int in 0 to max = max, shown: int = current,
+                kind: Kind = Kind.max, one: int = two, two: int = one }
+            behaviour Shot(most: int, left: int in 0 to most = most) { }",
+        )[..];
+        let [health, shot] = script else { panic!("{script:?}") };
+        let nothing = |_: &str| None;
+        assert_eq!(["max", "current", "shown"].map(|name| health.default_of(name, &nothing)), [Some("6"); 3]);
+        assert_eq!(health.range_of("current", &nothing), Some((0.0, 6.0)));
+        let lower = |name: &str| (name == "max").then_some("3");
+        assert_eq!(["max", "current", "shown"].map(|name| health.default_of(name, &lower)), [Some("6"), Some("3"), Some("3")]);
+        assert_eq!(health.range_of("current", &lower), Some((0.0, 3.0)));
+        let hurt = |name: &str| (name == "current").then_some("2");
+        assert_eq!((health.default_of("shown", &hurt), health.range_of("current", &hurt)), (Some("2"), Some((0.0, 6.0))));
+        // The case of an enum isn't a field, and two fields that name each other have no value.
+        assert_eq!((health.default_of("kind", &lower), health.default_of("one", &nothing)), (Some("max"), None));
+        // Nobody knows how many there are until somebody says it.
+        assert_eq!((shot.default_of("left", &nothing), shot.range_of("left", &nothing)), (None, None));
+        let given = |name: &str| (name == "most").then_some("12");
+        assert_eq!((shot.default_of("left", &given), shot.range_of("left", &given)), (Some("12"), Some((0.0, 12.0))));
     }
 
     #[test]

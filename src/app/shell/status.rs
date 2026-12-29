@@ -3,46 +3,82 @@
 //! Language Mode, the line endings and the encoding open a picker for them, the branch lists the
 //! branches to switch to, the problems count shows or hides the Problems panel and the message opens
 //! the Output panel (an error waiting for the press is let go of).
-//!
-//! The pickers are a second [`PaletteController`], so a pick is a row of the same overlay as the
-//! command palette: `RunCommand("language.set:<id>")` and its kin, run by
-//! [`HexApp::shell_run_status_command`].
 
 use horizon_core::Color;
 use horizon_ui::panels::StatusBar;
 use horizon_ui::{Action, WidgetId};
 
 use super::super::HexApp;
-use crate::bridge::{AppAction, BottomTab};
+use crate::app::dawn_extras::CURRENT;
+use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::editor::{TextEncoding, legacy, line_ending_label};
 use horizon_ui::theme::Tone;
+use crate::tools::checked::{Checked, Help};
 use crate::words::counted;
-use crate::palette::{PaletteCommand, PaletteController, PaletteOutcome};
+use crate::palette::PaletteCommand;
 
 use horizon_text::LineEnding;
 
 /// What the tooltip of each pressable item says (C# `status_bar.*_tip`).
-const BRANCH_TIP: &str = "The branch checked out, click to switch to another";
+const BRANCH_TIP: &str = "Current branch, click to switch";
 const MESSAGE_TIP: &str = "Last message, click for all notifications";
-const CARET_TIP: &str = "Go to a line (Ctrl+G)";
+const CARET_TIP: &str = "Go to Line ({keys})";
 const LANGUAGE_TIP: &str = "Select Language Mode";
-const ENCODING_TIP: &str = "How the lines end and what the file is saved in, click to change";
+const ENCODING_TIP: &str = "Line endings and encoding, click to change";
 const PROBLEMS_TIP: &str = "Errors and warnings, click for the Problems panel";
-const INDENT_TIP: &str = "How the file is indented, click for Editor, Text in the settings";
-const COLUMNS_TIP: &str = "Dragging selects the same columns of every line, click to switch it off";
-const TAB_TIP: &str = "Tab goes to the next control instead of indenting, click to switch it off";
-const BELL_TIP: &str = "Notifications, click for all of them";
+const INDENT_TIP: &str = "Indentation, click for settings";
+const COLUMNS_TIP: &str = "Column selection is on, click to turn it off";
+const TAB_TIP: &str = "Tab moves focus is on, click to turn it off";
+const CHAT_NEEDS_TIP: &str = "An agent has a question. Click to open its chat";
+const CHATS_WORK_TIP: &str = "Chats with running agents. Click to list them";
+const EXECUTION_TIP: &str = "Debug session, click for Run and Debug";
+const BELL_TIP: &str = "Notifications";
 
 /// The room the caret item keeps so the items after it do not shuffle as a number grows a digit.
 const CARET_MIN_WIDTH: f32 = 136.0;
 
+/// How the program that is debugged is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Execution {
+    Running,
+    Paused,
+    /// Stopped at an earlier moment of the recording.
+    Past,
+    Fault,
+}
+
+impl Execution {
+    /// Of a game that stands at no breakpoint.
+    const fn of_game(is_in_past: bool, is_paused: bool) -> Self {
+        match (is_in_past, is_paused) {
+            (true, _) => Self::Past,
+            (false, true) => Self::Paused,
+            (false, false) => Self::Running,
+        }
+    }
+
+    /// The word says the same as the color, for those who don't tell the colors apart.
+    const fn says(self) -> (&'static str, Tone) {
+        match self {
+            Self::Running => ("Running", Tone::Success),
+            Self::Paused => ("Paused", Tone::Warning),
+            Self::Past => ("In history", Tone::Info),
+            Self::Fault => ("Error", Tone::Danger),
+        }
+    }
+}
+
 /// Per-instance status bar state held in [`super::ShellState`]. [`Default`] is cheap and does no I/O.
 #[derive(Default)]
 pub(super) struct StatusState {
-    /// The overlay the language, encoding and line ending pickers are rows of.
-    picker: PaletteController,
     /// The problem counts the items were last written for.
-    problems_shown: Option<(usize, usize, Color)>,
+    problems_shown: Option<(Checked, Color)>,
+    /// Whether the items have their tooltips, with the keys as they are now.
+    pub(super) is_armed: bool,
+    execution_shown: Option<(Execution, Color)>,
+    /// How many chats need the person and how many work, in front of everything else.
+    agents: [usize; 2],
+    agents_shown: Option<([usize; 2], Color)>,
     scene_shown: [String; 2],
     has_told: bool,
     /// The bell stands at the end once there was something to tell.
@@ -50,9 +86,7 @@ pub(super) struct StatusState {
     /// Column selection and Tab that leaves the text, which are named only while they are on.
     modes: Option<[usize; 2]>,
     modes_shown: [bool; 2],
-    /// The Hex Link and edit prediction items, and what they were last written with.
-    link: Option<usize>,
-    link_shown: Option<String>,
+    /// The item of the edit predictions, and what it was last written with.
     predictions: Option<usize>,
     predictions_shown: Option<String>,
     /// What the indent item was last written with.
@@ -79,6 +113,9 @@ enum Indent {
 /// What a status bar item does when it is pressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pressed {
+    Execution,
+    ChatNeeds,
+    ChatsWork,
     Branch,
     Message,
     Caret,
@@ -89,32 +126,19 @@ enum Pressed {
     Columns,
     TabMoves,
     Bell,
-    Link,
     Predictions,
 }
 
-/// How much is wrong, in words.
-#[must_use]
-pub(in crate::app) fn status_problems_text(errors: usize, warnings: usize) -> String {
-    match (errors, warnings) {
-        (0, 0) => "No problems".to_owned(),
-        (_, 0) => counted(errors, "error"),
-        (0, _) => counted(warnings, "warning"),
-        _ => format!("{}, {}", counted(errors, "error"), counted(warnings, "warning")),
-    }
-}
-
-/// The color of these words.
-#[must_use]
-pub(in crate::app) const fn tone_of_problems(errors: usize, warnings: usize) -> Tone {
-    match (errors, warnings) {
-        (0, 0) => Tone::Success,
-        (0, _) => Tone::Warning,
-        _ => Tone::Danger,
-    }
-}
-
 impl HexApp {
+    /// How much is wrong in words, and their color. Without a folder and a file there is nothing to say.
+    pub(in crate::app) fn status_problems(&self) -> (String, Tone) {
+        let (errors, warnings, checked) = (self.status.errors, self.status.warnings, self.checked());
+        if (errors, warnings, checked) == (0, 0, &Checked::NoFile) && self.read_workspace_folders(|folders| folders.is_empty()) != Some(false) {
+            return (String::new(), Tone::Neutral);
+        }
+        checked.words(errors, warnings)
+    }
+
     /// Whether the status bar says anything about a document: one is open, and neither the Engine
     /// nor the agents cover it.
     pub(in crate::app) fn status_shows_document_fields(&self) -> bool {
@@ -136,17 +160,20 @@ impl HexApp {
             (self.status_slots.encoding, ENCODING_TIP),
             (self.status_slots.diagnostics, PROBLEMS_TIP),
             (self.status_slots.indent, INDENT_TIP),
+            (self.status_slots.execution, EXECUTION_TIP),
         ];
-        let armed = self.ui.get::<StatusBar>(bar_id).is_some_and(|bar| {
+        let armed = self.shell_state.status.is_armed && self.ui.get::<StatusBar>(bar_id).is_some_and(|bar| {
             slots
                 .iter()
                 .all(|(index, _)| bar.items().get(*index).is_some_and(|item| item.pressable))
         });
+        let caret_tip = if armed { String::new() } else { self.with_keys(CARET_TIP, "go.line") };
         if !armed && let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id) {
+            self.shell_state.status.is_armed = true;
             for (index, tip) in slots {
                 if let Some(item) = bar.item_mut(index) {
                     item.pressable = true;
-                    item.tooltip = crate::settings::keys_shown(tip);
+                    item.tooltip = if tip == CARET_TIP { caret_tip.clone() } else { crate::settings::keys_shown(tip) };
                 }
             }
             if let Some(item) = bar.item_mut(self.status_slots.cursor) {
@@ -155,12 +182,18 @@ impl HexApp {
             self.ui.request_redraw();
         }
 
-        let counts = (self.status.errors, self.status.warnings);
         // Another theme has other colors.
-        let ink = self.ui.theme.ink_of(tone_of_problems(counts.0, counts.1));
-        let shown = Some((counts.0, counts.1, ink));
-        if self.shell_state.status.problems_shown != shown {
-            self.shell_state.status.problems_shown = shown;
+        let ink = self.ui.theme.ink_of(self.checked().tone(self.status.errors, self.status.warnings));
+        let is_shown = self.shell_state.status.problems_shown.as_ref().is_some_and(|(checked, was)| (checked, *was) == (self.checked(), ink));
+        if !is_shown {
+            let checked = self.checked().clone();
+            let tip = match &checked {
+                Checked::No { why, helps: Some(Help::SetUp) } => format!("{why}. Click for setup in the Problems panel."),
+                Checked::No { why, helps: Some(Help::Trust) } => format!("{why}. Click for options in the Problems panel."),
+                Checked::No { why, .. } | Checked::Soon(why) => format!("{why}. Click for the Problems panel."),
+                Checked::NoFile | Checked::Yes => PROBLEMS_TIP.to_owned(),
+            };
+            self.shell_state.status.problems_shown = Some((checked, ink));
             let index = self.status_slots.diagnostics;
             if let Some(item) = self
                 .ui
@@ -168,12 +201,79 @@ impl HexApp {
                 .and_then(|bar| bar.item_mut(index))
             {
                 item.color = Some(ink);
+                item.tooltip = tip;
             }
         }
+        self.shell_sync_agents_items(bar_id);
+        self.shell_sync_execution_item(bar_id);
         self.shell_sync_extra_status_items(bar_id);
         self.shell_sync_surface_item(bar_id);
         self.shell_sync_note_item(bar_id);
+        self.updates_sync_item(bar_id);
         self.shell_sync_scene_items(bar_id);
+    }
+
+    /// Puts the items for the chats of agents into a new status bar.
+    pub(in crate::app) fn shell_add_agents_items(&mut self, bar: &mut StatusBar) {
+        self.shell_state.status.agents = [CHAT_NEEDS_TIP, CHATS_WORK_TIP].map(|tip| bar.add_item("", false, true, tip));
+        self.shell_state.status.agents_shown = None;
+    }
+
+    fn shell_sync_agents_items(&mut self, bar_id: WidgetId) {
+        let now = self.agentic_count();
+        // Another theme has other colors.
+        let ink = self.ui.theme.ink_of(Tone::Warning);
+        if self.shell_state.status.agents_shown.replace((now, ink)) == Some((now, ink)) {
+            return;
+        }
+        let [needs, works] = now;
+        let says = [if needs == 1 { "1 chat needs input".to_owned() } else { format!("{needs} chats need input") }, format!("{works} running")];
+        let items = self.shell_state.status.agents;
+        if let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id) {
+            for ((index, count), text) in items.into_iter().zip(now).zip(says) {
+                bar.set_text(index, if count == 0 { "" } else { &text });
+            }
+            if let Some(item) = bar.item_mut(items[0]) {
+                item.color = Some(ink);
+            }
+        }
+    }
+
+    /// `None` while nothing is debugged.
+    fn shell_execution(&self) -> Option<Execution> {
+        let is_past = self.engine_viewing_past();
+        let debug = &self.tools.debug;
+        if debug.is_running() && debug.is_game() {
+            // Its debugger knows neither of Pause nor, until the link is closed, that the game has ended.
+            let game = self.engine_child_id().is_some();
+            game.then(|| Execution::of_game(is_past, self.engine_is_paused()))
+        } else if debug.is_running() {
+            Some(Execution::Running)
+        } else if !debug.is_stopped() {
+            is_past.then_some(Execution::Past)
+        } else if debug.is_rewound() {
+            Some(Execution::Past)
+        } else if debug.is_trapped() {
+            Some(Execution::Fault)
+        } else {
+            Some(Execution::Paused)
+        }
+    }
+
+    fn shell_sync_execution_item(&mut self, bar_id: WidgetId) {
+        // Another theme has other colors.
+        let shown = self.shell_execution().map(|state| (state, self.ui.theme.ink_of(state.says().1)));
+        if self.shell_state.status.execution_shown == shown {
+            return;
+        }
+        self.shell_state.status.execution_shown = shown;
+        let index = self.status_slots.execution;
+        if let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id) {
+            bar.set_text(index, shown.map_or("", |(state, _)| state.says().0));
+            if let Some(item) = bar.item_mut(index) {
+                item.color = shown.map(|(_, ink)| ink);
+            }
+        }
     }
 
     /// What is chosen in the scene and how many entities it has, while the Engine workspace is what one sees.
@@ -208,6 +308,11 @@ impl HexApp {
         self.shell_state.status.note_next = note;
     }
 
+    #[cfg(test)]
+    pub(in crate::app) fn shell_note_item(&self) -> Option<usize> {
+        self.shell_state.status.note
+    }
+
     /// The items that the shell adds to the bar, made once, and how the file is indented, written when it changes.
     fn shell_sync_extra_status_items(&mut self, bar_id: WidgetId) {
         if self.shell_state.status.bell.is_none()
@@ -215,7 +320,6 @@ impl HexApp {
         {
             let mode = |tip| bar.add_item("", true, true, tip);
             self.shell_state.status.modes = Some([COLUMNS_TIP, TAB_TIP].map(mode));
-            self.shell_state.status.link = Some(bar.add_item("", true, true, ""));
             self.shell_state.status.predictions = Some(bar.add_item("", true, true, ""));
             self.shell_state.status.bell = Some(bar.add_item("", true, true, BELL_TIP));
         }
@@ -247,7 +351,7 @@ impl HexApp {
         if self.shell_state.status.indent_shown != Some(now) {
             let text = match now {
                 Indent::None => String::new(),
-                Indent::Tabs(width) => format!("Tabs of {width}"),
+                Indent::Tabs(width) => format!("Tab Size: {width}"),
                 Indent::Spaces(width) => counted(width, "space"),
             };
             if let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id) {
@@ -273,37 +377,23 @@ impl HexApp {
         }
     }
 
-    /// The Hex Link and edit prediction items: written when what they say changes, empty when the
-    /// module has nothing to show.
+    /// The item of the edit predictions: written when what it says changes, empty when there is nothing to say.
     fn shell_sync_module_status_items(&mut self, bar_id: WidgetId) {
-        let link = self
-            .hex_link_status_item()
-            .map(|i| (i.text.to_owned(), i.tooltip));
-        let prediction = self
+        let item = self
             .ai_edit_status_item()
             .filter(|_| self.status_shows_document_fields())
-            .map(|i| (i.text, i.tooltip));
-        let rows = [
-            (self.shell_state.status.link, link, true),
-            (self.shell_state.status.predictions, prediction, false),
-        ];
-        for (index, item, is_link) in rows {
-            let Some(index) = index else { continue };
-            let (text, tip) = item.unwrap_or_default();
-            let shown = if is_link {
-                &mut self.shell_state.status.link_shown
-            } else {
-                &mut self.shell_state.status.predictions_shown
-            };
-            if shown.as_deref() == Some(text.as_str()) {
-                continue;
-            }
-            *shown = Some(text.clone());
-            if let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id) {
-                bar.set_text(index, &text);
-                if let Some(slot) = bar.item_mut(index) {
-                    slot.tooltip = tip;
-                }
+            .map(|item| (item.text, item.tooltip));
+        let (text, tip) = item.unwrap_or_default();
+        let status = &mut self.shell_state.status;
+        let Some(index) = status.predictions else { return };
+        if status.predictions_shown.as_deref() == Some(text.as_str()) {
+            return;
+        }
+        status.predictions_shown = Some(text.clone());
+        if let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id) {
+            bar.set_text(index, &text);
+            if let Some(slot) = bar.item_mut(index) {
+                slot.tooltip = tip;
             }
         }
     }
@@ -319,6 +409,10 @@ impl HexApp {
         let Action::Selected(index) = action else {
             return true;
         };
+        if self.updates_is_item(*index) {
+            self.updates_ask_to_restart();
+            return true;
+        }
         let slots = &self.status_slots;
         let status = &self.shell_state.status;
         let pressed = [
@@ -326,7 +420,6 @@ impl HexApp {
             (status.modes.map_or(usize::MAX, |modes| modes[0]), Pressed::Columns),
             (status.modes.map_or(usize::MAX, |modes| modes[1]), Pressed::TabMoves),
             (status.bell.unwrap_or(usize::MAX), Pressed::Bell),
-            (status.link.unwrap_or(usize::MAX), Pressed::Link),
             (
                 status.predictions.unwrap_or(usize::MAX),
                 Pressed::Predictions,
@@ -337,6 +430,9 @@ impl HexApp {
             (slots.language, Pressed::Language),
             (slots.encoding, Pressed::Encoding),
             (slots.diagnostics, Pressed::Problems),
+            (slots.execution, Pressed::Execution),
+            (status.agents[0], Pressed::ChatNeeds),
+            (status.agents[1], Pressed::ChatsWork),
         ]
         .into_iter()
         .find_map(|(slot, pressed)| (slot == *index).then_some(pressed));
@@ -348,6 +444,9 @@ impl HexApp {
 
     fn shell_status_pressed(&mut self, pressed: Pressed) {
         match pressed {
+            Pressed::Execution => self.queue.push(AppAction::RevealSidebarView(SidebarView::Tools)),
+            Pressed::ChatNeeds => self.queue.push(AppAction::RunCommand("agentic.next_needing_me".to_owned())),
+            Pressed::ChatsWork => self.queue.push(AppAction::RunCommand("agentic.chats".to_owned())),
             Pressed::Branch => self.queue.push(AppAction::RunCommand("vcs.switch_branch".to_owned())),
             Pressed::Message => {
                 // An error that waited for the press is let go of.
@@ -364,18 +463,12 @@ impl HexApp {
             Pressed::TabMoves => self.queue.push(AppAction::RunCommand("view.toggle_tab_moves_focus".to_owned())),
             Pressed::Bell => self.shell_open_notification_history(),
             Pressed::Language => {
-                if self
-                    .tools_status_language_item()
-                    .is_some_and(|item| item.set_up.is_some())
-                {
+                if self.tools_can_set_up() {
                     self.tools_open_server_setup();
                 } else {
-                    self.shell_open_language_picker();
+                    self.dawn_language_mode();
                 }
             }
-            Pressed::Link => self
-                .queue
-                .push(AppAction::RunCommand("link.open".to_owned())),
             Pressed::Predictions => self
                 .queue
                 .push(AppAction::RunCommand("ai.toggle_predictions".to_owned())),
@@ -389,83 +482,6 @@ impl HexApp {
                 });
             }
         }
-    }
-
-    /// Whether the language/encoding picker overlay is open.
-    pub(super) fn shell_picker_open(&self) -> bool {
-        self.shell_state.status.picker.is_open()
-    }
-
-    /// Closes the picker overlay (restores the previously focused widget).
-    pub(super) fn shell_close_picker(&mut self) {
-        self.shell_state.status.picker.close(&mut self.ui);
-    }
-
-    /// Routes an action emitted by the picker overlay. Returns `true` when `widget` is the picker.
-    pub(super) fn shell_route_picker_action(&mut self, widget: WidgetId, action: &Action) -> bool {
-        if self.shell_state.status.picker.widget_id() != Some(widget) {
-            return false;
-        }
-        if let Some(PaletteOutcome::Executed { action, .. }) = self
-            .shell_state
-            .status
-            .picker
-            .handle_ui_action(&mut self.ui, widget, action)
-        {
-            self.queue.push(action);
-        }
-        true
-    }
-
-    /// Select Language Mode (C# `DawnScene.ChangeLanguageMode`): Auto Detect first, then every
-    /// language there is, the one the file has marked.
-    pub(super) fn shell_open_language_picker(&mut self) {
-        let (languages, current, overridden, label) = self.with_editor(|ed| {
-            let tab = ed.active_tab();
-            (
-                ed.available_languages(),
-                ed.active_language_id(),
-                tab.and_then(|t| t.language_override().map(str::to_owned)),
-                ed.active_language_label(),
-            )
-        });
-        self.mount_active_editor();
-        if self.editor.is_empty() {
-            return;
-        }
-        let run = |id: String| AppAction::RunCommand(id);
-        let mark = |text: String, on: bool| {
-            if on {
-                format!("{text}  (current)")
-            } else {
-                text
-            }
-        };
-        let mut rows = vec![PaletteCommand::new(
-            "language.auto",
-            format!("Auto Detect ({label})"),
-            run("language.auto".to_owned()),
-        )];
-        rows[0].icon = "wand".to_owned();
-        let mut languages = languages;
-        languages.sort_by_key(|language| language.name.to_lowercase());
-        for language in languages {
-            let id = format!("language.set:{}", language.id);
-            let on = overridden.is_none() && current == language.id
-                || overridden.as_deref() == Some(language.id.as_str());
-            let mut row = PaletteCommand::new(
-                id.clone(),
-                mark(format!("{} ({})", language.name, language.id), on),
-                run(id),
-            );
-            row.icon = "symbol-misc".to_owned();
-            rows.push(row);
-        }
-        self.shell_open_picker_rows(
-            "Select Language Mode",
-            "Select a language for this file",
-            rows,
-        );
     }
 
     /// Line endings and encoding in one list: the swap first (a press of the C# item does that),
@@ -485,7 +501,7 @@ impl HexApp {
         let mut row = PaletteCommand::new(
             "line_ending.swap",
             format!(
-                "Swap Line Endings: {} to {}",
+                "Convert Line Endings: {} to {}",
                 line_ending_label(ending),
                 line_ending_label(other)
             ),
@@ -499,7 +515,7 @@ impl HexApp {
             row.detail = encoding.label().to_owned();
             rows.push(row);
         }
-        self.shell_open_picker_rows("Line Endings and Encoding", "Pick one", rows);
+        self.dawn_pick_command("Select line endings or encoding", rows);
     }
 
     /// The encodings, to read the file again in one of them or to save it in one from now on.
@@ -509,7 +525,7 @@ impl HexApp {
         self.mount_active_editor();
         let Some((now, unsaved)) = now else { return };
         if reopen && unsaved {
-            self.set_status("Save the file first. What isn't saved would be lost when it is read again.", true);
+            self.set_status("The file has unsaved changes, which would be lost. Save it before reopening with another encoding.", true);
             return;
         }
         let old = legacy::all().map(TextEncoding::Legacy);
@@ -520,39 +536,12 @@ impl HexApp {
             let mut row = PaletteCommand::new(id.clone(), encoding.label(), AppAction::RunCommand(id));
             row.icon = "file-binary".to_owned();
             if encoding == now {
-                row.detail = "current".to_owned();
+                row.detail = CURRENT.to_owned();
             }
             row
         };
         let rows = unicode.chain(old).map(row).collect();
-        let title = if reopen { "Reopen with Encoding" } else { "Save with Encoding" };
-        self.shell_open_picker_rows(title, "Pick an encoding", rows);
-    }
-
-    /// Opens the picker overlay on `rows` (a pick is queued as the row's action).
-    pub(super) fn shell_open_picker_rows(
-        &mut self,
-        title: &str,
-        placeholder: &str,
-        rows: Vec<PaletteCommand>,
-    ) {
-        self.shell_close_command_palette();
-        self.nav_close_picker();
-        self.shell_state.menus.dismiss(&mut self.ui);
-        let ctx = self.shell_palette_context();
-        let top = self.shell_frame_insets().top + super::PALETTE_GAP;
-        let picker = &mut self.shell_state.status.picker;
-        picker.set_title(title);
-        // The lower edge names the list.
-        picker.set_hint(title);
-        picker.set_only_given_rows();
-        picker.set_placeholder(placeholder);
-        picker.set_top_offset(top);
-        picker.set_inline_calc(false);
-        picker.clear_dynamic();
-        picker.set_source_commands(crate::palette::CommandSource::Custom, rows);
-        let widget = picker.open(&mut self.ui, &ctx);
-        self.ui.set_z(widget, crate::app::navigation::PICKER_Z);
+        self.dawn_pick_command(if reopen { "Select an encoding for reopening" } else { "Select an encoding for saving" }, rows);
     }
 
     /// Runs the picker rows and the status bar's own commands: `language.auto`,
@@ -596,7 +585,7 @@ impl HexApp {
         if done {
             self.set_status(format!("Language mode: {label}"), false);
         } else {
-            self.set_status("This file's language cannot be changed.", true);
+            self.set_status("The language of this file can't be changed", true);
         }
     }
 
@@ -622,7 +611,7 @@ impl HexApp {
                 LineEnding::CrLf => "\\r\\n (CRLF)",
             };
             self.set_status(
-                format!("{name} is saved with its lines ended {ending} from now on, save it to keep that"),
+                format!("Line endings of {name} changed to {ending}. Save to apply."),
                 false,
             );
         }
@@ -639,11 +628,11 @@ impl HexApp {
         self.mount_active_editor();
         self.tabs_dirty = true;
         let (text, is_error) = match read {
-            (name, Ok(true)) => (format!("{name} is read as {}", encoding.label()), false),
+            (name, Ok(true)) => (format!("{name} reopened as {}", encoding.label()), false),
             (name, Ok(false)) => {
-                (format!("Not all of {name} can be read as {}, so it can't be saved like this", encoding.label()), true)
+                (format!("{name} contains invalid characters for {}, saving in this encoding is disabled", encoding.label()), true)
             }
-            (name, Err(error)) => (format!("Could not read {name} again: {error}"), true),
+            (name, Err(error)) => (format!("Can't reopen {name}: {error}"), true),
         };
         self.set_status(text, is_error);
     }
@@ -658,7 +647,7 @@ impl HexApp {
         if done {
             self.set_status(
                 format!(
-                    "Saved as {} from now on, save the file to keep that",
+                    "Encoding changed to {}. Save to apply.",
                     encoding.label()
                 ),
                 false,
@@ -713,7 +702,7 @@ impl SurfaceStatus {
     const fn tip(&self) -> &'static str {
         match self {
             Self::None => "",
-            Self::Code { .. } => "The selection and the zoom of the code",
+            Self::Code { .. } => "Cursor position and zoom",
         }
     }
 }
@@ -786,7 +775,7 @@ mod indent_tests {
         let (mut window, folder) = with_a_file("indent");
         for (name, text, said) in [
             ("two.ts", "function a() {\n  if (b) {\n    c();\n  }\n}\n", "2 spaces"),
-            ("tabs.go", "func a() {\n\tif b {\n\t\tc()\n\t}\n}\n", "Tabs of 4"),
+            ("tabs.go", "func a() {\n\tif b {\n\t\tc()\n\t}\n}\n", "Tab Size: 4"),
             ("four.rs", "fn a() {\n    if b {\n        c();\n    }\n}\n", "4 spaces"),
         ] {
             let file = folder.join("project").join(name);
@@ -881,12 +870,11 @@ mod encoding_tests {
     fn a_file_is_read_again_in_the_encoding_that_is_picked() {
         let (mut window, folder, file) = open("pick-encoding", WESTERN);
         run(&mut window, "encoding.reopen");
-        let rows = app(&mut window).shell_state.status.picker.all_commands();
-        assert!(rows.iter().any(|row| row.label == "Cyrillic (KOI8-R)") && !rows.iter().any(|row| row.label == "UTF-16 LE"), "{rows:?}");
-        let others: Vec<_> = rows.iter().filter(|row| !row.id.starts_with("encoding.open:")).map(|row| &row.label).collect();
-        assert!(others.is_empty(), "nothing else is in the list of encodings: {others:?}");
-        let current: Vec<_> = rows.iter().filter(|row| row.detail == "current").map(|row| row.label.as_str()).collect();
-        assert_eq!(current, ["Western (Windows 1252)"]);
+        let rows = app(&mut window).dawn_picker_rows();
+        let has = |name: &str| rows.iter().any(|row| row == name);
+        assert!(has("Cyrillic (KOI8-R)") && !has("UTF-16 LE"), "{rows:?}");
+        let current = app(&mut window).dawn_picker().chosen().expect("a row");
+        assert_eq!((current.name.as_str(), current.says.as_str()), ("Western (Windows 1252)", "current"));
         window.types("windows 1251");
         window.key(Key::Enter, None);
         window.frame();
@@ -898,17 +886,17 @@ mod encoding_tests {
         // What isn't saved would be lost.
         window.types("y");
         let (said, failed) = run(&mut window, "encoding.reopen");
-        assert!(failed && said.starts_with("Save the file first."), "{said}");
+        assert!(failed && said.starts_with("The file has unsaved changes"), "{said}");
         save(&mut window);
 
         // Bytes that are nothing in it can't be written back.
         let (said, failed) = run(&mut window, "encoding.open:UTF-8");
-        assert!(failed && said.starts_with("Not all of old.c can be read as UTF-8"), "{said}");
+        assert!(failed && said.starts_with("old.c contains invalid characters for UTF-8"), "{said}");
         window.types("z");
         save(&mut window);
         assert_eq!(fs::read(&file).unwrap(), [b"xy", WESTERN].concat());
         run(&mut window, "encoding.reopen");
-        assert!(app(&mut window).shell_state.status.picker.is_open(), "it can't be saved first");
+        assert!(app(&mut window).dawn_picker_open(), "it can't be saved first");
         window.key(Key::Escape, None);
         let (said, failed) = run(&mut window, "encoding.open:Western (Windows 1252)");
         assert!(!failed, "{said}");

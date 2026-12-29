@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use horizon::ui::controls::TextBox;
+use horizon::ui::palette::CommandPalette;
 use horizon_hidl::Value;
 use horizon_input::Key;
 use horizon_text::TextPosition;
@@ -186,7 +187,10 @@ fn a_menu_is_picked_from_or_left() {
     let (mut window, folder) = with_extensions("ext-menu", "a.rs", text);
     command(&mut window, "todo", "Go to TODO...");
     window.frame();
-    assert!(app(&mut window).dawn_picker_open(), "the menu is there");
+    let hex = app(&mut window);
+    let list = hex.dawn_picker_widget().expect("the menu is there");
+    let says = hex.ui.get::<CommandPalette>(list).expect("a list").foot_says();
+    assert!(says.ends_with(", an extension"), "{says}");
     tap(&mut window, Key::Escape);
     window.frame();
     assert!(!app(&mut window).dawn_picker_open());
@@ -213,6 +217,9 @@ fn a_question_is_answered_or_given_up() {
     window.frame();
     let input = app(&mut window).ui.focused().unwrap();
     assert_eq!(app(&mut window).ui.get::<TextBox>(input).unwrap().text(), "me");
+    // It says that it isn't a question of Hex.
+    let tree = format!("{:?}", app(&mut window).ui.access_tree());
+    assert!(tree.contains(", an extension."), "{tree}");
     // What stands there is selected, so typing replaces it.
     window.types("Zoë");
     tap(&mut window, Key::Enter);
@@ -254,7 +261,7 @@ fn a_script_that_never_ends_is_stopped_and_the_others_go_on() {
     command(&mut window, "hangs", "Hang");
     assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
     let wrong = mistakes(app(&mut window));
-    assert!(wrong.len() == 1 && wrong[0].contains(": main.hor, line ") && wrong[0].contains("longer than"), "{wrong:?}");
+    assert!(wrong.len() == 1 && wrong[0].contains(": main.hor, line ") && wrong[0].contains("exceeding the time limit"), "{wrong:?}");
     // It is no reason to end all of the extension.
     command(&mut window, "hangs", "Write");
     assert_eq!(window.text(), "xb\na\n");

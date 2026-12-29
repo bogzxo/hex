@@ -1,22 +1,25 @@
-//! The handles of the 3D view: what they look like in the picture, which one is under the pointer, and what
-//! dragging one does. Plain arithmetic, so that every drag is tested without a window.
+//! The handles of the 3D viewport: where they are, and what dragging one does. Horizon draws them and finds the one under the pointer.
+//! Plain arithmetic, so that every drag is tested without a window.
+
+use std::borrow::Cow;
 
 use glam::{Affine3A, Quat, Vec2, Vec3, Vec4};
-use horizon_graphics::Canvas;
-use horizon_ui::Theme;
+use horizon::scene_view::CameraSight;
+use horizon_ui::overlay::{Form, Handle, HandleForm, Handles, Knob, Shape, Snap, Tip, line_meets, plane_meets, stepped};
+use horizon_ui::{Cursor, Theme};
 
-use super::camera3d::Eye;
 use super::document::Place3;
 use super::gizmos::Tool;
-use super::snap3d::Neighbours;
 
 /// How long an arrow is and how wide a ring, in logical pixels, however far away they are.
 const ARROW: f32 = 84.0;
 const RING: f32 = 70.0;
 /// The square that moves along two axes lies between these shares of an arrow.
 const PLANE: (f32, f32) = (0.24, 0.46);
-/// How near the pointer has to be.
-const NEAR: f32 = 8.0;
+/// Half of the squares and of the diamonds, in logical pixels.
+const SQUARE: f32 = 7.0;
+const FACE: f32 = 5.0;
+const DIAMOND: f32 = 6.0;
 /// Thinner than this no block gets, in metres.
 pub(super) const THINNEST: f32 = 0.05;
 /// The steps of a turn while snapping, in degrees.
@@ -49,6 +52,33 @@ pub(super) enum Edge {
     Middle,
 }
 
+impl Grip {
+    /// What a screen reader calls it.
+    fn name(self) -> Cow<'static, str> {
+        let of = |names: [&'static str; 3], axis: usize| Cow::Borrowed(names[axis]);
+        match self {
+            Self::Move(axis) => of(["Move Along X", "Move Along Y", "Move Along Z"], axis),
+            Self::Plane(axis) => of(["Move Along Y and Z", "Move Along X and Z", "Move Along X and Y"], axis),
+            Self::Turn(axis) => of(["Rotate About X", "Rotate About Y", "Rotate About Z"], axis),
+            Self::Scale(axis) => of(["Scale Along X", "Scale Along Y", "Scale Along Z"], axis),
+            Self::ScaleAll => "Scale".into(),
+            Self::Face(axis, side) => {
+                let side = usize::from(side > 0.0);
+                [["Left Face", "Right Face"], ["Bottom Face", "Top Face"], ["Back Face", "Front Face"]][axis][side].into()
+            }
+            Self::Hole(edge) => match edge {
+                Edge::Left => "Left Edge of the Opening",
+                Edge::Right => "Right Edge of the Opening",
+                Edge::Bottom => "Lower Edge of the Opening",
+                Edge::Top => "Upper Edge of the Opening",
+                Edge::Middle => "Move the Opening",
+            }
+            .into(),
+            Self::Corner(_) => "Corner".into(),
+        }
+    }
+}
+
 /// The opening of a wall as the scene has it: x of its middle, its lower edge above the wall's, width, height.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Hole {
@@ -77,7 +107,7 @@ impl Hole {
         let (left, right, low, top) = (x - width * 0.5, x + width * 0.5, y, y + height);
         let (wall, tall) = (half.x, half.y * 2.0);
         // In this order, so that a wall that is too small for it can't be a panic.
-        let within = |value: f32, from: f32, to: f32| snapped(value, grid).min(to).max(from);
+        let within = |value: f32, from: f32, to: f32| stepped(value, grid).min(to).max(from);
         let of = |left: f32, right: f32, low: f32, top: f32| Vec4::new((left + right) * 0.5, low, right - left, top - low);
         match edge {
             Edge::Left => of(within(left + by.x, -wall, right - THINNEST), right, low, top),
@@ -112,32 +142,30 @@ pub(super) struct Stand {
     pub hole: Option<Hole>,
 }
 
-/// One handle in the picture.
-struct Shape {
-    grip: Grip,
-    points: Vec<Vec2>,
-    /// A line, or else an area.
-    line: bool,
-}
-
 pub(super) fn unit(axis: usize) -> Vec3 {
     Vec3::AXES[axis]
 }
 
-fn shapes(tool: Tool, eye: &Eye, size: Vec2, stand: &Stand) -> Vec<Shape> {
-    let mut shapes = Vec::new();
-    let Some(origin) = eye.on_screen(stand.at, size) else { return shapes };
-    let metre = eye.metres_per_pixel(stand.at, size);
-    let seen = |place: Vec3| eye.on_screen(place, size);
-    let mut add = |grip, places: &[Vec3], line| {
-        if let Some(points) = places.iter().map(|place| seen(*place)).collect::<Option<Vec<_>>>() {
-            shapes.push(Shape { grip, points, line });
-        }
+/// Adds the handles of a tool, those on top last. A program knows them by `id`.
+pub(super) fn handles<Id: Copy + PartialEq>(
+    tool: Tool,
+    sight: &CameraSight,
+    stand: &Stand,
+    theme: &Theme,
+    into: &mut Handles<Id>,
+    id: impl Fn(Grip) -> Id,
+) {
+    let Some(origin) = sight.on_screen(stand.at) else { return };
+    let (eye, metre) = (sight.camera(), sight.per_pixel(stand.at));
+    let mut add = |grip: Grip, form: HandleForm, ink| {
+        into.push(Handle { id: id(grip), name: grip.name(), form, ink, cursor: Cursor::Grab });
     };
+    let seen = |places: &[Vec3]| places.iter().map(|place| sight.on_screen(*place)).collect::<Option<Vec<_>>>();
+    let line = |places: &[Vec3], tip| seen(places).map(|points| HandleForm::Line { points, tip });
+    let knob = |at, knob, size| HandleForm::Knob { at, knob, size };
     if matches!(tool, Tool::Rotate | Tool::Transform) {
         for axis in 0..3 {
-            let way = stand.axes * unit(axis);
-            let (a, b) = way.any_orthonormal_pair();
+            let (a, b) = (stand.axes * unit(axis)).any_orthonormal_pair();
             let ring = (0..=64).map(|step| {
                 let (sin, cos) = (step as f32 * std::f32::consts::TAU / 64.0).sin_cos();
                 stand.at + (a * cos + b * sin) * RING * metre
@@ -147,7 +175,9 @@ fn shapes(tool: Tool, eye: &Eye, size: Vec2, stand: &Stand) -> Vec<Shape> {
             let front: Vec<_> = ring.map(|place| (place, (place - stand.at).dot(to_eye) >= -0.02 * RING * metre)).collect();
             let start = front.iter().position(|(_, front)| !front).unwrap_or(0);
             let turned: Vec<_> = (0..64).map(|i| front[(start + i) % 64]).filter(|(_, front)| *front).map(|(place, _)| place).collect();
-            add(Grip::Turn(axis), &turned, true);
+            if let Some(form) = line(&turned, Tip::Nothing) {
+                add(Grip::Turn(axis), form, theme.axis(axis));
+            }
         }
     }
     if matches!(tool, Tool::Move | Tool::Transform) {
@@ -156,172 +186,68 @@ fn shapes(tool: Tool, eye: &Eye, size: Vec2, stand: &Stand) -> Vec<Shape> {
             let corner = |x: f32, y: f32| stand.at + (a * x + b * y) * ARROW * metre;
             let (near, far) = PLANE;
             // Seen from its edge it can't be dragged.
-            if (stand.axes * unit(axis)).dot(eye.way_to(stand.at)).abs() > 0.12 {
-                add(Grip::Plane(axis), &[corner(near, near), corner(far, near), corner(far, far), corner(near, far)], false);
+            if (stand.axes * unit(axis)).dot(eye.way_to(stand.at)).abs() > 0.12
+                && let Some(corners) = seen(&[corner(near, near), corner(far, near), corner(far, far), corner(near, far)])
+            {
+                add(Grip::Plane(axis), HandleForm::Area(corners), theme.axis(axis));
             }
         }
-        for axis in 0..3 {
-            add(Grip::Move(axis), &[stand.at, stand.at + stand.axes * unit(axis) * ARROW * metre], true);
+    }
+    let arrows = match tool {
+        Tool::Move | Tool::Transform => Some((stand.axes, Tip::Arrow, Grip::Move as fn(usize) -> Grip)),
+        Tool::Scale => Some((stand.own, Tip::Dot, Grip::Scale as fn(usize) -> Grip)),
+        _ => None,
+    };
+    for (axis, (turn, tip, grip)) in arrows.into_iter().flat_map(|arrow| (0..3).map(move |axis| (axis, arrow))) {
+        if let Some(form) = line(&[stand.at, stand.at + turn * unit(axis) * ARROW * metre], tip) {
+            add(grip(axis), form, theme.axis(axis));
         }
     }
     if tool == Tool::Scale {
-        for axis in 0..3 {
-            add(Grip::Scale(axis), &[stand.at, stand.at + stand.own * unit(axis) * ARROW * metre], true);
-        }
-        let square = [(-7.0, -7.0), (7.0, -7.0), (7.0, 7.0), (-7.0, 7.0)];
-        shapes.push(Shape {
-            grip: Grip::ScaleAll,
-            points: square.map(|(x, y)| origin + Vec2::new(x, y)).to_vec(),
-            line: false,
-        });
+        add(Grip::ScaleAll, knob(origin, Knob::Square, SQUARE), theme.text);
     }
     if let (Tool::Rect, Some((world, half))) = (tool, stand.block) {
-        for axis in 0..3 {
-            for side in [-1.0, 1.0] {
-                if let Some(at) = seen(world.transform_point3(unit(axis) * half * side)) {
-                    let square = [(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)];
-                    let points = square.map(|(x, y)| at + Vec2::new(x, y)).to_vec();
-                    shapes.push(Shape { grip: Grip::Face(axis, side), points, line: false });
-                }
+        for (axis, side) in (0..3).flat_map(|axis| [(axis, -1.0), (axis, 1.0)]) {
+            if let Some(at) = sight.on_screen(world.transform_point3(unit(axis) * half * side)) {
+                add(Grip::Face(axis, side), knob(at, Knob::Square, FACE), theme.axis(axis));
             }
         }
         // They come last, so that they win over the faces of the wall that lie behind them.
         if let Some(hole) = stand.hole {
             for edge in [Edge::Middle, Edge::Left, Edge::Right, Edge::Bottom, Edge::Top] {
                 if (edge != Edge::Bottom || hole.sill)
-                    && let Some(at) = seen(world.transform_point3(hole.at(edge, half)))
+                    && let Some(at) = sight.on_screen(world.transform_point3(hole.at(edge, half)))
                 {
-                    let points = [(-6.0, 0.0), (0.0, -6.0), (6.0, 0.0), (0.0, 6.0)].map(|(x, y)| at + Vec2::new(x, y));
-                    shapes.push(Shape { grip: Grip::Hole(edge), points: points.to_vec(), line: false });
+                    add(Grip::Hole(edge), knob(at, Knob::Diamond, DIAMOND), theme.accent);
                 }
             }
         }
     }
-    shapes.retain(|shape| {
-        // An arrow that points at the eye has no length to drag it by.
-        let short = shape.line && shape.points.len() == 2 && shape.points[0].distance(shape.points[1]) < 12.0;
-        shape.points.len() > 1 && !short
+}
+
+/// The handle of a tool under a point of the window.
+pub(super) fn pick(tool: Tool, sight: &CameraSight, stand: &Stand, point: Vec2) -> Option<Grip> {
+    let mut found = Handles::default();
+    handles(tool, sight, stand, &Theme::default(), &mut found, |grip| grip);
+    found.at(point).map(|handle| handle.id)
+}
+
+/// The edges of the block whose faces are pulled, and of its opening.
+pub(super) fn outlines(tool: Tool, stand: &Stand, theme: &Theme) -> Vec<Shape> {
+    let (Tool::Rect, Some((place, half))) = (tool, stand.block) else { return vec![] };
+    let opening = stand.hole.map(|Hole { opening, .. }| {
+        let corner = |x: f32, y: f32| {
+            place.transform_point3(Vec3::new(opening.x + opening.z * x, opening.y + opening.w * y - half.y, 0.0))
+        };
+        let places = vec![corner(-0.5, 0.0), corner(0.5, 0.0), corner(0.5, 1.0), corner(-0.5, 1.0)];
+        Shape::new(Form::Line { places, is_closed: true }).lined(1.5, theme.accent)
     });
-    shapes
+    [edges((place, half), theme)].into_iter().chain(opening).collect()
 }
 
-fn to_line(point: Vec2, a: Vec2, b: Vec2) -> f32 {
-    let along = b - a;
-    let share = ((point - a).dot(along) / along.length_squared().max(1e-6)).clamp(0.0, 1.0);
-    point.distance(a + along * share)
-}
-
-fn inside(points: &[Vec2], at: Vec2) -> bool {
-    let mut side = 0.0_f32;
-    (0..points.len()).all(|i| {
-        let (a, b) = (points[i], points[(i + 1) % points.len()]);
-        let turn = (b - a).perp_dot(at - a);
-        let same = side * turn >= 0.0;
-        side = if turn == 0.0 { side } else { turn };
-        same
-    })
-}
-
-/// The handle under a point of the pane. Areas come before lines, which start at the same place.
-pub(super) fn pick(tool: Tool, eye: &Eye, size: Vec2, stand: &Stand, point: Vec2) -> Option<Grip> {
-    let shapes = shapes(tool, eye, size, stand);
-    let area = |shape: &&Shape| {
-        let middle = shape.points.iter().sum::<Vec2>() / shape.points.len() as f32;
-        !shape.line && (inside(&shape.points, point) || middle.distance(point) < NEAR)
-    };
-    if let Some(shape) = shapes.iter().rev().find(area) {
-        return Some(shape.grip);
-    }
-    let away = |shape: &Shape| {
-        // The first pixels of an arrow belong to all three.
-        let lines = shape.points.windows(2).map(|pair| to_line(point, pair[0], pair[1]));
-        lines.fold(f32::MAX, f32::min)
-    };
-    let near = shapes.iter().filter(|shape| shape.line).map(|shape| (away(shape), shape.grip));
-    near.filter(|(away, _)| *away < NEAR).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, grip)| grip)
-}
-
-pub(super) fn paint(canvas: &mut Canvas, theme: &Theme, tool: Tool, eye: &Eye, view: horizon_core::Rect, stand: &Stand, hot: Option<Grip>) {
-    let ink = |axis: usize| [theme.danger, theme.success, theme.info()][axis];
-    if let (Tool::Rect, Some((world, half))) = (tool, stand.block) {
-        paint_box(canvas, theme, eye, view, (world, half));
-        if let Some(Hole { opening, .. }) = stand.hole {
-            let corner = |x: f32, y: f32| {
-                let at = Vec3::new(opening.x + opening.z * x, opening.y + opening.w * y - half.y, 0.0);
-                eye.on_screen(world.transform_point3(at), view.size()).map(|at| view.min() + at)
-            };
-            let corners = [corner(-0.5, 0.0), corner(0.5, 0.0), corner(0.5, 1.0), corner(-0.5, 1.0)];
-            if let [Some(a), Some(b), Some(c), Some(d)] = corners {
-                canvas.stroke_polyline(&[a, b, c, d], 1.5, theme.accent, true);
-            }
-        }
-    }
-    for shape in shapes(tool, eye, view.size(), stand) {
-        let points: Vec<_> = shape.points.iter().map(|point| view.min() + *point).collect();
-        let on = hot == Some(shape.grip);
-        let wide = if on { 4.0 } else { 2.0 };
-        match shape.grip {
-            Grip::Plane(axis) => canvas.fill_polygon(&points, ink(axis).with_alpha(if on { 0.85 } else { 0.45 })),
-            Grip::Turn(axis) => canvas.stroke_polyline(&points, wide, ink(axis), false),
-            Grip::Move(axis) => {
-                let (from, tip) = (points[0], points[1]);
-                canvas.line(from, tip, wide, ink(axis));
-                let ahead = (tip - from).normalize_or_zero();
-                let side = ahead.perp() * 5.0;
-                canvas.fill_polygon(&[tip + ahead * 8.0, tip - ahead * 5.0 + side, tip - ahead * 5.0 - side], ink(axis));
-            }
-            Grip::Scale(axis) => {
-                canvas.line(points[0], points[1], wide, ink(axis));
-                canvas.circle(points[1], 5.0, ink(axis));
-            }
-            Grip::ScaleAll => canvas.fill_polygon(&points, theme.text),
-            Grip::Face(axis, _) => {
-                canvas.fill_polygon(&points, theme.text);
-                let middle = points.iter().sum::<Vec2>() / points.len() as f32;
-                canvas.circle(middle, if on { 5.0 } else { 3.5 }, ink(axis));
-            }
-            Grip::Hole(_) => canvas.fill_polygon(&points, if on { theme.text } else { theme.accent }),
-            // The view draws the corner itself, it is no part of a tool.
-            Grip::Corner(_) => {}
-        }
-    }
-}
-
-/// The edges of a box that are ahead of the eye, in the picture. The box is a place and half of its size.
-pub(super) fn edges(eye: &Eye, size: Vec2, (world, half): (Affine3A, Vec3)) -> Vec<(Vec2, Vec2)> {
-    let corner = |i: usize| {
-        let sign = |bit: usize| if i >> bit & 1 == 1 { 1.0 } else { -1.0 };
-        eye.on_screen(world.transform_point3(Vec3::new(sign(0), sign(1), sign(2)) * half), size)
-    };
-    let pairs = (0..8_usize).flat_map(|i| (0..3).filter(move |bit| i >> bit & 1 == 0).map(move |bit| (i, i | 1 << bit)));
-    pairs.filter_map(|(a, b)| Some((corner(a)?, corner(b)?))).collect()
-}
-
-pub(super) fn paint_box(canvas: &mut Canvas, theme: &Theme, eye: &Eye, view: horizon_core::Rect, block: (Affine3A, Vec3)) {
-    for (a, b) in edges(eye, view.size(), block) {
-        canvas.line(view.min() + a, view.min() + b, 1.0, theme.accent);
-    }
-}
-
-/// Where something that is held over the picture would stand: a ring on the surface, and which way is up for it.
-pub(super) fn paint_spot(canvas: &mut Canvas, theme: &Theme, eye: &Eye, view: horizon_core::Rect, at: Vec3, turn: Quat) {
-    let size = view.size();
-    let reach = eye.metres_per_pixel(at, size) * 26.0;
-    let seen = |place: Vec3| eye.on_screen(place, size).map(|place| view.min() + place);
-    let ring: Option<Vec<_>> = (0..48)
-        .map(|step| {
-            let (sin, cos) = (step as f32 * std::f32::consts::TAU / 48.0).sin_cos();
-            seen(at + turn * Vec3::new(cos, 0.0, sin) * reach)
-        })
-        .collect();
-    if let Some(ring) = ring {
-        canvas.fill_polygon(&ring, theme.accent.with_alpha(0.25));
-        canvas.stroke_polyline(&ring, 2.0, theme.accent, true);
-    }
-    if let (Some(from), Some(to)) = (seen(at), seen(at + turn * Vec3::Y * reach * 1.5)) {
-        canvas.line(from, to, 2.0, theme.accent);
-        canvas.circle(from, 3.0, theme.accent);
-    }
+/// The edges of a box, which is a place and half of its size.
+pub(super) fn edges((place, half): (Affine3A, Vec3), theme: &Theme) -> Shape {
+    Shape::new(Form::Box { place, half }).lined(1.0, theme.accent)
 }
 
 /// A drag under way: where everything was when it began.
@@ -354,28 +280,8 @@ pub(super) struct Pulled {
 }
 
 /// How many metres an arrow is long that stands at a place.
-pub(super) fn arrow(eye: &Eye, size: Vec2, at: Vec3) -> f32 {
-    ARROW * eye.metres_per_pixel(at, size)
-}
-
-/// How far along a line the place is that is nearest to a ray. `None` when they run side by side.
-fn along(ray: (Vec3, Vec3), at: Vec3, way: Vec3) -> Option<f32> {
-    let (from, to) = ray;
-    let slope = way.dot(to);
-    let rest = 1.0 - slope * slope;
-    let between = at - from;
-    (rest > 1e-4).then(|| (slope * between.dot(to) - between.dot(way)) / rest)
-}
-
-/// Where a ray meets a plane in front of it.
-pub(super) fn meets(ray: (Vec3, Vec3), at: Vec3, normal: Vec3) -> Option<Vec3> {
-    let slope = ray.1.dot(normal);
-    let away = (at - ray.0).dot(normal) / slope;
-    (slope.abs() > 1e-4 && away > 0.0).then(|| ray.0 + ray.1 * away)
-}
-
-pub(super) fn snapped(value: f32, step: Option<f32>) -> f32 {
-    step.map_or(value, |step| (value / step).round() * step)
+pub(super) fn arrow(sight: &CameraSight, at: Vec3) -> f32 {
+    ARROW * sight.per_pixel(at)
 }
 
 impl Pull {
@@ -396,16 +302,16 @@ impl Pull {
         let (ray, says) = match self.grip {
             Grip::Move(axis) => {
                 let way = axes * unit(axis);
-                (beside(way, at + way * (along(self.ray, at, way)? + amount)), format!("{amount:+} m"))
+                (beside(way, at + way * (line_meets(self.ray, at, way)? + amount)), format!("{amount:+} m"))
             }
             Grip::Turn(axis) => {
                 let way = axes * unit(axis);
-                let from = meets(self.ray, at, way)? - at;
+                let from = plane_meets(self.ray, at, way)? - at;
                 (over(way, at + Quat::from_axis_angle(way, amount.to_radians()) * from), format!("{amount}°"))
             }
             Grip::Scale(axis) if amount > 0.0 => {
                 let way = own * unit(axis);
-                (beside(way, at + way * along(self.ray, at, way)? * amount), format!("× {amount}"))
+                (beside(way, at + way * line_meets(self.ray, at, way)? * amount), format!("× {amount}"))
             }
             Grip::ScaleAll if amount > 0.0 => {
                 let (from, to) = self.ray;
@@ -418,7 +324,7 @@ impl Pull {
                 let metre = out.length().max(1e-6);
                 let by = (amount - self.size[axis]) / if both { 2.0 } else { 1.0 };
                 let way = out / metre;
-                (beside(way, face + way * (along(self.ray, face, way)? + by * metre)), format!("{amount} m"))
+                (beside(way, face + way * (line_meets(self.ray, face, way)? + by * metre)), format!("{amount} m"))
             }
             Grip::Hole(edge) => {
                 let ((world, half), hole) = (self.stand.block?, self.stand.hole?);
@@ -432,7 +338,7 @@ impl Pull {
                 };
                 let face = world.transform_point3(hole.at(edge, half));
                 let normal = world.transform_vector3(Vec3::Z).normalize_or_zero();
-                let from = meets(self.ray, face, normal)?;
+                let from = plane_meets(self.ray, face, normal)?;
                 (over(normal, from + world.transform_vector3(by.extend(0.0))), says)
             }
             _ => return None,
@@ -442,27 +348,22 @@ impl Pull {
 
     /// What the drag asks for with the pointer at `ray`. `both` moves the opposite face too. Neighbours pull it to
     /// their sides from as many metres as stand beside them, unless the grid has a line that is nearer.
-    pub fn to(&self, ray: (Vec3, Vec3), grid: Option<f32>, near: Option<(&Neighbours, f32)>, both: bool) -> Option<Pulled> {
+    pub fn to(&self, ray: (Vec3, Vec3), grid: Option<f32>, near: Option<(&Snap, f32)>, both: bool) -> Option<Pulled> {
         let Stand { at, origin, own, axes, .. } = self.stand;
         let mut pulled = Pulled { place: self.place, size: self.size, opening: None, says: String::new(), met: vec![] };
-        let moved = |way: Vec3| Some(along(ray, at, way)? - along(self.ray, at, way)?);
+        let moved = |way: Vec3| Some(line_meets(ray, at, way)? - line_meets(self.ray, at, way)?);
         // Along the world's axes a thing lands on the grid itself, along others it moves by whole steps of it.
         let straight = axes.abs_diff_eq(Quat::IDENTITY, 1e-5);
         let nearer = |to: f32, stepped: f32, from: f32| grid.is_none() || (to - from).abs() <= (stepped - from).abs();
         let mut met = vec![];
-        let mut settle = |by: Vec3, axis: usize| {
-            if !straight {
-                return snapped(by[axis], grid);
+        let mut settle = |by: Vec3, axis: usize| match near {
+            Some((near, within)) if straight => {
+                let (by, meeting) = near.settle(axis, by, at[axis], grid, within);
+                met.extend(meeting.map(|meeting| meeting.other));
+                by
             }
-            let stepped = snapped(at[axis] + by[axis], grid) - at[axis];
-            let side = near.and_then(|(near, within)| near.meet(axis, by, within));
-            match side.filter(|(to, _)| nearer(*to, stepped, by[axis])) {
-                Some((to, other)) => {
-                    met.push(other);
-                    to
-                }
-                None => stepped,
-            }
+            None if straight => stepped(at[axis] + by[axis], grid) - at[axis],
+            _ => stepped(by[axis], grid),
         };
         let inverse = || self.parent.inverse();
         match self.grip {
@@ -473,7 +374,7 @@ impl Pull {
             }
             Grip::Plane(normal) => {
                 let up = axes * unit(normal);
-                let by = axes.inverse() * (meets(ray, at, up)? - meets(self.ray, at, up)?);
+                let by = axes.inverse() * (plane_meets(ray, at, up)? - plane_meets(self.ray, at, up)?);
                 let (a, b) = ((normal + 1) % 3, (normal + 2) % 3);
                 let by = unit(a) * settle(by, a) + unit(b) * settle(by, b);
                 pulled.place.position = inverse().transform_point3(origin + axes * by);
@@ -481,9 +382,9 @@ impl Pull {
             }
             Grip::Turn(axis) => {
                 let way = axes * unit(axis);
-                let (from, to) = (meets(self.ray, at, way)? - at, meets(ray, at, way)? - at);
+                let (from, to) = (plane_meets(self.ray, at, way)? - at, plane_meets(ray, at, way)? - at);
                 let angle = way.dot(from.cross(to)).atan2(from.dot(to)).to_degrees();
-                let angle = snapped(angle, grid.map(|_| TURN));
+                let angle = stepped(angle, grid.map(|_| TURN));
                 let turn = Quat::from_axis_angle(way, angle.to_radians());
                 let (_, above, _) = self.parent.to_scale_rotation_translation();
                 pulled.place.rotation = Place3::angles(above.inverse() * turn * above * self.place.turn());
@@ -495,9 +396,9 @@ impl Pull {
             }
             Grip::Scale(axis) => {
                 let way = own * unit(axis);
-                let (from, to) = (along(self.ray, at, way)?, along(ray, at, way)?);
+                let (from, to) = (line_meets(self.ray, at, way)?, line_meets(ray, at, way)?);
                 let factor = if from.abs() > 1e-4 { (to / from).max(0.01) } else { 1.0 };
-                let factor = snapped(factor, grid.map(|_| 0.1)).max(0.01);
+                let factor = stepped(factor, grid.map(|_| 0.1)).max(0.01);
                 pulled.place.scale[axis] = self.place.scale[axis] * factor;
                 if at != origin {
                     let away = own.inverse() * (origin - at);
@@ -509,8 +410,8 @@ impl Pull {
             Grip::ScaleAll => {
                 // Up and to the right in the picture makes it bigger, from wherever it is seen. The length of an arrow doubles it.
                 let ahead = self.view * Vec3::NEG_Z;
-                let by = self.view.inverse() * (meets(ray, at, ahead)? - meets(self.ray, at, ahead)?);
-                let factor = snapped(((by.x + by.y) / self.arrow).exp2(), grid.map(|_| 0.1)).max(0.01);
+                let by = self.view.inverse() * (plane_meets(ray, at, ahead)? - plane_meets(self.ray, at, ahead)?);
+                let factor = stepped(((by.x + by.y) / self.arrow).exp2(), grid.map(|_| 0.1)).max(0.01);
                 pulled.place.scale = self.place.scale * factor;
                 if at != origin {
                     pulled.place.position = inverse().transform_point3(at + (origin - at) * factor);
@@ -524,19 +425,18 @@ impl Pull {
                 // The block may be scaled: a metre of it is then not one of the world.
                 let metre = out.length().max(1e-6);
                 let way = out / metre;
-                let by = (along(ray, face, way)? - along(self.ray, face, way)?) / metre;
+                let by = (line_meets(ray, face, way)? - line_meets(self.ray, face, way)?) / metre;
                 let ends = if both { 2.0 } else { 1.0 };
-                let mut size = snapped(self.size[axis] + by * ends, grid);
+                let mut size = stepped(self.size[axis] + by * ends, grid);
                 // Along an axis of the world it may also reach the side of a neighbour.
                 if let Some(across) = (0..3).find(|across| way[*across].abs() > 0.9999)
                     && let Some((near, within)) = near
-                    && let Some((side, other)) = near.side(across, face[across] + by * metre * way[across], within)
+                    && let Some(meeting) = near.side(across, face[across] + by * metre * way[across], within)
                 {
-                    let to = (side - face[across]) / (metre * way[across]);
-                    let stepped = (size - self.size[axis]) / ends;
-                    if nearer(to, stepped, by) {
+                    let to = (meeting.at - face[across]) / (metre * way[across]);
+                    if nearer(to, (size - self.size[axis]) / ends, by) {
                         size = self.size[axis] + to * ends;
-                        met.push(other);
+                        met.push(meeting.other);
                     }
                 }
                 let size = size.max(THINNEST);
@@ -553,7 +453,7 @@ impl Pull {
                 let ((world, half), hole) = (self.stand.block?, self.stand.hole?);
                 let face = world.transform_point3(hole.at(edge, half));
                 let normal = world.transform_vector3(Vec3::Z).normalize_or_zero();
-                let by = meets(ray, face, normal)? - meets(self.ray, face, normal)?;
+                let by = plane_meets(ray, face, normal)? - plane_meets(self.ray, face, normal)?;
                 let by = world.inverse().transform_vector3(by).truncate();
                 let opening = hole.pulled(edge, by, half, grid);
                 pulled.opening = Some(opening);
@@ -573,26 +473,29 @@ impl Pull {
 
 #[cfg(test)]
 mod tests {
+    use horizon::scene_view::ViewCamera;
+    use horizon_core::Rect;
+
     use super::*;
 
-    const SIZE: Vec2 = Vec2::new(1280.0, 720.0);
+    const AREA: Rect = Rect::new(200.0, 40.0, 1280.0, 720.0);
 
-    fn eye() -> Eye {
-        Eye::towards(Vec3::new(6.0, 5.0, 8.0), Vec3::ZERO)
+    fn eye() -> CameraSight {
+        ViewCamera::towards(Vec3::new(6.0, 5.0, 8.0), Vec3::ZERO).sight(AREA)
     }
 
-    fn pull(grip: Grip, place: Place3, size: Vec3, from: Vec3) -> (Eye, Pull) {
+    fn pull(grip: Grip, place: Place3, size: Vec3, from: Vec3) -> (CameraSight, Pull) {
         let eye = eye();
         let own = place.turn();
         let block = Some((place.matrix(), size * 0.5));
         let stand = Stand { at: place.position, origin: place.position, own, axes: Quat::IDENTITY, block, middle: Vec3::ZERO, hole: None };
-        let ray = eye.ray(eye.on_screen(from, SIZE).unwrap(), SIZE);
-        let (view, arrow) = (eye.rotation(), arrow(&eye, SIZE, place.position));
+        let ray = eye.ray(eye.on_screen(from).unwrap());
+        let (view, arrow) = (eye.camera().rotation(), arrow(&eye, place.position));
         (eye, Pull { grip, stand, ray, view, arrow, place, parent: Affine3A::IDENTITY, size })
     }
 
-    fn drag(eye: &Eye, pull: &Pull, to: Vec3, grid: Option<f32>, both: bool) -> Pulled {
-        pull.to(eye.ray(eye.on_screen(to, SIZE).unwrap(), SIZE), grid, None, both).unwrap()
+    fn drag(eye: &CameraSight, pull: &Pull, to: Vec3, grid: Option<f32>, both: bool) -> Pulled {
+        pull.to(eye.ray(eye.on_screen(to).unwrap()), grid, None, both).unwrap()
     }
 
     #[test]
@@ -681,10 +584,10 @@ mod tests {
     #[test]
     fn a_neighbour_pulls_harder_than_a_line_of_the_grid_that_is_further() {
         let own = (Vec3::splat(-0.5), Vec3::splat(0.5));
-        let near = Neighbours { own, others: vec![(Vec3::new(2.13, -0.5, -0.5), Vec3::new(3.0, 0.5, 0.5))] };
+        let near = Snap::new(own, vec![(Vec3::new(2.13, -0.5, -0.5), Vec3::new(3.0, 0.5, 0.5))]).within(2.0);
         let go = |grip, from: Vec3, to: Vec3, grid| {
             let (eye, pull) = pull(grip, Place3::default(), Vec3::ONE, from);
-            pull.to(eye.ray(eye.on_screen(to, SIZE).unwrap(), SIZE), grid, Some((&near, 0.1)), false).unwrap()
+            pull.to(eye.ray(eye.on_screen(to).unwrap()), grid, Some((&near, 0.1)), false).unwrap()
         };
         let moved = go(Grip::Move(0), Vec3::ZERO, Vec3::X * 1.6, Some(0.25));
         assert!((moved.place.position.x - 1.63).abs() < 1e-3, "{moved:?}");
@@ -712,12 +615,13 @@ mod tests {
         let at = Vec3::new(1.5, 0.0, -0.5);
         let place = Place3 { position: at, ..Place3::default() };
         for (from, flat) in [Vec3::new(6.0, 5.0, 8.0), Vec3::new(0.0, 9.0, 0.2)].into_iter().flat_map(|from| [(from, false), (from, true)]) {
-            let mut eye = Eye::towards(from, Vec3::ZERO);
-            eye.flat = flat;
-            let middle = eye.on_screen(at, SIZE).unwrap();
-            let pull = Pull { ray: eye.ray(middle, SIZE), view: eye.rotation(), arrow: arrow(&eye, SIZE, at), ..pull(Grip::ScaleAll, place, Vec3::ONE, at).1 };
+            let mut eye = ViewCamera::towards(from, Vec3::ZERO);
+            eye.is_orthographic = flat;
+            let (view, eye) = (eye.rotation(), eye.sight(AREA));
+            let middle = eye.on_screen(at).unwrap();
+            let pull = Pull { ray: eye.ray(middle), view, arrow: arrow(&eye, at), ..pull(Grip::ScaleAll, place, Vec3::ONE, at).1 };
             for (by, factor) in [(Vec2::X, 2.0), (-Vec2::Y, 2.0), (-Vec2::X, 0.5), (Vec2::Y, 0.5), (Vec2::new(1.0, 1.0), 1.0)] {
-                let scale = pull.to(eye.ray(middle + by * ARROW, SIZE), None, None, false).unwrap().place.scale;
+                let scale = pull.to(eye.ray(middle + by * ARROW), None, None, false).unwrap().place.scale;
                 assert!(scale.abs_diff_eq(Vec3::splat(factor), 0.01), "{by} from {from}, flat {flat}, gives {scale}");
             }
         }
@@ -757,7 +661,8 @@ mod tests {
         let world = parent * place.matrix();
         let at: Vec3 = world.translation.into();
         let (eye, mut pull) = pull(Grip::Plane(1), place, Vec3::ONE, at);
-        pull.stand.at = at;
+        // Its handles stand where it is, as those of all but a river and its like do.
+        (pull.stand.at, pull.stand.origin) = (at, at);
         pull.parent = parent;
         let to = at + Vec3::new(0.5, 0.0, 0.75);
         let pulled = drag(&eye, &pull, to, None, false);
@@ -774,7 +679,7 @@ mod tests {
             let from = on(hole.at(edge, half));
             let (eye, mut pull) = pull(Grip::Hole(edge), place, size, from);
             pull.stand.hole = Some(hole);
-            assert_eq!(pick(Tool::Rect, &eye, SIZE, &pull.stand, eye.on_screen(from, SIZE).unwrap()), Some(Grip::Hole(edge)));
+            assert_eq!(pick(Tool::Rect, &eye, &pull.stand, eye.on_screen(from).unwrap()), Some(Grip::Hole(edge)));
             self::drag(&eye, &pull, on(hole.at(edge, half) + by), grid, false).opening.unwrap()
         };
         let near = |a: Vec4, b: Vec4| assert!(a.abs_diff_eq(b, 0.01), "{a} is not {b}");
@@ -802,18 +707,20 @@ mod tests {
             hole: None,
         };
         for tool in [Tool::Move, Tool::Rotate, Tool::Scale, Tool::Rect] {
-            let shapes = shapes(tool, &eye, SIZE, &stand);
-            assert!(shapes.len() >= 3, "{tool:?}");
-            for shape in &shapes {
-                let at = match shape.points.len() {
-                    2 => shape.points[1],
-                    _ if shape.line => continue,
-                    count => shape.points.iter().sum::<Vec2>() / count as f32,
+            let mut all = Handles::default();
+            handles(tool, &eye, &stand, &Theme::default(), &mut all, |grip| grip);
+            assert!(all.iter().count() >= 3, "{tool:?}");
+            for handle in all.iter() {
+                let at = match &handle.form {
+                    HandleForm::Line { tip: Tip::Nothing, .. } => continue,
+                    HandleForm::Line { points, .. } => points[1],
+                    HandleForm::Area(corners) => corners.iter().sum::<Vec2>() / corners.len() as f32,
+                    HandleForm::Knob { at, .. } => *at,
                 };
-                assert_eq!(pick(tool, &eye, SIZE, &stand, at), Some(shape.grip));
+                assert_eq!(pick(tool, &eye, &stand, at), Some(handle.id));
             }
         }
-        assert_eq!(pick(Tool::Move, &eye, SIZE, &stand, Vec2::new(5.0, 5.0)), None);
-        assert_eq!(pick(Tool::Hand, &eye, SIZE, &stand, SIZE * 0.5), None);
+        assert_eq!(pick(Tool::Move, &eye, &stand, AREA.min() + 5.0), None);
+        assert_eq!(pick(Tool::Hand, &eye, &stand, AREA.center()), None);
     }
 }

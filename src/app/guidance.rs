@@ -1,30 +1,43 @@
 //! What Hex shows to help, hosted on the workbench: the readiness line above the code (`N1`), the
-//! "Performance Overview" card (`N30`) and plain-English errors (`N2`). The models live in
+//! "Performance Overview" card and plain-English errors (`N2`). The models live in
 //! `readiness`, `lightness` and `tools::explain`; this module places their widgets and carries out
 //! what they ask for.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
-use glam::Vec2;
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
-use horizon_input::{Event, InputEvent, InputState, MouseButton, Phase};
-use horizon_ui::{Action, Cursor, EventCtx, Paint, Widget, WidgetId};
+use horizon_core::Insets;
+use horizon_ui::details::Details;
+use horizon_ui::display::Graph;
+use horizon_ui::look::{height, space};
+use horizon_ui::notices::{NoticeBar, Pressed};
+use horizon_ui::{Action, FloatingCard, WidgetId};
 
 use super::HexApp;
-use super::lightness::{ACTION_CLOSE, CARD_W, Helper, Lightness, LightnessCard};
-use super::readiness::{BAR_H, Need, Readiness, ReadinessBar, ReadinessEvent};
+use super::lightness::{FRAME_MS, FRAMES, Helper, Lightness};
+use super::readiness::{Need, Readiness, ReadinessEvent};
 use crate::bridge::{AppAction, DiagnosticItem};
 use crate::tools::explain::{ExplainPrefs, Explanation, Lang, Problem, explain};
 use crate::tools::tasks::{HexTask, TaskGroup, TaskPlan, TaskTerminal};
 
 /// The terminal tab an install started from the readiness line runs in.
 pub(super) const INSTALL_TAB: &str = "readiness\ninstall";
-/// [`Action::Custom`] the Hex mark emits.
-const ACTION_OPEN_CARD: &str = "lightness.open";
-/// Where the card stands among the widgets of the window: above every floating window.
-const CARD_Z: i32 = 900;
+/// Where the card stands among the widgets of the window: over the code, and below every window and question.
+const CARD_Z: i32 = super::dawn_extras::NOTE_Z;
+
+const CARD_W: f32 = 386.0;
+const GRAPH_H: f32 = 56.0;
+
+/// The card with the numbers of Hex itself: its graph of the last frames, and the facts below it.
+#[derive(Clone, Copy)]
+struct Card {
+    frame: WidgetId,
+    graph: WidgetId,
+    facts: WidgetId,
+}
 
 /// The state of this module. [`Default`] does no work.
 pub(super) struct GuidanceState {
@@ -33,7 +46,7 @@ pub(super) struct GuidanceState {
     bar_shown: bool,
     bar_y: f32,
     lightness: Lightness,
-    card: Option<WidgetId>,
+    card: Option<Card>,
     mark: Option<WidgetId>,
     window_measured: bool,
     prefs: ExplainPrefs,
@@ -62,32 +75,6 @@ impl Default for GuidanceState {
     }
 }
 
-/// The clickable area over the Hex mark in the title bar. It paints nothing.
-struct MarkButton;
-
-impl Widget for MarkButton {
-    fn measure(&self, _font: &horizon_graphics::Font, available: Vec2) -> Vec2 {
-        available
-    }
-
-    fn cursor(&self, _bounds: Rect, _point: Vec2) -> Option<Cursor> {
-        Some(Cursor::Pointer)
-    }
-
-    fn paint(&self, _ctx: &mut Paint<'_>) {}
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        if let InputEvent::Pointer(p) = &event.event
-            && p.phase == Phase::Down
-            && p.button == MouseButton::Left
-            && ctx.bounds.contains(p.position)
-        {
-            ctx.emit(Action::Custom(ACTION_OPEN_CARD.to_owned()));
-            ctx.consume();
-        }
-    }
-}
-
 impl HexApp {
     // ------------------------------------------------------------------------------------------
     // Startup
@@ -103,9 +90,14 @@ impl HexApp {
     // Per frame
     // ------------------------------------------------------------------------------------------
 
-    pub(super) fn guidance_tick(&mut self, input: &InputState, dt: f32) {
+    pub(super) fn guidance_tick(&mut self, dt: f32) {
         self.guidance_tick_readiness(dt);
-        self.guidance_tick_card(input, dt);
+        self.guidance_tick_card(dt);
+    }
+
+    /// When it wants the next frame if nothing happens until then.
+    pub(super) fn guidance_waits(&self) -> Option<Duration> {
+        self.guidance.readiness.looks_in().map(Duration::from_secs_f32)
     }
 
     /// The first frame is on screen, and each frame says how long it took to build.
@@ -116,6 +108,11 @@ impl HexApp {
             self.guidance.lightness.window_opened(ms);
         }
         self.guidance.lightness.frame(build_ms);
+        if self.guidance.lightness.is_open()
+            && let Some(graph) = self.guidance.card.and_then(|card| self.ui.get_mut::<Graph>(card.graph))
+        {
+            graph.push(build_ms, build_ms);
+        }
     }
 
     // ------------------------------------------------------------------------------------------
@@ -137,7 +134,7 @@ impl HexApp {
 
     /// The height the readiness line takes above the code, nothing while there is no line.
     pub(super) fn guidance_bar_height(&self) -> f32 {
-        if self.guidance.bar_shown { BAR_H } else { 0.0 }
+        if self.guidance.bar_shown { NoticeBar::HEIGHT } else { 0.0 }
     }
 
     fn guidance_tick_readiness(&mut self, dt: f32) {
@@ -147,10 +144,6 @@ impl HexApp {
             self.editor.active_path()
         };
         let changed = self.guidance.readiness.tick(path, dt);
-        if self.guidance.readiness.is_busy() {
-            // The tools are looked for off this thread: keep looking at what came back.
-            self.ui.request_redraw();
-        }
         if changed {
             self.guidance_refresh_bar();
         }
@@ -168,7 +161,7 @@ impl HexApp {
             Some(id) => id,
             None => {
                 let Some(id) = self.with_center_ui(|ui| {
-                    let id = ui.add(ReadinessBar::new());
+                    let id = ui.add(NoticeBar::default());
                     ui.set_z(id, 2);
                     ui.set_visible(id, false);
                     id
@@ -180,15 +173,15 @@ impl HexApp {
             }
         };
         self.with_center_ui(|ui| {
-            if let Some(widget) = ui.get_mut::<ReadinessBar>(bar) {
-                widget.set_line(&line);
+            if let Some(widget) = ui.get_mut::<NoticeBar>(bar) {
+                widget.say(line.bar());
             }
         });
         self.ui.request_redraw();
     }
 
     /// Shows the bar while there is something to say and the code is on screen, under the
-    /// breadcrumbs and the time ribbon. It comes and goes when no button is held on the code and no card stands over it,
+    /// breadcrumbs. It comes and goes when no button is held on the code and no card stands over it,
     /// or a press on the button of the card would miss.
     fn guidance_place_bar(&mut self) {
         let Some(bar) = self.guidance.bar else {
@@ -201,7 +194,7 @@ impl HexApp {
                 self.read_center_ui(|ui| ui.is_visible(slot))
                     .unwrap_or(false)
             });
-        let y = self.outline_crumbs_height() + self.tools_ribbon_height();
+        let y = self.outline_crumbs_height();
         if shown == self.guidance.bar_shown && (!shown || y == self.guidance.bar_y) {
             return;
         }
@@ -219,7 +212,7 @@ impl HexApp {
                     pivot: Some(Origin::TopLeft),
                     position: vec2(0.0, y),
                     fill: Fill::Horizontal,
-                    size: vec2(0.0, BAR_H),
+                    size: vec2(0.0, NoticeBar::HEIGHT),
                     ..Style::default()
                 },
             );
@@ -238,10 +231,10 @@ impl HexApp {
         if self.guidance.bar != Some(widget) {
             return false;
         }
-        let Action::Custom(name) = action else {
+        let Some(pressed) = Pressed::of(action) else {
             return true;
         };
-        match self.guidance.readiness.handle(name) {
+        match self.guidance.readiness.handle(pressed) {
             Some(ReadinessEvent::Install { need, command, .. }) => {
                 self.guidance_install(need, command)
             }
@@ -295,67 +288,68 @@ impl HexApp {
     }
 
     // ------------------------------------------------------------------------------------------
-    // Proof of Lightness
+    // Performance Overview
     // ------------------------------------------------------------------------------------------
 
-    /// Puts the clickable area over the Hex mark, `side` wide at `position`.
-    pub(super) fn guidance_mount_mark(&mut self, position: Vec2, side: f32, z: i32) {
-        if let Some(id) = self.guidance.mark {
-            if let Some(style) = self.ui.style_mut(id) {
-                style.position = position;
-            }
-            return;
-        }
-        let id = self.ui.add(MarkButton);
-        self.ui.set_style(
-            id,
-            Style {
-                anchor: Origin::TopLeft,
-                pivot: Some(Origin::TopLeft),
-                position,
-                size: vec2(side, side),
-                ..Style::default()
-            },
-        );
-        self.ui.set_z(id, z);
-        self.ui.set_tooltip(id, Some("Performance Overview"));
-        self.guidance.mark = Some(id);
+    /// The mark in the title bar opens the card.
+    pub(super) fn guidance_take_mark(&mut self, mark: WidgetId) {
+        self.ui.set_tooltip(mark, Some("Performance Overview"));
+        self.guidance.mark = Some(mark);
     }
 
     pub(super) fn guidance_handle_ui_action(&mut self, widget: WidgetId, action: &Action) -> bool {
-        let Action::Custom(name) = action else {
-            return false;
-        };
-        if self.guidance.mark == Some(widget) && name == ACTION_OPEN_CARD {
-            if self.guidance.lightness.is_open() {
-                self.guidance_close_card();
-            } else {
-                self.guidance_open_card();
-            }
+        if self.guidance.mark == Some(widget) && *action == Action::Pressed {
+            self.guidance_toggle_card();
             return true;
         }
-        if self.guidance.card == Some(widget) && name == ACTION_CLOSE {
+        if self.guidance.card.is_some_and(|card| card.frame == widget) && matches!(action, Action::Custom(what) if what == FloatingCard::CLOSED) {
             self.guidance_close_card();
             return true;
         }
         false
     }
 
-    pub(super) fn guidance_open_card(&mut self) {
+    /// Opens the card or closes it. It is beside what somebody does, so the keyboard stays where it is.
+    pub(super) fn guidance_toggle_card(&mut self) {
+        if self.guidance_close_card() {
+            return;
+        }
         self.guidance.lightness.open();
         let card = match self.guidance.card {
-            Some(id) => id,
-            None => {
-                let id = self.ui.add(LightnessCard::new());
-                self.ui.set_z(id, CARD_Z);
-                self.guidance.card = Some(id);
-                id
-            }
+            Some(card) => card,
+            None => self.guidance_make_card(),
         };
+        if let Some(graph) = self.ui.get_mut::<Graph>(card.graph) {
+            graph.clear();
+        }
         self.guidance_fill_card();
-        self.ui.set_visible(card, true);
-        self.ui.set_keyboard_focus(Some(card));
+        self.ui.set_visible(card.frame, true);
         self.ui.request_redraw();
+    }
+
+    fn guidance_make_card(&mut self) -> Card {
+        let mut frame = FloatingCard::new("Performance");
+        frame.sits_below = true;
+        frame.note = format!("Last {FRAMES} frames. The line marks {FRAME_MS:.1} ms.");
+        let frame = self.ui.add(frame);
+        self.ui.set_z(frame, CARD_Z);
+        let mut graph = Graph::new(FRAMES);
+        (graph.boxed, graph.line, graph.budget, graph.top) = (false, FRAME_MS, FRAME_MS, FRAME_MS * 2.0);
+        graph.unit = "ms".to_owned();
+        let graph = self.ui.add_child(frame, graph);
+        let facts = self.ui.add_child(frame, Details::new());
+        let below = |top: f32, high: f32, fill: Fill| Style {
+            anchor: Origin::TopLeft,
+            pivot: Some(Origin::TopLeft),
+            position: vec2(0.0, top),
+            size: vec2(0.0, high),
+            fill,
+            ..Style::default()
+        };
+        let beside = Insets::new(space::EDGE, 0.0, space::EDGE, 0.0);
+        self.ui.set_style(graph, Style { margin: beside, ..below(0.0, GRAPH_H, Fill::Horizontal) });
+        self.ui.set_style(facts, Style { margin: Insets::new(0.0, GRAPH_H, 0.0, 0.0), ..below(0.0, 0.0, Fill::Both) });
+        *self.guidance.card.insert(Card { frame, graph, facts })
     }
 
     /// Closes the card. True when it was open.
@@ -365,60 +359,46 @@ impl HexApp {
         }
         self.guidance.lightness.close();
         if let Some(card) = self.guidance.card {
-            self.ui.set_visible(card, false);
+            self.ui.set_visible(card.frame, false);
         }
-        self.focus_editor_slot();
         self.ui.request_redraw();
         true
     }
 
+    /// What the card says now, as high as that is, in the lower right corner beside a note that is open.
     fn guidance_fill_card(&mut self) {
         let Some(card) = self.guidance.card else {
             return;
         };
-        let rows = self.guidance.lightness.rows();
-        let mut height = 0.0;
-        if let Some(widget) = self.ui.get_mut::<LightnessCard>(card) {
-            widget.set_rows(rows);
-            height = widget.desired_height();
+        let page = self.guidance.lightness.page();
+        let mut size = vec2(CARD_W, GRAPH_H + FloatingCard::AROUND.y + height::STATUS);
+        if let Some(facts) = self.ui.get_mut::<Details>(card.facts) {
+            facts.show(page);
+            size.y += facts.height(CARD_W - FloatingCard::AROUND.x);
         }
-        self.ui.set_style(
-            card,
-            Style {
-                anchor: Origin::TopLeft,
-                pivot: Some(Origin::TopLeft),
-                position: vec2(12.0, super::TITLE_BAR_H + 4.0),
-                size: vec2(CARD_W, height),
-                ..Style::default()
-            },
-        );
+        if let Some(frame) = self.ui.get_mut::<FloatingCard>(card.frame) {
+            frame.between = [size; 2];
+        }
+        let beside = self.dawn_note_width().map_or(0.0, |wide| wide + space::EDGE);
+        let style = Style {
+            anchor: Origin::BottomRight,
+            pivot: Some(Origin::BottomRight),
+            position: vec2(-space::EDGE - beside, -self.chrome_float_floor() - space::EDGE),
+            size,
+            ..Style::default()
+        };
+        if self.ui.style(card.frame) != Some(&style) {
+            self.ui.set_style(card.frame, style);
+        }
     }
 
-    fn guidance_tick_card(&mut self, input: &InputState, dt: f32) {
+    fn guidance_tick_card(&mut self, dt: f32) {
         if !self.guidance.lightness.is_open() {
             return;
         }
-        // A press anywhere else closes the card; the mark toggles it itself.
-        if input.button(MouseButton::Left).pressed {
-            let inside = |id: Option<WidgetId>| {
-                id.and_then(|id| self.ui.style(id)).is_some_and(|style| {
-                    Rect::new(
-                        style.position.x,
-                        style.position.y,
-                        style.size.x,
-                        style.size.y,
-                    )
-                    .contains(input.mouse)
-                })
-            };
-            if !inside(self.guidance.card) && !inside(self.guidance.mark) {
-                self.guidance_close_card();
-                return;
-            }
-        }
         let game = self.engine_child_id();
         let (lsp, debug) = (&self.tools.lsp, &self.tools.debug);
-        let changed = self.guidance.lightness.tick(dt, || {
+        self.guidance.lightness.tick(dt, || {
             let helper = |name: &str, pid: u32| Helper {
                 pid,
                 // A server taken from a path is named by its file, not by where it lives.
@@ -433,10 +413,8 @@ impl HexApp {
                 .chain(debug.adapter_process().map(|pid| helper("debugger", pid)))
                 .collect()
         });
-        if changed {
-            self.guidance_fill_card();
-        }
-        // While it is open the numbers are read once a second.
+        self.guidance_fill_card();
+        // While it is open it shows each frame.
         self.ui.request_redraw();
     }
 
@@ -500,11 +478,8 @@ impl HexApp {
 
     /// Opens the file of `item` and applies the fix its explanation offers, as one undoable edit.
     pub(super) fn guidance_fix(&mut self, item: &DiagnosticItem) {
-        self.dispatch(AppAction::OpenFileAt {
-            path: item.path.clone(),
-            line: item.line,
-            column: item.column,
-        });
+        let column = self.rooms_byte_at(&item.path, item.line, item.column);
+        self.dispatch(AppAction::OpenFileAt { path: item.path.clone(), line: item.line, column });
         self.unmount_active_editor();
         let fix = self.guidance_explain(item).and_then(|found| found.fix);
         let new_line = fix.and_then(|fix| {
@@ -523,7 +498,7 @@ impl HexApp {
             Some((line, text, label)) if self.replace_buffer_line(line, &text) => {
                 self.set_status(format!("Fixed: {label}"), false);
             }
-            _ => self.set_status("There is no sure fix for this problem", false),
+            _ => self.set_status("No automatic fix for this problem", false),
         }
     }
 
@@ -552,7 +527,7 @@ impl HexApp {
             .map(|(item, _)| item.clone());
         match item {
             Some(item) => self.guidance_fix(&item),
-            None => self.set_status("No sure fix for a problem on this line", false),
+            None => self.set_status("No automatic fix for the problems on this line", false),
         }
     }
 
@@ -562,16 +537,16 @@ impl HexApp {
         let message = if raw_first {
             prefs.raw_first = !prefs.raw_first;
             if prefs.raw_first {
-                "The compiler's own message is shown first"
+                "Compiler messages are shown first"
             } else {
-                "The plain explanation is shown first"
+                "Explanations are shown first"
             }
         } else {
             prefs.enabled = !prefs.enabled;
             if prefs.enabled {
-                "Errors are explained in plain words"
+                "Errors are shown with an explanation"
             } else {
-                "Errors are shown as the compiler says them"
+                "Errors are shown as reported by the compiler"
             }
         };
         let saved = self
@@ -580,7 +555,7 @@ impl HexApp {
             .as_deref()
             .map(|dir| self.guidance.prefs.save(dir));
         if let Some(Err(error)) = saved {
-            self.set_status(format!("Could not keep the choice: {error}"), true);
+            self.set_status(format!("Can't save the setting: {error}"), true);
         } else {
             self.set_status(message, false);
         }

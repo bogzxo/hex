@@ -1,0 +1,75 @@
+{
+  "about": "What a release of Hex has in it, for hexrs-pack. A file or a folder is looked for in each folder that hexrs-pack is given with --files, and one that is missing stops it. 'to' is its place beside hex-ide.exe, and without it the place stays as it was. 'top' is a small starter in the folder that somebody chose.",
+  "starts": {
+    "HexRS": "hex-ide.exe",
+    "HexRS-Setup": "HexRS-Setup.exe",
+    "hex": "hex-ide.exe",
+    "hidl": "hidl.exe"
+  },
+  "modules": [
+    {
+      "id": "hexrs",
+      "name": "Hex",
+      "about": "Editor, terminal, debugger, Git, agents and notebooks",
+      "always": true,
+      "files": [
+        { "from": "hex-ide.exe" },
+        { "from": "hexrs-setup-window.exe", "to": "HexRS-Setup.exe" },
+        { "from": "dxcompiler.dll" },
+        { "from": "LICENSE.rtf" },
+        { "from": "ThirdPartyNotices.rtf" },
+        { "from": "shaders.dxil" },
+        { "from": "Assets/hex" },
+        { "from": "licences" },
+        { "from": "LICENSE" },
+        { "from": "THIRD_PARTY.md" },
+        { "from": "hexrs-start-window.exe", "to": "HexRS.exe", "top": true },
+        { "from": "hexrs-start-window.exe", "to": "HexRS-Setup.exe", "top": true },
+        { "from": "hexrs-start.exe", "to": "bin/hex.exe", "top": true }
+      ]
+    },
+    {
+      "id": "hidl",
+      "name": "HIDL",
+      "about": "Completion, diagnostics, formatting and tests for .hor files, and the hidl command",
+      "files": [
+        { "from": "hidl.exe" },
+        { "from": "horizon-app.exe" },
+        { "from": "skills/hidl" },
+        { "from": "hexrs-start.exe", "to": "bin/hidl.exe", "top": true }
+      ]
+    },
+    {
+      "id": "engine",
+      "name": "Engine",
+      "about": "Play mode and publishing for Windows",
+      "needs": ["hidl"],
+      "restart": true,
+      "files": [
+        { "from": "horizon-player.exe" },
+        { "from": "skills/horizon-games" }
+      ]
+    },
+    {
+      "id": "grounds",
+      "name": "Terrain Textures",
+      "about": "Four terrain layers: grass, path, rock and forest floor",
+      "needs": ["engine"],
+      "files": [{ "from": "grounds" }]
+    },
+    {
+      "id": "browser",
+      "name": "Browser Publishing",
+      "about": "Browser target in Publish",
+      "needs": ["engine"],
+      "files": [{ "from": "targets/web" }]
+    },
+    {
+      "id": "samples",
+      "name": "Sample Games",
+      "about": "Super Solstice, Rad Horizon Racer and Solstice Dungeon with source",
+      "needs": ["engine"],
+      "files": [{ "from": "samples" }]
+    }
+  ]
+}

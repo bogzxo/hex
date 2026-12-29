@@ -7,6 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use hidl_syntax::files as script_files;
+use horizon_ui::look::Family;
 
 use super::package::is_3d_document;
 use crate::engine::incoming::{is_model, named_by};
@@ -49,7 +50,7 @@ pub(crate) struct File {
 }
 
 /// What the file is by its name. The folder says nothing, as the game takes a prefab or a layout from any.
-fn kind_of(path: &str) -> Kind {
+pub(super) fn kind_of(path: &str) -> Kind {
     let lower = path.to_ascii_lowercase();
     if lower == "project.hor" {
         Kind::Project
@@ -446,6 +447,22 @@ fn references<'a>(
     found
 }
 
+/// The files that scripts name in their text, such as a table that a program reads. A folder that they put together themselves can't be
+/// seen here.
+pub(super) fn named_by_scripts<'a>(root: &Path, inventory: &'a Inventory) -> Vec<&'a File> {
+    let index = Index::new(&inventory.files);
+    let mut found: Vec<&File> = Vec::new();
+    for script in inventory.files.iter().filter(|file| file.kind == Kind::Script && file.size <= MOST_TEXT) {
+        let Ok(source) = fs::read_to_string(root.join(&script.path)) else { continue };
+        for (file, _) in references(&index, &script.path, &source, false, &mut HashMap::new()) {
+            if file.kind == Kind::Asset && !found.iter().any(|known| known.path == file.path) {
+                found.push(file);
+            }
+        }
+    }
+    found
+}
+
 /// A string-only look at a data file in a format that is not HIDL: every quoted value.
 fn quoted_values(source: &str) -> Vec<String> {
     tokens(source)
@@ -468,12 +485,32 @@ pub(crate) struct Manifest {
     pub lit: usize,
     pub assets: usize,
     pub asset_bytes: u64,
+    /// How large the files of each family are together. All text counts as a scene.
+    pub weights: Vec<(Family, u64)>,
+    pub is_3d: bool,
     pub stripped: usize,
     pub stripped_bytes: u64,
     /// What stays out, for the preview and the log.
     pub stripped_paths: Vec<String>,
     /// The models that name a file which is not there, and the names of these files.
     pub missing: BTreeSet<(String, String)>,
+}
+
+impl Manifest {
+    /// How large all of it is before it is packed.
+    pub fn bytes(&self) -> u64 {
+        self.weights.iter().map(|(_, bytes)| bytes).sum()
+    }
+
+    /// How many files go along, with `project.hor`.
+    pub const fn files(&self) -> usize {
+        self.scenes + self.prefabs + self.scripts + self.layouts + self.assets + 1
+    }
+}
+
+/// What a file that is no text of HIDL counts as.
+fn family_of(path: &str) -> Family {
+    horizon_ui::look::files::kind_of(Path::new(path)).0.family().unwrap_or(Family::Other)
 }
 
 /// Why a file ships.
@@ -584,7 +621,7 @@ pub(crate) fn plan(
                 .find(|f| f.path.to_ascii_lowercase().contains("main"))
         })
         .or_else(|| scenes.first().copied())
-        .ok_or("The project has no .scene.hor to publish")?;
+        .ok_or("No .scene.hor file to publish")?;
 
     let mut found = Found::default();
     let mut missing = BTreeSet::new();
@@ -654,8 +691,15 @@ pub(crate) fn plan(
     };
     for file in files {
         if kept.contains(&file.path) {
-            let is_document = matches!(file.kind, Kind::Scene | Kind::Prefab);
-            manifest.lit += usize::from(is_document && read(file).is_some_and(|text| text.contains("LightProbeVolume3D")));
+            if let Some(text) = matches!(file.kind, Kind::Scene | Kind::Prefab).then(|| read(file)).flatten() {
+                manifest.lit += usize::from(text.contains("LightProbeVolume3D"));
+                manifest.is_3d |= is_3d_document(text.as_bytes());
+            }
+            let family = if file.kind == Kind::Asset { family_of(&file.path) } else { Family::Scene };
+            match manifest.weights.iter_mut().find(|(other, _)| *other == family) {
+                Some((_, bytes)) => *bytes += file.size,
+                None => manifest.weights.push((family, file.size)),
+            }
             match file.kind {
                 Kind::Scene => manifest.scenes += 1,
                 Kind::Prefab => manifest.prefabs += 1,

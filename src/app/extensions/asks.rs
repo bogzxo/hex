@@ -9,6 +9,8 @@ use horizon::prelude::*;
 use horizon::ui::commands::Choice;
 use horizon::ui::controls::TextBox;
 use horizon::ui::dialogs::{Dialog, DialogChoice, DialogMode};
+use horizon::ui::look::Icon;
+use horizon::ui::palette::CommandPalette;
 use horizon::ui::{Action, WidgetId};
 use horizon_text::TextEdit;
 
@@ -19,6 +21,8 @@ use crate::editor::{Editor, TabId};
 use crate::extensions::{Answer, Ask, Asked, Waits};
 
 const CANCEL: &str = "Cancel";
+/// Stands after the name of an extension wherever one asks, so that nobody takes it for a question of Hex.
+const AN_EXTENSION: &str = "an extension";
 const BOX: Vec2 = vec2(420.0, 34.0);
 
 /// The menus and questions of extensions, one on the screen at a time.
@@ -100,6 +104,10 @@ impl HexApp {
                 self.dawn_pick(&asked.extension_name, rows.collect());
                 match self.dawn_picker_widget() {
                     Some(widget) => {
+                        if let Some(list) = self.ui.get_mut::<CommandPalette>(widget) {
+                            let says = format!("{}, {AN_EXTENSION}", asked.extension_name);
+                            list.set_foot([("Enter", "take"), ("Escape", "leave")], says);
+                        }
                         self.extensions_state.dialogs.shown = Some(Shown { asked, waits, widget, input: None });
                     }
                     // There was nothing to choose from.
@@ -111,6 +119,9 @@ impl HexApp {
                 let choices = vec![DialogChoice::new(button), DialogChoice::new(CANCEL)];
                 let mut dialog =
                     Dialog::new(title, message, choices).with_mode(DialogMode::Popup).with_body_size(BOX);
+                if let Some(icon) = Icon::named("extensions") {
+                    dialog = dialog.asked_by(icon, &asked.extension_name, AN_EXTENSION);
+                }
                 dialog.set_body_tab_stops(true);
                 let widget = self.ui.add(dialog);
                 let mut input = TextBox::new(value);
@@ -189,7 +200,7 @@ fn change(editor: &mut Editor, ask: &Ask, texts: &mut Vec<TabId>) -> Result<(), 
         Ask::Replace { file, from, to, .. } | Ask::Select { file, from, to } => (file, *from, *to),
         _ => return Ok(()),
     };
-    let at = text_of(editor, file.as_deref()).ok_or("the file it wanted to change isn't open any more")?;
+    let at = text_of(editor, file.as_deref()).ok_or("the file to edit is no longer open")?;
     let Some(tab) = editor.tab_mut(at) else { return Ok(()) };
     let document = tab.document();
     let [from, to] = [from, to].map(|place| document.clamp(ext_pos_to_text(document.lines(), place)));
@@ -198,10 +209,10 @@ fn change(editor: &mut Editor, ask: &Ask, texts: &mut Vec<TabId>) -> Result<(), 
         return Ok(());
     };
     if tab.is_diff() || tab.is_placeholder() {
-        return Err("a comparison can't be changed".to_owned());
+        return Err("a comparison is read-only".to_owned());
     }
     if tab.is_read_only() {
-        return Err("the file can only be read".to_owned());
+        return Err("the file is read-only".to_owned());
     }
     if !texts.contains(&tab.id()) {
         texts.push(tab.id());

@@ -168,7 +168,7 @@ impl PictureCache {
         }
         let loaded = match std::fs::metadata(path).map(|m| m.len()) {
             Ok(bytes) if bytes > PAGE_PICTURE_MAX_BYTES => {
-                Err("image is too large for the preview".to_owned())
+                Err("image too large to preview".to_owned())
             }
             Ok(_) => LoadedPicture::open(path, Some(MARKDOWN_IMAGE_MAX_EDGE))
                 .map_err(|e| e.to_string()),
@@ -561,7 +561,7 @@ impl MarkdownPreview {
                     None
                 } else {
                     Some(PreviewEvent::Status {
-                        text: format!("No heading '#{anchor}' in this document."),
+                        text: format!("No heading '#{anchor}' in this document"),
                         is_error: false,
                     })
                 }
@@ -600,7 +600,7 @@ impl MarkdownPreview {
                 let mut btn = Button::new(label);
                 btn.set_variant(horizon_ui::look::Variant::Ghost);
                 if let Some(id) = self.adopt(ui, btn) {
-                    ui.set_tooltip(id, Some(format!("Jump to #{slug}").as_str()));
+                    ui.set_tooltip(id, Some(format!("Go to #{slug}").as_str()));
                     self.toc_buttons.push((id, slug));
                 }
             }
@@ -848,7 +848,7 @@ impl MarkdownPreview {
         let mut loaded = None;
         if let ImageSource::Local(path) = &source {
             if self.pictures_in_page >= MAX_PICTURES {
-                note = "too many images on this page".to_owned();
+                note = "image limit of this page reached".to_owned();
             } else {
                 match self.cache.get(path) {
                     Ok(picture) => {

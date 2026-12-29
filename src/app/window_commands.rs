@@ -7,7 +7,6 @@ use std::process::{Command, Stdio};
 
 use horizon::ui::commands::Choice;
 use horizon::ui::file_browser::FileDialogRequest;
-use horizon::ui::platform::PlatformDialogs;
 
 use super::HexApp;
 use super::dawn_extras::DawnPick;
@@ -30,23 +29,25 @@ impl HexApp {
             "file.open_recent" => self.recent_pick(),
             "file.clear_recent" => {
                 self.session_state.controller.clear_recent();
+                self.start_forget(None);
                 self.refresh_welcome_recents();
-                self.set_status("The lists of recent files and folders are empty", false);
+                self.set_status("No recent files or folders", false);
             }
             "file.new_window" => self.window_open_another(None),
             "file.open_folder_in_new_window" => {
                 let start = self.primary_root().map(|root| root.to_string_lossy().into_owned()).unwrap_or_default();
-                if let Some(folder) = PlatformDialogs::open_folder(&FileDialogRequest::folder("Open Folder in New Window", start)) {
-                    self.window_open_another(Some(Path::new(&folder)));
-                }
+                self.pick(&FileDialogRequest::folder("Open Folder in New Window", start), |app, folder| {
+                    app.window_open_another(Some(Path::new(&folder)));
+                });
             }
             "file.close_folder" => {
                 self.workspace_close();
             }
+            super::session::OPEN_LEFT_OUT => self.session_open_left_out(),
             "workspace.add_folder" => self.workspace_add_folder_dialog(),
             "workspace.open" => self.workspace_open_workspace_dialog(),
             "workspace.save_as" => {
-                let _ = self.workspace_save(true);
+                self.workspace_save(true);
             }
             "view.full_screen" => self.chrome_toggle_full_screen(),
             "view.focus_editor" => self.focus_part(Part::Editor),
@@ -76,9 +77,9 @@ impl HexApp {
             }
         }
         if all.is_empty() {
-            return self.set_status("Nothing else was opened lately", false);
+            return self.set_status("No other recent files or folders", false);
         }
-        self.dawn_pick("Select a recent folder or file to open", all);
+        self.dawn_pick("Open recent file or folder", all);
     }
 
     /// Says that a recent file or folder can't be opened since it is gone, and takes it out of the lists.
@@ -88,8 +89,9 @@ impl HexApp {
             return false;
         }
         self.session_state.controller.forget_recent(path);
+        self.start_forget(Some(path));
         self.refresh_welcome_recents();
-        self.set_status(format!("{} isn't there any more", path.display()), true);
+        self.set_status(format!("{} not found", path.display()), true);
         true
     }
 
@@ -100,7 +102,7 @@ impl HexApp {
             command.spawn()
         });
         if let Err(why) = started {
-            self.set_status(format!("HexRS couldn't open another window: {why}"), true);
+            self.set_status(format!("Can't open another window: {why}"), true);
         }
     }
 

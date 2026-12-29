@@ -5,11 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use horizon::ui::platform::{InjectableDialogs, PlatformDialogs, SaveChoice};
+use horizon::ui::platform::{InjectableDialogs, PlatformDialogs};
 use horizon_input::Key;
 use horizon_ui::commands::KeyStroke;
 
-use super::documents::SheetOutcome;
 use super::shortcut_tests::{app, press, with_a_file};
 use super::typing_tests::Window;
 use crate::bridge::AppAction;
@@ -54,7 +53,7 @@ impl Open {
     fn compare(&mut self, file: &Path, before: &str) {
         let after = fs::read_to_string(file).unwrap_or_default();
         app(&mut self.window).with_editor(|editor| {
-            editor.open_diff(file, DiffKind::Changes, "a file (Working Tree)", before, &after, None);
+            editor.open_diff(file, DiffKind::Changes, "a comparison", before, &after, None);
         });
         app(&mut self.window).mount_active_editor();
         self.window.frame();
@@ -171,10 +170,10 @@ fn a_comparison_asks_before_it_writes_over_another_change() {
     let mine = open.type_into_the_comparison("mine ");
     fs::write(&file, "of another program\n").expect("written");
     press(&mut open.window, SAVE);
-    open.until("a question", |open| app(&mut open.window).documents_question().is_some());
+    open.until("a question", |open| app(&mut open.window).asked().is_some());
     assert_eq!(fs::read_to_string(&file).expect("the file"), "of another program\n");
-    app(&mut open.window).documents_answer(SheetOutcome::DontSave);
-    open.until("answered", |open| app(&mut open.window).documents_question().is_none());
+    app(&mut open.window).answer("Reload from Disk");
+    open.until("answered", |open| app(&mut open.window).asked().is_none());
     assert_eq!((open.compared().as_str(), open.tabs().last().expect("a tab").1), ("of another program\n", false));
     // As the question says, a step back brings mine.
     app(&mut open.window).documents_with_shown_diff(|diff| diff.right_editor_mut().document_mut().undo());
@@ -192,7 +191,7 @@ fn a_comparison_that_is_opened_again_keeps_what_was_typed() {
     open.compare(&file, "before\n");
     assert_eq!(open.compared(), typed);
     app(&mut open.window).with_editor(|editor| editor.close_diffs_for_path(&file));
-    assert_eq!(open.tabs().last(), Some(&("a file (Working Tree)".to_owned(), true)));
+    assert_eq!(open.tabs().last(), Some(&("a comparison".to_owned(), true)));
     press(&mut open.window, SAVE);
     // Without unsaved text it shows the file as it is now.
     fs::write(&file, "two\n").expect("written");
@@ -225,7 +224,7 @@ fn unsaved_text_stays_when_its_file_is_deleted() {
         for _ in 0..60 {
             open.window.frame();
         }
-        assert_eq!(kept(&mut open), ["kept.rs", "a file (Working Tree)"]);
+        assert_eq!(kept(&mut open), ["kept.rs", "a comparison"]);
         assert!(open.compared().starts_with("nor this "), "{}", open.compared());
         open.do_it(AppAction::OpenFile(file.clone()));
         assert_eq!(open.text(None), "nobody saved this\n");
@@ -271,9 +270,9 @@ fn a_comparison_of_a_file_that_is_no_text_any_more_is_not_written() {
     let bytes = b"one\0two\n";
     fs::write(&file, bytes).expect("another program");
     press(&mut open.window, SAVE);
-    open.until("a question", |open| app(&mut open.window).documents_question().is_some());
-    app(&mut open.window).documents_answer(SheetOutcome::DontSave);
-    open.until("answered", |open| app(&mut open.window).documents_question().is_none());
+    open.until("a question", |open| app(&mut open.window).asked().is_some());
+    app(&mut open.window).answer("Reload from Disk");
+    open.until("answered", |open| app(&mut open.window).asked().is_none());
     open.type_into_the_comparison("x");
     press(&mut open.window, SAVE);
     assert_eq!(fs::read(&file).expect("the file"), bytes);
@@ -284,8 +283,6 @@ const NOTEBOOK: &str = "{\r\n \"cells\": [\r\n  {\r\n   \"cell_type\": \"code\",
 
 #[test]
 fn a_notebook_that_is_opened_again_or_left_keeps_its_changes() {
-    let dialogs = Arc::new(InjectableDialogs::default());
-    let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
     let mut open = Open::new("lost-notebook");
     let (one, two) = (open.write("one.ipynb", NOTEBOOK), open.write("two.ipynb", NOTEBOOK));
     open.do_it(AppAction::OpenFile(one.clone()));
@@ -293,18 +290,18 @@ fn a_notebook_that_is_opened_again_or_left_keeps_its_changes() {
     open.text(Some(("first = 1", "first = 2")));
     open.do_it(AppAction::OpenFile(one.clone()));
     assert!(open.text(None).contains("first = 2"));
-    assert_eq!(dialogs.recorded_alert_requests().len(), 0);
+    assert_eq!(app(&mut open.window).asked(), None);
 
-    dialogs.push_save_choice(SaveChoice::Cancel);
     open.do_it(AppAction::OpenFile(two.clone()));
+    app(&mut open.window).answer("Cancel");
     assert!(open.text(None).contains("first = 2"));
-    dialogs.push_save_choice(SaveChoice::Cancel);
     open.command("notebook.new");
+    app(&mut open.window).answer("Cancel");
     assert!(open.text(None).contains("first = 2"));
     assert_eq!(fs::read_to_string(&one).expect("the notebook"), NOTEBOOK);
 
-    dialogs.push_save_choice(SaveChoice::Save);
     open.do_it(AppAction::OpenFile(two));
+    app(&mut open.window).answer("Save");
     assert!(open.text(None).contains("first = 1"));
     let saved = fs::read_to_string(&one).expect("the notebook");
     assert!(saved.contains("first = 2") && saved.matches('\n').count() == saved.matches("\r\n").count(), "{saved}");
@@ -340,8 +337,8 @@ fn a_notebook_is_saved_as_one_and_not_over_another_change() {
     open.text(Some(("first = 1", "first = 2")));
     let other = NOTEBOOK.replace("first = 1", "first = 7");
     fs::write(&one, &other).expect("another program");
-    dialogs.push_confirm(false);
     press(&mut open.window, SAVE);
+    app(&mut open.window).answer("Cancel");
     assert_eq!(fs::read_to_string(&one).expect("the notebook"), other);
 
     dialogs.push_save_file(Some(open.file("mine").to_string_lossy().into_owned()));
@@ -353,36 +350,37 @@ fn a_notebook_is_saved_as_one_and_not_over_another_change() {
 
     // The question at closing saves the notebook too.
     open.text(Some(("first = 2", "first = 3")));
-    dialogs.push_save_choice(SaveChoice::Save);
     open.do_it(AppAction::CloseActiveTab);
+    app(&mut open.window).answer("Save");
     assert!(fs::read_to_string(&mine).expect("the notebook").contains("first = 3"));
     assert!(!open.tabs().iter().any(|tab| tab.0 == "mine.ipynb"), "{:?}", open.tabs());
 }
 
 #[test]
-fn the_project_window_changes_only_its_own_fields() {
+fn the_page_of_a_project_changes_only_the_field_that_was_changed() {
     let mut open = Open::new("lost-project");
     let text = "// Mine.\nproject {\n    name: \"Yard\",\n    namespace: Yard,\n    version: 0.1.0,\n    typing: checked, // for now\n    \
         lints: { unused: deny },\n    save_folder: \"yard\",\n}\n\nfunc build() {}\n";
     let file = open.write("project.hor", text);
     open.command("hidl.project_settings");
-    app(&mut open.window).hidl_project_config_test(|config| {
-        config.manifest.typing = crate::hidl_project::TypingMode::Strict;
-    });
-    // Somebody adds a field while the window is open.
+    let enter = |open: &mut Open, typing: &str| {
+        let value = horizon_hidl::Value::String(typing.to_owned());
+        app(&mut open.window).settings_window().expect("the settings").page_mut().enter("project.typing", value);
+        open.window.frame();
+        open.window.frame();
+    };
+    // Somebody adds a field while the page is open.
     let since = text.replace("    save_folder", "    tags: [player],\n    save_folder");
     fs::write(&file, &since).expect("written");
-    app(&mut open.window).hidl_project_save_config();
+    enter(&mut open, "strict");
     assert_eq!(fs::read_to_string(&file).expect("the project"), since.replace("typing: checked", "typing: strict"));
     fs::write(&file, "project {").expect("written");
-    app(&mut open.window).hidl_project_save_config();
+    enter(&mut open, "loose");
     assert_eq!(fs::read_to_string(&file).expect("the project"), "project {");
 }
 
 #[test]
 fn excerpts_are_asked_about_and_never_put_over_newer_text() {
-    let dialogs = Arc::new(InjectableDialogs::default());
-    let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
     let mut open = Open::new("lost-excerpts");
     let (shut, shown) = (open.write("shut.txt", "alpha\r\nbeta\ngamma\r\n"), open.write("shown.txt", "alpha\nbeta\n"));
     open.do_it(AppAction::OpenFile(shown.clone()));
@@ -391,8 +389,8 @@ fn excerpts_are_asked_about_and_never_put_over_newer_text() {
     open.text(Some(("alpha", "omega")));
 
     // Another search asks first.
-    dialogs.push_save_choice(SaveChoice::Cancel);
     app(&mut open.window).multibuffer_open_search("beta", &matches);
+    app(&mut open.window).answer("Cancel");
     assert!(open.text(None).contains("omega"));
 
     // Something is typed into the file itself since.
@@ -412,10 +410,10 @@ fn excerpts_are_asked_about_and_never_put_over_newer_text() {
         let index = editor.index_of_path(&shown).expect("its tab");
         editor.tab_mut(index).expect("its tab").document_mut().replace("alpha\nbeta\n");
     });
-    dialogs.push_save_choice(SaveChoice::Save);
     open.do_it(AppAction::CloseActiveTab);
+    app(&mut open.window).answer("Save");
     assert_eq!(fs::read_to_string(&shown).expect("the file"), "omega\nbeta\n");
-    assert!(open.tabs().iter().all(|tab| !tab.1 && !tab.0.starts_with("Multibuffer")), "{:?}", open.tabs());
+    assert!(open.tabs().iter().all(|tab| !tab.1 && !tab.0.starts_with("Excerpts")), "{:?}", open.tabs());
 }
 
 #[test]
@@ -432,15 +430,17 @@ fn the_settings_open_as_text() {
 /// The button of the Settings window opened a second list of the shortcuts, and a key recorded in that one was never kept.
 #[test]
 fn the_settings_window_leads_to_the_shortcuts_that_are_kept() {
-    use crate::app::subwindows::SETTINGS_KEYS_COMMAND;
-    use crate::settings::{SettingsPanel, SettingsPanelTab};
+    use crate::settings::SettingsPanelTab;
     let mut open = Open::new("lost-shortcuts");
     open.do_it(AppAction::OpenSettings);
-    let app = app(&mut open.window);
-    let frame = app.subwindows_settings_frame().expect("the Settings window");
-    assert!(app.subwindows_handle_ui_action(frame, &horizon_ui::Action::Command(SETTINGS_KEYS_COMMAND)));
-    let id = app.subwindows_settings_widget().expect("the settings");
-    assert_eq!(app.ui.get_mut::<SettingsPanel>(id).expect("the settings").tab(), SettingsPanelTab::KeyboardShortcuts);
+    let tab = |open: &mut Open| app(&mut open.window).settings_window().expect("the settings").tab();
+    assert_eq!(tab(&mut open), SettingsPanelTab::Preferences);
+    // The last button of the foot.
+    let id = app(&mut open.window).subwindows_settings_widget().expect("the settings");
+    let place = app(&mut open.window).ui.bounds(id).expect("it is there");
+    let press = app(&mut open.window).settings_window().expect("the settings").page().foot_button(place, 1).expect("the button");
+    open.window.click(press.center().x, press.center().y);
+    assert_eq!(tab(&mut open), SettingsPanelTab::KeyboardShortcuts);
 }
 
 #[test]
@@ -449,16 +449,15 @@ fn configuring_the_tasks_writes_a_file_once_and_opens_it_after_that() {
     let root = app(&mut open.window).primary_root().expect("a folder is open");
     fs::write(root.join("go.mod"), "module lamp\n").expect("a project");
     open.command("tasks.configure_tasks");
-    press(&mut open.window, KeyStroke::new(Key::Enter, false, false, false));
     let file = root.join(".hex/tasks.hor");
     let text = fs::read_to_string(&file).expect("the file with the tasks");
-    assert!(text.contains("command: \"go build ./...\""), "the card of the project was chosen: {text}");
+    assert!(text.contains("command: \"go build ./...\""), "the folder says what it is: {text}");
     assert!(open.tabs().iter().any(|tab| tab.0 == "tasks.hor"), "{:?}", open.tabs());
 
     let mine = text.replace("go test ./...", "go test -race ./...");
     fs::write(&file, &mine).expect("written");
     open.command("tasks.configure_tasks");
-    press(&mut open.window, KeyStroke::new(Key::Enter, false, false, false));
+    assert!(!app(&mut open.window).dawn_picker_open(), "nothing is asked");
     assert_eq!(fs::read_to_string(&file).expect("the file"), mine);
 }
 

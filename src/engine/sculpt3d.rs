@@ -7,7 +7,7 @@ use std::sync::Arc;
 use glam::{Affine3, Vec2, Vec3};
 use horizon::components3d::{AssetPath, Terrain3D, TerrainHeights3D};
 use horizon::scene::World;
-use horizon::terrain::{Area, Brush, Falloff, Heights, Tool};
+use horizon::terrain::{Area, Brush, Falloff, Heights, Reach, Shape, Tool};
 
 use super::document::{self, Document, Stroke as Step, block_text, next_revision, quoted};
 use super::grass3d::{Paints, Tab};
@@ -22,24 +22,24 @@ pub(super) fn tabs() -> Vec<Vec<Tab>> {
     let tab = |tool, name: &str, says: &str| Tab { paints: Paints::Land(tool), name: name.into(), says: says.into() };
     vec![
         vec![
-            tab(Tool::Raise, "Raise", "Raises the terrain. With Ctrl it lowers it, with Shift it smooths"),
-            tab(Tool::Lower, "Lower", "Lowers the terrain. With Ctrl it raises it, with Shift it smooths"),
+            tab(Tool::Raise, "Raise", "Raise the terrain. Ctrl: lower. Shift: smooth."),
+            tab(Tool::Lower, "Lower", "Lower the terrain. Ctrl: raise. Shift: smooth."),
         ],
         vec![
-            tab(Tool::Smooth, "Smooth", "Takes away what stands out from the ground around it"),
-            tab(Tool::Flatten, "Flatten", "Brings the terrain to the height where the stroke begins"),
+            tab(Tool::Smooth, "Smooth", "Smooth out height differences"),
+            tab(Tool::Flatten, "Flatten", "Flatten to the height at the start of the stroke"),
         ],
-        vec![tab(Tool::Noise, "Roughen", "Makes rough ground, never the same twice")],
+        vec![tab(Tool::Noise, "Roughen", "Add random noise to the height")],
     ]
 }
 
 /// What Ctrl does with a tool.
 pub(super) fn undoes(tool: Tool) -> &'static str {
     match tool {
-        Tool::Raise => "lowers and Shift smooths",
-        Tool::Lower => "raises and Shift smooths",
-        Tool::Smooth => "makes it rough",
-        Tool::Flatten => "changes nothing and Shift smooths",
+        Tool::Raise => "lowers, Shift smooths",
+        Tool::Lower => "raises, Shift smooths",
+        Tool::Smooth => "roughens",
+        Tool::Flatten => "has no effect, Shift smooths",
         Tool::Noise => "smooths",
     }
 }
@@ -71,6 +71,13 @@ impl Lies {
 
     fn heights(&self, world: &World) -> Option<Heights> {
         Some(world.resources.get::<TerrainHeights3D>()?.get(&self.path)?.clone().with_cell(self.cell))
+    }
+
+    /// The corners of the land in the world.
+    pub fn reaches(&self) -> (Vec3, Vec3) {
+        let (min, max) = (self.area.min.as_vec2() * self.cell, (self.area.max - 1).as_vec2() * self.cell);
+        let corners = [min, Vec2::new(min.x, max.y), max, Vec2::new(max.x, min.y)].map(|at| self.place.transform_point3(Vec3::new(at.x, 0.0, at.y)));
+        (corners.into_iter().reduce(Vec3::min).unwrap_or_default(), corners.into_iter().reduce(Vec3::max).unwrap_or_default())
     }
 
     /// How low and how high it goes, in metres of its own.
@@ -112,6 +119,43 @@ pub(super) struct Stroke {
     lies: Lies,
 }
 
+/// Lets the document have the heights of a terrain, if it hasn't yet, and answers with their folder.
+fn take_up(document: &mut Document, root: &Path, world: &World, lies: &Lies) -> Result<String, String> {
+    let path = lies.path.as_str().to_owned();
+    if document.lands.get(&path).is_none_or(|land| land.is_outdated()) {
+        let read = lies.heights(world).ok_or("Loading the terrain heights...")?;
+        document.lands.open(&path, root.join(&path), read, None, next_revision());
+    }
+    document.lands.set_cell(&path, lies.cell);
+    Ok(path)
+}
+
+/// Shapes the land along a line of the world as one step of undo, which begins at the text `before`. Whether anything is another
+/// height now.
+pub(super) fn shape(
+    document: &mut Document,
+    root: &Path,
+    world: &World,
+    lies: &Lies,
+    shape: Shape,
+    (line, reach): (&[Vec3], Reach),
+    before: String,
+) -> Result<bool, String> {
+    let path = take_up(document, root, world, lies)?;
+    let (back, scale) = (lies.place.inverse(), lies.place.matrix3.x_axis.length().max(1e-6));
+    let line: Vec<Vec3> = line.iter().map(|at| back.transform_point3(*at)).collect();
+    let reach = Reach { full: reach.full / scale, fade: reach.fade / scale };
+    let shape = if let Shape::Raise(by) = shape { Shape::Raise(by / lies.place.matrix3.y_axis.length().max(1e-6)) } else { shape };
+    let mut patch = None;
+    document.lands.change(&path, next_revision(), |heights| {
+        patch = heights.shape(shape, &line, reach, lies.area);
+        patch.as_ref().map_or(Area::EMPTY, |patch| patch.area())
+    });
+    let Some(patch) = patch else { return Ok(false) };
+    document.finish_stroke(before, Step::Sculpted(Arc::new(Sculpted { path, patch })));
+    Ok(true)
+}
+
 /// Gets the heights of a terrain ready for the brush. `world` has what its files say, or what was sculpted before.
 pub(super) fn begin(
     document: &mut Document,
@@ -121,17 +165,12 @@ pub(super) fn begin(
     brush: Brush,
     at: Vec3,
 ) -> Result<Stroke, String> {
-    let path = lies.path.as_str().to_owned();
-    if document.lands.get(&path).is_none_or(|land| land.is_outdated()) {
-        let read = lies.heights(world).ok_or("The heights of this terrain are still being read")?;
-        document.lands.open(&path, root.join(&path), read, None, next_revision());
-    }
-    let land = document.lands.get(&path).ok_or("The terrain has no heights")?;
+    let path = take_up(document, root, world, &lies)?;
+    let land = document.lands.get(&path).ok_or("The terrain has no height data")?;
     let heights = land.heights.clone().with_cell(lies.cell);
     let state = next_revision();
     // Every stroke of Noise is another one.
     let stroke = horizon::terrain::Stroke::begin(&heights, lies.own(brush), lies.area, lies.flat(at), state as i32);
-    document.lands.set_cell(&path, lies.cell);
     let mut stroke = Stroke { path, stroke, lies };
     stroke.go(document, at, TAP);
     Ok(stroke)
@@ -183,7 +222,7 @@ impl Stroke {
 }
 
 /// Land to begin with, by name, with the metres of a side.
-pub(super) const LANDS: [(&str, f32); 3] = [("Yard terrain, 128 m", 128.0), ("Valley terrain, 256 m", 256.0), ("Region terrain, 512 m", 512.0)];
+pub(super) const LANDS: [(&str, f32); 3] = [("Small Terrain, 128 m", 128.0), ("Medium Terrain, 256 m", 256.0), ("Large Terrain, 512 m", 512.0)];
 
 /// The components of new land, as a scene has them: its heights in a folder of its own, and the layers to paint. They are the
 /// ones of [`grounds3d`](super::grounds3d) if the project has their textures, and otherwise grass and earth in plain colors.

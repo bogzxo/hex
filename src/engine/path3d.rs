@@ -4,15 +4,14 @@
 use glam::{Affine3, Vec2, Vec3};
 use horizon::nature::{Cut, Line, Path3D};
 use horizon::physics3d::{Filter, Physics3D};
+use horizon::scene_view::CameraSight;
 use horizon_core::Rect;
-use horizon_graphics::Canvas;
-use horizon_ui::Theme;
+use horizon_ui::overlay::{Form, Handle, HandleForm, Handles, Knob, Shape, plane_meets, stepped};
+use horizon_ui::{Cursor, Theme};
 
 use super::EngineWorkspaceView;
-use super::camera3d::Eye;
 use super::document::{self, Document};
 use super::gizmos::Tool;
-use super::gizmos3d::{meets, snapped};
 use super::viewport3d::ABOVE_GROUND;
 
 pub(super) const PATH: &str = "Path3D";
@@ -21,8 +20,15 @@ const ALONG: &[&str] = &["River3D"];
 
 /// How far away the ground may be that a point is pulled over, in metres.
 const FAR: f32 = 1_000.0;
-/// How near the pointer has to be to a handle, and a point to its neighbour to become one with it, in logical pixels.
+/// How near a point has to be to its neighbour to become one with it, in logical pixels.
 const NEAR: f32 = 9.0;
+/// How large the handles are: a point, one between two of them, and a side.
+const POINT: f32 = 5.0;
+const BETWEEN: f32 = 3.0;
+const SIDE: f32 = 4.0;
+/// No screen shows more of a line than so many places, and so many of them later comes the next arrow.
+const SHOWN: usize = 400;
+const ARROWS: usize = 8;
 /// Metres in whose steps the width goes while snapping.
 const STEP: f32 = 0.1;
 /// Nowhere is it narrower than this share of its `width`, as the engine has it.
@@ -152,8 +158,8 @@ impl Path {
         found
     }
 
-    /// Whoever is under others comes first.
-    fn handles(&self, line: &Line) -> Vec<(Held, Vec3)> {
+    /// Where its handles are. Whoever is under others comes first.
+    fn grips(&self, line: &Line) -> Vec<(Held, Vec3)> {
         let (cuts, stations) = (line.cuts(), self.stations(line));
         // A closed one goes on from its last point to where it began.
         let ends = stations.iter().skip(1).map(|(_, cut)| cut.gone).chain(line.is_closed().then(|| line.length()));
@@ -185,26 +191,41 @@ impl Path {
         Some(cuts[cuts.partition_point(|cut| cut.gone < wanted).min(cuts.len() - 1)].at)
     }
 
-    pub fn pick(&self, eye: &Eye, size: Vec2, point: Vec2) -> Option<Held> {
-        let handles = self.handles(&self.line()?);
-        let near = |(held, at): (Held, Vec3)| (eye.on_screen(at, size)?.distance(point) < NEAR).then_some(held);
-        handles.into_iter().rev().find_map(near)
+    /// Its handles in the viewport, as things to pull at that a program knows by `id`.
+    pub fn handles<Id: Copy + PartialEq>(&self, sight: &CameraSight, theme: &Theme, into: &mut Handles<Id>, id: impl Fn(Held) -> Id) {
+        let Some(line) = self.line() else { return };
+        for (held, at) in self.grips(&line) {
+            let Some(at) = sight.on_screen(at) else { continue };
+            let (name, knob, size, ink) = match held {
+                Held::Point(number) => (format!("Point {}", number + 1), Knob::Round, POINT, theme.text),
+                Held::Between(number) => (format!("New Point After {}", number + 1), Knob::Round, BETWEEN, theme.text.with_alpha(0.6)),
+                Held::Side(number, _) => (format!("Width at Point {}", number + 1), Knob::Diamond, SIDE, theme.accent),
+            };
+            into.push(Handle { id: id(held), name: name.into(), form: HandleForm::Knob { at, knob, size }, ink, cursor: Cursor::Grab });
+        }
+    }
+
+    /// The handle under a point of the window.
+    pub fn pick(&self, sight: &CameraSight, point: Vec2) -> Option<Held> {
+        let mut handles = Handles::default();
+        self.handles(sight, &Theme::default(), &mut handles, |held| held);
+        handles.at(point).map(|handle| handle.id)
     }
 
     /// The path after a handle was pulled, and what there is to say of it.
-    fn pulled(&self, held: Held, how: How, eye: &Eye, size: Vec2) -> Option<(Self, String)> {
-        let handles = self.handles(&self.line()?);
-        let from = handles.iter().find(|(other, _)| *other == held)?.1;
+    fn pulled(&self, held: Held, how: How, sight: &CameraSight) -> Option<(Self, String)> {
+        let grips = self.grips(&self.line()?);
+        let from = grips.iter().find(|(other, _)| *other == held)?.1;
         let mut after = self.clone();
         let Path3D { points, widths, width, closed } = &mut after.path;
         let (Held::Point(number) | Held::Between(number)) = held else {
             let Held::Side(number, _) = held else { return None };
             let cut = self.stations(&self.line()?).into_iter().find(|(other, _)| *other == number)?.1;
-            let away = meets(how.ray, from, Vec3::Y)? - cut.at;
+            let away = plane_meets(how.ray, from, Vec3::Y)? - cut.at;
             let half = Vec2::new(away.x, away.z).dot(cut.along.perp()).abs();
             // The scale of the entity makes it wider too.
             let wide = half * 2.0 / self.place.matrix3.x_axis.length().max(1.0e-6);
-            let wide = snapped(wide, how.grid.map(|_| STEP));
+            let wide = stepped(wide, how.grid.map(|_| STEP));
             let whole = |metres: f32| (metres * 100.0).round() / 100.0;
             if how.other {
                 let now = widths.get(number).copied().unwrap_or(*width).max(*width * NARROWEST).max(1.0e-6);
@@ -224,12 +245,12 @@ impl Path {
         let to = if how.other {
             // Along a line that stands upright on the point, as it is seen from here.
             let faces = (from - how.ray.0).with_y(0.0).try_normalize()?;
-            from.with_y(snapped(meets(how.ray, from, faces)?.y, how.grid))
+            from.with_y(stepped(plane_meets(how.ray, from, faces)?.y, how.grid))
         } else {
-            let to = how.ground.map(|ground| ground + Vec3::Y * ABOVE_GROUND).or_else(|| meets(how.ray, from, Vec3::Y))?;
-            Vec3::new(snapped(to.x, how.grid), to.y, snapped(to.z, how.grid))
+            let to = how.ground.map(|ground| ground + Vec3::Y * ABOVE_GROUND).or_else(|| plane_meets(how.ray, from, Vec3::Y))?;
+            Vec3::new(stepped(to.x, how.grid), to.y, stepped(to.z, how.grid))
         };
-        if to.distance(eye.at) > FAR || self.place.matrix3.determinant().abs() < 1.0e-9 {
+        if to.distance(sight.camera().position) > FAR || self.place.matrix3.determinant().abs() < 1.0e-9 {
             return None;
         }
         let own = (self.place.inverse().transform_point3(to) * 100.0).round() / 100.0;
@@ -247,7 +268,7 @@ impl Path {
             number + 1
         };
         // Pulled over one beside it, it is gone.
-        let seen = |at: usize| eye.on_screen(self.place.transform_point3(points[at]), size);
+        let seen = |at: usize| sight.on_screen(self.place.transform_point3(points[at]));
         let (last, round) = (points.len() - 1, closed.then_some(points.len() - 1));
         let beside = [number.checked_sub(1).or(round), Some(number + 1).filter(|next| *next <= last).or(round.map(|_| 0))];
         let meets_one = beside.into_iter().flatten().any(|other| {
@@ -280,47 +301,26 @@ impl Path {
         Ok(())
     }
 
-    /// Its sides or its middle, where it goes, and the handles.
-    pub fn paint(&self, canvas: &mut Canvas, theme: &Theme, eye: &Eye, area: Rect, hot: Option<Held>) {
-        let Some(line) = self.line() else { return };
+    /// Its sides or its middle, and arrows that say where to.
+    pub fn shapes(&self, theme: &Theme) -> Vec<Shape> {
+        let Some(line) = self.line() else { return vec![] };
         let cuts = line.cuts();
-        let seen = |at: Vec3| eye.on_screen(at, area.size()).map(|at| area.min() + at);
-        // No screen shows more of a line than that.
-        let step = cuts.len().div_ceil(400);
-        let shown: Vec<&Cut> = cuts.iter().step_by(step).chain(cuts.last()).collect();
-        for sign in if self.wide { &[-1.0, 1.0][..] } else { &[0.0] } {
-            let edge = |cut: &Cut| {
+        let shown: Vec<&Cut> = cuts.iter().step_by(cuts.len().div_ceil(SHOWN)).chain(cuts.last()).collect();
+        let edges = if self.wide { &[-1.0, 1.0][..] } else { &[0.0] }.iter().map(|sign| {
+            let edge = |cut: &&Cut| {
                 let side = cut.along.perp() * cut.half * *sign;
-                seen(cut.at + Vec3::new(side.x, 0.0, side.y))
+                cut.at + Vec3::new(side.x, 0.0, side.y)
             };
-            for pair in shown.windows(2) {
-                if let (Some(from), Some(to)) = (edge(pair[0]), edge(pair[1])) {
-                    canvas.line(from, to, 1.5, theme.accent);
-                }
-            }
-        }
-        // Arrows say where to.
-        for cut in shown.iter().skip(2).step_by(8) {
+            Shape::new(Form::Line { places: shown.iter().map(edge).collect(), is_closed: false }).lined(1.5, theme.accent)
+        });
+        let arrows = shown.iter().skip(2).step_by(ARROWS).map(|cut| {
             let long = if self.wide { cut.half * 0.5 } else { 0.4 };
             let along = Vec3::new(cut.along.x, 0.0, cut.along.y) * long;
             let side = Vec3::new(-along.z, 0.0, along.x) * 0.5;
-            if let [Some(tip), Some(left), Some(right)] = [cut.at + along, cut.at - side, cut.at + side].map(seen) {
-                canvas.line(left, tip, 1.5, theme.accent.with_alpha(0.6));
-                canvas.line(right, tip, 1.5, theme.accent.with_alpha(0.6));
-            }
-        }
-        for (held, at) in self.handles(&line) {
-            let (Some(at), on) = (seen(at), hot == Some(held)) else { continue };
-            match held {
-                Held::Point(_) => canvas.circle(at, if on { 7.0 } else { 5.0 }, theme.text),
-                Held::Between(_) => canvas.circle(at, if on { 5.0 } else { 3.0 }, theme.text.with_alpha(if on { 1.0 } else { 0.6 })),
-                Held::Side(..) => {
-                    let size = if on { 6.0 } else { 4.0 };
-                    let corners = [(-size, 0.0), (0.0, -size), (size, 0.0), (0.0, size)].map(|(x, y)| at + Vec2::new(x, y));
-                    canvas.fill_polygon(&corners, if on { theme.text } else { theme.accent });
-                }
-            }
-        }
+            let places = vec![cut.at - side, cut.at + along, cut.at + side];
+            Shape::new(Form::Line { places, is_closed: false }).lined(1.5, theme.accent.with_alpha(0.6))
+        });
+        edges.chain(arrows).collect()
     }
 }
 
@@ -341,7 +341,7 @@ impl EngineWorkspaceView {
     pub(super) fn grab_path(&mut self, point: Vec2, area: Rect) -> bool {
         let Some((index, path)) = self.chosen_path() else { return false };
         let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return false };
-        let Some(held) = path.pick(&view.stage.eye, area.size(), point - area.min()) else { return false };
+        let Some(held) = path.pick(&view.stage.sight(area), point) else { return false };
         let (before, revision) = (document.source.clone(), document.revision());
         view.bend = Some(Bend { index, held, from: path, before, revision, says: String::new() });
         true
@@ -356,11 +356,12 @@ impl EngineWorkspaceView {
             view.bend = None;
             return true;
         }
-        let ray = view.stage.eye.ray(point - area.min(), area.size());
+        let sight = view.stage.sight(area);
+        let ray = sight.ray(point);
         let physics = view.scene.world.resources.get::<Physics3D>();
         let ground = physics.and_then(|physics| physics.raycast(ray.0, ray.1, FAR, Filter::default())).map(|hit| hit.point);
         let how = How { ray, ground, grid: view.grid.filter(|_| !free), other };
-        let Some((path, says)) = bend.from.pulled(bend.held, how, &view.stage.eye, area.size()) else { return true };
+        let Some((path, says)) = bend.from.pulled(bend.held, how, &sight) else { return true };
         // From the text it began with, so that a point that was gone for a moment is there again.
         document.cancel_edit(bend.before.clone());
         let result = path.write(&bend.from, document, bend.index);
@@ -382,9 +383,11 @@ impl EngineWorkspaceView {
 
 #[cfg(test)]
 mod tests {
+    use horizon::scene_view::ViewCamera;
+
     use super::*;
 
-    const SIZE: Vec2 = Vec2::new(1280.0, 720.0);
+    const AREA: Rect = Rect::new(240.0, 60.0, 1280.0, 720.0);
 
     fn document(fields: &str) -> Document {
         let source = format!("scene 3d\nentity Brook {{\n    position: (10, 0, 0),\n    River3D river {{}},\n    Path3D path {{\n{fields}    }},\n}}\n");
@@ -393,14 +396,14 @@ mod tests {
 
     /// Pulls a handle from where it is to a place of the world.
     fn pull(document: &mut Document, held: Held, to: Vec3, other: bool, grid: Option<f32>) -> String {
-        let eye = Eye::towards(Vec3::new(10.0, 30.0, 25.0), Vec3::new(10.0, 0.0, 0.0));
+        let eye = ViewCamera::towards(Vec3::new(10.0, 30.0, 25.0), Vec3::new(10.0, 0.0, 0.0)).sight(AREA);
         let path = Path::of(document, 0).expect("a path that can be read");
-        let at = path.handles(&path.line().unwrap()).into_iter().find(|(own, _)| *own == held).expect("the handle").1;
-        let on = eye.on_screen(at, SIZE).expect("in sight");
-        assert_eq!(path.pick(&eye, SIZE, on + Vec2::new(3.0, 0.0)), Some(held));
-        let ray = eye.ray(eye.on_screen(to, SIZE).expect("in sight"), SIZE);
+        let at = path.grips(&path.line().unwrap()).into_iter().find(|(own, _)| *own == held).expect("the handle").1;
+        let on = eye.on_screen(at).expect("in sight");
+        assert_eq!(path.pick(&eye, on + Vec2::new(3.0, 0.0)), Some(held));
+        let ray = eye.ray(eye.on_screen(to).expect("in sight"));
         let how = How { ray, ground: None, grid, other };
-        let (after, says) = path.pulled(held, how, &eye, SIZE).expect("it can be pulled there");
+        let (after, says) = path.pulled(held, how, &eye).expect("it can be pulled there");
         after.write(&path, document, 0).unwrap();
         says
     }
@@ -439,7 +442,7 @@ mod tests {
         let text = "        points: [(-8, 0, 0), (8, 0, 0), (0, 0, 9)],\n        widths: [2, 4, 6],\n        closed: true,\n";
         let mut round = document(text);
         let path = Path::of(&round, 0).unwrap();
-        let handles = path.handles(&path.line().unwrap());
+        let handles = path.grips(&path.line().unwrap());
         assert_eq!(handles.iter().filter(|(held, _)| matches!(held, Held::Between(_))).count(), 3);
         // Three points are the fewest, so one that meets another stays.
         pull(&mut round, Held::Point(2), Vec3::new(2.0, 0.0, 0.0), false, Some(1.0));
@@ -457,7 +460,7 @@ mod tests {
     fn only_what_is_along_it_gives_it_sides() {
         let source = "scene 3d\nentity Round {\n    Path3D path {},\n}\n";
         let path = Path::of(&Document::parse("Test.scene.hor".into(), source.into()).unwrap(), 0).unwrap();
-        let handles = path.handles(&path.line().unwrap());
+        let handles = path.grips(&path.line().unwrap());
         assert!(handles.iter().all(|(held, _)| !matches!(held, Held::Side(..))) && handles.len() == 3);
     }
 
@@ -466,8 +469,9 @@ mod tests {
         let river = document("        points: [(40, 1, 0), (50, 1, 0), (60, 1, 0), (70, 1, 0)],\n");
         let path = Path::of(&river, 0).unwrap();
         let grip = path.grip().unwrap();
-        assert!((grip - Vec3::new(52.5, 1.0, 0.0)).length() < 1.0, "{grip}");
-        let nearest = path.handles(&path.line().unwrap()).into_iter().map(|(_, at)| at.distance(grip)).fold(f32::MAX, f32::min);
+        // Its points are counted from the entity, which is 10 m along. So the middle of its way is between 60 and 70.
+        assert!((grip - Vec3::new(62.5, 1.0, 0.0)).length() < 1.0, "{grip}");
+        let nearest = path.grips(&path.line().unwrap()).into_iter().map(|(_, at)| at.distance(grip)).fold(f32::MAX, f32::min);
         assert!(nearest > 1.0, "one of the path's own handles is {nearest} m from it");
     }
 
@@ -477,8 +481,8 @@ mod tests {
             assert_eq!(Path::of(&document(text), 0), None, "{text}");
         }
         let usual = Path::of(&document(""), 0).unwrap();
-        assert_eq!((usual.path.points.len(), usual.handles(&usual.line().unwrap()).len()), (2, 7));
+        assert_eq!((usual.path.points.len(), usual.grips(&usual.line().unwrap()).len()), (2, 7));
         let still = Path::of(&document("        points: [(1, 0, 0)],\n"), 0).unwrap();
-        assert!(still.line().is_none() && still.pick(&Eye::default(), SIZE, SIZE * 0.5).is_none());
+        assert!(still.line().is_none() && still.pick(&ViewCamera::default().sight(AREA), AREA.center()).is_none());
     }
 }

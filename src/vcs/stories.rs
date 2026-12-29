@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use super::hidl_structural::{is_meaning_path, semantic_changes};
@@ -192,7 +192,7 @@ fn cluster(mut files: Vec<FileFacts>) -> Vec<CommitStory> {
             format!("Rename {} to {}", pair.0, pair.1),
             &with,
             if mixed {
-                "Some of these files have other edits too."
+                "Some of these files also contain other changes."
             } else {
                 ""
             },
@@ -227,7 +227,7 @@ fn cluster(mut files: Vec<FileFacts>) -> Vec<CommitStory> {
         return stories;
     }
     if !rest.is_empty() {
-        stories.push(story("Other edits".to_owned(), &rest, ""));
+        stories.push(story("Other changes".to_owned(), &rest, ""));
     }
     stories
 }
@@ -332,7 +332,7 @@ impl StoryBoard {
                 if let Some((root, files)) = unstaged()
                     && (2..=MOST_FILES).contains(&files.len())
                 {
-                    let (send, receive) = channel();
+                    let (send, receive) = crate::answers::channel();
                     self.job = Some(receive);
                     std::thread::spawn(move || {
                         // the view may be gone by now
@@ -361,7 +361,7 @@ mod tests {
             file("src/c.rs", "x\n", "x\ny\n"),
         ]);
         let titles: Vec<&str> = stories.iter().map(|s| s.title.as_str()).collect();
-        assert_eq!(titles, ["Rename hp to health", "Other edits"]);
+        assert_eq!(titles, ["Rename hp to health", "Other changes"]);
         assert_eq!(stories[0].paths.len(), 2);
     }
 

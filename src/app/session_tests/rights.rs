@@ -80,7 +80,7 @@ fn frames(window: &mut Window, count: usize) {
 fn play(window: &mut Window) {
     keys(window, "F5");
     window.frame();
-    if !app(window).engine_has_child() && app(window).shell_said().contains("can't start because of an error") {
+    if !app(window).engine_has_child() && app(window).shell_said().contains("Can't start the game, script error in") {
         app(window).dispatch(AppAction::RunCommand("debug.play_anyway".to_owned()));
         window.frame();
     }
@@ -128,7 +128,7 @@ fn reaches_nothing(folder: &Path, code: &str) {
         frames(&mut window, 60);
         assert!(!mark.exists(), "{code}: {} in the viewport", one.name);
         play(&mut window);
-        let refused = format!("A game has no `{}`", one.name);
+        let refused = format!("`{}` isn't available in games", one.name);
         wait(&mut window, &refused, |app| said_by_the_game(app).contains(&refused));
         wait(&mut window, "the end of the game", |app| !app.engine_has_child());
         assert!(!mark.exists(), "{code}: {}", one.name);
@@ -292,8 +292,7 @@ fn a_program_and_a_test_with_all_rights_wait_for_the_yes() {
             &project,
             "main.hor",
             &format!(
-                "namespace Rights.Main;\n\nfunc main(): int {{\n    {};\n    0\n}}\n\nfunc test_tries(): bool {{\n    {};\n    \
-                 true\n}}\n",
+                "namespace Rights.Main;\n\nfunc main(): int {{\n    {};\n    0\n}}\n\ntest \"it tries\" {{ {}; }}\n",
                 start_one.call, write_one.call
             ),
         );

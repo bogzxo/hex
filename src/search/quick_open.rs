@@ -4,12 +4,13 @@
 //! declarations back to `app.rs` through `bridge::AppAction`. Mirrors C# `DawnScene.GoToAll.cs`.
 
 use crate::bridge::AppAction;
-use crate::search::engine::{background_workers, normalize_path_key, relative_to};
+use crate::search::engine::{LeftOut, MAX_READ_BYTES_LARGE, background_workers, normalize_path_key, relative_to};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 /// Default cap for QuickOpen / Go to All result lists (`DawnScene.GO_TO_ALL_MOST`).
 pub const GO_TO_ALL_MOST: usize = 200;
@@ -1321,89 +1322,150 @@ pub fn has_symbol_outline(path: &Path) -> bool {
         })
 }
 
+/// What an index of the declarations hasn't got.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SymbolsLeftOut {
+    pub files: LeftOut,
+    /// It ended at [`SYMBOL_INDEX_MAX_SYMBOLS`], so files behind that place weren't read.
+    pub is_full: bool,
+}
+
+impl SymbolsLeftOut {
+    /// What is said of it, `""` when every declaration is there. `reads_large` is what the index was made with.
+    #[must_use]
+    pub fn says(&self, reads_large: bool) -> String {
+        let files = self.files.says(most_read(reads_large), "not indexed");
+        let full = if self.is_full { "Symbol limit reached, first 250,000 listed" } else { "" };
+        [full, &files].into_iter().filter(|said| !said.is_empty()).collect::<Vec<_>>().join(", ")
+    }
+
+    /// Whether reading the large files as well would bring more.
+    #[must_use]
+    pub const fn has_large(&self, reads_large: bool) -> bool {
+        self.files.large > 0 && !reads_large
+    }
+}
+
+const fn most_read(reads_large: bool) -> u64 {
+    if reads_large { MAX_READ_BYTES_LARGE } else { SYMBOL_INDEX_MAX_BYTES }
+}
+
 /// Reads the declarations of every outline-capable file of `files` for `#` / Go to All. Files above
 /// [`SYMBOL_INDEX_MAX_BYTES`], unreadable or non-UTF-8 files are skipped, and the index stops at
 /// [`SYMBOL_INDEX_MAX_SYMBOLS`] or when `cancel` is set. Pure `std` reads, nothing is written.
 pub fn index_workspace_symbols(files: &FileArena, cancel: Option<&AtomicBool>) -> Vec<SymbolEntry> {
     let mut all = Vec::new();
-    index_symbols_in_parts(files, cancel, |mut part| all.append(&mut part));
+    index_symbols_in_parts(files, false, cancel, |mut part| all.append(&mut part));
     all
 }
 
 /// [`index_workspace_symbols`] that gives what it has in parts, the first after a few files, each
-/// later one of more. Put together they are in the order of the files.
+/// later one of more. Put together they are in the order of the files. With `reads_large` files up to
+/// [`MAX_READ_BYTES_LARGE`] are read too. Returns what it left out.
 pub fn index_symbols_in_parts(
     files: &FileArena,
+    reads_large: bool,
     cancel: Option<&AtomicBool>,
     mut give: impl FnMut(Vec<SymbolEntry>),
-) {
+) -> SymbolsLeftOut {
     // The name alone says what language a file is in; the path is only made for one that counts.
     let wanted: Vec<IndexedFile<'_>> = files
         .iter()
         .filter(|file| has_symbol_outline(Path::new(file.file_name())))
         .collect();
     let (mut from, mut files_a_part, mut left) = (0, FIRST_PART_FILES, SYMBOL_INDEX_MAX_SYMBOLS);
+    let mut left_out = SymbolsLeftOut::default();
     while from < wanted.len() && left > 0 && !is_cancelled(cancel) {
         let until = wanted.len().min(from + files_a_part);
-        let part = read_symbols_of(&wanted[from..until], left, cancel);
-        left -= part.len();
-        give(part);
+        let part = read_symbols_of(&wanted[from..until], left, reads_large, cancel);
+        left -= part.symbols.len();
+        left_out.files += part.left_out;
+        left_out.is_full |= part.is_cut;
+        give(part.symbols);
         (from, files_a_part) = (until, files_a_part * 4);
     }
+    left_out.is_full |= left == 0 && from < wanted.len();
+    left_out
 }
 
 /// How many files the first part of [`index_symbols_in_parts`] has.
 const FIRST_PART_FILES: usize = 2_000;
 
+struct ReadSymbols {
+    symbols: Vec<SymbolEntry>,
+    left_out: LeftOut,
+    /// There were more of them, or files that weren't looked at any more.
+    is_cut: bool,
+}
+
 fn read_symbols_of(
     wanted: &[IndexedFile<'_>],
     most: usize,
+    reads_large: bool,
     cancel: Option<&AtomicBool>,
-) -> Vec<SymbolEntry> {
+) -> ReadSymbols {
     let next = AtomicUsize::new(0);
     let found = AtomicUsize::new(0);
+    // Twelve of the largest files at once would need gigabytes.
+    let large = Mutex::new(());
     // Files are taken in their order, so once enough is found every earlier file is read as well.
     let read = || {
         let mut out: Vec<(usize, Vec<SymbolEntry>)> = Vec::new();
+        let mut left_out = LeftOut::default();
         while !is_cancelled(cancel) && found.load(Ordering::Relaxed) < most {
             let at = next.fetch_add(1, Ordering::Relaxed);
             let Some(file) = wanted.get(at) else {
                 break;
             };
-            let symbols = read_symbols(file);
+            let symbols = match read_symbols(file, SYMBOL_INDEX_MAX_BYTES) {
+                Err(why) if why.large > 0 && reads_large => {
+                    let _one_at_a_time = large.lock().unwrap_or_else(PoisonError::into_inner);
+                    read_symbols(file, MAX_READ_BYTES_LARGE)
+                }
+                read => read,
+            };
+            let symbols = symbols.unwrap_or_else(|why| {
+                left_out += why;
+                Vec::new()
+            });
             if !symbols.is_empty() {
                 found.fetch_add(symbols.len(), Ordering::Relaxed);
                 out.push((at, symbols));
             }
         }
-        out
+        (out, left_out)
     };
     let workers = background_workers().min(wanted.len());
-    let mut per_file: Vec<_> = std::thread::scope(|scope| {
+    let (mut per_file, mut left_out) = (Vec::new(), LeftOut::default());
+    std::thread::scope(|scope| {
         let handles: Vec<_> = (0..workers).map(|_| scope.spawn(read)).collect();
-        handles
-            .into_iter()
-            .filter_map(|h| h.join().ok())
-            .flatten()
-            .collect()
+        for (files, missing) in handles.into_iter().filter_map(|h| h.join().ok()) {
+            per_file.extend(files);
+            left_out += missing;
+        }
     });
     per_file.sort_unstable_by_key(|(at, _)| *at);
-    let mut out: Vec<_> = per_file.into_iter().flat_map(|(_, s)| s).collect();
-    out.truncate(most);
-    out
+    let mut symbols: Vec<_> = per_file.into_iter().flat_map(|(_, s)| s).collect();
+    let is_cut = symbols.len() > most || next.load(Ordering::Relaxed) < wanted.len();
+    symbols.truncate(most);
+    ReadSymbols { symbols, left_out, is_cut: is_cut && !is_cancelled(cancel) }
 }
 
-fn read_symbols(file: &IndexedFile<'_>) -> Vec<SymbolEntry> {
+/// The declarations of a file, or why it wasn't read.
+fn read_symbols(file: &IndexedFile<'_>, most_read: u64) -> Result<Vec<SymbolEntry>, LeftOut> {
     let path = file.path();
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     // One byte over the limit is enough to tell that a file is too long, without asking first.
-    let read = std::fs::File::open(&path)
-        .and_then(|f| f.take(SYMBOL_INDEX_MAX_BYTES + 1).read_to_string(&mut text));
-    if read.is_err() || text.len() as u64 > SYMBOL_INDEX_MAX_BYTES {
-        return Vec::new();
+    let read = std::fs::File::open(&path).and_then(|f| f.take(most_read + 1).read_to_end(&mut bytes));
+    if read.is_err() {
+        return Err(LeftOut { unreadable: 1, ..LeftOut::default() });
     }
+    if bytes.len() as u64 > most_read {
+        return Err(LeftOut { large: 1, ..LeftOut::default() });
+    }
+    let text = String::from_utf8(bytes).map_err(|_| LeftOut { binary: 1, ..LeftOut::default() })?;
     let lines: Vec<&str> = text.lines().collect();
-    extract_document_symbols(&path, file.relative(), &lines)
+    Ok(extract_document_symbols(&path, file.relative(), &lines))
 }
 
 fn parse_line_col(text: &str) -> (Option<usize>, Option<usize>) {
@@ -1596,6 +1658,16 @@ mod tests {
 
         let files = index_files(std::slice::from_ref(&root), paths);
         let found = index_workspace_symbols(&files, None);
+        // What isn't there is said with the reason, and the large file is read when that is asked for.
+        let (mut all, mut last) = (0, String::new());
+        let left_out = index_symbols_in_parts(&files, false, None, |part| all += part.len());
+        assert_eq!((all, left_out.files), (found.len(), LeftOut { large: 1, binary: 1, unreadable: 0 }));
+        assert_eq!(left_out.says(false), "1 file over 1 MB not indexed, 1 file with binary content not indexed");
+        assert!(left_out.has_large(false));
+        let left_out = index_symbols_in_parts(&files, true, None, |part| {
+            last = part.iter().map(|symbol| symbol.name.as_str()).find(|name| name.starts_with("too")).unwrap_or_default().to_owned();
+        });
+        assert_eq!((last.as_str(), left_out.files.large, left_out.has_large(true)), ("too_long", 0, false));
         std::fs::remove_dir_all(&root).unwrap();
         let names: Vec<&str> = found.iter().map(|s| s.name.as_str()).collect();
         let wanted: Vec<String> = (0..300)

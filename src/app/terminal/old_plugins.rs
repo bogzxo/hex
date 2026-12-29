@@ -27,14 +27,13 @@ pub(super) fn news(data: &Path) -> Option<String> {
     let names: Vec<&str> = found.iter().flat_map(|(_, names)| names).map(String::as_str).collect();
     let folders: Vec<String> = found.iter().map(|(folder, _)| folder.display().to_string()).collect();
     let text = format!(
-        "The terminal doesn't run plugins any more, an extension of HexRS can do what they did. Yours ({}) are still in {}. \
-         Help > Writing an Extension says how one is made.",
+        "Terminal plugins are no longer supported, use Hex extensions instead. Your plugins ({}) are still in {}. See Help > Writing an Extension.",
         names.join(", "),
         folders.join(" and ")
     );
     // Said again at the next start if this can't be written.
     let _ = std::fs::create_dir_all(data.join("terminal"));
-    let _ = std::fs::write(&said, format!("{text}\nHex says this once. Without this file it says it again.\n"));
+    let _ = std::fs::write(&said, format!("{text}\nThis message is shown once. Delete this file to show it again.\n"));
     Some(text)
 }
 
@@ -72,7 +71,7 @@ mod tests {
     fn plugins_of_somebody_are_named_once_and_stay_where_they_are() {
         let plugins = ["terminal/plugins/clock", "dusk/plugins/rain", "dusk/plugins/themes"];
         let data = data("theirs", &plugins);
-        let said = news(&data).expect("two of them are not from HexRS");
+        let said = news(&data).expect("two of them are not from Hex");
         assert!(said.contains("(clock, rain)") && said.contains("Help > Writing an Extension"), "{said}");
         assert_eq!(news(&data), None, "it was said");
         for plugin in plugins {

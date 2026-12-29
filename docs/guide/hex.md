@@ -1,166 +1,234 @@
-# Finding your way around HexRS
+# Getting Started with Hex
 
-Everything HexRS can do has a name. **Ctrl+Shift+P** opens the list of all of it: type a part of the name and press Enter. The list also shows the key of a command, and `Preferences: Open Settings` (**Ctrl+,**) is where keys and everything else can be changed.
+Press **Ctrl+Shift+P** to open the command palette (commands, files, symbols, settings, text, and shortcuts). Open settings with `Preferences: Open Settings` (**Ctrl+,**). On macOS, use **Cmd** in place of **Ctrl**.
 
-On a Mac, Cmd takes the place of Ctrl.
+## Start Screen
 
-## Four workspaces
+With no file open, the start screen displays recent projects (the largest card shows the last project's scene or edited lines). Use arrow keys and **Enter** (or click) to open a project. **Remove from Recent** (context menu or **Delete**) removes the card, thumbnail, and cached summary without touching project files on disk.
 
-The switch is at the top of the window.
+With no recent projects, suggestion cards appear (the first opens a sample game demonstrating live parameter editing). Create, open, clone, and starter-step commands appear on the left; right-click starter steps to hide them.
 
-| Workspace | What it is for |
+## Workspaces
+
+Switch workspaces from the top bar; all four share the active project:
+
+| Workspace | Purpose |
 |---|---|
-| **Code** | Code and layouts |
-| **Engine** | Scenes and prefabs, and playing the game |
-| **Agentic** | Work with agents |
-| **Terminal** | Terminals over the whole window |
+| **Code** | Edit code, scenes as text, and layouts |
+| **Engine** | Edit 2D/3D scenes and prefabs; play and inspect the game |
+| **Agentic** | Run AI coding and gameplay agents |
+| **Terminal** | Full-window terminals |
 
-All of them show the same project, so a script you save in Code is in the game you play in Engine. If there is an error in it, the game goes on with the old scripts and says so, and Problems has the line. A scene opened in Code is shown as text with its live preview beside it.
+Saving a script in **Code** hot-reloads the running game in **Engine**. On compile errors, the previous script keeps running and diagnostics appear in **Problems**. In **Code**, **Preview** at the right of the tab bar opens a side-by-side 2D/3D scene preview (off by default, remembered per project).
 
-## Go somewhere
+## Navigation
 
-| Key | Where to |
+### Search and symbols
+
+| Shortcut | Action |
 |---|---|
-| Ctrl+P | A file, by a part of its name |
-| Ctrl+T | Anything with a name, files and symbols in one list |
-| Ctrl+G | A line |
-| Ctrl+Shift+. | A symbol in this file |
-| F12 | Where the name under the cursor comes from. On the definition itself it lists where the name is used |
-| Ctrl+click | The same for the name you click. An address opens in the browser, and in Markdown a link leads to its file or its heading |
-| Shift+F12 | Everywhere it is used |
-| F7 and Shift+F7 | The next and the previous place in this file where it is used. In HIDL F7 is the execution heatmap, in Markdown the preview |
-| Alt+Left and Alt+Right | Back to where the cursor was before, and on again |
-| Ctrl+K Ctrl+Q | Where you wrote last, and once more for the place before that |
-| Ctrl+Alt+Left and Ctrl+Alt+Right | The next part of a name such as `oneTwo` or `one_two` |
-| Ctrl+Tab | The tab you used last |
-| Ctrl+Shift+E | The tree of files |
-| F6 | The next part of the window, which are the text, the panel and the side bar |
-| Ctrl+1 | Back to the text |
+| `Ctrl+Shift+P` | Search commands, symbols, files, settings, and text |
+| `Ctrl+P` | Search with files first |
+| `Ctrl+T` | Search files and symbols |
+| `Ctrl+G` | Go to line |
+| `Ctrl+Shift+.` | Go to symbol in current file |
+| `F12` / `Ctrl+click` | Go to definition (on a definition, lists references; `Ctrl+click` also opens URLs and Markdown links) |
+| `Shift+F12` | Find all references |
+| `F7` / `Shift+F7` | Next/previous reference in file (also toggles HIDL heatmap, Markdown preview, CSV table, and layout code/both/design modes) |
 
-`File: Open Recent...` lists the folders and files you had open lately. **Ctrl+K F** closes the folder with its files, and files that aren't saved stay open.
+Palette prefixes filter results: `>` commands, `@` file symbols, `#` project symbols, `:` line number, `?` prefix help, `=` calculator (`= 6 * 7`, **Enter** copies result). Use **Ctrl+Enter** to open to the side and **Ctrl+Up**/**Ctrl+Down** to jump between result groups.
 
-`Git: Clone Repository...` copies a Git repository into a new folder. It asks for the address, or only for `owner/name` if the repository is on GitHub, and then for the folder that the new one goes into. You can go on working meanwhile. The status bar says how far it is, and a card offers to open the copy when it is there.
+### History and layout
 
-## Several windows
-
-**Ctrl+Shift+N** opens another window, which starts empty, and `File: Open Folder in New Window...` one with a folder. The next time you start HexRS, it opens what the first window had. If you close that one before the other, it is what the other had.
-
-**Ctrl+F11** takes the Engine workspace out into a window of its own, so that the code is on one display and the scene or the game on the other. The button beside **Engine** at the top does the same, and so does dragging **Engine** out of the window. A right click on it chooses the display. It is still one HexRS. A script that you save in the first window is in the game in the second, a click on a script or an error opens it beside the code, and where a breakpoint stops the game, the code window shows the line while the game stays in view.
-
-Ctrl+F11 again, the button **Dock** or closing the window puts the workspace back into the first window, with everything that isn't saved yet. The project remembers that it was out, and where.
-
-**F11** fills the whole screen with the window and leaves it again. While something is debugged F11 is Step Into, and **Shift+Alt+Enter** does it.
-
-## Find and replace
-
-**Ctrl+F** finds in the open file, **Ctrl+H** replaces there. With Shift, **Ctrl+Shift+F** and **Ctrl+Shift+H**, the same goes for the whole project. The button with the three dots opens the boxes for the files to include and to exclude, and **Alt+O** searches only the files that are open. **Up** and **Down** in the box bring back earlier searches, and **F3** goes to the next match in whichever file is open. **F4** goes through the results in all files and **Shift+F4** back, also while the keyboard is in the code. **Alt+Enter** selects all matches at once, each with a caret of its own. With regular expressions on, `\n` is the end of a line, so that a search can go over several lines and a replacement can write them. Several lines that are pasted into the box become such an expression. In a replacement `$1` is what the first pair of brackets found, `\u$1` begins it with a capital and `\U$1` writes all of it in capitals, and `\l` and `\L` do the same with small letters.
-
-## Write
-
-| Key | What it does |
+| Shortcut | Action |
 |---|---|
-| Ctrl+Space | Suggests what can be written here |
-| Ctrl+. | Offers repairs for what is underlined |
-| F2 | Renames a symbol everywhere |
-| Shift+Alt+F | Formats the file |
-| Shift+Alt+O | Puts the imports in order and removes unused ones |
-| Alt+Up, Alt+Down | Moves the line |
-| Ctrl+Alt+Up, Ctrl+Alt+Down | Adds a cursor above or below |
-| Shift+Alt and a drag | Selects the same columns of every line |
-| Ctrl+Shift+Alt and the arrow keys | The same without the mouse |
-| Ctrl+Shift+[ and Ctrl+Shift+] | Folds and unfolds |
-| Ctrl+K Ctrl+0 and Ctrl+K Ctrl+J | Folds and unfolds everything |
-| Ctrl+K Ctrl+- and Ctrl+K Ctrl+= | Folds and unfolds everything except where the caret is |
-| Ctrl+K Ctrl+8 and Ctrl+K Ctrl+9 | Folds and unfolds what is between `#region` and `#endregion` |
-| Ctrl+K Ctrl+, | Folds the selected lines |
-| Ctrl+\ | Two files side by side |
-| Ctrl+K Ctrl+\ | Two files, one above the other |
+| `Alt+Left` / `Alt+Right` | Navigate back / forward |
+| `Ctrl+K Ctrl+Q` | Go to last edit (repeat for earlier edits) |
+| `Ctrl+Alt+Left` / `Ctrl+Alt+Right` | Move by subword (`oneTwo`, `one_two`) |
+| `Ctrl+Tab` | Switch to last used tab |
+| `Ctrl+Shift+E` | Focus Explorer |
+| `F6` | Cycle focus (editor, panel, sidebar) |
+| `Ctrl+1` | Focus editor |
 
-`Snippets: Surround with Snippet...` puts something around the lines that are selected, such as an `if` or a loop. Snippets have the form of VS Code, and `Snippets: Configure Snippets for This Language` opens the file for your own. One with `$TM_SELECTED_TEXT` in it can be put around something too. With several cursors a snippet or a suggestion is written at each of them.
+- `File: Open Recent...` lists recent folders and files. **Ctrl+K F** closes the folder while keeping unsaved files open.
+- `Git: Clone Repository...` clones a URL or GitHub `owner/name` in the background (progress in the status bar, notification offers to open).
 
-`Edit: Toggle Column Selection Mode` makes every drag select columns. While it is on, the status bar says so, and a click there switches it off.
+## Windows
 
-In HTML, XML and JSX the closing tag gets its new name while you write in the opening one, and the other way round. **Linked Editing** in the settings turns that off.
+- **Ctrl+Shift+N** opens an empty window; `File: Open Folder in New Window...` opens a folder in a new window. Startup restores the first window (or the surviving window if the first was closed first).
+- **Ctrl+F11** (or the button next to **Engine**, or dragging **Engine** out) detaches the Engine workspace to a separate window on the same instance (right-click to pick a display). Saved scripts hot-reload across windows, clicking an error opens Code, and breakpoints pause while keeping the game visible. Press **Ctrl+F11**, click **Dock in Hex**, or close the window to re-dock without losing unsaved edits; window position is remembered per project.
+- **F11** toggles full screen (**Shift+Alt+Enter** while debugging, since **F11** is Step Into).
 
-In Markdown Enter begins the next item of a list, and in an empty item it ends the list. A web address that you paste over selected words becomes their link. In code Enter goes on with a documentation comment such as `///` or `/**`. **Shift+Enter** starts a plain line. **Continue Lists and Comments** in the settings turns it off.
+## Find and Replace
 
-Code that was copied from a page or a chat often has characters in it that can't be seen, or quotes and letters that only look right. HexRS marks them. Rest the pointer on one to read what it is and to replace it. **Replace Ambiguous and Invisible Characters** in the command palette does that for the selection, or for the whole file when nothing is selected. **Unicode Highlight** in the settings turns the marks off.
-
-A rename also changes files that aren't open. They get a tab and aren't saved until you save them. The message about it says how many there are, and **Undo** there takes the whole rename back. The same happens when you give a file another name in the file tree, or move it, and other files import it.
-
-What is wrong is underlined, and **Ctrl+Shift+M** lists all of it. A click on a line in the list goes there.
-
-## Look through files
-
-A click in the file tree, on a search result or on a change in Source Control opens the file in a tab with its title in italics. The next click shows its file in the same tab. The tab stays when you write in it, double-click it or the row, drag it, pin it, or press **Ctrl+K Enter**. **Preview Tabs** in the settings turns this off, so that each file gets its own tab.
-
-## Two editors side by side
-
-**Ctrl+\\** splits the editor, and the same again makes it one. Each half has its own tabs, with the path of its file above the text.
-
-Drag a tab into the other half to move it there, or to the edge of the text to split the editor at that side. **Ctrl+K Shift+Right** and **Ctrl+K Shift+Left** move the tab without the mouse, and **Ctrl+K Ctrl+Right** and **Ctrl+K Ctrl+Left** go to the other half. A file can be open in both. It stays one text, so what you write in one half is in the other at once, and closing its tab in one half leaves the other as it is.
-
-**Ctrl+Enter** opens a file beside the one in use, in the file tree, in Go to File (**Ctrl+P**) and on a search result. **Ctrl+K F12**, or a click with **Ctrl** and **Alt**, does the same with the definition of a name.
-
-## Compare what changed
-
-A click on a file in Source Control compares it with what Git has. What is the same on both sides is level, and the words that changed stand out in their lines.
-
-Beside every change are its buttons. **+** stages that change alone, and the arrow beside it reverts it. In a file that is staged, **−** takes the change out again. A right click on a change offers the same. **Alt+F5** goes to the next change and **Shift+Alt+F5** back.
-
-The buttons at the top show both versions as one text, ignore whitespace at the ends of lines and collapse what is unchanged. HexRS remembers that for all comparisons. A click on a row with "unchanged lines" opens it.
-
-The right side of a file that isn't staged can be written in, and **Ctrl+S** saves it. `Git: Open File from Diff` leads from there to the file itself.
-
-`File: Compare Active File With...` compares two files that have nothing to do with Git.
-
-The change of an image is shown as two images. They stand beside each other, or the new one covers the old one up to a line that you can drag. **Difference** marks the pixels that aren't the same and says how many they are. Both are zoomed and moved together. When a program saves the image again, the comparison shows the new version. Two images that are selected in the file tree are compared the same way.
-
-**Copy Permalink to Line** in the Git menu copies the address that the selected lines have on GitHub or wherever else the project is, to show them to somebody. The address belongs to the commit you have, so it still shows the same lines when the file has changed.
-
-## Run and look inside
-
-| Key | What it does |
+| Shortcut | Action |
 |---|---|
-| F5 | Starts the game or the program, and goes on after a stop |
-| Ctrl+F5 | Starts it without the debugger, so nothing stops it |
-| Shift+F5 | Ends it |
-| F9 | Sets or takes away a breakpoint, like a click beside the line number |
-| F10 | One line further |
-| F11 | Into the function that is called |
+| `Ctrl+F` / `Ctrl+H` | Find / replace in current file |
+| `Ctrl+Shift+F` / `Ctrl+Shift+H` | Find / replace across project |
+| `Alt+O` | Restrict search to open files |
+| `Up` / `Down` | Cycle search history in the search box |
+| `F3` | Next match in file |
+| `F4` / `Shift+F4` | Next / previous match across files |
+| `Alt+Enter` | Select all matches with multiple cursors |
 
-While the program stands still, the values are beside the lines of the code. **Ctrl+Shift+Y** opens the Debug Console in the panel at the bottom. An expression that you type there is worked out with the values of the function where the program stopped.
+- The `...` button toggles include/exclude file filters.
+- In regex mode, `\n` matches line breaks in search and replacement (pasting multiline text converts automatically). Replacements support `$1` capture groups and case transforms (`\u$1`, `\U$1`, `\l$1`, `\L$1`).
+- Files over 4 MB are skipped by default; click **Search These Files** below the results to include them.
 
-**Ctrl+`** opens a terminal in the project's folder. **Run Selected Text** in the Terminal menu runs the lines that are selected in the code there, or the line with the caret when nothing is selected. A right click opens a menu to copy, paste, search and split.
+## Editing
 
-The button with the four corners at the right end of the panel gives it the place of the editor too. The text comes back as soon as you go to it or open a file.
+### Refactoring and cursors
 
-PowerShell, Git Bash and the Command Prompt tell HexRS where each command begins, how it ended and which folder they are in. So the line that you type is coloured and its words are completed, and the palette has **Terminal: Go to Previous Command**, **Terminal: Copy Output of Last Command** and **Terminal: Run Last Command Again**. Nothing in the files of your shell is changed for it. Zsh, Fish and the shells of WSL start as they are, and so does every other one once **Shell integration** is off in the settings.
+| Shortcut | Action |
+|---|---|
+| `Ctrl+Space` | Trigger autocomplete |
+| `Ctrl+.` | Show quick fixes |
+| `F2` | Rename symbol |
+| `Shift+Alt+F` | Format document |
+| `Shift+Alt+O` | Organize and prune imports |
+| `Alt+Up` / `Alt+Down` | Move line up / down |
+| `Ctrl+Alt+Up` / `Ctrl+Alt+Down` | Add cursor above / below |
+| `Shift+Alt+drag` / `Ctrl+Shift+Alt+arrows` | Column selection |
 
-When HexRS wants to know something, such as whether it may run the code of a folder, it asks in the lower right corner. The question stays until you answer or close it, and **Ctrl+Shift+A** presses its first button. Everything it has said is behind the bell at the lower right.
+### Folding and splits
 
-## Try the rules of a game
+| Shortcut | Action |
+|---|---|
+| `Ctrl+Shift+[` / `Ctrl+Shift+]` | Fold / unfold |
+| `Ctrl+K Ctrl+0` / `Ctrl+K Ctrl+J` | Fold / unfold all |
+| `Ctrl+K Ctrl+-` / `Ctrl+K Ctrl+=` | Fold / unfold all except current region |
+| `Ctrl+K Ctrl+8` / `Ctrl+K Ctrl+9` | Fold / unfold `#region` blocks |
+| `Ctrl+K Ctrl+,` | Fold selection |
+| `Ctrl+\` / `Ctrl+K Ctrl+\` | Split editor right / down |
 
-**Test Explorer** (Ctrl+E T) lists every function whose name begins with `test_`. One with `@scene(scenes.Level)` in front of it plays in that scene, without a window, and has the scene behind its name. **Ctrl+R A** runs all tests, **Ctrl+R T** the one with the caret in it. Behind a test that failed stands why, and a click on the place opens the line.
+- **Snippets:** `Snippets: Surround with Snippet...` wraps selected lines (VS Code snippet format; `$TM_SELECTED_TEXT` wraps selections). Customize via `Snippets: Configure Snippets for This Language`. Snippets and completions work across multiple cursors.
+- **Column selection:** `Edit: Toggle Column Selection Mode` enables drag column selection (click the status-bar indicator to disable).
+- **Multi-file rename:** `F2` (and Explorer file rename/move) opens modified closed files as unsaved tabs; a notification offers **Undo** to revert the entire rename.
+- **Markdown links:** pasting a URL over selected text creates a Markdown link.
+- **Diagnostics:** **Ctrl+Shift+M** opens **Problems**; click an entry to jump to its line.
 
-**Debug Failed Test** in the command palette runs a test without a scene again and stops where it went wrong.
+Optional editor settings:
 
-## Several things in a scene
+| Setting | Behavior |
+|---|---|
+| **Linked Editing** | Auto-renames matching closing tags in HTML, XML, and JSX |
+| **Continue Lists and Comments** | Continues Markdown lists and `///`/`/**` comments on **Enter** (**Shift+Enter** inserts a plain line; **Enter** on an empty item exits the list) |
+| **Unicode Highlight** | Flags invisible/ambiguous characters with hover fixes; bulk-replace via `Edit: Replace Ambiguous and Invisible Characters` |
 
-A click with Ctrl adds something to what is chosen, or takes it out again. A frame drawn from an empty spot of a 2D scene chooses all that it touches, and in 3D you hold Shift for that. In the tree Shift takes everything up to the one you click, and Ctrl+A everything beside it.
+## Previews and Tabs
 
-What is chosen moves, turns and is deleted together. The Inspector then changes all of it at once and shows a dash where the values differ.
+- Single-clicking a file in Explorer, Search, or Source Control opens a **preview tab** (italic title, reused on next click). Edit, double-click, drag, pin, or press **Ctrl+K Enter** to keep it, or disable **Preview Tabs** in settings.
+- Tab-bar view modes (**F7** cycles): Markdown (**Text**, **Both**, **Preview**), CSV/TSV (**Text**, **Table**, edits save back to the file), and layouts (**Code**, **Both**, **Design**, synced live with Hierarchy and Inspector; narrow windows provide overlay buttons on the canvas bar).
+- The button beside the Search title opens all matches in a single editable buffer; saving writes back to every modified file.
 
-## Your text is safe
+## Split Editor
 
-HexRS keeps a copy of what isn't saved yet, about a second after you typed it. That goes for scenes and prefabs too. After a crash or a power cut it is all back when HexRS starts, and one undo shows the file as it was on the disk.
+**Ctrl+\\** toggles a side-by-side split; each pane maintains independent tabs and breadcrumbs. The same file can be open in both panes with live synced edits.
 
-**Auto Save** in the settings saves a file a moment after you stop writing. **Auto Save on Focus Change** saves it when you go to another tab, another part of the window or another program. With either of them, closing a file saves it without a question. A file that another program changed meanwhile is never written over.
+| Action | Input |
+|---|---|
+| Move tab to other pane | Drag tab, or `Ctrl+K Shift+Right` / `Ctrl+K Shift+Left` |
+| Split at an edge | Drag tab to editor edge |
+| Focus other pane | `Ctrl+K Ctrl+Right` / `Ctrl+K Ctrl+Left` |
+| Open file to the side | `Ctrl+Enter` in Explorer, `Ctrl+P`, or Search |
+| Open definition to the side | `Ctrl+K F12` or `Ctrl+Alt+click` |
 
-When another program changes a file that is open, HexRS shows the new text. If you had changed it as well, HexRS asks and overwrites nothing by itself. When a file is deleted, its tab stays and says so, and **Ctrl+S** writes the file again.
+## Source Control
 
-A file from before Unicode, such as one with umlauts from an old Windows, is saved in the encoding that it had. The status bar says which one that is. If it's the wrong one, a click there and `Reopen with Encoding...` reads the file again, and `Save with Encoding...` changes it for good.
+**Ctrl+Shift+G** opens **Source Control** (branch sync counts, commit box, **Commit**, staged changes, working changes, stashes, and commit log; **Ctrl+F** filters files and commits).
 
-## Next
+- Hover or select an entry for **+** (stage), **−** (unstage), and discard. **Discarding changes can't be undone** (Hex prompts for confirmation); discarding all changes leaves untracked files intact.
+- Clicking **Commit** with nothing staged asks whether to commit all changes; the dropdown arrow next to **Commit** offers amend and other actions.
+- The log loads the latest 350 commits (click the last row to load older commits, or search any commit hash). Clicking a commit opens a reusable diff tab.
+- **Copy Permalink** in the Git menu (`Git: Copy Permalink to Line`) copies a commit-pinned remote URL for the selected lines.
 
-**Your First 3D Game** in the Help menu goes from an empty folder to a game you can give to somebody. **Writing an Extension** beside it shows how you give HexRS a command of your own.
+## Comparing Changes
+
+Clicking a file in Source Control opens a word-level diff. Use **Alt+F5** / **Shift+Alt+F5** to jump between hunks and **Alt+F6** to switch sides.
+
+- Each hunk provides **Stage** and **Revert** (or **Unstage** in staged diffs).
+- Tab-bar controls switch **Side by Side**, **Unified**, and **Values** (named field diffs for scenes, prefabs, and layouts); the `...` menu hides unchanged lines and ignores trailing whitespace globally (click collapsed lines to expand).
+- Unstaged working-tree diffs are editable on the right (**Ctrl+S** saves). Use `Git: Open File from Diff` to open the full file, or `File: Compare Active File With...` for non-Git diffs.
+- **Image diffs:** side-by-side or overlay slider, plus **Difference** (pixel diff highlight and count) with synchronized pan/zoom and live reload. Select two images in Explorer to compare them.
+
+## Resolving Merge Conflicts
+
+Conflicted files appear at the top of Source Control. The 3-way merge editor shows your version (blue) and incoming version (purple) above the editable result. Non-overlapping changes—including separate properties on the same entity—merge automatically with source annotations; conflicting hunks default to your version.
+
+| Shortcut | Action |
+|---|---|
+| `Alt+1` / `Alt+2` | Take yours / take incoming |
+| `Alt+3` / `Alt+4` | Take both (either order) |
+| `Alt+F5` / `Shift+Alt+F5` | Next / previous conflict |
+| `Escape` | Hide conflict card |
+
+- **Show Base** displays the common ancestor; the `...` menu accepts one side for all remaining conflicts or resets.
+- **Complete Merge** (**Ctrl+S**) saves and stages the file (closing earlier preserves partial choices). Finish with **Commit Merge** in Source Control, or **Abort** to restore pre-merge state.
+
+## Running and Debugging
+
+| Shortcut | Action |
+|---|---|
+| `F5` / `Ctrl+F5` / `Shift+F5` | Start or continue / run without debugging / stop |
+| `F9` | Toggle breakpoint |
+| `F10` / `F11` / `Shift+F11` | Step over / step into / step out |
+| `Ctrl+Shift+Y` | Open Debug Console (evaluate expressions in the paused frame) |
+| `Ctrl+Shift+M` | Open Problems (**Errors**, **Warnings**, **Notes** filters; **Set Up** installs missing language tools; known diagnostics offer quick-fix and raw-message buttons) |
+
+- Inline variable values display beside paused lines.
+- Action prompts (such as Workspace Trust) stay in the lower-right corner until answered or dismissed. **Ctrl+Shift+A** runs the primary action of the latest notification, or focuses prompts that require confirmation. Click the status-bar bell for notification history.
+
+## Terminal
+
+**Ctrl+`** toggles a project-root terminal. **Run Selected Text** in the Terminal menu executes the selection (or current line). The maximize button expands the terminal until you refocus the editor.
+
+PowerShell, Git Bash, and Command Prompt have automatic shell integration (no shell config edits; unavailable for Zsh, Fish, and WSL; toggle via **Shell Integration**): syntax highlighting, completion, per-command status blocks (green success, blue running, red failure) with timestamp, duration, exit code, and test pass count, plus hover actions to copy output, rerun, fold, or **Ask Agent** on failures.
+
+| Command | Action |
+|---|---|
+| `Terminal: Go to Previous Command` | Scroll to previous command block |
+| `Terminal: Copy Output of Last Command` | Copy last command output |
+| `Terminal: Go to First Error of Last Command` | Jump to first error file and line |
+| `Terminal: Run Last Command on Save` | Rerun last command on file save |
+
+## Testing
+
+**Test Explorer** (**Ctrl+E T**) lists unit and `@scene(...)` tests.
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+R A` | Run all tests |
+| `Ctrl+R T` | Run test at cursor |
+
+- Failed tests display the failure reason and clickable source location (keyboard: **Right** enters actions, **Escape** returns to list).
+- Parameterized test failures report the minimal failing input and reuse it on subsequent runs until fixed.
+- `Test: Debug Failed Test` reruns a failed test with the same failing values and pauses at the failure for reverse stepping.
+
+## Agents
+
+**Ctrl+Alt+A** opens the **Agentic** workspace (supports installed Claude Code, Codex, and Antigravity CLIs plus local `llama.cpp` models). Use `@` to reference files, symbols, or entities. Agents can edit files/scenes, run tests, launch headless games, debug, and step backward in time.
+
+- **Permissions:** **Ask First** (confirms edits and commands), **Ask Before Commands** (allows edits, confirms commands), **Plan Only** (read-only), plus **Approval by Model** and **Never Ask**. Prompts appear inline and as corner cards; **Ctrl+Alt+.** jumps to the next chat needing input.
+- **Changes** on the right shows line-by-line diffs with per-hunk, per-file, and per-turn revert (preserving your own edits). Subagents appear nested under their parent chat.
+- **Privacy and trust:** chat messages and everything an agent reads are sent to that agent's provider; only local models keep data on this machine. External agent CLIs never start in untrusted folders. See `docs/agents.md` in the Hex repository for exact data flow and limits.
+
+## Selecting Several Entities
+
+In scenes, **Ctrl+click** toggles entity selection; drag on empty space (2D) or **Shift+drag** (3D) for marquee selection. In the scene tree, **Shift+click** selects a range and **Ctrl+A** selects siblings. Multi-selection transforms entities together and edits shared Inspector fields (differing values display `-`).
+
+## Saving and Recovery
+
+- Hex snapshots unsaved edits (including scenes and prefabs) ~1 second after typing and restores them after a crash or power loss (a single undo reverts to disk).
+- **Auto Save** saves after typing pauses; **Auto Save on Focus Change** saves on tab/window switch. With either enabled, closing a tab saves silently. **Externally modified files are never overwritten automatically.**
+- External disk edits reload automatically; non-overlapping unsaved edits merge cleanly (remaining unsaved), while same-line conflicts prompt before overwriting. Deleted open files remain open and recreate on **Ctrl+S**.
+- Legacy encodings (such as Windows-1252) are preserved on save and shown in the status bar (click for `Reopen with Encoding...` or `Save with Encoding...`).
+
+## Settings and Shortcuts
+
+- **Ctrl+,** opens Settings (instant save; search matches VS Code/Visual Studio names; dots mark overrides; arrows reset). **User** settings are global; **Project** settings save in `.hex/` for version control. **Open Settings File** edits raw settings text.
+- **Ctrl+K Ctrl+S** opens Keyboard Shortcuts (search by name or keystroke; **Enter** binds, **Delete** clears, **Backspace** resets). Bindings are context-scoped; same-context conflicts prompt before reassigning. Enable **Visual Studio Keymap** in settings to adopt Visual Studio defaults while keeping custom bindings.
+
+## Next Steps
+
+- **Help > Your First 3D Game**: walkthrough from empty project to published 3D game.
+- **Help > Writing an Extension**: adding custom commands to Hex (create via **New Project** → HIDL, press **F5** to load live).

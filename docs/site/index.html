@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en" data-site="hex">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HexRS 5.0: a native code editor</title>
+<meta name="description" content="Hex is a native code editor for Windows, macOS and Linux, written in Rust. Language servers, Git, a debugger that steps backward, a terminal and a game engine in one program. MIT license, no account, no telemetry.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#fffdfa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#12100e" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://bogzxo.github.io/hex/">
+<link rel="icon" href="mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+<meta property="og:type" content="website">
+<meta property="og:title" content="HexRS 5.0: a native code editor">
+<meta property="og:description" content="Hex is a native code editor for Windows, macOS and Linux, written in Rust. Language servers, Git, a debugger that steps backward, a terminal and a game engine in one program. MIT license, no account, no telemetry.">
+<meta property="og:url" content="https://bogzxo.github.io/hex/">
+<meta property="og:image" content="https://bogzxo.github.io/hex/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="HexRS 5.0. A code editor, not a browser.">
+<meta name="twitter:card" content="summary_large_image">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><nav aria-label="Main">
+<ul class="family" role="list"><li><a href="https://bogzxo.github.io/hex/" aria-current="page"><img src="mark.svg" width="24" height="24" alt="">Hex</a></li><li><a href="https://bogzxo.github.io/horizon/">Horizon</a></li><li><a href="https://bogzxo.github.io/hidl/">HIDL</a></li></ul>
+<ul role="list"><li><a href="https://github.com/bogzxo/hex">GitHub</a></li><li><a href="#download">Download</a></li></ul>
+</nav></header>
+<main id="main">
+<div class="hero">
+<h1>Stop booting a <em>fucking web browser</em> to edit a text file.</h1>
+<div class="pitch">
+<div>
+<p class="lede">Hex is a code editor for people with work to do. It opens your folder, puts the cursor where you left it and then gets the fuck out of your way.</p>
+<p class="go"><a class="button" href="https://github.com/bogzxo/hex/releases/latest/download/HexRS-Setup.exe">Download for Windows</a><a href="#download">macOS and Linux</a><a href="#work">See what it does</a></p>
+<p class="fine">HexRS 5.0 for Windows and Linux on x64 and macOS on Apple silicon. MIT license, no account.</p>
+</div>
+<div class="sky"><svg class="sun" viewBox="0 0 400 200" width="400" height="200" aria-hidden="true" focusable="false"><defs><linearGradient id="s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffd159"/><stop offset=".55" stop-color="#ff8a3c"/><stop offset="1" stop-color="#d9432f"/></linearGradient><clipPath id="c"><path d="M0 0h400v72H0zM0 78h400v27H0zM0 113h400v22H0zM0 145h400v17H0zM0 174h400v26H0z"/></clipPath></defs><circle cx="200" cy="200" r="200" fill="url(#s)" clip-path="url(#c)"/></svg></div>
+</div>
+<figure class="shore">
+<picture><source media="(max-width: 44rem) and (prefers-color-scheme: dark)" srcset="media/editor-phone-dark.avif" width="900" height="810"><source media="(max-width: 44rem)" srcset="media/editor-phone-light.avif" width="900" height="810"><source media="(prefers-color-scheme: dark)" srcset="media/editor-dark-960.avif 960w, media/editor-dark.avif 1920w" sizes="100vw" width="1920" height="1080"><img src="media/editor-light.avif" srcset="media/editor-light-960.avif 960w, media/editor-light.avif 1920w" sizes="100vw" width="1920" height="1080" alt="Hex with a HIDL file open. The completion list shows the function daylight with its signature and its comment beside it." fetchpriority="high"></picture>
+</figure>
+<svg class="water" viewBox="0 0 400 62" width="400" height="62" aria-hidden="true" focusable="false"><path d="M20 0h360v14H20zM70 22h260v10H70zM120 41h160v7H120zM162 56h76v4h-76z" fill="#ff9d42"/></svg>
+</div>
+
+<section>
+<header><h2>How the hell did we get here?</h2></header>
+<div class="body">
+<p class="big">A text editor shows letters. You press a key, it shows one more. That was a solved problem, and then somebody turned it into a platform.</p>
+<p>Most modern developer tools ship a two-gigabyte browser engine in a trench coat, beg you to sign in before you can type a bracket, and hide a spinner inside another spinner. Then they ask how likely you are to recommend them to a friend.</p>
+<p>Hex is a native program, written in Rust and drawn by your graphics card. There is no web page inside pretending to be a window.</p>
+</div>
+</section>
+
+<section id="numbers">
+<header><h2>Our best numbers are zero.</h2><p>Counted in the source code. It’s public, so count again.</p></header>
+<div class="body">
+<div class="scroll" tabindex="0" role="region" aria-labelledby="zeros">
+<table class="count">
+<caption id="zeros">What is in Hex 5.0</caption>
+<tbody>
+<tr><th scope="row">Browser engines inside</th><td>0</td></tr>
+<tr><th scope="row">Accounts you need before the first bracket</th><td>0</td></tr>
+<tr><th scope="row">Lines of telemetry</th><td>0</td></tr>
+<tr><th scope="row">Languages with a server in the catalog, HIDL included</th><td>19</td></tr>
+<tr><th scope="row">Debuggers in the catalog, HIDL’s included</th><td>6</td></tr>
+</tbody>
+</table>
+</div>
+<p>Hex does use the network, and you should know when. The installed version asks GitHub for updates, once a day at most. In a project that lives on GitHub, it runs GitHub’s own command line program, if you have it, to show how your checks are doing. Language servers and agents are other people’s programs with their own habits.</p>
+</div>
+</section>
+
+<section id="work">
+<header><h2>It shuts up and lets you work.</h2><p>All of this is in the program. There is no marketplace to visit first.</p></header>
+<div class="body">
+<dl class="rows">
+<div><dt>Writing code</dt><dd>Completion, hover, rename, refactoring, formatting and jumping to definitions, for C#, Rust, C and C++, Python, Go, Java, TypeScript and more. Languages and Tools shows which servers you have and installs the missing ones.</dd></div>
+<div><dt>Finding things</dt><dd><kbd>Ctrl+Shift+P</kbd> searches commands, files, symbols and settings in one list. You don’t have to remember which menu it was in.</dd></div>
+<div><dt>Git</dt><dd>Stage single changes, read the commit graph, stash, rebase, merge. A merge conflict shows both sides above the result, so you decide with your eyes and not with arrows made of angle brackets.</dd></div>
+<div><dt>Time Machine</dt><dd>Every save keeps a version on your own disk. Git knows what you committed. Time Machine knows what you had before you got clever.</dd></div>
+<div><dt>Terminal</dt><dd>Each command is a block with its duration and exit code. Copy its output, fold it or run it again, without scrolling through a wall of build log to find where it began.</dd></div>
+<div><dt>Tests</dt><dd>Failed tests come first, with the message, the line and a Debug button. The ones that passed don’t need your attention, that was the point of them.</dd></div>
+<div><dt>Notebooks and tables</dt><dd>Notebooks open as cells and CSV files as tables you can edit. Lines you didn’t touch keep their formatting, so the diff shows your change and not your spreadsheet’s opinions.</dd></div>
+<div><dt>Layout designer</dt><dd>Interfaces written in HIDL open as code, as a design or as both side by side. <kbd>F7</kbd> switches.</dd></div>
+</dl>
+</div>
+<figure class="wide">
+<picture><source media="(max-width: 44rem) and (prefers-color-scheme: dark)" srcset="media/git-phone-dark.avif" width="900" height="810"><source media="(max-width: 44rem)" srcset="media/git-phone-light.avif" width="900" height="810"><source media="(prefers-color-scheme: dark)" srcset="media/git-dark-960.avif 960w, media/git-dark.avif 1920w" sizes="100vw" width="1920" height="1080"><img src="media/git-light.avif" srcset="media/git-light-960.avif 960w, media/git-light.avif 1920w" sizes="100vw" width="1920" height="1080" alt="Source Control in Hex: two changed files, a commit message field, the history, and one file compared side by side." loading="lazy" decoding="async"></picture>
+<figcaption>One changed file, before and after. The whole ceremony fits on one screen.</figcaption>
+</figure>
+</section>
+
+<section id="debugging">
+<header><h2>Walk backward from the crash.</h2></header>
+<div class="body">
+<p class="big">A normal debugger arrives when it’s all over. You restart, stop one line earlier, and miss it again.</p>
+<p>Time Travel records a HIDL program while it runs. Step back from the crash to the line where the value went wrong, and pin a value to see it as a graph over time. For other languages Hex talks to debuggers you may already know: C#, Python, Go, JavaScript, C++ and Rust. Stepping backward is for HIDL.</p>
+</div>
+<figure class="wide">
+<picture><source media="(max-width: 44rem) and (prefers-color-scheme: dark)" srcset="media/debug-phone-dark.avif" width="900" height="810"><source media="(max-width: 44rem)" srcset="media/debug-phone-light.avif" width="900" height="810"><source media="(prefers-color-scheme: dark)" srcset="media/debug-dark-960.avif 960w, media/debug-dark.avif 1920w" sizes="100vw" width="1920" height="1080"><img src="media/debug-light.avif" srcset="media/debug-light-960.avif 960w, media/debug-light.avif 1920w" sizes="100vw" width="1920" height="1080" alt="Time Travel in Hex. The program stands at step 502 of 513, the variable name is not set yet, and a timeline below the code shows the breakpoints." loading="lazy" decoding="async"></picture>
+<figcaption>Step 502 of 513, eleven steps before the latest. The variable <code>name</code> had a value and now it’s not set, because in this moment it hasn’t happened yet.</figcaption>
+</figure>
+</section>
+
+<section id="agents">
+<header><h2>Bring your own robots. Or none.</h2></header>
+<div class="body">
+<p>Hex can start the coding agents that you have installed and signed in to yourself. They work in your folder, you see what they change, and Hex has no model of its own to sell you.</p>
+<p>And if you’d rather not, there is one switch for all of it.</p>
+<div class="setting" role="img" aria-label="The setting Turn Off All AI Features, switched on">
+<strong>Turn Off All AI Features</strong>
+<p>Disables agents, chats, predictions and AI edits. Running agents are stopped.</p>
+<svg viewBox="0 0 52 28" aria-hidden="true"><rect width="52" height="28" rx="14" fill="var(--fill)"/><circle cx="38" cy="14" r="10" fill="var(--on-fill)"/></svg>
+</div>
+<p>Everything about AI leaves the interface, and it stays gone when you reset your settings. For a single run, start <code>hex --no-ai</code>.</p>
+</div>
+</section>
+
+<section>
+<header><h2>Works with</h2></header>
+<div class="body">
+<dl class="rows family-rows">
+<div><dt>Horizon</dt><dd>The game engine is already inside: the Engine workspace builds 2D and 3D games. <a href="https://bogzxo.github.io/horizon/">See what Horizon can do</a></dd></div>
+<div><dt>HIDL</dt><dd>A language in which a range like this one is part of the type, and Hex knows it without any setup. <a href="https://bogzxo.github.io/hidl/">See the language</a></dd></div>
+</dl>
+<figure class="code"><figcaption id="hidl-lines">From the project in the screenshots</figcaption>
+<pre role="region" aria-labelledby="hidl-lines" tabindex="0"><code><b>type</b> <u>Latitude</u> = <u>int</u> <b>in</b> -66 <b>to</b> 66;
+<b>type</b> <u>Day</u> = <u>int</u> <b>in</b> 1 <b>to</b> 365;</code></pre></figure>
+</div>
+<figure class="wide">
+<picture><source media="(prefers-color-scheme: dark)" srcset="media/engine-dark-960.avif 960w, media/engine-dark.avif 1920w" sizes="100vw" width="1920" height="1080"><img src="media/engine-light.avif" srcset="media/engine-light-960.avif 960w, media/engine-light.avif 1920w" sizes="100vw" width="1920" height="1080" alt="The Engine workspace of Hex with a small 3D game: scene tree on the left, viewport in the middle, inspector on the right, assets below." loading="lazy" decoding="async"></picture>
+<figcaption>The Engine workspace with the small game from Horizon’s page.</figcaption>
+</figure>
+</section>
+
+<section>
+<header><h2>What it doesn’t do</h2><p>Better you read it here than find it out on a Friday.</p></header>
+<div class="body">
+<ul class="plain">
+<li>The macOS package is for Apple silicon only.</li>
+<li>The Linux package was tested in WSL, not on a computer with its own graphics driver.</li>
+<li>Hex doesn’t update itself on macOS and Linux yet: download the new package. On Linux, run its <code>install.sh</code>.</li>
+<li>Screen readers aren’t supported yet. That’s a real gap, and it’s ours.</li>
+<li>Time Travel works for HIDL only.</li>
+<li>Extensions, keyboard shortcuts and sign-ins from Hex 4 aren’t imported.</li>
+<li>Hex has no secure storage yet, so an API key for edit predictions is forgotten when you close it.</li>
+</ul>
+</div>
+</section>
+
+<section id="download">
+<header><h2>Download</h2></header>
+<div class="body">
+<p class="go"><a class="button" href="https://github.com/bogzxo/hex/releases/latest/download/HexRS-Setup.exe">HexRS-Setup.exe</a><a href="https://github.com/bogzxo/hex/releases/download/v5.0.0/HexRS-5.0.0-macos-arm64.dmg">HexRS-5.0.0-macos-arm64.dmg</a><a href="https://github.com/bogzxo/hex/releases/download/v5.0.0/HexRS-5.0.0-linux-x64.tar.gz">HexRS-5.0.0-linux-x64.tar.gz</a><a href="https://github.com/bogzxo/hex/releases/latest">All files of this release</a><a href="https://github.com/bogzxo/hex">Source code</a></p>
+<p>For Windows and Linux on x64 and macOS 13 or later on Apple silicon. On Linux, unpack the archive and run <code>install.sh</code>. The Windows installer isn’t signed yet, so Windows may show a warning. Apple hasn’t checked the app either, so macOS blocks the first start: open it once, then choose Open Anyway in System Settings, Privacy &amp; Security. If you’d rather not trust us, read the source and build it yourself.</p>
+<p>All of them contain Hex, the Horizon engine, the HIDL compiler and the skills that teach a coding agent both. There is no second download and no launcher.</p>
+<h3>Coming from Hex 4</h3>
+<p>Choose Help &gt; Check for Updates. Your settings, the shortcuts to the program, the <code>hex</code> command and the entries in Explorer come along. Hex 4 is removed only after 5.0 has started. Everything that isn’t imported stays in the old folder.</p>
+</div>
+</section>
+
+<section id="credits">
+<header><h2>Credits</h2></header>
+<div class="body">
+<p>Hex is under the MIT license. The interface is set in Inter and Cascadia Mono (SIL Open Font License), the terminal can use Hack (MIT and Bitstream Vera). Icons are Codicons (CC BY 4.0) and Devicon (MIT). The full list with every license is in <a href="https://github.com/bogzxo/hex/blob/master/THIRD_PARTY.md">THIRD_PARTY.md</a>.</p>
+</div>
+</section>
+</main>
+<footer class="bottom"><svg class="water" viewBox="0 0 400 62" width="400" height="62" aria-hidden="true" focusable="false"><path d="M20 0h360v14H20zM70 22h260v10H70zM120 41h160v7H120zM162 56h76v4h-76z" fill="#ff9d42"/></svg>
+<nav aria-label="Footer"><ul role="list">
+<li><a href="https://bogzxo.github.io/hex/">Hex</a></li><li><a href="https://bogzxo.github.io/horizon/">Horizon</a></li><li><a href="https://bogzxo.github.io/hidl/">HIDL</a></li>
+<li><a href="https://github.com/bogzxo/hex">Source on GitHub</a></li><li><a href="https://github.com/bogzxo/hex/blob/master/LICENSE">MIT license</a></li><li><a href="https://github.com/bogzxo/hex/issues">Report a bug</a></li>
+</ul></nav>
+<p>This page weighs 30 KB before images. No JavaScript, no cookies, no tracker, no banner asking about any of it.</p>
+<p>Thank you for the shove, <a href="https://motherfuckingwebsite.com">motherfuckingwebsite.com</a> and <a href="https://modernmotherfuckingwebsite.dreamstation.systems">modernmotherfuckingwebsite</a>.</p>
+</footer>
+</body>
+</html>

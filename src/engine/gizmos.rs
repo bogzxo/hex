@@ -18,11 +18,11 @@ pub(super) enum Tool {
 
 impl Tool {
     pub const ALL: [(Self, &str, &str); 6] = [
-        (Self::Hand, "Q", "Hand / Pan"),
+        (Self::Hand, "Q", "Pan"),
         (Self::Move, "W", "Move"),
         (Self::Rotate, "E", "Rotate"),
         (Self::Scale, "R", "Scale"),
-        (Self::Rect, "T", "Rect and pivot"),
+        (Self::Rect, "T", "Rect and Pivot"),
         (Self::Transform, "Y", "Transform"),
     ];
 }

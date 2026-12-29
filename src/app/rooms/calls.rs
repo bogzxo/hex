@@ -1,25 +1,18 @@
-//! Who calls a function and what it calls, and what a type is made from and what is made from it: a tree in a room under
-//! the caret. Every row is a line of code, with a call in it or with the declaration of a type. A row opens to the same
-//! about its own function or type, asked for only then, so a deep tree costs no more than what is looked at.
+//! Who calls a function and what it calls, and what a type is made from and what is made from it: a tree in the list of a
+//! peek. Every row is a function or a type, with the line of the call or of the declaration beside it. A row opens to the
+//! same about its own function or type, asked for only then, so a deep tree costs no more than what is looked at.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use horizon::ui::editor::{CodeEditor, CodeLensItem, RangeHighlight};
-use horizon_input::{InputState, Key, MouseButton};
-use horizon_text::TextPosition;
+use horizon::ui::editor::{PeekPart, PeekPlace};
 use horizon_tooling::lsp_encoding::column_to_byte;
 use horizon_tooling::{Answer, Call, HierarchyItem, Place, PositionEncodingKind};
 
-use super::{HexApp, LINE_HEIGHT, LINES, PADDING, Reference};
-use crate::bridge::AppAction;
+use super::peek::{HINT, Part};
+use super::{HexApp, Reference};
 use crate::tools::LspCompleted;
 use crate::tools::lsp::{Hierarchy, RequestId};
-
-const CLOSED: &str = "\u{25b8} ";
-const OPEN: &str = "\u{25be} ";
-/// As wide as the marks above, for a row that does not open.
-const LEAF: &str = "  ";
-const INDENT: &str = "    ";
 
 /// What was asked and has not been answered yet.
 #[derive(Debug, Default)]
@@ -47,10 +40,6 @@ pub(super) struct CallTree {
     root: HierarchyItem,
     lists: Hierarchy,
     rows: Vec<Row>,
-    /// The row the caret was in, which Left and Right are about.
-    at: usize,
-    /// A room shows it already, whose place in the list is kept.
-    drawn: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -60,8 +49,9 @@ struct Row {
     function: Option<HierarchyItem>,
     state: State,
     place: Reference,
-    /// The line of code, without its indentation.
+    /// The line of code, without its indentation, and where the name is in it.
     code: String,
+    marked: Range<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,26 +62,26 @@ enum State {
 }
 
 impl Hierarchy {
-    /// The line above the tree.
-    fn heading(self, name: &str) -> String {
+    /// The name of the list, and what one row of it is.
+    fn listed(self) -> &'static str {
         match self {
-            Self::Callers => format!("What calls {name}"),
-            Self::Callees => format!("What {name} calls"),
-            Self::Supertypes => format!("Supertypes of {name}"),
-            Self::Subtypes => format!("Subtypes of {name}"),
+            Self::Callers => "caller",
+            Self::Callees => "call",
+            Self::Supertypes => "supertype",
+            Self::Subtypes => "subtype",
         }
     }
 
-    /// What the status bar says about `count` rows below `name`.
+    /// What is said about `count` rows below `name`.
     fn said(self, count: usize, name: &str) -> String {
         match (self, count) {
             (Self::Callers, 0) if name.contains(" on ") || name.starts_with("on ") => {
-                format!("The game itself calls {name}.")
+                format!("{name} is called by the engine.")
             }
-            (Self::Callers, 0) => format!("Nothing calls {name}."),
+            (Self::Callers, 0) => format!("{name} has no callers."),
             (Self::Callers, 1) => format!("1 caller of {name}"),
             (Self::Callers, _) => format!("{count} callers of {name}"),
-            (Self::Callees, 0) => format!("{name} calls no function of this project."),
+            (Self::Callees, 0) => format!("{name} calls no functions of this project."),
             (Self::Callees, 1) => format!("{name} calls 1 function"),
             (Self::Callees, _) => format!("{name} calls {count} functions"),
             (Self::Supertypes, 0) => format!("{name} has no supertypes."),
@@ -117,21 +107,6 @@ fn title(of: &HierarchyItem) -> String {
         // `Door.open`, and `Door on ready` for what the engine calls.
         let between = if of.name.starts_with("on ") { ' ' } else { '.' };
         format!("{}{between}{}", of.detail, of.name)
-    }
-}
-
-impl Row {
-    fn opens(&self) -> &'static str {
-        match self.state {
-            State::Closed => CLOSED,
-            State::Open => OPEN,
-            State::Leaf => LEAF,
-        }
-    }
-
-    /// How much of the row's text opens it when it is clicked.
-    fn handle(&self) -> usize {
-        self.depth * INDENT.len() + self.opens().len()
     }
 }
 
@@ -169,6 +144,7 @@ fn rows_of(
             } else {
                 start
             };
+            let indent = code.len() - code.trim_start().len();
             rows.push(Row {
                 depth,
                 function: (index == 0).then(|| call.other.clone()),
@@ -183,43 +159,38 @@ fn rows_of(
                     columns: start..end,
                 },
                 code: code.trim().to_owned(),
+                marked: start.saturating_sub(indent)..end.saturating_sub(indent),
             });
         }
     }
     rows
 }
 
-/// The text of the room, the bytes of each row that name a function, and the row's line numbers.
-fn tree_text(rows: &[Row]) -> (String, Vec<(usize, usize, usize)>, Vec<u32>) {
-    let mut text = String::new();
-    let mut names = Vec::new();
-    for (index, row) in rows.iter().enumerate() {
-        if index > 0 {
-            text.push('\n');
-        }
-        let start = text.len();
-        text.push_str(&INDENT.repeat(row.depth));
-        text.push_str(row.opens());
-        if let Some(function) = &row.function {
-            let name = title(function);
-            names.push((index, text.len() - start, name.len()));
-            text.push_str(&name);
-            if let Some(file) = row.place.path.file_name() {
-                // A call from outside of all functions already has the file as its name.
-                if file.to_string_lossy() != name {
-                    text.push_str("  \u{b7}  ");
-                    text.push_str(&file.to_string_lossy());
-                }
-            }
-            text.push_str("  \u{b7}  ");
-        }
-        text.push_str(&row.code);
-    }
-    let numbers = rows.iter().map(|row| row.place.line as u32 + 1).collect();
-    (text, names, numbers)
-}
-
 impl CallTree {
+    /// The rows for the list of a peek, and their places.
+    fn listed(&self) -> (Part, PeekPart) {
+        let of = |row: &Row| {
+            let is_open = match row.state {
+                State::Closed => Some(false),
+                State::Open => Some(true),
+                State::Leaf => None,
+            };
+            let (code, marked) = match &row.function {
+                Some(function) => (title(function), 0..0),
+                // Another call by the same function stands below it.
+                None => (row.code.clone(), row.marked.clone()),
+            };
+            // What doesn't open stands where the names beside it begin, behind their arrows.
+            let depth = row.depth + usize::from(is_open.is_none());
+            PeekPlace { code, marked, says: row.place.said(&self.from), depth, opens: is_open }
+        };
+        let functions = self.rows.iter().filter(|row| row.depth == 0 && row.function.is_some()).count();
+        let part = Part::new(self.lists.listed(), self.rows.iter().map(|row| row.place.clone()).collect());
+        let mut shown = PeekPart::new(part.title(), self.rows.iter().map(of).collect());
+        shown.says = functions.to_string();
+        (part, shown)
+    }
+
     /// Takes the rows below `row` away.
     fn close(&mut self, row: usize) {
         let depth = self.rows[row].depth;
@@ -250,20 +221,6 @@ impl CallTree {
             .count()
     }
 
-    /// The row with the name of the function `row` belongs to.
-    fn named(&self, row: usize) -> usize {
-        (0..=row)
-            .rev()
-            .find(|&row| self.rows[row].function.is_some())
-            .unwrap_or(0)
-    }
-
-    fn parent(&self, row: usize) -> Option<usize> {
-        let depth = self.rows[row].depth;
-        (0..row)
-            .rev()
-            .find(|&above| self.rows[above].depth < depth && self.rows[above].function.is_some())
-    }
 }
 
 impl HexApp {
@@ -274,8 +231,8 @@ impl HexApp {
         };
         match self.tools.lsp.prepare_hierarchy(&mark.path, mark.lsp, lists) {
             Some(id) => self.rooms_state.asked.root = Some((id, mark.path, lists)),
-            None if lists.is_of_types() => self.tools_notify_no_server(&mark.path, "The type hierarchy"),
-            None => self.tools_notify_no_server(&mark.path, "The call hierarchy"),
+            None if lists.is_of_types() => self.tools_notify_no_server(&mark.path, "Type Hierarchy"),
+            None => self.tools_notify_no_server(&mark.path, "Call Hierarchy"),
         }
     }
 
@@ -298,7 +255,7 @@ impl HexApp {
     }
 
     /// Takes the answers this module asked for. `false` for all others.
-    pub(in crate::app) fn rooms_take_calls(&mut self, done: &LspCompleted) -> bool {
+    pub(super) fn rooms_take_calls(&mut self, done: &LspCompleted) -> bool {
         let asked = &mut self.rooms_state.asked;
         if asked.root.as_ref().is_some_and(|(id, ..)| *id == done.id) {
             let Some((_, from, lists)) = asked.root.take() else {
@@ -307,10 +264,10 @@ impl HexApp {
             match &done.answer {
                 Answer::Hierarchy(items) => match items.first() {
                     Some(item) => self.rooms_ask_calls_of(from, item.clone(), lists, None),
-                    None if lists.is_of_types() => self.set_status("There is no type here.", false),
-                    None => self.set_status("There is no function here.", false),
+                    None if lists.is_of_types() => self.set_status("No type at the cursor", false),
+                    None => self.set_status("No function at the cursor", false),
                 },
-                Answer::Failed(error) => self.set_status(format!("LSP error: {error}"), true),
+                Answer::Failed(error) => self.set_status(format!("Language server error: {error}"), true),
                 _ => {}
             }
             return true;
@@ -324,7 +281,7 @@ impl HexApp {
         match &done.answer {
             Answer::Calls(calls) => self.rooms_show_calls(asked, calls.clone()),
             Answer::Hierarchy(types) => self.rooms_show_calls(asked, as_calls(types)),
-            Answer::Failed(error) => self.set_status(format!("LSP error: {error}"), true),
+            Answer::Failed(error) => self.set_status(format!("Language server error: {error}"), true),
             _ => {}
         }
         true
@@ -370,147 +327,56 @@ impl HexApp {
                 root: asked.of,
                 lists: asked.lists,
                 rows,
-                at: 0,
-                drawn: false,
             },
         };
-        self.rooms_draw_calls(tree);
+        let first = asked.row.is_none().then(|| said.clone());
+        self.rooms_draw_calls(tree, first);
         if count == 0 {
             self.set_status(said, false);
         } else {
-            self.set_status(
-                format!(
-                    "{said} \u{b7} Right opens a row \u{b7} Enter goes there \u{b7} Escape closes"
-                ),
-                false,
-            );
+            self.set_status(format!("{said} \u{b7} Right: expand \u{b7} {HINT}"), false);
         }
     }
 
-    /// Puts the tree into a room, in the place of the one there was.
-    fn rooms_draw_calls(&mut self, mut tree: CallTree) {
-        let (text, names, numbers) = tree_text(&tree.rows);
-        let scrolled = self
-            .rooms_with_host(|code| {
-                code.room_content_mut::<CodeEditor>()
-                    .map(|room| room.scroll_pixels())
-            })
-            .flatten()
-            .filter(|_| tree.drawn);
-        let mut room = self.rooms_text(&text);
-        room.set_file_path(&tree.from.to_string_lossy());
-        room.set_word_wrap(false);
-        room.sticky_scroll = false;
-        room.line_numbers = true;
-        room.set_diff_line_numbers(Some((Vec::new(), numbers)));
-        let color = self.theme.colors().accent.with_alpha(0.28);
-        let names = names
-            .into_iter()
-            .map(|(line, column, length)| RangeHighlight {
-                line,
-                column,
-                length,
-                color,
-            });
-        room.set_range_highlights(names.collect());
-        let name = title(&tree.root);
-        room.set_lenses(vec![CodeLensItem {
-            line: 0,
-            title: tree.lists.heading(&name),
-            above: true,
-            command: String::new(),
-        }]);
-        if let Some(scrolled) = scrolled {
-            room.set_scroll_pixels(scrolled);
+    /// Puts the tree into the list of the peek there is, or into a new one that says `first` at its top.
+    fn rooms_draw_calls(&mut self, tree: CallTree, first: Option<String>) {
+        let (part, shown) = tree.listed();
+        if first.is_some() {
+            self.rooms_open_peek(title(&tree.root), first, (vec![part], vec![shown]), (0, 0));
+        } else {
+            self.rooms_with_peek(|peek| peek.set_parts(vec![shown]));
+            if let Some(open) = &mut self.rooms_state.open {
+                open.parts = vec![part];
+            }
         }
-        room.document_mut()
-            .move_to(TextPosition::new(tree.at, 0), false);
-        room.reveal_caret();
-        let rows = (tree.rows.len() + 1).min(LINES);
-        if self.rooms_open(rows as f32 * LINE_HEIGHT + PADDING, room, None)
-            && let Some(open) = &mut self.rooms_state.open
-        {
-            tree.drawn = true;
+        if let Some(open) = &mut self.rooms_state.open {
             open.calls = Some(tree);
         }
     }
 
-    /// Opens and closes rows and goes to the one that was chosen. Once a frame, after the UI has had
-    /// the input.
-    pub(in crate::app) fn rooms_walk_calls(&mut self, input: &InputState) {
-        let shown = |open: &super::OpenRoom| open.calls.is_some();
-        if !self.rooms_state.open.as_ref().is_some_and(shown) {
-            return;
-        }
-        let right = input.pressed(Key::Right);
-        let left = input.pressed(Key::Left);
-        let entered = input.pressed(Key::Enter) || input.pressed(Key::KeypadEnter);
-        let clicked = input.button(MouseButton::Left).released;
-        let caret = self
-            .rooms_with_host(|code| {
-                let inside = code.room_has_focus() && (!clicked || code.room_contains(input.mouse));
-                code.room_content_mut::<CodeEditor>()
-                    .filter(|room| inside && !(clicked && room.document().has_selection()))
-                    .map(|room| room.caret_position())
-            })
-            .flatten();
+    /// Opens a row, which asks for what is below it, or takes that away again.
+    pub(super) fn rooms_open_calls(&mut self, row: usize, opens: bool) {
         let open = self.rooms_state.open.as_mut();
-        let (Some(caret), Some(tree)) = (caret, open.and_then(|open| open.calls.as_mut())) else {
+        let Some(mut tree) = open.and_then(|open| open.calls.take()) else {
             return;
         };
-        // Left and Right moved the caret too, which at the end of a row takes it to another.
-        let line = if left || right { tree.at } else { caret.line };
-        let row = line.min(tree.rows.len() - 1);
-        tree.at = row;
-        let named = tree.named(row);
-        let toggled = clicked && caret.column < tree.rows[row].handle();
-        let state = tree.rows[named].state;
-        if state == State::Closed && (right || toggled) {
-            let of = tree.rows[named].function.clone();
-            let (from, lists) = (tree.from.clone(), tree.lists);
-            if let Some(of) = of {
-                self.rooms_ask_calls_of(from, of, lists, Some(named));
+        let of = tree.rows.get(row).and_then(|row| Some((row.function.clone()?, row.state)));
+        let asks = match of {
+            Some((of, State::Closed)) if opens => Some((tree.from.clone(), of, tree.lists)),
+            Some((_, State::Open)) if !opens => {
+                tree.close(row);
+                // The row that an answer still to come is about may be another now.
+                self.rooms_state.asked.calls = None;
+                self.rooms_draw_calls(tree, None);
+                return;
             }
-        } else if state == State::Open && (left || toggled) {
-            tree.close(named);
-            tree.at = named;
-            // The row that an answer still to come is about may be another now.
-            self.rooms_state.asked.calls = None;
-            self.rooms_redraw_calls();
-            return;
-        } else if left {
-            tree.at = tree.parent(row).unwrap_or(row);
-        } else if (entered || clicked) && !toggled {
-            let place = tree.rows[row].place.clone();
-            self.rooms_close();
-            self.queue.push(AppAction::OpenFileAt {
-                path: place.path,
-                line: place.line,
-                column: place.columns.start,
-            });
-            return;
+            _ => None,
+        };
+        if let Some(open) = &mut self.rooms_state.open {
+            open.calls = Some(tree);
         }
-        if left || right {
-            let at = TextPosition::new(self.rooms_calls_row(), 0);
-            self.rooms_with_host(|code| {
-                if let Some(room) = code.room_content_mut::<CodeEditor>() {
-                    room.document_mut().move_to(at, false);
-                    room.reveal_caret();
-                }
-            });
-        }
-    }
-
-    fn rooms_calls_row(&self) -> usize {
-        let open = self.rooms_state.open.as_ref();
-        open.and_then(|open| open.calls.as_ref())
-            .map_or(0, |tree| tree.at)
-    }
-
-    fn rooms_redraw_calls(&mut self) {
-        let open = self.rooms_state.open.as_mut();
-        if let Some(tree) = open.and_then(|open| open.calls.take()) {
-            self.rooms_draw_calls(tree);
+        if let Some((from, of, lists)) = asks {
+            self.rooms_ask_calls_of(from, of, lists, Some(row));
         }
     }
 }
@@ -519,7 +385,7 @@ impl HexApp {
 mod tests {
     use horizon_tooling::{LspPosition, LspRange};
 
-    use super::super::tests::pressed;
+    use super::super::tests::press;
     use super::*;
     use crate::app::args::LaunchOptions;
 
@@ -547,11 +413,14 @@ mod tests {
         let types = [call(file, "Shape", 0).other, call(file, "Solid", 2).other];
         let read = |_: &Path| "struct Shape {};\n\n  struct Solid : Shape {};\n".to_owned();
         let rows = rows_of(as_calls(&types), Hierarchy::Supertypes, 0, PositionEncodingKind::Utf16, read);
-        let text = "\u{25b8} Shape  \u{b7}  shapes.cpp  \u{b7}  struct Shape {};\n\
-                    \u{25b8} Solid  \u{b7}  shapes.cpp  \u{b7}  struct Solid : Shape {};";
-        assert_eq!(tree_text(&rows).0, text);
+        assert_eq!(rows.iter().map(|row| &*row.code).collect::<Vec<_>>(), ["struct Shape {};", "struct Solid : Shape {};"]);
+        let tree = CallTree { from: "cube.cpp".into(), root: types[0].clone(), lists: Hierarchy::Supertypes, rows };
+        let (_, shown) = tree.listed();
+        let listed: Vec<_> = shown.places.iter().map(|place| (&*place.code, &*place.says, place.opens)).collect();
+        assert_eq!(shown.name, "Supertypes");
+        assert_eq!(listed, [("Shape", "shapes.cpp 1", Some(false)), ("Solid", "shapes.cpp 3", Some(false))]);
         assert_eq!(Hierarchy::Supertypes.said(2, "Cube"), "2 supertypes of Cube");
-        assert_eq!(Hierarchy::Callers.said(0, "Door on ready"), "The game itself calls Door on ready.");
+        assert_eq!(Hierarchy::Callers.said(0, "Door on ready"), "Door on ready is called by the engine.");
     }
 
     #[test]
@@ -585,7 +454,7 @@ mod tests {
         app.rooms_show_calls(answer(Some(0)), vec![call(&file, "six", 2)]);
         assert_eq!(states(&app), Some(vec![State::Open, State::Closed]));
         app.unmount_active_editor();
-        app.rooms_walk_calls(&pressed(Key::Left));
+        press(&mut app, horizon_input::Key::Left);
         assert_eq!(states(&app), Some(vec![State::Closed]));
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -31,7 +31,7 @@ fn hex(folder: &Path, options: LaunchOptions) -> Window {
 }
 
 fn end(mut window: Window) {
-    assert!(window.0.close_requested(), "HexRS does not close");
+    assert!(window.0.close_requested(), "Hex does not close");
 }
 
 /// The folders and the files that are open, by their names.
@@ -156,7 +156,7 @@ fn the_recent_list_opens_a_folder_and_forgets_one_that_is_gone() {
     window.frame();
     window.frame();
     let app_now = app(&mut window);
-    assert!(app_now.status.message.ends_with("isn't there any more"), "{}", app_now.status.message);
+    assert!(app_now.status.message.ends_with("not found"), "{}", app_now.status.message);
     assert_eq!(open(&mut window).0, ["project"], "the open folder stays");
     run(&mut window, "file.open_recent");
     assert_eq!(app(&mut window).dawn_picker_rows(), ["Files", "old.rs", "main.rs"]);
@@ -173,7 +173,7 @@ fn the_recent_list_opens_a_folder_and_forgets_one_that_is_gone() {
 
     run(&mut window, "file.clear_recent");
     run(&mut window, "file.open_recent");
-    assert_eq!(app(&mut window).status.message, "Nothing else was opened lately");
+    assert_eq!(app(&mut window).status.message, "No other recent files or folders");
     drop(window);
     let _ = fs::remove_dir_all(folder);
 }
@@ -220,7 +220,7 @@ fn full_screen_has_two_keys_and_says_how_to_leave_it() {
     for step in ["F11", "Shift+Alt+Enter"] {
         app(&mut window).set_status("", false);
         keys(&mut window, step);
-        assert_eq!(app(&mut window).status.message, "Shift+Alt+Enter leaves full screen", "{step}");
+        assert_eq!(app(&mut window).status.message, crate::settings::keys_shown("Shift+Alt+Enter exits full screen"), "{step}");
     }
     assert_eq!(window.text(), TEXT);
     drop(window);

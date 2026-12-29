@@ -1,28 +1,14 @@
 //! Hex IDE application integration for Source Control, real editor diffs, 3-way merge conflict
 //! resolution, commit/stash previews, and inline Git blame annotations.
 //!
-//! Host wiring (owned by `src/app.rs`):
-//! - Declare `pub mod vcs;` in `src/app.rs`.
-//! - Add `vcs_state: vcs::VcsState` initialized with `vcs::VcsState::default()` on `HexApp`.
-//! - Replace the `vcs.pump()` block in `poll_background_modules` with `self.vcs_poll(dt);`.
-//! - Replace `branch_text` in `sync_status_bar` with `self.vcs_branch_label()`.
-//! - Forward `Action::Custom(raw)` starting with `"vcs:"` to `self.vcs_handle_custom_action(raw)`.
-//! - Center-UI merge editor (single authority, see below): route `ActionOrigin::Center` actions
-//!   through `self.vcs_handle_center_action(widget, &action)`, fold `self.vcs_merge_visible()` into
-//!   `sync_extensions_visibility`, and call `self.vcs_hide_merge()` wherever a document, the
-//!   extensions manager or a contributed view takes the center.
+//! The app calls `vcs_poll` in every frame. It takes what git has read in the background, and puts the bars of changed lines and the
+//! note on the line of the caret on the active `CodeEditor`. The lists of branches and tags are in `branches`, the changes of a file
+//! in `changes`.
 //!
-//! Editor wiring done in `vcs_poll`: git gutter bars and the caret-line blame note are put on
-//! the active `CodeEditor` (`set_line_changes`, `set_line_note`), and the background fetch timer
-//! runs. Optional host hook: `vcs_forget_tab(path)` on tab close. The lists of branches and tags
-//! are in `branches`.
-//!
-//! The merge editor is ONE `MergeConflictView` registered in the center `Ui` (hidden until a
-//! session opens) and addressed only through `VcsState::merge_widget`. Its session, undo history
-//! and result buffer live in that widget alone; `VcsState` keeps only the file path as a mirror,
-//! so there is no second view or buffer to drift. Hiding it (opening a file, the extensions
-//! manager) keeps the buffer; closing it keeps unsaved work as a draft; only a successful save or
-//! an explicit discard drops it.
+//! There is one merge editor, a `MergeConflictView` in the center `Ui`, addressed only through `VcsState::merge_widget`, and one tab
+//! for it, see `merge_tab`. Its session, history and text live in that widget alone. `VcsState` keeps only the path of the file, so
+//! there is no second view or buffer to drift. Going to another tab keeps the text, closing the tab keeps unsaved work as a draft.
+//! Only a successful save or an explicit discard drops it.
 //!
 //! Merge save flow (never writes or stages on the UI thread's say-so alone):
 //! 1. Save in the merge editor queues a `MergeSaveRequest` (after explicit confirmation when
@@ -42,31 +28,34 @@ mod branch_tests;
 mod branches;
 mod changes;
 mod clone;
+mod merge_tab;
 mod refused;
 mod trust;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::rc::Rc;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
-use horizon::ui::editor::{CodeEditor, InlineHint, LineChange, LineChangeKind};
+use horizon::ui::editor::{CodeEditor, CodeLensItem, InlineHint, LineChange, LineChangeKind};
 use horizon::ui::commands::KeyStroke;
+use horizon::ui::compare::CompareSide;
 use horizon::ui::{Action, WidgetId};
 use horizon_text::TextPosition;
 
 use crate::bridge::AppAction;
-use crate::dock::DockWorkbenchHost;
-use crate::editor::{ChangeAction, DiffKind, EditorViewConfig, write_atomic};
+use crate::dock::{DockWorkbenchHost, SIDEBAR_ID};
+use crate::editor::{ChangeAction, DiffKind, EditorTab, EditorViewConfig, TabId, write_atomic};
 use crate::preview::{file_size_text, is_picture_path};
 use crate::vcs::permalink::{LinkUse, LinkedPlace};
 use crate::words::counted;
 use crate::vcs::repository::GitRepository;
 use crate::vcs::{
-    BinaryVersions, DetailPreview, DiskKind, DiskStamp, GitStatus, GutterChange, GutterKind,
-    MergeConflictView, MergeDraft, MergeRefusal, MergeSaveRequest, MergeSessionData,
-    MergeWorkResult, Notice, OpenRequest, format_relative_time, merge_draft_key, now_unix_secs,
+    BinaryVersions, ChangedFile, CommitChanges, CommitVersions, DetailPreview, DiskKind, DiskStamp, GRAPH_COMMITS, GitStatus, GutterChange, GutterKind,
+    MergeConflictView, MergeDraft, MergeRefusal, MergeSaveRequest, MergeSession, MergeSessionData,
+    MergeWorkResult, Notice, OpenRequest, SourceControlView, format_relative_time, merge_draft_key, now_unix_secs,
     path_key,
 };
 
@@ -106,6 +95,10 @@ pub(super) const VCS_MERGE_COMMANDS: &[(&str, &str, &str)] = &[
         "Git",
     ),
     ("vcs.merge.reset", "Git: Reset Conflict", "Git"),
+    ("vcs.merge.rest_current", "Git: Accept Current for All Open Conflicts", "Git"),
+    ("vcs.merge.rest_incoming", "Git: Accept Incoming for All Open Conflicts", "Git"),
+    ("vcs.merge.start_over", "Git: Reset Merge of This File", "Git"),
+    ("vcs.merge.base", "Git: Show Common Ancestor (Base)", "Git"),
     ("vcs.merge.undo", "Git: Undo Merge Edit", "Git"),
     ("vcs.merge.redo", "Git: Redo Merge Edit", "Git"),
     ("vcs.merge.save", "Git: Complete Merge", "Git"),
@@ -142,6 +135,8 @@ pub(super) const VCS_MERGE_COMMANDS: &[(&str, &str, &str)] = &[
     ),
     ("vcs.copy_permalink", "Git: Copy Permalink to Line", "Git"),
     ("vcs.open_permalink", "Git: Open Permalink to Line", "Git"),
+    ("vcs.open_on_the_web", "Git: Open Branch on Remote", "Git"),
+    ("vcs.compare_file_of_commit", "Git: Compare File in Commit at Cursor", "Git"),
     (
         "vcs.create_checkpoint",
         "Git: Create Workspace Checkpoint",
@@ -164,8 +159,8 @@ pub(super) const VCS_MERGE_COMMANDS: &[(&str, &str, &str)] = &[
     ("vcs.new_branch", "Git: New Branch...", "Git"),
     ("vcs.rename_branch", "Git: Rename Branch...", "Git"),
     ("vcs.delete_branch", "Git: Delete Branch...", "Git"),
-    ("vcs.merge_branch", "Git: Merge a Branch...", "Git"),
-    ("vcs.rebase_branch", "Git: Rebase onto a Branch...", "Git"),
+    ("vcs.merge_branch", "Git: Merge Branch...", "Git"),
+    ("vcs.rebase_branch", "Git: Rebase onto Branch...", "Git"),
     ("vcs.new_tag", "Git: New Tag...", "Git"),
     ("vcs.delete_tag", "Git: Delete Tag...", "Git"),
     ("vcs.continue", "Git: Continue Merge or Rebase", "Git"),
@@ -204,6 +199,8 @@ pub(super) struct VcsState {
     pending_diff: Option<(PathBuf, PathBuf, bool)>,
     /// Its tab stays when the next one is looked at.
     keeps_diff: bool,
+    /// The tabs with a commit or a stash.
+    commits: Vec<(TabId, Rc<CommitChanges>)>,
     last_notice_seen: Option<Notice>,
     /// The single mounted merge editor in the center `Ui` (created on first use, never duplicated).
     merge_widget: Option<WidgetId>,
@@ -214,9 +211,9 @@ pub(super) struct VcsState {
     /// Last known "the loaded session has unsaved choices" (refreshed every `vcs_poll`), so
     /// `&self` queries such as `vcs_has_unsaved_drafts` need no widget access.
     merge_dirty_hint: bool,
-    /// Whether the merge editor currently owns the center area (false while hidden behind a
-    /// document or manager; the session and buffer survive hiding).
-    merge_shown: bool,
+    /// The tab of that session, and the place the editor was given there.
+    merge_tab: Option<TabId>,
+    merge_place: Option<Rect>,
     /// The look of the editors that the merge editor has too, and its zoom.
     merge_look: Option<(EditorViewConfig, f32)>,
     /// Sessions that arrived before the center `Ui` could host the widget; retried on poll.
@@ -260,6 +257,11 @@ enum MergeFlowStage {
 }
 
 impl super::HexApp {
+    /// When the checks of the pull request are asked for again, for the status bar.
+    pub(super) fn vcs_checks_ask_in(&self) -> Option<std::time::Duration> {
+        self.vcs_state.ci_checks.asks_in()
+    }
+
     /// Replaces the inline `vcs.pump()` block in `HexApp::poll_background_modules`.
     ///
     /// Drains background VCS events without running Git on the UI thread, mirrors notices to the
@@ -268,7 +270,7 @@ impl super::HexApp {
     /// user-initiated merge save requests.
     pub(super) fn vcs_poll(&mut self, dt: f32) {
         self.vcs_read_trusted();
-        let (open_requests, merge_sessions, merge_results, previews, news, notice) = {
+        let (open_requests, merge_sessions, merge_results, previews, versions, news, notice) = {
             let mut vcs = self.vcs.borrow_mut();
             vcs.pump();
             self.vcs_state.fetches_in = vcs.tick(Instant::now());
@@ -277,6 +279,7 @@ impl super::HexApp {
                 vcs.take_merge_sessions(),
                 vcs.take_merge_results(),
                 vcs.take_detail_previews(),
+                vcs.take_commit_versions(),
                 vcs.take_news(),
                 vcs.last_notice()
                     .filter(|notice| self.vcs_state.last_notice_seen.as_ref() != Some(*notice))
@@ -308,7 +311,7 @@ impl super::HexApp {
                 OpenRequest::Copy(text) => self.tools_state.pending_clipboard = Some(text),
                 OpenRequest::Browse(page) => {
                     if let Err(why) = super::previews::open_external_url(&page) {
-                        self.set_status(format!("The page wasn't opened: {why}"), true);
+                        self.set_status(format!("Can't open the page: {why}"), true);
                     }
                 }
                 OpenRequest::Clone => self.vcs_ask_what_to_clone(),
@@ -320,6 +323,7 @@ impl super::HexApp {
         self.vcs_offer_when_refused();
         self.vcs_apply_diff_when_ready();
         self.vcs_follow_versions();
+        self.vcs_name_sides();
         self.vcs_show_question();
 
         let mut sessions = std::mem::take(&mut self.vcs_state.deferred_sessions);
@@ -331,6 +335,10 @@ impl super::HexApp {
         for preview in previews {
             self.vcs_open_preview_tab(preview);
         }
+        for versions in versions {
+            self.vcs_show_commit_versions(versions);
+        }
+        self.vcs_follow_commit();
 
         for result in merge_results {
             self.vcs_handle_merge_result(result);
@@ -338,7 +346,13 @@ impl super::HexApp {
         self.vcs_check_merge_flow_timeout();
         self.vcs_dress_merge();
         self.vcs_drain_merge_saves();
-        self.vcs_state.merge_dirty_hint = self.vcs_merge_dirty();
+        let is_dirty = self.vcs_merge_dirty();
+        if self.vcs_state.merge_dirty_hint != is_dirty {
+            self.vcs_state.merge_dirty_hint = is_dirty;
+            // Its tab has a dot.
+            self.tabs_dirty = true;
+        }
+        self.vcs_tell_merge_standing();
 
         self.vcs_sync_gutter(dt);
         if self.settings.borrow().git_blame {
@@ -367,6 +381,15 @@ impl super::HexApp {
         let used = active.and_then(|root| vcs.repositories().iter().find(|repository| repository.root == root));
         let used = used.or_else(|| vcs.repositories().first());
         used.and_then(|repository| repository.status.as_ref()).map_or(0, GitStatus::changed_files)
+    }
+
+    /// The branch of the repository that is in use, without anything else. Empty if there is none.
+    pub(super) fn vcs_branch(&self) -> String {
+        let vcs = self.vcs.borrow();
+        let active = vcs.active_repository();
+        let used = active.and_then(|root| vcs.repositories().iter().find(|repository| repository.root == root));
+        let status = used.or_else(|| vcs.repositories().first()).and_then(|repository| repository.status.as_ref());
+        status.and_then(|status| status.branch.clone()).unwrap_or_default()
     }
 
     /// Returns the active repository's branch label for the status bar (handles detached HEAD).
@@ -420,7 +443,7 @@ impl super::HexApp {
 
     /// The root of the repository commands act on: the active one, else the one the active file
     /// is in, else the first.
-    fn vcs_active_repo_root(&self) -> Option<PathBuf> {
+    pub(super) fn vcs_active_repo_root(&self) -> Option<PathBuf> {
         let vcs = self.vcs.borrow();
         if let Some(root) = vcs.active_repository() {
             return Some(root.to_path_buf());
@@ -433,9 +456,26 @@ impl super::HexApp {
         vcs.repositories().first().map(|r| r.root.clone())
     }
 
-    /// Routes `Action::Custom("vcs:...")` emitted by `SourceControlView`, `GitGraphWidget`, or
-    /// `MergeConflictView`. Returns `true` when the action was handled.
+    /// Find searches in the lists of the panel while that has the keyboard. False where somebody works in something else.
+    pub(super) fn vcs_takes_find(&mut self) -> bool {
+        if self.keyboard_pane().as_deref() != Some(SIDEBAR_ID) {
+            return false;
+        }
+        let panel = self.vcs_panel;
+        let found = self.with_sidebar_ui(|ui| {
+            let panel = panel.filter(|panel| ui.focused() == Some(*panel))?;
+            ui.get_mut::<SourceControlView>(panel).map(|panel| panel.search())
+        });
+        found.flatten().is_some()
+    }
+
+    /// Routes `Action::Custom("vcs:...")` emitted by `SourceControlView` or `MergeConflictView`.
+    /// Returns `true` when the action was handled.
     pub(super) fn vcs_handle_custom_action(&mut self, raw: &str) -> bool {
+        if let Some(command) = raw.strip_prefix("vcs:run:") {
+            self.queue.push(AppAction::RunCommand(command.to_owned()));
+            return true;
+        }
         if let Some(path_str) = raw.strip_prefix("vcs:open_file:") {
             self.queue
                 .push(AppAction::OpenFile(PathBuf::from(path_str)));
@@ -450,10 +490,6 @@ impl super::HexApp {
         }
         if raw == "vcs:merge_save" {
             self.vcs_drain_merge_saves();
-            return true;
-        }
-        if raw == "vcs:merge_close" {
-            self.vcs_close_merge();
             return true;
         }
         false
@@ -472,7 +508,7 @@ impl super::HexApp {
         if let Some(name) = kept {
             self.set_status(
                 format!(
-                    "Merge editor closed. Your unsaved choices for {name} are kept; open the conflict again to continue."
+                    "Merge editor closed. The unsaved result for {name} is kept, open the conflict again to continue."
                 ),
                 false,
             );
@@ -490,7 +526,7 @@ impl super::HexApp {
         self.vcs_clear_merge_session();
         self.set_status(
             format!(
-                "Discarded the unsaved merge result of {}.",
+                "Discarded the unsaved merge result of {}",
                 merge_file_name(&path)
             ),
             false,
@@ -507,35 +543,29 @@ impl super::HexApp {
         self.vcs_state.merge_path.is_some()
     }
 
-    /// Whether the merge editor should own the center area right now. Fold this into
-    /// `sync_extensions_visibility` (editor, welcome, manager and tab bar hidden while true).
-    pub(super) fn vcs_merge_visible(&self) -> bool {
-        self.vcs_state.merge_shown
-            && self.vcs_state.merge_path.is_some()
-            && self.vcs_state.merge_widget.is_some()
-    }
-
     /// Whether the open merge session holds choices or edits that are not saved.
-    pub(super) fn vcs_merge_dirty(&mut self) -> bool {
-        self.vcs_merge_mut(|view| view.has_unsaved_changes())
-            .unwrap_or(false)
+    pub(super) fn vcs_merge_dirty(&self) -> bool {
+        self.vcs_look_at_merge(MergeConflictView::has_unsaved_changes).unwrap_or(false)
     }
 
-    /// Brings a hidden merge session back to the center and focuses it.
+    /// Whether the tab of the merge has a dot.
+    pub(super) fn vcs_merge_has_dot(&self) -> bool {
+        self.vcs_state.merge_dirty_hint
+    }
+
+    /// Brings the tab with the merge to the front.
     pub(super) fn vcs_show_merge(&mut self) {
         if self.vcs_open_merge_of_text() {
             return;
         }
         if self.vcs_state.merge_path.is_none() {
             self.set_status(
-                "No merge conflict is open. Open one from Source Control.",
+                "No merge conflict open. Open one in Source Control.",
                 false,
             );
             return;
         }
-        self.vcs_state.merge_shown = true;
-        self.vcs_sync_merge_layout();
-        self.vcs_focus_merge();
+        self.vcs_select_merge_tab();
     }
 
     /// Opens the merge editor for the file on show, when it has a conflict and isn't the one that is open there already.
@@ -554,52 +584,28 @@ impl super::HexApp {
         if unsaved {
             // It reads the file, and would take the conflicts back that were settled in the text.
             let name = merge_file_name(&path);
-            self.set_status(format!("Save {name} first, the merge editor works on the file."), false);
+            self.set_status(format!("Save {name} first. The merge editor uses the file on disk."), false);
             return true;
         }
         self.vcs.borrow_mut().request_open_merge(repo, path);
         true
     }
 
-    /// Hides the merge editor so a document, the extensions manager or a contributed view can
-    /// take the center. The session, buffer, undo history and any pending save confirmation are
-    /// untouched; `vcs_show_merge` brings them back.
-    pub(super) fn vcs_hide_merge(&mut self) {
-        if !self.vcs_state.merge_shown {
-            return;
-        }
-        self.vcs_state.merge_shown = false;
-        self.vcs_sync_merge_layout();
-    }
-
-    /// Gives keyboard focus to the merge editor (no-op while it is hidden).
-    pub(super) fn vcs_focus_merge(&mut self) {
-        if !self.vcs_merge_visible() {
-            return;
-        }
-        let id = self.vcs_state.merge_widget;
-        self.with_center_ui(|center_ui| center_ui.set_keyboard_focus(id));
-        if let Some(wb_id) = self.workbench_host {
-            self.ui.set_keyboard_focus(Some(wb_id));
-        }
-    }
-
     /// Removes the merge editor from the center `Ui` (workspace close, window rebuild, quit).
     /// Unsaved choices stay in memory as a draft; nothing is written.
     pub(super) fn vcs_teardown_merge(&mut self) {
         self.vcs_stash_merge_draft();
+        self.vcs_drop_merge_tab();
         let id = self.vcs_state.merge_widget.take();
         self.vcs_state.merge_path = None;
         self.vcs_state.merge_repo = None;
         self.vcs_state.merge_dirty_hint = false;
-        self.vcs_state.merge_shown = false;
         self.vcs_state.pending_save_confirm = None;
         if let Some(id) = id {
             self.with_center_ui(|center_ui| {
                 center_ui.remove(id);
             });
         }
-        self.vcs_sync_merge_layout();
     }
 
     /// Routes an action emitted by a center-`Ui` widget. Returns `true` when `widget` is the
@@ -617,7 +623,7 @@ impl super::HexApp {
     /// Runs a merge-editor palette/menu command by id. Returns `false` for unknown ids.
     /// See [`VCS_MERGE_COMMANDS`] for the ids and titles to register.
     pub(super) fn vcs_run_command(&mut self, id: &str) -> bool {
-        use crate::vcs::MergeChoice;
+        use horizon_ui::merge::MergeChoice;
         let known = VCS_MERGE_COMMANDS.iter().any(|(cmd, _, _)| *cmd == id);
         if !known {
             return false;
@@ -632,7 +638,7 @@ impl super::HexApp {
             _ => {
                 if !self.vcs_merge_visible() {
                     if !self.conflicts_run(id) {
-                        self.set_status("There is no conflict in this file, and no merge editor is open.", false);
+                        self.set_status("No conflict in this file and no merge editor open", false);
                     }
                     return true;
                 }
@@ -654,6 +660,10 @@ impl super::HexApp {
                     "vcs.merge.reset" => self
                         .vcs_merge_mut(|v| v.accept_selected(MergeChoice::Unresolved))
                         .unwrap_or(false),
+                    "vcs.merge.rest_current" => self.vcs_merge_mut(|v| v.accept_open(MergeChoice::Mine)).is_some(),
+                    "vcs.merge.rest_incoming" => self.vcs_merge_mut(|v| v.accept_open(MergeChoice::Theirs)).is_some(),
+                    "vcs.merge.start_over" => self.vcs_merge_mut(MergeConflictView::start_over).is_some(),
+                    "vcs.merge.base" => self.vcs_merge_mut(MergeConflictView::toggle_base).is_some(),
                     "vcs.merge.undo" => {
                         self.vcs_merge_mut(MergeConflictView::undo).unwrap_or(false)
                     }
@@ -683,7 +693,7 @@ impl super::HexApp {
                             | "vcs.merge.reset"
                     )
                 {
-                    self.set_status("Select a conflict in the merge editor first.", false);
+                    self.set_status("Select a conflict in the merge editor", false);
                 }
             }
         }
@@ -700,7 +710,7 @@ impl super::HexApp {
             "vcs.fetch" | "vcs.pull" | "vcs.pull_rebase" | "vcs.push" | "vcs.sync"
             | "vcs.toggle_amend" | "vcs.undo_commit" | "vcs.stash_push" | "vcs.stash_pop" => {
                 let Some(repo) = self.vcs_active_repo_root() else {
-                    self.set_status("No Git repository is open.", true);
+                    self.set_status("No Git repository open", true);
                     return true;
                 };
                 let mut vcs = self.vcs.borrow_mut();
@@ -729,7 +739,7 @@ impl super::HexApp {
             }
             "vcs.unstage_change" => {
                 if !self.vcs_act_in_diff(ChangeAction::Unstage) {
-                    self.set_status("Open the staged changes of a file to unstage one of them.", true);
+                    self.set_status("Open the staged changes of a file to unstage a change", true);
                 }
                 true
             }
@@ -753,6 +763,19 @@ impl super::HexApp {
             }
             "vcs.open_permalink" => {
                 self.vcs_make_permalink(LinkUse::Open);
+                true
+            }
+            "vcs.open_on_the_web" => {
+                match self.vcs_active_repo_root() {
+                    Some(repo) => self.vcs.borrow_mut().open_on_the_web(repo),
+                    None => self.set_status("No Git repository open", true),
+                }
+                true
+            }
+            "vcs.compare_file_of_commit" => {
+                if !self.vcs_compare_file_of_commit() {
+                    self.set_status("Open a commit in the history of Source Control", false);
+                }
                 true
             }
             "vcs.create_checkpoint" => {
@@ -783,7 +806,7 @@ impl super::HexApp {
             .map(std::path::Path::to_path_buf)
             .or_else(|| self.primary_root())
         else {
-            self.set_status("No Git repository open for checkpoint.", true);
+            self.set_status("No Git repository open", true);
             return;
         };
         if !self.vcs.borrow_mut().may_write(&repo) {
@@ -792,13 +815,13 @@ impl super::HexApp {
         match crate::vcs::create_checkpoint(&repo, None) {
             Ok(cp) => self.set_status(
                 format!(
-                    "Saved checkpoint '{}' ({})",
+                    "Checkpoint '{}' created ({})",
                     cp.label,
                     &cp.oid[..cp.oid.len().min(7)]
                 ),
                 false,
             ),
-            Err(err) => self.set_status(format!("Checkpoint failed: {err}"), true),
+            Err(err) => self.set_status(format!("Can't create the checkpoint: {err}"), true),
         }
     }
 
@@ -810,7 +833,7 @@ impl super::HexApp {
             .map(std::path::Path::to_path_buf)
             .or_else(|| self.primary_root())
         else {
-            self.set_status("No Git repository open for checkpoint restore.", true);
+            self.set_status("No Git repository open", true);
             return;
         };
         if !self.vcs.borrow_mut().may_write(&repo) {
@@ -821,9 +844,9 @@ impl super::HexApp {
                 self.vcs
                     .borrow_mut()
                     .dispatch(crate::vcs::SourceControlAction::RefreshAll);
-                self.set_status(format!("Restored checkpoint '{}'", cp.label), false);
+                self.set_status(format!("Checkpoint '{}' restored", cp.label), false);
             }
-            Err(err) => self.set_status(format!("Restore checkpoint failed: {err}"), true),
+            Err(err) => self.set_status(format!("Can't restore the checkpoint: {err}"), true),
         }
     }
 
@@ -835,14 +858,14 @@ impl super::HexApp {
             .map(std::path::Path::to_path_buf)
             .or_else(|| self.primary_root())
         else {
-            self.set_status("No Git repository open for interactive rebase.", true);
+            self.set_status("No Git repository open", true);
             return;
         };
         // Asked before the plan is made, so that it isn't lost.
         if !self.vcs.borrow_mut().may_write(&repo) {
             return;
         }
-        let plan = match crate::vcs::load_rebase_plan(&repo, 12) {
+        let plan = match crate::vcs::load_rebase_plan(&repo, crate::vcs::PLANNED_COMMITS) {
             Ok(plan) => plan,
             Err(err) => {
                 self.set_status(err, true);
@@ -857,7 +880,7 @@ impl super::HexApp {
                 id
             }
             None => {
-                let id = self.ui.add(crate::vcs::RebaseView::new(plan));
+                let id = self.ui.add(crate::vcs::RebaseView::of(crate::vcs::RebasePlanner::new(plan)));
                 self.vcs_state.rebase_widget = Some(id);
                 id
             }
@@ -865,6 +888,7 @@ impl super::HexApp {
         let z = self.popup_next_z();
         self.ui.set_z(widget, z);
         self.ui.set_visible(widget, true);
+        self.ui.set_focus(Some(widget));
         self.vcs_state.rebase_open = true;
         self.layout_dirty = true;
         self.ui.request_redraw();
@@ -883,15 +907,8 @@ impl super::HexApp {
         let Some(id) = self.vcs_state.rebase_widget else {
             return;
         };
-        let w = 680.0_f32.min((viewport.width - 40.0).max(320.0));
-        let h = 460.0_f32.min((viewport.height - 40.0).max(220.0));
-        if let Some(style) = self.ui.style_mut(id) {
-            style.position = glam::vec2(
-                viewport.x + (viewport.width - w) * 0.5,
-                viewport.y + (viewport.height - h) * 0.5,
-            );
-            style.size = glam::vec2(w, h);
-        }
+        let (size, least) = (glam::vec2(680.0, 460.0), glam::vec2(320.0, 220.0));
+        super::workspace::in_the_middle(&mut self.ui, id, viewport, size, least);
     }
 
     #[allow(dead_code)] // for action routing in `app.rs`
@@ -903,34 +920,24 @@ impl super::HexApp {
             return false;
         };
         match cmd.as_str() {
-            "rebase:cancel" => {
-                self.vcs_state.rebase_open = false;
-                self.ui.set_visible(widget, false);
-                self.ui.request_redraw();
-            }
-            "rebase:execute" => {
-                let plan = self
-                    .ui
-                    .get::<crate::vcs::RebaseView>(widget)
-                    .map(|v| v.plan().clone());
-                self.vcs_state.rebase_open = false;
-                self.ui.set_visible(widget, false);
+            crate::vcs::REBASE_CANCEL => self.vcs_close_rebase(widget),
+            crate::vcs::REBASE_RUN => {
+                let plan = self.ui.get::<crate::vcs::RebaseView>(widget).map(|view| view.plan().clone());
+                self.vcs_close_rebase(widget);
                 if let Some(plan) = plan {
-                    match crate::vcs::execute_rebase(&plan) {
-                        Ok(msg) => {
-                            self.vcs
-                                .borrow_mut()
-                                .dispatch(crate::vcs::SourceControlAction::RefreshAll);
-                            self.set_status(msg, false);
-                        }
-                        Err(err) => self.set_status(format!("Rebase failed: {err}"), true),
-                    }
+                    self.vcs.borrow_mut().dispatch(crate::vcs::SourceControlAction::Rebase { plan });
                 }
-                self.ui.request_redraw();
             }
             _ => return false,
         }
         true
+    }
+
+    fn vcs_close_rebase(&mut self, widget: WidgetId) {
+        self.vcs_state.rebase_open = false;
+        self.ui.set_visible(widget, false);
+        self.focus_editor_slot();
+        self.ui.request_redraw();
     }
 
     /// Whether a key is one that the merge editor has for its answers. The views of the agents are on the same ones, and somebody
@@ -963,7 +970,7 @@ impl super::HexApp {
             return Some(id);
         }
         let id = self.with_center_ui(|center_ui| {
-            let id = center_ui.add(MergeConflictView::new());
+            let id = center_ui.add(MergeConflictView::default());
             center_ui.set_style(
                 id,
                 Style {
@@ -1008,45 +1015,18 @@ impl super::HexApp {
         self.vcs_merge_mut(MergeConflictView::take_zoomed_font_size).flatten()
     }
 
-    /// Applies `merge_shown` to the center: merge editor visible, everything else it replaces
-    /// hidden; the usual extension/editor/welcome visibility is restored when it is not.
-    fn vcs_sync_merge_layout(&mut self) {
-        let show = self.vcs_merge_visible();
-        // Let the app's own rules decide editor / welcome / manager first.
-        self.sync_extensions_visibility();
-        let merge_id = self.vcs_state.merge_widget;
-        let slot_id = self.editor_slot;
-        self.with_center_ui(|center_ui| {
-            if let Some(id) = merge_id {
-                center_ui.set_visible(id, show);
-            }
-            if show {
-                if let Some(slot) = slot_id {
-                    center_ui.set_visible(slot, false);
-                }
-            }
-        });
-        if show {
-            // Until `sync_extensions_visibility` itself consults `vcs_merge_visible`, make sure
-            // nothing else paints or takes the tab bar over the merge editor.
-            if let Some(wb_id) = self.workbench_host {
-                if let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id) {
-                    wb.show_tab_bar = false;
-                }
-            }
-            self.welcome.set_visible(&mut self.ui, false);
-        }
-    }
-
     /// Takes and processes the Save requests the merge editor queued (each exactly once).
     fn vcs_drain_merge_saves(&mut self) {
+        if self.vcs_look_at_merge(|view| view.asks_host()) != Some(true) {
+            return;
+        }
         let requests = self
-            .vcs_merge_mut(MergeConflictView::take_save_requests)
+            .vcs_merge_mut(|view| view.take_save_requests())
             .unwrap_or_default();
         for req in requests {
             self.vcs_apply_merge_save(req);
         }
-        if let Some(why) = self.vcs_merge_mut(MergeConflictView::take_not_saved).flatten() {
+        if let Some(why) = self.vcs_merge_mut(|view| view.take_not_saved()).flatten() {
             self.set_status(why, true);
         }
     }
@@ -1058,9 +1038,8 @@ impl super::HexApp {
         self.vcs_state.merge_path = None;
         self.vcs_state.merge_repo = None;
         self.vcs_state.merge_dirty_hint = false;
-        self.vcs_state.merge_shown = false;
         self.vcs_state.pending_save_confirm = None;
-        self.vcs_sync_merge_layout();
+        self.vcs_drop_merge_tab();
     }
 
     /// Explicitly resolves a save paused because conflict markers were still unresolved.
@@ -1069,7 +1048,7 @@ impl super::HexApp {
             return;
         };
         if !proceed {
-            self.set_status("Merge save cancelled; file unchanged.", false);
+            self.set_status("Merge save canceled, file unchanged", false);
             return;
         }
         self.vcs_begin_merge_save(req);
@@ -1085,7 +1064,7 @@ impl super::HexApp {
         let on = !self.settings.borrow().git_blame;
         self.settings.borrow_mut().git_blame = on;
         self.session_state.controller.mark_dirty();
-        self.set_status(if on { "Inline Git blame enabled." } else { "Inline Git blame disabled." }, false);
+        self.set_status(if on { "Inline Git blame on" } else { "Inline Git blame off" }, false);
     }
 
     /// The setting is another one now, wherever it was changed.
@@ -1148,15 +1127,11 @@ impl super::HexApp {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| want_path.to_string_lossy().into_owned());
-        let (kind, title) = if want_staged {
-            (DiffKind::Staged, format!("{name} (Staged)"))
-        } else {
-            (DiffKind::Changes, format!("{name} (Working Tree)"))
-        };
+        let kind = if want_staged { DiffKind::Staged } else { DiffKind::Changes };
         let known = self.open_tabs();
         match binary {
             Some(versions) if is_picture_path(&want_path) => {
-                self.previews_compare_versions(&want_path, want_staged, title, versions);
+                self.previews_compare_versions(&want_path, want_staged, name, versions);
                 if self.look_at_new_tab(&known) {
                     self.after_tab_change();
                 }
@@ -1170,7 +1145,7 @@ impl super::HexApp {
             None => {}
         }
         self.with_editor(|ed| {
-            ed.open_diff(&want_path, kind, title, &before, &after, None);
+            ed.open_diff(&want_path, kind, name, &before, &after, None);
         });
         if self.look_at_new_tab(&known) {
             self.layout_dirty = true;
@@ -1221,14 +1196,48 @@ impl super::HexApp {
         }
     }
 
+    /// Says above the two sides of a comparison which commit the old one is of, and when the file was written.
+    fn vcs_name_sides(&mut self) {
+        for beside in [false, true] {
+            let Some((path, staged)) = self.documents_shown_diff_of_git(beside) else { continue };
+            let sides = self.vcs_sides_of(&path, staged);
+            if self.documents_look_at_diff(beside, |diff| *diff.sides() != sides) == Some(true) {
+                self.documents_with_diff(beside, |diff| diff.set_sides(sides));
+            }
+        }
+    }
+
+    fn vcs_sides_of(&mut self, path: &Path, staged: bool) -> [CompareSide; 2] {
+        let mut vcs = self.vcs.borrow_mut();
+        let root = vcs.repo_for_path(path).map(|repository| repository.root.clone());
+        let commit = root.and_then(|root| {
+            let is_of_it = vcs.graph().repo.as_ref().is_some_and(|of| path_key(of) == path_key(&root));
+            if !is_of_it && !vcs.graph().loading {
+                vcs.request_graph(root, None, GRAPH_COMMITS);
+                return None;
+            }
+            let head = vcs.graph().rows.iter().filter(|_| is_of_it).map(|row| &row.commit).find(|commit| commit.is_head)?;
+            Some(format!("{}, {}", head.subject, format_relative_time(head.timestamp_secs, now_unix_secs())))
+        });
+        let commit = commit.unwrap_or_else(|| "the last commit".to_owned());
+        if staged {
+            return [CompareSide::new("Before", commit), CompareSide::new("Current", "staged")];
+        }
+        let before = if vcs.file_state(path).staged { "staged".to_owned() } else { commit };
+        let tab = self.editor.tabs().iter().find(|tab| tab.note() == DiffKind::Changes.note() && tab.is_of(path));
+        let saved = tab.and_then(EditorTab::saved_at).and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+        let now = saved.map_or_else(|| "in the working tree".to_owned(), |at| format!("saved {}", format_relative_time(at.as_secs() as i64, now_unix_secs())));
+        [CompareSide::new("Before", before), CompareSide::new("Current", now)]
+    }
+
     /// Does something with one change of the comparison in the window, the one that the caret is in. `false` when there is none.
     fn vcs_act_in_diff(&mut self, action: ChangeAction) -> bool {
         let refused = self.documents_with_shown_diff(|diff| {
-            let Some(at) = diff.change_at_caret() else { return Some("There is no change on this line.") };
+            let Some(at) = diff.change_at_caret() else { return Some("No change on this line") };
             (!diff.act(action, at)).then_some(match action {
-                ChangeAction::Stage => "Only changes that aren't staged yet can be staged.",
-                ChangeAction::Unstage => "Only changes that are staged can be unstaged.",
-                ChangeAction::Revert => "This side can't be edited, so nothing can be reverted.",
+                ChangeAction::Stage => "Only unstaged changes can be staged",
+                ChangeAction::Unstage => "Only staged changes can be unstaged",
+                ChangeAction::Revert => "This side is read-only, changes can't be reverted",
             })
         });
         if let Some(Some(why)) = refused {
@@ -1237,17 +1246,98 @@ impl super::HexApp {
         refused.is_some()
     }
 
+    /// Shows a text of git in a tab that has its name. One that is only looked at gives its place to the next one, as a file
+    /// does, and a commit that has a tab already comes to the front in it.
     fn vcs_open_preview_tab(&mut self, preview: DetailPreview) {
-        self.with_editor(|ed| {
-            let id = ed.new_file();
-            if let Some(tab) = ed.tab_by_id_mut(id) {
-                tab.set_read_only(true);
-                let body = format!("# {}\n\n{}", preview.heading, preview.body);
-                tab.editor_mut().set_text(body);
+        let DetailPreview { name, text, commit, stays } = preview;
+        let known = self.open_tabs();
+        self.vcs_state.commits.retain(|(id, _)| known.contains(id));
+        let is_it = |of: &CommitChanges| commit.as_ref().is_some_and(|it| it.hash == of.hash && path_key(&it.repo) == path_key(&of.repo));
+        let open = self.vcs_state.commits.iter().find(|(_, of)| is_it(of)).map(|(id, _)| *id);
+        let language = if commit.is_some() { "diff" } else { "plaintext" };
+        let id = self.with_editor(|ed| match open.and_then(|id| ed.tab_by_id(id)).map(|(index, _)| index) {
+            Some(index) => {
+                ed.select_tab(index);
+                open
             }
+            None => Some(ed.open_text(&name, language, &text)),
         });
+        if let (Some(id), Some(commit), None) = (id, commit, open) {
+            self.vcs_state.commits.push((id, Rc::new(commit)));
+        }
+        if stays {
+            self.keep_tab(id);
+        } else if self.look_at_new_tab(&known) {
+            self.layout_dirty = true;
+        }
         self.tabs_dirty = true;
         self.mount_active_editor();
+    }
+
+    /// The commit in the tab in front, if that shows one.
+    fn vcs_shown_commit(&self) -> Option<(TabId, Rc<CommitChanges>)> {
+        let id = self.editor.active_tab()?.id();
+        self.vcs_state.commits.iter().find(|(of, _)| *of == id).map(|(id, commit)| (*id, Rc::clone(commit)))
+    }
+
+    /// Above each file of the commit in front there is a button that compares its two versions.
+    fn vcs_follow_commit(&mut self) {
+        let Some((_, commit)) = self.vcs_shown_commit() else { return };
+        let pressed = self.with_mounted_editor(|code| {
+            if code.lenses().is_empty() && !commit.files.is_empty() {
+                let texts = commit.files.iter().filter(|file| file.is_text);
+                let lens = |file: &ChangedFile| CodeLensItem {
+                    line: file.line,
+                    title: format!("Compare {} Side by Side", file.name()),
+                    above: true,
+                    command: String::new(),
+                };
+                code.set_lenses(texts.map(lens).collect());
+            }
+            code.take_clicked_lens()
+        });
+        if let Some(lens) = pressed.flatten() {
+            self.vcs_compare_in_commit(lens.line);
+        }
+    }
+
+    /// Compares the two versions of the file whose changes the caret is in. False when the tab in front has no commit.
+    pub(super) fn vcs_compare_file_of_commit(&mut self) -> bool {
+        if self.vcs_shown_commit().is_none() {
+            return false;
+        }
+        let line = self.with_mounted_editor(|code| code.caret_position().line);
+        self.vcs_compare_in_commit(line.unwrap_or_default());
+        true
+    }
+
+    fn vcs_compare_in_commit(&mut self, line: usize) {
+        let Some((tab, commit)) = self.vcs_shown_commit() else { return };
+        // Above the first one is what the commit is about.
+        let Some(file) = commit.files.iter().rfind(|file| file.line <= line).or(commit.files.first()) else {
+            self.set_status("This commit changes no files", false);
+            return;
+        };
+        // Somebody works with the commit, so the comparison doesn't take its place.
+        self.keep_tab(Some(tab));
+        self.vcs.borrow_mut().compare_in_commit(commit.repo.clone(), commit.hash.clone(), file.clone());
+    }
+
+    fn vcs_show_commit_versions(&mut self, versions: CommitVersions) {
+        let name = versions.file.name().to_owned();
+        let Some([before, after]) = versions.texts else {
+            self.set_status(format!("Can't compare the versions of {name}: not a text file"), false);
+            return;
+        };
+        let short = versions.commit.get(..7).unwrap_or(&versions.commit).to_owned();
+        let path: PathBuf = versions.repo.iter().chain(Path::new(versions.file.path())).collect();
+        let known = self.open_tabs();
+        self.compare_show(&path, format!("{name} ({short})"), &before, &after);
+        let sides = [CompareSide::new("Before", format!("before {short}")), CompareSide::new("After", format!("at {short}"))];
+        self.documents_with_shown_diff(|diff| diff.set_sides(sides));
+        if self.look_at_new_tab(&known) {
+            self.layout_dirty = true;
+        }
     }
 
     /// Entry point for a Save request from the merge editor. Nothing is written here: unresolved
@@ -1255,7 +1345,7 @@ impl super::HexApp {
     fn vcs_apply_merge_save(&mut self, req: MergeSaveRequest) {
         if self.vcs_merge_busy() {
             self.set_status(
-                "A merge save is still in progress. Wait for it to finish, then save again.",
+                "A merge save is still in progress. Wait until it finishes, then save again.",
                 true,
             );
             return;
@@ -1263,7 +1353,7 @@ impl super::HexApp {
         if !self.vcs_view_shows(req.repo.as_deref(), &req.path) {
             self.set_status(
                 format!(
-                    "The merge editor no longer shows {}; nothing was saved.",
+                    "The merge editor no longer shows {}. Nothing was saved.",
                     req.path.display()
                 ),
                 true,
@@ -1275,7 +1365,7 @@ impl super::HexApp {
             self.vcs_state.pending_save_confirm = Some(req);
             self.set_status(
                 format!(
-                    "{} left. Confirm the save to keep the text as it is.",
+                    "{} left. Confirm to save the text with conflict markers.",
                     crate::words::counted(count, "unresolved conflict")
                 ),
                 true,
@@ -1314,7 +1404,7 @@ impl super::HexApp {
             .unwrap_or_else(|| req.path.display().to_string());
         let Some(repo) = req.repo.clone() else {
             self.set_status(
-                format!("{name} is not inside a Git repository, so its index cannot be checked. Nothing was saved."),
+                format!("{name} isn't in a Git repository, so its index can't be checked. Nothing was saved."),
                 true,
             );
             return;
@@ -1333,7 +1423,7 @@ impl super::HexApp {
         );
         if !queued {
             self.set_status(
-                "Source control is turned off, so the Git index cannot be checked. Nothing was saved.",
+                "Source control is turned off, so the Git index can't be checked. Nothing was saved.",
                 true,
             );
             return;
@@ -1380,7 +1470,7 @@ impl super::HexApp {
                 match result {
                     Ok(()) => {
                         let name = merge_file_name(&flow.req.path);
-                        self.vcs_finish_merge(&flow.req, format!("Resolved and staged {name}."));
+                        self.vcs_finish_merge(&flow.req, format!("{name} resolved and staged"));
                     }
                     Err(refusal) => self.vcs_report_merge_refusal(&flow.req, &refusal, true),
                 }
@@ -1398,7 +1488,7 @@ impl super::HexApp {
         let name = merge_file_name(&req.path);
         let text = if after_write {
             format!(
-                "{name} was saved but not staged: {} Your choices stay in the merge editor; save again to retry, or stage the file from Source Control.",
+                "{name} was saved but not staged: {} The result stays in the merge editor. Save again, or stage the file in Source Control.",
                 refusal.message
             )
         } else {
@@ -1422,14 +1512,14 @@ impl super::HexApp {
             Ok(now) if now.matches(&verified) => {}
             Ok(_) => {
                 self.set_status(
-                    format!("{name} changed while the save was being prepared. Nothing was written; save again to re-check."),
+                    format!("{name} changed during the save. Nothing was written. Save again."),
                     true,
                 );
                 return;
             }
             Err(err) => {
                 self.set_status(
-                    format!("Could not re-read {name} before writing: {err}. Nothing was written."),
+                    format!("Can't re-read {name} before writing: {err}. Nothing was written."),
                     true,
                 );
                 return;
@@ -1443,7 +1533,7 @@ impl super::HexApp {
                 Err(err) => {
                     self.set_status(
                         format!(
-                            "Failed to delete {}: {err}. Your choices stay in the merge editor.",
+                            "Can't delete {}: {err}. The result stays in the merge editor.",
                             req.path.display()
                         ),
                         true,
@@ -1455,7 +1545,7 @@ impl super::HexApp {
         } else {
             if let Err(err) = write_atomic(&req.path, &req.bytes) {
                 self.set_status(
-                    format!("Failed to save merged file {}: {err}. Your choices stay in the merge editor.", req.path.display()),
+                    format!("Can't save the merged file {}: {err}. The result stays in the merge editor.", req.path.display()),
                     true,
                 );
                 return;
@@ -1469,14 +1559,14 @@ impl super::HexApp {
                 }
                 Ok(_) => {
                     self.set_status(
-                        format!("{name} was written but its content changed immediately afterwards. It was not staged; check the file and save again."),
+                        format!("{name} was written, but its content changed immediately afterwards. It wasn't staged. Check the file and save again."),
                         true,
                     );
                     return;
                 }
                 Err(err) => {
                     self.set_status(
-                        format!("{name} was written but could not be read back: {err}. It was not staged."),
+                        format!("{name} was written, but can't be read back: {err}. It wasn't staged."),
                         true,
                     );
                     return;
@@ -1496,7 +1586,7 @@ impl super::HexApp {
         self.tabs_dirty = true;
         if let Some(err) = reload_error {
             self.set_status(
-                format!("Saved {name}, but reloading its editor tab failed: {err}"),
+                format!("Saved {name}. Can't reload its editor tab: {err}"),
                 true,
             );
         }
@@ -1517,7 +1607,7 @@ impl super::HexApp {
                 );
                 if !queued {
                     self.set_status(
-                        format!("Saved {name}, but source control is turned off so it was not staged. Your choices stay in the merge editor."),
+                        format!("Saved {name}, not staged because source control is turned off. The result stays in the merge editor."),
                         true,
                     );
                     return;
@@ -1528,16 +1618,16 @@ impl super::HexApp {
                     req,
                     stage: MergeFlowStage::Staging,
                 });
-                self.set_status(format!("Saved {name}. Staging it in Git..."), false);
+                self.set_status(format!("Saved {name}. Staging..."), false);
                 return;
             }
         }
         let message = if req.delete_file {
             format!(
-                "Deleted {name} to resolve the conflict. Stage the deletion from Source Control when ready."
+                "Deleted {name} to resolve the conflict. Stage the deletion in Source Control."
             )
         } else {
-            format!("Saved merged file {name}. Stage it from Source Control when ready.")
+            format!("Saved merged file {name}. Stage it in Source Control.")
         };
         if let Some(repo) = req.repo.clone() {
             self.vcs.borrow_mut().request_refresh(repo);
@@ -1556,6 +1646,13 @@ impl super::HexApp {
         self.set_status(message, false);
     }
 
+    /// How long until something that was asked of Git counts as not answered.
+    pub(super) fn vcs_gives_up_in(&self) -> Option<Duration> {
+        let merge = self.vcs_state.merge_flow.as_ref().map(|flow| MERGE_FLOW_TIMEOUT.saturating_sub(flow.started.elapsed()));
+        let list = self.vcs_state.list.as_ref().map(branches::Waiting::gives_up_in);
+        merge.into_iter().chain(list).min()
+    }
+
     fn vcs_check_merge_flow_timeout(&mut self) {
         let expired = self
             .vcs_state
@@ -1571,10 +1668,10 @@ impl super::HexApp {
         let name = merge_file_name(&flow.req.path);
         let text = match flow.stage {
             MergeFlowStage::Verifying => format!(
-                "Git did not answer in time while checking {name}. Nothing was saved; your merge result stays in the merge editor."
+                "Git timed out while checking {name}. Nothing was saved. The result stays in the merge editor."
             ),
             MergeFlowStage::Staging => format!(
-                "Git did not answer in time while staging {name}. The merged file is saved; check Source Control before saving again."
+                "Git timed out while staging {name}. The merged file is saved. Check Source Control before saving again."
             ),
         };
         self.set_status(text, true);
@@ -1641,7 +1738,7 @@ impl super::HexApp {
             // The same conflict is already loaded: its live buffer wins over the fresh read.
             self.vcs_show_merge();
             self.set_status(
-                format!("The merge editor for {name} is already open; your edits are kept."),
+                format!("The merge editor for {name} is already open"),
                 false,
             );
             return;
@@ -1657,10 +1754,8 @@ impl super::HexApp {
         self.vcs_merge_mut(|view| view.set_session(session));
         self.vcs_state.merge_path = Some(path);
         self.vcs_state.merge_repo = repo;
-        self.vcs_state.merge_shown = true;
-        self.vcs_sync_merge_layout();
+        self.vcs_open_merge_tab(name.clone());
         self.vcs_dress_merge();
-        self.vcs_focus_merge();
         let restored = match &draft {
             Some(draft) => self
                 .vcs_merge_mut(|view| view.restore_draft(draft))
@@ -1671,7 +1766,7 @@ impl super::HexApp {
             None => self.set_status(format!("Opened merge editor for {name}"), false),
             Some(_) if restored => {
                 self.set_status(
-                    format!("Restored your unsaved merge result of {name}."),
+                    format!("Restored the unsaved merge result of {name}"),
                     false,
                 );
             }
@@ -1679,12 +1774,13 @@ impl super::HexApp {
                 // The index or file changed since those choices were made: never apply them to
                 // different content, but never lose them either.
                 self.vcs_open_preview_tab(DetailPreview {
-                    heading: format!("Unsaved merge result for {name} (out of date)"),
-                    body: draft.result_text,
-                    is_patch: false,
+                    name: format!("Unsaved merge result for {name} (outdated)"),
+                    text: draft.work.text(),
+                    commit: None,
+                    stays: true,
                 });
                 self.set_status(
-                    format!("{name} changed in Git or on disk since you made those choices. The conflict was reopened fresh; your earlier result is in a read-only tab."),
+                    format!("{name} has changed in Git or on disk since the last merge session. The conflict was reopened, the previous result is in a read-only tab."),
                     true,
                 );
             }
@@ -1866,7 +1962,7 @@ impl super::HexApp {
     /// Stages the change the caret (or the last pressed bar) is in. The file on disk is left alone.
     fn vcs_stage_change(&mut self) {
         let Some((path, caret, text)) = self.vcs_caret_line_and_text() else {
-            self.set_status("Open a file to stage a change.", false);
+            self.set_status("Open a file to stage a change", false);
             return;
         };
         let line = self.vcs_state.change_line.take().unwrap_or(caret);
@@ -1882,7 +1978,7 @@ impl super::HexApp {
     /// step in the editor.
     fn vcs_revert_change(&mut self) {
         let Some((path, caret, text)) = self.vcs_caret_line_and_text() else {
-            self.set_status("Open a file to revert a change.", false);
+            self.set_status("Open a file to revert a change", false);
             return;
         };
         let line = self.vcs_state.change_line.take().unwrap_or(caret);
@@ -1907,7 +2003,7 @@ impl super::HexApp {
             ed.replace_range(TextPosition::new(0, 0), end, &reverted)
         });
         if applied != Some(true) {
-            self.set_status("The change could not be reverted in the editor.", true);
+            self.set_status("Can't revert the change in the editor", true);
         }
     }
 
@@ -1928,7 +2024,7 @@ impl super::HexApp {
     /// Asks for the history of the active file; it opens in a read-only tab when it arrives.
     fn vcs_request_file_history(&mut self) {
         let Some(path) = self.vcs_active_file() else {
-            self.set_status("Open a file to see its history.", false);
+            self.set_status("Open a file to show its history", false);
             return;
         };
         let repo = self
@@ -1937,7 +2033,7 @@ impl super::HexApp {
             .repo_for_path(&path)
             .map(|r| r.root.clone());
         let Some(repo) = repo else {
-            self.set_status("This file is not in a Git repository.", false);
+            self.set_status("The file isn't in a Git repository", false);
             return;
         };
         self.vcs_state.pending_file_history = Some(path.clone());
@@ -1966,7 +2062,7 @@ impl super::HexApp {
         self.vcs_state.pending_file_history = None;
         let name = merge_file_name(&want);
         if commits.is_empty() {
-            self.set_status(format!("{name} has no commits yet."), false);
+            self.set_status(format!("No commits for {name}"), false);
             return;
         }
         let now = now_unix_secs();
@@ -1980,11 +2076,7 @@ impl super::HexApp {
                 commit.subject,
             ));
         }
-        self.vcs_open_preview_tab(DetailPreview {
-            heading: format!("History of {name}"),
-            body,
-            is_patch: false,
-        });
+        self.vcs_open_preview_tab(DetailPreview { name: format!("History of {name}"), text: body, commit: None, stays: false });
     }
 
     /// Opens the commit that last changed the caret's line, from the blame of the active file.
@@ -1996,7 +2088,7 @@ impl super::HexApp {
             Some((path, (repo, file)))
         });
         let Some((path, (repo, file))) = place else {
-            self.set_status("Only a file in a Git repository has a permalink.", false);
+            self.set_status("Permalinks require a file in a Git repository", false);
             return;
         };
         let lines = self.vcs_with_code_editor(|code| {
@@ -2044,7 +2136,7 @@ impl super::HexApp {
             _ => {
                 self.vcs_request_active_blame();
                 self.set_status(
-            "That line is not committed yet, or blame is still loading. Try again in a moment.",
+            "The line isn't committed yet, or blame is still loading",
             false,
         );
             }
@@ -2056,20 +2148,17 @@ impl super::HexApp {
         let Some((path, base, ours, theirs)) = self
             .vcs_merge_mut(|v| {
                 let session = v.session()?;
-                Some((
-                    session.path.clone(),
-                    session.model.base_text.clone().unwrap_or_default(),
-                    session.model.mine_text.clone().unwrap_or_default(),
-                    session.model.theirs_text.clone().unwrap_or_default(),
-                ))
+                let texts = session.file.texts().cloned().unwrap_or_default();
+                let [base, mine, theirs] = [texts.base, texts.mine, texts.theirs].map(Option::unwrap_or_default);
+                Some((session.path.clone(), base, mine, theirs))
             })
             .flatten()
         else {
-            self.set_status("Open a .hor file in the merge editor first.", false);
+            self.set_status("Open a .hor file in the merge editor first", false);
             return;
         };
         if !crate::vcs::is_hor_path(&path) {
-            self.set_status("Structural merge is only available for .hor files.", false);
+            self.set_status("Structural merge supports only .hor files", false);
             return;
         }
         let outcome = crate::vcs::merge_hor_three_way(&base, &ours, &theirs);
@@ -2084,13 +2173,13 @@ impl super::HexApp {
 fn about_binary(name: &str, versions: &BinaryVersions) -> String {
     let size = |bytes: &Option<Vec<u8>>| bytes.as_ref().map(|bytes| file_size_text(bytes.len() as u64));
     let how = match (size(&versions.before), size(&versions.after)) {
-        (Some(before), Some(after)) if before == after => format!("It still has {after}."),
-        (Some(before), Some(after)) => format!("It had {before} and has {after} now."),
-        (None, Some(after)) => format!("It's new and has {after}."),
-        (Some(before), None) => format!("It had {before} and was deleted."),
+        (Some(before), Some(after)) if before == after => format!("Size unchanged: {after}."),
+        (Some(before), Some(after)) => format!("Size: {before} before, {after} now."),
+        (None, Some(after)) => format!("New file, {after}."),
+        (Some(before), None) => format!("Deleted, was {before}."),
         (None, None) => String::new(),
     };
-    format!("{name} isn't a text file, so its changes can't be shown. {how}")
+    format!("Can't show changes of {name}: not a text file. {how}")
 }
 
 fn merge_file_name(path: &Path) -> String {

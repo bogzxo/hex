@@ -125,7 +125,7 @@ fn endpoint_path(url: &str, ends_with: &str, usual: &'static str) -> &'static st
 
 fn ollama_words(why: &str, model: &str) -> String {
     if why.contains("404") {
-        format!("Ollama has no model called {model}. Pull it with ollama pull {model}.")
+        format!("Model {model} isn't installed in Ollama. Run: ollama pull {model}")
     } else {
         why.to_owned()
     }
@@ -136,7 +136,7 @@ fn bad_answer(raw: &str) -> String {
     if raw.chars().count() > 120 {
         text.push('…');
     }
-    format!("the server's answer made no sense: {text}")
+    format!("invalid response from the server: {text}")
 }
 
 /// Code before and after the caret, for a model that fills in the middle.

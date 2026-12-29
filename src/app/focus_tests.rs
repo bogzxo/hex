@@ -8,6 +8,7 @@ use horizon::ui::platform::{InjectableDialogs, PlatformDialogs};
 use horizon_core::Rect;
 use horizon_input::{InputEvent, Key};
 use horizon_ui::commands::{KeyStroke, parse_chord};
+use horizon_ui::log_view::LogView;
 
 use crate::app::commands::CommandContext;
 use crate::app::safety_tests::{ESCAPE, PLACES, go_to, text};
@@ -18,7 +19,6 @@ use crate::dock::{BOTTOM_ID, DockWorkbenchHost, SIDEBAR_ID};
 use crate::editor::EditorTab;
 use crate::settings::Settings;
 use crate::test_parts::{Part, in_parts};
-use crate::tools::debug_ui::DebugConsolePanel;
 
 /// Types a letter and says whether the file in front has it.
 fn typing_arrives(window: &mut Window) -> bool {
@@ -260,7 +260,11 @@ fn a_caret_is_only_where_the_keyboard_is() {
     let drawn = |window: &mut Window| {
         window.frame();
         let host = app(window).workbench_host.expect("the workbench");
-        app(window).ui.get::<DockWorkbenchHost>(host).expect("the workbench").drawn_with_keyboard()
+        let host = app(window).ui.get::<DockWorkbenchHost>(host).expect("the workbench");
+        let has = |id: &&str| host.dock_host.has_pane_ui(id) && !host.dock_host.ensure_pane_ui(id).keyboard_elsewhere();
+        let mut drawn: Vec<_> = [SIDEBAR_ID, BOTTOM_ID].into_iter().filter(has).collect();
+        drawn.extend(host.read_center_ui(|ui| ui.keyboard_elsewhere()).filter(|away| !away).map(|_| "text"));
+        drawn
     };
     assert_eq!(drawn(&mut window), ["text"]);
     let mut wrong = Vec::new();
@@ -307,7 +311,7 @@ fn a_watch_and_a_patch_are_begun_in_the_debug_console() {
         let hex = app(&mut window);
         assert_eq!(hex.bottom_tab, BottomTab::DebugConsole);
         let console = hex.tools_state.panel_ids.console.expect("the console");
-        let typed = hex.with_bottom_ui(|ui| ui.get_mut::<DebugConsolePanel>(console).map(|panel| panel.typed().to_owned()));
+        let typed = hex.with_bottom_ui(|ui| ui.get::<LogView>(console).map(|log| log.typed().to_owned()));
         assert_eq!(typed.flatten().as_deref(), Some(begun));
     }
 }
@@ -326,7 +330,7 @@ fn the_debug_console_is_a_tab_and_takes_what_is_typed() {
     let hex = app(&mut window);
     assert!(hex.bottom_visible && hex.bottom_tab == BottomTab::DebugConsole);
     let console = hex.tools_state.panel_ids.console.expect("the console");
-    let typed = hex.with_bottom_ui(|ui| ui.get_mut::<DebugConsolePanel>(console).map(|panel| panel.typed().to_owned()));
+    let typed = hex.with_bottom_ui(|ui| ui.get::<LogView>(console).map(|log| log.typed().to_owned()));
     assert_eq!(typed.flatten().as_deref(), Some("1 + 1"));
     assert_eq!(text(&mut window), code);
 
@@ -458,6 +462,32 @@ fn a_folder_opened_with_the_left_side_closed_shows_its_files() {
         assert!(hex.sidebar_visible && hex.sidebar_view == SidebarView::Explorer, "{view:?}");
         assert_eq!(hex.primary_root().as_deref(), Some(other.as_path()));
     }
+    drop(window);
+    let _ = fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_line_of_a_markdown_file_is_not_shown_behind_its_page() {
+    let (mut window, folder) = with_a_file("line-of-a-page");
+    let notes = folder.join("project").join("notes.md");
+    let lines: Vec<_> = (1..=60).map(|line| format!("line {line}")).collect();
+    fs::write(&notes, lines.join("\n\n")).expect("a file");
+    app(&mut window).dispatch(AppAction::OpenFile(notes.clone()));
+    window.comes_to_rest();
+    assert!(app(&mut window).previews_covers_editor(), "a file that is only opened shows its page");
+
+    app(&mut window).dispatch(AppAction::OpenFileAt { path: notes.clone(), line: 80, column: 2 });
+    window.comes_to_rest();
+    assert!(!app(&mut window).previews_covers_editor(), "a hit in it shows the line");
+    assert_eq!(app(&mut window).read_active_editor(|_, code| code.caret_position().line), Some(80));
+
+    app(&mut window).previews_run_command("preview.toggle");
+    window.comes_to_rest();
+    assert!(app(&mut window).previews_covers_editor());
+    app(&mut window).dispatch(AppAction::GoToLine(41));
+    window.comes_to_rest();
+    assert!(!app(&mut window).previews_covers_editor(), "a line that was asked for shows as well");
+    assert!(typing_arrives(&mut window));
     drop(window);
     let _ = fs::remove_dir_all(&folder);
 }

@@ -30,6 +30,11 @@ impl HexApp {
         true
     }
 
+    /// Scrolls the page of the active Markdown file to a heading. False when it hasn't got one, or isn't placed yet.
+    pub(in crate::app) fn previews_go_to_heading(&mut self, heading: &str) -> bool {
+        self.previews_covers_editor() && self.previews_parts().is_some_and(|parts| parts.state.markdown.scroll_to_anchor(parts.ui, heading))
+    }
+
     fn follow_address(&mut self, address: &str) {
         let mut scope = PreviewScope::new().with_roots(self.workspace_folders());
         scope.set_document(self.editor.active_path().map(Into::into));
@@ -42,15 +47,15 @@ impl HexApp {
             });
             self.mount_active_editor();
             if found.is_none() {
-                self.set_status(format!("No heading '#{anchor}' in this document."), false);
+                self.set_status(format!("No heading '#{anchor}' in this document"), false);
             }
             return;
         }
         // The page asks first, because its words can hide where a link leads. In the text the address itself is clicked.
         match target.into_event() {
             Some(PreviewEvent::OpenExternal(url)) => match open_external_url(&url) {
-                Ok(()) => self.set_status("Opened the page in the browser.", false),
-                Err(reason) => self.set_status(format!("Link not opened: {reason}"), true),
+                Ok(()) => self.set_status("Page opened in the browser", false),
+                Err(reason) => self.set_status(format!("Link blocked: {reason}"), true),
             },
             Some(event) => self.queue.extend(event.into_app_action()),
             None => {}
@@ -134,8 +139,8 @@ mod tests {
         follow(&mut window, 0, on("#the-end"));
         assert_eq!(line_in(&mut window, "page.md"), 4);
         for (address, said) in [
-            ("none.md", "Could not find link target 'none.md'."),
-            ("data:text", "Links of the kind 'data:' are not opened."),
+            ("none.md", "Link target not found: 'none.md'"),
+            ("data:text", "Can't open the link: scheme 'data:' isn't supported"),
         ] {
             follow(&mut window, 0, on(address));
             assert_eq!(app(&mut window).status.message, said);

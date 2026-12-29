@@ -15,12 +15,9 @@
 //! [`Theme::ensure_skin_loaded`] to load the full [`SkinPack`] through Horizon's HIDL runtime.
 
 mod catalog;
-mod frame;
 mod icons;
-mod menus;
 mod palette;
 mod typography;
-mod welcome;
 
 pub use catalog::{
     AERO_DEFAULT_COLOR, AERO_DEFAULT_INTENSITY, AERO_LEAST_INTENSITY, AERO_MOST_INTENSITY,
@@ -29,24 +26,13 @@ pub use catalog::{
     find_aero_swatch, is_flush, is_light_variant, is_windows_only_theme,
     platform_themes, resolve_exact, resolve_variant, skin_and_family, theme_title, variant_of,
 };
-pub use frame::{
-    COMMAND_STRIP_H, COMMAND_STRIP_PAD, FRAME_RAIL, FRAME_REVEAL, FrameDecoration, FrameLook,
-    caption_look, glass_caption, solid_caption,
-};
 pub use icons::{
-    ACTIVITY_ENTRIES, ACTIVITY_SETTINGS_ICON, ActivityEntry, icon_char, names as icon_names,
-};
-pub use menus::{
-    ComparisonMenu, EditorShows, MainMenuController, MenuState, TabMenuAction, TabMenuFacts, TerminalMenu,
-    build_comparison_menu, build_editor_context_menu, build_tab_context_menu, build_terminal_menu, menu_index,
+    ACTIVITY_ENTRIES, ActivityEntry, file_icon_for_path, icon_char, names as icon_names,
 };
 pub use palette::{TerminalAnsiPalette, WorkbenchColors, accent_fill_and_ink};
-pub use typography::{CodeFont, Typography};
-pub use welcome::{
-    WelcomeStep, WelcomeView, file_icon_for_path, has_layouts_near, middle_truncate,
-};
+pub use typography::{CODE_PX, CodeFont, TERMINAL_PX, Typography};
 
-use horizon_ui::look::corner;
+use horizon_ui::look::{Density, corner};
 use horizon_core::Color;
 use horizon_graphics::Font;
 use horizon_ui::Ui;
@@ -56,9 +42,9 @@ use horizon_ui::theme::Theme as UiTheme;
 /// Errors produced when resolving or loading a Hex theme.
 #[derive(Debug, thiserror::Error)]
 pub enum ThemeError {
-    #[error("unknown theme '{0}'")]
+    #[error("theme '{0}' not found")]
     UnknownTheme(String),
-    #[error("failed to load theme '{theme}': {source}")]
+    #[error("can't load the theme '{theme}': {source}")]
     LoadFailed {
         theme: String,
         #[source]
@@ -228,9 +214,14 @@ impl Theme {
         self.typography.code_font = font;
     }
 
+    /// How high the rows of trees, lists and tables are.
+    pub fn set_density(&mut self, density: Density) {
+        self.ui_theme.metrics.row_height = Some(density.row());
+    }
+
     #[must_use]
-    pub const fn code_font(&self) -> CodeFont {
-        self.typography.code_font
+    pub const fn code_font(&self) -> &CodeFont {
+        &self.typography.code_font
     }
 
     /// Mark whether translucent glass/acrylic chrome is active (affects `is_flush`).

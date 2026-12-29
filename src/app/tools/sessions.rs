@@ -152,13 +152,13 @@ pub(in crate::app) enum IntelligenceRefusal {
 impl fmt::Display for IntelligenceRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoSession => f.write_str("nothing to accept"),
-            Self::BadChoice => f.write_str("that is not one of the choices"),
-            Self::Stale => f.write_str("the document changed since the server answered; ask again"),
-            Self::NotOpen => f.write_str("the file isn't open any more"),
-            Self::Unusable(why) => write!(f, "the server's edit cannot be applied: {why}"),
-            Self::BadName => f.write_str("give a new name different from the current one"),
-            Self::NoServer => f.write_str("no language server runs for this document"),
+            Self::NoSession => f.write_str("no candidate to accept"),
+            Self::BadChoice => f.write_str("invalid choice"),
+            Self::Stale => f.write_str("the document has changed since the server responded. Try again"),
+            Self::NotOpen => f.write_str("the file is no longer open"),
+            Self::Unusable(why) => write!(f, "can't apply the server's edit: {why}"),
+            Self::BadName => f.write_str("enter a name that differs from the current one"),
+            Self::NoServer => f.write_str("no language server running for this document"),
         }
     }
 }
@@ -333,7 +333,7 @@ impl super::super::HexApp {
                 Ok(())
             } else {
                 Err(IntelligenceRefusal::Unusable(format!(
-                    "an edit does not fit {}",
+                    "an edit doesn't match the content of {}",
                     path.display()
                 )))
             }

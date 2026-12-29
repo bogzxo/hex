@@ -5,10 +5,13 @@
 //! second line. Where the user hasn't said yes to the settings, the programs that Hex knows of are switched off as
 //! well. What the user's own config names always stays as it is.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::LazyLock;
+
+use regex::bytes::{Regex, RegexBuilder};
 
 use super::process::{DEFAULT_TIMEOUT, finish};
 use super::refs::{git_folders, is_whole};
@@ -16,15 +19,15 @@ use super::trust::{self, About, Verdict};
 
 /// Commands that only tell something. Hex runs them without being asked.
 const READS: &[&str] =
-    &["blame", "diff", "for-each-ref", "log", "ls-files", "remote", "rev-parse", "show", "status"];
+    &["blame", "cat-file", "diff", "for-each-ref", "log", "ls-files", "remote", "rev-parse", "show", "status"];
 /// A hook is looked for in a folder that can't be there.
 const NO_HOOKS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
-const PROGRAMS: &str = r"^(filter\..*|lfs\.extension\..*|hook\..*\.command)$";
+static PROGRAMS: LazyLock<Regex> = LazyLock::new(|| names(r"^(filter\..*|lfs\.extension\..*|hook\..*\.command)$"));
 /// What git may start for the network. It gives the name of a remote to a `git fetch` of its own, where one that begins
 /// with `-` is an option, and an alias stands in for a helper that isn't installed. [`is_known`] has the harmless ones.
-const NETWORK: &str = r"^(core\.(sshcommand|gitproxy|alternaterefscommand)|gc\.recentobjectshook|credential\.(.*\.)?helper|remote\..*\.(uploadpack|vcs)|remote\.-.*|extensions\.partialclone|alias\..*|protocol\..*|hook\..*\.command)$";
+static NETWORK: LazyLock<Regex> = LazyLock::new(|| names(r"^(core\.(sshcommand|gitproxy|alternaterefscommand)|gc\.recentobjectshook|credential\.(.*\.)?helper|remote\..*\.(uploadpack|vcs)|remote\.-.*|extensions\.partialclone|alias\..*|protocol\..*|hook\..*\.command)$"));
 /// What Hex doesn't start and somebody could miss in what it shows.
-const SEEN: &str = r"^(core\.fsmonitor|filter\..*\.(clean|process)|diff\.external|diff\..*\.(textconv|command))$";
+static SEEN: LazyLock<Regex> = LazyLock::new(|| names(r"^(core\.fsmonitor|filter\..*\.(clean|process)|diff\.external|diff\..*\.(textconv|command))$"));
 /// How Git LFS writes itself into a config, which is the same everywhere.
 const OF_LFS: &[&str] = &[
     "git-lfs clean -- %f",
@@ -108,11 +111,12 @@ pub(super) fn give(git: &mut Command, folder: &Path, arguments: &[&str]) -> Resu
     if is_trusted {
         return Ok(());
     }
+    let own = OwnConfig::of(folder);
     if matches!(verb, ["status" | "blame" | "diff" | "log" | "show"] | ["stash", "show"]) {
-        without_programs(git, folder)?;
+        without_programs(git, &own)?;
     }
     // Git gets what a partial clone lacks over the network, in the middle of a `show` or a list of the branches.
-    if mentions(folder, &["promisor", "partialclone"]) && !network_programs(folder)?.is_empty() {
+    if mentions(folder, &["promisor", "partialclone"]) && !network_programs(&own)?.is_empty() {
         git.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "none");
     }
     Ok(())
@@ -120,17 +124,16 @@ pub(super) fn give(git: &mut Command, folder: &Path, arguments: &[&str]) -> Resu
 
 /// An error if a rebase that waits has commands among its steps. They lie in the git folder and aren't in any list.
 fn goes_on_without_commands(folder: &Path) -> Result<(), String> {
-    let (own, _) = git_folders(folder).ok_or("The rebase can't be found.")?;
+    let (own, _) = git_folders(folder).ok_or("Can't find the rebase in progress.")?;
     let steps = match fs::read(own.join("rebase-merge/git-rebase-todo")) {
         Ok(steps) => steps,
         Err(error) if super::layout::is_missing(&error) => return Ok(()),
-        Err(error) => return Err(format!("HexRS can't read the steps of the rebase. {error}")),
+        Err(error) => return Err(format!("Can't read the steps of the rebase: {error}")),
     };
     let steps = String::from_utf8_lossy(&steps);
     let mut words = steps.lines().filter_map(|step| step.split_whitespace().next());
     if words.any(|word| ["exec", "x"].iter().any(|command| word.eq_ignore_ascii_case(command))) {
-        return Err("This rebase has commands among its steps, which HexRS doesn't run. \
-                    Go on with `git rebase --continue` in the terminal."
+        return Err("Steps of this rebase run commands, which Hex doesn't support. Continue with `git rebase --continue` in the terminal."
             .to_owned());
     }
     Ok(())
@@ -144,7 +147,7 @@ fn hooks(git: &mut Command, folder: &Path, pushes: bool) -> Result<(), String> {
         return Err(asked.told());
     }
     if without && pushes && trust::may_push_to_itself(folder) {
-        return Err("This push can end in the project itself, where its hooks can't be left out.".to_owned());
+        return Err("Can't push without hooks. The remote may be this repository, where Hex can't disable them.".to_owned());
     }
     if without {
         git.args(NO_HOOKS);
@@ -157,9 +160,9 @@ fn hooks(git: &mut Command, folder: &Path, pushes: bool) -> Result<(), String> {
 /// The arguments for a fetch that nobody asked for, or why there is none.
 pub(super) fn fetch_unasked(folder: &Path) -> Result<Vec<&'static str>, String> {
     let is_trusted = trust::look(folder) == Verdict::Trusted;
-    let programs = if is_trusted { Vec::new() } else { network_programs(folder)? };
+    let programs = if is_trusted { Vec::new() } else { network_programs(&OwnConfig::of(folder))? };
     if !programs.is_empty() {
-        return Err(format!("{} of this repository names a program for the network", listed(&programs)));
+        return Err(format!("{} of this repository starts a program for network access", listed(&programs)));
     }
     let mut arguments = NO_HOOKS.to_vec();
     arguments.extend(["-c", "gc.auto=0", "-c", "maintenance.auto=false"]);
@@ -184,16 +187,16 @@ fn verb(arguments: &[&str]) -> usize {
 
 /// Takes the filters and hooks away that only the repository's own config names. A file then counts as changed if a
 /// filter would have made another one of it.
-fn without_programs(git: &mut Command, folder: &Path) -> Result<(), String> {
+fn without_programs(git: &mut Command, own: &OwnConfig) -> Result<(), String> {
     // `core.hooksPath` is in many configs and already dealt with, a hook of the config itself starts with a bracket.
-    if !mentions(folder, &["filter", "lfs", "[hook"]) {
+    if !mentions(own.folder, &["filter", "lfs", "[hook"]) {
         return Ok(());
     }
-    let own = own_config(folder, PROGRAMS)?;
+    let own = own.fitting(&PROGRAMS)?;
     // Git LFS starts what its extensions name.
     let has_lfs_extension = own.iter().any(|entry| entry.key.starts_with("lfs."));
     let mut off: Vec<String> = Vec::new();
-    for Entry { key, value, is_text } in &own {
+    for Entry { key, value, is_text, .. } in own {
         let before = off.len();
         if let Some(hook) = key.strip_suffix(".command").filter(|key| key.starts_with("hook.")) {
             off.push(format!("{hook}.enabled"));
@@ -202,8 +205,7 @@ fn without_programs(git: &mut Command, folder: &Path) -> Result<(), String> {
         }
         if off.len() > before && !is_text {
             return Err(format!(
-                "The config of this repository names a program in a way that HexRS can't switch off ({}), so HexRS doesn't ask \
-                 git about it",
+                "Git is blocked for this repository. Its config starts a program that Hex can't disable ({})",
                 listed(&off[before..])
             ));
         }
@@ -256,30 +258,31 @@ impl LeftOut {
         if trust::look(folder) == Verdict::Trusted {
             return Self { has_submodules, push_mode, follows, ..Self::default() };
         }
+        let own = OwnConfig::of(folder);
         let look = if mentions(folder, &["fsmonitor", "filter", "external", "textconv", "command"]) {
             let is_program = |key: &str, value: &str| match key {
                 // Git's own monitor. It only saves time.
                 "core.fsmonitor" => !["true", "false", "yes", "no", "on", "off", "1", "0", ""].contains(&value),
                 _ => !value.is_empty() && !OF_LFS.contains(&value),
             };
-            let own = own_config(folder, SEEN).unwrap_or_default().into_iter();
-            own.filter(|entry| is_program(&entry.key, &entry.value)).map(|entry| entry.key).collect()
+            let seen = own.fitting(&SEEN).unwrap_or_default().into_iter();
+            seen.filter(|entry| is_program(&entry.key, &entry.value)).map(|entry| entry.key.clone()).collect()
         } else {
             Vec::new()
         };
-        let fetch = network_programs(folder).unwrap_or_default();
+        let fetch = network_programs(&own).unwrap_or_default();
         Self { look, fetch, has_submodules, push_mode, follows }
     }
 
     /// What to know before a push, with the command that does what Hex leaves out.
     pub fn told_of_push(&self) -> Option<String> {
         let mode = self.push_mode?;
-        Some(format!("Push in HexRS doesn't check or push the submodules. This does: git push --recurse-submodules={mode}"))
+        Some(format!("Hex doesn't check or push submodules. To do both, run: git push --recurse-submodules={mode}"))
     }
 
     /// The same for a switch or a pull. A commit of everything would otherwise take the submodules back unnoticed.
     pub fn told_of_switch(&self) -> Option<String> {
-        let told = "After a switch or a pull in HexRS the submodules stay as they were. This brings them along: git submodule update --recursive";
+        let told = "Hex doesn't update submodules after a switch or pull. Run: git submodule update --recursive";
         self.follows.then(|| told.to_owned())
     }
 
@@ -287,14 +290,14 @@ impl LeftOut {
     pub fn told(&self, name: &str, fetches: bool) -> Option<String> {
         let mut parts = Vec::new();
         if !self.look.is_empty() {
-            parts.push(format!("HexRS shows it without what its own config would start for that ({})", listed(&self.look)));
+            parts.push(format!("programs set in its config are disabled for the display ({})", listed(&self.look)));
         }
         if fetches && !self.fetch.is_empty() {
             let why = listed(&self.fetch);
-            parts.push(format!("the background fetch is off, since its own config names a program for it ({why})"));
+            parts.push(format!("Auto Fetch is off, because its config starts a program for it ({why})"));
         }
         if self.has_submodules {
-            parts.push("changes that aren't committed in a submodule are only shown in the submodule".to_owned());
+            parts.push("uncommitted changes in submodules only appear in the submodule itself".to_owned());
         }
         (!parts.is_empty()).then(|| format!("{name}: {}.", parts.join("; ")))
     }
@@ -312,15 +315,15 @@ fn listed(keys: &[String]) -> String {
 }
 
 /// The entries of the repository's own config by which git would start a program for the network.
-fn network_programs(folder: &Path) -> Result<Vec<String>, String> {
+fn network_programs(own: &OwnConfig) -> Result<Vec<String>, String> {
     let words = ["sshcommand", "gitproxy", "alternaterefs", "recentobjects", "helper", "uploadpack", "vcs", "protocol", "[hook", "alias", "partialclone"];
     // The `-` that a remote's name begins with, in all the ways to write it.
     let dashes = ["\"-", "\"\\-", ".-"];
-    if !mentions(folder, &words) && !mentions(folder, &dashes) {
+    if !mentions(own.folder, &words) && !mentions(own.folder, &dashes) {
         return Ok(Vec::new());
     }
-    let own = own_config(folder, NETWORK)?.into_iter();
-    Ok(own.filter(|entry| !is_known(&entry.key, &entry.value)).map(|entry| entry.key).collect())
+    let own = own.fitting(&NETWORK)?.into_iter();
+    Ok(own.filter(|entry| !is_known(&entry.key, &entry.value)).map(|entry| entry.key.clone()).collect())
 }
 
 /// Entries that many repositories have and that name no program of theirs for the network.
@@ -372,23 +375,64 @@ fn mentions(folder: &Path, words: &[&str]) -> bool {
     texts.iter().any(|text| text.contains("include") || words.iter().any(|word| text.contains(word)))
 }
 
+/// Finds names as `git config --get-regexp` does in the language `C`, where `.` fits every byte.
+fn names(wanted: &str) -> Regex {
+    let names = RegexBuilder::new(wanted).unicode(false).dot_matches_new_line(true).build();
+    names.expect("the names that Hex looks for are written right")
+}
+
 /// One line of a config.
+#[derive(Debug, PartialEq)]
 struct Entry {
+    /// The key as it stands there.
+    name: Vec<u8>,
     key: String,
     value: String,
     /// Whether the key is as it stands there. Git takes any bytes for a name, and only text can be given back to it.
     is_text: bool,
 }
 
-/// The entries whose names fit `wanted` and that the user's own config doesn't have. Git reads them, with every file
-/// that the config takes in, and starts nothing for that.
-fn own_config(folder: &Path, wanted: &str) -> Result<Vec<Entry>, String> {
+/// The entries that the user's own config doesn't have, read once for all that is looked for in them. Starting git takes
+/// far longer on Windows than the rest of a question.
+struct OwnConfig<'a> {
+    folder: &'a Path,
+    entries: OnceCell<Vec<Entry>>,
+}
+
+impl<'a> OwnConfig<'a> {
+    fn of(folder: &'a Path) -> Self {
+        Self { folder, entries: OnceCell::new() }
+    }
+
+    fn fitting(&self, wanted: &Regex) -> Result<Vec<&Entry>, String> {
+        let entries = match self.entries.get() {
+            Some(entries) => entries,
+            None => {
+                let entries = own_config(self.folder)?;
+                self.entries.get_or_init(|| entries)
+            }
+        };
+        Ok(entries.iter().filter(|entry| wanted.is_match(&entry.name)).collect())
+    }
+}
+
+/// While a config stays as it is and takes no other file in, git isn't asked again.
+fn own_config(folder: &Path) -> Result<Vec<Entry>, String> {
+    if !mentions(folder, &[])
+        && let Some(entries) = trust::own_entries(folder)
+    {
+        return Ok(entries.iter().map(|entry| entry_of(entry)).collect());
+    }
+    asked_config(folder, &["--list"])
+}
+
+/// The same from git. It reads every file that the config takes in and starts nothing for that.
+fn asked_config(folder: &Path, what: &[&str]) -> Result<Vec<Entry>, String> {
     let ask = |scope: &[&str]| {
         let mut git = horizon_tooling::process::hidden("git");
         trust::is_of_another_git(&mut git);
-        // In this language `.` fits every byte.
         git.current_dir(folder).env("LC_ALL", "C");
-        git.arg("config").args(scope).args(["-z", "--get-regexp", wanted]);
+        git.args(["config", "-z"]).args(scope).args(what);
         finish(git, &["config"], None, DEFAULT_TIMEOUT)
     };
     // It ends with 1 if there is none. One from before 2020 can't tell the scope, then all of them count as its own.
@@ -416,7 +460,7 @@ fn entry_of(entry: &[u8]) -> Entry {
     let end = entry.iter().position(|byte| *byte == b'\n').unwrap_or(entry.len());
     let (key, value) = (&entry[..end], entry.get(end + 1..).unwrap_or_default());
     let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
-    Entry { key: text(key), value: text(value), is_text: std::str::from_utf8(key).is_ok() }
+    Entry { name: key.to_vec(), key: text(key), value: text(value), is_text: std::str::from_utf8(key).is_ok() }
 }
 
 #[cfg(test)]
@@ -500,8 +544,17 @@ mod tests {
             self.ran()
         }
 
+        /// Adds an entry, without git unless there may be one of this name already, whose place it has to take.
         fn config(&self, key: &str, value: &str) {
-            self.git(&["config", key, value]);
+            let (section, name) = key.rsplit_once('.').unwrap();
+            let before = fs::read_to_string(self.root.join(".git/config")).unwrap_or_default().to_lowercase();
+            if before.is_empty() || before.contains(&format!("\t{} =", name.to_lowercase())) {
+                self.git(&["config", key, value]);
+                return;
+            }
+            let quoted = |text: &str| format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""));
+            let heading = section.split_once('.').map_or_else(|| section.to_owned(), |(section, sub)| format!("{section} {}", quoted(sub)));
+            self.write(format!("[{heading}]\n\t{name} = {}\n", quoted(value)));
         }
 
         /// Puts lines into the config as they are.
@@ -688,7 +741,7 @@ mod tests {
         scratch.look(&scratch.root);
         assert!(!scratch.ran());
         let why = GitRepository::new(&scratch.root).status().unwrap_err();
-        assert!(why.contains("can't switch off") && why.contains("filter."), "{why}");
+        assert!(why.contains("starts a program that Hex can't disable") && why.contains("filter."), "{why}");
 
         // Bytes that name no program stop nothing.
         let scratch = Scratch::new("bytes-elsewhere");
@@ -702,6 +755,54 @@ mod tests {
         scratch.look(&scratch.root);
         assert!(!scratch.ran());
         assert!(GitRepository::new(&scratch.root).status().is_ok());
+    }
+
+    /// What is kept of a config has to be what git would say, and only for as long as it says that.
+    #[test]
+    fn a_config_that_stays_as_it_is_is_read_once() {
+        let started = || crate::vcs::process::STARTED.get();
+        let scratch = Scratch::new("once");
+        let root = &scratch.root;
+        scratch.write(b"[FILTER \"With = Sign\"]\n\tClean = a; b # c\n\tsmudge\n\tprocess = \"two\\nlines\"\n[filter \"x\"]\n\tclean = cat\n\tclean = tac\n");
+        scratch.write(b"[filter \"\xff\"]\n\tclean = \xfc\n[lfs \"extension.Foo\"]\n\tclean = y\n[hook \"One.Two\"]\n\tcommand = z\n[hooks]\n\tcommand = no\n");
+        scratch.write(b"[Core]\n\tsshCommand = ssh -i ~/.ssh/work\n\tFSMonitor\n[remote \"-x\"]\n\turl = a\n[Credential \"https://a.b\"]\n\tHELPER = store\n");
+        scratch.write(b"[alias]\n\tST = status\n[protocol]\n\tversion = 2\n[diff]\n\texternal = d\n[diff \"X\"]\n\ttextConv = e\n");
+        scratch.config("extensions.worktreeConfig", "true");
+        fs::write(root.join(".git/config.worktree"), "[filter \"of-tree\"]\n\tclean = f\n").unwrap();
+        assert!(trust::own_entries(root).is_some(), "nothing is taken in");
+        for (wanted, least) in [(&*PROGRAMS, 9), (&*NETWORK, 6), (&*SEEN, 8)] {
+            let said = asked_config(root, &["--get-regexp", wanted.as_str()]).unwrap();
+            assert!(said.len() >= least, "{wanted}: {said:?}");
+            let before = started();
+            assert_eq!(OwnConfig::of(root).fitting(wanted).unwrap(), said.iter().collect::<Vec<_>>(), "{wanted}");
+            assert_eq!(started(), before, "{wanted}: git wasn't asked again");
+        }
+
+        // Another config is another answer, also in the file of the work tree.
+        scratch.write(b"[filter \"later\"]\n\tclean = g\n");
+        let has = |key: &str| OwnConfig::of(root).fitting(&PROGRAMS).unwrap().iter().any(|entry| entry.key == key);
+        assert!(has("filter.later.clean") && has("filter.of-tree.clean"));
+        fs::write(root.join(".git/config.worktree"), "[filter \"of-now\"]\n\tclean = f\n").unwrap();
+        assert!(has("filter.of-now.clean") && !has("filter.of-tree.clean"));
+
+        // The whole text counts. A change that keeps the length and the time of the file is one as well.
+        let config = root.join(".git/config");
+        let (mut text, time) = (fs::read(&config).unwrap(), fs::metadata(&config).unwrap().modified().unwrap());
+        let at = text.windows(5).position(|part| part == b"later").unwrap();
+        text[at..at + 5].copy_from_slice(b"after");
+        fs::write(&config, text).unwrap();
+        fs::File::options().write(true).open(&config).unwrap().set_modified(time).unwrap();
+        assert!(has("filter.after.clean") && !has("filter.later.clean"));
+
+        // What another file says can change without a trace in the config, so git is asked each time.
+        fs::write(root.join(".git/more"), "[filter \"more\"]\n\tclean = h\n").unwrap();
+        scratch.config("include.path", "more");
+        assert!(has("filter.more.clean"));
+        fs::write(root.join(".git/more"), "[filter \"other\"]\n\tclean = h\n").unwrap();
+        assert!(has("filter.other.clean") && !has("filter.more.clean"));
+        let (own, before) = (OwnConfig::of(root), started());
+        assert!(own.fitting(&PROGRAMS).unwrap().len() > 9 && own.fitting(&NETWORK).unwrap().len() >= 6);
+        assert_eq!(started(), before + 1, "once for one question");
     }
 
     #[test]
@@ -731,7 +832,7 @@ mod tests {
         scratch.look(&sub);
         assert!(!scratch.ran(), "opened itself");
         let told = LeftOut::of(&scratch.root).told("outer", true).unwrap();
-        assert!(told.contains("only shown in the submodule"), "{told}");
+        assert!(told.contains("only appear in the submodule itself"), "{told}");
     }
 
     in_parts!(a_file_that_the_config_takes_in_counts_as_the_repositorys_own, files_taken_in, one two);
@@ -810,7 +911,7 @@ mod tests {
             scratch.look(&scratch.root);
             assert!(!scratch.ran(), "{key}");
             let told = LeftOut::of(&scratch.root);
-            assert!(told.told("repo", true).unwrap().contains("the background fetch is off"), "{key}");
+            assert!(told.told("repo", true).unwrap().contains("Auto Fetch is off"), "{key}");
             assert_eq!(told.told("repo", false), None, "{key}");
         }
     }
@@ -996,8 +1097,7 @@ mod tests {
             scratch.config(&format!("filter.x{at}\u{202e}.clean"), "cat");
         }
         let told = LeftOut::of(&scratch.root).told("repo", true).unwrap();
-        assert_eq!(told, "repo: HexRS shows it without what its own config would start for that \
-                          (filter.x0?.clean, filter.x1?.clean, filter.x2?.clean and 2 more).");
+        assert_eq!(told, "repo: programs set in its config are disabled for the display (filter.x0?.clean, filter.x1?.clean, filter.x2?.clean and 2 more).");
     }
 
     #[test]

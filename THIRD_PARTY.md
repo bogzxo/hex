@@ -8,9 +8,10 @@ What is listed here isn't ours and keeps its own licence. If a file has a licenc
 
 | Where | What | By | Licence |
 |---|---|---|---|
-| `src/engine/character/figure.glb` | The body, hands and ears of the player character, changed in shape, from the [Human Base Meshes](https://download.blender.org/demo/asset-bundles/human-base-meshes/human-base-meshes-bundle-v1.4.1.zip) 1.4.1 | Dan Ulrich, Blender Studio | CC0 1.0 |
-| `src/engine/character/animations/laytoidle.glb`, `burpee.glb`, `strafe_left.glb`, `strafe_right.glb`, `walk_backwards.glb` | Five clips of [Mesh2Motion](https://github.com/Mesh2Motion/mesh2motion-app), unchanged | Mesh2Motion | CC0 1.0 |
-| `samples` | The sprites of the three sample games | Their authors | Used under a licence held by the author of this repository, not covered by MIT |
+| `src/engine/character/figure.glb` | The player character: body, face, clothes, boots, textures and skeleton, changed, from `Female_Adult_04` and `Female_Adult_07` of [Microsoft Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox) | Microsoft | MIT, Copyright (c) 2020 Microsoft, the text is in `src/engine/character/figure.license.txt` |
+| `src/engine/character/animations/laytoidle.glb`, `burpee.glb`, `strafe_left.glb`, `strafe_right.glb`, `walk_backwards.glb` | Five clips of [Mesh2Motion](https://github.com/Mesh2Motion/mesh2motion-app), the first two unchanged, the three steps fitted to the player character | Mesh2Motion | CC0 1.0 |
+| `assets/grounds` | The textures of a new terrain, changed: grass and rock from [ambientCG](https://ambientcg.com), the path from [Poly Haven](https://polyhaven.com). The forest floor is our own. `SOURCES.md` there has each page | ambientCG, Rob Tuytel and Rico Cilliers of Poly Haven | CC0 1.0 |
+| `samples` | The sprites of the three sample games, which are a download of their own and not in the program | Their authors | Used under a licence held by the author of this repository, not covered by MIT |
 
 `src/engine/character/SOURCES.md` says what else the player character is made of.
 

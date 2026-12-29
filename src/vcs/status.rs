@@ -89,6 +89,16 @@ pub struct GitFileState {
     pub submodule: GitSubmodule,
     /// How many lines came and went since the last commit. `None` for a new file and for one that isn't text.
     pub lines: Option<[usize; 2]>,
+    /// The same for a file with staged and other changes, once for what is staged and once for the rest.
+    pub sides: Option<[[usize; 2]; 2]>,
+}
+
+/// Which two versions of the files `git diff --numstat` has compared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Compared {
+    CommitAndFiles,
+    CommitAndStaged,
+    StagedAndFiles,
 }
 
 impl GitFileState {
@@ -100,6 +110,18 @@ impl GitFileState {
     #[must_use]
     pub const fn letter(&self) -> &'static str {
         self.change.letter()
+    }
+
+    /// Whether git has something that the file can go back to. It has nothing for one that is only there.
+    #[must_use]
+    pub fn can_go_back(&self) -> bool {
+        self.change != GitChange::Untracked
+    }
+
+    /// How many lines came and went in what is staged, or in the rest.
+    #[must_use]
+    pub fn lines_of(&self, staged: bool) -> Option<[usize; 2]> {
+        self.sides.map_or(self.lines, |sides| Some(sides[usize::from(!staged)]))
     }
 }
 
@@ -234,6 +256,7 @@ impl GitStatus {
                                 from: None,
                                 submodule: parse_submodule(rbytes),
                                 lines: None,
+                                sides: None,
                             };
                             files.insert(path_key(&path), (path, state));
                         }
@@ -289,6 +312,7 @@ impl GitStatus {
                         from: None,
                         submodule: GitSubmodule::NONE,
                         lines: None,
+                        sides: None,
                     };
                     files.insert(path_key(&path), (path, state));
                 } else {
@@ -368,6 +392,7 @@ impl GitStatus {
                 from: None,
                 submodule: GitSubmodule::NONE,
                 lines: None,
+                sides: None,
             };
         }
         GitFileState::default()
@@ -398,8 +423,13 @@ impl GitStatus {
         self.commit.is_some() && self.files.values().any(|(_, state)| is_known(state))
     }
 
-    /// Takes the lines from `git diff --numstat -z HEAD`.
-    pub(super) fn count_lines(&mut self, numstat: &str) {
+    /// Whether a file has staged changes and others too, so that what is counted since the commit is the sum of both.
+    pub(super) fn has_two_sides(&self) -> bool {
+        self.files.values().any(|(_, state)| state.staged && state.unstaged)
+    }
+
+    /// Takes the lines from `git diff --numstat -z`.
+    pub(super) fn count_lines(&mut self, numstat: &str, compared: Compared) {
         let mut records = numstat.split('\0');
         while let Some(record) = records.next() {
             let mut parts = record.splitn(3, '\t');
@@ -409,7 +439,13 @@ impl GitStatus {
             let (Some(path), Ok(came), Ok(went)) = (path, came.parse(), went.parse()) else { continue };
             let path = resolve_entry_path(&self.root, path, true);
             if let Some((_, state)) = self.files.get_mut(&path_key(&path)).filter(|(_, state)| !state.is_repository()) {
-                state.lines = Some([came, went]);
+                let lines = [came, went];
+                match compared {
+                    Compared::CommitAndFiles => state.lines = Some(lines),
+                    Compared::CommitAndStaged if state.unstaged => state.sides.get_or_insert_default()[0] = lines,
+                    Compared::StagedAndFiles if state.staged => state.sides.get_or_insert_default()[1] = lines,
+                    Compared::CommitAndStaged | Compared::StagedAndFiles => {}
+                }
             }
         }
     }
@@ -933,6 +969,7 @@ fn add_untracked(
             GitSubmodule::NONE
         },
         lines: None,
+        sides: None,
     };
     files.insert(path_key(&path), (path, state));
 }
@@ -969,6 +1006,7 @@ fn add_ignored(
                     from: None,
                     submodule: GitSubmodule::NONE,
                     lines: None,
+                    sides: None,
                 },
             ),
         );
@@ -1016,6 +1054,7 @@ fn tracked_state(index: char, tree: char, from: Option<PathBuf>) -> GitFileState
         from,
         submodule: GitSubmodule::NONE,
         lines: None,
+        sides: None,
     }
 }
 
@@ -1126,6 +1165,7 @@ mod tests {
                 from: None,
                 submodule: GitSubmodule::NONE,
                 lines: None,
+                sides: None,
             },
         )]);
         assert_eq!(status.state_of(&file).change, GitChange::Modified);
@@ -1149,11 +1189,21 @@ mod tests {
         ];
         let mut status = GitStatus::parse(&root, &said.concat());
         assert!(status.has_changed_lines());
-        status.count_lines("4\t1\tsrc/main.rs\0-\t-\tsun.png\06\t2\t\0src/old.rs\0src/new.rs\0");
+        status.count_lines("4\t1\tsrc/main.rs\0-\t-\tsun.png\06\t2\t\0src/old.rs\0src/new.rs\0", Compared::CommitAndFiles);
         let lines = |name: &str| status.state_of(&root.join(name)).lines;
         assert_eq!(lines("src/main.rs"), Some([4, 1]));
         assert_eq!(lines("src/new.rs"), Some([6, 2]));
         assert_eq!((lines("sun.png"), lines("notes.txt")), (None, None));
+        // One that was staged and changed again has a count for each half, the others keep the one.
+        let both = GitStatus::parse(&root, &[said[0].clone(), entry("MM", "src/main.rs"), entry("M.", "b.rs")].concat());
+        let mut status = both;
+        assert!(status.has_two_sides());
+        status.count_lines("5\t1\tsrc/main.rs\02\t0\tb.rs\0", Compared::CommitAndFiles);
+        status.count_lines("4\t1\tsrc/main.rs\02\t0\tb.rs\0", Compared::CommitAndStaged);
+        status.count_lines("1\t0\tsrc/main.rs\0", Compared::StagedAndFiles);
+        let halves = |name: &str| [true, false].map(|staged| status.state_of(&root.join(name)).lines_of(staged));
+        assert_eq!(halves("src/main.rs"), [Some([4, 1]), Some([1, 0])]);
+        assert_eq!(halves("b.rs"), [Some([2, 0]), Some([2, 0])]);
         // Nothing to count where there are only new files.
         let new = GitStatus::parse(&root, "# branch.oid 0123456789abcdef\0? notes.txt\0");
         assert!(!new.has_changed_lines());

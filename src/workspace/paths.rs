@@ -192,6 +192,23 @@ pub(crate) fn paths_same(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Whether `b` is what stands at `a` already, written the same or in other cases. A disk of macOS finds `readme.md` under
+/// `README.md` too, and one that tells them apart can have both, so the file itself says it.
+pub(crate) fn is_same_entry(a: &Path, b: &Path) -> bool {
+    if paths_same(a, b) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let entry = |path: &Path| path.symlink_metadata().ok().map(|entry| (entry.dev(), entry.ino()));
+        let lower = |path: &Path| full_path(path).to_string_lossy().to_lowercase();
+        lower(a) == lower(b) && entry(a).is_some_and(|it| entry(b) == Some(it))
+    }
+    #[cfg(not(unix))]
+    false
+}
+
 /// Canonical lookup key for sets/maps keyed by path.
 pub(crate) fn path_key(path: &Path) -> String {
     let normalized = trim_trailing_sep(&full_path(path));
@@ -369,11 +386,15 @@ pub(crate) fn free_name(folder: &Path, name: &str) -> PathBuf {
     }
 }
 
+/// Whether `text` ends in `end`, in large or small letters. So many bytes before its end can be the middle of a letter.
+fn ends_in(text: &str, end: &str) -> bool {
+    let last = text.len().checked_sub(end.len()).and_then(|at| text.get(at..));
+    last.is_some_and(|last| last.eq_ignore_ascii_case(end))
+}
+
 /// Case-insensitive suffix check for file extensions (e.g. `has_ext(path, ".sln")`).
 pub(crate) fn has_ext(path: &Path, ext_with_dot: &str) -> bool {
-    let name = file_name_str(path);
-    name.len() >= ext_with_dot.len()
-        && name[name.len() - ext_with_dot.len()..].eq_ignore_ascii_case(ext_with_dot)
+    ends_in(&file_name_str(path), ext_with_dot)
 }
 
 /// True when `path` is a `.sln` or `.slnx` solution file.
@@ -384,12 +405,7 @@ pub(crate) fn is_solution_file(path: &Path) -> bool {
 /// True when `path` is an MSBuild project file (`*.*proj`).
 pub(crate) fn is_project_file(path: &Path) -> bool {
     let name = file_name_str(path);
-    if let Some(dot) = name.rfind('.') {
-        let ext = &name[dot..];
-        ext.len() > 4 && ext[ext.len() - 4..].eq_ignore_ascii_case("proj")
-    } else {
-        false
-    }
+    name.rfind('.').is_some_and(|dot| ends_in(&name[dot + 1..], "proj"))
 }
 
 /// True when `path` is a `.hex-workspace` file.
@@ -410,21 +426,21 @@ pub(crate) fn name_problem(
     let last_owned: String;
     let mut parts: Vec<&str> = normalized.split('/').filter(|p| !p.is_empty()).collect();
     if parts.is_empty() {
-        return Some("Name cannot be empty.".to_string());
+        return Some("Name can't be empty".to_string());
     }
 
     for part in &parts {
         if *part == "." || *part == ".." {
-            return Some("Name cannot contain '.' or '..'.".to_string());
+            return Some("Name can't contain '.' or '..' as a folder".to_string());
         }
         if let Some(bad) = part.chars().find(|&c| is_invalid_filename_char(c)) {
             if (bad as u32) < 0x20 {
                 return Some(format!(
-                    "Name contains invalid control character U+{:04X}.",
+                    "Name contains control character U+{:04X}",
                     bad as u32
                 ));
             }
-            return Some(format!("Name contains invalid character '{bad}'."));
+            return Some(format!("Name contains invalid character '{bad}'"));
         }
     }
 
@@ -442,10 +458,10 @@ pub(crate) fn name_problem(
         target.push(part);
     }
     let target = full_path(&target);
-    let same_as_current = current.is_some_and(|cur| paths_same(&target, cur));
+    let same_as_current = current.is_some_and(|cur| is_same_entry(&target, cur));
     if !same_as_current && target.exists() {
         return Some(format!(
-            "'{}' already exists.",
+            "'{}' already exists",
             parts.last().copied().unwrap_or(trimmed)
         ));
     }
@@ -453,10 +469,39 @@ pub(crate) fn name_problem(
     None
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_name_in_other_cases_is_the_same_entry_only_where_the_disk_says_so() {
+        let folder = std::env::temp_dir().join(format!("hex-same-entry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let (lower, upper, other) = (folder.join("old.rs"), folder.join("Old.rs"), folder.join("new.rs"));
+        for path in [&lower, &upper, &other] {
+            std::fs::write(path, "").expect("written");
+        }
+        let has_both = std::fs::read_dir(&folder).expect("the folder").count() == 3;
+        assert_eq!(is_same_entry(&lower, &upper), !has_both);
+        assert!(is_same_entry(&lower, &lower) && !is_same_entry(&lower, &other));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_name_can_have_any_letters_before_its_ending() {
+        for name in ["Café.md", "Straße.md", "日本語.md", "Notes.größe", "a.日本語", "a.projé", "🌻", "é"] {
+            for path in [PathBuf::from(name), Path::new("日本語").join(name)] {
+                assert!(!has_ext(&path, ".sln") && !is_solution_file(&path), "{name}");
+                assert!(!is_project_file(&path) && !is_hex_workspace_file(&path), "{name}");
+            }
+        }
+        assert!(has_ext(Path::new("Café.MD"), ".md"));
+        assert!(is_solution_file(Path::new("Straße.SLN")) && is_solution_file(Path::new("日本語.slnx")));
+        assert!(is_project_file(Path::new("Café.csproj")) && is_project_file(Path::new("日本語.größeProj")));
+    }
+
+    #[cfg(windows)]
     #[test]
     fn a_folder_written_in_full_is_the_one_its_files_lie_in() {
         let folder = full_path(Path::new(r"\\?\C:\game"));

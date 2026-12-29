@@ -6,13 +6,12 @@ use std::collections::HashSet;
 use glam::Vec3;
 use horizon::components3d::{Terrain3D, TerrainHeights3D};
 use horizon::scene::EntityId;
+use horizon_ui::overlay::{Span, plane_meets};
 
 use super::super::EngineWorkspaceView;
 use super::super::document::Document;
-use super::super::gizmos3d;
 use super::super::path3d;
 use super::super::sculpt3d::Lies;
-use super::super::snap3d::Span;
 use super::{ABOVE_GROUND, Viewport3D};
 
 /// What is further away than this in the middle of the viewport is no place for something new, in metres.
@@ -20,7 +19,7 @@ pub(super) const FAR: f32 = 100.0;
 /// So far before the camera stands what finds nothing there.
 pub(super) const AHEAD: f32 = 10.0;
 /// Steeper than about 75 degrees is a wall, and nothing stands on it.
-const LEVEL: f32 = 0.25;
+pub(super) const LEVEL: f32 = 0.25;
 /// How much higher or lower it may be half a metre further, where the grid would have it. More than that is an edge.
 const STEP: f32 = 0.5;
 
@@ -50,7 +49,7 @@ pub(super) struct Row {
 }
 
 /// How far along a ray it meets a triangle, from either side of it.
-fn meets(from: Vec3, along: Vec3, [a, b, c]: &[Vec3; 3]) -> Option<f32> {
+pub(super) fn meets(from: Vec3, along: Vec3, [a, b, c]: &[Vec3; 3]) -> Option<f32> {
     let (ab, ac) = (*b - *a, *c - *a);
     let across = along.cross(ac);
     let faces = ab.dot(across);
@@ -68,7 +67,7 @@ fn meets(from: Vec3, along: Vec3, [a, b, c]: &[Vec3; 3]) -> Option<f32> {
 }
 
 /// How far along a ray it comes into a box. 0 from inside of it.
-fn enters(from: Vec3, along: Vec3, (low, high): Span) -> Option<f32> {
+pub(super) fn enters(from: Vec3, along: Vec3, (low, high): Span) -> Option<f32> {
     let (mut near, mut far) = (0.0_f32, f32::MAX);
     for axis in 0..3 {
         if along[axis].abs() < 1e-9 {
@@ -83,7 +82,7 @@ fn enters(from: Vec3, along: Vec3, (low, high): Span) -> Option<f32> {
     (near <= far).then_some(near)
 }
 
-fn normal_of([a, b, c]: &[Vec3; 3]) -> Vec3 {
+pub(super) fn normal_of([a, b, c]: &[Vec3; 3]) -> Vec3 {
     (*b - *a).cross(*c - *a).normalize_or_zero()
 }
 
@@ -168,7 +167,7 @@ impl Viewport3D {
     /// Where something new is put: on what is in the middle of the viewport, or on the grid there, or else before the
     /// camera. Before a wall and below a ceiling it is the floor.
     pub(super) fn free_place(&self, without: &HashSet<EntityId>) -> Spot {
-        let (eye, ahead) = (self.stage.eye.at, self.stage.eye.ahead());
+        let (eye, ahead) = (self.stage.camera.position, self.stage.camera.ahead());
         match self.touched((eye, ahead), without) {
             Some((place, normal, _)) if normal.y.abs() < LEVEL || ahead.y > 0.0 => {
                 self.put_down(place - ahead * (place.distance(eye) * 0.5).min(0.5), FAR, without)
@@ -179,7 +178,7 @@ impl Viewport3D {
                 let height = self.height_beside(spot, even, without).filter(|height| (height - place.y).abs() < STEP);
                 Spot { at: tidy(height.map_or(place, |height| even.with_y(height))), on }
             }
-            None => match gizmos3d::meets((eye, ahead), Vec3::ZERO, Vec3::Y).filter(|place| place.distance(eye) < FAR) {
+            None => match plane_meets((eye, ahead), Vec3::ZERO, Vec3::Y).filter(|place| place.distance(eye) < FAR) {
                 Some(place) => Spot { at: on_the_grid(place).with_y(0.0), on: On::Grid },
                 None => self.put_down(eye + ahead * AHEAD, AHEAD, without),
             },
@@ -190,7 +189,7 @@ impl Viewport3D {
 impl Viewport3D {
     /// What belongs to the row of blocks that the next one goes on with. It ends when the camera moves.
     pub(super) fn row(&mut self, document: &Document) -> HashSet<EntityId> {
-        let seen_from = (self.stage.eye.at, self.stage.eye.ahead());
+        let seen_from = (self.stage.camera.position, self.stage.camera.ahead());
         if self.row.seen_from != seen_from {
             self.row = Row { seen_from, names: vec![] };
         }
@@ -264,7 +263,7 @@ mod tests {
     use horizon::terrain::{Area, Heights};
 
     use super::super::super::blockout;
-    use super::super::super::camera3d::Eye;
+    use horizon::scene_view::ViewCamera;
     use super::super::{BLOCK, Landing, Viewport3D};
     use super::*;
 
@@ -282,7 +281,7 @@ mod tests {
     }
 
     fn look(view: &mut EngineWorkspaceView, from: Vec3, to: Vec3) {
-        view.view3d.get_mut().as_mut().unwrap().stage.eye = Eye::towards(from, to);
+        view.view3d.get_mut().as_mut().unwrap().stage.camera = ViewCamera::towards(from, to);
     }
 
     /// The lowest and the highest place of the blocks of what is chosen.
@@ -387,7 +386,7 @@ mod tests {
     #[test]
     fn beside_a_ramp_on_the_terrain_a_block_stands_on_the_terrain() {
         let mut view = looking("scene 3d\n", Vec3::new(0.0, 10.0, 8.0), Vec3::new(0.0, 2.0, 0.0));
-        assert!(view.create_blocks("Terrain: Yard terrain, 128 m"));
+        assert!(view.create_blocks("Terrain: Small Terrain, 128 m"));
         let area = Area::new(IVec2::splat(-128), IVec2::splat(129));
         let mut land = Heights::new(0.5);
         land.write(area, &vec![2.0; area.count()]);
@@ -408,7 +407,7 @@ mod tests {
     #[test]
     fn a_river_lies_on_the_terrain_with_all_its_points() {
         let mut view = looking("scene 3d\n", Vec3::new(20.0, 60.0, 30.0), Vec3::new(20.0, 30.0, 0.0));
-        assert!(view.create_blocks("Terrain: Yard terrain, 128 m"));
+        assert!(view.create_blocks("Terrain: Small Terrain, 128 m"));
         // It rises to one side, and a little to the other one. A new terrain has its heights half a metre apart.
         let area = Area::new(IVec2::splat(-128), IVec2::splat(129));
         let mut hill = Heights::new(0.5);
@@ -443,7 +442,7 @@ mod tests {
     #[test]
     fn a_brook_over_a_block_that_is_shorter_lies_on_the_terrain() {
         let mut view = looking("scene 3d\n", Vec3::new(0.0, 10.0, 8.0), Vec3::new(0.0, 2.0, 0.0));
-        assert!(view.create_blocks("Terrain: Yard terrain, 128 m"));
+        assert!(view.create_blocks("Terrain: Small Terrain, 128 m"));
         let area = Area::new(IVec2::splat(-128), IVec2::splat(129));
         let mut land = Heights::new(0.5);
         land.write(area, &vec![2.0; area.count()]);

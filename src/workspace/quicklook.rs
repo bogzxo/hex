@@ -1,47 +1,61 @@
-//! Floating `QuickLook` preview card (`720x520`) opened from the Explorer with `Space`.
-//!
-//! Displays a syntax-tinted excerpt for code/text files, dimensions/format metadata for images,
-//! or size/encoding summary for binaries. Keyboard controls while open:
-//! - `Up` / `Down`: preview the previous/next Explorer row live
-//! - `Enter`: open the file in the editor
-//! - `Space` / `Escape`: close the preview card
+//! A look at a file from the Explorer with the space bar: its code, an image, or what else there is to say about it.
+//! The arrow keys go to the file above and below, Enter opens the one that is shown, and the space bar or Escape closes it.
 
+use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
-use glam::{Vec2, vec2};
-use horizon_core::{Color, Rect};
-use horizon_graphics::{Canvas, Font, TextOptions};
-use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
-use horizon_ui::theme::TextRole;
-use horizon_ui::{Action, EventCtx, Paint, Widget};
+use horizon_graphics::Image;
+use horizon_input::{Key, Modifiers};
+use horizon_syntax::{Highlighter, LineState, SyntaxSpan};
+use horizon_ui::controls::Tool;
+use horizon_ui::image_view::ImageView;
+use horizon_ui::lists::{LineNumber, LineSource, ListLine};
+use horizon_ui::look::Icon;
+use horizon_ui::theme::Tone;
+use horizon_ui::view::{Asks, Parts, Rows, Said, Spot, View, ViewModel};
+use horizon_ui::{Action, EventCtx};
 
 use super::facts::{format_size, format_size_exact, looks_like_text, parse_image_header};
+use crate::preview::{LoadedPicture, PictureError, is_picture_path};
 use crate::words::counted;
+use crate::workspace::paths::file_name_str;
 
-/// Default card dimensions requested by the Explorer `QuickLook` spec.
+/// How large it is where there is room.
 pub const QUICKLOOK_WIDTH: f32 = 720.0;
 pub const QUICKLOOK_HEIGHT: f32 = 520.0;
 
-const MAX_READ_BYTES: u64 = 128 * 1024;
-const MAX_LINES: usize = 28;
-const HEADER_H: f32 = 42.0;
-const FOOTER_H: f32 = 28.0;
+const HEAD: &str = "head";
+const FACTS: &str = "facts";
+const LINES: &str = "lines";
+const IMAGE: &str = "image";
+const SAYS: &str = "says";
 
-/// What a `QuickLookView` shows for the inspected file.
+// What it asks of its host.
+pub const CLOSE: &str = "quicklook:close";
+pub const OPEN: &str = "quicklook:open";
+pub const ABOVE: &str = "quicklook:prev";
+pub const BELOW: &str = "quicklook:next";
+
+/// So much of a file is read, it is only to look at.
+const MAX_READ_BYTES: u64 = 128 * 1024;
+/// An image is made no larger than this for it, which is sharp in its card at 200 %.
+const MOST_PIXELS: u32 = 1440;
+/// How often it looks whether an image is there, in seconds.
+const LOOKS: f32 = 0.02;
+
+/// What there is to see of a file.
 #[derive(Clone, Debug)]
 pub enum QuickLookContent {
     Text {
         lines: Vec<String>,
-        total_lines: Option<usize>,
-        encoding: &'static str,
+        /// The file goes on.
         truncated: bool,
     },
-    Image {
-        format: String,
-        width: u32,
-        height: u32,
-    },
+    /// The image itself comes by itself.
+    Image,
     Binary {
         summary: String,
     },
@@ -59,7 +73,7 @@ pub fn load_quicklook(path: &Path) -> (String, QuickLookContent) {
         Err(err) => {
             return (
                 "Unavailable".to_owned(),
-                QuickLookContent::Error(format!("Cannot read file: {err}")),
+                QuickLookContent::Error(format!("Can't read the file: {err}")),
             );
         }
     };
@@ -91,24 +105,14 @@ pub fn load_quicklook(path: &Path) -> (String, QuickLookContent) {
         Err(err) => {
             return (
                 size_label,
-                QuickLookContent::Error(format!("Cannot open file: {err}")),
+                QuickLookContent::Error(format!("Can't open the file: {err}")),
             );
         }
     };
 
-    if matches!(
-        ext.as_str(),
-        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "tga" | "hdr" | "exr"
-    ) && let Some(info) = parse_image_header(&bytes)
-    {
-        return (
-            format!("{size_label} \u{b7} {}\u{d7}{}", info.width, info.height),
-            QuickLookContent::Image {
-                format: info.format,
-                width: info.width,
-                height: info.height,
-            },
-        );
+    if is_picture_path(path) {
+        let pixels = parse_image_header(&bytes).map(|info| (info.width, info.height));
+        return (facts_of_image(path, size_bytes, pixels), QuickLookContent::Image);
     }
 
     if looks_like_text(path) {
@@ -124,24 +128,19 @@ pub fn load_quicklook(path: &Path) -> (String, QuickLookContent) {
         } else {
             None
         };
-        let lines: Vec<String> = all_lines
-            .iter()
-            .take(MAX_LINES)
-            .map(|l| l.replace('\t', "    "))
-            .collect();
-        let truncated = all_lines.len() > MAX_LINES || size_bytes > MAX_READ_BYTES;
+        let mut lines: Vec<String> = all_lines.iter().map(|line| line.replace('\t', "    ")).collect();
+        let truncated = size_bytes > MAX_READ_BYTES;
+        if truncated {
+            // It ends somewhere in this one.
+            lines.pop();
+        }
         let subtitle = match total {
             Some(n) => format!("{size_label} \u{b7} {} \u{b7} {encoding}", counted(n, "line")),
             None => format!("{size_label} \u{b7} {encoding} (excerpt)"),
         };
         return (
             subtitle,
-            QuickLookContent::Text {
-                lines,
-                total_lines: total,
-                encoding,
-                truncated,
-            },
+            QuickLookContent::Text { lines, truncated },
         );
     }
 
@@ -153,30 +152,159 @@ pub fn load_quicklook(path: &Path) -> (String, QuickLookContent) {
     (size_label, QuickLookContent::Binary { summary })
 }
 
-/// Floating `QuickLook` preview card widget.
-pub struct QuickLookView {
-    path: Option<PathBuf>,
-    subtitle: String,
-    content: QuickLookContent,
+fn facts_of_image(path: &Path, bytes: u64, pixels: Option<(u32, u32)>) -> String {
+    let format = path.extension().map(|ending| ending.to_string_lossy().to_ascii_uppercase()).unwrap_or_default();
+    let size = format_size(bytes);
+    match pixels {
+        Some((width, height)) => format!("{format} \u{b7} {width} \u{d7} {height} \u{b7} {size}"),
+        None => format!("{format} \u{b7} {size}"),
+    }
 }
 
-impl QuickLookView {
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            path: None,
-            subtitle: String::new(),
-            content: QuickLookContent::Binary {
-                summary: String::new(),
-            },
+/// An image that is read beside the interface. There is one at a time, however fast somebody goes through a folder.
+struct Reading {
+    path: PathBuf,
+    image: Receiver<Result<LoadedPicture, PictureError>>,
+}
+
+/// The lines of the file, colored from the first one down to the last that was seen.
+struct Code {
+    lines: Vec<String>,
+    reader: Option<Highlighter>,
+    colored: RefCell<Colored>,
+}
+
+#[derive(Default)]
+struct Colored {
+    lines: Vec<Vec<SyntaxSpan>>,
+    /// How the line after the last one begins, such as in the middle of a comment.
+    then: LineState,
+}
+
+impl Code {
+    fn new(path: &Path, lines: Vec<String>) -> Self {
+        let ending = path.extension().and_then(|ending| ending.to_str()).unwrap_or_default();
+        Self { lines, reader: Highlighter::for_extension(ending), colored: RefCell::default() }
+    }
+
+    fn colors_of(&self, at: usize) -> Vec<SyntaxSpan> {
+        let Some(reader) = &self.reader else { return Vec::new() };
+        let mut colored = self.colored.borrow_mut();
+        while colored.lines.len() <= at {
+            let read = reader.highlight_line(&self.lines[colored.lines.len()], &colored.then);
+            colored.then = read.end_state;
+            colored.lines.push(read.spans);
+        }
+        colored.lines[at].clone()
+    }
+}
+
+impl LineSource for Code {
+    fn count(&self) -> usize {
+        self.lines.len()
+    }
+
+    fn line(&self, at: usize) -> ListLine {
+        ListLine {
+            number: Some(LineNumber { now: at + 1, most: self.lines.len() }),
+            name: self.lines[at].clone(),
+            is_code: true,
+            spans: self.colors_of(at),
+            ..ListLine::default()
         }
     }
 
+    fn is_head(&self, _at: usize) -> bool {
+        false
+    }
+
+    fn is_text(&self) -> bool {
+        true
+    }
+
+    fn parent(&self, _at: usize) -> Option<usize> {
+        None
+    }
+}
+
+pub type QuickLookView = View<QuickLook>;
+
+#[derive(Default)]
+pub struct QuickLook {
+    path: Option<PathBuf>,
+    /// Its size, and what is known at once.
+    facts: String,
+    code: Option<Rc<Code>>,
+    image: Option<Image>,
+    reading: Option<Reading>,
+    /// What there is to say about a file that has no lines to show, or about the rest of one that is long.
+    says: String,
+    is_wrong: bool,
+    asks: Asks,
+}
+
+impl QuickLook {
     pub fn show_path(&mut self, path: PathBuf) {
-        let (subtitle, content) = load_quicklook(&path);
+        let (facts, content) = load_quicklook(&path);
+        let is_image = matches!(content, QuickLookContent::Image);
+        (self.facts, self.is_wrong, self.code, self.image) = (facts, false, None, None);
+        self.says = match content {
+            QuickLookContent::Text { lines, truncated } => {
+                self.code = Some(Rc::new(Code::new(&path, lines)));
+                if truncated { "Preview truncated".to_owned() } else { String::new() }
+            }
+            QuickLookContent::Image => String::new(),
+            QuickLookContent::Binary { summary } => summary,
+            QuickLookContent::Directory { entries } => format!("Folder, {}", counted(entries, "item")),
+            QuickLookContent::Error(why) => {
+                self.is_wrong = true;
+                why
+            }
+        };
         self.path = Some(path);
-        self.subtitle = subtitle;
-        self.content = content;
+        self.asks.top(LINES);
+        if is_image && self.reading.is_none() {
+            self.read_image();
+        }
+    }
+
+    fn read_image(&mut self) {
+        let Some(path) = self.path.clone() else { return };
+        let (tell, image) = crate::answers::channel();
+        let of = path.clone();
+        // Nobody listens any more when it was closed meanwhile.
+        let read = move || drop(tell.send(LoadedPicture::open(&of, Some(MOST_PIXELS))));
+        match std::thread::Builder::new().name("quick look".into()).spawn(read) {
+            Ok(_) => self.reading = Some(Reading { path, image }),
+            Err(why) => (self.says, self.is_wrong) = (why.to_string(), true),
+        }
+    }
+
+    /// Takes the image once it is read. True when there is something else to show then.
+    fn take_image(&mut self) -> bool {
+        let Some(reading) = &self.reading else { return false };
+        let read = match reading.image.try_recv() {
+            Err(TryRecvError::Empty) => return false,
+            read => read.ok(),
+        };
+        let is_this = self.path.as_ref() == Some(&reading.path);
+        self.reading = None;
+        if !is_this {
+            // Somebody went on to another file meanwhile.
+            if self.path.as_deref().is_some_and(|path| is_picture_path(path) && path.is_file()) {
+                self.read_image();
+            }
+            return false;
+        }
+        match read {
+            Some(Ok(read)) => {
+                self.facts = facts_of_image(&read.path, read.bytes, Some((read.width, read.height)));
+                self.image = Some(read.image);
+            }
+            Some(Err(why)) => (self.says, self.is_wrong) = (why.to_string(), true),
+            None => (self.says, self.is_wrong) = ("The image can't be read".to_owned(), true),
+        }
+        true
     }
 
     #[must_use]
@@ -185,253 +313,167 @@ impl QuickLookView {
     }
 }
 
-impl Default for QuickLookView {
-    fn default() -> Self {
-        Self::new()
-    }
+fn ask(ctx: &mut EventCtx, what: &str) {
+    ctx.emit(Action::Custom(what.to_owned()));
 }
 
-impl Widget for QuickLookView {
-    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
-        Vec2::new(
-            QUICKLOOK_WIDTH.min(available.x.max(240.0)),
-            QUICKLOOK_HEIGHT.min(available.y.max(180.0)),
-        )
+impl ViewModel for QuickLook {
+    type Pick = ();
+
+    fn build(&self, parts: &mut Parts) {
+        parts.stands_over_the_rest();
+        let name = self.path.as_deref().map(file_name_str).unwrap_or_default();
+        let tool = |id, icon, tip| Tool::new(id, "").with_icon(Some(icon)).with_tip(tip);
+        let tools = vec![
+            tool(ABOVE, Icon::ARROW_UP, "The file above, with the Up key"),
+            tool(BELOW, Icon::ARROW_DOWN, "The file below, with the Down key"),
+            tool(OPEN, Icon::OPEN, "Open").with_keys("Enter"),
+            tool(CLOSE, Icon::CLOSE, "Close").with_keys("Escape"),
+        ];
+        parts.head(HEAD, name, tools);
+        parts.words(FACTS, self.facts.as_str(), Tone::Neutral);
+        if let Some(code) = &self.code {
+            parts.list(LINES, Rows::new(Rc::clone(code) as Rc<dyn LineSource>).empty("Empty"));
+        }
+        if let Some(image) = &self.image {
+            let change = |view: &mut ImageView| {
+                if !view.image().is_some_and(|shown| shown.is_same(image)) {
+                    view.set_image(Some(image.clone()));
+                    view.reset();
+                }
+            };
+            parts.own(IMAGE, None, || ImageView::new(None).with_zoom(), change);
+        }
+        if !self.says.is_empty() {
+            parts.words(SAYS, self.says.as_str(), if self.is_wrong { Tone::Danger } else { Tone::Neutral });
+        }
     }
 
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let bounds = ctx.bounds;
-        let theme = ctx.theme;
-        let font = ctx.font;
-        let title_px = theme.text_size(13.0, TextRole::Body);
-        let body_px = theme.text_size(12.0, TextRole::Body);
-        let caption_px = theme.text_size(11.0, TextRole::Caption);
-
-        ctx.canvas.rounded_rect(bounds, 8.0, theme.surface);
-        ctx.canvas.stroke_rect(bounds, 8.0, 1.0, theme.border);
-
-        let name = self
-            .path
-            .as_deref()
-            .and_then(Path::file_name)
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "QuickLook".to_owned());
-
-        // Header
-        draw_text_mid(
-            ctx.canvas,
-            font,
-            &name,
-            bounds.x + 14.0,
-            bounds.y + 15.0,
-            title_px,
-            theme.text,
-        );
-        draw_text_mid(
-            ctx.canvas,
-            font,
-            &self.subtitle,
-            bounds.x + 14.0,
-            bounds.y + 31.0,
-            caption_px,
-            theme.muted,
-        );
-        ctx.canvas.line(
-            vec2(bounds.x, bounds.y + HEADER_H),
-            vec2(bounds.right(), bounds.y + HEADER_H),
-            1.0,
-            theme.border.with_alpha(0.6),
-        );
-
-        let body = Rect::new(
-            bounds.x + 12.0,
-            bounds.y + HEADER_H + 8.0,
-            (bounds.width - 24.0).max(0.0),
-            (bounds.height - HEADER_H - FOOTER_H - 16.0).max(0.0),
-        );
-        ctx.canvas.clipped(body, |c| match &self.content {
-            QuickLookContent::Text {
-                lines, truncated, ..
-            } => {
-                let line_h = (body_px * 1.38).max(15.0);
-                let mut y = body.y + 8.0;
-                for (i, line) in lines.iter().enumerate() {
-                    if y + line_h > body.bottom() {
-                        break;
-                    }
-                    let num = format!("{:>3}", i + 1);
-                    draw_text_mid(
-                        c,
-                        font,
-                        &num,
-                        body.x,
-                        y,
-                        caption_px,
-                        theme.muted.with_alpha(0.65),
-                    );
-                    let tint = syntax_tint(line, theme.text, theme.muted);
-                    draw_text_mid(c, font, line, body.x + 34.0, y, body_px, tint);
-                    y += line_h;
-                }
-                if *truncated && y + 10.0 <= body.bottom() {
-                    draw_text_mid(
-                        c,
-                        font,
-                        "\u{2026} (press Enter to open the full file)",
-                        body.x + 34.0,
-                        y,
-                        caption_px,
-                        theme.muted,
-                    );
-                }
-            }
-            QuickLookContent::Image {
-                format,
-                width,
-                height,
-            } => {
-                let label = format!("{format} image \u{b7} {width} \u{d7} {height} px");
-                draw_text_mid(
-                    c,
-                    font,
-                    &label,
-                    body.x + 8.0,
-                    body.center().y - 8.0,
-                    title_px,
-                    theme.text,
-                );
-                draw_text_mid(
-                    c,
-                    font,
-                    "Press Enter to open in the Image Viewer",
-                    body.x + 8.0,
-                    body.center().y + 14.0,
-                    caption_px,
-                    theme.muted,
-                );
-            }
-            QuickLookContent::Binary { summary } => {
-                draw_text_mid(
-                    c,
-                    font,
-                    summary,
-                    body.x + 8.0,
-                    body.center().y,
-                    title_px,
-                    theme.text,
-                );
-            }
-            QuickLookContent::Directory { entries } => {
-                draw_text_mid(
-                    c,
-                    font,
-                    &format!("Folder with {}", counted(*entries, "item")),
-                    body.x + 8.0,
-                    body.center().y,
-                    title_px,
-                    theme.text,
-                );
-            }
-            QuickLookContent::Error(err) => {
-                draw_text_mid(
-                    c,
-                    font,
-                    err,
-                    body.x + 8.0,
-                    body.center().y,
-                    title_px,
-                    Color::rgb(0.95, 0.45, 0.42),
-                );
-            }
-        });
-
-        // Footer
-        let fy = bounds.bottom() - FOOTER_H;
-        ctx.canvas.line(
-            vec2(bounds.x, fy),
-            vec2(bounds.right(), fy),
-            1.0,
-            theme.border.with_alpha(0.6),
-        );
-        draw_text_mid(
-            ctx.canvas,
-            font,
-            "Up/Down: prev/next   Enter: open in editor   Space/Esc: close",
-            bounds.x + 14.0,
-            fy + FOOTER_H * 0.5,
-            caption_px,
-            theme.muted,
-        );
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        match event.event {
-            InputEvent::Key {
-                key,
-                down: true,
-                repeat: false,
-            } => {
-                let cmd = match key {
-                    Key::Escape | Key::Space => "quicklook:close",
-                    Key::Enter | Key::KeypadEnter => "quicklook:open",
-                    Key::Up => "quicklook:prev",
-                    Key::Down => "quicklook:next",
-                    _ => return,
-                };
-                ctx.consume();
-                ctx.emit(Action::Custom(cmd.to_owned()));
-            }
-            InputEvent::Pointer(p)
-                if p.button == MouseButton::Left
-                    && p.phase == Phase::Down
-                    && !ctx.bounds.contains(p.position) =>
-            {
-                ctx.emit(Action::Custom("quicklook:close".to_owned()));
-            }
+    fn heard(&mut self, part: &'static str, said: Said, ctx: &mut EventCtx) {
+        match (part, said) {
+            (HEAD, Said::Pressed(id)) => ask(ctx, &id),
+            (LINES, Said::Took(_, horizon_ui::lists::Taken::Twice)) => ask(ctx, OPEN),
             _ => {}
         }
     }
-}
 
-fn syntax_tint(line: &str, text: Color, muted: Color) -> Color {
-    let t = line.trim_start();
-    if t.starts_with("//") || t.starts_with('#') || t.starts_with("/*") || t.starts_with('*') {
-        muted
-    } else if t.starts_with("pub ")
-        || t.starts_with("fn ")
-        || t.starts_with("struct ")
-        || t.starts_with("enum ")
-        || t.starts_with("impl ")
-        || t.starts_with("use ")
-        || t.starts_with("class ")
-        || t.starts_with("def ")
-        || t.starts_with("let ")
-        || t.starts_with("const ")
-    {
-        Color::rgb(0.62, 0.78, 0.98)
-    } else if t.contains('"') {
-        Color::rgb(0.76, 0.88, 0.62)
-    } else {
-        text
+    fn asks(&mut self) -> &mut Asks {
+        &mut self.asks
+    }
+
+    fn key(&mut self, spot: Spot, key: Key, _mods: Modifiers, ctx: &mut EventCtx) -> bool {
+        let is_button = matches!(spot, Spot::Bar(_)) && (self.code.is_some() || self.image.is_some());
+        match key {
+            Key::Escape => ask(ctx, CLOSE),
+            Key::Up => ask(ctx, ABOVE),
+            Key::Down => ask(ctx, BELOW),
+            // A button that somebody went to with Tab does what it says.
+            Key::Space if !is_button => ask(ctx, CLOSE),
+            Key::Enter | Key::KeypadEnter if !is_button => ask(ctx, OPEN),
+            _ => return false,
+        }
+        true
+    }
+
+    fn passed(&mut self, ctx: &mut EventCtx, _dt: f32) -> bool {
+        let is_there = self.take_image();
+        if self.reading.is_some() {
+            ctx.redraw_after(LOOKS);
+        }
+        is_there
+    }
+
+    fn pressed_beside(&mut self, ctx: &mut EventCtx) -> bool {
+        ask(ctx, CLOSE);
+        true
     }
 }
 
-fn draw_text_mid(
-    canvas: &mut Canvas,
-    font: &Font,
-    text: &str,
-    x: f32,
-    cy: f32,
-    px: f32,
-    color: Color,
-) {
-    let layout = font.layout_shared(text, px, &TextOptions::default());
-    canvas.draw_text(
-        font,
-        &layout,
-        vec2(x, cy - layout.size.y * 0.5),
-        px,
-        1.0,
-        color,
-    );
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_comment_over_several_lines_has_its_color_in_each_of_them() {
+        let lines = ["/* one", "two */", "fn three() {}"].map(str::to_owned).to_vec();
+        let code = Code::new(Path::new("a.rs"), lines);
+        // The last one is asked for first, as when somebody jumps to the end.
+        let kinds = |at| code.line(at).spans.iter().map(|span| span.kind).collect::<Vec<_>>();
+        assert!(!kinds(2).contains(&horizon_syntax::SyntaxKind::Comment), "{:?}", kinds(2));
+        assert_eq!(kinds(1).first(), Some(&horizon_syntax::SyntaxKind::Comment));
+    }
+
+    #[test]
+    fn a_file_is_shown_with_all_of_its_lines_and_what_is_no_text_with_words() {
+        let folder = std::env::temp_dir().join(format!("hex-look-{}", std::process::id()));
+        fs::create_dir_all(&folder).expect("a folder");
+        let text = "line\n".repeat(100);
+        fs::write(folder.join("a.txt"), text).expect("a file");
+        fs::write(folder.join("b.bin"), [0_u8, 159, 146, 150]).expect("a file");
+        let mut look = QuickLook::default();
+        look.show_path(folder.join("a.txt"));
+        assert_eq!(look.code.as_ref().map(|code| code.count()), Some(100));
+        assert!(look.says.is_empty() && look.facts.contains("100 lines"), "{}", look.facts);
+        look.show_path(folder.join("b.bin"));
+        assert!(look.code.is_none() && look.says.starts_with("Binary file"), "{}", look.says);
+        look.show_path(folder.join("gone.txt"));
+        assert!(look.is_wrong);
+        // Bytes that are no image, although the file says so.
+        fs::write(folder.join("c.png"), [0_u8; 40]).expect("a file");
+        look.show_path(folder.join("c.png"));
+        wait_for_the_image(&mut look);
+        assert!(look.is_wrong && look.image.is_none() && look.says.contains("c.png"), "{}", look.says);
+        // Nothing is wrong with these.
+        let others: [(&str, &[u8], &str); 3] = [("d.gif", b"GIF89a\x01\0\x01\0", "GIF"), ("e.webp", b"RIFF\x04\0\0\0WEBP", "WebP"), ("f.tga", &[0; 40], "TGA")];
+        for (name, bytes, format) in others {
+            fs::write(folder.join(name), bytes).expect("a file");
+            look.show_path(folder.join(name));
+            wait_for_the_image(&mut look);
+            assert_eq!(look.says, format!("Hex can't display {format} images yet."));
+        }
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    fn wait_for_the_image(look: &mut QuickLook) {
+        let since = std::time::Instant::now();
+        while look.reading.is_some() {
+            assert!(since.elapsed().as_secs() < 30, "the image never came");
+            look.take_image();
+            std::thread::yield_now();
+        }
+    }
+
+    /// A bitmap with one color.
+    fn bitmap(width: i32, height: i32) -> Vec<u8> {
+        let row = (width as usize * 3).next_multiple_of(4);
+        let mut file = b"BM".to_vec();
+        file.extend([(54 + row * height as usize) as u32, 0, 54, 40].map(u32::to_le_bytes).concat());
+        file.extend([width, height].map(i32::to_le_bytes).concat());
+        file.extend([1_u16, 24].map(u16::to_le_bytes).concat());
+        file.extend([0_u8; 24]);
+        file.resize(54 + row * height as usize, 200);
+        file
+    }
+
+    #[test]
+    fn an_image_is_shown_and_who_goes_on_meanwhile_sees_the_next_one() {
+        let folder = std::env::temp_dir().join(format!("hex-look-at-{}", std::process::id()));
+        fs::create_dir_all(&folder).expect("a folder");
+        for (name, width) in [("a.bmp", 3), ("b.bmp", 5), ("c.bmp", 1500)] {
+            fs::write(folder.join(name), bitmap(width, 2)).expect("a file");
+        }
+        let mut look = QuickLook::default();
+        for name in ["a.bmp", "b.bmp"] {
+            look.show_path(folder.join(name));
+        }
+        wait_for_the_image(&mut look);
+        assert_eq!(look.image.as_ref().map(Image::width), Some(5), "{}", look.says);
+        assert!(look.says.is_empty() && look.facts.starts_with("BMP \u{b7} 5 \u{d7} 2"), "{}", look.facts);
+        look.show_path(folder.join("c.bmp"));
+        assert!(look.image.is_none(), "the one before stands there under the name of the next");
+        wait_for_the_image(&mut look);
+        assert_eq!(look.image.as_ref().map(Image::width), Some(MOST_PIXELS));
+        assert!(look.facts.contains("1500"), "{}", look.facts);
+        let _ = fs::remove_dir_all(&folder);
+    }
 }

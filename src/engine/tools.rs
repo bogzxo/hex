@@ -8,10 +8,9 @@ use horizon_core::Rect;
 use horizon_ui::EventCtx;
 
 use super::assets_dock::Category;
-use super::color_popover::Popover;
+use super::curve_popover::Popover;
 use super::document::{self, quoted};
 use super::inspector::{self, Kind, Property};
-use super::scene_tree::SceneTree;
 use super::{Drag, EngineWorkspaceView, Hit};
 
 impl EngineWorkspaceView {
@@ -43,14 +42,17 @@ impl EngineWorkspaceView {
         let raw = inspector::value(doc, id, &property);
         self.popup = None;
         self.edit = None;
-        self.popover = Some(match property.kind {
-            Kind::Curve => Popover::curve(id, property, &raw, anchor),
-            _ => Popover::color(id, property, &raw, anchor),
-        });
+        if property.kind == Kind::Curve {
+            self.popover = Some(Popover::curve(id, property, &raw, anchor));
+        } else {
+            self.popover = None;
+            self.begin_pick(id, property, &raw, anchor);
+        }
     }
 
     /// `F9`: shapes the first easing of the selection. Whether it has one.
     pub(crate) fn edit_curve(&mut self) -> bool {
+        self.is_behind = true;
         let found = self
             .hits
             .borrow()
@@ -91,7 +93,8 @@ impl EngineWorkspaceView {
             return;
         };
         let at = ((x - bar.x) / bar.width.max(1.0)).clamp(0.0, 1.0);
-        let value = property.unit.even(minimum + at * (maximum - minimum), (minimum, maximum), inspector::whole(&property.key));
+        let value = f64::from(minimum + at * (maximum - minimum));
+        let value = property.unit.even(value, [minimum, maximum].map(f64::from), inspector::whole(&property.key)) as f32;
         // An angle stays one.
         let now = self.shown_value(id, &property).unwrap_or_default();
         let unit = document::measure(&now).map_or("", |(_, unit)| unit);
@@ -151,7 +154,7 @@ impl EngineWorkspaceView {
     /// An asset let go over the view lands where it is; over the tree, under the row it is on.
     pub(super) fn drop_asset(&mut self, index: usize, at: Vec2, bounds: Rect, held: horizon_input::Modifiers) {
         let layout = self.layout(bounds);
-        let Some(path) = self.dock.files.get(index).cloned() else {
+        let Some(path) = self.files().get(index).cloned() else {
             return;
         };
         if self.editors.is_in_front() && !layout.dock.contains(at) {
@@ -163,18 +166,7 @@ impl EngineWorkspaceView {
                 .viewport
                 .snapped(self.viewport.to_world(layout.view, at));
             self.spawn_asset(path, None, world);
-        } else if SceneTree::list(layout.tree).contains(at) && !self.tree.remote {
-            let parent = match self.hit(at) {
-                Some(Hit::Entity(id) | Hit::Visibility(id) | Hit::Lock(id) | Hit::Fold(id)) => {
-                    Some(id)
-                }
-                // Beside the members of a group.
-                Some(Hit::Group(key)) => self
-                    .document
-                    .as_ref()
-                    .and_then(|doc| self.tree.group_parent(doc, key)),
-                _ => None,
-            };
+        } else if let Some(parent) = self.parent_in_tree(layout.tree, at) {
             self.spawn_asset(path, parent, Vec2::ZERO);
         } else if layout.inspect.contains(at)
             && let Some(Hit::Property(property)) = self.hit(at)
@@ -190,8 +182,8 @@ impl EngineWorkspaceView {
         let now = inspector::value(document, id, property);
         let file = self.reference(path);
         match self.files_for(id, property, &now) {
-            Some((wanted, what)) if Category::path(path) != Some(wanted) || self.dock.is_animation(path) => {
-                self.push_console(format!("{file} is no file for this field, which takes {what}"), true);
+            Some((wanted, what)) if Category::path(path) != Some(wanted) || self.dock().is_animation(path) => {
+                self.push_console(format!("{file} doesn't match this field. Expected: {what}"), true);
             }
             _ => {
                 self.write_property(id, property, &quoted(&file));
@@ -201,18 +193,15 @@ impl EngineWorkspaceView {
 
     /// Opens the folds that hide `id` in the tree and scrolls to it.
     pub(super) fn reveal(&mut self, id: usize) {
-        let Some(doc) = &self.document else {
-            return;
-        };
-        self.tree.filter.clear();
-        self.tree.remote = false;
-        let height = SceneTree::list(self.tree_area.get()).height;
-        self.tree.reveal(doc, id, height);
+        if let Some(doc) = &self.document {
+            self.children.tree.get_mut().reveal(doc, id);
+        }
     }
 
     /// Writes the clip editor's sheet beside its picture.
     pub(super) fn save_clip(&mut self) -> Option<(PathBuf, String)> {
-        match self.dock.anim.save_sheet() {
+        let written = self.dock().anim.save_sheet();
+        match written {
             Ok((path, clip)) => {
                 self.refresh_files();
                 self.push_console(format!("Saved {}", path.display()), false);
@@ -228,7 +217,7 @@ impl EngineWorkspaceView {
     /// Gives the clip to the `Sprite2D` of the selection.
     pub(super) fn apply_clip(&mut self) {
         let Some(id) = self.selected() else {
-            self.push_console("Select an entity to give the clip to.".into(), true);
+            self.push_console("Select an entity to assign the clip to".into(), true);
             return;
         };
         let Some((path, clip)) = self.save_clip() else {

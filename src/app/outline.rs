@@ -11,132 +11,62 @@
 //!
 //! The outline is a part of the Explorer below its tree, see `sections.rs`.
 
+mod panel;
+
 use std::path::Path;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use horizon::prelude::*;
 use horizon_core::Insets;
-use horizon_graphics::Font;
-use horizon_input::{InputEvent, Key};
 use horizon_layout::{Fill, Style};
 use horizon_syntax::SyntaxKind;
-use horizon_ui::controls::TextBox;
-use horizon_ui::{Action, EventCtx, Paint, Widget, WidgetId};
+use horizon_ui::{Action, WidgetId};
 
-mod crumb_piece;
-
-use self::crumb_piece::{CrumbGround, CrumbPiece, CrumbSeparator};
-use super::sections::{Line, LineList, Part};
+use super::sections::Part;
 use super::HexApp;
+use self::panel::{Item, LEAVE, Order};
+pub(super) use self::panel::OutlinePanel;
 use crate::editor::{Crumb, CrumbKind, CrumbTarget, EditorTab, OutlineCrumb, TabId};
 use horizon_ui::look::files::kind_of;
 use crate::bridge::SidebarView;
-use horizon_ui::look::parts::Variant;
-use horizon_ui::controls::Button;
+use horizon_ui::controls::Breadcrumbs;
 use horizon_ui::look::{height, space};
 use horizon_ui::theme::Tone;
 use crate::tools::output::count_diagnostics;
 use crate::words::counted;
-use crate::search::{SymbolKind, first_document_symbols};
+use crate::search::{SymbolEntry, SymbolKind, first_document_symbols};
 
 /// How long the typing has to stop before the outline is worked out again.
 const SETTLE_SECS: f32 = 0.3;
 /// Height of the breadcrumbs row, in the UI's units.
-pub(super) const CRUMB_H: f32 = 28.0;
-/// Room before the first crumb.
-const CRUMB_LEFT: f32 = space::EDGE - space::HAIR;
-const CRUMB_PAD_Y: f32 = (CRUMB_H - height::CHIP) * 0.5;
-/// Room for the line above the names, with the field for a name and the button for their order.
-pub(super) const FILTER_H: f32 = height::BUTTON + space::NEAR;
-/// The button is as wide as this for each of its words, or the field would change with them.
-const ORDER_W: f32 = 84.0;
+pub(super) const CRUMB_H: f32 = height::CHIP + space::NEAR;
 /// What the list is cut to, so a generated file does not make a list of a hundred thousand rows.
 const MOST_ITEMS: usize = 3000;
 /// Longer files show their outline a moment after their text.
 const LONG_LINES: usize = 20_000;
+/// The declarations of a longer file are read on a thread.
+const READ_AT_ONCE: usize = 2_000;
 
-/// How the outline is ordered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) enum OutlineSort {
-    /// As written in the file, members under what holds them.
-    #[default]
-    Position,
-    /// Alphabetical, flat.
-    Name,
-    /// Grouped by kind, alphabetical inside a kind.
-    Kind,
-}
-
-impl OutlineSort {
-    const ALL: [Self; 3] = [Self::Position, Self::Name, Self::Kind];
-
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Position => "In order",
-            Self::Name => "By name",
-            Self::Kind => "By kind",
-        }
-    }
-
-    fn next(self) -> Self {
-        Self::ALL[(self as usize + 1) % Self::ALL.len()]
-    }
-}
-
-/// One declaration of the active document.
-#[derive(Debug, Clone)]
-struct OutlineItem {
-    name: String,
-    line: usize,
-    column: usize,
-    depth: usize,
-    kind: SymbolKind,
-}
-
-/// The widgets of the outline pane, all in the side bar's Ui.
-#[derive(Debug, Clone, Copy)]
-struct Widgets {
-    root: WidgetId,
-    filter: WidgetId,
-    list: WidgetId,
-    order: WidgetId,
-}
-
-/// One button or separator of the breadcrumbs row.
-#[derive(Clone)]
-struct Piece {
-    id: WidgetId,
-    target: Option<CrumbTarget>,
-    width: f32,
-}
-
-/// The breadcrumbs of one editor group: a background and the pieces, rebuilt when the crumbs change.
+/// The breadcrumbs of one editor group, and what a press on each of its words is for.
 #[derive(Default)]
 struct CrumbBar {
-    background: Option<WidgetId>,
-    pieces: Vec<Piece>,
+    row: Option<WidgetId>,
+    targets: Vec<CrumbTarget>,
     key: String,
     /// The tab that the declarations are of, and they themselves.
     tab: Option<TabId>,
     outline: Vec<OutlineCrumb>,
-    /// What the row was last placed for: where, and how much of it.
-    placed: Option<(Rect, usize)>,
+    /// Where the row was last placed.
+    placed: Option<Rect>,
 }
 
 /// Per-instance state of the outline and the breadcrumbs. [`Default`] is cheap and does no I/O.
 #[derive(Default)]
 pub(super) struct OutlineState {
-    widgets: Option<Widgets>,
-    sort: OutlineSort,
-    filter: String,
     tab: Option<TabId>,
     version: u64,
     settle: f32,
     dirty: bool,
-    items: Vec<OutlineItem>,
-    /// Indices into `items`, in display order.
-    rows: Vec<usize>,
-    rows_stale: bool,
-    follow: Option<usize>,
     caret_line: usize,
     /// One row for each editor group. Without a split only the first is there.
     crumbs: [CrumbBar; 2],
@@ -144,6 +74,19 @@ pub(super) struct OutlineState {
     /// The room above the text as it is laid out.
     slot_margin: f32,
     crumb_probe: Option<CrumbProbe>,
+    reading: Option<Reading>,
+}
+
+/// The declarations of a long file on their way from a thread, and which text they are of.
+struct Reading {
+    tab: TabId,
+    version: u64,
+    symbols: Receiver<Vec<SymbolEntry>>,
+}
+
+/// Where the language of a tab's text is seen, its file or only its name.
+fn from_path(tab: &EditorTab) -> &Path {
+    tab.path().unwrap_or_else(|| Path::new(tab.name()))
 }
 
 /// What the breadcrumbs were last read for.
@@ -162,7 +105,7 @@ struct CrumbProbe {
 }
 
 /// The icon of a kind of declaration, and the color its name has in the code.
-const fn sign_of(kind: SymbolKind) -> (&'static str, SyntaxKind) {
+pub(super) const fn sign_of(kind: SymbolKind) -> (&'static str, SyntaxKind) {
     match kind {
         SymbolKind::Class => ("symbol-class", SyntaxKind::Class),
         SymbolKind::Interface | SymbolKind::Trait => ("symbol-interface", SyntaxKind::Interface),
@@ -181,88 +124,28 @@ const fn sign_of(kind: SymbolKind) -> (&'static str, SyntaxKind) {
     }
 }
 
-/// What holds the parts of the outline: the arrows move the light in the list and Escape leaves while a name is typed in the field
-/// above it.
-pub(super) struct OutlineKeys;
-
-impl OutlineKeys {
-    const UP: &str = "up";
-    const DOWN: &str = "down";
-    const LEAVE: &str = "leave";
-}
-
-impl Widget for OutlineKeys {
-    fn hit_test_visible(&self) -> bool {
-        false
-    }
-
-    fn measure(&self, _font: &Font, _available: Vec2) -> Vec2 {
-        Vec2::ZERO
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        ctx.canvas.fill_rect(ctx.bounds, ctx.theme.panel());
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &horizon_input::Event) {
-        let InputEvent::Key { key, down: true, .. } = &event.event else { return };
-        let does = match key {
-            Key::Up => Self::UP,
-            Key::Down => Self::DOWN,
-            Key::Escape => Self::LEAVE,
-            _ => return,
-        };
-        ctx.emit(Action::Custom(does.to_owned()));
-        ctx.consume();
-    }
-}
-
-fn contains_ci(text: &str, query: &str) -> bool {
-    query.is_empty() || text.to_lowercase().contains(&query.to_lowercase())
-}
-
 impl HexApp {
     /* ---------------------------------------------------------------------------------------- */
     /* Build                                                                                    */
     /* ---------------------------------------------------------------------------------------- */
 
-    /// Puts what the outline is made of into `root`, its place in the side bar.
-    pub(super) fn outline_build(&mut self, root: WidgetId) {
-        let order = self.outline_state.sort;
-        let built = self.with_sidebar_ui(|ui| {
-            let corner = |anchor: Origin| Style { anchor, pivot: Some(anchor), ..Style::default() };
-            let mut filter = TextBox::new("").with_clear_on_escape(true);
-            filter.placeholder = "Search names".to_owned();
-            let filter = ui.add_child(root, filter);
-            let beside = ORDER_W + space::NEAR + space::TIGHT;
-            ui.set_style(
-                filter,
-                Style {
-                    fill: Fill::Horizontal,
-                    size: vec2(0.0, height::BUTTON - space::HAIR),
-                    margin: Insets::new(space::INNER, 0.0, beside, 0.0),
-                    ..corner(Origin::TopLeft)
-                },
-            );
-            let button = ui.add_child(root, Button::tool(order.label()).with_variant(Variant::Ghost));
-            ui.set_style(button, Style { size: vec2(ORDER_W, height::BUTTON - space::HAIR), margin: Insets::new(0.0, 0.0, space::NEAR, 0.0), ..corner(Origin::TopRight) });
-            ui.set_tooltip(button, Some("As in the file, by name or by kind"));
-            let list = ui.add_child(root, LineList::new("Nothing in this file has a name", None));
-            ui.set_style(list, super::below_header(FILTER_H));
-            Widgets { root, filter, list, order: button }
-        });
-        self.outline_state.widgets = built;
-        self.outline_state.rows_stale = true;
-    }
-
-    pub(super) fn outline_list(&self) -> Option<WidgetId> {
-        self.outline_state.widgets.map(|widgets| widgets.list)
-    }
-
     /// What the caret is in, for the line that the outline is folded into.
     pub(super) fn outline_says(&self) -> String {
-        let outline = &self.outline_state;
-        outline.follow.and_then(|at| outline.items.get(at)).map(|item| item.name.clone()).unwrap_or_default()
+        self.outline_read(|outline| outline.followed().map(|item| item.name.clone())).flatten().unwrap_or_default()
+    }
+
+    pub(super) fn outline_panel(&self) -> Option<WidgetId> {
+        self.sections_body(Part::Outline)
+    }
+
+    fn outline_read<R>(&self, read: impl FnOnce(&OutlinePanel) -> R) -> Option<R> {
+        let id = self.outline_panel()?;
+        self.read_sidebar_ui(|ui| ui.get::<OutlinePanel>(id).map(read)).flatten()
+    }
+
+    fn outline_with<R>(&mut self, does: impl FnOnce(&mut OutlinePanel) -> R) -> Option<R> {
+        let id = self.outline_panel()?;
+        self.with_sidebar_ui(|ui| ui.get_mut::<OutlinePanel>(id).map(does)).flatten()
     }
 
     /* ---------------------------------------------------------------------------------------- */
@@ -278,7 +161,6 @@ impl HexApp {
         }
         self.reveal_sidebar_view(SidebarView::Explorer);
         self.sections_open(Part::Outline, true);
-        self.outline_state.rows_stale = true;
         // What it is about is on its way with the next frame, and a name can be typed before.
         self.sections_tick();
         self.outline_take_keyboard();
@@ -286,13 +168,8 @@ impl HexApp {
 
     /// A name can be typed at once.
     pub(super) fn outline_take_keyboard(&mut self) {
-        let filter = self.outline_state.widgets.map(|widgets| widgets.filter);
-        self.sidebar_take_keyboard(filter);
-        self.with_sidebar_ui(|ui| {
-            if let Some(filter) = filter.and_then(|id| ui.get_mut::<TextBox>(id)) {
-                filter.select_all();
-            }
-        });
+        self.sidebar_take_keyboard(self.outline_panel());
+        self.outline_with(|outline| outline.take_keyboard());
     }
 
     /* ---------------------------------------------------------------------------------------- */
@@ -341,23 +218,19 @@ impl HexApp {
         if settled {
             st.dirty = false;
         }
-        if settled {
-            if crumbs_wanted {
-                let symbols = self.read_active_editor(|tab, widget| {
-                    let from = tab.path().unwrap_or_else(|| Path::new(tab.name()));
-                    let lines = widget.document().lines();
-                    first_document_symbols(from, tab.name(), lines, MOST_ITEMS)
-                });
-                self.outline_set_items(symbols.unwrap_or_default());
-            } else {
-                self.outline_set_items(Vec::new());
-            }
+        let symbols = match settled {
+            true if crumbs_wanted => self.outline_read_symbols(id, version),
+            true => Some(Vec::new()),
+            false => self.outline_symbols_read(id, version),
+        };
+        let settled = symbols.is_some();
+        if let Some(symbols) = symbols {
+            self.outline_set_items(symbols);
         }
 
         if caret_moved || settled {
             self.outline_follow();
         }
-        self.outline_sync_list();
         // With two editors in view each says which file it has, whatever that is.
         let eligible = eligible || self.editor.is_split();
         let group = self.editor.group_in_use();
@@ -378,185 +251,116 @@ impl HexApp {
         }
     }
 
-    fn outline_forget(&mut self) {
-        let st = &mut self.outline_state;
-        st.crumb_probe = None;
-        if st.tab.take().is_some() || !st.items.is_empty() {
-            st.items.clear();
-            st.rows.clear();
-            st.follow = None;
-            st.rows_stale = true;
-        }
-    }
-
-    fn outline_set_items(&mut self, symbols: Vec<crate::search::SymbolEntry>) {
-        let group = self.editor.group_in_use();
-        let st = &mut self.outline_state;
-        st.items = symbols
-            .into_iter()
-            .map(|s| OutlineItem {
-                depth: usize::from(!s.container.is_empty()),
-                name: s.name,
-                line: s.line,
-                column: s.column,
-                kind: s.kind,
-            })
-            .collect();
-        st.crumbs[group].tab = st.tab;
-        st.crumbs[group].outline = st
-            .items
-            .iter()
-            .map(|it| OutlineCrumb {
-                name: it.name.clone(),
-                line: it.line,
-                column: it.column,
-                depth: it.depth,
-            })
-            .collect();
-        st.rows_stale = true;
-    }
-
-    /// The row of the declaration the caret is in.
-    fn outline_follow(&mut self) {
-        let st = &mut self.outline_state;
-        let follow = st.items.iter().rposition(|it| it.line <= st.caret_line);
-        if st.follow != follow {
-            st.follow = follow;
-            st.rows_stale = true;
-        }
-    }
-
-    /// Display order of the items under the current filter and sort.
-    fn outline_rows(&self) -> Vec<usize> {
-        let st = &self.outline_state;
-        let mut rows: Vec<usize> = (0..st.items.len())
-            .filter(|&i| contains_ci(&st.items[i].name, &st.filter))
-            .collect();
-        match st.sort {
-            OutlineSort::Position => {}
-            OutlineSort::Name => rows.sort_by_cached_key(|&i| st.items[i].name.to_lowercase()),
-            OutlineSort::Kind => rows.sort_by_cached_key(|&i| {
-                (st.items[i].kind.label(), st.items[i].name.to_lowercase())
-            }),
-        }
-        rows
-    }
-
-    /// Rebuilds the list rows when what they show changed, and moves the highlight to the row of
-    /// the caret.
-    fn outline_sync_list(&mut self) {
-        let Some(widgets) = self.outline_state.widgets else {
-            return;
-        };
-        if !self.outline_state.rows_stale || !self.sections_shows(Part::Outline) {
-            return;
-        }
-        self.outline_state.rows_stale = false;
-        let rows = self.outline_rows();
-        let flat = self.outline_state.sort != OutlineSort::Position;
-        let lines: Vec<Line> = rows
-            .iter()
-            .map(|&i| {
-                let it = &self.outline_state.items[i];
-                let is_impl = it.name.starts_with("impl ") || it.name == "impl";
-                Line {
-                    sign: Some(if is_impl { ("symbol-namespace", SyntaxKind::Type) } else { sign_of(it.kind) }),
-                    name: it.name.clone(),
-                    says: vec![(if is_impl { "impl" } else { it.kind.label() }.to_owned(), Tone::Neutral)],
-                    depth: if flat { 0 } else { it.depth },
-                }
-            })
-            .collect();
-        let follow_row = self
-            .outline_state
-            .follow
-            .and_then(|f| rows.iter().position(|&i| i == f));
-        let filtered = !self.outline_state.filter.is_empty();
-        let order = self.outline_state.sort;
-        self.outline_state.rows = rows;
-        self.with_sidebar_ui(|ui| {
-            if let Some(button) = ui.get_mut::<Button>(widgets.order) {
-                button.label = order.label().to_owned();
+    /// The declarations of the active document. Those of a long one come later, see
+    /// [`outline_symbols_read`](Self::outline_symbols_read).
+    fn outline_read_symbols(&mut self, id: TabId, version: u64) -> Option<Vec<SymbolEntry>> {
+        self.outline_state.reading = None;
+        let read = self.read_active_editor(|tab, widget| {
+            let (from, name) = (from_path(tab), tab.name());
+            let document = widget.document();
+            if document.line_count() <= READ_AT_ONCE {
+                return Ok(first_document_symbols(from, name, document.lines(), MOST_ITEMS));
             }
-            if let Some(list) = ui.get_mut::<LineList>(widgets.list) {
-                list.set_lines(lines);
-                // Of the names that are left the first is lit, for Enter.
-                list.choose(if filtered { Some(0) } else { follow_row });
+            let (from, name, text) = (from.to_path_buf(), name.to_owned(), document.text());
+            let (answer, symbols) = crate::answers::channel();
+            let work = move || {
+                let lines: Vec<&str> = text.split('\n').collect();
+                // Nobody listens any more when the text changed in the meantime.
+                let _ = answer.send(first_document_symbols(&from, &name, &lines, MOST_ITEMS));
+            };
+            match std::thread::Builder::new().name("outline".to_owned()).spawn(work) {
+                Ok(_) => Err(symbols),
+                Err(_) => Ok(first_document_symbols(from_path(tab), tab.name(), document.lines(), MOST_ITEMS)),
             }
         });
+        match read? {
+            Ok(symbols) => Some(symbols),
+            Err(symbols) => {
+                self.outline_state.reading = Some(Reading { tab: id, version, symbols });
+                None
+            }
+        }
+    }
+
+    /// The declarations from the thread, once they are there. Those of an older text are thrown away.
+    fn outline_symbols_read(&mut self, id: TabId, version: u64) -> Option<Vec<SymbolEntry>> {
+        drop(self.outline_state.reading.take_if(|reading| (reading.tab, reading.version) != (id, version)));
+        let symbols = self.outline_state.reading.as_ref()?.symbols.try_recv();
+        if matches!(symbols, Err(TryRecvError::Empty)) {
+            return None;
+        }
+        self.outline_state.reading = None;
+        symbols.ok()
+    }
+
+    /// The side bar is there now, and the outline in it is empty.
+    pub(super) fn outline_read_again(&mut self) {
+        (self.outline_state.dirty, self.outline_state.settle) = (true, SETTLE_SECS);
+    }
+
+    fn outline_forget(&mut self) {
+        self.outline_state.crumb_probe = None;
+        self.outline_state.reading = None;
+        if self.outline_state.tab.take().is_some() || self.outline_read(|outline| outline.items().is_empty()) == Some(false) {
+            self.outline_with(|outline| {
+                outline.set_items(Vec::new());
+                outline.follow(None);
+            });
+        }
+    }
+
+    fn outline_set_items(&mut self, symbols: Vec<SymbolEntry>) {
+        let group = self.editor.group_in_use();
+        let depth = |symbol: &SymbolEntry| usize::from(!symbol.container.is_empty());
+        let crumb = |symbol: &SymbolEntry| OutlineCrumb {
+            name: symbol.name.clone(),
+            line: symbol.line,
+            column: symbol.column,
+            depth: depth(symbol),
+        };
+        let st = &mut self.outline_state;
+        st.crumbs[group].tab = st.tab;
+        st.crumbs[group].outline = symbols.iter().map(crumb).collect();
+        let items = symbols.into_iter().map(|symbol| Item {
+            depth: depth(&symbol),
+            name: symbol.name,
+            line: symbol.line,
+            column: symbol.column,
+            kind: symbol.kind,
+        });
+        let items = items.collect();
+        self.outline_with(|outline| outline.set_items(items));
+    }
+
+    /// The declaration the caret is in.
+    fn outline_follow(&mut self) {
+        let caret = self.outline_state.caret_line;
+        let follow = |outline: &OutlinePanel| outline.items().iter().rposition(|item| item.line <= caret);
+        if let Some(follow) = self.outline_read(follow) {
+            self.outline_with(|outline| outline.follow(follow));
+        }
     }
 
     /* ---------------------------------------------------------------------------------------- */
     /* Actions                                                                                  */
     /* ---------------------------------------------------------------------------------------- */
 
-    /// Actions of the outline pane's widgets (the side bar's Ui). `true` when `widget` is one.
+    /// What the outline in the side bar asks. `true` when `widget` is it.
     pub(super) fn outline_handle_pane_action(&mut self, widget: WidgetId, action: &Action) -> bool {
-        let Some(widgets) = self.outline_state.widgets else {
-            return false;
-        };
-        if widget == widgets.filter {
-            if matches!(action, Action::Changed | Action::Submitted(_)) {
-                let text = self
-                    .with_sidebar_ui(|ui| {
-                        ui.get::<TextBox>(widgets.filter)
-                            .map(|t| t.text().to_owned())
-                    })
-                    .flatten()
-                    .unwrap_or_default();
-                if text != self.outline_state.filter {
-                    self.outline_state.filter = text;
-                    self.outline_state.rows_stale = true;
-                }
-            }
-            if matches!(action, Action::Submitted(_)) {
-                self.outline_sync_list();
-                let lit =
-                    self.with_sidebar_ui(|ui| ui.get::<LineList>(widgets.list)?.chosen());
-                self.outline_go_to_row(lit.flatten());
-            }
-            return true;
-        }
-        if widget == widgets.order {
-            if matches!(action, Action::Pressed) {
-                self.outline_state.sort = self.outline_state.sort.next();
-                self.outline_state.rows_stale = true;
-            }
-            return true;
-        }
-        if widget == widgets.list {
-            if let Action::Selected(row) = action {
-                self.outline_go_to_row(Some(*row));
-            }
-            return true;
-        }
-        if widget != widgets.root {
+        if self.outline_panel() != Some(widget) {
             return false;
         }
-        if let Action::Custom(key) = action {
-            let down = match key.as_str() {
-                OutlineKeys::DOWN => true,
-                OutlineKeys::UP => false,
-                _ => {
-                    self.focus_center();
-                    return true;
+        match action {
+            Action::Selected(at) => {
+                let place = self.outline_read(|outline| outline.items().get(*at).map(|item| (item.line, item.column)));
+                if let Some((line, column)) = place.flatten() {
+                    self.outline_go(line, column);
                 }
-            };
-            self.with_sidebar_ui(|ui| {
-                if let Some(list) = ui.get_mut::<LineList>(widgets.list) {
-                    list.step(down);
-                }
-            });
+            }
+            Action::Custom(asks) if asks == LEAVE => self.focus_center(),
+            _ => {}
         }
         true
-    }
-
-    fn outline_go_to_row(&mut self, row: Option<usize>) {
-        let st = &self.outline_state;
-        let item = row.and_then(|row| st.items.get(*st.rows.get(row)?));
-        if let Some((line, column)) = item.map(|it| (it.line, it.column)) {
-            self.outline_go(line, column);
-        }
     }
 
     /// Puts the caret on a declaration and gives the editor the keyboard.
@@ -566,31 +370,28 @@ impl HexApp {
         self.focus_center();
     }
 
-    /// Clicks on the breadcrumbs row (top-level Ui). `true` when `widget` is one of its pieces.
+    /// Clicks on the breadcrumbs (top-level Ui). `true` when `widget` is one of the rows.
     pub(super) fn outline_handle_action(&mut self, widget: WidgetId, action: &Action) -> bool {
-        let rows = self.outline_state.crumbs.iter().enumerate();
-        let pressed = rows.flat_map(|(group, row)| row.pieces.iter().map(move |piece| (group, piece)));
-        let Some((group, target)) =
-            pressed.into_iter().find(|(_, piece)| piece.id == widget).map(|(group, piece)| (group, piece.target.clone()))
-        else {
+        let Some(group) = self.outline_state.crumbs.iter().position(|bar| bar.row == Some(widget)) else {
             return false;
         };
-        if matches!(action, Action::Pressed) {
+        if let Action::Selected(at) = action {
+            let target = self.outline_state.crumbs[group].targets.get(*at).cloned().unwrap_or(CrumbTarget::None);
             // What is said of a file is done in the editor that shows it.
-            if target.is_some()
+            if target != CrumbTarget::None
                 && group != self.editor.group_in_use()
                 && let Some(tab) = self.editor.shown_in_group(group)
             {
                 self.documents_show_in(group, tab);
             }
             match target {
-                Some(CrumbTarget::RevealFile) => {
+                CrumbTarget::RevealFile => {
                     // The explorer, shown (never toggled away), with the file selected in it.
                     self.reveal_sidebar_view(SidebarView::Explorer);
                     self.workspace_reveal_active_file();
                 }
-                Some(CrumbTarget::Symbol { line, column }) => self.outline_go(line, column),
-                Some(CrumbTarget::None) | None => {}
+                CrumbTarget::Symbol { line, column } => self.outline_go(line, column),
+                CrumbTarget::None => {}
             }
         }
         true
@@ -604,12 +405,12 @@ impl HexApp {
                 true
             }
             "dawn.outline_sort_position" | "dawn.outline_sort_name" | "dawn.outline_sort_kind" => {
-                self.outline_state.sort = match cmd {
-                    "dawn.outline_sort_name" => OutlineSort::Name,
-                    "dawn.outline_sort_kind" => OutlineSort::Kind,
-                    _ => OutlineSort::Position,
+                let order = match cmd {
+                    "dawn.outline_sort_name" => Order::Name,
+                    "dawn.outline_sort_kind" => Order::Kind,
+                    _ => Order::Position,
                 };
-                self.outline_state.rows_stale = true;
+                self.outline_with(|outline| outline.set_order(order));
                 if !self.sections_shows(Part::Outline) {
                     self.outline_toggle();
                 }
@@ -634,7 +435,7 @@ impl HexApp {
             && !self.mode_covers_workbench()
     }
 
-    /// Builds the pieces for the active document's crumbs when they changed, and shows or hides
+    /// Gives the rows the words for the documents on show when they changed, and shows or hides
     /// the row. `eligible` is whether there is a document to show them for.
     fn outline_sync_crumbs(&mut self, eligible: bool) {
         let possible = eligible && self.outline_crumbs_possible();
@@ -679,7 +480,7 @@ impl HexApp {
     /// Says at the end of the row how much is wrong in the file of the group, and where nothing is, how often the declaration the
     /// caret is in is used.
     pub(super) fn outline_say_at_end(&mut self, group: usize) {
-        let Some(ground) = self.outline_state.crumbs[group].background else { return };
+        let Some(row) = self.outline_state.crumbs[group].row else { return };
         let tab = self.editor.shown_in_group(group).and_then(|id| self.editor.tab_by_id(id));
         let path = tab.and_then(|(_, tab)| tab.path());
         let here = self.editor.shared_diagnostics().iter().filter(|item| path == Some(&*item.path)).cloned();
@@ -689,17 +490,16 @@ impl HexApp {
             (errors, _) => (counted(errors, "error"), Tone::Danger),
         };
         // Only to look at it doesn't draw anything again.
-        if self.ui.get::<CrumbGround>(ground).is_some_and(|ground| ground.says != says)
-            && let Some(ground) = self.ui.get_mut::<CrumbGround>(ground)
+        if self.ui.get::<Breadcrumbs>(row).is_some_and(|row| row.says() != (&*says.0, says.1))
+            && let Some(row) = self.ui.get_mut::<Breadcrumbs>(row)
         {
-            ground.says = says;
+            row.say(says.0, says.1);
         }
     }
 
     /// "2 references" for the last name of the row, once the language server has said that above its line.
     fn outline_uses(&self, group: usize, path: Option<&Path>) -> Option<&str> {
-        let last = self.outline_state.crumbs[group].pieces.iter().rev().find_map(|piece| piece.target.as_ref());
-        let Some(CrumbTarget::Symbol { line, .. }) = last else {
+        let Some(CrumbTarget::Symbol { line, .. }) = self.outline_state.crumbs[group].targets.last() else {
             return None;
         };
         let known = self.tools_state.extras.lenses.as_ref().filter(|known| !known.stale && known.path.as_deref() == path)?;
@@ -714,6 +514,10 @@ impl HexApp {
             .map(|c| format!("{:?}:{}", c.kind, c.text))
             .collect::<Vec<_>>()
             .join("\u{1}");
+        // The folders are one word. A declaration can be in another line now although all words are the same.
+        let folders = crumbs.iter().take_while(|crumb| crumb.kind == CrumbKind::Folder).count();
+        let targets = crumbs.iter().skip(folders.saturating_sub(1)).map(|crumb| crumb.target.clone());
+        self.outline_state.crumbs[group].targets = targets.collect();
         if key != self.outline_state.crumbs[group].key {
             self.outline_build_crumbs(group, crumbs);
             self.outline_state.crumbs[group].key = key;
@@ -722,36 +526,20 @@ impl HexApp {
     }
 
     fn outline_build_crumbs(&mut self, group: usize, crumbs: &[Crumb]) {
-        let old: Vec<WidgetId> = self.outline_state.crumbs[group].pieces.drain(..).map(|piece| piece.id).collect();
-        for id in old {
-            self.ui.remove(id);
-        }
-        if self.outline_state.crumbs[group].background.is_none() {
-            let background = self.ui.add(CrumbGround::default());
-            self.outline_state.crumbs[group].background = Some(background);
-        }
-        let font = self.ui.font.clone();
         // The folders are one place, and a press of it shows the file in the Explorer.
         let folders = crumbs.iter().take_while(|crumb| crumb.kind == CrumbKind::Folder).count();
         let way = crumbs[..folders].iter().map(|crumb| &*crumb.text).collect::<Vec<_>>().join(" / ");
-        let way = (!way.is_empty()).then(|| (way.as_str(), Some(crumbs[0].target.clone())));
         let rest = crumbs[folders..].iter().map(|crumb| match crumb.kind {
-            CrumbKind::File => (kind_of(Path::new(&crumb.text)).1, None),
-            _ => (&*crumb.text, Some(crumb.target.clone())),
+            CrumbKind::File => kind_of(Path::new(&crumb.text)).1,
+            _ => &*crumb.text,
         });
-        let words: Vec<_> = way.into_iter().chain(rest).collect();
-        let last = words.len().saturating_sub(1);
-        for (at, (text, target)) in words.into_iter().enumerate() {
-            let piece = CrumbPiece::new(text, at == last);
-            let width = piece.width(&font);
-            let id = self.ui.add(piece);
-            let pieces = &mut self.outline_state.crumbs[group].pieces;
-            pieces.push(Piece { id, target, width });
-            if at != last {
-                pieces.push(Piece { id: self.ui.add(CrumbSeparator), target: None, width: CrumbSeparator::WIDE });
-            }
+        let words = Some(way.as_str()).filter(|way| !way.is_empty()).into_iter().chain(rest);
+        let bar = &mut self.outline_state.crumbs[group];
+        let row = *bar.row.get_or_insert_with(|| self.ui.add(Breadcrumbs::new().bar()));
+        bar.placed = None;
+        if let Some(row) = self.ui.get_mut::<Breadcrumbs>(row) {
+            row.set(words);
         }
-        self.outline_state.crumbs[group].placed = None;
     }
 
     fn outline_show_crumbs(&mut self, shown: bool) {
@@ -769,10 +557,10 @@ impl HexApp {
         }
     }
 
-    /// The room above the text: the breadcrumbs row when it shows and the time ribbon under it.
+    /// The room above the text: the breadcrumbs row when it shows and the line that says what is missing.
     fn outline_editor_top(&self, crumbs: bool) -> f32 {
         let crumbs = if crumbs { CRUMB_H } else { 0.0 };
-        crumbs + self.tools_ribbon_height() + self.guidance_bar_height()
+        crumbs + self.guidance_bar_height()
     }
 
     /// The room above the text as it is laid out now.
@@ -847,7 +635,7 @@ impl HexApp {
     #[cfg(test)]
     pub(super) fn outline_crumbs_of(&self, group: usize) -> (String, Rect) {
         let bar = &self.outline_state.crumbs[group];
-        let place = bar.placed.map_or(Rect::ZERO, |(place, _)| place);
+        let place = bar.placed.unwrap_or(Rect::ZERO);
         let texts: Vec<_> = bar.key.split('\u{1}').filter_map(|crumb| Some(crumb.split_once(':')?.1)).collect();
         (if place.is_empty() { String::new() } else { texts.join(" > ") }, place)
     }
@@ -855,31 +643,20 @@ impl HexApp {
     /// Places the breadcrumbs of a group in `row`, or puts them away when there is none.
     fn outline_place_crumbs(&mut self, group: usize, row: Rect) {
         let bar = &mut self.outline_state.crumbs[group];
-        let key = (row, bar.pieces.len());
-        if bar.placed.replace(key) == Some(key) {
+        if bar.placed.replace(row) == Some(row) {
             return;
         }
-        let at = |x: f32, y: f32, size: Vec2| Style {
-            anchor: Origin::TopLeft,
-            pivot: Some(Origin::TopLeft),
-            position: vec2(x, y),
-            size,
-            ..Style::default()
-        };
-        if let Some(background) = bar.background {
-            self.ui.set_visible(background, !row.is_empty());
-            self.ui.set_style(background, at(row.x, row.y, vec2(row.width, CRUMB_H)));
-            self.ui.set_z(background, 1);
-        }
-        let mut x = row.x + CRUMB_LEFT;
-        for Piece { id, width, .. } in &bar.pieces {
-            let fits = !row.is_empty() && x + width <= row.right();
-            self.ui.set_visible(*id, fits);
-            if fits {
-                self.ui.set_style(*id, at(x, row.y + CRUMB_PAD_Y, vec2(*width, CRUMB_H - CRUMB_PAD_Y * 2.0)));
-                self.ui.set_z(*id, 2);
-                x += width;
-            }
+        if let Some(id) = bar.row {
+            self.ui.set_visible(id, !row.is_empty());
+            let style = Style {
+                anchor: Origin::TopLeft,
+                pivot: Some(Origin::TopLeft),
+                position: row.min(),
+                size: row.size(),
+                ..Style::default()
+            };
+            self.ui.set_style(id, style);
+            self.ui.set_z(id, 1);
         }
     }
 }
@@ -888,22 +665,32 @@ impl HexApp {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{CrumbGround, Tone};
+    use super::{Breadcrumbs, Tone};
     use crate::app::panel_tests::with_an_edge;
     use crate::app::shortcut_tests::{app, with_a_file};
     use crate::app::typing_tests::Window;
-    use crate::bridge::{AppAction, DiagnosticItem, Severity};
+    use crate::bridge::{DiagnosticItem, Severity};
 
     /// The last name in a long file is at the lower edge and not below it.
     #[test]
     fn the_list_of_the_outline_ends_at_the_status_bar() {
         for scale in [1.0, 2.0] {
             let (mut window, folder, edge) = with_an_edge("outline-end", scale);
+            // A part is only as high as its lines, so there have to be many.
+            let many: String = (0..80).map(|number| format!("fn number_{number}() {{}}\n")).collect();
+            app(&mut window).with_mounted_editor(|code| code.document_mut().set_text(many));
             app(&mut window).outline_toggle();
+            let end = Instant::now() + Duration::from_secs(20);
+            let names = |window: &mut Window| app(window).outline_read(|outline| outline.items().len()).unwrap_or(0);
+            while names(&mut window) < 80 {
+                assert!(Instant::now() < end, "{} names", names(&mut window));
+                window.frame();
+                std::thread::sleep(Duration::from_millis(5));
+            }
             window.frame();
             window.comes_to_rest();
             let hex = app(&mut window);
-            let list = hex.outline_state.widgets.as_ref().expect("the outline").list;
+            let list = hex.outline_panel().expect("the outline");
             let place = hex.with_sidebar_ui(|ui| ui.bounds(list)).flatten().expect("its place");
             assert!(place.height > 100.0, "it has no room, {place:?}");
             assert!(place.bottom() <= edge + 0.5, "it goes to {}, the edge is at {edge}, scale {scale}", place.bottom());
@@ -912,19 +699,49 @@ mod tests {
         }
     }
 
-    /// Two editors, as somebody new sees the row only then.
+    /// A long file has its declarations read on a thread, and those of the text from before an edit are never shown.
+    #[test]
+    fn the_outline_of_a_long_file_comes_from_a_thread() {
+        let (mut window, folder) = with_a_file("outline-long");
+        let hex = app(&mut window);
+        let many: String = (0..super::READ_AT_ONCE + 10).map(|number| format!("fn number_{number}() {{}}\n")).collect();
+        hex.with_mounted_editor(|code| code.document_mut().set_text(many));
+        let place = |hex: &mut crate::HexApp| {
+            hex.read_active_editor(|tab, code| (tab.id(), code.document().version())).expect("the file")
+        };
+        let (tab, version) = place(hex);
+        assert!(hex.outline_read_symbols(tab, version).is_none(), "it isn't read on this thread");
+        hex.with_mounted_editor(|code| code.insert_text("fn first() {}\n"));
+        let (tab, changed) = place(hex);
+        assert!(hex.outline_symbols_read(tab, changed).is_none() && hex.outline_state.reading.is_none(), "the text is another one");
+
+        assert!(hex.outline_read_symbols(tab, changed).is_none());
+        let end = Instant::now() + Duration::from_secs(20);
+        let symbols = loop {
+            if let Some(symbols) = hex.outline_symbols_read(tab, changed) {
+                break symbols;
+            }
+            assert!(hex.outline_state.reading.is_some() && Instant::now() < end, "the thread says nothing");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(symbols.len(), super::READ_AT_ONCE + 11);
+        assert!(symbols.iter().any(|symbol| symbol.name == "first"));
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
     #[test]
     fn the_row_says_how_often_the_declaration_is_used_and_what_is_wrong_before_that() {
         let (mut window, folder) = with_a_file("outline-uses");
         let file = folder.join("project/main.rs");
-        app(&mut window).dispatch(AppAction::RunCommand("editor.split_right".to_owned()));
         app(&mut window).open_file_at(file.clone(), Some(2), Some(5));
         window.frame();
         app(&mut window).intelligence_answer_lenses(&[0]);
         let said = |window: &mut Window| {
             let hex = app(window);
-            let ground = hex.outline_state.crumbs[hex.editor.group_in_use()].background?;
-            Some(hex.ui.get::<CrumbGround>(ground)?.says.clone())
+            let row = hex.outline_state.crumbs[hex.editor.group_in_use()].row?;
+            let (says, tone) = hex.ui.get::<Breadcrumbs>(row)?.says();
+            Some((says.to_owned(), tone))
         };
         let end = Instant::now() + Duration::from_secs(20);
         while said(&mut window) != Some(("2 references".to_owned(), Tone::Neutral)) {

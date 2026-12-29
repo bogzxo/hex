@@ -22,21 +22,29 @@ use horizon::secondary::{SecondaryWindowBounds, SecondaryWindowEvent, SecondaryW
 use horizon_core::{Origin, Rect};
 use horizon_input::InputState;
 use horizon_layout::{Fill, Style};
+use horizon_ui::app_icon::AppIconView;
+use horizon_ui::controls::{Button, Shape};
 use horizon_ui::floating_window::FloatingWindow;
+use horizon_ui::menus::MenuBar;
+use horizon_ui::look::parts::Variant;
+use horizon_ui::look::{height, space};
 use horizon_ui::panels::{StatusBar, TitleBar, window_action};
-use horizon_ui::{Action, Ui, WidgetId, WindowStack};
+use horizon_ui::publish::PublishForm;
+use horizon_ui::theme::Tone;
+use horizon_ui::{Action, Ui, Widget as _, WidgetId, WindowStack};
 
 use crate::app::HexApp;
 use crate::app::commands::{canonical_command_id, shortcut_for_command_id};
-use crate::app::shell::{WorkspaceMode, status_problems_text, tone_of_problems};
+use crate::app::navigation::NavPicker;
+use crate::app::shell::WorkspaceMode;
 use crate::app::typed_ahead::TypedAhead;
 use crate::app::windows::{Mounted, mount_window};
 use crate::bridge::{AppAction, BottomTab};
-use crate::engine::publish::PublishDialog;
-use crate::engine::bar::{Told, WindowBar};
+use crate::engine::bar::Told;
+use crate::menus::MainMenu;
 use crate::engine::EngineWorkspaceView;
 use crate::settings::{EngineWindowPlace, WindowBounds, keys_shown};
-use crate::look::Mark;
+use crate::look::mark;
 use crate::theme::Theme;
 
 /// The Ui that has the Engine workspace.
@@ -99,10 +107,12 @@ pub(in crate::app) use {engine_ui, front_ui, picker_ui, workspace, workspace_mut
 
 /// The only window that Hex opens beside its first one.
 const TAG: u64 = 1;
-/// The row at the top of the window.
-const BAR: f32 = 48.0;
-const STATUS: f32 = 26.0;
+/// The title bar, as high as that of the first window.
+const BAR: f32 = crate::app::TITLE_BAR_H;
+const STATUS: f32 = height::STATUS;
 const MARK: f32 = 24.0;
+/// How wide the field is that opens the search, as far as there is room.
+const SEARCH: [f32; 2] = [130.0, 420.0];
 /// Below this it isn't a workspace any more.
 const LEAST: [u32; 2] = [900, 560];
 /// A window that wasn't drawn for so long, although a game runs, isn't seen by anybody.
@@ -115,13 +125,20 @@ pub(in crate::app) struct Out {
     /// Whether the list to choose from, such as the command palette, is open here.
     pub(in crate::app) has_picker: bool,
     bar: WidgetId,
+    /// The menus on the title bar, which are about the scene here.
+    pub(in crate::app) menus: MainMenu,
+    /// The field that opens the search, and the button that puts the workspace back into the first window.
+    search: WidgetId,
+    dock: WidgetId,
+    /// The size, the room of the window's buttons and the words that the title bar was laid out for.
+    pub(in crate::app) bar_shown: (Vec2, f32, String, [String; 2]),
     status: StatusRow,
     dialogs: WindowStack,
     typed_ahead: TypedAhead,
     id: Option<SecondaryWindowId>,
     place: Option<SecondaryWindowBounds>,
     minimized: bool,
-    full_screen: bool,
+    pub(in crate::app) full_screen: bool,
     /// It was told to close and does at its next event.
     closes: bool,
     drawn_at: Instant,
@@ -136,7 +153,10 @@ struct StatusRow {
     scene: [usize; 2],
     says: [String; 2],
     game: usize,
-    shown: (usize, usize, String, &'static str),
+    /// What the problems, the message and the game say now.
+    problems_shown: (String, Tone),
+    message_shown: String,
+    game_shown: &'static str,
 }
 
 /// A display as the first window knows it, in pixels.
@@ -381,6 +401,7 @@ fn stays_with_the_engine(action: &AppAction) -> bool {
         | AppAction::SaveAll
         | AppAction::StatusMessage { .. }
         | AppAction::AnswerServer { .. }
+        | AppAction::AnswerAgent { .. }
         | AppAction::ZoomIn
         | AppAction::ZoomOut
         | AppAction::ZoomReset
@@ -388,7 +409,7 @@ fn stays_with_the_engine(action: &AppAction) -> bool {
         AppAction::RunCommand(id) => {
             let id = canonical_command_id(id);
             let starts = ["engine.", "debug.", "run.", "theme.", "appearance.", "view.interface", "view.command_palette", "script_runs."];
-            starts.iter().any(|start| id.starts_with(start)) || matches!(id, "view.full_screen" | "dawn.next_problem")
+            starts.iter().any(|start| id.starts_with(start)) || matches!(id, "view.full_screen" | "dawn.next_problem" | "shell.mode.engine")
         }
         _ => false,
     }
@@ -428,7 +449,7 @@ impl HexApp {
         let Some(events) = self.engine_state.windows.queue.as_ref().map(SecondaryWindowQueue::drain_events) else { return };
         for event in events {
             if let SecondaryWindowEvent::OpenFailed { error, .. } = &event {
-                self.set_status(format!("The Engine couldn't get a window of its own: {error}"), true);
+                self.set_status(format!("Can't open a separate window for the Engine workspace: {error}"), true);
             }
             let Some(out) = &mut self.engine_state.out else { continue };
             match event {
@@ -528,9 +549,9 @@ impl HexApp {
 
     pub(in crate::app) fn engine_pop_out_to(&mut self, wanted: Wanted) {
         if !self.module_enabled(crate::modules::ModuleId::Engine) {
-            self.set_status("Engine module is disabled.", true);
+            self.set_status("The module Engine is disabled", true);
         } else if self.engine_state.windows.queue.is_none() {
-            self.set_status("There is only one window here.", true);
+            self.set_status("Only one window is open", true);
         } else {
             self.engine_state.windows.wanted = Some(wanted);
             self.ui.request_redraw();
@@ -614,13 +635,6 @@ impl HexApp {
         }
     }
 
-    /// A question about a scene opens in the window with the code. Somebody who works in the other one has to see it.
-    pub(in crate::app) fn engine_asks_beside_the_code(&mut self) {
-        if self.engine_state.out.is_some() && self.engine_state.windows.has_keyboard {
-            self.engine_code_window_to_front();
-        }
-    }
-
     pub(super) fn engine_code_window_to_front(&mut self) {
         if let Some(desktop) = &self.engine_state.windows.desktop {
             desktop.bring_to_front();
@@ -640,11 +654,9 @@ impl HexApp {
     }
 
     /// The keyboard goes to the view of the workspace.
-    pub(super) fn engine_take_keyboard(&mut self) {
+    pub(in crate::app) fn engine_take_keyboard(&mut self) {
         let widget = self.engine_state.out.as_ref().map(|out| out.view).or(self.engine_state.widget);
-        let ui = engine_ui!(self);
-        ui.set_focus(widget);
-        ui.request_redraw();
+        engine_ui!(self).set_focus(widget);
     }
 
     pub(in crate::app) fn engine_dialog_show(&mut self, window: Mounted) {
@@ -653,7 +665,6 @@ impl HexApp {
         };
         out.dialogs.open(&mut out.ui, window.frame);
         out.ui.set_focus(Some(window.body));
-        out.ui.request_redraw();
         if !self.engine_state.windows.at_work {
             self.engine_window_to_front();
         }
@@ -673,13 +684,14 @@ impl HexApp {
         if self.engine_state.out.is_some() {
             return;
         }
+        self.engine_color_close();
+        self.engine_kind_put_back();
         let id = self.engine_mount();
         let had_shown = self.engine_state.active;
         if !had_shown {
             self.engine_track_dawn_focus();
         }
         self.nav_close_picker();
-        self.shell_close_command_palette();
         let mut ui = Ui::new();
         ui.set_appearance(self.ui.appearance());
         opaque(&self.theme).apply_to_ui_with_fonts(&mut ui);
@@ -709,15 +721,13 @@ impl HexApp {
 
     /// The window is gone, and the view of the workspace with all it has goes back into the first one.
     fn engine_comes_back(&mut self) {
+        self.engine_color_close();
+        self.engine_kind_put_back();
         let Some(mut out) = self.engine_state.out.take() else { return };
         let id = self.engine_mount();
         move_view(&mut out.ui, out.view, &mut self.ui, id);
-        if let Some(view) = self.ui.get_mut::<EngineWorkspaceView>(id) {
-            view.set_own_window(None);
-        }
         if out.has_picker {
             self.nav_forget_picker();
-            self.shell_forget_palette();
         }
         self.engine_carry_dialogs(&mut out, true);
         let windows = &mut self.engine_state.windows;
@@ -731,12 +741,7 @@ impl HexApp {
             // What was open there stays open, whatever the code shows.
             self.engine_state.dawn_focus = None;
             self.engine_state.active = true;
-            if self.dusk_active() {
-                self.dusk_leave();
-            }
-            if self.agentic_is_active() {
-                self.agentic_set_active(false);
-            }
+            self.shell_leave_others(WorkspaceMode::Engine);
             self.ui.set_visible(id, true);
             self.ui.set_focus(Some(id));
             self.shell_set_workspace_mode(WorkspaceMode::Engine);
@@ -744,23 +749,20 @@ impl HexApp {
                 desktop.bring_to_front();
             }
         } else if !self.should_quit {
-            self.set_status("The Engine workspace is back in this window", false);
+            self.set_status("Engine workspace docked in this window", false);
         }
         self.layout_dirty = true;
         self.ui.request_redraw();
         self.engine_note_place();
     }
 
-    /// The dialogs of the workspace go with it. One that publishes a game has a run that must not end with a window.
+    /// The dialogs of the workspace go with it, with all that was chosen and written in them.
     fn engine_carry_dialogs(&mut self, out: &mut Out, back: bool) {
-        if back {
-            self.script_runs_window_is_gone();
-        }
         let (from, to) = if back { (&mut out.ui, &mut self.ui) } else { (&mut self.ui, &mut out.ui) };
         let Some(old) = self.engine_state.publish.take() else { return };
         let is_open = from.get::<FloatingWindow>(old.frame).is_some_and(FloatingWindow::is_open);
-        let new = mount_window(to, Self::engine_publish_frame(), PublishDialog::empty());
-        if let (Some(old), Some(new)) = (from.get_mut::<PublishDialog>(old.body), to.get_mut::<PublishDialog>(new.body)) {
+        let new = mount_window(to, Self::engine_publish_frame(), PublishForm::new());
+        if let (Some(old), Some(new)) = (from.get_mut::<PublishForm>(old.body), to.get_mut::<PublishForm>(new.body)) {
             std::mem::swap(old, new);
         }
         from.remove(old.frame);
@@ -776,6 +778,8 @@ impl HexApp {
         if let Some(out) = &mut self.engine_state.out {
             out.ui.set_appearance(self.ui.appearance());
             opaque(&self.theme).apply_to_ui_with_fonts(&mut out.ui);
+            // Another font takes other room.
+            out.bar_shown = Default::default();
             out.ui.request_redraw();
         }
     }
@@ -796,7 +800,7 @@ impl HexApp {
         }
         // From here on it is this window that is asked, also whether its list is open.
         self.engine_state.windows.at_work = true;
-        let box_open = self.nav_picker_open() || self.shell_command_palette_open();
+        let box_open = self.nav_picker_open();
         let list_due = self.nav_list_due();
         let Some(out) = &mut self.engine_state.out else { return };
         out.drawn_at = Instant::now();
@@ -808,6 +812,10 @@ impl HexApp {
         match own {
             Some(own) => self.engine_window_frame(&mut with_input(c, &own), dt),
             None => self.engine_window_frame(c, dt),
+        }
+        let size = vec2(c.viewport.width, c.viewport.height);
+        if let Some(wait) = self.start_watch_scene(c, size) {
+            c.commands.request_redraw_after(wait);
         }
         let left: Vec<_> = self.queue.drain().collect();
         self.queue.extend(waiting.into_iter().chain(left));
@@ -845,11 +853,9 @@ impl HexApp {
             play: keys("engine.run"),
             pause: keys("engine.pause_resume"),
             save: keys("file.save"),
-            search: keys("file.quick_open"),
-            dock: keys("engine.pop_out"),
         };
-        if workspace_mut!(self).is_some_and(|view| view.tell(told)) {
-            engine_ui!(self).request_redraw();
+        if let Some(view) = workspace_mut!(self) {
+            view.tell(told);
         }
     }
 
@@ -859,7 +865,9 @@ impl HexApp {
         c.commands.set_interface_scale(self.interface_scale);
         let title = self.engine_window_title();
         let project = self.primary_root().as_deref().and_then(|root| root.file_name()).map(|name| name.to_string_lossy().into_owned());
-        let problems = (self.status.errors, self.status.warnings);
+        let problems = self.status_problems();
+        let bar_keys = ["view.quick_open", "engine.pop_out"]
+            .map(|command| shortcut_for_command_id(command, &self.keybindings.borrow()).map(keys_shown).unwrap_or_default());
         let game = match (self.engine_has_child(), self.engine_state.paused) {
             (false, _) => "Not running",
             (true, true) => "Paused",
@@ -870,24 +878,19 @@ impl HexApp {
             c.commands.set_title(title.as_str());
             out.title = title;
         }
-        let right = out.ui.get::<TitleBar>(out.bar).map_or(0.0, TitleBar::buttons_room);
-        out.lay_out(
-            c.viewport.size(),
-            WindowBar {
-                height: BAR,
-                left: 14.0 + MARK + 10.0,
-                right,
-                project: project.unwrap_or_default(),
-            },
-        );
+        out.lay_out(c.viewport.size(), project.unwrap_or_default(), bar_keys);
         out.say(problems, &self.status.message, game);
         self.engine_tell_bar();
         let Some(out) = &mut self.engine_state.out else { return };
         c.update_ui(&mut out.ui, dt);
+        self.engine_sync_menus();
+        let Some(out) = &mut self.engine_state.out else { return };
         let emitted: Vec<_> = out.ui.drain_actions().collect();
         for (widget, action) in emitted {
             self.engine_window_action(c, widget, &action);
         }
+        self.engine_color_tick();
+        self.engine_kind_tick();
         if let Some(out) = &mut self.engine_state.out
             && !out.dialogs.is_empty()
         {
@@ -906,11 +909,13 @@ impl HexApp {
             }
             let stays = stays_with_the_engine(&action);
             self.dispatch(action);
-            if !stays {
+            // A list that it opened is in this window, and what is chosen from it comes back here.
+            if !stays && !self.nav_picker_open() {
                 self.engine_code_to_front();
             }
         }
         self.engine_window_pickers(dt);
+        self.ask_tick();
         // A first window that is down in the taskbar hears nothing of the debugger.
         let windows = &self.engine_state.windows;
         if self.engine_state.child.is_some() && windows.code_drawn_at.is_none_or(|at| at.elapsed() > UNSEEN) {
@@ -948,12 +953,20 @@ impl HexApp {
             if matches!(action, Action::Selected(item) if *item == out.status.problems) {
                 self.queue.push(AppAction::ShowBottomTab(BottomTab::Problems));
             }
+        } else if widget == out.search {
+            self.nav_open_picker(NavPicker::Files);
+        } else if widget == out.dock {
+            self.engine_dock();
         } else if widget == out.view {
             self.engine_workspace_action(action);
+        } else if let Some(picked) = out.menus.picked(widget, action) {
+            self.queue.push(picked);
         } else {
             let _ = self.engine_publish_action(widget, action)
-                || self.nav_handle_ui_action(widget, action)
-                || self.shell_route_palette_action(widget, action);
+                || self.engine_color_action(widget, action)
+                || self.engine_kind_action(widget, action)
+                || self.ask_answered(widget, action)
+                || self.nav_handle_ui_action(widget, action);
         }
     }
 
@@ -979,8 +992,7 @@ impl HexApp {
     /// At the end of a frame of the first window: the other one draws if something in it has changed.
     fn engine_window_follow(&self) {
         let Some(out) = &self.engine_state.out else { return };
-        let says_else = out.status.shown.2 != self.status.message
-            || (out.status.shown.0, out.status.shown.1) != (self.status.errors, self.status.warnings);
+        let says_else = out.status.message_shown != self.status.message || out.status.problems_shown != self.status_problems();
         if (out.ui.needs_redraw() || says_else)
             && let (Some(queue), Some(id)) = (&self.engine_state.windows.queue, out.id)
         {
@@ -1012,6 +1024,12 @@ fn with_input<'a>(c: &'a mut SceneContext<'_>, input: &'a InputState) -> SceneCo
     }
 }
 
+/// Puts a button of the title bar there.
+fn put(ui: &mut Ui, id: WidgetId, position: Vec2, wide: f32) {
+    let size = vec2(wide, height::BUTTON);
+    ui.set_style(id, Style { anchor: Origin::TopLeft, pivot: Some(Origin::TopLeft), position, size, ..Style::default() });
+}
+
 impl Out {
     fn new(mut ui: Ui) -> Self {
         let mut bar = TitleBar::new("");
@@ -1031,20 +1049,28 @@ impl Out {
         );
         let view = ui.add(EngineWorkspaceView::new());
         ui.set_z(view, 1);
-        let mark = ui.add(Mark);
-        ui.set_z(mark, 2);
+        let icon = ui.add(AppIconView::new(mark::ICON.clone(), "Hex"));
+        ui.set_z(icon, 2);
         ui.set_style(
-            mark,
+            icon,
             Style {
                 anchor: Origin::TopLeft,
                 pivot: Some(Origin::TopLeft),
-                position: vec2(14.0, (BAR - MARK) * 0.5),
+                position: vec2(space::EDGE, ((BAR - MARK) * 0.5).round()),
                 size: Vec2::splat(MARK),
                 ..Style::default()
             },
         );
+        let search = ui.add(Button::tool("Search").shaped(Shape::Field));
+        ui.set_tooltip(search, Some("Search files and scenes"));
+        let dock = ui.add(Button::tool("Dock in Hex").with_variant(Variant::Secondary));
+        ui.set_tooltip(dock, Some("Dock the Engine workspace in the main window. Closing this window does the same"));
+        let mut menus = MainMenu::default();
+        for id in [menus.mount(&mut ui), search, dock] {
+            ui.set_z(id, 2);
+        }
         let mut row = StatusBar::new();
-        let problems = row.add_item("", false, true, "Show the problems in the window with the code");
+        let problems = row.add_item("", false, true, "Show Problems in the Code window");
         let message = row.add("", false);
         let scene = [row.add("", true), row.add("", true)];
         let game = row.add("", true);
@@ -1065,7 +1091,11 @@ impl Out {
             view,
             has_picker: false,
             bar,
-            status: StatusRow { bar: row, problems, message, scene, game, shown: (usize::MAX, 0, String::new(), ""), says: Default::default() },
+            menus,
+            search,
+            dock,
+            bar_shown: Default::default(),
+            status: StatusRow { bar: row, problems, message, scene, game, problems_shown: (String::new(), Tone::Neutral), message_shown: String::new(), game_shown: "", says: Default::default() },
             dialogs: WindowStack::new(),
             typed_ahead: TypedAhead::default(),
             id: None,
@@ -1078,24 +1108,59 @@ impl Out {
         }
     }
 
-    fn lay_out(&mut self, size: Vec2, bar: WindowBar) {
-        if let Some(view) = self.ui.get_mut::<EngineWorkspaceView>(self.view)
-            && view.set_own_window(Some(bar))
-        {
-            self.ui.request_redraw();
-        }
-        let wanted = vec2(size.x, (size.y - STATUS).max(1.0));
+    fn lay_out(&mut self, size: Vec2, project: String, keys: [String; 2]) {
+        let wanted = vec2(size.x, (size.y - BAR - STATUS).max(1.0));
         if self.ui.style(self.view).is_some_and(|style| style.size != wanted)
             && let Some(style) = self.ui.style_mut(self.view)
         {
             style.anchor = Origin::TopLeft;
             style.pivot = Some(Origin::TopLeft);
-            style.position = Vec2::ZERO;
+            style.position = vec2(0.0, BAR);
             style.size = wanted;
+        }
+        let room = self.ui.get::<TitleBar>(self.bar).map_or(0.0, TitleBar::buttons_room);
+        let bar = (size, room, project, keys);
+        if self.bar_shown != bar {
+            self.lay_out_bar(&bar);
+            self.bar_shown = bar;
         }
     }
 
-    fn say(&mut self, (errors, warnings): (usize, usize), message: &str, game: &'static str) {
+    /// The search in the middle, where it is in the first window too, and the way back beside the buttons of the window.
+    fn lay_out_bar(&mut self, (size, room, project, [search_keys, dock_keys]): &(Vec2, f32, String, [String; 2])) {
+        let says = if project.is_empty() { "Search".to_owned() } else { format!("Search {project}") };
+        for (id, label, keys) in [(self.search, Some(says), search_keys), (self.dock, None, dock_keys)] {
+            if let Some(button) = self.ui.get_mut::<Button>(id) {
+                if let Some(label) = label {
+                    button.label = label;
+                }
+                button.set_keys(keys.as_str());
+            }
+        }
+        let y = ((BAR - height::BUTTON) * 0.5).round();
+        let font = self.ui.font.clone();
+        let wide = self.ui.get::<Button>(self.dock).map_or(0.0, |button| button.measure(&font, *size).x).ceil();
+        let right = size.x - room - space::GAP - wide;
+        put(&mut self.ui, self.dock, vec2(right, y), wide);
+        let [least, most] = SEARCH;
+        let mut left = space::EDGE + MARK + space::NEAR;
+        // The menus that have no room beside the search are in one behind the others.
+        let for_menus = right - space::STEP * 2.0 - least - left;
+        if let Some(id) = self.menus.widget_id() {
+            let wide = self.ui.get::<MenuBar>(id).map_or(0.0, |menus| menus.width_in(&font, for_menus)).ceil();
+            let size = vec2(wide, BAR);
+            let style = Style { anchor: Origin::TopLeft, pivot: Some(Origin::TopLeft), position: vec2(left, 0.0), size, ..Style::default() };
+            self.ui.set_style(id, style);
+            left += wide + space::STEP;
+        }
+        let free = right - space::STEP - left;
+        let wide = free.clamp(0.0, most).round();
+        let x = ((size.x - wide) * 0.5).min(right - space::STEP - wide).max(left).round();
+        put(&mut self.ui, self.search, vec2(x, y), wide);
+        self.ui.set_visible(self.search, free >= least);
+    }
+
+    fn say(&mut self, problems: (String, Tone), message: &str, game: &'static str) {
         let says = self.ui.get::<EngineWorkspaceView>(self.view).map(EngineWorkspaceView::says).unwrap_or_default();
         if says != self.status.says {
             if let Some(row) = self.ui.get_mut::<StatusBar>(self.status.bar) {
@@ -1105,20 +1170,21 @@ impl Out {
             }
             self.status.says = says;
         }
-        let shown = &self.status.shown;
-        if (shown.0, shown.1, shown.2.as_str(), shown.3) == (errors, warnings, message, game) {
+        let shown = &self.status;
+        if (&shown.problems_shown, shown.message_shown.as_str(), shown.game_shown) == (&problems, message, game) {
             return;
         }
-        self.status.shown = (errors, warnings, message.to_owned(), game);
-        let ink = self.ui.theme.ink_of(tone_of_problems(errors, warnings));
+        let ink = self.ui.theme.ink_of(problems.1);
         if let Some(row) = self.ui.get_mut::<StatusBar>(self.status.bar) {
-            row.set_text(self.status.problems, status_problems_text(errors, warnings));
+            row.set_text(self.status.problems, &problems.0);
             if let Some(item) = row.item_mut(self.status.problems) {
                 item.color = Some(ink);
             }
             row.set_text(self.status.message, message);
             row.set_text(self.status.game, game);
         }
+        message.clone_into(&mut self.status.message_shown);
+        (self.status.problems_shown, self.status.game_shown) = (problems, game);
         self.ui.request_redraw();
     }
 }

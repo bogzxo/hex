@@ -7,9 +7,10 @@ use horizon_ui::commands::{
 };
 use horizon_ui::menus::MenuBar;
 
+use super::HexApp;
 use crate::bridge::{AppAction, BottomTab, CommandDescriptor, SidebarView};
 use crate::settings::{
-    DEFAULT_EXTRAS, KeyBindingEntry, KeySource, KeyWhen, Keybindings, VISUAL_STUDIO_EXTRAS,
+    DEFAULT_EXTRAS, KeyBindingEntry, KeySource, Keybindings, VISUAL_STUDIO_EXTRAS, keys_shown,
 };
 
 /// Maximum wait between the first and second key of a chord (matches `horizon-ui` and C# Hex).
@@ -198,6 +199,7 @@ pub fn dawn_catalog() -> Vec<CommandDescriptor> {
             "Shift+Alt+Z",
         ),
         ("dawn.word_wrap", "View: Toggle Word Wrap", "View", "Alt+Z"),
+        ("view.show_tip", "View: Show Tooltip", "View", "Ctrl+K Ctrl+I"),
         ("view.toggle_minimap", "View: Toggle Minimap", "View", ""),
         ("view.toggle_hidden_files", "View: Toggle Hidden Files", "View", ""),
         ("view.toggle_line_numbers", "View: Toggle Line Numbers", "View", ""),
@@ -451,11 +453,32 @@ pub fn catalog() -> Vec<CommandDescriptor> {
             action: AppAction::RunCommand("settings.open_file".to_string()),
         },
         CommandDescriptor {
+            id: "settings.open_project_file",
+            label: "Preferences: Open Workspace Settings (File)",
+            category: "View",
+            shortcut: "",
+            action: AppAction::RunCommand("settings.open_project_file".to_string()),
+        },
+        CommandDescriptor {
             id: "keybindings.open_file",
             label: "Preferences: Open Keyboard Shortcuts (File)",
             category: "View",
             shortcut: "",
             action: AppAction::RunCommand("keybindings.open_file".to_string()),
+        },
+        CommandDescriptor {
+            id: "settings.export",
+            label: "Preferences: Export Settings...",
+            category: "View",
+            shortcut: "",
+            action: AppAction::RunCommand("settings.export".to_string()),
+        },
+        CommandDescriptor {
+            id: "settings.import",
+            label: "Preferences: Import Settings...",
+            category: "View",
+            shortcut: "",
+            action: AppAction::RunCommand("settings.import".to_string()),
         },
         CommandDescriptor {
             id: "view.zoom_in",
@@ -557,7 +580,7 @@ pub fn catalog() -> Vec<CommandDescriptor> {
         },
         CommandDescriptor {
             id: "app.quit",
-            label: "File: Exit HexRS",
+            label: "File: Exit Hex",
             category: "File",
             shortcut: crate::settings::QUIT,
             action: AppAction::Quit,
@@ -790,7 +813,7 @@ pub fn sync_menu_shortcuts(bar: &mut MenuBar, keybindings: &Keybindings) {
 
 /// Live focus and workbench state evaluated on each key press.
 ///
-/// Mirrors C# `DawnScene.Keys.cs` (`UpdateKeys`) and `DawnScene.KeysWindow.When.cs` (`KeyWhen`).
+/// Mirrors C# `DawnScene.Keys.cs` (`UpdateKeys`).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct CommandContext {
     /// A modal dialog, key-capture prompt, or release-notes window owns the keyboard.
@@ -805,10 +828,6 @@ pub struct CommandContext {
     pub editor_focused: bool,
     /// The in-editor Find/Replace bar currently has keyboard focus.
     pub find_bar_focused: bool,
-    /// The Settings page currently has keyboard focus (`SettingsPage.HasKeyboard()`).
-    pub settings_focused: bool,
-    /// A designer/layout canvas is active.
-    pub designer_active: bool,
     /// Any text editing control (editor, find bar, search/filter box) has keyboard focus.
     pub text_focused: bool,
     /// At least one document tab is open in the editor.
@@ -823,6 +842,8 @@ pub struct CommandContext {
     pub engine_active: bool,
     /// A notebook is the tab in front.
     pub notebook_active: bool,
+    /// The layout designer is in front.
+    pub designer_active: bool,
     /// An edit by the AI is asked for or waits for an answer.
     pub ai_editing: bool,
     /// The search in all files lists something, and no comparison is in front, where its keys mean something else.
@@ -845,20 +866,6 @@ impl CommandContext {
         self.text_focused || self.editor_focused || self.find_bar_focused || self.palette_open
     }
 
-    /// Evaluate whether a binding's `when` context matches the current focus state.
-    pub const fn matches_when(self, when: KeyWhen) -> bool {
-        match when {
-            KeyWhen::Global => true,
-            KeyWhen::Editor => {
-                !self.designer_active
-                    && (self.editor_focused || self.find_bar_focused || self.has_active_document)
-            }
-            KeyWhen::Designer => self.designer_active,
-            KeyWhen::Terminal => self.terminal_focused,
-            KeyWhen::Palette => self.palette_open,
-            KeyWhen::Settings => self.settings_focused,
-        }
-    }
 }
 
 /// Result of feeding a key press or frame input into [`CommandRouter`].
@@ -922,6 +929,14 @@ impl CommandRouter {
         if self.hint.as_ref().is_some_and(|h| !h.missed) {
             self.hint = None;
         }
+    }
+
+    /// How long until [`tick`](Self::tick) has something to put away.
+    pub fn turns_in(&self, now_seconds: f64) -> Option<std::time::Duration> {
+        let pending = self.pending.map(|(_, at)| at + CHORD_WAIT_SECONDS);
+        let missed = self.hint.as_ref().filter(|hint| hint.missed).map(|hint| hint.started_at + CHORD_HINT_MISSED_SECONDS);
+        let next = pending.into_iter().chain(missed).reduce(f64::min)?;
+        Some(std::time::Duration::from_secs_f64((next - now_seconds).max(0.0)))
     }
 
     /// Expire stale pending chords and missed-chord status hints.
@@ -1017,17 +1032,6 @@ impl CommandRouter {
             return CommandOutcome::None;
         }
 
-        // Settings owns Ctrl+F for its page search (`DawnScene.SettingsFindPressed`).
-        if ctx.settings_focused
-            && stroke.control
-            && !stroke.shift
-            && !stroke.alt
-            && stroke.key == Key::F
-        {
-            self.cancel_chord();
-            return CommandOutcome::None;
-        }
-
         // Let the focused Find/Replace bar handle its own navigation, toggle, and edit keys.
         if ctx.find_bar_focused && self.pending.is_none() && find_bar_owns_stroke(stroke) {
             return CommandOutcome::None;
@@ -1046,7 +1050,7 @@ impl CommandRouter {
                 return CommandOutcome::Action(action);
             }
             let text = format!(
-                "{} {} does nothing here",
+                "{} {} isn't available here",
                 format_key_stroke(first),
                 format_key_stroke(stroke)
             );
@@ -1092,7 +1096,7 @@ impl CommandRouter {
         }
 
         // A pending-chord prefix takes precedence over a single-stroke binding on the same key.
-        if has_chord_start(stroke, typing, keybindings, commands, ctx, can_pick) {
+        if has_chord_start(stroke, typing, keybindings, commands, can_pick) {
             let text = format!("{} …", format_key_stroke(stroke));
             self.pending = Some((stroke, ctx.now_seconds));
             self.hint = Some(ChordHint {
@@ -1147,6 +1151,100 @@ fn belongs_to_a_mode(command_id: &str) -> bool {
             | "ai.retry"
             | "dawn.macro_replay"
     )
+}
+
+/// Where the keys of a command count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KeyPlace {
+    #[default]
+    Everywhere,
+    Code,
+    Engine,
+    Designer,
+    Notebook,
+    Preview,
+    /// The workspace of the terminal.
+    Terminal,
+    /// While a program is debugged.
+    Debugging,
+    /// While the search in all files has hits.
+    Hits,
+    /// While an edit of the AI waits for an answer. It ends when another tab comes to the front.
+    AiEdit,
+    /// Once a macro is recorded.
+    Macro,
+}
+
+impl KeyPlace {
+    /// The place in words, nothing for everywhere.
+    pub const fn says(self) -> &'static str {
+        match self {
+            Self::Everywhere => "",
+            Self::Code => "in code",
+            Self::Engine => "in Engine",
+            Self::Designer => "in the designer",
+            Self::Notebook => "in a notebook",
+            Self::Preview => "in a preview",
+            Self::Terminal => "in the terminal",
+            Self::Debugging => "while debugging",
+            Self::Hits => "with search results",
+            Self::AiEdit => "during an AI edit",
+            Self::Macro => "with a recorded macro",
+        }
+    }
+
+    /// Only one of these is in front at a time.
+    const fn is_in_front(self) -> bool {
+        use KeyPlace::{AiEdit, Code, Designer, Engine, Notebook, Preview, Terminal};
+        matches!(self, Code | Engine | Designer | Notebook | Preview | Terminal | AiEdit)
+    }
+
+    /// Whether a key can mean something in both places at once.
+    pub fn meets(self, other: Self) -> bool {
+        // The edit stands in the code.
+        let is_in_the_code = |one, other| one == Self::AiEdit && other == Self::Code;
+        self == other
+            || is_in_the_code(self, other)
+            || is_in_the_code(other, self)
+            || !(self.is_in_front() && other.is_in_front())
+    }
+}
+
+/// Where the keys of `command` count, as [`is_command_available`] has it.
+pub fn key_place(command: &str) -> KeyPlace {
+    let id = canonical_command_id(command);
+    let (group, _) = id.split_once('.').unwrap_or((id, ""));
+    match id {
+        "edit.find_in_files" | "edit.replace_in_files" => KeyPlace::Everywhere,
+        "go.line" | "go.symbol" => KeyPlace::Code,
+        "search.next_result" | "search.previous_result" => KeyPlace::Hits,
+        "dusk.page" => KeyPlace::Terminal,
+        // It opens the designer.
+        "designer.toggle" | "designer.side_by_side" => KeyPlace::Everywhere,
+        "debug.stop" | "debug.restart" | "debug.detach" | "debug.step_back" | "debug.reverse_continue" | "debug.step_over"
+        | "debug.step_into" | "debug.step_out" | "debug.run_to_cursor" | "debug.copy_call_stack" => KeyPlace::Debugging,
+        _ if belongs_to_a_mode(id) => match group {
+            "engine" => KeyPlace::Engine,
+            "notebook" => KeyPlace::Notebook,
+            "dawn" => KeyPlace::Macro,
+            _ => KeyPlace::AiEdit,
+        },
+        _ => match group {
+            "edit" | "lsp" => KeyPlace::Code,
+            "designer" => KeyPlace::Designer,
+            "preview" => KeyPlace::Preview,
+            _ if id.starts_with("dawn.carets") => KeyPlace::Code,
+            _ => KeyPlace::Everywhere,
+        },
+    }
+}
+
+/// Whether nobody can say which of two commands with the same keys is meant. One that counts in a place of its own goes first there.
+pub fn keys_clash(one: &str, other: &str) -> bool {
+    // The workspace of the terminal looks for its own keys first.
+    let has_its_own = |command: &str| belongs_to_a_mode(command) || key_place(command) == KeyPlace::Terminal;
+    let rank = |command: &str| (!has_its_own(command), !is_conditional_command(command));
+    key_place(one).meets(key_place(other)) && rank(one) == rank(other)
 }
 
 /// Default availability guard matching C# `IsEnabled` / `IsVisible` checks for built-in commands.
@@ -1219,6 +1317,7 @@ pub fn is_command_available(ctx: CommandContext, command_id: &str) -> bool {
         | "debug.step_out"
         | "debug.run_to_cursor"
         | "debug.copy_call_stack" => ctx.is_debugging,
+        id if key_place(id) == KeyPlace::Designer => ctx.designer_active,
         _ => true,
     }
 }
@@ -1278,6 +1377,32 @@ pub(super) fn shortcut_for_command_id<'a>(command_id: &str, keybindings: &'a Key
         }
     }
     None
+}
+
+impl HexApp {
+    /// `text` with the keys that `command` has now in place of `{keys}`. If it has none, the brackets or the sentence they stand in
+    /// go too.
+    pub(super) fn with_keys(&self, text: &str, command: &str) -> String {
+        let keybindings = self.keybindings.borrow();
+        let keys = shortcut_for_command_id(command, &keybindings).filter(|keys| !keys.is_empty());
+        said_with_keys(text, keys.map(keys_shown).as_deref())
+    }
+}
+
+fn said_with_keys(text: &str, keys: Option<&str>) -> String {
+    let Some((before, after)) = text.split_once("{keys}") else { return text.to_owned() };
+    if let Some(keys) = keys {
+        return format!("{before}{keys}{after}");
+    }
+    if let (Some((before, _)), Some((_, after))) = (before.rsplit_once(" ("), after.split_once(')')) {
+        return format!("{before}{after}");
+    }
+    // Without its keys the sentence says nothing.
+    let after = after.find(". ").map_or("", |at| &after[at + 1..]);
+    match before.rfind([',', '.', ':']) {
+        Some(at) => format!("{}{after}", &before[..at]),
+        None => after.trim_start().to_owned(),
+    }
 }
 
 fn menu_command_id(menu_id: u64) -> Option<&'static str> {
@@ -1417,6 +1542,8 @@ fn command_id_aliases(command_id: &str) -> &'static [&'static str] {
         "code_server.find_references" => &["lsp.find_references"],
         "view.quick_open" => &["find_menu.go_to_file"],
         "find_menu.go_to_file" => &["view.quick_open"],
+        "open_shortcuts" => &["menus.shortcuts"],
+        "menus.shortcuts" => &["open_shortcuts"],
         "view.command_palette" => &["menus.command_palette"],
         "menus.command_palette" => &["view.command_palette"],
         "view.toggle_bottom" => &["view.toggle_panel"],
@@ -1440,9 +1567,8 @@ fn command_id_aliases(command_id: &str) -> &'static [&'static str] {
 }
 
 /// Priority tuple mirroring C# `DawnScene.KeysWindow.When.InKeyOrder`:
-/// context-specific `when` first, then conditional commands, then user overrides, then source order.
-fn entry_priority(entry: &KeyBindingEntry, order: usize) -> (u8, u8, u8, usize) {
-    let context_rank = if entry.when == KeyWhen::Global { 1 } else { 0 };
+/// conditional commands first, then user overrides, then source order.
+fn entry_priority(entry: &KeyBindingEntry, order: usize) -> (u8, u8, usize) {
     let conditional_rank = if is_conditional_command(&entry.command_id) {
         0
     } else {
@@ -1451,9 +1577,8 @@ fn entry_priority(entry: &KeyBindingEntry, order: usize) -> (u8, u8, u8, usize) 
     let source_rank = match entry.source {
         KeySource::User => 0,
         KeySource::Default => 1,
-        KeySource::Extension => 2,
     };
-    (context_rank, conditional_rank, source_rank, order)
+    (conditional_rank, source_rank, order)
 }
 
 fn is_conditional_command(command_id: &str) -> bool {
@@ -1488,6 +1613,9 @@ fn is_conditional_command(command_id: &str) -> bool {
             | "go.prev_tab"
             | "debug.stop"
             | "debug.restart"
+            | "debug.detach"
+            | "debug.step_back"
+            | "debug.reverse_continue"
             | "debug.step_over"
             | "debug.step_into"
             | "debug.step_out"
@@ -1523,11 +1651,10 @@ fn has_chord_start(
     typing: bool,
     keybindings: &Keybindings,
     commands: &[CommandDescriptor],
-    ctx: CommandContext,
     can_pick: &impl Fn(&str) -> bool,
 ) -> bool {
     for entry in keybindings.entries() {
-        if entry.shortcut.is_empty() || !ctx.matches_when(entry.when) {
+        if entry.shortcut.is_empty() {
             continue;
         }
         if typing && !entry.while_typing {
@@ -1571,9 +1698,9 @@ fn match_chord(
     let typing = ctx.is_typing();
     let is_second = second.is_some();
 
-    let mut best: Option<((u8, u8, u8, usize), AppAction)> = None;
+    let mut best: Option<((u8, u8, usize), AppAction)> = None;
     for (order, entry) in keybindings.entries().iter().enumerate() {
-        if entry.shortcut.is_empty() || !ctx.matches_when(entry.when) {
+        if entry.shortcut.is_empty() {
             continue;
         }
         if typing && !is_second && !entry.while_typing {

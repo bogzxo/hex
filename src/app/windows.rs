@@ -26,7 +26,9 @@ pub(crate) struct Mounted {
 }
 
 /// Puts `body` into `frame` on the root of `ui`, hidden until it is opened.
-pub(crate) fn mount_window(ui: &mut Ui, frame: FloatingWindow, body: impl Widget) -> Mounted {
+pub(crate) fn mount_window(ui: &mut Ui, mut frame: FloatingWindow, body: impl Widget) -> Mounted {
+    // It is only there. Until it is shown it doesn't count as open.
+    frame.close();
     let frame = ui.add(frame);
     let fill = || Style {
         anchor: Origin::TopLeft,
@@ -67,6 +69,15 @@ impl HexApp {
         if self.windows.close(&mut self.ui, window.frame) {
             self.ui.request_redraw();
         }
+    }
+
+    /// What somebody wants of what is in a window. Its contents are only touched if there is something, since a view is built and
+    /// drawn anew after that.
+    pub(super) fn window_wants<V: Widget, W>(&mut self, window: Option<Mounted>, has: fn(&V) -> bool, take: fn(&mut V) -> Vec<W>) -> Vec<W> {
+        let Some(body) = window.map(|window| window.body).filter(|body| self.ui.get::<V>(*body).is_some_and(has)) else {
+            return Vec::new();
+        };
+        self.ui.get_mut::<V>(body).map(take).unwrap_or_default()
     }
 
     /// Whether the window is open. A window on its way out is not.
@@ -143,9 +154,9 @@ mod tests {
     #[test]
     fn each_window_opens_modal_in_front_and_escape_closes_only_the_front_one() {
         let mut app = HexApp::new(LaunchOptions::default());
-        app.subwindows_open_about();
+        app.help_run_command("help.about");
         let about = app.windows_front().expect("About is open");
-        app.subwindows_open_hidl_reference();
+        app.help_run_command("help.hidl");
         let reference = app.windows_front().expect("the reference is open");
         assert_ne!(about, reference);
         assert!(app.ui.z(reference) > app.ui.z(about));
@@ -170,7 +181,7 @@ mod tests {
         settle(&mut app, InputState::default());
         let corner = glam::vec2(8.0, 120.0);
         let behind = app.ui.hit_test(corner);
-        app.subwindows_open_about();
+        app.help_run_command("help.about");
         settle(&mut app, InputState::default());
         let front = app.windows_front().expect("About is open");
         assert_eq!(app.ui.hit_test(corner), Some(front));

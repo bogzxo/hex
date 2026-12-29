@@ -174,9 +174,9 @@ pub fn shape_from_tree(tree: &LayoutTree) -> (LayoutShape, IdMap) {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
     Set { owner: String, key: String, value: WireValue, gesture: Option<u64> },
-    SetMany { owner: String, values: Vec<(String, WireValue)>, label: String },
+    SetMany { owner: String, values: Vec<(String, WireValue)>, label: String, gesture: Option<u64> },
     /// Several properties of several components as one step (aligning a selection).
-    SetEach { edits: Vec<(String, Vec<(String, WireValue)>)>, label: String },
+    SetEach { edits: Vec<(String, Vec<(String, WireValue)>)>, label: String, gesture: Option<u64> },
     Clear { owner: String, key: String },
     Rename { from: String, to: String },
     Add { kind: String, name: String, parent: Option<String>, index: Option<usize>, properties: Vec<(String, WireValue)> },
@@ -208,6 +208,40 @@ impl Change {
             Self::Paste { label, .. } => label.clone(),
             Self::Group { name, .. } => format!("group into {name}"),
         }
+    }
+
+    /// The gesture it belongs to, such as a drag. All changes of one are one step of the history.
+    pub const fn gesture(&self) -> Option<u64> {
+        match self {
+            Self::Set { gesture, .. } | Self::SetMany { gesture, .. } | Self::SetEach { gesture, .. } => *gesture,
+            _ => None,
+        }
+    }
+
+    /// The values it writes, each with its component and its property.
+    pub fn values(&self) -> Vec<(&str, &str, &WireValue)> {
+        fn of<'a>(owner: &'a str, values: &'a [(String, WireValue)]) -> Vec<(&'a str, &'a str, &'a WireValue)> {
+            values.iter().map(|(key, value)| (owner, key.as_str(), value)).collect()
+        }
+        match self {
+            Self::Set { owner, key, value, .. } => vec![(owner, key, value)],
+            Self::SetMany { owner, values, .. } => of(owner, values),
+            Self::SetEach { edits, .. } => edits.iter().flat_map(|(owner, values)| of(owner, values)).collect(),
+            _ => vec![],
+        }
+    }
+
+    /// The value it gives a property of a component, if it does.
+    pub fn value_of(&self, name: &str, property: &str) -> Option<&WireValue> {
+        self.values().into_iter().find(|(owner, key, _)| (*owner, *key) == (name, property)).map(|(_, _, value)| value)
+    }
+
+    /// Whether nothing is left of `last` once this one is made: it writes the same values again, or it is the next step of the
+    /// gesture that wrote them.
+    pub fn replaces(&self, last: &Self) -> bool {
+        let (new, old) = (self.values(), last.values());
+        let is_next = self.gesture().is_some() && self.gesture() == last.gesture() || matches!((self, last), (Self::Set { .. }, Self::Set { .. }));
+        !old.is_empty() && is_next && old.iter().all(|(owner, key, _)| new.iter().any(|(other, same, _)| (owner, key) == (other, same)))
     }
 }
 
@@ -460,6 +494,11 @@ impl ServiceModel {
         }
     }
 
+    /// Forgets that the current revision was already asked for, so a stale reply is requested again.
+    pub fn forget_context(&mut self) {
+        self.asked_context = None;
+    }
+
     /// Asks which component a place of the code is in, once for each place.
     pub fn ask_node_at(&mut self, at: WirePosition) {
         if self.available && self.last_node_at != Some(at) {
@@ -472,6 +511,15 @@ impl ServiceModel {
         if self.available {
             self.queue(ServiceRequest::AssetThumbnail { path: path.to_owned(), inline });
         }
+    }
+
+    pub fn has_requests(&self) -> bool {
+        !self.outbox.is_empty()
+    }
+
+    /// Whether [`Self::ask_context`] would ask for something.
+    pub fn wants_context(&self, revision: u64) -> bool {
+        self.available && (!self.asked_capabilities || self.asked_context != Some(revision))
     }
 
     pub fn take_requests(&mut self) -> Vec<ServiceRequest> {
@@ -498,7 +546,7 @@ impl ServiceModel {
     pub fn begin_edit(&mut self, change: Change, operations: Vec<WireOp>, revision: u64) -> Result<u64, String> {
         if let Some(capabilities) = &self.capabilities {
             if operations.len() > capabilities.max_operations {
-                return Err("that is more at once than the server takes".to_owned());
+                return Err("The change is too large for the language server".to_owned());
             }
             for operation in &operations {
                 let name = match operation {
@@ -613,6 +661,20 @@ mod tests {
             vec![WireOp::SetProperty { node: "0".to_owned(), name: "spacing".to_owned(), value: WireValue::Int(12) }]
         );
         assert!(operations_for(&Change::Clear { owner: "menu".to_owned(), key: "padding".to_owned() }, &tree, &ids).is_err());
+    }
+
+    #[test]
+    fn the_next_step_of_a_drag_takes_the_place_of_the_last_one() {
+        let moved = |x: i64, gesture: u64| Change::SetEach {
+            edits: vec![("a".to_owned(), vec![("x".to_owned(), WireValue::Int(x))]), ("b".to_owned(), vec![("x".to_owned(), WireValue::Int(x))])],
+            label: "move".to_owned(),
+            gesture: Some(gesture),
+        };
+        assert!(moved(2, 1).replaces(&moved(1, 1)) && !moved(2, 2).replaces(&moved(1, 1)));
+        assert_eq!(moved(2, 1).value_of("b", "x"), Some(&WireValue::Int(2)));
+        let one = |key: &str| Change::Set { owner: "a".to_owned(), key: key.to_owned(), value: WireValue::Int(1), gesture: None };
+        assert!(one("x").replaces(&one("x")) && !one("x").replaces(&one("y")), "typed again before it was sent");
+        assert!(!one("x").replaces(&moved(1, 1)), "the other component keeps its step");
     }
 
     #[test]

@@ -135,11 +135,11 @@ impl HexApp {
     /// They are numbered, the first number free; the extension is all a language needs.
     pub(super) fn dawn_new_scratchpad(&mut self, extension: &str) {
         let Some(dir) = folder() else {
-            self.set_status("No data folder to keep a scratchpad in", true);
+            self.set_status("No data folder for scratchpads", true);
             return;
         };
         if let Err(err) = fs::create_dir_all(&dir) {
-            self.set_status(format!("Could not make a scratchpad: {err}"), true);
+            self.set_status(format!("Can't create a scratchpad: {err}"), true);
             return;
         }
         self.dawn_scratch_sweep();
@@ -162,7 +162,7 @@ impl HexApp {
         };
         let path = dir.join(format!("scratch {number}{extension}"));
         if let Err(err) = fs::write(&path, "") {
-            self.set_status(format!("Could not make a scratchpad: {err}"), true);
+            self.set_status(format!("Can't create a scratchpad: {err}"), true);
             return;
         }
         self.open_file_at(path, Some(0), Some(0));
@@ -202,7 +202,7 @@ impl HexApp {
     pub(super) fn dawn_open_scratchpad(&mut self) {
         self.dawn_scratch_sweep();
         let Some(dir) = folder() else {
-            self.set_status("No data folder to keep scratchpads in", true);
+            self.set_status("No data folder for scratchpads", true);
             return;
         };
         let mut files: Vec<(PathBuf, u64)> = fs::read_dir(&dir)
@@ -223,7 +223,7 @@ impl HexApp {
             })
             .unwrap_or_default();
         if files.is_empty() {
-            self.set_status("There are no scratchpads yet (Ctrl+N makes one)", false);
+            self.set_status(self.with_keys("No scratchpads. Press {keys} to create one", "dawn.new_scratchpad"), false);
             return;
         }
         files.sort_by(|a, b| b.1.cmp(&a.1));
@@ -262,12 +262,12 @@ impl HexApp {
             .map(Path::to_path_buf)
             .filter(|p| is_scratchpad(p))
         else {
-            self.set_status("This is not a scratchpad", true);
+            self.set_status("Not a scratchpad", true);
             return;
         };
         let Some(root) = self.primary_root() else {
             self.set_status(
-                "Open a folder first: a scratchpad moves into the workspace",
+                "Open a folder first. The scratchpad is moved into the workspace.",
                 true,
             );
             return;
@@ -289,7 +289,7 @@ impl HexApp {
         let moved = fs::rename(&from, &to)
             .or_else(|_| fs::copy(&from, &to).and_then(|_| fs::remove_file(&from)));
         if let Err(err) = moved {
-            self.set_status(format!("Could not move the scratchpad: {err}"), true);
+            self.set_status(format!("Can't move the scratchpad: {err}"), true);
             return;
         }
         self.with_editor(|ed| ed.retarget_path(&from, &to));
@@ -297,7 +297,7 @@ impl HexApp {
         self.tabs_dirty = true;
         self.workspace_refresh();
         self.set_status(
-            format!("Moved into the workspace as {}", to.display()),
+            format!("Moved to {} in the workspace", to.display()),
             false,
         );
     }

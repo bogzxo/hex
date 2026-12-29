@@ -9,20 +9,20 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use glam::Vec2;
-use horizon::components3d::field_help;
-use horizon::ui::EmptyState;
+use horizon::components3d::{field_help, field_measure};
+use horizon_ui::EmptyState;
+use horizon_ui::units::Unit;
 use horizon_core::Rect;
 use horizon_ui::Paint;
 
 use super::conditions;
 use super::together::{self, Bases};
 use super::document::{
-    Component, Document, Entity, SchemaField, Script, field_value, measure, origin_near, quoted, triple, unquote,
+    Component, Document, Entity, Given, SchemaField, Script, field_value, measure, origin_near, quoted, triple, unquote,
 };
 use super::ground3d::GROUND;
 use super::tags::{self, TAGS};
 use super::thumbs::{self, ThumbCache};
-use super::units::{self, Unit};
 use super::{Hit, Region, environment3d, pipeline, prefabs, scene_tree, schema3d};
 use horizon_ui::look::parts::{self as drawn, Face, Variant};
 use horizon_ui::look::{Icon, Rows, State, corner, height, line, space};
@@ -35,7 +35,7 @@ static NOTHING_SELECTED: LazyLock<EmptyState> = LazyLock::new(|| {
     EmptyState::new(
         "inspect",
         "Nothing selected",
-        "Select an entity in the view or the scene tree.",
+        "Select an entity in the viewport or the scene tree",
     )
 });
 
@@ -94,16 +94,6 @@ fn is_curve(key: &str, value: &str) -> bool {
     points || easing
 }
 
-/// `value` as a slider from one end of `range` to the other gives it: with no more digits than a pixel of it makes a difference.
-pub(super) fn even(value: f32, range: (f32, f32), whole: bool) -> f32 {
-    /// About how long a slider is.
-    const PIXELS: f32 = 200.0;
-    let grain = if whole { 0 } else { ((range.1 - range.0).abs().max(1e-6) / PIXELS).log10().floor() as i32 };
-    // Through a whole power of ten, so that 0.3 stays 0.3.
-    let steps = 10_f32.powi(grain.abs());
-    if grain < 0 { (value * steps).round() / steps } else { (value / steps).round() * steps }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Property {
     /// Whose it is, when that isn't the chosen entity, as in the tab Environment.
@@ -130,7 +120,7 @@ impl Property {
             key: key.into(),
             kind,
             range: (kind == Kind::Bounded).then(|| range(key)),
-            unit: units::NONE,
+            unit: Unit::NONE,
             plain: None,
             words: None,
         }
@@ -398,18 +388,18 @@ fn missing(doc: &Document, target: Option<&str>) -> Missing {
     let is_for = |name: &str| target.and_then(|target| target.strip_prefix("scenes.")) == Some(name);
     match scene {
         None => Missing {
-            text: "Given later",
-            more: "The behaviour has no value of its own for this. Write one here, or give it with `spawn` or in the scene.",
+            text: "Set at spawn",
+            more: "The behaviour has no default for this property. Enter a value, or set it with `spawn` or in the scene.",
             is_wrong: false,
         },
         Some(scene) if is_for(scene) => Missing {
             text: "From change_scene",
-            more: "The behaviour has no value of its own for this. `change_scene` gives it, or write one here.",
+            more: "The behaviour has no default for this property. `change_scene` provides it, or enter a value.",
             is_wrong: false,
         },
         Some(_) => Missing {
-            text: "Needs a value",
-            more: "The behaviour has no value of its own for this, so the game stops here. Write one.",
+            text: "Value required",
+            more: "The behaviour has no default for this property. The game stops here without a value.",
             is_wrong: true,
         },
     }
@@ -423,10 +413,10 @@ pub(super) fn is_open(property: &Property, raw: &str) -> bool {
 /// What holds in place of a number that is open. The help of the field says more.
 fn left_open(key: &str) -> Missing {
     let text = match last(key) {
-        "time_of_day" => "Sun of the scene",
-        "lod_error" | "triangle_budget" | "lod_distance" => "From quality",
+        "time_of_day" => "From the scene's sun",
+        "lod_error" | "triangle_budget" | "lod_distance" => "From quality preset",
         "focal_length" => "From field of view",
-        "aperture" => "All is sharp",
+        "aperture" => "No depth of field",
         _ => "Not set",
     };
     Missing { text, more: "", is_wrong: false }
@@ -607,7 +597,7 @@ impl Inspector {
                 " \u{b7} drag to adjust, double-click to enter"
             }
             Kind::Color => " \u{b7} click to pick, double-click to enter hex",
-            Kind::Curve => " \u{b7} click or F9 to shape, double-click to enter",
+            Kind::Curve => " \u{b7} click or F9 to edit, double-click to enter",
             _ => "",
         };
         let picture = (property.kind == Kind::Reference)
@@ -640,40 +630,58 @@ impl Inspector {
         }
     }
 
-    /// The property of a field that a script declares.
-    fn of_script(&self, component: Option<usize>, key: &str, value: &str, field: &SchemaField) -> Property {
+    /// The property of a field that a script declares. Its range and its default can hang on the others that are `given`.
+    fn of_script(&self, component: Option<usize>, kind: &str, (key, value): (&str, &str), given: Given<'_, '_>) -> Option<Property> {
+        let script = self.scripts.get(kind)?;
+        let field = script.field(last(key))?;
         let mut property = Property::new(component, key, value);
         property.words = self.enums.iter().find(|(name, ..)| *name == field.of).map(|(_, words, _)| Rc::clone(words));
         property.kind = if property.words.is_some() { Kind::Choice } else { editor(field, key, value) };
         property.range = (property.kind == Kind::Bounded).then(|| range(key));
-        if let Some(range) = field.range {
+        if let Some(range) = script.range_of(&field.name, given) {
             (property.kind, property.range) = (Kind::Bounded, Some(range));
         }
-        property.plain = Some(field.value.as_str().into());
-        property
+        property.plain = Some(script.default_of(&field.name, given).unwrap_or(&field.value).into());
+        Some(property)
     }
 
     fn script_field(&self, kind: &str, name: &str) -> Option<&SchemaField> {
-        self.scripts.get(kind)?.fields.iter().find(|field| field.name == name)
+        self.scripts.get(kind)?.field(name)
     }
 
     /// What a field of a script is when a scene doesn't say it. `None` for one that a scene has to say.
-    pub fn script_default(&self, kind: &str, name: &str) -> Option<String> {
-        self.script_field(kind, name).filter(|field| !field.is_needed).map(|field| field.value.clone())
+    pub fn script_default(&self, kind: &str, name: &str, given: Given<'_, '_>) -> Option<String> {
+        self.scripts.get(kind)?.default_of(name, given).map(str::to_owned)
     }
 
-    /// The fields of a script that nobody has `written`, with their defaults. `property` makes the property of one.
+    /// The property of a component of `id` with what holds there, since the range and the default of a field can hang on
+    /// the ones beside it.
+    pub fn as_in(&self, doc: &Document, id: usize, property: Property) -> Property {
+        let component = property.component.and_then(|at| doc.entities.get(id)?.components.get(at));
+        let own = component.and_then(|component| {
+            let given = |name: &str| field_value(&component.fields, &doc.source, &[name]);
+            self.of_script(property.component, &component.kind, (&property.key, ""), &given)
+        });
+        match own {
+            Some(own) => Property { range: own.range, plain: own.plain, ..property },
+            None => property,
+        }
+    }
+
+    /// The fields of a script that aren't `given`, with their defaults. `prefix` stands before the name of each.
     fn unwritten(
         &self,
         (doc, id, root): (&Document, usize, Option<&Path>),
         kind: &str,
-        written: &dyn Fn(&str) -> bool,
-        property: &dyn Fn(&SchemaField) -> Property,
+        (component, prefix): (Option<usize>, &str),
+        given: Given<'_, '_>,
     ) -> Vec<Item> {
         let Some(script) = self.scripts.get(kind) else { return vec![] };
-        let fields = script.fields.iter().filter(|field| field.is_given && !written(&field.name));
+        let fields = script.fields.iter().filter(|field| field.is_given && given(&field.name).is_none());
         let item = |field: &SchemaField| {
-            let mut item = self.field((doc, id, root), kind, property(field), &field.value);
+            let raw = script.default_of(&field.name, given).unwrap_or(&field.value);
+            let property = self.of_script(component, kind, (&format!("{prefix}{}", field.name), raw), given)?;
+            let mut item = self.field((doc, id, root), kind, property, raw);
             if let Item::Field { missing, hint, .. } = &mut item
                 && field.is_needed
             {
@@ -681,9 +689,9 @@ impl Inspector {
                 *missing = Some(without);
                 *hint = format!("{}\n{hint}", without.more).into();
             }
-            item
+            Some(item)
         };
-        fields.map(item).collect()
+        fields.filter_map(item).collect()
     }
 
     /// Puts the fields of a component of a script, which are the lines from `start` on, in the order of the script and
@@ -755,7 +763,7 @@ impl Inspector {
                         Some(0) => {}
                         Some(found) => {
                             (*picture, *missing, *mixed) = (None, None, found);
-                            let [has, differs] = [&**raw, "different values"].map(|now| format!("{}: {now}", property.key));
+                            let [has, differs] = [&**raw, "multiple values"].map(|now| format!("{}: {now}", property.key));
                             *hint = hint.replacen(&has, &differs, 1).into();
                         }
                     }
@@ -896,26 +904,23 @@ impl Inspector {
                 let raw = written.unwrap_or(&field.value);
                 items.push(self.field((doc, id, root), &component.kind, known_property(i, &component.kind, field, raw), raw));
             }
+            let given = |name: &str| field_value(&component.fields, &doc.source, &[name]);
             for field in &component.fields {
                 if known.iter().any(|known| known.name.eq_ignore_ascii_case(&field.name)) {
                     continue;
                 }
                 let raw =
                     field_value(&component.fields, &doc.source, &[&field.name]).unwrap_or_default();
-                let property = match self.script_field(&component.kind, &field.name) {
-                    Some(known) => self.of_script(Some(i), &field.name, raw, known),
-                    None => of_engine(Some(i), &component.kind, &field.name, raw),
-                };
+                let property = self
+                    .of_script(Some(i), &component.kind, (&field.name, raw), &given)
+                    .unwrap_or_else(|| of_engine(Some(i), &component.kind, &field.name, raw));
                 items.push(self.field((doc, id, root), &component.kind, property, raw));
             }
             for (key, raw) in left_out(component, &doc.source) {
                 let property = of_engine(Some(i), &component.kind, &key, &raw);
                 items.push(self.field((doc, id, root), &component.kind, property, &raw));
             }
-            let written = |name: &str| field_value(&component.fields, &doc.source, &[name]).is_some();
-            items.extend(self.unwritten((doc, id, root), &component.kind, &written, &|field| {
-                self.of_script(Some(i), &field.name, &field.value, field)
-            }));
+            items.extend(self.unwritten((doc, id, root), &component.kind, (Some(i), ""), &given));
             self.arrange(&component.kind, &mut items, start);
             if component.kind == "Mesh3D"
                 && ["Animator3D", "Ragdoll3D"].iter().any(|kind| node.component(kind).is_some())
@@ -935,41 +940,37 @@ impl Inspector {
                     continue;
                 }
                 let fold = INHERITED + pi;
-                items.push(section(fold, &pcomp.kind, "of the prefab", None));
+                items.push(section(fold, &pcomp.kind, "from the prefab", None));
                 let start = items.len();
                 let prefix = pcomp.name.as_str();
+                let key_of = |name: &str| format!("{prefix}.{name}");
+                let own = |name: &str| field_value(&node.fields, &doc.source, &[&key_of(name)]);
+                let given = |name: &str| own(name).or_else(|| field_value(&pcomp.fields, &pd.source, &[name]));
                 for field in &pcomp.fields {
-                    let override_key = format!("{prefix}.{}", field.name);
-                    let raw = field_value(&node.fields, &doc.source, &[&override_key])
-                        .or_else(|| field_value(&pcomp.fields, &pd.source, &[&field.name]))
-                        .unwrap_or_default();
-                    let property = match self.script_field(&pcomp.kind, &field.name) {
-                        Some(known) => self.of_script(None, &override_key, raw, known),
-                        None => of_engine(None, &pcomp.kind, &override_key, raw),
-                    };
+                    let override_key = key_of(&field.name);
+                    let raw = given(&field.name).unwrap_or_default();
+                    let property = self
+                        .of_script(None, &pcomp.kind, (&override_key, raw), &given)
+                        .unwrap_or_else(|| of_engine(None, &pcomp.kind, &override_key, raw));
                     items.push(self.field((doc, id, root), &pcomp.kind, property, raw));
                 }
                 for (key, default_raw) in left_out(pcomp, &pd.source) {
-                    let override_key = format!("{prefix}.{key}");
-                    let raw = field_value(&node.fields, &doc.source, &[&override_key]).unwrap_or(&default_raw);
+                    let override_key = key_of(&key);
+                    let raw = own(&key).unwrap_or(&default_raw);
                     let property = of_engine(None, &pcomp.kind, &override_key, raw);
                     items.push(self.field((doc, id, root), &pcomp.kind, property, raw));
                 }
                 // What the prefab leaves open, unless this copy has a value.
-                let key_of = |name: &str| format!("{prefix}.{name}");
-                let own = |name: &str| field_value(&node.fields, &doc.source, &[&key_of(name)]);
                 let script = self.scripts.get(&pcomp.kind).into_iter().flat_map(|script| &script.fields);
                 let open = |name: &str| field_value(&pcomp.fields, &pd.source, &[name]).is_none();
                 for field in script.filter(|field| field.is_given && open(&field.name)) {
-                    if let Some(raw) = own(&field.name) {
-                        let property = self.of_script(None, &key_of(&field.name), raw, field);
+                    if let Some(raw) = own(&field.name)
+                        && let Some(property) = self.of_script(None, &pcomp.kind, (&key_of(&field.name), raw), &given)
+                    {
                         items.push(self.field((doc, id, root), &pcomp.kind, property, raw));
                     }
                 }
-                let written = |name: &str| !open(name) || own(name).is_some();
-                items.extend(self.unwritten((doc, id, root), &pcomp.kind, &written, &|field| {
-                    self.of_script(None, &key_of(&field.name), &field.value, field)
-                }));
+                items.extend(self.unwritten((doc, id, root), &pcomp.kind, (None, &key_of("")), &given));
                 self.arrange(&pcomp.kind, &mut items, start);
             }
         }
@@ -1003,7 +1004,7 @@ pub(super) fn leave_found(items: &mut Vec<Item>, filter: &str) {
         }
     }
     if found.is_empty() {
-        found.push(Item::Note { text: "Nothing here has that name", more: "The search goes through the names of the values and of their parts." });
+        found.push(Item::Note { text: "No matching properties", more: "The search covers property names and their components." });
     }
     *items = found;
 }
@@ -1175,11 +1176,11 @@ fn left_out(component: &Component, source: &str) -> Vec<(String, String)> {
 pub(super) fn known_property(component: usize, kind: &str, field: &schema3d::Field, raw: &str) -> Property {
     let mut property = Property::new(Some(component), &field.name, raw);
     (property.kind, property.range) = (schema3d::editor(field.kind), None);
-    if let Some((range, unit)) = units::of(kind, &field.name) {
+    if let Some((range, unit)) = field_measure(kind, &field.name) {
         property.unit = unit;
         // Several numbers, and one that is open, have no place on a slider.
         if range.is_some() && measure(raw).is_some() {
-            (property.kind, property.range) = (Kind::Bounded, range);
+            (property.kind, property.range) = (Kind::Bounded, range.map(|[from, to]| (from as f32, to as f32)));
         }
     }
     property
@@ -1267,7 +1268,7 @@ impl Inspector {
         let t = ctx.theme;
         ctx.canvas.fill_rect(bounds, t.panel());
         let (Some(doc), Some(id)) = (doc, selected) else {
-            NOTHING_SELECTED.paint_at(ctx.canvas, ctx.font, t, below, State::Rest);
+            NOTHING_SELECTED.paint_at(ctx.canvas, ctx.font, t, below, |_| State::Rest);
             return;
         };
         let items = self.items(doc, id, also, root);
@@ -1312,13 +1313,13 @@ fn wrong_layers(node: &Entity, source: &str) -> Option<(&'static str, &'static s
     let mut parts: Vec<_> =
         layers.map(|layer| field_value(&layer.fields, source, &["paint"]).map_or("base", |part| part.trim_matches('"'))).collect();
     if !parts.contains(&"base") {
-        return Some(("No layer lies on the base", "Without one the ground is grey where nothing is painted."));
+        return Some(("The terrain has only a base layer", "Unpainted areas are gray without a second layer"));
     }
     let count = parts.len();
     parts.sort_unstable();
     parts.dedup();
     let twice = parts.len() < count;
-    twice.then_some(("Two layers have the same paint", "Only the first of them is drawn. Choose another paint for the other."))
+    twice.then_some(("Two layers use the same mask channel", "Only the first one is rendered. Select another channel for the second."))
 }
 
 #[cfg(test)]
@@ -1498,9 +1499,9 @@ mod inherited_tests {
         for label in &labels {
             assert_eq!(middle_cut(&font, label, text::NAME, column - space::NEAR), &**label, "in {column} pixels");
         }
-        // A longer one than half of the row is shortened with dots.
+        // A longer one than half of the row is shortened with an ellipsis, as all texts of Horizon UI are.
         let long = "A field with a name that nobody can read in a dock";
-        assert!(middle_cut(&font, long, text::NAME, column - space::NEAR).contains("..."));
+        assert!(middle_cut(&font, long, text::NAME, column - space::NEAR).contains('…'));
         assert_eq!(rows::label_column(&font, &[], row), 128.0);
     }
 }

@@ -1,48 +1,29 @@
-//! The dialog that makes a kind of marker or changes one: its name, its icon and color, and the values that each place
-//! has. It writes a `component` with a `@marker` into a script, and shows what it writes. In a script that somebody wrote
-//! by hand it touches only what was changed. The kinds that most games need come with a behaviour that makes them work.
+//! The kinds of markers that a project has: what one says of itself, its name, its icon and color, and the values that each place
+//! has. It is a `component` with a `@marker` in a script. In a script that somebody wrote by hand only what was changed is touched.
+//! The kinds that most games need come with a behaviour that makes them work. [`card`] is where somebody makes one or changes it.
 
-use std::cell::Cell;
+mod card;
+
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use glam::Vec2;
 use hidl_compiler::markers::{self, ICONS, Shape};
 use hidl_syntax::{Ast, NodeId, NodeKind};
 use horizon_core::Rect;
-use horizon_graphics::{Canvas, Font};
-use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
-use horizon_ui::{EventCtx, Paint, Theme};
+
+pub(crate) use card::{KindCard, KindView, Wants};
 
 use super::document::{FileChange, instance_name, script_enums};
-use super::markers3d::{COLORS, color_of, paint_disc, paint_glyph};
+use super::markers3d::COLORS;
 use super::project_names::{What, why_no_name, with_tag};
-use super::typing::{Field, Looks, Typed};
-use super::{EngineWorkspaceView, Hint, Hit, Region};
-use horizon_ui::look::parts::{self, Face, Variant};
-use horizon_ui::look::{Icon, State, control, corner, height, icon, line, space, text};
+use super::{EngineWorkspaceView, Tab};
 
 /// The script that new kinds go into.
 const FILE: &str = "scripts/Markers.hor";
-const PANEL: Vec2 = Vec2::new(920.0, 680.0);
-/// How far a step of the wheel goes.
-const WHEEL: f32 = 28.0;
-/// How high a line of the script is in the dialog, and the most of the room below the icons that the script takes.
-const CODE: f32 = 18.0;
-const CODE_SHARE: f32 = 0.45;
-/// The names of the fields above, and the field with the name of the kind.
-const WORDS: f32 = 84.0;
-const NAME: f32 = 230.0;
-/// The place of an icon or a color to choose, and how many icons stand in a line.
-const CELL: f32 = 30.0;
-const IN_A_LINE: usize = 16;
-/// Where the columns of the values begin, as a share of the width. What is behind them is for the buttons of a line.
-const COLUMNS: [f32; 5] = [0.0, 0.17, 0.315, 0.45, 0.65];
-const BUTTONS: f32 = 68.0;
 
-/// What makes the ready kinds work. A name in double braces is what the dialog calls the kind or one of its values.
+/// What makes the ready kinds work. A name in double braces is what the card calls the kind or one of its values.
 const RULES: [&str; 4] = [
     include_str!("markers/PlayerStart.hor"),
     include_str!("markers/KillZone.hor"),
@@ -50,13 +31,13 @@ const RULES: [&str; 4] = [
     include_str!("markers/Checkpoint.hor"),
 ];
 /// What two of them have in common. It stands in the script once.
-const SHARED: &str = "/// The checkpoint that whoever plays has passed last.\nvar last_checkpoint: Entity? = null;\n\n";
+const SHARED: &str = "/// Last checkpoint the player passed\nvar last_checkpoint: Entity? = null;\n\n";
 /// The tag of whoever plays, which these scripts ask for.
 const PLAYER: &str = "player";
 
-/// What a value is, as the dialog says it.
+/// What a value is, as the card says it.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Type {
+enum Type {
     Number,
     Whole,
     YesNo,
@@ -65,7 +46,7 @@ pub(super) enum Type {
     Color,
     /// A file of one of the kinds that `@asset` has.
     File(&'static str),
-    /// Something the dialog has no word for. It stays as the script has it.
+    /// Something the card has no word for. It stays as the script has it.
     Other(String),
 }
 
@@ -121,7 +102,7 @@ struct Value {
     /// The enum with these words.
     of: String,
     hint: String,
-    /// The annotations that the dialog has no place for.
+    /// The annotations that the card has no place for.
     notes: Vec<String>,
     /// What the script of a ready kind asks for with it. Nothing for any other.
     role: &'static str,
@@ -159,9 +140,6 @@ impl Value {
         for note in &self.notes {
             out.push_str(&format!("{note} "));
         }
-        if self.ty.is_number() && !self.low.trim().is_empty() {
-            out.push_str(&format!("@range({}, {}) ", self.low.trim(), self.high.trim()));
-        }
         if let Type::File(kind) = self.ty {
             out.push_str(&format!("@asset(\"{kind}\") "));
         }
@@ -183,6 +161,9 @@ impl Value {
             _ => usual.to_owned(),
         };
         out.push_str(&format!("{}: {ty}", self.was.as_ref().unwrap_or(&self.name)));
+        if self.ty.is_number() && !self.low.trim().is_empty() {
+            out.push_str(&format!(" in {} to {}", self.low.trim(), self.high.trim()));
+        }
         if !usual.is_empty() {
             out.push_str(&format!(" = {usual}"));
         }
@@ -225,21 +206,21 @@ impl Kind {
         };
         match which {
             0 => {
-                let who = Value::new("who", Type::File("prefab"), "", "What begins here with the scene. Empty if a script decides.");
-                let values = vec![one_of("team", "red, blue", "Whose place it is."), Value { role: "who", ..who }];
-                Self { each: Some(0), ..kind("PlayerStart", "Where somebody starts, and which way they look.", "person", 0, Shape::Figure, values) }
+                let who = Value::new("who", Type::File("prefab"), "", "What starts here with the scene. Empty: a script decides.");
+                let values = vec![one_of("team", "red, blue", "Team that owns this marker"), Value { role: "who", ..who }];
+                Self { each: Some(0), ..kind("PlayerStart", "Player spawn position and facing direction", "person", 0, Shape::Figure, values) }
             }
-            1 => kind("KillZone", "Whoever comes in here is out.", "danger", 2, Shape::Volume, vec![]),
+            1 => kind("KillZone", "Kills characters that enter", "danger", 2, Shape::Volume, vec![]),
             2 => {
-                let every = ranged("every", Type::Number, "8", ("1", "600"), "About how many seconds until it is heard again.");
-                let file = Value::new("file", Type::File("sound"), "", "What is heard here.");
+                let every = ranged("every", Type::Number, "8", ("1", "600"), "Average seconds between playbacks");
+                let file = Value::new("file", Type::File("sound"), "", "Audio clip to play");
                 let values = vec![Value { role: "file", ..file }, Value { role: "every", ..every }];
-                kind("SoundPlace", "Where a sound is heard now and then.", "sound", 6, Shape::Point, values)
+                kind("SoundPlace", "Plays a sound at random intervals", "sound", 6, Shape::Point, values)
             }
             _ => {
-                let order = ranged("order", Type::Whole, "1", ("1", "99"), "They are passed in this order.");
+                let order = ranged("order", Type::Whole, "1", ("1", "99"), "Order of the checkpoints");
                 let values = vec![Value { role: "order", ..order }];
-                kind("Checkpoint", "Where one goes on after losing.", "signpost", 3, Shape::Volume, values)
+                kind("Checkpoint", "Respawn position after death", "signpost", 3, Shape::Volume, values)
             }
         }
     }
@@ -381,13 +362,20 @@ fn read(source: &str, name: &str, enums: &BTreeMap<String, Vec<String>>) -> Opti
         let (ty, usual) = rest.split_once('=').map_or((rest.trim(), ""), |(ty, usual)| (ty.trim(), usual.trim()));
         let mut value = Value::new(field.text(source)?, Type::Other(ty.into()), usual, &notes_in(source, whole.start..node.span.start));
         value.was = Some(value.name.clone());
+        // Another range, such as one with an open end, has no boxes in the dialog and stays a part of the type.
+        let ends = ty.split_once(" in ").and_then(|(ty, ends)| Some((ty.trim(), ends.split_once(" to ")?)));
+        let ty = match ends {
+            Some((number @ ("float" | "int"), (low, high))) => {
+                (value.low, value.high) = (low.trim().into(), high.trim().into());
+                number
+            }
+            _ => ty,
+        };
         let mut file = None;
         for note in declared.below(id, NodeKind::Annotation) {
             let text = &source[declared.range(note)];
             let inside = |name: &str| text.strip_prefix(name)?.trim().strip_prefix('(')?.strip_suffix(')');
-            if let Some((low, high)) = inside("@range").and_then(|ends| ends.split_once(',')) {
-                (value.low, value.high) = (low.trim().into(), high.trim().into());
-            } else if let Some(kind) = inside("@asset") {
+            if let Some(kind) = inside("@asset") {
                 let kind = kind.trim().trim_matches('"');
                 file = TYPES.iter().map(|(ty, _)| ty).find(|ty| matches!(ty, Type::File(one) if *one == kind)).cloned();
                 if file.is_none() {
@@ -523,47 +511,9 @@ fn patched(source: &str, old: &Kind, new: &Kind, enums: &BTreeMap<String, Vec<St
     Some(as_formatted(source, out))
 }
 
-/// A box of the dialog that takes text.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Spot {
-    Name,
-    About,
-    Value(usize, Part),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Part {
-    Name,
-    Usual,
-    Low,
-    High,
-    Choices,
-    Hint,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum Press {
-    /// The dialog itself, and all that is behind it.
-    Nothing,
-    Close,
-    Ready(usize),
-    /// Whether the behaviour of a ready kind goes along.
-    Rule,
-    Type(Spot),
-    Icon(usize),
-    Color(usize),
-    Shape(Shape),
-    /// The list of what a value can be.
-    Types(usize),
-    Is(usize, usize),
-    Each(usize),
-    YesNo(usize),
-    Remove(usize),
-    Add,
-    Write,
-}
-
-pub(super) struct KindDialog {
+/// A kind while somebody makes it or changes it.
+#[derive(Clone, Debug)]
+struct Draft {
     /// The kind as its script has it, with that script. Nothing for a new one.
     old: Option<(Kind, PathBuf, String)>,
     kind: Kind,
@@ -571,55 +521,66 @@ pub(super) struct KindDialog {
     enums: BTreeMap<String, Vec<String>>,
     /// The ready kind it began with, and whether the script of that one goes along.
     ready: Option<(usize, bool)>,
-    /// The field that is typed in, what is in it, and where it was drawn.
-    typing: Option<Spot>,
-    field: Field,
-    typed: Cell<Option<Typed>>,
-    types: Option<usize>,
-    fault: Option<String>,
-    scroll: f32,
-    over: Cell<f32>,
-    /// The same two for the script that is shown, and where it is.
-    code_scroll: f32,
-    code_over: Cell<f32>,
-    code: Cell<Rect>,
 }
 
-impl KindDialog {
+impl Default for Draft {
+    fn default() -> Self {
+        Self::new(Kind::empty(), None, BTreeMap::new())
+    }
+}
+
+impl Draft {
     fn new(kind: Kind, old: Option<(Kind, PathBuf, String)>, enums: BTreeMap<String, Vec<String>>) -> Self {
-        Self {
-            old,
-            field: Field::new(kind.name.clone()),
-            kind,
-            enums,
-            ready: None,
-            typing: Some(Spot::Name),
-            typed: Cell::new(None),
-            types: None,
-            fault: None,
-            scroll: 0.0,
-            over: Cell::new(0.0),
-            code_scroll: 0.0,
-            code_over: Cell::new(0.0),
-            code: Cell::new(Rect::ZERO),
-        }
+        Self { old, kind, enums, ready: None }
     }
 
-    /// Takes one of the ready kinds in the place of what is there.
-    fn begin_with(&mut self, which: usize) {
-        self.kind = Kind::ready(which);
-        self.ready = Some((which, true));
-        self.fault = None;
-        self.type_in(Some(Spot::Name));
+    /// Takes one of the ready kinds in the place of what is there, or an empty one.
+    fn begin_with(&mut self, which: Option<usize>) {
+        self.kind = which.map_or_else(Kind::empty, Kind::ready);
+        self.ready = which.map(|which| (which, true));
         self.name_enums();
     }
 
-    /// Goes to another field, or out of all of them.
-    fn type_in(&mut self, spot: Option<Spot>) {
-        let text = spot.and_then(|spot| self.text(spot)).map(|text| text.clone());
-        self.typing = spot.filter(|_| text.is_some());
-        self.field = Field::new(text.unwrap_or_default());
-        self.typed.set(None);
+    /// Whether there is something in it that would be lost.
+    fn is_changed(&self) -> bool {
+        match (&self.old, self.ready) {
+            (Some((old, ..)), _) => self.kind != *old,
+            (None, Some((which, _))) => {
+                let mut untouched = Self { enums: self.enums.clone(), ..Self::default() };
+                untouched.begin_with(Some(which));
+                self.kind != untouched.kind
+            }
+            (None, None) => self.kind != Kind::empty(),
+        }
+    }
+
+    /// Gives a value another type. What it was before goes, unless both are numbers.
+    fn set_type(&mut self, at: usize, ty: Type) {
+        let Some(value) = self.kind.values.get_mut(at).filter(|value| value.ty != ty) else { return };
+        if !ty.is_number() || !value.ty.is_number() {
+            value.usual = ty.begins().into();
+            (value.low, value.high) = (String::new(), String::new());
+        }
+        (value.ty, value.role) = (ty, "");
+        self.name_enums();
+    }
+
+    fn remove(&mut self, at: usize) {
+        if at >= self.kind.values.len() {
+            return;
+        }
+        self.kind.values.remove(at);
+        self.kind.each = match self.kind.each {
+            Some(each) if each == at => None,
+            Some(each) if each > at => Some(each - 1),
+            each => each,
+        };
+    }
+
+    /// Adds an empty value and answers with its number.
+    fn add(&mut self) -> usize {
+        self.kind.values.push(Value::new("", Type::Number, "0", ""));
+        self.kind.values.len() - 1
     }
 
     /// The behaviour that goes along, with the names that the kind and its values have by now. There is none if a value
@@ -642,40 +603,14 @@ impl KindDialog {
         format!("{shared}{kind}\n{rule}")
     }
 
-    fn text(&mut self, spot: Spot) -> Option<&mut String> {
-        Some(match spot {
-            Spot::Name => &mut self.kind.name,
-            Spot::About => &mut self.kind.about,
-            Spot::Value(at, part) => {
-                let value = self.kind.values.get_mut(at)?;
-                match part {
-                    Part::Name => &mut value.name,
-                    Part::Usual => &mut value.usual,
-                    Part::Low => &mut value.low,
-                    Part::High => &mut value.high,
-                    Part::Choices => &mut value.choices,
-                    Part::Hint => &mut value.hint,
-                }
-            }
-        })
+    /// Why the name of the kind can't be as it is.
+    fn name_is_wrong(&self) -> Option<String> {
+        let name = &self.kind.name;
+        let is_large = name.starts_with(|first: char| first.is_ascii_uppercase());
+        why_no_name(name).or_else(|| (!is_large).then(|| "Type names start with a capital letter".into()))
     }
 
-    /// The boxes in the order that Tab goes through them.
-    fn spots(&self) -> Vec<Spot> {
-        let mut spots = vec![Spot::Name, Spot::About];
-        for (at, value) in self.kind.values.iter().enumerate() {
-            let parts: &[Part] = match value.ty {
-                Type::Number | Type::Whole => &[Part::Name, Part::Usual, Part::Low, Part::High, Part::Hint],
-                Type::OneOf => &[Part::Name, Part::Usual, Part::Choices, Part::Hint],
-                Type::YesNo => &[Part::Name, Part::Hint],
-                _ => &[Part::Name, Part::Usual, Part::Hint],
-            };
-            spots.extend(parts.iter().map(|part| Spot::Value(at, *part)));
-        }
-        spots
-    }
-
-    /// Gives each enum its name: the one it has, or that of its value.
+    /// Brings what follows from the values up to date: each enum gets its name, the one it has or that of its value.
     fn name_enums(&mut self) {
         let mut taken = self.enums.clone();
         for value in self.kind.values.iter_mut().filter(|value| value.ty == Type::OneOf) {
@@ -692,24 +627,26 @@ impl KindDialog {
             value.of = names.find(is_free).unwrap_or(short);
             taken.insert(value.of.clone(), words);
         }
+        // What a scene needs one for each of may not be countable any more.
+        self.kind.each = self.kind.each.filter(|at| self.kind.values.get(*at).is_some_and(can_be_each));
     }
 
     /// The first thing that is wrong, as a sentence.
     fn wrong(&self) -> Option<String> {
-        let why = |name: &str, what: &str| why_no_name(name).map(|why| if name.is_empty() { format!("{what} needs a name.") } else { why });
-        if let Some(why) = why(&self.kind.name, "The kind") {
+        let why = |name: &str, what: &str| why_no_name(name).map(|why| if name.is_empty() { format!("{what} requires a name") } else { why });
+        if self.kind.name.is_empty() {
+            return Some("The type requires a name".into());
+        }
+        if let Some(why) = self.name_is_wrong() {
             return Some(why);
         }
-        if !self.kind.name.starts_with(|first: char| first.is_ascii_uppercase()) {
-            return Some("The name of a kind begins with a capital letter.".into());
-        }
         for (at, value) in self.kind.values.iter().enumerate() {
-            if let Some(why) = why(&value.name, "Every value") {
+            if let Some(why) = why(&value.name, "Each property") {
                 return Some(why);
             }
             let name = &value.name;
             if self.kind.values[..at].iter().any(|other| other.name == *name) {
-                return Some(format!("There are two values called {name}."));
+                return Some(format!("Duplicate property {name}"));
             }
             let usual = value.usual.trim();
             let number = |text: &str| match value.ty {
@@ -718,36 +655,36 @@ impl KindDialog {
             };
             if value.ty.is_number() {
                 if !usual.is_empty() && number(usual).is_none() {
-                    return Some(format!("{usual} is no {} for {name}.", if value.ty == Type::Whole { "whole number" } else { "number" }));
+                    return Some(format!("{usual} isn't a valid {} for {name}", if value.ty == Type::Whole { "integer" } else { "number" }));
                 }
                 match (value.low.trim(), value.high.trim()) {
                     ("", "") => {}
                     (low, high) => match (number(low), number(high)) {
                         (Some(low), Some(high)) if low < high => {
                             if !(low..=high).contains(&number(usual).unwrap_or(0.0)) {
-                                return Some(format!("{name} is usually outside of what it may be."));
+                                return Some(format!("The default of {name} is outside its range"));
                             }
                         }
-                        _ => return Some(format!("{name} goes from a smaller to a larger number.")),
+                        _ => return Some(format!("The minimum of {name} must be less than the maximum")),
                     },
                 }
             }
             if value.ty == Type::Color {
                 let digits = usual.trim_start_matches("0x");
                 if !usual.is_empty() && !(matches!(digits.len(), 6 | 8) && digits.chars().all(|digit| digit.is_ascii_hexdigit())) {
-                    return Some(format!("The color of {name} has six digits, as in 0x5AA9E6."));
+                    return Some(format!("The color of {name} requires six digits, for example 0x5AA9E6"));
                 }
             }
             if value.ty == Type::OneOf {
                 let words = value.words();
                 if words.is_empty() {
-                    return Some(format!("{name} needs words to choose from, with commas between them."));
+                    return Some(format!("{name} requires choices, separated by commas"));
                 }
                 if let Some(why) = words.iter().find_map(|word| why_no_name(word)) {
                     return Some(why);
                 }
                 if !usual.is_empty() && !words.iter().any(|word| word == usual) {
-                    return Some(format!("{usual} is none of the words of {name}."));
+                    return Some(format!("{usual} isn't one of the choices of {name}"));
                 }
             }
         }
@@ -772,7 +709,7 @@ impl KindDialog {
     fn script(&self, before: &str) -> Result<String, String> {
         match &self.old {
             Some((old, _, _)) => {
-                patched(before, old, &self.kind, &self.enums).ok_or_else(|| "The script can't be changed here. Open it as text.".into())
+                patched(before, old, &self.kind, &self.enums).ok_or_else(|| "Can't edit the script here. Open it as text.".into())
             }
             None => {
                 let gap = if before.trim().is_empty() { "" } else if before.ends_with('\n') { "\n" } else { "\n\n" };
@@ -794,46 +731,14 @@ impl KindDialog {
         }
         new.declared(&BTreeMap::new())
     }
+}
 
-    /// Something typed or pasted, or a key in the field that is typed in.
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        let Some(spot) = self.typing else { return };
-        let is_changed = match &event.event {
-            InputEvent::Text(text) | InputEvent::Paste(text) => {
-                let mut typed: String = text.chars().filter(|letter| !letter.is_control()).take(400).collect();
-                if matches!(spot, Spot::Name | Spot::Value(_, Part::Name)) {
-                    typed.retain(|letter| letter.is_ascii_alphanumeric() || letter == '_');
-                }
-                if spot == Spot::Name && self.field.is_at_start() {
-                    typed = typed.char_indices().map(|(at, letter)| if at == 0 { letter.to_ascii_uppercase() } else { letter }).collect();
-                }
-                self.field.insert(&typed)
-            }
-            InputEvent::Key { key: Key::Z, down: true, .. } if event.modifiers.primary() => self.field.take_back(),
-            InputEvent::Key { key, down: true, .. } => self.field.key(ctx, *key, event.modifiers),
-            _ => false,
-        };
-        if !is_changed {
-            return;
-        }
-        let typed = self.field.text().to_owned();
-        if let Some(held) = self.text(spot) {
-            *held = typed;
-        }
-        self.fault = None;
-        self.name_enums();
-    }
-
-    fn next_spot(&mut self, back: bool) {
-        let spots = self.spots();
-        let at = self.typing.and_then(|spot| spots.iter().position(|other| *other == spot));
-        let next = match (at, back) {
-            (None, _) => 0,
-            (Some(at), false) => (at + 1) % spots.len(),
-            (Some(at), true) => (at + spots.len() - 1) % spots.len(),
-        };
-        self.type_in(spots.get(next).copied());
-    }
+/// What the view and the program, which has the card, tell each other.
+#[derive(Default)]
+pub(super) struct KindSlot {
+    /// The card, until the program has opened it, and what it belongs beside.
+    asked: Option<(Box<KindCard>, Option<Rect>)>,
+    is_open: bool,
 }
 
 impl EngineWorkspaceView {
@@ -841,207 +746,138 @@ impl EngineWorkspaceView {
         self.inspector.enums.iter().map(|(name, words, _)| (name.clone(), words.iter().map(|word| word.to_string()).collect())).collect()
     }
 
-    pub(super) fn new_kind(&mut self) {
+    /// Asks the program for the card with a new kind.
+    pub(crate) fn new_kind(&mut self) {
         (self.popup, self.edit, self.popover) = (None, None, None);
         if self.root.is_none() {
-            self.result(Err("Open the folder of a project first.".into()));
+            self.result(Err("Open a project folder first".into()));
             return;
         }
-        self.kind_dialog = Some(KindDialog::new(Kind::empty(), None, self.all_enums()));
+        let draft = Draft::new(Kind::empty(), None, self.all_enums());
+        self.ask_for_kind(KindCard::of(draft, FILE.to_owned()));
     }
 
+    /// The same with one that is there.
     pub(super) fn edit_kind(&mut self, name: &str) {
         (self.popup, self.edit, self.popover) = (None, None, None);
         let Some(file) = self.names.index.kind(name).map(|kind| kind.file.clone()) else { return };
         let enums = self.all_enums();
         let source = std::fs::read_to_string(&file).unwrap_or_default();
         match read(&source, name, &enums) {
-            Some(kind) => self.kind_dialog = Some(KindDialog::new(kind.clone(), Some((kind, file, source)), enums)),
+            Some(kind) => {
+                let shown = self.short_path(&file);
+                let draft = Draft::new(kind.clone(), Some((kind, file, source)), enums);
+                self.ask_for_kind(KindCard::of(draft, shown));
+            }
             None => {
-                self.push_console(format!("{name} can't be shown as a dialog, so its script is open"), false);
+                self.push_console(format!("{name} has no visual editor, its script was opened"), false);
                 self.files_to_open.push((file, None));
             }
         }
     }
 
-    /// While the dialog is open everything goes to it.
-    pub(super) fn kind_event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        match &event.event {
-            InputEvent::MouseMotion(at) => self.hover = Some(*at),
-            InputEvent::Pointer(pointer) => {
-                let press = match self.hit(pointer.position) {
-                    Some(Hit::KindDialog(press)) => press,
-                    _ => Press::Nothing,
-                };
-                let Some(dialog) = &mut self.kind_dialog else { return };
-                if pointer.phase == Phase::Move {
-                    self.hover = Some(pointer.position);
-                }
-                // A press in the field that is typed in already puts the caret somewhere.
-                let is_in_field = pointer.phase != Phase::Down || dialog.typing.is_some_and(|spot| press == Press::Type(spot));
-                if is_in_field && dialog.typed.get().is_some_and(|typed| dialog.field.point(ctx, event, typed)) {
-                    dialog.types = None;
-                } else if pointer.phase == Phase::Down && pointer.button == MouseButton::Left {
-                    ctx.focus();
-                    self.press_kind(press);
-                }
-            }
-            InputEvent::Scroll(scroll) => {
-                if let Some(dialog) = &mut self.kind_dialog {
-                    let by = if scroll.unit == horizon_input::ScrollUnit::Lines { scroll.delta.y * WHEEL } else { scroll.delta.y };
-                    if self.hover.is_some_and(|at| dialog.code.get().contains(at)) {
-                        dialog.code_scroll = (dialog.code_scroll - by).clamp(0.0, dialog.code_over.get());
-                    } else {
-                        dialog.scroll = (dialog.scroll - by).clamp(0.0, dialog.over.get());
-                    }
-                }
-            }
-            InputEvent::Key { key: Key::Escape, down: true, .. } => {
-                if let Some(dialog) = &mut self.kind_dialog
-                    && dialog.types.take().is_none()
-                {
-                    self.kind_dialog = None;
-                }
-            }
-            InputEvent::Key { key: Key::Enter | Key::KeypadEnter, down: true, .. } => self.write_kind(),
-            InputEvent::Key { key: Key::Tab, down: true, .. } => {
-                if let Some(dialog) = &mut self.kind_dialog {
-                    dialog.types = None;
-                    dialog.next_spot(event.modifiers.shift);
-                }
-            }
-            _ => {
-                if let Some(dialog) = &mut self.kind_dialog {
-                    dialog.event(ctx, event);
-                }
-            }
-        }
-        ctx.consume();
-        ctx.redraw();
+    /// The card stands beside what was pressed for it.
+    fn ask_for_kind(&mut self, card: KindCard) {
+        let hits = self.hits.borrow();
+        let pressed = self.hover.and_then(|point| hits.iter().rev().find(|region| region.area.contains(point)));
+        let about = pressed.map(|region| region.area);
+        drop(hits);
+        self.kind = KindSlot { asked: Some((Box::new(card), about)), is_open: true };
     }
 
-    pub(super) fn press_kind(&mut self, press: Press) {
-        let Some(dialog) = &mut self.kind_dialog else { return };
-        let types = dialog.types.take();
-        match press {
-            Press::Nothing => dialog.type_in(None),
-            Press::Close => self.kind_dialog = None,
-            Press::Ready(which) => dialog.begin_with(which),
-            Press::Rule => dialog.ready = dialog.ready.map(|(which, goes_along)| (which, !goes_along)),
-            Press::Type(spot) => dialog.type_in(Some(spot)),
-            Press::Icon(at) => dialog.kind.icon = at,
-            Press::Color(at) => dialog.kind.color = COLORS[at].1,
-            Press::Shape(shape) => dialog.kind.shape = shape,
-            Press::Types(at) => dialog.types = Some(at).filter(|at| types != Some(*at)),
-            Press::Is(at, which) => {
-                if let Some(value) = dialog.kind.values.get_mut(at) {
-                    let ty = TYPES[which].0.clone();
-                    if !ty.is_number() || !value.ty.is_number() {
-                        value.usual = ty.begins().into();
-                        (value.low, value.high) = (String::new(), String::new());
-                    }
-                    if value.ty != ty {
-                        value.role = "";
-                    }
-                    value.ty = ty;
-                    let asks = value.ty == Type::OneOf && value.choices.is_empty();
-                    // What was typed in may have another value now, or not be there any more.
-                    dialog.type_in(asks.then_some(Spot::Value(at, Part::Choices)));
-                    if dialog.kind.each == Some(at) && !can_be_each(&dialog.kind.values[at]) {
-                        dialog.kind.each = None;
-                    }
-                    dialog.name_enums();
-                }
-            }
-            Press::Each(at) => dialog.kind.each = Some(at).filter(|at| dialog.kind.each != Some(*at)),
-            Press::YesNo(at) => {
-                if let Some(value) = dialog.kind.values.get_mut(at) {
-                    value.usual = if value.usual == "true" { "false" } else { "true" }.into();
-                }
-            }
-            Press::Remove(at) => {
-                let value = &dialog.kind.values[at];
-                let given = dialog.old.as_ref().zip(value.was.as_ref()).map_or(0, |((kind, ..), name)| {
-                    let entities = self.names.index.files.values().flat_map(|file| &file.entities).flat_map(|entity| &entity.kinds);
-                    entities.filter(|mark| mark.kind == kind.name && mark.fields.iter().any(|(field, _)| field == name)).count()
-                });
-                if given > 0 {
-                    let says = if given == 1 { "One place gives".to_owned() } else { format!("{given} places give") };
-                    dialog.fault = Some(format!("{says} {} a value, so it can't go yet. Take it out there first.", value.name));
-                    return;
-                }
-                dialog.kind.values.remove(at);
-                dialog.type_in(None);
-                dialog.kind.each = match dialog.kind.each {
-                    Some(each) if each == at => None,
-                    Some(each) if each > at => Some(each - 1),
-                    each => each,
-                };
-            }
-            Press::Add => {
-                let at = dialog.kind.values.len();
-                dialog.kind.values.push(Value::new("", Type::Number, "0", ""));
-                dialog.type_in(Some(Spot::Value(at, Part::Name)));
-                dialog.scroll = f32::MAX;
-            }
-            Press::Write => self.write_kind(),
-        }
+    pub(crate) const fn wants_kind_card(&self) -> bool {
+        self.kind.asked.is_some()
     }
 
-    /// Writes the script, and with other names every file that says them.
-    fn write_kind(&mut self) {
-        let result = self.written_kind();
-        match result {
-            Ok(()) => self.kind_dialog = None,
-            Err(why) => {
-                if let Some(dialog) = &mut self.kind_dialog {
-                    dialog.fault = Some(why);
-                }
-            }
-        }
+    /// The card that is to open, and what it belongs beside.
+    pub(crate) fn take_kind_card(&mut self) -> Option<(KindCard, Option<Rect>)> {
+        self.kind.asked.take().map(|(card, about)| (*card, about))
     }
 
-    fn written_kind(&mut self) -> Result<(), String> {
-        let (Some(dialog), Some(root)) = (&mut self.kind_dialog, self.root.clone()) else { return Ok(()) };
-        dialog.name_enums();
-        if let Some(why) = dialog.wrong() {
+    /// Keeps a card for as long as the workspace is out of sight. It opens again with it.
+    pub(crate) fn keep_kind_card(&mut self, card: KindCard) {
+        self.kind.asked = Some((Box::new(card), None));
+    }
+
+    /// Whether the card is still about something. It isn't once another project is open.
+    pub(crate) const fn has_kind(&self) -> bool {
+        self.kind.is_open
+    }
+
+    pub(crate) fn end_kind(&mut self) {
+        self.kind = KindSlot::default();
+    }
+
+    /// Why a value can't go, if places of the project give one.
+    pub(crate) fn why_value_stays(&self, card: &KindCard, at: usize) -> Option<String> {
+        self.why_stays(&card.draft, card.draft.kind.values.get(at)?)
+    }
+
+    fn why_stays(&self, draft: &Draft, value: &Value) -> Option<String> {
+        let ((kind, ..), name) = draft.old.as_ref().zip(value.was.as_ref())?;
+        let entities = self.names.index.files.values().flat_map(|file| &file.entities).flat_map(|entity| &entity.kinds);
+        let given = entities.filter(|mark| mark.kind == kind.name && mark.fields.iter().any(|(field, _)| field == name)).count();
+        let says = match given {
+            0 => return None,
+            1 => "1 marker sets".to_owned(),
+            _ => format!("{given} markers set"),
+        };
+        Some(format!("{says} {}. Remove the value there before you remove the property.", value.name))
+    }
+
+    /// Writes the script, and with other names every file that says them. What is wrong comes back as a sentence.
+    pub(crate) fn write_kind(&mut self, card: &mut KindCard) -> Result<(), String> {
+        self.written_kind(&mut card.draft)?;
+        self.end_kind();
+        Ok(())
+    }
+
+    fn written_kind(&mut self, draft: &mut Draft) -> Result<(), String> {
+        let Some(root) = self.root.clone() else { return Ok(()) };
+        draft.name_enums();
+        if let Some(why) = draft.wrong() {
             return Err(why);
         }
-        let name = dialog.kind.name.clone();
-        let is_new = dialog.old.is_none();
-        let is_other = dialog.old.as_ref().is_none_or(|(old, ..)| old.name != name);
+        // A place may have got one since it was taken out of the card.
+        let mut gone = draft.old.iter().flat_map(|(old, ..)| &old.values).filter(|old| draft.kind.values.iter().all(|value| value.was != old.was));
+        if let Some(why) = gone.find_map(|value| self.why_stays(draft, value)) {
+            return Err(why);
+        }
+        let name = draft.kind.name.clone();
+        let is_new = draft.old.is_none();
+        let is_other = draft.old.as_ref().is_none_or(|(old, ..)| old.name != name);
         let is_there = self.inspector.scripts.contains_key(&name) || horizon_components(&name);
         if is_other && is_there {
-            return Err(format!("There is something called {name} already."));
+            return Err(format!("{name} already exists"));
         }
-        let rule = dialog.rule();
+        let rule = draft.rule();
         if rule.is_some() && self.inspector.scripts.contains_key(&format!("{name}Rule")) {
-            return Err(format!("There is something called {name}Rule already. Take another name, or leave the script out."));
+            return Err(format!("{name}Rule already exists. Choose another name, or turn off the behaviour script."));
         }
-        let path = dialog.old.as_ref().map_or_else(|| root.join(FILE), |(_, path, _)| path.clone());
+        let path = draft.old.as_ref().map_or_else(|| root.join(FILE), |(_, path, _)| path.clone());
         let before = match std::fs::read_to_string(&path) {
             Err(why) if is_new && why.kind() == std::io::ErrorKind::NotFound => String::new(),
-            text => text.map_err(|why| format!("The script can't be read, {why}"))?,
+            text => text.map_err(|why| format!("Can't read the script: {why}"))?,
         };
-        if dialog.old.as_ref().is_some_and(|(.., text)| *text != before) {
-            return Err("The script has changed in the meantime. Open the kind again.".into());
+        if draft.old.as_ref().is_some_and(|(.., text)| *text != before) {
+            return Err("The script was changed in the meantime. Open the type again.".into());
         }
         // An enum of another file belongs to others too.
         let own: Vec<_> = script_enums(&before).into_iter().map(|(name, _)| name).collect();
-        let strange = dialog.kind.values.iter().find(|value| {
-            value.ty == Type::OneOf && !own.contains(&value.of) && dialog.enums.get(&value.of).is_some_and(|words| *words != value.words())
+        let strange = draft.kind.values.iter().find(|value| {
+            value.ty == Type::OneOf && !own.contains(&value.of) && draft.enums.get(&value.of).is_some_and(|words| *words != value.words())
         });
         if let Some(value) = strange {
-            return Err(format!("The words of {} are in another script, as {}. Change them there.", value.name, value.of));
+            return Err(format!("The choices of {} are defined in another script, as {}. Edit them there.", value.name, value.of));
         }
-        let after = dialog.script(&before)?;
-        let names = dialog.renamed();
+        let after = draft.script(&before)?;
+        let names = draft.renamed();
         if after == before && names.is_empty() {
             return Ok(());
         }
         let parsed = hidl_syntax::parse(&after, Default::default());
         if let Some(error) = parsed.errors.first().filter(|_| hidl_syntax::parse(&before, Default::default()).errors.is_empty()) {
-            return Err(format!("That would break the script: {}", error.message));
+            return Err(format!("The change would break the script: {}", error.message));
         }
         self.is_free(&path)?;
         let script = FileChange { path, before, after };
@@ -1058,345 +894,19 @@ impl EngineWorkspaceView {
             self.write_with_files(changes, |_| Ok(()))?;
         } else {
             if self.is_preview() {
-                return Err("Keep Changes or stop the preview first.".into());
+                return Err("Stop the preview or use Keep Changes first".into());
             }
             let shown = self.document.as_ref().map(|document| (document.path.clone(), document.source.clone()));
             let script = Some(script).filter(|script| script.before != script.after);
-            self.names.look_for(&root, &self.dock.files, shown, script, names);
+            self.names.look_for(&root, &self.files(), shown, script, names);
             (self.list.is_looking, self.list.asked) = (true, None);
-            self.dock.tab = super::Tab::Markers;
+            self.children.dock.get_mut().tab = Tab::Markers;
         }
         self.names.forget();
         if is_new && self.is_3d() {
             self.place_kind(&name);
         }
         Ok(())
-    }
-
-    pub(super) fn paint_kind_dialog(&self, ctx: &mut Paint<'_>, area: Rect, hits: &mut Vec<Region>) {
-        let Some(dialog) = &self.kind_dialog else { return };
-        ctx.canvas.fill_rect(area, ctx.theme.shade());
-        hits.push(Region::new(area, Hit::KindDialog(Press::Nothing), ""));
-        let size = PANEL.min(area.size() - Vec2::splat(space::STEP));
-        let plate = Rect::from_min_size((area.center() - size * 0.5).round(), size);
-        parts::plate(ctx.canvas, ctx.theme, plate);
-
-        let file = dialog.old.as_ref().map_or(FILE.to_owned(), |(_, path, _)| self.short_path(path));
-        let mut page = Page { dialog, canvas: ctx.canvas, font: ctx.font, t: ctx.theme, pointer: self.hover, hits };
-        let mut rest = Rect::new(plate.x + space::STEP, plate.y + space::INNER, plate.width - space::STEP * 2.0, plate.height - space::INNER * 2.0);
-        page.head(cut(&mut rest, height::HEAD, space::NEAR));
-        page.names(cut(&mut rest, height::BUTTON, space::GAP));
-        let lines = ICONS.len().div_ceil(IN_A_LINE) as f32;
-        page.looks(cut(&mut rest, lines * CELL, space::GAP));
-        let foot = Rect::new(rest.x, rest.bottom() - height::HEAD, rest.width, height::HEAD);
-        rest.height -= foot.height + space::INNER;
-        page.foot(foot);
-        let shown = dialog.shown();
-        let high = (shown.lines().count() as f32 * CODE + height::BUTTON + space::INNER).min(rest.height * CODE_SHARE);
-        let code = Rect::new(rest.x, rest.bottom() - high, rest.width, high);
-        page.script(code, &file, &shown);
-        rest.height -= high + space::INNER;
-        page.values(rest, plate);
-    }
-}
-
-/// A line from the top of what is left, which begins below it after that.
-fn cut(rest: &mut Rect, high: f32, gap: f32) -> Rect {
-    let line = Rect::new(rest.x, rest.y, rest.width, high);
-    (rest.y, rest.height) = (rest.y + high + gap, (rest.height - high - gap).max(0.0));
-    line
-}
-
-/// The dialog while it is drawn.
-struct Page<'a> {
-    dialog: &'a KindDialog,
-    canvas: &'a mut Canvas,
-    font: &'a Font,
-    t: &'a Theme,
-    pointer: Option<Vec2>,
-    hits: &'a mut Vec<Region>,
-}
-
-impl Page<'_> {
-    /// An open list of types takes the pointer for itself.
-    fn over(&self, place: Rect) -> State {
-        State::over(self.dialog.types.is_none() && self.pointer.is_some_and(|point| place.contains(point)))
-    }
-
-    fn press(&mut self, place: Rect, press: Press, hint: impl Into<Hint>) {
-        self.hits.push(Region::new(place, Hit::KindDialog(press), hint));
-    }
-
-    fn quiet(&mut self, place: Rect, said: &str) {
-        parts::word(self.canvas, self.font, place, said, text::SIDE, self.t.quiet());
-    }
-
-    fn button(&mut self, place: Rect, face: Face<'_>, weight: Variant, press: Press, hint: impl Into<Hint>) {
-        let state = self.over(place);
-        parts::button(self.canvas, self.font, self.t, place, face, weight, state);
-        self.press(place, press, hint);
-    }
-
-    /// A field with a text of the kind in it, or `empty` while there is none.
-    fn field(&mut self, place: Rect, spot: Spot, said: &str, empty: &str, hint: &'static str) {
-        if self.dialog.typing == Some(spot) {
-            let looks = Looks { hint: empty, ..Looks::default() };
-            let typed = self.dialog.field.paint((&mut *self.canvas, self.font, self.t), place, looks, self.dialog.typed.get());
-            self.dialog.typed.set(Some(typed));
-        } else {
-            parts::field(self.canvas, self.t, place, true, self.over(place));
-            let room = Rect::new(place.x + space::NEAR, place.y, (place.width - space::NEAR * 2.0).max(0.0), place.height);
-            let (said, ink) = if said.is_empty() { (empty, self.t.quiet()) } else { (said, self.t.ink()) };
-            parts::word(self.canvas, self.font, room, said, text::NAME, ink);
-        }
-        self.press(place, Press::Type(spot), hint);
-    }
-
-    /// What the dialog is for, and the ready kinds.
-    fn head(&mut self, line: Rect) {
-        let title = self.dialog.old.as_ref().map_or("New Marker Kind".to_owned(), |(old, ..)| format!("Edit {}", old.name));
-        let close = Rect::new(line.right() - height::BUTTON, line.center().y - height::BUTTON * 0.5, height::BUTTON, height::BUTTON);
-        let room = Rect::new(line.x, line.y, close.x - line.x, line.height);
-        let mut x = parts::word(self.canvas, parts::bold(), room, &title, text::HEAD, self.t.ink()) + space::APART;
-        self.button(close, Face::icon(Icon::CLOSE), Variant::Ghost, Press::Close, "Close without writing (Esc)");
-        if self.dialog.old.is_some() {
-            return;
-        }
-        let said = Rect::new(x, line.y, (close.x - x).max(0.0), line.height);
-        x = parts::word(self.canvas, self.font, said, "Start from", text::SIDE, self.t.quiet()) + space::INNER;
-        for (which, name) in ["Player start", "Kill zone", "Sound place", "Checkpoint"].into_iter().enumerate() {
-            let face = Face::text(name);
-            let weight = if self.dialog.ready.is_some_and(|(ready, _)| ready == which) { Variant::Chosen } else { Variant::Secondary };
-            let place = Rect::new(x, close.y, parts::button_width(self.font, face, weight), height::BUTTON);
-            if place.right() > close.x - space::INNER {
-                break;
-            }
-            self.button(place, face, weight, Press::Ready(which), format!("Fills everything in for a {}", name.to_lowercase()));
-            x = place.right() + space::NEAR;
-        }
-    }
-
-    fn names(&mut self, line: Rect) {
-        let kind = &self.dialog.kind;
-        self.quiet(Rect::new(line.x, line.y, WORDS, line.height), "Name");
-        let name = Rect::new(line.x + WORDS, line.y, NAME, line.height);
-        self.field(name, Spot::Name, &kind.name, "SpawnPoint", "What scripts call it, with a capital letter");
-        let said = Rect::new(name.right() + space::APART, line.y, WORDS, line.height);
-        self.quiet(said, "Description");
-        let about = Rect::new(said.right(), line.y, (line.right() - said.right()).max(0.0), line.height);
-        self.field(about, Spot::About, &kind.about, "Where a team begins", "Shown wherever somebody can choose it");
-    }
-
-    /// The icon, the color and the shape.
-    fn looks(&mut self, area: Rect) {
-        let kind = &self.dialog.kind;
-        self.quiet(Rect::new(area.x, area.y, WORDS, CELL), "Icon");
-        let cell = |x: f32, at: usize, in_a_line: usize| {
-            let [column, line] = [at % in_a_line, at / in_a_line].map(|at| at as f32 * CELL);
-            Rect::new(x + column, area.y + line, CELL - space::HAIR, CELL - space::HAIR)
-        };
-        let color = color_of(kind.color);
-        for (at, name) in ICONS.iter().enumerate() {
-            let place = cell(area.x + WORDS, at, IN_A_LINE);
-            if kind.icon == at {
-                self.canvas.rounded_rect(place, corner::BUTTON, self.t.chosen());
-                paint_disc(self.canvas, self.font, place.expand(-space::TIGHT), Some(name), color, false);
-            } else {
-                let is_over = self.over(place) == State::Over;
-                if is_over {
-                    self.canvas.rounded_rect(place, corner::BUTTON, self.t.filled());
-                }
-                paint_glyph(self.canvas, self.font, place, name, if is_over { self.t.ink() } else { self.t.quiet() });
-            }
-            self.press(place, Press::Icon(at), *name);
-        }
-
-        let from = area.x + WORDS + IN_A_LINE as f32 * CELL + space::APART;
-        let in_a_line = COLORS.len();
-        for (at, (name, rgb)) in COLORS.iter().enumerate() {
-            let place = cell(from, at, in_a_line);
-            if kind.color == *rgb {
-                parts::ring(self.canvas, self.t, place, corner::BUTTON);
-            } else if self.over(place) == State::Over {
-                self.canvas.rounded_rect(place, corner::BUTTON, self.t.filled());
-            }
-            self.canvas.rounded_rect(place.expand(-space::NEAR), corner::FIELD, color_of(*rgb));
-            self.press(place, Press::Color(at), *name);
-        }
-        let shapes = [
-            (Shape::Point, "Point", "Only the icon"),
-            (Shape::Figure, "Figure", "A figure of 1.8 m stands there and shows which way it looks"),
-            (Shape::Volume, "Volume", "A box that notices who comes in"),
-        ];
-        let wide = in_a_line as f32 * CELL - space::HAIR;
-        let sides = Rect::new(from, area.y + CELL + space::NEAR, wide.min(area.right() - from).max(0.0), height::BUTTON);
-        let chosen = shapes.iter().position(|(shape, ..)| kind.shape == *shape);
-        let pointer = self.pointer.filter(|_| self.dialog.types.is_none());
-        parts::segments(self.canvas, self.font, self.t, sides, &shapes.map(|(_, name, _)| name), chosen, pointer);
-        let wide = sides.width / shapes.len() as f32;
-        for (at, (shape, _, hint)) in shapes.into_iter().enumerate() {
-            self.press(Rect::new(sides.x + at as f32 * wide, sides.y, wide, sides.height), Press::Shape(shape), hint);
-        }
-    }
-
-    /// The values, each in a line of its own, and the list of what one can be.
-    fn values(&mut self, area: Rect, plate: Rect) {
-        let dialog = self.dialog;
-        let rows = self.t.rows();
-        let columns = COLUMNS.map(|share| area.x + share * area.width);
-        for (title, x) in ["Value", "Type", "Default", "Range or choices", "Description"].into_iter().zip(columns) {
-            self.quiet(Rect::new(x, area.y, area.width * 0.2, rows.field), title);
-        }
-        let list = Rect::new(area.x, area.y + rows.field, area.width, (area.height - rows.field).max(rows.line));
-        let pitch = height::BUTTON + space::TIGHT;
-        let tall = (dialog.kind.values.len() + 1) as f32 * pitch;
-        dialog.over.set((tall - list.height).max(0.0));
-        let scroll = dialog.scroll.min(dialog.over.get());
-        // Only whole lines are drawn, so a field is never cut through.
-        let line = |at: usize| Rect::new(list.x, list.y + at as f32 * pitch - scroll, list.width, height::BUTTON);
-        let is_shown = |line: Rect| line.y >= list.y - line::THIN && line.bottom() <= list.bottom() + line::THIN;
-        for (number, value) in dialog.kind.values.iter().enumerate().filter(|(number, _)| is_shown(line(*number))) {
-            let row = line(number);
-            let cell = |column: usize| {
-                let end = columns.get(column + 1).copied().unwrap_or(row.right() - BUTTONS);
-                Rect::new(columns[column], row.y, (end - columns[column] - space::NEAR).max(0.0), row.height)
-            };
-            self.value(number, value, [cell(0), cell(1), cell(2), cell(3), cell(4)]);
-            let gone = Rect::new(row.right() - height::BUTTON, row.y, height::BUTTON, row.height);
-            let name = if value.name.is_empty() { "it" } else { &value.name };
-            self.button(gone, Face::icon(Icon::TRASH), Variant::Ghost, Press::Remove(number), format!("Remove {name}"));
-            if can_be_each(value) {
-                let place = Rect::new(gone.x - gone.width - space::HAIR, row.y, gone.width, row.height);
-                let weight = if dialog.kind.each == Some(number) { Variant::Chosen } else { Variant::Ghost };
-                self.button(place, Face::text("1\u{d7}"), weight, Press::Each(number), "A scene needs one place for each that it can be");
-            }
-        }
-        let add = line(dialog.kind.values.len());
-        if is_shown(add) {
-            let face = Face::text("Add Value").with_icon(Icon::ADD);
-            let place = Rect::new(add.x, add.y, parts::button_width(self.font, face, Variant::Secondary), add.height);
-            self.button(place, face, Variant::Secondary, Press::Add, "Something that each place can have its own of");
-        }
-        if let Some(number) = dialog.types {
-            let button = line(number);
-            self.types(number, Rect::new(columns[1], button.y, columns[2] - columns[1] - space::NEAR, button.height), plate);
-        }
-    }
-
-    fn value(&mut self, number: usize, value: &Value, [name, ty, usual, range, says]: [Rect; 5]) {
-        const USUAL: &str = "What it is where nobody says otherwise";
-        let spot = |part| Spot::Value(number, part);
-        self.field(name, spot(Part::Name), &value.name, "team", "What scripts call it");
-
-        parts::field(self.canvas, self.t, ty, true, self.over(ty));
-        let mut room = Rect::new(ty.x + space::NEAR, ty.y, (ty.width - space::NEAR * 2.0).max(0.0), ty.height);
-        if let Type::Other(_) = value.ty {
-            self.hits.push(Region::new(ty, Hit::KindDialog(Press::Nothing), "Only the text of the script changes this one"));
-        } else {
-            let arrow = Rect::new(room.right() - icon::ARROW, ty.y, icon::ARROW, ty.height);
-            parts::sign(self.canvas, arrow, Icon::DOWN, icon::ARROW, self.t.quiet());
-            room.width = (room.width - icon::ARROW - space::TIGHT).max(0.0);
-            self.press(ty, Press::Types(number), "Choose its type");
-        }
-        parts::word(self.canvas, self.font, room, value.ty.is_called(), text::NAME, self.t.ink());
-
-        if value.ty == Type::YesNo {
-            let state = self.over(usual);
-            let place = Rect::new(usual.x, usual.y, control::SWITCH[0], usual.height);
-            parts::switch(self.canvas, self.t, place, Some(value.usual == "true"), state);
-            self.press(usual, Press::YesNo(number), USUAL);
-        } else {
-            let empty = match value.ty {
-                Type::OneOf => value.words().first().cloned().unwrap_or_default(),
-                _ => value.ty.begins().to_owned(),
-            };
-            self.field(usual, spot(Part::Usual), &value.usual, &empty, USUAL);
-        }
-        match value.ty {
-            Type::Number | Type::Whole => {
-                let wide = (range.width - space::NEAR) * 0.5;
-                let low = Rect::new(range.x, range.y, wide, range.height);
-                self.field(low, spot(Part::Low), &value.low, "min", "The smallest that it may be");
-                let high = Rect::new(range.right() - wide, range.y, wide, range.height);
-                self.field(high, spot(Part::High), &value.high, "max", "The largest that it may be");
-            }
-            Type::OneOf => self.field(range, spot(Part::Choices), &value.choices, "red, blue", "The words to choose from"),
-            _ => {}
-        }
-        self.field(says, spot(Part::Hint), &value.hint, "Shown beside it", "What the Inspector says about it");
-    }
-
-    /// The list of types, below the one that is changed or above it.
-    fn types(&mut self, number: usize, button: Rect, plate: Rect) {
-        let high = self.t.rows().list;
-        let size = Vec2::new(button.width.max(WORDS * 2.0), TYPES.len() as f32 * high + space::TIGHT * 2.0);
-        let below = button.bottom() + space::TIGHT;
-        let y = if below + size.y > plate.bottom() { (button.y - space::TIGHT - size.y).max(plate.y) } else { below };
-        let menu = Rect::new(button.x, y, size.x, size.y);
-        parts::plate(self.canvas, self.t, menu);
-        self.press(menu, Press::Types(number), "");
-        let ty = self.dialog.kind.values.get(number).map(|value| &value.ty);
-        for (which, (one, name)) in TYPES.iter().enumerate() {
-            let row = Rect::new(menu.x + space::TIGHT, menu.y + space::TIGHT + which as f32 * high, menu.width - space::TIGHT * 2.0, high);
-            if self.pointer.is_some_and(|point| row.contains(point)) {
-                self.canvas.rounded_rect(row, corner::FIELD, self.t.filled());
-            }
-            let tick = Rect::new(row.x + space::TIGHT, row.y, icon::USUAL, row.height);
-            if ty == Some(one) {
-                parts::sign(self.canvas, tick, Icon::CHECK, icon::USUAL, self.t.chosen_ink());
-            }
-            let words = Rect::new(tick.right() + space::NEAR, row.y, (row.right() - tick.right() - space::NEAR).max(0.0), row.height);
-            parts::word(self.canvas, self.font, words, name, text::NAME, self.t.ink());
-            self.press(row, Press::Is(number, which), "");
-        }
-    }
-
-    /// What is written, and into which file.
-    fn script(&mut self, area: Rect, file: &str, shown: &str) {
-        let dialog = self.dialog;
-        self.canvas.rounded_rect(area, corner::BUTTON, self.t.field());
-        let mut head = Rect::new(area.x + space::GAP, area.y + space::HAIR, area.width - space::GAP * 2.0, height::BUTTON);
-        if let Some((_, goes_along)) = dialog.ready {
-            let said = "Add its behaviour";
-            let wide = self.font.measure(said, text::SIDE).x + space::INNER + control::SWITCH[0];
-            let place = parts::at_end(&mut head, wide);
-            let state = self.over(place);
-            parts::switch(self.canvas, self.t, place, Some(goes_along), state);
-            self.quiet(place, said);
-            self.press(place, Press::Rule, "A script that makes it work goes along with every one that is placed");
-        }
-        self.quiet(head, &format!("Goes into {file}"));
-        let lines = Rect::new(area.x, area.y + height::BUTTON + space::HAIR, area.width, (area.height - height::BUTTON - space::NEAR).max(0.0));
-        dialog.code.set(area);
-        dialog.code_over.set((shown.lines().count() as f32 * CODE - lines.height).max(0.0));
-        let from = dialog.code_scroll.min(dialog.code_over.get());
-        let mono = Font::mono();
-        let ink = self.t.ink();
-        self.canvas.clipped(lines, |canvas| {
-            let first = (from / CODE) as usize;
-            let count = (lines.height / CODE) as usize + 2;
-            for (at, line) in shown.lines().enumerate().skip(first).take(count) {
-                let place = Rect::new(lines.x + space::GAP, lines.y + at as f32 * CODE - from, lines.width - space::GAP * 2.0, CODE);
-                parts::word(canvas, &mono, place, line, text::SIDE, ink);
-            }
-        });
-    }
-
-    /// What is wrong, and the two buttons.
-    fn foot(&mut self, mut line: Rect) {
-        let dialog = self.dialog;
-        let face = Face::text(if dialog.old.is_some() { "Save" } else { "Create" }).with_keys("Enter");
-        let write = parts::at_end(&mut line, parts::button_width(self.font, face, Variant::Primary));
-        self.button(write, face, Variant::Primary, Press::Write, "Writes the script. One undo takes it back");
-        let face = Face::text("Cancel");
-        let leave = parts::at_end(&mut line, parts::button_width(self.font, face, Variant::Secondary));
-        self.button(leave, face, Variant::Secondary, Press::Close, "Close without writing (Esc)");
-        let (said, ink) = match &dialog.fault {
-            Some(fault) => (&**fault, self.t.wrong()),
-            None if dialog.renamed().is_empty() => return,
-            None => ("Every file that says an old name is shown before anything is written", self.t.quiet()),
-        };
-        parts::word(self.canvas, self.font, line, said, text::NAME, ink);
     }
 }
 
@@ -1427,35 +937,35 @@ mod tests {
     }
 
     const BY_HAND: &str = "// Ours.\nenum Team { red, blue }\n\n/// Where a team begins.\n@marker(icon: person, color: 0x5AA9E6, shape: figure)\n\
-        @needs(each: team)\ncomponent SpawnPoint {\n    /// Whose it is.\n    team: Team = red, // never empty\n    @group(\"Waves\") @range(0, 9) wave: int = 1,\n    \
+        @needs(each: team)\ncomponent SpawnPoint {\n    /// Whose it is.\n    team: Team = red, // never empty\n    @group(\"Waves\") wave: int in 0 to 9 = 1,\n    \
         spread: vec2 = vec2(1, 1),\n}\n\ncomponent Purse {\n    coins: int = 0,\n}\n";
 
     #[test]
     fn every_ready_kind_is_a_script_that_the_compiler_takes() {
         for which in 0..4 {
-            let mut dialog = KindDialog::new(Kind::empty(), None, BTreeMap::new());
-            dialog.begin_with(which);
-            assert_eq!(dialog.wrong(), None);
-            let text = dialog.script("").unwrap();
-            assert_eq!(text, dialog.shown(), "what is shown is what is written");
-            assert!(text.contains(&format!("behaviour {}Rule() {{", dialog.kind.name)), "{text}");
+            let mut draft = Draft::new(Kind::empty(), None, BTreeMap::new());
+            draft.begin_with(Some(which));
+            assert_eq!(draft.wrong(), None);
+            let text = draft.script("").unwrap();
+            assert_eq!(text, draft.shown(), "what is shown is what is written");
+            assert!(text.contains(&format!("behaviour {}Rule {{", draft.kind.name)), "{text}");
             let parsed = hidl_syntax::parse(&text, Default::default());
             assert!(parsed.errors.is_empty(), "{text}\n{:?}", parsed.errors);
             assert_eq!(as_formatted("", text.clone()), text);
             let kinds = markers::kinds(&parsed.ast, &BTreeMap::new());
-            assert_eq!((kinds.len(), &*kinds[0].name), (1, &*dialog.kind.name));
+            assert_eq!((kinds.len(), &*kinds[0].name), (1, &*draft.kind.name));
             assert_eq!(kinds[0].needs.is_some(), which == 0);
-            // What was written is what the dialog shows when it is opened again.
-            let mut again = read(&text, &dialog.kind.name, &enums(&text)).unwrap();
-            for (value, written) in again.values.iter_mut().zip(&dialog.kind.values) {
+            // What was written is what the card shows when it is opened again.
+            let mut again = read(&text, &draft.kind.name, &enums(&text)).unwrap();
+            for (value, written) in again.values.iter_mut().zip(&draft.kind.values) {
                 (value.was, value.role) = (None, written.role);
             }
             if which == 0 {
                 again.values[0].usual.clear();
             }
-            assert_eq!(again, dialog.kind);
+            assert_eq!(again, draft.kind);
             // A second one goes below it.
-            let both = KindDialog::new(Kind { name: "Other".into(), ..Kind::empty() }, None, enums(&text)).script(&text).unwrap();
+            let both = Draft::new(Kind { name: "Other".into(), ..Kind::empty() }, None, enums(&text)).script(&text).unwrap();
             assert!(both.starts_with(&text) && both.contains("component Other"), "{both}");
         }
     }
@@ -1463,9 +973,9 @@ mod tests {
     /// All four, one after the other, as a project has them that uses every one.
     fn all_ready() -> String {
         (0..4).fold(String::new(), |before, which| {
-            let mut dialog = KindDialog::new(Kind::empty(), None, enums(&before));
-            dialog.begin_with(which);
-            dialog.script(&before).unwrap()
+            let mut draft = Draft::new(Kind::empty(), None, enums(&before));
+            draft.begin_with(Some(which));
+            draft.script(&before).unwrap()
         })
     }
 
@@ -1477,62 +987,20 @@ mod tests {
     }
 
     #[test]
-    fn the_fields_of_the_dialog_are_typed_in_like_any_other() {
-        use crate::engine::script_saved_tests::Shown;
-
-        let mut shown = Shown::new("scene 3d\n");
-        shown.view_mut().kind_dialog = Some(KindDialog::new(Kind::empty(), None, BTreeMap::new()));
-        shown.frame();
-        let key = |shown: &mut Shown, key: Key| [true, false].into_iter().for_each(|down| shown.send(InputEvent::key(key, down)));
-        let kind = |shown: &Shown| shown.view().kind_dialog.as_ref().expect("the dialog is open").kind.clone();
-        let of = |press: Press| move |hit: &Hit| *hit == Hit::KindDialog(press.clone());
-
-        shown.type_in("gate 2");
-        assert_eq!(kind(&shown).name, "Gate2", "it begins with the name, which has a capital letter and no spaces");
-        key(&mut shown, Key::Left);
-        shown.type_in("Way");
-        assert_eq!(kind(&shown).name, "GateWay2", "a letter comes where the caret is");
-        key(&mut shown, Key::Home);
-        key(&mut shown, Key::Delete);
-        shown.type_in("l");
-        assert_eq!(kind(&shown).name, "LateWay2");
-
-        // A press in the field puts the caret there, and one in another field goes on in that one.
-        let name = shown.area(of(Press::Type(Spot::Name)));
-        shown.click(Vec2::new(name.right() - 4.0, name.center().y));
-        key(&mut shown, Key::Backspace);
-        assert_eq!(kind(&shown).name, "LateWay");
-        shown.click(shown.area(of(Press::Type(Spot::About))).center());
-        shown.type_in("Where a team begins");
-        assert_eq!((&*kind(&shown).name, &*kind(&shown).about), ("LateWay", "Where a team begins"));
-
-        // A value goes from a number to a choice, and its words are asked for at once.
-        shown.click(shown.area(of(Press::Add)).center());
-        shown.type_in("side");
-        let at = kind(&shown).values.len() - 1;
-        shown.click(shown.area(of(Press::Types(at))).center());
-        let choice = TYPES.iter().position(|(ty, _)| *ty == Type::OneOf).unwrap();
-        shown.click(shown.area(of(Press::Is(at, choice))).center());
-        shown.type_in("red, blue");
-        let value = kind(&shown).values.pop().unwrap();
-        assert_eq!((&*value.name, value.ty, &*value.choices), ("side", Type::OneOf, "red, blue"));
-    }
-
-    #[test]
     fn the_script_of_a_ready_kind_goes_by_the_names_that_were_typed() {
-        let mut dialog = KindDialog::new(Kind::empty(), None, BTreeMap::new());
-        dialog.begin_with(3);
-        (dialog.kind.name, dialog.kind.values[0].name) = ("Flag".into(), "number".into());
-        let text = dialog.script("").unwrap();
-        assert!(text.contains("behaviour FlagRule()") && text.contains("flag: Flag") && text.contains("me.flag.number"), "{text}");
+        let mut draft = Draft::new(Kind::empty(), None, BTreeMap::new());
+        draft.begin_with(Some(3));
+        (draft.kind.name, draft.kind.values[0].name) = ("Flag".into(), "number".into());
+        let text = draft.script("").unwrap();
+        assert!(text.contains("behaviour FlagRule {") && text.contains("flag: Flag") && text.contains("me.flag.number"), "{text}");
         assert!(!text.contains("Checkpoint") && !text.contains("order:") && !text.contains(".order"), "{text}");
         assert_eq!(all_ready().matches("var last_checkpoint").count(), 1);
         // Without the value that it asks for, or if nobody wants it, only the kind is written.
-        for change in [|dialog: &mut KindDialog| drop(dialog.kind.values.remove(0)), |dialog: &mut KindDialog| dialog.ready = Some((3, false))] {
-            let mut dialog = KindDialog::new(Kind::empty(), None, BTreeMap::new());
-            dialog.begin_with(3);
-            change(&mut dialog);
-            let text = dialog.script("").unwrap();
+        for change in [|draft: &mut Draft| drop(draft.kind.values.remove(0)), |draft: &mut Draft| draft.ready = Some((3, false))] {
+            let mut draft = Draft::new(Kind::empty(), None, BTreeMap::new());
+            draft.begin_with(Some(3));
+            change(&mut draft);
+            let text = draft.script("").unwrap();
             assert!(text.contains("component Checkpoint") && !text.contains("behaviour") && !text.contains("var "), "{text}");
         }
     }
@@ -1552,7 +1020,7 @@ mod tests {
         };
         assert_eq!(change(&|_| {}), BY_HAND);
         assert_eq!(change(&|kind| kind.color = 0xE8655F), BY_HAND.replace("0x5AA9E6", "0xE8655F"));
-        assert_eq!(change(&|kind| kind.values[1].usual = "3".into()), BY_HAND.replace("wave: int = 1", "wave: int = 3"));
+        assert_eq!(change(&|kind| kind.values[1].usual = "3".into()), BY_HAND.replace("to 9 = 1", "to 9 = 3"));
         assert_eq!(change(&|kind| kind.values[0].hint = "Who.".into()), BY_HAND.replace("Whose it is.", "Who."));
         assert_eq!(change(&|kind| kind.about = "Here.".into()), BY_HAND.replace("Where a team begins.", "Here."));
         assert_eq!(change(&|kind| kind.each = None), BY_HAND.replace("@needs(each: team)\n", ""));
@@ -1569,36 +1037,36 @@ mod tests {
         let says = |edit: &dyn Fn(&mut Kind)| {
             let mut kind = Kind { name: "Gate".into(), ..Kind::empty() };
             edit(&mut kind);
-            KindDialog::new(kind, None, BTreeMap::new()).wrong()
+            Draft::new(kind, None, BTreeMap::new()).wrong()
         };
         assert_eq!(says(&|_| {}), None);
-        assert_eq!(says(&|kind| kind.name.clear()).unwrap(), "The kind needs a name.");
+        assert_eq!(says(&|kind| kind.name.clear()).unwrap(), "The type requires a name");
         assert!(says(&|kind| kind.name = "gate".into()).unwrap().contains("capital"));
         for (ty, usual, low, high, choices, wanted) in [
-            (Type::Number, "a", "", "", "", "a is no number"),
-            (Type::Whole, "1.5", "", "", "", "no whole number"),
-            (Type::Number, "1", "3", "2", "", "from a smaller to a larger"),
+            (Type::Number, "a", "", "", "", "a isn't a valid number"),
+            (Type::Whole, "1.5", "", "", "", "1.5 isn't a valid integer"),
+            (Type::Number, "1", "3", "2", "", "must be less than the maximum"),
             (Type::Number, "9", "0", "2", "", "outside"),
-            (Type::OneOf, "", "", "", "", "needs words"),
-            (Type::OneOf, "red", "", "", "blue, green", "none of the words"),
-            (Type::Color, "blue", "", "", "", "six digits"),
+            (Type::OneOf, "", "", "", "", "requires choices"),
+            (Type::OneOf, "red", "", "", "blue, green", "isn't one of the choices"),
+            (Type::Color, "blue", "", "", "", "requires six digits"),
         ] {
             let value = Value { low: low.into(), high: high.into(), choices: choices.into(), ..Value::new("a", ty, usual, "") };
             let found = says(&|kind| kind.values = vec![value.clone()]).unwrap_or_default();
             assert!(found.contains(wanted), "{found} for {wanted}");
         }
-        assert!(says(&|kind| kind.values = vec![Value::new("a", Type::Text, "", ""); 2]).unwrap().contains("two values"));
+        assert!(says(&|kind| kind.values = vec![Value::new("a", Type::Text, "", ""); 2]).unwrap().contains("Duplicate property"));
     }
 
     #[test]
     fn words_that_others_have_already_get_an_enum_of_their_own() {
         let there: BTreeMap<_, _> = [("Team".to_owned(), vec!["cats".to_owned(), "dogs".to_owned()])].into();
-        let mut dialog = KindDialog::new(Kind::empty(), None, there.clone());
-        dialog.begin_with(0);
-        assert_eq!(dialog.kind.values[0].of, "PlayerStartTeam");
-        dialog.kind.values[0].choices = "cats, dogs".into();
-        dialog.name_enums();
-        assert_eq!(dialog.kind.values[0].of, "Team", "the same words are the same choice");
-        assert!(!dialog.script("").unwrap().contains("enum"));
+        let mut draft = Draft::new(Kind::empty(), None, there.clone());
+        draft.begin_with(Some(0));
+        assert_eq!(draft.kind.values[0].of, "PlayerStartTeam");
+        draft.kind.values[0].choices = "cats, dogs".into();
+        draft.name_enums();
+        assert_eq!(draft.kind.values[0].of, "Team", "the same words are the same choice");
+        assert!(!draft.script("").unwrap().contains("enum"));
     }
 }

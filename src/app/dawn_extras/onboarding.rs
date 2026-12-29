@@ -1,4 +1,4 @@
-//! The first minutes in Hex: the welcome page's "Write code" buttons, "Run First Program", and the
+//! The first minutes in Hex: a first file in one of four languages, a first program that runs, and the
 //! guided lesson (`app/lessons.rs`) with the small card that shows how far the learner is.
 //!
 //! Commands arrive as `welcome.*` host commands through [`HexApp::dawn_observe_action`], so
@@ -9,29 +9,28 @@ use std::path::PathBuf;
 
 use horizon::prelude::*;
 use horizon_layout::Style;
-use horizon_ui::controls::{Button, Label};
 use horizon_ui::editor::InlineLineValue;
-use horizon_ui::panels::Panel;
-use horizon_ui::{Action, WidgetId};
+use horizon_ui::look::{Icon, Variant};
+use horizon_ui::{Action, Step, StepsCard, Widget, WidgetId};
 
 use super::super::HexApp;
 use super::data_folder;
 use super::lessons::{
-    self, JumpLesson, LESSON_FIELD, LESSON_SCRIPT, LessonObservation, LessonStep, STEPS,
+    self, JumpLesson, LESSON_FIELD, LESSON_SAMPLE, LESSON_SCRIPT, LessonObservation, LessonStep,
 };
 use crate::bridge::AppAction;
 use crate::editor::TabId;
+use crate::settings::keys_shown;
 
-// The ids the welcome page (`theme/welcome.rs`) sends.
+// The ids that the start screen (`app/start.rs`) sends.
+const WRITE_COMMAND: &str = "welcome.write";
 const WRITE_COMMAND_PREFIX: &str = "welcome.write.";
 const LESSON_COMMAND: &str = "welcome.lesson.jump";
 const RUN_FIRST_COMMAND: &str = "welcome.run_first";
 
-const CARD_W: f32 = 320.0;
-const CARD_H: f32 = 236.0;
+const CARD_W: f32 = 330.0;
 const CARD_Z: i32 = 71;
 const CARD_GAP: f32 = 16.0;
-const ROW_H: f32 = 26.0;
 /// The command ids that run the program at hand.
 const RUN_COMMANDS: [&str; 4] = [
     "run.start",
@@ -61,20 +60,12 @@ fn starter(extension: &str) -> Option<&'static str> {
 pub(in crate::app) fn starter_folder() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
-        .map(|home| PathBuf::from(home).join("Documents").join("HexRS"))
+        .map(|home| PathBuf::from(home).join("Documents").join("Hex"))
         .or_else(|| data_folder("first_programs"))
 }
 
 fn ran_marker() -> Option<PathBuf> {
     Some(data_folder("onboarding")?.join("ran_program"))
-}
-
-struct Card {
-    panel: WidgetId,
-    steps: [WidgetId; STEPS],
-    hint: WidgetId,
-    run: WidgetId,
-    close: WidgetId,
 }
 
 /// What the lesson looked like last time, so it is read again only when something changed.
@@ -90,13 +81,11 @@ struct Seen {
 #[derive(Default)]
 pub(super) struct OnboardingState {
     lesson: Option<JumpLesson>,
-    card: Option<Card>,
+    card: Option<WidgetId>,
     seen: Option<Seen>,
     /// The tab that carries the "change this number" note.
     marked: Option<TabId>,
     ran_program: bool,
-    /// The welcome page was told about `ran_program`.
-    welcome_told: bool,
 }
 
 impl HexApp {
@@ -122,6 +111,10 @@ impl HexApp {
                 }
                 true
             }
+            WRITE_COMMAND => {
+                self.start_pick_language();
+                true
+            }
             LESSON_COMMAND => {
                 self.dawn_lesson_start();
                 true
@@ -135,13 +128,17 @@ impl HexApp {
         }
     }
 
+    /// Whether a program was ever run with Hex.
+    pub(in crate::app) fn dawn_ran_program(&self) -> bool {
+        self.dawn_state.onboarding.ran_program
+    }
+
     fn dawn_note_program_run(&mut self) {
         // Only a file or a folder can be run; a press with nothing open teaches nothing.
         if self.dawn_state.onboarding.ran_program || self.editor.active_path().is_none() {
             return;
         }
         self.dawn_state.onboarding.ran_program = true;
-        self.dawn_state.onboarding.welcome_told = false;
         if let Some(marker) = ran_marker()
             && let Some(parent) = marker.parent()
             && fs::create_dir_all(parent).is_ok()
@@ -157,29 +154,29 @@ impl HexApp {
             return false;
         };
         let Some(folder) = starter_folder() else {
-            self.set_status("No folder to keep a first program in", true);
+            self.set_status("No folder available for the program", true);
             return false;
         };
         let path = folder.join(format!("hello.{extension}"));
         if !path.exists() {
             let written = fs::create_dir_all(&folder).and_then(|()| fs::write(&path, text));
             if let Err(err) = written {
-                self.set_status(format!("Could not make {}: {err}", path.display()), true);
+                self.set_status(format!("Can't create {}: {err}", path.display()), true);
                 return false;
             }
         }
         self.open_file_at(path, Some(0), Some(0));
-        self.set_status("Your program is ready. Press Run (F5).", false);
+        self.set_status(self.with_keys("The program is ready. Press Run ({keys}).", "debug.continue"), false);
         true
     }
 
     /// Opens the Super Solstice sample, its hero script and the game, and shows the lesson card.
     fn dawn_lesson_start(&mut self) {
         if !self.module_enabled(crate::modules::ModuleId::Engine) {
-            self.set_status("Turn the Engine module on to take this lesson", true);
+            self.set_status("Enable the module Engine to start this tutorial", true);
             return;
         }
-        self.engine_open_sample("super_solstice");
+        self.engine_open_sample(LESSON_SAMPLE);
         self.engine_leave();
         // The sample is the workspace now; if it is not, the status bar already says why.
         let script = self
@@ -208,14 +205,9 @@ impl HexApp {
         self.dawn_lesson_show_card();
     }
 
-    /// Every frame: tells the welcome page about a first run and moves the lesson on. Does nothing
+    /// Every frame: moves the lesson on. Does nothing
     /// without a lesson.
     pub(super) fn dawn_onboarding_tick(&mut self) {
-        if !self.dawn_state.onboarding.welcome_told && self.welcome.root().is_some() {
-            self.dawn_state.onboarding.welcome_told = true;
-            let ran = self.dawn_state.onboarding.ran_program;
-            self.welcome.set_ran_program(&mut self.ui, ran, &self.theme);
-        }
         if self.dawn_state.onboarding.lesson.is_none() {
             return;
         }
@@ -303,130 +295,73 @@ impl HexApp {
 
     fn dawn_lesson_show_card(&mut self) {
         if self.dawn_state.onboarding.card.is_none() {
-            let colors = self.theme.colors();
-            let panel = self.ui.add(
-                Panel::new()
-                    .with_color(colors.popup_bg)
-                    .with_radius(12.0)
-                    .with_outline(colors.border),
-            );
-            let bottom = self.chrome_float_floor() + CARD_GAP;
+            let step = |step: LessonStep| Step::new(keys_shown(step.title()), keys_shown(step.hint()));
+            let card = self.ui.add(StepsCard::new("Make the hero jump higher", LessonStep::ORDER.map(step).to_vec()));
             self.ui.set_style(
-                panel,
+                card,
                 Style {
                     anchor: Origin::BottomRight,
                     pivot: Some(Origin::BottomRight),
-                    position: vec2(-16.0, -bottom),
-                    size: vec2(CARD_W, CARD_H),
+                    size: vec2(CARD_W, 0.0),
                     ..Style::default()
                 },
             );
-            self.ui.set_z(panel, CARD_Z);
-            let at = |x: f32, y: f32, w: f32, h: f32| Style {
-                anchor: Origin::TopLeft,
-                pivot: Some(Origin::TopLeft),
-                position: vec2(x, y),
-                size: vec2(w, h),
-                ..Style::default()
-            };
-            let title = self
-                .ui
-                .add_child(panel, Label::new("Make the hero jump higher"));
-            self.ui
-                .set_style(title, at(14.0, 12.0, CARD_W - 60.0, 20.0));
-            let mut close = Button::new("\u{00D7}");
-            close.set_variant(horizon_ui::look::Variant::Ghost);
-            let close = self.ui.add_child(panel, close);
-            self.ui.set_style(close, at(CARD_W - 36.0, 8.0, 26.0, 24.0));
-            let steps = std::array::from_fn(|i| {
-                let mut row = Button::new("");
-                row.set_variant(horizon_ui::look::Variant::Ghost);
-                row.set_align_origin(Origin::Left);
-                let id = self.ui.add_child(panel, row);
-                self.ui
-                    .set_style(id, at(8.0, 40.0 + i as f32 * ROW_H, CARD_W - 16.0, ROW_H));
-                id
-            });
-            let mut hint_label = Label::new("");
-            hint_label.wrap = true;
-            hint_label.color = Some(colors.dim_text);
-            let hint = self.ui.add_child(panel, hint_label);
-            self.ui
-                .set_style(hint, at(14.0, 148.0, CARD_W - 28.0, 40.0));
-            let mut run = Button::new("Run Game");
-            run.set_variant(horizon_ui::look::Variant::Go);
-            let run = self.ui.add_child(panel, run);
-            self.ui.set_style(run, at(14.0, CARD_H - 40.0, 108.0, 28.0));
-            self.dawn_state.onboarding.card = Some(Card {
-                panel,
-                steps,
-                hint,
-                run,
-                close,
-            });
+            self.ui.set_z(card, CARD_Z);
+            self.dawn_state.onboarding.card = Some(card);
         }
         self.dawn_lesson_refresh_card();
+        self.dawn_lesson_place_card();
     }
 
-    /// Keeps the card above the bottom panel's strip, which comes and goes with the panel.
+    /// Keeps the card above the bottom panel's strip, which comes and goes with the panel, and as tall as what it says.
     fn dawn_lesson_place_card(&mut self) {
-        let Some(panel) = self.dawn_state.onboarding.card.as_ref().map(|c| c.panel) else {
+        let Some(card) = self.dawn_state.onboarding.card else {
             return;
         };
-        let lift = -(self.chrome_float_floor() + CARD_GAP);
-        if let Some(mut style) = self.ui.style(panel).cloned()
-            && style.position.y != lift
+        let tall = self.ui.get::<StepsCard>(card).map_or(0.0, |steps| steps.measure(&self.ui.font, vec2(CARD_W, 0.0)).y);
+        let position = vec2(-CARD_GAP, -(self.chrome_float_floor() + CARD_GAP));
+        let size = vec2(CARD_W, tall.ceil());
+        if self.ui.style(card).is_some_and(|style| style.position != position || style.size != size)
+            && let Some(style) = self.ui.style_mut(card)
         {
-            style.position.y = lift;
-            self.ui.set_style(panel, style);
+            (style.position, style.size) = (position, size);
         }
     }
 
     fn dawn_lesson_refresh_card(&mut self) {
-        let (Some(lesson), Some(card)) = (
-            self.dawn_state.onboarding.lesson.as_ref(),
-            self.dawn_state.onboarding.card.as_ref(),
-        ) else {
+        let onboarding = &self.dawn_state.onboarding;
+        let (Some(lesson), Some(id)) = (onboarding.lesson.as_ref(), onboarding.card) else {
             return;
         };
-        let colors = self.theme.colors();
-        for (row, (step, done)) in card.steps.iter().zip(lesson.steps()) {
-            if let Some(button) = self.ui.get_mut::<Button>(*row) {
-                button.label = crate::settings::keys_shown(step.title());
-                let _ = button.set_icon(if done { "check" } else { "circle_outline" });
-                button.set_icon_color(Some(if done {
-                    colors.success
-                } else {
-                    colors.dim_text
-                }));
+        let (done, is_done) = (lesson.done(), lesson.is_done());
+        if let Some(card) = self.ui.get_mut::<StepsCard>(id) {
+            card.at = done;
+            if is_done {
+                LessonStep::Done.title().clone_into(&mut card.title);
+                LessonStep::Done.hint().clone_into(&mut card.done);
+                "Your First 3D Game".clone_into(&mut card.button);
+                (card.sign, card.variant) = (None, Variant::Secondary);
+            } else {
+                "Play".clone_into(&mut card.button);
+                (card.sign, card.variant) = (Some(Icon::PLAY), Variant::Go);
             }
         }
-        if let Some(hint) = self.ui.get_mut::<Label>(card.hint) {
-            hint.set_text(crate::settings::keys_shown(lesson.step().hint()));
-        }
-        self.ui.set_visible(card.run, !lesson.is_done());
-        self.ui.set_visible(card.panel, true);
         self.ui.request_redraw();
     }
 
-    /// The lesson card's buttons. `true` when `widget` is one of them.
+    /// What the card of the lesson reports. `true` when `widget` is that card.
     pub(super) fn dawn_onboarding_ui_action(&mut self, widget: WidgetId, action: &Action) -> bool {
-        let Some(card) = self.dawn_state.onboarding.card.as_ref() else {
-            return false;
-        };
-        let (run, close) = (card.run, card.close);
-        let is_step = card.steps.contains(&widget);
-        if widget != run && widget != close && !is_step {
+        if self.dawn_state.onboarding.card != Some(widget) {
             return false;
         }
-        if matches!(action, Action::Pressed) {
-            if widget == run {
-                if !self.engine_has_child() {
-                    self.engine_run();
-                }
-            } else if widget == close {
+        match action {
+            Action::Custom(name) if name == StepsCard::CLOSED => self.dawn_lesson_close(),
+            Action::Pressed if self.dawn_state.onboarding.lesson.as_ref().is_some_and(JumpLesson::is_done) => {
                 self.dawn_lesson_close();
+                self.new_project_open(Some(("hidl", "game_3d")));
             }
+            Action::Pressed if !self.engine_has_child() => self.engine_run(),
+            _ => {}
         }
         true
     }
@@ -436,7 +371,7 @@ impl HexApp {
         self.dawn_state.onboarding.lesson = None;
         self.dawn_state.onboarding.seen = None;
         if let Some(card) = self.dawn_state.onboarding.card.take() {
-            self.ui.remove(card.panel);
+            self.ui.remove(card);
         }
         self.ui.request_redraw();
     }
@@ -444,7 +379,41 @@ impl HexApp {
 
 #[cfg(test)]
 mod tests {
+    use horizon_ui::{Action, StepsCard};
+
+    use super::super::lessons::{JumpLesson, LessonObservation};
+    use crate::HexApp;
+    use crate::app::args::LaunchOptions;
     use crate::hidl_project::model::play_tests::{is_in_order, run, said};
+
+    #[test]
+    fn the_lesson_leads_on_to_a_game_of_ones_own() {
+        let mut app = HexApp::new(LaunchOptions::default());
+        app.build_ui();
+        app.dawn_state.onboarding.lesson = Some(JumpLesson::new());
+        app.dawn_lesson_show_card();
+        let id = app.dawn_state.onboarding.card.expect("the card");
+        let says = |app: &HexApp| {
+            let card = app.ui.get::<StepsCard>(id).expect("the card");
+            (card.at, card.title.clone(), card.button.clone())
+        };
+        assert_eq!(says(&app), (0, "Make the hero jump higher".to_owned(), "Play".to_owned()));
+
+        let mut seen = LessonObservation { script_active: true, buffer_value: Some(420.0), saved_value: Some(420.0), game_running: false };
+        let look = |app: &mut HexApp, seen: LessonObservation| {
+            app.dawn_state.onboarding.lesson.as_mut().expect("the lesson").observe(seen);
+            app.dawn_lesson_refresh_card();
+        };
+        look(&mut app, seen);
+        assert_eq!(says(&app).0, 1);
+        (seen.buffer_value, seen.saved_value, seen.game_running) = (Some(560.0), Some(560.0), true);
+        look(&mut app, seen);
+        assert_eq!(says(&app), (4, "The character jumps higher".to_owned(), "Your First 3D Game".to_owned()));
+
+        assert!(app.dawn_onboarding_ui_action(id, &Action::Pressed));
+        assert!(app.dawn_state.onboarding.card.is_none(), "the lesson is over");
+        assert!(app.new_project_form().is_some(), "and the window for new projects is open");
+    }
 
     #[test]
     fn the_first_program_in_hidl_runs() {

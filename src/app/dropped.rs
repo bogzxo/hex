@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use glam::Vec2;
 
 use super::{AppAction, HexApp, SidebarView};
-use crate::workspace::{ExplorerPanel, TransferResult};
+use crate::workspace::{ExplorerPanel, TransferResult, folder_at};
 
 #[derive(Default)]
 pub(super) struct FileDrop {
@@ -96,7 +96,7 @@ impl HexApp {
         {
             return None;
         }
-        self.with_explorer(|tree, bounds| tree.folder_at(bounds, point, files, scrolls)).flatten()
+        self.with_explorer(|tree, bounds| folder_at(tree, bounds, point, files, scrolls)).flatten()
     }
 
     fn with_explorer<R>(&mut self, with: impl FnOnce(&mut ExplorerPanel, horizon_core::Rect) -> R) -> Option<R> {
@@ -121,7 +121,7 @@ impl HexApp {
         };
         match std::thread::Builder::new().name("hex-copy-files".into()).spawn(copy) {
             Ok(_) => self.file_drop.copies.push((folder, results)),
-            Err(err) => self.set_status(format!("The files couldn't be copied: {err}"), true),
+            Err(err) => self.set_status(format!("Can't copy the files: {err}"), true),
         }
     }
 
@@ -167,7 +167,7 @@ mod tests {
     use crate::app::typing_tests::Window;
 
     fn point_at(window: &mut Window, path: &Path) {
-        let at = app(window).with_explorer(|tree, bounds| tree.place_of(bounds, path)).flatten().expect("a row of the tree");
+        let at = app(window).with_explorer(|tree, bounds| crate::workspace::place_of(tree, bounds, path)).flatten().expect("a row of the tree");
         window.0.push_input(InputEvent::moved(at));
         window.frame();
     }
@@ -229,7 +229,7 @@ mod tests {
         assert_eq!(tabs(&mut window), open, "a copied file isn't opened");
         window.frame();
         let said = app(&mut window).shell_said();
-        assert!(said.to_lowercase().contains("copied 2 items into art"), "{said}");
+        assert!(said.to_lowercase().contains("copied 2 items to art"), "{said}");
 
         // One that is in the folder already has nowhere to go and is opened.
         point_at(&mut window, &project.join("main.rs"));

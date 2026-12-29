@@ -116,8 +116,17 @@ pub fn hidl_adapter(command: impl Into<String>) -> DebugAdapterSpec {
         command: command.into(),
         args: vec!["debug".to_owned()],
         extensions: vec![".hor".to_owned()],
-        install_hint: "HIDL is built into HexRS (runs via `<hex-ide> hidl debug`). Override only if using an external hidl binary.".to_owned(),
+        install_hint: "HIDL is included in Hex. Set a path only to use another hidl executable.".to_owned(),
     }
+}
+
+/// The folder that a debugger has to run in to debug `options`. That of HIDL runs the program itself, whose files are looked for from
+/// there. Delve builds the program before it starts it, and Go only finds the `go.mod` from there. All others start it in the folder that
+/// they are told, and stay out of it, since Python would take a `json.py` that lies there for its own.
+pub fn debugger_folder(options: &horizon_tooling::LaunchOptions) -> Option<&Path> {
+    let folder = Path::new(&options.working_directory);
+    let is_from_there = [HIDL_DAP_KIND, horizon_tooling::dap_session::DELVE].contains(&options.kind.as_str());
+    (is_from_there && folder.is_dir()).then_some(folder)
 }
 
 /// The catalog entry for the HIDL server. `command` is the configured executable or
@@ -135,8 +144,7 @@ pub fn hidl_spec(command: impl Into<String>, args: Vec<String>) -> LanguageServe
         language_id: "hidl".into(),
         extensions: vec![".hor".into()],
         language_ids: BTreeMap::new(),
-        about: "HIDL, the language of Horizon's scripts, scenes and layouts. HexRS brings its server along as `hidl`. \
-                Another one can be set under Editor, Language servers."
+        about: "Language of Horizon's scripts, scenes and layouts. Hex includes the language server. To use another one, set its path under Editor · Language Servers."
             .into(),
         install: None,
         update: None,
@@ -182,7 +190,7 @@ pub fn sibling_of(exe: &Path, command: &str) -> Option<PathBuf> {
 
 /// Resolves the standalone `hidl` binary.
 /// 1. `configured` (user path, or a name looked up on `PATH`) when it is not the default name.
-/// 2. Managed HIDL module binary (`resolve_module_binary(ModuleId::Hidl, "hidl")`).
+/// 2. The one that comes with Hex (`resolve_module_binary(ModuleId::Hidl, "hidl")`).
 /// 3. A sibling `hidl.exe` beside the running executable.
 /// 4. `hidl` on `PATH` / standard toolchain directories.
 ///
@@ -222,40 +230,37 @@ pub fn missing_hidl(configured: Option<&str>) -> (String, String) {
     missing_hidl_from(
         configured,
         exe.as_deref().and_then(Path::parent),
-        crate::modules::modules_root_dir().as_deref(),
     )
 }
 
 fn missing_hidl_from(
     configured: Option<&str>,
     exe_dir: Option<&Path>,
-    modules: Option<&Path>,
 ) -> (String, String) {
-    const SETTING: &str = "under Editor, Language servers";
+    const SETTING: &str = "under Editor · Language Servers";
     if let Some(path) = configured {
         return (
             path.to_owned(),
             format!(
-                "That is the path set {SETTING}. Correct it, or clear it to have HexRS look itself."
+                "This path is set {SETTING}. Correct it, or clear it to use the included one."
             ),
         );
     }
     let file = format!("{HIDL_COMMAND}{}", std::env::consts::EXE_SUFFIX);
-    let mut places: Vec<String> = modules
+    let mut places: Vec<String> = exe_dir
         .into_iter()
-        .map(|root| root.join(HIDL_COMMAND))
-        .chain(exe_dir.map(Path::to_path_buf))
+        .map(Path::to_path_buf)
         .chain(crate::modules::own_builds().map(Path::to_path_buf))
         .map(|dir| dir.display().to_string())
         .collect();
-    places.push("the folders on PATH".to_owned());
+    places.push("the folders in PATH".to_owned());
     let beside = match exe_dir {
         Some(dir) => format!("into {}", dir.display()),
-        None => "beside HexRS".to_owned(),
+        None => "next to Hex".to_owned(),
     };
     (
         format!("{file} in {}", places.join(", ")),
-        format!("It comes with HexRS. Install HexRS again, put {file} {beside} or on PATH, or set its path {SETTING}."),
+        format!("It is included in Hex. Reinstall Hex, copy {file} {beside} or to a folder in PATH, or set its path {SETTING}."),
     )
 }
 
@@ -267,13 +272,13 @@ fn missing_hidl_from(
 pub fn classify_hor(association: Option<&str>) -> HorDialect {
     match association {
         Some(lang) if !lang.eq_ignore_ascii_case(HIDL_SERVER_NAME) => HorDialect::Other {
-            reason: "its language is set to something other than HIDL",
+            reason: "the selected language isn't HIDL",
         },
         Some(_) => HorDialect::Hidl {
-            reason: "its language is set to HIDL",
+            reason: "the selected language is HIDL",
         },
         None => HorDialect::Hidl {
-            reason: "every .hor file is HIDL source or typed HIDL data",
+            reason: ".hor files contain HIDL source or typed HIDL data",
         },
     }
 }
@@ -316,20 +321,33 @@ mod missing_tests {
     use super::*;
 
     #[test]
+    fn delve_and_hidl_run_in_the_folder_of_the_project_and_no_other_does() {
+        use horizon_tooling::dap_session::{CORECLR, DELVE, LLDB_DAP, NODE, PYTHON};
+        let folder = std::env::temp_dir();
+        let of = |kind: &str| {
+            let mut options = horizon_tooling::LaunchOptions::new("main", folder.to_string_lossy());
+            options.kind = kind.to_owned();
+            debugger_folder(&options).map(Path::to_path_buf)
+        };
+        for kind in [HIDL_DAP_KIND, DELVE] {
+            assert_eq!(of(kind), Some(folder.clone()), "{kind}");
+        }
+        for kind in [CORECLR, LLDB_DAP, NODE, PYTHON] {
+            assert_eq!(of(kind), None, "{kind}");
+        }
+    }
+
+    #[test]
     fn a_missing_hidl_names_the_folders_of_this_system_and_what_to_do() {
         let beside = std::env::temp_dir().join("hex-app");
-        let modules = std::env::temp_dir().join("hex-modules");
-        let (looked, hint) = missing_hidl_from(None, Some(&beside), Some(&modules));
-        for place in [&beside, &modules.join("hidl")] {
-            assert!(looked.contains(&place.display().to_string()), "{looked}");
-        }
-        assert!(looked.contains("PATH"), "{looked}");
+        let (looked, hint) = missing_hidl_from(None, Some(&beside));
+        assert!(looked.contains(&beside.display().to_string()) && looked.contains("PATH"), "{looked}");
         assert!(hint.contains(&beside.display().to_string()), "{hint}");
-        assert!(hint.contains("Language servers"), "{hint}");
+        assert!(hint.contains("Language Servers"), "{hint}");
         // Windows' file names and drives stay on Windows.
         assert_eq!(looked.contains("hidl.exe"), cfg!(windows), "{looked}");
 
-        let (looked, hint) = missing_hidl_from(Some("/opt/hidl"), Some(&beside), None);
+        let (looked, hint) = missing_hidl_from(Some("/opt/hidl"), Some(&beside));
         assert_eq!(looked, "/opt/hidl");
         assert!(hint.contains("clear it"), "{hint}");
     }

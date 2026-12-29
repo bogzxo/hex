@@ -10,6 +10,7 @@
 
 pub mod blame;
 pub mod clone;
+mod commits;
 pub mod diff;
 pub mod graph;
 pub mod guard;
@@ -19,12 +20,13 @@ pub mod hidl_structural;
 pub mod line_diff;
 pub mod line_staging;
 pub mod merge;
-mod merge_panes;
-pub mod merge_widget;
-mod message_box;
+pub mod merge_editor;
+mod merge_sides;
+mod panel;
 pub mod permalink;
 pub mod process;
 pub mod rebase;
+mod rebase_planner;
 mod refs;
 mod refusals;
 pub mod repository;
@@ -35,7 +37,6 @@ pub mod stories;
 pub(crate) mod test_repository;
 pub mod trust;
 pub mod view;
-pub mod widget;
 pub mod worker;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -45,9 +46,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use diff::{diff_lines, split_diff_lines};
-use permalink::{LinkUse, LinkedPlace};
+use permalink::{LinkUse, LinkedBranch, LinkedPage, LinkedPlace};
 use refusals::{local_changes_in_the_way, push_rejected};
 
+pub use commits::{ChangedFile, CommitVersions, ShownCommit};
 pub use blame::{GitBlameLine, format_relative_time, now_unix_secs, parse_blame_porcelain};
 pub use diff::{
     DiffHunk, DiffRun, DiffText, UnifiedDiff, UnifiedHunk, UnifiedLine, UnifiedLineKind,
@@ -67,12 +69,12 @@ pub use line_staging::{
 };
 pub use merge::{
     DiskKind, DiskStamp, GitConflict, GitConflictPick, GitIndexStage, GitOperation,
-    GitUnmergedFile, LineEnding, MergeBinarySides, MergeBlock, MergeChoice, MergeModel,
-    MergeRefusal, MergeRefusalKind, MergeRegion, MergeSaveRequest, MergeSessionData, MergeSide,
-    MergeWorkResult, find_conflicts, merge_three_way, parse_unmerged_stages,
-    settle_conflict,
+    GitUnmergedFile, LineEnding, MergeBinarySides, MergeFile, MergeRefusal, MergeRefusalKind,
+    MergeSaveRequest, MergeSessionData, MergeSides, MergeWorkResult, find_conflicts,
+    parse_unmerged_stages, settle_conflict,
 };
-pub use merge_widget::{MergeConflictView, MergeDraft, merge_draft_key};
+pub use merge_editor::{MergeConflictView, MergeDraft, MergeSession, OpenMerge, merge_draft_key};
+pub use merge_sides::{MergeCommits, merged_name};
 pub use process::{DEFAULT_TIMEOUT, DISABLED_REASON, GitResult, validate_ref};
 
 /// What git says to `arguments` in `folder`. Nothing if it failed, or where Hex doesn't run it.
@@ -82,9 +84,10 @@ pub fn ask_git(folder: &Path, arguments: &[String], timeout: std::time::Duration
     done.ok().then_some(done.output)
 }
 pub use rebase::{
-    GitCheckpoint, RebaseAction, RebaseCommit, RebasePlan, RebaseView, create_checkpoint,
-    execute_rebase, format_rebase_todo, list_checkpoints, load_rebase_plan, restore_checkpoint,
+    GitCheckpoint, PLANNED_COMMITS, RebaseAction, RebaseCommit, RebasePlan, create_checkpoint, list_checkpoints,
+    load_rebase_plan, restore_checkpoint,
 };
+pub use rebase_planner::{CANCEL as REBASE_CANCEL, RUN as REBASE_RUN, RebasePlanner, RebaseView};
 pub use repository::{BinaryVersions, GitRepository, Refs, Standing};
 pub use stash::{GitStashEntry, STASH_LIST_FORMAT};
 pub use status::{
@@ -93,14 +96,12 @@ pub use status::{
 };
 pub use trust::Asked;
 pub use view::{
-    BlameState, BranchChoice, BranchPick, CommitBoxState, CommitThen, ContextMenuItem,
+    BlameState, BranchChoice, BranchPick, CommitBoxState, CommitChanges, CommitThen, ContextMenuItem,
     DetailPreview, DiffState, Failure, FailureAction, GraphState, HistoryState, NameFor, Notice, NoticeKind, RefKind,
-    OpenRequest, PendingConfirm, RemotePlan, RepositoryState, RowAction, RowKind, RowTone,
-    SHORTCUT_COMMIT, SHORTCUT_DISCARD, SHORTCUT_STAGE_TOGGLE, SHORTCUT_VIEW, SectionKind,
-    SidebarMode, SmartCommitMode, SourceControlAction, SourceControlRow, StashState,
-    branch_choices, commit_menu, commit_row_menu, context_menu_for_row, remote_menu, sync_text,
+    OpenRequest, RemotePlan, RepositoryState, SectionKind, SmartCommitMode, SourceControlAction, StashState,
+    branch_choices, commit_menu, commit_row_menu, remote_menu, sync_text,
 };
-pub use widget::{GitGraphWidget, SharedSourceControl, SourceControlView};
+pub use panel::{SharedSourceControl, SourceControlPanel, SourceControlView};
 pub use worker::{FileVersions, VcsEvent, VcsRequest, VcsWorker, WakeCallback};
 
 /// How long after the first look at a repository its first fetch in the background comes.
@@ -123,13 +124,15 @@ pub struct SourceControl {
     no_verify: bool,
     sign_off: bool,
     filter: String,
-    closed_sections: HashSet<String>,
     history: HistoryState,
     diff: DiffState,
     blame: BlameState,
     graph: GraphState,
     stashes: StashState,
     detail_previews: Vec<DetailPreview>,
+    commit_versions: Vec<CommitVersions>,
+    /// The commit that was asked for gets a tab that stays.
+    commit_stays: bool,
     merge_sessions: Vec<MergeSessionData>,
     merge_results: Vec<MergeWorkResult>,
     last_notice: Option<Notice>,
@@ -137,8 +140,10 @@ pub struct SourceControl {
     news: Option<String>,
     open_requests: Vec<OpenRequest>,
     dirty: bool,
-    /// Changes whenever something [`Self::rows`] is built from may have.
+    /// Changes whenever something that the panel lists may have.
     rows_revision: u64,
+    /// Counts whenever something the panel says may have changed.
+    changes: u64,
     /// The commit box's Amend checkbox.
     amend: bool,
     /// Repositories (by key) busy with a slow remote step, and what it is.
@@ -154,6 +159,8 @@ pub struct SourceControl {
     gutter: HashMap<String, GutterEntry>,
     /// What was read again for a comparison and not fetched yet.
     versions: Vec<FileVersions>,
+    /// The file in the merge editor, how many conflicts nobody has decided about there, and how many it had.
+    open_merge: Option<(PathBuf, usize, usize)>,
     structural: Option<Arc<dyn StructuralDiff>>,
     history_cursor: HashMap<String, MessageHistory>,
     pull_mode: String,
@@ -204,8 +211,10 @@ impl Question {
     }
 }
 
-/// How many commits the graph loads.
+/// How many commits the graph has before older ones are asked for.
 pub(crate) const GRAPH_COMMITS: usize = 350;
+/// How many times as many it has after that.
+const MORE_COMMITS: usize = 4;
 
 /// What is known of an open file: git's copy of it and the runs of lines that differ.
 #[derive(Clone, Debug, Default)]
@@ -257,13 +266,14 @@ impl Default for SourceControl {
             no_verify: false,
             sign_off: false,
             filter: String::new(),
-            closed_sections: HashSet::new(),
             history: HistoryState::default(),
             diff: DiffState::default(),
             blame: BlameState::default(),
             graph: GraphState::default(),
             stashes: StashState::default(),
             detail_previews: Vec::new(),
+            commit_versions: Vec::new(),
+            commit_stays: false,
             merge_sessions: Vec::new(),
             merge_results: Vec::new(),
             last_notice: None,
@@ -271,6 +281,7 @@ impl Default for SourceControl {
             open_requests: Vec::new(),
             dirty: false,
             rows_revision: next_rows_revision(),
+            changes: 0,
             amend: false,
             busy: HashMap::new(),
             last_failure: None,
@@ -279,6 +290,7 @@ impl Default for SourceControl {
             last_delete: None,
             gutter: HashMap::new(),
             versions: Vec::new(),
+            open_merge: None,
             structural: Some(Arc::new(HidlStructuralDiff)),
             history_cursor: HashMap::new(),
             pull_mode: String::new(),
@@ -322,7 +334,7 @@ impl SourceControl {
         self.enabled = enabled;
         self.rows_changed();
         process::set_enabled(enabled);
-        self.dirty = true;
+        self.touched();
         if enabled {
             self.request_discovery();
         }
@@ -348,11 +360,28 @@ impl SourceControl {
     /// Attaches workspace root folders and schedules non-blocking repository discovery.
     pub fn attach_workspace(&mut self, roots: Vec<PathBuf>) {
         self.workspace_roots = roots;
+        self.forget_what_is_elsewhere();
         self.rows_changed();
-        self.dirty = true;
+        self.touched();
         if self.enabled {
             self.request_discovery();
         }
+    }
+
+    /// A repository of a folder that was closed is gone at once, and not only when the disk has been looked at again.
+    fn forget_what_is_elsewhere(&mut self) {
+        let here: Vec<PathBuf> = self.workspace_roots.iter().chain(&self.open_file).map(|path| PathBuf::from(path_key(path))).collect();
+        let belongs = |root: &Path| {
+            let root = PathBuf::from(path_key(root));
+            here.iter().any(|path| path.starts_with(&root) || root.starts_with(path))
+        };
+        let kept = self.repos.iter().map(|repo| repo.root.clone()).filter(|root| belongs(root)).collect();
+        self.sync_repositories(kept);
+    }
+
+    /// The first folder of the workspace, where a new repository would be.
+    pub(crate) fn first_root(&self) -> Option<&Path> {
+        self.workspace_roots.first().map(PathBuf::as_path)
     }
 
     /// Adds a workspace folder root and refreshes discovery.
@@ -363,7 +392,7 @@ impl SourceControl {
         }
         self.workspace_roots.push(root);
         self.rows_changed();
-        self.dirty = true;
+        self.touched();
         if self.enabled {
             self.request_discovery();
         }
@@ -374,9 +403,10 @@ impl SourceControl {
         let key = path_key(root);
         let before = self.workspace_roots.len();
         self.workspace_roots.retain(|r| path_key(r) != key);
+        self.forget_what_is_elsewhere();
         self.rows_changed();
         if self.workspace_roots.len() != before {
-            self.dirty = true;
+            self.touched();
             if self.enabled {
                 self.request_discovery();
             }
@@ -397,7 +427,7 @@ impl SourceControl {
     pub fn set_active_repository(&mut self, repo: Option<PathBuf>) {
         self.active_repo = repo;
         self.rows_changed();
-        self.dirty = true;
+        self.touched();
     }
 
     #[must_use]
@@ -491,10 +521,27 @@ impl SourceControl {
         let shown = |of: &Option<PathBuf>| of.as_deref().is_some_and(|r| path_key(r) == key);
         if shown(&self.graph.repo) {
             let revision = self.graph.revision.clone();
-            self.request_graph(repo.clone(), revision, GRAPH_COMMITS);
+            self.request_graph(repo.clone(), revision, self.graph.limit.max(GRAPH_COMMITS));
         }
         if shown(&self.stashes.repo) && !self.stashes.loading {
             self.request_stashes(repo);
+        }
+    }
+
+    /// Files on the disk changed. A repository whose status is just being read gets it read once more afterwards, so that a program
+    /// that writes all the time never has more than one request waiting.
+    pub fn files_changed(&mut self) {
+        let is_known = |repo: &&mut RepositoryState| repo.asks.is_none();
+        let mut roots = Vec::new();
+        for repo in self.repos.iter_mut().filter(is_known) {
+            if repo.loading {
+                repo.is_stale = true;
+            } else {
+                roots.push(repo.root.clone());
+            }
+        }
+        for root in roots {
+            self.request_refresh(root);
         }
     }
 
@@ -522,7 +569,7 @@ impl SourceControl {
         self.history.repo = Some(repo.clone());
         self.history.revision = revision.clone();
         self.history.loading = true;
-        self.dirty = true;
+        self.touched();
         let generation = self.generation;
         self.worker.send(VcsRequest::LoadHistory {
             repo,
@@ -539,7 +586,7 @@ impl SourceControl {
         self.history.repo = Some(repo.clone());
         self.history.file_path = Some(path.clone());
         self.history.loading = true;
-        self.dirty = true;
+        self.touched();
         let generation = self.generation;
         self.worker.send(VcsRequest::LoadFileHistory {
             repo,
@@ -557,7 +604,7 @@ impl SourceControl {
         self.diff.path = Some(path.clone());
         self.diff.staged = staged;
         self.diff.loading = true;
-        self.dirty = true;
+        self.touched();
         let generation = self.generation;
         self.worker.send(VcsRequest::LoadDiff {
             repo,
@@ -716,7 +763,7 @@ impl SourceControl {
         self.last_switch = Some((repo.clone(), name.clone(), kind));
         // Git may take some seconds over a large folder.
         self.last_notice = Some(Notice { text: format!("Switching to {name}..."), kind: NoticeKind::UnderWay });
-        self.dirty = true;
+        self.touched();
         let generation = self.bump_generation();
         self.worker.send(VcsRequest::SwitchBranch {
             repo,
@@ -783,7 +830,7 @@ impl SourceControl {
         self.blame.repo = Some(repo.clone());
         self.blame.path = Some(path.clone());
         self.blame.loading = true;
-        self.dirty = true;
+        self.touched();
         let generation = self.generation;
         self.worker.send(VcsRequest::LoadBlame {
             repo,
@@ -798,10 +845,15 @@ impl SourceControl {
         if !self.enabled {
             return;
         }
+        if !is_same(&self.graph.repo, &repo) {
+            self.graph = GraphState::default();
+            self.rows_changed();
+        }
         self.graph.repo = Some(repo.clone());
         self.graph.revision = revision.clone();
+        self.graph.limit = max_count;
         self.graph.loading = true;
-        self.dirty = true;
+        self.touched();
         let generation = self.generation;
         self.worker.send(VcsRequest::LoadGraph {
             repo,
@@ -811,15 +863,53 @@ impl SourceControl {
         });
     }
 
-    pub fn select_graph_row(&mut self, index: Option<usize>) {
-        self.graph.selected_index = index.filter(|&i| i < self.graph.rows.len());
-        self.dirty = true;
+    /// Loads older commits too.
+    pub fn load_older_commits(&mut self) {
+        if let Some(repo) = self.graph.repo.clone().filter(|_| self.graph.has_older && !self.graph.loading) {
+            self.request_graph(repo, self.graph.revision.clone(), self.graph.limit.saturating_mul(MORE_COMMITS));
+            self.rows_changed();
+        }
+    }
+
+    /// Looks in all of the history for the commit whose hash is searched for, unless all commits are loaded.
+    fn look_for_hash(&mut self) {
+        let wanted = self.filter.trim().to_ascii_lowercase();
+        if !self.enabled || !self.graph.has_older || !commits::is_hash(&wanted) {
+            return;
+        }
+        // Those that start with a part of it are known, so there are no others that start with all of it.
+        let is_known = self.graph.by_hash.as_ref().is_some_and(|(start, _)| wanted.starts_with(start));
+        if let Some(repo) = self.graph.repo.clone().filter(|_| !is_known) {
+            self.worker.send(VcsRequest::FindCommits { repo, hash: wanted });
+        }
     }
 
     /// Asks for the address of a place on the web pages of the remote, to copy it or to open it.
     pub fn make_permalink(&mut self, repo: PathBuf, place: LinkedPlace, then: LinkUse) {
         if self.enabled {
-            self.worker.send(VcsRequest::MakePermalink { repo, place, then });
+            self.worker.send(VcsRequest::MakeLink { repo, page: LinkedPage::Lines(place), then });
+        }
+    }
+
+    /// Opens the page of the branch that is checked out, where a pull request begins.
+    pub fn open_on_the_web(&mut self, repo: PathBuf) {
+        if !self.enabled {
+            return;
+        }
+        let status = self.repo(&repo).and_then(|repository| repository.status.as_ref());
+        let branch = status.and_then(|status| {
+            Some(LinkedBranch { name: status.branch.clone()?, upstream: status.upstream.clone(), ahead: status.ahead })
+        });
+        match branch {
+            Some(branch) => self.worker.send(VcsRequest::MakeLink { repo, page: LinkedPage::Branch(branch), then: LinkUse::Open }),
+            None => self.news = Some("No branch checked out, no page to open".to_owned()),
+        }
+    }
+
+    /// Reads the two versions of a file that a commit changed, to compare them.
+    pub fn compare_in_commit(&mut self, repo: PathBuf, commit: String, file: ChangedFile) {
+        if self.enabled {
+            self.worker.send(VcsRequest::LoadCommitVersions { repo, commit, file });
         }
     }
 
@@ -827,6 +917,7 @@ impl SourceControl {
         if !self.enabled {
             return;
         }
+        self.commit_stays = false;
         let generation = self.generation;
         self.worker.send(VcsRequest::ShowCommit {
             repo,
@@ -839,9 +930,13 @@ impl SourceControl {
         if !self.enabled {
             return;
         }
+        if !is_same(&self.stashes.repo, &repo) {
+            self.stashes.entries.clear();
+            self.rows_changed();
+        }
         self.stashes.repo = Some(repo.clone());
         self.stashes.loading = true;
-        self.dirty = true;
+        self.touched();
         let generation = self.generation;
         self.worker
             .send(VcsRequest::LoadStashes { repo, generation });
@@ -900,6 +995,7 @@ impl SourceControl {
         if !self.enabled {
             return;
         }
+        self.commit_stays = false;
         let generation = self.generation;
         self.worker.send(VcsRequest::StashShow {
             repo,
@@ -1051,10 +1147,10 @@ impl SourceControl {
     fn remote_busy(&mut self, repo: &Path) -> bool {
         if let Some(text) = self.busy.get(&path_key(repo)) {
             self.last_notice = Some(Notice {
-                text: format!("Still busy: {text}"),
+                text: format!("Busy: {text}"),
                 kind: NoticeKind::Info,
             });
-            self.dirty = true;
+            self.touched();
             return true;
         }
         false
@@ -1123,7 +1219,7 @@ impl SourceControl {
         }
         let plan = self.remote_plan(&repo);
         if plan.branch.is_empty() {
-            self.refuse("There is no branch checked out to push.");
+            self.refuse("No branch checked out to push");
             return;
         }
         let generation = self.bump_generation();
@@ -1138,7 +1234,7 @@ impl SourceControl {
     pub fn sync(&mut self, repo: PathBuf) {
         if self.enabled && self.confirm_sync && !self.is_busy(&repo) {
             self.open_requests.push(OpenRequest::Sync(repo));
-            self.dirty = true;
+            self.touched();
         } else {
             self.sync_now(repo);
         }
@@ -1151,7 +1247,7 @@ impl SourceControl {
         }
         let plan = self.remote_plan(&repo);
         if plan.branch.is_empty() {
-            self.refuse("There is no branch checked out to sync.");
+            self.refuse("No branch checked out to sync");
             return;
         }
         let generation = self.bump_generation();
@@ -1173,7 +1269,7 @@ impl SourceControl {
         self.worker.send(VcsRequest::StashAndPull {
             repo,
             plan,
-            message: "Stashed by HexRS to pull".to_owned(),
+            message: "Stashed by Hex to pull".to_owned(),
             generation,
         });
     }
@@ -1185,7 +1281,7 @@ impl SourceControl {
             return;
         }
         self.last_failure = None;
-        let message = format!("Stashed by HexRS to switch to {name}");
+        let message = format!("Stashed by Hex to switch to {name}");
         let generation = self.bump_generation();
         self.worker.send(VcsRequest::StashAndSwitch {
             repo,
@@ -1207,6 +1303,13 @@ impl SourceControl {
             name,
             generation,
         });
+    }
+
+    pub fn rebase(&mut self, plan: RebasePlan) {
+        if self.enabled {
+            let generation = self.bump_generation();
+            self.worker.send(VcsRequest::Rebase { plan, generation });
+        }
     }
 
     pub fn rebase_onto(&mut self, repo: PathBuf, name: String) {
@@ -1296,7 +1399,7 @@ impl SourceControl {
             text: text.to_owned(),
             kind: NoticeKind::Error,
         });
-        self.dirty = true;
+        self.touched();
     }
 
     /// The last thing that went wrong, with its follow-up buttons and all of git's words.
@@ -1314,12 +1417,9 @@ impl SourceControl {
     /// Opens all of git's words about the last failure in a read-only preview.
     pub fn show_failure_details(&mut self) {
         if let Some(failure) = &self.last_failure {
-            self.detail_previews.push(DetailPreview {
-                heading: failure.doing.clone(),
-                body: format!("```text\n{}\n```\n", failure.details),
-                is_patch: false,
-            });
-            self.dirty = true;
+            let (name, text) = (failure.doing.clone(), failure.details.clone());
+            self.detail_previews.push(DetailPreview { name, text, commit: None, stays: false });
+            self.touched();
         }
     }
 
@@ -1340,7 +1440,7 @@ impl SourceControl {
         if let Some(index) = stash {
             // The same again would only make a second stash.
             let action = SourceControlAction::StashShow { repo: repo.to_path_buf(), index };
-            actions.push(FailureAction { label: "Show the Stash".to_owned(), action });
+            actions.push(FailureAction { label: "Show Stash".to_owned(), action });
         } else if action.contains("git pull") && local_changes_in_the_way(error) {
             actions.push(FailureAction {
                 label: "Stash and Pull".to_owned(),
@@ -1360,7 +1460,7 @@ impl SourceControl {
         }
         if action.starts_with("git switch") && local_changes_in_the_way(error) {
             if let Some((root, name, kind)) = self.last_switch.clone() {
-                for (label, brings) in [("Stash and Switch", false), ("Take Changes Along", true)] {
+                for (label, brings) in [("Stash and Switch", false), ("Switch with Changes", true)] {
                     let (repo, name) = (root.clone(), name.clone());
                     let action = SourceControlAction::StashAndSwitch { repo, name, kind, brings };
                     actions.push(FailureAction { label: label.to_owned(), action });
@@ -1372,7 +1472,7 @@ impl SourceControl {
             && let Some((root, name)) = self.last_delete.clone()
         {
             let action = SourceControlAction::DeleteBranch { repo: root, name, force: true };
-            actions.push(FailureAction { label: "Delete It and Lose Its Commits".to_owned(), action });
+            actions.push(FailureAction { label: "Force Delete Branch".to_owned(), action });
         }
         self.last_failure = Some(Failure {
             repo: repo.to_path_buf(),
@@ -1395,7 +1495,7 @@ impl SourceControl {
             return;
         }
         self.amend = amend;
-        self.dirty = true;
+        self.touched();
         if amend {
             if let Some(repo) = self.active_repository().map(Path::to_path_buf) {
                 if self.commit_draft_for(&repo).trim().is_empty() {
@@ -1481,7 +1581,7 @@ impl SourceControl {
             None => history.original.clone(),
         };
         self.commit_drafts.insert(key, text);
-        self.dirty = true;
+        self.touched();
     }
 
     /* Hunk and line staging from the diff view, single changes from the editor's gutter */
@@ -1521,14 +1621,14 @@ impl SourceControl {
             .as_deref()
             .is_some_and(|p| path_key(p) == path_key(path));
         if !shows || self.diff.loading {
-            self.refuse("Open the file's changes first, then pick the lines.");
+            self.refuse("Open the diff of the file first, then select lines");
             return None;
         }
         if self.diff.staged != need_staged {
             self.refuse(if need_staged {
-                "These changes are not staged; pick lines in the staged changes."
+                "These changes aren't staged. Select lines in the staged diff."
             } else {
-                "These changes are already staged; pick lines in the working tree changes."
+                "These changes are already staged. Select lines in the working tree diff."
             });
             return None;
         }
@@ -1542,7 +1642,7 @@ impl SourceControl {
             reverse,
         );
         if patch.is_none() {
-            self.refuse("No changed lines in the selection.");
+            self.refuse("No changed lines in the selection");
         }
         patch
     }
@@ -1686,7 +1786,7 @@ impl SourceControl {
             .map(|arc| (*arc).clone())
             .unwrap_or_default();
         let Some(written) = line_diff::staged_text_with_change(&staged, text, line) else {
-            self.refuse("There is no change on this line.");
+            self.refuse("No change on this line");
             return false;
         };
         let generation = self.bump_generation();
@@ -1695,7 +1795,7 @@ impl SourceControl {
             path: path.to_path_buf(),
             was: staged,
             text: written,
-            summary: "Staged the change.",
+            summary: "Change staged",
             generation,
         });
         true
@@ -1715,7 +1815,7 @@ impl SourceControl {
             (true, true) => self.unstage(repo, vec![path]),
             (true, false) => self.stage(repo, vec![path]),
             (false, _) => {
-                let summary = if unstages { "Unstaged the change." } else { "Staged the change." };
+                let summary = if unstages { "Change unstaged" } else { "Change staged" };
                 let generation = self.bump_generation();
                 self.worker.send(VcsRequest::StageText { repo, path, was, text, summary, generation });
             }
@@ -1762,18 +1862,18 @@ impl SourceControl {
         let entry = self.gutter.get(&path_key(path));
         let Some(staged) = entry.and_then(|entry| entry.staged.clone()) else {
             // All of it would count as the change, and nothing would be left.
-            self.refuse("Git has no earlier version of this file to go back to.");
+            self.refuse("No earlier version of this file in Git");
             return None;
         };
         let reverted = line_diff::text_with_change_reverted(&staged, text, line);
         if reverted.is_none() {
-            self.refuse("There is no change on this line.");
+            self.refuse("No change on this line");
         } else {
             self.last_notice = Some(Notice {
-                text: "Reverted the change.".to_owned(),
+                text: "Change reverted".to_owned(),
                 kind: NoticeKind::Info,
             });
-            self.dirty = true;
+            self.touched();
         }
         reverted
     }
@@ -1860,9 +1960,9 @@ impl SourceControl {
                 let message = self.commit_draft_for(&repo).to_owned();
                 if message.trim().is_empty() {
                     self.refuse(if self.amend {
-                        "Enter the commit message to amend with."
+                        "Enter a commit message to amend"
                     } else {
-                        "Enter a commit message before committing."
+                        "Enter a commit message"
                     });
                 } else if self.amend {
                     self.remember_message(&repo, &message);
@@ -1879,7 +1979,7 @@ impl SourceControl {
             } => {
                 let message = self.commit_draft_for(&repo).to_owned();
                 if message.trim().is_empty() {
-                    self.refuse("Enter a commit message before committing.");
+                    self.refuse("Enter a commit message");
                 } else {
                     self.commit_then(repo, message, no_verify, sign_off, then);
                 }
@@ -1887,7 +1987,7 @@ impl SourceControl {
             SourceControlAction::CommitAll { repo, paths, then, no_verify, sign_off } => {
                 let message = self.commit_draft_for(&repo).to_owned();
                 if message.trim().is_empty() {
-                    self.refuse("Enter a commit message before committing.");
+                    self.refuse("Enter a commit message");
                 } else {
                     self.commit_with(repo, message, paths, no_verify, sign_off, then);
                 }
@@ -1896,10 +1996,10 @@ impl SourceControl {
                 let message = self.commit_draft_for(&repo).to_owned();
                 if message.trim().is_empty() {
                     self.last_notice = Some(Notice {
-                        text: "Enter a commit message before amending.".to_owned(),
+                        text: "Enter a commit message to amend".to_owned(),
                         kind: NoticeKind::Error,
                     });
-                    self.dirty = true;
+                    self.touched();
                 } else {
                     self.amend(repo, message);
                 }
@@ -1937,6 +2037,7 @@ impl SourceControl {
                 max_count,
             } => self.request_graph(repo, revision, max_count),
             SourceControlAction::ShowCommit { repo, hash } => self.show_commit(repo, hash),
+            SourceControlAction::OpenOnTheWeb { repo } => self.open_on_the_web(repo),
             SourceControlAction::LoadStashes { repo } => self.request_stashes(repo),
             SourceControlAction::StashPush {
                 repo,
@@ -1958,9 +2059,6 @@ impl SourceControl {
                 self.abort_operation(repo, operation)
             }
             SourceControlAction::InitRepository { folder } => self.init_repository(folder),
-            SourceControlAction::ToggleSection { repo, section } => {
-                self.toggle_section(&repo, section);
-            }
             SourceControlAction::SelectRepository { repo } => {
                 self.set_active_repository(Some(repo));
             }
@@ -1975,6 +2073,7 @@ impl SourceControl {
             }
             SourceControlAction::MergeBranch { repo, name } => self.merge_branch(repo, name),
             SourceControlAction::RebaseOnto { repo, name } => self.rebase_onto(repo, name),
+            SourceControlAction::Rebase { plan } => self.rebase(plan),
             SourceControlAction::CreateTag {
                 repo,
                 name,
@@ -2027,7 +2126,7 @@ impl SourceControl {
     fn trust_repository(&mut self, repo: PathBuf) {
         let Some(asked) = self.repo(&repo).and_then(|state| state.asks.clone()) else { return };
         if let Err(why) = trust::give(&asked) {
-            self.refuse(&format!("HexRS can't keep that you trust this repository. {why}"));
+            self.refuse(&format!("Can't save the trust decision for this repository. {why}"));
         }
         self.request_refresh(repo);
     }
@@ -2046,9 +2145,9 @@ impl SourceControl {
             Answer::Trust => {
                 let kept = asked.iter().map(|asked| trust::give(asked)).fold(Ok(()), Result::and);
                 if let Err(why) = kept {
-                    self.refuse(&format!("HexRS can't keep that you trust this. {why}"));
+                    self.refuse(&format!("Can't save the trust decision. {why}"));
                 } else if requests.is_empty() {
-                    let text = "It is trusted now. Start it once more.".to_owned();
+                    let text = "Trusted. Start the action again.".to_owned();
                     self.last_notice = Some(Notice { text, kind: NoticeKind::Info });
                 }
                 requests.into_iter().for_each(|request| self.worker.send(request));
@@ -2061,15 +2160,15 @@ impl SourceControl {
             Answer::Cancel => {
                 for request in requests {
                     if let VcsRequest::StageMergeResolution { path, ticket, .. } = request {
-                        let why = "The file is saved but not staged, since you cancelled it.";
+                        let why = "Canceled. The file is saved but not staged.";
                         let result = Err(MergeRefusal::new(MergeRefusalKind::Git, why));
                         self.merge_results.push(MergeWorkResult::Staged { repo: repo.clone(), path, ticket, result });
                     }
                 }
-                self.last_notice = Some(Notice { text: "Cancelled, git did nothing.".to_owned(), kind: NoticeKind::Info });
+                self.last_notice = Some(Notice { text: "Canceled. No Git command was run.".to_owned(), kind: NoticeKind::Info });
             }
         }
-        self.dirty = true;
+        self.touched();
     }
 
     /// Asks what has to be asked before something writes in `repo` that doesn't go through the worker. Whether it may
@@ -2090,17 +2189,30 @@ impl SourceControl {
             Some(question) => question.requests.extend(request),
             None => self.questions.push_back(Question { repo, asked, requests: request.into_iter().collect() }),
         }
-        self.dirty = true;
+        self.touched();
     }
 
     /// Non-blocking drain of completed background events. Returns `true` if UI state changed.
     pub fn pump(&mut self) -> bool {
-        let mut changed = std::mem::take(&mut self.dirty);
-        let events = self.worker.drain();
-        for event in events {
-            changed |= self.apply_event(event);
+        let mut came = false;
+        for event in self.worker.drain() {
+            came |= self.apply_event(event);
         }
-        changed
+        if came {
+            self.changes += 1;
+        }
+        std::mem::take(&mut self.dirty) | came
+    }
+
+    /// Something else is to be shown.
+    fn touched(&mut self) {
+        self.dirty = true;
+        self.changes += 1;
+    }
+
+    /// While it stays the same, so does everything that the panel says.
+    pub(crate) const fn changes(&self) -> u64 {
+        self.changes
     }
 
     fn apply_event(&mut self, event: VcsEvent) -> bool {
@@ -2125,7 +2237,7 @@ impl SourceControl {
                 let is_news = state.asks.as_ref() != Some(&asked);
                 *state = RepositoryState { asks: Some(asked), status_serial: state.status_serial, ..new };
                 if is_news {
-                    self.news = Some(format!("HexRS doesn't run git in {} yet. Source Control says why.", state.name()));
+                    self.news = Some(format!("Git is blocked in {} until you trust the repository. See Source Control.", state.name()));
                     self.last_notice.take_if(|notice| !notice.is_error());
                 }
                 self.amend &= self.can_amend();
@@ -2158,10 +2270,12 @@ impl SourceControl {
                 let rk = path_key(&repo);
                 let fetches = self.auto_fetch && has_remote;
                 let hides_nothing = self.last_notice.as_ref().is_none_or(|notice| !notice.is_error());
-                if let Some(state) = self.repo_mut(&repo) {
+                let mut is_stale = false;
+                let is_known = if let Some(state) = self.repo_mut(&repo) {
                     state.status = Some(status);
                     state.asks = None;
                     state.loading = false;
+                    is_stale = std::mem::take(&mut state.is_stale);
                     state.has_remote = has_remote;
                     state.operation = operation;
                     state.status_serial += 1;
@@ -2185,7 +2299,23 @@ impl SourceControl {
                     true
                 } else {
                     false
+                };
+                self.look_into_merge(&repo);
+                if is_stale {
+                    self.request_refresh(repo);
                 }
+                is_known
+            }
+            VcsEvent::MergeLookedInto { repo, commits, conflicts } => {
+                let Some(state) = self.repo_mut(&repo) else { return false };
+                let conflicts: HashMap<PathBuf, usize> = conflicts.into_iter().collect();
+                let is_new = commits.is_some() || conflicts != state.conflicts;
+                state.conflicts = conflicts;
+                state.merge_commits = commits.or_else(|| state.merge_commits.take());
+                if is_new {
+                    self.rows_changed();
+                }
+                is_new
             }
             VcsEvent::RefsMoved { repo } => {
                 self.request_refresh(repo);
@@ -2241,16 +2371,16 @@ impl SourceControl {
                 self.history.loading = false;
                 true
             }
-            VcsEvent::PermalinkMade { link: Ok(link), then } => {
+            VcsEvent::LinkMade { link: Ok(link), then } => {
                 let (request, done) = match then {
-                    LinkUse::Copy => (OpenRequest::Copy(link.address), "Copied the permalink."),
-                    LinkUse::Open => (OpenRequest::Browse(link.address), "Opened the page in the browser."),
+                    LinkUse::Copy => (OpenRequest::Copy(link.address), "Permalink copied"),
+                    LinkUse::Open => (OpenRequest::Browse(link.address), "Page opened in the browser"),
                 };
                 self.open_requests.push(request);
                 self.news = Some(link.note.map_or_else(|| done.to_owned(), |note| format!("{done} {note}")));
                 true
             }
-            VcsEvent::PermalinkMade { link: Err(why), .. } => {
+            VcsEvent::LinkMade { link: Err(why), .. } => {
                 self.news = Some(why);
                 true
             }
@@ -2306,6 +2436,7 @@ impl SourceControl {
             VcsEvent::GraphLoaded {
                 repo,
                 rows,
+                max_count,
                 generation,
             } => {
                 // The answer for the repository on screen counts whatever else was asked for since:
@@ -2314,33 +2445,32 @@ impl SourceControl {
                 if generation < self.generation && !shown {
                     return false;
                 }
-                let selected = self
-                    .graph
-                    .selected_index
-                    .and_then(|i| self.graph.rows.get(i))
-                    .filter(|_| shown)
-                    .and_then(|old| rows.iter().position(|r| r.commit.hash == old.commit.hash));
                 self.graph.repo = Some(repo);
-                self.graph.selected_index = selected.or((!rows.is_empty()).then_some(0));
+                self.graph.has_older = rows.len() >= max_count;
                 self.graph.rows = rows;
-                self.graph.loading = false;
+                // One that was asked for before the older ones were has fewer.
+                self.graph.loading = max_count < self.graph.limit;
+                self.rows_changed();
+                self.look_for_hash();
                 true
             }
-            VcsEvent::CommitShown {
-                repo: _,
-                hash,
-                detail,
-                generation,
-            } => {
-                if generation < self.generation {
+            VcsEvent::CommitShown { repo, shown } => {
+                // The user asked for it, so a request that came after it doesn't take it away.
+                let commit = Some(CommitChanges { repo, hash: shown.hash, files: shown.files });
+                let stays = std::mem::take(&mut self.commit_stays);
+                self.detail_previews.push(DetailPreview { name: shown.name, text: shown.text, commit, stays });
+                true
+            }
+            VcsEvent::CommitVersionsLoaded(versions) => {
+                self.commit_versions.push(versions);
+                true
+            }
+            VcsEvent::CommitsFound { repo, hash, commits } => {
+                if !is_same(&self.graph.repo, &repo) {
                     return false;
                 }
-                let short = &hash[..hash.len().min(8)];
-                self.detail_previews.push(DetailPreview {
-                    heading: format!("Commit {short}"),
-                    body: detail,
-                    is_patch: true,
-                });
+                self.graph.by_hash = Some((hash, commits));
+                self.rows_changed();
                 true
             }
             VcsEvent::StashesLoaded {
@@ -2356,20 +2486,7 @@ impl SourceControl {
                 self.stashes.repo = Some(repo);
                 self.stashes.entries = entries;
                 self.stashes.loading = false;
-                true
-            }
-            VcsEvent::StashPatchLoaded {
-                repo: _,
-                index,
-                patch,
-                generation: _,
-            } => {
-                // The user asked for it, so a request that came after it doesn't take it away.
-                self.detail_previews.push(DetailPreview {
-                    heading: format!("stash@{{{index}}}"),
-                    body: patch,
-                    is_patch: true,
-                });
+                self.rows_changed();
                 true
             }
             VcsEvent::MergeOpened {
@@ -2545,6 +2662,11 @@ impl SourceControl {
                 if remote_action(action) {
                     self.busy.remove(&path_key(&repo));
                 }
+                if action == "git status"
+                    && let Some(state) = self.repo_mut(&repo)
+                {
+                    (state.loading, state.is_stale) = (false, false);
+                }
                 match action {
                     "git log --graph" => self.graph.loading = false,
                     "git stash list" => self.stashes.loading = false,
@@ -2584,14 +2706,14 @@ impl SourceControl {
     pub fn set_commit_message(&mut self, message: String) {
         if let Some(repo) = self.active_repository().map(Path::to_path_buf) {
             self.commit_drafts.insert(path_key(&repo), message);
-            self.dirty = true;
+            self.touched();
         }
     }
 
     /// How long the first line of a message and the others may be before the panel says so.
     pub fn set_message_lengths(&mut self, subject: usize, line: usize) {
         self.message_lengths = [subject, line];
-        self.dirty = true;
+        self.touched();
     }
 
     pub(crate) fn message_lengths(&self) -> [usize; 2] {
@@ -2609,13 +2731,13 @@ impl SourceControl {
     pub fn set_smart_commit(&mut self, mode: SmartCommitMode) {
         self.smart_commit = mode;
         self.rows_changed();
-        self.dirty = true;
+        self.touched();
     }
 
     pub fn set_commit_flags(&mut self, no_verify: bool, sign_off: bool) {
         self.no_verify = no_verify;
         self.sign_off = sign_off;
-        self.dirty = true;
+        self.touched();
     }
 
     /// Sets the Source Control changes filter string.
@@ -2623,7 +2745,8 @@ impl SourceControl {
         if self.filter != filter {
             self.filter = filter;
             self.rows_changed();
-            self.dirty = true;
+            self.touched();
+            self.look_for_hash();
         }
     }
 
@@ -2632,29 +2755,44 @@ impl SourceControl {
         &self.filter
     }
 
-    /// Toggles collapsed state for a repository section (`Conflicts`, `Staged`, `Changes`).
-    pub fn toggle_section(&mut self, repo: &Path, section: SectionKind) {
-        let id = view::section_id(repo, section);
-        if !self.closed_sections.remove(&id) {
-            self.closed_sections.insert(id);
+    /// Says how far the merge editor is with its file, since the file itself has all conflicts until it is saved.
+    pub fn set_open_merge(&mut self, open: Option<(PathBuf, usize, usize)>) {
+        if self.open_merge != open {
+            self.open_merge = open;
+            self.touched();
+            self.rows_changed();
         }
-        self.rows_changed();
-        self.dirty = true;
     }
 
-    /// Builds the current Source Control sidebar rows for rendering in `horizon_ui::TreeView`.
+    /// The files with conflicts, each with how many are left and how many there were where that is known.
     #[must_use]
-    pub fn rows(&self) -> Vec<SourceControlRow> {
-        view::build_rows(
-            self.enabled,
-            self.available,
-            &self.workspace_roots,
-            &self.repos,
-            self.active_repository(),
-            &self.filter,
-            &self.closed_sections,
-            self.smart_commit,
-        )
+    pub fn conflicts_left(&self, repository: &RepositoryState) -> Vec<(PathBuf, Option<(usize, usize)>)> {
+        let files = repository.status.iter().flat_map(|status| status.files.values());
+        let files = files.filter(|(_, state)| state.change == GitChange::Conflicted);
+        let left = |path: &PathBuf| {
+            let open = self.open_merge.as_ref().filter(|(of, ..)| path_key(of) == path_key(path));
+            open.map(|(_, left, all)| (*left, *all)).or_else(|| repository.conflicts.get(path).map(|count| (*count, *count)))
+        };
+        files.map(|(path, _)| (path.clone(), left(path))).collect()
+    }
+
+    /// Asks for what the panel says about conflicts and about the two sides of a merge.
+    fn look_into_merge(&mut self, repo: &Path) {
+        let Some(state) = self.repo_mut(repo) else { return };
+        let Some(status) = &state.status else { return };
+        let files = status.files.values().filter(|(_, state)| state.change == GitChange::Conflicted);
+        let files: Vec<PathBuf> = files.map(|(path, _)| path.clone()).collect();
+        if state.operation != GitOperation::Merging {
+            state.merge_commits = None;
+        }
+        if files.is_empty() {
+            state.conflicts.clear();
+        }
+        let head = status.commit.clone().filter(|_| state.operation == GitOperation::Merging || !files.is_empty());
+        let known = state.merge_commits.as_ref().map(|commits| commits.of.clone());
+        if let Some(head) = head {
+            self.worker.send(VcsRequest::LookIntoMerge { repo: repo.to_path_buf(), head, known, files });
+        }
     }
 
     /// Returns the commit box view model for the active repository.
@@ -2706,13 +2844,6 @@ impl SourceControl {
         &self.stashes
     }
 
-    /// The stashes whose message has what is typed in the filter field.
-    #[must_use]
-    pub fn shown_stashes(&self) -> Vec<&stash::GitStashEntry> {
-        let wanted = self.filter.trim().to_lowercase();
-        self.stashes.entries.iter().filter(|entry| entry.message.to_lowercase().contains(&wanted)).collect()
-    }
-
     /// Drains commit/stash text previews (`git show`, `git stash show -p`) for the host viewer.
     pub fn take_detail_previews(&mut self) -> Vec<DetailPreview> {
         std::mem::take(&mut self.detail_previews)
@@ -2726,6 +2857,36 @@ impl SourceControl {
     #[must_use]
     pub fn last_notice(&self) -> Option<&Notice> {
         self.last_notice.as_ref()
+    }
+
+    /// What went wrong, when the last notice is about it.
+    #[must_use]
+    pub fn failure_told(&self) -> Option<&Failure> {
+        let notice = self.last_notice.as_ref().filter(|notice| notice.is_error())?;
+        self.last_failure.as_ref().filter(|failure| notice.text.ends_with(&failure.sentence()))
+    }
+
+    /// Somebody has read the notice.
+    pub fn close_notice(&mut self) {
+        if self.last_notice.take().is_some() {
+            self.touched();
+        }
+    }
+
+    /// What the slow step of a repository says about itself, such as `Pushing...`.
+    #[must_use]
+    pub fn busy_with(&self, repo: &Path) -> Option<&str> {
+        self.busy.get(&path_key(repo)).map(String::as_str)
+    }
+
+    /// The commit or the stash that was asked for last gets a tab that stays.
+    pub fn keep_commit(&mut self) {
+        self.commit_stays = true;
+    }
+
+    /// The versions of files of a commit that were asked for.
+    pub fn take_commit_versions(&mut self) -> Vec<CommitVersions> {
+        std::mem::take(&mut self.commit_versions)
     }
 
     /// The comparison that was asked for last gets a tab that stays.
@@ -2742,7 +2903,7 @@ impl SourceControl {
         self.rows_revision = next_rows_revision();
     }
 
-    /// Rows built at the same revision are the same.
+    /// While it stays the same, so do the files, commits and stashes that the panel lists.
     pub(crate) fn rows_revision(&self) -> u64 {
         self.rows_revision
     }
@@ -2915,6 +3076,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
+    #[test]
+    fn the_repository_of_a_closed_folder_is_gone_at_once() {
+        let folder = std::env::temp_dir().join(format!("hex-closed-folder-{}", std::process::id()));
+        let inside = folder.join("part");
+        std::fs::create_dir_all(&inside).unwrap();
+        git(&folder, &["init", "-q", "-b", "main"]);
+        let mut vcs = SourceControl::new();
+        vcs.attach_workspace(vec![inside.clone()]);
+        wait(&mut vcs, "status", |vcs| vcs.repositories().first().is_some_and(|repo| repo.status.is_some()));
+        vcs.attach_workspace(vec![folder.clone()]);
+        assert!(vcs.repositories()[0].status.is_some(), "it is the same repository, so nothing blinks");
+        vcs.attach_workspace(Vec::new());
+        assert!(vcs.repositories().is_empty() && vcs.active_repository().is_none());
+        drop(vcs);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     /// Git is asked for something else before the answer is there, as each action and each look for repositories does.
     #[test]
     fn a_diff_that_was_asked_for_comes_whatever_git_is_asked_next() {
@@ -2954,6 +3132,34 @@ mod tests {
         };
         assert!(!vcs.apply_event(late));
         assert_eq!(vcs.diff_view().after.trim(), "two");
+        drop(vcs);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_page_of_a_branch_opens_where_the_branch_follows_one() {
+        let folder = std::env::temp_dir().join(format!("hex-web-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        git(&folder, &["init", "-q", "-b", "main"]);
+        git(&folder, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&folder, &["remote", "add", "origin", "https://github.com/a/b.git"]);
+        git(&folder, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let mut vcs = SourceControl::new();
+        vcs.attach_workspace(vec![folder.clone()]);
+        wait(&mut vcs, "status", |vcs| vcs.repositories().first().is_some_and(|repo| repo.status.is_some()));
+        let repo = vcs.repositories()[0].root.clone();
+        vcs.dispatch(SourceControlAction::OpenOnTheWeb { repo: repo.clone() });
+        wait(&mut vcs, "answer", |vcs| vcs.news.is_some());
+        assert!(vcs.take_news().unwrap().contains("isn't on 'origin' yet"));
+        assert_eq!(vcs.take_open_requests(), []);
+
+        git(&folder, &["branch", "-q", "--set-upstream-to=origin/main"]);
+        vcs.request_refresh_all();
+        let follows = |vcs: &SourceControl| vcs.repositories()[0].status.as_ref().is_some_and(|status| status.upstream.is_some());
+        wait(&mut vcs, "remote branch", follows);
+        vcs.dispatch(SourceControlAction::OpenOnTheWeb { repo });
+        wait(&mut vcs, "page", |vcs| vcs.news.is_some());
+        assert_eq!(vcs.take_open_requests(), [OpenRequest::Browse("https://github.com/a/b/tree/main".to_owned())]);
         drop(vcs);
         let _ = std::fs::remove_dir_all(&folder);
     }
@@ -3020,12 +3226,6 @@ mod tests {
 
         git(&folder, &["commit", "-q", "--allow-empty", "-m", "two"]);
         wait(&mut vcs, "second commit", |v| subjects(v) == ["two", "one"]);
-        assert_eq!(
-            vcs.graph().selected_index,
-            Some(1),
-            "the selection stays on its commit"
-        );
-
         git(&folder, &["checkout", "-q", "HEAD~1"]);
         wait(&mut vcs, "checkout", |v| {
             let rows = &v.graph().rows;
@@ -3037,10 +3237,6 @@ mod tests {
         git(&folder, &["add", "a.txt"]);
         git(&folder, &["stash", "push", "-q", "-m", "later"]);
         wait(&mut vcs, "stash", |v| v.stashes().entries.len() == 1);
-        for (typed, found) in [("LATE", 1), ("never", 0), ("", 1)] {
-            vcs.set_filter(typed.to_owned());
-            assert_eq!(vcs.shown_stashes().len(), found, "{typed}");
-        }
 
         // An explicit refresh loads it again, and an answer overtaken by another request still ends the loading.
         vcs.request_refresh_all();

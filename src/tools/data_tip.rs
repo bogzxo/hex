@@ -1,33 +1,22 @@
-//! The card with the value of what the mouse rests on while a program is stopped.
+//! What the mouse rests on while a program is stopped, with its value and what is in it.
 
-use horizon_ui::look::corner;
-use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
-use glam::Vec2;
 use horizon_core::Rect;
-use horizon_graphics::Font;
-use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_tooling::DebugVariable;
-use horizon_ui::theme::Elevation;
-use horizon_ui::{Cursor, EventCtx, Paint, Widget};
+use horizon_ui::controls::Tool;
+use horizon_ui::look::Icon;
+use horizon_ui::value_tip::{TipAsk, TipModel, TipValue, ValueTip};
 
-use super::debug::{DebugManager, is_unset, shown_value, value_offset};
-use super::debug_console::InputLine;
-use super::debug_ui::{edit_key, paint_input};
+use super::debug::{DebugManager, is_unset, shown_value};
 
-const FONT_PX: f32 = 12.5;
-const SMALL_PX: f32 = 11.0;
-const PAD: f32 = 10.0;
-const HEADER_H: f32 = 28.0;
-const ROW_H: f32 = 22.0;
-const BUTTON: f32 = 24.0;
-const INDENT: f32 = 14.0;
-const ROWS_SHOWN: usize = 12;
-const NARROWEST: f32 = 180.0;
-const WIDEST: f32 = 620.0;
 /// More of what is in a list than this isn't laid out. The debug panel has all of it.
 const MOST_ROWS: usize = 500;
+
+// The buttons of the card.
+const WATCH: &str = "watch";
+const WHY: &str = "why";
 
 /// What `line` means with the word from `start` to `end`: the word with what it belongs to, as in `self.position.x`. `None`
 /// for a call, which would run something, and for what comes out of one.
@@ -76,14 +65,14 @@ fn index_start(text: &str) -> Option<usize> {
     None
 }
 
+/// Where a value of the card belongs, to open it or to give it another value.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct TipRow {
-    /// What it is in, to give it another value.
+struct Place {
+    /// What it is in.
     parent: i32,
-    value: DebugVariable,
-    depth: usize,
-    open: bool,
-    changed: bool,
+    name: String,
+    /// What is in it, 0 when nothing is.
+    reference: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,413 +85,166 @@ pub enum TipAction {
     SetRoot { expression: String, value: String },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Part {
-    Root,
-    Row(usize),
-    Why,
-    Watch,
+/// The card over the code.
+pub type DataTip = ValueTip<Looked>;
+
+/// A card about nothing yet.
+pub fn data_tip() -> DataTip {
+    ValueTip::of(Looked::default())
 }
 
+/// The value that the mouse rests on.
 #[derive(Default)]
-pub struct DataTip {
+pub struct Looked {
     /// The word it is about.
     word: Rect,
     expression: String,
-    root: Option<DebugVariable>,
-    rows: Vec<TipRow>,
-    /// Only the debugger of HIDL knows what changed a value.
-    knows_why: bool,
-    editing: Option<(Part, InputLine)>,
-    first_row: usize,
-    /// A turn of the wheel that wasn't a whole row yet.
-    turned: f32,
-    hover: Option<Part>,
-    /// Where it was drawn.
-    card: Cell<Rect>,
-    icon_font: Option<Font>,
+    root: Option<TipValue>,
+    rows: Vec<TipValue>,
+    /// Where each of the rows belongs.
+    places: Vec<Place>,
+    tools: Vec<Tool>,
     actions: Vec<TipAction>,
 }
 
-impl DataTip {
-    pub fn new(icon_font: Font) -> Self {
-        Self { icon_font: Some(icon_font), ..Self::default() }
-    }
-
+impl Looked {
     /// Shows `root`, or shows it anew when something in it was opened or answered. True when it looks different now.
     pub fn show(&mut self, word: Rect, expression: &str, root: &DebugVariable, debug: &DebugManager) -> bool {
-        let mut rows = Vec::new();
-        let mut above = HashSet::new();
-        rows_of(debug, root.reference, 0, &mut above, &mut rows);
+        let mut found = Found { debug, above: HashSet::new(), seen: HashMap::new(), rows: Vec::new(), places: Vec::new() };
+        found.add(root.reference, 0);
+        let (rows, places) = (found.rows, found.places);
+        let value = TipValue { name: expression.to_owned(), ..value_of(root, id_of(&("", expression))) };
+        // Only the debugger of HIDL knows what changed a value.
+        let tools = tools(debug.is_hidl());
         let same = self.word == word
-            && self.expression == expression
-            && self.root.as_ref() == Some(root)
+            && self.root.as_ref() == Some(&value)
             && self.rows == rows
-            && self.knows_why == debug.is_hidl();
+            && self.places == places
+            && self.tools.len() == tools.len();
         if same {
             return false;
         }
-        if self.expression != expression {
-            (self.first_row, self.turned, self.hover, self.editing) = (0, 0.0, None, None);
-        }
-        self.follow_edit(&rows);
-        self.expression = expression.to_owned();
-        self.root = Some(root.clone());
-        self.first_row = self.first_row.min(rows.len().saturating_sub(ROWS_SHOWN));
-        (self.word, self.rows, self.knows_why) = (word, rows, debug.is_hidl());
+        expression.clone_into(&mut self.expression);
+        (self.word, self.root, self.rows, self.places, self.tools) = (word, Some(value), rows, places, tools);
         true
     }
 
-    /// What is being written stays with its variable, which is in another row of `rows` when something above it was
-    /// opened. It ends when the variable isn't there any more.
-    fn follow_edit(&mut self, rows: &[TipRow]) {
-        self.editing = self.editing.take().and_then(|(part, input)| {
-            let Part::Row(index) = part else {
-                return Some((part, input));
-            };
-            let row = self.rows.get(index)?;
-            let is_it = |other: &TipRow| other.parent == row.parent && other.value.name == row.value.name;
-            let number = self.rows[..index].iter().filter(|other| is_it(other)).count();
-            let (index, _) = rows.iter().enumerate().filter(|(_, other)| is_it(other)).nth(number)?;
-            Some((Part::Row(index), input))
-        });
-    }
-
     pub fn close(&mut self) {
-        self.root = None;
-        self.rows.clear();
-        self.expression.clear();
-        self.editing = None;
-        self.card.set(Rect::ZERO);
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.root.is_some()
-    }
-
-    /// Where the card is on the screen, once it was drawn.
-    pub fn card(&self) -> Option<Rect> {
-        let card = self.card.get();
-        (self.is_open() && !card.is_empty()).then_some(card)
-    }
-
-    pub fn is_editing(&self) -> bool {
-        self.editing.is_some()
-    }
-
-    pub fn stop_editing(&mut self) {
-        self.editing = None;
+        *self = Self { actions: std::mem::take(&mut self.actions), ..Self::default() };
     }
 
     pub fn drain_actions(&mut self) -> Vec<TipAction> {
         std::mem::take(&mut self.actions)
     }
 
-    fn shown_rows(&self) -> impl Iterator<Item = (usize, &TipRow)> {
-        self.rows.iter().enumerate().skip(self.first_row).take(ROWS_SHOWN)
-    }
-
-    fn buttons(&self) -> impl Iterator<Item = (Part, &'static str, &'static str)> {
-        let why = self.knows_why.then_some((Part::Why, "history", "Which Statement Gave It This Value?"));
-        std::iter::once((Part::Watch, "eye", "Add to Watch")).chain(why)
-    }
-
-    fn button_rect(card: Rect, nth: usize) -> Rect {
-        let x = card.right() - 4.0 - BUTTON * (nth + 1) as f32;
-        Rect::new(x, card.y + (HEADER_H - BUTTON) * 0.5, BUTTON, BUTTON)
-    }
-
-    /// The card under the word, or above it when there is no room below.
-    fn place(&self, font: &Font, bounds: Rect) -> Rect {
-        let Some(root) = &self.root else {
-            return Rect::ZERO;
-        };
-        let wide = |name: &str, value: &DebugVariable| {
-            let line = font.measure(name, FONT_PX).x + font.measure(&value.value, FONT_PX).x;
-            line + value.type_name.as_deref().map_or(0.0, |ty| font.measure(ty, SMALL_PX).x + 8.0)
-        };
-        let equals = font.measure(" = ", FONT_PX).x;
-        let header = wide(&self.expression, root) + equals + BUTTON * self.buttons().count() as f32 + 8.0;
-        let rows = self.shown_rows();
-        let rows = rows.map(|(_, row)| wide(&row.value.name, &row.value) + equals + INDENT * (row.depth + 1) as f32);
-        let most = (bounds.width - 16.0).clamp(NARROWEST, WIDEST);
-        let width = (rows.fold(header, f32::max) + PAD * 2.0).clamp(NARROWEST, most).ceil();
-        let shown = self.rows.len().min(ROWS_SHOWN) as f32;
-        let height = HEADER_H + if shown > 0.0 { shown * ROW_H + 8.0 } else { 0.0 };
-        let x = self.word.x.min(bounds.right() - 8.0 - width).max(bounds.x + 8.0);
-        let below = self.word.bottom() + 4.0;
-        let y = if below + height <= bounds.bottom() - 8.0 {
-            below
-        } else {
-            (self.word.y - 4.0 - height).max(bounds.y + 8.0)
-        };
-        Rect::new(x.round(), y.round(), width, height)
-    }
-
-    fn row_rect(card: Rect, nth: usize) -> Rect {
-        Rect::new(card.x + 4.0, card.y + HEADER_H + 4.0 + ROW_H * nth as f32, card.width - 8.0, ROW_H)
-    }
-
-    fn part_at(&self, point: Vec2) -> Option<Part> {
-        let card = self.card().filter(|card| card.contains(point))?;
-        if point.y < card.y + HEADER_H {
-            let button = self.buttons().enumerate().find(|(nth, _)| Self::button_rect(card, *nth).contains(point));
-            return Some(button.map_or(Part::Root, |(_, (part, ..))| part));
-        }
-        let mut rows = self.shown_rows().enumerate();
-        rows.find(|(nth, _)| Self::row_rect(card, *nth).contains(point)).map(|(_, (index, _))| Part::Row(index))
-    }
-
-    fn value_of(&self, part: Part) -> Option<&DebugVariable> {
-        match part {
-            Part::Row(index) => self.rows.get(index).map(|row| &row.value),
-            _ => self.root.as_ref(),
-        }
-    }
-
-    fn icon(&self, ctx: &mut Paint<'_>, name: &str, place: Rect, color: horizon_core::Color) {
-        let (Some(font), Some(icon)) = (&self.icon_font, crate::theme::Theme::codicon(name)) else {
-            return;
-        };
-        let icon = icon.to_string();
-        let size = Vec2::new(font.measure(&icon, 13.0).x, font.line_height(13.0));
-        let at = place.min() + (place.size() - size) * 0.5;
-        ctx.canvas.text(font, &icon, at.round(), 13.0, color);
-    }
-
-    /// One line of a name, its value and its type, or the field that changes the value.
-    fn paint_value(&self, ctx: &mut Paint<'_>, part: Part, name: &str, changed: bool, place: Rect) {
-        let Some(value) = self.value_of(part) else {
-            return;
-        };
-        if let Some((_, input)) = self.editing.as_ref().filter(|(editing, _)| *editing == part) {
-            let place = Rect::new(place.x - 8.0, place.y, place.width + 8.0, place.height);
-            paint_input(ctx.canvas, ctx.font, ctx.theme, place, &format!("{name} ="), input, ctx.focused);
-            return;
-        }
-        let (font, theme) = (ctx.font, ctx.theme);
-        let y = (place.y + (place.height - font.line_height(FONT_PX)) * 0.5).round();
-        let name = format!("{name} =");
-        let value_x = place.x + value_offset(font, FONT_PX, &name);
-        let shown = shown_value(&value.value, value.type_name.as_deref());
-        let color = match (changed, is_unset(&value.value, value.type_name.as_deref())) {
-            (true, _) => theme.accent,
-            (false, true) => theme.muted,
-            (false, false) => theme.text,
-        };
-        ctx.canvas.clipped(place, |c| {
-            c.text(font, &name, Vec2::new(place.x, y), FONT_PX, theme.muted);
-            c.text(font, shown, Vec2::new(value_x, y), FONT_PX, color);
-            if let Some(ty) = &value.type_name {
-                let x = value_x + font.measure(shown, FONT_PX).x + 8.0;
-                c.text(font, ty, Vec2::new(x, y + 1.0), SMALL_PX, theme.muted);
-            }
-        });
-    }
-
-    fn press(&mut self, ctx: &mut EventCtx, part: Part) {
-        let Some(value) = self.value_of(part).cloned() else {
-            return;
-        };
-        match part {
-            Part::Watch => self.actions.push(TipAction::Watch(self.expression.clone())),
-            Part::Why => self.actions.push(TipAction::Why(self.expression.clone())),
-            Part::Root | Part::Row(_) if value.reference > 0 => {
-                if part != Part::Root {
-                    self.actions.push(TipAction::Toggle(value.reference));
-                }
-            }
-            Part::Root | Part::Row(_) if value.read_only => {}
-            Part::Root | Part::Row(_) => {
-                if self.editing.as_ref().is_none_or(|(editing, _)| *editing != part) {
-                    self.editing = Some((part, InputLine::with_text(value.value)));
-                }
-                ctx.focus();
-            }
-        }
-    }
-
-    fn take_edit(&mut self) {
-        let Some((part, input)) = self.editing.take() else {
-            return;
-        };
-        if self.value_of(part).is_none_or(|value| value.value == input.text) {
-            return;
-        }
-        let value = input.text;
-        self.actions.push(match part {
-            Part::Row(index) => {
-                let row = &self.rows[index];
-                TipAction::Set { parent: row.parent, name: row.value.name.clone(), value }
-            }
-            _ => TipAction::SetRoot { expression: self.expression.clone(), value },
-        });
+    fn place_of(&self, id: u64) -> Option<&Place> {
+        let row = self.rows.iter().position(|row| row.id == id)?;
+        self.places.get(row)
     }
 }
 
-/// What is in `parent` as far as it is open and was answered. `above` holds what it is in itself, for a value that has
-/// itself in it.
-fn rows_of(debug: &DebugManager, parent: i32, depth: usize, above: &mut HashSet<i32>, rows: &mut Vec<TipRow>) {
-    if parent <= 0 || !above.insert(parent) {
-        return;
+fn tools(knows_why: bool) -> Vec<Tool> {
+    let tool = |id, icon, tip| Tool::new(id, "").with_icon(Icon::named(icon)).with_tip(tip);
+    let mut tools = vec![tool(WATCH, "eye", "Add to Watch")];
+    if knows_why {
+        tools.push(tool(WHY, "history", "Show the statement that set this value"));
     }
-    for (index, value) in debug.cached_variables(parent).iter().enumerate() {
-        if rows.len() >= MOST_ROWS {
-            break;
-        }
-        let open = value.reference > 0 && debug.open_values().contains(&value.reference);
-        let changed = debug.changed_values().contains(&(parent, index));
-        rows.push(TipRow { parent, value: value.clone(), depth, open, changed });
-        if open {
-            rows_of(debug, value.reference, depth + 1, above, rows);
-        }
-    }
-    above.remove(&parent);
+    tools
 }
 
-impl Widget for DataTip {
-    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
-        available
-    }
+fn id_of(what: &impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    what.hash(&mut hasher);
+    hasher.finish()
+}
 
-    fn visual_outset(&self) -> f32 {
-        Elevation::E2.outset()
+fn value_of(value: &DebugVariable, id: u64) -> TipValue {
+    let kind = value.type_name.as_deref();
+    TipValue {
+        id,
+        name: value.name.clone(),
+        value: shown_value(&value.value, kind).to_owned(),
+        kind: kind.unwrap_or_default().to_owned(),
+        has_more: value.reference > 0,
+        is_unset: is_unset(&value.value, kind),
+        draft: (!value.read_only).then(|| value.value.clone()),
+        ..TipValue::default()
     }
+}
 
-    /// It lies over all of the editor, but only the card is in the way of the mouse.
-    fn contains_hit_point(&self, _bounds: Rect, _font: &Font, point: Vec2) -> bool {
-        self.card().is_some_and(|card| card.contains(point))
-    }
+/// What is in a value as far as it is open and was answered.
+struct Found<'a> {
+    debug: &'a DebugManager,
+    /// What the next one is in itself, for a value that has itself in it.
+    above: HashSet<i32>,
+    /// How often a name came in a value, as some languages show one twice.
+    seen: HashMap<(i32, String), usize>,
+    rows: Vec<TipValue>,
+    places: Vec<Place>,
+}
 
-    fn cursor(&self, _bounds: Rect, point: Vec2) -> Option<Cursor> {
-        let part = self.part_at(point)?;
-        let value = self.value_of(part)?;
-        let editing = self.editing.as_ref().is_some_and(|(editing, _)| *editing == part);
-        let plain = matches!(part, Part::Root) && (value.reference > 0 || value.read_only);
-        Some(match (editing, plain) {
-            (true, _) => Cursor::Text,
-            (false, true) => Cursor::Default,
-            (false, false) => Cursor::Pointer,
-        })
-    }
-
-    fn tooltip_at(&self, _bounds: Rect, point: Vec2) -> Option<String> {
-        let part = self.part_at(point)?;
-        if let Some((.., tooltip)) = self.buttons().find(|(button, ..)| *button == part) {
-            return Some(tooltip.to_owned());
-        }
-        let value = self.value_of(part)?;
-        (value.reference <= 0 && !value.read_only).then(|| "Click to Change the Value".to_owned())
-    }
-
-    fn accepts_text(&self) -> bool {
-        self.is_editing()
-    }
-
-    fn accepts_scroll(&self) -> bool {
-        self.rows.len() > ROWS_SHOWN
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let card = self.place(ctx.font, ctx.bounds);
-        self.card.set(card);
-        if card.is_empty() {
+impl Found<'_> {
+    fn add(&mut self, parent: i32, depth: usize) {
+        if parent <= 0 || !self.above.insert(parent) {
             return;
         }
-        horizon_ui::look::parts::lifted(ctx.canvas, ctx.theme, card, 8.0, ctx.theme.popup(), Elevation::E2);
-        let buttons: Vec<_> = self.buttons().collect();
-        for (nth, (part, icon, _)) in buttons.iter().enumerate() {
-            let place = Self::button_rect(card, nth);
-            let hovered = self.hover == Some(*part);
-            if hovered {
-                ctx.canvas.rounded_rect(place, ctx.theme.radius(corner::FIELD), ctx.theme.hover);
+        let debug = self.debug;
+        for (index, value) in debug.cached_variables(parent).iter().enumerate() {
+            if self.rows.len() >= MOST_ROWS {
+                break;
             }
-            self.icon(ctx, icon, place, if hovered { ctx.theme.text } else { ctx.theme.muted });
-        }
-        let width = card.width - PAD * 2.0 - BUTTON * buttons.len() as f32;
-        self.paint_value(ctx, Part::Root, &self.expression, false, Rect::new(card.x + PAD, card.y, width, HEADER_H));
-        if self.rows.is_empty() {
-            return;
-        }
-        ctx.canvas.fill_rect(Rect::new(card.x, card.y + HEADER_H, card.width, 1.0), ctx.theme.border);
-        for (nth, (index, row)) in self.shown_rows().enumerate() {
-            let place = Self::row_rect(card, nth);
-            if self.hover == Some(Part::Row(index)) {
-                ctx.canvas.rounded_rect(place, ctx.theme.radius(corner::FIELD), ctx.theme.hover);
+            let is_open = value.reference > 0 && debug.open_values().contains(&value.reference);
+            let has_changed = debug.changed_values().contains(&(parent, index));
+            let row = self.row(parent, value);
+            self.rows.push(TipValue { depth, is_open, has_changed, ..row });
+            if is_open {
+                self.add(value.reference, depth + 1);
             }
-            let x = place.x + 2.0 + INDENT * row.depth as f32;
-            if row.value.reference > 0 {
-                let icon = if row.open { "chevron-down" } else { "chevron-right" };
-                self.icon(ctx, icon, Rect::new(x, place.y, INDENT, ROW_H), ctx.theme.muted);
-            }
-            let x = x + INDENT + 2.0;
-            let value = Rect::new(x, place.y, (place.right() - 4.0 - x).max(0.0), ROW_H);
-            self.paint_value(ctx, Part::Row(index), &row.value.name, row.changed, value);
         }
-        if self.rows.len() > ROWS_SHOWN {
-            let track = ROWS_SHOWN as f32 * ROW_H;
-            let all = self.rows.len() as f32;
-            let top = card.y + HEADER_H + 4.0 + track * self.first_row as f32 / all;
-            let bar = Rect::new(card.right() - 5.0, top, 3.0, (track * ROWS_SHOWN as f32 / all).max(12.0));
-            ctx.canvas.rounded_rect(bar, 1.5, ctx.theme.muted.with_alpha(0.5));
-        }
+        self.above.remove(&parent);
     }
 
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        if !self.is_open() {
-            return;
-        }
-        match &event.event {
-            InputEvent::MouseMotion(point) => {
-                let hover = self.part_at(*point);
-                if hover != self.hover {
-                    self.hover = hover;
-                    ctx.redraw();
-                }
+    /// A value has the same id as long as it is in the same value under the same name.
+    fn row(&mut self, parent: i32, value: &DebugVariable) -> TipValue {
+        let before = self.seen.entry((parent, value.name.clone())).or_default();
+        let id = id_of(&(parent, &value.name, *before));
+        *before += 1;
+        self.places.push(Place { parent, name: value.name.clone(), reference: value.reference });
+        value_of(value, id)
+    }
+}
+
+impl TipModel for Looked {
+    fn word(&self) -> Rect {
+        self.word
+    }
+
+    fn root(&self) -> Option<&TipValue> {
+        self.root.as_ref()
+    }
+
+    fn rows(&self) -> &[TipValue] {
+        &self.rows
+    }
+
+    fn tools(&self) -> &[Tool] {
+        &self.tools
+    }
+
+    fn asked(&mut self, what: TipAsk) {
+        let expression = || self.expression.clone();
+        let action = match what {
+            TipAsk::Button(id) if id == WATCH => Some(TipAction::Watch(expression())),
+            TipAsk::Button(_) => Some(TipAction::Why(expression())),
+            TipAsk::Open(id) => self.place_of(id).map(|place| TipAction::Toggle(place.reference)),
+            TipAsk::Write(id, value) if self.root.as_ref().is_some_and(|root| root.id == id) => {
+                Some(TipAction::SetRoot { expression: expression(), value })
             }
-            InputEvent::Scroll(scroll) if self.rows.len() > ROWS_SHOWN => {
-                let page = Vec2::splat(ROWS_SHOWN as f32 * ROW_H);
-                let rows = self.turned - scroll.pixels(page).y / ROW_H;
-                let last = (self.rows.len() - ROWS_SHOWN) as f32;
-                let to = (self.first_row as f32 + rows).clamp(0.0, last);
-                self.first_row = to as usize;
-                self.turned = to.fract();
-                self.hover = self.part_at(event.mouse);
-                ctx.consume();
-                ctx.redraw();
+            TipAsk::Write(id, value) => {
+                self.place_of(id).map(|place| TipAction::Set { parent: place.parent, name: place.name.clone(), value })
             }
-            InputEvent::Pointer(press) if press.phase == Phase::Down && press.button == MouseButton::Left => {
-                if let Some(part) = self.part_at(press.position) {
-                    self.press(ctx, part);
-                    ctx.consume();
-                    ctx.redraw();
-                }
-            }
-            InputEvent::Key { key, down: true, .. } if self.is_editing() => {
-                match key {
-                    Key::Enter | Key::KeypadEnter => self.take_edit(),
-                    Key::Escape => self.editing = None,
-                    _ => {
-                        let Some((_, input)) = &mut self.editing else {
-                            return;
-                        };
-                        if !edit_key(input, *key) {
-                            return;
-                        }
-                    }
-                }
-                ctx.consume();
-                ctx.redraw();
-            }
-            InputEvent::Text(text) | InputEvent::Paste(text) => {
-                if let Some((_, input)) = &mut self.editing {
-                    input.insert(text.lines().next().unwrap_or(""));
-                    ctx.consume();
-                    ctx.redraw();
-                }
-            }
-            _ => {}
-        }
+        };
+        self.actions.extend(action);
     }
 }
 
@@ -534,42 +276,64 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_new_value_goes_to_the_variable_it_was_written_for() {
-        let row = |parent: i32, name: &str, reference: i32| TipRow {
-            parent,
-            value: DebugVariable {
-                name: name.to_owned(),
-                value: "1".to_owned(),
-                type_name: None,
-                reference,
-                read_only: false,
-                evaluate_name: None,
-                memory_reference: None,
-                indexed_variables: None,
-                named_variables: None,
-            },
-            depth: 0,
-            open: false,
-            changed: false,
-        };
-        let closed = || vec![row(1, "a", 2), row(1, "b", 0)];
-        let writing = || DataTip {
-            rows: closed(),
-            editing: Some((Part::Row(1), InputLine::with_text("7".to_owned()))),
-            ..DataTip::default()
-        };
-        let mut tip = writing();
-        let opened = vec![row(1, "a", 2), row(2, "b", 0), row(2, "c", 0), row(1, "b", 0)];
-        tip.follow_edit(&opened);
-        tip.rows = opened;
-        tip.take_edit();
-        assert_eq!(tip.drain_actions(), [TipAction::Set { parent: 1, name: "b".into(), value: "7".into() }]);
+    fn variable(name: &str, reference: i32) -> DebugVariable {
+        DebugVariable {
+            name: name.to_owned(),
+            value: "1".to_owned(),
+            type_name: None,
+            reference,
+            read_only: false,
+            evaluate_name: None,
+            memory_reference: None,
+            indexed_variables: None,
+            named_variables: None,
+        }
+    }
 
+    /// A card about `me` with these in it, by what they are in.
+    fn card(values: &[(i32, &str, i32)]) -> Looked {
+        let debug = DebugManager::default();
+        let mut found = Found { debug: &debug, above: HashSet::new(), seen: HashMap::new(), rows: Vec::new(), places: Vec::new() };
+        for &(parent, name, reference) in values {
+            let row = found.row(parent, &variable(name, reference));
+            found.rows.push(row);
+        }
+        let root = value_of(&variable("me", 1), id_of(&("", "me")));
+        Looked { expression: "me".to_owned(), root: Some(root), rows: found.rows, places: found.places, ..Looked::default() }
+    }
+
+    #[test]
+    fn a_value_is_known_again_as_long_as_it_is_in_the_same_place() {
+        let closed = card(&[(1, "a", 2), (1, "b", 0), (1, "b", 0)]);
+        let opened = card(&[(1, "a", 2), (2, "b", 0), (1, "b", 0), (1, "b", 0)]);
+        let ids = |card: &Looked| card.rows.iter().map(|row| row.id).collect::<Vec<_>>();
+        let (closed, opened) = (ids(&closed), ids(&opened));
+        assert_eq!(closed, [opened[0], opened[2], opened[3]]);
+        assert!(!closed.contains(&opened[1]) && closed[1] != closed[2]);
         // After a step the values have other numbers.
-        let mut tip = writing();
-        tip.follow_edit(&[row(8, "a", 9), row(8, "b", 0)]);
-        assert!(!tip.is_editing());
+        assert!(ids(&card(&[(8, "a", 9), (8, "b", 0)])).iter().all(|id| !opened.contains(id)));
+    }
+
+    #[test]
+    fn what_was_done_with_a_row_goes_to_its_variable() {
+        let mut card = card(&[(1, "a", 2), (2, "b", 0)]);
+        let ids: Vec<u64> = card.root.iter().chain(&card.rows).map(|value| value.id).collect();
+        let write = |id| TipAsk::Write(id, "7".to_owned());
+        for what in [write(ids[0]), write(ids[2]), TipAsk::Open(ids[1]), write(5)] {
+            card.asked(what);
+        }
+        for id in [WATCH, WHY] {
+            card.asked(TipAsk::Button(id.to_owned()));
+        }
+        let me = || "me".to_owned();
+        let expected = [
+            TipAction::SetRoot { expression: me(), value: "7".into() },
+            TipAction::Set { parent: 2, name: "b".into(), value: "7".into() },
+            TipAction::Toggle(2),
+            TipAction::Watch(me()),
+            TipAction::Why(me()),
+        ];
+        assert_eq!(card.drain_actions(), expected);
     }
 
     #[test]

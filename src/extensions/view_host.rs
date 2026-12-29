@@ -138,7 +138,7 @@ pub fn mount_view_layout(
     let folder = extension_folder.to_path_buf();
     let mut resolver = move |rel: &str| -> Result<String, String> {
         let inc = resolve_confined_path(&folder, rel)?;
-        fs::read_to_string(&inc).map_err(|e| format!("failed to read '{rel}': {e}"))
+        fs::read_to_string(&inc).map_err(|e| format!("can't read '{rel}': {e}"))
     };
     UiLayout::load_with_resolver(
         ui,
@@ -260,6 +260,11 @@ impl ExtensionContributedView {
 
     pub fn set_pending_edits(&mut self, edits: Vec<PendingExtensionEdit>) {
         self.pending_edits = edits;
+    }
+
+    /// Whether [`take_actions`](Self::take_actions) has something to give. Asked first, as a mutable borrow builds the view again.
+    pub fn has_actions(&self) -> bool {
+        !self.actions.is_empty()
     }
 
     pub fn take_actions(&mut self) -> Vec<ViewHostAction> {

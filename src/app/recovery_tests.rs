@@ -5,12 +5,10 @@ use std::fs;
 use std::io::{BufRead, BufReader, Lines, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Stdio};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use horizon::GameEngine;
 use horizon_text::TextPosition;
-use horizon::ui::platform::{InjectableDialogs, PlatformDialogs, SaveChoice};
 
 use crate::HexApp;
 use crate::app::args::LaunchOptions;
@@ -102,6 +100,29 @@ pub(super) fn copies(folder: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// Opens the project and its file, and says so once the session knows it.
+fn has_a_folder_open(window: &mut Window, folder: &Path) {
+    app(window).open_folder(folder.join("project"));
+    app(window).open_file_at(folder.join("project/main.rs"), Some(INSIDE.line), Some(INSIDE.column));
+    println!("\nopen");
+    let session = folder.join("data/hex_session.hor");
+    let mut is_kept = false;
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(60) {
+        window.frame();
+        if !is_kept && fs::read_to_string(&session).is_ok_and(|text| text.contains("main.rs")) {
+            println!("kept");
+            is_kept = true;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+/// How many starts in a row weren't done.
+fn failed_starts(folder: &Folder) -> Option<String> {
+    fs::read_to_string(folder.0.join("data/hex_start.txt")).ok()
+}
+
 /// The process that is killed. The other tests start it; alone it does nothing.
 #[test]
 fn a_hex_to_be_killed() {
@@ -113,6 +134,9 @@ fn a_hex_to_be_killed() {
     let mut window = hex(folder);
     if what == "scene" {
         return moves_a_scene(&mut window, folder);
+    }
+    if what == "folder" {
+        return has_a_folder_open(&mut window, folder);
     }
     if what == "untitled" {
         app(&mut window).dispatch(crate::bridge::AppAction::NewFile);
@@ -146,6 +170,7 @@ fn a_hex_to_be_killed() {
                 window.frame();
                 app(&mut window)
                     .with_mounted_editor(|code| code.document_mut().move_to(MOVED, false));
+                println!("moved");
             }
         }
         window.frame();
@@ -231,7 +256,7 @@ impl Running {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .expect("a HexRS to kill");
+            .expect("a Hex to kill");
         let mut said = BufReader::new(child.stdout.take().expect("what it says")).lines();
         while said.next().expect("it lives").expect("a line") != "open" {}
         Self {
@@ -243,7 +268,10 @@ impl Running {
 
     /// Waits until it has typed so many letters, which on a busy machine takes longer than any fixed time.
     fn has_typed(&mut self, count: usize) {
-        let last = format!("typed {count}");
+        self.has_said(&format!("typed {count}"));
+    }
+
+    fn has_said(&mut self, last: &str) {
         while self.said.next().expect("it lives").expect("a line") != last {}
     }
 
@@ -311,7 +339,7 @@ fn kills_while_it_is_typed(part: Part) {
         assert!(unsaved);
         let back = only('a', text);
         assert!(back >= safe && back <= all, "{back} of {safe} to {all}{story}");
-        assert!(said(&mut next).contains("Unsaved text is back: main.rs"));
+        assert!(said(&mut next).contains("Unsaved changes restored: main.rs"));
 
         // One undo shows what is on the disk, and then nothing is left to come back.
         app(&mut next).dispatch(crate::bridge::AppAction::Undo);
@@ -347,10 +375,18 @@ fn kills_before_the_next_letter(part: Part) {
     }
 }
 
+/// Twenty letters, and then the caret goes somewhere else. The time counts from there: beside two builds the letters alone
+/// can take longer than any time that is given for all of it.
+fn killed_after_the_caret_moved(folder: &Folder) {
+    let mut running = Running::start("moved", folder);
+    running.has_said("moved");
+    let _ = running.kill_after(Duration::from_secs(6));
+}
+
 #[test]
 fn a_caret_that_moved_on_after_typing_is_back_there() {
     let folder = Folder::new("moved");
-    let _ = Running::start("moved", &folder).kill_after(Duration::from_secs(9));
+    killed_after_the_caret_moved(&folder);
     let mut next = hex(&folder.0);
     assert_eq!(tabs(&mut next)[0].1.len(), TEXT.len() + 20);
     assert_eq!(caret(&mut next), MOVED);
@@ -360,7 +396,7 @@ fn a_caret_that_moved_on_after_typing_is_back_there() {
 #[test]
 fn the_caret_is_the_one_of_the_copy_when_the_session_is_of_a_later_text() {
     let folder = Folder::new("older-copy");
-    let _ = Running::start("moved", &folder).kill_after(Duration::from_secs(9));
+    killed_after_the_caret_moved(&folder);
     let copy = copies(&folder.backups()).pop().expect("a copy");
     let written = fs::metadata(&copy).and_then(|data| data.modified());
     let text = fs::read_to_string(&copy).expect("its text");
@@ -401,6 +437,83 @@ fn unsaved(window: &mut Window) -> Vec<(PathBuf, String)> {
     let id = app(window).engine_mount();
     let view = app(window).ui.get_mut::<EngineWorkspaceView>(id).expect("the Engine workspace");
     view.unsaved_texts().map(|(path, _, text)| (path.to_owned(), text.into_owned())).collect()
+}
+
+/// A file in the folder that was open last can end Hex, and then nobody would get to a window any more.
+#[test]
+fn after_a_start_that_was_ended_the_last_folder_waits_for_a_button() {
+    let folder = Folder::new("start");
+    let project = folder.0.join("project");
+    let mut running = Running::start("folder", &folder);
+    running.has_said("kept");
+    running.kill_after(Duration::ZERO);
+    assert_eq!(failed_starts(&folder).as_deref(), Some("1"));
+
+    // Each start that ends early counts, and the folder waits until one goes well.
+    let path = folder.0.clone();
+    let crashed = std::thread::spawn(move || {
+        let _window = hex(&path);
+        panic!("this one ends early on purpose");
+    });
+    assert!(crashed.join().is_err());
+    assert_eq!(failed_starts(&folder).as_deref(), Some("2"));
+
+    let mut next = hex(&folder.0);
+    assert!(app(&mut next).workspace_folders().is_empty() && tabs(&mut next).is_empty());
+    let words = said(&mut next);
+    assert!(words.contains("Hex started without project. ") && words.contains(&project.display().to_string()), "{words}");
+
+    // The button opens the folder with its files, each where the caret was.
+    app(&mut next).dispatch(crate::bridge::AppAction::RunCommand(super::session::OPEN_LEFT_OUT.to_owned()));
+    next.frame();
+    next.frame();
+    assert_eq!(app(&mut next).workspace_folders(), [project.clone()]);
+    assert_eq!(tabs(&mut next), [("main.rs".to_owned(), TEXT.to_owned(), false)]);
+    assert_eq!(caret(&mut next), INSIDE);
+    app(&mut next).session_shutdown();
+    drop(next);
+    assert_eq!(failed_starts(&folder), None);
+
+    let mut again = hex(&folder.0);
+    assert_eq!(app(&mut again).workspace_folders(), [project]);
+    assert_eq!(caret(&mut again), INSIDE);
+    assert!(!said(&mut again).contains("Hex started without"), "{}", said(&mut again));
+}
+
+#[test]
+fn a_window_that_is_there_for_a_while_takes_the_note_of_its_start_away() {
+    let folder = Folder::new("start-done");
+    let mut window = hex(&folder.0);
+    // The first of these comes long after it was wanted, so it waits for one more second.
+    for (at, is_there) in [(60_000, true), (60_900, true), (61_000, false)] {
+        app(&mut window).test_clock = Some(at);
+        window.frame();
+        assert_eq!(failed_starts(&folder).is_some(), is_there, "{at}");
+    }
+}
+
+/// The folder and its files are left out first. If Hex ends all the same, only the unsaved text is left as a reason.
+#[test]
+fn unsaved_text_that_may_end_hex_stays_in_a_file_and_hex_says_where() {
+    let folder = Folder::new("start-text");
+    let mut running = Running::start("still", &folder);
+    running.has_typed(20);
+    std::thread::sleep(MAY_BE_LOST);
+    let _ = running.kill_after(Duration::ZERO);
+    let note = folder.0.join("data/hex_start.txt");
+    fs::write(&note, "3").expect("the note");
+    let mut next = hex(&folder.0);
+    assert!(tabs(&mut next).iter().all(|tab| !tab.2));
+    let kept = copies(&folder.backups());
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(fs::read_to_string(&kept[0]).is_ok_and(|text| text.contains(&"a".repeat(20))));
+    let words = said(&mut next);
+    assert!(words.contains("The unsaved text of main.rs was not opened") && words.contains(&kept[0].display().to_string()), "{words}");
+    app(&mut next).session_shutdown();
+    drop(next);
+    let mut again = hex(&folder.0);
+    assert!(tabs(&mut again).iter().all(|tab| !tab.2) && !said(&mut again).contains("was not opened"));
+    assert_eq!(copies(&folder.backups()), kept);
 }
 
 /// In another game it would be shown with the wrong prefabs, and Run would play it there and save it.
@@ -477,6 +590,8 @@ fn an_unsaved_scene_survives_a_kill() {
     }
 
     // Another program wrote the file after the copy: it stays, and the text is in a tab beside it.
+    // The program counts from 1 again and would pass the number in the file, where nothing is unsaved and no copy is kept.
+    fs::write(&scene, a_scene(0)).expect("a scene");
     let mut running = Running::start("scene", &folder);
     running.has_typed(1);
     running.kill_after(Duration::from_millis(3500));
@@ -576,7 +691,7 @@ fn a_file_changed_on_disk_meanwhile_is_shown_beside_the_text() {
     assert_eq!(only('a', &at("Unsaved main.rs").1), 20);
     let words = said(&mut next);
     assert!(
-        words.contains("Changed on disk since") && words.contains("main.rs"),
+        words.contains("the files have changed on disk") && words.contains("main.rs"),
         "{words}"
     );
 }
@@ -600,7 +715,7 @@ fn a_file_that_is_gone_comes_back_as_a_tab_with_its_name() {
 fn a_copy_that_can_not_be_read_stays_and_hex_says_where() {
     let folder = Folder::new("torn");
     let gone = folder.backups().join("run-1-1");
-    fs::create_dir_all(&gone).expect("a folder of a HexRS that is gone");
+    fs::create_dir_all(&gone).expect("a folder of a Hex that is gone");
     fs::write(gone.join("0.hor"), [0x2f, 0x2f, 0xff, 0xfe, 0x00]).expect("a torn copy");
     let mut next = hex(&folder.0);
     let left = copies(&folder.backups().join("unreadable"));
@@ -628,7 +743,7 @@ fn a_copy_that_can_not_be_written_is_said_and_tried_again() {
         .flatten()
         .map(|item| item.path())
         .find(|path| path.is_dir())
-        .expect("the folder of this HexRS");
+        .expect("the folder of this Hex");
     fs::remove_dir(&mine).expect("removed");
     fs::write(&mine, "").expect("in the way");
     window.types("x");
@@ -641,7 +756,7 @@ fn a_copy_that_can_not_be_written_is_said_and_tried_again() {
         }
     };
     wait(&mut window, &|window| {
-        said(window).contains("HexRS can't keep a copy of the unsaved text of main.rs")
+        said(window).contains("Can't back up unsaved changes in main.rs")
     });
     fs::remove_file(&mine).expect("out of the way");
     wait(&mut window, &|_| copies(&folder.backups()).len() == 1);
@@ -683,8 +798,6 @@ fn until_copied(window: &mut Window, folder: &Folder, copies_wanted: usize) {
 #[test]
 fn leaving_asks_and_what_is_thrown_away_stays_away() {
     let folder = Folder::new("leaving");
-    let dialogs = Arc::new(InjectableDialogs::default());
-    let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
     let mut window = hex(&folder.0);
     app(&mut window).open_file_at(folder.file(), None, None);
     window.frame();
@@ -693,11 +806,16 @@ fn leaving_asks_and_what_is_thrown_away_stays_away() {
     window.types("x");
 
     // The copy is on the disk while the question is up, and stays when the answer is to go on.
-    dialogs.push_save_choice(SaveChoice::Cancel);
     assert!(!app(&mut window).confirm_and_shutdown());
+    let asked = app(&mut window).asked().expect("a question");
+    assert!(asked.contains("before Hex closes?"), "{asked}");
     assert_eq!(copies(&folder.backups()).len(), 1);
-    dialogs.push_save_choice(SaveChoice::Discard);
-    assert!(app(&mut window).confirm_and_shutdown());
+    app(&mut window).answer("Cancel");
+    assert!(!app(&mut window).should_quit);
+    assert_eq!(copies(&folder.backups()).len(), 1);
+    assert!(!app(&mut window).confirm_and_shutdown());
+    app(&mut window).answer("Don't Save");
+    assert!(app(&mut window).should_quit, "it quits without being asked to once more");
     drop(window);
     assert_eq!(copies(&folder.backups()), Vec::<PathBuf>::new());
     assert_eq!(fs::read_to_string(folder.file()).expect("the file"), TEXT);
@@ -739,7 +857,7 @@ fn a_disk_that_is_full_at_the_start_is_asked_again() {
     fs::create_dir_all(folder.0.join("data")).expect("a folder");
     fs::write(folder.backups(), "").expect("in the way");
     let mut window = hex(&folder.0);
-    assert!(said(&mut window).contains("HexRS can't keep a copy of your unsaved text"));
+    assert!(said(&mut window).contains("Can't back up unsaved changes"));
     app(&mut window).open_file_at(folder.file(), None, None);
     window.frame();
     window.frame();
@@ -768,7 +886,7 @@ fn a_busy_disk_holds_up_neither_the_window_nor_the_copies() {
     app(&mut window).save_active(false);
     assert!(started.elapsed() < Duration::from_secs(2), "the window waited");
     window.frame();
-    assert!(said(&mut window).contains("the disk is busy"), "{}", said(&mut window));
+    assert!(said(&mut window).contains("waiting for the disk"), "{}", said(&mut window));
     window.types("b");
     until_copied(&mut window, &folder, 1);
     assert_eq!(fs::read_to_string(&file).expect("the file"), TEXT);
@@ -802,8 +920,7 @@ fn hex_closes_when_a_busy_disk_has_the_last_text_and_the_last_scene() {
     let scene = folder.0.join("project/Main.scene.hor");
     let at = |x: u32| format!("scene 3d\nentity A {{\n    position: ({x}, 0, 0),\n}}\n");
     fs::write(&scene, at(1)).expect("a scene");
-    // Would answer a question with Cancel, and Hex would stay.
-    let _scope = PlatformDialogs::use_on_this_thread(Arc::new(InjectableDialogs::default()));
+    // With a question Hex would stay.
     let mut window = hex(&folder.0);
     let hex = app(&mut window);
     hex.open_folder(folder.0.join("project"));
@@ -816,7 +933,7 @@ fn hex_closes_when_a_busy_disk_has_the_last_text_and_the_last_scene() {
         let _held = hold.lock().expect("the disk");
         busy.send(()).expect("somebody waits");
         // Free only a while after Hex began to close, however long the PC takes to get there.
-        is_closing.recv().expect("HexRS closes");
+        is_closing.recv().expect("Hex closes");
         std::thread::sleep(Duration::from_millis(300));
     });
     is_busy.recv().expect("busy");
@@ -903,11 +1020,11 @@ fn a_full_disk_is_said_plainly() {
     );
     assert_eq!(
         crate::settings::no_copy(&[], &full),
-        "HexRS can't keep a copy of your unsaved text, the disk is full. Save your files, or free some space."
+        "Can't back up unsaved changes: disk full. Save your files or free up disk space."
     );
     let names = ["main.rs".to_owned(), "lib.rs".to_owned()];
     let of_two = crate::settings::no_copy(&names, &full);
-    assert!(of_two.contains("the unsaved text of main.rs, lib.rs, the disk is full"));
+    assert!(of_two.contains("unsaved changes in main.rs, lib.rs: disk full"));
     let odd = crate::settings::no_copy(&[], &Error::other("the tape broke"));
-    assert!(odd.ends_with("The system says: the tape broke"), "{odd}");
+    assert!(odd.ends_with("the tape broke. Save your files manually until this is fixed."), "{odd}");
 }

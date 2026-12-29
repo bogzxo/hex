@@ -59,7 +59,7 @@ pub fn read_manifest(
     let module = Module { path: PROJECT_FILE, source: text };
     let wrong = |error: ManifestError| {
         let (line, column) = place(text, error.start);
-        let reason = format!("line {}, column {}, {}", line + 1, column + 1, error.message);
+        let reason = format!("line {}, column {}: {}", line + 1, column + 1, error.message);
         ExtensionError::InvalidManifest { path: path.clone(), reason }
     };
     let Some(read) = extension::read(module).map_err(wrong)? else {
@@ -139,7 +139,7 @@ fn setting(of: Setting) -> ExtensionSetting {
 pub fn build(own: &OwnFiles) -> Result<Built, Refused> {
     let folder = own.folder();
     let refused = |message: String| Refused { message, problems: Vec::new() };
-    let manifest = own.text(PROJECT_FILE).ok_or_else(|| refused(format!("{PROJECT_FILE} can't be read")))?;
+    let manifest = own.text(PROJECT_FILE).ok_or_else(|| refused(format!("can't read {PROJECT_FILE}")))?;
     let mut scripts = scripts(own).map_err(refused)?;
     if let Some(settings) = extension::settings_script(manifest) {
         scripts.push((extension::SETTINGS_FILE.to_owned(), settings));
@@ -177,7 +177,7 @@ pub fn build(own: &OwnFiles) -> Result<Built, Refused> {
         });
         own.filter_map(|at| program.lookup(&resolution.files[at].path, name)).next()
     };
-    let missing = |name: &str| refused(format!("there is no function '{name}'"));
+    let missing = |name: &str| refused(format!("function '{name}' not found"));
     let main = match &info.entry {
         Some((entry, _)) => Some(function(entry).ok_or_else(|| missing(entry))?),
         None => None,
@@ -191,7 +191,7 @@ pub fn build(own: &OwnFiles) -> Result<Built, Refused> {
     let library = format!("{}/{}", extension::LIBRARY.name, extension::LIBRARY.script.path);
     // Only the library that comes with HIDL is called, and no file of an extension in its place.
     if !resolution.files.iter().any(|file| file.path == library && file.source == extension::LIBRARY.script.source) {
-        return Err(refused("the functions of HexRS aren't linked to it".to_owned()));
+        return Err(refused("the hex library isn't linked".to_owned()));
     }
     let call = program.lookup(&library, "call").ok_or_else(|| missing("hex.call"))?;
     Ok(Built { program: Arc::new(program), main, call, commands })
@@ -201,13 +201,13 @@ impl Refused {
     fn with(problems: Vec<DiagnosticItem>) -> Self {
         let first = problems.first().map(|it| {
             let file = it.path.file_name().unwrap_or_default().to_string_lossy();
-            format!("{file}, line {}, {}", it.line + 1, it.message)
+            format!("{file}, line {}: {}", it.line + 1, it.message)
         });
         let more = match problems.len() {
             0 | 1 => String::new(),
             count => format!(" (and {} more in Problems)", count - 1),
         };
-        Self { message: first.unwrap_or_else(|| "it doesn't compile".to_owned()) + &more, problems }
+        Self { message: first.unwrap_or_else(|| "compilation failed".to_owned()) + &more, problems }
     }
 
     fn at(folder: &Path, res: &Resolution<'_>, all: impl Iterator<Item = (Option<Site>, String)>) -> Self {
@@ -215,7 +215,7 @@ impl Refused {
             // The library isn't in the folder, and nobody can change it there.
             Some((site, file)) if is_library(file.source) => {
                 let line = place(file.source, site.span.start).0 + 1;
-                item(folder, PROJECT_FILE, 0, 0, format!("{IN_LIBRARY}, line {line}, {message}"))
+                item(folder, PROJECT_FILE, 0, 0, format!("{IN_LIBRARY}, line {line}: {message}"))
             }
             Some((site, file)) => {
                 let (line, column) = place(file.source, site.span.start);
@@ -228,7 +228,7 @@ impl Refused {
 }
 
 /// What stands in place of the name of a file for a mistake in the library that an extension calls Hex with.
-const IN_LIBRARY: &str = "HexRS's own library";
+const IN_LIBRARY: &str = "hex library";
 
 fn is_library(source: &str) -> bool {
     source == extension::LIBRARY.script.source
@@ -262,14 +262,14 @@ fn scripts(folder: &OwnFiles) -> Result<Vec<(String, String)>, String> {
     let mut own: Vec<&str> = files::scripts(folder.paths().filter(|path| path.ends_with(".hor")));
     own.sort_unstable();
     if own.len() > MOST_FILES {
-        return Err(format!("it has more than {MOST_FILES} scripts"));
+        return Err(format!("exceeds the limit of {MOST_FILES} scripts"));
     }
     let mut scripts = Vec::with_capacity(own.len());
     for path in own {
         if folder.bytes(path).is_some_and(|bytes| bytes.len() > MOST_BYTES) {
-            return Err(format!("{path} is larger than {} MB", MOST_BYTES >> 20));
+            return Err(format!("{path} exceeds {} MB", MOST_BYTES >> 20));
         }
-        let text = folder.text(path).ok_or_else(|| format!("{path} isn't written in UTF-8"))?;
+        let text = folder.text(path).ok_or_else(|| format!("{path} isn't UTF-8"))?;
         if !data::is_data(&hidl_syntax::parse(text, Default::default()).ast) {
             scripts.push((path.to_owned(), text.to_owned()));
         }
@@ -304,6 +304,30 @@ mod tests {
         }
     }
 
+    /// Whatever somebody calls it, what New Project writes is an extension that Hex can start.
+    #[test]
+    fn a_new_extension_is_right_under_any_name() {
+        let folder = tempfile::tempdir().unwrap();
+        let one = crate::new_project::table().find("hidl", "extension").expect("the type");
+        for (at, name) in ["Word Count", "2048", "class", "\u{dc}ber-App", "hex", "Settings", "core", "a.b_C", "Ada's Counter", "\u{65e5}\u{672c}"].into_iter().enumerate() {
+            let order = crate::new_project::Order {
+                name: name.to_owned(),
+                word: String::new(),
+                folder: folder.path().join(at.to_string()),
+                tool_version: None,
+                git: false,
+                namespace: String::new(),
+                typing: crate::hidl_project::TypingMode::Strict,
+            };
+            let made = crate::new_project::make(one, None, &order, &|| false).expect(name);
+            let text = fs::read_to_string(made.folder.join(PROJECT_FILE)).unwrap();
+            let manifest = read_manifest(&made.folder, ExtensionSource::User, &text).expect(name).expect("it is an extension");
+            assert!(manifest.wrong.is_none(), "{name}, {:?}", manifest.wrong);
+            let built = build(&OwnFiles::read(&made.folder).unwrap()).unwrap_or_else(|why| panic!("{name}, {why:?}"));
+            assert_eq!(built.commands.iter().map(|one| one.title.as_str()).collect::<Vec<_>>(), ["Count Words"], "{name}");
+        }
+    }
+
     #[test]
     fn only_the_library_of_hidl_is_what_hex_calls() {
         let folder = tempfile::tempdir().unwrap();
@@ -313,6 +337,6 @@ mod tests {
         fs::write(folder.path().join("project.hor"), project).unwrap();
         fs::write(folder.path().join("hex.hor"), script).unwrap();
         let refused = build(&OwnFiles::read(folder.path()).unwrap()).err().expect("it is refused").message;
-        assert!(refused.contains("aren't linked to it") || refused.contains("Duplicate package 'hex'"), "{refused}");
+        assert!(refused.contains("isn't linked") || refused.contains("Duplicate package 'hex'"), "{refused}");
     }
 }

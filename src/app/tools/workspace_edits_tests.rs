@@ -91,7 +91,7 @@ fn a_rename_reaches_files_that_are_not_open_and_is_undone_as_a_whole() {
     rename(&mut window);
     assert_eq!(read(&other), old, "nothing changes on the disk unseen");
     assert_eq!(app(&mut window).editor.active_path(), Some(main.as_path()));
-    let said = "Renamed 2 places in 2 files. 1 file was opened for it and isn't saved yet.";
+    let said = "Renamed 2 places in 2 files. 1 file was opened and has unsaved changes.";
     assert_eq!(app(&mut window).shell_cards(), [said]);
 
     app(&mut window).shell_press_card(Some("Undo"));
@@ -151,14 +151,14 @@ fn files_are_made_renamed_and_deleted_and_never_replaced() {
 
     app(&mut window).tools_say_edited("Moved".to_owned(), edited);
     window.frame();
-    let said = "Moved. 3 files were created, renamed or deleted. 1 file was opened for it and isn't saved yet.";
+    let said = "Moved. 3 files were created, renamed or deleted. 1 file was opened and has unsaved changes.";
     assert_eq!(app(&mut window).shell_cards(), [said]);
     app(&mut window).shell_press_card(Some("Undo"));
     window.frame();
     assert_eq!([&old, &gone].map(|path| read(path)), ["old\n", "gone\n"]);
     assert!(!new.exists() && !renamed_to.exists());
 
-    // Windows finds the file under the new name already.
+    // Windows and macOS find the file under the new name already.
     apply(&mut window, &[rename(&old, &renamed)]).expect("only the case of a letter changes");
     let names = fs::read_dir(&project).expect("the folder").map(|entry| entry.expect("a file").file_name());
     let names: Vec<_> = names.collect();
@@ -171,13 +171,13 @@ fn files_are_made_renamed_and_deleted_and_never_replaced() {
     let outside = project.parent().expect("a folder").join("outside.rs");
     let up = project.join("..").join("outside.rs");
     for (step, why) in [
-        (create(&kept), "already a kept.rs"),
-        (replaced, "already a kept.rs"),
-        (rename(&renamed, &kept), "already a kept.rs"),
-        (create(&outside), "isn't in an open folder"),
-        (create(&up), "isn't in an open folder"),
-        (delete(&project), "isn't empty"),
-        (whole, "root"),
+        (create(&kept), "kept.rs already exists"),
+        (replaced, "kept.rs already exists"),
+        (rename(&renamed, &kept), "kept.rs already exists"),
+        (create(&outside), "is outside of the open folders"),
+        (create(&up), "is outside of the open folders"),
+        (delete(&project), "folder not empty"),
+        (whole, "a workspace folder can't be deleted"),
     ] {
         let refusal = apply(&mut window, std::slice::from_ref(&step)).expect_err(why).to_string();
         assert!(refusal.contains(why), "{refusal}");
@@ -188,7 +188,7 @@ fn files_are_made_renamed_and_deleted_and_never_replaced() {
     window.click(800.0, 300.0);
     window.types("x");
     let refusal = apply(&mut window, &[delete(&renamed)]).expect_err("it has unsaved text").to_string();
-    assert!(refusal.contains("aren't saved"), "{refusal}");
+    assert!(refusal.contains("unsaved changes"), "{refusal}");
     assert!(renamed.exists());
 }
 
@@ -230,7 +230,7 @@ fn a_new_name_in_the_file_tree_reaches_the_other_files() {
     assert_eq!(text_of(&mut window, &new).as_deref(), Some("renamed fn two() {}\n"), "by its new name");
     assert_eq!(fs::read_to_string(&new).expect("the file"), two, "nothing changes on the disk unseen");
     let cards = app(&mut window).shell_cards();
-    assert!(cards.iter().any(|card| card.contains("Updated 2 places in 2 files for the rename.")), "{cards:?}");
+    assert!(cards.iter().any(|card| card.contains("References updated in 2 places in 2 files.")), "{cards:?}");
     app(&mut window).tools_undo_workspace_edit();
     assert_eq!(text_of(&mut window, &main).as_deref(), Some(TEXT));
     assert!(new.exists());
@@ -242,7 +242,7 @@ fn a_new_name_in_the_file_tree_reaches_the_other_files() {
     window.types("x");
     let written = text_of(&mut window, &main);
     drop(answer);
-    frames_until(&mut window, |window| app(window).status.message.contains("changed in the meantime"));
+    frames_until(&mut window, |window| app(window).status.message.contains("changed during the rename"));
     assert_eq!(text_of(&mut window, &main), written);
 
     // The server only wants to know of files with certain names.

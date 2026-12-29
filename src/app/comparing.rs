@@ -3,14 +3,18 @@
 
 use std::path::{Path, PathBuf};
 
+use glam::vec2;
 use horizon::ui::commands::Choice;
+use horizon::ui::controls::Tool;
 use horizon::ui::file_browser::FileDialogRequest;
-use horizon::ui::platform::PlatformDialogs;
+use horizon::ui::look::{Icon, height, space};
 
-use super::HexApp;
 use super::dawn_extras::DawnPick;
-use crate::editor::{EditorTab, TabId, read_document_file};
+use super::{AppAction, HexApp};
+use crate::editor::{EditorTab, SideBySideDiff, TabId, read_document_file};
+use crate::menus::{ComparisonOptions, of_comparison_options};
 use crate::preview::is_picture_path;
+use crate::settings::keys_shown;
 
 /// A text that is compared, and what it's called.
 struct Side {
@@ -38,7 +42,82 @@ impl Side {
     }
 }
 
+const SIDE_BY_SIDE: &str = "diff.side_by_side";
+const UNIFIED: &str = "diff.unified";
+const MEANING: &str = "diff.meaning";
+const OPTIONS: &str = "diff.options";
+
+/// What stands at the end of the row of tabs while `diff` is in the window. A narrow row has only room for the arrows and the
+/// menu, which then has the rest.
+fn compare_tools(diff: &SideBySideDiff, is_narrow: bool, keys: &dyn Fn(&str, &str) -> String) -> Vec<Tool> {
+    let step = |id: &str, usual: &str, icon, tip: &str| {
+        let tool = Tool::new(id, "").with_icon(Some(icon)).with_tip(format!("{tip} ({})", keys(id, usual)));
+        tool.off_because(if diff.hunks().is_empty() { "The files are identical" } else { "" })
+    };
+    let options = Tool::new(OPTIONS, "").with_icon(Some(Icon::MORE)).with_tip("Comparison mode");
+    let mut tools = vec![
+        step("diff.prev_change", "Shift+Alt+F5", Icon::ARROW_UP, "Previous change"),
+        step("diff.next_change", "Alt+F5", Icon::ARROW_DOWN, "Next change"),
+    ];
+    if !is_narrow {
+        tools.insert(0, Tool::words(diff.summary()));
+        let (values, unified) = (diff.shows_values(), diff.look().unified);
+        tools.push(Tool::choice(SIDE_BY_SIDE, "Side by Side", !values && !unified));
+        tools.push(Tool::choice(UNIFIED, "Unified", !values && unified));
+        if !diff.value_changes().is_empty() {
+            let meaning = Tool::choice(MEANING, "Values", values);
+            tools.push(meaning.with_tip("Differing values by entity and property"));
+        }
+    }
+    tools.push(options);
+    tools
+}
+
 impl HexApp {
+    /// Keeps the tools at the end of the row of tabs in step with the comparison or the merge in the window.
+    pub(super) fn compare_show_tools(&mut self) {
+        let is_narrow = self.chrome_compare_is_narrow();
+        if self.vcs_merge_visible() {
+            let tools = self.vcs_merge_tools(is_narrow);
+            self.chrome_show_compare_tools(tools);
+            return;
+        }
+        let tools = {
+            let keybindings = self.keybindings.borrow();
+            let keys = |id: &str, usual: &str| keys_shown(keybindings.shortcut_of(id).unwrap_or(usual));
+            self.documents_look_at_diff(false, |diff| compare_tools(diff, is_narrow, &keys))
+        };
+        self.chrome_show_compare_tools(tools.unwrap_or_default());
+    }
+
+    /// One of the tools of the comparison or the merge was pressed.
+    pub(super) fn compare_use_tool(&mut self, id: &str) {
+        if self.vcs_use_merge_tool(id) {
+            return;
+        }
+        match id {
+            SIDE_BY_SIDE => drop(self.documents_with_shown_diff(|diff| diff.show_unified(false))),
+            UNIFIED => drop(self.documents_with_shown_diff(|diff| diff.show_unified(true))),
+            MEANING => drop(self.documents_with_shown_diff(|diff| diff.shows_values() || diff.toggle_values())),
+            OPTIONS => self.compare_open_options(),
+            command => self.queue.push(AppAction::RunCommand(command.to_owned())),
+        }
+    }
+
+    fn compare_open_options(&mut self) {
+        let is_narrow = self.chrome_compare_is_narrow();
+        let options = self.documents_look_at_diff(false, |diff| ComparisonOptions {
+            look: diff.look(),
+            is_narrow,
+            has_file: diff.path().is_file(),
+            can_save: diff.is_editable().then(|| diff.is_right_dirty()),
+        });
+        let Some(options) = options else { return };
+        let menu = of_comparison_options(&options, &self.shell_menu_keys());
+        let tools = self.chrome_compare_tools_place();
+        self.shell_open_menu_at(vec2(tools.right() - height::BUTTON, tools.bottom() + space::TIGHT), menu);
+    }
+
     /// Lists what the file on screen can be compared with: the other open files, and any file of the disk.
     pub(super) fn compare_active_with(&mut self) {
         let (is_text, others) = self.with_editor(|ed| {
@@ -50,7 +129,7 @@ impl HexApp {
         });
         self.mount_active_editor();
         if !is_text {
-            self.set_status("There is no text on screen to compare.", true);
+            self.set_status("No text to compare", true);
             return;
         }
         if others.is_empty() {
@@ -85,10 +164,11 @@ impl HexApp {
             return;
         }
         let start = this.path.parent().map(|folder| folder.display().to_string()).unwrap_or_default();
-        let picked = PlatformDialogs::open_file(&FileDialogRequest::open("Compare With", start));
-        if let Some(other) = picked.and_then(|path| self.compare_side_of(&PathBuf::from(path))) {
-            self.compare_sides(this, other);
-        }
+        self.pick(&FileDialogRequest::open("Compare With", start), |app, picked| {
+            if let Some(other) = app.compare_side_of(&PathBuf::from(picked)) {
+                app.compare_sides(this, other);
+            }
+        });
     }
 
     /// Compares two files, with what was typed into them if they are open.
@@ -110,7 +190,7 @@ impl HexApp {
         let this = self.with_editor(|ed| ed.active_tab().and_then(Side::of));
         self.mount_active_editor();
         let Some(this) = this else {
-            self.set_status("There is no text on screen to compare.", true);
+            self.set_status("No text to compare", true);
             return;
         };
         let text = text.replace("\r\n", "\n");
@@ -130,12 +210,12 @@ impl HexApp {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         match read_document_file(path) {
             Ok(file) if file.contains_nul => {
-                self.set_status(format!("{name} isn't a text, so it can't be compared."), true);
+                self.set_status(format!("Can't compare {name}: not a text file"), true);
                 None
             }
             Ok(file) => Some(Side { path: path.to_owned(), name, text: file.text.to_string() }),
             Err(err) => {
-                self.set_status(format!("{name} can't be compared: {err}"), true);
+                self.set_status(format!("Can't compare {name}: {err}"), true);
                 None
             }
         }
@@ -148,7 +228,7 @@ impl HexApp {
             (first.name, second.name)
         };
         if first.text == second.text {
-            self.set_status(format!("{} and {} are the same.", names.0, names.1), false);
+            self.set_status(format!("{} and {} are identical", names.0, names.1), false);
             return;
         }
         let title = format!("{} ↔ {}", names.0, names.1);

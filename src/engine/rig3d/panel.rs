@@ -6,7 +6,7 @@ use horizon::physics3d::Bend3D;
 use horizon_core::{Color, Rect};
 use horizon_ui::{Paint, Theme};
 
-use super::super::publish::dialog::wrap;
+use horizon_ui::dialogs::wrap_lines as wrap;
 use super::super::{Button, icon, label, pill, tool_button};
 use super::humanoid::{self, Shape};
 use super::{Part, Press, RigEditor, Row, Slider, Spot, Stage, title};
@@ -186,8 +186,8 @@ impl RigEditor {
         for (text, button, press, hint) in [
             ("Undo", look(edit.can_undo()), Press::Undo, "Ctrl+Z"),
             ("Redo", look(edit.can_redo()), Press::Redo, "Ctrl+Y"),
-            ("Mirror", if self.mirror { Button::On } else { Button::Plain }, Press::Mirror, "Whatever is done to one side is done to the other one too"),
-            ("Auto-Map", look(!edit.file().bones.is_empty()), Press::AutoMap, "Forgets what was mapped by hand and maps all bones again"),
+            ("Mirror", if self.mirror { Button::On } else { Button::Plain }, Press::Mirror, "Applies each edit to the opposite side as well"),
+            ("Auto-Map", look(!edit.file().bones.is_empty()), Press::AutoMap, "Discards manual mappings and maps all bones again"),
         ] {
             let rect = place(ctx, text);
             if rect.right() > bar.right() - PAD {
@@ -202,7 +202,7 @@ impl RigEditor {
             return;
         }
         tool_button(ctx, save, "Save", look(edit.is_changed()), false);
-        spots.push(Spot { area: save, press: Press::Save, hint: format!("Writes {file}, with only what is different from auto-mapping. Ctrl+S") });
+        spots.push(Spot { area: save, press: Press::Save, hint: format!("Save the differences from auto-mapping to {file} (Ctrl+S)") });
         let name = fit(ctx.font, file.rsplit('/').next().unwrap_or(&file), 13.0, (save.x - x - 16.0).max(0.0));
         let wide = ctx.font.measure(&name, 13.0).x;
         label(ctx.canvas, ctx.font, &name, save.x - wide - 8.0, bar.y + 11.0, ctx.theme.quiet());
@@ -222,7 +222,7 @@ impl RigEditor {
             Stage::Ragdoll => "Colliders",
         });
         if generic && self.stage == Stage::BoneMapping {
-            let says = "This model is a quadruped. Humanoid clips can't be retargeted to it. It plays its own clips and has a ragdoll.";
+            let says = "Quadruped model: humanoid clips can't be retargeted. Its own clips and the ragdoll work.";
             return column.text(says, theme.text);
         }
         if !generic && column.room() > FIGURE + ROW * 6.0 {
@@ -269,7 +269,7 @@ impl RigEditor {
         let hint = match (self.stage, row.bone.is_empty()) {
             (Stage::BoneMapping, true) => format!("{}, {}", row.title, word(row.state)),
             (Stage::BoneMapping, false) => format!("{}, {}: {}", row.title, word(row.state), row.bone),
-            (Stage::Ragdoll, _) if row.edited => format!("{}, changed by you", row.bone),
+            (Stage::Ragdoll, _) if row.edited => format!("{}, edited", row.bone),
             (Stage::Ragdoll, _) => row.bone.clone(),
         };
         spots.push(Spot { area: rect, press: Press::Part(row.part), hint });
@@ -350,17 +350,17 @@ impl RigEditor {
         column.heading(&self.part.map_or_else(|| self.stage.name().to_owned(), |part| self.title_of(part)));
         match (self.stage, self.part) {
             (Stage::BoneMapping, None) if !self.is_generic() => {
-                column.text("HexRS maps all bones when a model is opened. Only what is yellow or red needs you.", theme.quiet());
+                column.text("Bones are mapped automatically. Yellow and red bones need review.", theme.quiet());
                 let review = self.to_review().iter().filter(|role| edit.mapping().state(**role) == MappingState::NeedsReview).count();
                 if review > 0 {
                     let text = if review == 1 { "Confirm 1 Bone".into() } else { format!("Confirm All {review} Bones") };
-                    column.button(&text, Button::Secondary, Press::ConfirmAll, "They are right as they were found");
+                    column.button(&text, Button::Secondary, Press::ConfirmAll, "Confirm the detected mapping");
                 }
             }
             (Stage::BoneMapping, Some(Part::Role(role))) => self.paint_mapping(&mut column, role),
             (Stage::BoneMapping, _) => {}
             (Stage::Ragdoll, None) => {
-                let says = "Colliders are fitted to the skin weights of each bone. Edit only what looks wrong.";
+                let says = "Colliders are fitted to the skin weights. Edit those that don't match.";
                 column.text(says, theme.quiet());
             }
             (Stage::Ragdoll, Some(_)) => self.paint_ragdoll(&mut column),
@@ -368,9 +368,9 @@ impl RigEditor {
         if self.stage == Stage::Ragdoll {
             column.heading("Simulation");
             let (text, look, hint) = if self.is_simulating() {
-                ("Stop", Button::On, "Puts the model up again. Space or Esc")
+                ("Stop", Button::On, "Stop and reset the pose (Space or Esc)")
             } else {
-                ("Simulate", Button::Secondary, "Drops the model as a ragdoll, with the colliders and joint limits as they are now. Space")
+                ("Simulate", Button::Secondary, "Drop the model as a ragdoll with the current settings (Space)")
             };
             column.button(text, look, Press::Simulate, hint);
         }
@@ -384,7 +384,7 @@ impl RigEditor {
         let (color, ..) = sign(state, &theme);
         column.text(&mapping.says(role), if state == MappingState::Mapped || state == MappingState::Optional { theme.quiet() } else { color });
         if state == MappingState::NeedsReview && mapping.body.get(role).is_some() {
-            column.button("Confirm", Button::Secondary, Press::Confirm, "It is right. Goes on to the next bone that needs review. Enter");
+            column.button("Confirm", Button::Secondary, Press::Confirm, "Confirm and go to the next bone that needs review (Enter)");
         }
         column.heading("Bone");
         // The first is for a model that has no such bone.
@@ -396,7 +396,7 @@ impl RigEditor {
         self.paint_list(column.ctx, list, 1, rig.joints.len() + 1, chosen, |ctx, at, rect| {
             let Some(joint) = at.checked_sub(1) else {
                 label(ctx.canvas, ctx.font, "None", rect.x + 6.0, rect.y + 4.0, ctx.theme.quiet());
-                return spots.push(Spot { area: rect, press: Press::Bone(None), hint: "The model has no such bone".into() });
+                return spots.push(Spot { area: rect, press: Press::Bone(None), hint: "The model doesn't have this bone".into() });
             };
             let above = |at: &u32| rig.joints[*at as usize].parent;
             let deep = std::iter::successors(rig.joints[joint].parent, above).take(DEEPEST).count();
@@ -406,7 +406,7 @@ impl RigEditor {
             let name = fit(ctx.font, &rig.joints[joint].name, 13.0, rect.right() - x - 6.0);
             label(ctx.canvas, ctx.font, &name, x, rect.y + 4.0, ink);
             let hint = match (other, other.and_then(|other| mapping.by.get(&other))) {
-                (Some(other), Some(MappedBy::Hand)) => format!("{}, mapped to {} by you", rig.joints[joint].name, title(other)),
+                (Some(other), Some(MappedBy::Hand)) => format!("{}, manually mapped to {}", rig.joints[joint].name, title(other)),
                 (Some(other), _) => format!("{}, mapped to {}", rig.joints[joint].name, title(other)),
                 (None, _) => rig.joints[joint].name.clone(),
             };
@@ -417,7 +417,7 @@ impl RigEditor {
     fn paint_ragdoll(&self, column: &mut Column<'_, '_, '_>) {
         let theme = *column.ctx.theme;
         let Some(shape) = self.shape().copied() else {
-            return column.text("This bone has no collider of its own. It goes along with the bone above it.", theme.quiet());
+            return column.text("This bone has no collider. It moves with its parent.", theme.quiet());
         };
         let slider = |column: &mut Column<'_, '_, '_>, name: &str, slider: Slider, hint: &str| {
             let Some((value, [low, high])) = self.value(slider) else { return };
@@ -428,26 +428,26 @@ impl RigEditor {
             column.slider(name, slider, &says, ((value - low) / (high - low).max(1.0e-6)).clamp(0.0, 1.0), hint);
         };
         column.heading("Collider (Capsule)");
-        slider(column, "Radius", Slider::Radius, "How thick the capsule is");
-        slider(column, "Height", Slider::Height, "Of the whole capsule with both caps");
+        slider(column, "Radius", Slider::Radius, "Radius of the capsule");
+        slider(column, "Height", Slider::Height, "Total length including both caps");
         match shape.limit {
             Some(Bend3D::Hinge { .. }) => {
                 column.heading("Joint Limits (Hinge)");
-                slider(column, "Min", Slider::Min, "How far it bends the wrong way");
-                slider(column, "Max", Slider::Max, "How far it bends");
+                slider(column, "Min", Slider::Min, "Limit against the bend direction");
+                slider(column, "Max", Slider::Max, "Limit in the bend direction");
             }
             Some(Bend3D::Ball { .. }) => {
                 column.heading("Joint Limits (Ball)");
-                slider(column, "Swing", Slider::Swing, "How far it swings to each side");
+                slider(column, "Swing", Slider::Swing, "Maximum swing to each side");
             }
             None => {
                 column.heading("Joint Limits");
-                column.text("The ragdoll begins at this bone, so it has no joint.", theme.quiet());
+                column.text("The ragdoll starts at this bone, so it has no joint", theme.quiet());
             }
         }
         if self.edit.as_ref().is_some_and(|edit| edit.is_edited(shape.joint)) {
             column.y += 6.0;
-            column.button("Reset to Auto", Button::Plain, Press::Reset, "Back to the collider and the joint limits that the engine fits");
+            column.button("Reset to Auto", Button::Plain, Press::Reset, "Restore the fitted collider and joint limits");
         }
     }
 }

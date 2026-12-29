@@ -57,14 +57,14 @@ impl PlacedMarker {
     pub fn describe(&self) -> String {
         if self.detail.is_empty() {
             format!(
-                "tick {} step {}: {}",
+                "tick {}, step {}: {}",
                 self.tick,
                 self.step,
                 self.kind.label()
             )
         } else {
             format!(
-                "tick {} step {}: {} ({})",
+                "tick {}, step {}: {} ({})",
                 self.tick,
                 self.step,
                 self.kind.label(),
@@ -148,7 +148,7 @@ impl TimelineView {
         if self.newest <= self.oldest && self.step > 0 {
             format!("Step {}", self.step)
         } else if self.newest > self.oldest {
-            format!("Tick {} / {}", self.current, self.newest)
+            format!("Tick {} of {}", self.current, self.newest)
         } else {
             format!("Tick {}", self.current)
         }

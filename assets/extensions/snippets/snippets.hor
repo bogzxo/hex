@@ -1,7 +1,7 @@
 // The snippets by the endings of the files they are for, with a blank between several endings and `*` for every file. The word stands
 // in front, then what it is written out as, a text or `{ body: …, about: … }`. In a body `${1:name}` is the first place where Tab goes,
 // with `name` selected in it, `$2` the second with nothing and `$0` where it ends. A tab is one step of indentation. Your own go into a
-// file of the same form, which the command Edit my snippets opens.
+// file of the same form, which the command Edit User Snippets opens.
 snippets {
     ".js .mjs .cjs .ts .jsx .tsx": {
         fn: { body: "function ${1:name}(${2}) {\n\t${0}\n}", about: "a function" },
@@ -41,7 +41,7 @@ snippets {
     ".hor": {
         "func": { body: "func ${1:name}(${2}): ${3:int} {\n\t${0}\n}", about: "a function" },
         fun: { body: "func ${1:name}(${2}): ${3:int} => ${0};", about: "a function of one line" },
-        "test": { body: "func test_${1:it_works}(): bool => ${0};", about: "a test" },
+        "test": { body: "test \"${1:it works}\" {\n\tassert ${0};\n}", about: "a test" },
         arrow: { body: "(${1:x}) => ${0}", about: "a function without a name" },
         "if": { body: "if ${1:condition} {\n\t${0}\n}", about: "if" },
         ife: { body: "if ${1:condition} {\n\t${2}\n} else {\n\t${0}\n}", about: "if and else" },

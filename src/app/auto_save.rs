@@ -1,6 +1,8 @@
 //! Saving without being asked: after a pause, and when somebody goes away from a file. A save that would write over what
 //! another program changed is never forced. It is said once and left to the person.
 
+use std::time::{Duration, Instant};
+
 use super::HexApp;
 use crate::editor::{Editor, EditorError, EditorTab, SaveOutcome, TabId};
 
@@ -11,7 +13,8 @@ const DELAYS: (f32, f32) = (0.25, 60.0);
 pub(super) struct AutoSave {
     tab: Option<TabId>,
     version: u64,
-    still: f32,
+    /// Since when nobody wrote in it.
+    still: Option<Instant>,
     /// A version is tried once: a save that asked something is not asked again every second. One for each tab at most.
     tried: Vec<(TabId, u64)>,
     /// The tab that was in front, and whether the keyboard was in its text.
@@ -25,7 +28,7 @@ fn has_a_file(tab: &EditorTab) -> bool {
 
 impl HexApp {
     /// Every frame. Quiet when all goes well.
-    pub(super) fn auto_save_tick(&mut self, dt: f32) {
+    pub(super) fn auto_save_tick(&mut self) {
         let (pause, leaving, delay) = {
             let s = self.settings.borrow();
             (s.auto_save, s.auto_save_on_focus_change, s.auto_save_delay.clamp(DELAYS.0, DELAYS.1))
@@ -36,7 +39,7 @@ impl HexApp {
         }
         self.auto_save_what_was_left(leaving);
         if pause {
-            self.auto_save_after_a_pause(dt, delay);
+            self.auto_save_after_a_pause(delay);
         }
     }
 
@@ -84,8 +87,17 @@ impl HexApp {
         self.mount_active_editor();
     }
 
+    /// How long until the tab in front is saved, if nobody writes in it.
+    pub(super) fn auto_saves_in(&self) -> Option<Duration> {
+        let settings = self.settings.borrow();
+        let state = &self.auto_save;
+        let is_due = settings.auto_save && !state.tried.contains(&(state.tab?, state.version));
+        let delay = Duration::from_secs_f32(settings.auto_save_delay.clamp(DELAYS.0, DELAYS.1));
+        is_due.then(|| delay.saturating_sub(state.still.map_or(Duration::ZERO, |since| since.elapsed())))
+    }
+
     /// Saves the tab in front once nobody wrote in it for `delay` seconds.
-    fn auto_save_after_a_pause(&mut self, dt: f32, delay: f32) {
+    fn auto_save_after_a_pause(&mut self, delay: f32) {
         let tried = std::mem::take(&mut self.auto_save.tried);
         let current = self
             .read_active_editor(|tab, widget| {
@@ -107,11 +119,10 @@ impl HexApp {
         if state.tab != Some(id) || state.version != version {
             state.tab = Some(id);
             state.version = version;
-            state.still = 0.0;
+            state.still = Some(Instant::now());
             return;
         }
-        state.still += dt;
-        if state.still >= delay && !state.tried.contains(&(id, version)) {
+        if state.still.is_some_and(|since| since.elapsed().as_secs_f32() >= delay) && !state.tried.contains(&(id, version)) {
             self.auto_save_tabs(Some(id));
         }
     }
@@ -123,7 +134,9 @@ impl HexApp {
             let s = self.settings.borrow();
             s.auto_save || s.auto_save_on_focus_change
         };
-        on && tabs.iter().all(|id| {
+        // The question is about all of them, so none is saved before it.
+        let have_files = |editor: &mut Editor| tabs.iter().all(|id| editor.tab_by_id(*id).is_some_and(|(_, tab)| has_a_file(tab)));
+        on && self.with_editor(have_files) && tabs.iter().all(|id| {
             let save = |editor: &mut Editor| {
                 let (index, _) = editor.tab_by_id(*id).filter(|(_, tab)| has_a_file(tab))?;
                 Some(editor.save_tab_quietly(index, true))
@@ -143,11 +156,11 @@ impl HexApp {
         match outcome {
             Ok(SaveOutcome::Saved(path)) => self.after_quiet_save(&path),
             Ok(SaveOutcome::ExternalConflict(path)) => {
-                let text = format!("Auto-save skipped: {} changed on disk. Save manually to choose.", path.display());
+                let text = format!("Auto Save skipped: {} has changed on disk. Save manually to resolve.", path.display());
                 self.set_status(text, true);
             }
             Ok(_) => {}
-            Err(err) => self.set_status(format!("Auto-save failed: {err}"), true),
+            Err(err) => self.set_status(format!("Auto Save failed: {err}"), true),
         }
     }
 }
@@ -156,9 +169,7 @@ impl HexApp {
 mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::sync::Arc;
 
-    use horizon::ui::platform::{InjectableDialogs, PlatformDialogs, SaveChoice};
     use horizon_input::InputEvent;
 
     use super::super::shortcut_tests::{app, with_a_file};
@@ -226,8 +237,6 @@ mod tests {
 
     #[test]
     fn closing_asks_nothing_with_auto_save_but_never_writes_over_another_change() {
-        let dialogs = Arc::new(InjectableDialogs::default());
-        let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
         let (mut window, project) = written("auto-save-close", false, true);
         app(&mut window).dispatch(AppAction::CloseActiveTab);
         window.frame();
@@ -238,10 +247,9 @@ mod tests {
 
         let (mut window, project) = written("auto-save-conflict", false, true);
         fs::write(project.join("main.rs"), "another program\n").expect("a file");
-        // The question is asked.
-        dialogs.push_save_choice(SaveChoice::Cancel);
         app(&mut window).dispatch(AppAction::CloseActiveTab);
         window.frame();
+        app(&mut window).answer("Cancel");
         assert_eq!(fs::read_to_string(project.join("main.rs")).expect("the file"), "another program\n");
         assert_eq!(app(&mut window).editor.tabs().len(), 2);
         drop(window);

@@ -6,16 +6,16 @@ project {
     typing: strict,
     authors: "bogz",
     extension: {
-        about: "JSON formatted, minified, its keys sorted, and checked as it is saved.",
+        about: "Formats, minifies and checks JSON, and sorts its keys.",
         settings: {
             trailing_commas: {
-                title: "Trailing commas",
-                about: "The last item of an object or a list may have a comma behind it, as most tools for developers allow. When this is off it is a mistake, as in strict JSON.",
+                title: "Trailing Commas",
+                about: "Allows a comma after the last item of an object or array. When off, it is an error, as in strict JSON.",
                 default: true,
             },
             check_on_save: {
-                title: "Check on save",
-                about: "Checks a .json file each time it is saved and shows in Problems what is wrong with it.",
+                title: "Check on Save",
+                about: "Checks .json files when they are saved and lists the first error in Problems.",
                 default: true,
             },
         },

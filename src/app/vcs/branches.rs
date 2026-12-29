@@ -58,6 +58,12 @@ pub(super) struct Waiting {
     since: Instant,
 }
 
+impl Waiting {
+    pub(super) fn gives_up_in(&self) -> Duration {
+        LONGEST_WAIT.saturating_sub(self.since.elapsed())
+    }
+}
+
 /// A card with ways to go on.
 pub(super) struct Offer {
     pub(super) widget: WidgetId,
@@ -89,7 +95,7 @@ impl HexApp {
                     "vcs.new_tag" => self.vcs_ask_for_name(repo, NameFor::Tag { at: None }),
                     "vcs.rename_branch" => match self.vcs_branch_of(&repo) {
                         Some(from) => self.vcs_ask_for_name(repo, NameFor::Rename { from }),
-                        None => self.set_status("No branch is checked out here.", true),
+                        None => self.set_status("No branch checked out", true),
                     },
                     _ => self.vcs_go_on_or_abort(repo, id == "vcs.continue"),
                 }
@@ -115,7 +121,7 @@ impl HexApp {
     fn vcs_root_or_say_so(&mut self) -> Option<PathBuf> {
         let root = self.vcs_active_repo_root();
         if root.is_none() {
-            self.set_status("No Git repository is open.", true);
+            self.set_status("No Git repository open", true);
         }
         root
     }
@@ -147,15 +153,15 @@ impl HexApp {
         let on = self.vcs_branch_of(&repo).unwrap_or_else(|| "HEAD".to_owned());
         let (title, none) = match list {
             List::Branches(BranchPick::Switch) => ("Select a branch or tag to switch to".to_owned(), ""),
-            List::Branches(BranchPick::Merge) => (format!("Select a branch to merge into {on}"), "There is no other branch to merge."),
-            List::Branches(BranchPick::Rebase) => (format!("Select a branch to rebase {on} onto"), "There is no other branch to rebase onto."),
-            List::Branches(BranchPick::Delete) => ("Select a branch to delete".to_owned(), "There is no other branch to delete."),
-            List::TagsToDelete => ("Select a tag to delete here, the remote keeps its own".to_owned(), "There is no tag here."),
+            List::Branches(BranchPick::Merge) => (format!("Select a branch to merge into {on}"), "No other branch to merge"),
+            List::Branches(BranchPick::Rebase) => (format!("Select a branch to rebase {on} onto"), "No other branch to rebase onto"),
+            List::Branches(BranchPick::Delete) => ("Select a branch to delete".to_owned(), "No other branch to delete"),
+            List::TagsToDelete => ("Select a tag to delete locally. The tag on the remote is kept.".to_owned(), "No tags"),
         };
         let mut rows = Vec::new();
         if list == List::Branches(BranchPick::Switch) {
             let mut new = Choice::new("b", "New Branch...");
-            new.detail = format!("starts at {on}");
+            new.detail = format!("based on {on}");
             new.icon = "add".to_owned();
             let name = NameFor::Branch { at: None };
             rows.push((new, DawnPick::Git(SourceControlAction::AskForName { repo: repo.clone(), name })));
@@ -206,8 +212,8 @@ impl HexApp {
     pub(super) fn vcs_ask_to_sync(&mut self, repo: PathBuf) {
         let on = self.vcs_branch_of(&repo).unwrap_or_else(|| "HEAD".to_owned());
         let way = |label: &str, asks_again| (label.to_owned(), SourceControlAction::SyncNow { repo: repo.clone(), asks_again });
-        let ways = vec![way("Sync", true), way("Sync, Don't Ask Again", false)];
-        let text = "This pulls the commits of the remote, then pushes yours.";
+        let ways = vec![way("Sync", true), way("Sync and Don't Ask Again", false)];
+        let text = "Pulls commits from the remote, then pushes local commits.";
         self.vcs_offer(&format!("Sync {on}?"), text, ways, CANCEL, None);
     }
 
@@ -215,9 +221,9 @@ impl HexApp {
         let on = self.vcs_branch_of(&repo).unwrap_or_else(|| "HEAD".to_owned());
         let start = |at: &Option<String>| at.as_ref().map_or(on, |hash| hash.chars().take(8).collect());
         let (title, message, initial) = match &name {
-            NameFor::Branch { at } => ("New Branch".to_owned(), format!("It starts at {} and is switched to.", start(at)), String::new()),
-            NameFor::Tag { at } => ("New Tag".to_owned(), format!("It marks {}.", start(at)), String::new()),
-            NameFor::Rename { from } => (format!("Rename {from}"), "The remote keeps the old name.".to_owned(), from.clone()),
+            NameFor::Branch { at } => ("New Branch".to_owned(), format!("Based on {}. Switches to the new branch.", start(at)), String::new()),
+            NameFor::Tag { at } => ("New Tag".to_owned(), format!("Points to {}.", start(at)), String::new()),
+            NameFor::Rename { from } => (format!("Rename {from}"), "The branch on the remote keeps its name.".to_owned(), from.clone()),
         };
         self.terminal_ask_for_git_name(repo, name, title, message, initial);
     }
@@ -241,7 +247,7 @@ impl HexApp {
         let operation = self.vcs.borrow().repositories().iter().find(|state| state.root == repo).map(|state| state.operation);
         let operation = operation.unwrap_or_default();
         if operation == GitOperation::None {
-            return self.set_status("Git isn't in the middle of a merge, a rebase, a cherry-pick or a revert.", false);
+            return self.set_status("No merge, rebase, cherry-pick or revert in progress", false);
         }
         if goes_on {
             return self.vcs_do(SourceControlAction::ContinueOperation { repo, operation });
@@ -270,7 +276,7 @@ impl HexApp {
             return;
         }
         let ways = failure.actions.iter().map(|way| (way.label.clone(), way.action.clone())).collect();
-        let heading = failure.title.clone().unwrap_or_else(|| format!("\"{}\" was refused", failure.doing));
+        let heading = failure.title.clone().unwrap_or_else(|| format!("\"{}\" was rejected", failure.doing));
         let no = if failure.keeps_a_stash { "Close" } else { CANCEL };
         // The card says it.
         let notice = self.vcs.borrow().last_notice().map(|notice| notice.text.clone());

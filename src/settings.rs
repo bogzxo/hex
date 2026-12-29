@@ -18,6 +18,7 @@ mod persistence;
 mod profiles;
 mod session;
 pub(crate) mod shared;
+mod starts;
 mod table;
 mod text;
 mod terminal;
@@ -30,26 +31,25 @@ pub use editorconfig::{
     matches_glob as editorconfig_matches_glob, parse_editorconfig,
 };
 pub use keybindings::{
-    CONFLICTS_TOKEN, DEFAULT_EXTRAS, ExtensionShortcut, GO_BACK, GO_FORWARD, KeyBindingEntry, KeyClash,
-    KeyConflict, KeySource, KeyWhen, Keybindings, KeybindingsError, KeysFilter, MODIFIED_TOKEN, QUIT, REDO, REPLACE,
-    SOURCE_TOKEN, TIME_MACHINE, VISUAL_STUDIO_EXTRAS, VISUAL_STUDIO_LAYER, WHEN_TOKEN,
+    DEFAULT_EXTRAS, ExtensionShortcut, GO_BACK, GO_FORWARD, KeyBindingEntry, KeySource, Keybindings, KeybindingsError,
+    QUIT, REDO, REPLACE, TIME_MACHINE, VISUAL_STUDIO_EXTRAS, VISUAL_STUDIO_LAYER,
     chords_overlap, default_hex_commands, keys_by_id, keys_shown, parse_keys_hor, write_keys_hor,
 };
 pub use model::{
     AERO_COLOR_IDS, AERO_COLOR_KEY, AERO_DEFAULT_COLOR, AERO_DEFAULT_INTENSITY,
     AERO_INTENSITY_KEY, AERO_LEAST_INTENSITY, AERO_MOST_INTENSITY, AERO_NAME, AERO_SWATCHES,
-    AERO_THEME, AERO_TRANSPARENCY_KEY, AGENT_DATA_FOLDER, APPEARANCE_BACKUP_SUFFIX,
+    AERO_THEME, AERO_TRANSPARENCY_KEY, APPEARANCE_BACKUP_SUFFIX,
     APPEARANCE_MARKER_SUFFIX, APPEARANCE_VERSION, APPEARANCE_VERSION_KEY, AddedServer, AeroSwatch,
     BUILT_IN_MODULES, BUILT_IN_MODULE_IDS, BUILT_IN_PRESETS, CredentialError, CredentialStore,
     DEFAULT_CARET_GLIDE, DEFAULT_CATALOG,
-    DEFAULT_LINK_PORT, DEFAULT_LLAMACPP_CONTEXT, DEFAULT_LLAMACPP_PORT, DEFAULT_WRAP_FLOW,
+    DEFAULT_LLAMACPP_CONTEXT, DEFAULT_LLAMACPP_PORT, DEFAULT_WRAP_FLOW,
     DISCORD_FOLDER_KEYS, DISCORD_PRESENCE, EDIT_PREDICTIONS_EXCLUDE, ENGINE_KEYS_FILE,
     FRAME_RATES, GLASS_CLEAR_BEND, GLASS_CLEAR_BLUR, GLASS_CLEAR_CLARITY, GRIDS,
     HAPTICS_CHOICES, HapticPolicy, HexSettings, KEYS_FILE, KEYS_FILE_BEFORE, LANGUAGE_OVERRIDES,
-    LEAST_HDR_HEADROOM_CAP, LEAST_INTERFACE_SIZE, LEAST_STRETCH, LEGACY_FILE, LEGACY_KEYS_FILE,
-    LLAMACPP, LLAMACPP_AUTO_OFFLOAD, LLAMACPP_OFFLOADS, LOCAL_AI_ENGINES, LOCAL_AI_LLAMACPP,
-    LOCAL_AI_OLLAMA, LOCAL_AI_UI_MODES, MATCH_TERMINAL_THEME, MOST_HDR_HEADROOM_CAP,
-    MOST_INTERFACE_SIZE, MOST_STRETCH, OLLAMA_OPENAI_URL, OLLAMA_URL, PREDICTION_API_KEY,
+    LEAST_INTERFACE_SIZE, LEAST_STRETCH, LEGACY_FILE, LEGACY_KEYS_FILE,
+    LINE_HEIGHTS, LLAMACPP, LLAMACPP_AUTO_OFFLOAD, LLAMACPP_OFFLOADS, LOCAL_AI_ENGINES, LOCAL_AI_LLAMACPP,
+    LOCAL_AI_OLLAMA, LOCAL_AI_UI_MODES, MATCH_TERMINAL_THEME,
+    MOST_INTERFACE_SIZE, MOST_STRETCH, NO_AI, OLLAMA_OPENAI_URL, OLLAMA_URL, PREDICTION_API_KEY,
     PREDICTION_KEY_ENV, PREDICTION_KINDS, PREDICTION_PROMPT_FORMATS, PROTECTED_PREFIX,
     PredictionTuning, ProtectedSecret, RECENT_FILE, SESSION_FILE,
     SETTINGS_FILE, SavedPreset, SecretStatus, SettingsScope, TERMINAL_SESSIONS_FILE, THINKINGS,
@@ -62,29 +62,21 @@ pub use model::{
     scroll_speed_of, skin_and_family, theme_follow_needs_pin, variant_of, workspace_trust_key,
 };
 pub use shared::FileMistake;
-pub use panel::{
-    KeysSortColumn, SettingsPanel, SettingsPanelEvent, SettingsPanelStatus, SettingsPanelTab,
-    StatusTone,
-};
+pub use panel::{ProfileChanges, SettingsFiles, SettingsPanel, SettingsPanelEvent, SettingsPanelTab};
 pub use persistence::{
     LoadReport, SaveReport, SettingsError, appearance_backup_path, appearance_marker_path,
     backup_appearance, load_from, load_with_legacy, prepare_macos_system_momentum,
-    prepare_modules_from_text, save_to, save_to_with_policy, save_to_with_store,
+    save_to, save_to_with_policy, save_to_with_store,
     sections_for_write, sections_for_write_with_store, write_appearance_marker,
 };
-pub use profiles::{
-    ACTIVE_PROFILE_FILE, ALLOWED_KEYMAPS, HexProfile, KEYMAP_HELIX, KEYMAP_VIM,
-    KEYMAP_VISUAL_STUDIO, KEYMAP_VSCODE, PROFILE_EXTENSION, ProfileError, ProfileSwitchResult,
-    active_profile_id, built_in_profiles, export_profile, find_built_in, import_profile,
-    is_valid_keymap, load_profile, normalize_id, normalize_keymap, parse_profile, profile_path,
-    save_profile, serialize_hidl, serialize_json, set_active_profile_id, switch_to as switch_profile,
-};
+pub use profiles::{PROFILE_FILE, Profile};
 pub use backups::{
     BACKUP_AFTER, BACKUP_AGAIN, BACKUP_HEADER, BACKUP_UNTITLED, BackupEntry, BackupRestoreReport,
     BackupRetarget, UnsavedBackups, backup_key_of, format_backup_text, no_copy, parse_backup_text,
 };
+pub use starts::DONE_AFTER as START_DONE_AFTER;
 pub use session::{
-    DAWN_DOCK_BOTTOM_ID, DAWN_DOCK_PROPERTIES_ID, DAWN_DOCK_SIDEBAR_ID, EngineWindowPlace,
+    DAWN_DOCK_BOTTOM_ID, DAWN_DOCK_PROPERTIES_ID, DAWN_DOCK_SIDEBAR_ID, EngineWindowPlace, ScenePreview,
     DAWN_REF_HEIGHT, DAWN_REF_WIDTH, DOCK_LAYOUT_FILE, DockSnapshot, HexSide, MAX_PANEL,
     MAX_RECENT, MAX_SIDE, MIN_PANEL, MIN_SIDE, OpenDocumentRef, RecentFiles, SHOWN_RECENT, has_a_window,
     SESSION_SAVE_EVERY, SESSION_VERSION, TEXT_FILE, SessionController, SessionError, SessionPaths,
@@ -95,8 +87,8 @@ pub use extensions::{
 };
 pub use text::{HexText, fill as fill_text, install_texts, load_texts, said};
 pub use choices::{
-    BUNDLED_FONTS, FontFacts, HostChoices, ShellChoice, SystemFont, code_font_choices, font_choices,
-    host_choices, known_choices, profile_choices, read_font_facts, scan_system_fonts, system_font_file,
+    BUNDLED_FONTS, FontFacts, HostChoices, InstalledFont, ShellChoice, SystemFont, code_font_choices, font_choices,
+    host_choices, installed_font, interface_font_choices, known_choices, profile_choices, read_font_facts, scan_system_fonts,
 };
 pub use terminal::{
     TerminalSettingsSource, terminal_catalog, terminal_catalog_with, terminal_entries_for_write, terminal_group,
@@ -104,12 +96,8 @@ pub use terminal::{
 };
 pub use table::{SettingRow, is_known, is_usual, ranges, row_of, rows, usual_values};
 pub use ui::{
-    AGENTS, AI, BACKDROP, BUILT_IN_PARTS, BUILT_IN_SECTIONS, CARET, CODE, DESIGNER, DISCORD,
-    DISPLAY, FILES, GIT, GIT_ENABLED, HORIZON, HexSettingsSource, KEYS, LATENCY, LINK,
-    LINK_AGENTS, LINK_PUBLISH, LINK_SYNC, LOCAL_AI_WINDOW, LOOKS, MATERIAL, MODULES, MOTION,
-    PHOTOS, POWER, RENDERING, RUN, SAVE, SCROLLING, STARTUP, SettingsChangeNotice, TEXT,
-    TEXT_SIZE, THEME, WINDOW, build_settings_page, is_local_ai_windows, legacy_keywords,
-    requires_git, scoped_catalog, settings_catalog,
+    AGENTS, AI, BUILT_IN_PARTS, CARET, COMPLETION, FILES, GIT, GIT_ENABLED, HIDL, HexSettingsSource, KEYS, MODULES, MOTION, RUN,
+    SAVE, SIZE, SettingInShort, TEXT, THEME, settings_catalog, settings_in_short,
 };
 pub use workspace::{
     APPEARANCE_WORKSPACE_KEYS, ScopeNote, WORKSPACE_KEYS, WorkspaceRetryOutcome, is_workspace_key,

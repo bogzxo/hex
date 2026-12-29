@@ -59,7 +59,7 @@ impl HexApp {
                 // Zen to Stage and back: what is hidden stays hidden, the activity bar changes.
                 self.dawn_state.focus.mode = Some(mode);
                 self.layout_dirty = true;
-                self.set_status(Self::dawn_focus_message(mode), false);
+                self.set_status(self.dawn_focus_message(mode), false);
             }
             None => {
                 self.dawn_state.focus.saved = Some(Saved {
@@ -69,16 +69,16 @@ impl HexApp {
                 });
                 self.dawn_state.focus.mode = Some(mode);
                 self.dawn_focus_apply(false, false, false);
-                self.set_status(Self::dawn_focus_message(mode), false);
+                self.set_status(self.dawn_focus_message(mode), false);
             }
         }
         self.focus_editor_slot();
     }
 
-    fn dawn_focus_message(mode: Mode) -> &'static str {
+    fn dawn_focus_message(&self, mode: Mode) -> String {
         match mode {
-            Mode::Zen => "Zen Mode (Ctrl+K Z or Esc leaves it)",
-            Mode::Stage => "Full Focus Mode (Shift+Alt+Z or Esc leaves it)",
+            Mode::Zen => self.with_keys("Zen Mode. Press {keys} or Esc to exit", "dawn.zen"),
+            Mode::Stage => self.with_keys("Full Focus Mode. Press {keys} or Esc to exit", "dawn.focus"),
         }
     }
 
@@ -102,7 +102,7 @@ impl HexApp {
             self.dawn_focus_apply(saved.sidebar, saved.bottom, saved.properties);
         }
         self.dawn_focus_show_tab_bar();
-        self.set_status("Panels are back", false);
+        self.set_status("Panels restored", false);
     }
 
     /// Leaves the mode and leaves the panels as they are (a side bar view was shown on purpose).

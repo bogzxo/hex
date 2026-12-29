@@ -118,7 +118,7 @@ impl LspExtra {
             Self::LinkResolved { result, .. } => match result {
                 Ok(Some(_)) => "Link resolved".to_owned(),
                 Ok(None) => "Link has no target".to_owned(),
-                Err(error) => format!("Link failed: {error}"),
+                Err(error) => format!("Can't resolve the link: {error}"),
             },
             Self::InlineValues { result, .. } => count("Inline values", result),
             Self::LiveValues(Ok(values)) => format!("Live values: {}", values.live_values.len()),
@@ -130,7 +130,7 @@ impl LspExtra {
                     "HIDL server: live values not available".to_owned()
                 }
             }
-            Self::Capabilities(Err(error)) => format!("HIDL capabilities failed: {error}"),
+            Self::Capabilities(Err(error)) => format!("Can't read the HIDL capabilities: {error}"),
         }
     }
 }

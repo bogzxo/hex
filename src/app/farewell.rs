@@ -1,5 +1,5 @@
 //! What takes a moment to end when Hex closes: language servers, the debug adapter, agent
-//! programs, the Hex Link listener. Each ends on a thread of its own, all at the same time, so
+//! programs. Each ends on a thread of its own, all at the same time, so
 //! closing waits for the slowest one and not for the sum. The threads are waited for when this is
 //! dropped, with the app, which is after the window has left the screen.
 //!
@@ -18,9 +18,16 @@ impl Farewell {
     /// Runs `work` on its own thread. What `work` owns is dropped here and now if no thread can be
     /// started, so give it values that end what they stand for when they are dropped.
     pub(super) fn run(&mut self, name: &str, work: impl FnOnce() + Send + 'static) {
+        self.threads.retain(|thread| !thread.is_finished());
         if let Ok(thread) = thread::Builder::new().name(name.to_owned()).spawn(work) {
             self.threads.push(thread);
         }
+    }
+
+    /// Whether everything given to [`Self::run`] so far has ended.
+    #[cfg(test)]
+    pub(super) fn is_done(&self) -> bool {
+        self.threads.iter().all(JoinHandle::is_finished)
     }
 
     /// Waits until everything given to [`Self::run`] has ended.

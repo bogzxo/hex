@@ -8,6 +8,7 @@
 //! and they are read and compared off the UI thread.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -93,7 +94,7 @@ fn weekday_time(ms: u64) -> String {
 fn scrub_label(when: u64, hunks: &[DiffHunk]) -> String {
     let different: usize = hunks.iter().map(|h| h.old_count.max(h.new_count)).sum();
     let lines = match different {
-        0 => "same as now".to_owned(),
+        0 => "identical to current".to_owned(),
         1 => "1 line different".to_owned(),
         n => format!("{n} lines different"),
     };
@@ -152,7 +153,7 @@ pub(in crate::app) struct Kept {
 }
 
 /// The folder of a file's snapshots.
-fn folder_of(path: &Path) -> Option<PathBuf> {
+pub(in crate::app) fn folder_of(path: &Path) -> Option<PathBuf> {
     let key = path.to_string_lossy().replace('\\', "/").to_lowercase();
     Some(data_folder("history")?.join(key_of(&key)))
 }
@@ -184,17 +185,17 @@ pub(in crate::app) fn kept_of(path: &Path) -> Vec<Kept> {
     out
 }
 
-/// Writes `text` as the newest snapshot of `path`, unless it is what the newest already holds.
+/// Writes `text` as the newest snapshot of `path`, unless it is what the newest already holds. A save goes on without one.
 fn store(path: &Path, text: &str) {
-    if text.len() > MAX_SNAPSHOT_BYTES {
-        return;
+    if text.len() <= MAX_SNAPSHOT_BYTES {
+        let _ = keep_version(path, text);
     }
-    let Some(dir) = folder_of(path) else {
-        return;
-    };
-    if fs::create_dir_all(&dir).is_err() {
-        return;
-    }
+}
+
+/// [`store`] for somebody who may only go on once the version is kept, however large it is.
+pub(in crate::app) fn keep_version(path: &Path, text: &str) -> io::Result<()> {
+    let dir = folder_of(path).ok_or_else(|| io::Error::other("no data folder found"))?;
+    fs::create_dir_all(&dir)?;
     let marker = dir.join("path.txt");
     if !marker.exists() {
         let _ = fs::write(marker, path.to_string_lossy().as_bytes());
@@ -204,7 +205,7 @@ fn store(path: &Path, text: &str) {
         if newest.bytes == text.len() as u64
             && fs::read_to_string(&newest.file).is_ok_and(|old| old == text)
         {
-            return;
+            return Ok(());
         }
     }
     // A save inside the same millisecond as the last one still gets its own file.
@@ -212,12 +213,16 @@ fn store(path: &Path, text: &str) {
     if let Some(newest) = existing.first() {
         when = when.max(newest.when + 1);
     }
-    if fs::write(dir.join(format!("{when}.snap")), text).is_err() {
-        return;
+    let file = dir.join(format!("{when}.snap"));
+    if let Err(why) = fs::write(&file, text) {
+        // Half of a version is none.
+        let _ = fs::remove_file(&file);
+        return Err(why);
     }
     for old in existing.iter().skip(KEEP.saturating_sub(1)) {
         let _ = fs::remove_file(&old.file);
     }
+    Ok(())
 }
 
 impl HexApp {
@@ -251,13 +256,16 @@ impl HexApp {
     /// The snapshots of the active file, each to compare or to restore.
     fn dawn_time_machine_list(&mut self) {
         let Some(path) = self.dawn_history_target() else {
-            self.set_status("Time Machine needs a saved file", false);
+            self.set_status(
+                "Save the file first, Time Machine requires a saved file",
+                false,
+            );
             return;
         };
         let snapshots = kept_of(&path);
         if snapshots.is_empty() {
             self.set_status(
-                "No history of this file yet: it is kept from the next save on",
+                "No history for this file yet. It is recorded from the next save.",
                 false,
             );
             return;
@@ -317,7 +325,7 @@ impl HexApp {
             return;
         };
         let Ok(before) = fs::read_to_string(snapshot) else {
-            self.set_status("That snapshot can no longer be read", true);
+            self.set_status("Can't read this snapshot", true);
             return;
         };
         let after = self.dawn_history_buffer(&path).unwrap_or_default();
@@ -330,7 +338,7 @@ impl HexApp {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let title = format!("{name} · history {when} vs now");
+        let title = format!("{name} · {when} vs current");
         self.compare_show(&path, title, &before, &after);
         self.dawn_state.history.last = Some((path, snapshot.to_path_buf()));
     }
@@ -342,10 +350,10 @@ impl HexApp {
             return;
         };
         let Ok(text) = fs::read_to_string(snapshot) else {
-            self.set_status("That snapshot can no longer be read", true);
+            self.set_status("Can't read this snapshot", true);
             return;
         };
-        self.dawn_history_apply(&path, text, "Restored from the history; Undo takes it back");
+        self.dawn_history_apply(&path, text, "Snapshot restored. Ctrl+Z undoes it.");
     }
 
     /// Puts `text` in the buffer of `path`, keeping what was there as a snapshot first.
@@ -431,7 +439,10 @@ impl HexApp {
 
     fn dawn_scrub_start(&mut self) {
         let Some(path) = self.dawn_history_target() else {
-            self.set_status("Time Machine needs a saved file", false);
+            self.set_status(
+                "Save the file first, Time Machine requires a saved file",
+                false,
+            );
             return;
         };
         let snapshots: Vec<(u64, PathBuf)> = kept_of(&path)
@@ -440,7 +451,7 @@ impl HexApp {
             .collect();
         if snapshots.is_empty() {
             self.set_status(
-                "No history of this file yet: it is kept from the next save on",
+                "No history for this file yet. It is recorded from the next save.",
                 false,
             );
             return;
@@ -473,7 +484,7 @@ impl HexApp {
         self.ui
             .set_style(panel, at(body.x, body.y, body.width, body.height));
         self.ui.set_z(panel, SCRUB_Z);
-        let label = self.ui.add_child(panel, Label::new("Reading history..."));
+        let label = self.ui.add_child(panel, Label::new("Loading history..."));
         self.ui.set_style(
             label,
             at(12.0, 6.0, body.width - 24.0, SCRUB_HEADER_H - 8.0),
@@ -581,10 +592,10 @@ impl HexApp {
             let when = scrub.snapshots[index].0;
             let words = match current.text {
                 Some(_) => format!(
-                    "{}    wheel: older / newer \u{00B7} Enter: restore \u{00B7} let go: return",
+                    "{}    Wheel: older/newer \u{b7} Enter: restore \u{b7} Release: cancel",
                     scrub_label(when, &current.hunks)
                 ),
-                None => "That version can no longer be read".to_owned(),
+                None => "Can't read this snapshot".to_owned(),
             };
             let text = current.text.as_deref().unwrap_or("").to_owned();
             let colors = self.theme.colors();
@@ -600,6 +611,7 @@ impl HexApp {
                     } else {
                         colors.vcs_deleted.with_alpha(0.18)
                     },
+                    number: None,
                 })
                 .collect();
             if let Some(label) = self.ui.get_mut::<Label>(label) {
@@ -666,11 +678,7 @@ impl HexApp {
             last,
         )
         .join(eol);
-        self.dawn_history_apply(
-            &path,
-            text,
-            "Restored the selected lines; Undo takes it back",
-        );
+        self.dawn_history_apply(&path, text, "Selected lines restored. Ctrl+Z undoes it.");
     }
 
     pub(super) fn dawn_scrub_close(&mut self) {

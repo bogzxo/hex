@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
@@ -199,30 +199,23 @@ fn shell_arg(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// The player has the name of the game and finds `game.hpak` in `Contents/Resources` itself. A script in its place would
+/// make a Mac ask for Rosetta, and has no signature that survives a copy.
 pub(super) fn bundle_mac(
     bundle: &Path,
     name: &str,
     version: &str,
     player: &Path,
-    scene: &str,
     pack: &Path,
 ) -> io::Result<()> {
     let bin = bundle.join("Contents/MacOS");
     let resources = bundle.join("Contents/Resources");
     fs::create_dir_all(&bin)?;
     fs::create_dir_all(&resources)?;
-    let player_destination = bin.join("horizon-player");
-    fs::copy(player, &player_destination)?;
-    executable(&player_destination)?;
-    let launcher = bin.join(name);
-    fs::write(
-        &launcher,
-        format!(
-            "#!/bin/sh\nset -eu\nbase=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nexec \"$base/horizon-player\" --pack \"$base/../Resources/game.hpak\" --scene {} \"$@\"\n",
-            shell_arg(scene)
-        ),
-    )?;
-    executable(&launcher)?;
+    let program = bin.join(name);
+    // Only what is in it. A copy would also take along that Hex was downloaded.
+    io::copy(&mut fs::File::open(player)?, &mut fs::File::create(&program)?)?;
+    executable(&program)?;
     put_pack(pack, &resources.join("game.hpak"))?;
     let id: String = name
         .to_ascii_lowercase()
@@ -251,8 +244,16 @@ pub(super) fn bundle_mac(
     )
 }
 
+/// Seals the finished app with a signature that names nobody. Without one a Mac that has downloaded the app calls it damaged.
+/// `codesign` belongs to macOS.
+pub(super) fn sign_mac(bundle: &Path) -> Result<(), String> {
+    let output = std::process::Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(bundle).output();
+    let output = output.map_err(|error| format!("codesign: {error}"))?;
+    if output.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()) }
+}
+
 /// The shader compiler that DX12 needs for mesh shaders, with its licence.
-const COMPILER: [&str; 3] = ["dxcompiler.dll", "LICENSE.rtf", "ThirdPartyNotices.rtf"];
+pub(super) const COMPILER: [&str; 3] = ["dxcompiler.dll", "LICENSE.rtf", "ThirdPartyNotices.rtf"];
 
 /// Whether a document is a 3D scene or prefab.
 pub(super) fn is_3d_document(bytes: &[u8]) -> bool {
@@ -284,6 +285,20 @@ pub(super) fn add_compiler(folder: &Path, player: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Puts the license texts of what the game has into its folder `licenses`, such as `models/figure.license.txt` that lies beside
+/// `models/figure.glb` in the project. Gives back how many there are.
+pub(super) fn add_licenses(folder: &Path, root: &Path, kept: &BTreeSet<String>) -> io::Result<usize> {
+    let texts: BTreeSet<_> = kept.iter().map(|path| Path::new(path).with_extension("license.txt")).collect();
+    let mut count = 0;
+    for text in texts.iter().filter(|text| root.join(text).is_file()) {
+        let to = folder.join("licenses").join(text);
+        fs::create_dir_all(to.parent().unwrap_or(folder))?;
+        fs::copy(root.join(text), to)?;
+        count += 1;
+    }
+    Ok(count)
+}
+
 /// Makes a Windows program one that has no console: two bytes in its header say so. Hex plays with the same player as
 /// it was built, which has one.
 fn without_console(program: &mut [u8]) -> io::Result<()> {
@@ -298,7 +313,7 @@ fn without_console(program: &mut [u8]) -> io::Result<()> {
             field.copy_from_slice(&WINDOW.to_le_bytes());
             Ok(())
         }
-        _ => Err(io::Error::new(io::ErrorKind::InvalidData, "The player is no Windows program")),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidData, "The player isn't a Windows executable")),
     }
 }
 

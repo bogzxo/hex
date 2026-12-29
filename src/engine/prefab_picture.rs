@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use horizon::assets2d::{Assets2D, PrefabOverrides, Registry, SceneAssets, project_layers};
+use horizon::assets3d::thumbnails::{ThumbnailScene, shown};
 use horizon::assets3d::{CookService, CookState, MeshSource};
 use horizon::components3d::{BlockCsg3D, Material3D, Mesh3D, PrototypeBlock3D};
 use horizon::content::{ContentStore, DiskSource};
@@ -16,7 +17,7 @@ use horizon::render3d::nanite::CookOptions;
 use horizon::scene::World;
 use horizon_graphics::Image;
 
-use super::model_picture::{Shape, shown};
+use super::thumbs;
 
 /// A picture without the models that take longer is better than none.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -59,7 +60,7 @@ pub(super) fn draw(root: &Path, file: &Path, made_from: &mut Vec<PathBuf>) -> Re
         _ = prefab.instantiate_with(&mut world, None, &registry, &PrefabOverrides::default(), Some(&scope));
     }
 
-    let mut shape = Shape::default();
+    let mut shape = ThumbnailScene::new(thumbs::LARGE);
     let mut models = Vec::new();
     for (id, entity) in world.iter().filter(|(id, _)| world.hierarchy_enabled(*id)) {
         let Some(place) = world.world_matrix(id) else { continue };

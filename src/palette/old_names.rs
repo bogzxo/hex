@@ -20,10 +20,14 @@ pub(crate) const OLD_NAMES: &[(&str, &str)] = &[
     ("designer.align_center_across", "Layout Designer: Align Centers Across"),
     ("designer.align_center_down", "Layout Designer: Align Centers Down"),
     ("designer.cycle_backdrop", "Layout Designer: Cycle the Canvas Backdrop"),
+    ("designer.data_only", "Layout Designer: Preview without Running Code"),
     ("designer.data_only", "Layout Designer: Show the Layout as Data Only"),
+    ("designer.debug_layout", "Layout Designer: Preview / Debug Layout (F5)"),
     ("designer.distribute_across", "Layout Designer: Distribute Across"),
     ("designer.distribute_down", "Layout Designer: Distribute Down"),
-    ("designer.hidl_tree", "Layout Designer: Ask the HIDL Server for the Layout Tree"),
+    ("designer.rename_locale_key", "Layout Designer: Rename a $locale Key Everywhere"),
+    ("designer.run_code", "Layout Designer: Run the Layout's Code in the Preview"),
+    ("designer.run_jit", "Layout Designer: Run Layout Live Preview (Ctrl+F5)"),
     ("designer.screen_check", "Layout Designer: Check the Layout Against Every Preset Screen"),
     ("dusk.enter", "View: Show Dusk (Terminal Workspace)"),
     ("dusk.leave", "View: Show Dawn (Code Workspace)"),
@@ -38,15 +42,24 @@ pub(crate) const OLD_NAMES: &[(&str, &str)] = &[
     ("editor.peek_change", "Peek Change at Caret"),
     ("editor.peek_problem", "Peek Problem at Caret"),
     ("editor.peek_test", "Peek Failed Test at Caret"),
+    ("engine.publish_game", "Engine: Publish Game"),
+    ("engine.publish_game", "HIDL: Build Center"),
+    ("engine.publish_game", "HIDL: Build Standalone Executable (.exe)"),
     ("errors.fix_it", "Errors: Fix It"),
     ("errors.toggle_raw_first", "Errors: Toggle Raw Message First"),
     ("file.reveal", "File: Show in Folder"),
     ("go.recent_tab", "Go: Last Used Tab"),
     ("go.recent_tab_back", "Go: Tab Used Longest Ago"),
     ("help.guide", "Help: Finding Your Way Around Hex"),
-    ("help.release_notes", "Help: Release Notes"),
+    ("help.release_notes", "Help: New in Hex"),
     ("hex.lightness", "Help: Proof of Lightness"),
+    ("hidl.project_settings", "HIDL: Project Configuration"),
     ("hidl.values", "Show HIDL Values"),
+    ("lsp.set_up", "Set Up Language Server"),
+    ("multibuffer.close", "Multibuffer: Close"),
+    ("multibuffer.open_search", "Edit: Open Search Results in Multibuffer"),
+    ("multibuffer.open_source", "Multibuffer: Open the Source of This Line"),
+    ("multibuffer.save_all", "Multibuffer: Save All"),
     ("preferences.look", "Preferences: Look / Material"),
     ("preview.picture_actual", "View: Picture Actual Size"),
     ("preview.picture_checkerboard", "View: Picture Toggle Checkerboard"),
@@ -66,7 +79,7 @@ pub(crate) const OLD_NAMES: &[(&str, &str)] = &[
     ("preview.picture_zoom_out", "View: Picture Zoom Out"),
     ("run.select_target", "Select Run Target (Next)"),
     ("run.show_targets", "Show Run Targets"),
-    ("scripts.how_they_run", "Run: How Scripts Run and Are Built"),
+    ("scripts.how_they_run", "Run: Script Execution Settings"),
     ("snippets.configure", "Snippets: Edit the Ones for This Language"),
     ("tasks.configure_tasks", "Configure Build and Run"),
     ("terminal.toggle_zoom", "Terminal: Toggle Full-Size Pane"),
@@ -86,10 +99,13 @@ pub(crate) const OLD_NAMES: &[(&str, &str)] = &[
 
 /// The command and what else it may be looked for by. The palette shows its label only.
 const OTHER_WORDS: &[(&str, &str)] = &[
-    ("engine.pop_out", "Dock, Undock, Pop Out, Detach, Second Window, Display, Monitor, Screen"),
+    ("editor.called", "Call Hierarchy"),
+    ("editor.callers", "Call Hierarchy"),
+    ("engine.pop_out", "Dock, Undock, Pop Out, Detach, Own Window, Second Window, Display, Monitor, Screen"),
+    ("lsp.code_actions", "Refactor"),
 ];
 
 /// The earlier label of a command and its other words, whichever it has.
-pub(super) fn of(id: &str) -> impl Iterator<Item = &'static str> {
+pub(crate) fn of(id: &str) -> impl Iterator<Item = &'static str> {
     OLD_NAMES.iter().chain(OTHER_WORDS).filter(move |(command, _)| *command == id).map(|(_, words)| *words)
 }

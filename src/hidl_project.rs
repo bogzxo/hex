@@ -1,18 +1,6 @@
-//! Visual HIDL project configuration (`project.hor`) and New Project wizard UI.
-//!
-//! Pure UI + model modules (`hidl_project::{model, wizard_ui, config_ui}`).
-//! Host glue lives in `crate::app::hidl_project`.
-//!
-//! ## `lib.rs` wiring (1 line)
-//! - `pub mod hidl_project;`
+//! What Hex knows of `project.hor`: what new HIDL projects are written from, and the values that the page of a project shows.
 
-pub mod config_ui;
 pub mod model;
-pub mod wizard_ui;
+pub mod values;
 
-pub use config_ui::{ConfigEvent, HidlProjectConfigWindow};
-pub use model::{
-    Capabilities, HidlProjectManifest, ProjectTemplate, TypingMode,
-    WindowDefaults, edit_project_hor, parse_project_hor, samples, scaffold_project, serialize_project_hor,
-};
-pub use wizard_ui::{NewHidlProjectWindow, WizardEvent};
+pub use model::{ProjectTemplate, TypingMode, samples, scaffold_project};

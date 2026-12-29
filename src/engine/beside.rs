@@ -34,11 +34,7 @@ pub(super) trait Beside {
 
 /// Writes a file so that who reads it meanwhile sees the old one whole.
 pub(super) fn write_whole(file: &Path, bytes: &[u8]) -> io::Result<()> {
-    fs::create_dir_all(file.parent().unwrap_or(Path::new("")))?;
-    let mut new = file.as_os_str().to_owned();
-    new.push(".new");
-    fs::write(&new, bytes)?;
-    fs::rename(&new, file).inspect_err(|_| _ = fs::remove_file(&new))
+    Ok(crate::editor::write_note(file, bytes)?)
 }
 
 struct Writing<T: Beside> {
@@ -100,8 +96,8 @@ impl<T: Beside> Files<T> {
         let ended = self.writing.extract_if(.., |writing| wait || writing.thread.is_finished());
         let ended = ended.map(|Writing { file, state, what, thread }| {
             let result = match thread.join() {
-                Ok(result) => result.map_err(|error| format!("{} was not saved: {error}", file.display())),
-                Err(_) => Err(format!("{} was not saved", file.display())),
+                Ok(result) => result.map_err(|error| format!("Can't save {}: {error}", file.display())),
+                Err(_) => Err(format!("Can't save {}", file.display())),
             };
             Written { file, state, what, result }
         });

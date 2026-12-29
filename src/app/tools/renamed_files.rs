@@ -65,20 +65,20 @@ impl HexApp {
         });
         self.mount_active_editor();
         if was_written_in {
-            let why = "The other files still have the old name in them, because one of them was changed in the meantime.";
+            let why = "References in other files weren't updated, because one of the files changed during the rename.";
             self.set_status(why, true);
             return;
         }
         let encoding = self.tools.lsp.position_encoding_of_server(&done.server_key);
         match self.tools_apply_workspace_edit(&edit, encoding) {
-            Ok(edited) => self.tools_say_edited(format!("Updated {} for the rename", edited.extent()), edited),
-            Err(refusal) => self.set_status(format!("The other files still have the old name in them: {refusal}"), true),
+            Ok(edited) => self.tools_say_edited(format!("References updated in {}", edited.extent()), edited),
+            Err(refusal) => self.set_status(format!("References in other files weren't updated: {refusal}"), true),
         }
     }
 }
 
 /// Puts the edits of a file that has another name now where it is. A server may still call it by the old one.
-fn follow(edit: &mut WorkspaceEdit, files: &[(PathBuf, PathBuf, bool)]) {
+pub(in crate::app) fn follow(edit: &mut WorkspaceEdit, files: &[(PathBuf, PathBuf, bool)]) {
     let place = |path: &str| {
         let moved = files.iter().find_map(|(from, to, _)| moved_path(Path::new(path), from, to));
         moved.map_or_else(|| path.to_owned(), |path| path.to_string_lossy().into_owned())

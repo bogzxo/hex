@@ -1,57 +1,22 @@
 //! The menu of a line's breakpoint, on a right click where the breakpoints are drawn, and the box that takes the
 //! condition, the message or the count of one.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use horizon::prelude::*;
-use horizon::ui::commands::{MenuItemModel, MenuModel};
 use horizon::ui::editor::CodeEditor;
+use horizon::ui::menus::MenuEntries;
 use horizon::ui::{Action, WidgetId};
 use horizon_text::TextPosition;
 
 use crate::app::HexApp;
-use crate::app::rename::RenamePrompt;
+use crate::app::rename::{DISMISS, RenamePrompt};
 use crate::bridge::{AppAction, CommandDescriptor};
-use crate::tools::debug::BreakpointSpec;
+use crate::tools::debug::{BreakpointSpec, StopField};
 
 /// Before what a command does with a breakpoint. After it, and after a colon, comes the line; without one it is the
 /// line of the caret.
 const STOP: &str = "debug.breakpoint.";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StopField {
-    Condition,
-    Message,
-    Count,
-}
-
-impl StopField {
-    fn of(name: &str) -> Option<Self> {
-        Some(match name {
-            "condition" => Self::Condition,
-            "message" => Self::Message,
-            "count" => Self::Count,
-            _ => return None,
-        })
-    }
-
-    fn hint(self) -> &'static str {
-        match self {
-            Self::Condition => "Stops only when this is true, as in speed > 4",
-            Self::Message => "Writes this instead of stopping, with {speed} as the value",
-            Self::Count => "Stops the 5th time with 5, from then on with >=5, each 5th time with %5",
-        }
-    }
-
-    fn text_in(self, stop: &BreakpointSpec) -> String {
-        match self {
-            Self::Condition => stop.condition.clone().unwrap_or_default(),
-            Self::Message => stop.log_message.clone().unwrap_or_default(),
-            Self::Count => stop.hit_condition.map(|count| count.to_string()).unwrap_or_default(),
-        }
-    }
-}
 
 /// The box that is open.
 pub(in crate::app) struct StopPrompt {
@@ -63,8 +28,8 @@ pub(in crate::app) struct StopPrompt {
 
 #[cfg(test)]
 impl StopPrompt {
-    pub(in crate::app) fn input(&self) -> WidgetId {
-        self.prompt.input
+    pub(in crate::app) fn card(&self) -> WidgetId {
+        self.prompt.card
     }
 }
 
@@ -101,10 +66,10 @@ fn entries(stop: Option<&BreakpointSpec>, stopped: bool) -> Vec<Option<(&'static
             Some(("Remove Breakpoint", "toggle")),
             Some(if stop.enabled { ("Disable Breakpoint", "enable") } else { ("Enable Breakpoint", "enable") }),
             None,
-            Some(("Edit Condition...", "condition")),
-            Some(("Edit Logpoint...", "message")),
-            Some(("Edit Hit Count...", "count")),
-        ],
+        ]
+        .into_iter()
+        .chain(StopField::ALL.map(|field| Some((field.entry(), field.name()))))
+        .collect(),
     };
     if stopped {
         entries.extend([None, Some(("Run to Line", "run_to"))]);
@@ -114,27 +79,25 @@ fn entries(stop: Option<&BreakpointSpec>, stopped: bool) -> Vec<Option<(&'static
 
 impl HexApp {
     /// The menu for the breakpoint strip under `at`, `None` where the code or something else is.
-    pub(in crate::app) fn stop_menu_at(&mut self, at: Vec2) -> Option<(MenuModel, HashMap<u64, AppAction>)> {
+    pub(in crate::app) fn stop_menu_at(&mut self, at: Vec2) -> Option<MenuEntries<AppAction>> {
         let slot = self.editor_slot?;
         let line = self.read_center_ui(|ui| ui.get::<CodeEditor>(slot)?.breakpoint_line_at(at)).flatten()?;
         let path = self.editor.active_path()?.to_path_buf();
         let debug = &self.tools.debug;
         let stop = debug.breakpoint_at(&path, line as u32);
-        let mut model = MenuModel::new("Breakpoint");
-        let mut actions = HashMap::new();
-        for (id, entry) in (1..).zip(entries(stop, debug.is_stopped())) {
+        let keys = self.shell_menu_keys()(&AppAction::RunCommand("debug.toggle_breakpoint".to_owned()));
+        let mut menu = MenuEntries::new();
+        for entry in entries(stop, debug.is_stopped()) {
             let Some((label, does)) = entry else {
-                model.add_separator();
+                menu.add_separator();
                 continue;
             };
-            let mut item = MenuItemModel::action(id, label);
+            let row = menu.add(label, AppAction::RunCommand(format!("{STOP}{does}:{line}")));
             if does == "toggle" {
-                item.shortcut = "F9".to_owned();
+                row.shortcut = keys.clone().unwrap_or_default();
             }
-            model.add_item(item);
-            actions.insert(id, AppAction::RunCommand(format!("{STOP}{does}:{line}")));
         }
-        Some((model, actions))
+        Some(menu)
     }
 
     pub(super) fn stop_run_command(&mut self, cmd: &str) -> bool {
@@ -148,7 +111,7 @@ impl HexApp {
         let at = self.active_location();
         self.mount_active_editor();
         let Some(at) = at else {
-            self.set_status("Open a file to put breakpoints in it", true);
+            self.set_status("Open a file to set breakpoints", true);
             return true;
         };
         let line = line.unwrap_or(at.line as u32);
@@ -182,7 +145,7 @@ impl HexApp {
         };
         let place = self.with_mounted_editor(|code| start(code)).flatten();
         let Some(place) = place else {
-            self.set_status("The line has to be on the screen", true);
+            self.set_status("Scroll the line into view first", true);
             return;
         };
         let stop = self.tools.debug.breakpoint_at(&path, line);
@@ -195,12 +158,12 @@ impl HexApp {
     /// Takes what the box says. True when `widget` is a part of it.
     pub(in crate::app) fn stop_handle_ui_action(&mut self, widget: WidgetId, action: &Action) -> bool {
         let open = self.tools_state.stop_prompt.as_ref();
-        if !open.is_some_and(|open| widget == open.prompt.card || widget == open.prompt.input) {
+        if !open.is_some_and(|open| widget == open.prompt.card) {
             return false;
         }
         let text = match action {
             Action::Submitted(text) => Some(text.trim().to_owned()),
-            Action::Custom(name) if name == "dismiss" => None,
+            Action::Custom(name) if name == DISMISS => None,
             _ => return true,
         };
         if let Some(open) = self.tools_state.stop_prompt.take() {
@@ -217,25 +180,9 @@ impl HexApp {
     }
 
     fn stop_take_text(&mut self, open: &StopPrompt, text: &str) {
-        let (path, line) = (open.path.as_path(), open.line);
-        let debug = &mut self.tools.debug;
-        let count = crate::tools::debug::parse_hit_condition(text);
-        if let (StopField::Count, Err(why_not)) = (open.field, &count) {
-            let why_not = why_not.clone();
+        if let Err(why_not) = open.field.set(&mut self.tools.debug, &open.path, open.line, text) {
             self.set_status(why_not, true);
             return;
-        }
-        if debug.breakpoint_at(path, line).is_none() {
-            if text.is_empty() {
-                return;
-            }
-            debug.toggle_breakpoint(path, line);
-        }
-        let given = (!text.is_empty()).then(|| text.to_owned());
-        match open.field {
-            StopField::Condition => _ = debug.set_breakpoint_condition(path, line, given),
-            StopField::Message => _ = debug.set_breakpoint_log_message(path, line, given),
-            StopField::Count => _ = debug.set_breakpoint_hit_condition(path, line, count.ok().flatten()),
         }
         self.stop_was_changed();
     }

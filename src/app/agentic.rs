@@ -1,65 +1,93 @@
-//! Host integration for [`crate::agentic`]: the Agentic workspace (C# `Noon`) as a mode of the
-//! window next to Dawn, its commands, the turns that run in the background, and the MCP server.
+//! The Agentic workspace in the window: its commands, the turns that run in the background, and what the view of
+//! [`crate::agentic`] shows and says.
 //!
-//! Brand-new module, not registered yet (`mod agentic;` in `app.rs`). Solely owns this file.
-//!
-//! # Wiring (the lead registers these)
-//! ```ignore
-//! // lib.rs: `pub mod agentic;`   app.rs: `mod agentic;`
-//! agentic_state: agentic::AgenticState,             // field, `Default::default()` in `new`
-//! // update(), once a frame, next to `self.tools_poll(c)`:
-//! self.agentic_poll(c);
-//! // when the body is laid out: while `self.agentic_is_active()` the body shows the widget
-//! //   `self.agentic_mount()` returns (an `AgenticView`) instead of the Dawn workbench; give it the
-//! //   whole body rect.
-//! // run_host_command(), next to `self.hex_link_handle_command(cmd)`:
-//! if self.agentic_handle_command(cmd) { return true; }
-//! // confirm_and_shutdown() / `AppAction::Quit`:
-//! self.agentic_shutdown();
-//! // command catalog: extend with `crate::app::agentic::agentic_commands()`.
-//! // main.rs, for `--mcp` (headless, no window): `return crate::app::agentic::run_mcp_stdio();`
-//! ```
-//!
-//! Keys (C# parity): `Ctrl+Alt+A` shows Agents (`agentic.toggle`), `agents.new` a new chat,
-//! `Ctrl+Alt+.` the next chat that needs you, `Ctrl+Alt+Shift+.` stops the running one, `Alt+Home` the
-//! parent chat, `Alt+PageUp` / `Alt+PageDown` step through the chats, `Alt+1` to `Alt+4` the stage.
+//! `Ctrl+Alt+A` shows it, `Ctrl+Alt+.` goes to the next chat that needs the person, `Ctrl+Alt+Shift+.` stops the one in front,
+//! `Alt+Home` goes to its parent, `Alt+PageUp` and `Alt+PageDown` step through the chats. `Alt+1` puts the keyboard where the
+//! person writes, `Alt+2` to `Alt+4` show the tabs at the right.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::SystemTime;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use horizon::desktop::DesktopClipboard;
 use horizon::prelude::SceneContext;
-use horizon::ui::{FloatingWindow, WidgetId, WindowSize};
+use horizon::ui::WidgetId;
+use horizon::ui::dialogs::DialogChoice;
+use horizon_ui::chat::ChatPane;
 use horizon_ui::editor::AgentHint;
 
-use super::windows::{Mounted, mount_window};
-use crate::settings::shared::{Entries, merged};
+use super::agent_tools::SHOW_QUESTION;
+use super::previews::open_external_url;
+use super::shell::{NoticeAction, NoticeSeverity};
+use super::timed;
+use horizon::bridge::drive::Look;
+
+use crate::agentic::calls::Calls;
 use crate::agentic::driver::{self, DriverEvent, Turn, TurnRequest};
-use crate::agentic::local_ai_window::{LocalAiEvent, LocalAiSnapshot, LocalAiWindow};
-use crate::agentic::mcp::{self, HttpServer, McpServer};
+use crate::agentic::lasting::{AGAIN, About, Lasting, Question};
+use crate::agentic::mentions;
 use crate::agentic::model::{
     Chat, ChatState, FileChange, Fleet, Message, PermissionMode, ProviderInfo, ProviderKind,
-    ProviderStatus, Role, Stage, title_from,
+    ProviderStatus, Role, Side, title_from,
 };
+use crate::agentic::models::{BY_ITSELF, Command, Known, Model, effort_name};
 use crate::agentic::providers::{self, LocalCheck, LocalSetup};
 use crate::agentic::receipts::{self, RunReceipt};
-use crate::agentic::undo::{self, ActiveTurn, Stored, UndoStore, revert_edits};
+use crate::agentic::steps::{self, Step};
+use crate::agentic::{changed, rows, saw};
+use crate::agentic::undo::{self, ActiveTurn, Held, Stored, TurnSummary, UndoStore, revert_edits};
 use crate::agentic::view::{
-    AgenticEvent, AgenticView, QuestionRow, ViewChange, ViewChat, ViewInbox, ViewMessage,
-    ViewProvider, ViewSnapshot,
+    AgenticEvent, AgenticView, QuestionRow, Shown, ViewChat, ViewFrames, ViewProvider, ViewRow, ViewSaid, ViewSaw, ViewSnapshot, new_view,
 };
 use crate::bridge::{AppAction, CommandDescriptor};
-use crate::editor::{TabId, encode_text, normalize_to_lf, read_document_file, write_atomic};
+use crate::modules::ModuleId;
+use crate::editor::{NOT_NOTICED, Prepared, TabId, encode_text, read_document_file, write_atomic};
 use crate::tools::debug::same_debug_source;
 
-const EFFORTS: [&str; 4] = ["Auto", "Low", "Medium", "High"];
-/// What each pill word is called to the agents: empty leaves the choice to the program.
-const EFFORT_WORDS: [&str; 4] = ["", "low", "medium", "high"];
+pub(crate) mod permits;
+pub(in crate::app) mod agents;
+pub mod by_hand;
+mod changed_scenes;
+mod chats_file;
+mod follows;
+mod hears;
+mod local_page;
+mod names;
+mod off;
+mod programs;
+mod reading;
+mod settles;
+mod shows;
+mod skills;
+mod takes_back;
+mod temps;
+mod waits;
+pub(super) mod repair;
+
+/// The command that opens the page of an agent's maker, with the id of the provider behind it.
+const MAKER: &str = "agentic.maker.";
+
+/// The command that puts the keyboard where the person writes.
+const WRITE: &str = "agentic.write";
+
+/// The command that puts the keyboard into the list of chats.
+const CHATS: &str = "agentic.chats";
+
+/// How often the view hears of the time that goes by, while an agent works and while none does.
+const AT_WORK_MS: u64 = 5_000;
+const AT_REST_MS: u64 = 60_000;
+/// An answer that is being said comes to the view at most so often.
+const SAYS_MS: u64 = 40;
+/// How often the chats are written while an agent works.
+const SAVE_MS: u64 = 3_000;
+
+/// The time as the chats keep it, in milliseconds since 1970. The clock of the window begins anew with each Hex.
+fn clock_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
+}
 
 /// The most line questions waiting at once; older ones are let go.
 const MOST_QUESTIONS: usize = 32;
@@ -78,6 +106,16 @@ struct PendingQuestion {
     hidden: bool,
 }
 
+/// Something that an agent says about a line, which needs no answer.
+struct MarginNote {
+    id: u64,
+    chat: Option<u64>,
+    path: PathBuf,
+    /// 1-based.
+    line: usize,
+    text: String,
+}
+
 /// What the margin notes were last set for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Hinted {
@@ -89,63 +127,104 @@ struct Hinted {
 
 /// Undo, line questions and test claims: what keeps the agents honest.
 #[derive(Default)]
-struct Honesty {
+pub(super) struct Honesty {
     /// What the running turns have changed so far, by chat.
-    journals: HashMap<u64, ActiveTurn>,
+    pub(super) journals: HashMap<u64, ActiveTurn>,
+    /// The number of the last turn of a chat.
+    numbers: HashMap<u64, u32>,
+    /// How far each of them is kept already.
+    keeping: HashMap<u64, settles::Keeping>,
+    /// What ended turns have changed, still being worked out.
+    settling: HashMap<u64, Receiver<settles::Settled>>,
+    /// What the person takes back, while the disk still writes it.
+    undoing: Option<takes_back::Undoing>,
+    /// What it isn't certain of whose it is, with the question about it.
+    unsure: Option<(String, takes_back::Back)>,
     questions: Vec<PendingQuestion>,
+    notes: Vec<MarginNote>,
+    /// The number of the last question or note.
     next_question: u64,
-    /// Moves whenever the questions do.
+    /// Moves whenever the questions or notes do.
     revision: u64,
     hinted: Option<Hinted>,
     /// Margin notes closed in the editor since the last frame.
     closed_hints: Rc<RefCell<Vec<String>>>,
     /// The last test task Hex ran to its end.
     task_run: Option<RunReceipt>,
-    /// Claims waiting to hear whether files changed after the run.
-    checks: Vec<(u64, RunReceipt, Receiver<bool>)>,
+    /// Claims waiting to hear whether files changed after the run, with the
+    /// command of a run that the agent did itself.
+    checks: Vec<(u64, RunReceipt, Receiver<bool>, Option<String>)>,
     /// The chat whose turns the view holds.
     shown_turns: Option<u64>,
+    /// The turns of that chat, while another thread still looks for them.
+    looks_for_turns: reading::Reading<Vec<TurnSummary>>,
     shown_revision: u64,
 }
 
 /// Per-instance state of the Agentic workspace.
 #[derive(Default)]
 pub(super) struct AgenticState {
-    fleet: Fleet,
-    stage: Stage,
+    pub(super) fleet: Fleet,
+    /// The tab of the column at the right.
+    side: Side,
     /// The workspace is showing instead of Dawn.
     active: bool,
     status_hairline_before: Option<bool>,
-    providers: Vec<ProviderInfo>,
-    looked: bool,
+    pub(super) providers: Vec<ProviderInfo>,
+    pub(super) looked: bool,
+    /// The programs that are being looked for.
+    found: Option<Receiver<Vec<ProviderInfo>>>,
     versions: Option<Receiver<(ProviderKind, String)>>,
     turns: HashMap<u64, Turn>,
+    /// The programs that stay with their chats.
+    pub(super) programs: HashMap<u64, Lasting>,
+    /// The chats whose programs were started ahead since the last message, so that one which can't begin isn't started with
+    /// each letter.
+    ahead: HashSet<u64>,
+    /// What the person allowed the programs for the rest of a chat.
+    allowed: HashMap<u64, Vec<About>>,
+    /// The commands that they may run in a project without asking, for good.
+    commands: Option<crate::trust_record::Record>,
     widget: Option<WidgetId>,
-    /// What the status line under the tabs says, when it is something to say rather than a state.
-    status: String,
-    status_error: bool,
-    effort: usize,
+    /// What that shows.
+    shown: Shown,
+    local: local_page::Local,
+    scenes: changed_scenes::ChangedScenes,
+    follows: follows::Follows,
+    /// When the view was last given something, by the clock of the window.
+    shown_ms: u64,
+    /// How much the agents are to think, in the word of their programs. Empty leaves it to them.
+    effort: String,
+    /// What the programs offer.
+    models: Known,
+    /// The commands of their own that they know, as they said it since this Hex was started.
+    offered: HashMap<ProviderKind, Vec<Command>>,
+    names: names::Search,
     fleet_hidden: bool,
     data_size: Option<Receiver<u64>>,
-    default_provider: Option<ProviderKind>,
+    pub(super) default_provider: Option<ProviderKind>,
+    /// How often agents called a tool of Hex.
     harness_calls: usize,
-    harness_saved_tokens: u64,
     limits_loaded: bool,
-    /// The chats as this Hex last read or wrote them.
-    chats_synced: ChatEntries,
-    provider_limits: HashMap<ProviderKind, (Option<u8>, Option<u8>, u64)>,
-    local_ai: Option<Mounted>,
-    local_ai_dirty: bool,
-    local_ai_logs: Vec<String>,
-    mcp: Option<HttpServer>,
-    mcp_config: Option<PathBuf>,
-    mcp_failed: bool,
-    dirty: bool,
-    open_polled_ms: u64,
+    file: chats_file::ChatsFile,
+    /// The chats aren't in the file as they are now.
+    unsaved: bool,
+    saved_ms: u64,
+    pub(super) dirty: bool,
+    /// Only the answer that is being said has become longer.
+    says_more: bool,
     clipboard: Vec<String>,
-    /// Floating diagnostics modal lines (replaces dumping raw paths into the chat transcript).
-    diagnostics: Option<(String, Vec<String>)>,
-    honest: Honesty,
+    pub(super) honest: Honesty,
+    repairs: repair::Repairs,
+    /// Who makes the calls of tools of Hex in the turns that run, by chat.
+    pub(in crate::app) calls: HashMap<u64, Calls>,
+    /// What was deleted last.
+    removed: Option<agents::Removed>,
+    /// Where the programs of the chats put their temporary files.
+    temps: HashMap<u64, tempfile::TempDir>,
+    pub(super) waits: waits::Waits,
+    /// How many of the messages that wait in a chat were written while it was being stopped. They are the first ones.
+    after_stop: HashMap<u64, usize>,
 }
 
 impl std::fmt::Debug for AgenticState {
@@ -154,6 +233,16 @@ impl std::fmt::Debug for AgenticState {
             .field("active", &self.active)
             .finish_non_exhaustive()
     }
+}
+
+/// The times of a frame in words, with when they were measured above them.
+fn shown_frames(frames: &saw::Frames, now: u64) -> ViewFrames {
+    let is_again = frames.rows.iter().any(|(_, times)| times[0].is_some());
+    let head = (format!("{}, ms", frames.says), [if is_again { "Before" } else { "" }.to_owned(), rows::clock(frames.at_ms, now)]);
+    let times = frames.rows.iter().map(|(name, times)| (name.clone(), times.map(|ms| ms.map(|ms| format!("{ms:.1}")).unwrap_or_default())));
+    // Two runs are never the same, so only what somebody could notice counts.
+    let is_slower = matches!(frames.rows.last(), Some((_, [Some(before), Some(now)])) if *now > before * 1.05);
+    ViewFrames { rows: std::iter::once(head).chain(times).collect(), is_slower }
 }
 
 /// The commands of the workspace for menus and the palette (C# `agents.*`, `noon.*`).
@@ -176,30 +265,29 @@ pub(super) fn agentic_commands() -> Vec<CommandDescriptor> {
         cmd("agents.new", "Agents: New Chat", ""),
         cmd(
             "agentic.next_needing_me",
-            "Agents: Next Chat That Needs Me",
+            "Agents: Next Chat Awaiting Input",
             "Ctrl+Alt+.",
         ),
         cmd("agentic.stop", "Agents: Stop", "Ctrl+Alt+Shift+."),
+        cmd(repair::REPAIR, "Agents: Repair Stopped Game", ""),
+        cmd(repair::ALWAYS, "Agents: Toggle Automatic Repair for This Project", ""),
+        cmd(permits::ASK_AGAIN, "Agents: Revoke Allowed Commands in This Project", ""),
         cmd("agentic.parent", "Agents: Go to Parent Chat", "Alt+Home"),
         cmd("agentic.previous", "Agents: Previous Chat", "Alt+PageUp"),
         cmd("agentic.next", "Agents: Next Chat", "Alt+PageDown"),
-        cmd("agentic.stage_chat", "Agents: Chat", "Alt+1"),
-        cmd("agentic.stage_inbox", "Agents: Inbox", "Alt+2"),
-        cmd("agentic.stage_changes", "Agents: Changes", "Alt+3"),
-        cmd("agentic.stage_plan", "Agents: Plan", "Alt+4"),
+        cmd(CHATS, "Agents: Focus Chat List", "Alt+0"),
+        cmd(agents::BRING_BACK, "Agents: Restore Deleted Chats", ""),
+        cmd(WRITE, "Agents: Focus Message Input", "Alt+1"),
+        cmd(Side::Changes.command(), "Agents: Changes", "Alt+2"),
+        cmd(Side::Plan.command(), "Agents: Plan", "Alt+3"),
+        cmd(Side::Agents.command(), "Agents: Show Agents of This Chat", "Alt+4"),
         cmd(
             "agentic.connect",
-            "Agents: Show How to Connect Claude Code (MCP)",
+            "Agents: Connect External Agent (MCP)",
             "",
         ),
+        cmd(skills::ADD, "Agents: Add Agent Skills to Project", ""),
     ]
-}
-
-/// `--mcp`: serves MCP on stdin and stdout for the current folder, no window.
-pub fn run_mcp_stdio() -> std::io::Result<()> {
-    let root = std::env::current_dir()?;
-    let server = McpServer::new(root, super::session::rust_hex_data_dir());
-    mcp::run_stdio(&server)
 }
 
 impl super::HexApp {
@@ -227,6 +315,19 @@ impl super::HexApp {
         self.agentic_state.active
     }
 
+    /// How things stand with the agents, for their menu.
+    pub(super) fn agentic_menu_state(&self) -> crate::menus::AgentState {
+        let state = &self.agentic_state;
+        crate::menus::AgentState {
+            is_off: !self.module_enabled(ModuleId::Agentic),
+            // Before the first look nobody knows, and the menu doesn't say that there is none.
+            is_set_up: !state.looked || state.providers.iter().any(|provider| provider.status.is_ready()),
+            is_running: state.fleet.chats.iter().any(|chat| chat.is_running()),
+            has_chats: !state.fleet.chats.is_empty(),
+            side: state.side,
+        }
+    }
+
     /// The widget when it was mounted.
     pub(super) fn agentic_state_widget(&self) -> Option<WidgetId> {
         self.agentic_state.widget
@@ -237,9 +338,7 @@ impl super::HexApp {
         if let Some(id) = self.agentic_state.widget {
             return id;
         }
-        let mut view = AgenticView::new();
-        view.set_icon_font(self.theme.icon_font());
-        let id = self.ui.add(view);
+        let id = self.ui.add(new_view());
         self.agentic_state.widget = Some(id);
         self.agentic_state.dirty = true;
         id
@@ -250,13 +349,12 @@ impl super::HexApp {
         if self.agentic_state.active == on {
             return;
         }
-        if on && !self.module_enabled(crate::modules::ModuleId::Agentic) {
-            self.set_status("Agentic module is disabled.", true);
+        if on && !self.module_enabled(ModuleId::Agentic) {
+            self.set_status(self.module_off_says(ModuleId::Agentic), true);
             return;
         }
-        if on && self.options.no_ai {
-            self.set_status("Agents are off for this run (--no-ai)", true);
-            return;
+        if on {
+            self.shell_leave_others(super::shell::WorkspaceMode::Agentic);
         }
         self.agentic_state.active = on;
         if let Some(bar) = self
@@ -274,33 +372,62 @@ impl super::HexApp {
             let id = self.agentic_mount();
             self.agentic_look_for_providers();
             if let Some(view) = self.ui.get_mut::<AgenticView>(id) {
-                view.focus_composer();
+                view.go_to(ChatPane::Composer);
             }
             self.ui.set_visible(id, true);
             self.ui.set_focus(Some(id));
         }
+        // Which workspace is seen is decided there, and without it the one that was left stays in the window.
+        self.layout_dirty = true;
         self.ui.request_redraw();
         self.agentic_state.dirty = true;
     }
 
+    /// Looks for the programs of the agents. That asks for thousands of files and waits for an answer from a port, so a thread does it.
     fn agentic_look_for_providers(&mut self) {
-        if self.agentic_state.looked {
+        if !self.module_enabled(ModuleId::Agentic) || std::mem::replace(&mut self.agentic_state.looked, true) {
             return;
         }
-        self.agentic_state.looked = true;
-        let found = providers::discover(&self.agentic_local_setup());
-        let programs: Vec<_> = found
-            .iter()
-            .filter(|p| p.kind != ProviderKind::Local)
-            .filter_map(|p| p.program.clone().map(|program| (p.kind, program)))
-            .collect();
-        self.agentic_state.versions = Some(providers::probe_versions(&programs));
-        self.agentic_state.default_provider =
-            found.iter().find(|p| p.status.is_ready()).map(|p| p.kind);
-        self.agentic_state.providers = found;
+        let (setup, wake) = (self.agentic_local_setup(), self.tools.debug.waker());
+        let (send, found) = channel();
+        std::thread::spawn(move || {
+            // Hex may be gone by then.
+            let _ = send.send(providers::discover(&setup));
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+        self.agentic_state.found = Some(found);
+        self.agentic_state.providers = ProviderKind::ALL.map(ProviderInfo::checking).to_vec();
+    }
+
+    /// The same for somebody who has to know now which there are.
+    fn agentic_know_providers(&mut self) {
+        self.agentic_look_for_providers();
+        self.agentic_wait_for_providers();
+    }
+
+    /// Waits until the programs are found, if they are being looked for.
+    fn agentic_wait_for_providers(&mut self) {
+        if let Some(found) = self.agentic_state.found.take().and_then(|found| found.recv().ok()) {
+            self.agentic_has_found(found);
+        }
+    }
+
+    fn agentic_has_found(&mut self, found: Vec<ProviderInfo>) {
+        let programs: Vec<_> = found.iter().filter(|info| info.kind != ProviderKind::Local).filter_map(|info| Some((info.kind, info.program.clone()?))).collect();
+        let state = &mut self.agentic_state;
+        state.versions = Some(providers::probe_versions(&programs));
+        state.default_provider = state.default_provider.or_else(|| found.iter().find(|info| info.status.is_ready()).map(|info| info.kind));
+        state.providers = found;
+        state.dirty = true;
     }
 
     pub(super) fn agentic_handle_command(&mut self, cmd: &str) -> bool {
+        if self.ai_command_off(cmd) == Some(ModuleId::Agentic) {
+            self.set_status(self.module_off_says(ModuleId::Agentic), true);
+            return true;
+        }
         match cmd {
             "agentic.toggle" => {
                 let on = !self.agentic_state.active;
@@ -314,16 +441,14 @@ impl super::HexApp {
                 self.agentic_set_active(true);
                 match self.agentic_state.fleet.next_needing_me() {
                     Some(id) => self.agentic_select(id),
-                    None => self.set_status("No chat needs you", false),
+                    None => self.set_status("No chat is awaiting input", false),
                 }
             }
             "agentic.stop" => self.agentic_stop_selected(),
             "agentic.parent" => {
-                let parent = self
-                    .agentic_state
-                    .fleet
-                    .selected_chat()
-                    .and_then(|c| c.parent);
+                // The one that an agent works for, or the one that a chat is a copy of.
+                let above = |chat: &Chat| chat.helper.as_ref().map(|helper| helper.of).or(chat.parent);
+                let parent = self.agentic_state.fleet.selected_chat().and_then(above);
                 if let Some(parent) = parent {
                     self.agentic_select(parent);
                 }
@@ -335,28 +460,73 @@ impl super::HexApp {
                 }
             }
             "agentic.connect" => self.agentic_say_connect(),
+            skills::ADD => self.agentic_add_skills(),
+            permits::ASK_AGAIN => self.agentic_ask_again(),
+            takes_back::TAKE_BACK => self.agentic_take_back_unsure(),
+            takes_back::LEAVE => self.agentic_forget_unsure(),
+            agents::BRING_BACK => self.agentic_bring_back(),
+            CHATS => {
+                self.agentic_set_active(true);
+                self.agentic_state.fleet_hidden = false;
+                self.agentic_state.dirty = true;
+                self.agentic_with_view(|_, view| {
+                    view.show_list(true);
+                    view.go_to(ChatPane::List);
+                });
+            }
+            repair if self.agentic_repair_command(repair) => {}
+            page if page.starts_with(MAKER) => {
+                let maker = ProviderKind::from_id(&page[MAKER.len()..]).and_then(ProviderKind::maker);
+                if let Some(Err(why)) = maker.map(|(_, page)| open_external_url(page)) {
+                    self.set_status(format!("Can't open the page: {why}"), true);
+                }
+            }
+            program if program.starts_with(programs::SIGN_IN) => {
+                if let Some(kind) = ProviderKind::from_id(&program[programs::SIGN_IN.len()..]) {
+                    self.agentic_open_program(kind);
+                }
+            }
+            question if question.starts_with(SHOW_QUESTION) => self.agent_tools_show_question(&question[SHOW_QUESTION.len()..]),
+            WRITE => {
+                self.agentic_set_active(true);
+                self.agentic_with_view(|_, view| view.go_to(ChatPane::Composer));
+            }
             other => {
-                let Some(stage) = Stage::ALL.into_iter().find(|s| s.command() == other) else {
+                let Some(side) = Side::ALL.into_iter().find(|side| side.command() == other) else {
                     return false;
                 };
                 self.agentic_set_active(true);
-                self.agentic_state.stage = stage;
+                self.agentic_state.side = side;
                 self.agentic_state.dirty = true;
+                self.agentic_with_view(|_, view| view.show_side());
             }
         }
         true
     }
 
+    /// Does something with the view, which asks for a redraw itself where that changes it.
+    fn agentic_with_view(&mut self, does: impl FnOnce(&mut Shown, &mut AgenticView)) {
+        if let Some(view) = self.agentic_state.widget.and_then(|id| self.ui.get_mut::<AgenticView>(id)) {
+            does(&mut self.agentic_state.shown, view);
+        }
+    }
+
     fn agentic_new_chat(&mut self) {
-        let now = self.now_ms();
+        self.agentic_wait_for_providers();
+        let now = clock_ms();
         let provider = self
             .agentic_state
             .default_provider
             .unwrap_or(ProviderKind::Local);
         self.agentic_state.fleet.new_chat(provider, now);
-        self.agentic_state.stage = Stage::Chat;
         self.agentic_state.dirty = true;
         self.agentic_save_chats();
+    }
+
+    /// Shows the workspace with this chat in front.
+    pub(super) fn agentic_show_chat(&mut self, id: u64) {
+        self.agentic_set_active(true);
+        self.agentic_select(id);
     }
 
     fn agentic_select(&mut self, id: u64) {
@@ -372,23 +542,74 @@ impl super::HexApp {
     }
 
     fn agentic_stop_selected(&mut self) {
-        let Some(id) = self.agentic_state.fleet.selected else {
-            return;
-        };
-        if let Some(turn) = self.agentic_state.turns.get(&id) {
-            turn.stop();
-            if let Some(chat) = self.agentic_state.fleet.chat_mut(id) {
-                chat.state = ChatState::Stopped;
-            }
-            self.agentic_state.dirty = true;
-            self.set_status("Stopping the agent", false);
+        if let Some(id) = self.agentic_state.fleet.selected {
+            self.agentic_stop(id);
         }
+    }
+
+    /// Stops a chat, or an agent, with everybody who works for it.
+    pub(super) fn agentic_stop(&mut self, id: u64) {
+        let state = &mut self.agentic_state;
+        let (mut is_stopping, mut is_at_work) = (false, false);
+        for id in std::iter::once(id).chain(state.fleet.agents_of(id)) {
+            let program = state.fleet.program_of(id);
+            let Some(chat) = state.fleet.chat_mut(id).filter(|chat| chat.is_running()) else { continue };
+            is_at_work = true;
+            if chat.lacks.take().is_some() {
+                chat.state = ChatState::Stopped;
+                is_stopping = true;
+                continue;
+            }
+            let inside = chat.helper.as_ref().and_then(|helper| helper.inside.clone());
+            is_stopping |= match (state.turns.get_mut(&program), inside) {
+                (Some(turn), None) => {
+                    turn.stop();
+                    chat.state = ChatState::Stopped;
+                    true
+                }
+                // Its program says when it has stopped.
+                (Some(turn), Some(name)) => turn.to_helper(&name, None),
+                (None, _) => false,
+            };
+        }
+        if is_stopping {
+            state.dirty = true;
+            self.set_status("Stopping the agent...", false);
+        } else if is_at_work {
+            self.set_status("This agent stops only together with its chat", true);
+        }
+    }
+
+    /// Takes a chat out of the list with everybody who works for it, and ends what still runs.
+    pub(super) fn agentic_close(&mut self, id: u64) {
+        let family: Vec<u64> = std::iter::once(id).chain(self.agentic_state.fleet.agents_of(id)).collect();
+        if self.agentic_state.fleet.chat(id).is_some_and(|chat| chat.is_inside() && chat.is_running()) {
+            self.agentic_stop(id);
+        }
+        for id in &family {
+            if let Some(turn) = self.agentic_state.turns.remove(id) {
+                turn.stop();
+            }
+            self.agent_tools_turn_ended(*id);
+            self.agent_tools_agent_ended(*id);
+            self.agentic_end_program(*id);
+            self.agentic_state.allowed.remove(id);
+            self.agentic_state.calls.remove(id);
+        }
+        self.agentic_state.fleet.remove(id);
+        for id in &family {
+            self.agentic_state.after_stop.remove(id);
+        }
+        for id in family {
+            self.agentic_forget_chat(id);
+        }
+        self.agentic_save_chats();
     }
 
     /// "Agent systems...": every agent system, whether it is there, and how Hex serves them.
     /// Shown in a dismissible floating card instead of polluting the active chat transcript.
     fn agentic_show_systems(&mut self) {
-        self.agentic_look_for_providers();
+        self.agentic_know_providers();
         let mut lines = Vec::new();
         let local = self.agentic_local_setup();
         for p in &self.agentic_state.providers {
@@ -406,48 +627,42 @@ impl super::HexApp {
             }
             lines.push(line);
         }
-        lines.push(match (&self.agentic_state.mcp, std::env::current_exe()) {
-            (Some(server), _) => format!("MCP server: on at {}", server.url()),
-            (None, Ok(exe)) => format!("MCP server: off. {}", mcp::connect_hint(&exe)),
-            (None, Err(_)) => "MCP server: off".to_owned(),
-        });
+        if let Some(hint) = self.agent_tools_connect_hint() {
+            lines.push(format!("The tools of Hex are available to each agent that Hex starts. To add them to another agent: {hint}"));
+        }
         lines.push(
-            "Local AI: Set Up llama.cpp... (ai.setup_llamacpp) picks the llama-server and model."
+            "Local AI: \"Set Up llama.cpp...\" selects llama-server and a model."
                 .to_owned(),
         );
-        self.agentic_state.diagnostics = Some(("Agent Systems".to_owned(), lines));
-        self.agentic_state.dirty = true;
+        self.agentic_tell("Agent Systems", &lines);
     }
 
-    /// The count of what the agents did through Hex, and how to connect an agent to its MCP server.
+    /// The count of what the agents did through Hex, and how to give the tools to one that Hex didn't start.
     fn agentic_show_harness(&mut self) {
         let calls = self.agentic_state.harness_calls;
         let mut lines = vec![if calls == 0 {
-            "No harness calls yet this session.".to_owned()
+            "No agent has used the tools of Hex".to_owned()
         } else {
-            format!("{calls} harness calls through HexRS so far this session.")
+            format!("Calls to tools of Hex by agents: {}", crate::words::counted(calls, "time"))
         }];
-        if let Ok(exe) = std::env::current_exe() {
-            lines.push(mcp::connect_hint(&exe));
-        }
-        self.agentic_state.diagnostics = Some(("Harness & MCP".to_owned(), lines));
-        self.agentic_state.dirty = true;
+        lines.extend(self.agent_tools_connect_hint());
+        self.agentic_tell("Hex Tools", &lines);
+    }
+
+    /// Says something in a dialog that only has to be read.
+    fn agentic_tell(&mut self, title: &str, lines: &[String]) {
+        let says = super::ask::Question::of(format!("agentic.{title}"), title, lines.join("\n\n"), vec![DialogChoice::new("Close")]);
+        self.ask(says.that_can_be_left(), |_, _| {});
     }
 
     /// "Agent Data": opens the data folder and says how large it is once counted.
     fn agentic_open_data(&mut self) {
-        let configured = self.settings.borrow().agent_data_folder.trim().to_owned();
-        let dir = if configured.is_empty() {
-            super::session::rust_hex_data_dir().map(|d| d.join("agents"))
-        } else {
-            Some(PathBuf::from(configured))
-        };
-        let Some(dir) = dir else {
-            self.set_status("HexRS has no data folder to open.", true);
+        let Some(dir) = super::session::rust_hex_data_dir().map(|data| data.join("agents")) else {
+            self.set_status("No data folder for Hex", true);
             return;
         };
         if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| open_in_shell(&dir)) {
-            self.set_status(format!("Couldn't open the folder: {e}"), true);
+            self.set_status(format!("Can't open the folder: {e}"), true);
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -458,7 +673,7 @@ impl super::HexApp {
                 let _ = tx.send(folder_size(&counted, 0));
             });
         self.agentic_state.data_size = Some(rx);
-        self.set_status(format!("Agent data: counting… {}", dir.display()), false);
+        self.set_status(format!("Agent data: calculating size... {}", dir.display()), false);
     }
 
     fn agentic_poll_data_size(&mut self) {
@@ -467,55 +682,94 @@ impl super::HexApp {
         };
         if let Ok(bytes) = rx.try_recv() {
             self.agentic_state.data_size = None;
-            self.set_status(format!("Agent data: {}", human_size(bytes)), false);
+            self.set_status(format!("Agent data: {}", crate::words::size_of(bytes)), false);
         }
     }
 
     fn agentic_say_connect(&mut self) {
-        let Ok(exe) = std::env::current_exe() else {
-            return;
-        };
-        let hint = mcp::connect_hint(&exe);
+        let Some(hint) = self.agent_tools_connect_hint() else { return };
         self.agentic_state.dirty = true;
         self.set_status(hint, false);
     }
 
-    /// Once a frame: providers, running turns, MCP, and the widget's events.
+    /// Once a frame: providers, running turns and the widget's events.
     pub(super) fn agentic_poll(&mut self, c: &mut SceneContext<'_>) {
-        if self.options.no_ai || !self.module_enabled(crate::modules::ModuleId::Agentic) {
+        let has_agents = self.module_enabled(ModuleId::Agentic);
+        // AI Edit writes with the model on this computer also where nobody wants agents.
+        if has_agents || self.module_enabled(ModuleId::LocalAi) {
+            self.agentic_poll_local(c);
+        }
+        if !has_agents {
+            if self.agentic_is_ending() {
+                self.agentic_poll_last(c);
+            }
             return;
         }
-        let now = self.now_ms();
         self.agentic_ensure_limits_loaded();
-        self.agentic_poll_local_ai();
         self.agentic_poll_versions();
         self.agentic_poll_data_size();
-        self.agentic_poll_mcp(now);
         self.agentic_poll_turns();
+        timed("what a turn has changed", "settle", || self.agentic_poll_settled());
+        if timed("the agents that wait", "look after", || self.agentic_poll_waits()) {
+            c.commands.request_redraw_after(Duration::from_secs(1));
+        }
+        timed("the agents of a chat", "follow", || self.agentic_poll_agents());
+        self.agentic_poll_undo();
+        timed("the turns", "keep", || self.agentic_keep_turns());
+        timed("the chats", "save", || self.agentic_save_meanwhile(c));
+        self.agent_tools_tell();
+        self.agent_tools_cards();
+        self.agentic_look_after_repair();
+        self.agent_tools_shut();
+        if !self.agentic_state.programs.is_empty() {
+            // Programs without work are ended after a while, also when nobody touches the window.
+            c.commands.request_redraw_after(Duration::from_secs(60));
+        }
         if self.agentic_poll_claims() {
             c.request_redraw();
         }
-        self.agentic_sync_hints();
+        timed("the notes in the code", "show", || self.agentic_sync_hints());
         if self.agentic_state.widget.is_none() || !self.agentic_state.active {
             return;
         }
-        self.agentic_handle_view_events();
-        if self.agentic_push_honesty() {
-            self.ui.request_redraw();
+        timed("a click in a chat", "do", || self.agentic_handle_view_events());
+        timed("the program of a chat", "start", || self.agentic_start_ahead());
+        self.agentic_poll_names();
+        // How long something has worked stands in the view, so it hears of it also when nothing else happens.
+        let every = if self.agentic_state.turns.is_empty() { AT_REST_MS } else { AT_WORK_MS };
+        let shown_for = self.now_ms().saturating_sub(self.agentic_state.shown_ms);
+        self.agentic_state.dirty |= timed("the changed scenes", "follow", || self.agentic_poll_scenes());
+        self.agentic_state.dirty |= shown_for >= every || self.agentic_state.says_more && shown_for >= SAYS_MS;
+        if self.agentic_state.says_more && !self.agentic_state.dirty {
+            c.commands.request_redraw_after(Duration::from_millis(SAYS_MS - shown_for));
+        }
+        c.commands.request_redraw_after(Duration::from_millis(every));
+        if timed("the turns of a chat", "show", || self.agentic_push_honesty()) {
+            // The view hears of it in the next frame.
             c.request_redraw();
         }
         for text in std::mem::take(&mut self.agentic_state.clipboard) {
             c.commands.copy_text(text);
         }
         if self.agentic_state.dirty {
-            self.agentic_push_snapshot();
-            self.agentic_state.dirty = false;
-            self.ui.request_redraw();
+            timed("the chats", "show", || self.agentic_push_snapshot());
+            (self.agentic_state.dirty, self.agentic_state.says_more) = (false, false);
+            self.agentic_state.shown_ms = self.now_ms();
+            // The view asks for a redraw of what has become another there, in the next frame.
             c.request_redraw();
         }
+        timed("the view of the agents", "follow", || self.agentic_follow(c));
     }
 
     fn agentic_poll_versions(&mut self) {
+        match self.agentic_state.found.as_ref().map(Receiver::try_recv) {
+            Some(Ok(found)) => {
+                self.agentic_state.found = None;
+                self.agentic_has_found(found);
+            }
+            Some(Err(TryRecvError::Disconnected)) => self.agentic_state.found = None,
+            Some(Err(TryRecvError::Empty)) | None => {}
+        }
         let Some(rx) = self.agentic_state.versions.as_ref() else {
             return;
         };
@@ -536,170 +790,11 @@ impl super::HexApp {
         }
     }
 
-    /// The MCP server for agents Hex starts: up while the setting and the module say so.
-    fn agentic_poll_mcp(&mut self, now: u64) {
-        let wanted = {
-            let s = self.settings.borrow();
-            s.mcp_server && s.module_enabled("agentic")
-        } || self.options.mcp;
-        let up = self.agentic_state.mcp.is_some();
-        if wanted && !up && !self.agentic_state.mcp_failed {
-            let Some(root) = self.primary_root() else {
-                return;
-            };
-            let data = super::session::rust_hex_data_dir();
-            match HttpServer::start(McpServer::new(root, data.clone()), 0, mcp::make_token()) {
-                Ok(server) => {
-                    if let Some(dir) = &data {
-                        let file = dir.join("agent-mcp.json");
-                        let config = serde_json::json!({
-                            "mcpServers": { "hex": {
-                                "type": "http",
-                                "url": server.url(),
-                                "headers": { "Authorization": format!("Bearer {}", server.token()) },
-                            } }
-                        });
-                        if std::fs::create_dir_all(dir).is_ok()
-                            && std::fs::write(&file, config.to_string()).is_ok()
-                        {
-                            self.agentic_state.mcp_config = Some(file);
-                        }
-                    }
-                    self.agentic_state.mcp = Some(server);
-                }
-                Err(error) => {
-                    self.agentic_state.mcp_failed = true;
-                    self.set_status(
-                        format!("The MCP server for agents did not start: {error}"),
-                        true,
-                    );
-                }
-            }
-        } else if !wanted && up {
-            self.agentic_state.mcp = None;
-            self.agentic_state.mcp_config = None;
-            self.agentic_state.mcp_failed = false;
-        }
-        // `hex_open` calls from agents: open the file at the line
-        if up && now >= self.agentic_state.open_polled_ms + 500 {
-            self.agentic_state.open_polled_ms = now;
-            if let Some(dir) = super::session::rust_hex_data_dir() {
-                for (path, line) in mcp::take_open_requests(&dir) {
-                    self.agentic_state.harness_calls += 1;
-                    self.queue.push(AppAction::OpenFileAt {
-                        path,
-                        line: line.saturating_sub(1),
-                        column: 0,
-                    });
-                }
-                for asked in mcp::take_line_questions(&dir) {
-                    self.agentic_state.harness_calls += 1;
-                    self.agentic_question_asked(asked);
-                }
-            }
-        }
-    }
-
-    fn agentic_poll_turns(&mut self) {
-        if self.agentic_state.turns.is_empty() {
-            return;
-        }
-        let ids: Vec<u64> = self.agentic_state.turns.keys().copied().collect();
-        let now = self.now_ms();
-        let mut calls = 0;
-        let mut alerts: Vec<String> = Vec::new();
-        let mut finished_ids: Vec<u64> = Vec::new();
-        let root = self.primary_root();
-        for id in ids {
-            let events = match self.agentic_state.turns.get_mut(&id) {
-                Some(turn) => turn.poll(),
-                None => continue,
-            };
-            if events.is_empty() {
-                continue;
-            }
-            let selected = self.agentic_state.fleet.selected == Some(id);
-            let mut finished = false;
-            let Some(chat) = self.agentic_state.fleet.chat_mut(id) else {
-                self.agentic_state.turns.remove(&id);
-                continue;
-            };
-            for event in events {
-                match event {
-                    DriverEvent::Text(text) => {
-                        chat.messages.push(Message::new(Role::Agent, text, now))
-                    }
-                    DriverEvent::Tool(text) => {
-                        calls += 1;
-                        chat.messages.push(Message::new(Role::Tool, text, now));
-                    }
-                    DriverEvent::Change {
-                        path,
-                        tool,
-                        old,
-                        new,
-                    } => {
-                        if let Some(journal) = self.agentic_state.honest.journals.get_mut(&id) {
-                            journal.touched(&agent_path(root.as_deref(), &path), &tool, &old, &new);
-                        }
-                        chat.changes.push(FileChange {
-                            path,
-                            tool,
-                            old,
-                            new,
-                        });
-                    }
-                    DriverEvent::Plan(items) => chat.plan = items,
-                    DriverEvent::Session(session) => chat.session = Some(session),
-                    DriverEvent::Cost(cost) => chat.cost += cost,
-                    DriverEvent::Notice(text) => {
-                        chat.messages.push(Message::new(Role::Notice, text, now))
-                    }
-                    DriverEvent::Failed(text) => {
-                        if text.starts_with("Llama.cpp stopped") {
-                            alerts.push(text.clone());
-                        }
-                        let mut message = Message::new(Role::Notice, text, now);
-                        message.error = true;
-                        chat.messages.push(message);
-                        chat.state = ChatState::Failed;
-                    }
-                    DriverEvent::Finished { code } => {
-                        finished = true;
-                        if chat.state == ChatState::Working {
-                            chat.state = if code.unwrap_or(0) == 0 {
-                                ChatState::Done
-                            } else {
-                                ChatState::Failed
-                            };
-                        }
-                    }
-                }
-                if !selected {
-                    chat.unread += 1;
-                }
-            }
-            if finished {
-                self.agentic_state.turns.remove(&id);
-                finished_ids.push(id);
-            }
-            self.agentic_state.dirty = true;
-        }
-        if !finished_ids.is_empty() {
-            for id in finished_ids {
-                self.agentic_turn_finished(id);
-            }
-            self.agentic_save_chats();
-        }
+    /// Counts calls that agents made.
+    pub(super) fn agentic_count_calls(&mut self, calls: usize) {
         self.agentic_state.harness_calls += calls;
-        if calls > 0 {
-            self.agentic_state.harness_saved_tokens += calls as u64 * 1200;
-            self.agentic_save_limits();
-        }
-        // an actionable error, as a notice card, not only a line in the chat
-        for alert in alerts {
-            self.set_status(alert, true);
-        }
+        self.agentic_state.dirty = true;
+        self.agentic_save_limits();
     }
 
     fn agentic_handle_view_events(&mut self) {
@@ -707,7 +802,7 @@ impl super::HexApp {
             return;
         };
         let events = match self.ui.get_mut::<AgenticView>(id) {
-            Some(view) => view.take_events(),
+            Some(view) => self.agentic_state.shown.hear(view),
             None => return,
         };
         for event in events {
@@ -720,14 +815,20 @@ impl super::HexApp {
         match event {
             AgenticEvent::NewChat => self.agentic_new_chat(),
             AgenticEvent::SelectChat(id) => self.agentic_select(id),
-            AgenticEvent::CloseChat(id) => {
-                if let Some(turn) = self.agentic_state.turns.remove(&id) {
-                    turn.stop();
-                }
-                self.agentic_state.fleet.remove(id);
-                self.agentic_forget_chat(id);
-                self.agentic_save_chats();
+            AgenticEvent::CloseChats(ids) => self.agentic_delete(&ids),
+            AgenticEvent::StopChats(ids) => self.agentic_stop_agents(&ids),
+            AgenticEvent::StopAgents(id) => {
+                let agents = self.agentic_state.fleet.agents_of(id);
+                self.agentic_stop_agents(&agents);
             }
+            AgenticEvent::TryAgain(id) => self.agentic_try_again(id),
+            AgenticEvent::ShowChanges(id) => {
+                self.agentic_select(id);
+                self.agentic_state.side = Side::Changes;
+            }
+            AgenticEvent::UndoChat(id) => self.agentic_ask_undo(id),
+            AgenticEvent::CopyAnswers(ids) => self.agentic_copy_answers(&ids),
+            AgenticEvent::CopyTask(id) => self.agentic_copy_task(id),
             AgenticEvent::RenameChat(id, title) => {
                 if let Some(chat) = self.agentic_state.fleet.chat_mut(id) {
                     chat.title = title;
@@ -743,55 +844,48 @@ impl super::HexApp {
                     chat.messages.clear();
                     chat.plan.clear();
                     chat.changes.clear();
+                    chat.queued.clear();
+                    (chat.accepted, chat.worked_ms) = ([0; 3], 0);
                     chat.session = None;
                     chat.unread = 0;
                     chat.state = ChatState::Idle;
+                    self.agentic_end_program(id);
+                    self.agentic_state.allowed.remove(&id);
                     self.agentic_forget_chat(id);
+                    self.agentic_forget_kept(id);
                     self.agentic_save_chats();
                 }
             }
             AgenticEvent::RetryFrom { chat, message } => {
                 self.agentic_fork_chat(chat, Some(message))
             }
-            AgenticEvent::PasteComposer => match DesktopClipboard::new().read_text() {
-                Ok(text) => {
-                    if let Some(view) = self
-                        .agentic_state
-                        .widget
-                        .and_then(|id| self.ui.get_mut::<AgenticView>(id))
-                    {
-                        view.paste_composer(&text);
-                    }
+            AgenticEvent::Copy(text) => self.agentic_state.clipboard.push(text),
+            AgenticEvent::OpenLink(page) => {
+                if let Err(why) = open_external_url(&page) {
+                    self.set_status(format!("Can't open the link: {why}"), true);
                 }
-                Err(_) => self.set_status("No clipboard text available", true),
-            },
+            }
             AgenticEvent::Filter(text) => self.agentic_state.fleet.filter = text,
             AgenticEvent::Send(text) => self.agentic_send(text),
+            AgenticEvent::SendLater(text) => self.agentic_send_later(text),
+            AgenticEvent::TakeBack(at) => self.agentic_take_from_queue(at),
+            AgenticEvent::Answer { question, answer } => self.agent_tools_answer(question, Some(answer)),
             AgenticEvent::Retry => self.agentic_retry_last(),
-            // the widget sends the card's prompt itself
-            AgenticEvent::Starter(_) => {}
             AgenticEvent::ProviderDetail(kind) => {
                 if kind == ProviderKind::Local {
-                    self.agentic_open_local_ai();
+                    self.agentic_open_local_page();
                 }
             }
             AgenticEvent::ToggleFleet => {
                 self.agentic_state.fleet_hidden = !self.agentic_state.fleet_hidden
             }
             AgenticEvent::Stop => self.agentic_stop_selected(),
-            AgenticEvent::Stage(stage) => self.agentic_state.stage = stage,
-            AgenticEvent::PickProvider(kind) => {
-                self.agentic_state.default_provider = Some(kind);
-                if let Some(id) = self.agentic_state.fleet.selected
-                    && !self.agentic_state.turns.contains_key(&id)
-                    && let Some(chat) = self.agentic_state.fleet.chat_mut(id)
-                    && chat.messages.is_empty()
-                {
-                    chat.provider = kind;
-                    chat.model.clear();
-                }
+            AgenticEvent::Side(side) => self.agentic_state.side = side,
+            AgenticEvent::Repairs => {
+                self.agentic_repair_command(repair::ALWAYS);
             }
-            AgenticEvent::CycleModel => self.agentic_cycle_model(),
+            AgenticEvent::Follow => self.agentic_switch_following(),
+            AgenticEvent::PickProvider(kind) => self.agentic_pick_provider(kind),
             AgenticEvent::PickModel(model) => {
                 if let Some(id) = self.agentic_state.fleet.selected
                     && let Some(chat) = self.agentic_state.fleet.chat_mut(id)
@@ -800,52 +894,67 @@ impl super::HexApp {
                     self.agentic_save_chats();
                 }
             }
-            AgenticEvent::CycleEffort => {
-                self.agentic_state.effort = (self.agentic_state.effort + 1) % EFFORTS.len()
-            }
             AgenticEvent::PickEffort(idx) => {
-                self.agentic_state.effort = idx.min(EFFORTS.len() - 1);
-            }
-            AgenticEvent::CycleMode => {
-                if let Some(id) = self.agentic_state.fleet.selected
-                    && let Some(chat) = self.agentic_state.fleet.chat_mut(id)
-                {
-                    chat.mode = chat.mode.next();
-                    self.agentic_save_chats();
-                }
+                self.agentic_state.effort = self.agentic_efforts().1.into_iter().nth(idx).unwrap_or_default();
             }
             AgenticEvent::PickMode(mode) => {
-                if let Some(id) = self.agentic_state.fleet.selected
-                    && let Some(chat) = self.agentic_state.fleet.chat_mut(id)
-                {
-                    chat.mode = mode;
+                if let Some(id) = self.agentic_state.fleet.selected {
+                    self.agentic_state.fleet.set_mode(id, mode);
                     self.agentic_save_chats();
                 }
             }
             AgenticEvent::AcceptChange(path) => {
-                if let Some(id) = self.agentic_state.fleet.selected
-                    && let Some(chat) = self.agentic_state.fleet.chat_mut(id)
-                {
-                    chat.changes.retain(|c| c.path != path);
-                    self.agentic_save_chats();
-                }
-                self.set_status(format!("Kept changes to {path}"), false);
+                self.agentic_accept(std::slice::from_ref(&path));
+                self.set_status(format!("Kept the changes to {path}"), false);
             }
-            AgenticEvent::RejectChange(path) => self.agentic_reject_change(&path),
-            AgenticEvent::DismissDiagnostics => {
-                self.agentic_state.diagnostics = None;
+            AgenticEvent::RejectChange(path) => {
+                if let Some(id) = self.agentic_state.fleet.selected {
+                    self.agentic_reject(id, vec![path]);
+                }
+            }
+            AgenticEvent::AcceptAll => {
+                let paths = self.agentic_changed_paths();
+                self.agentic_accept(&paths);
+                self.set_status(format!("Kept the changes to {}", crate::words::counted(paths.len(), "file")), false);
+            }
+            AgenticEvent::RejectAll => {
+                if let Some(id) = self.agentic_state.fleet.selected {
+                    self.agentic_reject(id, self.agentic_changed_paths());
+                }
             }
             AgenticEvent::AgentSystems => self.agentic_show_systems(),
             AgenticEvent::HarnessCalls => self.agentic_show_harness(),
             AgenticEvent::AgentData => self.agentic_open_data(),
             AgenticEvent::AttachFile => self.queue.push(AppAction::OpenFileDialog),
             AgenticEvent::AttachContext => self.agentic_attach_active_file(),
+            AgenticEvent::LookUp(asked) => self.agentic_look_up(asked),
             AgenticEvent::OpenSettings => self
                 .queue
                 .push(AppAction::RunCommand("settings.open".into())),
             AgenticEvent::OpenFile(path) => {
                 let path = self.agentic_file_path(&path);
                 self.queue.push(AppAction::OpenFile(path));
+            }
+            AgenticEvent::OpenNamed(named) => {
+                let path = self.agentic_file_path(&named.path);
+                let shows_scene = named.is_entity && self.engine_open_at(&path, named.line.unwrap_or(0));
+                match named.line {
+                    _ if shows_scene => {}
+                    Some(line) => self.queue.push(AppAction::OpenFileAt { path, line, column: 0 }),
+                    None => self.queue.push(AppAction::OpenFile(path)),
+                }
+            }
+            AgenticEvent::LookFrom(look) => {
+                let scene = self.agentic_file_path(&look.scene);
+                let from = steps::LookFrom::numbers(look.from.as_ref());
+                let at = steps::LookFrom::numbers(look.at.as_ref()).try_into().ok();
+                let from = Some(from).filter(|from| !from.is_empty());
+                if from.is_none() && look.entity.is_none() {
+                    // It was made with the camera of the scene.
+                    self.engine_open_at(&scene, 0);
+                } else {
+                    self.engine_look_as(&scene, &Look { from, at, entity: look.entity, ..Look::default() });
+                }
             }
             AgenticEvent::UndoTurn(turn) => self.agentic_undo(turn, None, None),
             AgenticEvent::UndoFile { turn, file } => self.agentic_undo(turn, Some(file), None),
@@ -877,337 +986,66 @@ impl super::HexApp {
         agent_path(self.primary_root().as_deref(), path)
     }
 
-    /// Puts a file back as it was before the agent's edits to it, on disk and in its open tab.
-    /// When that can't be done for certain nothing is touched and the card stays.
-    fn agentic_reject_change(&mut self, path: &str) {
-        let Some(id) = self.agentic_state.fleet.selected else {
-            return;
-        };
-        let Some(chat) = self.agentic_state.fleet.chat(id) else {
-            return;
-        };
-        let edits: Vec<(String, String)> = chat
-            .changes
-            .iter()
-            .filter(|change| change.path == path)
-            .map(|change| (change.old.clone(), change.new.clone()))
-            .collect();
-        if edits.is_empty() {
-            return;
-        }
-        if edits
-            .iter()
-            .any(|(old, new)| old.is_empty() || new.is_empty())
-        {
-            self.set_status(
-                format!(
-                    "Can't revert {path}: what it replaced wasn't recorded. Use Source Control, or Keep."
-                ),
-                true,
-            );
-            return;
-        }
-        let file = self.agentic_file_path(path);
-        let loaded = match read_document_file(&file) {
-            Ok(loaded) => loaded,
-            Err(err) => {
-                self.set_status(format!("Can't revert {path}: {err}"), true);
-                return;
+    /// Another agent. One that has already said something stays with its chat, and the new one gets a chat of its own.
+    fn agentic_pick_provider(&mut self, kind: ProviderKind) {
+        self.agentic_state.default_provider = Some(kind);
+        let Some(chat) = self.agentic_state.fleet.selected.and_then(|id| self.agentic_state.fleet.chat_mut(id)) else { return };
+        if chat.messages.is_empty() {
+            chat.provider = kind;
+            chat.model.clear();
+            if !chat.mode.is_for(kind) {
+                chat.mode = PermissionMode::default();
             }
-        };
-        let changed_since = || {
-            format!(
-                "Can't revert {path}: the agent's text was changed since. Use Source Control, or Keep."
-            )
-        };
-        let Some(on_disk) = revert_edits(&loaded.disk_text, &edits) else {
-            self.set_status(changed_since(), true);
-            return;
-        };
-        // An open tab with unsaved changes is reverted on its own text, so that they stay.
-        let tab = self.with_editor(|ed| {
-            let index = ed.index_of_path(&file)?;
-            let tab = ed.tab(index)?;
-            if tab.is_diff() {
-                return None;
-            }
-            let unsaved = tab
-                .is_dirty()
-                .then(|| (tab.document().text(), tab.document().line_ending()));
-            Some((index, unsaved))
-        });
-        // `with_editor` takes the live widget out; put it back before any of the returns below.
-        self.mount_active_editor();
-        let unsaved = match &tab {
-            Some((_, Some((text, ending)))) => match revert_edits(text, &edits) {
-                Some(text) => Some((text, *ending)),
-                None => {
-                    self.set_status(changed_since(), true);
-                    return;
-                }
-            },
-            _ => None,
-        };
-        let written = encode_text(&on_disk, loaded.encoding).and_then(|bytes| write_atomic(&file, &bytes));
-        if let Err(err) = written {
-            self.set_status(format!("Can't revert {path}: {err}"), true);
-            return;
+        } else if chat.provider != kind {
+            self.agentic_new_chat();
         }
-        if let Some((index, _)) = tab {
-            let lines = self.with_editor(|ed| {
-                ed.reload_tab(index).ok()?;
-                let doc = ed.tab_mut(index)?.document_mut();
-                if let Some((text, ending)) = &unsaved {
-                    doc.replace(text);
-                    doc.set_line_ending(*ending);
-                }
-                Some(doc.lines().to_vec())
-            });
-            if let Some(lines) = lines {
-                let now = self.now_ms();
-                self.tools.on_document_edited(&file, lines, now);
-            }
-            self.mount_active_editor();
-            self.tabs_dirty = true;
-        }
-        if let Some(chat) = self.agentic_state.fleet.chat_mut(id) {
-            chat.changes.retain(|change| change.path != path);
-            self.agentic_save_chats();
-        }
-        self.set_status(format!("Reverted the changes to {path}"), false);
     }
 
-    /// Keeps what a finished turn changed, sends the answers that waited for it and checks what it
-    /// claims about the tests.
-    fn agentic_turn_finished(&mut self, id: u64) {
-        if let Some(journal) = self.agentic_state.honest.journals.remove(&id)
-            && let Some(store) = undo_store()
-        {
-            let editor = &self.editor;
-            let known = |path: &Path| {
-                let tab = editor.tab(editor.index_of_path(path)?)?;
-                (!tab.is_diff()).then(|| tab.saved_text().to_owned())
-            };
-            let kept = store.finish(id, journal, known);
-            if let Err(error) = kept {
-                self.set_status(
-                    format!("This turn can't be undone from here, it wasn't kept: {error}"),
-                    true,
-                );
-            }
-            self.agentic_state.honest.shown_turns = None;
+    /// Finds where the changes of a chat stand in the files now, for the numbers in front of their lines.
+    fn agentic_find_lines(&mut self, id: u64) {
+        let root = self.primary_root();
+        let Some(chat) = self.agentic_state.fleet.chat_mut(id) else { return };
+        let mut texts: HashMap<PathBuf, Option<String>> = HashMap::new();
+        for change in &mut chat.changes {
+            let path = agent_path(root.as_deref(), &change.path);
+            let text = texts.entry(path).or_insert_with_key(|path| undo::read_text(path).ok().flatten());
+            change.line = text.as_ref().and_then(|text| changed::line_in(text, &change.new));
         }
+    }
+
+    /// What waits for the end of a turn, once it is known what the turn has changed: the answers and messages for the agent, and
+    /// what it claims about the tests.
+    fn agentic_turn_settled(&mut self, id: u64) {
+        self.agentic_find_lines(id);
         self.agentic_check_claim(id);
         self.agentic_send_answers(id);
+        self.agentic_send_queued(id);
+        if !self.agentic_state.turns.contains_key(&id) {
+            self.agentic_repair_turn_ended(id);
+        }
     }
 
+    /// Forgets the questions and notes of a chat, and what it has claimed.
     fn agentic_forget_chat(&mut self, id: u64) {
-        if let Some(store) = undo_store() {
-            store.forget(id);
-        }
         let honest = &mut self.agentic_state.honest;
         honest.journals.remove(&id);
+        honest.keeping.remove(&id);
         honest.questions.retain(|q| q.chat != id);
+        honest.notes.retain(|note| note.chat != Some(id));
         honest.checks.retain(|check| check.0 != id);
         honest.revision += 1;
         honest.shown_turns = None;
     }
 
-    /// Takes back a whole turn (`file` is `None`), one of its files or one hunk. Where anything
-    /// was changed since, nothing at all is written.
-    fn agentic_undo(&mut self, turn: u32, file: Option<usize>, hunk: Option<usize>) {
-        let Some(chat) = self.agentic_state.fleet.selected else {
-            return;
+    /// Puts a question of an agent beside a line. `chat` is the one that asks, a program from elsewhere asks in the chat
+    /// in front. `false` when there is none.
+    pub(super) fn agentic_question_asked(&mut self, chat: Option<u64>, path: PathBuf, line: usize, question: String) -> bool {
+        let Some(chat) = chat.or(self.agentic_state.fleet.selected) else {
+            return false;
         };
-        if !self.agentic_state.turns.is_empty() {
-            self.set_status("An agent is still working. Stop it first, or wait.", true);
-            return;
-        }
-        let Some(store) = undo_store() else {
-            return;
-        };
-        let listed = store.files(chat, turn);
-        let files = match file {
-            Some(at) => listed.get(at).copied().into_iter().collect(),
-            None => listed,
-        };
-        let mut plan = Vec::new();
-        let mut unrecorded = 0;
-        for file in files {
-            let Some(stored) = store.load(chat, turn, file) else {
-                continue;
-            };
-            // the rest of a turn can still be taken back without the files nothing was kept of
-            if stored.before == undo::Before::Unknown && hunk.is_none() {
-                unrecorded += 1;
-                continue;
-            }
-            match self.agentic_plan_undo(file, &stored, hunk) {
-                Ok(planned) => plan.push(planned),
-                Err(why) => {
-                    let name = stored.path.display();
-                    self.set_status(format!("Nothing was undone. {name}: {why}."), true);
-                    return;
-                }
-            }
-        }
-        if plan.is_empty() {
-            self.set_status(
-                "Nothing to undo: what those files held before wasn't recorded. Use Source Control.",
-                true,
-            );
-            return;
-        }
-        let count = plan.len();
-        let mut undone = Vec::with_capacity(count);
-        for planned in plan {
-            if let Err(why) = self.agentic_apply_undo(&planned) {
-                let name = planned.path.display();
-                self.set_status(format!("Stopped undoing at {name}: {why}"), true);
-                return;
-            }
-            store.taken_back(chat, turn, planned.file, planned.after.as_deref());
-            if planned.after.is_none() {
-                undone.push(planned.path);
-            }
-        }
-        // the change cards of files that no kept turn holds any more
-        let left = store.summaries(chat);
-        undone.retain(|path| {
-            !left
-                .iter()
-                .any(|turn| turn.files.iter().any(|f| &f.path == path))
-        });
-        let root = self.primary_root();
-        if let Some(chat) = self.agentic_state.fleet.chat_mut(chat) {
-            chat.changes.retain(|change| {
-                let path = agent_path(root.as_deref(), &change.path);
-                !undone.contains(&path)
-            });
-        }
-        self.agentic_save_chats();
-        self.agentic_state.honest.shown_turns = None;
-        let skipped = if unrecorded > 0 {
-            format!(" {unrecorded} weren't recorded and stay as they are.")
-        } else {
-            String::new()
-        };
-        let what = match (hunk, count) {
-            (Some(_), _) => "one change".to_owned(),
-            (None, 1) => "1 file".to_owned(),
-            (None, many) => format!("{many} files"),
-        };
-        self.set_status(format!("Undid {what}.{skipped}"), false);
-    }
-
-    /// What taking back one file would write, or why nothing may be.
-    fn agentic_plan_undo(
-        &mut self,
-        file: usize,
-        stored: &Stored,
-        hunk: Option<usize>,
-    ) -> Result<PlannedUndo, String> {
-        let path = stored.path.clone();
-        let current = undo::read_text(&path).map_err(|()| "it can't be read".to_owned())?;
-        let after = stored.after.as_deref();
-        let target = undo::undo_text(&stored.before, after, current.as_deref(), hunk)?;
-        let tab = self.with_editor(|ed| {
-            let index = ed.index_of_path(&path)?;
-            let tab = ed.tab(index)?;
-            if tab.is_diff() {
-                return None;
-            }
-            let unsaved = tab.is_dirty().then(|| tab.document().text());
-            Some((index, unsaved))
-        });
-        // `with_editor` takes the live widget out; put it back before any of the returns below.
-        self.mount_active_editor();
-        // An open tab with unsaved changes is undone on its own text, so that they stay.
-        let tab = match tab {
-            Some((index, Some(text))) => {
-                let text = normalize_to_lf(&text);
-                let undone = undo::undo_text(&stored.before, after, Some(&text), hunk)?;
-                let Some(undone) = undone else {
-                    return Err("it has unsaved changes".to_owned());
-                };
-                Some((index, Some(undone)))
-            }
-            tab => tab,
-        };
-        let windows_ends =
-            std::fs::read(&path).is_ok_and(|bytes| bytes.windows(2).any(|pair| pair == b"\r\n"));
-        let disk = target.map(|text| {
-            if windows_ends {
-                text.replace('\n', "\r\n")
-            } else {
-                text
-            }
-        });
-        let kept = match hunk {
-            Some(_) => undo::undo_text(&stored.before, after, after, hunk)?,
-            None => None,
-        };
-        // the last hunk of a file takes the whole change back
-        let kept = kept
-            .filter(|text| !matches!(&stored.before, undo::Before::Text(before) if before == text));
-        Ok(PlannedUndo {
-            file,
-            path,
-            disk,
-            tab,
-            after: kept,
-        })
-    }
-
-    fn agentic_apply_undo(&mut self, planned: &PlannedUndo) -> Result<(), String> {
-        let path = &planned.path;
-        let Some(text) = &planned.disk else {
-            return std::fs::remove_file(path).map_err(|error| error.to_string());
-        };
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
-        }
-        // the text carries its own byte order mark, when the file had one
-        write_atomic(path, text.as_bytes()).map_err(|error| error.to_string())?;
-        if let Some((index, unsaved)) = &planned.tab {
-            let lines = self.with_editor(|ed| {
-                let ending = ed.tab_mut(*index)?.document_mut().line_ending();
-                ed.reload_tab(*index).ok()?;
-                let doc = ed.tab_mut(*index)?.document_mut();
-                if let Some(text) = unsaved {
-                    doc.replace(text);
-                    doc.set_line_ending(ending);
-                }
-                Some(doc.lines().to_vec())
-            });
-            if let Some(lines) = lines {
-                let now = self.now_ms();
-                self.tools.on_document_edited(path, lines, now);
-            }
-            self.mount_active_editor();
-            self.tabs_dirty = true;
-        }
-        Ok(())
-    }
-
-    fn agentic_question_asked(&mut self, asked: mcp::LineQuestion) {
-        // the one agent that is running asked it; with several, the chat in front
-        let running = &self.agentic_state.turns;
-        let chat = match running.keys().next() {
-            Some(&id) if running.len() == 1 => Some(id),
-            _ => self.agentic_state.fleet.selected,
-        };
-        let Some(chat) = chat else {
-            return;
-        };
-        let path = agent_path(
-            self.primary_root().as_deref(),
-            &asked.path.to_string_lossy(),
-        );
         let name = path
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-        let line = asked.line;
         let honest = &mut self.agentic_state.honest;
         if honest.questions.len() >= MOST_QUESTIONS {
             honest.questions.remove(0);
@@ -1219,12 +1057,27 @@ impl super::HexApp {
             chat,
             path,
             line,
-            question: asked.question,
+            question,
             answer: None,
             hidden: false,
         });
         self.agentic_state.dirty = true;
-        self.set_status(format!("An agent asks about {name}:{line}"), false);
+        self.set_status(format!("Question from an agent about {name}:{line}"), false);
+        true
+    }
+
+    /// Puts a note of an agent beside a line. It stays until somebody closes it.
+    pub(super) fn agentic_note(&mut self, chat: Option<u64>, path: PathBuf, line: usize, text: String) {
+        let honest = &mut self.agentic_state.honest;
+        // A line has one note, and what is said later is what counts.
+        honest.notes.retain(|note| note.line != line || !same_debug_source(&note.path, &path));
+        if honest.notes.len() >= MOST_QUESTIONS {
+            honest.notes.remove(0);
+        }
+        honest.next_question += 1;
+        honest.revision += 1;
+        honest.notes.push(MarginNote { id: honest.next_question, chat, path, line, text });
+        self.agentic_state.dirty = true;
     }
 
     fn agentic_answer(&mut self, id: u64, answer: String) {
@@ -1237,7 +1090,7 @@ impl super::HexApp {
         let chat = question.chat;
         honest.revision += 1;
         if self.agentic_state.turns.contains_key(&chat) {
-            self.set_status("The answer is sent when the agent is done", false);
+            self.set_status("The answer is sent when the agent finishes", false);
         } else {
             self.agentic_send_answers(chat);
         }
@@ -1268,10 +1121,7 @@ impl super::HexApp {
         if text.is_empty() {
             return;
         }
-        let was = self.agentic_state.fleet.selected;
-        self.agentic_state.fleet.selected = Some(chat);
-        self.agentic_send_with_context(text.trim_end().to_owned(), false);
-        self.agentic_state.fleet.selected = was;
+        self.agentic_send_to(chat, text.trim_end().to_owned());
         // a send that didn't start keeps the answers for another try
         if self.agentic_state.turns.contains_key(&chat) {
             let honest = &mut self.agentic_state.honest;
@@ -1282,10 +1132,10 @@ impl super::HexApp {
         }
     }
 
-    /// Shows the questions about the open file as notes in its margin.
+    /// Shows the questions and notes about the open file in its margin.
     fn agentic_sync_hints(&mut self) {
         let honest = &mut self.agentic_state.honest;
-        if honest.questions.is_empty() && honest.hinted.is_none() {
+        if honest.questions.is_empty() && honest.notes.is_empty() && honest.hinted.is_none() {
             return;
         }
         {
@@ -1295,6 +1145,10 @@ impl super::HexApp {
                     closed.strip_prefix("ask:").and_then(|n| n.parse().ok()) == Some(q.id)
                 }) {
                     question.hidden = true;
+                    honest.revision += 1;
+                }
+                if let Some(id) = closed.strip_prefix("note:").and_then(|id| id.parse::<u64>().ok()) {
+                    honest.notes.retain(|note| note.id != id);
                     honest.revision += 1;
                 }
             }
@@ -1331,8 +1185,21 @@ impl super::HexApp {
                 line: q.line.saturating_sub(1),
                 // past the end: the note sits after the line's text
                 column: usize::MAX,
-                text: format!("{} (answer in Agents)", q.question),
+                text: format!("{} (answer in Agentic)", q.question),
             })
+            .chain(
+                self.agentic_state
+                    .honest
+                    .notes
+                    .iter()
+                    .filter(|note| same_debug_source(&note.path, path))
+                    .map(|note| AgentHint {
+                        id: format!("note:{}", note.id),
+                        line: note.line.saturating_sub(1),
+                        column: usize::MAX,
+                        text: note.text.clone(),
+                    }),
+            )
             .collect();
         let count = hints.len();
         let closed = Rc::clone(&self.agentic_state.honest.closed_hints);
@@ -1343,27 +1210,31 @@ impl super::HexApp {
             editor.set_agent_hints(hints);
         });
         let honest = &mut self.agentic_state.honest;
-        honest.hinted = (!honest.questions.is_empty()).then_some(Hinted { count, ..now });
+        honest.hinted = (!honest.questions.is_empty() || !honest.notes.is_empty()).then_some(Hinted { count, ..now });
         self.ui.request_redraw();
     }
 
     /// The turns and questions the view lists. `true` when it was given something new.
     fn agentic_push_honesty(&mut self) -> bool {
-        let selected = self.agentic_state.fleet.selected;
-        let honest = &self.agentic_state.honest;
-        let turns_stale = honest.shown_turns != selected;
-        let questions_stale = honest.shown_revision != honest.revision;
         let Some(widget) = self.agentic_state.widget else {
             return false;
         };
-        if !turns_stale && !questions_stale {
+        let selected = self.agentic_state.fleet.selected;
+        let honest = &mut self.agentic_state.honest;
+        let mut turns = honest.looks_for_turns.take();
+        if honest.shown_turns != selected {
+            // Until they are found there are none, because the ones from before may be gone.
+            turns = Some(Vec::new());
+            honest.looks_for_turns.stop();
+            if let Some((chat, store)) = selected.zip(undo_store()) {
+                let started = takes_back::Started::of(&self.agentic_state.fleet);
+                turns = honest.looks_for_turns.begin("agent-turns", self.tools.debug.waker(), move || started.turns_back(&store, chat)).or(turns);
+            }
+        }
+        let questions_stale = honest.shown_revision != honest.revision;
+        if turns.is_none() && !questions_stale {
             return false;
         }
-        let turns = turns_stale.then(|| {
-            selected
-                .zip(undo_store())
-                .map_or_else(Vec::new, |(chat, store)| store.summaries(chat))
-        });
         let questions = questions_stale.then(|| {
             honest
                 .questions
@@ -1385,10 +1256,10 @@ impl super::HexApp {
             return false;
         };
         if let Some(turns) = turns {
-            view.set_turns(turns);
+            self.agentic_state.shown.set_turns(view, turns);
         }
         if let Some(questions) = questions {
-            view.set_questions(questions);
+            self.agentic_state.shown.set_questions(view, questions);
         }
         self.agentic_state.honest.shown_turns = selected;
         self.agentic_state.honest.shown_revision = revision;
@@ -1417,6 +1288,18 @@ impl super::HexApp {
         if !claims {
             return;
         }
+        let state = &self.agentic_state;
+        let families = state.fleet.families();
+        let Some(whole) = families.whole(id) else { return };
+        let since = whole.chat.messages.iter().rposition(|message| message.role == Role::User).unwrap_or(0);
+        let rows = whole.chat.messages[since..].iter().filter(|message| message.role == Role::Tool).map(|message| message.text.as_str());
+        let by_itself = receipts::ran_by_itself(rows).map(str::to_owned);
+        let number = state.honest.numbers.get(&id).copied();
+        // Whoever only explains a test has nothing to prove.
+        let has_changed = whole.changes.iter().any(|(keeper, change)| *keeper != id || change.turn.is_none() || change.turn == number);
+        if !has_changed && by_itself.is_none() {
+            return;
+        }
         let run = [
             self.testing_last_receipt(),
             self.agentic_state.honest.task_run,
@@ -1425,7 +1308,7 @@ impl super::HexApp {
         .flatten()
         .max_by_key(|run| run.started);
         let Some((run, root)) = run.zip(self.primary_root()) else {
-            self.agentic_stamp(id, receipts::stamp(None, false));
+            self.agentic_stamp(id, receipts::stamp(None, false, by_itself.as_deref()));
             return;
         };
         let (send, stale) = std::sync::mpsc::channel();
@@ -1433,19 +1316,19 @@ impl super::HexApp {
             // the chat may be closed by then
             let _ = send.send(receipts::written_since(&root, run.started));
         });
-        self.agentic_state.honest.checks.push((id, run, stale));
+        self.agentic_state.honest.checks.push((id, run, stale, by_itself));
     }
 
     /// `true` while a claim is still being checked.
     fn agentic_poll_claims(&mut self) -> bool {
         let mut at = 0;
         while at < self.agentic_state.honest.checks.len() {
-            let (id, run, stale) = &self.agentic_state.honest.checks[at];
-            let (id, run) = (*id, *run);
+            let (id, run, stale, by_itself) = &self.agentic_state.honest.checks[at];
+            let (id, run, by_itself) = (*id, *run, by_itself.clone());
             match stale.try_recv() {
                 Ok(stale) => {
                     self.agentic_state.honest.checks.remove(at);
-                    self.agentic_stamp(id, receipts::stamp(Some(run), stale));
+                    self.agentic_stamp(id, receipts::stamp(Some(run), stale, by_itself.as_deref()));
                     self.agentic_save_chats();
                 }
                 Err(TryRecvError::Disconnected) => {
@@ -1458,7 +1341,7 @@ impl super::HexApp {
     }
 
     fn agentic_stamp(&mut self, id: u64, text: String) {
-        let now = self.now_ms();
+        let now = clock_ms();
         if let Some(chat) = self.agentic_state.fleet.chat_mut(id) {
             chat.messages.push(Message::new(Role::Notice, text, now));
             self.agentic_state.dirty = true;
@@ -1492,14 +1375,14 @@ impl super::HexApp {
         } else {
             &original.title
         };
-        let name = if prompt.is_some() {
-            format!("{title} (retry)")
-        } else {
-            format!("{title} (copy)")
+        let name = match (&prompt, original.is_helper()) {
+            (Some(_), _) => format!("{title} (retry)"),
+            // It stands among the chats now, and the agent stays below its own.
+            (None, true) => title.to_owned(),
+            (None, false) => format!("{title} (copy)"),
         };
         let (provider, model, mode) = (original.provider, original.model.clone(), original.mode);
-        let now = self.now_ms();
-        let id = self.agentic_state.fleet.new_chat(provider, now);
+        let id = self.agentic_state.fleet.new_chat(provider, clock_ms());
         if let Some(chat) = self.agentic_state.fleet.chat_mut(id) {
             chat.title = name;
             chat.model = model;
@@ -1507,9 +1390,8 @@ impl super::HexApp {
             chat.parent = Some(source);
             chat.messages = messages;
         }
-        self.agentic_state.stage = Stage::Chat;
         if let Some(prompt) = prompt {
-            self.agentic_send_with_context(prompt, true);
+            self.agentic_send(prompt);
         }
         self.agentic_save_chats();
     }
@@ -1537,32 +1419,38 @@ impl super::HexApp {
             let _ = write!(markdown, "\n## {role}\n\n{}\n", message.text);
         }
         self.agentic_state.clipboard.push(markdown);
-        self.set_status("Copied chat transcript", false);
+        self.set_status("Transcript copied", false);
     }
 
     fn agentic_model_options(&self, provider: ProviderKind) -> Vec<(String, String)> {
-        let local_model = self.settings.borrow().local_ai_chat_model.clone();
-        match provider {
-            ProviderKind::ClaudeCode => vec![
-                (String::new(), "Default model".to_owned()),
-                ("opus".to_owned(), "Opus".to_owned()),
-                ("sonnet".to_owned(), "Sonnet".to_owned()),
-                ("haiku".to_owned(), "Haiku".to_owned()),
-            ],
-            ProviderKind::Codex => vec![
-                (String::new(), "Default model".to_owned()),
-                ("gpt-5".to_owned(), "GPT-5".to_owned()),
-                ("gpt-5-codex".to_owned(), "GPT-5 Codex".to_owned()),
-            ],
-            ProviderKind::Local => vec![(local_model.clone(), {
-                if local_model.is_empty() {
-                    "Local model".to_owned()
-                } else {
-                    local_model
-                }
-            })],
-            ProviderKind::Antigravity => vec![(String::new(), "Default model".to_owned())],
+        if provider != ProviderKind::Local {
+            return self.agentic_state.models.of(provider).into_iter().map(|model| (model.value, model.name)).collect();
         }
+        let model = self.settings.borrow().local_ai_chat_model.clone();
+        let name = if model.is_empty() { "Local model".to_owned() } else { model.clone() };
+        vec![(model, name)]
+    }
+
+    /// The efforts that the model of the selected chat knows, the first one empty, and which of them is chosen. What was
+    /// chosen for another model and isn't known here is left to the program.
+    fn agentic_efforts(&self) -> (usize, Vec<String>) {
+        let state = &self.agentic_state;
+        let nobody = (state.default_provider.unwrap_or(ProviderKind::Local), "");
+        let (provider, model) = state.fleet.selected_chat().map_or(nobody, |chat| (chat.provider, chat.model.as_str()));
+        let mut words = vec![String::new()];
+        words.extend(state.models.efforts(provider, model));
+        let at = words.iter().position(|word| *word == state.effort).unwrap_or(0);
+        (at, words)
+    }
+
+    /// What a program hears of the chosen effort. Nothing, when the model doesn't know it.
+    fn agentic_effort(&self, provider: ProviderKind, model: &str) -> String {
+        let state = &self.agentic_state;
+        state.models.efforts(provider, model).into_iter().find(|word| *word == state.effort).unwrap_or_default()
+    }
+
+    fn agentic_models_file() -> Option<PathBuf> {
+        super::session::rust_hex_data_dir().map(|folder| folder.join("agents").join("models.json"))
     }
 
     /// Re-sends the most recent user message of the selected chat.
@@ -1586,34 +1474,9 @@ impl super::HexApp {
         }
     }
 
-    /// Cycles the model of the selected chat through what its provider is known for.
-    fn agentic_cycle_model(&mut self) {
-        let Some(id) = self.agentic_state.fleet.selected else {
-            return;
-        };
-        let provider = match self.agentic_state.fleet.chat(id) {
-            Some(c) => c.provider,
-            None => return,
-        };
-        let options: Vec<String> = self
-            .agentic_model_options(provider)
-            .into_iter()
-            .map(|(v, _)| v)
-            .collect();
-        let Some(chat) = self.agentic_state.fleet.chat_mut(id) else {
-            return;
-        };
-        let at = options
-            .iter()
-            .position(|m| *m == chat.model)
-            .map_or(0, |i| i + 1);
-        chat.model = options[at % options.len()].clone();
-        self.agentic_save_chats();
-    }
-
     fn agentic_attach_active_file(&mut self) {
         let Some(path) = self.editor.active_path().map(std::path::Path::to_path_buf) else {
-            self.set_status("No file is open to attach", true);
+            self.set_status("No file open to attach", true);
             return;
         };
         let name = self
@@ -1624,27 +1487,81 @@ impl super::HexApp {
                     .map(|p| p.to_string_lossy().replace('\\', "/"))
             })
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
-        if let Some(id) = self.agentic_state.widget
-            && let Some(view) = self.ui.get_mut::<AgenticView>(id)
-        {
-            let mut text = view.composer_text().to_owned();
-            if !text.is_empty() && !text.ends_with(' ') {
-                text.push(' ');
-            }
-            text.push_str(&format!("@{name} "));
-            view.set_composer_text(&text);
-        }
+        self.agentic_with_view(|shown, view| {
+            let before = view.composer.text();
+            let between = if before.is_empty() || before.ends_with(' ') { "" } else { " " };
+            let text = format!("{before}{between}{} ", mentions::file(&name));
+            shown.write(view, &text);
+        });
     }
 
     fn agentic_say_in_composer(&mut self, text: &str) {
-        if let Some(view) = self.agentic_state.widget.and_then(|id| self.ui.get_mut::<AgenticView>(id)) {
-            view.set_composer_text(text);
+        self.agentic_with_view(|shown, view| shown.write(view, text));
+    }
+
+    /// Keeps `text` until the turn of the selected chat is over.
+    fn agentic_send_later(&mut self, text: String) {
+        let fleet = &self.agentic_state.fleet;
+        let at_work = fleet.selected.filter(|id| self.agentic_state.turns.contains_key(id) && !fleet.chat(*id).is_some_and(Chat::is_inside));
+        match at_work.and_then(|id| self.agentic_state.fleet.chat_mut(id)) {
+            Some(chat) => {
+                chat.queued.push(text);
+                self.agentic_save_chats();
+            }
+            None => self.agentic_send(text),
         }
     }
 
-    /// Sends `text` as the next turn of the selected chat (a new chat when none is selected).
-    fn agentic_send(&mut self, text: String) {
-        self.agentic_send_with_context(text, false);
+    /// Gives back what waits, to be written on. What is there already stays behind it.
+    fn agentic_take_from_queue(&mut self, at: usize) {
+        let Some(chat) = self.agentic_state.fleet.selected.and_then(|id| self.agentic_state.fleet.chat_mut(id)) else { return };
+        if at >= chat.queued.len() {
+            return;
+        }
+        if let Some(many) = self.agentic_state.after_stop.get_mut(&chat.id).filter(|many| at < **many) {
+            *many -= 1;
+        }
+        let mut text = chat.queued.remove(at);
+        self.agentic_with_view(|shown, view| {
+            if !view.composer.text().trim().is_empty() {
+                text = format!("{text}\n{}", view.composer.text());
+            }
+            shown.write(view, &text);
+        });
+        self.agentic_save_chats();
+    }
+
+    /// Sends the next message that waited for the end of the turn. After one that failed or was stopped it still waits,
+    /// because it may not fit any more.
+    fn agentic_send_queued(&mut self, id: u64) {
+        if self.agentic_state.turns.contains_key(&id) {
+            return;
+        }
+        // What was written after the stop was meant for afterwards.
+        if let Some(many) = self.agentic_state.after_stop.remove(&id)
+            && let Some(chat) = self.agentic_state.fleet.chat_mut(id)
+        {
+            let mut texts: VecDeque<String> = chat.queued.drain(..many.min(chat.queued.len())).collect();
+            while let Some(text) = texts.pop_front() {
+                self.agentic_send_to(id, text.clone());
+                if !self.agentic_state.turns.contains_key(&id) {
+                    texts.push_front(text);
+                    break;
+                }
+            }
+            if let Some(chat) = self.agentic_state.fleet.chat_mut(id) {
+                chat.queued.splice(0..0, texts);
+            }
+            return;
+        }
+        let ended_well = |chat: &&mut Chat| chat.state == ChatState::Done && !chat.queued.is_empty();
+        let Some(text) = self.agentic_state.fleet.chat_mut(id).filter(ended_well).map(|chat| chat.queued.remove(0)) else { return };
+        self.agentic_send_to(id, text.clone());
+        if !self.agentic_state.turns.contains_key(&id)
+            && let Some(chat) = self.agentic_state.fleet.chat_mut(id)
+        {
+            chat.queued.insert(0, text);
+        }
     }
 
     /// Shows the agents and sends `text` to the selected chat, for a button elsewhere in Hex
@@ -1656,24 +1573,45 @@ impl super::HexApp {
         }
     }
 
-    fn agentic_send_with_context(&mut self, text: String, replay_history: bool) {
+    /// Sends `text` as the next turn of the selected chat (a new chat when none is selected).
+    fn agentic_send(&mut self, text: String) {
         if self.agentic_state.fleet.selected_chat().is_none() {
             self.agentic_new_chat();
         }
-        let Some(id) = self.agentic_state.fleet.selected else {
-            return;
-        };
-        if self.agentic_state.turns.contains_key(&id) {
-            self.set_status(
-                "The agent is still answering. Stop it first, or wait.",
-                true,
-            );
+        if let Some(id) = self.agentic_state.fleet.selected {
+            self.agentic_send_to(id, text);
+        }
+    }
+
+    /// The same for the chat `id`, whichever is in front.
+    fn agentic_send_to(&mut self, id: u64, text: String) {
+        // Agents were switched off meanwhile. What waits in a chat goes on waiting there.
+        if !self.module_enabled(ModuleId::Agentic) {
             return;
         }
-        let now = self.now_ms();
+        if let Some(agent) = self.agentic_state.fleet.chat(id).filter(|chat| chat.is_inside()) {
+            // Its program hears only its chat, which hands it on.
+            let text = format!("For your agent \u{201c}{}\u{201d}: {text}", agent.title);
+            let chat = self.agentic_state.fleet.program_of(id);
+            if self.agentic_state.fleet.selected == Some(id) {
+                self.agentic_select(chat);
+            }
+            return self.agentic_send_to(chat, text);
+        }
+        if self.agentic_state.turns.contains_key(&id) {
+            self.agentic_say_meanwhile(id, text);
+            return;
+        }
+        if let Some(chat) = self.agentic_state.fleet.chat_mut(id).filter(|chat| chat.lacks.is_some()) {
+            // It hears that after its task, as soon as it begins.
+            chat.messages.push(Message::new(Role::User, text, clock_ms()));
+            self.agentic_state.dirty = true;
+            return;
+        }
+        self.agentic_wait_for_providers();
+        let now = clock_ms();
         let local = self.agentic_local_setup();
         let folder = self.primary_root().unwrap_or_else(|| PathBuf::from("."));
-        let mcp_config = self.agentic_state.mcp_config.clone();
         let providers = self.agentic_state.providers.clone();
         let Some(chat) = self.agentic_state.fleet.chat_mut(id) else {
             return;
@@ -1686,8 +1624,13 @@ impl super::HexApp {
         {
             let mut note = Message::new(Role::Notice, why, now);
             note.error = true;
+            let why = note.text.clone();
             chat.messages.push(note);
             self.agentic_state.dirty = true;
+            if let Some((maker, _)) = provider.maker() {
+                let page = AppAction::RunCommand(format!("{MAKER}{}", provider.id()));
+                self.shell_ask(NoticeSeverity::Warning, why, vec![NoticeAction::new(format!("Open the {maker} Website"), page)], None);
+            }
             return;
         }
         // the local model that isn't where the settings say it is, said before a turn is started
@@ -1706,315 +1649,95 @@ impl super::HexApp {
         // this computer starts nothing.
         let again = text.clone();
         let goes_on = move |app: &mut Self| {
-            app.agentic_say_in_composer("");
-            app.agentic_send_with_context(again, replay_history);
+            if app.agentic_state.fleet.selected == Some(id) && app.module_enabled(ModuleId::Agentic) {
+                app.agentic_say_in_composer("");
+            }
+            app.agentic_send_to(id, again);
         };
         if provider != ProviderKind::Local && !self.tools_may_run("The agent", &folder, goes_on) {
-            self.agentic_say_in_composer(&text);
+            if self.agentic_state.fleet.selected == Some(id) {
+                self.agentic_say_in_composer(&text);
+            }
             return;
         }
         let Some(chat) = self.agentic_state.fleet.chat_mut(id) else {
             return;
         };
-        let mut history: Vec<(String, String)> = Vec::new();
-        let mut asked: Option<String> = None;
-        for m in &chat.messages {
-            match m.role {
-                Role::User => asked = Some(m.text.clone()),
-                Role::Agent => {
-                    if let Some(q) = asked.take() {
-                        history.push(("user".to_owned(), q));
-                        history.push(("assistant".to_owned(), m.text.clone()));
-                    }
-                }
-                _ => {}
-            }
-        }
+        let next = chat.next_turn(&text);
         if chat.title.is_empty() {
             chat.title = title_from(&text);
         }
-        chat.messages
-            .push(Message::new(Role::User, text.clone(), now));
+        let (mode, asked) = (chat.mode, text.clone());
+        chat.messages.push(Message::new(Role::User, text, now));
         chat.state = ChatState::Working;
-        let journal = ActiveTurn::begin(&folder, &text);
-        let prompt = if replay_history && provider != ProviderKind::Local && !history.is_empty() {
-            let mut prompt = String::from("Prior conversation for context:\n");
-            for (role, text) in &history {
-                let speaker = if role == "user" { "User" } else { "Agent" };
-                let _ = write!(prompt, "\n{speaker}: {text}\n");
-            }
-            let _ = write!(prompt, "\nCurrent user message:\n{text}");
-            prompt
-        } else {
-            text
-        };
+        chat.turn_began_ms = Some(now);
+        let model = chat.model.clone();
+        let effort = self.agentic_effort(provider, &model);
+        // The project is read before the program hears anything.
+        let before = self.agentic_follow_turn(id, &folder, &asked);
+        self.agentic_state.ahead.remove(&id);
         let request = TurnRequest {
             provider,
             program: info.and_then(|p| p.program),
-            prompt,
+            prompt: next.prompt,
+            anew: next.anew,
             folder,
-            model: chat.model.clone(),
-            mode: chat.mode,
-            session: chat.session.clone(),
-            mcp_config,
-            history,
+            model,
+            mode,
+            session: next.session,
+            tools: None,
+            history: next.history,
             local,
-            effort: EFFORT_WORDS[self.agentic_state.effort % EFFORT_WORDS.len()].to_owned(),
+            effort,
+            before: Some(before),
+            temp: None,
         };
-        let turn = driver::start_turn(request);
-        self.agentic_state.turns.insert(id, turn);
-        self.agentic_state.honest.journals.insert(id, journal);
-        self.agentic_state.stage = Stage::Chat;
+        self.agentic_start_turn(id, request);
+        self.agentic_state.dirty = true;
         self.agentic_save_chats();
     }
 
-    fn agentic_status_line(&self) -> (String, bool) {
+    /// The provider of the selected chat, or of the next one.
+    fn agentic_provider(&self) -> ProviderKind {
         let state = &self.agentic_state;
-        if !state.status.is_empty() {
-            return (state.status.clone(), state.status_error);
-        }
-        let selected = state.fleet.selected_chat();
-        let provider = selected
-            .map_or(state.default_provider.unwrap_or(ProviderKind::Local), |c| {
-                c.provider
-            });
-        // Show turn errors once inside the transcript's inline error card (with Retry), keeping
-        // the dedicated status header row clean instead of duplicating the error message.
-        if selected
-            .is_some_and(|c| c.messages.iter().any(|m| m.error) && c.state == ChatState::Failed)
-        {
-            return ("failed — see inline error card".to_owned(), true);
-        }
-        match state
-            .providers
-            .iter()
-            .find(|p| p.kind == provider)
-            .map(|p| &p.status)
-        {
-            Some(ProviderStatus::Missing(why)) => (why.clone(), true),
-            Some(ProviderStatus::Checking) | None => {
-                ("Looking for the agent programs...".to_owned(), false)
-            }
-            Some(ProviderStatus::Ready) => {
-                if provider == ProviderKind::Local
-                    && let LocalCheck::Broken(why) =
-                        providers::check_local(&self.agentic_local_setup())
-                {
-                    return (why, true);
-                }
-                ("ready".to_owned(), false)
-            }
+        state.fleet.selected_chat().map_or(state.default_provider.unwrap_or(ProviderKind::Local), |chat| chat.provider)
+    }
+
+    /// What keeps the agent of the selected chat from an answer. A turn that failed says it in the chat itself.
+    fn agentic_trouble(&self) -> Option<String> {
+        let kind = self.agentic_provider();
+        let status = self.agentic_state.providers.iter().find(|provider| provider.kind == kind).map(|provider| &provider.status);
+        match status {
+            Some(ProviderStatus::Missing(why)) => Some(why.clone()),
+            _ if kind == ProviderKind::Local => self.agentic_state.local.trouble(),
+            _ => None,
         }
     }
 
-    fn agentic_push_snapshot(&mut self) {
-        let Some(id) = self.agentic_state.widget else {
-            return;
-        };
-        let (status_line, status_is_error) = self.agentic_status_line();
-        let state = &self.agentic_state;
-        let selected = state.fleet.selected_chat();
-        let provider = selected
-            .map_or(state.default_provider.unwrap_or(ProviderKind::Local), |c| {
-                c.provider
-            });
-        let chats: Vec<ViewChat> = state
-            .fleet
-            .visible()
-            .into_iter()
-            .map(|c| ViewChat {
-                id: c.id,
-                title: c.title.clone(),
-                full_title: if c.title.ends_with('…') {
-                    c.messages
-                        .iter()
-                        .find(|message| message.role == Role::User)
-                        .filter(|message| title_from(&message.text) == c.title)
-                        .and_then(|message| {
-                            message
-                                .text
-                                .lines()
-                                .map(str::trim)
-                                .find(|line| !line.is_empty())
-                        })
-                        .map(str::to_owned)
-                } else {
-                    None
-                },
-                provider: c.provider,
-                selected: state.fleet.selected == Some(c.id),
-                running: state.turns.contains_key(&c.id),
-                has_messages: !c.messages.is_empty(),
-                needs_me: c.state == ChatState::Waiting,
-                unread: c.unread,
-                state: c.state,
-            })
-            .collect();
-        let providers: Vec<ViewProvider> = state
-            .providers
-            .iter()
-            .map(|p| {
-                let (session_pct, weekly_pct, tokens_saved) = state
-                    .provider_limits
-                    .get(&p.kind)
-                    .copied()
-                    .unwrap_or((None, None, 0));
-                ViewProvider {
-                    kind: p.kind,
-                    title: p.row_title(),
-                    ready: p.status.is_ready(),
-                    status: p.status.word().to_owned(),
-                    detail: match &p.status {
-                        ProviderStatus::Missing(why) => Some(why.clone()),
-                        _ => None,
-                    },
-                    session_pct,
-                    weekly_pct,
-                    tokens_saved,
-                }
-            })
-            .collect();
-        let inbox: Vec<ViewInbox> = state
-            .fleet
-            .chats
-            .iter()
-            .filter(|c| c.state == ChatState::Waiting || c.unread > 0)
-            .map(|c| ViewInbox {
-                chat: c.id,
-                title: if c.title.is_empty() {
-                    "New chat".to_owned()
-                } else {
-                    c.title.clone()
-                },
-                why: if c.state == ChatState::Waiting {
-                    "Waiting for you".to_owned()
-                } else {
-                    crate::words::counted(c.unread as usize, "new message")
-                },
-            })
-            .collect();
-        let recent_chats = state
-            .fleet
-            .chats
-            .iter()
-            .rev()
-            .take(12)
-            .map(|chat| {
-                let title = if chat.title.is_empty() {
-                    "New chat".to_owned()
-                } else {
-                    chat.title.clone()
-                };
-                (chat.id, title)
-            })
-            .collect();
-        let snapshot = ViewSnapshot {
-            summary: state.fleet.summary(),
-            chats,
-            recent_chats,
-            providers,
-            provider,
-            status_line,
-            status_is_error,
-            stage: state.stage,
-            selected_chat: state.fleet.selected,
-            messages: selected
-                .map(|c| {
-                    c.messages
-                        .iter()
-                        .map(|m| ViewMessage {
-                            role: m.role,
-                            text: m.text.clone(),
-                            error: m.error,
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            changes: selected
-                .map(|c| {
-                    c.changes
-                        .iter()
-                        .map(|f| ViewChange {
-                            path: f.path.clone(),
-                            tool: f.tool.clone(),
-                            old: f.old.clone(),
-                            new: f.new.clone(),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            plan: selected.map(|c| c.plan.clone()).unwrap_or_default(),
-            inbox,
-            model_label: selected
-                .map(|c| {
-                    if c.model.is_empty() {
-                        "Default model".to_owned()
-                    } else {
-                        c.model.clone()
-                    }
-                })
-                .unwrap_or_else(|| "Default model".to_owned()),
-            model_value: selected.map(|c| c.model.clone()).unwrap_or_default(),
-            model_options: self.agentic_model_options(provider),
-            effort_label: EFFORTS[state.effort % EFFORTS.len()].to_owned(),
-            effort_index: state.effort % EFFORTS.len(),
-            effort_options: EFFORTS.iter().map(|s| (*s).to_owned()).collect(),
-            mode_label: selected
-                .map_or(PermissionMode::Auto, |c| c.mode)
-                .label()
-                .to_owned(),
-            mode_value: selected.map_or(PermissionMode::Auto, |c| c.mode),
-            harness_calls: state.harness_calls,
-            harness_saved_tokens: state.harness_saved_tokens,
-            running: selected.is_some_and(|c| state.turns.contains_key(&c.id)),
-            fleet_visible: !state.fleet_hidden,
-            filter_active: !state.fleet.filter.is_empty(),
-            diagnostics: state.diagnostics.clone(),
-        };
-        if let Some(view) = self.ui.get_mut::<AgenticView>(id) {
-            view.set_snapshot(snapshot);
-        }
-    }
-
-    /// On quit: persists chats, stops every turn, the local llama-server Hex started, and the MCP server.
+    /// On quit: persists chats, stops every turn, the local llama-server Hex started, and the way to the tools.
     pub(super) fn agentic_shutdown(&mut self) {
+        let now = clock_ms();
+        self.agentic_state.fleet.chats.iter_mut().for_each(|chat| chat.turn_ends(now));
+        self.agentic_forget_removed();
+        self.agentic_forget_all_temps();
         self.agentic_save_chats();
-        // what running turns had changed can still be taken back next time
-        if let Some(store) = undo_store() {
-            for (id, journal) in self.agentic_state.honest.journals.drain() {
-                let _ = store.finish(id, journal, |_| None);
-            }
+        // Dropping a turn stops it, and dropping a program ends it.
+        let mut programs = std::mem::take(&mut self.agentic_state.programs);
+        let mut ends: HashMap<u64, Box<dyn FnOnce() + Send>> = HashMap::new();
+        for (id, turn) in self.agentic_state.turns.drain() {
+            let program = programs.remove(&id);
+            ends.insert(id, Box::new(move || drop((turn, program))));
         }
-        // Dropping a turn or the MCP server stops it.
-        for (_, turn) in self.agentic_state.turns.drain() {
-            self.farewell.run("hex-close-agent", move || drop(turn));
+        for (id, program) in programs {
+            ends.insert(id, Box::new(move || drop(program)));
         }
+        // What running turns had changed can still be taken back next time.
+        self.agentic_settle_all(ends);
+        let file = self.agentic_state.file.clone();
+        self.farewell.run("hex-close-chats", move || file.finish(Duration::from_secs(20)));
         self.farewell.run("hex-close-llama", driver::shutdown_local);
-        if let Some(mcp) = self.agentic_state.mcp.take() {
-            self.farewell.run("hex-close-mcp", move || drop(mcp));
-        }
+        self.agent_tools_close();
     }
-}
-
-type ChatEntries = Entries<serde_json::Value>;
-
-fn chat_entries(chats: &[Chat]) -> ChatEntries {
-    chats.iter().filter_map(|chat| Some((chat.id.to_string(), serde_json::to_value(chat).ok()?))).collect()
-}
-
-/// The chats in the file by their number, and the selected one. `None` without a file, an error when it is none of chats.
-fn read_chats(path: &std::path::Path) -> Result<Option<(ChatEntries, Option<u64>)>, ()> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(()),
-    };
-    let mut file: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| ())?;
-    let selected = file["selected"].as_u64();
-    let Some(serde_json::Value::Array(chats)) = file.get_mut("chats").map(serde_json::Value::take) else {
-        return Err(());
-    };
-    Ok(Some((chats.into_iter().map(|chat| (chat["id"].to_string(), chat)).collect(), selected)))
 }
 
 /// Opens a folder in the system's file manager.
@@ -2042,52 +1765,48 @@ impl super::HexApp {
         Self::agentic_data_chats_dir().map(|d| d.join("chats.json"))
     }
 
-    /// Writes the chats that changed here. Those of another Hex in the same file stay.
+    /// The chats as they are now, for the file at `path`.
+    fn agentic_chats_job(&self, path: &Path) -> chats_file::Job {
+        let fleet = &self.agentic_state.fleet;
+        chats_file::Job { path: path.to_path_buf(), chats: fleet.chats.clone(), selected: fleet.selected }
+    }
+
+    /// Writes the chats, on a thread of their own.
     fn agentic_save_chats(&mut self) {
+        (self.agentic_state.unsaved, self.agentic_state.saved_ms) = (false, clock_ms());
         if let Some(path) = Self::agentic_chats_file() {
-            self.agentic_save_chats_in(&path);
+            self.agentic_state.file.keep(self.agentic_chats_job(&path));
         }
     }
 
-    fn agentic_save_chats_in(&mut self, path: &std::path::Path) {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+    /// Once a frame: while an agent works the chats are written every few seconds.
+    fn agentic_save_meanwhile(&mut self, c: &mut SceneContext<'_>) {
+        if let Some(why) = self.agentic_state.file.trouble() {
+            self.log_output(why);
         }
-        // Two that save at once go one after the other. Without the lock it is still saved.
-        let lock = std::fs::File::create(path.with_extension("lock")).ok();
-        let _held = lock.as_ref().map(std::fs::File::lock);
-        let ours = chat_entries(&self.agentic_state.fleet.chats);
-        let now = match read_chats(path) {
-            Ok(now) => now.map(|(chats, _)| chats),
-            Err(()) => {
-                // Not ours to throw away.
-                let now = SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
-                let _ = std::fs::rename(path, path.with_extension(format!("broken-{now}.json")));
-                None
-            }
-        };
-        // Without a file nobody else has deleted anything.
-        let chats = now.map_or_else(|| ours.clone(), |now| merged(&ours, &self.agentic_state.chats_synced, &now));
-        let chats: Vec<_> = chats.into_iter().map(|(_, chat)| chat).collect();
-        let payload = serde_json::json!({ "selected": self.agentic_state.fleet.selected, "chats": chats });
-        let Ok(bytes) = serde_json::to_vec(&payload) else {
+        if !self.agentic_state.unsaved {
             return;
-        };
-        match write_atomic(path, &bytes) {
-            Ok(()) => self.agentic_state.chats_synced = ours,
-            Err(error) => self.log_output(format!("[agentic] the chats are not saved: {error}")),
+        }
+        let since = clock_ms().saturating_sub(self.agentic_state.saved_ms);
+        if since >= SAVE_MS {
+            self.agentic_save_chats();
+        } else {
+            c.commands.request_redraw_after(Duration::from_millis(SAVE_MS - since));
         }
     }
 
-    fn agentic_load_chats(&mut self, path: &std::path::Path) {
-        let Ok(Some((entries, selected))) = read_chats(path) else {
-            return;
-        };
-        // One that this Hex can't read stays in the file.
-        let chats: Vec<Chat> = entries.into_iter().filter_map(|(_, chat)| serde_json::from_value(chat).ok()).collect();
-        if !chats.is_empty() {
+    #[cfg(test)]
+    fn agentic_save_chats_in(&mut self, path: &Path) {
+        self.agentic_state.file.save(&self.agentic_chats_job(path));
+        if let Some(why) = self.agentic_state.file.trouble() {
+            self.log_output(why);
+        }
+    }
+
+    fn agentic_load_chats(&mut self, path: &Path) {
+        if let Some((chats, selected)) = chats_file::ChatsFile::load(path) {
             self.agentic_state.fleet.restore(chats, selected);
-            self.agentic_state.chats_synced = chat_entries(&self.agentic_state.fleet.chats);
+            self.agentic_state.file.has_read(&self.agentic_state.fleet.chats);
             self.agentic_state.dirty = true;
         }
     }
@@ -2104,6 +1823,9 @@ impl super::HexApp {
         if let Some(path) = Self::agentic_chats_file() {
             self.agentic_load_chats(&path);
         }
+        if let Some(file) = Self::agentic_models_file() {
+            self.agentic_state.models = Known::read(&file);
+        }
         let Some(path) = Self::agentic_limits_path() else {
             return;
         };
@@ -2117,24 +1839,7 @@ impl super::HexApp {
                 if let Some(calls) = cols.next().and_then(|s| s.parse::<usize>().ok()) {
                     self.agentic_state.harness_calls = calls;
                 }
-                if let Some(tokens) = cols.next().and_then(|s| s.parse::<u64>().ok()) {
-                    self.agentic_state.harness_saved_tokens = tokens;
-                }
-                continue;
             }
-            let kind = match key {
-                "local" => ProviderKind::Local,
-                "antigravity" => ProviderKind::Antigravity,
-                "claude" => ProviderKind::ClaudeCode,
-                "codex" => ProviderKind::Codex,
-                _ => continue,
-            };
-            let session = cols.next().and_then(|s| s.parse::<u8>().ok());
-            let weekly = cols.next().and_then(|s| s.parse::<u8>().ok());
-            let saved = cols.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
-            self.agentic_state
-                .provider_limits
-                .insert(kind, (session, weekly, saved));
         }
     }
 
@@ -2145,165 +1850,8 @@ impl super::HexApp {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let mut out = format!(
-            "harness\t{}\t{}\n",
-            self.agentic_state.harness_calls, self.agentic_state.harness_saved_tokens
-        );
-        for (kind, (session, weekly, saved)) in &self.agentic_state.provider_limits {
-            let key = match kind {
-                ProviderKind::Local => "local",
-                ProviderKind::Antigravity => "antigravity",
-                ProviderKind::ClaudeCode => "claude",
-                ProviderKind::Codex => "codex",
-            };
-            let s = session.map_or_else(String::new, |v| v.to_string());
-            let w = weekly.map_or_else(String::new, |v| v.to_string());
-            out.push_str(&format!("{key}\t{s}\t{w}\t{saved}\n"));
-        }
+        let out = format!("harness\t{}\n", self.agentic_state.harness_calls);
         let _ = std::fs::write(path, out);
-    }
-
-    /// Whether the floating `Local AI` window is open.
-    pub(super) fn agentic_local_ai_is_open(&self) -> bool {
-        self.agentic_state
-            .local_ai
-            .is_some_and(|window| self.window_is_open(window))
-    }
-
-    /// Opens the floating `Local AI` (`llama.cpp`) `960×680` subwindow.
-    pub(super) fn agentic_open_local_ai(&mut self) {
-        let window = match self.agentic_state.local_ai {
-            Some(window) => window,
-            None => {
-                let mut page = LocalAiWindow::new();
-                page.set_icon_font(self.theme.icon_font());
-                let frame = FloatingWindow::new("Local AI · llama.cpp")
-                    .with_icon("sparkle")
-                    .with_size(WindowSize::Large)
-                    .with_fixed_height(700.0)
-                    .with_body_padding(0.0);
-                let window = mount_window(&mut self.ui, frame, page);
-                self.agentic_state.local_ai = Some(window);
-                window
-            }
-        };
-        self.agentic_state.local_ai_dirty = true;
-        self.window_show(window);
-        self.agentic_sync_local_ai();
-    }
-
-    fn agentic_sync_local_ai(&mut self) {
-        let Some(id) = self.agentic_state.local_ai.map(|window| window.body) else {
-            return;
-        };
-        let local = self.agentic_local_setup();
-        let (running, status_line, issue) = match providers::check_local(&local) {
-            LocalCheck::Broken(why) => (false, "Stopped".to_owned(), Some(why)),
-            LocalCheck::Running => (true, format!("Ready on port {}", local.port), None),
-            LocalCheck::Startable { .. } => {
-                (false, format!("Configured for port {}", local.port), None)
-            }
-        };
-        let gpu_layers = if local.offload.eq_ignore_ascii_case("cpu") {
-            0
-        } else if local.offload.eq_ignore_ascii_case("gpu") {
-            99
-        } else {
-            32
-        };
-        let snap = LocalAiSnapshot {
-            server_path: local
-                .server
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default(),
-            model_path: local.model.clone(),
-            port: local.port,
-            context_len: if local.context == 0 {
-                16384
-            } else {
-                local.context
-            },
-            gpu_layers,
-            offload: local.offload.clone(),
-            running,
-            status_line,
-            issue,
-            logs: self.agentic_state.local_ai_logs.clone(),
-        };
-        if let Some(win) = self.ui.get_mut::<LocalAiWindow>(id) {
-            win.set_snapshot(snap);
-        }
-        self.agentic_state.local_ai_dirty = false;
-    }
-
-    fn agentic_poll_local_ai(&mut self) {
-        let Some(id) = self.agentic_state.local_ai.map(|window| window.body) else {
-            return;
-        };
-        let events = self
-            .ui
-            .get_mut::<LocalAiWindow>(id)
-            .map(LocalAiWindow::take_events)
-            .unwrap_or_default();
-        for ev in events {
-            match ev {
-                LocalAiEvent::BrowseServer => {
-                    self.ai_setup_llamacpp(true);
-                    self.agentic_state.local_ai_dirty = true;
-                }
-                LocalAiEvent::BrowseModel => {
-                    self.ai_setup_llamacpp(false);
-                    self.agentic_state.local_ai_dirty = true;
-                }
-                LocalAiEvent::ToggleServer(start) => {
-                    let local = self.agentic_local_setup();
-                    if start {
-                        let cancel = std::sync::atomic::AtomicBool::new(false);
-                        match driver::ensure_local(&local, &|_msg| {}, &cancel) {
-                            Ok(_port) => {
-                                self.agentic_state
-                                    .local_ai_logs
-                                    .push(format!("llama-server ready on port {}", local.port));
-                                self.set_status("Local AI server started", false);
-                            }
-                            Err(why) => {
-                                self.agentic_state.local_ai_logs.push(why.clone());
-                                self.set_status(why, true);
-                            }
-                        }
-                    } else {
-                        self.agentic_state
-                            .local_ai_logs
-                            .push("Stop requested for llama-server".to_owned());
-                        self.set_status("Local AI stop requested", false);
-                    }
-                    self.agentic_state.local_ai_dirty = true;
-                }
-                LocalAiEvent::SetContext(tokens) => {
-                    self.settings.borrow_mut().llamacpp_context = tokens as i32;
-                    self.agentic_state.local_ai_dirty = true;
-                }
-                LocalAiEvent::SetGpuLayers(layers) => {
-                    let mode = if layers == 0 {
-                        "cpu"
-                    } else if layers >= 90 {
-                        "gpu"
-                    } else {
-                        "hybrid"
-                    };
-                    self.settings.borrow_mut().llamacpp_offload = mode.to_owned();
-                    self.agentic_state.local_ai_dirty = true;
-                }
-                LocalAiEvent::RefreshStatus => {
-                    self.agentic_look_for_providers();
-                    self.agentic_state.local_ai_dirty = true;
-                }
-            }
-        }
-        if self.agentic_state.local_ai_dirty && self.agentic_local_ai_is_open() {
-            self.agentic_sync_local_ai();
-        }
     }
 }
 
@@ -2325,21 +1873,6 @@ fn folder_size(dir: &std::path::Path, depth: usize) -> u64 {
         .sum()
 }
 
-fn human_size(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
-    let mut size = bytes as f64;
-    let mut unit = 0;
-    while size >= 1024.0 && unit + 1 < UNITS.len() {
-        size /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{size:.1} {}", UNITS[unit])
-    }
-}
-
 /// Where a file an agent named is: agents run in the first folder of the workspace.
 fn agent_path(root: Option<&Path>, path: &str) -> PathBuf {
     let path = PathBuf::from(path);
@@ -2351,18 +1884,6 @@ fn agent_path(root: Option<&Path>, path: &str) -> PathBuf {
 
 fn undo_store() -> Option<UndoStore> {
     super::session::rust_hex_data_dir().map(|dir| UndoStore::new(&dir))
-}
-
-/// One file of an undo, worked out before anything is written.
-struct PlannedUndo {
-    file: usize,
-    path: PathBuf,
-    /// What to write; `None` deletes the file.
-    disk: Option<String>,
-    /// The open tab, with its new text when it has unsaved changes.
-    tab: Option<(usize, Option<String>)>,
-    /// The new kept state when only a hunk is taken back.
-    after: Option<String>,
 }
 
 #[cfg(test)]
@@ -2485,6 +2006,28 @@ mod tests {
     }
 
     #[test]
+    fn an_effort_is_only_sent_to_a_model_that_knows_it() {
+        let mut app = HexApp::new(LaunchOptions::default());
+        let kind = ProviderKind::Codex;
+        let model = |value: &str, efforts: &[&str]| Model {
+            value: value.to_owned(),
+            name: value.to_uppercase(),
+            efforts: efforts.iter().map(|word| (*word).to_owned()).collect(),
+        };
+        app.agentic_state.models.learn(kind, vec![model("", &["low"]), model("a", &["low", "max"]), model("b", &["low"])], None);
+        let chat = app.agentic_state.fleet.new_chat(kind, 1);
+        app.agentic_state.fleet.selected = Some(chat);
+        app.agentic_state.fleet.chat_mut(chat).expect("the chat").model = "a".to_owned();
+        app.agentic_state.effort = "max".to_owned();
+        assert_eq!(app.agentic_efforts(), (2, vec![String::new(), "low".to_owned(), "max".to_owned()]));
+        assert_eq!((app.agentic_effort(kind, "a").as_str(), app.agentic_effort(kind, "b").as_str()), ("max", ""));
+        app.agentic_state.fleet.chat_mut(chat).expect("the chat").model = "b".to_owned();
+        assert_eq!(app.agentic_efforts().0, 0, "the pill says what is sent");
+        let named = app.agentic_model_options(kind);
+        assert_eq!(named[1], ("a".to_owned(), "A".to_owned()));
+    }
+
+    #[test]
     fn an_agent_waits_until_the_folder_is_trusted_and_the_text_stays() {
         let (mut window, folder) = with_a_file("trust-agent");
         let hex = app(&mut window);
@@ -2495,7 +2038,7 @@ mod tests {
         hex.agentic_state.providers = vec![ProviderInfo { status: ProviderStatus::Ready, ..ProviderInfo::checking(kind) }];
         let chat = hex.agentic_state.fleet.new_chat(kind, 1);
         hex.agentic_state.fleet.selected = Some(chat);
-        hex.agentic_send("Change it".to_owned());
+        hex.agentic_send("Edit".to_owned());
         let messages = |hex: &HexApp| {
             let chat = hex.agentic_state.fleet.chats.iter().find(|it| it.id == chat).expect("the chat");
             chat.messages.iter().map(|message| message.text.clone()).collect::<Vec<_>>()
@@ -2503,7 +2046,7 @@ mod tests {
         assert!(hex.tools_state.after_trust.is_some());
         assert!(hex.agentic_state.turns.is_empty() && messages(hex).is_empty());
         let view = hex.agentic_state.widget.and_then(|id| hex.ui.get_mut::<AgenticView>(id)).expect("the view");
-        assert_eq!(view.composer_text(), "Change it");
+        assert_eq!(view.composer.text(), "Edit");
 
         // It goes on after the yes. The agent isn't there any more, so none starts here.
         hex.agentic_state.providers[0].status = ProviderStatus::Missing("Not installed".to_owned());
@@ -2515,9 +2058,117 @@ mod tests {
     }
 
     #[test]
-    fn sizes_are_said_in_the_largest_fitting_unit() {
-        assert_eq!(human_size(512), "512 B");
-        assert_eq!(human_size(1536), "1.5 KB");
-        assert_eq!(human_size(5 * 1024 * 1024), "5.0 MB");
+    fn a_question_stands_in_its_chat_and_on_a_card_only_while_another_is_in_front() {
+        let mut app = HexApp::new(LaunchOptions::default());
+        app.agentic_state.looked = true;
+        let kind = ProviderKind::Codex;
+        let (chat, other) = (app.agentic_state.fleet.new_chat(kind, 1), app.agentic_state.fleet.new_chat(kind, 1));
+        app.agentic_set_active(true);
+        app.agentic_select(chat);
+        app.agentic_state.fleet.chat_mut(chat).expect("the chat").state = ChatState::Working;
+        let push = |number| Question { number, says: "wants to run `git push`. Reason: You asked for it".to_owned(), about: About::Command("git push".to_owned()) };
+        app.agent_tools_ask_for(chat, chat, push(1));
+        app.agent_tools_ask_for(chat, chat, push(2));
+        let asks = app.agent_tools_asks(chat);
+        assert_eq!((asks.len(), app.agent_tools_asks(other).len()), (2, 0));
+        assert_eq!([&asks[0].asks, &asks[0].code, &asks[0].about], ["May it run this command?", "git push", "Reason: You asked for it"]);
+        let labels: Vec<&str> = asks[0].answers.iter().map(|(label, _)| label.as_str()).collect();
+        assert_eq!((labels, asks[0].has_no), (vec!["Run It Once", "No"], true));
+        assert!(app.shell_open_cards_test().is_empty(), "it stands in front of the person already");
+        let row = rows::note(&app.agentic_state.fleet.families().whole(chat).expect("the chat"), app.agent_tools_wants(chat).as_deref());
+        assert!(row.starts_with("wants to run git push"), "{row}");
+
+        app.agentic_select(other);
+        app.agent_tools_cards();
+        assert_eq!(app.shell_open_cards_test(), [["Run It Once", "Show Chat", "No"]; 2]);
+        // They say the same, and the card of the other one stays.
+        app.agent_tools_answer(asks[0].id, None);
+        app.agent_tools_cards();
+        assert_eq!(app.shell_open_cards_test().len(), 1);
+        assert_eq!(app.agentic_state.fleet.chat(chat).expect("the chat").state, ChatState::Waiting);
+
+        assert!(app.agentic_handle_command(&format!("{SHOW_QUESTION}{}", asks[1].id)));
+        assert_eq!(app.agentic_state.fleet.selected, Some(chat));
+        app.agentic_handle_event(AgenticEvent::Answer { question: asks[1].id, answer: 2 });
+        assert!(app.agent_tools_asks(chat).is_empty());
+        assert_eq!(app.agentic_state.fleet.chat(chat).expect("the chat").state, ChatState::Working);
+    }
+
+    #[test]
+    fn what_waits_for_the_end_of_a_turn_is_never_lost() {
+        let mut app = HexApp::new(LaunchOptions::default());
+        let kind = ProviderKind::Codex;
+        app.agentic_state.looked = true;
+        app.agentic_state.providers = vec![ProviderInfo { status: ProviderStatus::Missing("Not installed".to_owned()), ..ProviderInfo::checking(kind) }];
+        let id = app.agentic_state.fleet.new_chat(kind, 1);
+        let queued = |app: &HexApp| app.agentic_state.fleet.chat(id).expect("the chat").queued.clone();
+        app.agentic_state.fleet.chat_mut(id).expect("the chat").queued = vec!["First".to_owned(), "Then".to_owned()];
+        for (state, said) in [(ChatState::Stopped, 0), (ChatState::Failed, 0), (ChatState::Done, 1)] {
+            app.agentic_state.fleet.chat_mut(id).expect("the chat").state = state;
+            app.agentic_send_queued(id);
+            assert_eq!((queued(&app).len(), app.agentic_state.fleet.chat(id).expect("the chat").messages.len()), (2, said), "{state:?}");
+        }
+        app.agentic_set_active(true);
+        app.agentic_say_in_composer("and this");
+        app.agentic_handle_event(AgenticEvent::TakeBack(0));
+        app.agentic_with_view(|_, view| assert_eq!(view.composer.text(), "First\nand this"));
+        assert_eq!(queued(&app), ["Then"]);
+    }
+
+    #[test]
+    fn all_changes_are_taken_back_and_what_cannot_be_stays_in_the_list() {
+        let (mut window, folder) = with_a_file("reject-all");
+        let hex = app(&mut window);
+        let root = hex.primary_root().expect("a folder");
+        let chat = hex.agentic_state.fleet.new_chat(ProviderKind::Codex, 1);
+        for (name, there) in [("Gate.hor", "one\nnew\n"), ("Door.hor", "written by the person since\n")] {
+            std::fs::write(root.join(name), there).expect("written");
+            let change = FileChange { path: name.to_owned(), tool: "Edit".to_owned(), old: "old".to_owned(), new: "new".to_owned(), ..FileChange::default() };
+            hex.agentic_state.fleet.chat_mut(chat).expect("the chat").changes.push(change);
+        }
+        hex.agentic_find_lines(chat);
+        let lines = |hex: &HexApp| hex.agentic_state.fleet.chat(chat).expect("the chat").changes.iter().map(|change| (change.path.clone(), change.line)).collect::<Vec<_>>();
+        assert_eq!(lines(hex), [("Gate.hor".to_owned(), Some(2)), ("Door.hor".to_owned(), None)]);
+        hex.agentic_handle_event(AgenticEvent::RejectAll);
+        assert_eq!(lines(hex), [("Door.hor".to_owned(), None)]);
+        assert_eq!(std::fs::read_to_string(root.join("Gate.hor")).expect("the file"), "one\nold\n");
+        assert_eq!(hex.status.message, "Reverted the changes to 1 file. Can't revert Door.hor: the file was changed after the agent's edit. Check Source Control for the previous version.");
+        hex.agentic_handle_event(AgenticEvent::AcceptAll);
+        assert_eq!(hex.agentic_state.fleet.chat(chat).expect("the chat").accepted, [1, 1, 1]);
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn another_agent_gets_a_chat_of_its_own_when_something_was_said() {
+        let mut app = HexApp::new(LaunchOptions::default());
+        let id = app.agentic_state.fleet.new_chat(ProviderKind::Codex, 1);
+        app.agentic_handle_event(AgenticEvent::PickProvider(ProviderKind::ClaudeCode));
+        assert_eq!((app.agentic_state.fleet.chats.len(), app.agentic_provider()), (1, ProviderKind::ClaudeCode));
+        say(&mut app, id, "Hello");
+        app.agentic_handle_event(AgenticEvent::PickProvider(ProviderKind::ClaudeCode));
+        assert_eq!(app.agentic_state.fleet.chats.len(), 1);
+        app.agentic_handle_event(AgenticEvent::PickProvider(ProviderKind::Codex));
+        assert_eq!((app.agentic_state.fleet.chats.len(), app.agentic_provider()), (2, ProviderKind::Codex));
+        assert_eq!(app.agentic_state.fleet.chat(id).expect("the chat").provider, ProviderKind::ClaudeCode);
+    }
+
+    #[test]
+    fn a_copy_of_a_chat_knows_what_was_said() {
+        let mut app = HexApp::new(LaunchOptions::default());
+        let original = app.agentic_state.fleet.new_chat(ProviderKind::ClaudeCode, 1);
+        say(&mut app, original, "Remember the word marzipan");
+        let chat = app.agentic_state.fleet.chat_mut(original).expect("the chat");
+        chat.messages.push(Message::new(Role::Agent, "I do.", 1));
+        chat.session = Some("of the original".to_owned());
+
+        app.agentic_fork_chat(original, None);
+        let copy = app.agentic_state.fleet.selected.expect("the copy is shown");
+        assert_ne!(copy, original);
+        let next = app.agentic_state.fleet.chat_mut(copy).expect("the copy").next_turn("Which word?");
+        assert_eq!(next.session, None, "the copy has a conversation of its own");
+        assert!(next.prompt.contains("marzipan") && next.prompt.ends_with("Which word?"), "{}", next.prompt);
+        let next = app.agentic_state.fleet.chat_mut(original).expect("the chat").next_turn("Which word?");
+        assert_eq!((next.prompt.as_str(), next.session.as_deref()), ("Which word?", Some("of the original")));
     }
 }

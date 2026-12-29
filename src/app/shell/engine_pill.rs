@@ -1,13 +1,11 @@
 //! The way of the Engine workspace out of the window and back: the button beside "Engine" in the title bar, its menu, and
 //! dragging it out.
 
-use std::collections::HashMap;
-
 use glam::{Vec2, vec2};
 use horizon_core::Origin;
 use horizon_input::{InputEvent, InputState, MouseButton, Phase};
 use horizon_layout::Style;
-use horizon_ui::commands::{MenuItemModel, MenuModel};
+use horizon_ui::menus::MenuEntries;
 use horizon_ui::{Action, WidgetId};
 
 use super::modes::{PILL_Z, WorkspaceMode};
@@ -38,9 +36,9 @@ pub(super) struct EnginePill {
 /// Every place the workspace can go to from here, as the menu shows it. `None` is a line between two groups.
 fn entries(is_out: bool, displays: &[(usize, bool)]) -> Vec<Option<(String, String)>> {
     let mut entries = if is_out {
-        vec![Some(("Bring to the Front".to_owned(), TO_FRONT.to_owned())), Some(("Dock into This Window".to_owned(), OUT.to_owned()))]
+        vec![Some(("Bring to Front".to_owned(), TO_FRONT.to_owned())), Some(("Dock in This Window".to_owned(), OUT.to_owned()))]
     } else {
-        vec![Some(("Open in Its Own Window".to_owned(), OUT.to_owned()))]
+        vec![Some(("Open in Separate Window".to_owned(), OUT.to_owned()))]
     };
     if displays.len() > 1 {
         entries.push(None);
@@ -75,11 +73,11 @@ impl HexApp {
                 ..Style::default()
             },
         );
-        let keys = shortcut_for_command_id(OUT, &self.keybindings.borrow()).map(keys_shown).unwrap_or_default();
+        let keys = shortcut_for_command_id(OUT, &self.keybindings.borrow()).map(|keys| format!("({})", keys_shown(keys))).unwrap_or_default();
         let (of_engine, of_button) = if is_out {
-            ("The engine workspace is in its own window. Click to bring it to the front".to_owned(), "Bring its window to the front".to_owned())
+            ("The Engine workspace is open in a separate window\nClick to bring it to the front".to_owned(), "Bring Window to Front".to_owned())
         } else {
-            (WorkspaceMode::Engine.tooltip().to_owned(), format!("Open in its own window {keys}"))
+            (WorkspaceMode::Engine.tooltip().to_owned(), format!("Open in Separate Window {keys}"))
         };
         self.ui.set_tooltip(engine, Some(&of_engine));
         self.ui.set_tooltip(button, Some(of_button.trim_end()));
@@ -120,23 +118,19 @@ impl HexApp {
         if !self.shell_is_on_engine(at) {
             return false;
         }
-        let keys = shortcut_for_command_id(OUT, &self.keybindings.borrow()).map(keys_shown).unwrap_or_default();
+        let keys = self.shell_menu_keys();
         let displays = self.engine_displays();
-        let mut model = MenuModel::new("Engine");
-        let mut actions = HashMap::new();
-        for (id, entry) in (1..).zip(entries(self.engine_state.out.is_some(), &displays)) {
+        let mut menu = MenuEntries::new();
+        for entry in entries(self.engine_state.out.is_some(), &displays) {
             let Some((label, command)) = entry else {
-                model.add_separator();
+                menu.add_separator();
                 continue;
             };
-            let mut item = MenuItemModel::action(id, label);
-            if command == OUT {
-                item.shortcut.clone_from(&keys);
-            }
-            model.add_item(item);
-            actions.insert(id, AppAction::RunCommand(command));
+            let action = AppAction::RunCommand(command);
+            let keys = keys(&action).unwrap_or_default();
+            menu.add(label, action).shortcut = keys;
         }
-        self.shell_open_menu_at(at, model, actions);
+        self.shell_open_menu_at(at, menu);
         true
     }
 
@@ -156,7 +150,7 @@ impl HexApp {
                         && from.distance(at) > DRAGS_FROM
                     {
                         *drags = true;
-                        self.set_status("Let go outside of the window to open the Engine there", false);
+                        self.set_status("Release outside of the window to open the Engine workspace there", false);
                     }
                 }
                 Phase::Up | Phase::Cancel => {
@@ -187,15 +181,61 @@ impl HexApp {
 
 #[cfg(test)]
 mod tests {
-    use super::entries;
+    use std::fs;
+
+    use horizon::GameEngine;
+    use horizon_input::{InputEvent, MouseButton, Phase, Pointer};
+
+    use super::{WorkspaceMode, entries};
+    use crate::app::shortcut_tests::{TEXT, app};
+    use crate::app::typing_tests::Window;
+    use crate::{HexApp, LaunchOptions};
+
+    /// Once over the start page and once over a file.
+    #[test]
+    fn a_click_within_one_frame_opens_the_engine() {
+        let folder = std::env::temp_dir().join(format!("hex-quick-click-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let project = folder.join("project");
+        fs::create_dir_all(&project).expect("a temporary folder");
+        let file = project.join("main.rs");
+        fs::write(&file, TEXT).expect("a file");
+        let mut hex = HexApp::new(LaunchOptions::default());
+        hex.test_data_dir = Some(folder.join("data"));
+        let mut window = Window(GameEngine::new(Default::default()));
+        window.0.set_scene(hex);
+        window.frame();
+        app(&mut window).open_folder(project);
+        for over in ["the start page", "a file"] {
+            if over == "a file" {
+                app(&mut window).engine_leave();
+                app(&mut window).open_file_at(file.clone(), None, None);
+            }
+            window.comes_to_rest();
+            let hex = app(&mut window);
+            assert!(!hex.engine_active(), "{over}");
+            let tab = hex.shell_mode_pill(WorkspaceMode::Engine).expect("the tab");
+            let at = hex.ui.bounds(tab).expect("its place").center();
+            assert_eq!(hex.ui.hit_test(at), Some(tab), "{over}");
+            for phase in [Phase::Move, Phase::Down, Phase::Up] {
+                window.0.push_input(InputEvent::Pointer(Pointer::mouse(phase, at, MouseButton::Left)));
+            }
+            window.frame();
+            assert!(app(&mut window).engine_active(), "over {over}");
+            window.comes_to_rest();
+            assert!(app(&mut window).engine_active(), "it stays open over {over}");
+        }
+        drop(window);
+        let _ = fs::remove_dir_all(folder);
+    }
 
     #[test]
     fn the_menu_names_the_displays_that_dont_have_the_window() {
         let labels = |is_out, displays: &[(usize, bool)]| {
             entries(is_out, displays).into_iter().map(|entry| entry.map_or("-".to_owned(), |(label, _)| label)).collect::<Vec<_>>()
         };
-        assert_eq!(labels(false, &[(1, true)]), ["Open in Its Own Window"]);
-        assert_eq!(labels(true, &[(1, false), (2, true)]), ["Bring to the Front", "Dock into This Window", "-", "Move to Display 1"]);
-        assert_eq!(labels(false, &[(1, true), (2, false)]), ["Open in Its Own Window", "-", "Open on Display 2"]);
+        assert_eq!(labels(false, &[(1, true)]), ["Open in Separate Window"]);
+        assert_eq!(labels(true, &[(1, false), (2, true)]), ["Bring to Front", "Dock in This Window", "-", "Move to Display 1"]);
+        assert_eq!(labels(false, &[(1, true), (2, false)]), ["Open in Separate Window", "-", "Open on Display 2"]);
     }
 }

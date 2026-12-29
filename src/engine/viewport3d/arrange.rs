@@ -6,7 +6,7 @@ use glam::{Affine3A, Vec3};
 use super::super::document::{Document, Place3};
 use super::super::{EngineWorkspaceView, Hit, Popup};
 use super::selection;
-use super::super::camera3d::Eye;
+use horizon::scene_view::ViewCamera;
 use super::{Span, Viewport3D, join};
 
 /// One entry of the menu "Arrange". The numbers are axes of the world.
@@ -32,20 +32,20 @@ pub(in super::super) enum Arrange {
 
 /// What can be lined up, with its words.
 const LINES: [(Arrange, &str); 9] = [
-    (Arrange::Low(0), "Align left (X)"),
-    (Arrange::Middle(0), "Align centers (X)"),
-    (Arrange::High(0), "Align right (X)"),
-    (Arrange::Low(1), "Align bottom (Y)"),
-    (Arrange::Middle(1), "Align middle (Y)"),
-    (Arrange::High(1), "Align top (Y)"),
-    (Arrange::Low(2), "Align back (Z)"),
-    (Arrange::Middle(2), "Align centers (Z)"),
-    (Arrange::High(2), "Align front (Z)"),
+    (Arrange::Low(0), "Align Left"),
+    (Arrange::Middle(0), "Align Centers"),
+    (Arrange::High(0), "Align Right"),
+    (Arrange::Low(1), "Align Bottom"),
+    (Arrange::Middle(1), "Align Middle"),
+    (Arrange::High(1), "Align Top"),
+    (Arrange::Low(2), "Align Back"),
+    (Arrange::Middle(2), "Align Centers"),
+    (Arrange::High(2), "Align Front"),
 ];
 const SPREADS: [(Arrange, &str); 3] = [
-    (Arrange::Spread(0), "Distribute horizontally (X)"),
-    (Arrange::Spread(1), "Distribute vertically (Y)"),
-    (Arrange::Spread(2), "Distribute in depth (Z)"),
+    (Arrange::Spread(0), "Distribute Horizontally"),
+    (Arrange::Spread(1), "Distribute Vertically"),
+    (Arrange::Spread(2), "Distribute in Depth"),
 ];
 
 /// How far each box goes along an axis so that all have their side, or their middle, where the last one has it.
@@ -107,16 +107,16 @@ impl EngineWorkspaceView {
         if several > 2 {
             entries.extend(SPREADS);
         }
-        entries.push((Arrange::SetDown, "Snap to floor (End)"));
+        entries.push((Arrange::SetDown, "Snap to Ground"));
         entries.push((Arrange::Group, "Group"));
         if chosen.iter().any(|index| document.is_group(*index)) {
             entries.push((Arrange::Ungroup, "Ungroup"));
         }
         if self.view3d.borrow().as_ref().is_some_and(|view| view.copied.is_some()) {
-            entries.push((Arrange::Again, "Duplicate with the last offset"));
+            entries.push((Arrange::Again, "Duplicate with Last Offset"));
         }
-        entries.push((Arrange::ToView, "Align with view"));
-        entries.push((Arrange::FromView, "Align view to selection"));
+        entries.push((Arrange::ToView, "Align with View"));
+        entries.push((Arrange::FromView, "Align View to Selection"));
         entries.into_iter().map(|(entry, name)| (name.to_owned(), Hit::Arrange(entry))).collect()
     }
 
@@ -229,7 +229,7 @@ impl EngineWorkspaceView {
             return;
         }
         let was = node.place(&document.source);
-        let seen = Affine3A::from_rotation_translation(view.stage.eye.rotation(), view.stage.eye.at);
+        let seen = Affine3A::from_rotation_translation(view.stage.camera.rotation(), view.stage.camera.position);
         let place = Place3 { scale: was.scale, ..Place3::of(parent.inverse() * seen) };
         let result = document.set_place(index, place, true);
         self.result(result);
@@ -241,9 +241,9 @@ impl EngineWorkspaceView {
         let world = document.world3(index);
         let ahead = world.transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Z);
         let at = Vec3::from(world.translation);
-        let (speed, reach) = (view.stage.eye.speed, view.stage.eye.reach);
-        view.stage.eye = Eye::towards(at, at + ahead);
-        (view.stage.eye.speed, view.stage.eye.reach) = (speed, reach);
+        let (speed, reach) = (view.stage.camera.speed, view.stage.camera.distance);
+        view.stage.camera = ViewCamera::towards(at, at + ahead);
+        (view.stage.camera.speed, view.stage.camera.distance) = (speed, reach);
         view.stage.extractor.cut();
     }
 }

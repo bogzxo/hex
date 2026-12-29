@@ -219,7 +219,7 @@ pub(super) fn raised(property: &Property, raw: &str, axis: usize, by: f32, solid
     let next = match property.range {
         // Who typed a value beyond the slider doesn't lose it at the first touch.
         Some(range) => {
-            let next = property.unit.even(value + by, range, inspector::whole(&property.key));
+            let next = property.unit.even(f64::from(value + by), [range.0, range.1].map(f64::from), inspector::whole(&property.key)) as f32;
             next.clamp(range.0.min(value), range.1.max(value))
         }
         None if solid => round(value + by, 1000.0),
@@ -251,7 +251,8 @@ impl EngineWorkspaceView {
             return vec![];
         };
         let others = others(doc, id, &also);
-        others.iter().filter_map(|other| Some((other.id, other.field(doc, id, property)?))).collect()
+        let own = |other: &Other| Some((other.id, self.inspector.as_in(doc, other.id, other.field(doc, id, property)?)));
+        others.iter().filter_map(own).collect()
     }
 
     /// The same with what each of them has there.
@@ -479,7 +480,7 @@ impl EngineWorkspaceView {
             let mut values = vec![];
             for (at, field) in all {
                 if doc.entities[at].base.is_some() {
-                    let prefab = bases.of(doc, at, root.as_deref()).ok_or("The prefab can't be read")?;
+                    let prefab = bases.of(doc, at, root.as_deref()).ok_or("Can't read the prefab")?;
                     values.push((at, field.clone(), inspector::value(prefab, 0, &field)));
                 }
             }
@@ -494,7 +495,7 @@ impl EngineWorkspaceView {
                 && !origins.of(base)?.has(&node.components[own])
             {
                 if *at == id {
-                    return Err("The prefab lacks this component".into());
+                    return Err("The prefab doesn't have this component".into());
                 }
                 continue;
             }
@@ -508,7 +509,7 @@ impl EngineWorkspaceView {
     pub(super) fn apply_changes(&mut self, id: usize, only: Option<&Property>) -> Result<(), String> {
         if self.is_preview() {
             // Stopping it takes the step away that could bring the prefab back.
-            return Err("Keep Changes or stop the preview before applying.".into());
+            return Err("Stop the preview or use Keep Changes before applying".into());
         }
         self.wait_for_bases();
         let chosen = self.chosen();
@@ -579,7 +580,7 @@ impl EngineWorkspaceView {
                 return Err(why);
             }
             // The copy gets its values back, so nothing is lost by leaving the newer file alone.
-            return Ok(Some(format!("{why} Only the copy went a step back.")));
+            return Ok(Some(format!("{why} Only the instance was undone.")));
         }
         Ok(None)
     }
@@ -627,7 +628,7 @@ impl Origins {
                 return Ok(Rc::clone(prefab));
             }
             let path = prefabs::locate(root.as_deref().ok_or("No workspace")?, name)?;
-            let prefab = Rc::new(Document::load_alone(&path).map_err(|why| format!("The prefab {name} can't be read, {why}"))?);
+            let prefab = Rc::new(Document::load_alone(&path).map_err(|why| format!("Can't read the prefab {name}: {why}"))?);
             read.insert(name.to_owned(), Rc::clone(&prefab));
             Ok(prefab)
         })?;
@@ -659,7 +660,7 @@ mod tests {
     use horizon_input::{InputEvent, Key, MouseButton};
 
     use super::super::Hit;
-    use super::super::script_saved_tests::Shown;
+    use super::super::script_saved_tests::{COMMAND, Shown};
     use super::*;
 
     const LAMPS: &str = "scene 3d
@@ -753,7 +754,9 @@ entity Stone {
     fn a_component_is_found_where_each_has_it() {
         let mut shown = chosen(LAMPS, &["A", "B", "C"]);
         // The lamp of B stands behind a collider, and C says no range.
-        shown.click(shown.field("range").center());
+        // The range has a slider, and its number is at the end of the field.
+        let range = shown.field("range");
+        shown.click(Vec2::new(range.right() - 12.0, range.center().y));
         shown.type_in("9");
         shown.send(InputEvent::key(Key::Enter, true));
         let source = shown.source();
@@ -901,12 +904,12 @@ entity C {
         let [a, b, c] = [0, 1, 2].map(|id| on_screen(&shown, id));
         shown.click(b);
         assert_eq!(shown.view().chosen(), [1]);
-        shown.send(InputEvent::key(Key::ControlLeft, true));
+        shown.send(InputEvent::key(COMMAND, true));
         shown.click(c);
         assert_eq!(shown.view().chosen(), [1, 2]);
         shown.click(b);
         assert_eq!(shown.view().chosen(), [2]);
-        shown.send(InputEvent::key(Key::ControlLeft, false));
+        shown.send(InputEvent::key(COMMAND, false));
 
         // A frame around two of them, drawn from bare ground.
         let (low, high) = (a.min(b) - Vec2::splat(60.0), a.max(b) + Vec2::splat(60.0));

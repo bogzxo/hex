@@ -19,30 +19,21 @@
 
 use std::path::{Path, PathBuf};
 
-use horizon::layout::{Fill, Style};
-use horizon::prelude::*;
-use horizon::ui::platform::{ConfirmAlertRequest, PlatformDialogs, SaveChoice};
 use horizon::ui::file_browser::FileDialogRequest;
-use horizon::ui::{Ui, WidgetId};
 use horizon_text::TextPosition;
 
 use super::HexApp;
+use super::ask::{self, Question};
 use crate::bridge::{AppAction, CommandDescriptor};
-use crate::dock::DockWorkbenchHost;
 use crate::editor::{TabId, paths_equal, write_atomic};
 use crate::notebooks::kernel::{
     Kernel, KernelEvent, PythonCommand, RunQueue, apply_event, event_cell,
 };
 use crate::notebooks::model::{CellKind, Notebook};
-use crate::notebooks::table::{Delimiter, TableDocument};
-use crate::notebooks::table_view::TableView;
 use crate::notebooks::{file, percent};
 
 /// How often the tab's text and the kernel are looked at (seconds).
 const POLL_SECONDS: f32 = 0.15;
-
-/// The command that shows a `.csv` or `.tsv` tab as a grid and back.
-const TABLE_TOGGLE: &str = "table.toggle";
 
 /// The `notebook.*` command ids with their palette labels.
 const COMMANDS: &[(&str, &str)] = &[
@@ -59,7 +50,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     ("notebook.run_all", "Notebook: Run All Cells"),
     ("notebook.run_above", "Notebook: Run All Above"),
-    ("notebook.run_below", "Notebook: Run This and All Below"),
+    ("notebook.run_below", "Notebook: Run Cell and All Below"),
     ("notebook.add_code", "Notebook: Add Code Cell Below"),
     ("notebook.add_code_above", "Notebook: Add Code Cell Above"),
     ("notebook.add_markdown", "Notebook: Add Markdown Cell Below"),
@@ -85,7 +76,6 @@ pub(super) struct NotebooksState {
     queue: RunQueue,
     python: Option<PythonCommand>,
     clock: f32,
-    table: Option<TableTab>,
 }
 
 struct Open {
@@ -102,9 +92,14 @@ struct Open {
 }
 
 impl HexApp {
+    /// The tab of the open notebook.
+    pub(super) fn notebooks_tab(&self) -> Option<TabId> {
+        self.notebooks_state.open.as_ref().map(|open| open.tab)
+    }
+
     /// The commands of the notebook for the palette.
     pub(super) fn notebooks_commands() -> Vec<CommandDescriptor> {
-        let mut all = COMMANDS
+        COMMANDS
             .iter()
             .map(|&(id, label)| CommandDescriptor {
                 id,
@@ -118,9 +113,7 @@ impl HexApp {
                 },
                 action: AppAction::RunCommand(id.to_owned()),
             })
-            .collect::<Vec<_>>();
-        all.extend(Self::table_commands());
-        all
+            .collect()
     }
 
     /// Whether `path` is a notebook for [`HexApp::notebooks_open`].
@@ -142,9 +135,6 @@ impl HexApp {
     /// Whether `id` can run now (the menu's and the palette's rule).
     pub(super) fn notebooks_command_available(&self, id: &str) -> bool {
         match id {
-            TABLE_TOGGLE => {
-                self.notebooks_table_available() || self.notebooks_table_covers_editor()
-            }
             "notebook.new" => true,
             "notebook.interrupt_kernel" | "notebook.restart_kernel" => {
                 self.notebooks_state.kernel.is_some()
@@ -155,10 +145,6 @@ impl HexApp {
 
     /// Runs a `notebook.*` command. Returns `true` when `id` was one of them.
     pub(super) fn notebooks_run_command(&mut self, id: &str) -> bool {
-        if id == TABLE_TOGGLE {
-            self.notebooks_table_toggle();
-            return true;
-        }
         let Some(command) = id.strip_prefix("notebook.") else {
             return false;
         };
@@ -177,7 +163,7 @@ impl HexApp {
             _ => {}
         }
         if self.notebooks_state.open.is_none() {
-            self.set_status("No notebook is open.", true);
+            self.set_status("No notebook open", true);
             return true;
         }
         self.notebooks_sync();
@@ -218,7 +204,7 @@ impl HexApp {
         let (notebook, bytes) = match read {
             Ok(read) => read,
             Err(error) => {
-                self.set_status(format!("Could not open {}: {error}", path.display()), true);
+                self.set_status(format!("Can't open {}: {error}", path.display()), true);
                 return;
             }
         };
@@ -226,8 +212,13 @@ impl HexApp {
     }
 
     fn notebooks_show(&mut self, notebook: Notebook, path: Option<PathBuf>, on_disk: Option<Vec<u8>>) {
-        if !self.notebooks_may_leave() {
-            return;
+        self.notebooks_sync();
+        if self.notebooks_unsaved() {
+            let (kept, place, bytes) = (notebook.clone(), path.clone(), on_disk.clone());
+            let again = move |app: &mut Self| app.notebooks_show(kept.clone(), place.clone(), bytes.clone());
+            if !self.from_the_beginning(again, Self::notebooks_may_leave) {
+                return;
+            }
         }
         self.notebooks_close();
         let rendered = percent::render(&notebook, true);
@@ -273,7 +264,6 @@ impl HexApp {
     /// forgets a notebook whose tab was closed. Call once per frame; it looks every
     /// [`POLL_SECONDS`].
     pub(super) fn notebooks_poll(&mut self, dt: f32) {
-        self.notebooks_table_tick();
         if self.notebooks_state.open.is_none() && self.notebooks_state.kernel.is_none() {
             return;
         }
@@ -445,10 +435,10 @@ impl HexApp {
             .map(|cell| cell.output_text())
             .unwrap_or_default();
         if text.trim().is_empty() {
-            self.set_status("This cell has no output to copy.", false);
+            self.set_status("No output in this cell", false);
         } else {
             self.tools_state.pending_clipboard = Some(text);
-            self.set_status("Copied the cell's output.", false);
+            self.set_status("Output copied", false);
         }
     }
 
@@ -467,11 +457,10 @@ impl HexApp {
         }
         let name = self.notebooks_state.open.as_ref().and_then(|open| self.editor.tab_by_id(open.tab));
         let name = name.map_or("the notebook", |(_, tab)| tab.name());
-        let question = format!("Only one notebook is open at a time. Save changes to {name} before it closes?");
-        match PlatformDialogs::ask_save_changes("Close Unsaved Notebook", &question) {
-            SaveChoice::Save => self.notebooks_save(),
-            SaveChoice::Discard => true,
-            SaveChoice::Cancel => false,
+        let question = Question::save("notebook", format!("Save {name} before closing?"), "Only one notebook can be open at a time", "Save");
+        match self.answer_to(question) {
+            Some(ask::SAVE) => self.notebooks_save(),
+            answer => answer == Some(ask::DONT_SAVE),
         }
     }
 
@@ -508,10 +497,18 @@ impl HexApp {
             Err(error) => error.kind() != std::io::ErrorKind::NotFound,
         };
         if changed {
-            let question = format!("Another program changed {} since it was opened. Overwrite it?", path.display());
-            let request = ConfirmAlertRequest::new("File Changed on Disk", question).with_labels("Overwrite", "Cancel").critical(true);
-            if !PlatformDialogs::confirm_alert(&request) {
-                self.set_status(format!("{} is not saved.", path.display()), true);
+            let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+            let question = Question::careful(
+                "a changed notebook",
+                format!("{name} has changed on disk"),
+                "Saving overwrites the changes on disk. Save As keeps both versions.",
+                ["Overwrite", "Cancel"],
+            )
+            .with_code(path.display().to_string());
+            let again = |app: &mut Self| {
+                app.notebooks_save();
+            };
+            if self.from_the_beginning(again, |app| app.answer_to(question)).is_none() {
                 return false;
             }
         }
@@ -529,14 +526,22 @@ impl HexApp {
         let name = open.path.as_deref().and_then(Path::file_name);
         let name = name.map_or_else(|| "Notebook.ipynb".into(), |name| name.to_string_lossy().into_owned());
         let request = FileDialogRequest::save("Save Notebook As", folder.to_string_lossy(), name);
-        let Some(mut path) = PlatformDialogs::save_file(&request).map(PathBuf::from) else {
+        let tab = open.tab;
+        self.pick_to_go_on(&request, move |app, picked| app.notebooks_save_in(tab, PathBuf::from(picked)))
+    }
+
+    /// Saves the notebook of `tab` in the file that was picked for it.
+    fn notebooks_save_in(&mut self, tab: TabId, mut path: PathBuf) -> bool {
+        self.notebooks_sync();
+        if self.notebooks_state.open.as_ref().is_none_or(|open| open.tab != tab) {
+            self.set_status("Not saved: the notebook was closed while the file dialog was open", true);
             return false;
-        };
+        }
         if !self.notebooks_wants(&path) {
             path.as_mut_os_string().push(".ipynb");
             // The dialog has only asked about the name without the ending.
             if path.exists() {
-                self.set_status(format!("{} is there already. Choose it by its whole name to overwrite it.", path.display()), true);
+                self.set_status(format!("{} already exists. To overwrite it, enter the name with its extension.", path.display()), true);
                 return false;
             }
         }
@@ -551,11 +556,11 @@ impl HexApp {
         // A file that has these bytes already keeps its date too.
         let same = std::fs::read(&path).is_ok_and(|bytes| bytes == text.as_bytes());
         if !same && let Err(error) = write_atomic(&path, text.as_bytes()) {
-            self.set_status(format!("Could not save {}: {error}", path.display()), true);
+            self.set_status(format!("Can't save {}: {error}", path.display()), true);
             return false;
         }
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned());
-        self.set_status(format!("Saved {}.", path.display()), false);
+        self.set_status(format!("Saved {}", path.display()), false);
         let Some(open) = self.notebooks_state.open.as_mut() else {
             return false;
         };
@@ -636,7 +641,7 @@ impl HexApp {
             }
         }
         if ids.is_empty() {
-            self.set_status("No code cell to run.", false);
+            self.set_status("No code cells to run", false);
             return;
         }
         if !self.notebooks_ensure_kernel() {
@@ -671,7 +676,7 @@ impl HexApp {
         }
         let Some(python) = self.notebooks_state.python.clone() else {
             self.set_status(
-                "No Python found. Install Python 3 and put it on the PATH to run notebook cells.",
+                "Python not found. Install Python 3 and add it to PATH to run notebook cells.",
                 true,
             );
             return false;
@@ -690,7 +695,7 @@ impl HexApp {
                 true
             }
             Err(error) => {
-                self.set_status(format!("Could not start Python: {error}"), true);
+                self.set_status(format!("Can't start Python: {error}"), true);
                 false
             }
         }
@@ -709,11 +714,11 @@ impl HexApp {
             .map(|cell| cell.source.clone());
         let sent = match (code, self.notebooks_state.kernel.as_mut()) {
             (Some(code), Some(kernel)) => kernel.execute(&id, &code).map_err(|e| e.to_string()),
-            _ => Err("the kernel is not running".to_owned()),
+            _ => Err("the kernel isn't running".to_owned()),
         };
         if let Err(error) = sent {
             self.notebooks_state.queue.clear();
-            self.set_status(format!("Could not run the cell: {error}"), true);
+            self.set_status(format!("Can't run the cell: {error}"), true);
         }
     }
 
@@ -733,7 +738,7 @@ impl HexApp {
                 KernelEvent::Log(line) => logs.push(format!("[python] {line}")),
                 KernelEvent::Exited => {
                     self.notebooks_state.queue.clear();
-                    logs.push("[python] the kernel stopped.".to_owned());
+                    logs.push("[python] kernel stopped".to_owned());
                 }
                 _ => {}
             }
@@ -770,200 +775,14 @@ impl HexApp {
         self.notebooks_state.queue.clear();
         if interrupt {
             self.set_status(
-                "Interrupted: the kernel was stopped, so its variables are gone. The next run starts it again.",
+                "Kernel interrupted, its variables are lost. The next run restarts it.",
                 false,
             );
         } else {
             self.set_status(
-                "The kernel was stopped. The next run starts it again.",
+                "Kernel stopped. The next run restarts it.",
                 false,
             );
-        }
-    }
-}
-
-// ---- Table view for .csv and .tsv tabs (C# `TableView`) -----------------------------------------
-
-/// The grid shown over the editor for a table file's tab.
-struct TableTab {
-    tab: TabId,
-    widget: WidgetId,
-    /// The text the grid last wrote into (or read from) the tab.
-    taken: String,
-    applied: Option<Rect>,
-}
-
-fn table_style(r: Rect) -> Style {
-    Style {
-        anchor: Origin::TopLeft,
-        pivot: Some(Origin::TopLeft),
-        position: vec2(r.x, r.y),
-        size: vec2(r.width.max(0.0), r.height.max(0.0)),
-        fill: Fill::None,
-        ..Default::default()
-    }
-}
-
-impl HexApp {
-    /// `table.toggle` in the palette.
-    pub(super) fn table_commands() -> Vec<CommandDescriptor> {
-        vec![CommandDescriptor {
-            id: TABLE_TOGGLE,
-            label: "Table: Toggle Grid View (CSV / TSV)",
-            category: "Table",
-            shortcut: "",
-            action: AppAction::RunCommand(TABLE_TOGGLE.to_owned()),
-        }]
-    }
-
-    /// Whether the grid, not the editor, fills the center now. For the host's visibility code
-    /// (`documents_layout` may also keep the editor slot hidden while this is true).
-    pub(super) fn notebooks_table_covers_editor(&self) -> bool {
-        self.editor
-            .active_tab()
-            .is_some_and(|tab| self.notebooks_table_is_of(tab.id()))
-    }
-
-    /// Whether the grid shows the text of `tab`.
-    pub(super) fn notebooks_table_is_of(&self, tab: TabId) -> bool {
-        self.notebooks_state.table.as_ref().is_some_and(|table| table.tab == tab)
-    }
-
-    /// The center widget of the grid, when it shows the text of `tab`.
-    pub(super) fn notebooks_table_widget(&self, tab: TabId) -> Option<WidgetId> {
-        self.notebooks_state.table.as_ref().filter(|table| table.tab == tab).map(|table| table.widget)
-    }
-
-    /// Whether the active tab is a `.csv` or `.tsv` the grid can show.
-    pub(super) fn notebooks_table_available(&self) -> bool {
-        self.editor
-            .active_tab()
-            .and_then(|tab| tab.path())
-            .and_then(|path| Delimiter::for_path(&path.to_string_lossy()))
-            .is_some()
-    }
-
-    /// Shows the active table file as a grid, or goes back to its source.
-    pub(super) fn notebooks_table_toggle(&mut self) {
-        let Some((tab, path)) = self
-            .editor
-            .active_tab()
-            .map(|tab| (tab.id(), tab.path().map(Path::to_path_buf)))
-        else {
-            self.set_status("Open a .csv or .tsv file to see it as a table.", false);
-            return;
-        };
-        if self
-            .notebooks_state
-            .table
-            .as_ref()
-            .is_some_and(|table| table.tab == tab)
-        {
-            self.notebooks_table_close();
-            return;
-        }
-        let Some(delimiter) = path
-            .as_deref()
-            .and_then(|path| Delimiter::for_path(&path.to_string_lossy()))
-        else {
-            self.set_status("The table view shows .csv and .tsv files.", false);
-            return;
-        };
-        self.notebooks_table_close();
-        let text = self
-            .with_editor(|ed| ed.tab_by_id(tab).map(|(_, t)| t.document().text()))
-            .unwrap_or_default();
-        let view = TableView::new(TableDocument::parse(&text, delimiter));
-        let Some(ui) = self.notebooks_table_ui() else {
-            return;
-        };
-        let widget = ui.add(view);
-        ui.set_focus(Some(widget));
-        self.notebooks_state.table = Some(TableTab {
-            tab,
-            widget,
-            taken: text,
-            applied: None,
-        });
-        self.notebooks_table_tick();
-        self.set_status(
-            "Table view: click a column header to sort, click a cell twice to edit, Show Source goes back.",
-            false,
-        );
-    }
-
-    fn notebooks_table_ui(&mut self) -> Option<&mut Ui> {
-        let wb_id = self.workbench_host?;
-        Some(self.ui.get_mut::<DockWorkbenchHost>(wb_id)?.ensure_center_ui())
-    }
-
-    fn notebooks_table_close(&mut self) {
-        let Some(table) = self.notebooks_state.table.take() else {
-            return;
-        };
-        if let Some(ui) = self.notebooks_table_ui() {
-            ui.remove(table.widget);
-        }
-        self.sync_editor_visibility();
-        self.mount_active_editor();
-        self.focus_editor_slot();
-        self.layout_dirty = true;
-    }
-
-    /// Per frame: places the grid, writes its edits into the tab's text, and drops it with its
-    /// tab. Cheap while there is no grid.
-    pub(super) fn notebooks_table_tick(&mut self) {
-        let Some((tab, widget, applied)) = self
-            .notebooks_state
-            .table
-            .as_ref()
-            .map(|table| (table.tab, table.widget, table.applied))
-        else {
-            return;
-        };
-        if self.editor.tab_by_id(tab).is_none() {
-            if let Some(table) = self.notebooks_state.table.take()
-                && let Some(ui) = self.notebooks_table_ui()
-            {
-                ui.remove(table.widget);
-            }
-            return;
-        }
-        let group = [0, 1].into_iter().find(|group| self.editor.shown_in_group(*group) == Some(tab));
-        let body = group.map_or(Rect::ZERO, |group| self.documents_text_place(group));
-        let Some(ui) = self.notebooks_table_ui() else {
-            return;
-        };
-        let show = body.width > 1.0 && body.height > 1.0;
-        if ui.is_visible(widget) != show {
-            ui.set_visible(widget, show);
-        }
-        let mut placed = applied;
-        if show && applied != Some(body) {
-            ui.set_style(widget, table_style(body));
-            placed = Some(body);
-        }
-        let (changed, source) = ui
-            .get_mut::<TableView>(widget)
-            .map_or((None, false), |view| {
-                (view.take_changed(), view.take_source_request())
-            });
-        if let Some(table) = self.notebooks_state.table.as_mut() {
-            table.applied = placed;
-        }
-        if let Some(text) = changed {
-            let written = text.clone();
-            self.with_editor(|ed| {
-                if let Some(tab) = ed.tab_by_id_mut(tab) {
-                    tab.document_mut().set_text(text);
-                }
-            });
-            if let Some(table) = self.notebooks_state.table.as_mut() {
-                table.taken = written;
-            }
-        }
-        if source {
-            self.notebooks_table_close();
         }
     }
 }

@@ -1,70 +1,35 @@
-//! Dusk's status bar (C# `DuskScene.Chrome.cs` `BuildStatusBar` / `UpdateStatusBar`): at the
-//! right end `◑ <Look Name>`, the terminal's size as `175 × 51`, and `>_ <tab>`.
+//! What the status bar says in the Terminal workspace.
 
-/// The three items Dusk's status bar shows.
+use horizon_ui::terminal_tabs::TerminalStatusSnapshot;
+
+use crate::words::counted;
+
+/// The shell in front and its folder, for the left end of the bar, and its size and how many terminals there are, for the
+/// right one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DuskStatus {
-    /// `◑ Acrylic Dark` (the terminal theme's title with the half-circle look glyph).
-    pub theme: String,
-    /// `175 × 51`, empty while there is no terminal.
-    pub size: String,
-    /// `>_ bogdan` (the active tab or folder name with the terminal prompt glyph).
+    pub shell: String,
     pub folder: String,
+    /// Columns and rows, empty while there is no terminal.
+    pub size: String,
+    pub terminals: String,
 }
 
 impl DuskStatus {
-    /// What the three items read, left to right, as the bar's right cluster.
     #[must_use]
-    pub fn items(&self) -> [&str; 3] {
-        [&self.theme, &self.size, &self.folder]
+    pub fn of(status: &TerminalStatusSnapshot) -> Self {
+        let count = counted(status.tab_count, "terminal");
+        Self {
+            shell: status.shell.clone(),
+            folder: status.active_cwd.clone().unwrap_or_default(),
+            size: status.size.map(|(columns, rows)| format!("{columns} \u{d7} {rows}")).unwrap_or_default(),
+            terminals: match status.running_tabs {
+                0 => count,
+                1 => format!("{count}, 1 running"),
+                running => format!("{count}, {running} running"),
+            },
+        }
     }
-}
-
-/// Formats the look label with the C# half-circle prefix (`◑ <Look Name>`).
-#[must_use]
-pub fn look_label(theme_name: &str) -> String {
-    let title = theme_title(theme_name);
-    if title.is_empty() {
-        String::new()
-    } else {
-        format!("\u{25d1} {title}")
-    }
-}
-
-/// Formats the tab/folder label with the terminal prompt prefix (`>_ <tab>`).
-#[must_use]
-pub fn tab_label(name: &str) -> String {
-    if name.is_empty() {
-        String::new()
-    } else {
-        format!(">_ {name}")
-    }
-}
-
-/// `175 \u{d7} 51`.
-#[must_use]
-pub fn size_text(columns: usize, rows: usize) -> String {
-    if columns == 0 || rows == 0 {
-        String::new()
-    } else {
-        format!("{columns} \u{d7} {rows}")
-    }
-}
-
-/// `solstice_dusk` as `Solstice Dusk`.
-#[must_use]
-pub fn theme_title(name: &str) -> String {
-    name.split(['_', '-'])
-        .filter(|word| !word.is_empty())
-        .map(|word| {
-            let mut chars = word.chars();
-            chars
-                .next()
-                .map(|first| first.to_uppercase().collect::<String>() + chars.as_str())
-                .unwrap_or_default()
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 #[cfg(test)]
@@ -72,9 +37,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn writes_sizes_and_themes() {
-        assert_eq!(size_text(175, 51), "175 \u{d7} 51");
-        assert_eq!(size_text(0, 0), "");
-        assert_eq!(theme_title("solstice_dusk"), "Solstice Dusk");
+    fn it_says_how_the_terminals_stand() {
+        assert_eq!(DuskStatus::of(&TerminalStatusSnapshot::default()).size, "", "there is none");
+        let mut status = TerminalStatusSnapshot {
+            tab_count: 3,
+            size: Some((148, 44)),
+            shell: "PowerShell".into(),
+            active_cwd: Some("E:\\yard".into()),
+            ..Default::default()
+        };
+        let says = |status: &TerminalStatusSnapshot| {
+            let says = DuskStatus::of(status);
+            [says.shell, says.folder, says.size, says.terminals]
+        };
+        assert_eq!(says(&status), ["PowerShell", "E:\\yard", "148 \u{d7} 44", "3 terminals"]);
+        status.running_tabs = 1;
+        assert_eq!(says(&status)[3], "3 terminals, 1 running");
+        status.running_tabs = 2;
+        assert_eq!(says(&status)[3], "3 terminals, 2 running");
     }
 }

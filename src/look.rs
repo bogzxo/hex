@@ -1,4 +1,4 @@
-//! The mark of HexRS, and the tests that keep every part of Hex to the look of Horizon.
+//! The mark of Hex, and the tests that keep every part of Hex to the look of Horizon.
 //!
 //! Colors, sizes, times of motion and all controls that a game or another tool could use as well are in [`horizon_ui::look`] and
 //! [`horizon_ui::controls`]. A panel of Hex writes no color of its own and draws no button of its own. `tests.rs` finds those that
@@ -11,5 +11,3 @@
 pub mod mark;
 #[cfg(test)]
 mod tests;
-
-pub use mark::Mark;

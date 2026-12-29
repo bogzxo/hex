@@ -179,9 +179,9 @@ impl EngineWorkspaceView {
         // What is typed as a whole comes first, since Enter takes the first line.
         out.sort_by_key(|(name, _)| *name != typed);
         if !typed.is_empty() && !names.iter().any(|name| name == typed) {
-            out.push((format!("New tag {typed}"), Hit::NewTag(typed.to_owned())));
+            out.push((format!("New Tag {typed}"), Hit::NewTag(typed.to_owned())));
         }
-        out.push(("Manage tags\u{2026}".into(), Hit::ManageTags));
+        out.push(("Manage Tags...".into(), Hit::ManageTags));
         out
     }
 
@@ -261,7 +261,7 @@ impl EngineWorkspaceView {
             return self.document.as_mut().map_or(Ok(()), edit);
         }
         if self.is_preview() {
-            return Err("Keep Changes or stop the preview first.".into());
+            return Err("Stop the preview or use Keep Changes first".into());
         }
         self.write_files(&changes, true)?;
         self.names.forget();
@@ -331,10 +331,9 @@ mod tests {
         shown.click(shown.field(TAGS).center());
         shown.frame();
         assert!(matches!(shown.view().popup, Some(Popup::Tags(..))));
-        let tab = shown.area(|hit| *hit == Hit::DockTab(super::super::Tab::Markers)).center();
-        shown.click(tab);
+        shown.click(shown.in_dock("Markers").center());
         assert!(shown.view().popup.is_none() && shown.view().edit.is_none());
-        assert!(shown.view().dock.tab == super::super::Tab::Markers);
+        assert!(shown.view().dock().tab == super::super::Tab::Markers);
     }
 
     #[test]

@@ -79,7 +79,7 @@ fn part_of(path: &Path) -> Option<(String, Map)> {
 }
 
 /// The pictures of the surface that `dropped` belongs to, each with its field, and the maps that no field takes.
-fn maps_of(dropped: &Path, files: &[PathBuf]) -> (Vec<(&'static str, PathBuf)>, Vec<PathBuf>) {
+pub(in crate::engine) fn maps_of(dropped: &Path, files: &[PathBuf]) -> (Vec<(&'static str, PathBuf)>, Vec<PathBuf>) {
     let Some((surface, _)) = part_of(dropped) else { return (vec![], vec![]) };
     let is_picture = |path: &Path| {
         let ending = path.extension().and_then(|ending| ending.to_str()).unwrap_or_default().to_ascii_lowercase();
@@ -144,16 +144,16 @@ impl EngineWorkspaceView {
             Below::Thing(index) => *index,
             Below::Part(index) => {
                 let of = self.document.as_ref().map_or("a prefab", |document| &document.entities[*index].name);
-                let says = format!("{of} comes from a prefab. Open the prefab to assign {name} to a part of it");
+                let says = format!("{of} belongs to a prefab. Open the prefab to assign {name} to a part of it.");
                 self.push_console(says, true);
                 return;
             }
             Below::Nothing => {
-                self.push_console(format!("There is nothing below the pointer that {name} could be assigned to"), true);
+                self.push_console(format!("No target for {name} under the pointer"), true);
                 return;
             }
         };
-        let (maps, left) = maps_of(path, &self.dock.files);
+        let (maps, left) = maps_of(path, &self.files());
         let fields: Vec<_> = maps.iter().map(|(field, path)| (*field, document::quoted(&self.reference(path)))).collect();
         let Some(document) = &mut self.document else { return };
         if document.entities.get(index).is_none_or(|node| node.locked(&document.source)) {
@@ -166,7 +166,7 @@ impl EngineWorkspaceView {
             self.select(Some(index));
             if !left.is_empty() && !fields.iter().any(|(field, _)| *field == "orm_map") {
                 let names: Vec<_> = left.iter().map(|path| path.file_name().unwrap_or_default().to_string_lossy()).collect();
-                let says = "A material takes occlusion, roughness and metallic from one texture, in red, green and blue. These are left out";
+                let says = "Materials use one texture for occlusion (red), roughness (green) and metallic (blue). Not assigned";
                 self.push_console(format!("{says}: {}", names.join(", ")), false);
             }
         }

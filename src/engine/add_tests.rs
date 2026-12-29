@@ -8,7 +8,8 @@ use std::sync::Arc;
 use horizon::assets2d::Assets2D;
 use horizon::content::{ContentStore, DiskSource};
 
-use super::assets_dock::Severity;
+use horizon_ui::theme::Tone;
+
 use super::*;
 use crate::hidl_project::model::play_tests::{Made, run, said};
 use crate::hidl_project::{ProjectTemplate, TypingMode};
@@ -35,10 +36,13 @@ fn entries(view: &EngineWorkspaceView) -> Vec<(String, Option<String>)> {
 #[track_caller]
 fn adds(view: &mut EngineWorkspaceView, what: &str, add: impl FnOnce(&mut EngineWorkspaceView)) {
     let before = view.document.as_ref().expect("a document").source.clone();
-    let lines = view.dock.console.len();
+    let lines = view.dock().log().len();
     add(view);
-    let new = view.dock.console.iter().skip(lines).filter(|line| line.severity != Severity::Info);
-    let against: Vec<_> = new.map(|line| line.text.as_str()).collect();
+    let against: Vec<_> = {
+        let dock = view.dock();
+        let log = dock.log();
+        log.lines().skip(lines).filter(|line| line.tone != Tone::Neutral).map(|line| line.says.clone()).collect()
+    };
     assert!(against.is_empty(), "{what}: {against:?}");
     assert!(view.document.as_ref().expect("a document").source != before, "{what} adds nothing");
 }
@@ -115,8 +119,8 @@ fn the_engine_reads(root: &Path) {
     assert!(count >= 4, "only {count}");
 }
 
-fn in_projects_of(template: ProjectTemplate) {
-    for typing in TypingMode::ALL {
+fn in_projects_of(template: ProjectTemplate, part: Part) {
+    for (_, typing) in TypingMode::ALL.into_iter().enumerate().filter(|(n, _)| part.has(*n)) {
         in_a_project_of(template, typing);
     }
 }
@@ -157,8 +161,8 @@ fn a_tilemap_starts_with_the_first_map_of_the_project() {
 
     let mut view = open();
     adds(&mut view, "a map without a file", |view| view.create_beside(Some("Tilemap2D")));
-    let last = &view.dock.console.back().expect("a line that says what is missing").text;
-    assert!(last.contains("no map yet"), "{last}");
+    let last = view.said().pop().expect("a line that says what is missing");
+    assert!(last.contains("No tilemap in this project"), "{last}");
     assert!(!written(&view));
 
     with_a_map(&root);
@@ -174,16 +178,9 @@ fn a_tilemap_starts_with_the_first_map_of_the_project() {
     assert!(written(&view), "the Inspector");
 }
 
-#[test]
-fn all_that_a_2d_game_can_be_given_is_in_order() {
-    in_projects_of(ProjectTemplate::Scene2d);
-}
-
-#[test]
-fn all_that_a_3d_game_can_be_given_is_in_order() {
-    in_projects_of(ProjectTemplate::Scene3d);
-}
-
+// Each part is a project of its own, which alone takes some seconds.
+in_parts!(all_that_a_2d_game_can_be_given_is_in_order, |part| in_projects_of(ProjectTemplate::Scene2d, part), one two three);
+in_parts!(all_that_a_3d_game_can_be_given_is_in_order, |part| in_projects_of(ProjectTemplate::Scene3d, part), one two three);
 in_parts!(all_that_a_project_without_a_game_can_be_given_is_in_order, projects_without_a_game, one two three);
 
 fn projects_without_a_game(part: Part) {

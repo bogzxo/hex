@@ -1,5 +1,5 @@
-//! The picture of a scene or prefab beside its text. The host gives it the editor's text and caret
-//! line; a drag in the picture makes new text, which the host puts back in the editor as one edit.
+//! The preview of a scene or prefab beside its text. The host gives it the text and the line of the caret. A drag in a 2D one makes new
+//! text, which the host puts back into the editor as one edit. The card round it, with the title, is a control of Horizon UI.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -8,23 +8,25 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use glam::Vec2;
+use horizon::graphics::Card;
 use horizon_core::Rect;
 use horizon_graphics::{Font, Image};
 use horizon_input::{Event, InputEvent, MouseButton, Phase};
+use horizon_ui::accessibility::{AccessNode, Role};
 use horizon_ui::{Action, Cursor, EventCtx, Paint, Widget};
 
 use super::document::{Document, Transform};
 use super::thumbs::{Thumb, ThumbCache};
+use super::library3d::Shelf;
+use super::side3d::Side3D;
 use super::viewport::{Overlay, Viewport};
-use super::{Region, label, prefabs};
+use super::{Region, prefabs};
 
-pub(crate) const CLOSE: &str = "engine:preview_close";
 /// The picture was dragged: the host takes the new text with [`SidePreview::take_edit`].
 pub(crate) const EDIT: &str = "engine:preview_edit";
 /// An entity was picked: the host moves the caret to [`SidePreview::selected_line`].
 pub(crate) const SELECT: &str = "engine:preview_select";
 
-const HEADER: f32 = 28.0;
 /// How long a prefab that wasn't found is not looked for again.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
@@ -123,7 +125,15 @@ pub(crate) struct SidePreview {
     drag: Option<Drag>,
     pan: Option<(Vec2, Vec2)>,
     edit: Option<String>,
-    title: String,
+    /// The text can't be read as it is now, so what is shown is what it was before.
+    is_behind: bool,
+    /// Another text or entity is shown since the last tick, which asks for the frame.
+    has_news: bool,
+    /// The models of the project, and the 3D scene that is made of them.
+    shelf: Shelf,
+    solid: RefCell<Option<Side3D>>,
+    /// Where it was painted last.
+    area: Cell<Rect>,
     /// The picture of each entity's line, counted from 0, for margin badges.
     icons: RefCell<Vec<(usize, Image)>>,
     icons_stale: Cell<bool>,
@@ -135,7 +145,7 @@ pub(crate) struct SidePreview {
 }
 
 impl SidePreview {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(shelf: Shelf) -> Self {
         let mut viewport = Viewport::default();
         viewport.gizmos = false;
         Self {
@@ -147,7 +157,11 @@ impl SidePreview {
             drag: None,
             pan: None,
             edit: None,
-            title: String::new(),
+            is_behind: false,
+            has_news: false,
+            shelf,
+            solid: RefCell::default(),
+            area: Cell::default(),
             icons: RefCell::new(Vec::new()),
             icons_stale: Cell::new(true),
             pictured: RefCell::default(),
@@ -211,10 +225,13 @@ impl SidePreview {
     }
 
     fn take(&mut self, path: &Path, workspace: Option<&Path>, document: Option<Document>) {
+        self.has_news = true;
         let same = self.document.as_ref().is_some_and(|doc| doc.path == path);
+        self.is_behind = same && document.is_none();
         let Some(document) = document else {
             if !same {
                 self.document = None;
+                *self.solid.get_mut() = None;
                 self.selected = None;
                 self.icons_stale.set(true);
                 self.icons_changed.set(true);
@@ -227,11 +244,6 @@ impl SidePreview {
             self.viewport.reset_assets();
             *self.pictured.get_mut() = Pictured::default();
             self.selected = None;
-            self.title = path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
         }
         self.drag = None;
         if self
@@ -247,14 +259,13 @@ impl SidePreview {
     }
 
     /// Lights up the entity the caret is in. `line` counts from 0.
-    pub(crate) fn caret(&mut self, line: usize) -> bool {
+    pub(crate) fn caret(&mut self, line: usize) {
         let next = self
             .document
             .as_ref()
             .and_then(|doc| doc.entity_at_line(line));
-        let changed = next != self.selected;
+        self.has_news |= next != self.selected;
         self.selected = next;
-        changed
     }
 
     /// The line the picked entity starts on, counted from 0.
@@ -316,17 +327,42 @@ impl SidePreview {
         self.icons_stale.get()
     }
 
-    fn view(bounds: Rect) -> Rect {
-        Rect::new(
-            bounds.x + 1.0,
-            bounds.y + HEADER,
-            (bounds.width - 2.0).max(0.0),
-            (bounds.height - HEADER - 1.0).max(0.0),
-        )
+    /// Whether the text says something that can't be shown, so that what is seen is older than the text.
+    pub(crate) fn is_behind(&self) -> bool {
+        self.is_behind || self.solid.borrow().as_ref().is_some_and(|solid| solid.unreadable().is_some())
     }
 
-    fn close_button(bounds: Rect) -> Rect {
-        Rect::new(bounds.right() - 26.0, bounds.y + 3.0, 22.0, 22.0)
+    /// Puts a 3D scene into the frame, for the renderer. Nothing is done for a 2D one.
+    pub(crate) fn draw_3d(&self, card: Option<&Card>, frame: &mut horizon::Frame) {
+        let Some(document) = self.document.as_ref().filter(|document| document.is_3d()) else {
+            return;
+        };
+        let area = self.area.get();
+        if area.width < 1.0 || area.height < 1.0 {
+            return;
+        }
+        let root = self.project.as_deref().or(document.path.parent()).unwrap_or(Path::new("."));
+        let library = self.shelf.library(root);
+        let mut held = self.solid.borrow_mut();
+        let solid = match &mut *held {
+            Some(solid) if solid.is_of(&library, &document.path) => solid,
+            other => other.insert(Side3D::new(library, &document.path)),
+        };
+        solid.draw(document, self.selected, area, card, frame);
+    }
+
+    /// Files of the project that others wrote. The models hear of it from the Engine workspace, which looks after them.
+    pub(crate) fn files_changed(&mut self, files: &[PathBuf]) {
+        if let Some(solid) = self.solid.get_mut() {
+            solid.files_changed(files);
+        }
+    }
+
+    fn solid(&mut self) -> Option<&mut Side3D> {
+        if !self.document.as_ref()?.is_3d() {
+            return None;
+        }
+        self.solid.get_mut().as_mut()
     }
 }
 
@@ -335,22 +371,28 @@ impl Widget for SidePreview {
         available
     }
 
+    /// The keys fly through a 3D scene while a button is held in it.
+    fn focusable(&self) -> bool {
+        self.document.as_ref().is_some_and(Document::is_3d)
+    }
+
     fn accepts_scroll(&self) -> bool {
         true
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
-        let bounds = ctx.bounds;
-        let t = ctx.theme;
+        let view = ctx.bounds;
+        self.area.set(view);
         self.thumbs.poll();
-        ctx.canvas.shadow(
-            bounds,
-            8.0,
-            14.0,
-            horizon_core::Color::rgba(0.0, 0.0, 0.0, 0.28),
-        );
-        ctx.canvas.rounded_rect(bounds, 8.0, t.popup());
-        let view = Self::view(bounds);
+        if self.document.as_ref().is_some_and(Document::is_3d) {
+            match &*self.solid.borrow() {
+                Some(solid) => solid.paint(ctx, view),
+                // It is made when the frame is drawn, and seen in the next one.
+                None => ctx.redraw_after(0.0),
+            }
+            self.refresh_icons();
+            return;
+        }
         // The viewport reports what it would have pressed; the preview has no use for it.
         let mut hits: Vec<Region> = Vec::new();
         self.viewport.paint(
@@ -358,6 +400,7 @@ impl Widget for SidePreview {
             view,
             self.document.as_ref(),
             self.project.as_deref(),
+            (None, None),
             None,
             self.selected,
             &[],
@@ -365,57 +408,60 @@ impl Widget for SidePreview {
             &Overlay::default(),
             &mut hits,
         );
-        ctx.canvas
-            .stroke_rect(bounds, 8.0, 1.0, t.line());
-        let title = Rect::new(bounds.x + 10.0, bounds.y, bounds.width - 42.0, HEADER);
-        ctx.canvas.clipped(title, |canvas| {
-            label(
-                canvas,
-                ctx.font,
-                &self.title,
-                title.x,
-                title.y + 6.0,
-                t.text,
-            )
-        });
-        let close = Self::close_button(bounds);
-        label(
-            ctx.canvas,
-            ctx.font,
-            "\u{d7}",
-            close.x + 6.0,
-            close.y + 3.0,
-            t.quiet(),
-        );
         self.refresh_icons();
         if self.thumbs.pending() {
             ctx.redraw_after(0.05);
         }
     }
 
+    fn wants_drawing(&self) -> bool {
+        self.has_news
+    }
+
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
-        if self.viewport.tick(Self::view(ctx.bounds), dt) {
+        if std::mem::take(&mut self.has_news) {
+            ctx.redraw();
+        }
+        if let Some(solid) = self.solid() {
+            if let Some(found) = solid.tick(ctx, dt) {
+                self.selected = found;
+                if found.is_some() {
+                    ctx.emit(Action::Custom(SELECT.into()));
+                }
+                ctx.redraw();
+            }
+            return;
+        }
+        if self.viewport.tick(ctx.bounds, dt) {
             ctx.redraw();
             ctx.request_smooth();
         }
     }
 
-    fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
-        if self.drag.is_some() || self.pan.is_some() {
-            return Some(Cursor::Grabbing);
-        }
-        Self::close_button(bounds)
-            .contains(point)
-            .then_some(Cursor::Pointer)
+    fn cursor(&self, _: Rect, _: Vec2) -> Option<Cursor> {
+        let turns = self.solid.borrow().as_ref().is_some_and(Side3D::is_held);
+        (turns || self.drag.is_some() || self.pan.is_some()).then_some(Cursor::Grabbing)
+    }
+
+    fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
+        let chosen = self.document.as_ref().zip(self.selected).map(|(doc, id)| doc.entities[id].name.as_str());
+        let node = AccessNode::new(Role::Canvas, "Scene preview", bounds);
+        Some(node.with_value(chosen.unwrap_or_default()))
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        let view = Self::view(ctx.bounds);
+        let view = ctx.bounds;
+        if let Some(solid) = self.solid() {
+            solid.event(ctx, event, view);
+            if matches!(&event.event, InputEvent::Pointer(p) if matches!(p.phase, Phase::Up | Phase::Cancel)) {
+                // Who looked around goes on typing.
+                ctx.hand_back_focus();
+            }
+            return;
+        }
         match &event.event {
             InputEvent::Pointer(p) if p.phase == Phase::Down => {
-                if Self::close_button(ctx.bounds).contains(p.position) {
-                    ctx.emit(Action::Custom(CLOSE.into()));
-                } else if view.contains(p.position) && p.button == MouseButton::Middle {
+                if view.contains(p.position) && p.button == MouseButton::Middle {
                     self.pan = Some((p.position, self.viewport.pan));
                     ctx.capture();
                 } else if view.contains(p.position) && p.button == MouseButton::Left {

@@ -42,6 +42,11 @@ pub(crate) fn is_in_order(file: &Path) {
 fn works(root: &Path) {
     let folder = root.display().to_string();
     is_in_order(root);
+    // Whoever begins with it finds a test in it that passes. A finished game to take apart and a window have none yet.
+    if ["scripts/Tests.hor", "tests"].iter().any(|tests| root.join(tests).exists()) {
+        let tests = run("hidl", &["test", &folder]);
+        assert!(tests.status.success() && said(&tests).contains(" passed"), "{folder}\n{}", said(&tests));
+    }
     let manifest = fs::read_to_string(root.join("project.hor")).expect("project.hor");
     if manifest.contains("entry_scene:") {
         let game = run(
@@ -71,7 +76,7 @@ impl Made {
     }
 
     pub fn project(&self, template: ProjectTemplate, name: &str, typing: TypingMode) -> PathBuf {
-        let made = scaffold_project(template, &self.0, name, "Starter", typing, "Aero Dark");
+        let made = scaffold_project(template, &self.0.join(name), name, "Starter", typing);
         made.expect("a project").0
     }
 }
@@ -112,7 +117,7 @@ fn every_template_is_checked_and_played() {
 #[test]
 fn the_last_coin_opens_the_gate_of_the_3d_game() {
     let made = Made::new("gate");
-    let root = made.project(ProjectTemplate::Scene3d, "Yard", TypingMode::Gradual);
+    let root = made.project(ProjectTemplate::Scene3d, "Yard", TypingMode::Checked);
     let read = |file: &str| fs::read_to_string(root.join(file)).expect(file);
     let mut scene = read("scenes/Main.scene.hor");
     for place in ["(0, 0.6, 2)", "(9, 0.6, 8)", "(-6, 2.6, -6)", "(4, 1.6, -3)", "(7, 2.6, -5)"] {
@@ -120,8 +125,8 @@ fn the_last_coin_opens_the_gate_of_the_3d_game() {
         scene = scene.replace(place, "(0, 1, 7)");
     }
     put(&root, "scenes/Main.scene.hor", &scene);
-    let sinks = "this.sunk += this.speed * dt;";
-    let gate = read("scripts/Gate.hor").replace(sinks, &format!("{sinks} if (this.sunk > 0.5) print(\"it opens\");"));
+    let sinks = "once world.query(pickup).length == 0 {";
+    let gate = read("scripts/Gate.hor").replace(sinks, &format!("when me.position.y < 0.8 {{ print(\"it opens\"); }}\n        {sinks}"));
     put(&root, "scripts/Gate.hor", &gate);
     let folder = root.display().to_string();
     let game = run("horizon-player", &["--project", &folder, "--headless-ticks", "60"]);
@@ -132,14 +137,14 @@ fn the_last_coin_opens_the_gate_of_the_3d_game() {
 #[test]
 fn the_hero_of_the_2d_template_takes_coins() {
     let made = Made::new("coins");
-    let root = made.project(ProjectTemplate::Scene2d, "Starter", TypingMode::Gradual);
+    let root = made.project(ProjectTemplate::Scene2d, "Starter", TypingMode::Checked);
     let change = |file: &str, old: &str, new: &str| {
         let text = fs::read_to_string(root.join(file)).expect(file);
         assert_eq!(text.matches(old).count(), 1, "{old}");
         put(&root, file, &text.replace(old, new));
     };
     change("scenes/Main.scene.hor", "position: (-16, -60)", "position: (-90, -60)");
-    change("scripts/Coin.hor", ") destroy(me);", ") { print(\"one is taken\"); destroy(me); }");
+    change("scripts/Coin.hor", "destroy(me);", "print(\"one is taken\"); destroy(me);");
     let folder = root.display().to_string();
     let said = said(&run("horizon-player", &["--project", &folder, "--headless-ticks", "60"]));
     assert_eq!(said.matches("one is taken").count(), 1, "{said}");
@@ -149,10 +154,10 @@ fn the_hero_of_the_2d_template_takes_coins() {
 #[test]
 fn the_player_of_the_3d_game_walks_with_its_legs() {
     let made = Made::new("legs");
-    let root = made.project(ProjectTemplate::Scene3d, "Yard", TypingMode::Gradual);
+    let root = made.project(ProjectTemplate::Scene3d, "Yard", TypingMode::Checked);
     let mut script = fs::read_to_string(root.join("scripts/PlayerController.hor")).expect("the script");
     for (old, new) in [
-        ("-input.axis(move_y)", "this.ticks > 40 ? -1.0 : 0.0"),
+        ("-input.axis(move_y)", "this.ticks > 40 ? -1 : 0"),
         ("input.held(sprint)", "this.ticks > 80"),
         ("    var pitch: f32", "    var ticks: int = 0;\n    var pitch: f32"),
         ("        this.look();\n", "        this.ticks += 1;\n        print($\"plays {nodes.Figure.animator.clip} \");\n        this.look();\n"),
@@ -176,7 +181,7 @@ fn the_player_of_the_3d_game_walks_with_its_legs() {
 #[test]
 fn a_thing_hangs_on_a_bone_of_the_player() {
     let made = Made::new("bone");
-    let root = made.project(ProjectTemplate::Scene3d, "Yard", TypingMode::Gradual);
+    let root = made.project(ProjectTemplate::Scene3d, "Yard", TypingMode::Checked);
     let change = |file: &str, old: &str, new: &str| {
         let text = fs::read_to_string(root.join(file)).expect(file);
         assert_eq!(text.matches(old).count(), 1, "{old}");
@@ -190,10 +195,10 @@ fn a_thing_hangs_on_a_bone_of_the_player() {
     let look = "        this.look();\n";
     let height = "print($\"height {nodes.Hat.world_position.y - me.position.y} \");";
     let moves = format!(
-        "        if (this.ticks > 0 || nodes.Hat.world_position.y - me.position.y > 1.0) this.ticks += 1;\n        \
-         if (this.ticks == 30) {height}\n        \
-         if (this.ticks == 31) nodes.Hat.grip.bone = \"LeftFoot\";\n        \
-         if (this.ticks == 40) {height}\n{look}"
+        "        if this.ticks > 0 || nodes.Hat.world_position.y - me.position.y > 1 {{ this.ticks += 1; }}\n        \
+         if this.ticks == 30 {{ {height} }}\n        \
+         if this.ticks == 31 {{ nodes.Hat.grip.bone = \"LeftFoot\"; }}\n        \
+         if this.ticks == 40 {{ {height} }}\n{look}"
     );
     change(script, look, &moves);
     let folder = root.display().to_string();
@@ -216,11 +221,11 @@ fn a_thing_hangs_on_a_bone_of_the_player() {
 /// What the guide says to type works in the project it says to make.
 #[test]
 fn the_scripts_of_the_guide_are_right() {
-    let guide = crate::app::hidl_project::GUIDE_3D.replace("\r\n", "\n");
+    let guide = crate::app::help::GUIDE_3D.replace("\r\n", "\n");
     let scripts: Vec<_> = guide.split("```hidl\n").skip(1).filter_map(|part| part.split("```").next()).collect();
     let [blend, sky, cellar, lift, door, menu, exit] = scripts[..] else { panic!("the guide has {} scripts", scripts.len()) };
     let made = Made::new("guide");
-    let root = made.project(ProjectTemplate::Scene3d, "Yard", TypingMode::Gradual);
+    let root = made.project(ProjectTemplate::Scene3d, "Yard", TypingMode::Checked);
     put(&root, "scripts/Door.hor", &format!("namespace Starter;\n{door}"));
     put(&root, "scripts/Menu.hor", &format!("namespace Starter;\nbehaviour Menu {{\n{menu}}}\n"));
     put(&root, "scripts/Exit.hor", &format!("namespace Starter;\n{exit}"));
@@ -234,16 +239,29 @@ fn the_scripts_of_the_guide_are_right() {
     let gate = "    Gate gate {},";
     assert_eq!(text.matches(gate).count(), 1);
     fs::write(&scene, text.replace(gate, "    Lift lift { height: 1 },")).expect("written");
-    // The gate has no script then, which is what the guide's reader does with a block of their own.
+    // The gate has no script then, which is what the guide's reader does with a block of their own, and nothing that a test could ask.
     fs::remove_file(root.join("scripts/Gate.hor")).expect("away");
+    let tests = root.join("scripts/Tests.hor");
+    let text = fs::read_to_string(&tests).expect("the tests");
+    let of_the_gate = text.find("@scene(scenes.Main)\ntest \"the last coin opens the gate").expect("the test of the gate");
+    fs::write(&tests, &text[..of_the_gate]).expect("written");
     works(&root);
+}
+
+/// The start screen shows it to somebody who sees HIDL for the first time.
+#[test]
+fn the_scripts_of_the_first_lesson_are_written_as_hidl_fmt_writes_them() {
+    let made = Made::new("lesson");
+    let root = made.project(ProjectTemplate::SampleSuperSolstice, "Lesson", TypingMode::Checked);
+    let checked = run("hidl", &["fmt", "--check", &root.join("scripts").display().to_string()]);
+    assert!(checked.status.success(), "{}", said(&checked));
 }
 
 #[test]
 fn every_sample_is_checked_and_played() {
     let made = Made::new("samples");
     for template in ProjectTemplate::SAMPLES {
-        works(&made.project(template, &format!("{template:?}"), TypingMode::Gradual));
+        works(&made.project(template, &format!("{template:?}"), TypingMode::Checked));
     }
 }
 
@@ -251,7 +269,7 @@ fn every_sample_is_checked_and_played() {
 #[test]
 fn what_was_published_or_built_is_not_part_of_the_game() {
     let made = Made::new("published");
-    let root = made.project(ProjectTemplate::Scene2d, "Starter", TypingMode::Gradual);
+    let root = made.project(ProjectTemplate::Scene2d, "Starter", TypingMode::Checked);
     let world = fs::read_to_string(root.join("scripts/WorldGen.hor")).expect("the script");
     let folders = [
         "dist/windows-x64/Starter",
@@ -288,7 +306,7 @@ fn what_was_published_or_built_is_not_part_of_the_game() {
 #[test]
 fn scripts_find_each_other_in_any_order_and_folder() {
     let made = Made::new("order");
-    let root = made.project(ProjectTemplate::Scene2d, "Starter", TypingMode::Gradual);
+    let root = made.project(ProjectTemplate::Scene2d, "Starter", TypingMode::Checked);
     let uses = "func half(level: Level): Level => Level { depth: level.depth / LEVELS };\n\
                 func deepest(): int => half(Level { depth: 8 }).depth;\n";
     let has = "struct Level {\n    depth: int\n}\nvar LEVELS = 2;\n";
@@ -308,15 +326,15 @@ struct Game {
 
 impl Game {
     fn start(root: &Path) -> Self {
-        let link = Runtime::listen().expect("a port");
-        let endpoint = link.endpoint().expect("a port");
+        let link = Runtime::listen().expect("a door");
         let mut command = command("horizon-player");
         command.args([
             "--project",
             &root.display().to_string(),
             "--bridge",
-            &endpoint,
+            link.endpoint(),
         ]);
+        link.let_in(&mut command);
         let player = command.spawn().expect("it starts");
         let mut game = Self {
             player,
@@ -373,7 +391,7 @@ impl Drop for Game {
 #[test]
 fn the_hero_of_the_2d_template_walks_and_jumps() {
     let made = Made::new("hero");
-    let root = made.project(ProjectTemplate::Scene2d, "Starter", TypingMode::Gradual);
+    let root = made.project(ProjectTemplate::Scene2d, "Starter", TypingMode::Checked);
     // The coins turn, and here only the hero may move.
     let coin = fs::read_to_string(root.join("scripts/Coin.hor")).expect("the script of the coins");
     let turns = "me.scale = vec2(cos(this.time * 4), 1);";

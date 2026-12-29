@@ -1,4 +1,4 @@
-//! The first start of HexRS takes along what an earlier Hex kept: settings, keys, open files, notes, extensions and tools.
+//! The first start of Hex takes along what an earlier Hex kept: settings, keys, open files, notes, extensions and tools.
 //!
 //! Everything is copied. The old folder stays as it was, so an earlier Hex goes on working beside this one, and whatever a disk
 //! that is full or a file that is in use keeps from being copied is still there.
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use crate::settings::{SESSION_FILE, SETTINGS_FILE};
 
 /// Says in the new folder where its files came from. While it isn't there, nothing has been taken along yet.
-const NOTE: &str = "copied_from_hex.txt";
+pub(super) const NOTE: &str = "copied_from_hex.txt";
 /// The next start would find these, so they are copied last.
 const LAST: [&str; 2] = [SESSION_FILE, SETTINGS_FILE];
 /// They belong to a window that is open.
@@ -29,7 +29,7 @@ pub(super) enum Taken {
     Failed(String),
 }
 
-/// Copies `from`, the folder of an earlier Hex, to `to`, unless HexRS has files of its own there.
+/// Copies `from`, the folder of an earlier Hex, to `to`, unless Hex has files of its own there.
 pub(super) fn take_along(from: &Path, to: &Path) -> Taken {
     let has_begun = || to.join(NOTE).exists() || LAST.iter().any(|name| to.join(name).exists());
     if !from.is_dir() || has_begun() {
@@ -45,7 +45,7 @@ pub(super) fn take_along(from: &Path, to: &Path) -> Taken {
         }
         copy_folder(from, to, &mut |file, target| copy_list(file, target, from, to), &mut left)?;
         let note = format!(
-            "The settings of Hex in {} were copied here when HexRS started for the first time.\nThat folder is as it was. HexRS doesn't read it any more.\n",
+            "Settings of the previous Hex version were imported from {} on first start.\nThat folder was not changed. Hex no longer reads it.\n",
             from.display()
         );
         fs::write(to.join(NOTE), note)?;

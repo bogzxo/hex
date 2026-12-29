@@ -15,7 +15,6 @@ mod groups;
 pub(crate) mod legacy;
 mod nav;
 mod saving;
-mod split;
 mod watch;
 
 use std::cell::RefCell;
@@ -25,33 +24,35 @@ use std::time::Duration;
 
 use horizon_syntax::{CodeLanguage, PLAIN_TEXT};
 use horizon_text::{LineEnding, TextDocument, TextEdit, TextPosition};
-use horizon_tooling::Diagnostic;
-use horizon_ui::editor::{CodeEditor, WhitespaceMode};
+use horizon_tooling::{Diagnostic, PositionEncodingKind, TextEdit as FileEdit};
+use horizon_ui::compare::{ChangeStep, CompareLook};
+use horizon_ui::editor::{CodeEditor, LINE_SPACING, WhitespaceMode};
+use horizon_ui::editor_services::apply_lsp_edits;
+use horizon_ui::settings::DiskStorage;
 use web_time::Instant;
 
 use self::file_io::{read_again, read_as};
 use crate::bridge::{
     ActionQueue, AppAction, DiagnosticItem, DocumentLocation, Severity, StatusInfo,
 };
+use crate::settings::editorconfig_for_path;
 
 pub use self::breadcrumbs::{
     Crumb, CrumbKind, CrumbTarget, OutlineCrumb, breadcrumbs, folder_names, outline_chain,
 };
 pub use self::diagnostics::{count_diagnostics, diagnostics_for_path, to_lsp_diagnostic};
-pub use self::diff::{
-    ChangeAction, ChangeStep, DiffKind, DiffLook, DiffMode, DiffViewAction, SideBySideDiff,
-};
+pub(crate) use self::diff::no_comparison;
+pub use self::diff::{ChangeAction, DiffKind, DiffViewAction, SideBySideDiff, Versions};
 pub use self::file_io::{
-    EditorError, FileStamp, LoadedFile, NUL_DISPLAY_CHAR, TextEncoding, decode_bytes,
+    EditorError, FileStamp, LoadedFile, NUL_DISPLAY_CHAR, Prepared, TextEncoding, decode_bytes,
     detect_encoding, detect_line_ending, encode_text, has_mixed_line_endings, line_ending_label,
     normalize_to_lf, paths_equal, read_binary_lossy, read_document_file, with_line_endings,
-    write_atomic,
+    write_atomic, write_note,
 };
 pub use self::groups::TabPlace;
 pub use self::nav::{EditPlaces, NavLocation, NavigationHistory};
 pub(crate) use self::disk::{Disk, NOT_NOTICED, OnTheirWay};
 pub use self::saving::Written;
-pub use self::split::{SPLIT_GAP, SplitDrag, SplitHandle};
 pub use self::watch::{ExternalChangeKind, ExternalChangeState};
 
 const EXTERNAL_POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -130,6 +131,8 @@ pub struct TabSummary {
     pub id: TabId,
     pub index: usize,
     pub name: String,
+    /// The quiet word behind the name of a comparison.
+    pub note: &'static str,
     pub path: Option<PathBuf>,
     pub dirty: bool,
     pub pinned: bool,
@@ -163,6 +166,15 @@ impl Default for SaveTransforms {
 }
 
 impl SaveTransforms {
+    /// What holds for the file at `path`: the `.editorconfig` files above it go before the settings.
+    fn of_file(self, path: &Path) -> Self {
+        let says = editorconfig_for_path(path, &DiskStorage);
+        Self {
+            trim_whitespace: says.trim_trailing_whitespace.unwrap_or(self.trim_whitespace),
+            final_newline: says.insert_final_newline.unwrap_or(self.final_newline),
+        }
+    }
+
     /// The edits that tidy `document`, none when it is already tidy. Port of `Tidied` in
     /// `DawnScene.Conveniences.cs`: lines are `'\n'`-separated and only `' '` and `'\t'` are trimmed.
     pub fn edits_for(self, document: &TextDocument) -> Vec<TextEdit> {
@@ -202,6 +214,8 @@ impl SaveTransforms {
 #[derive(Debug, Clone, PartialEq)]
 pub struct EditorViewConfig {
     pub base_font_px: f32,
+    /// How high a line is, taken times the size of its text.
+    pub line_spacing: f32,
     pub tab_size: usize,
     pub word_wrap: bool,
     pub minimap: bool,
@@ -224,13 +238,14 @@ pub struct EditorViewConfig {
     /// A drag selects the same columns of every line.
     pub column_selection: bool,
     /// How two versions of a file are compared.
-    pub diff: DiffLook,
+    pub diff: CompareLook,
 }
 
 impl Default for EditorViewConfig {
     fn default() -> Self {
         Self {
             base_font_px: 14.0,
+            line_spacing: LINE_SPACING,
             tab_size: 4,
             word_wrap: false,
             minimap: true,
@@ -249,7 +264,7 @@ impl Default for EditorViewConfig {
             problems_in_lines: true,
             tab_moves_focus: false,
             column_selection: false,
-            diff: DiffLook::default(),
+            diff: CompareLook::default(),
         }
     }
 }
@@ -263,6 +278,8 @@ pub struct EditorTab {
     /// The file was opened for a look, see [`Self::is_preview`].
     preview: bool,
     saved_text: Arc<str>,
+    /// The one before the saves that nobody has asked for yet, see [`Editor::take_saved_before`].
+    saved_before: Option<Arc<str>>,
     /// The same copy as `saved_text` when the file has the line ends the editor works with.
     disk_text: Option<Arc<str>>,
     encoding: TextEncoding,
@@ -291,6 +308,8 @@ pub struct EditorTab {
     compared: RefCell<Option<Compared>>,
     /// Which of the two groups of a split have it.
     groups: [bool; 2],
+    /// The quiet word behind its name, for a comparison.
+    note: &'static str,
 }
 
 /// The key of a document, the saved text it was compared with, and whether they differ.
@@ -301,6 +320,11 @@ impl EditorTab {
         self.id
     }
 
+    /// When the file was written last, as far as Hex has seen it.
+    pub fn saved_at(&self) -> Option<std::time::SystemTime> {
+        self.disk_stamp?.modified
+    }
+
     /// Which of the two groups of a split have it.
     #[must_use]
     pub fn groups(&self) -> [bool; 2] {
@@ -309,6 +333,16 @@ impl EditorTab {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Which version of the file it shows, in a word, and nothing for the file itself.
+    pub const fn note(&self) -> &'static str {
+        self.note
+    }
+
+    /// Its name with that word, where nothing else says that it is a comparison.
+    pub fn long_name(&self) -> String {
+        if self.note.is_empty() { self.name.clone() } else { format!("{} ({})", self.name, self.note) }
     }
 
     /// What it shows is in its file, which somebody else writes, as Hex does for a notebook.
@@ -401,7 +435,8 @@ impl EditorTab {
 
     fn set_texts(&mut self, saved: &str, disk: &str) {
         let (saved, disk) = shared_texts(saved, disk);
-        self.saved_text = saved;
+        let before = std::mem::replace(&mut self.saved_text, saved);
+        self.saved_before.get_or_insert(before);
         self.disk_text = Some(disk);
     }
 
@@ -411,6 +446,40 @@ impl EditorTab {
 
     pub fn disk_text(&self) -> Option<&str> {
         self.disk_text.as_deref()
+    }
+
+    /// What was saved here last, and what another program has written into the file since.
+    pub fn both_sides(&self) -> Option<(&str, &str)> {
+        match &self.external_change {
+            ExternalChangeState::Modified { text, .. } if !self.placeholder && self.diff.is_none() => Some((&self.saved_text, text)),
+            _ => None,
+        }
+    }
+
+    /// What another program has written counts as saved from now on. The text in the tab stays, and this gives the other one.
+    fn settle_external_change(&mut self) -> Option<(Arc<str>, LineEnding)> {
+        if !matches!(self.external_change, ExternalChangeState::Modified { .. }) {
+            return None;
+        }
+        let ExternalChangeState::Modified { disk_text, text, encoding, line_ending, stamp } = std::mem::take(&mut self.external_change) else { return None };
+        self.saved_text = Arc::clone(&text);
+        self.saved_before = None;
+        self.disk_text = Some(disk_text);
+        (self.encoding, self.saved_encoding) = (encoding, encoding);
+        (self.line_ending, self.saved_line_ending) = (line_ending, line_ending);
+        self.disk_stamp = stamp;
+        Some((text, line_ending))
+    }
+
+    /// Writes `edits` into the unsaved text, which has what another program wrote as well then and stays unsaved.
+    pub fn join_external_change(&mut self, edits: &[FileEdit]) -> bool {
+        if !apply_lsp_edits(self.widget.document_mut(), edits, PositionEncodingKind::Utf8) {
+            return false;
+        }
+        if let Some((_, line_ending)) = self.settle_external_change() {
+            self.widget.document_mut().set_line_ending(line_ending);
+        }
+        true
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -557,6 +626,7 @@ impl EditorTab {
             id: self.id,
             index,
             name: self.name.clone(),
+            note: self.note,
             path: self.path.clone(),
             dirty: self.is_dirty(),
             pinned: self.pinned,
@@ -609,6 +679,8 @@ pub struct Editor {
     next_untitled: u64,
     config: EditorViewConfig,
     save_transforms: SaveTransforms,
+    /// Whether `.editorconfig` files have a say in how a save tidies.
+    uses_editorconfig: bool,
     zoom: f32,
     file_associations: Vec<(String, String)>,
     language_overrides: Vec<(PathBuf, String)>,
@@ -634,6 +706,8 @@ pub struct Editor {
     pending_close: Option<PendingClosePrompt>,
     last_external_poll: Option<Instant>,
     saves: saving::Saves,
+    /// Texts of files that another thread has written beside them, for the saves that come next.
+    pub(crate) ready: Vec<Prepared>,
     actions: ActionQueue,
 }
 
@@ -647,6 +721,7 @@ impl Default for Editor {
             next_untitled: 1,
             config: EditorViewConfig::default(),
             save_transforms: SaveTransforms::default(),
+            uses_editorconfig: false,
             zoom: 1.0,
             file_associations: Vec::new(),
             language_overrides: Vec::new(),
@@ -668,6 +743,7 @@ impl Default for Editor {
             pending_close: None,
             last_external_poll: None,
             saves: saving::Saves::default(),
+            ready: Vec::new(),
             actions: ActionQueue::new(),
         }
     }
@@ -752,6 +828,13 @@ impl Editor {
     /// The tab with the text of `path`. A comparison of the file is another tab, which stays what it is.
     pub fn index_of_path(&self, path: &Path) -> Option<usize> {
         self.tabs.iter().position(|tab| tab.diff.is_none() && tab.is_of(path))
+    }
+
+    /// What was in a file before it was saved from its tab, once for all the saves since the last time. `None` when that isn't
+    /// known, as for a file that was new.
+    pub(crate) fn take_saved_before(&mut self, path: &Path) -> Option<Arc<str>> {
+        let at = self.index_of_path(path)?;
+        self.tabs[at].saved_before.take()
     }
 
     /// The tab that comes forward when `path` is opened. A comparison in which somebody wrote is one too, because the file
@@ -846,6 +929,7 @@ impl Editor {
             pinned: false,
             preview: false,
             saved_text: "".into(),
+            saved_before: None,
             disk_text: None,
             encoding: TextEncoding::Utf8,
             saved_encoding: TextEncoding::Utf8,
@@ -864,6 +948,7 @@ impl Editor {
             diff_is_out: false,
             compared: RefCell::default(),
             groups: [false; 2],
+            note: "",
         };
         self.tabs.push(tab);
         self.bring_forward(self.tabs.len() - 1);
@@ -900,6 +985,23 @@ impl Editor {
         id
     }
 
+    /// Shows a text of Hex that nobody writes in, such as a commit, in a tab that is called `name`.
+    pub fn open_text(&mut self, name: &str, language: &str, text: &str) -> TabId {
+        let next = self.next_untitled;
+        let id = self.new_file();
+        // It takes no number away from a new file.
+        self.next_untitled = next;
+        if let Some(tab) = self.tab_by_id_mut(id) {
+            tab.name = name.to_owned();
+            tab.widget.set_language_id(language);
+            tab.language_override = Some(language.to_owned());
+            tab.widget.set_text(text);
+            tab.text_is_saved();
+            tab.set_read_only(true);
+        }
+        id
+    }
+
     /// Opens a path-bound, read-only placeholder tab for `path` (a picture or other custom preview
     /// the text editor does not show). The tab carries the real path and file name and is never
     /// dirty, so session restore, Copy Path, Copy Relative Path, Reveal in Explorer and rename
@@ -914,16 +1016,16 @@ impl Editor {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
-        self.push_placeholder(name, Some(path))
+        self.push_placeholder(name, "", Some(path))
     }
 
     /// Opens a tab called `name` for something that is no single file, like two versions of an image. It has no
     /// path, so it doesn't come back with the session.
-    pub fn open_stand_in(&mut self, name: String) -> TabId {
-        self.push_placeholder(name, None)
+    pub fn open_stand_in(&mut self, name: String, note: &'static str) -> TabId {
+        self.push_placeholder(name, note, None)
     }
 
-    fn push_placeholder(&mut self, name: String, path: Option<&Path>) -> TabId {
+    fn push_placeholder(&mut self, name: String, note: &'static str, path: Option<&Path>) -> TabId {
         let id = self.alloc_id();
         let mut widget = CodeEditor::new("");
         widget.read_only = true;
@@ -940,6 +1042,7 @@ impl Editor {
             pinned: false,
             preview: false,
             saved_text: "".into(),
+            saved_before: None,
             disk_text: None,
             encoding: TextEncoding::Utf8,
             saved_encoding: TextEncoding::Utf8,
@@ -958,6 +1061,7 @@ impl Editor {
             diff_is_out: false,
             compared: RefCell::default(),
             groups: [false; 2],
+            note,
         });
         let index = self.tabs.len() - 1;
         self.active = Some(index);
@@ -1141,11 +1245,16 @@ impl Editor {
 
     /// Moves a tab along the strip. Pinned tabs stay in front of the others, and the tab in front stays there.
     pub fn move_tab(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return false;
+        }
         let active_id = self.active_tab().map(EditorTab::id);
-        let (moved, _) =
-            crate::dock::reorder_tabs(&mut self.tabs, |tab| tab.pinned, false, &mut 0, from, to);
+        let tab = self.tabs.remove(from);
+        let pinned = self.tabs.iter().filter(|tab| tab.pinned).count();
+        let place = if tab.pinned { to.min(pinned) } else { to.max(pinned) };
+        self.tabs.insert(place, tab);
         self.active = active_id.and_then(|id| self.tabs.iter().position(|t| t.id == id));
-        moved
+        place != from
     }
 
     /// Makes a tab the one for looking at files. Gives the tab that was it before, which is to be closed. One that is to
@@ -1353,6 +1462,15 @@ impl Editor {
         self.ask_to_close(dirty_ids, true)
     }
 
+    /// As [`Self::request_close_all`], but as long as one tab has changes none is closed, for whoever may still say no.
+    pub fn request_exit(&mut self) -> Option<PendingClosePrompt> {
+        let dirty_ids: Vec<TabId> = self.tabs.iter().filter(|tab| tab.is_dirty()).map(|tab| tab.id).collect();
+        if dirty_ids.is_empty() {
+            return self.request_close_all(false);
+        }
+        self.ask_to_close(dirty_ids, true)
+    }
+
     fn ask_to_close(&mut self, dirty_ids: Vec<TabId>, closing_all: bool) -> Option<PendingClosePrompt> {
         if dirty_ids.is_empty() {
             return None;
@@ -1446,7 +1564,7 @@ impl Editor {
         if let Some(index) = existing.filter(|&index| self.tabs[index].is_dirty()) {
             // Another view would drop what was typed into this one.
             self.actions.push(AppAction::StatusMessage {
-                text: format!("'{}' has unsaved changes, so it still shows them", self.tabs[index].name),
+                text: format!("'{}' has unsaved changes and wasn't reloaded", self.tabs[index].name),
                 is_error: false,
             });
             self.select_tab(index);
@@ -1482,8 +1600,8 @@ impl Editor {
             idx
         } else {
             let id = self.alloc_id();
-            let mut diff_view = SideBySideDiff::new(path, title.clone(), kind, before, after);
-            diff_view.set_view(&self.config, self.zoom);
+            let mut diff_view = diff::compare(path, &title, kind, before, after);
+            diff::dress(&mut diff_view, &self.config, self.zoom);
             if let Some(target_line) = line {
                 diff_view.jump_to_line(target_line);
             }
@@ -1497,6 +1615,7 @@ impl Editor {
                 pinned: false,
                 preview: false,
                 saved_text: after.into(),
+                saved_before: None,
                 disk_text: None,
                 encoding: TextEncoding::Utf8,
                 saved_encoding: TextEncoding::Utf8,
@@ -1512,16 +1631,18 @@ impl Editor {
                 placeholder: false,
                 widget: placeholder,
                 widget_is_out: false,
-            diff_is_out: false,
-            compared: RefCell::default(),
-            groups: [false; 2],
+                diff_is_out: false,
+                compared: RefCell::default(),
+                groups: [false; 2],
+                note: kind.note(),
             });
             self.tabs.len() - 1
         };
 
         let tab = &mut self.tabs[tab_idx];
         if locked && let Some(diff) = tab.diff.as_deref_mut() {
-            diff.lock_right();
+            // It isn't text that can be written back.
+            diff.set_editable(false);
         }
         tab.disk_text = file.as_ref().map(|file| Arc::clone(&file.disk_text));
         tab.encoding = file.as_ref().map_or(TextEncoding::Utf8, |file| file.encoding);
@@ -1566,7 +1687,7 @@ impl Editor {
             });
             return Ok(None);
         }
-        let title = format!("{} (Saved ↔ Buffer)", tab.name);
+        let title = tab.name.clone();
         let line = Some(tab.caret().line);
         Ok(Some(self.open_diff(
             &path,
@@ -1586,9 +1707,12 @@ impl Editor {
         self.active_tab_mut().and_then(EditorTab::diff_mut)
     }
 
-    pub fn toggle_active_diff_mode(&mut self) -> Option<DiffMode> {
-        let diff = self.active_diff_mut()?;
-        Some(diff.toggle_mode())
+    /// Goes between one text and two beside each other. `false` when the active tab is not a diff.
+    pub fn toggle_active_diff_mode(&mut self) -> bool {
+        let Some(diff) = self.active_diff_mut() else { return false };
+        let unified = !diff.look().unified;
+        diff.show_unified(unified);
+        true
     }
 
     /// Alt+F5 / Shift+Alt+F5 in a diff tab: the next change after the caret or the one before it,
@@ -1992,7 +2116,7 @@ impl Editor {
                 continue;
             };
             if paths_equal(diff.path(), old) {
-                diff.retarget_path(new);
+                diff::retarget(diff, new);
                 tab.path = Some(new.to_path_buf());
                 changed = true;
             }
@@ -2051,6 +2175,11 @@ impl Editor {
     /// [`Editor::apply_editor_settings`] whenever they change.
     pub fn set_save_transforms(&mut self, transforms: SaveTransforms) {
         self.save_transforms = transforms;
+    }
+
+    /// Whether the `.editorconfig` files above a file go before the save settings.
+    pub fn set_uses_editorconfig(&mut self, uses: bool) {
+        self.uses_editorconfig = uses;
     }
 
     /// Saves a tab as it is, without tidying it. Auto Save goes through here, a file being typed into is never rewritten
@@ -2155,6 +2284,7 @@ impl Editor {
         }
         let tab = &mut self.tabs[index];
         tab.saved_text = Arc::clone(&loaded.text);
+        tab.saved_before = None;
         tab.disk_text = Some(Arc::clone(&loaded.disk_text));
         tab.encoding = loaded.encoding;
         tab.saved_encoding = loaded.encoding;
@@ -2166,9 +2296,10 @@ impl Editor {
         tab.external_change = ExternalChangeState::Clean;
         // Preserve undo when reverting so an accidental reload can be undone.
         if let Some(diff) = tab.diff.as_deref_mut() {
-            diff.take_file(&loaded.text);
+            let is_saved = diff.kind == DiffKind::Saved;
+            diff.read_again(is_saved.then_some(&*loaded.text), &loaded.text);
             if lossy {
-                diff.lock_right();
+                diff.set_editable(false);
             }
             return;
         }
@@ -2673,6 +2804,11 @@ impl Editor {
     // External change handling
     // ---------------------------------------------------------------------
 
+    /// The next poll looks at the files, however short ago the last one was. For a change that is known of.
+    pub fn poll_external_next(&mut self) {
+        self.last_external_poll = None;
+    }
+
     /// Rate-limited poll across open file-backed tabs for external edits/deletions.
     /// Returns only tabs whose external-change status newly transitioned.
     pub fn poll_external_changes(&mut self) -> Vec<(TabId, ExternalChangeKind)> {
@@ -2731,22 +2867,7 @@ impl Editor {
         if tab.placeholder {
             return Ok(());
         }
-        if matches!(tab.external_change, ExternalChangeState::Modified { .. })
-            && let ExternalChangeState::Modified {
-                disk_text,
-                text,
-                encoding,
-                line_ending,
-                stamp,
-            } = std::mem::take(&mut tab.external_change)
-        {
-            tab.saved_text = Arc::clone(&text);
-            tab.disk_text = Some(disk_text);
-            tab.encoding = encoding;
-            tab.saved_encoding = encoding;
-            tab.line_ending = line_ending;
-            tab.saved_line_ending = line_ending;
-            tab.disk_stamp = stamp;
+        if let Some((text, line_ending)) = tab.settle_external_change() {
             tab.widget.document_mut().replace(&text);
             tab.widget.document_mut().set_line_ending(line_ending);
             return Ok(());
@@ -2897,7 +3018,7 @@ impl Editor {
         for tab in &mut self.tabs {
             apply_view_config(&mut tab.widget, &cfg, zoom);
             if let Some(diff) = tab.diff.as_deref_mut() {
-                diff.set_view(&cfg, zoom);
+                diff::dress(diff, &cfg, zoom);
             }
         }
     }
@@ -2944,6 +3065,7 @@ impl Editor {
             pinned: false,
             preview: false,
             saved_text,
+            saved_before: None,
             disk_text: Some(loaded.disk_text),
             encoding: loaded.encoding,
             saved_encoding: loaded.encoding,
@@ -2962,6 +3084,7 @@ impl Editor {
             diff_is_out: false,
             compared: RefCell::default(),
             groups: [false; 2],
+            note: "",
         };
         self.tabs.push(tab);
         self.bring_forward(self.tabs.len() - 1);
@@ -3139,7 +3262,7 @@ impl Editor {
         if wait == Wait::Here || self.tabs.get(index).is_some_and(|tab| tab.diff.is_some()) {
             self.finish_saves();
         }
-        let transforms = self.save_transforms;
+        let (transforms, uses_editorconfig) = (self.save_transforms, self.uses_editorconfig);
         let Some(tab) = self.tabs.get_mut(index) else {
             return Err(EditorError::InvalidTab(index));
         };
@@ -3240,6 +3363,7 @@ impl Editor {
         // Tidied after the conflict check and before the unchanged one, as a save in C# is: a clean file
         // with trailing spaces is tidied and so written. One step to undo, the caret goes where its text goes.
         if tidy {
+            let transforms = if uses_editorconfig { transforms.of_file(&target) } else { transforms };
             let edits = transforms.edits_for(tab.widget.document());
             if !edits.is_empty() {
                 tab.widget.document_mut().apply_edits(&edits);
@@ -3295,7 +3419,7 @@ impl Editor {
                 SaveOutcome::Writing(target)
             });
         }
-        write_atomic(&target, &bytes)?;
+        Prepared::put(&mut self.ready, &target, &bytes)?;
 
         let stamp = FileStamp::from_path(&target);
         tab.bytes_lost = false;
@@ -3305,6 +3429,9 @@ impl Editor {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| target.to_string_lossy().into_owned());
         tab.set_texts(&current_text, &on_disk);
+        if !same_path {
+            tab.saved_before = None;
+        }
         tab.saved_encoding = tab.encoding;
         tab.saved_line_ending = tab.line_ending;
         tab.disk_stamp = stamp;
@@ -3350,6 +3477,7 @@ fn shared_texts(saved: &str, disk: &str) -> (Arc<str>, Arc<str>) {
 
 fn apply_view_config(widget: &mut CodeEditor, cfg: &EditorViewConfig, zoom: f32) {
     widget.set_font_size((cfg.base_font_px * zoom).clamp(6.0, 96.0));
+    widget.set_line_spacing(cfg.line_spacing);
     widget.set_tab_size(cfg.tab_size);
     widget.set_word_wrap(cfg.word_wrap);
     widget.set_minimap(cfg.minimap);

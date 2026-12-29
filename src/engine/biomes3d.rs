@@ -95,7 +95,7 @@ pub(super) const BIOMES: [Biome; 3] = [
     Biome {
         name: "Meadow",
         looks: include_bytes!("../../assets/biomes/meadow.png"),
-        says: "Tall grass with flowers, and a bush or a tree here and there. Paths, bridges and water stay free",
+        says: "Tall grass with flowers, scattered bushes and trees. Paths, bridges and water stay clear.",
         ground: None,
         blades: [1.0, 1.0],
         floor: ALL,
@@ -122,9 +122,9 @@ pub(super) const BIOMES: [Biome; 3] = [
         ],
     },
     Biome {
-        name: "Fir wood",
+        name: "Fir Forest",
         looks: include_bytes!("../../assets/biomes/fir_wood.png"),
-        says: "Firs of all ages on needles, with ferns and dead wood below them. Paths, bridges and water stay free",
+        says: "Firs of mixed age on a needle floor, ferns and dead wood. Paths, bridges and water stay clear.",
         ground: Some(0),
         blades: [0.2, 0.5],
         floor: Zone::Inside(0.4, 0.75),
@@ -158,7 +158,7 @@ pub(super) const BIOMES: [Biome; 3] = [
     Biome {
         name: "Shore",
         looks: include_bytes!("../../assets/biomes/shore.png"),
-        says: "Pebbles and stones down into the water, with reeds along it. Paths and bridges stay free",
+        says: "Pebbles and stones down to the water, reeds along the edge. Paths and bridges stay clear.",
         ground: Some(1),
         blades: [0.35, 0.7],
         floor: ALL,
@@ -827,7 +827,7 @@ fn missing(document: &Document, index: usize, root: &Path, biome: &Biome, size: 
                 let all: Vec<_> = std::iter::once(("paint", part)).chain(looks.iter().map(|(name, value)| (*name, &**value))).collect();
                 parts.push(block_text(&format!("TerrainLayer3D {}", ground.name), &written(&all)));
             }
-            None => lacks.push(format!("This terrain has no layer left for {}, so the ground stays as it is.", ground.name)),
+            None => lacks.push(format!("No free terrain layer for {}. The ground isn't changed.", ground.name)),
         }
     }
     let mut kind = |name: &str, asset: &str, fields: Vec<&str>| {
@@ -875,19 +875,19 @@ fn without(biome: &Biome, unknown: &[&Plant], has_plants: bool) -> Option<String
     let words = any_of(unknown.iter().map(|plant| format!("\"{}\"", plant.words[0])).collect());
     let name = biome.name;
     let first = if has_plants && !unknown.is_empty() {
-        format!("{name} has no {named} yet, as this project has no models of them.")
+        format!("{name}: no models for {named} in this project.")
     } else if !has_plants {
-        let paints = if biome.ground.is_some() { "grass and the ground" } else { "grass" };
-        format!("This project has no models for {name} yet, so the brush paints only {paints}.")
+        let paints = if biome.ground.is_some() { "grass and ground" } else { "grass" };
+        format!("No models for {name} in this project. The brush paints {paints} only.")
     } else {
         return None;
     };
-    let add = format!("Add models with {words} in their file names and choose {name} again");
-    let alone = format!("ive the terrain a {KIND} for each model that is to grow there and paint them as single plants.");
+    let add = format!("Add models with {words} in the file name and select {name} again");
+    let alone = format!("dd one {KIND} per model to the terrain and paint them individually.");
     Some(match (has_plants, unknown.is_empty()) {
         (true, _) => format!("{first} {add}."),
-        (false, true) => format!("{first} G{alone}"),
-        (false, false) => format!("{first} {add}, or g{alone}"),
+        (false, true) => format!("{first} A{alone}"),
+        (false, false) => format!("{first} {add}, or a{alone}"),
     })
 }
 
@@ -899,6 +899,14 @@ fn field_size(world: &World, id: EntityId) -> Option<Vec3> {
     // Room for hills that come later, as rays look for the ground from the top of the field to its bottom.
     let tall = (2.0 * low.abs().max(high.abs()) + 40.0).max(100.0).ceil();
     Some(Vec3::new(terrain.size.x.abs(), tall, terrain.size.y.abs()))
+}
+
+/// Gives a terrain what a biome needs and it lacks, without a step of undo of its own. Answers with what the project can't give.
+pub(super) fn prepare(document: &mut Document, index: usize, which: usize, root: &Path, scene: &DocumentWorld3D) -> Result<Vec<String>, String> {
+    let size = scene.id_of(index).and_then(|id| field_size(&scene.world, id)).ok_or("The terrain can't be read.")?;
+    let (parts, lacks) = missing(document, index, root, &BIOMES[which], size);
+    document.preview_parts(index, &parts)?;
+    Ok(lacks)
 }
 
 impl EngineWorkspaceView {
@@ -1216,7 +1224,7 @@ pub(super) fn begin(
     (root, scene, terrain): (&Path, &DocumentWorld3D, (&Terrain3D, glam::Affine3)),
 ) -> Result<Stroke, String> {
     let biome = &BIOMES[which];
-    let field = all_of(document, index, GRASS).next().ok_or("There is no field of plants to paint in")?;
+    let field = all_of(document, index, GRASS).next().ok_or("No plant field to paint in")?;
     let painted = |component: usize| {
         let usual = text(document, (index, component), "density").and_then(|text| document::number(&text)).unwrap_or(1.0);
         (text(document, (index, component), "painted").unwrap_or_default(), usual)
@@ -1226,7 +1234,7 @@ pub(super) fn begin(
     let read = |components: Vec<usize>, (own, zone): (f32, Zone), tall, keeps| {
         let (painted, usual) = painted(components[0]);
         let paint = shown.map_or_else(|| PlantPaint::read(&painted).map(Arc::new), |shown| shown.read(&painted));
-        let paint = paint.ok_or("What was painted in this field can't be read, so it isn't painted over")?;
+        let paint = paint.ok_or("Can't read the painted data of this field. It isn't overwritten.")?;
         let ids = components.iter().filter_map(|component| known[*component]).collect();
         Ok::<_, String>(Sown { components, ids, before: paint.clone(), paint, zone, usual, density: own * density, tall, keeps })
     };
@@ -1443,9 +1451,9 @@ mod tests {
         let path = root.join("Bare.scene.hor");
         std::fs::write(&path, "scene 3d\n\nentity Land {\n    Terrain3D ground { size: (64, 64) },\n}\n").unwrap();
         for (which, says) in [
-            (0, "This project has no models for Meadow yet, so the brush paints only grass. Give the terrain a PlantKind3D"),
-            (1, "for Fir wood yet, so the brush paints only grass and the ground. Add models with \"fir\", \"bush\" or \"fern\" in their"),
-            (2, "for Shore yet, so the brush paints only grass and the ground. Add models with \"bush\" in their file names and"),
+            (0, "No models for Meadow in this project. The brush paints grass only. Add one PlantKind3D per model"),
+            (1, "No models for Fir Forest in this project. The brush paints grass and ground only. Add models with \"fir\", \"bush\" or \"fern\" in the file name"),
+            (2, "No models for Shore in this project. The brush paints grass and ground only. Add models with \"bush\" in the file name and"),
         ] {
             let mut document = Document::load(&path).unwrap();
             let (parts, lacks) = missing(&document, 0, &root, &BIOMES[which], Vec3::splat(100.0));
@@ -1461,7 +1469,7 @@ mod tests {
         let document = Document::load(&path).unwrap();
         let (parts, lacks) = missing(&document, 0, &root, &BIOMES[1], Vec3::splat(100.0));
         assert!(parts.iter().any(|part| part.contains("old_pine.glb")), "{parts:?}");
-        assert!(lacks.len() == 1 && lacks[0].starts_with("Fir wood has no shrubs or ferns yet"), "{lacks:?}");
+        assert!(lacks.len() == 1 && lacks[0].starts_with("Fir Forest: no models for shrubs or ferns in this project"), "{lacks:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1590,7 +1598,7 @@ mod tests {
     /// Needles on a slope that no fir stands on look like bare red earth.
     #[test]
     fn the_floor_of_a_wood_runs_out_where_firs_no_longer_stand() {
-        let wood = BIOMES.iter().find(|biome| biome.name == "Fir wood").unwrap();
+        let wood = BIOMES.iter().find(|biome| biome.name == "Fir Forest").unwrap();
         let laid = |degrees: f32| {
             let mut hill = Rules::new(Vec2::splat(40.0), Waters::default());
             for (at, cell) in (0..hill.cells.len()).zip(0..) {
@@ -1606,7 +1614,7 @@ mod tests {
         let shares = [20.0, 26.0, 31.0, 36.0, 50.0].map(laid);
         assert!(shares[0] == 1.0 && shares[1] == 1.0 && (0.2..0.8).contains(&shares[2]), "{shares:?}");
         assert!(shares[3] == 0.0 && shares[4] == 0.0, "{shares:?}");
-        assert!(BIOMES.iter().filter(|biome| biome.name != "Fir wood").all(|biome| biome.holds.is_none()));
+        assert!(BIOMES.iter().filter(|biome| biome.name != "Fir Forest").all(|biome| biome.holds.is_none()));
     }
 
     /// Nothing stands in the water or on a path, a fir keeps off both, and blades go up to the edge.

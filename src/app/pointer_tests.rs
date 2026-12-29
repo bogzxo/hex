@@ -8,10 +8,11 @@ use horizon_input::{InputEvent, Key, Modifiers, MouseButton, Phase, Pointer, Scr
 use horizon_text::TextPosition;
 
 use super::HexApp;
+use super::ask::Question;
 use super::shortcut_tests::{app, with_a_file};
 use super::typing_tests::Window;
 use crate::test_parts::{Part, in_parts};
-use crate::tools::debug_ui::TimelineBar;
+use crate::tools::time_travel::TimeTravel;
 
 pub(super) fn pointer(window: &mut Window, phase: Phase, at: Vec2, button: MouseButton) {
     window.0.push_input(InputEvent::Pointer(Pointer::mouse(phase, at, button)));
@@ -68,7 +69,7 @@ fn code(name: &str, text: &str, scale: f32, line: usize) -> (Window, std::path::
     // The line that says which tools are missing opens after that. Between two looks at the text it would be missed.
     let end = Instant::now() + Duration::from_secs(60);
     while app(&mut window).guidance_is_looking() {
-        assert!(Instant::now() < end, "HexRS still looks for the tools");
+        assert!(Instant::now() < end, "Hex still looks for the tools");
         std::thread::sleep(Duration::from_millis(5));
         window.frame();
     }
@@ -175,15 +176,23 @@ fn drags_both_ways(part: Part) {
     }
 }
 
-/// Something that opens a row above the code or between its lines by itself.
+/// Where a row takes its room.
+enum At {
+    AboveTheCode,
+    /// Between two lines, 90 and 110. The line with the caret stays where it is then, so the ones above it may go up.
+    BetweenLines,
+    /// No line moves for it, but the last ones go out of sight.
+    BelowTheCode,
+}
+
+/// Something that opens a row around the code or between its lines by itself.
 struct Row {
     name: &'static str,
     open: fn(&mut HexApp),
     is_open: fn(&mut HexApp) -> bool,
     /// Takes it away again, where that happens by itself too.
     close: Option<fn(&mut HexApp)>,
-    /// Between two lines, 90 and 110. The line with the caret stays where it is then, so the ones above it may go up.
-    between: bool,
+    at: At,
 }
 
 static ROWS: [Row; 4] = [
@@ -192,32 +201,29 @@ static ROWS: [Row; 4] = [
         open: |hex| hex.guidance_found(Path::new("main.rs"), false),
         is_open: |hex| hex.guidance_bar_height() > 0.0,
         close: Some(|hex| hex.guidance_found(Path::new("main.rs"), true)),
-        between: false,
+        at: At::AboveTheCode,
     },
     Row {
         name: "breadcrumbs",
         open: toggle_breadcrumbs,
         is_open: |hex| hex.outline_crumbs_height() > 0.0,
         close: Some(toggle_breadcrumbs),
-        between: false,
+        at: At::AboveTheCode,
     },
     Row {
         name: "history",
-        // The first game mounts the ribbon with the bottom panel, and there is none here.
-        open: |hex| {
-            hex.ensure_bottom_mounted();
-            hex.tools_state.panel_ids.test_history = Some((1, 100, 50));
-        },
-        is_open: |hex| hex.tools_ribbon_height() > 0.0,
-        close: Some(|hex| hex.tools_state.panel_ids.test_history = None),
-        between: false,
+        // Time Travel, which stands below the code now and not above it any more.
+        open: |hex| hex.tools_state.debug_views.test_history = Some((1, 100, 50)),
+        is_open: |hex| hex.debug_foot() > 0.0,
+        close: Some(|hex| hex.tools_state.debug_views.test_history = None),
+        at: At::BelowTheCode,
     },
     Row {
         name: "lens",
         open: |hex| hex.intelligence_answer_lenses(&[95]),
         is_open: |hex| hex.with_mounted_editor(|code| !code.lenses().is_empty()).expect("code"),
         close: Some(|hex| hex.intelligence_answer_lenses(&[])),
-        between: true,
+        at: At::BetweenLines,
     },
 ];
 
@@ -250,7 +256,7 @@ fn open_while_held(window: &mut Window, row: &Row) {
     assert!(!(row.is_open)(app(window)), "{} waits for the button", row.name);
 }
 
-/// The row comes by itself once the button is up, and then the text does move.
+/// The row comes by itself once the button is up, and takes its room then.
 fn comes_afterwards(window: &mut Window, row: &Row, before: f32) {
     for _ in 0..30 {
         window.frame();
@@ -261,8 +267,11 @@ fn comes_afterwards(window: &mut Window, row: &Row, before: f32) {
 
 /// What grows when the row opens.
 fn room(window: &mut Window, row: &Row) -> f32 {
-    let above = if row.between { place(window, 90, 0).y } else { 0.0 };
-    place(window, 110, 0).y - above
+    match row.at {
+        At::AboveTheCode => place(window, 110, 0).y,
+        At::BetweenLines => place(window, 110, 0).y - place(window, 90, 0).y,
+        At::BelowTheCode => app(window).debug_foot(),
+    }
 }
 
 /// The rows that a part of a test looks at.
@@ -384,6 +393,10 @@ fn state(window: &mut Window) -> (String, (TextPosition, TextPosition)) {
     (text, chosen(window))
 }
 
+fn ask(window: &mut Window) {
+    app(window).ask(Question::new("held", "Keep them?", "", ["Yes", "No"]), |_, _| {});
+}
+
 /// The pointer goes on over the code without a button and changes nothing, and the button that comes up late doesn't
 /// either.
 fn nothing_follows(window: &mut Window, from: Vec2, before: &(String, (TextPosition, TextPosition)), what: &str) {
@@ -419,7 +432,7 @@ fn a_question_that_opens_during_a_drag_ends_it() {
         let to = pull(&mut window, carried);
         open_while_held(&mut window, &ROWS[0]);
         let before = state(&mut window);
-        app(&mut window).documents_show_dirty_sheet("main.rs", "Keep it?");
+        ask(&mut window);
         for _ in 0..30 {
             window.frame();
         }
@@ -461,15 +474,15 @@ fn a_question_takes_the_pointer_from_the_history_too() {
     for _ in 0..30 {
         window.frame();
     }
-    let ribbon = app(&mut window).tools_state.panel_ids.timeline.expect("the ribbon");
-    let area = app(&mut window).read_center_ui(|ui| ui.bounds(ribbon)).flatten().expect("on screen");
-    let held = |window: &mut Window| {
-        app(window).with_center_ui(|ui| ui.get_mut::<TimelineBar>(ribbon).expect("the ribbon").is_held()).expect("a centre")
-    };
-    let on = Vec2::new(area.center().x, area.bottom() - 10.0);
+    let time = app(&mut window).tools_state.panel_ids.time_travel.expect("Time Travel");
+    let area = app(&mut window).ui.bounds(time).expect("on screen");
+    let held = |window: &mut Window| app(window).ui.get::<TimeTravel>(time).expect("Time Travel").is_held();
+    // On the scale, which is above the lower edge.
+    let on = Vec2::new(area.center().x, area.bottom() - 18.0);
+    assert_eq!(app(&mut window).ui.hit_test(on), Some(time), "nothing lies over it");
     pointer(&mut window, Phase::Down, on, MouseButton::Left);
     assert!(held(&mut window));
-    app(&mut window).documents_show_dirty_sheet("main.rs", "Keep it?");
+    ask(&mut window);
     for _ in 0..30 {
         window.frame();
     }
@@ -506,7 +519,7 @@ fn only_escape_takes_a_dragged_number_back() {
             }
         }),
         ("question", true, |window, _| {
-            app(window).documents_show_dirty_sheet("main.rs", "Keep it?");
+            ask(window);
             for _ in 0..30 {
                 window.frame();
             }

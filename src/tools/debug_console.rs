@@ -4,13 +4,15 @@
 //!
 //! This module is the model only: entries, history and the line grammar. Nothing here talks to a
 //! debugger. [`super::debug::DebugManager::submit_console`] decides what a [`ConsoleCommand`] does
-//! and writes what came back into the log, and the widgets in [`super::debug_ui`] paint it.
+//! and writes what came back into the log, and a log of Horizon UI shows it.
 //!
 //! HIDL evaluates read-only expressions (names, fields, indices, arithmetic, comparisons) and
 //! rejects calls and assignments, so a line the adapter refuses is shown as the adapter said it,
 //! never retried as anything else.
 
 use std::collections::VecDeque;
+
+use super::output::sanitize_output_line;
 
 /// The most entries the log keeps; past it the oldest go.
 pub const MAX_CONSOLE_ENTRIES: usize = 2_000;
@@ -93,16 +95,16 @@ pub fn parse_console_line(line: &str) -> Option<ConsoleCommand> {
         "timeline" | "tl" => ConsoleCommand::Timeline,
         "jump" | "tick" | "goto" => match argument.trim_start_matches('#').parse::<u64>() {
             Ok(tick) => ConsoleCommand::JumpToTick(tick),
-            Err(_) => ConsoleCommand::Unknown(format!("{word} needs a tick number")),
+            Err(_) => ConsoleCommand::Unknown(format!("{word} requires a tick number")),
         },
         "patch" if !argument.is_empty() => ConsoleCommand::Patch(argument.to_owned()),
-        "patch" => ConsoleCommand::Unknown("patch needs an expression".to_owned()),
+        "patch" => ConsoleCommand::Unknown("patch requires an expression".to_owned()),
         "abandon" => ConsoleCommand::Abandon,
         "fix" | "fix-and-resume" | "resume" => {
             ConsoleCommand::Fix((!argument.is_empty()).then(|| argument.to_owned()))
         }
         "watch" | "w" if !argument.is_empty() => ConsoleCommand::Watch(argument.to_owned()),
-        "watch" | "w" => ConsoleCommand::Unknown("watch needs an expression".to_owned()),
+        "watch" | "w" => ConsoleCommand::Unknown("watch requires an expression".to_owned()),
         "values" | "live" => ConsoleCommand::Values,
         other => ConsoleCommand::Unknown(other.to_owned()),
     })
@@ -111,27 +113,27 @@ pub fn parse_console_line(line: &str) -> Option<ConsoleCommand> {
 /// The lines `:help` prints.
 pub fn console_help() -> Vec<&'static str> {
     vec![
-        "An expression is evaluated in the selected frame while the program is stopped.",
-        ":back              step back to the previous line (time travel)",
-        ":rewind            reverse-continue to the previous breakpoint or the start of the entry",
-        ":timeline          where the session is in time, the retained ticks and the markers",
-        ":jump N            stop at the entry of tick N (the nearest retained one)",
-        ":patch EXPR        answer the trapped call with what EXPR comes to, and go on",
-        ":abandon           end the entry that trapped",
-        ":fix [FILE]        swap the saved FILE (the open one when none) in and run again",
+        "Expressions are evaluated in the selected stack frame while the program is paused.",
+        ":back              step back to the previous line",
+        ":rewind            run back to the previous breakpoint or the start of the call",
+        ":timeline          show the position in time, the recorded ticks and the markers",
+        ":jump N            go to the start of tick N, or of the nearest recorded tick",
+        ":patch EXPR        use EXPR as the result of the failed expression and continue",
+        ":abandon           skip the failed call and continue",
+        ":fix [FILE]        apply the saved FILE (default: the open file) and run the call again",
         ":watch EXPR        add a watch expression",
-        ":values            ask the HIDL server for live values",
-        ":clear             empty this log",
+        ":values            request live values from the HIDL language server",
+        ":clear             clear this console",
     ]
 }
 
-/// The log, the history and the position in the history.
+/// The log, and what was typed.
 #[derive(Debug, Clone, Default)]
 pub struct DebugConsole {
     entries: VecDeque<ConsoleEntry>,
+    /// How many lines there were, those that are gone among them.
+    pushed: u64,
     history: Vec<String>,
-    cursor: Option<usize>,
-    draft: String,
     revision: u64,
 }
 
@@ -145,8 +147,13 @@ impl DebugConsole {
         self.revision
     }
 
-    pub fn entries(&self) -> impl Iterator<Item = &ConsoleEntry> {
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = &ConsoleEntry> {
         self.entries.iter()
+    }
+
+    /// The number of the oldest line that is kept, counted from the first one ever.
+    pub fn first(&self) -> u64 {
+        self.pushed - self.entries.len() as u64
     }
 
     pub fn len(&self) -> usize {
@@ -164,14 +171,15 @@ impl DebugConsole {
     fn push(&mut self, kind: ConsoleEntryKind, text: impl Into<String>) {
         let text = text.into();
         // A multi-line answer is one entry per line, so each paints and wraps on its own
-        for line in text.replace("\r\n", "\n").split('\n') {
+        for line in text.replace("\r\n", "\n").replace('\r', "\n").split('\n') {
             if self.entries.len() >= MAX_CONSOLE_ENTRIES {
                 self.entries.pop_front();
             }
             self.entries.push_back(ConsoleEntry {
                 kind,
-                text: line.to_owned(),
+                text: sanitize_output_line(line),
             });
+            self.pushed += 1;
         }
         self.revision += 1;
     }
@@ -205,11 +213,9 @@ impl DebugConsole {
         self.revision += 1;
     }
 
-    /// Records a submitted line in the history (not twice in a row) and resets the position.
+    /// Keeps a submitted line for the arrow keys, not twice in a row.
     pub fn record_history(&mut self, line: &str) {
         let line = line.trim();
-        self.cursor = None;
-        self.draft.clear();
         if line.is_empty() || self.history.last().is_some_and(|last| last == line) {
             return;
         }
@@ -217,36 +223,6 @@ impl DebugConsole {
             self.history.remove(0);
         }
         self.history.push(line.to_owned());
-    }
-
-    /// The up key: the previous line of the history. `current` is what is typed now, kept as the
-    /// draft the down key comes back to.
-    pub fn history_previous(&mut self, current: &str) -> Option<String> {
-        if self.history.is_empty() {
-            return None;
-        }
-        let next = match self.cursor {
-            None => {
-                self.draft = current.to_owned();
-                self.history.len() - 1
-            }
-            Some(0) => 0,
-            Some(at) => at - 1,
-        };
-        self.cursor = Some(next);
-        self.history.get(next).cloned()
-    }
-
-    /// The down key: the next line of the history, then the draft.
-    pub fn history_next(&mut self) -> Option<String> {
-        let at = self.cursor?;
-        if at + 1 < self.history.len() {
-            self.cursor = Some(at + 1);
-            self.history.get(at + 1).cloned()
-        } else {
-            self.cursor = None;
-            Some(std::mem::take(&mut self.draft))
-        }
     }
 
     /// The log as text, for Copy.
@@ -269,97 +245,6 @@ impl DebugConsole {
     }
 }
 
-/// A single editable line with a caret in bytes, for the inline inputs of the debug widgets (the
-/// console, a watch, a breakpoint's condition). Always on character boundaries.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct InputLine {
-    pub text: String,
-    pub caret: usize,
-}
-
-impl InputLine {
-    pub fn with_text(text: impl Into<String>) -> Self {
-        let text = text.into();
-        let caret = text.len();
-        Self { text, caret }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.text.is_empty()
-    }
-
-    pub fn set(&mut self, text: impl Into<String>) {
-        self.text = text.into();
-        self.caret = self.text.len();
-    }
-
-    pub fn take(&mut self) -> String {
-        self.caret = 0;
-        std::mem::take(&mut self.text)
-    }
-
-    /// Inserts typed or pasted text at the caret; control characters and line breaks go.
-    pub fn insert(&mut self, incoming: &str) {
-        let clean: String = incoming
-            .chars()
-            .map(|c| if matches!(c, '\n' | '\r' | '\t') { ' ' } else { c })
-            .filter(|c| !c.is_control())
-            .collect();
-        if clean.is_empty() {
-            return;
-        }
-        self.text.insert_str(self.caret, &clean);
-        self.caret += clean.len();
-    }
-
-    pub fn backspace(&mut self) {
-        if self.caret == 0 {
-            return;
-        }
-        let start = self.previous_boundary(self.caret);
-        self.text.replace_range(start..self.caret, "");
-        self.caret = start;
-    }
-
-    pub fn delete(&mut self) {
-        if self.caret >= self.text.len() {
-            return;
-        }
-        let end = self.next_boundary(self.caret);
-        self.text.replace_range(self.caret..end, "");
-    }
-
-    pub fn left(&mut self) {
-        self.caret = self.previous_boundary(self.caret);
-    }
-
-    pub fn right(&mut self) {
-        self.caret = self.next_boundary(self.caret);
-    }
-
-    pub fn home(&mut self) {
-        self.caret = 0;
-    }
-
-    pub fn end(&mut self) {
-        self.caret = self.text.len();
-    }
-
-    fn previous_boundary(&self, from: usize) -> usize {
-        self.text[..from]
-            .char_indices()
-            .next_back()
-            .map_or(0, |(i, _)| i)
-    }
-
-    fn next_boundary(&self, from: usize) -> usize {
-        self.text[from..]
-            .chars()
-            .next()
-            .map_or(self.text.len(), |c| from + c.len_utf8())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,26 +262,5 @@ mod tests {
             Some(ConsoleCommand::Patch("n + 1".into()))
         );
         assert_eq!(parse_console_line("   "), None);
-    }
-
-    #[test]
-    fn history_comes_back_to_the_draft() {
-        let mut console = DebugConsole::new();
-        console.record_history("a");
-        console.record_history("b");
-        assert_eq!(console.history_previous("dra").as_deref(), Some("b"));
-        assert_eq!(console.history_previous("dra").as_deref(), Some("a"));
-        assert_eq!(console.history_next().as_deref(), Some("b"));
-        assert_eq!(console.history_next().as_deref(), Some("dra"));
-    }
-
-    #[test]
-    fn input_edits_on_character_boundaries() {
-        let mut line = InputLine::with_text("héllo");
-        line.left();
-        line.backspace();
-        assert_eq!(line.text, "hélo");
-        line.insert("é\n");
-        assert_eq!(line.text, "hélé o");
     }
 }

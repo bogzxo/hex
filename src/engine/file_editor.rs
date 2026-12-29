@@ -39,11 +39,11 @@ pub(super) trait FileEditor {
     }
     /// Goes on with what the file has now. One step back brings the changes made here again.
     fn take_other(&mut self) -> Result<(), String> {
-        Err("This editor can't take another file.".into())
+        Err("This editor can't open another file".into())
     }
     /// Writes what is here into another file, and goes on with what its own has now.
     fn save_as(&mut self, _target: &Path) -> Result<(), String> {
-        Err("This editor only writes its own file.".into())
+        Err("This editor only writes its own file".into())
     }
     fn history(&mut self, redo: bool);
     /// These files of the project were written, came or went, or any of them if there are none.
@@ -102,6 +102,12 @@ impl FileEditors {
     pub fn close(&mut self, path: &Path) {
         self.front.get_mut().take_if(|front| front.path() == path);
         self.behind.retain(|editor| editor.path() != path);
+    }
+
+    /// Closes all that have nothing to lose.
+    pub fn close_saved(&mut self) {
+        self.go_behind();
+        self.behind.retain(|editor| editor.is_unsaved());
     }
 
     fn all(&mut self) -> impl Iterator<Item = &mut Box<dyn FileEditor>> {
@@ -414,7 +420,7 @@ mod tests {
 
         let mut ctx = EventCtx::new(BOUNDS, BOUNDS, true, true, false, true, Font::default());
         Widget::tick(&mut view, &mut ctx, 0.1);
-        assert!(view.dock.console.iter().any(|line| line.text.contains("a bone is missing")));
+        assert!(view.said().iter().any(|line| line.contains("a bone is missing")));
         view.close_file("fox.glb".into());
         assert!(!view.editors.is_open(Path::new("fox.glb")) && view.is_3d());
     }
@@ -434,5 +440,22 @@ mod tests {
         assert!(view.is_3d());
         assert_eq!(view.unsaved_documents(), ["fox.glb"]);
         assert!(view.save_unsaved_documents().is_ok() && view.unsaved_documents().is_empty());
+    }
+
+    /// Its scene stood among the open files for as long as Hex ran.
+    #[test]
+    fn a_project_that_is_closed_takes_along_what_is_saved() {
+        let (mut view, said) = workspace();
+        let place = view.layout(BOUNDS).view.center();
+        send(&mut view, InputEvent::mouse(MouseButton::Left, true, place), place);
+        open(&mut view, "wolf.glb", &said);
+        let mut cave = Document::parse("Cave.scene.hor".into(), "scene 3d\n".into()).unwrap();
+        cave.source.push_str("entity Lamp {\n}\n");
+        view.open_documents.insert(cave.path.clone(), cave);
+        view.root = Some("game".into());
+        view.set_workspace_data(None, None);
+        assert!(view.document.is_none() && !view.editors.is_in_front());
+        assert_eq!(view.editors.open(), [("fox.glb".into(), true)]);
+        assert_eq!(view.open_documents.keys().collect::<Vec<_>>(), [Path::new("Cave.scene.hor")]);
     }
 }

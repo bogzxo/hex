@@ -1,6 +1,6 @@
 //! Shell integration for [`HexApp`]: the main menu bar, global shortcuts and key chords, and the
-//! command palette, all wired to the real [`CommandRouter`], [`Keybindings`],
-//! [`MainMenuController`] and [`PaletteController`].
+//! command palette, all wired to the real [`CommandRouter`], [`Keybindings`](crate::settings::Keybindings),
+//! [`MainMenu`] and [`CommandCatalog`].
 //!
 //! Every method here is a `pub(super)` method on `impl HexApp`, so the host in `app.rs` only has to
 //! hold one [`ShellState`] (`self.shell_state`) and call the methods at the points listed in the
@@ -16,26 +16,29 @@ use std::rc::Rc;
 
 mod engine_pill;
 mod frame;
+mod menus;
 mod modes;
 mod status;
 mod tabs;
 mod toasts;
+#[cfg(test)]
+pub(super) mod ways_tests;
 
 #[allow(unused_imports)] // for the host: the welcome page, the status bar and the pills
+pub(super) use menus::keys_with_own;
 pub(super) use modes::WorkspaceMode;
 #[allow(unused_imports)]
 pub(super) use status::SurfaceStatus;
 #[allow(unused_imports)]
-pub(super) use status::{status_problems_text, tone_of_problems};
 pub(super) use toasts::{NoticeAction, NoticeSeverity};
 
 use horizon_input::{InputEvent, InputState, Key, Modifiers};
-use horizon_ui::commands::{KeyChord, KeyStroke, MenuModel, parse_chord};
-use horizon_ui::menus::MenuBar;
+use horizon_ui::commands::{KeyChord, KeyStroke, parse_chord};
 pub(super) use horizon_ui::notices::Words;
 use horizon_ui::{Action, WidgetId};
 
-use crate::app::engine_mode::window::{front_ui, picker_ui};
+use crate::app::dawn_extras::CURRENT;
+use crate::app::engine_mode::window::front_ui;
 use super::HexApp;
 use super::commands::{
     self, CHORD_WAIT_SECONDS, CommandContext, CommandOutcome, CommandRouter, canonical_command_id,
@@ -44,15 +47,10 @@ use super::commands::{
 use crate::bridge::{AppAction, BottomTab, CommandDescriptor};
 use crate::dock::{BOTTOM_ID, DockWorkbenchHost, SIDEBAR_ID};
 use crate::extensions::{ExtensionCommandInfo, Extensions};
-use crate::palette::{
-    CommandSource, PaletteCommand, PaletteContext, PaletteController, PaletteOutcome,
-};
-use crate::settings::{Keybindings, SettingsPanel, SettingsPanelTab, THEME};
-use crate::terminal::{Terminal, TerminalTabId};
-use crate::theme::{EditorShows, MainMenuController, MenuState};
-
-/// Drop from the top of the window to the top of the command palette card (`PaletteDrop = 88px`).
-const PALETTE_GAP: f32 = 56.0;
+use crate::menus::MainMenu;
+use crate::palette::{CommandCatalog, CommandSource, PaletteCommand, PaletteContext};
+use crate::settings::{SettingsPanelTab, THEME};
+use horizon_ui::terminal_tabs::{TerminalTabId, TerminalTabs};
 
 /// What the text of the clipboard is wanted for. It comes a little after it was asked for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -68,19 +66,13 @@ pub(super) enum ClipboardFor {
 /// Per-instance shell state held by `HexApp` as `shell_state`. [`Default`] is cheap and does no I/O.
 #[derive(Default)]
 pub(super) struct ShellState {
-    router: CommandRouter,
-    pub(super) menus: MainMenuController,
-    pub(super) palette: PaletteController,
-    last_menu_state: Option<MenuState>,
-    menu_dirty: bool,
+    pub(super) router: CommandRouter,
+    pub(super) menus: MainMenu,
+    pub(super) palette: CommandCatalog,
+    /// Whether Alt and a letter open a menu, as the bar was last told.
+    takes_letters: Option<bool>,
     palette_dirty: bool,
     keybindings_seeded: bool,
-    /// Cached probe signature `(tab, tabs, doc_version, undo, redo, sel)` and last exact result so
-    /// `shell_frame` does not swap the editor widget out and back in every idle frame.
-    probe_cache: Option<(
-        (Option<crate::editor::TabId>, usize, u64, bool, bool, bool),
-        EditorProbe,
-    )>,
     /// First stroke of a two-stroke extension shortcut and when it was pressed.
     ext_pending: Option<(KeyStroke, f64)>,
     /// Chord hint currently written into the status message.
@@ -111,7 +103,7 @@ pub(super) struct ShellState {
     pub(super) heard: Option<Vec<AppAction>>,
 }
 
-/// Editor state read from the tab widgets (not valid while a tab widget is mounted in the slot).
+/// How things stand with the file on screen and the others that are open.
 #[derive(Debug, Clone, Copy, Default)]
 struct EditorProbe {
     has_active_file: bool,
@@ -130,9 +122,7 @@ struct FocusProbe {
     terminal: bool,
     editor: bool,
     find: bool,
-    settings: bool,
     text: bool,
-    capturing_key: bool,
 }
 
 impl HexApp {
@@ -140,146 +130,23 @@ impl HexApp {
     // Menus
     // ---------------------------------------------------------------------------------------
 
-    /// Create the real main menu bar (File/Edit/View/Go/Run/Terminal/Help) and return its widget.
-    ///
-    /// **Replaces** in `build_ui`: `let menu_bar = self.ui.add(commands::build_menu_bar());`
-    /// with `let menu_bar = self.shell_mount_menu_bar();` (the `set_style(...)` and
-    /// `self.menu_bar = Some(menu_bar)` lines stay).
-    pub(super) fn shell_mount_menu_bar(&mut self) -> WidgetId {
-        self.shell_seed_keybindings();
-        let state = self.shell_menu_state_from(&EditorProbe::default());
-        let id = self
-            .shell_state
-            .menus
-            .mount(&mut self.ui, None, &state);
-        self.shell_state.last_menu_state = Some(state);
-        self.shell_apply_menu_shortcuts();
-        id
-    }
-
     /// Route an action emitted by the menu bar or by the editor tab's context menu. Returns `true`
     /// when the action was a menu command (already queued as an [`AppAction`]).
     ///
     /// **Replaces** the `// Menu bar command actions` block in `drain_ui_actions` with
     /// `if self.shell_route_menu_action(widget, &action) { continue; }`.
     pub(super) fn shell_route_menu_action(&mut self, widget: WidgetId, action: &Action) -> bool {
-        // The status bar, the mode pills, the notice cards and the pickers are the shell's too.
+        // The status bar, the mode pills and the notice cards are the shell's too.
         if self.shell_route_status_action(widget, action)
             || self.shell_route_mode_action(widget, action)
             || self.shell_route_toast_action(widget, action)
-            || self.shell_route_picker_action(widget, action)
         {
             return true;
         }
         if self.shell_route_tab_menu_action(widget, action) {
             return true;
         }
-        if self.shell_state.menus.widget_id() != Some(widget) {
-            return false;
-        }
-        if !matches!(action, Action::Command(_)) {
-            return false;
-        }
-        if let Some(app_action) = self.shell_state.menus.handle_action(widget, action) {
-            self.queue.push(app_action);
-        }
-        true
-    }
-
-    /// Current menu enablement/check state; feeds the editor right-click menu (`shell/tabs.rs`) with
-    /// `theme::build_editor_context_menu`.
-    pub(super) fn shell_menu_state(&mut self) -> MenuState {
-        let probe = self.shell_probe_editor();
-        let mut state = self.shell_menu_state_from(&probe);
-        // These facts only affect the editor menu, which is rebuilt when it opens.
-        state.has_selection = probe.has_selection;
-        state.has_symbol_navigation = self.editor.active_tab().is_some_and(|tab| {
-            !tab.language_id()
-                .eq_ignore_ascii_case(horizon_syntax::PLAIN_TEXT)
-                || tab
-                    .path()
-                    .is_some_and(|path| self.tools.lsp.document_server_key(path).is_some())
-        });
-        state
-    }
-
-    fn shell_menu_state_from(&mut self, probe: &EditorProbe) -> MenuState {
-        let term_id = self.terminal_panel;
-        let has_terminal = self
-            .with_bottom_ui(|ui| {
-                term_id
-                    .and_then(|id| ui.get::<Terminal>(id))
-                    .is_some_and(|t| !t.tabs().is_empty())
-            })
-            .unwrap_or(false);
-        let designer_active = self.designer_active();
-        let notebook_active = self.notebooks_is_active();
-        let covered = self.mode_covers_workbench();
-        let mut state = MenuState {
-            has_active_file: probe.has_active_file,
-            has_active_path: probe.has_active_path,
-            has_dirty_files: probe.has_dirty_files,
-            has_workspace: self.primary_root().is_some(),
-            can_undo: probe.can_undo && !covered,
-            can_redo: probe.can_redo && !covered,
-            open_tab_count: probe.open_tab_count,
-            sidebar_visible: self.sidebar_visible,
-            sidebar_view: self.sidebar_view,
-            bottom_visible: self.bottom_visible,
-            bottom_tab: self.bottom_tab,
-            has_terminal,
-            is_debugging: self.tools.debug.is_debugging(),
-            game_running: self.engine_has_child(),
-            active_theme_key: self.theme.key().to_owned(),
-            code_active: probe.has_active_file && !designer_active && !notebook_active,
-            designer_active,
-            notebook_active,
-            tests_failed: self.testing_command_available("test.run_failed"),
-            tests_last_run: self.testing_command_available("test.repeat"),
-            agents_ready: !self.options.no_ai,
-            compact_title_bar: self.shell_compact_title_bar(),
-            editor_shows: self.shell_editor_shows(),
-            has_repository: self.primary_root().is_some() && {
-                let vcs = self.vcs.borrow();
-                vcs.active_repository().is_some() || !vcs.repositories().is_empty()
-            },
-            ..MenuState::default()
-        };
-        state.set_recent_files(&self.recent_files);
-        state
-    }
-
-    /// What the editor shows beside the text, for the marks in the View menu.
-    fn shell_editor_shows(&self) -> EditorShows {
-        let settings = self.settings.borrow();
-        EditorShows {
-            word_wrap: settings.wrap_code,
-            minimap: settings.minimap,
-            whitespace: settings.render_whitespace == "all",
-            sticky_scroll: settings.sticky_scroll,
-            breadcrumbs: settings.breadcrumbs,
-            column_selection: settings.column_selection,
-        }
-    }
-
-    /// Show the live shortcut of every menu item from [`Keybindings`] (rebinds and the Visual
-    /// Studio layer included), matching C# `DawnScene.MarkReboundKeys`.
-    fn shell_apply_menu_shortcuts(&mut self) {
-        let Some(bar_id) = self.shell_state.menus.widget_id() else {
-            return;
-        };
-        let keybindings = Rc::clone(&self.keybindings);
-        let keybindings = keybindings.borrow();
-        let menus = &self.shell_state.menus;
-        let descriptors = &self.commands;
-        let Some(bar) = self.ui.get_mut::<MenuBar>(bar_id) else {
-            return;
-        };
-        let mut index = 0;
-        while let Some(menu) = bar.menu_mut(index) {
-            relabel_shortcuts(menu, bar_id, menus, descriptors, &keybindings);
-            index += 1;
-        }
+        self.shell_route_menu_bar(widget, action)
     }
 
     // ---------------------------------------------------------------------------------------
@@ -302,13 +169,14 @@ impl HexApp {
             self.shell_poll_tab_menu(input);
         }
         let ctx = self.shell_command_context();
+        self.shell_share_letters(ctx.terminal_focused);
 
-        // The overlay is modal and blocks commands, so its own toggle keys are handled here.
-        if self.shell_command_palette_open()
+        // The list is modal and blocks commands, so the keys that open and close it are handled here.
+        if self.nav_picker_open()
             && let Some(stroke) = key_strokes(input).find(|stroke| is_palette_toggle(*stroke))
         {
             front_ui!(self).take_key(stroke.key);
-            self.shell_close_command_palette();
+            self.nav_toggle_commands();
             return;
         }
 
@@ -398,7 +266,9 @@ impl HexApp {
                 CommandOutcome::None => {
                     if stroke == KeyStroke::new(Key::F1, false, false, false) {
                         front_ui!(self).take_key(stroke.key);
-                        fired = Some(AppAction::ToggleCommandPalette);
+                        // A name of HIDL has something to read about it.
+                        let looks_up = in_the_code && ctx.editor_focused && self.help_at_caret().is_some();
+                        fired = Some(if looks_up { AppAction::RunCommand(super::help::LOOK_UP.to_owned()) } else { AppAction::ToggleCommandPalette });
                         break;
                     }
                     // Plain characters belong to the focused input, never to extension shortcuts. Extensions
@@ -521,18 +391,18 @@ impl HexApp {
         // The keyboard is mostly in a box of the dialog, not in the dialog itself.
         let ui = front_ui!(self);
         let mut around = std::iter::successors(ui.focused(), |id| ui.parent(*id));
-        let modal_open = focus.capturing_key || around.any(|id| ui.is_modal(id));
+        let modal_open = around.any(|id| ui.is_modal(id));
         CommandContext {
             modal_open,
-            palette_open: self.nav_picker_open()
-                || self.shell_command_palette_open()
-                || in_the_code && self.shell_picker_open(),
-            popup_open: in_the_code && (self.shell_state.menus.is_open(&self.ui) || self.shell_tab_menu_open()),
+            palette_open: self.nav_picker_open() || in_the_code && self.dawn_picker_open(),
+            popup_open: if in_the_code {
+                self.shell_state.menus.is_open(&self.ui) || self.shell_tab_menu_open()
+            } else {
+                self.engine_state.out.as_ref().is_some_and(|out| out.menus.is_open(&out.ui))
+            },
             terminal_focused: focus.terminal,
             editor_focused: focus.editor,
             find_bar_focused,
-            settings_focused: focus.settings,
-            designer_active: self.designer_active(),
             text_focused: focus.text,
             // The merge editor lies over the file, which its keys for saving and searching don't mean.
             has_active_document: !self.editor.is_empty() && !self.vcs_merge_visible(),
@@ -541,6 +411,7 @@ impl HexApp {
             game_running: self.engine_has_child(),
             engine_active: self.engine_has_keys(),
             notebook_active: self.notebooks_is_active(),
+            designer_active: self.designer_active(),
             ai_editing: self.ai_edit_busy(),
             has_results: self.nav_has_results(),
             macro_ready: self.dawn_macro_can_replay(),
@@ -554,8 +425,7 @@ impl HexApp {
             return probe;
         };
         let top_focus = self.ui.focused();
-        let (settings_id, search_id, vcs_id, terminal_id, slot_id) = (
-            self.settings_panel,
+        let (search_id, vcs_id, terminal_id, slot_id) = (
             self.search_panel,
             self.vcs_panel,
             self.terminal_panel,
@@ -572,12 +442,7 @@ impl HexApp {
                 if sidebar_visible {
                     let pane_ui = wb.dock_host.ensure_pane_ui(SIDEBAR_ID);
                     if let Some(focused) = pane_ui.focused() {
-                        probe.settings = settings_id == Some(focused);
-                        probe.text = [settings_id, search_id, vcs_id].contains(&Some(focused))
-                            || pane_ui.wants_text_input();
-                        probe.capturing_key = settings_id
-                            .and_then(|id| pane_ui.get::<SettingsPanel>(id))
-                            .is_some_and(SettingsPanel::is_capturing_key);
+                        probe.text = [search_id, vcs_id].contains(&Some(focused)) || pane_ui.wants_text_input();
                     }
                 }
             }
@@ -631,7 +496,7 @@ impl HexApp {
         match (&self.shell_state.shown_hint, &hint) {
             (_, Some(text)) => {
                 self.status.message = text.clone();
-                self.status.message_is_error = text.ends_with("does nothing here");
+                self.status.message_is_error = text.ends_with("isn't available here");
             }
             (Some(old), None) => {
                 if self.status.message == *old {
@@ -652,66 +517,7 @@ impl HexApp {
         }
         self.shell_state.keybindings_seeded = true;
         self.preferences_seed_keybindings();
-    }
-
-    /// Allocation-free check whether `last_menu_state` still matches the live workbench state.
-    /// Avoids cloning `recent_files` and `active_theme_key` on every 240 Hz frame while idle.
-    fn shell_menu_state_matches(&mut self, probe: &EditorProbe) -> bool {
-        let Some(prev) = self.shell_state.last_menu_state.as_ref() else {
-            return false;
-        };
-        if prev.has_active_file != probe.has_active_file
-            || prev.has_active_path != probe.has_active_path
-            || prev.has_dirty_files != probe.has_dirty_files
-            || prev.can_undo != probe.can_undo
-            || prev.can_redo != probe.can_redo
-            || prev.open_tab_count != probe.open_tab_count
-            || prev.sidebar_visible != self.sidebar_visible
-            || prev.sidebar_view != self.sidebar_view
-            || prev.bottom_visible != self.bottom_visible
-            || prev.bottom_tab != self.bottom_tab
-            || prev.is_debugging != self.tools.debug.is_debugging()
-            || prev.game_running != self.engine_has_child()
-            || prev.active_theme_key != self.theme.key()
-            || prev.compact_title_bar != self.shell_compact_title_bar()
-            || prev.editor_shows != self.shell_editor_shows()
-            || prev.agents_ready != !self.options.no_ai
-            || prev.recent_files.as_slice() != self.recent_files.entries()
-        {
-            return false;
-        }
-        let has_workspace = self.primary_root().is_some();
-        if prev.has_workspace != has_workspace {
-            return false;
-        }
-        let designer_active = self.designer_active();
-        let notebook_active = self.notebooks_is_active();
-        let code_active = probe.has_active_file && !designer_active && !notebook_active;
-        if prev.designer_active != designer_active
-            || prev.notebook_active != notebook_active
-            || prev.code_active != code_active
-            || prev.tests_failed != self.testing_command_available("test.run_failed")
-            || prev.tests_last_run != self.testing_command_available("test.repeat")
-        {
-            return false;
-        }
-        let has_repository = has_workspace && {
-            let vcs = self.vcs.borrow();
-            vcs.active_repository().is_some() || !vcs.repositories().is_empty()
-        };
-        if prev.has_repository != has_repository {
-            return false;
-        }
-        let prev_has_terminal = prev.has_terminal;
-        let term_id = self.terminal_panel;
-        let has_terminal = self
-            .with_bottom_ui(|ui| {
-                term_id
-                    .and_then(|id| ui.get::<Terminal>(id))
-                    .is_some_and(|t| !t.tabs().is_empty())
-            })
-            .unwrap_or(false);
-        prev_has_terminal == has_terminal
+        self.chrome_show_keys();
     }
 
     // ---------------------------------------------------------------------------------------
@@ -734,8 +540,7 @@ impl HexApp {
         }
     }
 
-    /// Keep the menu enablement/checkmarks, the live shortcut labels, the chord hint and an open
-    /// palette in step with the workbench.
+    /// Keep the menus, the chord hint and an open palette in step with the workbench.
     ///
     /// **Add** to `Scene::update`, right after `self.sync_status_bar();`.
     pub(super) fn shell_frame(&mut self, dt: f32, pointer: glam::Vec2) {
@@ -743,63 +548,45 @@ impl HexApp {
         self.shell_sync_chrome(dt);
         self.shell_arm_status_bar();
         self.shell_sync_toasts(pointer);
-        let menu_open = self.shell_state.menus.is_open(&self.ui);
-        if !menu_open {
-            let probe = self.shell_probe_editor();
-            if self.shell_state.menu_dirty || !self.shell_menu_state_matches(&probe) {
-                let state = self.shell_menu_state_from(&probe);
-                self.shell_state
-                    .menus
-                    .sync_state(&mut self.ui, &state);
-                self.shell_apply_menu_shortcuts();
-                self.shell_state.last_menu_state = Some(state);
-                self.shell_state.menu_dirty = false;
-            }
-        }
+        self.shell_sync_menus();
         self.shell_sync_chord_hint();
-        if self.shell_state.palette_dirty && self.shell_state.palette.is_open() {
+        if self.shell_state.palette_dirty && self.nav_picker_open() {
             self.shell_state.palette_dirty = false;
-            self.shell_refresh_palette_sources();
-            let ctx = self.shell_palette_context();
-            self.shell_state.palette.refresh_open(picker_ui!(self), &ctx);
+            self.nav_commands_changed();
         }
     }
 
-    /// Clears any half-typed chord or extension chord and forces a full menu bar refresh after
-    /// switching workspace modes (e.g. Dusk -> Dawn).
+    /// Clears any half-typed chord or extension chord after switching workspace modes (e.g. Dusk -> Dawn).
     pub(super) fn shell_reset_input_after_mode_switch(&mut self) {
         self.shell_state.router.cancel_chord();
         self.shell_state.ext_pending = None;
         self.shell_state.shown_hint = None;
         self.shell_state.suppressed_hint = None;
-        self.shell_state.menu_dirty = true;
         self.shell_state.palette_dirty = true;
     }
 
-    /// Opens a Command Palette picker listing all shipped color themes (`preferences.color_theme`).
+    /// Opens a list of all color themes that come with Hex (`preferences.color_theme`).
     fn shell_open_theme_picker(&mut self) {
         let active_key = self.theme.key().to_owned();
         let rows: Vec<PaletteCommand> = crate::theme::platform_themes()
             .into_iter()
             .map(|(key, title)| {
-                let label = if key.eq_ignore_ascii_case(&active_key) {
-                    format!("{title}  (current)")
-                } else {
-                    title.to_owned()
-                };
                 let mut cmd = PaletteCommand::new(
                     format!("theme.set:{key}"),
-                    label,
+                    title,
                     AppAction::RunCommand(format!("theme.set:{key}")),
                 );
                 cmd.icon = "color-mode".to_owned();
+                if key.eq_ignore_ascii_case(&active_key) {
+                    cmd.detail = CURRENT.to_owned();
+                }
                 cmd
             })
             .collect();
-        self.shell_open_picker_rows("Color Theme", "Select a color theme...", rows);
+        self.dawn_pick_command("Select a theme", rows);
     }
 
-    /// Opens a Command Palette picker listing built-in and saved Look/Material presets
+    /// Opens a list of the appearances that come with Hex and those that were saved
     /// (`preferences.look`).
     fn shell_open_look_picker(&mut self) {
         let (active_preset, presets) = {
@@ -813,41 +600,34 @@ impl HexApp {
             .into_iter()
             .map(|preset| {
                 let name = preset.name;
-                let label = if name.eq_ignore_ascii_case(&active_preset) {
-                    format!("{name}  (current)")
-                } else {
-                    name.clone()
-                };
                 let mut cmd = PaletteCommand::new(
                     format!("appearance.preset:{name}"),
-                    label,
+                    name.as_str(),
                     AppAction::RunCommand(format!("appearance.preset:{name}")),
                 );
                 cmd.icon = "sparkle".to_owned();
+                if name.eq_ignore_ascii_case(&active_preset) {
+                    cmd.detail = CURRENT.to_owned();
+                }
                 cmd
             })
             .collect();
-        self.shell_open_picker_rows("Appearance Preset", "Select a visual preset...", rows);
+        self.dawn_pick_command("Select a preset", rows);
     }
 
     /// Call after a key binding or the extension set changed (`preferences_on_keybindings_changed`
-    /// does): relabels the menu shortcuts and rebuilds the palette's shortcut column.
+    /// does): rebuilds the palette's shortcut column.
     pub(super) fn shell_on_keybindings_changed(&mut self) {
-        self.shell_state.menu_dirty = true;
         self.shell_state.palette_dirty = true;
+        self.chrome_show_keys();
+        self.shell_state.status.is_armed = false;
+        if self.shell_state.menus.widget_id().is_some() {
+            self.shell_fill_menus();
+        }
     }
 
-    /// Call after the workbench theme changed and `Theme::apply_to_ui` ran: restyles the welcome page and refreshes the menus, the palette and the layout.
+    /// Call after the workbench theme changed and `Theme::apply_to_ui` ran: refreshes the palette and the layout.
     pub(super) fn shell_on_theme_changed(&mut self) {
-        self.welcome
-            .set_plain_mode(&mut self.ui, false, &self.theme);
-        self.welcome
-            .set_recent_files(&mut self.ui, &self.recent_files, &self.theme);
-        // The two calls above return early when the page and the list are the same as before, which
-        // is every live theme switch, so the page is painted in the new colours here.
-        self.welcome.apply_theme(&mut self.ui, &self.theme);
-        self.chrome_welcome_dirty();
-        self.shell_state.menu_dirty = true;
         self.shell_state.palette_dirty = true;
         self.layout_dirty = true;
     }
@@ -858,98 +638,19 @@ impl HexApp {
     }
 
     // ---------------------------------------------------------------------------------------
-    // Command palette
+    // The commands of the list for everything
     // ---------------------------------------------------------------------------------------
 
-    /// Whether the command palette overlay is open.
-    pub(super) fn shell_command_palette_open(&self) -> bool {
-        self.shell_state.palette.is_open() && self.list_is_here()
-    }
-
-    /// The window that has the palette is gone, and the palette with it.
-    pub(super) fn shell_forget_palette(&mut self) {
-        self.shell_state.palette.forget();
-    }
-
-    /// The palette doesn't wait for its card to fade.
-    pub(super) fn shell_palette_is_gone(&mut self) {
-        self.shell_state.palette.close_at_once(picker_ui!(self));
-    }
-
-    /// Open the palette, or close it when it is already open.
-    ///
-    /// **Replaces** the `AppAction::ToggleCommandPalette` arm of `dispatch` with
-    /// `self.shell_toggle_command_palette()`, and the `PaletteMode::Commands` branch of
-    /// `open_palette` is no longer reached.
-    pub(super) fn shell_toggle_command_palette(&mut self) {
-        if self.shell_command_palette_open() {
-            self.shell_close_command_palette();
-        } else {
-            self.shell_open_command_palette("");
-        }
-    }
-
-    /// Open the command palette pre-filled with `initial_query` (for example `"> "` style prefixes
-    /// or a typed expression for the Spotlight calculator).
-    pub(super) fn shell_open_command_palette(&mut self, initial_query: &str) {
-        self.nav_close_picker();
-        self.shell_close_picker();
-        self.list_opens_here();
-        self.shell_state.menus.dismiss(&mut self.ui);
+    /// All commands there are now, and the ids of those that can't run.
+    pub(super) fn shell_all_commands(&mut self) -> (Vec<PaletteCommand>, std::collections::HashSet<String>) {
         self.shell_refresh_palette_sources();
-        let ctx = self.shell_palette_context();
-        let top = self.shell_frame_insets().top + PALETTE_GAP;
-        let palette = &mut self.shell_state.palette;
-        palette.set_top_offset(top);
-        let widget = palette.open_with_query(picker_ui!(self), &ctx, initial_query);
-        // In front of the bars and the breadcrumbs, like the other pickers.
-        picker_ui!(self).set_z(widget, super::navigation::PICKER_Z);
         self.shell_state.palette_dirty = false;
+        let commands = self.shell_state.palette.all_commands();
+        let not_now = CommandCatalog::not_now(&commands, &self.shell_palette_context());
+        (commands, not_now)
     }
 
-    /// Close the palette overlay (restores the previously focused widget). **Call** at the start of
-    /// `open_palette` so Quick Open / Go to Symbol / Go to Line never stack on top of it.
-    pub(super) fn shell_close_command_palette(&mut self) {
-        self.shell_state.palette.close(picker_ui!(self));
-    }
-
-    /// Route an action emitted by the palette overlay. Returns `true` when `widget` is the palette
-    /// (its action is consumed; a chosen command is queued as the real [`AppAction`]).
-    ///
-    /// **Add** to `drain_ui_actions` before the existing `// Command palette overlay` block:
-    /// `if self.shell_route_palette_action(widget, &action) { continue; }`.
-    pub(super) fn shell_route_palette_action(&mut self, widget: WidgetId, action: &Action) -> bool {
-        if !self.engine_state.windows.at_work && self.shell_route_picker_action(widget, action) {
-            return true;
-        }
-        if !self.list_is_here() || self.shell_state.palette.widget_id() != Some(widget) {
-            return false;
-        }
-        match self
-            .shell_state
-            .palette
-            .handle_ui_action(picker_ui!(self), widget, action)
-        {
-            Some(PaletteOutcome::Executed { action, .. }) => self.queue.push(action),
-            Some(PaletteOutcome::Copied { text }) => {
-                self.set_status(format!("Copied {text}"), false);
-            }
-            Some(PaletteOutcome::Dismissed) | None => {}
-        }
-        true
-    }
-
-    /// Recently used palette commands as JSON, for the host to persist.
-    pub(super) fn shell_palette_recents_json(&self) -> String {
-        self.shell_state.palette.export_recents_json()
-    }
-
-    /// Restore recently used palette commands saved by [`Self::shell_palette_recents_json`].
-    pub(super) fn shell_restore_palette_recents(&mut self, raw: &str) {
-        self.shell_state.palette.import_recents_json(raw);
-    }
-
-    /// Rebuild the palette's command sources from the live app: the catalog and Tools commands
+    /// Reads all commands from what is there now: the catalog and Tools commands
     /// with the current key bindings, enabled extension commands and the terminal's commands.
     pub(super) fn shell_refresh_palette_sources(&mut self) {
         self.shell_seed_keybindings();
@@ -971,29 +672,21 @@ impl HexApp {
         // The commands of the extensions and the contributed views that apply to this file.
         let extension_commands = self.extension_palette_commands();
         self.mount_active_editor();
-        let menu_state = self.shell_menu_state();
-        let mut offered = self.shell_state.menus.palette_commands(&menu_state);
-        offered.retain(|row| !known.iter().any(|known| commands::is_same_command(known, &row.action)));
-        for row in &mut offered {
-            if let Some(live) = commands::shortcut_for_command_id(&row.id, &self.keybindings.borrow()) {
-                row.shortcut = live.to_owned();
-            }
-        }
+        let offered = self.shell_menu_commands(&known);
         self.shell_state.palette.set_source_commands(CommandSource::Menu, offered);
         self.shell_register_notification_commands();
         let terminal_id = self.terminal_panel;
         let terminal_commands = self
             .with_bottom_ui(|ui| {
                 terminal_id
-                    .and_then(|id| ui.get::<Terminal>(id))
+                    .and_then(|id| ui.get::<TerminalTabs>(id))
                     .map(|t| PaletteCommand::from_terminal_commands(t.commands().all()))
             })
             .flatten()
             .unwrap_or_default();
 
         let palette = &mut self.shell_state.palette;
-        palette.set_apply_standard_when(true);
-        palette.set_static_commands_with_shortcuts(&descriptors, &shortcuts);
+        palette.set_commands(&descriptors, &shortcuts);
         palette.set_extension_commands(&extension_commands);
         palette.set_source_commands(CommandSource::Terminal, terminal_commands);
     }
@@ -1001,9 +694,10 @@ impl HexApp {
     /// Whether the palette names a command that is only good for what is open now, a cell of a notebook for example.
     fn shell_command_applies(&self, id: &str) -> bool {
         match id.split('.').next() {
-            Some("notebook" | "table") => self.notebooks_command_available(id),
+            Some("notebook") => self.notebooks_command_available(id),
+            Some("table") => self.table_command_available(id),
             Some("multibuffer") => self.multibuffer_command_available(id),
-            _ => true,
+            _ => self.ai_command_off(id).is_none(),
         }
     }
 
@@ -1086,7 +780,7 @@ impl HexApp {
             // The Test menu is the Test Explorer's. The test task has a command of its own, `tasks.run_test_task`.
             other if other.starts_with("test.") => self.testing_run_command(other),
             other if other.starts_with("agents.") => {
-                self.set_status("That needs a module this build does not have yet.", false);
+                self.set_status("Requires a module that isn't included in this build", false);
                 true
             }
             _ => self.shell_run_settings_command(command),
@@ -1112,19 +806,15 @@ impl HexApp {
     /// Opens the Settings window on `tab`, scrolled to `section` when one is given. A search left
     /// over from the last visit is cleared first, because it could be hiding that section.
     pub(super) fn shell_open_settings_at(&mut self, tab: SettingsPanelTab, section: Option<&str>) {
-        self.subwindows_open_settings();
-        let Some(id) = self.subwindows_settings_widget() else {
-            return;
-        };
-        if let Some(panel) = self.ui.get_mut::<SettingsPanel>(id) {
-            panel.set_tab(tab);
-            if let Some(section) = section {
-                let page = panel.settings_page_mut();
-                page.set_search("");
-                page.go_to(section);
-            }
+        self.subwindows_open_settings(tab);
+        if let Some(panel) = self.settings_window()
+            && let Some(section) = section
+        {
+            let page = panel.page_mut();
+            page.set_search("");
+            page.go_to(section);
         }
-        self.ui.set_keyboard_focus(Some(id));
+        self.ui.set_keyboard_focus(self.subwindows_settings_widget());
         self.ui.request_redraw();
     }
 
@@ -1179,7 +869,7 @@ impl HexApp {
     /// The text of the clipboard as the desktop answered, empty when it holds none.
     pub(super) fn shell_clipboard_text(&mut self, text: &str) {
         match self.shell_state.clipboard_for.pop_front().unwrap_or_default() {
-            ClipboardFor::Comparing if text.is_empty() => self.set_status("The clipboard holds no text to compare.", true),
+            ClipboardFor::Comparing if text.is_empty() => self.set_status("The clipboard contains no text to compare", true),
             ClipboardFor::Comparing => self.compare_with_clipboard(text),
             ClipboardFor::Snippets => self.snippets_take_clipboard(text),
             ClipboardFor::Terminal(tab) => self.terminal_paste(tab, text),
@@ -1203,13 +893,13 @@ impl HexApp {
         let ran = self
             .with_bottom_ui(|ui| {
                 terminal_id
-                    .and_then(|id| ui.get_mut::<Terminal>(id))
+                    .and_then(|id| ui.get_mut::<TerminalTabs>(id))
                     .map(|t| t.commands_mut().run(name))
             })
             .flatten()
             .unwrap_or(false);
         if !ran {
-            self.set_status(format!("Terminal command '{name}' is not available"), true);
+            self.set_status(format!("Unknown terminal command '{name}'"), true);
         }
     }
 
@@ -1217,69 +907,7 @@ impl HexApp {
     // Editor probe
     // ---------------------------------------------------------------------------------------
 
-    /// Drops the cached editor probe after tabs change or save.
-    pub(super) fn shell_invalidate_probe(&mut self) {
-        self.shell_state.probe_cache = None;
-    }
-
-    /// Read editor state straight from the mounted slot when unchanged, avoiding a per-frame
-    /// `swap_tab_widget` unmount/remount cycle while idle. Falls back to `with_editor` whenever
-    /// tab count, document version, undo/redo, or selection changes.
     fn shell_probe_editor(&mut self) -> EditorProbe {
-        let open_tab_count = self.editor.tabs().len();
-        let mounted = self.mounted_tab;
-        if let Some(tab_id) = mounted
-            && self
-                .editor
-                .active_tab()
-                .is_some_and(|t| t.id() == tab_id && !t.is_diff())
-        {
-            let slot_id = self.editor_slot;
-            let live = self
-                .read_center_ui(|center_ui| {
-                    let w = slot_id
-                        .and_then(|id| center_ui.get::<horizon_ui::editor::CodeEditor>(id))?;
-                    let doc = w.document();
-                    Some((
-                        doc.version(),
-                        doc.can_undo(),
-                        doc.can_redo(),
-                        doc.has_selection(),
-                    ))
-                })
-                .flatten();
-            if let Some((version, can_undo, can_redo, has_selection)) = live {
-                let key = (
-                    mounted,
-                    open_tab_count,
-                    version,
-                    can_undo,
-                    can_redo,
-                    has_selection,
-                );
-                if let Some((prev_key, probe)) = self.shell_state.probe_cache
-                    && prev_key == key
-                {
-                    return probe;
-                }
-                let probe = self.with_editor(|ed| {
-                    let tab = ed.active_tab();
-                    EditorProbe {
-                        has_active_file: tab.is_some(),
-                        has_active_path: tab.is_some_and(|t| t.path().is_some()),
-                        active_dirty: tab.is_some_and(|t| t.is_dirty()),
-                        has_dirty_files: ed.has_dirty_tabs(),
-                        can_undo: ed.can_undo(),
-                        can_redo: ed.can_redo(),
-                        has_selection: ed.has_selection(),
-                        open_tab_count: ed.tabs().len(),
-                    }
-                });
-                self.mount_active_editor();
-                self.shell_state.probe_cache = Some((key, probe));
-                return probe;
-            }
-        }
         let probe = self.with_editor(|ed| {
             let tab = ed.active_tab();
             EditorProbe {
@@ -1294,7 +922,6 @@ impl HexApp {
             }
         });
         self.mount_active_editor();
-        self.shell_state.probe_cache = None;
         probe
     }
 }
@@ -1437,33 +1064,4 @@ fn extension_chord_starts(commands: &[ExtensionCommandInfo], first: KeyStroke) -
             .and_then(parse_chord)
             .is_some_and(|chord| chord.first == first && chord.second.is_some())
     })
-}
-
-/// Rewrite each menu item's shortcut from the live binding of the catalog command it runs.
-fn relabel_shortcuts(
-    menu: &mut MenuModel,
-    bar_id: WidgetId,
-    menus: &MainMenuController,
-    descriptors: &[CommandDescriptor],
-    keybindings: &Keybindings,
-) {
-    for item in &mut menu.items {
-        if let Some(submenu) = item.submenu.as_mut() {
-            relabel_shortcuts(submenu, bar_id, menus, descriptors, keybindings);
-            continue;
-        }
-        let Some(menu_id) = item.id else {
-            continue;
-        };
-        let Some(action) = menus.handle_action(bar_id, &Action::Command(menu_id)) else {
-            continue;
-        };
-        let live = descriptors
-            .iter()
-            .filter(|desc| desc.action == action)
-            .find_map(|desc| keybindings.shortcut_of(desc.id));
-        if let Some(shortcut) = live {
-            item.shortcut = shortcut.to_owned();
-        }
-    }
 }

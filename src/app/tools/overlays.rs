@@ -12,6 +12,7 @@ use glam::Vec2;
 use horizon_core::Rect;
 use horizon_text::TextPosition;
 use horizon_ui::editor::CodeEditor;
+use horizon_ui::units::at_a_glance;
 use horizon_ui::{InlineLineValue, LineHeat, Ui};
 
 use crate::bridge::AppAction;
@@ -19,7 +20,7 @@ use crate::testing::FileTestMark;
 use crate::tools::debug::{
     FunctionCost, debug_source_identity, function_costs, is_unset, same_debug_source,
 };
-use crate::tools::debug_ui::{CausalAction, CausalLayer, TestDot, ValueZone};
+use crate::tools::why_card::{CausalAction, CausalLayer, TestDot, ValueZone};
 use crate::vcs::line_diff;
 
 /// How far above the paused line a variable is looked for.
@@ -55,10 +56,6 @@ impl HeatRequest {
     }
 }
 
-/// What stands between two values written on the same line.
-const VALUE_SEPARATOR: &str = "  \u{b7}  ";
-/// The most values the editor writes on one line.
-const VALUES_PER_LINE: usize = 3;
 /// How long function costs stand before they are counted again, in milliseconds.
 const COSTS_EVERY_MS: u64 = 1000;
 
@@ -92,8 +89,8 @@ pub(in crate::app) struct Evidence {
     stale: bool,
     /// Counts the changes of the lists.
     changes: u64,
-    /// The debugger and pin revisions the causal layer was last given.
-    causal_seen: Option<(u64, u64)>,
+    /// The revision of the debugger that the causal layer was last given.
+    causal_seen: Option<u64>,
     places_seen: Option<PlacesKey>,
     /// The layer is on screen.
     shown: bool,
@@ -293,6 +290,8 @@ fn lines_of_names(lines: &[String], paused_at: usize, names: &[&str]) -> Vec<Opt
 /// `name = value` on one line, cut to a length that leaves room for the next one.
 fn value_text(name: &str, value: &str) -> String {
     let flat = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    // The panel and the card of the value have all its digits.
+    let flat = at_a_glance(&flat);
     if flat.chars().count() <= MOST_VALUE_CHARS {
         return format!("{name} = {flat}");
     }
@@ -507,32 +506,22 @@ impl super::super::HexApp {
         }
     }
 
-    /// Does what was pressed on the causal layer, then keeps its card, pins and places current.
+    /// Does what was pressed on the causal layer, then keeps its card and places current.
     fn tools_sync_causal_layer(&mut self) {
-        // A new window mounts the bottom pane without the debugger's widgets, and this layer and
-        // the history ribbon are among them. Mount them once there is something to show.
-        if self.tools_state.panel_ids.causal.is_none()
-            && (self.tools.debug.why().is_some()
-                || !self.tools.debug.pins().is_empty()
-                || !self.tools_state.extras.evidence.marks.is_empty()
-                || self.engine_history().is_some())
-        {
-            self.ensure_bottom_mounted();
-        }
         let Some(layer_id) = self.tools_state.panel_ids.causal else {
             return;
         };
         let pressed = self
             .read_center_ui(|ui| {
                 ui.get::<CausalLayer>(layer_id)
-                    .is_some_and(CausalLayer::has_actions)
+                    .is_some_and(|layer| layer.has_actions())
             })
             .unwrap_or(false);
         if pressed {
             let actions = self
                 .with_center_ui(|ui| {
                     ui.get_mut::<CausalLayer>(layer_id)
-                        .map(CausalLayer::drain_actions)
+                        .map(|layer| layer.drain_actions())
                         .unwrap_or_default()
                 })
                 .unwrap_or_default();
@@ -548,8 +537,8 @@ impl super::super::HexApp {
             })
             .unwrap_or(true);
         let debug = &self.tools.debug;
-        let seen = (debug.view_revision(), debug.pins().revision());
-        let nothing_to_say = debug.why().is_none() && debug.pins().is_empty();
+        let seen = debug.view_revision();
+        let nothing_to_say = debug.why().is_none();
         if self.tools_state.extras.evidence.causal_seen != Some(seen)
             && !(nothing_to_say && layer_empty)
         {
@@ -637,17 +626,6 @@ impl super::super::HexApp {
             CausalAction::Jump => self.tools_jump_to_why(),
             CausalAction::Close => self.tools.debug.close_why(),
             CausalAction::Pin(name) => self.tools_pin_value(&name),
-            CausalAction::Unpin(name) => {
-                self.tools.debug.unpin_value(&name);
-            }
-            CausalAction::GoTo(position) => {
-                if self.tools.debug.timeline_total_steps().is_some() {
-                    self.tools.debug.jump_to_step(position);
-                } else {
-                    self.tools.debug.jump_to_tick(position);
-                    self.tools.debug.ribbon_mut().aim_engine(position);
-                }
-            }
         }
         self.tools_state.debug_panel_dirty = true;
     }
@@ -660,16 +638,29 @@ impl super::super::HexApp {
                 line: location.line,
                 column: location.column,
             }),
-            None => self.set_status("Ask why a value is like this first.", false),
+            None => self.set_status("Run \"Show Value History\" first", false),
         }
+    }
+
+    /// The card with the reason for a value is written in the font of the code.
+    pub(super) fn tools_cards_take_font(&mut self, face: horizon_graphics::Font) {
+        let Some(id) = self.tools_state.panel_ids.causal else { return };
+        self.with_center_ui(|ui| {
+            if let Some(layer) = ui.get_mut::<CausalLayer>(id) {
+                layer.set_code_font(face);
+            }
+        });
     }
 
     pub(super) fn tools_pin_value(&mut self, name: &str) {
         if !self.tools.debug.pin_value(name) {
             self.set_status(
-                format!("'{name}' is already pinned, or the pins are full."),
+                format!("'{name}' is already pinned, or the maximum number of pins is reached."),
                 false,
             );
+        } else if !self.settings.borrow().debug_time_travel {
+            // Its graph is drawn there.
+            self.debug_switch_time();
         }
     }
 
@@ -681,7 +672,7 @@ impl super::super::HexApp {
         let mut costs = self.tools_function_costs(&path);
         if costs.is_empty() {
             self.set_status(
-                "No costs yet: debug a HIDL program or run a game with the heatmap on.",
+                "No execution data. Debug a HIDL program or run a game with the heatmap on.",
                 false,
             );
             return;
@@ -883,22 +874,30 @@ impl super::super::HexApp {
             || !self.tools_state.extras.game_heat.is_empty();
         self.set_status(
             match (on, has_heat) {
-                (true, true) => "Execution heatmap shown",
+                (true, true) => "Execution heatmap on",
                 (true, false) => {
-                    "Execution heatmap on: it fills in when a HIDL program is debugged or a game runs"
+                    "Execution heatmap on. Data appears when you debug a HIDL program or run a game."
                 }
-                (false, _) => "Execution heatmap hidden",
+                (false, _) => "Execution heatmap off",
             },
             false,
         );
     }
 
     /// What `F7` does other than the preview, which it has in Markdown. While something is debugged and in HIDL it is
-    /// the execution heatmap, and in other code the next place of the symbol at the caret.
+    /// the execution heatmap, in a layout the way between the code and the designer, and in other code the next place of the
+    /// symbol at the caret.
     pub(in crate::app) fn tools_f7_command(&self) -> Option<&'static str> {
         let path = self.editor.active_path();
-        if self.tools_debug_session_active() || path.is_some_and(is_hor) {
+        let is_debugging = self.tools_debug_session_active();
+        if !is_debugging && self.designer_mode().is_some() {
+            return Some("dawn.switch_view");
+        }
+        if is_debugging || path.is_some_and(is_hor) {
             return Some("hidl.toggle_heatmap");
+        }
+        if self.table_is_possible() {
+            return Some("table.toggle");
         }
         path.is_some_and(|path| !crate::preview::is_markdown_path(path)).then_some("edit.next_symbol_highlight")
     }
@@ -912,9 +911,7 @@ fn value_zones(
     values: &[InlineLineValue],
 ) -> Vec<ValueZone> {
     let lines = code.document().lines();
-    let px = (code.font_size() - 1.5).max(10.0);
     let height = ui.font.line_height(code.font_size());
-    let separator = ui.font.measure(VALUE_SEPARATOR, px).x;
     let mut zones = Vec::new();
     for on_line in values.chunk_by(|a, b| a.line == b.line) {
         let line = on_line[0].line;
@@ -928,21 +925,17 @@ fn value_zones(
         if end.y < bounds.y || end.y - height > bounds.bottom() {
             continue;
         }
-        let mut x = end.x + 10.0;
-        let budget = x + (bounds.right() - x).max(0.0) * 0.4;
-        for value in on_line.iter().take(VALUES_PER_LINE) {
-            let width = ui.font.measure(&value.text, px).x;
+        // The editor leaves this much behind the end of a line.
+        let from = end.x + 10.0;
+        // Costs and tests stand behind lines as well, and can't be pressed.
+        for (value, x, width) in code.line_values_between(line, from, bounds.right()).filter(|(value, ..)| on_line.contains(value)) {
             let Some((name, _)) = value.text.split_once(" = ") else {
                 continue;
             };
-            if x + width > budget {
-                break;
-            }
             zones.push(ValueZone {
                 rect: Rect::new(x, end.y - height, width, height),
                 name: name.to_owned(),
             });
-            x += width + separator;
         }
     }
     zones
@@ -972,8 +965,9 @@ mod tests {
         code.lines().map(str::to_owned).collect()
     }
 
+    /// Its graph is a part of Time Travel and no longer a panel over the code, and Time Travel is off until somebody wants it.
     #[test]
-    fn a_pinned_value_shows_its_panel_beside_the_code() {
+    fn pinning_a_value_shows_time_travel() {
         let folder = std::env::temp_dir().join(format!("hex-pins-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("a folder");
         let file = folder.join("note.hor");
@@ -982,20 +976,10 @@ mod tests {
         app.session_startup(Some(folder.join("data")), None, None);
         app.build_ui();
         app.open_file_at(file, None, None);
+        app.settings.borrow_mut().debug_time_travel = false;
         app.tools_pin_value("coyote");
-        app.tools_refresh_debug_overlays(false);
-        let layer = app
-            .tools_state
-            .panel_ids
-            .causal
-            .expect("the layer is mounted");
-        let shown = app
-            .read_center_ui(|ui| {
-                ui.get::<CausalLayer>(layer)
-                    .map(|found| (found.is_empty(), ui.is_visible(layer)))
-            })
-            .flatten();
-        assert_eq!(shown, Some((false, true)));
+        assert!(app.settings.borrow().debug_time_travel);
+        assert!(!app.tools.debug.pin_value("coyote"), "it is pinned already");
         std::fs::remove_file(folder.join("note.hor")).expect("own file");
     }
 
@@ -1157,6 +1141,8 @@ mod tests {
     #[test]
     fn long_and_multiline_values_stay_on_one_short_line() {
         assert_eq!(value_text("a", "{\n  x: 1\n}"), "a = { x: 1 }");
+        assert_eq!(value_text("dt", "0.016666668"), "dt = 0.01667");
+        assert_eq!(value_text("height", "3.99999"), "height = \u{2248} 4.00", "it isn't 4");
         let long = value_text("a", &"é".repeat(200));
         assert_eq!(long.chars().count(), "a = ".len() + MOST_VALUE_CHARS);
         assert!(long.ends_with('\u{2026}'));

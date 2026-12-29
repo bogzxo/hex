@@ -64,7 +64,7 @@ fn done(doing: &str, names: Names) -> Option<(String, &'static str)> {
         "git rebase" => ("rebase", "Rebasing"),
         "git cherry-pick" => ("cherry-pick this commit", "Cherry-picking it"),
         "git revert" => ("revert this commit", "Reverting it"),
-        "git stash apply" | "git stash pop" => ("bring the stash back", "Bringing it back"),
+        "git stash apply" | "git stash pop" => ("apply the stash", "Applying the stash"),
         _ if doing.contains("git pull") => ("pull", "Pulling"),
         _ => return None,
     };
@@ -91,12 +91,12 @@ pub fn in_words(doing: &str, said: &str, names: Names) -> Option<Refusal> {
         return Some(Refusal { title: "Your changes are in a stash".to_owned(), text, files: Vec::new() });
     }
     if doing.contains("git push") && push_rejected(said) {
-        let text = "The remote has commits that aren't here yet. Pull them, then push again.".to_owned();
+        let text = "The remote has new commits. Pull, then push again.".to_owned();
         return Some(Refusal { title: "Can't push".to_owned(), text, files: Vec::new() });
     }
     if doing == "git branch -d" && said.contains("not fully merged") {
         let title = names.delete.map_or("The branch isn't merged".to_owned(), |name| format!("{name} isn't merged"));
-        let text = "Some of its commits aren't merged. If they are in no other branch or tag, deleting it loses them.";
+        let text = "Some commits of this branch aren't merged. If no other branch or tag contains them, deleting the branch loses them.";
         return Some(Refusal { title, text: text.to_owned(), files: Vec::new() });
     }
     if !local_changes_in_the_way(said) {
@@ -105,12 +105,12 @@ pub fn in_words(doing: &str, said: &str, names: Names) -> Option<Refusal> {
     let (title, it) = done(doing, names)?;
     let InTheWay { changed, untracked } = InTheWay::read(said);
     let text = match (changed.len(), untracked.len()) {
-        (0, 0) => "Some files have changes that aren't committed. Commit or stash them first.".to_owned(),
-        (1, 0) => format!("This file has changes that aren't committed. {it} would overwrite them."),
-        (_, 0) => format!("These files have changes that aren't committed. {it} would overwrite them."),
-        (0, 1) => format!("This file isn't tracked by Git. {it} would overwrite it."),
-        (0, _) => format!("These files aren't tracked by Git. {it} would overwrite them."),
-        _ => format!("These files are changed or aren't tracked by Git. {it} would overwrite them."),
+        (0, 0) => "Some files have uncommitted changes. Commit or stash them first.".to_owned(),
+        (1, 0) => format!("This file has uncommitted changes. {it} would overwrite them."),
+        (_, 0) => format!("These files have uncommitted changes. {it} would overwrite them."),
+        (0, 1) => format!("This file is untracked. {it} would overwrite it."),
+        (0, _) => format!("These files are untracked. {it} would overwrite them."),
+        _ => format!("These files have uncommitted changes or are untracked. {it} would overwrite them."),
     };
     Some(Refusal { title, text, files: changed.into_iter().chain(untracked).collect() })
 }
@@ -129,17 +129,17 @@ mod tests {
             Please move or remove them before you switch branches.\nAborting";
         let told = in_words("git switch", said, NAMES).unwrap();
         assert_eq!(told.title, "Can't switch to other");
-        assert_eq!(told.text, "These files are changed or aren't tracked by Git. Switching would overwrite them.");
+        assert_eq!(told.text, "These files have uncommitted changes or are untracked. Switching would overwrite them.");
         assert_eq!(told.files, ["src/main.rs", "a name.txt", "new.rs"].map(PathBuf::from));
 
         let one = "error: Your local changes to the following files would be overwritten by merge:\n\tmain.rs\nAborting";
         let told = in_words("git pull, git push", one, NAMES).unwrap();
         assert_eq!(told.title, "Can't pull");
-        assert_eq!(told.text, "This file has changes that aren't committed. Pulling would overwrite them.");
+        assert_eq!(told.text, "This file has uncommitted changes. Pulling would overwrite them.");
         assert_eq!(told.files, [PathBuf::from("main.rs")]);
         let new = "error: The following untracked working tree files would be overwritten by merge:\n\tnew.rs\nAborting";
         let told = in_words("git merge", new, NAMES).unwrap();
-        assert_eq!(told.text, "This file isn't tracked by Git. Merging would overwrite it.");
+        assert_eq!(told.text, "This file is untracked. Merging would overwrite it.");
     }
 
     #[test]
@@ -147,14 +147,14 @@ mod tests {
         let rebase = "error: cannot rebase: You have unstaged changes.\nerror: Please commit or stash them.";
         let told = in_words("git rebase", rebase, NAMES).unwrap();
         assert_eq!((told.title.as_str(), told.files.len()), ("Can't rebase", 0));
-        assert_eq!(told.text, "Some files have changes that aren't committed. Commit or stash them first.");
+        assert_eq!(told.text, "Some files have uncommitted changes. Commit or stash them first.");
         let push = " ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs";
         assert_eq!(in_words("git push", push, NAMES).unwrap().title, "Can't push");
         let delete = "error: the branch 'old' is not fully merged";
         assert_eq!(in_words("git branch -d", delete, NAMES).unwrap().title, "old isn't merged");
-        let stash = format!("{IN_THE_STASH}stash@{{0}} \"mine\", since they did not come back cleanly.\n\nCONFLICT (content)");
+        let stash = format!("{IN_THE_STASH}stash@{{0}} \"mine\", because they can't be applied without conflicts.\n\nCONFLICT (content)");
         let told = in_words("git stash, git switch", &stash, NAMES).unwrap();
-        assert_eq!(told.text, "Your changes are in stash@{0} \"mine\", since they did not come back cleanly.");
+        assert_eq!(told.text, "Your changes are in stash@{0} \"mine\", because they can't be applied without conflicts.");
         assert_eq!(in_words("git switch", "fatal: invalid reference: nowhere", NAMES), None);
     }
 }

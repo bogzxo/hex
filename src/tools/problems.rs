@@ -9,6 +9,7 @@
 //!   `warning`, `info` or `hint`), `path:line:col: CODE message` for a runtime fault, one JSON
 //!   object a line with `--message-format=json`, and `info[P016]: path::function ...` in
 //!   `--perf-report`.
+//! - **Go, dmd and ldc, Maven, ruff, svelte-check**: each in its own form, see [`OTHER_FORMS`].
 //!
 //! Every matcher is a pure function over text, so a task's output can be read as it comes (line by
 //! line) or once at its end (with the exit code, which the linker and SDK matchers need). Problems
@@ -125,6 +126,42 @@ pub fn extra_problems(
         out.extend(dotnet_sdk_problem(&text, built_file));
     }
     out.extend(hidl_problems(&text, base_dir));
+    out.extend(other_compilers(&text, base_dir));
+    out
+}
+
+/// What Go, dmd and ldc, Maven, ruff and svelte-check say, each in a form of its own.
+static OTHER_FORMS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    let forms = [
+        r"^(?:vet: )?(?P<file>(?:[A-Za-z]:)?[^\s:][^:]*\.go):(?P<line>\d+)(?::(?P<column>\d+))?: (?P<message>.+)$",
+        r"^(?P<file>\S.*?\.di?)\((?P<line>\d+)(?:,(?P<column>\d+))?\): (?P<level>Error|Warning|Deprecation): (?P<message>.+)$",
+        r"^\[(?P<level>ERROR|WARNING)\] (?P<file>.+?\.(?:java|kt)):\[(?P<line>\d+),(?P<column>\d+)\] (?P<message>.+)$",
+        r"^(?P<file>\S.*?\.pyi?):(?P<line>\d+):(?P<column>\d+): (?P<message>[A-Z]+\d+ .+)$",
+        r#"^\d+ (?P<level>ERROR|WARNING) "(?P<file>[^"]+)" (?P<line>\d+):(?P<column>\d+) "(?P<message>.*)"$"#,
+    ];
+    forms.iter().filter_map(|form| Regex::new(form).ok()).collect()
+});
+
+fn other_compilers(text: &str, base_dir: Option<&Path>) -> Vec<DiagnosticItem> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = strip_ansi(line);
+        let Some(said) = OTHER_FORMS.iter().find_map(|form| form.captures(line.trim_end())) else { continue };
+        let number = |name: &str| said.name(name).and_then(|number| number.as_str().parse::<usize>().ok()).map_or(0, |number| number.saturating_sub(1));
+        // Maven writes `/C:/src/A.java`.
+        let file = &said["file"];
+        let file = file.strip_prefix('/').filter(|rest| rest.as_bytes().get(1) == Some(&b':')).unwrap_or(file);
+        let is_error = said.name("level").is_none_or(|level| level.as_str().eq_ignore_ascii_case("error"));
+        out.push(DiagnosticItem {
+            length: 0,
+            path: resolve(file, base_dir),
+            line: number("line"),
+            column: number("column"),
+            message: said["message"].trim().to_owned(),
+            severity: Severity::of(is_error),
+            source: String::new(),
+        });
+    }
     out
 }
 
@@ -401,7 +438,7 @@ pub fn refused_scripts(why: &str, scripts: &[String], settled: &[String], root: 
         severity: Severity::Error,
         source: String::new(),
     };
-    let why = why.strip_prefix("scripts did not compile:").unwrap_or(why);
+    let why = why.strip_prefix("script compilation failed:").unwrap_or(why);
     for line in why.lines().filter(|line| !line.trim().is_empty()) {
         let line = line.strip_prefix("reload: ").unwrap_or(line);
         let place = line.split_once(".hor:").map(|(path, said)| (&line[..path.len() + 4], said));
@@ -425,7 +462,7 @@ pub fn refused_scripts(why: &str, scripts: &[String], settled: &[String], root: 
     let settled: Vec<PathBuf> = settled.iter().map(|script| root.join(without_package(script, root))).collect();
     out.retain(|problem| !settled.contains(&problem.path));
     if out.is_empty() {
-        out.push(error(script, 0, "The game refused it".into()));
+        out.push(error(script, 0, "Rejected by the game".into()));
     }
     out
 }
@@ -508,7 +545,24 @@ mod tests {
         assert_eq!(code_after("CS1061: no member"), "no member (CS1061)");
         assert_eq!(code_after("plain message"), "plain message");
         assert_eq!(code_of("no member (CS1061)"), "CS1061");
-        assert_eq!(code_of("no member"), "");
+        assert_eq!(code_of("no editable members"), "");
+    }
+
+    #[test]
+    fn each_compiler_is_understood_in_its_own_form() {
+        let said = "# example.com/shop\nvet: ./main.go:5:2: undefined: price\nsource/app.d(10,5): Error: undefined identifier `x`\n[ERROR] /C:/shop/src/Main.java:[3,9] cannot find symbol\na/b.py:1:8: F401 `os` imported but unused\n1590680326283 WARNING \"src/App.svelte\" 4:20 \"Unused selector\"\n    main_test.go:12: got 3\n";
+        let found: Vec<_> = other_compilers(said, None).into_iter().map(|it| (it.path, it.line, it.column, it.message, it.severity)).collect();
+        let one = |path: &str, line, column, message: &str, severity| (PathBuf::from(path), line, column, message.to_owned(), severity);
+        assert_eq!(
+            found,
+            [
+                one("./main.go", 4, 1, "undefined: price", Severity::Error),
+                one("source/app.d", 9, 4, "undefined identifier `x`", Severity::Error),
+                one("C:/shop/src/Main.java", 2, 8, "cannot find symbol", Severity::Error),
+                one("a/b.py", 0, 7, "F401 `os` imported but unused", Severity::Error),
+                one("src/App.svelte", 3, 19, "Unused selector", Severity::Warning),
+            ]
+        );
     }
 
     #[test]
@@ -569,7 +623,7 @@ mod tests {
         };
         let at = |path: &str, line: usize, message: &str| (root.join(path), line, message.to_owned());
         assert_eq!(
-            found("scripts did not compile:\nscripts/A.hor:12: E001 Unknown name 'x'\n  did you mean 'y'?\nscripts/B.hor:1: nothing has this name"),
+            found("script compilation failed:\nscripts/A.hor:12: E001 Unknown name 'x'\n  did you mean 'y'?\nscripts/B.hor:1: nothing has this name"),
             [
                 at("scripts/A.hor", 11, "Unknown name 'x' (E001)\n  did you mean 'y'?"),
                 at("scripts/B.hor", 0, "nothing has this name"),
@@ -580,15 +634,15 @@ mod tests {
             [at("scripts/A.hor", 0, "a function inside 'jump' uses other variables")]
         );
         // Without a place it stands in the script that was sent.
-        assert_eq!(found("scripts did not compile:\nthe program is too large"), [at("scripts/Sent.hor", 0, "the program is too large")]);
+        assert_eq!(found("script compilation failed:\nthe program is too large"), [at("scripts/Sent.hor", 0, "the program is too large")]);
         assert_eq!(
             found("script failed: Hero in scripts/A.hor:3: no"),
             [at("scripts/Sent.hor", 0, "script failed: Hero in scripts/A.hor:3: no")]
         );
-        assert_eq!(found("scripts did not compile:\n"), [at("scripts/Sent.hor", 0, "The game refused it")]);
+        assert_eq!(found("script compilation failed:\n"), [at("scripts/Sent.hor", 0, "Rejected by the game")]);
         // The game has taken another one since, or it is gone.
         assert_eq!(found("scripts/Old.hor:3: E001 over\nscripts/A.hor:4: E002 not yet"), [at("scripts/A.hor", 3, "not yet (E002)")]);
-        assert_eq!(found("scripts/Old.hor:3: E001 over"), [at("scripts/Sent.hor", 0, "The game refused it")]);
+        assert_eq!(found("scripts/Old.hor:3: E001 over"), [at("scripts/Sent.hor", 0, "Rejected by the game")]);
     }
 
     #[test]

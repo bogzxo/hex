@@ -1,0 +1,142 @@
+# Builds the programs of Hex for Windows from the three public repositories, each in a fresh machine and without anything that was built
+# before. It publishes nothing. What comes out are files of this run, for whoever wants to compare them or to have them signed.
+name: Programs for Windows
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: programs-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+  # The C runtime is part of the programs, because a new Windows has none.
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: ${{ matrix.what }}
+    # The machine has the linker and the resource compiler. Its other versions are in the first step of the log.
+    runs-on: windows-2025
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - what: editor
+            folder: hex
+            build: --bin hex-ide
+            programs: hex-ide.exe
+          - what: language
+            folder: hidl/rust
+            build: --package hidl-cli --bin hidl
+            programs: hidl.exe
+          - what: player
+            folder: horizon/rust
+            build: --package horizon --bin horizon-player --features scripting,nanite,assets,tools
+            programs: horizon-player.exe
+          - what: windows
+            folder: horizon/rust
+            build: --package horizon-app --bin horizon-app
+            programs: horizon-app.exe
+          - what: installer
+            folder: hex/setup/window
+            build: --bin hexrs-setup-window
+            programs: hexrs-setup-window.exe
+          - what: starters
+            folder: hex/setup
+            build: --bin hexrs-start --bin hexrs-start-window
+            programs: hexrs-start.exe hexrs-start-window.exe
+    steps:
+      # The repositories need each other side by side.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: hex
+          persist-credentials: false
+      - name: Read what belongs to this release
+        run: |
+          grep -E '^(RUST=[0-9.]+|(HORIZON|HIDL)=[0-9a-f]{40})$' hex/packaging/build.env > pins
+          [ "$(wc -l < pins)" -eq 3 ] || { echo "::error::build.env doesn't name three versions"; exit 1; }
+          cat pins >> "$GITHUB_ENV"
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' hex/Cargo.toml | head -1)
+          echo "HEXRS_VERSION=$version" >> "$GITHUB_ENV"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME and the version $version"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/horizon
+          ref: ${{ env.HORIZON }}
+          path: horizon
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/hidl
+          ref: ${{ env.HIDL }}
+          path: hidl
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --no-self-update
+          echo "RUSTUP_TOOLCHAIN=$RUST" >> "$GITHUB_ENV"
+      - name: Build
+        working-directory: ${{ matrix.folder }}
+        env:
+          BUILD: ${{ matrix.build }}
+        run: |
+          cargo --version --verbose
+          # shellcheck disable=SC2086 # These are several arguments.
+          cargo build --release --locked $BUILD
+      - name: Put the programs together
+        env:
+          FOLDER: ${{ matrix.folder }}
+          PROGRAMS: ${{ matrix.programs }}
+        run: |
+          mkdir programs
+          for program in $PROGRAMS; do cp "$FOLDER/target/release/$program" programs/; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: part-${{ matrix.what }}
+          path: programs
+          if-no-files-found: error
+          retention-days: 1
+
+  together:
+    name: All programs
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: hex
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: part-*
+          path: programs
+          merge-multiple: true
+      - name: Look at name, version and kind of each program
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path hex/Cargo.toml -Pattern '^version = "(.*)"$' | Select-Object -First 1).Matches.Groups[1].Value
+          hex/packaging/check_programs.ps1 -Folder programs -Version $version | Tee-Object -FilePath checked.txt
+          "The checksums are SHA-256.", '```', (Get-Content checked.txt -Raw), '```', (Get-Content hex/packaging/build.env -Raw) | Out-File $env:GITHUB_STEP_SUMMARY -Encoding utf8
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hexrs-programs
+          path: programs
+          if-no-files-found: error
+          retention-days: 30

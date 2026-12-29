@@ -162,13 +162,13 @@ pub fn check_local(setup: &LocalSetup) -> LocalCheck {
         .or_else(|| find_program("llama-server"));
     if setup.model.trim().is_empty() {
         return LocalCheck::Broken(
-            "Llama.cpp stopped: no model is chosen. Run Set Up llama.cpp, or pick a GGUF file."
+            "Llama.cpp stopped: no model selected. Run Set Up llama.cpp, or select a GGUF file."
                 .to_owned(),
         );
     }
     if !Path::new(setup.model.trim()).is_file() {
         return LocalCheck::Broken(format!(
-            "Llama.cpp stopped: The model isn't at {}. Run Set Up llama.cpp again, or pick the file.",
+            "Llama.cpp stopped: model not found at {}. Run Set Up llama.cpp again, or select the file.",
             setup.model.trim()
         ));
     }
@@ -178,11 +178,11 @@ pub fn check_local(setup: &LocalSetup) -> LocalCheck {
             model: PathBuf::from(setup.model.trim()),
         },
         None => LocalCheck::Broken(format!(
-            "Llama.cpp stopped: llama-server isn't at {}. Run Set Up llama.cpp again.",
-            setup
-                .server
-                .as_deref()
-                .map_or_else(|| "its usual place".to_owned(), |p| p.display().to_string())
+            "Llama.cpp stopped: llama-server not found at {}. Run Set Up llama.cpp again.",
+            setup.server.as_deref().map_or_else(
+                || "the default location".to_owned(),
+                |p| p.display().to_string()
+            )
         )),
     }
 }
@@ -222,11 +222,7 @@ pub fn discover(local: &LocalSetup) -> Vec<ProviderInfo> {
                 None => ProviderInfo {
                     kind,
                     version: None,
-                    status: ProviderStatus::Missing(format!(
-                        "{} isn't installed or isn't on PATH. {}",
-                        other.programs()[0],
-                        other.install_hint()
-                    )),
+                    status: ProviderStatus::Missing(other.not_installed()),
                     program: None,
                 },
             },
@@ -334,7 +330,7 @@ mod tests {
         match check_local(&setup) {
             LocalCheck::Broken(why) => assert_eq!(
                 why,
-                "Llama.cpp stopped: The model isn't at Z:/nowhere/model.gguf. Run Set Up llama.cpp again, or pick the file."
+                "Llama.cpp stopped: model not found at Z:/nowhere/model.gguf. Run Set Up llama.cpp again, or select the file."
             ),
             other => panic!("{other:?}"),
         }

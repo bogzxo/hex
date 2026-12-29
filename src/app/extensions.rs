@@ -13,6 +13,7 @@
 mod asks;
 #[cfg(test)]
 mod host_tests;
+mod own;
 mod trust;
 #[cfg(test)]
 mod trust_tests;
@@ -24,13 +25,13 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
-use horizon::ui::{FloatingWindow, WidgetId, WindowSize};
+use horizon::ui::{FloatingWindow, Ui, WidgetId, WindowSize};
 use horizon_text::{TextDocument, TextEdit, TextPosition};
 
 use super::shell::NoticeSeverity;
 use super::windows::{Mounted, mount_window};
 use crate::bridge::DiagnosticItem;
-use crate::settings::ExtensionSettingsGroup;
+use crate::settings::{ExtensionSettingsGroup, SettingsPanelTab};
 use crate::dock::DockWorkbenchHost;
 use crate::editor::TabId;
 use crate::extensions::{
@@ -187,9 +188,8 @@ impl super::HexApp {
         self.extensions_state.manager_dirty = true;
     }
 
-    /// Where the extensions that ship with Hex are looked for: checks
-    /// `<exe_dir>/Assets/hex/extensions` (or macOS `Contents/Resources/Assets/hex/extensions`),
-    /// `<exe_dir>/../hex/assets/extensions`, and `<exe_dir>/../../hex/assets/extensions`.
+    /// Where the extensions that ship with Hex are: `Assets/hex/extensions` beside the program, on macOS in `Contents/Resources`.
+    /// A debug build also takes those of its sources.
     pub(super) fn extensions_built_in_root() -> Option<PathBuf> {
         Self::extensions_built_in_places().into_iter().find(|place| place.is_dir())
     }
@@ -217,24 +217,12 @@ impl super::HexApp {
         } else {
             folder.to_path_buf()
         };
-        vec![
-            program.join("Assets").join("hex").join("extensions"),
-            folder
-                .join("..")
-                .join("hex")
-                .join("assets")
-                .join("extensions"),
-            folder
-                .join("..")
-                .join("..")
-                .join("hex")
-                .join("assets")
-                .join("extensions"),
-            // A build of a developer. Not the folder it is started in, whose files nobody has trusted.
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("assets")
-                .join("extensions"),
-        ]
+        let mut places = vec![program.join("Assets").join("hex").join("extensions")];
+        if cfg!(debug_assertions) {
+            // Not the folder it is started in, whose files nobody has trusted.
+            places.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("extensions"));
+        }
+        places
     }
 
     /// Startup discovery from the conventional roots: [`Self::extensions_built_in_root`] and
@@ -247,14 +235,14 @@ impl super::HexApp {
         let data_dir = super::session::rust_hex_data_dir();
         #[cfg(test)]
         let data_dir = self.test_data_dir.clone().or(data_dir);
-        let user = data_dir.as_ref().map(|root| root.join("extensions")).filter(|root| root.is_dir());
+        let user = self.extensions_own_root().filter(|root| root.is_dir());
         self.extensions.set_kept_root(data_dir.as_ref().map(|root| root.join("extension_files")));
         self.extensions.set_guarded(Self::extensions_guarded(data_dir.as_deref()));
         self.extensions_restore();
         if let Some(folder) = &data_dir
             && let Some(why) = self.extensions.read_trusted(folder.join(TRUST_FILE))
         {
-            let text = format!("HexRS can't read which of your extensions it may run, so none of them runs. {why}");
+            let text = format!("Can't read the list of trusted extensions. No extension is started. {why}");
             self.shell_notify(NoticeSeverity::Warning, text, vec![]);
         }
         self.discover_extensions(built_in.as_deref(), user.as_deref())
@@ -317,7 +305,7 @@ impl super::HexApp {
                 .name("hex-extensions".to_owned())
                 .spawn(read)
             {
-                self.set_status(format!("The extensions can't be started: {err}"), true);
+                self.set_status(format!("Can't start the extensions: {err}"), true);
             }
         }
         self.extensions_state.manager_dirty = true;
@@ -343,7 +331,7 @@ impl super::HexApp {
         if let Some(Err(err)) = self.extensions.activate_prepared(prepared)
             && !self.extension_has_changed(&id, &err)
         {
-            self.set_status(format!("Extension '{id}' failed to start: {err}"), true);
+            self.set_status(format!("Can't start the extension '{id}': {err}"), true);
         }
         self.drain_extension_effects();
         self.extensions_state.manager_dirty = true;
@@ -485,31 +473,28 @@ impl super::HexApp {
         self.extensions_state.manager_dirty = false;
     }
 
-    /// Whether a contributed view or the VCS merge editor currently owns the center (the floating
-    /// Extensions Manager no longer clobbers the active editor or tab bar).
+    /// Whether a contributed view owns the center (the floating Extensions Manager doesn't clobber the active editor or the
+    /// row of tabs).
     pub(super) fn extensions_overlay_active(&self) -> bool {
-        self.extensions_state.active_view_widget.is_some() || self.vcs_merge_visible()
+        self.extensions_state.active_view_widget.is_some()
     }
 
-    /// The Welcome page shows when no document, contributed view or merge editor owns the centre.
+    /// The Welcome page shows when no document or contributed view owns the centre.
     pub(super) fn welcome_belongs_in_center(&self) -> bool {
-        !self.vcs_merge_visible()
-            && self.extensions_state.active_view_widget.is_none()
-            && self.editor.is_empty()
+        self.extensions_state.active_view_widget.is_none() && self.editor.is_empty()
     }
 
-    /// Keeps center visibility consistent across the editor, welcome view, contributed view and
-    /// the VCS merge editor. The Extensions Manager floats independently above the workbench.
+    /// Keeps center visibility consistent across the editor, welcome view and contributed view. The Extensions Manager floats
+    /// independently above the workbench.
     pub(super) fn sync_extensions_visibility(&mut self) {
         let view_id = self.extensions_state.active_view_widget;
         let slot_id = self.editor_slot;
         let has_docs = !self.editor.is_empty();
-        let merge = self.vcs_merge_visible();
         let diff_active = self.editor.active_tab().is_some_and(|t| t.is_diff());
 
-        let show_view = !merge && view_id.is_some();
-        let show_documents = !merge && !show_view && has_docs;
-        let show_editor = show_documents && !diff_active;
+        let show_view = view_id.is_some();
+        let show_documents = !show_view && has_docs;
+        let show_editor = show_documents && !diff_active && !self.vcs_merge_visible();
         let show_welcome = self.welcome_belongs_in_center();
 
         self.with_center_ui(|center_ui| {
@@ -581,7 +566,7 @@ impl super::HexApp {
     }
 
     /// Whether the extensions are still to be started, or not all of them are.
-    fn extensions_still_start(&self) -> bool {
+    pub(super) fn extensions_still_start(&self) -> bool {
         !self.extensions_started || self.extensions_state.starting.is_some()
     }
 
@@ -663,7 +648,7 @@ impl super::HexApp {
         {
             Ok(view) => view,
             Err(err) => {
-                self.set_status(format!("Cannot open extension view: {err}"), true);
+                self.set_status(format!("Can't open the extension view: {err}"), true);
                 return false;
             }
         };
@@ -701,7 +686,6 @@ impl super::HexApp {
         if self.extensions_is_open() {
             self.close_extensions_manager();
         }
-        self.vcs_hide_merge();
         self.sync_extensions_visibility();
         self.with_center_ui(|center_ui| {
             center_ui.set_keyboard_focus(Some(widget_id));
@@ -841,7 +825,7 @@ impl super::HexApp {
 
         self.with_editor(|ed| {
             let Some(tab) = ed.active_tab_mut() else {
-                status_err = Some("Cannot apply extension edit: no active document".to_owned());
+                status_err = Some("Can't apply the extension's edit: no active document".to_owned());
                 return;
             };
             match edit {
@@ -866,12 +850,12 @@ impl super::HexApp {
                     ..
                 } => {
                     if tab.is_diff() {
-                        status_err = Some("Cannot apply extension edit to a diff view".to_owned());
+                        status_err = Some("Can't apply the extension's edit in a diff view".to_owned());
                         return;
                     }
                     if tab.is_read_only() {
                         status_err =
-                            Some("Cannot apply extension edit to a read-only document".to_owned());
+                            Some("Can't apply the extension's edit: the document is read-only".to_owned());
                         return;
                     }
                     let (start, end) = {
@@ -912,25 +896,39 @@ impl super::HexApp {
         let view_id = self.extensions_state.active_view_widget;
 
         let manager_actions = manager_id
+            .filter(|id| self.ui.get::<ExtensionsManagerView>(*id).is_some_and(|manager| manager.has_actions()))
             .and_then(|id| self.ui.get_mut::<ExtensionsManagerView>(id))
-            .map(ExtensionsManagerView::take_actions)
+            .map(|manager| manager.take_actions())
             .unwrap_or_default();
-        let view_actions = self
-            .with_center_ui(|center_ui| {
+        let has_actions = |center_ui: &Ui| {
+            let view = view_id.and_then(|id| center_ui.get::<ExtensionContributedView>(id));
+            view.is_some_and(ExtensionContributedView::has_actions)
+        };
+        let view_actions = if self.read_center_ui(has_actions) == Some(true) {
+            self.with_center_ui(|center_ui| {
                 view_id
                     .and_then(|id| center_ui.get_mut::<ExtensionContributedView>(id))
                     .map(ExtensionContributedView::take_actions)
                     .unwrap_or_default()
             })
-            .unwrap_or_default();
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
 
         for action in manager_actions {
             match action {
-                ManagerAction::DismissNotice(idx) => {
-                    if idx < self.extensions_state.notices.len() {
-                        self.extensions_state.notices.remove(idx);
-                    }
+                ManagerAction::ForgetNotices { extension_id } => {
+                    self.extensions_state.notices.retain(|notice| notice.is_quiet_note() || !notice.is_of(&extension_id));
                     self.extensions_state.manager_dirty = true;
+                }
+                ManagerAction::OpenFiles(folder) => self.extensions_open_files_of(&folder),
+                ManagerAction::OpenFolder => {
+                    self.extensions_own_run_command(own::OPEN_FOLDER);
+                }
+                ManagerAction::New => self.new_project_open(Some(("hidl", "extension"))),
+                ManagerAction::ShowAgents => {
+                    self.shell_open_settings_at(SettingsPanelTab::Preferences, Some(crate::settings::AGENTS));
                 }
                 other => {
                     let needs_snapshot = matches!(

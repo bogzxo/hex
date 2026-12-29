@@ -18,8 +18,8 @@ use horizon_hidl::Value;
 
 use super::model::{
     AERO_COLOR_KEY, AERO_INTENSITY_KEY, AERO_NAME, AERO_THEME, AERO_TRANSPARENCY_KEY,
-    BUILT_IN_PRESETS, GLASS_CLEAR_BEND, GLASS_CLEAR_BLUR, GLASS_CLEAR_CLARITY, HexSettings,
-    SavedPreset, USUAL_LOOK,
+    BUILT_IN_PRESETS, DEFAULT_CARET_GLIDE, GLASS_CLEAR_BEND, GLASS_CLEAR_BLUR, GLASS_CLEAR_CLARITY, HexSettings,
+    SavedPreset, USUAL_LOOK, USUAL_MOTION_TIME,
 };
 
 /// The key a preset keeps the terminal's theme under (shared by Dawn and Dusk).
@@ -83,7 +83,7 @@ pub const PRESET_KEYS: &[&str] = &[
     AERO_INTENSITY_KEY,
     AERO_TRANSPARENCY_KEY,
     "motion",
-    "ui_animation",
+    "motion_time",
     "caret_glide",
     "decorative_effects",
     "effect_sparks",
@@ -92,14 +92,13 @@ pub const PRESET_KEYS: &[&str] = &[
     "effect_spotlight",
     "effect_ripples",
     "effect_trail",
-    "hdr",
-    "hdr_headroom_cap",
     "frame_rate",
     "haptics",
     "scroll_speed",
     "middle_scroll_speed",
     "macos_system_momentum",
     "code_font",
+    "row_density",
     "csharp_colors",
     "visual_studio_keys",
 ];
@@ -145,7 +144,7 @@ fn flat_values() -> BTreeMap<String, Value> {
         values.insert(key.to_owned(), Value::Bool(false));
     }
     values.insert("motion".to_owned(), string("system"));
-    values.insert("ui_animation".to_owned(), Value::Number(1.0));
+    values.insert("motion_time".to_owned(), Value::Number(f64::from(USUAL_MOTION_TIME)));
     values.insert("caret_glide".to_owned(), Value::Number(0.0));
     values
 }
@@ -177,9 +176,10 @@ fn preset(name: &str, values: BTreeMap<String, Value>) -> AppearancePreset {
 /// Acrylic only with `windows`.
 #[must_use]
 pub fn built_in_presets(windows: bool) -> Vec<AppearancePreset> {
+    // What a new Hex starts with. It says nothing of light and dark, as the theme has both and their own setting picks one.
     let mut solstice = flat_values();
     solstice.insert("theme".to_owned(), string("solstice"));
-    solstice.insert("theme_mode".to_owned(), string("system"));
+    solstice.insert("caret_glide".to_owned(), Value::Number(f64::from(DEFAULT_CARET_GLIDE)));
     solstice.insert(TERMINAL_THEME_KEY.to_owned(), string(TERMINAL_THEME_MATCH));
     solstice.insert("csharp_colors".to_owned(), string("resharper"));
 
@@ -476,27 +476,24 @@ pub struct OsOverride {
 #[must_use]
 pub fn os_overrides(settings: &HexSettings, os: OsAccessibility) -> Vec<OsOverride> {
     let mut notices = Vec::new();
-    if os.reduce_motion && settings.motion != "reduced" {
+    if os.reduce_motion && settings.motion == "system" {
         notices.push(OsOverride {
             kind: OverrideKind::ReduceMotion,
-            message: "Your system asks for Reduce Motion, so HexRS keeps animations and effects \
-                      off whatever this says."
+            message: "Animations are off because the system requests reduced motion. Choose On to override."
                 .to_owned(),
         });
     }
     if os.reduce_transparency && settings.material != "solid" {
         notices.push(OsOverride {
             kind: OverrideKind::ReduceTransparency,
-            message: "Your system asks for Reduce Transparency, so HexRS draws solid panels \
-                      instead of the glass or acrylic chosen here."
+            message: "The window background is solid because transparency is turned off in the system settings."
                 .to_owned(),
         });
     }
     if os.increase_contrast {
         notices.push(OsOverride {
             kind: OverrideKind::IncreaseContrast,
-            message: "Your system asks for Increase Contrast, so HexRS draws sharper outlines \
-                      and text on every theme."
+            message: "Lines and text are stronger because the system requests increased contrast."
                 .to_owned(),
         });
     }
@@ -587,6 +584,17 @@ mod tests {
         assert!(delete_preset(&mut settings, "MINE"));
         assert!(!delete_preset(&mut settings, "Mine"));
         assert!(settings.preset.is_empty());
+    }
+
+    #[test]
+    fn a_new_hex_has_the_usual_look_in_light_and_dark() {
+        let mut settings = HexSettings::default();
+        for mode in ["dark", "light", "system"] {
+            settings.theme_mode = mode.to_owned();
+            let presets = all_presets(&settings, true);
+            let current = current_preset(&settings, settings.terminal.theme_choice(), &presets);
+            assert_eq!(current.map(|preset| preset.name.as_str()), Some(USUAL_LOOK), "{mode}");
+        }
     }
 
     #[test]

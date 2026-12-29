@@ -1,127 +1,50 @@
-//! Settings UI catalog metadata and `horizon_ui::settings::SettingsSource` adapter.
-//!
-//! Port of `EditorSettingsCatalog.cs` and `DawnScene.SettingsScope.cs`.
+//! The rows of the Settings window about Hex itself, and what the page of Horizon asks and changes of them.
 
+use super::choices::{code_font_choices, interface_font_choices, known_choices};
 use super::model::*;
 use super::table::usual_values;
 use super::workspace::is_workspace_key;
+use crate::theme::{AERO_SWATCHES, CODE_PX};
 use horizon_hidl::Value;
-use horizon_ui::settings::{
-    SettingKind, SettingsPage, SettingsSections, SettingsSource, SettingsStorage, UiSetting,
-};
+use horizon_ui::settings::{SettingKind, SettingsSections, SettingsSource, SettingsStorage, UiSetting, in_words};
 use std::{cell::RefCell, rc::Rc};
 
-// ---- Section and part constants (`EditorSettingsCatalog.cs`) ------------------------------------
+// ---- Parts and sections -------------------------------------------------------------------------
 
-pub const LOOKS: &str = "Appearance · Presets";
-pub const THEME: &str = "Appearance · Theme";
-pub const MATERIAL: &str = "Appearance · Material";
-pub const MOTION: &str = "Appearance · Motion and effects";
-pub const DISPLAY: &str = "Appearance · Display";
-pub const TEXT_SIZE: &str = "Appearance · Text and size";
-pub const SCROLLING: &str = "Appearance · Scrolling and haptics";
-pub const WINDOW: &str = "Appearance · Window";
-pub const BACKDROP: &str = "Appearance · Background image";
-pub const RENDERING: &str = "Performance · Rendering";
-pub const POWER: &str = "Performance · Power";
-pub const LATENCY: &str = "Performance · Latency";
+pub const THEME: &str = "Appearance · Theme and Colors";
+pub const SIZE: &str = "Appearance · Density and Size";
+pub const MOTION: &str = "Appearance · Motion";
 pub const TEXT: &str = "Editor · Text";
 pub const CARET: &str = "Editor · Cursor";
-pub const CODE: &str = "Editor · Code";
-pub const SAVE: &str = "Editor · Save and format";
+pub const COMPLETION: &str = "Editor · Completion";
+pub const SAVE: &str = "Editor · Saving and Formatting";
 pub const FILES: &str = "Editor · Files";
 pub const GIT: &str = "Editor · Git";
-pub const RUN: &str = "Editor · Run and debug";
-pub const KEYS: &str = "Editor · Keys";
-pub const DESIGNER: &str = "Editor · Designer";
+pub const RUN: &str = "Editor · Run and Debug";
 pub const HIDL: &str = "Editor · HIDL";
-pub const STARTUP: &str = "HexRS · Startup";
-pub const MODULES: &str = "HexRS · Modules";
-pub const PHOTOS: &str = "HexRS · Image viewer";
-pub const HORIZON: &str = "HexRS · Horizon";
-pub const DISCORD: &str = "HexRS · Discord";
+pub const KEYS: &str = "Editor · Keyboard";
+pub const MODULES: &str = "Hex · Modules";
+pub const OWN_FILES: &str = "Hex · Files";
+pub const EXTENSIONS: &str = "Extensions · Installed";
 pub const AGENTS: &str = "AI · Agents";
 pub const AI: &str = "AI · Local AI";
-pub const LINK: &str = "Link · Connection";
-pub const LINK_SYNC: &str = "Link · Sync";
-pub const LINK_AGENTS: &str = "Link · Agents";
-pub const LINK_PUBLISH: &str = "Link · Publish";
 
-pub const LOCAL_AI_WINDOW: &str = "local_ai_window";
 pub const GIT_ENABLED: &str = "git_enabled";
 
-pub const BUILT_IN_PARTS: &[&str] = &[
-    "Editor",
-    "HexRS",
-    "Terminal",
-    "Appearance",
-    "Performance",
-    "AI",
-    "Link",
-    "Extensions",
-];
+/// The parts in their order. The ones of others come after them.
+pub const BUILT_IN_PARTS: &[&str] = &["Project", "Scripts", "Appearance", "Editor", "Terminal", "Hex", "AI", "Extensions"];
 
-pub const BUILT_IN_SECTIONS: &[&str] = &[
-    TEXT,
-    CARET,
-    CODE,
-    SAVE,
-    FILES,
-    GIT,
-    RUN,
-    KEYS,
-    DESIGNER,
-    HIDL,
-    MODULES,
-    PHOTOS,
-    HORIZON,
-    STARTUP,
-    DISCORD,
-    LOOKS,
-    THEME,
-    MATERIAL,
-    MOTION,
-    DISPLAY,
-    TEXT_SIZE,
-    SCROLLING,
-    WINDOW,
-    BACKDROP,
-    LATENCY,
-    RENDERING,
-    POWER,
-    AGENTS,
-    AI,
-    LINK,
-    LINK_SYNC,
-    LINK_AGENTS,
-    LINK_PUBLISH,
-];
-
-/// Whether a setting belongs to the dedicated Local AI window rather than inline Settings rows.
-pub fn is_local_ai_windows(key: &str) -> bool {
-    key != LOCAL_AI_WINDOW
-        && (key == "edit_predictions"
-            || key.starts_with("edit_predictions_")
-            || key.starts_with("llamacpp_")
-            || key.starts_with("local_ai_")
-            || key.starts_with("ai_edit_"))
-}
-
-/// Whether a setting requires Git integration to be enabled.
-pub fn requires_git(key: &str) -> bool {
-    key != GIT_ENABLED && key.starts_with("git_")
-}
-
-/// Returns legacy section search keywords preserved so older search terms still match.
-pub fn legacy_keywords(key: &str) -> &'static str {
+/// Further words that find a setting, for people who look for it under the name of the section it was in or by what it does.
+fn further_words(key: &str) -> &'static str {
     match key {
-        "caret_glide" | "ui_animation" | "scroll_speed" | "middle_scroll_speed" => "motion",
-        "mcp_server" | "no_ai" | "agents_resume_after_limit" | "agents_auto_settle_seconds" => {
-            "run and debug"
-        }
-        "link" | "link_port" | "link_name" | "link_discoverable" | "link_talk_open_on_message" => {
-            "run and debug"
-        }
+        "theme" | "theme_mode" | "material" | "aero_color" | "aero_intensity" | "row_density" => "appearance",
+        "caret_glide" | "motion_time" | "motion" | "scroll_speed" | "middle_scroll_speed" => "appearance motion scrolling",
+        "interface_size" => "appearance panels zoom percent dpi bigger smaller",
+        "interface_font" => "appearance family typeface",
+        "code_zoom" | "code_font" | "minimap" => "appearance code text editor family typeface",
+        "line_height" => "appearance code text spacing leading",
+        "tools_for_other_programs" => "run and debug mcp server claude codex agent connect",
+        NO_AI => "run and debug disable predictions edits chat",
         "format_on_type" => "text",
         "linked_editing" => "html xml jsx rename closing tag",
         "continue_lines" => "enter new line markdown bullet numbered list documentation comment",
@@ -129,29 +52,17 @@ pub fn legacy_keywords(key: &str) -> &'static str {
         "unicode_highlight" => "invisible ambiguous characters zero width homoglyph bidirectional",
         "fix_all_on_save" | "organize_imports_on_save" | "format_on_save" | "trim_whitespace" | "final_newline" | "auto_save"
         | "auto_save_delay" | "auto_save_on_focus_change" => "files",
-        "reopen_last" | "persistent_process" | "persistent_at_login" => "files editor",
-        "whats_changed_on_update" => "startup release notes",
-        "module_link"
-        | "module_local_ai"
-        | "module_agentic"
-        | "module_notebooks"
-        | "module_designer"
-        | "discord_presence"
-        | "discord_show_file"
-        | "discord_show_workspace"
-        | "discord_show_language_icon"
-        | "discord_idle_minutes"
-        | "discord_hide_globs" => "editor",
+        "reopen_last" => "files editor startup session",
         "files_exclude" | "search_exclude" | "search_use_ignore_files" => "search",
-        "visual_studio_keys" | "code_zoom" | "code_font" | "wrap_code" | "minimap" => "code",
+        "visual_studio_keys" | "wrap_code" => "code",
+        "diff_unified" | "diff_ignore_whitespace" | "diff_hide_unchanged" => "compare changes text",
         "cursor_style" | "caret_fast_after" | "caret_fast_rate" => "text",
-        "interface_size" => "panels",
-        "backdrop_scale" | "backdrop_across" | "backdrop_up" | "backdrop_stretch" => {
-            "backdrop picture"
-        }
         _ => "",
     }
 }
+
+/// What isn't written into a profile for another computer: where something is on this one, and who may reach it from outside.
+const STAYS_HERE: &[&str] = &["debugger_path", "tools_for_other_programs"];
 
 /// What a setting was called before it got the name that other editors have for it.
 const OLD_NAMES: &[(&str, &str)] = &[
@@ -162,1202 +73,405 @@ const OLD_NAMES: &[(&str, &str)] = &[
     ("cursor_style", "caret"),
     ("interface_size", "interface size"),
     ("mark_symbol", "mark symbol at caret"),
-    ("module_photos", "photos module"),
-    ("no_ai", "no ai"),
-    ("persistent_process", "persistent process"),
+    (NO_AI, "no ai"),
     ("problems_in_lines", "problems in their lines"),
     ("scroll_past_end", "scroll past the last line"),
     ("word_suggestions", "suggest words"),
 ];
 
-/// The settings that nothing in Hex reads yet. A file may hold them and keeps them, and the window leaves them out until
-/// they do something.
-const WITHOUT_EFFECT: &[&str] = &[
-    "aero_transparency",
-    "agents_auto_settle_seconds",
-    "agents_resume_after_limit",
-    "agents_reveal_terminal",
-    "csharp_colors",
-    "decorative_effects",
-    "discord_hide_globs",
-    "discord_idle_minutes",
-    "discord_presence",
-    "discord_show_file",
-    "discord_show_language_icon",
-    "discord_show_workspace",
-    "effect_caret_glow",
-    "effect_ripples",
-    "effect_sparks",
-    "effect_spotlight",
-    "effect_trail",
-    "effect_typing_sparks",
-    "frame_rate",
-    "git_account",
-    "glass_bend",
-    "glass_blur",
-    "glass_clarity",
-    "haptics",
-    "hdr_headroom_cap",
-    "hdr_simulate",
-    "link_discoverable",
-    "link_invite_rights",
-    "link_pair_biometrics",
-    "link_system_file_folders",
-    "link_talk_open_on_message",
-    "low_latency",
-    "macos_native_menu",
-    "macos_system_momentum",
-    "notify_agent_finished",
-    "notify_task_finished",
-    "persistent_at_login",
-    "reduce_on_battery",
-    "render_composition",
-    "render_scale",
-    "render_scale_percent",
-    "render_sharpness",
-    "render_upscaler",
-    "run_to_terminal",
-    "spell_check",
-    "spell_check_language",
-    "spelling_system",
-    "taskbar_progress",
-    "text_smoothing",
-    "whats_changed_on_update",
-];
+/// What the system is called where a setting does as it does.
+const SYSTEM: &str = if cfg!(windows) {
+    "Windows"
+} else if cfg!(target_os = "macos") {
+    "macOS"
+} else {
+    "System"
+};
 
-/// Builds the full editor settings catalog for `horizon_ui::settings::SettingsPage`.
-pub fn settings_catalog() -> Vec<UiSetting> {
-    let mut list = vec![
-        // ---- Editor · Text ----
-        UiSetting::new(
-            "tab_size",
-            "Tab Size",
-            SettingKind::Whole,
-            "Number of spaces a tab is equal to.",
-        )
-        .group(TEXT)
-        .range(1.0, 16.0),
-        UiSetting::new(
-            "insert_spaces",
-            "Insert Spaces",
-            SettingKind::Flag,
-            "Insert spaces when pressing Tab.",
-        )
-        .group(TEXT),
-        UiSetting::new(
-            "detect_indentation",
-            "Detect Indentation",
-            SettingKind::Flag,
-            "Detect tab size and spaces from file content.",
-        )
-        .group(TEXT),
-        UiSetting::new(
-            "line_numbers",
-            "Line Numbers",
-            SettingKind::Flag,
-            "Show line numbers in the editor gutter.",
-        )
-        .group(TEXT),
-        UiSetting::new(
-            "indent_guides",
-            "Indent Guides",
-            SettingKind::Flag,
-            "Render vertical indentation guides.",
-        )
-        .group(TEXT),
-        UiSetting::new(
-            "editorconfig",
-            "Use EditorConfig",
-            SettingKind::Flag,
-            "Respect .editorconfig files for indentation and save rules.",
-        )
-        .group(TEXT),
-        UiSetting::new(
-            "rulers",
-            "Rulers",
-            SettingKind::Text,
-            "Comma-separated column numbers for vertical rulers.",
-        )
-        .group(TEXT)
-        .placeholder("80, 120"),
-        UiSetting::new(
-            "render_whitespace",
-            "Render Whitespace",
-            SettingKind::Choice,
-            "Controls how whitespace characters are drawn.",
-        )
-        .group(TEXT)
-        .choices(["none", "selection", "boundary", "all"]),
-        UiSetting::new(
-            "sticky_scroll",
-            "Sticky Scroll",
-            SettingKind::Flag,
-            "Pin enclosing scopes at the top while scrolling.",
-        )
-        .group(TEXT),
-        UiSetting::new(
-            "breadcrumbs",
-            "Breadcrumbs",
-            SettingKind::Flag,
-            "Show above the text where the file is and what the cursor is in.",
-        )
-        .group(TEXT),
-        UiSetting::new(
-            "preview_tabs",
-            "Preview Tabs",
-            SettingKind::Flag,
-            "Use one tab for the files you click in the file tree or in the search results, until you edit or double-click one.",
-        )
-        .group(TEXT),
-        UiSetting::new(
-            "column_selection",
-            "Column Selection",
-            SettingKind::Flag,
-            "Select the same columns of every line when you drag, and with Shift and the arrow keys. With Shift+Alt a drag does it also when this is off.",
-        )
-        .group(TEXT),
-        UiSetting::new(
-            "problems_in_lines",
-            "Inline Diagnostics",
-            SettingKind::Flag,
-            "Write what is wrong with a line after its text. The whole line is tinted when this is off.",
-        )
-        .group(TEXT),
-        UiSetting::new(
-            "diff_unified",
-            "Unified Diffs",
-            SettingKind::Flag,
-            "Show what changed in a file as one text. When this is off, the two versions are side by side.",
-        )
-        .group(TEXT),
-        UiSetting::new(
-            "diff_ignore_whitespace",
-            "Ignore Whitespace in Diffs",
-            SettingKind::Flag,
-            "Don't count a line as changed when only the spaces and tabs at its start or end are different.",
-        )
-        .group(TEXT),
-        UiSetting::new(
-            "diff_hide_unchanged",
-            "Collapse Unchanged Lines in Diffs",
-            SettingKind::Flag,
-            "Show only the changes with a few lines around them. A click opens the rest.",
-        )
-        .group(TEXT),
-        UiSetting::new(
-            "code_zoom",
-            "Editor Zoom",
-            SettingKind::Number,
-            "Scale code font size relative to the editor UI.",
-        )
-        .group(TEXT)
-        .range(0.5, 3.0)
-        .step(0.05)
-        .slider()
-        .unit("×"),
-        UiSetting::new(
-            "code_font",
-            "Code Font",
-            SettingKind::Choice,
-            "The font code is written in.",
-        )
-        .group(TEXT)
-        .choices(super::choices::code_font_choices("").0)
-        .choice_labels(super::choices::code_font_choices("").1),
-        UiSetting::new(
-            "wrap_code",
-            "Word Wrap",
-            SettingKind::Flag,
-            "Wrap long lines at the edge of the editor.",
-        )
-        .group(TEXT),
-        UiSetting::new(
-            "minimap",
-            "Minimap",
-            SettingKind::Flag,
-            "Show a scaled overview of the code on the right.",
-        )
-        .group(TEXT),
-        // ---- Editor · Caret ----
-        UiSetting::new(
-            "cursor_style",
-            "Cursor Style",
-            SettingKind::Choice,
-            "Shape of the text cursor.",
-        )
-        .group(CARET)
-        .choices(["line", "block", "underline"]),
-        UiSetting::new(
-            "caret_glide",
-            "Smooth Cursor Movement",
-            SettingKind::Number,
-            "Seconds the cursor glides when moving (0 snaps immediately).",
-        )
-        .group(CARET)
-        .range(0.0, 0.3)
-        .step(0.005)
-        .slider()
-        .unit("s"),
-        UiSetting::new(
-            "caret_fast_after",
-            "Cursor Repeat Delay",
-            SettingKind::Number,
-            "Seconds to hold an arrow key before accelerating.",
-        )
-        .group(CARET)
-        .range(0.0, 3.0)
-        .step(0.1)
-        .slider()
-        .unit("s"),
-        UiSetting::new(
-            "caret_fast_rate",
-            "Cursor Repeat Rate",
-            SettingKind::Number,
-            "Moves per second while the cursor repeats fast.",
-        )
-        .group(CARET)
-        .range(30.0, 200.0)
-        .step(5.0)
-        .slider()
-        .unit("/s"),
-        // ---- Editor · Code ----
-        UiSetting::new(
-            "spell_check",
-            "Spell Check",
-            SettingKind::Flag,
-            "Underline misspelled words in comments and strings.",
-        )
-        .group(CODE),
-        UiSetting::new(
-            "spell_check_language",
-            "Spell Check Language",
-            SettingKind::Text,
-            "Preferred spelling dictionary language tag.",
-        )
-        .group(CODE)
-        .depends_on("spell_check"),
-        UiSetting::new(
-            "spelling_system",
-            "Use System Spell Checker",
-            SettingKind::Flag,
-            "Use the OS spell checker when available.",
-        )
-        .group(CODE),
-        UiSetting::new(
-            "inlay_hints",
-            "Inlay Hints",
-            SettingKind::Flag,
-            "Show inline parameter and type hints from language servers.",
-        )
-        .group(CODE),
-        UiSetting::new(
-            "code_lens_references",
-            "Code Lens References",
-            SettingKind::Flag,
-            "Show reference counts above declarations.",
-        )
-        .group(CODE),
-        UiSetting::new(
-            "mark_symbol",
-            "Highlight Occurrences",
-            SettingKind::Flag,
-            "Highlight the other occurrences of the symbol at the cursor.",
-        )
-        .group(CODE),
-        UiSetting::new(
-            "scroll_past_end",
-            "Scroll Beyond Last Line",
-            SettingKind::Flag,
-            "A long file scrolls on until its last line is at the top.",
-        )
-        .group(CODE),
-        UiSetting::new(
-            "word_suggestions",
-            "Word-Based Suggestions",
-            SettingKind::Flag,
-            "Suggest words of the open files while no language server runs for a file.",
-        )
-        .group(CODE),
-        UiSetting::new(
-            "semantic_highlighting",
-            "Semantic Highlighting",
-            SettingKind::Flag,
-            "Use semantic tokens from language servers.",
-        )
-        .group(CODE),
-        UiSetting::new(
-            "csharp_colors",
-            "C# Color Palette",
-            SettingKind::Choice,
-            "Color scheme for C# syntax highlighting.",
-        )
-        .group(CODE)
-        .choices(["resharper", "visual_studio", "skin"]),
-        // ---- Editor · Save and format ----
-        UiSetting::new(
-            "format_on_save",
-            "Format on Save",
-            SettingKind::Flag,
-            "Format documents via language server before saving.",
-        )
-        .group(SAVE),
-        UiSetting::new(
-            "organize_imports_on_save",
-            "Organize Imports on Save",
-            SettingKind::Flag,
-            "Sort imports and remove unused ones via language server before saving.",
-        )
-        .group(SAVE),
-        UiSetting::new(
-            "fix_all_on_save",
-            "Fix All on Save",
-            SettingKind::Flag,
-            "Apply all automatic fixes of the language server before saving.",
-        )
-        .group(SAVE),
-        UiSetting::new(
-            "format_on_type",
-            "Format on Type",
-            SettingKind::Flag,
-            "Format statement endings and new lines while typing.",
-        )
-        .group(SAVE),
-        UiSetting::new(
-            "linked_editing",
-            "Linked Editing",
-            SettingKind::Flag,
-            "Rename the closing tag together with the opening one in HTML, XML and JSX.",
-        )
-        .group(CODE),
-        UiSetting::new(
-            "continue_lines",
-            "Continue Lists and Comments",
-            SettingKind::Flag,
-            "Begin the next list item in Markdown and continue a comment when you press Enter. Shift+Enter starts a plain line.",
-        )
-        .group(CODE),
-        UiSetting::new(
-            "unicode_highlight",
-            "Unicode Highlight",
-            SettingKind::Flag,
-            "Mark invisible characters and characters that look like others in code.",
-        )
-        .group(CODE),
-        UiSetting::new(
-            "trim_whitespace",
-            "Trim Trailing Whitespace",
-            SettingKind::Flag,
-            "Remove trailing spaces when saving.",
-        )
-        .group(SAVE),
-        UiSetting::new(
-            "final_newline",
-            "Insert Final Newline",
-            SettingKind::Flag,
-            "Ensure files end with a newline on save.",
-        )
-        .group(SAVE),
-        UiSetting::new(
-            "auto_save",
-            "Auto Save",
-            SettingKind::Flag,
-            "Save modified files automatically after a pause.",
-        )
-        .group(SAVE),
-        UiSetting::new(
-            "auto_save_delay",
-            "Auto Save Delay",
-            SettingKind::Number,
-            "Seconds to wait before auto-saving.",
-        )
-        .group(SAVE)
-        .range(0.5, 10.0)
-        .step(0.5)
-        .slider()
-        .unit("s")
-        .depends_on("auto_save"),
-        UiSetting::new(
-            "auto_save_on_focus_change",
-            "Auto Save on Focus Change",
-            SettingKind::Flag,
-            "Save modified files when you go to another tab, another part of the window or another program.",
-        )
-        .group(SAVE),
-        // ---- Editor · Files ----
-        UiSetting::new(
-            "files_associations",
-            "File Associations",
-            SettingKind::Pairs,
-            "Map glob patterns to language identifiers.",
-        )
-        .group(FILES),
-        UiSetting::new(
-            "files_exclude",
-            "Files Exclude",
-            SettingKind::List,
-            "Glob patterns hidden from the explorer.",
-        )
-        .group(FILES),
-        UiSetting::new(
-            "search_exclude",
-            "Search Exclude",
-            SettingKind::List,
-            "Glob patterns excluded from search and quick open.",
-        )
-        .group(FILES),
-        UiSetting::new(
-            "search_use_ignore_files",
-            "Use Ignore Files",
-            SettingKind::Flag,
-            "Respect .gitignore files when searching.",
-        )
-        .group(FILES),
-        UiSetting::new(
-            "explorer_auto_reveal",
-            "Auto Reveal in Explorer",
-            SettingKind::Flag,
-            "Reveal the active file in the explorer tree.",
-        )
-        .group(FILES),
-        UiSetting::new(
-            "show_hidden_files",
-            "Show Hidden Files",
-            SettingKind::Flag,
-            "Show what the setting above leaves out in the Explorer too, such as .git and .hex.",
-        )
-        .group(FILES),
-        // ---- Editor · Git ----
-        UiSetting::new(
-            GIT_ENABLED,
-            "Git Enabled",
-            SettingKind::Flag,
-            "Enable Git integration and repository status checks.",
-        )
-        .group(GIT),
-        UiSetting::new(
-            "git_blame",
-            "Inline Git Blame",
-            SettingKind::Flag,
-            "Show last commit author on the active line.",
-        )
-        .group(GIT)
-        .depends_on(GIT_ENABLED),
-        UiSetting::new(
-            "git_autofetch",
-            "Auto Fetch",
-            SettingKind::Flag,
-            "Periodically fetch remotes to keep ahead/behind current.",
-        )
-        .group(GIT)
-        .depends_on(GIT_ENABLED),
-        UiSetting::new(
-            "git_autofetch_interval",
-            "Auto Fetch Interval",
-            SettingKind::Number,
-            "Minutes between automatic fetches.",
-        )
-        .group(GIT)
-        .range(1.0, 60.0)
-        .step(1.0)
-        .slider()
-        .unit("min")
-        .depends_on(GIT_ENABLED),
-        UiSetting::new(
-            "git_pull_mode",
-            "Pull Mode",
-            SettingKind::Choice,
-            "How git pull updates the current branch.",
-        )
-        .group(GIT)
-        .choices(["default", "merge", "rebase", "ff_only"])
-        .depends_on(GIT_ENABLED),
-        UiSetting::new(
-            "git_account",
-            "Git Account",
-            SettingKind::Text,
-            "Preferred GitHub account name for credential helpers.",
-        )
-        .group(GIT)
-        .depends_on(GIT_ENABLED),
-        UiSetting::new(
-            "git_confirm_sync",
-            "Confirm Sync",
-            SettingKind::Flag,
-            "Confirm before pulling and pushing during sync.",
-        )
-        .group(GIT)
-        .depends_on(GIT_ENABLED),
-        UiSetting::new(
-            "git_smart_commit",
-            "Smart Commit",
-            SettingKind::Choice,
-            "Behavior when committing with no staged changes.",
-        )
-        .group(GIT)
-        .choices(["ask", "always", "never"])
-        .depends_on(GIT_ENABLED),
-        UiSetting::new(
-            "git_subject_length",
-            "Commit Subject Length",
-            SettingKind::Whole,
-            "Target maximum commit subject line length.",
-        )
-        .group(GIT)
-        .range(20.0, 100.0)
-        .depends_on(GIT_ENABLED),
-        UiSetting::new(
-            "git_line_length",
-            "Commit Body Line Length",
-            SettingKind::Whole,
-            "Target wrap column for commit message bodies.",
-        )
-        .group(GIT)
-        .range(40.0, 120.0)
-        .depends_on(GIT_ENABLED),
-        // ---- Editor · Run and debug ----
-        UiSetting::new(
-            "debugger_path",
-            "Debugger Path",
-            SettingKind::Text,
-            "Path to debugger executable (empty auto-detects).",
-        )
-        .group(RUN),
-        UiSetting::new(
-            "debug_just_my_code",
-            "Debug Just My Code",
-            SettingKind::Flag,
-            "Step only through user source code when debugging.",
-        )
-        .group(RUN),
-        UiSetting::new(
-            "debug_open_panel",
-            "Open Debug Panel on Break",
-            SettingKind::Flag,
-            "Show the call stack and the variables in the side bar when a run stops for the first time.",
-        )
-        .group(RUN),
-        UiSetting::new(
-            "debug_toolbar_floats",
-            "Floating Debug Toolbar",
-            SettingKind::Flag,
-            "Keep the debug toolbar over the code while the Debug panel shows its own. Without it the toolbar only floats when the panel is closed.",
-        )
-        .group(RUN),
-        UiSetting::new(
-            "run_to_terminal",
-            "Run in Terminal",
-            SettingKind::Flag,
-            "Send run output to the integrated terminal instead of Output.",
-        )
-        .group(RUN),
-        UiSetting::new(
-            "taskbar_progress",
-            "Taskbar Progress",
-            SettingKind::Flag,
-            "Show build/task progress on the taskbar icon.",
-        )
-        .group(RUN),
-        UiSetting::new(
-            "notify_task_finished",
-            "Notify Task Finished",
-            SettingKind::Flag,
-            "Post a notification when a background task completes.",
-        )
-        .group(RUN),
-        // ---- Editor · Keys ----
-        UiSetting::new(
-            "visual_studio_keys",
-            "Visual Studio Keymap",
-            SettingKind::Flag,
-            "Use Visual Studio shortcuts where they differ from VS Code.",
-        )
-        .group(KEYS),
-        // ---- Editor · HIDL ----
-        UiSetting::new(
-            "hidl_fix_on_save",
-            "Fix and Resume on Save",
-            SettingKind::Flag,
-            "Automatically trigger Fix and Resume when saving a .hor file during debugging.",
-        )
-        .group(HIDL),
-        UiSetting::new(
-            "hidl_live_values",
-            "Inline Live Values",
-            SettingKind::Flag,
-            "Show live runtime value hints inline in .hor files.",
-        )
-        .group(HIDL),
-        // ---- Hex · Startup & Modules & Discord ----
-        UiSetting::new(
-            "reopen_last",
-            "Reopen Last Session",
-            SettingKind::Flag,
-            "Restore the previous workspace and open tabs on startup.",
-        )
-        .group(STARTUP),
-        UiSetting::new(
-            "whats_changed_on_update",
-            "Show Release Notes after an Update",
-            SettingKind::Flag,
-            "Open release notes after an update.",
-        )
-        .group(STARTUP),
-        UiSetting::new(
-            "persistent_process",
-            "Keep Running in the Background",
-            SettingKind::Flag,
-            "Keep HexRS asleep when closing the window for instant resume.",
-        )
-        .group(STARTUP),
-        UiSetting::new(
-            "persistent_at_login",
-            "Start in the Background at Login",
-            SettingKind::Flag,
-            "Launch persistent process at system login.",
-        )
-        .group(STARTUP)
-        .depends_on("persistent_process"),
-        UiSetting::new(
-            "module_link",
-            "HexRS Link Module",
-            SettingKind::Flag,
-            "Enable peer-to-peer Link collaboration module.",
-        )
-        .group(MODULES),
-        UiSetting::new(
-            "module_local_ai",
-            "Local AI Module",
-            SettingKind::Flag,
-            "Enable local AI models and edit predictions.",
-        )
-        .group(MODULES),
-        UiSetting::new(
-            "module_agentic",
-            "Agentic Module",
-            SettingKind::Flag,
-            "Enable agentic coding chats and orchestration.",
-        )
-        .group(MODULES),
-        UiSetting::new(
-            "module_notebooks",
-            "Notebooks Module",
-            SettingKind::Flag,
-            "Enable interactive notebook documents.",
-        )
-        .group(MODULES),
-        UiSetting::new(
-            "module_designer",
-            "Designer Module",
-            SettingKind::Flag,
-            "Enable visual UI layout designer.",
-        )
-        .group(MODULES),
-        UiSetting::new(
-            "module_photos",
-            "Image Viewer Module",
-            SettingKind::Flag,
-            "Enable integrated image viewer module.",
-        )
-        .group(MODULES),
-        UiSetting::new(
-            "module_horizon",
-            "Horizon Module",
-            SettingKind::Flag,
-            "Enable Horizon engine preview integration.",
-        )
-        .group(MODULES),
-        UiSetting::new(
-            DISCORD_PRESENCE,
-            "Discord Rich Presence",
-            SettingKind::Flag,
-            "Show active editing status in Discord (user-only).",
-        )
-        .group(DISCORD),
-        UiSetting::new(
-            "discord_show_file",
-            "Show File Name",
-            SettingKind::Flag,
-            "Share active file name in Discord presence.",
-        )
-        .group(DISCORD)
-        .depends_on(DISCORD_PRESENCE),
-        UiSetting::new(
-            "discord_show_workspace",
-            "Show Workspace Name",
-            SettingKind::Flag,
-            "Share workspace name in Discord presence.",
-        )
-        .group(DISCORD)
-        .depends_on(DISCORD_PRESENCE),
-        UiSetting::new(
-            "discord_show_language_icon",
-            "Show Language Icon",
-            SettingKind::Flag,
-            "Share file language icon in Discord presence.",
-        )
-        .group(DISCORD)
-        .depends_on(DISCORD_PRESENCE),
-        UiSetting::new(
-            "discord_idle_minutes",
-            "Discord Idle Minutes",
-            SettingKind::Whole,
-            "Minutes of inactivity before showing Idle (0 never).",
-        )
-        .group(DISCORD)
-        .range(0.0, 240.0)
-        .unit("min")
-        .depends_on(DISCORD_PRESENCE),
-        UiSetting::new(
-            "discord_hide_globs",
-            "Discord Hidden Globs",
-            SettingKind::List,
-            "Files never named in Discord presence.",
-        )
-        .group(DISCORD)
-        .depends_on(DISCORD_PRESENCE),
-        // ---- Appearance ----
-        {
-            let themes = crate::theme::platform_themes();
-            UiSetting::new(
-                "theme",
-                "Theme",
-                SettingKind::Choice,
-                "Active theme and color family.",
-            )
+/// How far a notch of the wheel goes at a speed of 1, in lines.
+const WHEEL_LINES: f32 = 3.0;
+
+fn row(kind: SettingKind, key: &str, title: &str, help: &str) -> UiSetting {
+    UiSetting::new(key, title, kind, help)
+}
+
+fn flag(key: &str, title: &str, help: &str) -> UiSetting {
+    row(SettingKind::Flag, key, title, help)
+}
+
+fn number(key: &str, title: &str, help: &str, [least, most]: [f32; 2], step: f32) -> UiSetting {
+    row(SettingKind::Number, key, title, help).range(least, most).step(step)
+}
+
+fn whole(key: &str, title: &str, help: &str, [least, most]: [f32; 2]) -> UiSetting {
+    row(SettingKind::Whole, key, title, help).range(least, most)
+}
+
+/// Each choice as it is kept and as it is read.
+fn choice<const N: usize>(key: &str, title: &str, help: &str, choices: [(&str, &str); N]) -> UiSetting {
+    row(SettingKind::Choice, key, title, help).choices(choices.map(|(kept, _)| kept)).choice_labels(choices.map(|(_, says)| says))
+}
+
+fn looks_rows(settings: &HexSettings) -> Vec<UiSetting> {
+    let themes = crate::theme::platform_themes();
+    let theme = row(SettingKind::Choice, "theme", "Theme", "Colors of the interface, code and terminal");
+    let materials = [("solid", "Solid"), ("glass", "Glass"), ("acrylic", "Acrylic"), ("mica", "Mica")];
+    let material = row(
+        SettingKind::Choice,
+        "material",
+        "Material",
+        "Window background. Solid is opaque, the other materials are translucent.",
+    );
+    let materials = &materials[..if cfg!(windows) { 4 } else { 2 }];
+    let known = known_choices();
+    let (interface, interface_names) = interface_font_choices(&settings.interface_font, &known);
+    let (code, code_names) = code_font_choices(&settings.code_font, &known);
+    let mode_help = format!("Light or dark. {SYSTEM} follows the system setting.");
+    let motion_help = format!("Animates transitions. {SYSTEM} follows the system setting.");
+    let aero = |of: UiSetting| of.only_with("theme", "aero");
+    vec![
+        theme.group(THEME).choices(themes.iter().map(|&(key, _)| key)).choice_labels(themes.iter().map(|&(_, label)| label)),
+        choice("theme_mode", "Theme Mode", &mode_help, [("system", SYSTEM), ("light", "Light"), ("dark", "Dark")]).group(THEME),
+        material.group(THEME).choices(materials.iter().map(|(key, _)| *key)).choice_labels(materials.iter().map(|(_, says)| *says)),
+        aero(row(SettingKind::Cards, AERO_COLOR_KEY, "Aero Color", "Color of the window frame with the Windows Aero theme"))
             .group(THEME)
-            .choices(themes.iter().map(|&(k, _)| k))
-            .choice_labels(themes.iter().map(|&(_, label)| label))
-        },
-        UiSetting::new(
-            "theme_mode",
-            "Theme Mode",
-            SettingKind::Choice,
-            "Follow system appearance or pin light/dark.",
-        )
-        .group(THEME)
-        .choices(["system", "light", "dark"]),
-        UiSetting::new(
-            AERO_COLOR_KEY,
-            "Aero Color",
-            SettingKind::Cards,
-            "Window tint swatch for Windows Aero.",
-        )
-        .group(THEME)
-        .choices(AERO_COLOR_IDS.iter().copied()),
-        UiSetting::new(
+            .choices(AERO_SWATCHES.iter().map(|swatch| swatch.id))
+            .choice_colors(AERO_SWATCHES.iter().map(|swatch| swatch.color())),
+        aero(number(
             AERO_INTENSITY_KEY,
             "Aero Intensity",
-            SettingKind::Number,
-            "Color tint intensity for Windows Aero.",
-        )
+            "Opacity of the frame color",
+            [AERO_LEAST_INTENSITY as f32, AERO_MOST_INTENSITY as f32],
+            1.0,
+        ))
         .group(THEME)
-        .range(AERO_LEAST_INTENSITY as f32, AERO_MOST_INTENSITY as f32)
-        .step(1.0)
         .slider()
         .unit("%"),
-        UiSetting::new(
-            AERO_TRANSPARENCY_KEY,
-            "Aero Transparency",
-            SettingKind::Flag,
-            "Enable translucent window chrome for Windows Aero.",
+        choice(
+            "row_density",
+            "Row Density",
+            "Height of rows in trees, lists and tables: 28 px or 24 px",
+            [("comfortable", "Comfortable"), ("compact", "Compact")],
         )
-        .group(THEME),
-        UiSetting::new(
-            "material",
-            "Material",
-            SettingKind::Choice,
-            "Window surface material.",
-        )
-        .group(MATERIAL)
-        .choices(
-            if cfg!(target_os = "windows") {
-                &["solid", "glass", "acrylic", "mica"][..]
-            } else {
-                &["solid", "glass"][..]
-            }
-            .iter()
-            .copied(),
-        ),
-        UiSetting::new(
-            "glass_blur",
-            "Glass Blur",
-            SettingKind::Number,
-            "Blur radius behind translucent panels.",
-        )
-        .group(MATERIAL)
-        .range(0.0, 64.0)
-        .step(1.0)
-        .slider()
-        .unit("px"),
-        UiSetting::new(
-            "glass_clarity",
-            "Glass Clarity",
-            SettingKind::Number,
-            "Clarity of translucent surfaces.",
-        )
-        .group(MATERIAL)
-        .range(0.0, 1.0)
-        .step(0.01)
-        .slider(),
-        UiSetting::new(
-            "glass_bend",
-            "Glass Refraction",
-            SettingKind::Number,
-            "Edge refraction bend offset.",
-        )
-        .group(MATERIAL)
-        .range(0.0, 24.0)
-        .step(0.5)
-        .slider()
-        .unit("px"),
-        UiSetting::new(
-            "motion",
-            "Motion",
-            SettingKind::Choice,
-            "Follow system animation preference or reduce motion.",
-        )
-        .group(MOTION)
-        .choices(["system", "reduced"]),
-        UiSetting::new(
-            "ui_animation",
-            "UI Animation Speed",
-            SettingKind::Number,
-            "Multiplier for UI animation speed.",
-        )
-        .group(MOTION)
-        .range(0.25, 3.0)
-        .step(0.05)
-        .slider()
-        .unit("×"),
-        UiSetting::new(
-            "decorative_effects",
-            "Decorative Effects",
-            SettingKind::Flag,
-            "Enable subtle visual effects.",
-        )
-        .group(MOTION),
-        UiSetting::new(
-            "effect_typing_sparks",
-            "Typing Sparks",
-            SettingKind::Flag,
-            "Emit spark particles while typing.",
-        )
-        .group(MOTION),
-        UiSetting::new(
-            "effect_sparks",
-            "Save Sparks",
-            SettingKind::Flag,
-            "Emit spark particles on save.",
-        )
-        .group(MOTION),
-        UiSetting::new(
-            "effect_caret_glow",
-            "Cursor Glow",
-            SettingKind::Flag,
-            "Soft glow behind the active cursor.",
-        )
-        .group(MOTION),
-        UiSetting::new(
-            "effect_spotlight",
-            "Pointer Spotlight",
-            SettingKind::Flag,
-            "Subtle light following the pointer.",
-        )
-        .group(MOTION),
-        UiSetting::new(
-            "effect_ripples",
-            "Click Ripples",
-            SettingKind::Flag,
-            "Ripple rings on mouse clicks.",
-        )
-        .group(MOTION),
-        UiSetting::new(
-            "effect_trail",
-            "Pointer Trail",
-            SettingKind::Flag,
-            "Ember trail behind the pointer.",
-        )
-        .group(MOTION),
-        UiSetting::new(
+        .group(SIZE),
+        number(
             "interface_size",
             "UI Scale",
-            SettingKind::Number,
-            "Overall editor UI scale multiplier.",
+            "Scales the whole interface, in addition to the display scaling of the system",
+            [LEAST_INTERFACE_SIZE, MOST_INTERFACE_SIZE],
+            0.05,
         )
-        .group(TEXT_SIZE)
-        .range(LEAST_INTERFACE_SIZE, MOST_INTERFACE_SIZE)
-        .step(0.05)
-        .slider()
+        .group(SIZE)
+        .shown(100.0, "%"),
+        row(SettingKind::Choice, "interface_font", "Interface Font", "Font of menus, panels and buttons. Inter is included with Hex.")
+            .group(SIZE)
+            .choices(interface)
+            .choice_labels(interface_names),
+        row(
+            SettingKind::Choice,
+            "code_font",
+            "Code Font",
+            "Hack, Cascadia Mono and Inter are included with Hex. Installed fonts follow, monospaced ones first.",
+        )
+        .group(SIZE)
+        .choices(code)
+        .choice_labels(code_names),
+        number(
+            "code_zoom",
+            "Code Font Size",
+            "Font size of code. Ctrl+Mouse Wheel changes it too.",
+            [0.5, 3.0],
+            1.0 / CODE_PX,
+        )
+        .group(SIZE)
+        .shown(CODE_PX, "px"),
+        number(
+            "line_height",
+            "Line Height",
+            "Multiple of the font size, 1.3–1.5 recommended",
+            [1.0, 3.0],
+            0.05,
+        )
+        .group(SIZE)
         .unit("×"),
-        UiSetting::new(
-            "text_smoothing",
-            "Font Smoothing",
-            SettingKind::Choice,
-            "Font edge antialiasing strategy.",
+        flag("minimap", "Minimap", "Shows an overview of the file at the right edge, with changes and problems").group(SIZE),
+        choice("motion", "Motion", &motion_help, [("system", SYSTEM), ("full", "On"), ("reduced", "Off")]).group(MOTION),
+        number(
+            "motion_time",
+            "Animation Duration",
+            "Duration of transitions, 80–150 ms recommended",
+            [LEAST_MOTION_TIME, MOST_MOTION_TIME],
+            10.0,
         )
-        .group(TEXT_SIZE)
-        .choices(["auto", "subpixel", "grayscale"]),
-        UiSetting::new(
-            "hdr",
-            "HDR",
-            SettingKind::Choice,
-            "Enable HDR output when supported by the display.",
-        )
-        .group(DISPLAY)
-        .choices(["auto", "off"]),
-        UiSetting::new(
-            "hdr_simulate",
-            "Simulate HDR",
-            SettingKind::Flag,
-            "Preview HDR highlights on SDR displays.",
-        )
-        .group(DISPLAY),
-        UiSetting::new(
-            "hdr_headroom_cap",
-            "HDR Headroom Cap",
-            SettingKind::Number,
-            "Maximum luminance multiplier above SDR white.",
-        )
-        .group(DISPLAY)
-        .range(LEAST_HDR_HEADROOM_CAP, MOST_HDR_HEADROOM_CAP)
-        .step(0.1)
-        .slider()
-        .unit("×"),
-        UiSetting::new(
-            "frame_rate",
-            "Frame Rate Limit",
-            SettingKind::Choice,
-            "Maximum frames rendered per second.",
-        )
-        .group(DISPLAY)
-        .choices(FRAME_RATES.iter().copied()),
-        UiSetting::new(
+        .group(MOTION)
+        .unit("ms"),
+        number(
             "scroll_speed",
             "Scroll Speed",
-            SettingKind::Number,
-            "Mouse wheel scrolling multiplier.",
+            "Lines per notch of the mouse wheel. Applies to code, lists and pages.",
+            [0.25, 5.0],
+            1.0 / WHEEL_LINES,
         )
-        .group(SCROLLING)
-        .range(0.25, 5.0)
-        .step(0.25)
-        .slider()
-        .unit("×"),
-        UiSetting::new(
+        .group(MOTION)
+        .shown(WHEEL_LINES, "lines"),
+        number(
             "middle_scroll_speed",
-            "Middle-Button Scroll Speed",
-            SettingKind::Number,
-            "Middle-click autoscroll multiplier.",
+            "Autoscroll Speed",
+            "Scroll speed after a click with the middle mouse button",
+            [0.25, 5.0],
+            0.25,
         )
-        .group(SCROLLING)
-        .range(0.25, 5.0)
-        .step(0.25)
-        .slider()
-        .unit("×"),
-        UiSetting::new(
-            "haptics",
-            "Haptics",
-            SettingKind::Choice,
-            "Trackpad haptic feedback policy.",
-        )
-        .group(SCROLLING)
-        .choices(HAPTICS_CHOICES.iter().copied()),
-        UiSetting::new(
-            "macos_system_momentum",
-            "macOS System Momentum",
-            SettingKind::Flag,
-            "Use native trackpad scroll momentum on macOS.",
-        )
-        .group(SCROLLING),
-        UiSetting::new(
-            "macos_native_menu",
-            "macOS Native Menu Bar",
-            SettingKind::Flag,
-            "Use system menu bar on macOS.",
-        )
-        .group(WINDOW),
-        // ---- Performance ----
-        UiSetting::new(
-            "low_latency",
-            "Low Latency",
-            SettingKind::Flag,
-            "Present input updates immediately at higher GPU cost.",
-        )
-        .group(LATENCY),
-        UiSetting::new(
-            "render_scale",
-            "Render Scale",
-            SettingKind::Choice,
-            "Internal rendering resolution mode.",
-        )
-        .group(RENDERING)
-        .choices(["auto", "native", "manual"]),
-        UiSetting::new(
-            "render_scale_percent",
-            "Render Scale Percent",
-            SettingKind::Number,
-            "Manual render scale percentage.",
-        )
-        .group(RENDERING)
-        .range(25.0, 100.0)
-        .step(5.0)
-        .slider()
-        .unit("%"),
-        UiSetting::new(
-            "render_composition",
-            "Render Composition",
-            SettingKind::Choice,
-            "Whether UI stays native resolution or scales with frame.",
-        )
-        .group(RENDERING)
-        .choices(["native_ui", "whole_frame"]),
-        UiSetting::new(
-            "render_upscaler",
-            "Render Upscaler",
-            SettingKind::Choice,
-            "Upscaling filter used below native resolution.",
-        )
-        .group(RENDERING)
-        .choices(["cas", "fsr1", "gsr1", "bilinear", "nearest"]),
-        UiSetting::new(
-            "render_sharpness",
-            "Render Sharpness",
-            SettingKind::Number,
-            "CAS sharpening strength.",
-        )
-        .group(RENDERING)
-        .range(0.0, 1.0)
-        .step(0.05)
-        .slider(),
-        UiSetting::new(
-            "reduce_on_battery",
-            "Reduce Effects on Battery",
-            SettingKind::Flag,
-            "Scale back HDR and visual effects when on battery power.",
-        )
-        .group(POWER),
-        // ---- AI & Link ----
-        UiSetting::new(
-            "mcp_server",
-            "MCP Server",
-            SettingKind::Flag,
-            "Allow local AI agents to connect over MCP (user-only).",
-        )
-        .group(AGENTS),
-        UiSetting::new(
-            "no_ai",
-            "Turn Off All AI Features",
-            SettingKind::Flag,
-            "Disable all AI agents, chats, and prediction features (requires restart).",
-        )
-        .group(AGENTS),
-        UiSetting::new(
-            "agents_resume_after_limit",
-            "Resume After Limit",
-            SettingKind::Flag,
-            "Automatically resume agent runs when rate limits reset.",
-        )
-        .group(AGENTS),
-        UiSetting::new(
-            "agents_auto_settle_seconds",
-            "Auto-Settle Seconds",
-            SettingKind::Whole,
-            "Seconds before finished chats settle (0 never).",
-        )
-        .group(AGENTS)
-        .range(0.0, 3600.0)
-        .unit("s"),
-        UiSetting::new(
-            "notify_agent_finished",
-            "Notify Agent Finished",
-            SettingKind::Flag,
-            "Post a notification when an agent finishes.",
-        )
-        .group(AGENTS),
-        UiSetting::new(
-            "agents_reveal_terminal",
-            "Agents Reveal Terminal",
-            SettingKind::Flag,
-            "Open the terminal panel when an agent runs a command.",
-        )
-        .group(AGENTS),
-        UiSetting::new(
-            AGENT_DATA_FOLDER,
-            "Agent Data Folder",
-            SettingKind::Text,
-            "Custom directory for agent chats and scratch data (user-only).",
-        )
-        .group(AGENTS),
-        UiSetting::new(
-            "link",
-            "HexRS Link",
-            SettingKind::Flag,
-            "Enable HexRS Link listener and device pairing (user-only).",
-        )
-        .group(LINK),
-        UiSetting::new(
-            "link_port",
-            "Link Port",
-            SettingKind::Whole,
-            "TCP port used by HexRS Link.",
-        )
-        .group(LINK)
-        .range(1024.0, 65535.0),
-        UiSetting::new(
-            "link_name",
-            "Link Device Name",
-            SettingKind::Text,
-            "Device name advertised on HexRS Link.",
-        )
-        .group(LINK),
-        UiSetting::new(
-            "link_discoverable",
-            "Link Discoverable",
-            SettingKind::Flag,
-            "Advertise this device via LAN mDNS while Link is enabled.",
-        )
-        .group(LINK),
-        UiSetting::new(
-            "link_talk_open_on_message",
-            "Open Chat on Message",
-            SettingKind::Flag,
-            "Open Link Chat automatically on incoming messages.",
-        )
-        .group(LINK),
-        UiSetting::new(
-            "link_pair_biometrics",
-            "Require Biometrics for Pairing",
-            SettingKind::Flag,
-            "Require Touch ID or Windows Hello for elevated pairing.",
-        )
-        .group(LINK),
-        UiSetting::new(
-            "link_invite_rights",
-            "Default Invite Permissions",
-            SettingKind::Choice,
-            "Default permissions granted by a Link invite.",
-        )
-        .group(LINK)
-        .choices(["work_together", "use_agents"]),
-        UiSetting::new(
-            "link_system_file_folders",
-            "Link System File Folders",
-            SettingKind::List,
-            "Absolute folders opting out of Link OS file exclusions.",
-        )
-        .group(LINK_SYNC),
-        UiSetting::new(
-            PREDICTION_API_KEY,
-            "Edit Prediction API Key",
-            SettingKind::Secret,
-            "API key for edit prediction provider.",
-        )
-        .group(AI),
-    ];
-    list.retain(|setting| !WITHOUT_EFFECT.contains(&setting.key.as_str()));
+        .group(MOTION)
+        .shown(100.0, "%"),
+    ]
+}
 
+fn text_rows() -> Vec<UiSetting> {
+    let text = [
+        whole("tab_size", "Tab Size", "Number of columns per indentation level", [1.0, 16.0]).unit("columns"),
+        flag("insert_spaces", "Insert Spaces", "Inserts spaces when you press Tab"),
+        flag(
+            "detect_indentation",
+            "Detect Indentation",
+            "Uses the indentation found in the file instead of Tab Size and Insert Spaces",
+        ),
+        flag(
+            "editorconfig",
+            "Use EditorConfig",
+            "Applies .editorconfig files of the project to indentation, trailing whitespace and the final newline",
+        ),
+        flag("wrap_code", "Word Wrap", "Wraps lines that are wider than the editor"),
+        row(SettingKind::Text, "rulers", "Rulers", "Vertical lines at these columns")
+            .placeholder("80, 120"),
+        flag("line_numbers", "Line Numbers", "Shows line numbers"),
+        flag("indent_guides", "Indent Guides", "Shows vertical lines for each indentation level"),
+        flag("sticky_scroll", "Sticky Scroll", "Keeps the enclosing function and blocks visible at the top while scrolling"),
+        flag("breadcrumbs", "Breadcrumbs", "Shows the file path and the symbol at the cursor above the code"),
+        choice(
+            "render_whitespace",
+            "Render Whitespace",
+            "Shows markers for spaces and tabs",
+            [("none", "Never"), ("selection", "Selection"), ("boundary", "Boundary"), ("all", "All")],
+        ),
+        flag(
+            "unicode_highlight",
+            "Unicode Highlight",
+            "Marks invisible and ambiguous characters, which can hide malicious code",
+        ),
+        flag(
+            "semantic_highlighting",
+            "Semantic Highlighting",
+            "Refines syntax colors with symbol information from the language server",
+        ),
+        flag("mark_symbol", "Highlight Occurrences", "Highlights other occurrences of the symbol at the cursor"),
+        flag("inlay_hints", "Inlay Hints", "Shows parameter names and types inline"),
+        flag("code_lens_references", "Code Lens References", "Shows the number of references above functions and types"),
+        flag(
+            "problems_in_lines",
+            "Inline Diagnostics",
+            "Shows error messages at the end of the line. When off, the line is tinted.",
+        ),
+        flag("scroll_past_end", "Scroll Beyond Last Line", "Allows scrolling until the last line is at the top"),
+        flag(
+            "column_selection",
+            "Column Selection",
+            "Dragging selects a block of columns. When off, hold Shift+Alt while dragging.",
+        ),
+    ];
+    let caret = [
+        choice("cursor_style", "Cursor Style", "Shape of the cursor", [("line", "Line"), ("block", "Block"), ("underline", "Underline")]),
+        number(
+            "caret_glide",
+            "Smooth Cursor Movement",
+            "Duration of the cursor movement animation. 0 ms turns it off.",
+            [0.0, 0.3],
+            0.005,
+        )
+        .shown(1000.0, "ms"),
+        number(
+            "caret_fast_after",
+            "Cursor Repeat Delay",
+            "Time an arrow key is held before the cursor accelerates",
+            [0.0, 3.0],
+            0.1,
+        )
+        .shown(1000.0, "ms"),
+        number("caret_fast_rate", "Cursor Repeat Rate", "Speed of the cursor while an arrow key is held", [30.0, 200.0], 5.0).unit("steps/s"),
+    ];
+    let completion = [
+        flag(
+            "word_suggestions",
+            "Word-Based Suggestions",
+            "Suggests words from open files of the same language when no language server is running",
+        ),
+        flag("linked_editing", "Linked Editing", "Updates the matching closing tag in HTML, XML and JSX"),
+        flag(
+            "continue_lines",
+            "Continue Lists and Comments",
+            "Enter continues Markdown lists and comments. Shift+Enter inserts a plain line.",
+        ),
+    ];
+    let of = |group: &'static str| move |setting: UiSetting| setting.group(group);
+    text.into_iter().map(of(TEXT)).chain(caret.into_iter().map(of(CARET))).chain(completion.into_iter().map(of(COMPLETION))).collect()
+}
+
+fn file_rows() -> Vec<UiSetting> {
+    let save = [
+        flag("format_on_save", "Format on Save", "Formats the file with the language server when you save, but not on Auto Save"),
+        flag("organize_imports_on_save", "Organize Imports on Save", "Sorts imports and removes unused ones when you save, but not on Auto Save"),
+        flag("fix_all_on_save", "Fix All on Save", "Applies the automatic fixes of the language server when you save, but not on Auto Save"),
+        flag("format_on_type", "Format on Type", "Formats each line when you complete it"),
+        flag("trim_whitespace", "Trim Trailing Whitespace", "Removes trailing whitespace when you save, but not on Auto Save"),
+        flag("final_newline", "Insert Final Newline", "Ends the file with a line break when you save, as Git and POSIX tools expect. Not applied by Auto Save."),
+        flag("auto_save", "Auto Save", "Saves changed files after a delay, and when you switch tabs or applications"),
+        number("auto_save_delay", "Auto Save Delay", "Time without input before a file is saved", [0.5, 10.0], 0.5)
+            .unit("s")
+            .depends_on("auto_save"),
+        flag(
+            "auto_save_on_focus_change",
+            "Auto Save on Focus Change",
+            "Saves when the editor loses focus, for example to another tab, panel or application",
+        ),
+    ];
+    let files = [
+        flag("reopen_last", "Reopen Last Session", "Reopens the last project and its files at startup"),
+        flag(
+            "preview_tabs",
+            "Preview Tabs",
+            "A click opens files in a preview tab that is reused. Editing or a double click keeps the tab open.",
+        ),
+        row(
+            SettingKind::Pairs,
+            "files_associations",
+            "File Associations",
+            "Maps file patterns to languages, such as *.tpl to html",
+        ),
+        row(SettingKind::List, "files_exclude", "Files Exclude", "Glob patterns hidden in the Explorer. ** matches any number of folders."),
+        flag("show_hidden_files", "Show Hidden Files", "Shows files hidden by Files Exclude, such as .git and .hex"),
+        flag("explorer_auto_reveal", "Auto Reveal in Explorer", "Selects the active file in the Explorer"),
+        row(SettingKind::List, "search_exclude", "Search Exclude", "Glob patterns excluded from search and Go to File, in addition to Files Exclude"),
+        flag("search_use_ignore_files", "Use Ignore Files", "Excludes files listed in .gitignore from search"),
+    ];
+    let of = |group: &'static str| move |setting: UiSetting| setting.group(group);
+    save.into_iter().map(of(SAVE)).chain(files.into_iter().map(of(FILES))).collect()
+}
+
+fn git_rows() -> Vec<UiSetting> {
+    let git = [
+        flag("git_blame", "Inline Git Blame", "Shows author and date of the last change after the current line"),
+        flag(
+            "git_autofetch",
+            "Auto Fetch",
+            "Fetches from the remote periodically to update the incoming and outgoing counts. Doesn't change your files.",
+        ),
+        number("git_autofetch_interval", "Auto Fetch Interval", "Time between two fetches", [1.0, 60.0], 1.0).unit("min"),
+        choice(
+            "git_pull_mode",
+            "Pull Mode",
+            "Strategy for local commits that aren't on the remote",
+            [("default", "Git Default"), ("merge", "Merge"), ("rebase", "Rebase"), ("ff_only", "Fast-Forward Only")],
+        ),
+        flag("git_confirm_sync", "Confirm Sync", "Asks before a sync pulls and pushes"),
+        choice(
+            "git_smart_commit",
+            "Smart Commit",
+            "Commits all changes when none are staged",
+            [("ask", "Ask"), ("always", "Always"), ("never", "Never")],
+        ),
+        whole(
+            "git_subject_length",
+            "Commit Subject Length",
+            "Marks longer subject lines. Default: 50 characters.",
+            [20.0, 100.0],
+        )
+        .unit("characters"),
+        whole("git_line_length", "Commit Body Line Length", "Marks longer lines in the commit body. Default: 72 characters.", [40.0, 120.0])
+            .unit("characters"),
+    ];
+    let diff = [
+        flag("diff_unified", "Unified Diffs", "Shows old and new lines in one column. When off, the versions are side by side."),
+        flag(
+            "diff_ignore_whitespace",
+            "Ignore Whitespace in Diffs",
+            "Ignores changes in leading and trailing whitespace",
+        ),
+        flag(
+            "diff_hide_unchanged",
+            "Collapse Unchanged Lines in Diffs",
+            "Folds unchanged regions. Click to expand.",
+        ),
+    ];
+    let is_on = flag(GIT_ENABLED, "Git Enabled", "Enables source control. When off, Hex never runs Git.");
+    let git = git.into_iter().map(|setting| setting.depends_on(GIT_ENABLED));
+    [is_on].into_iter().chain(git).chain(diff).map(|setting| setting.group(GIT)).collect()
+}
+
+fn run_rows() -> Vec<UiSetting> {
+    let run = [
+        row(
+            SettingKind::Text,
+            "debugger_path",
+            "C# Debugger Path",
+            "Path of netcoredbg. When empty, Hex searches for it.",
+        ),
+        flag("debug_just_my_code", "Debug Just My Code", "Step Into skips library code. Applies to C# and Python."),
+        flag(
+            "debug_open_panel",
+            "Open Debug Panel on Break",
+            "Opens call stack and variables at the first breakpoint of a session",
+        ),
+        flag(
+            "debug_time_travel",
+            "Time Travel",
+            "Shows the timeline of a HIDL program and its pinned values below the code",
+        ),
+    ];
+    let hidl = [
+        flag("hidl_fix_on_save", "Fix and Resume on Save", "Applies a saved .hor file to a paused HIDL debug session and resumes it"),
+        flag("hidl_live_values", "Inline Live Values", "Shows variable values after the lines of .hor files while the program is paused"),
+    ];
+    let keys = flag("visual_studio_keys", "Visual Studio Keymap", "Uses the shortcuts of Visual Studio where they differ from VS Code");
+    let run = run.into_iter().map(|setting| setting.group(RUN));
+    run.chain(hidl.into_iter().map(|setting| setting.group(HIDL))).chain([keys.group(KEYS)]).collect()
+}
+
+fn agent_rows() -> Vec<UiSetting> {
+    let agents = [
+        flag(
+            "tools_for_other_programs",
+            crate::app::agent_tools::LETS_OTHERS_IN,
+            "Agents started outside Hex can read the open project. They can't change or run anything.",
+        ),
+        flag(NO_AI, "Turn Off All AI Features", "Disables agents, chats, predictions and AI edits. Running agents are stopped."),
+        row(
+            SettingKind::Whole,
+            "agents_at_once",
+            "Maximum Parallel Agents",
+            "Maximum number of agents that run at once in a chat. Fewer start when memory is low.",
+        )
+        .range(1.0, 16.0)
+        .unit("agents"),
+    ];
+    let key = row(
+        SettingKind::Secret,
+        PREDICTION_API_KEY,
+        "Edit Prediction API Key",
+        "API key of the edit prediction service. Kept until Hex is closed, never written to a file.",
+    );
+    let agents = agents.into_iter().map(|setting| setting.group(AGENTS));
+    agents.chain([key.group(AI)]).collect()
+}
+
+/// The settings of the editor that have a row in the window, in its order.
+pub fn settings_catalog(settings: &HexSettings) -> Vec<UiSetting> {
+    let mut list = looks_rows(settings);
+    for rows in [text_rows(), file_rows(), git_rows(), run_rows(), agent_rows()] {
+        list.extend(rows);
+    }
     for setting in &mut list {
+        setting.stays_here = STAYS_HERE.contains(&setting.key.as_str());
         let old = OLD_NAMES.iter().find(|(key, _)| *key == setting.key).map_or("", |(_, name)| *name);
-        let words = [legacy_keywords(&setting.key), old].into_iter().filter(|words| !words.is_empty()).collect::<Vec<_>>().join(" ");
+        let words = [further_words(&setting.key), old].into_iter().filter(|words| !words.is_empty()).collect::<Vec<_>>().join(" ");
         if !words.is_empty() {
             setting.keywords = words;
         }
@@ -1365,77 +479,49 @@ pub fn settings_catalog() -> Vec<UiSetting> {
     list
 }
 
-/// Filters the catalog to workspace-scoped rows when `scope` is [`SettingsScope::Workspace`].
-pub fn scoped_catalog(scope: SettingsScope) -> Vec<UiSetting> {
-    let all = settings_catalog();
-    match scope {
-        SettingsScope::User => all,
-        SettingsScope::Workspace => all
-            .into_iter()
-            .filter(|s| is_workspace_key(&s.key))
-            .collect(),
-    }
+/// A setting of the editor in a few words, for the list that finds everything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingInShort {
+    pub key: String,
+    pub name: String,
+    /// The part of the settings it stands in.
+    pub section: String,
+    /// Other words it is known by.
+    pub words: String,
+    /// How it is set now, empty if that is a secret or takes more than a few words.
+    pub value: String,
 }
 
-/// Event raised by [`HexSettingsSource`] whenever the user edits or resets a setting row.
-#[derive(Debug, Clone, PartialEq)]
-pub enum SettingsChangeNotice {
-    Applied {
-        key: String,
-        scope: SettingsScope,
-        value: Option<Value>,
-    },
-    OverriddenByWorkspace {
-        key: String,
-    },
-    WriteError {
-        key: String,
-        message: String,
-    },
+/// All settings of the editor in short, as they hold now.
+#[must_use]
+pub fn settings_in_short(settings: &HexSettings) -> Vec<SettingInShort> {
+    let in_short = |setting: UiSetting| {
+        let value = settings.value_of(&setting.key).map(|value| in_words(&setting, &value));
+        SettingInShort {
+            section: setting.group.replace(" \u{b7} ", ", "),
+            value: value.unwrap_or_default(),
+            key: setting.key,
+            name: setting.title,
+            words: setting.keywords,
+        }
+    };
+    settings_catalog(settings).into_iter().map(in_short).collect()
 }
 
-/// `horizon_ui::settings::SettingsSource` backed by a shared [`HexSettings`].
-///
-/// Supports both User and Workspace scopes with proper override isolation, reset handling,
-/// and change notices for the app host to repaint/save/notify.
+/// The settings of the editor as the page of Horizon asks for them, those of a person or those of the open project.
 pub struct HexSettingsSource {
     settings: Rc<RefCell<HexSettings>>,
     scope: SettingsScope,
     catalog: Vec<UiSetting>,
     storage: Option<Rc<dyn SettingsStorage>>,
-    pub on_notice: Option<Box<dyn FnMut(SettingsChangeNotice)>>,
 }
 
 impl HexSettingsSource {
-    pub fn new(
-        settings: Rc<RefCell<HexSettings>>,
-        scope: SettingsScope,
-        storage: Option<Rc<dyn SettingsStorage>>,
-    ) -> Self {
-        Self {
-            settings,
-            scope,
-            catalog: scoped_catalog(scope),
-            storage,
-            on_notice: None,
-        }
-    }
-
-    pub fn scope(&self) -> SettingsScope {
-        self.scope
-    }
-
-    pub fn set_scope(&mut self, scope: SettingsScope) {
-        if self.scope != scope {
-            self.scope = scope;
-            self.catalog = scoped_catalog(scope);
-        }
-    }
-
-    fn emit(&mut self, notice: SettingsChangeNotice) {
-        if let Some(cb) = self.on_notice.as_mut() {
-            cb(notice);
-        }
+    pub fn new(settings: Rc<RefCell<HexSettings>>, scope: SettingsScope, storage: Option<Rc<dyn SettingsStorage>>) -> Self {
+        let mut catalog = settings_catalog(&settings.borrow());
+        // A project has only the ones that make sense for everybody who opens it.
+        catalog.retain(|setting| scope == SettingsScope::User || is_workspace_key(&setting.key));
+        Self { settings, scope, catalog, storage }
     }
 }
 
@@ -1491,121 +577,51 @@ impl SettingsSource for HexSettingsSource {
         horizon_hidl::write_value(&current) != horizon_hidl::write_value(default_val)
     }
 
+    // A file that can't be written keeps the change waiting, and the panel says why when it saves.
     fn set(&mut self, key: &str, value: Value) {
-        let notice = {
-            let mut s = self.settings.borrow_mut();
-            if key == PREDICTION_API_KEY {
-                let raw = match &value {
-                    Value::String(text) => text.as_str(),
-                    _ => "",
-                };
-                if raw.is_empty() {
-                    s.clear_edit_predictions_api_key();
-                    SettingsChangeNotice::Applied {
-                        key: key.to_string(),
-                        scope: SettingsScope::User,
-                        value: Some(Value::String(String::new())),
-                    }
-                } else {
-                    s.set_edit_predictions_api_key(raw);
-                    SettingsChangeNotice::Applied {
-                        key: key.to_string(),
-                        scope: SettingsScope::User,
-                        value: Some(Value::String("set".to_string())),
-                    }
-                }
-            } else if self.scope == SettingsScope::Workspace && is_workspace_key(key) {
-                if let Some(storage) = &self.storage {
-                    match s.set_workspace(key, value.clone(), storage.as_ref()) {
-                        Some(msg) => SettingsChangeNotice::WriteError {
-                            key: key.to_string(),
-                            message: msg,
-                        },
-                        None => SettingsChangeNotice::Applied {
-                            key: key.to_string(),
-                            scope: SettingsScope::Workspace,
-                            value: Some(value),
-                        },
-                    }
-                } else {
-                    s.workspace_values.insert(key.to_string(), value.clone());
-                    s.try_apply(key, value.clone());
-                    SettingsChangeNotice::Applied {
-                        key: key.to_string(),
-                        scope: SettingsScope::Workspace,
-                        value: Some(value),
-                    }
-                }
-            } else if is_workspace_key(key) && s.is_overridden(key) {
-                s.set_user(key, Some(value));
-                SettingsChangeNotice::OverriddenByWorkspace {
-                    key: key.to_string(),
-                }
-            } else {
-                s.try_apply(key, value.clone());
-                s.set_user(key, Some(value.clone()));
-                SettingsChangeNotice::Applied {
-                    key: key.to_string(),
-                    scope: SettingsScope::User,
-                    value: Some(value),
-                }
+        let mut s = self.settings.borrow_mut();
+        if key == PREDICTION_API_KEY {
+            match &value {
+                Value::String(text) if !text.is_empty() => s.set_edit_predictions_api_key(text),
+                _ => s.clear_edit_predictions_api_key(),
             }
-        };
-        self.emit(notice);
+        } else if self.scope == SettingsScope::Workspace && is_workspace_key(key) {
+            if let Some(storage) = &self.storage {
+                let _ = s.set_workspace(key, value, storage.as_ref());
+            } else {
+                s.workspace_values.insert(key.to_string(), value.clone());
+                s.try_apply(key, value);
+            }
+        } else {
+            // What the project says of it goes on holding there.
+            if !(is_workspace_key(key) && s.is_overridden(key)) {
+                s.try_apply(key, value.clone());
+            }
+            s.set_user(key, Some(value));
+        }
     }
 
     fn reset(&mut self, key: &str) {
-        let notice = {
-            let mut s = self.settings.borrow_mut();
-            if key == PREDICTION_API_KEY {
-                s.clear_edit_predictions_api_key();
-                SettingsChangeNotice::Applied {
-                    key: key.to_string(),
-                    scope: SettingsScope::User,
-                    value: None,
-                }
-            } else if self.scope == SettingsScope::Workspace && is_workspace_key(key) {
-                if let Some(storage) = &self.storage {
-                    match s.remove_workspace(key, storage.as_ref()) {
-                        Some(msg) => SettingsChangeNotice::WriteError {
-                            key: key.to_string(),
-                            message: msg,
-                        },
-                        None => SettingsChangeNotice::Applied {
-                            key: key.to_string(),
-                            scope: SettingsScope::Workspace,
-                            value: None,
-                        },
-                    }
-                } else {
-                    s.workspace_values.remove(key);
-                    if let Some(restore) = s.user_value(key) {
-                        s.try_apply(key, restore);
-                    }
-                    SettingsChangeNotice::Applied {
-                        key: key.to_string(),
-                        scope: SettingsScope::Workspace,
-                        value: None,
-                    }
-                }
-            } else if is_workspace_key(key) && s.is_overridden(key) {
-                s.set_user(key, None);
-                SettingsChangeNotice::OverriddenByWorkspace {
-                    key: key.to_string(),
-                }
+        let mut s = self.settings.borrow_mut();
+        if key == PREDICTION_API_KEY {
+            s.clear_edit_predictions_api_key();
+        } else if self.scope == SettingsScope::Workspace && is_workspace_key(key) {
+            if let Some(storage) = &self.storage {
+                let _ = s.remove_workspace(key, storage.as_ref());
             } else {
-                if let Some(default_val) = usual_values().get(key).cloned() {
-                    s.try_apply(key, default_val);
-                }
-                s.set_user(key, None);
-                SettingsChangeNotice::Applied {
-                    key: key.to_string(),
-                    scope: SettingsScope::User,
-                    value: None,
+                s.workspace_values.remove(key);
+                if let Some(restore) = s.user_value(key) {
+                    s.try_apply(key, restore);
                 }
             }
-        };
-        self.emit(notice);
+        } else {
+            if !(is_workspace_key(key) && s.is_overridden(key))
+                && let Some(usual) = usual_values().get(key).cloned()
+            {
+                s.try_apply(key, usual);
+            }
+            s.set_user(key, None);
+        }
     }
 
     fn default_value(&self, key: &str) -> Option<Value> {
@@ -1616,54 +632,12 @@ impl SettingsSource for HexSettingsSource {
     }
 }
 
-/// Constructs a ready-to-mount [`SettingsPage`] bound to `settings` for the chosen scope,
-/// wired with scope notes (`"Set by workspace"` / `"Also in user"`).
-pub fn build_settings_page(
-    settings: Rc<RefCell<HexSettings>>,
-    scope: SettingsScope,
-    storage: Option<Rc<dyn SettingsStorage>>,
-) -> SettingsPage {
-    let notes_settings = Rc::clone(&settings);
-    let terminal_source = (scope == SettingsScope::User)
-        .then(|| super::terminal::TerminalSettingsSource::new(Rc::clone(&settings)));
-    // What the enabled extensions declare, the user's like the terminal's: a repository cannot
-    // set an extension's settings for whoever opens it.
-    let extension_source = (scope == SettingsScope::User)
-        .then(|| {
-            let groups = settings.borrow().extension_schema.clone();
-            (!groups.is_empty()).then(|| {
-                super::extensions::ExtensionSettingsSource::new(Rc::clone(&settings), &groups)
-            })
-        })
-        .flatten();
-    let source = HexSettingsSource::new(settings, scope, storage);
-    let mut page = SettingsPage::new().with_source(source);
-    // The terminal's own preferences are the user's, never a workspace's.
-    if let Some(terminal_source) = terminal_source {
-        page.add_source(Box::new(terminal_source));
-    }
-    if let Some(extension_source) = extension_source {
-        page.add_source(Box::new(extension_source));
-    }
-    page.order_parts(BUILT_IN_PARTS);
-    page.note_of = Some(Box::new(move |key| {
-        let s = notes_settings.borrow();
-        match s.scope_note(key, scope)? {
-            super::workspace::ScopeNote::SetByWorkspace { .. } => {
-                Some("Set by workspace".to_string())
-            }
-            super::workspace::ScopeNote::AlsoInUser { .. } => Some("Also in user".to_string()),
-        }
-    }));
-    page
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{OLD_NAMES, WITHOUT_EFFECT, settings_catalog};
+    use super::{HexSettings, OLD_NAMES, settings_catalog};
 
     /// The code of Hex without comments, tests and what only stores, lists and converts settings.
     fn code_that_reads_settings(folder: &Path, code: &mut String) {
@@ -1672,10 +646,13 @@ mod tests {
             "vscode_import.rs", "workspace.rs",
         ];
         let is_settings = folder.ends_with("settings");
-        for entry in fs::read_dir(folder).expect("the source of HexRS").flatten() {
+        for entry in fs::read_dir(folder).expect("the source of Hex").flatten() {
             let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
             if path.is_dir() {
-                code_that_reads_settings(&path, code);
+                // The window itself only shows them.
+                if !path.ends_with("settings/panel") {
+                    code_that_reads_settings(&path, code);
+                }
             } else if name.ends_with(".rs") && !name.contains("test") && !(is_settings && ONLY_KEEP.contains(&name.as_str())) && name != "vscode_import.rs" {
                 let text = fs::read_to_string(&path).expect("a source file");
                 let text = text.split("#[cfg(test)]\nmod ").next().unwrap_or(&text);
@@ -1687,20 +664,27 @@ mod tests {
         }
     }
 
-    /// Someone who changes a setting expects that something happens. So each one in the window is read somewhere, and
-    /// one that is read now has to come out of the list of those that aren't.
+    /// Someone who changes a setting expects that something happens. So each one in the window is read somewhere.
     #[test]
     fn every_setting_in_the_window_does_something() {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut code = String::new();
         code_that_reads_settings(&source, &mut code);
-        // As a field, or as a text that a value is asked for with.
-        let is_there = |name: &str| {
-            code.match_indices(name).any(|(at, _)| {
-                let after = code[at + name.len()..].chars().next();
-                code[..at].ends_with(['.', '"']) && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
-            })
-        };
+        // As a field of the settings. Others have fields of the same names, and a text can be the name of anything. The code is
+        // gone through once, as it is long.
+        let is_letter = |c: char| c.is_alphanumeric() || c == '_';
+        let mut named = std::collections::HashSet::new();
+        for (at, _) in code.match_indices('.') {
+            let (before, after) = (code[..at].trim_end(), &code[at + 1..]);
+            let of_settings = ["s", "settings", "borrow()", "borrow_mut()"]
+                .iter()
+                .any(|of| before.strip_suffix(*of).is_some_and(|before| !before.ends_with(is_letter)));
+            let name = &after[..after.find(|c: char| !is_letter(c)).unwrap_or(after.len())];
+            if of_settings && !after[name.len()..].starts_with('(') {
+                named.insert(name);
+            }
+        }
+        let is_there = |name: &str| named.contains(name);
         let table = fs::read_to_string(source.join("settings/table.rs")).expect("the table of the settings");
         let is_read = |key: &str| {
             // A row names the key and the field, which are the same but for a few.
@@ -1709,18 +693,16 @@ mod tests {
             let names = [Some(key), field];
             names.into_iter().flatten().any(is_there)
         };
-        // Read by a name that isn't in the table.
-        const BY_ANOTHER_NAME: [&str; 2] = ["files_associations", "edit_predictions_api_key"];
-        let shown = settings_catalog();
+        // Read by a name that isn't in the table: a list with another name, a secret and a time that is made into a speed.
+        const BY_ANOTHER_NAME: [&str; 3] = ["files_associations", "edit_predictions_api_key", "motion_time"];
+        let shown = settings_catalog(&HexSettings::default());
         let none: Vec<_> = shown.iter().map(|setting| setting.key.as_str()).filter(|key| !is_read(key) && !BY_ANOTHER_NAME.contains(key)).collect();
         assert!(none.is_empty(), "nothing reads {none:?}");
-        let read: Vec<_> = WITHOUT_EFFECT.iter().filter(|key| is_read(key)).collect();
-        assert!(read.is_empty(), "these do something now {read:?}");
     }
 
     #[test]
     fn a_setting_is_found_by_its_earlier_name() {
-        let list = settings_catalog();
+        let list = settings_catalog(&HexSettings::default());
         for (key, name) in OLD_NAMES {
             let setting = list.iter().find(|setting| setting.key == *key).unwrap_or_else(|| panic!("there is no {key}"));
             assert!(setting.keywords.contains(name), "{key}: {}", setting.keywords);

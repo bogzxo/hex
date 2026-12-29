@@ -13,7 +13,7 @@ use crate::app::shortcut_tests::{app, press, with_a_file};
 use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
 use crate::dock::DockWorkbenchHost;
-use crate::editor::SPLIT_GAP;
+use horizon_ui::containers::Splitter;
 
 fn run(window: &mut Window, command: &str) {
     app(window)
@@ -156,21 +156,21 @@ fn split_editor_down_puts_the_second_pane_below() {
     run(&mut window, "editor.split_down");
     assert!(app(&mut window).editor.is_twin());
 
-    // The lower one is new and has the keyboard. Both together are as large as the editor was, with the breadcrumbs of
-    // each and the tabs of the lower one between them, since each says which file it has.
+    // The lower one is new and has the keyboard. Both together are as large as the editor was, with the tabs and the
+    // breadcrumbs of the lower one between them, since each says which file it has. The upper one had its breadcrumbs before.
     let (lower, upper) = panes(&mut window);
     let crumbs = app(&mut window).outline_crumbs_height();
-    assert!(crumbs > 0.0 && near(upper.y, whole.y + crumbs), "{whole:?} {upper:?} {crumbs}");
+    assert!(crumbs > 0.0 && near(upper.y, whole.y), "{whole:?} {upper:?} {crumbs}");
     assert!(near(lower.bottom(), whole.bottom()), "{whole:?} {lower:?}");
     let tabs = host(&mut window).tab_rows()[1];
-    assert!(near(tabs.y, upper.bottom() + SPLIT_GAP), "{upper:?} {tabs:?}");
+    assert!(near(tabs.y, upper.bottom() + Splitter::GAP), "{upper:?} {tabs:?}");
     assert!(near(lower.y, tabs.bottom() + crumbs), "{tabs:?} {lower:?}");
     assert!([upper, lower].iter().all(|pane| near(pane.x, whole.x) && near(pane.width, whole.width)), "{whole:?} {upper:?} {lower:?}");
     window.types("a");
     assert_eq!(beside(&mut window).0, window.text());
 
     // The divider between them goes up and down.
-    let divider = Vec2::new(upper.center().x, upper.bottom() + SPLIT_GAP * 0.5);
+    let divider = Vec2::new(upper.center().x, upper.bottom() + Splitter::GAP * 0.5);
     let to = divider - Vec2::new(0.0, 60.0);
     pointer(&mut window, Phase::Down, divider, MouseButton::Left);
     move_to(&mut window, divider, to);
@@ -188,8 +188,9 @@ fn split_editor_down_puts_the_second_pane_below() {
     run(&mut window, "editor.split");
     assert!(app(&mut window).editor.is_twin());
     let (left, right) = panes(&mut window);
-    assert!(near(left.y, right.y) && near(left.height + crumbs, whole.height), "{left:?} {right:?}");
-    assert!(near(right.x, left.right() + SPLIT_GAP), "{left:?} {right:?}");
+    // Each has its breadcrumbs above it, as the one editor had, so they are as high as that was.
+    assert!(near(left.y, right.y) && near(left.y, whole.y) && near(left.height, whole.height), "{whole:?} {left:?} {right:?}");
+    assert!(near(right.x, left.right() + Splitter::GAP), "{left:?} {right:?}");
     run(&mut window, "editor.split");
     assert!(!app(&mut window).editor.is_split());
     let joined = panes(&mut window).0;
@@ -240,8 +241,10 @@ fn rows(window: &mut Window) -> [String; 2] {
     [0, 1].map(|row| {
         let strip = &host.tabs_of_mut(row).expect("the row").strip;
         let front = strip.active();
-        let name = |(place, label): (usize, &str)| if Some(place) == front { format!("[{label}]") } else { label.to_owned() };
-        let names: Vec<_> = strip.tabs().iter().map(|tab| tab.label.as_str()).enumerate().map(name).collect();
+        let name = |(place, label): (usize, String)| if Some(place) == front { format!("[{label}]") } else { label };
+        // One that isn't saved has a dot at its end.
+        let label = |tab: &horizon_ui::choices::TabItem| format!("{}{}", tab.label, if tab.unsaved { " *" } else { "" });
+        let names: Vec<_> = strip.tabs().iter().map(label).enumerate().map(name).collect();
         assert!(is_there[row] || names.is_empty(), "tabs without a place, {names:?}");
         names.join(" ")
     })
@@ -398,7 +401,7 @@ fn every_tab_of_a_narrow_row_can_be_clicked() {
         let host = host(&mut window);
         let row = host.tab_rows()[1];
         // One that has no room is reached by scrolling.
-        if whole.x < row.x || whole.right() > row.right() - host.tab_trailing_reserve {
+        if whole.x < row.x || whole.right() > row.right() - host.tab_trailing_reserve() {
             continue;
         }
         assert_eq!(host.tab_at(&font, at), Some((1, place)), "a click with the right button asks for it");

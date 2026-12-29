@@ -19,16 +19,19 @@ use horizon_ui::settings::{DiskStorage, SettingsStorage};
 use horizon::ui::lists::TabStripView;
 
 use super::engine_mode::window::workspace_mut;
-use super::shell::NoticeSeverity;
+use super::shell::{NoticeAction, NoticeSeverity};
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::dock::{BOTTOM_ID, SIDEBAR_ID};
 use crate::editor::TabId;
 use crate::settings::{
-    BACKUP_AFTER, BACKUP_AGAIN, BackupRestoreReport, BackupRetarget, CredentialStore, DockSnapshot, EngineWindowPlace,
-    KEYS_FILE, KEYS_FILE_BEFORE, LEGACY_FILE, LEGACY_KEYS_FILE, SessionController, SessionPaths, SessionSaveReport, SettingsPanel,
+    BACKUP_AFTER, BACKUP_AGAIN, BackupRestoreReport, BackupRetarget, CredentialStore, DockSnapshot, EngineWindowPlace, ScenePreview,
+    KEYS_FILE, KEYS_FILE_BEFORE, LEGACY_FILE, LEGACY_KEYS_FILE, SessionController, SessionPaths, SessionSaveReport,
     StartupReport, TERMINAL_SESSIONS_FILE, WindowBounds,
 };
 use crate::workspace::ExplorerPanel;
+
+/// The button on the card about what the start left out. No list has it, there is nothing to open at other times.
+pub(super) const OPEN_LEFT_OUT: &str = "session.open_left_out";
 
 /// Per-instance session state stored as `session_state` on [`super::HexApp`].
 ///
@@ -53,6 +56,8 @@ pub(super) struct SessionState {
     terminal_seen_tabs: bool,
     /// The state of the scenes of the Engine workspace that was last looked at, and when its copy is due.
     scenes_copied: (u64, Option<Instant>),
+    /// What was open last and wasn't opened, since the start before this one didn't get done.
+    left_out: Option<Box<crate::settings::SessionState>>,
     /// The notices about mistakes in Hex's own files, each with its file.
     pub(super) mistakes_said: Vec<(PathBuf, String)>,
 }
@@ -72,6 +77,7 @@ impl Default for SessionState {
             terminal_dirty: false,
             terminal_seen_tabs: false,
             scenes_copied: (0, None),
+            left_out: None,
             mistakes_said: Vec::new(),
         }
     }
@@ -228,7 +234,7 @@ impl super::HexApp {
         let renamed = super::settings_files::name_keys_by_id(storage.as_ref(), &paths);
         // Keep mounted editor authoritative: unmount before restoring tabs & backups.
         self.unmount_active_editor();
-        let report: StartupReport = {
+        let mut report: StartupReport = {
             let mut settings = self.settings.borrow_mut();
             let mut keybindings = self.keybindings.borrow_mut();
             controller.startup(
@@ -253,21 +259,6 @@ impl super::HexApp {
         self.session_state.resolved_ui_scale = Some(report.ui_scale);
         self.session_state.last_solution = report.resolved_solution.clone();
         self.session_state.controller = controller;
-
-        // Wire real storage, explicit paths, and credential store into the mounted SettingsPanel.
-        let settings_id = self.settings_panel;
-        let user_path = Some(paths.settings_file);
-        let keys_path = Some(paths.keys_file);
-        self.with_sidebar_ui(|pane_ui| {
-            if let Some(panel) = settings_id.and_then(|id| pane_ui.get_mut::<SettingsPanel>(id)) {
-                panel.configure_persistence(
-                    Rc::clone(&storage),
-                    user_path,
-                    keys_path,
-                    credential_store.clone(),
-                );
-            }
-        });
 
         // Restored recents. The UI scale (CLI `--scale` > session scale > setting) and every other
         // live setting are applied by `preferences_startup` below.
@@ -314,7 +305,7 @@ impl super::HexApp {
         }
 
         // Terminal tabs and splits of the last run (skipped on `--fresh` so Welcome starts clean).
-        if !fresh && !beside {
+        if !fresh && !beside && report.left_out.is_none() && report.failed_starts < 2 {
             self.session_restore_terminal();
         }
         if fresh || (report.resolved_workspace.is_none() && cli_files.is_empty()) {
@@ -354,22 +345,7 @@ impl super::HexApp {
         self.sync_editor_visibility();
         self.mount_active_editor();
 
-        // Pictures of the last run open as picture tabs (they are no text for the editor to read),
-        // then the tab that was active is put back, unless files named on the command line stay in
-        // front.
-        for path in &report.placeholders {
-            if !self.previews_open_picture(path) {
-                self.log_output(format!(
-                    "[session] picture '{}' was not reopened",
-                    path.display()
-                ));
-            }
-        }
-        if self.options.files.is_empty()
-            && let Some(active) = report.active_path.as_deref()
-        {
-            self.session_reselect(active, &report.placeholders);
-        }
+        self.session_show_tabs(&report);
         self.tabs_dirty = true;
         self.layout_dirty = true;
 
@@ -397,11 +373,12 @@ impl super::HexApp {
         let mut backups = report.backups;
         self.session_restore_scenes(&mut backups);
         self.session_bring_waiting_scenes();
+        self.session_say_left_out(report.left_out.take());
         // Surface concise non-secret startup notices.
         if !self.session_say_recovered(&backups) && !report.skipped_documents.is_empty() {
             self.set_status(
                 format!(
-                    "{} of the last session couldn't be found",
+                    "{} of the last session not found",
                     crate::words::counted(report.skipped_documents.len(), "file")
                 ),
                 false,
@@ -409,12 +386,12 @@ impl super::HexApp {
         }
         match renamed {
             Ok(true) => {
-                let text = format!("Keyboard shortcuts are stored under command IDs now. The file as it was is kept as {KEYS_FILE_BEFORE}.");
+                let text = format!("Keyboard shortcuts are now stored by command ID. The previous file was kept as {KEYS_FILE_BEFORE}.");
                 self.set_status(text, false);
             }
             Ok(false) => {}
             Err(error) => {
-                self.set_status(format!("Your keyboard shortcuts don't count until HexRS can write {KEYS_FILE}: {error}"), true);
+                self.set_status(format!("Keyboard shortcuts are inactive because {KEYS_FILE} can't be written: {error}"), true);
             }
         }
         for mistake in report.mistakes {
@@ -422,6 +399,62 @@ impl super::HexApp {
         }
         for warning in report.warnings {
             self.log_output(format!("[session] {warning}"));
+        }
+    }
+
+    /// Pictures of the last run open as picture tabs (they are no text for the editor to read), then the tab that was active
+    /// is put back, unless files named on the command line stay in front.
+    fn session_show_tabs(&mut self, report: &StartupReport) {
+        for path in &report.placeholders {
+            if !self.previews_open_picture(path) {
+                self.log_output(format!("[session] image '{}' not reopened", path.display()));
+            }
+        }
+        if self.options.files.is_empty()
+            && let Some(active) = report.active_path.as_deref()
+        {
+            self.session_reselect(active, &report.placeholders);
+        }
+    }
+
+    /// Says what wasn't opened, with a button that opens it.
+    fn session_say_left_out(&mut self, left: Option<Box<crate::settings::SessionState>>) {
+        let Some(left) = left.filter(|left| left.last_workspace.is_some() || !left.open_documents.is_empty()) else { return };
+        let (without, reason, label) = match &left.last_workspace {
+            Some(folder) => {
+                let name = folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy().into_owned();
+                // The session keeps its paths with the slashes of every system.
+                (name, format!("a file in {}", crate::workspace::full_path(folder).display()), "Open Folder")
+            }
+            None => ("the previously open files".to_owned(), "one of them".to_owned(), "Open Files"),
+        };
+        let text = format!("Hex started without {without}. The last start failed before the window was ready, possibly because of {reason}.");
+        let open = NoticeAction::new(label, AppAction::RunCommand(OPEN_LEFT_OUT.to_owned()));
+        self.shell_ask(NoticeSeverity::Warning, text, vec![open], None);
+        self.session_state.left_out = Some(left);
+    }
+
+    /// Opens what the start left out, as it was.
+    pub(super) fn session_open_left_out(&mut self) {
+        let Some(left) = self.session_state.left_out.take() else { return };
+        if let Some(folder) = &left.last_workspace
+            && !self.workspace_folders().contains(folder)
+            && !self.open_folder(folder.clone())
+        {
+            return;
+        }
+        self.unmount_active_editor();
+        let report = self.session_state.controller.bring_back(&left, &mut self.editor);
+        let actions = self.editor.take_actions();
+        self.queue.extend(actions);
+        self.sync_editor_visibility();
+        self.mount_active_editor();
+        self.session_show_tabs(&report);
+        self.session_restore_terminal();
+        self.tabs_dirty = true;
+        self.layout_dirty = true;
+        if left.engine_open && self.primary_root().is_some() {
+            self.queue.push(AppAction::RunCommand("shell.mode.engine".to_owned()));
         }
     }
 
@@ -483,31 +516,34 @@ impl super::HexApp {
         let mut said = Vec::new();
         if !report.restored.is_empty() {
             said.push(format!(
-                "Unsaved text is back: {}",
+                "Unsaved changes restored: {}",
                 report.restored.join(", ")
             ));
         }
         if !report.beside.is_empty() {
             said.push(format!(
-                "Changed on disk since, unsaved text is in a tab of its own: {}",
+                "Unsaved changes restored in separate tabs, the files have changed on disk: {}",
                 report.beside.join(", ")
             ));
         }
         if !report.waiting.is_empty() {
             said.push(format!(
-                "Not saved, and back once you open its project: {}",
+                "Unsaved changes are kept until you open their project: {}",
                 report.waiting.join(", ")
             ));
         }
         for file in &report.unreadable {
             said.push(format!(
-                "A copy of unsaved text can't be read and stays in {}",
+                "A backup of unsaved changes can't be read. It remains in {}",
                 file.display()
             ));
         }
+        for (name, file) in &report.not_opened {
+            said.push(format!("Hex failed at each of the last starts. The unsaved text of {name} was not opened. It is kept in {}", file.display()));
+        }
         // A card and not the status bar, where the next thing Hex says would take its place.
         if !said.is_empty() {
-            let severity = if report.unreadable.is_empty() {
+            let severity = if report.unreadable.is_empty() && report.not_opened.is_empty() {
                 NoticeSeverity::Warning
             } else {
                 NoticeSeverity::Error
@@ -599,6 +635,16 @@ impl super::HexApp {
         }
     }
 
+    /// The preview of scenes as it was left in this project. A file without a project has it as other such files have.
+    pub(super) fn session_scene_preview(&self) -> Option<&ScenePreview> {
+        self.session_state.controller.scene_preview(&self.primary_root().unwrap_or_default())
+    }
+
+    pub(super) fn session_keep_scene_preview(&mut self, is_open: bool, size: Option<[f32; 2]>) {
+        let project = self.primary_root().unwrap_or_default();
+        self.session_state.controller.keep_scene_preview(ScenePreview { project, is_open, size });
+    }
+
     /// Attaches the restored workspace folder into Explorer, VCS, Tools, and Terminal
     /// (called from `session_startup`, avoiding duplicate workspace settings loads).
     fn apply_restored_workspace(&mut self, folder: PathBuf) {
@@ -618,12 +664,7 @@ impl super::HexApp {
         self.vcs_attach(roots);
         self.tools.set_workspace_roots(primary, extra);
         self.terminal_sync_workspace();
-        let settings_id = self.settings_panel;
-        self.with_sidebar_ui(|pane_ui| {
-            if let Some(panel) = settings_id.and_then(|id| pane_ui.get_mut::<SettingsPanel>(id)) {
-                panel.sync_from_model();
-            }
-        });
+        self.preferences_refresh_panel();
     }
 
     /// Call from `open_folder` after Explorer opens `folder` to keep session history
@@ -641,16 +682,11 @@ impl super::HexApp {
                 self.settings_files_say(&mistake);
             }
         }
-        let settings_id = self.settings_panel;
-        self.with_sidebar_ui(|pane_ui| {
-            if let Some(panel) = settings_id.and_then(|id| pane_ui.get_mut::<SettingsPanel>(id)) {
-                panel.sync_from_model();
-            }
-        });
+        self.preferences_refresh_panel();
         self.session_state.controller.mark_dirty();
         // The workspace's `.hex/settings.hor` may override anything: apply it now, not at the poll.
         self.preferences_refresh();
-        self.script_runs_opened(folder);
+        self.project_page_opened(folder);
     }
 
     /// The first folder of the workspace is another one now, or there is none any more. Its settings count, and those of
@@ -665,12 +701,7 @@ impl super::HexApp {
                 if let Some(storage) = self.session_state.storage.clone() {
                     self.settings.borrow_mut().load_workspace(None, storage.as_ref());
                 }
-                let settings_id = self.settings_panel;
-                self.with_sidebar_ui(|pane_ui| {
-                    if let Some(panel) = settings_id.and_then(|id| pane_ui.get_mut::<SettingsPanel>(id)) {
-                        panel.sync_from_model();
-                    }
-                });
+                self.preferences_refresh_panel();
                 self.session_state.controller.mark_dirty();
                 self.preferences_refresh();
             }
@@ -780,12 +811,12 @@ impl super::HexApp {
         let text = match storage.read(&file) {
             Ok(text) => text,
             Err(err) => {
-                self.log_output(format!("[session] terminal sessions not read: {err}"));
+                self.log_output(format!("[session] can't read the terminal sessions: {err}"));
                 return;
             }
         };
         let Some(session) = TerminalSession::read(&text) else {
-            self.log_output("[session] terminal sessions file did not read; ignored".to_owned());
+            self.log_output("[session] terminal session file is invalid and was ignored".to_owned());
             return;
         };
         // `restore_sessions` and the folder rules are the user's, applied before the dock decides.
@@ -843,7 +874,7 @@ impl super::HexApp {
         }
         match storage.write(&file, &text) {
             Ok(()) => self.session_state.terminal_written = Some(text),
-            Err(err) => self.log_output(format!("[session] terminal sessions not saved: {err}")),
+            Err(err) => self.log_output(format!("[session] can't save the terminal sessions: {err}")),
         }
     }
 
@@ -916,7 +947,7 @@ impl super::HexApp {
         let now = self.now_ms();
         let tried = self.settings.borrow_mut().retry_workspace_writes(storage.as_ref(), now, false);
         if tried.current_saved {
-            self.set_status("The folder's settings are saved now", false);
+            self.set_status("Folder settings saved", false);
         }
         tried.retry_in_seconds.map(Duration::from_secs_f64)
     }

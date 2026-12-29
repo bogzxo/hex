@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::workspace::paths::{
-    file_name_str, file_stem_dotnet, free_name, full_path, is_fs_root, is_plain_name, is_under,
+    file_name_str, file_stem_dotnet, free_name, full_path, is_fs_root, is_plain_name, is_same_entry, is_under,
     path_key, paths_same, trim_trailing_sep,
 };
 
@@ -200,13 +200,13 @@ pub(crate) fn move_to_trash(path: &Path) -> io::Result<TrashRecord> {
     if fs::symlink_metadata(&full).is_err() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            format!("there is no {}", full.display()),
+            format!("{} doesn't exist", full.display()),
         ));
     }
     if is_fs_root(&full) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "cannot move a filesystem root to trash",
+            "a root folder can't be moved to the trash",
         ));
     }
 
@@ -252,7 +252,9 @@ pub(crate) fn move_to_trash(path: &Path) -> io::Result<TrashRecord> {
             }
             return Err(io::Error::new(
                 copy_err.kind(),
-                format!("failed to move to trash ({rename_err}); copy fallback failed: {copy_err}"),
+                format!(
+                    "moving to the trash failed ({rename_err}), copying failed too: {copy_err}"
+                ),
             ));
         }
         if let Err(remove_err) = remove_original(&full, is_dir) {
@@ -301,7 +303,7 @@ pub(crate) fn recycle_on_system(path: &Path) -> io::Result<()> {
     }
     let why = String::from_utf8_lossy(&output.stderr);
     Err(io::Error::other(format!(
-        "Windows wouldn't put it in the Recycle Bin ({})",
+        "Windows can't move it to the Recycle Bin ({})",
         why.lines().next().unwrap_or("no reason given").trim()
     )))
 }
@@ -312,7 +314,7 @@ pub(crate) fn recycle_on_system(path: &Path) -> io::Result<()> {
 pub(crate) fn recycle_on_system(_path: &Path) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        "no system trash",
+        "system trash not available",
     ))
 }
 
@@ -321,17 +323,14 @@ pub(crate) fn restore_from_trash(record: &TrashRecord) -> io::Result<()> {
     if !record.trashed.exists() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            format!(
-                "trashed item no longer exists: {}",
-                record.trashed.display()
-            ),
+            format!("no longer in the trash: {}", record.trashed.display()),
         ));
     }
     if record.original.exists() {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             format!(
-                "cannot restore because '{}' already exists",
+                "can't restore, '{}' already exists",
                 record.original.display()
             ),
         ));
@@ -368,7 +367,7 @@ fn trash_directories() -> io::Result<(PathBuf, Option<PathBuf>)> {
         let home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
-                "HOME environment variable is not set",
+                "environment variable HOME isn't set",
             )
         })?;
         Ok((home.join(".Trash"), None))
@@ -465,13 +464,13 @@ pub(crate) fn copy_on_disk(from: &Path, to: &Path) -> io::Result<()> {
     if meta.file_type().is_symlink() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Recursive copies do not follow symbolic links.",
+            "symbolic links aren't followed",
         ));
     }
     if meta.is_dir() && is_under(to, from) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "A folder cannot be copied into itself.",
+            "a folder can't be copied into itself",
         ));
     }
     if meta.is_file() {
@@ -499,7 +498,7 @@ fn copy_dir_recursive(from: &Path, to: &Path) -> io::Result<()> {
         if meta.file_type().is_symlink() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Recursive copies do not follow symbolic links.",
+                "symbolic links aren't followed",
             ));
         }
         let dst = to.join(entry.file_name());
@@ -517,15 +516,15 @@ pub(crate) fn move_on_disk(from: &Path, to: &Path) -> io::Result<()> {
     if fs::symlink_metadata(from).is_err() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            format!("there is no {}", from.display()),
+            format!("{} doesn't exist", from.display()),
         ));
     }
-    // `readme.md` becomes `README.md` though Windows finds it under both names.
-    let is_itself = paths_same(from, to);
+    // `readme.md` becomes `README.md` though Windows and macOS find it under both names.
+    let is_itself = is_same_entry(from, to);
     if to.exists() && !is_itself {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            format!("'{}' already exists.", file_name_str(to)),
+            format!("'{}' already exists", file_name_str(to)),
         ));
     }
     if is_itself {
@@ -534,7 +533,7 @@ pub(crate) fn move_on_disk(from: &Path, to: &Path) -> io::Result<()> {
     if from.is_dir() && is_under(to, from) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "A folder cannot be moved into itself.",
+            "a folder can't be moved into itself",
         ));
     }
     if let Some(parent) = to.parent() {
@@ -563,7 +562,7 @@ pub(crate) fn transfer_paths(sources: &[PathBuf], into: &Path, cut: bool) -> Vec
             if !dest_dir.is_dir() {
                 return Err(io::Error::new(
                     io::ErrorKind::NotFound,
-                    format!("destination folder does not exist: {}", dest_dir.display()),
+                    format!("destination folder doesn't exist: {}", dest_dir.display()),
                 ));
             }
             if cut
@@ -576,7 +575,7 @@ pub(crate) fn transfer_paths(sources: &[PathBuf], into: &Path, cut: bool) -> Vec
             if from.is_dir() && is_under(&dest_dir, &from) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "A folder cannot be transferred into itself.",
+                    "a folder can't be moved or copied into itself",
                 ));
             }
             let target = free_name(&dest_dir, &file_name_str(&from));

@@ -11,7 +11,7 @@
 //! - **The debug session's variables**, the scopes of the frame it is stopped in
 //!   ([`HidlValues::refresh_from_debug`]), expanded lazily like the Variables section.
 //!
-//! The model is plain data; [`super::debug_ui::HidlValuesPanel`] paints it.
+//! The model is plain data, and a list of Horizon UI shows it (`app/tools/logs.rs`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -97,10 +97,10 @@ impl HidlValues {
     /// A line for the pane's header.
     pub fn status(&self) -> String {
         match &self.source {
-            ValuesSource::None => "No values yet. Start a HIDL debug session and stop in a frame.".into(),
+            ValuesSource::None => "No values. Start a HIDL debug session and pause it.".into(),
             ValuesSource::Debug => match self.tick {
-                Some(tick) => format!("Variables of the stopped frame (tick {tick})"),
-                None => "Variables of the stopped frame".into(),
+                Some(tick) => format!("Variables of the paused stack frame (tick {tick})"),
+                None => "Variables of the paused stack frame".into(),
             },
             ValuesSource::Live => match self.tick {
                 Some(tick) => format!("Live values (tick {tick})"),

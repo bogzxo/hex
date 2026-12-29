@@ -104,7 +104,7 @@ fn world_gen_script(ns: &str) -> String {
         "\
 namespace {ns};
 
-// Dimensions and seed for a procedurally generated terrain chunk.
+/// Size and seed of a terrain chunk.
 struct ChunkSpec {{
     chunk_x: int = 0,
     width: int = 16,
@@ -112,21 +112,17 @@ struct ChunkSpec {{
     seed: int = 1337,
 }}
 
-// Packed tile heights computed off the simulation thread.
+/// The height of the terrain in each column of a chunk.
 struct ChunkData {{
     chunk_x: int = 0,
     heights: Buffer<int>,
 }}
 
-// Makes a piece of the world while the game goes on. A script asks for one with
-// `let chunk = await generate_chunk(ChunkSpec {{ seed: 7 }});`
+/// Generates a terrain chunk on another thread, as in `let chunk = await generate_chunk(ChunkSpec {{ seed: 7 }});`.
 thread func generate_chunk(spec: ChunkSpec): ChunkData {{
-    let heights: Buffer<int> = Buffer<int>(spec.width);
+    let heights = Buffer<int>(spec.width);
     let start = spec.chunk_x * spec.width + spec.seed;
-    let height = spec.height;
-    for x in 0..heights.length {{
-        heights[x] = (start + x) % height;
-    }}
+    for x in 0..spec.width {{ heights[x] = (start + x) % spec.height; }}
     ChunkData {{ chunk_x: spec.chunk_x, heights: heights }}
 }}
 "
@@ -138,26 +134,25 @@ fn player_script(ns: &str) -> String {
         "\
 namespace {ns};
 
-// Hit points carried by anything that can be hurt.
+/// Hit points of anything that can be hurt.
 component Health {{
-    @range(1, 99) max: int = 3,
-    current: int = 3,
+    max: int in 1 to 99 = 3,
+    current: int in 0 to 99 = 3,
 }}
 
-// The hero walks with A and D or the arrows and jumps with Space. Escape ends the game. The scene can give every hero
-// its own numbers.
+/// Moves the hero with A and D or the arrow keys, and jumps with Space. Escape quits the game.
 behaviour PlayerController(
-    @range(10, 600) speed: f32 = 180, // in pixels a second
-    @range(10, 900) jump: f32 = 420, // how fast it leaves the ground
+    speed: f32 in 10 to 600 = 180, // pixels per second
+    jump_speed: f32 in 10 to 900 = 420, // upward velocity of a jump, pixels per second
 ) for prefabs.player {{
     expects {{ body: CharacterBody2D, sprite: Sprite2D }}
 
     on fixed_tick(dt) {{
-        let walk = input.axis(actions.move_x) * this.speed;
-        let jumps = me.body.on_floor() && input.pressed(actions.jump);
-        me.body.velocity = (walk, jumps ? this.jump : me.body.velocity.y);
-        if (walk != 0) me.sprite.flip_x = walk < 0;
-        if (input.pressed(actions.quit)) quit();
+        let walk = input.axis(move_x) * this.speed;
+        let jumps = me.body.on_floor() && input.pressed(jump);
+        me.body.velocity = vec2(walk, jumps ? this.jump_speed : me.body.velocity.y);
+        if walk != 0 {{ me.sprite.flip_x = walk < 0; }}
+        if input.pressed(quit) {{ quit(); }}
     }}
 }}
 "
@@ -169,31 +164,40 @@ fn coin_script(ns: &str) -> String {
         "\
 namespace {ns};
 
-// Turns around, and is gone as soon as the hero is there.
-behaviour Coin(@range(8, 64) reach: f32 = 22) for prefabs.coin {{
+/// Spins, and disappears when the hero reaches it.
+behaviour Coin(reach: f32 in 8 to 64 = 22) for prefabs.coin {{
     var time: f32 = 0;
 
     on fixed_tick(dt) {{
         this.time += dt;
         me.scale = vec2(cos(this.time * 4), 1);
-        if (length(scene.Hero.world_position - me.world_position) < this.reach) destroy(me);
+        if distance(scene.Hero.position, me.position) < this.reach {{ destroy(me); }}
     }}
 }}
 "
     )
 }
 
+const TESTS: &str = "\
+namespace {{namespace}};
+
+// Run > Run All Tests plays this in the scene, without a window.
+@scene(scenes.Main)
+test \"the hero takes a coin\" {
+    let before = world.query(pickup).length;
+    input.press(move_x);
+    await 1s;
+    assert before - world.query(pickup).length == 1;
+}
+";
+
 /// `project.hor` in the form the HIDL package reader accepts: a quoted `name`, a bare namespace
 /// path, a bare version and a bare `entry` function. Comments avoid colons because the Hex
 /// manifest form reads the file line by line.
 fn project_source(name: &str, namespace: &str, typing: TypingMode) -> String {
-    let typing = match typing {
-        TypingMode::Loose => "loose",
-        TypingMode::Gradual => "checked",
-        TypingMode::Strict => "strict",
-    };
+    let typing = typing.as_str();
     let mut out = format!(
-        "// HIDL v1 Project Manifest (managed by HexRS)\nproject {{\n    name: \"{name}\",\n    namespace: {namespace},\n    version: 0.1.0,\n    typing: {typing},\n"
+        "project {{\n    name: \"{name}\",\n    namespace: {namespace},\n    version: 0.1.0,\n    typing: {typing},\n"
     );
     for line in GAME_FIELDS.lines() {
         out.push_str("    ");
@@ -273,6 +277,7 @@ pub(super) fn scaffold(
     put(root, "project.hor", project_source(name, namespace, typing))?;
     put(root, "prefabs/player.prefab.hor", PLAYER_PREFAB)?;
     put(root, "prefabs/coin.prefab.hor", COIN_PREFAB)?;
+    put(root, "scripts/Tests.hor", TESTS.replace("{{namespace}}", namespace))?;
     put(root, ENTRY_SCENE, MAIN_SCENE)?;
     put(root, ENTRY_SCRIPT, player_script(namespace))?;
     put(root, COIN_FILE, coin_script(namespace))?;
@@ -288,6 +293,7 @@ mod tests {
     use super::*;
     use horizon::assets2d::{DocumentKind, DocumentV2};
 
+    /// A game in a folder of its own, straight in the folder for temporary files. The test takes that folder away and nothing above it.
     fn scaffolded(tag: &str) -> PathBuf {
         let parent = std::env::temp_dir().join(format!("hex-game2d-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&parent);
@@ -297,8 +303,7 @@ mod tests {
             &parent,
             "Starter",
             "Starter",
-            TypingMode::Gradual,
-            "Aero Dark",
+            TypingMode::Checked,
         )
         .unwrap();
         assert_eq!(entry, root.join(ENTRY_SCENE));
@@ -325,16 +330,15 @@ mod tests {
         let project = fs::read_to_string(root.join("project.hor")).unwrap();
         assert!(project.contains("entry_scene: \"scenes/Main.scene.hor\""));
         assert!(project.contains("layers: [ground, actors, pickups]"));
-        let manifest = super::super::parse_project_hor(&project);
-        assert_eq!(manifest.name, "Starter");
+        assert_eq!(super::super::project_field(&project, "name"), Some("\"Starter\""));
         let script = fs::read_to_string(root.join(ENTRY_SCRIPT)).unwrap();
         assert!(script.contains("behaviour PlayerController("));
         assert!(script.contains("for prefabs.player"));
-        assert!(script.contains("input.pressed(actions.jump)"));
+        assert!(script.contains("input.pressed(jump)"));
         let world_gen = fs::read_to_string(root.join(WORLD_GEN_SCRIPT)).unwrap();
         assert!(world_gen.contains("thread func generate_chunk("));
         assert!(world_gen.contains("Buffer<int>"));
-        let _ = fs::remove_dir_all(root.parent().unwrap());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -349,7 +353,7 @@ mod tests {
             let document = DocumentV2::parse(&source).unwrap_or_else(|e| panic!("{file}: {e}"));
             assert_eq!(document.kind(), kind, "{file}");
         }
-        let _ = fs::remove_dir_all(root.parent().unwrap());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -369,6 +373,6 @@ mod tests {
                 height
             );
         }
-        let _ = fs::remove_dir_all(root.parent().unwrap());
+        let _ = fs::remove_dir_all(&root);
     }
 }

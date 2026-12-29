@@ -163,6 +163,12 @@ pub enum AppAction {
         answer: Option<usize>,
     },
 
+    /// The button of that number answers whether an agent may do what it asked for. `None` when the card was closed.
+    AnswerAgent {
+        question: u64,
+        answer: Option<usize>,
+    },
+
     // Status & lifecycle
     StatusMessage {
         text: String,

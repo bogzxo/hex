@@ -1,5 +1,5 @@
-/// From now on whoever plays goes on here after losing. One that comes before the last doesn't count any more.
-behaviour {{Kind}}Rule() {
+/// Makes this the last checkpoint when the player enters. An earlier one doesn't replace a later one.
+behaviour {{Kind}}Rule {
     expects { {{kind}}: {{Kind}} }
 
     func on_contact(contact) {

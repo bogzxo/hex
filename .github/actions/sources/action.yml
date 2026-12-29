@@ -1,0 +1,44 @@
+# Horizon and HIDL beside Hex, which lies in `hex`, and the Rust of this release. Each step after it knows HEXRS_VERSION.
+name: Sources of a release
+description: Checks out Horizon and HIDL beside Hex and installs Rust
+inputs:
+  horizon:
+    description: A commit of Horizon in place of the one in build.env
+  hidl:
+    description: A commit of HIDL in place of the one in build.env
+runs:
+  using: composite
+  steps:
+    - name: Read what belongs to this release
+      shell: bash
+      env:
+        OTHER_HORIZON: ${{ inputs.horizon }}
+        OTHER_HIDL: ${{ inputs.hidl }}
+      run: |
+        { grep -E '^RUST=[0-9.]+$' hex/packaging/build.env
+          for name in HORIZON HIDL; do
+            other=OTHER_$name
+            echo "$name=${!other:-$(sed -n "s/^$name=//p" hex/packaging/build.env)}"
+          done; } | tee pins
+        [ "$(grep -cE '^(RUST=[0-9.]+|(HORIZON|HIDL)=[0-9a-f]{40})$' pins)" -eq 3 ] || { echo "::error::Three versions are needed, with whole hashes"; exit 1; }
+        # With a word before each, since a test of Hex reads a variable called HIDL.
+        sed 's/^/PIN_/' pins >> "$GITHUB_ENV"
+        echo "HEXRS_VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' hex/Cargo.toml | head -1)" >> "$GITHUB_ENV"
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: ${{ github.repository_owner }}/horizon
+        ref: ${{ env.PIN_HORIZON }}
+        path: horizon
+        persist-credentials: false
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: ${{ github.repository_owner }}/hidl
+        ref: ${{ env.PIN_HIDL }}
+        path: hidl
+        persist-credentials: false
+    - name: Install Rust
+      shell: bash
+      run: |
+        rustup toolchain install "$PIN_RUST" --profile minimal --no-self-update
+        echo "RUSTUP_TOOLCHAIN=$PIN_RUST" >> "$GITHUB_ENV"
+        for name in hex horizon hidl; do echo "$name $(git -C $name rev-parse HEAD)"; done

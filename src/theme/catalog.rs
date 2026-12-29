@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use horizon_core::Color;
-use horizon_ui::skin::{AssetResolver, SkinLoadError, SkinPack};
+use horizon_ui::skin::{AssetResolver, FLAT, SkinLoadError, SkinPack};
 
 /// Default skin, theme and look name (C# `HexSettings.cs:26`).
 pub const USUAL_SKIN: &str = "flat";
@@ -425,44 +425,39 @@ fn normalize_key(raw: &str) -> String {
     out
 }
 
-/// Embedded flat skin and all 17 Hex/Horizon theme `.hor` files.
-/// Note: Hex's `graphite.hor` intentionally overrides Horizon's default `graphite.hor`.
-const EMBEDDED_FILES: &[(&str, &str)] = &[
-    ("flat/skin.hor", include_str!("../../assets/themes/flat/skin.hor")),
+/// The themes that Hex has beside those of Horizon. Its Graphite takes the place of the one there.
+const OWN_THEMES: &[(&str, &str)] = &[
     ("flat/themes/acrylic.hor", include_str!("../../assets/themes/flat/themes/acrylic.hor")),
     ("flat/themes/acrylic_light.hor", include_str!("../../assets/themes/flat/themes/acrylic_light.hor")),
     ("flat/themes/aero.hor", include_str!("../../assets/themes/flat/themes/aero.hor")),
-    ("flat/themes/dark.hor", include_str!("../../assets/themes/flat/themes/dark.hor")),
     ("flat/themes/graphite.hor", include_str!("../../assets/themes/flat/themes/graphite.hor")),
-    ("flat/themes/horizon.hor", include_str!("../../assets/themes/flat/themes/horizon.hor")),
-    ("flat/themes/light.hor", include_str!("../../assets/themes/flat/themes/light.hor")),
-    ("flat/themes/midnight.hor", include_str!("../../assets/themes/flat/themes/midnight.hor")),
-    ("flat/themes/slate.hor", include_str!("../../assets/themes/flat/themes/slate.hor")),
     ("flat/themes/solstice.hor", include_str!("../../assets/themes/flat/themes/solstice.hor")),
     ("flat/themes/solstice_day.hor", include_str!("../../assets/themes/flat/themes/solstice_day.hor")),
     ("flat/themes/solstice_day_dusk.hor", include_str!("../../assets/themes/flat/themes/solstice_day_dusk.hor")),
     ("flat/themes/solstice_day_noon.hor", include_str!("../../assets/themes/flat/themes/solstice_day_noon.hor")),
     ("flat/themes/solstice_dusk.hor", include_str!("../../assets/themes/flat/themes/solstice_dusk.hor")),
     ("flat/themes/solstice_noon.hor", include_str!("../../assets/themes/flat/themes/solstice_noon.hor")),
-    ("flat/themes/sunset.hor", include_str!("../../assets/themes/flat/themes/sunset.hor")),
-    ("flat/themes/visual_studio.hor", include_str!("../../assets/themes/flat/themes/visual_studio.hor")),
 ];
+
+/// The flat skin and all themes, with those of Hex first. Horizon has the skin, so its sizes are the same in every program.
+fn embedded() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    let is_own = |path: &str| OWN_THEMES.iter().any(|(own, _)| *own == path);
+    OWN_THEMES.iter().chain(FLAT.iter().filter(move |(path, _)| !is_own(path)))
+}
 
 pub(super) struct EmbeddedFlatResolver;
 
 impl AssetResolver for EmbeddedFlatResolver {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
         let normalized = path.replace('\\', "/");
-        EMBEDDED_FILES
-            .iter()
+        embedded()
             .find(|(k, _)| *k == normalized)
             .map(|(_, content)| content.as_bytes().to_vec())
     }
 
     fn list(&self, directory: &str, extension: &str) -> Vec<String> {
         let prefix = format!("{}/", directory.trim_end_matches('/').replace('\\', "/"));
-        EMBEDDED_FILES
-            .iter()
+        embedded()
             .filter_map(|(k, _)| k.strip_prefix(prefix.as_str()))
             .filter(|name| !name.contains('/') && name.ends_with(extension))
             .map(str::to_owned)
@@ -481,4 +476,53 @@ pub(super) fn load_skin_pack(theme_key: &str) -> Result<SkinPack, SkinLoadError>
     let pack = SkinPack::load_themed(FLAT_SKIN_PATH, &EmbeddedFlatResolver, Some(theme_key))?;
     loaded.insert(theme_key.to_owned(), pack.clone());
     Ok(pack)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    /// A second copy of the skin stood here once, and Hex went on with its old sizes when Horizon got new ones.
+    #[test]
+    fn hex_has_no_copy_of_what_horizon_has() {
+        let mut waiting = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("assets")];
+        let mut files = vec![];
+        while let Some(folder) = waiting.pop() {
+            for entry in std::fs::read_dir(&folder).expect("the assets of Hex") {
+                let path = entry.expect("an entry").path();
+                match path.extension() {
+                    _ if path.is_dir() => waiting.push(path),
+                    Some(kind) if kind == "hor" => files.push(path),
+                    _ => {}
+                }
+            }
+        }
+        assert!(files.len() >= OWN_THEMES.len(), "the themes of Hex weren't found");
+        let plain = |text: &str| text.split_whitespace().collect::<String>();
+        for path in &files {
+            assert_ne!(path.file_name().expect("a name"), "skin.hor", "{} is a skin, and Horizon has that", path.display());
+            let text = plain(&std::fs::read_to_string(path).expect("a text"));
+            let twin = FLAT.iter().find(|(_, theirs)| plain(theirs) == text);
+            assert!(twin.is_none(), "{} is the same as {} of Horizon", path.display(), twin.expect("the twin").0);
+        }
+        // Whoever gives a theme the name of one that Horizon has takes its place, which only Graphite is meant to.
+        let named_alike: Vec<&str> = OWN_THEMES.iter().map(|(path, _)| *path).filter(|own| FLAT.iter().any(|(path, _)| path == own)).collect();
+        assert_eq!(named_alike, ["flat/themes/graphite.hor"]);
+    }
+
+    #[test]
+    fn the_sizes_of_a_theme_are_those_of_horizon() {
+        let theirs = FLAT.iter().find(|(path, _)| *path == FLAT_SKIN_PATH).expect("the skin of Horizon").1;
+        assert_eq!(EmbeddedFlatResolver.read(FLAT_SKIN_PATH).as_deref(), Some(theirs.as_bytes()));
+        // A theme says colors. Windows Aero alone has the sizes of the system it looks like.
+        for (path, theme) in OWN_THEMES.iter().filter(|(path, _)| !path.ends_with("/aero.hor")) {
+            for size in ["corner_radius", "popup_radius", "card_radius", "row_height", "text_scale"] {
+                assert!(!theme.contains(size), "{path} says {size} itself");
+            }
+        }
+        for (key, _) in AVAILABLE_THEMES {
+            load_skin_pack(key).unwrap_or_else(|error| panic!("{key} can't be read, {error:?}"));
+        }
+    }
 }

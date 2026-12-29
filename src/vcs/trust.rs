@@ -90,11 +90,11 @@ impl Asked {
         let name = plain(&name);
         let first = self.shown.first().map_or_else(String::new, |first| format!(" ({first})"));
         match (&self.why, self.about) {
-            (Some(why), _) => format!("HexRS doesn't run git in {name}. {why}"),
+            (Some(why), _) => format!("Git is blocked for {name}. {why}"),
             (None, About::Settings) => {
-                format!("HexRS doesn't run git in {name} before you trust it{first}. Source Control asks about it.")
+                format!("Git is blocked for {name} until you trust the repository{first}. Open Source Control to decide.")
             }
-            (None, About::Hooks) => format!("{name} has hooks that you haven't trusted yet{first}."),
+            (None, About::Hooks) => format!("{name} contains hooks that you haven't trusted yet{first}."),
         }
     }
 }
@@ -294,6 +294,15 @@ pub(super) fn own_hooks(folder: &Path) -> Vec<String> {
     found(folder, true).map_or_else(|_| Vec::new(), |found| found.own_hooks.clone())
 }
 
+/// The entries of the repository's own config, as git writes them and in its order. `None` where only git can say what
+/// holds now: when a file is taken in, when something changed in between, and with a git that can't tell the scope.
+pub(super) fn own_entries(folder: &Path) -> Option<Vec<Vec<u8>>> {
+    let found = found(folder, true).ok()?;
+    // What is kept is looked at again with every question.
+    let is_kept = held(&KEPT).get(&found.place.root).is_some_and(|(_, kept)| Arc::ptr_eq(kept, &found));
+    found.own_entries.clone().filter(|_| is_kept)
+}
+
 pub(super) fn is_of_another_git(git: &mut Command) {
     for name in OF_ANOTHER_GIT {
         git.env_remove(name);
@@ -317,34 +326,34 @@ impl Place {
             if fs::symlink_metadata(at.join(".git")).is_ok() {
                 let whole = git_folders(at).filter(|(own, common)| is_whole(own, common));
                 let (own, common) = whole.ok_or_else(|| {
-                    format!("The .git in {} isn't complete, or it leads to another computer.", at.display())
+                    format!("The .git in {} is incomplete or points to another computer.", at.display())
                 })?;
                 return Ok(Self { root: at.to_path_buf(), own, common, is_bare: false });
             }
             let is_there = |name: &str| fs::symlink_metadata(at.join(name)).is_ok();
             if is_there("HEAD") && (is_there("objects") || is_there("commondir")) {
                 if is_there("commondir") || !is_whole(at, at) {
-                    return Err(format!("Git may take {} for a repository, but it isn't a whole one.", at.display()));
+                    return Err(format!("{} looks like a repository, but it is incomplete.", at.display()));
                 }
                 return Ok(Self { root: at.to_path_buf(), own: at.to_path_buf(), common: at.to_path_buf(), is_bare: true });
             }
         }
-        Err("There is no repository.".to_owned())
+        Err("No repository found.".to_owned())
     }
 
     /// The one that is `folder` itself.
     fn at(folder: &Path) -> Result<Self, String> {
         let place = Self::of(folder)?;
         let is_here = real(&place.root).is_some_and(|root| Some(root) == real(folder));
-        is_here.then_some(place).ok_or_else(|| format!("{} isn't a whole repository.", folder.display()))
+        is_here.then_some(place).ok_or_else(|| format!("{} isn't a complete repository.", folder.display()))
     }
 
     /// The folder of the submodule at `path` if there is a repository.
     fn submodule_at(&self, path: &[u8]) -> Result<Option<PathBuf>, String> {
-        let path = std::str::from_utf8(path).map_err(|_| "One of its submodules has a name that isn't text.")?;
+        let path = std::str::from_utf8(path).map_err(|_| "A submodule has a name that isn't valid UTF-8.")?;
         let path = Path::new(path);
         if !path.components().all(|part| matches!(part, Component::Normal(_))) {
-            return Err(format!("One of its submodules is outside of it ({}).", path.display()));
+            return Err(format!("A submodule is outside the repository ({}).", path.display()));
         }
         let folder = self.root.join(path);
         Ok(fs::symlink_metadata(folder.join(".git")).is_ok().then_some(folder))
@@ -463,7 +472,7 @@ fn alternates(root: &Path, objects: &Path, depth: usize, far: &mut Vec<String>) 
             continue;
         }
         let path = std::str::from_utf8(line).ok().filter(|line| !line.starts_with('"'));
-        let path = path.ok_or_else(|| format!("{} has a path that HexRS can't read.", file.display()))?;
+        let path = path.ok_or_else(|| format!("{} contains a path that Hex can't read.", file.display()))?;
         let next = objects.join(path);
         if leads_elsewhere(root, &next) {
             far.push(format!("objects/info/alternates = {path}"));
@@ -505,6 +514,8 @@ struct Found {
     push_mode: Option<&'static str>,
     /// Whether there is a remote to fetch from or to push to.
     has_remote: bool,
+    /// What git wrote of the repository's own entries, if it said of each entry where it counts.
+    own_entries: Option<Vec<Vec<u8>>>,
 }
 
 impl Found {
@@ -536,7 +547,7 @@ impl Found {
                 }
                 match named {
                     Some(named) => root.join(named),
-                    None => return Some(Asked::refused(root, About::Hooks, format!("HexRS can't tell where its hooks are ({path})."))),
+                    None => return Some(Asked::refused(root, About::Hooks, format!("Can't determine the hooks folder ({path})."))),
                 }
             }
         };
@@ -546,7 +557,7 @@ impl Found {
                 let is_known = asked.yes.as_ref().is_some_and(|(keys, sum)| is_trusted_now(About::Hooks, keys, sum));
                 (!is_known).then(|| Arc::new(asked))
             }
-            Err(why) => Some(Asked::refused(root, About::Hooks, format!("HexRS can't read its hooks. {why}"))),
+            Err(why) => Some(Asked::refused(root, About::Hooks, format!("Can't read the hooks. {why}"))),
         }
     }
 
@@ -561,12 +572,12 @@ impl Found {
         let mut left = MOST_IN_HOOKS;
         for entry in entries {
             let path = entry.map_err(told)?.path();
-            let name = path.file_name().and_then(|name| name.to_str()).ok_or("One has a name that isn't text.")?.to_owned();
+            let name = path.file_name().and_then(|name| name.to_str()).ok_or("A hook has a name that isn't valid UTF-8.")?.to_owned();
             let about = fs::metadata(&path).map_err(told)?;
             if about.is_dir() || name.ends_with(".sample") {
                 continue;
             }
-            left = left.checked_sub(about.len()).ok_or("They are too large.")?;
+            left = left.checked_sub(about.len()).ok_or("The hooks are too large to check.")?;
             let bytes = fs::read(&path).map_err(told)?;
             if !is_of_lfs(&name, &bytes) {
                 files.insert(name, bytes);
@@ -575,15 +586,15 @@ impl Found {
         if files.is_empty() {
             return Ok(None);
         }
-        let folder = real(folder).ok_or("Their folder can't be found.")?;
+        let folder = real(folder).ok_or("The hooks folder doesn't exist.")?;
         let parts = files.iter().flat_map(|(name, bytes)| [name.as_bytes(), bytes.as_slice()]);
         let sum = checksum(parts);
         let mut keys = vec![text_of(&folder)?];
         if self.place.belongs() {
-            keys.push(text_of(&real(&self.place.common).ok_or("Its git folder can't be found.")?)?);
+            keys.push(text_of(&real(&self.place.common).ok_or("The Git folder doesn't exist.")?)?);
         } else {
             // The same files would run somewhere else.
-            keys = vec![text_of(&real(&self.place.root).ok_or("Its folder can't be found.")?)?];
+            keys = vec![text_of(&real(&self.place.root).ok_or("The repository folder doesn't exist.")?)?];
         }
         Ok(Some(Asked {
             folder: self.place.root.clone(),
@@ -641,7 +652,7 @@ impl Gathered {
         self.asked.extend(found.hooks());
         match found.submodules() {
             Ok(folders) if depth >= MOST_NESTED && !folders.is_empty() => {
-                self.asked.push(Asked::refused(root, About::Settings, "Its submodules go too deep.".to_owned()));
+                self.asked.push(Asked::refused(root, About::Settings, "Submodules are nested too deeply.".to_owned()));
             }
             Ok(folders) => folders.iter().for_each(|folder| self.repository(folder, true, depth + 1)),
             Err(why) => self.asked.push(Asked::refused(root, About::Settings, why)),
@@ -657,7 +668,7 @@ impl Gathered {
     fn target(&mut self, root: &Path, address: &str, depth: usize) {
         for to in targets(root, address) {
             if is_link_elsewhere(root, &to) || fs::metadata(&to).is_ok_and(|to| to.is_file()) {
-                let why = "It isn't a folder, and HexRS doesn't follow where it leads.".to_owned();
+                let why = "Not a folder. Symbolic links aren't followed.".to_owned();
                 self.asked.push(Asked::refused(&to, About::Settings, why));
                 continue;
             }
@@ -669,7 +680,7 @@ impl Gathered {
             match Place::at(&to) {
                 Ok(place) if real(&place.own).is_some_and(|own| self.looked_at.contains(&own)) => {}
                 Ok(_) if depth >= MOST_NESTED => {
-                    self.asked.push(Asked::refused(&to, About::Settings, "One leads to the next too often.".to_owned()));
+                    self.asked.push(Asked::refused(&to, About::Settings, "Too many repositories that push to each other.".to_owned()));
                 }
                 Ok(_) => {
                     // Git doesn't push on from there.
@@ -709,20 +720,21 @@ fn read(place: Place, seen: &Seen) -> Result<Found, String> {
     let has_include = seen.mentions("include");
     // Git goes to every folder that is named there, so a path to another computer has to be found before.
     let taken_in = if has_include || seen.mentions("worktree") { taken_in(&place, &files)? } else { Vec::new() };
-    let lines = settings_in(&place.root)?;
+    let (lines, has_scopes) = settings_in(&place.root)?;
 
     let own: Vec<&Line> = lines.iter().filter(|line| line.is_own).collect();
     let of_file = |line: &Line| real(&place.root.join(&line.setting.origin));
     if !has_include {
         let known: Vec<PathBuf> = files.iter().filter_map(|file| real(file)).collect();
         if let Some(line) = own.iter().find(|line| of_file(line).is_none_or(|file| !known.contains(&file))) {
-            return Err(format!("Git takes settings from {}, where HexRS didn't look for them.", line.setting.origin));
+            return Err(format!("Git reads settings from {}, which Hex hasn't checked.", line.setting.origin));
         }
     }
     if own.is_empty() && seen.says_something() {
         return Err(why_not_read(&place.root)?);
     }
-    judge(place, seen, &lines, &taken_in)
+    let own_entries = has_scopes.then(|| own.iter().map(|line| line.raw.clone()).collect());
+    Ok(Found { own_entries, ..judge(place, seen, &lines, &taken_in)? })
 }
 
 /// Compares what stands in the settings and lies beside them with what is harmless.
@@ -749,10 +761,10 @@ fn judge(place: Place, seen: &Seen, lines: &[Line], taken_in: &[TakenIn]) -> Res
     let tree = settings.iter().rfind(|setting| setting.key == "core.worktree").and_then(|setting| setting.value.as_ref());
     let is_submodule = !place.is_linked() && tree.is_some_and(|tree| is_same_folder(&place.own.join(tree), &place.root));
     if !place.is_bare && !place.root.join(".git").is_dir() && !is_submodule && !place.belongs() {
-        parts.push(Part::new(format!(".git leads to {}", place.own.display()), b""));
+        parts.push(Part::new(format!(".git points to {}", place.own.display()), b""));
     }
     if place.is_linked() && !place.belongs() {
-        parts.push(Part::new(format!("Its settings and hooks are those in {}", place.common.display()), b""));
+        parts.push(Part::new(format!("Uses the settings and hooks in {}", place.common.display()), b""));
     }
     shown.extend(parts.iter().map(|part| shortened(&part.shown)));
 
@@ -764,7 +776,7 @@ fn judge(place: Place, seen: &Seen, lines: &[Line], taken_in: &[TakenIn]) -> Res
         let mut raw: Vec<Vec<u8>> = Vec::new();
         for (line, setting) in own.iter().zip(&settings) {
             if is_unknown(setting) || with_addresses && has_an_address(&setting.key) {
-                let file = of_file(line).ok_or_else(|| format!("{} can't be found.", setting.origin))?;
+                let file = of_file(line).ok_or_else(|| format!("{} doesn't exist.", setting.origin))?;
                 raw.push(text_of(&file)?.into_bytes());
                 raw.push(line.raw.clone());
             }
@@ -797,7 +809,7 @@ fn judge(place: Place, seen: &Seen, lines: &[Line], taken_in: &[TakenIn]) -> Res
             (false, _) => vec![&place.root],
         };
         for folder in folders {
-            let key = text_of(&real(folder).ok_or_else(|| format!("{} can't be found.", folder.display()))?)?;
+            let key = text_of(&real(folder).ok_or_else(|| format!("{} doesn't exist.", folder.display()))?)?;
             if !keys.contains(&key) {
                 keys.push(key);
             }
@@ -836,7 +848,7 @@ fn judge(place: Place, seen: &Seen, lines: &[Line], taken_in: &[TakenIn]) -> Res
         let what = setting.key.strip_prefix("remote.").and_then(|key| key.rsplit_once('.')).map(|(_, what)| what);
         matches!(what, Some("url" | "pushurl" | "vcs")) && setting.value.as_ref().is_some_and(|value| !value.is_empty())
     });
-    Ok(Found { place, shown, keys, sum, hooks_path, own_hooks, addresses, at_home, recurses, push_mode, has_remote })
+    Ok(Found { place, shown, keys, sum, hooks_path, own_hooks, addresses, at_home, recurses, push_mode, has_remote, own_entries: None })
 }
 
 /// A file that others take in: where it really is, what is in it, and its entries.
@@ -853,7 +865,7 @@ fn taken_in(place: &Place, files: &[PathBuf]) -> Result<Vec<TakenIn>, String> {
             continue;
         }
         if taken.len() >= MOST_INCLUDES {
-            return Err("Its settings take in too many files.".to_owned());
+            return Err("The settings include too many files.".to_owned());
         }
         let lines = settings_of_file(&at)?;
         let folder = file.parent().unwrap_or(&place.root);
@@ -863,10 +875,10 @@ fn taken_in(place: &Place, files: &[PathBuf]) -> Result<Vec<TakenIn>, String> {
                 continue;
             }
             let value = value.as_deref().unwrap_or_default();
-            let named = expand(value).ok_or_else(|| format!("HexRS can't tell where {} leads.", shortened(&format!("{key} = {value}"))))?;
+            let named = expand(value).ok_or_else(|| format!("Can't determine the target of {}.", shortened(&format!("{key} = {value}"))))?;
             let next = if is_include { folder.join(named) } else { place.own.join(named) };
             if leads_elsewhere(&place.root, &next) {
-                return Err(format!("Its settings lead to another computer ({}).", shortened(&format!("{key} = {value}"))));
+                return Err(format!("The settings point to another computer ({}).", shortened(&format!("{key} = {value}"))));
             }
             if is_include {
                 open.push((next, false));
@@ -904,8 +916,8 @@ fn settings_of_file(file: &Path) -> Result<Vec<Line>, String> {
     Ok(entries.map(|entry| line_of(entry, String::new(), true)).collect())
 }
 
-/// Every entry that counts in `root`, in the order in which git reads them.
-fn settings_in(root: &Path) -> Result<Vec<Line>, String> {
+/// Every entry that counts in `root`, in the order in which git reads them, and whether git said of each where it counts.
+fn settings_in(root: &Path) -> Result<(Vec<Line>, bool), String> {
     let ask = |scope: &[&str]| {
         let mut git = hidden_git();
         git.current_dir(root).args(["config", "--list", "--show-origin", "-z"]).args(scope);
@@ -922,7 +934,7 @@ fn settings_in(root: &Path) -> Result<Vec<Line>, String> {
                     lines.push(line_of(entry, origin_of(origin), !scope.is_empty()));
                 }
             }
-            return Ok(as_own_where_known(lines));
+            return Ok((as_own_where_known(lines), false));
         }
         said => said?,
     };
@@ -932,7 +944,7 @@ fn settings_in(root: &Path) -> Result<Vec<Line>, String> {
         let is_own = ![b"system".as_slice(), b"global", b"command"].contains(&scope);
         lines.push(line_of(entry, origin_of(origin), is_own));
     }
-    Ok(lines)
+    Ok((lines, true))
 }
 
 /// From one list of the repository's own entries and one of all, the second with what is its own marked. What is only
@@ -971,7 +983,7 @@ fn why_not_read(root: &Path) -> Result<String, String> {
     let (_, _, why) = finish(git, &["rev-parse"], None, DEFAULT_TIMEOUT)?;
     let why = String::from_utf8_lossy(&why);
     let why = why.trim();
-    Ok(if why.is_empty() { "Git doesn't read its settings, and HexRS can't tell why.".to_owned() } else { why.to_owned() })
+    Ok(if why.is_empty() { "Git can't read the settings and reports no reason.".to_owned() } else { why.to_owned() })
 }
 
 /// A path as git reads one from its settings. `None` for the home of somebody else, the folder git is installed in and
@@ -989,7 +1001,7 @@ fn real(path: &Path) -> Option<PathBuf> {
 }
 
 fn text_of(path: &Path) -> Result<String, String> {
-    path.to_str().map(str::to_owned).ok_or_else(|| format!("{} has a name that isn't text.", path.display()))
+    path.to_str().map(str::to_owned).ok_or_else(|| format!("{} has a name that isn't valid UTF-8.", path.display()))
 }
 
 /// Each part with its length, so that nothing can move from one to the next.

@@ -1,9 +1,8 @@
-//! The requests the HIDL server names itself, typed (`hidl/layoutTree`,
-//! `hidl/updateKnowledge`), and the events a host or the Hex designer reads their results from.
+//! The request the HIDL server names itself, typed (`hidl/updateKnowledge`), and the events a host or the Hex designer reads the
+//! results of all such requests from.
 //!
-//! Shapes are the ones the server answers with (`hidl-services/src/lsp/mod.rs`:
-//! `req_layout_tree`, the `hidl/updateKnowledge` arm, `layout_node_to_json`). A
-//! field the server may leave out is optional here, a field it always writes is not.
+//! Shapes are the ones the server answers with (the `hidl/updateKnowledge` arm of `hidl-services/src/lsp/mod.rs`). A field the
+//! server may leave out is optional here, a field it always writes is not.
 //!
 //! Every request goes through [`super::Tools`], which only asks a server of a folder that is
 //! trusted, sends the document's pending edits first, and keeps the document
@@ -12,83 +11,19 @@
 //!
 //! [`stale`]: ExtensionEvent::is_stale
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use horizon_tooling::{
-    CustomError, CustomRequest, LspRange, TextDocumentIdentifier, decode_result,
-};
-use serde::{Deserialize, Serialize};
+use horizon_tooling::{CustomError, CustomRequest, decode_result};
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::lsp::RequestId;
-
-/// Parameters of the requests about one document: `{ textDocument: { uri } }`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DocumentParams {
-    pub text_document: TextDocumentIdentifier,
-}
-
-impl DocumentParams {
-    pub fn for_path(path: &std::path::Path) -> Self {
-        Self {
-            text_document: TextDocumentIdentifier {
-                uri: horizon_tooling::lsp_sync::file_uri(&path.to_string_lossy()),
-            },
-        }
-    }
-}
-
-/// One node of the component tree of a layout (`hidl/layoutTree`), for the designer.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct HidlLayoutNode {
-    /// The component kind (`Panel`, `Label`, ...) as the server names it.
-    pub kind: String,
-    #[serde(default)]
-    pub name: Option<String>,
-    #[serde(default)]
-    pub style: Option<String>,
-    /// Where it is written in the document.
-    pub range: LspRange,
-    /// Its properties as written, by name.
-    #[serde(default)]
-    pub properties: BTreeMap<String, String>,
-    #[serde(default)]
-    pub children: Vec<HidlLayoutNode>,
-}
-
-impl HidlLayoutNode {
-    /// This node and everything under it, parents first.
-    pub fn walk(&self) -> Vec<&HidlLayoutNode> {
-        let mut out = vec![self];
-        for child in &self.children {
-            out.extend(child.walk());
-        }
-        out
-    }
-}
-
-/// What the server answers `hidl/layoutTree` with.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct LayoutTreeResult {
-    #[serde(default)]
-    pub nodes: Vec<HidlLayoutNode>,
-}
 
 /// What the server answers `hidl/updateKnowledge` with.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct KnowledgeAck {
     #[serde(default)]
     pub ok: bool,
-}
-
-/// `hidl/layoutTree`: the component tree of a document.
-pub struct LayoutTreeRequest;
-impl CustomRequest for LayoutTreeRequest {
-    const METHOD: &'static str = "hidl/layoutTree";
-    type Params = DocumentParams;
-    type Result = LayoutTreeResult;
 }
 
 /// `hidl/updateKnowledge`: the same payload as `initializationOptions`, applied to a running server.
@@ -115,7 +50,7 @@ impl std::fmt::Display for ExtensionRefusal {
         match self {
             Self::Disabled(server) => write!(f, "language server '{server}' is disabled"),
             Self::NotTrusted(server) => {
-                write!(f, "'{server}' waits until this folder is trusted")
+                write!(f, "'{server}' is blocked until you trust this folder")
             }
             Self::Failed(error) => write!(f, "{error}"),
         }
@@ -144,18 +79,6 @@ pub enum ExtensionRoute {
 /// What one request of a server's own came to, from [`super::ToolsUpdate::extensions`].
 #[derive(Debug, Clone)]
 pub enum ExtensionEvent {
-    /// `hidl/layoutTree` for the designer.
-    LayoutTree {
-        id: RequestId,
-        path: PathBuf,
-        server_key: String,
-        version: Option<i32>,
-        stale: bool,
-        result: Result<Vec<HidlLayoutNode>, CustomError>,
-        /// The server's answer as it came, so the designer sees `@range`/`@choices` annotations,
-        /// handlers, styles, slots and `hasErrors` the node list leaves out. `None` on a failure.
-        raw: Option<Value>,
-    },
     /// `hidl/updateKnowledge` acknowledged by one server.
     KnowledgeUpdated {
         id: RequestId,
@@ -179,8 +102,7 @@ pub enum ExtensionEvent {
 impl ExtensionEvent {
     pub fn id(&self) -> RequestId {
         match self {
-            Self::LayoutTree { id, .. }
-            | Self::KnowledgeUpdated { id, .. }
+            Self::KnowledgeUpdated { id, .. }
             | Self::Custom { id, .. } => *id,
         }
     }
@@ -188,7 +110,7 @@ impl ExtensionEvent {
     /// Whether the document changed after the server answered about it.
     pub fn is_stale(&self) -> bool {
         match self {
-            Self::LayoutTree { stale, .. } | Self::Custom { stale, .. } => *stale,
+            Self::Custom { stale, .. } => *stale,
             Self::KnowledgeUpdated { .. } => false,
         }
     }
@@ -212,19 +134,10 @@ impl ExtensionEvent {
     /// One line for a status bar or the output channel.
     pub fn summary(&self) -> String {
         match self {
-            Self::LayoutTree { path, result, stale, .. } => match result {
-                Ok(nodes) => format!(
-                    "Layout tree of {}: {}{}",
-                    name_of(path),
-                    crate::words::counted(nodes.iter().map(|n| n.walk().len()).sum(), "node"),
-                    if *stale { " (document changed since)" } else { "" }
-                ),
-                Err(e) => format!("Layout tree of {} failed: {e}", name_of(path)),
-            },
             Self::KnowledgeUpdated { server_key, result, .. } => match result {
                 Ok(true) => format!("HIDL knowledge updated in {server_key}"),
-                Ok(false) => format!("HIDL server {server_key} did not accept the knowledge update"),
-                Err(e) => format!("HIDL knowledge update failed: {e}"),
+                Ok(false) => format!("HIDL server {server_key} rejected the knowledge update"),
+                Err(e) => format!("Can't update the HIDL knowledge: {e}"),
             },
             Self::Custom { method, value, .. } => match value {
                 Ok(_) => format!("{method} answered"),
@@ -232,10 +145,4 @@ impl ExtensionEvent {
             },
         }
     }
-}
-
-fn name_of(path: &std::path::Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string())
 }

@@ -13,34 +13,37 @@ use horizon::ui::WidgetId;
 use horizon::ui::editor::CodeEditor;
 use horizon_tooling::{Answer, CompletionTrigger, LspPosition, LspRange, PositionEncodingKind};
 
+use crate::app::rooms::Reference;
 use crate::app::shell::{NoticeAction, NoticeSeverity};
 use crate::bridge::{AppAction, BottomTab};
-use crate::dock::{BOTTOM_ID, DockWorkbenchHost, SIDEBAR_ID};
+use crate::dock::{BOTTOM_ID, DockWorkbenchHost};
 use crate::editor::EditorTab;
 use crate::tools::lifecycle::{DocumentLifecycleOutcome, MissingServerNotice, ServerSelection};
 use crate::tools::lsp::{Edited, LspCompleted, LspEvent, LspRequestKind};
 use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::tasks::{TaskGroup, TaskPlan};
-use crate::tools::{
-    DebugManagerEvent, DebugPanel, ExtensionEvent, OutputPanel, ProblemsPanel, Tools,
-};
+use crate::tools::{DebugManagerEvent, ExtensionEvent, ProblemsPanel, Tools};
 
 pub(in crate::app) mod data_tip;
+mod debug_views;
 mod debuggers;
 mod extras;
 mod kept_stops;
+pub(in crate::app) mod logs;
 mod overlays;
 mod renamed_files;
 mod run;
 pub(in crate::app) mod sessions;
 mod setup;
-mod setup_f5;
+mod task_files;
 pub(in crate::app) mod stop_menu;
 mod workspace_edits;
 #[cfg(test)]
 mod workspace_edits_tests;
 
 pub(super) use extras::{ExtrasState, FileAnswer, PanelIds};
+pub(super) use renamed_files::follow;
+pub(super) use workspace_edits::tab_of;
 pub(super) use sessions::{
     CodeActionsSession, CompletionSession, HoverSession, IntelligenceState,
     RenameSession, RequestMark,
@@ -53,6 +56,8 @@ pub(super) struct ToolsState {
     pub(super) pending_clipboard: Option<String>,
     /// The game that runs, as the debugger knows it.
     pub(super) debugged_game: Option<run::DebuggedGame>,
+    /// What begins once the program that was debugged before is gone.
+    waits: Option<run::Waits>,
     /// Most recently resolved task plan (never executed here; handed to terminal/host).
     pub(super) pending_task_plan: Option<TaskPlan>,
     /// What the language servers answered, with the guarded ways to act on it (completion list,
@@ -72,22 +77,23 @@ pub(super) struct ToolsState {
     centers_stop: bool,
     /// Tracks whether `DebugPanel` needs a snapshot refresh on this tick.
     pub(super) debug_panel_dirty: bool,
-    pub(super) debug_trust_needed: bool,
     /// What waits for the user's yes to a folder.
     pub(super) after_trust: Option<run::AfterTrust>,
     /// What the card says that offers a way on after a start that was refused.
     refused: Option<String>,
     /// The Python that was found to have debugpy.
     pub(super) python_with_debugpy: Option<String>,
-    /// Tracks whether `OutputPanel` needs a snapshot refresh on this tick.
-    pub(super) output_panel_dirty: bool,
     /// Cached project summary from the last workspace open (read-only discovery).
     pub(super) project_summary: Option<crate::tools::ProjectSummary>,
-    /// Where the debug toolbar, scrubber, console, values pane and task picker are mounted.
+    /// Where the console, the values pane, the task picker and what stands over the code are mounted.
     pub(super) panel_ids: PanelIds,
+    pub(super) debug_views: debug_views::DebugViews,
+    pub(super) logs: logs::Logs,
     /// What the extended LSP requests answered (colors, links, inline values, semantic tokens,
     /// resolves).
     pub(super) extras: ExtrasState,
+    /// Whether the file on screen was looked at for mistakes.
+    pub(super) checked: super::checked::CheckedState,
     /// What the language servers still need (the `⚠ Set Up` item and its dialog).
     pub(super) setup: setup::SetupState,
     /// The debugger that is being fetched and the build that F5 waits for.
@@ -96,8 +102,6 @@ pub(super) struct ToolsState {
     pub(super) stop_prompt: Option<stop_menu::StopPrompt>,
     /// Which project the breakpoints are of, and when they are written.
     pub(super) stops: kept_stops::StopsState,
-    /// The window of "Configure Tasks" (`app/tools/setup_f5.rs`).
-    pub(super) setup_f5: setup_f5::SetupF5State,
 }
 
 impl super::HexApp {
@@ -137,7 +141,6 @@ impl super::HexApp {
             .on_workspace_changed(primary, extra, &open_docs, true);
         self.tools_record_outcomes(outcomes);
         self.tools_state.debug_panel_dirty = true;
-        self.tools_state.output_panel_dirty = true;
     }
 
     /// Connects a newly opened document to its language server (respecting trust/opt-in gating)
@@ -254,31 +257,6 @@ impl super::HexApp {
     /// Stops servers rooted under a folder before deletion/move.
     pub(super) fn tools_on_folder_deleting(&mut self, folder: &Path) {
         self.tools.on_folder_deleting(folder);
-        self.tools_state.output_panel_dirty = true;
-    }
-
-    /// Launches debugging scoped to a single test filter (called by Slot 1 for
-    /// `testing_take_debug_request()`).
-    #[allow(dead_code)]
-    pub(super) fn tools_debug_test(&mut self, test_name: &str, cwd: Option<&Path>) {
-        let name = test_name.trim();
-        let target_cwd = cwd.map(Path::to_path_buf).or_else(|| self.primary_root());
-        if name.is_empty() {
-            self.tools_debug_or_continue();
-            return;
-        }
-        self.set_status(
-            format!(
-                "Debugging test '{name}'{}",
-                target_cwd
-                    .as_ref()
-                    .map(|p| format!(" in {}", p.display()))
-                    .unwrap_or_default()
-            ),
-            false,
-        );
-        self.tools_debug_or_continue();
-        self.tools_state.debug_panel_dirty = true;
     }
 
     /// Returns the most recently resolved `TaskPlan` for the terminal/host to execute.
@@ -346,7 +324,7 @@ impl super::HexApp {
             "lsp.document_symbols" => {
                 if let Some(loc) = self.active_location() {
                     if self.tools.request_document_symbols(&loc.path).is_none() {
-                        self.tools_notify_no_server(&loc.path, "The list of symbols");
+                        self.tools_notify_no_server(&loc.path, "Go to Symbol");
                     }
                 }
                 true
@@ -362,7 +340,7 @@ impl super::HexApp {
             "debug.copy_call_stack" => {
                 if let Some(text) = self.tools.copy_call_stack() {
                     self.tools_state.pending_clipboard = Some(text);
-                    self.set_status("Copied call stack to clipboard", false);
+                    self.set_status("Call stack copied", false);
                 } else {
                     self.set_status("No call stack to copy", false);
                 }
@@ -375,11 +353,6 @@ impl super::HexApp {
                 self.tools_state.last_gutter_path = None;
                 self.tools_sync_active_editor_gutter();
                 self.tools_state.debug_panel_dirty = true;
-                true
-            }
-            "hidl.build_exe" => {
-                self.hidl_build_open();
-                self.hidl_build_start();
                 true
             }
             "debug.continue" => {
@@ -400,7 +373,9 @@ impl super::HexApp {
                 true
             }
             "run.without_debugging" => {
-                self.tools_run_without_debugging();
+                if !self.tools_waits_for_the_last(run::Waits::Run) {
+                    self.tools_run_without_debugging();
+                }
                 true
             }
             "run.select_target" => {
@@ -433,7 +408,6 @@ impl super::HexApp {
             }
             "tools.show_server_output" => {
                 self.tools.output.set_active_channel(OutputChannelId::LanguageServers);
-                self.tools_state.output_panel_dirty = true;
                 self.queue.push(AppAction::ShowBottomTab(BottomTab::Output));
                 true
             }
@@ -442,10 +416,6 @@ impl super::HexApp {
                 let actions = self.tools.dispatch_command(norm, loc.as_ref());
                 self.queue.extend(actions);
                 self.tools_state.debug_panel_dirty = true;
-                true
-            }
-            "hidl.layout_tree" => {
-                self.tools_hidl_layout_tree();
                 true
             }
             "hidl.update_knowledge" => {
@@ -461,31 +431,7 @@ impl super::HexApp {
                 true
             }
             "tasks.run_task" => {
-                if self.tools_show_task_picker() {
-                    return true;
-                }
-                let active = self.editor.active_path().map(Path::to_path_buf);
-                let found = self.tools.refresh_tasks(active.as_deref(), None);
-                if found.is_empty() {
-                    self.tools.output.append_line(
-                        OutputChannelId::Tasks,
-                        "This folder has no tasks yet. Configure Tasks in the Run menu writes a file with them.",
-                        OutputStream::System,
-                        false,
-                    );
-                } else {
-                    for task in &found {
-                        self.tools.output.append_line(
-                            OutputChannelId::Tasks,
-                            format!("[{}] {} — {}", task.group.as_str(), task.name, task.command),
-                            OutputStream::System,
-                            false,
-                        );
-                    }
-                }
-                self.tools_state.output_panel_dirty = true;
-                self.queue
-                    .push(AppAction::RevealBottomTab(BottomTab::Output));
+                self.tools_pick_task();
                 true
             }
             _ => self.tools_handle_extra_command(cmd_id),
@@ -533,7 +479,7 @@ impl super::HexApp {
             .request_hover(&mark.path, mark.lsp.line, mark.lsp.character);
         match id {
             Some(_) => self.tools_keep_mark(id, mark),
-            None => self.tools_notify_no_server(&mark.path, "The hover tooltip"),
+            None => self.tools_notify_no_server(&mark.path, "Hover information"),
         }
     }
 
@@ -646,7 +592,6 @@ impl super::HexApp {
                     false,
                 );
                 self.tools_state.pending_task_plan = Some(plan);
-                self.tools_state.output_panel_dirty = true;
                 self.queue
                     .push(AppAction::RevealBottomTab(BottomTab::Output));
             }
@@ -669,7 +614,7 @@ impl super::HexApp {
                     self.tools_state.pending_task_plan = Some(plan);
                     return;
                 } else {
-                    self.set_status("No build task yet. Configure Tasks in the Run menu sets one up.", false);
+                    self.set_status("No build task. Create one with Run > Configure Tasks.", false);
                 }
                 self.queue
                     .push(AppAction::RevealBottomTab(BottomTab::Output));
@@ -677,21 +622,21 @@ impl super::HexApp {
             Err(err) => {
                 self.tools.output.append_line(
                     OutputChannelId::Tasks,
-                    format!("Build task resolution failed: {err}"),
+                    format!("Can't resolve the build task: {err}"),
                     OutputStream::Stderr,
                     true,
                 );
-                self.tools_state.output_panel_dirty = true;
                 self.set_status(err, true);
             }
         }
     }
 
-    fn tools_queue_debug_actions(&mut self, actions: Vec<AppAction>) {
+    /// Goes where the debugger says. A file that it names and that isn't there is no fault of somebody's project.
+    pub(in crate::app) fn tools_queue_debug_actions(&mut self, actions: Vec<AppAction>) {
         use crate::tools::debug::debug_source_identity;
 
         for mut action in actions {
-            if let AppAction::OpenFileAt { path, .. } = &mut action {
+            if let AppAction::OpenFileAt { path, line, .. } = &mut action {
                 let canonical = debug_source_identity(path);
                 let tab_path =
                     self.editor
@@ -701,6 +646,11 @@ impl super::HexApp {
                         .find(|open| {
                             *open == path.as_path() || debug_source_identity(open) == canonical
                         });
+                if tab_path.is_none() && canonical.try_exists().is_ok_and(|there| !there) {
+                    let says = format!("The debugger reports line {} of {}, but the file wasn't found", *line + 1, canonical.display());
+                    self.set_status(says, true);
+                    continue;
+                }
                 *path = tab_path.map_or(canonical, Path::to_path_buf);
             }
             self.queue.push(action);
@@ -773,12 +723,12 @@ impl super::HexApp {
     pub(super) fn tools_poll(&mut self, c: &mut SceneContext<'_>) {
         // Before a breakpoint is taken away, for a game that was started to wait for it.
         self.tools_follow_game();
+        self.tools_start_what_waits();
         // 0. The pointer, for the hover that follows it (`intelligence_poll` runs right after).
         // Out of the window it rests on nothing.
         let at = if c.input.is_pointer_away() { horizon_core::Vec2::splat(-1.0e9) } else { c.input.mouse };
         self.intelligence_note_pointer(at);
         self.tools_setup_frame();
-        self.tools_poll_setup_f5();
         self.stops_follow_typing();
         self.debug_poll_install();
         self.debug_poll_python();
@@ -814,9 +764,6 @@ impl super::HexApp {
         self.tools_queue_debug_actions(update.actions);
         if update.diagnostics_changed {
             self.diagnostics_dirty = true;
-        }
-        if update.output_changed {
-            self.tools_state.output_panel_dirty = true;
         }
         for ev in update.lsp_events {
             self.tools_handle_lsp_event(ev);
@@ -914,62 +861,44 @@ impl super::HexApp {
             self.tools_show_debug_panel();
         }
 
-        // 4. Drain DebugPanel actions once and refresh only when dirty.
-        let mut debug_widgets_dirty = self.tools_state.debug_panel_dirty;
-        let dbg_id = self.debug_panel;
-        let mut debug_actions = Vec::new();
-        if let Some(wb_id) = self.workbench_host
-            && let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id)
-        {
-            let mut pane_ui = wb.dock_host.ensure_pane_ui(SIDEBAR_ID);
-            if let Some(panel) = dbg_id.and_then(|id| pane_ui.get_mut::<DebugPanel>(id)) {
-                let actions = panel.apply_to_tools(&mut self.tools);
-                if !actions.is_empty() {
-                    self.tools_state.debug_panel_dirty = true;
-                    debug_widgets_dirty = true;
-                    self.tools_state.last_gutter_path = None;
-                    debug_actions = actions;
-                }
-                if self.tools_state.debug_panel_dirty {
-                    panel.sync_from_tools(&self.tools);
-                    self.tools_state.debug_panel_dirty = false;
-                }
-            }
-        }
-        self.tools_queue_debug_actions(debug_actions);
+        // 4. The view Run and Debug, the tools in the row of the tabs and Time Travel.
+        self.debug_poll_panel();
+        self.debug_poll_views();
 
-        // 4b. Debug toolbar, scrubber, console, HIDL values and task picker.
-        self.tools_poll_debug_widgets(debug_widgets_dirty);
-
-        // 5. Drain ProblemsPanel and OutputPanel actions once.
+        // 5. Drain ProblemsPanel actions once.
         let prob_id = self.problems_panel;
-        let out_id = self.output_panel;
-        let mut fix_request = None;
-        if let Some(wb_id) = self.workbench_host
+        let (mut asked, mut fix_request) = (Vec::new(), None);
+        let host = self.workbench_host.and_then(|host| self.ui.get::<DockWorkbenchHost>(host));
+        // Touching a widget lays it out again.
+        let has_news = host.zip(prob_id).is_some_and(|(host, id)| {
+            host.dock_host.ensure_pane_ui(BOTTOM_ID).get::<ProblemsPanel>(id).is_some_and(|panel| panel.has_news())
+        });
+        if has_news
+            && let Some(wb_id) = self.workbench_host
             && let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id)
         {
             let mut pane_ui = wb.dock_host.ensure_pane_ui(BOTTOM_ID);
             if let Some(panel) = prob_id.and_then(|id| pane_ui.get_mut::<ProblemsPanel>(id)) {
-                self.queue.extend(panel.drain_app_actions());
+                asked = panel.drain_app_actions();
                 fix_request = panel.take_fix_request();
-                if panel.take_clear_requested() {
+                if panel.take_forget_request() {
                     self.tools.clear_build_problems();
                     self.terminal_problems.clear();
                     self.diagnostics_dirty = true;
                 }
             }
-            if let Some(panel) = out_id.and_then(|id| pane_ui.get_mut::<OutputPanel>(id)) {
-                let actions = panel.apply_to_tools(&mut self.tools);
-                self.queue.extend(actions);
-                if self.tools_state.output_panel_dirty {
-                    panel.sync_from_tools(&self.tools);
-                    self.tools_state.output_panel_dirty = false;
-                }
+        }
+        for mut action in asked {
+            if let AppAction::OpenFileAt { path, line, column } = &mut action {
+                *column = self.rooms_byte_at(path, *line, *column);
             }
+            self.queue.push(action);
         }
         if let Some(item) = fix_request {
             self.guidance_fix(&item);
         }
+        // What was said on the way here is seen in the same frame.
+        self.logs_poll();
 
         // 6. Keep active editor gutter marks, line heat, live values & debug execution line
         // synchronized.
@@ -1009,35 +938,21 @@ impl super::HexApp {
                 self.tools.output.append_line(
                     OutputChannelId::LanguageServers,
                     format!(
-                        "Project files changed for '{server_name}' in {}. Restart requested.",
+                        "Project files changed for '{server_name}' in {}. Restarting.",
                         root.display()
                     ),
                     OutputStream::System,
                     false,
                 );
-                self.tools_state.output_panel_dirty = true;
-            }
-            LspEvent::ServerMissing {
-                spec_name,
-                install_hint,
-                ..
-            } => {
-                let msg = match install_hint {
-                    Some(h) => format!("Language server '{spec_name}' is not installed ({h})"),
-                    None => format!("Language server '{spec_name}' is not installed"),
-                };
-                self.set_status(msg, false);
-                self.tools_state.output_panel_dirty = true;
             }
             LspEvent::ServerFailed { server_key, reason } => {
-                self.tools_state.output_panel_dirty = true;
                 let failed = self.tools.lsp.failed_server(&server_key).map(|(spec, path)| {
                     let command = self.tools.catalog.command_for(spec).to_owned();
                     MissingServerNotice {
                         path: path.map(Path::to_path_buf).unwrap_or_default(),
                         server_name: spec.name.clone(),
                         language_id: spec.language_id.clone(),
-                        message: format!("{command} doesn't run. {reason}"),
+                        message: format!("Can't start {command}: {reason}"),
                         command,
                         install_hint: spec.install.clone(),
                         can_quiet: true,
@@ -1051,7 +966,6 @@ impl super::HexApp {
                 }
             }
             LspEvent::Message { server, said } => {
-                self.tools_state.output_panel_dirty = true;
                 if said.warning {
                     let show = AppAction::RunCommand("tools.show_server_output".to_owned());
                     let show = NoticeAction::new("Show Output", show);
@@ -1060,12 +974,11 @@ impl super::HexApp {
             }
             LspEvent::Question { server, question, asker } => self.tools_ask(question, &server, asker),
             LspEvent::EditRequest { server, asked, asker } => self.tools_make_asked_edit(&asked, &server, &asker),
-            LspEvent::Refresh(_) => self.tools_state.output_panel_dirty = true,
             LspEvent::Diagnostics(_) => {
                 self.diagnostics_dirty = true;
             }
-            // `Tools::poll` turns these into `ToolsUpdate::extensions`; none is left in `lsp_events`.
-            LspEvent::Extension(_) => {}
+            // `Tools::poll` asks again, and turns extensions into `ToolsUpdate::extensions`.
+            LspEvent::Refresh(_) | LspEvent::Extension(_) => {}
         }
     }
 
@@ -1073,7 +986,7 @@ impl super::HexApp {
         if self.whole_file_answered(&done) {
             return;
         }
-        if self.rooms_take_calls(&done) || self.tools_handle_extra_response(&done) {
+        if self.rooms_take_answer(&done) || self.tools_handle_extra_response(&done) {
             return;
         }
         if self.intelligence_handle_response(&done) {
@@ -1104,7 +1017,7 @@ impl super::HexApp {
                 }
             }
             (_, Answer::Failed(err)) => {
-                self.set_status(format!("LSP error: {err}"), true);
+                self.set_status(format!("Language server error: {err}"), true);
             }
             (LspRequestKind::Completion, Answer::Completions(list)) => {
                 let mut list = list.unwrap_or_default();
@@ -1123,7 +1036,7 @@ impl super::HexApp {
                         });
                 }
                 if count == 0 {
-                    self.set_status("Nothing fits here", false);
+                    self.set_status("No suggestions", false);
                 }
             }
             (LspRequestKind::Hover, Answer::Hover(Some(text))) => {
@@ -1144,17 +1057,19 @@ impl super::HexApp {
                 Answer::Places(places),
             ) if places.len() < 2 => {
                 if let Some(first) = places.into_iter().next() {
-                    let path = PathBuf::from(first.path);
-                    let line = first.range.start.line as usize;
-                    if self.rooms_take_definition(&path, line) {
+                    let encoding = self.tools.lsp.position_encoding_of(Path::new(&first.path));
+                    if self.rooms_take_definition(Reference::from(&first), encoding) {
                         return;
                     }
+                    let path = PathBuf::from(first.path);
+                    let line = first.range.start.line as usize;
                     // Whoever asks on the definition itself wants to know where it is used.
                     let on_it = mark.is_some_and(|mark| {
                         let same = |tab: &EditorTab| tab.is_of(&path) && tab.is_of(&mark.path);
                         !stale && self.editor.active_tab().is_some_and(same) && touches(first.range, mark.lsp)
                     });
-                    let go = self.rooms_way_to_definition(path, line, first.range.start.character as usize);
+                    let column = self.rooms_byte_at(&path, line, first.range.start.character as usize);
+                    let go = self.rooms_way_to_definition(path, line, column);
                     if on_it && matches!(go, AppAction::OpenFileAt { .. }) && self.tools_find_references() {
                         return;
                     }
@@ -1171,11 +1086,11 @@ impl super::HexApp {
             }
             // What is defined or implemented at several places is chosen from the list of them.
             (
-                LspRequestKind::References
+                kind @ (LspRequestKind::References
                 | LspRequestKind::Definition
                 | LspRequestKind::Declaration
                 | LspRequestKind::TypeDefinition
-                | LspRequestKind::Implementation,
+                | LspRequestKind::Implementation),
                 Answer::Places(places),
             ) => {
                 if places.is_empty() {
@@ -1184,7 +1099,7 @@ impl super::HexApp {
                     let count = places.len();
                     self.tools.output.append_line(
                         OutputChannelId::LanguageServers,
-                        format!("Found {count} places:"),
+                        format!("{count} results:"),
                         OutputStream::System,
                         false,
                     );
@@ -1201,47 +1116,39 @@ impl super::HexApp {
                             false,
                         );
                     }
-                    self.tools_state.output_panel_dirty = true;
                     let encoding = self
                         .tools
                         .lsp
                         .position_encoding_of(Path::new(&places[0].path));
-                    let places = places
-                        .iter()
-                        .map(|place| super::rooms::Reference {
-                            path: PathBuf::from(&place.path),
-                            line: place.range.start.line as usize,
-                            // A name is on one line; a longer range is marked at its start.
-                            columns: place.range.start.character as usize
-                                ..if place.range.end.line == place.range.start.line {
-                                    place.range.end.character as usize
-                                } else {
-                                    place.range.start.character as usize
-                                },
-                        })
-                        .collect();
-                    self.rooms_list_references(places, encoding);
+                    let what = match kind {
+                        LspRequestKind::Definition => "definition",
+                        LspRequestKind::Declaration => "declaration",
+                        LspRequestKind::TypeDefinition => "type definition",
+                        LspRequestKind::Implementation => "implementation",
+                        _ => "reference",
+                    };
+                    self.rooms_list_places(what, places.iter().map(Reference::from).collect(), encoding);
                 }
             }
             (kind @ (LspRequestKind::Format | LspRequestKind::FormatRange), Answer::Edits(Some(edits))) => {
                 let done_to = if kind == LspRequestKind::Format { "document" } else { "selection" };
                 if stale {
-                    self.set_status("Document changed while formatting; format again", true);
+                    self.set_status("The document changed during formatting. Format again.", true);
                 } else if let Some(path) = done.path {
                     match self.tools_apply_text_edits(&path, &edits) {
                         Ok(()) => self.set_status(format!("Formatted {done_to}"), false),
-                        Err(refusal) => self.set_status(format!("Format: {refusal}"), true),
+                        Err(refusal) => self.set_status(format!("Can't format: {refusal}"), true),
                     }
                 }
             }
             (LspRequestKind::Rename, Answer::Rename(Some(edit))) => {
                 if stale {
-                    self.set_status("Document changed while renaming; rename again", true);
+                    self.set_status("The document changed during the rename. Rename again.", true);
                 } else {
                     let encoding = done.path.as_deref().map(|path| self.tools.lsp.position_encoding_of(path));
                     match self.tools_apply_workspace_edit(&edit, encoding.unwrap_or(PositionEncodingKind::Utf16)) {
                         Ok(edited) => self.tools_say_edited(format!("Renamed {}", edited.extent()), edited),
-                        Err(refusal) => self.set_status(format!("Rename: {refusal}"), true),
+                        Err(refusal) => self.set_status(format!("Can't rename: {refusal}"), true),
                     }
                 }
             }
@@ -1257,7 +1164,7 @@ impl super::HexApp {
                     }
                     self.set_status(
                         if placeholder.is_empty() {
-                            "Symbol can be renamed".into()
+                            "The symbol can be renamed".into()
                         } else {
                             format!("Ready to rename '{placeholder}'")
                         },
@@ -1265,7 +1172,7 @@ impl super::HexApp {
                     );
                 }
                 (Some(_), _) => {}
-                (None, _) => self.set_status("Symbol cannot be renamed", false),
+                (None, _) => self.set_status("The symbol can't be renamed", false),
             },
             (LspRequestKind::CodeActions, Answer::Actions(actions)) => {
                 let count = actions.len();
@@ -1289,8 +1196,7 @@ impl super::HexApp {
     fn tools_handle_extension_event(&mut self, event: ExtensionEvent) {
         let mut failed = matches!(
             &event,
-            ExtensionEvent::LayoutTree { result: Err(_), .. }
-                | ExtensionEvent::KnowledgeUpdated { result: Err(_), .. }
+            ExtensionEvent::KnowledgeUpdated { result: Err(_), .. }
                 | ExtensionEvent::Custom { value: Err(_), .. }
         );
         // `hidl/liveValues` with no debug session attached is an answer, not a failure
@@ -1306,31 +1212,19 @@ impl super::HexApp {
             ExtensionEvent::Custom { method, value, .. } => {
                 value.is_ok() || method == "textDocument/semanticTokens/full"
             }
-            ExtensionEvent::LayoutTree { result, .. } => result.is_ok(),
             _ => false,
         };
         if !background {
             self.set_status(event.summary(), failed);
         }
-        self.tools_state.output_panel_dirty = true;
         self.tools_state.intelligence.push_extension_event(event);
-    }
-
-    /// Asks the HIDL server for the component tree of the active document (designer).
-    pub(super) fn tools_hidl_layout_tree(&mut self) {
-        let Some(path) = self.editor.active_path().map(Path::to_path_buf) else {
-            return;
-        };
-        if let Err(refusal) = self.tools.hidl_layout_tree(&path) {
-            self.set_status(format!("HIDL layout: {refusal}"), true);
-        }
     }
 
     /// Hands the HIDL servers the knowledge set in settings (host bindings, contracts, locales...).
     pub(super) fn tools_hidl_update_knowledge(&mut self) {
         let results = self.tools.hidl_update_knowledge(None);
         if let Some(Err(refusal)) = results.into_iter().find(Result::is_err) {
-            self.set_status(format!("HIDL knowledge: {refusal}"), true);
+            self.set_status(format!("HIDL reference: {refusal}"), true);
         }
     }
 
@@ -1357,16 +1251,11 @@ impl super::HexApp {
                         OutputStream::System,
                         false,
                     );
-                    self.tools_state.output_panel_dirty = true;
                     self.tools_note_server_started(&server_name);
                 }
                 DocumentLifecycleOutcome::NeedsTrust { notice }
                 | DocumentLifecycleOutcome::Missing(notice) => {
                     self.tools_note_missing_server(notice);
-                }
-                DocumentLifecycleOutcome::Failed { server_key, reason } => {
-                    self.set_status(format!("'{server_key}' failed: {reason}"), true);
-                    self.tools_state.output_panel_dirty = true;
                 }
                 _ => {}
             }
@@ -1385,31 +1274,31 @@ impl super::HexApp {
         let title = |server: &str| self.tools_server_title(server);
         let what = match self.tools.select_server_for_document(path, None) {
             ServerSelection::NoServer if hidl && !hidl_is_on => {
-                "the HIDL language server, which is turned off in the settings".to_owned()
+                "the HIDL language server, which is turned off in Settings".to_owned()
             }
-            ServerSelection::NoServer if hidl => "a language server, and this .hor file isn't HIDL".to_owned(),
-            ServerSelection::NoServer => "a language server, and there is none for this kind of file".to_owned(),
+            ServerSelection::NoServer if hidl => "a language server, but this .hor file isn't HIDL".to_owned(),
+            ServerSelection::NoServer => "a language server, but none is available for this file type".to_owned(),
             ServerSelection::Disabled { server_name } => {
-                format!("the {}, which is turned off in the settings", title(&server_name))
+                format!("the {}, which is turned off in Settings", title(&server_name))
             }
             ServerSelection::Selected { spec, needs_satisfied: false, .. } => {
-                format!("the {}, and that needs a project file", title(&spec.name))
+                format!("the {}, which requires a project file", title(&spec.name))
             }
             ServerSelection::Selected { spec, located: None, .. } => {
                 format!("the {}, which isn't installed", title(&spec.name))
             }
             ServerSelection::Selected { spec, trusted: false, .. } => {
-                format!("the {}, which waits until this folder is trusted", title(&spec.name))
+                format!("the {}, which is blocked until you trust this folder", title(&spec.name))
             }
             ServerSelection::Selected { spec, .. } if self.tools.lsp.serves(path) => {
                 let action = action.strip_prefix("The ").map_or_else(|| action.to_owned(), |rest| format!("the {rest}"));
-                return format!("The {} has nothing for {action}.", title(&spec.name));
+                return format!("The {} doesn't support {action}.", title(&spec.name));
             }
             ServerSelection::Selected { spec, .. } => {
-                format!("the {}, which doesn't run for this file", title(&spec.name))
+                format!("the {}, which isn't running for this file", title(&spec.name))
             }
         };
-        format!("{action} needs {what}.")
+        format!("{action} requires {what}.")
     }
 }
 

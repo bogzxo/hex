@@ -39,15 +39,15 @@ pub enum ExtensionManifestFormat {
 /// Errors produced during extension discovery, parsing, activation, or command execution.
 #[derive(Debug, Error)]
 pub enum ExtensionError {
-    #[error("extension '{0}' was not found")]
+    #[error("extension '{0}' not found")]
     NotFound(String),
     #[error("extension '{0}' is disabled")]
     Disabled(String),
     #[error("extension '{0}' is not active")]
     NotActive(String),
-    #[error("command '{command}' was not registered by extension '{extension}'")]
+    #[error("extension '{extension}' doesn't register the command '{command}'")]
     CommandNotFound { extension: String, command: String },
-    #[error("setting '{key}' has an invalid value for extension '{extension}'")]
+    #[error("invalid value for the setting '{key}' of extension '{extension}'")]
     InvalidSettingValue { extension: String, key: String },
     #[error("I/O error on '{path}': {source}")]
     Io {
@@ -57,15 +57,15 @@ pub enum ExtensionError {
     },
     #[error("invalid manifest in '{path}': {reason}")]
     InvalidManifest { path: PathBuf, reason: String },
-    #[error("extension '{extension}' runtime error: {message}")]
+    #[error("extension '{extension}' failed: {message}")]
     Runtime { extension: String, message: String },
     #[error("extension '{0}' isn't trusted yet")]
     NotTrusted(String),
-    #[error("extension '{0}' has changed since it was trusted")]
+    #[error("extension '{0}' has changed since you trusted it")]
     Changed(String),
-    #[error("extension '{0}' is written for an older version of HexRS")]
+    #[error("extension '{0}' was written for an older version of Hex")]
     TooOld(String),
-    #[error("process launching is disabled in this host")]
+    #[error("extensions can't start processes")]
     ProcessLaunchDisabled,
 }
 
@@ -587,9 +587,9 @@ pub fn resolve_confined_path(base_dir: &Path, relative: &str) -> Result<PathBuf,
     }
     let joined = base_dir.join(rel);
     let canon_base = fs::canonicalize(base_dir)
-        .map_err(|e| format!("cannot resolve extension folder: {e}"))?;
+        .map_err(|e| format!("can't resolve the extension folder: {e}"))?;
     let canon_target = fs::canonicalize(&joined)
-        .map_err(|e| format!("cannot resolve '{relative}': {e}"))?;
+        .map_err(|e| format!("can't resolve '{relative}': {e}"))?;
     if !canon_target.starts_with(&canon_base) {
         return Err(format!("path '{relative}' escapes extension folder"));
     }

@@ -3,7 +3,9 @@
 
 mod arrange;
 mod ground;
-mod surface;
+pub(super) mod measure;
+mod over;
+pub(super) mod surface;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -14,14 +16,16 @@ use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec2, Vec3};
 use horizon::components3d::{Animator3D, AssetPath, BoneAttachment3D, Collider3D, Environment3D, EnvironmentPreset3D, EnvironmentPresets3D, GroundPart3D, Plants3D, Terrain3D, TerrainHeights3D, attach_to_bone};
-use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, PrototypeBlock3D, Water3D, block_tree};
+use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, PrototypeBlock3D, Quality3D, Water3D, block_tree};
 use horizon::graphics::{Card, Filter, Image};
 use horizon::Frame;
 use horizon::render3d::{Culled3D, CullingCounts, DebugView, PickAnswer, PickTicket, Settings3D, Stats3D};
 use horizon::scene::{EntityId, Transform3D, World};
+use horizon::scene_view::{CLICK, CameraInput, CameraSight, LOADING, SceneView, join, paint_layer, wake};
 use horizon::scene3d::Detail3D;
 use horizon_core::{Color, Rect};
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase};
+use horizon_ui::overlay::{Notice, Plate, PlateCorner, PlateSign, SceneOverlay, Snap, Span, corner_at, corners_of, plane_meets, stepped};
 use horizon_ui::{EventCtx, Paint};
 
 use super::EngineWorkspaceView;
@@ -37,14 +41,15 @@ use super::grass3d::{self, Brush, Mode, Paints, Tab};
 use super::play::LivePoses;
 use super::path3d::{self, Bend};
 use super::presets3d::Presets;
-use super::publish::dialog::wrap;
+use horizon_ui::look::parts;
 use super::sculpt3d;
+use super::plates::Plates;
 use super::selection::{self, Along};
-use super::snap3d::{self, NEAR_CORNER, NEAR_SIDE, Neighbours, Span};
-use super::stage3d::{self, CLICK, CameraInput, LOADING, Stage3D, join};
+use super::snap3d::{self, NEAR_CORNER, NEAR_SIDE, REACH};
 use super::world3d::{DocumentWorld3D, Light};
-use super::{Button, Hit, Region, icon, icon_button, label, pill};
+use super::{Hit, Popup, Region, label, pill, plates};
 pub(super) use arrange::{Arrange, shifted};
+pub(super) use over::says_of;
 
 /// Seconds from one frame to the next while the chosen figure plays its clip.
 const ACTING: f32 = 1.0 / 60.0;
@@ -55,6 +60,8 @@ const PANEL: Vec2 = Vec2::new(236.0, 126.0);
 const SLIDE: f32 = 38.0;
 /// The row of the brush's panel where one chooses what it paints.
 const TABS: f32 = 32.0;
+/// What stays free below a panel of the brush, for what is said at the lower left.
+const FOOT: f32 = 92.0;
 /// The row with its modes, and one with tiles for the kinds of places.
 const MODES: f32 = 34.0;
 const TILES: f32 = 82.0;
@@ -68,35 +75,46 @@ const VIEWS: &[(DebugView, &str)] = &[
     (DebugView::Lod, "LOD"),
     (DebugView::Overdraw, "Overdraw"),
     (DebugView::Normals, "Normals"),
-    (DebugView::RoughnessMetallic, "Roughness and metallic"),
-    (DebugView::Lighting, "Lighting only"),
+    (DebugView::RoughnessMetallic, "Roughness and Metallic"),
+    (DebugView::Lighting, "Lighting Only"),
 ];
 
-/// The ways of culling that can be turned off, in the order of `Stage3D::culls`.
-const CULLS: [&str; 2] = ["Frustum culling", "Occlusion culling"];
+/// The ways of culling that can be turned off, in the order of `SceneView::culls`.
+const CULLS: [&str; 2] = ["Frustum Culling", "Occlusion Culling"];
 
-/// The buttons over the picture.
+/// The buttons over the picture, and the entries of their menus.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Chip {
-    Light,
+    /// The menu of the light to work in, and one entry of it.
+    Lights,
+    Light(Light),
     /// The menu of what to show in place of the finished picture, and one entry of it.
     Views,
     View(DebugView),
+    /// The menu of the quality of this view, and one entry of it.
+    Qualities,
+    Quality(Quality3D),
+    /// The menu of where the view looks from.
+    Cameras,
+    /// Goes to where what is selected fills the view, or everything.
+    Frame(bool),
+    /// Looks from an end of an axis: which one, and whether it is the end that the axis points to.
+    Look(usize, bool),
+    Flat,
     /// What is culled stays as it is while the camera moves on.
     Freeze,
     /// Turns frustum culling or occlusion culling, the first or second of [`CULLS`], off and on.
     Culls(usize),
     Counts,
     Wind,
+    /// The sliders of the detail.
     Detail,
     /// The steps that things are moved in, and whose axes they are moved along.
     Grid,
     Axes,
-    /// The menu of what is done to all that is chosen.
-    Arrange,
     /// One of the three sliders of the detail.
     Slide(usize),
-    /// Gives the detail back to the scene.
+    /// Gives quality and detail back to the scene.
     AsTheScene,
     /// One of the three sliders of the brush, and what it paints.
     Brush(usize),
@@ -157,7 +175,7 @@ impl Detail {
             0 => format!("Pixel error  {:.1} px", settings.threshold_px),
             1 if settings.triangle_budget == 0 => "Triangle budget  none".into(),
             1 => format!("Triangle budget  {}", short(settings.triangle_budget)),
-            _ if settings.lod_distance == 0.0 => "Full detail  everywhere".into(),
+            _ if settings.lod_distance == 0.0 => "Full detail  unlimited".into(),
             _ => format!("Full detail up to  {:.0} m", settings.lod_distance),
         }
     }
@@ -172,14 +190,11 @@ fn short(count: u32) -> String {
     }
 }
 
-/// The height of a line of text over the viewport.
-const LINE: f32 = 18.0;
-
 /// What culling did with the objects and with their clusters, in words.
 fn culling_lines(left_out: &Culled3D) -> Vec<String> {
     let line = |name: &str, counts: &CullingCounts| {
         format!(
-            "{name}    {} tested    {} drawn    {} outside the view    {} occluded    {} backfacing    {} too small",
+            "{name}    {} tested    {} drawn    {} outside frustum    {} occluded    {} backfacing    {} too small",
             short(counts.tested()),
             short(counts.drawn),
             short(counts.outside),
@@ -190,7 +205,7 @@ fn culling_lines(left_out: &Culled3D) -> Vec<String> {
     };
     let objects = &left_out.objects;
     let objects = format!(
-        "Objects    {} tested    {} drawn    {} outside the view    {} occluded",
+        "Objects    {} tested    {} drawn    {} outside frustum    {} occluded",
         short(objects.tested()),
         short(objects.drawn),
         short(objects.outside),
@@ -206,40 +221,29 @@ fn culling_lines(left_out: &Culled3D) -> Vec<String> {
     vec![objects, line("Clusters", &left_out.clusters), shadows]
 }
 
-/// What the colors of a view mean, at the lower right of it. The reasons of culling come with how many clusters each one left out.
-fn paint_legend(ctx: &mut Paint<'_>, area: Rect, shown: DebugView, stats: &Stats3D, counts: bool) {
-    let legend = shown.legend();
-    if legend.is_empty() {
-        return;
-    }
+/// What the colors of a view mean. The reasons of culling come with how many clusters each one left out.
+fn legend(shown: DebugView, stats: &Stats3D) -> Plate {
     let left_out = stats.left_out.filter(|_| shown == DebugView::Culling).map(|left_out| left_out.clusters);
     let numbers = left_out.map(|of| [of.outside, of.occluded, of.backfacing, of.too_small]);
     let text = |at: usize, words: &str| match numbers.and_then(|numbers| numbers.get(at).copied()) {
         Some(number) => format!("{words}, {} clusters", short(number)),
         None => words.to_owned(),
     };
-    let lines: Vec<_> = legend.iter().enumerate().map(|(at, (color, words))| (*color, text(at, words))).collect();
-    let width = lines.iter().map(|(_, line)| ctx.font.measure(line, 13.0).x).fold(0.0, f32::max) + 42.0;
-    let height = lines.len() as f32 * LINE + 8.0;
-    // The line of the statistics may reach over here.
-    let below = if counts { 38.0 } else { 0.0 };
-    let rect = Rect::new((area.right() - width - 8.0).max(area.x), area.bottom() - height - 8.0 - below, width, height);
-    ctx.canvas.rounded_rect(rect, 5.0, Color::rgba(0.0, 0.0, 0.0, 0.62));
-    for (at, ([r, g, b], line)) in lines.iter().enumerate() {
-        let y = rect.y + 4.0 + at as f32 * LINE;
-        ctx.canvas.rounded_rect(Rect::new(rect.x + 9.0, y + 2.0, 14.0, 14.0), 3.0, Color::rgba(*r, *g, *b, 1.0));
-        label(ctx.canvas, ctx.font, line, rect.x + 32.0, y, Color::WHITE);
-    }
+    let lines = shown.legend().iter().enumerate();
+    lines.fold(Plate::new(PlateCorner::BottomRight), |plate, (at, ([r, g, b], words))| {
+        plate.with(PlateSign::Color(Color::rgba(*r, *g, *b, 1.0)), text(at, words))
+    })
 }
 
-fn panel(area: Rect) -> Rect {
-    Rect::new(area.right() - PANEL.x - 8.0, area.y + 68.0, PANEL.x, PANEL.y)
+/// The panel of the detail, in the part of the view `below` the plates.
+fn panel(below: Rect) -> Rect {
+    Rect::new(below.right() - PANEL.x - plates::AWAY, below.y, PANEL.x, PANEL.y)
 }
 
-/// The panel of the brush, under the buttons. It has its sliders above the choice of what it paints, so that they stay
+/// The panel of the brush, `below` the plates too. It has its sliders above the choice of what it paints, so that they stay
 /// where they are. `more` is how much higher it is than those.
-fn brush_panel(area: Rect, more: f32) -> Rect {
-    Rect::new(area.x + 8.0, area.y + 68.0, PANEL.x, PANEL.y + more)
+fn brush_panel(below: Rect, more: f32) -> Rect {
+    Rect::new(below.x + plates::AWAY, below.y, PANEL.x, PANEL.y + more)
 }
 
 /// The pictures on the tiles of the biomes.
@@ -251,7 +255,7 @@ fn biome_looks() -> &'static [Option<Image>] {
 
 /// A choice in the panel of the brush. Whoever paints has to see at a glance with what.
 fn paint_choice(ctx: &mut Paint<'_>, rect: Rect, name: &str, active: bool) {
-    let name = horizon_ui::look::parts::fit(ctx.font, name, 13.0, rect.width - 12.0);
+    let name = parts::fit(ctx.font, name, 13.0, rect.width - 12.0);
     if !active {
         return pill(ctx, rect, &name, false);
     }
@@ -262,7 +266,7 @@ fn paint_choice(ctx: &mut Paint<'_>, rect: Rect, name: &str, active: bool) {
 }
 
 /// The panel of the brush: its modes, the sliders for what it paints, and what else there is in this mode.
-fn paint_brush(ctx: &mut Paint<'_>, area: Rect, rows: &[Vec<Tab>], brush: &Brush, hits: &mut Vec<Region>) {
+fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brush, hits: &mut Vec<Region>) {
     let Some(mode) = brush.mode(rows) else { return };
     let active = brush.active(rows);
     let is_in = |row: &[Tab], mode: Mode| row.iter().any(|tab| tab.paints.mode() == mode);
@@ -271,7 +275,7 @@ fn paint_brush(ctx: &mut Paint<'_>, area: Rect, rows: &[Vec<Tab>], brush: &Brush
     let own = rows.iter().filter(|row| is_in(row, mode));
     let (kinds, others): (Vec<_>, Vec<_>) = own.partition(|row| matches!(row[0].paints, Paints::Kind(_)));
     // The single plants are closed at first, and a page has as many as there is room for.
-    let left = area.height - 160.0 - top - PANEL.y;
+    let left = below.height - FOOT - top - PANEL.y;
     let fit = ((left / TABS) as usize).saturating_sub(others.len() + 2).max(2);
     let is_painted = |row: &&Vec<Tab>| row.iter().any(|tab| Some(tab.paints) == active);
     let page = brush.kinds.or_else(|| kinds.iter().position(is_painted).map(|row| row / fit)).map(|page| page.min(kinds.len().saturating_sub(1) / fit));
@@ -281,7 +285,7 @@ fn paint_brush(ctx: &mut Paint<'_>, area: Rect, rows: &[Vec<Tab>], brush: &Brush
     if !kinds.is_empty() {
         high += TABS * (1 + open.len() + usize::from(page.is_some() && pages > 1)) as f32;
     }
-    let panel = brush_panel(area, top + high);
+    let panel = brush_panel(below, top + high);
     paint_panel(ctx, panel, hits);
     if modes.len() > 1 {
         let width = (panel.width - 12.0) / modes.len() as f32;
@@ -319,7 +323,7 @@ fn paint_brush(ctx: &mut Paint<'_>, area: Rect, rows: &[Vec<Tab>], brush: &Brush
             }
             let (width, color) = if is_active { (2.0, ctx.theme.accent) } else { (1.0, ctx.theme.line()) };
             ctx.canvas.stroke_rect(rect, 5.0, width, color);
-            let name = horizon_ui::look::parts::fit(ctx.font, &tab.name, 13.0, rect.width - 4.0);
+            let name = parts::fit(ctx.font, &tab.name, 13.0, rect.width - 4.0);
             let middle = (rect.width - ctx.font.measure(&name, 13.0).x) * 0.5;
             label(ctx.canvas, ctx.font, &name, rect.x + middle.max(2.0), looks.bottom() + 5.0, ctx.theme.text);
             hits.push(Region::new(rect, Hit::View3D(Chip::Paints(tab.paints)), tab.says.clone()));
@@ -346,16 +350,16 @@ fn paint_brush(ctx: &mut Paint<'_>, area: Rect, rows: &[Vec<Tab>], brush: &Brush
     }
     let count = kinds.iter().map(|row| row.len()).sum::<usize>();
     let name = match page {
-        Some(page) if pages > 1 => format!("Single plants, page {} of {pages}", page + 1),
-        _ => format!("Single plants ({count})"),
+        Some(page) if pages > 1 => format!("Plant types, page {} of {pages}", page + 1),
+        _ => format!("Plant types ({count})"),
     };
-    let (says, then) = if page.is_some() { ("Close the list", None) } else { ("Paint one kind of plant alone", Some(0)) };
+    let (says, then) = if page.is_some() { ("Close the list", None) } else { ("Paint a single plant type", Some(0)) };
     row(ctx, vec![(&name, says, false, Chip::Kinds(then))], hits);
     for tabs in open {
         row(ctx, choices(tabs, active), hits);
     }
     if let Some(page) = page.filter(|_| pages > 1) {
-        let turn = |name, to: usize| (name, "More kinds of plants", false, Chip::Kinds(Some(to % pages)));
+        let turn = |name, to: usize| (name, "More plant types", false, Chip::Kinds(Some(to % pages)));
         row(ctx, vec![turn("Previous", page + pages - 1), turn("Next", page + 1)], hits);
     }
 }
@@ -370,36 +374,19 @@ fn share_at(track: Rect, x: f32) -> f32 {
     ((x - track.x) / track.width).clamp(0.0, 1.0)
 }
 
-/// Says in the middle of the view why it doesn't show the document at `path`.
-fn paint_unreadable(ctx: &mut Paint<'_>, area: Rect, path: &Path, why: &str, empty: bool) {
+/// Why the viewport doesn't show the document at `path`.
+fn unreadable(path: &Path, why: &str, empty: bool) -> Notice {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     // The name is enough, the folders before it would fill the line.
     let whole = path.to_string_lossy();
-    let why = if whole.is_empty() { why.to_owned() } else { why.replace(&*whole, &name) };
-    let shown = if empty { "nothing of it is shown here" } else { "what is shown here is from before" };
-    paint_trouble(ctx, area, &format!("{name} can't be read, so {shown}."), &why, area.center().y);
-}
-
-/// A box over the view around the height `middle`, with what is wrong and why.
-fn paint_trouble(ctx: &mut Paint<'_>, area: Rect, first: &str, why: &str, middle: f32) {
-    let width = (area.width - 40.0).clamp(80.0, 560.0);
-    let mut lines = wrap(ctx.font, first, 14.0, width - 32.0);
-    let title = lines.len();
-    lines.extend(wrap(ctx.font, why, 13.0, width - 32.0));
-    let height = lines.len() as f32 * 21.0 + 24.0;
-    let rect = Rect::new(area.center().x - width * 0.5, middle - height * 0.5, width, height);
-    ctx.canvas.rounded_rect(rect, 6.0, ctx.theme.popup());
-    ctx.canvas.fill_rect(Rect::new(rect.x, rect.y + 6.0, 3.0, height - 12.0), ctx.theme.danger);
-    for (row, line) in lines.iter().enumerate() {
-        let (size, ink) = if row < title { (14.0, ctx.theme.text) } else { (13.0, ctx.theme.quiet()) };
-        ctx.canvas.text(ctx.font, line, Vec2::new(rect.x + 16.0, rect.y + 12.0 + row as f32 * 21.0), size, ink);
-    }
+    let reason = if whole.is_empty() { why.to_owned() } else { why.replace(&*whole, &name) };
+    let shown = if empty { "nothing is rendered" } else { "the viewport shows the previous version" };
+    Notice { title: format!("Can't read {name}, {shown}"), reason, is_low: false }
 }
 
 /// The ground of a panel over the picture, where a click is not meant for the scene.
-fn paint_panel(ctx: &mut Paint<'_>, panel: Rect, hits: &mut Vec<Region>) {
-    ctx.canvas.rounded_rect(panel, 6.0, ctx.theme.popup());
-    ctx.canvas.stroke_rect(panel, 6.0, 1.0, ctx.theme.line());
+pub(super) fn paint_panel(ctx: &mut Paint<'_>, panel: Rect, hits: &mut Vec<Region>) {
+    parts::plate(ctx.canvas, ctx.theme, panel);
     hits.push(Region::new(panel, Hit::View3D(Chip::Panel), ""));
 }
 
@@ -434,9 +421,19 @@ enum Hold {
     Mark,
 }
 
-/// Whether something lies over the picture at a point. The picture of a marker is a part of the scene.
+/// What the pointer can pull at over a 3D scene.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Grasp {
+    Tool(Grip),
+    Path(path3d::Held),
+}
+
+/// What lies over a 3D scene, but for the plates with buttons and the panels.
+pub(super) type OverScene = SceneOverlay<Grasp>;
+
+/// Whether a part of the workspace lies over the viewport at a point.
 fn is_covered(hits: &[Region], point: Vec2) -> bool {
-    hits.iter().any(|region| !matches!(region.hit, Hit::Mark(_)) && region.area.contains(point))
+    hits.iter().any(|region| region.area.contains(point))
 }
 
 /// A handle that is dragged, and what for.
@@ -449,7 +446,7 @@ struct Dragged {
     /// The text before, which one undo brings back.
     before: String,
     says: String,
-    neighbours: Neighbours,
+    neighbours: Snap,
     /// What it could take hold of with one of its corners.
     corners: Vec<Vec3>,
     /// The neighbours that it touches now, and the corner it has.
@@ -533,9 +530,9 @@ impl Landing {
 fn oddly_sized(name: &str, size: Vec3) -> Option<String> {
     let most = size.max_element();
     if most > 50.0 {
-        Some(format!("{name} is {most:.0} m large. If it was made in centimetres, give it a Scale of 0.01"))
+        Some(format!("{name} is {most:.0} m in size. If it was modeled in centimeters, set Scale to 0.01."))
     } else if most > 0.0 && most < 0.05 {
-        Some(format!("{name} is only {:.1} cm large. Give it a larger Scale if it should be bigger", most * 100.0))
+        Some(format!("{name} is only {:.1} cm in size. Increase Scale if it should be larger.", most * 100.0))
     } else {
         None
     }
@@ -553,18 +550,18 @@ pub(super) const ABOVE_GROUND: f32 = 0.2;
 /// Metres above the ground at which a new lamp hangs. On it, it lights next to nothing.
 const LAMP: f32 = 2.5;
 /// The entry of the menu for new entities that makes a player.
-const PLAYER: &str = "Player with its own script";
-const WIND_HINT: &str = "Realtime preview. The selected character plays its clip, particles are simulated and plants sway. Plants need a Weather in the scene whose Wind is above 0";
+const PLAYER: &str = "Player with Own Script";
+const WIND_HINT: &str = "Realtime preview: animation of the selected character, particles, wind. Wind requires an Environment3D with wind.strength above 0.";
 const STEPS_HINT: &str = if cfg!(target_os = "macos") {
-    "Grid snapping (G). Objects also snap to the sides of their neighbours. Hold Cmd to move without snapping"
+    "Grid snapping (G). Objects also snap to the sides of adjacent objects. Hold Cmd to disable."
 } else {
-    "Grid snapping (G). Objects also snap to the sides of their neighbours. Hold Ctrl to move without snapping"
+    "Grid snapping (G). Objects also snap to the sides of adjacent objects. Hold Ctrl to disable."
 };
 
 /// What a document was seen as when another one took its place.
 struct Kept {
     scene: DocumentWorld3D,
-    stage: Stage3D,
+    stage: SceneView,
 }
 
 pub(super) struct Viewport3D {
@@ -579,7 +576,7 @@ pub(super) struct Viewport3D {
     sculpted: bool,
     path: PathBuf,
     pub(super) scene: DocumentWorld3D,
-    pub(super) stage: Stage3D,
+    pub(super) stage: SceneView,
     /// The last documents, so that going back to one shows it at once.
     kept: HashMap<PathBuf, Kept>,
     /// The presets that the shown scene knows.
@@ -619,6 +616,10 @@ pub(super) struct Viewport3D {
     /// game shows the same.
     detail: Detail,
     own_detail: bool,
+    /// How far down the plates reach, whose menus and panels are below them.
+    top: f32,
+    /// Where the panels were in the last frame. The brush paints nothing below them.
+    panels: Vec<Rect>,
     /// Whether the sliders are open, and whether the counts are shown.
     sliders: bool,
     counts: bool,
@@ -641,7 +642,7 @@ impl Viewport3D {
         Self {
             path: path.to_owned(),
             scene: DocumentWorld3D::new(&library.root),
-            stage: Stage3D::new(&library.meshes, stage3d::SCENE),
+            stage: library.viewport(),
             library,
             brush: Brush::default(),
             ground_known: false,
@@ -669,6 +670,8 @@ impl Viewport3D {
             lit: (vec![], None),
             detail: Detail::default(),
             own_detail: false,
+            top: plates::BELOW,
+            panels: Vec::new(),
             sliders: false,
             counts: false,
             stats: Stats3D::default(),
@@ -786,7 +789,7 @@ impl Viewport3D {
         let next = self.kept.remove(path);
         let next = next.unwrap_or_else(|| Kept {
             scene: DocumentWorld3D::new(&self.library.root),
-            stage: Stage3D::new(&self.library.meshes, stage3d::SCENE),
+            stage: self.library.viewport(),
         });
         let mut before = Kept {
             scene: std::mem::replace(&mut self.scene, next.scene),
@@ -846,7 +849,7 @@ impl Viewport3D {
         if self.sculpted && !self.brush.is_painting() {
             (self.sculpted, self.ground_known) = (false, false);
         }
-        self.library.models.borrow_mut().read(stage3d::SCENE, document);
+        self.library.models.borrow_mut().read(self.library.scene.get(), document);
         // A line around the whole terrain, and around all that stands before it, says nothing to somebody who sculpts it.
         let is_plain = painting && self.brush.canvas.land.is_some();
         let known = (document.revision(), is_plain);
@@ -894,7 +897,7 @@ impl Viewport3D {
             }
         }
         if let Some(next) = self.next_picture() {
-            stage3d::wake(frame, next);
+            wake(frame, next);
         }
     }
 
@@ -1021,6 +1024,11 @@ impl Viewport3D {
     }
 
     /// Whether a button is held in it.
+    /// Whether something is moved, turned or resized with its handles now.
+    pub(super) const fn is_pulled(&self) -> bool {
+        self.dragged.is_some()
+    }
+
     pub(super) const fn is_held(&self) -> bool {
         self.stage.is_held()
     }
@@ -1028,7 +1036,7 @@ impl Viewport3D {
     /// What the icons of the markers need of it.
     pub(super) fn sight(&self) -> Sight<'_> {
         let moves = self.dragged.is_some() || self.followed.is_some();
-        let Stage3D { eye, extractor, extent, .. } = &self.stage;
+        let SceneView { camera: eye, extractor, extent, .. } = &self.stage;
         Sight { eye, scene: &self.scene, extractor, extent: *extent, moves }
     }
 
@@ -1060,15 +1068,15 @@ impl Viewport3D {
             PickAnswer::Pending => return None,
             PickAnswer::Hit(hit) => (hit.position, hit.normal),
             PickAnswer::Nothing => {
-                let grid = gizmos3d::meets(dropped.ray, Vec3::ZERO, Vec3::Y);
-                let near = |place: &Vec3| place.distance(self.stage.eye.at) < ground::FAR;
-                let ahead = || self.stage.eye.at + dropped.ray.1.normalize_or_zero() * ground::AHEAD;
+                let grid = plane_meets(dropped.ray, Vec3::ZERO, Vec3::Y);
+                let near = |place: &Vec3| place.distance(self.stage.camera.position) < ground::FAR;
+                let ahead = || self.stage.camera.position + dropped.ray.1.normalize_or_zero() * ground::AHEAD;
                 (grid.filter(near).unwrap_or_else(|| self.put_down(ahead(), ground::AHEAD, &HashSet::new()).at), Vec3::Y)
             }
         };
         // The height is the surface's own. On a slope it is another one a step of the grid further.
         let grid = self.grid.filter(|_| !dropped.free && (normal.y > 0.999 || !dropped.aligned));
-        let at = Vec3::new(gizmos3d::snapped(at.x, grid), at.y, gizmos3d::snapped(at.z, grid));
+        let at = Vec3::new(stepped(at.x, grid), at.y, stepped(at.z, grid));
         Some((at, standing(normal, dropped.aligned)))
     }
 
@@ -1116,7 +1124,7 @@ impl Viewport3D {
         };
         match positions {
             Some(positions) => positions.into_iter().map(|at| place.transform_point3(at)).collect(),
-            None => self.box_of(id).map_or(vec![], |span| snap3d::corners_of(span).to_vec()),
+            None => self.box_of(id).map_or(vec![], |span| corners_of(span).to_vec()),
         }
     }
 
@@ -1149,11 +1157,11 @@ impl Viewport3D {
     }
 
     /// What is chosen, which stands `at`, and what else is there.
-    fn neighbours(&self, chosen: &HashSet<EntityId>, copy: bool, at: Vec3) -> Neighbours {
+    fn neighbours(&self, chosen: &HashSet<EntityId>, copy: bool, at: Vec3) -> Snap {
         let own = join(chosen.iter().filter_map(|id| self.box_of(*id))).unwrap_or((at, at));
         // A copy may stand right beside what it was copied from.
         let others = self.solids().into_iter().filter(|id| copy || !chosen.contains(id));
-        Neighbours { own, others: others.filter_map(|id| self.box_of(id)).collect() }
+        Snap::new(own, others.filter_map(|id| self.box_of(id)).collect()).within(REACH)
     }
 
     /// How far each of `chosen` goes up so that it stands on what is below it, or on the ground of an empty scene.
@@ -1164,7 +1172,7 @@ impl Viewport3D {
             let family = self.families(&[*index]);
             let span = join(family.iter().filter_map(|id| self.box_of(*id)));
             if span.is_none() && family.iter().any(|id| self.scene.world.get::<Mesh3D>(*id).is_some()) {
-                return Err(format!("The model of {} isn't ready yet", document.entities[*index].name));
+                return Err(format!("The model of {} is still loading", document.entities[*index].name));
             }
             // A lamp or a mark has no size.
             let at = Vec3::from(document.world3(*index).translation);
@@ -1188,7 +1196,7 @@ impl Viewport3D {
             });
             let ground = snap3d::ground_under(*span, below.flatten());
             let ground = ground.or((span.0.y > 0.0).then_some(0.0));
-            let ground = ground.ok_or_else(|| format!("There is nothing below {}", document.entities[*index].name))?;
+            let ground = ground.ok_or_else(|| format!("No surface below {}", document.entities[*index].name))?;
             moved.push((*index, ground - span.0.y));
         }
         Ok(moved)
@@ -1209,10 +1217,10 @@ impl Viewport3D {
         mesh.map_or(vec![], |mesh| of(&|at| Vec3::from(mesh.positions[at as usize]), &mesh.indices))
     }
 
-    /// The corner of what is chosen that is nearest to a point of the picture.
-    fn own_corner(&self, chosen: &[usize], point: Vec2, size: Vec2) -> Option<Vec3> {
-        let corners: Vec<_> = self.families(chosen).into_iter().flat_map(|id| self.corners(id)).collect();
-        snap3d::corner_at(&self.stage.eye, size, &corners, point, f32::MAX)
+    /// The corner of what is chosen that is nearest to a point of the window.
+    fn own_corner(&self, chosen: &[usize], point: Vec2, sight: &CameraSight) -> Option<Vec3> {
+        let corners = self.families(chosen).into_iter().flat_map(|id| self.corners(id));
+        corner_at(sight, corners, point, f32::MAX)
     }
 
     /// How far a new block that would go to `low` and `high` has to be moved so that it stands beside the blocks that
@@ -1230,7 +1238,7 @@ impl Viewport3D {
             })
             .collect();
         // Along the axis that goes to the right in the picture, so that the row can be seen.
-        let right = self.stage.eye.ahead().cross(Vec3::Y);
+        let right = self.stage.camera.ahead().cross(Vec3::Y);
         let way = if right.x.abs() >= right.z.abs() { Vec3::X * right.x.signum() } else { Vec3::Z * right.z.signum() };
         let mut moved = Vec3::ZERO;
         // Each step leaves one block behind, so it ends.
@@ -1279,7 +1287,7 @@ impl Viewport3D {
             let node = &document.entities[*index];
             !node.locked(&document.source)
                 && self.scene.id_of(*index).filter(|id| world.hierarchy_enabled(*id)).is_some_and(|id| {
-                    let at = middle(*index, id).and_then(|at| self.stage.eye.on_screen(at, size));
+                    let at = middle(*index, id).and_then(|at| self.stage.camera.on_screen(at, size));
                     at.is_some_and(|at| frame.contains(at))
                 })
         };
@@ -1287,12 +1295,12 @@ impl Viewport3D {
     }
 
     fn slide(&mut self, which: usize, x: f32, area: Rect) {
-        self.detail.0[which] = share_at(track(panel(area), which), x);
+        self.detail.0[which] = share_at(track(panel(self.under_the_plates(area)), which), x);
         self.own_detail = true;
     }
 
     fn slide_brush(&mut self, paints: Paints, which: usize, x: f32, area: Rect) {
-        self.brush.slide(paints, which, share_at(track(brush_panel(area, 0.0), which), x));
+        self.brush.slide(paints, which, share_at(track(brush_panel(self.under_the_plates(area), 0.0), which), x));
     }
 
     /// Leaves the text as it is, because it isn't the one any more that the drag began with.
@@ -1320,7 +1328,7 @@ impl Viewport3D {
 }
 
 /// The middle of an entity of the document, for whoever turns about it.
-fn middle_of(scene: &DocumentWorld3D, stage: &Stage3D, index: Option<usize>) -> Option<Vec3> {
+fn middle_of(scene: &DocumentWorld3D, stage: &SceneView, index: Option<usize>) -> Option<Vec3> {
     let id = scene.id_of(index?)?;
     let boxed = stage.bounds(&scene.world, id).map(|(low, high)| (low + high) * 0.5);
     boxed.or_else(|| scene.world.world_matrix(id).map(|place| place.translation))
@@ -1330,7 +1338,7 @@ impl EngineWorkspaceView {
     /// About where an entity of a 3D document is in the view, as far as it is in sight.
     pub(super) fn place_3d(&self, view: Rect, document: &Document, index: usize) -> Option<Rect> {
         let held = self.view3d.borrow();
-        let at = held.as_ref()?.stage.eye.on_screen(document.world3(index).translation.into(), view.size())?;
+        let at = held.as_ref()?.stage.camera.on_screen(document.world3(index).translation.into(), view.size())?;
         Some(Rect::from_min_size(view.min() + at - Vec2::splat(32.0), Vec2::splat(64.0)))
     }
 
@@ -1344,237 +1352,70 @@ impl EngineWorkspaceView {
         self.is_3d() && !self.view3d.borrow().as_ref().is_some_and(|view| view.stage.extractor.was_drawn())
     }
 
+    /// Whether a frame had the open 3D scene in it. From then on the view asks for its next frames itself.
+    #[cfg(test)]
+    pub(crate) fn has_begun_3d(&self) -> bool {
+        let path = self.document_path();
+        self.is_3d() && self.view3d.borrow().as_ref().is_some_and(|view| Some(view.path.as_path()) == path)
+    }
+
+    /// Whether the 3D view still waits for a part of its scene. It then shows models as coarse as they are at first.
+    pub(crate) fn is_loading_3d(&self) -> bool {
+        self.is_preparing_3d() || self.is_3d() && self.view3d.borrow().as_ref().is_some_and(|view| view.stage.is_loading())
+    }
+
     /// Shows the layer that [`draw_3d`](Self::draw_3d) has filled by the time the canvas is drawn.
     pub(super) fn paint_3d(&self, ctx: &mut Paint<'_>, area: Rect, hits: &mut Vec<Region>) {
         // What the renderer did comes over the link that drawing uses too, so it is read here and not in a tick.
         let mut held = self.view3d.borrow_mut();
-        let Some(view) = &mut *held else { return stage3d::paint_layer(ctx, stage3d::SCENE, area) };
-        view.stage.paint(ctx, area);
-        let light = match view.scene.light() {
-            Light::Scene => "Scene light",
-            Light::Day => "Day",
-            Light::Evening => "Evening",
+        let Some(view) = &mut *held else {
+            // The last frame of the scene before, or the plain ground while there was none.
+            return match self.library3d.there() {
+                Some(library) => paint_layer(ctx, library.scene.get(), area),
+                None => ctx.canvas.fill_rect(area, ctx.theme.field()),
+            };
         };
-        let mut x = area.x + 8.0;
-        for (tool, _, _) in Tool::ALL {
-            let (name, key, hint) = match tool {
-                Tool::Hand => ("grabber", "Q", "Hand / Pan (Q)"),
-                Tool::Move => ("move", "W", "Move (W). Hold V for vertex snapping"),
-                Tool::Rotate => ("sync", "E", "Rotate (E)"),
-                Tool::Scale => ("screen-full", "R", "Scale (R)"),
-                Tool::Rect => ("symbol-ruler", "T", "Edit the faces of a block, or paint a plant field (T)"),
-                Tool::Transform => ("target", "Y", "Move and rotate (Y)"),
-            };
-            let rect = Rect::new(x, area.y + 7.0, 26.0, 26.0);
-            pill(ctx, rect, "", self.viewport.tool == tool);
-            icon(ctx.canvas, ctx.font, rect, name, key, ctx.theme.text);
-            hits.push(Region::new(rect, Hit::Tool(tool), hint));
-            x += 29.0;
+        view.stage.paint_in(ctx, area);
+        // Nothing of the scene belongs over its loading screen.
+        if view.stage.shows_loading(&view.path) {
+            return;
         }
-        self.paint_mark_button(ctx, Rect::new(x, area.y + 7.0, 26.0, 26.0), hits);
-        let grid = view.grid.map_or("No snapping".to_owned(), |step| format!("{step} m"));
-        let axes = if view.own_axes { "Local" } else { "World" };
-        let shown = VIEWS.iter().find(|(shown, _)| *shown == view.stage.debug).map_or("Lit", |(_, name)| name);
-        x = area.x + 8.0;
-        for (name, chip, on, hint) in [
-            (&*grid, Chip::Grid, view.grid.is_some(), STEPS_HINT),
-            (axes, Chip::Axes, view.own_axes, "Gizmo orientation, local or world (X)"),
-            ("Arrange", Chip::Arrange, false, "Align, distribute, group or duplicate the selection"),
-            (light, Chip::Light, view.scene.light() != Light::Scene, "Viewport lighting: the scene's own, a day or an evening to work in"),
-            (shown, Chip::Views, view.stage.debug != DebugView::Lit || view.stage.frozen || view.stage.culls != [true; 2], "View mode, what the viewport shows in place of the lit scene"),
-            ("Realtime", Chip::Wind, view.stage.wind.on, WIND_HINT),
-            ("Stats", Chip::Counts, view.counts, "Rendering statistics"),
-        ] {
-            if chip == Chip::Arrange && self.selected().is_none() {
-                continue;
-            }
-            let width = ctx.font.measure(name, 13.0).x + 33.0;
-            let rect = Rect::new(x, area.y + 38.0, width, 23.0);
-            if rect.right() > area.right() - 8.0 {
-                break;
-            }
-            ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.filled());
-            let over = self.hover.is_some_and(|point| rect.contains(point));
-            let look = if on { Button::On } else { Button::Plain };
-            icon_button(ctx, rect, on.then_some(("check", "\u{2713}")), name, look, over);
-            let hit = if chip == Chip::Arrange { Hit::Arrange(Arrange::Menu) } else { Hit::View3D(chip) };
-            hits.push(Region::new(rect, hit, hint));
-            x += width + 4.0;
-        }
-        self.paint_marks(ctx, area, &view.sight(), hits);
-        if let Some((at, turn)) = view.carried.as_ref().and_then(|carried| carried.spot) {
-            let eye = &view.stage.eye;
-            ctx.canvas.clipped(area, |canvas| gizmos3d::paint_spot(canvas, ctx.theme, eye, area, at, turn));
-        }
-        // A cut is only the hole it makes and a water no mesh, so the renderer has nothing to put an outline around.
-        for cut in self.chosen_cuts(view) {
-            ctx.canvas.clipped(area, |canvas| gizmos3d::paint_box(canvas, ctx.theme, &view.stage.eye, area, cut));
-        }
-        if let (Some(document), Some(index)) = (&self.document, self.selected())
-            && !document.entities[index].locked(&document.source)
-            && (!view.stage.is_held() || matches!(view.hold, Some((Hold::Grip, _))))
-        {
-            let (tool, stand) = (self.viewport.tool, view.stand(document, index));
-            let hot = match &view.dragged {
-                Some(dragged) => Some(dragged.pull.grip),
-                None => self
-                    .hover
-                    .filter(|point| area.contains(*point) && !is_covered(hits, *point))
-                    .and_then(|point| gizmos3d::pick(tool, &view.stage.eye, area.size(), &stand, point - area.min())),
-            };
-            let eye = &view.stage.eye;
-            ctx.canvas.clipped(area, |canvas| gizmos3d::paint(canvas, ctx.theme, tool, eye, area, &stand, hot));
-            // What it has met is shown, so that one sees why it stops there.
-            for (low, high) in view.dragged.iter().flat_map(|dragged| dragged.met.iter().map(|met| dragged.neighbours.others[*met])) {
-                let place = glam::Affine3A::from_translation((low + high) * 0.5);
-                let block = (place, (high - low) * 0.5);
-                ctx.canvas.clipped(area, |canvas| gizmos3d::paint_box(canvas, ctx.theme, eye, area, block));
-            }
-            let corner = match &view.dragged {
-                Some(dragged) => dragged.corner,
-                None if view.by_corner => {
-                    self.hover.and_then(|point| view.own_corner(&self.chosen(), point - area.min(), area.size()))
-                }
-                None => None,
-            };
-            if let Some(at) = corner.and_then(|corner| eye.on_screen(corner, area.size())) {
-                ctx.canvas.clipped(area, |canvas| canvas.circle(area.min() + at, 5.0, ctx.theme.accent));
-            }
-            if let Some((_, path)) = self.chosen_path() {
-                let hot = match &view.bend {
-                    Some(bend) => Some(bend.held),
-                    None => self
-                        .hover
-                        .filter(|point| area.contains(*point) && !is_covered(hits, *point))
-                        .and_then(|point| path.pick(&view.stage.eye, area.size(), point - area.min())),
-                };
-                ctx.canvas.clipped(area, |canvas| path.paint(canvas, ctx.theme, &view.stage.eye, area, hot));
-            }
-            let says = view.dragged.as_ref().map(|dragged| &dragged.says).or(view.bend.as_ref().map(|bend| &bend.says));
-            if let (Some(says), Some(point)) = (says.filter(|says| !says.is_empty()), self.hover) {
-                let width = ctx.font.measure(says, 13.0).x + 16.0;
-                let rect = Rect::new(point.x + 14.0, point.y + 12.0, width, 24.0);
-                ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.popup());
-                label(ctx.canvas, ctx.font, says, rect.x + 8.0, rect.y + 4.0, ctx.theme.text);
-            }
-        }
-        // Over the handles, which stand where the picture is missing.
-        if let Some(why) = &view.scene.unreadable {
-            paint_unreadable(ctx, area, &view.path, why, view.scene.is_empty());
-        } else if let [why, others @ ..] = &*view.scene.without {
-            let more = if others.is_empty() { String::new() } else { format!(" {} more can't be read either.", others.len()) };
-            // Low, so that the rest of the scene can be seen and worked in.
-            let first = "A prefab can't be read, so what uses it is missing here.";
-            paint_trouble(ctx, area, first, &format!("{why}.{more}"), area.bottom() - 90.0);
-        }
+        let snap = view.grid.map_or("No snap".to_owned(), |step| format!("{step} m"));
+        let (tools, looks) = (self.tools_3d(view, &snap), self.looks_3d(view));
+        let plates = Plates::new(ctx.font, area, &tools, &looks);
+        plates.cover(hits);
+        view.top = plates.below - area.y;
+        view.stage.extractor.read_stats(&mut view.stats);
         let chosen = self.document.as_ref().zip(self.chosen_to_paint());
         let rows = chosen.map_or(vec![], |(document, index)| grass3d::rows(document, index, &view.scene));
-        let paints = view.brush.active(&rows);
-        if brush_panel(area, 0.0).right() < area.right() {
-            paint_brush(ctx, area, &rows, &view.brush, hits);
-        }
-        let says_at_the_foot = |ctx: &mut Paint<'_>, says: &str| {
-            let rect = Rect::new(area.x + 8.0, area.bottom() - 66.0, ctx.font.measure(says, 13.0).x + 20.0, 26.0);
-            ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.popup());
-            label(ctx.canvas, ctx.font, says, rect.x + 10.0, rect.y + 5.0, ctx.theme.text);
-        };
-        if paints.is_none() && !rows.is_empty() && self.hover.is_some_and(|point| area.contains(point)) {
-            says_at_the_foot(ctx, "Choose a biome, and paint the terrain with it.");
-        }
-        if let Some(point) = self.hover
-            && let Some(paints) = paints
-            && area.contains(point)
-            && !is_covered(hits, point)
+        let pointer = self.hover.filter(|point| {
+            area.contains(*point) && !is_covered(hits, *point) && !view.panels.iter().any(|panel| panel.contains(*point))
+        });
         {
-            let eye = &view.stage.eye;
-            let (mut on_ground, layer) = (None, paints.is_ground());
-            ctx.canvas.clipped(area, |canvas| {
-                on_ground = grass3d::paint_ring(canvas, ctx.theme, eye, area, &view.scene, &view.brush, paints, point);
-            });
-            let ends = |at| grass3d::says_at(&view.scene, chosen?.1, &view.brush, paints, at);
-            if let Some(says) = on_ground.and_then(ends) {
-                let width = ctx.font.measure(says, 13.0).x + 16.0;
-                // Beside the pointer, and not out of the viewport.
-                let x = (point.x + 14.0).min(area.right() - width - 8.0).max(area.x);
-                let rect = Rect::new(x, (point.y + 18.0).min(area.bottom() - 32.0), width, 24.0);
-                ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.popup());
-                ctx.canvas.stroke_rect(rect, 5.0, 1.0, ctx.theme.line());
-                label(ctx.canvas, ctx.font, says, rect.x + 8.0, rect.y + 4.0, ctx.theme.text);
-            }
-            if !view.brush.is_painting() {
-                let fault = chosen.and_then(|(_, index)| {
-                    let entity = view.scene.world.entity(view.scene.id_of(index)?)?;
-                    matches!(paints, Paints::Layer(_)).then(|| Terrain3D::fault(entity)).flatten()
-                });
-                let layers = rows.iter().flatten().filter(|tab| matches!(tab.paints, Paints::Layer(_)));
-                let only_base = layers.count() == 1;
-                let says = match fault {
-                    Some(fault) => format!("{fault}."),
-                    None if paints == Paints::Layer(GroundPart3D::Base) && only_base => {
-                        "The base lies everywhere. Add another TerrainLayer3D to paint it on.".into()
-                    }
-                    None if on_ground.is_none() && !layer => {
-                        "Plants grow on what has a collider, and there is nothing like that here.".into()
-                    }
-                    None => format!("Larger with ] and smaller with [. Ctrl {}.", Brush::undoes(paints)),
-                };
-                says_at_the_foot(ctx, &says);
-            }
+            let (sight, mut over) = (view.stage.sight(area), self.over_scene.borrow_mut());
+            self.lay_over_scene(&mut over, ctx.theme, view, &sight, &rows, pointer);
+            over.lay(ctx.font, area);
+            self.foot.set(area.bottom() - over.foot(PlateCorner::BottomLeft));
+            over.paint(ctx, &sight, pointer.filter(|_| !view.stage.is_held()));
         }
-        if let Some((Hold::Frame(from), to)) = view.hold {
-            let frame = selection::frame(from, to);
-            ctx.canvas.clipped(area, |canvas| {
-                canvas.fill_rect(frame, ctx.theme.accent.with_alpha(0.12));
-                canvas.stroke_rect(frame, 0.0, 1.0, ctx.theme.accent);
-            });
+        // Over the handles, which would lie across the buttons.
+        self.paint_plates(ctx, &plates, hits);
+        let first = hits.len();
+        let below = view.under_the_plates(area);
+        if brush_panel(below, 0.0).right() < area.right() {
+            paint_brush(ctx, below, &rows, &view.brush, hits);
         }
         if let Some(trial) = &view.trial {
-            clips::paint(ctx, area, trial, hits);
+            clips::paint(ctx, below, trial, hits);
         }
-        if view.sliders && panel(area).x > area.x {
-            let panel = panel(area);
+        if view.sliders && panel(below).x > area.x {
+            let panel = panel(below);
             let sliders = std::array::from_fn(|which| (view.detail.0[which], view.detail.says(which)));
             paint_panel(ctx, panel, hits);
             paint_sliders(ctx, panel, &sliders, hits, Chip::Slide);
-            if view.own_detail {
-                let back = Rect::new(panel.x, panel.bottom() + 6.0, panel.width, 26.0);
-                pill(ctx, back, "Only in this view  ·  as the scene has it", false);
-                hits.push(Region::new(back, Hit::View3D(Chip::AsTheScene), "Reset to the quality of the scene's environment, which the game uses too"));
-            }
         }
-        if view.counts || view.stage.debug == DebugView::Culling {
-            view.stage.extractor.read_stats(&mut view.stats);
-        }
-        paint_legend(ctx, area, view.stage.debug, &view.stats, view.counts);
-        if view.counts {
-            let stats = &view.stats;
-            let clusters = stats.clusters_hardware + stats.clusters_software;
-            let text = format!(
-                "{} meshes    {} triangles    {} clusters    {:.1} px error    {} pages",
-                stats.instances,
-                short(stats.triangles),
-                short(clusters),
-                stats.error_px,
-                stats.pages_resident
-            );
-            let width = ctx.font.measure(&text, 13.0).x + 20.0;
-            let rect = Rect::new(area.x + 8.0, area.bottom() - 34.0, width, 26.0);
-            ctx.canvas.rounded_rect(rect, 5.0, Color::rgba(0.0, 0.0, 0.0, 0.62));
-            label(ctx.canvas, ctx.font, &text, rect.x + 10.0, rect.y + 5.0, Color::WHITE);
-            if let Some(left_out) = &stats.left_out {
-                let mut lines = culling_lines(left_out);
-                if !stats.gpu_ms.is_empty() {
-                    lines.push(format!("Culling takes {:.2} ms of the GPU", stats.culling_ms()));
-                }
-                let width = lines.iter().map(|line| ctx.font.measure(line, 13.0).x).fold(0.0, f32::max) + 20.0;
-                let height = lines.len() as f32 * LINE + 8.0;
-                let rect = Rect::new(area.x + 8.0, rect.y - height - 4.0, width, height);
-                ctx.canvas.rounded_rect(rect, 5.0, Color::rgba(0.0, 0.0, 0.0, 0.62));
-                for (at, line) in lines.iter().enumerate() {
-                    label(ctx.canvas, ctx.font, line, rect.x + 10.0, rect.y + 4.0 + at as f32 * LINE, Color::WHITE);
-                }
-            }
-        }
+        view.panels.clear();
+        view.panels.extend(hits[first..].iter().filter(|region| region.hit == Hit::View3D(Chip::Panel)).map(|region| region.area));
     }
 
     /// Whether the rendering statistics are open.
@@ -1584,38 +1425,33 @@ impl EngineWorkspaceView {
 
     /// A button over the picture was clicked.
     pub(super) fn press_3d(&mut self, chip: Chip) {
+        match chip {
+            Chip::Views => return self.turn_menu(Popup::Views),
+            Chip::Qualities => return self.turn_menu(Popup::Qualities),
+            Chip::Lights => return self.turn_menu(Popup::Lights),
+            Chip::Cameras => return self.turn_menu(Popup::Cameras),
+            // An entry of an open menu closes it, and for the others there is none.
+            _ => self.popup = None,
+        }
+        let selected = self.selected();
         let Some(view) = self.view3d.get_mut() else { return };
         match chip {
-            Chip::Light => view.scene.set_light(match view.scene.light() {
-                Light::Scene => Light::Day,
-                Light::Day => Light::Evening,
-                Light::Evening => Light::Scene,
-            }),
-            Chip::Views => {
-                self.popup = match self.popup {
-                    Some(super::Popup::Views) => None,
-                    _ => Some(super::Popup::Views),
-                };
-            }
-            Chip::View(shown) => {
-                view.stage.debug = shown;
-                self.popup = None;
-            }
-            Chip::Freeze => {
-                view.stage.frozen = !view.stage.frozen;
-                self.popup = None;
-            }
-            Chip::Culls(which) => {
-                view.stage.culls[which] = !view.stage.culls[which];
-                self.popup = None;
-            }
+            Chip::Views | Chip::Qualities | Chip::Lights | Chip::Cameras => {}
+            Chip::Light(light) => view.scene.set_light(light),
+            Chip::View(shown) => view.stage.debug = shown,
+            Chip::Freeze => view.stage.frozen = !view.stage.frozen,
+            Chip::Culls(which) => view.stage.culls[which] = !view.stage.culls[which],
+            Chip::Quality(quality) => (view.stage.quality, view.own_detail) = (quality, false),
+            Chip::Frame(is_all) => view.frame(selected.filter(|_| !is_all), self.view_area.get().size()),
+            Chip::Look(axis, is_ahead) => view.stage.camera.look_from(axis, is_ahead),
+            Chip::Flat => view.stage.camera.is_orthographic = !view.stage.camera.is_orthographic,
             Chip::Counts => {
                 view.counts = !view.counts;
                 view.stage.counts = view.counts;
             }
             Chip::Wind => view.stage.wind.on = !view.stage.wind.on,
             Chip::Detail => view.sliders = !view.sliders,
-            Chip::AsTheScene => view.own_detail = false,
+            Chip::AsTheScene => (view.stage.quality, view.own_detail) = (Quality3D::Auto, false),
             Chip::Grid => {
                 view.grid = match view.grid {
                     Some(1.0) => Some(0.5),
@@ -1633,7 +1469,6 @@ impl EngineWorkspaceView {
             }
             Chip::Mode(mode) => view.brush.turn_to(mode),
             Chip::Kinds(page) => view.brush.show_kinds(page),
-            Chip::Arrange => self.arrange(Arrange::Menu),
             Chip::Slide(_) | Chip::Brush(_) | Chip::Panel => {}
             Chip::Clip(press) => {
                 if let Some(trial) = &mut view.trial
@@ -1648,30 +1483,14 @@ impl EngineWorkspaceView {
     /// The models of the project in this folder, which all 3D viewports share. They are made when the first one asks, and
     /// those of another project go.
     pub(super) fn library_3d(&self, root: &Path) -> Rc<Library3D> {
-        let mut held = self.library3d.borrow_mut();
-        if let Some(library) = held.as_ref().filter(|library| library.root == root) {
-            return library.clone();
-        }
-        held.insert(Library3D::new(root)).clone()
-    }
-
-    /// Goes on with what the cards among the assets say and show: which models hold only animations, and how the others look.
-    pub(super) fn tick_cards(&mut self, ctx: &mut EventCtx) {
-        let (is_sorted, more_clips) = self.dock.poll_clips();
-        let (is_drawn, more_models) = self.dock.poll_models(&mut self.thumbs);
-        if is_sorted || is_drawn {
-            ctx.redraw();
-        }
-        if more_clips || more_models {
-            ctx.redraw_after(LOADING);
-        }
+        self.library3d.library(root)
     }
 
     /// Goes on with the models of the scene, tells their cards what is new about them, and returns why some can't be shown.
     /// Whichever editor is in front calls it in its tick.
     pub(super) fn tick_models(&mut self, ctx: &mut EventCtx) -> Vec<String> {
         let mut problems = Vec::new();
-        let Some(library) = self.library3d.get_mut() else { return problems };
+        let Some(library) = self.library3d.there() else { return problems };
         let mut news = Vec::new();
         let mut models = library.models.borrow_mut();
         if models.poll(&mut news) {
@@ -1679,8 +1498,8 @@ impl EngineWorkspaceView {
         }
         for news in news {
             match news {
-                News::Says(file, text) => self.dock.say(file, &text),
-                News::CannotShow(file, why) => self.dock.cannot_show(file, &why),
+                News::Says(file, text) => self.children.dock.get_mut().say(file, &text),
+                News::CannotShow(file, why) => self.children.dock.get_mut().cannot_show(file, &why),
                 News::Picture(file, picture) => self.thumbs.give(file, picture),
                 News::Problem(problem) => problems.push(problem),
             }
@@ -1842,12 +1661,12 @@ impl EngineWorkspaceView {
         });
         // A prefab in the scene may bring one along.
         if !active && !document.entities.iter().any(|node| node.base.is_some()) {
-            self.push_console("The scene has no Camera3D, so the game shows nothing".into(), true);
+            self.push_console("No Camera3D in this scene, the game renders nothing".into(), true);
         }
         // Of a scene that can't be read, or not all of it, nobody knows.
         let knows = |scene: &DocumentWorld3D| scene.unreadable.is_none() && scene.without.is_empty();
         if self.view3d.get_mut().as_ref().is_some_and(|view| knows(&view.scene) && !view.scene.has_light()) {
-            let why = "The scene has no light, so the game is black. This viewport only lights it to work in. Add a sun or a lamp";
+            let why = "No light in this scene, the game renders black. The viewport uses its own lighting. Add a light.";
             self.push_console(why.into(), true);
         }
     }
@@ -1856,7 +1675,9 @@ impl EngineWorkspaceView {
     pub(crate) fn window_in_front(&mut self, yes: bool) -> bool {
         let view = self.view3d.get_mut().as_mut();
         let news = view.is_some_and(|view| std::mem::replace(&mut view.stage.wind.in_front, yes) != yes);
-        self.editors.window_in_front(yes) || news
+        let news = self.editors.window_in_front(yes) || news;
+        self.is_behind |= news;
+        news
     }
 
     /// Shows the clips of a file on a figure of the scene.
@@ -1864,14 +1685,14 @@ impl EngineWorkspaceView {
         let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let chosen = self.chosen();
         let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else {
-            return self.push_console(format!("{name} contains animation clips. Open a 3D scene with a character and drop it there"), true);
+            return self.push_console(format!("{name} contains animation clips. Open a 3D scene with a character and drop the file on it."), true);
         };
         match view.whom_to_try(&chosen, document.entities.len()).filter(|_| document.is_3d()) {
             Some((index, model)) => {
                 let entity = document.entities[index].name.clone();
                 view.trial = Some(clips::Trial::new(&view.library.root, file, model, index, entity));
             }
-            None => self.push_console(format!("{name} contains animation clips. Choose the character they are for, then drop it again"), true),
+            None => self.push_console(format!("{name} contains animation clips. Select the target character, then drop the file again."), true),
         }
     }
 
@@ -1879,9 +1700,9 @@ impl EngineWorkspaceView {
     fn took_clip(&mut self, trial: Option<clips::Trial>, taken: &clips::Taken) {
         let Some(trial) = trial else { return };
         if taken.is_gone {
-            return self.push_console(format!("{} no longer has the clip {}", trial.model, taken.name), false);
+            return self.push_console(format!("Removed clip {1} from {0}", trial.model, taken.name), false);
         }
-        self.push_console(format!("{} has the clip {} now", trial.model, taken.name), false);
+        self.push_console(format!("Clip {1} added to {0}", trial.model, taken.name), false);
         let Some(document) = &mut self.document else { return };
         let is_it = |node: &document::Entity| node.name == trial.entity && node.component("Mesh3D").is_some();
         if document.entities.get(trial.index).is_some_and(|node| is_it(node) && node.component("Animator3D").is_none()) {
@@ -1895,10 +1716,10 @@ impl EngineWorkspaceView {
     pub(super) fn models_changed(&mut self, files: &[PathBuf]) {
         // A new list of files has looked at all of them already.
         if !files.is_empty() {
-            self.dock.look_for_clips();
+            self.dock_mut().look_for_clips();
         }
-        self.dock.models_changed(files);
-        if let Some(library) = self.library3d.get_mut() {
+        self.dock_mut().models_changed(files);
+        if let Some(library) = self.library3d.there() {
             library.models.borrow_mut().changed(files);
         }
     }
@@ -1930,7 +1751,7 @@ impl EngineWorkspaceView {
     /// `None` without a model that is ready, and an error where each slot has one: the last one for a slot counts, so another would hide it.
     pub(super) fn material_of(&self, id: usize) -> Result<Option<Vec<(String, String)>>, String> {
         let Some(material) = self.next_material(id) else { return Ok(None) };
-        let material = material.ok_or("Each material of this model has a Material3D already")?;
+        let material = material.ok_or("Each material of this model already has a Material3D")?;
         Ok(Some(super::schema3d::changed("Material3D", material)))
     }
 
@@ -1943,22 +1764,7 @@ impl EngineWorkspaceView {
         let slots = own.map(|own| document::field_value(&own.fields, &document.source, &["slot"]).map(document::unquote));
         let taken: Vec<_> = slots.map(Option::unwrap_or_default).collect();
         let asset = document::unquote(document::field_value(&mesh.fields, &document.source, &["asset"])?);
-        self.library3d.borrow().as_ref()?.models.borrow().material(&asset, &taken)
-    }
-
-    /// Whether the sliders of the detail are open.
-    pub(super) fn shows_detail_3d(&self) -> bool {
-        self.view3d.borrow().as_ref().is_some_and(|view| view.sliders)
-    }
-
-    pub(super) fn view_menu(&self) -> Vec<(String, Hit)> {
-        let (frozen, culls) = self.view3d.borrow().as_ref().map_or((false, [true; 2]), |view| (view.stage.frozen, view.stage.culls));
-        let freeze = if frozen { "Unfreeze culling" } else { "Freeze culling" };
-        let culls = CULLS.iter().zip(culls).enumerate().map(|(which, (name, on))| {
-            (format!("{name} {}", if on { "off" } else { "on" }), Hit::View3D(Chip::Culls(which)))
-        });
-        let views = VIEWS.iter().map(|(shown, name)| ((*name).to_owned(), Hit::View3D(Chip::View(*shown))));
-        views.chain([super::heading("Culling"), (freeze.to_owned(), Hit::View3D(Chip::Freeze))]).chain(culls).collect()
+        self.library3d.there()?.models.borrow().material(&asset, &taken)
     }
 
     /// Whether a handle is held, or a brush is painting.
@@ -1981,11 +1787,11 @@ impl EngineWorkspaceView {
         let volumes = environment3d::VOLUMES.iter().map(|ready| makes(environment3d::VOLUME_MENU, ready.name));
         let player = (PLAYER.to_owned(), Hit::Create(Some(PLAYER.to_owned())));
         let blocks = [player, super::heading("Terrain")].into_iter().chain(lands);
-        let blocks = blocks.chain([super::heading("One block")]).chain(shapes);
-        let blocks = blocks.chain([super::heading("Several blocks to start with")]).chain(seeds);
-        let effects = blocks.chain([super::heading("Fire and smoke")]).chain(effects);
-        let everywhere = effects.chain([super::heading("Weather and water")]).chain(weathers).chain(waters);
-        everywhere.chain([super::heading("Fog and colors of one place")]).chain(volumes).collect()
+        let blocks = blocks.chain([super::heading("Block")]).chain(shapes);
+        let blocks = blocks.chain([super::heading("Block Presets")]).chain(seeds);
+        let effects = blocks.chain([super::heading("Fire and Smoke")]).chain(effects);
+        let everywhere = effects.chain([super::heading("Weather and Water")]).chain(weathers).chain(waters);
+        everywhere.chain([super::heading("Local Fog and Color")]).chain(volumes).collect()
     }
 
     /// Makes what an entry of [`block_menu`](Self::block_menu) stands for. `false` when it is none.
@@ -2132,8 +1938,9 @@ impl EngineWorkspaceView {
 
     /// Copies the default character into the project and puts it into the open 3D scene, or into a new one.
     pub(crate) fn add_character(&mut self) {
+        self.is_behind = true;
         if self.running {
-            self.push_console("Stop the preview before adding a player.".into(), true);
+            self.push_console("Stop the preview before adding a player".into(), true);
             return;
         }
         let Some(root) = self.project.clone().or_else(|| self.root.clone()) else {
@@ -2165,7 +1972,7 @@ impl EngineWorkspaceView {
         }
         // The scene stays in front, since it is what has changed and is to be saved.
         let script = self.reference(&made.script);
-        self.push_console(format!("The player's script is {script}. A double click on it in Assets opens it."), false);
+        self.push_console(format!("Player script: {script}. Double-click it in Assets to open it."), false);
         let area = self.view_area.get();
         match at {
             None if self.view3d.get_mut().is_some() => self.drop_3d(made.prefab, area.center(), area, Modifiers::default()),
@@ -2176,7 +1983,7 @@ impl EngineWorkspaceView {
     /// Something from the assets was let go over the picture. It lands on the surface there, on the grid. Shift
     /// aligns it to the surface, Ctrl leaves the grid.
     pub(super) fn drop_3d(&mut self, path: PathBuf, at: Vec2, area: Rect, held: Modifiers) {
-        if self.dock.is_animation(&path) {
+        if self.dock().is_animation(&path) {
             return self.try_clips(path);
         }
         if let Some(view) = self.view3d.get_mut() {
@@ -2188,7 +1995,7 @@ impl EngineWorkspaceView {
     /// over the picture, or is nothing a scene can show.
     pub(super) fn carry_3d(&mut self, path: Option<&Path>, at: Vec2, area: Rect, held: Modifiers) {
         let shows = path.is_some_and(|path| {
-            matches!(Category::path(path), Some(Category::Models | Category::Prefabs)) && !self.dock.is_animation(path)
+            matches!(Category::path(path), Some(Category::Models | Category::Prefabs)) && !self.dock().is_animation(path)
         });
         let Some(view) = self.view3d.get_mut() else { return };
         if shows && area.contains(at) {
@@ -2200,7 +2007,7 @@ impl EngineWorkspaceView {
 
     /// Adds what a file holds, as far as it is something for a 3D scene.
     pub(super) fn spawn_3d(&mut self, path: &Path, parent: Option<usize>, at: Option<Vec3>) {
-        if self.dock.is_animation(path) {
+        if self.dock().is_animation(path) {
             return self.try_clips(path.to_owned());
         }
         let relative = self.reference(path);
@@ -2213,7 +2020,7 @@ impl EngineWorkspaceView {
             }
             Some(Category::Models) => self.create_3d(parent, Some("Mesh3D"), Some(("asset", &relative)), at),
             // A picture or a sound is nothing by itself there.
-            _ => self.push_console(format!("{relative} is nothing a 3D scene can show by itself"), true),
+            _ => self.push_console(format!("{relative} can't be placed in a 3D scene"), true),
         }
     }
 
@@ -2230,12 +2037,11 @@ impl EngineWorkspaceView {
         if node.locked(&document.source) {
             return false;
         }
-        let stand = view.stand(document, index);
-        let tool = self.viewport.tool;
+        let (stand, sight) = (view.stand(document, index), view.stage.sight(area));
         let grip = if view.by_corner {
-            view.own_corner(&chosen, point - area.min(), area.size()).map(Grip::Corner)
+            view.own_corner(&chosen, point, &sight).map(Grip::Corner)
         } else {
-            gizmos3d::pick(tool, &view.stage.eye, area.size(), &stand, point - area.min())
+            gizmos3d::pick(self.viewport.tool, &sight, &stand, point)
         };
         let Some(grip) = grip else {
             return false;
@@ -2262,7 +2068,7 @@ impl EngineWorkspaceView {
             }
             // One of a group that is copied as a whole has no copy of its own that could be moved.
             let whole = document.copy_all(&chosen).and_then(|copies| {
-                let last = copies.last().copied().ok_or("There is nothing to copy")?;
+                let last = copies.last().copied().ok_or("Nothing to copy")?;
                 Ok((copies, last))
             });
             match whole {
@@ -2283,8 +2089,8 @@ impl EngineWorkspaceView {
                 grip,
                 stand,
                 ray: view.stage.ray(point, area),
-                view: view.stage.eye.rotation(),
-                arrow: gizmos3d::arrow(&view.stage.eye, area.size(), stand.at),
+                view: view.stage.camera.rotation(),
+                arrow: gizmos3d::arrow(&sight, stand.at),
                 place,
                 parent,
                 size: stand.block.map_or(Vec3::ONE, |(_, half)| half * 2.0),
@@ -2316,9 +2122,9 @@ impl EngineWorkspaceView {
             view.forget_drag();
             return;
         }
-        let ray = view.stage.ray(point, area);
+        let sight = view.stage.sight(area);
+        let ray = sight.ray(point);
         let grid = if free { view.grid.is_none().then_some(0.25) } else { view.grid };
-        let (eye, size) = (&view.stage.eye, area.size());
         let Some(dragged) = &mut view.dragged else { return };
         let typed = dragged.typed.parse::<f32>().ok().and_then(|amount| dragged.pull.by(amount, both));
         let pulled = if !dragged.typed.is_empty() {
@@ -2326,11 +2132,11 @@ impl EngineWorkspaceView {
             typed
         } else if let Grip::Corner(from) = dragged.pull.grip {
             // On a corner under the pointer, or else over the picture as far away as it was.
-            dragged.corner = snap3d::corner_at(eye, size, &dragged.corners, point - area.min(), NEAR_CORNER).filter(|_| !free);
-            let over = || gizmos3d::meets(ray, from, eye.ahead());
+            dragged.corner = corner_at(&sight, dragged.corners.iter().copied(), point, NEAR_CORNER).filter(|_| !free);
+            let over = || plane_meets(ray, from, sight.camera().ahead());
             dragged.corner.or_else(over).map(|to| dragged.pull.carried(to - from))
         } else {
-            let within = eye.metres_per_pixel(dragged.pull.stand.at, size) * NEAR_SIDE;
+            let within = sight.per_pixel(dragged.pull.stand.at) * NEAR_SIDE;
             dragged.pull.to(ray, grid, (!free).then_some((&dragged.neighbours, within)), both)
         };
         let Some(pulled) = pulled else {
@@ -2502,7 +2308,7 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn rig_of(&self, asset: &str) -> Option<Arc<horizon::render3d::nanite::mesh3d::rig::Rig>> {
-        self.library3d.borrow().as_ref()?.models.borrow().rig(asset)
+        self.library3d.there()?.models.borrow().rig(asset)
     }
 
     /// The part of an event that is for the 3D view. `true` when nothing else may have it.
@@ -2510,7 +2316,7 @@ impl EngineWorkspaceView {
         let selected = self.selected();
         let tool = self.viewport.tool;
         let open = self.popup.is_some() || self.edit.is_some();
-        // A picture of a marker is a part of the scene. Only a plain click is for it alone.
+        // The icon of a marker is a part of the scene. Only a plain click is for it alone.
         let is_mark = |hit: &Hit| matches!(hit, Hit::Mark(_));
         let bare = |view: &Self, point: Vec2| {
             area.contains(point) && view.hit(point).is_none_or(|hit| is_mark(&hit)) && !open
@@ -2579,7 +2385,7 @@ impl EngineWorkspaceView {
                     button => {
                         view.stage.hand = hand;
                         let scene = &view.scene;
-                        if view.stage.camera_event(ctx, event, area, |stage| middle_of(scene, stage, selected)) != CameraInput::Nothing {
+                        if view.stage.event_in(ctx, event, area, |stage| middle_of(scene, stage, selected)) != CameraInput::Nothing {
                             self.popover = None;
                             return true;
                         }
@@ -2609,7 +2415,7 @@ impl EngineWorkspaceView {
             InputEvent::Pointer(p) if p.phase == Phase::Move => {
                 let Some(view) = self.view3d.get_mut() else { return false };
                 let Some((hold, last)) = &mut view.hold else {
-                    return view.stage.camera_event(ctx, event, area, |_| None) != CameraInput::Nothing;
+                    return view.stage.event_in(ctx, event, area, |_| None) != CameraInput::Nothing;
                 };
                 *last = p.position;
                 match *hold {
@@ -2630,7 +2436,7 @@ impl EngineWorkspaceView {
                 let mark = self.hit(p.position).and_then(|hit| if let Hit::Mark(index) = hit { Some(index) } else { None });
                 let Some(view) = self.view3d.get_mut().as_mut().filter(|view| view.stage.is_held()) else { return false };
                 // What the right button was let go on gets its menu.
-                if let CameraInput::Clicked(at) = view.stage.camera_event(ctx, event, area, |_| None) {
+                if let CameraInput::Clicked(at) = view.stage.event_in(ctx, event, area, |_| None) {
                     view.menu_at = Some(at);
                     if mark.is_some() {
                         self.found_3d(ctx, mark, false);
@@ -2653,7 +2459,7 @@ impl EngineWorkspaceView {
                     return false;
                 }
                 let scene = &view.scene;
-                view.stage.camera_event(ctx, event, area, |stage| middle_of(scene, stage, selected)) != CameraInput::Nothing
+                view.stage.event_in(ctx, event, area, |stage| middle_of(scene, stage, selected)) != CameraInput::Nothing
             }
             InputEvent::Key { key, down: true, .. } if self.mark_key(*key, event.modifiers.primary(), open) => true,
             InputEvent::Key { key, down, .. } => {
@@ -2664,7 +2470,7 @@ impl EngineWorkspaceView {
                     ctx.redraw();
                     *down
                 } else if view.stage.looks_around() {
-                    view.stage.camera_event(ctx, event, area, |_| None) != CameraInput::Nothing
+                    view.stage.event_in(ctx, event, area, |_| None) != CameraInput::Nothing
                 } else if *down
                     && !event.modifiers.primary()
                     && let Some(dragged) = &mut view.dragged
@@ -2716,7 +2522,7 @@ impl EngineWorkspaceView {
                 } else if *key == Key::Escape && *down && !open && view.sliders {
                     view.sliders = false;
                     true
-                } else if !open && view.stage.camera_event(ctx, event, area, |_| None) != CameraInput::Nothing {
+                } else if !open && view.stage.event_in(ctx, event, area, |_| None) != CameraInput::Nothing {
                     true
                 } else if *down && !open && !event.modifiers.primary() && matches!(key, Key::G | Key::X) {
                     self.press_3d(if *key == Key::G { Chip::Grid } else { Chip::Axes });
@@ -2757,12 +2563,13 @@ pub(super) type Held = RefCell<Option<Box<Viewport3D>>>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::camera3d::Eye;
-    use super::super::stage3d::SWAYING;
+    use horizon::scene_view::ViewCamera;
+    use horizon::scene_view::SWAYING;
     use horizon::scene3d::ViewRequest3D;
     use horizon_graphics::Font;
     use horizon_input::ScrollUnit;
     use horizon_ui::Widget;
+    use horizon_ui::overlay::Shapes;
 
     const BOUNDS: Rect = Rect::new(0.0, 0.0, 1600.0, 900.0);
 
@@ -2802,14 +2609,15 @@ mod tests {
     fn culling_is_turned_off_and_on_in_the_menu() {
         let mut view = view();
         for (which, name) in CULLS.into_iter().enumerate() {
-            let has = |view: &EngineWorkspaceView, word: &str| view.view_menu().iter().any(|(entry, _)| *entry == format!("{name} {word}"));
-            assert!(has(&view, "off"));
-            view.press_3d(Chip::Culls(which));
-            assert!(has(&view, "on") && !has(&view, "off"));
-            assert!(!view.view3d.get_mut().as_ref().unwrap().stage.culls[which]);
-            view.press_3d(Chip::Culls(which));
-            assert!(has(&view, "off"));
+            let chip = Chip::Culls(which);
+            assert!(view.view_menu().contains(&(name.to_owned(), Hit::View3D(chip))));
+            assert_eq!(view.is_ticked_3d(chip), Some(true));
+            view.press_3d(chip);
+            assert_eq!(view.is_ticked_3d(chip), Some(false));
+            view.press_3d(chip);
+            assert_eq!(view.is_ticked_3d(chip), Some(true));
         }
+        assert_eq!(view.is_ticked_3d(Chip::View(DebugView::Lit)), Some(true), "it says which view is on");
     }
 
     #[test]
@@ -2817,8 +2625,8 @@ mod tests {
         let clusters = CullingCounts { drawn: 1200, outside: 5, occluded: 6, backfacing: 7, too_small: 8 };
         let left_out = Culled3D { objects: CullingCounts { drawn: 3, outside: 4, ..CullingCounts::default() }, clusters, ..Culled3D::default() };
         let lines = culling_lines(&left_out);
-        assert!(lines[0].contains("7 tested") && lines[0].contains("4 outside the view"), "{lines:?}");
-        assert!(["5 outside the view", "6 occluded", "7 backfacing", "8 too small"].iter().all(|words| lines[1].contains(words)), "{lines:?}");
+        assert!(lines[0].contains("7 tested") && lines[0].contains("4 outside frustum"), "{lines:?}");
+        assert!(["5 outside frustum", "6 occluded", "7 backfacing", "8 too small"].iter().all(|words| lines[1].contains(words)), "{lines:?}");
         assert!(lines[2].starts_with("Shadows"));
     }
 
@@ -2832,15 +2640,15 @@ mod tests {
             send(&mut view, InputEvent::key(key, true), middle);
         }
         assert!(view.viewport.tool == tool);
-        let from = view.view3d.get_mut().as_ref().unwrap().stage.eye.at;
+        let from = view.view3d.get_mut().as_ref().unwrap().stage.camera.position;
         let mut ctx = context();
         for _ in 0..30 {
             view.tick_3d(&mut ctx, 1.0 / 60.0);
         }
         let held = view.view3d.get_mut().as_ref().unwrap();
-        assert!(held.stage.eye.at.distance(from) > 0.1);
+        assert!(held.stage.camera.position.distance(from) > 0.1);
         // Up and down were both held, so it goes ahead and to the right.
-        assert!((held.stage.eye.at - from).dot(held.stage.eye.ahead()) > 0.0);
+        assert!((held.stage.camera.position - from).dot(held.stage.camera.ahead()) > 0.0);
         send(&mut view, InputEvent::mouse(MouseButton::Right, false, middle), middle);
         assert!(!view.view3d.get_mut().as_ref().unwrap().stage.is_held());
     }
@@ -2855,13 +2663,13 @@ mod tests {
             let phase = horizon_input::ScrollPhase::Touching;
             InputEvent::Scroll(horizon_input::Scroll { delta: Vec2::new(x, y), unit: ScrollUnit::Pixels, phase })
         };
-        let eye = |view: &mut EngineWorkspaceView| view.view3d.get_mut().as_ref().unwrap().stage.eye.clone();
+        let eye = |view: &mut EngineWorkspaceView| view.view3d.get_mut().as_ref().unwrap().stage.camera.clone();
         let before = eye(&mut view);
-        let place = before.at + before.ahead() * before.reach;
+        let place = before.position + before.ahead() * before.distance;
         send(&mut view, fingers(40.0, -25.0), at);
         let moved = eye(&mut view).on_screen(place, area.size()).unwrap();
         assert!(moved.distance(area.size() * 0.5 + Vec2::new(40.0, -25.0)) < 0.1, "{moved}");
-        assert_eq!(eye(&mut view).reach, before.reach);
+        assert_eq!(eye(&mut view).distance, before.distance);
 
         let turned = Event {
             time: 0.0,
@@ -2874,13 +2682,13 @@ mod tests {
         assert!(eye(&mut view).ahead().distance(ahead) > 0.01);
 
         for event in [InputEvent::Magnify(0.3), InputEvent::Scroll(horizon_input::Scroll::lines(Vec2::new(0.0, 2.0)))] {
-            let reach = eye(&mut view).reach;
+            let reach = eye(&mut view).distance;
             send(&mut view, event, at);
             let mut ctx = context();
             for _ in 0..120 {
                 view.tick_3d(&mut ctx, 1.0 / 60.0);
             }
-            let share = eye(&mut view).reach / reach;
+            let share = eye(&mut view).distance / reach;
             assert!((0.70..0.76).contains(&share), "{share}");
         }
     }
@@ -2917,7 +2725,7 @@ mod tests {
         view.viewport.tool = Tool::Move;
         let before = view.document.as_ref().unwrap().source.clone();
         let on = |view: &mut EngineWorkspaceView, x: f32| {
-            let eye = &view.view3d.get_mut().as_ref().unwrap().stage.eye;
+            let eye = &view.view3d.get_mut().as_ref().unwrap().stage.camera;
             area.min() + eye.on_screen(Vec3::new(x, 0.0, -5.0), area.size()).unwrap()
         };
         let (from, to) = (on(&mut view, 0.8), on(&mut view, 2.8));
@@ -2940,7 +2748,7 @@ mod tests {
         let mut view = view();
         let area = view.layout(BOUNDS).view;
         view.marks.get_mut().placing = Some("SpawnPoint".into());
-        let eye = &view.view3d.get_mut().as_ref().unwrap().stage.eye;
+        let eye = &view.view3d.get_mut().as_ref().unwrap().stage.camera;
         let on = |at: Vec3| area.min() + eye.on_screen(at, area.size()).unwrap();
         let (spot, away) = (Vec3::new(-1.5, 0.0, -5.0), Vec3::new(1.5, 0.0, -5.0));
         let (from, to) = (on(spot), on(away));
@@ -2965,8 +2773,8 @@ mod tests {
         view.viewport.tool = Tool::Move;
         let (document, seen) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
         seen.read_now(document);
-        seen.stage.eye = Eye::towards(Vec3::new(0.0, 1.5, 2.0), Vec3::new(0.0, 0.5, -5.0));
-        let on = |at: Vec3| area.min() + seen.stage.eye.on_screen(at, area.size()).unwrap();
+        seen.stage.camera = ViewCamera::towards(Vec3::new(0.0, 1.5, 2.0), Vec3::new(0.0, 0.5, -5.0));
+        let on = |at: Vec3| area.min() + seen.stage.camera.on_screen(at, area.size()).unwrap();
         let (from, to) = (on(Vec3::new(-0.8, 1.0, -4.5)), on(Vec3::new(0.71, 1.37, -4.9)) + Vec2::new(4.0, -3.0));
         send(&mut view, InputEvent::key(Key::V, true), from);
         let left = |phase, at| InputEvent::Pointer(horizon_input::Pointer::mouse(phase, at, MouseButton::Left));
@@ -3055,7 +2863,7 @@ mod tests {
         view.select(Some(0));
         view.viewport.tool = Tool::Rect;
         let on = |view: &mut EngineWorkspaceView, x: f32| {
-            let eye = &view.view3d.get_mut().as_ref().unwrap().stage.eye;
+            let eye = &view.view3d.get_mut().as_ref().unwrap().stage.camera;
             area.min() + eye.on_screen(Vec3::new(x, 0.0, -5.0), area.size()).unwrap()
         };
         let (from, to) = (on(&mut view, 0.5), on(&mut view, 1.0));
@@ -3079,7 +2887,7 @@ mod tests {
         view.viewport.tool = Tool::Move;
         let before = view.document.as_ref().unwrap().source.clone();
         let on = |view: &mut EngineWorkspaceView, x: f32| {
-            let eye = &view.view3d.get_mut().as_ref().unwrap().stage.eye;
+            let eye = &view.view3d.get_mut().as_ref().unwrap().stage.camera;
             area.min() + eye.on_screen(Vec3::new(x, 0.0, -5.0), area.size()).unwrap()
         };
         let (from, to) = (on(&mut view, 0.8), on(&mut view, 2.8));
@@ -3121,7 +2929,7 @@ mod tests {
         view.select(Some(0));
         view.viewport.tool = Tool::Move;
         let before = view.document.as_ref().unwrap().source.clone();
-        let eye = &view.view3d.get_mut().as_ref().unwrap().stage.eye;
+        let eye = &view.view3d.get_mut().as_ref().unwrap().stage.camera;
         let from = area.min() + eye.on_screen(Vec3::new(0.8, 0.0, -5.0), area.size()).unwrap();
         send(&mut view, InputEvent::mouse(MouseButton::Left, true, from), from);
         for key in [Key::Number3, Key::Period, Key::Number1, Key::Number7, Key::Number9, Key::Backspace, Key::Minus] {
@@ -3144,7 +2952,7 @@ mod tests {
         view.select(Some(0));
         view.viewport.tool = Tool::Move;
         let before = view.document.as_ref().unwrap().source.clone();
-        let from = area.min() + view.view3d.get_mut().as_ref().unwrap().stage.eye.on_screen(Vec3::new(0.8, 0.0, -5.0), area.size()).unwrap();
+        let from = area.min() + view.view3d.get_mut().as_ref().unwrap().stage.camera.on_screen(Vec3::new(0.8, 0.0, -5.0), area.size()).unwrap();
         let to = from + Vec2::X * 80.0;
         let press = |view: &mut EngineWorkspaceView, key, primary| {
             let modifiers = Modifiers { control: primary, super_key: primary, ..Modifiers::default() };
@@ -3181,12 +2989,12 @@ mod tests {
         view.select(Some(0));
         view.viewport.tool = Tool::Move;
         let source = view.document.as_ref().unwrap().source.clone();
-        let eye = |view: &mut EngineWorkspaceView| view.view3d.get_mut().as_ref().unwrap().stage.eye.at;
+        let eye = |view: &mut EngineWorkspaceView| view.view3d.get_mut().as_ref().unwrap().stage.camera.position;
         let left = |phase, at| InputEvent::Pointer(horizon_input::Pointer::mouse(phase, at, MouseButton::Left));
         let mut drag = |shift: bool| {
             let before = eye(&mut view);
             // Where the handle is now, because the drag before this one may have turned the view.
-            let handle = view.view3d.get_mut().as_ref().unwrap().stage.eye.on_screen(Vec3::new(0.8, 0.0, -5.0), area.size());
+            let handle = view.view3d.get_mut().as_ref().unwrap().stage.camera.on_screen(Vec3::new(0.8, 0.0, -5.0), area.size());
             let from = area.min() + handle.unwrap();
             let to = from + Vec2::X * 60.0;
             for (phase, mouse) in [(Phase::Down, from), (Phase::Move, to), (Phase::Up, to)] {
@@ -3208,11 +3016,11 @@ mod tests {
         view.viewport.tool = Tool::Move;
         let (before, count) = (view.document.as_ref().unwrap().source.clone(), view.document.as_ref().unwrap().entities.len());
         let handle = {
-            let eye = &view.view3d.get_mut().as_ref().unwrap().stage.eye;
+            let eye = &view.view3d.get_mut().as_ref().unwrap().stage.camera;
             area.min() + eye.on_screen(Vec3::new(0.8, 0.0, -5.0), area.size()).unwrap()
         };
         let to = {
-            let eye = &view.view3d.get_mut().as_ref().unwrap().stage.eye;
+            let eye = &view.view3d.get_mut().as_ref().unwrap().stage.camera;
             area.min() + eye.on_screen(Vec3::new(2.8, 0.0, -5.0), area.size()).unwrap()
         };
         assert!(view.grab_3d(handle, area, true));
@@ -3253,7 +3061,7 @@ mod tests {
         seen.read_now(document);
         assert!(seen.scene.problems.is_empty(), "{:?}", seen.scene.problems);
         let id = seen.scene.id_of(index).unwrap();
-        let look = ViewRequest3D { camera: Some(seen.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+        let look = ViewRequest3D { camera: Some(seen.stage.camera.render_camera()), extent: [64, 64], ..ViewRequest3D::default() };
         let started = std::time::Instant::now();
         let (low, high) = loop {
             seen.stage.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&look));
@@ -3289,7 +3097,7 @@ mod tests {
         let document = Document::parse(root.join("Test.scene.hor"), source).unwrap();
         let mut news = Vec::new();
         let started = std::time::Instant::now();
-        seen.library.models.borrow_mut().read(stage3d::SCENE, &document);
+        seen.library.models.borrow_mut().read(seen.library.scene.get(), &document);
         while seen.library.models.borrow_mut().poll(&mut news) {
             assert!(started.elapsed().as_secs() < 20, "{news:?}");
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -3312,9 +3120,9 @@ mod tests {
         std::fs::write(&file, r#"{"asset":{"version":"2.0"},"animations":[{}]}"#).unwrap();
         let mut view = view();
         view.project = Some(root.clone());
-        view.dock.set_files(Some(&root), vec![file.clone()]);
+        view.dock_mut().set_files(Some(&root), vec![file.clone()]);
         let started = Instant::now();
-        while view.dock.poll_clips().1 {
+        while view.dock_mut().poll_clips().1 {
             assert!(started.elapsed().as_secs() < 20, "the file is never read");
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -3322,14 +3130,14 @@ mod tests {
         view.spawn_3d(&file, None, Some(Vec3::ZERO));
         view.drop_3d(file, Vec2::ZERO, Rect::new(0.0, 0.0, 100.0, 100.0), Modifiers::default());
         assert_eq!(view.document.as_ref().unwrap().source, before);
-        let said = view.dock.console.iter().filter(|line| line.text.contains("wave.gltf contains animation clips")).count();
+        let said = view.said().iter().filter(|line| line.contains("wave.gltf contains animation clips")).count();
         assert_eq!(said, 2);
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn a_model_in_centimetres_is_noticed() {
-        assert!(oddly_sized("Fox", Vec3::new(25.0, 79.0, 155.0)).unwrap().contains("Fox is 155 m large"));
+        assert!(oddly_sized("Fox", Vec3::new(25.0, 79.0, 155.0)).unwrap().contains("Fox is 155 m in size"));
         assert!(oddly_sized("Bolt", Vec3::splat(0.018)).unwrap().contains("1.8 cm"));
         assert_eq!(oddly_sized("Figure", Vec3::new(0.6, 1.8, 0.4)), None);
         assert_eq!(oddly_sized("Nothing", Vec3::ZERO), None);
@@ -3384,12 +3192,12 @@ mod tests {
         view.spawn_3d(&file, None, Some(Vec3::ZERO));
         let index = view.selected().unwrap();
         let mut seen = Viewport3D::new(view.library_3d(&root), Path::new("Test.scene.hor"));
-        let look = ViewRequest3D { camera: Some(seen.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+        let look = ViewRequest3D { camera: Some(seen.stage.camera.render_camera()), extent: [64, 64], ..ViewRequest3D::default() };
         let document = view.document.as_mut().unwrap();
         let name = document.entities[index].name.clone();
         seen.landing = Some(Landing { index, name, at: Vec3::ZERO, turn: Quat::IDENTITY });
         seen.read_now(document);
-        seen.library.models.borrow_mut().read(stage3d::SCENE, document);
+        seen.library.models.borrow_mut().read(seen.library.scene.get(), document);
         let started = Instant::now();
         while seen.landing.is_some() {
             seen.stage.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&look));
@@ -3454,7 +3262,7 @@ mod tests {
         let mut seen = Viewport3D::new(Library3D::new(&root), Path::new("Test.scene.hor"));
         seen.landing = Some(Landing { index, name: "low".into(), at: Vec3::Y * 2.0, turn: Quat::IDENTITY });
         seen.read_now(document);
-        let look = ViewRequest3D { camera: Some(seen.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+        let look = ViewRequest3D { camera: Some(seen.stage.camera.render_camera()), extent: [64, 64], ..ViewRequest3D::default() };
         let started = std::time::Instant::now();
         let at = loop {
             seen.stage.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&look));
@@ -3539,7 +3347,7 @@ mod tests {
         view.document = Some(Document::parse(root.join("Test.scene.hor"), "scene 3d\n".into()).unwrap());
         view.add_character();
         assert!(view.files_to_open.is_empty(), "Ctrl+S would mean the script and the scene would stay unsaved");
-        let said = view.dock.console.iter().any(|line| line.text.contains("script is scripts/PlayerController.hor."));
+        let said = view.said().iter().any(|line| line.contains("Player script: scripts/PlayerController.hor."));
         assert!(said && root.join("scripts/PlayerController.hor").is_file());
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -3548,7 +3356,7 @@ mod tests {
     fn a_new_room_stands_on_the_ground_when_the_view_looks_straight_on() {
         let mut view = view();
         view.document = Some(Document::parse("Test.scene.hor".into(), "scene 3d\n".into()).unwrap());
-        view.view3d.get_mut().as_mut().unwrap().stage.eye = Eye::towards(Vec3::new(0.0, 1.7, 8.0), Vec3::new(0.0, 1.7, 0.0));
+        view.view3d.get_mut().as_mut().unwrap().stage.camera = ViewCamera::towards(Vec3::new(0.0, 1.7, 8.0), Vec3::new(0.0, 1.7, 0.0));
         assert!(view.create_blocks("Block: Room"));
         let document = view.document.as_ref().unwrap();
         assert_eq!(document.world3(view.selected.unwrap()).translation.y, 1.5, "half of its height");
@@ -3615,7 +3423,9 @@ mod tests {
         let view3d = view.view3d.borrow();
         let boxes = view.chosen_cuts(view3d.as_ref().unwrap());
         assert_eq!(boxes.iter().map(|cut| cut.1 * 2.0).collect::<Vec<_>>(), [Vec3::new(1.2, 2.2, 1.0)]);
-        assert_eq!(gizmos3d::edges(&Eye::towards(Vec3::ONE * 30.0, Vec3::ZERO), Vec2::new(1280.0, 720.0), boxes[0]).len(), 12);
+        let sight = ViewCamera::towards(Vec3::ONE * 30.0, Vec3::ZERO).sight(Rect::new(0.0, 0.0, 1280.0, 720.0));
+        let edges: Shapes = [gizmos3d::edges(boxes[0], &horizon_ui::Theme::default()).of(1)].into_iter().collect();
+        assert_eq!(edges.under(&sight, sight.on_screen(boxes[0].0.translation.into()).unwrap()), [1]);
         drop(view3d);
         view.select(room);
         assert!(view.chosen_cuts(view.view3d.borrow().as_ref().unwrap()).is_empty());
@@ -3625,7 +3435,7 @@ mod tests {
         view.selected = None;
         assert!(view.create_blocks("Block: Cut"));
         assert_eq!(view.document.as_ref().unwrap().entities[0].parent, None);
-        assert!(view.dock.console.back().is_some_and(|line| line.text.contains("Drag it onto a block")));
+        assert!(view.said().last().is_some_and(|line| line.contains("Drag it onto a block")));
     }
 
     #[test]
@@ -3688,21 +3498,21 @@ mod tests {
         assert!(view.scene.problems.is_empty(), "{:?}", view.scene.problems);
         // No mesh was asked for yet.
         view.stage.look_as_the_game(&view.scene.world);
-        assert!(view.stage.eye.at.distance(Vec3::new(0.0, 1.0, 4.0)) < 1e-3, "{}", view.stage.eye.at);
-        assert!(view.stage.eye.ahead().distance(Vec3::NEG_Z) < 1e-3);
+        assert!(view.stage.camera.position.distance(Vec3::new(0.0, 1.0, 4.0)) < 1e-3, "{}", view.stage.camera.position);
+        assert!(view.stage.camera.ahead().distance(Vec3::NEG_Z) < 1e-3);
 
         // Whoever has flown on meanwhile stays there.
-        view.stage.eye.at = Vec3::splat(9.0);
+        view.stage.camera.position = Vec3::splat(9.0);
         view.stage.look_as_the_game(&view.scene.world);
         assert!(!view.stage.look_at_all(&view.scene.world, BOUNDS.size()));
-        assert_eq!(view.stage.eye.at, Vec3::splat(9.0));
+        assert_eq!(view.stage.camera.position, Vec3::splat(9.0));
     }
 
     #[test]
     fn a_new_light_is_right_at_once_and_then_the_exposure_takes_its_time_again() {
         let source = |hours: f32| format!("scene 3d\nentity Sky {{\n  Environment3D environment {{\n    time_of_day: {hours},\n  }},\n}}\n");
         let mut view = Viewport3D::new(Library3D::new(Path::new(".")), Path::new("Test.scene.hor"));
-        let look = ViewRequest3D { camera: Some(view.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+        let look = ViewRequest3D { camera: Some(view.stage.camera.render_camera()), extent: [64, 64], ..ViewRequest3D::default() };
         let mut is_covered = |hours: f32, now: Instant| {
             view.scene.read(&Document::parse("Test.scene.hor".into(), source(hours)).unwrap());
             assert!(view.scene.problems.is_empty(), "{:?}", view.scene.problems);
@@ -3727,7 +3537,7 @@ mod tests {
             let mut view = Viewport3D::new(Library3D::new(&root), Path::new("Test.scene.hor"));
             view.scene.read(&document);
             assert!(view.scene.problems.is_empty(), "{:?}", view.scene.problems);
-            let look = ViewRequest3D { camera: Some(view.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+            let look = ViewRequest3D { camera: Some(view.stage.camera.render_camera()), extent: [64, 64], ..ViewRequest3D::default() };
             let until = Instant::now() + std::time::Duration::from_secs(20);
             loop {
                 view.stage.extractor.extract(&view.scene.world, 1.0, std::slice::from_ref(&look));
@@ -3754,7 +3564,7 @@ mod tests {
         for moved in [false, true] {
             let mut view = Viewport3D::new(Library3D::new(Path::new(".")), Path::new("Test.scene.hor"));
             view.scene.read(&document);
-            let look = ViewRequest3D { camera: Some(view.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+            let look = ViewRequest3D { camera: Some(view.stage.camera.render_camera()), extent: [64, 64], ..ViewRequest3D::default() };
             // The wall is cooked on another thread.
             let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
             loop {
@@ -3766,12 +3576,12 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             view.stage.look_as_the_game(&view.scene.world);
-            assert_eq!(view.stage.eye, Eye::default());
+            assert_eq!(view.stage.camera, ViewCamera::default());
             if moved {
-                view.stage.eye.look(Vec2::ONE);
+                view.stage.camera.look(Vec2::ONE);
             }
             assert_eq!(view.stage.look_at_all(&view.scene.world, BOUNDS.size()), !moved);
-            assert_eq!(view.stage.eye.at.distance(Vec3::X * 50.0) < 10.0, !moved, "{}", view.stage.eye.at);
+            assert_eq!(view.stage.camera.position.distance(Vec3::X * 50.0) < 10.0, !moved, "{}", view.stage.camera.position);
         }
     }
 
@@ -3787,7 +3597,7 @@ mod tests {
             let document = view.document.as_ref().unwrap();
             let held = view.view3d.get_mut().as_mut().unwrap();
             held.read_now(document);
-            let look = ViewRequest3D { camera: Some(held.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+            let look = ViewRequest3D { camera: Some(held.stage.camera.render_camera()), extent: [64, 64], ..ViewRequest3D::default() };
             let mut changed = true;
             for _ in 0..50 {
                 let grass = held.stage.extractor.extract(&held.scene.world, 1.0, std::slice::from_ref(&look)).grass.clone();
@@ -3807,7 +3617,7 @@ mod tests {
 
         let area = view.layout(BOUNDS).view;
         let held = view.view3d.get_mut().as_mut().unwrap();
-        held.stage.eye = Eye::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
+        held.stage.camera = ViewCamera::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
         let (from, to) = (area.center(), area.center() + Vec2::new(90.0, 0.0));
         let ctrl = Modifiers { control: true, super_key: true, ..Modifiers::default() };
         for event in [
@@ -3899,9 +3709,9 @@ mod tests {
             let (document, seen) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
             seen.read_now(document);
             assert!(seen.scene.problems.is_empty(), "{:?}", seen.scene.problems);
-            seen.library.models.borrow_mut().read(stage3d::SCENE, document);
-            seen.stage.eye = Eye::towards(Vec3::new(-2.0, 9.0, 4.0), Vec3::new(-2.0, 1.0, -2.0));
-            let look = ViewRequest3D { camera: Some(seen.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+            seen.library.models.borrow_mut().read(seen.library.scene.get(), document);
+            seen.stage.camera = ViewCamera::towards(Vec3::new(-2.0, 9.0, 4.0), Vec3::new(-2.0, 1.0, -2.0));
+            let look = ViewRequest3D { camera: Some(seen.stage.camera.render_camera()), extent: [64, 64], ..ViewRequest3D::default() };
             let started = Instant::now();
             loop {
                 seen.stage.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&look));
@@ -3922,7 +3732,8 @@ mod tests {
         let (bare, seen) = (view.document.as_ref().unwrap().source.clone(), view.view3d.get_mut().as_mut().unwrap());
         let (hill_id, crate_id) = (seen.scene.id_of(0).unwrap(), seen.scene.id_of(1).unwrap());
         assert!(seen.corners(hill_id).iter().any(|at| at.distance(Vec3::new(-4.0, 1.0, 4.0)) < 1e-2));
-        let beside = seen.neighbours(&HashSet::from([crate_id]), false, Vec3::ZERO).others;
+        let beside = seen.neighbours(&HashSet::from([crate_id]), false, Vec3::ZERO);
+        let beside: Vec<Span> = (0..).map_while(|number| beside.other(number)).collect();
         assert!(beside.iter().any(|(low, high)| low.distance(Vec3::new(-4.0, 1.0, -4.0)) < 1e-2 && high.x > 3.9), "{beside:?}");
 
         view.viewport.tool = Tool::Rect;
@@ -3958,10 +3769,10 @@ mod tests {
             let document = view.document.as_ref().unwrap();
             let held = view.view3d.get_mut().as_mut().unwrap();
             held.read_now(document);
-            let look = ViewRequest3D { camera: Some(held.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+            let look = ViewRequest3D { camera: Some(held.stage.camera.render_camera()), extent: [64, 64], ..ViewRequest3D::default() };
             held.stage.extractor.extract(&held.scene.world, 1.0, std::slice::from_ref(&look));
             grass3d::grow(&mut held.scene, held.stage.extractor.grass(), true, |_| {});
-            held.stage.eye = Eye::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
+            held.stage.camera = ViewCamera::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
         }
         let dab = |view: &mut EngineWorkspaceView, at: Vec2| {
             send(view, InputEvent::mouse(MouseButton::Left, true, at), at);
@@ -3969,7 +3780,7 @@ mod tests {
         };
         // Full strength, and half as dense.
         for (which, share) in [(1, 1.0), (2, 0.5)] {
-            let track = track(brush_panel(area, 0.0), which);
+            let track = track(brush_panel(view.view3d.get_mut().as_ref().unwrap().under_the_plates(area), 0.0), which);
             let hit = Region::new(track.expand(4.0), Hit::View3D(Chip::Brush(which)), "");
             view.hits.borrow_mut().push(hit);
             dab(&mut view, Vec2::new(track.x + track.width * share, track.center().y));
@@ -4008,15 +3819,15 @@ mod tests {
             let document = view.document.as_ref().unwrap();
             let held = view.view3d.get_mut().as_mut().unwrap();
             held.scene.read(document);
-            let look = ViewRequest3D { camera: Some(held.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+            let look = ViewRequest3D { camera: Some(held.stage.camera.render_camera()), extent: [64, 64], ..ViewRequest3D::default() };
             held.stage.extractor.extract(&held.scene.world, 1.0, std::slice::from_ref(&look));
             grass3d::grow(&mut held.scene, held.stage.extractor.grass(), true, |_| {});
-            held.stage.eye = Eye::towards(Vec3::new(0.0, 20.0, 8.0), Vec3::ZERO);
+            held.stage.camera = ViewCamera::towards(Vec3::new(0.0, 20.0, 8.0), Vec3::ZERO);
         };
         look(&mut view);
         let on_screen = |view: &EngineWorkspaceView, at: Vec3| {
             let seen = view.view3d.borrow();
-            area.min() + seen.as_ref().unwrap().stage.eye.on_screen(at, area.size()).unwrap()
+            area.min() + seen.as_ref().unwrap().stage.camera.on_screen(at, area.size()).unwrap()
         };
         let says = |view: &EngineWorkspaceView, at: Vec3| {
             let seen = view.view3d.borrow();
@@ -4029,7 +3840,7 @@ mod tests {
         };
         let (inside, beside) = (Vec3::new(1.0, 0.0, 1.0), Vec3::new(7.0, 0.0, 0.0));
         assert_eq!(says(&view, inside), None);
-        assert_eq!(says(&view, beside), Some("The field ends here. Click to make it larger"));
+        assert_eq!(says(&view, beside), Some("End of the plant field. Click to extend it."));
 
         // What is inside leaves it as large as it is, and there is nothing outside that could be taken away.
         let at = on_screen(&view, inside);
@@ -4085,7 +3896,7 @@ mod tests {
             held.read_now(document);
             document.masks.show(&mut held.scene.world);
             grass3d::grow(&mut held.scene, &[], true, |_| {});
-            held.stage.eye = Eye::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
+            held.stage.camera = ViewCamera::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
         };
         look(&mut view);
         assert_eq!(view.paints(), Some(Paints::Layer(GroundPart3D::Red)));
@@ -4168,8 +3979,8 @@ mod tests {
         seen.read_now(document);
         assert!(seen.scene.problems.is_empty(), "{:?}", seen.scene.problems);
         document.lands.show(&mut seen.scene.world);
-        seen.stage.eye = Eye::towards(Vec3::new(0.0, 40.0, 30.0), Vec3::ZERO);
-        let camera = ViewRequest3D { camera: Some(seen.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+        seen.stage.camera = ViewCamera::towards(Vec3::new(0.0, 40.0, 30.0), Vec3::ZERO);
+        let camera = ViewRequest3D { camera: Some(seen.stage.camera.render_camera()), extent: [64, 64], ..ViewRequest3D::default() };
         let started = Instant::now();
         loop {
             seen.library.provide(&mut seen.scene.world);
@@ -4200,7 +4011,7 @@ mod tests {
         *view.view3d.get_mut() = None;
         view.set_workspace_data(Some(root.clone()), None);
         view.load(path.clone());
-        assert!(view.create_blocks("Terrain: Yard terrain, 128 m"));
+        assert!(view.create_blocks("Terrain: Small Terrain, 128 m"));
         see_land(&mut view, &root, &path);
         assert_eq!(view.paints(), None, "nobody has chosen a place yet");
         let empty = view.document.as_ref().unwrap().source.clone();
@@ -4307,7 +4118,7 @@ mod tests {
         };
         let look = |view: &mut EngineWorkspaceView| see_land(view, &root, &path);
         let mut view = open();
-        assert!(view.create_blocks("Terrain: Yard terrain, 128 m"));
+        assert!(view.create_blocks("Terrain: Small Terrain, 128 m"));
         let fresh = view.document.as_ref().unwrap().source.clone();
         assert!(fresh.contains("heights: \"terrain/Island_Terrain\"") && fresh.contains("size: (128, 128)"), "{fresh}");
         assert!(fresh.contains("TerrainLayer3D earth") && !fresh.contains("Mesh3D"), "{fresh}");
@@ -4395,19 +4206,20 @@ mod tests {
         let held = view.view3d.get_mut().as_mut().unwrap();
         let frames = (0..240).take_while(|_| held.stage.step(1.0 / 60.0)).count();
         assert!(frames < 120, "it still moves after {frames} frames");
-        let at = held.stage.eye.at;
+        let at = held.stage.camera.position;
         assert!(!held.stage.step(1.0 / 60.0));
-        assert_eq!(held.stage.eye.at, at);
+        assert_eq!(held.stage.camera.position, at);
     }
 
     #[test]
     fn escape_closes_the_sliders() {
         let mut view = view();
         view.press_3d(Chip::Detail);
-        assert!(view.shows_detail_3d());
+        let is_open = |view: &EngineWorkspaceView| view.view3d.borrow().as_ref().is_some_and(|view| view.sliders);
+        assert!(is_open(&view));
         let middle = view.layout(BOUNDS).view.center();
         send(&mut view, InputEvent::key(Key::Escape, true), middle);
-        assert!(!view.shows_detail_3d());
+        assert!(!is_open(&view));
     }
 
     #[test]

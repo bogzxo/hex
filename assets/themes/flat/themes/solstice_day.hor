@@ -20,9 +20,6 @@ let theme = {
     success_color: vec(0.106, 0.498, 0.302, 1),
     disabled_tint: vec(1, 1, 1, 0.62),
     text_shadow_color: vec(0, 0, 0, 0),
-    corner_radius: 6,
-    popup_radius: 12,
-    row_height: 28,
     syntax: {
         name: vec(0.118, 0.106, 0.161, 1),
         keyword: vec(0.43, 0.22, 0.72, 1),

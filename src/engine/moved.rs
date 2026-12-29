@@ -126,8 +126,8 @@ impl Names {
     pub fn said(&self) -> String {
         let (old, new) = self.paths.iter().min().expect("there is one");
         match self.paths.len() {
-            1 => format!("{old} is {new} now"),
-            count => format!("{old} is {new} now, and {} more files have moved", count - 1),
+            1 => format!("{old} renamed to {new}"),
+            count => format!("{old} renamed to {new}, {} more files moved", count - 1),
         }
     }
 
@@ -200,9 +200,7 @@ impl Names {
         let named = texts.filter_map(|path| {
             let (text, _) = self.apply(&std::fs::read_to_string(&path).ok()?)?;
             // Who reads it meanwhile sees the old one whole.
-            let aside = path.with_extension("hor.new");
-            let written = std::fs::write(&aside, text).and_then(|()| std::fs::rename(&aside, &path));
-            let written = written.inspect_err(|_| _ = std::fs::remove_file(&aside));
+            let written = crate::editor::write_note(&path, text.as_bytes()).map_err(std::io::Error::from);
             Some((path, written.map_err(|error| error.to_string())))
         });
         named.collect()

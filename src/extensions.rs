@@ -31,7 +31,7 @@ use crate::bridge::AppAction;
 pub use self::gate::Guarded;
 pub use self::machine::{Answer, Ask, Waits};
 pub use self::manager_view::{
-    ExtensionCardSnapshot, ExtensionFilter, ExtensionsManagerView, ManagerAction,
+    ExtensionCardSnapshot, ExtensionsManager, ExtensionsManagerView, ManagerAction,
 };
 pub use self::manifest::{
     CURRENT_HOST_ABI, ExtensionCommandInfo, ExtensionError, ExtensionManifest,
@@ -42,7 +42,7 @@ pub use self::manifest::{
 };
 pub use self::own_files::OwnFiles;
 pub use self::prepared::Prepared;
-pub use self::project::PROJECT_FILE;
+pub use self::project::{PROJECT_FILE, read_manifest};
 pub use self::running::Asked;
 pub use self::runtime::{
     EditorContextSnapshot, ExtensionEditRequest, ExtensionMenuItem, ExtensionNotice,
@@ -263,11 +263,23 @@ impl Extensions {
 
     /// Somebody said yes to these files, so they run now and at each start until one of them changes.
     pub fn trust(&mut self, look: Look) -> Result<(), ExtensionError> {
+        let given = self.trusted.give(&look.files);
+        if let (Err(why), Some(index)) = (given, self.find_index(&look.manifest.id)) {
+            self.note(index, format!("Running. The trust decision can't be saved, so Hex asks again at the next start. {why}"));
+        }
+        self.start_looked_at(look)
+    }
+
+    /// Somebody who writes an extension starts it as it is now. Hex doesn't start it by itself the next time, unless it was
+    /// trusted before with the same files.
+    pub fn start_for_now(&mut self, look: Look) -> Result<(), ExtensionError> {
+        self.trusted.give_for_now(&look.files);
+        self.start_looked_at(look)
+    }
+
+    fn start_looked_at(&mut self, look: Look) -> Result<(), ExtensionError> {
         let id = look.manifest.id;
         let index = self.find_index(&id).ok_or_else(|| ExtensionError::NotFound(id.clone()))?;
-        if let Err(why) = self.trusted.give(&look.files) {
-            self.note(index, format!("It runs now, but HexRS will ask again at its next start. {why}"));
-        }
         self.disabled_ids.remove(&id.to_ascii_lowercase());
         self.entries[index].enabled = true;
         self.activate_index(index, Some(Prepared::of_files(id, look.files)))
@@ -283,7 +295,7 @@ impl Extensions {
         entry.trust = Trust::Missing;
         let folder = entry.manifest.folder.clone();
         if let Err(why) = self.trusted.take_back(&folder) {
-            self.note(index, format!("It is stopped, but HexRS couldn't write that down and will start it again. {why}"));
+            self.note(index, format!("Stopped. This can't be saved, so the extension starts again with Hex. {why}"));
         }
         Ok(())
     }
@@ -875,10 +887,11 @@ impl Extensions {
 
     /// Constructs a real Horizon.UI [`ExtensionsManagerView`] populated from this registry.
     pub fn mount_manager_view(&self) -> ExtensionsManagerView {
-        let mut view = ExtensionsManagerView::from_registry(self);
+        let mut view = ExtensionsManager::default();
+        view.sync_from(self);
         view.set_notices(self.notices.clone());
         view.set_pending_edits(self.approved_edits.pending().to_vec());
-        view
+        ExtensionsManagerView::of(view)
     }
 
     /// Refreshes an existing [`ExtensionsManagerView`] from this registry.
@@ -909,11 +922,6 @@ impl Extensions {
             }
             ManagerAction::Activate { extension_id } => {
                 self.activate(&extension_id)?;
-                Ok(None)
-            }
-            ManagerAction::Deactivate { extension_id } => {
-                self.deactivate(&extension_id);
-                self.approved_edits.clear_for_extension(&extension_id);
                 Ok(None)
             }
             // Only the window can ask.
@@ -954,12 +962,12 @@ impl Extensions {
                 self.approved_edits.reject(id);
                 Ok(None)
             }
-            ManagerAction::DismissNotice(idx) => {
-                if idx < self.notices.len() {
-                    self.notices.remove(idx);
-                }
+            ManagerAction::ForgetNotices { extension_id } => {
+                self.notices.retain(|notice| notice.is_quiet_note() || !notice.is_of(&extension_id));
                 Ok(None)
             }
+            // These are for the program and have nothing to do with a single extension.
+            ManagerAction::OpenFiles(_) | ManagerAction::OpenFolder | ManagerAction::New | ManagerAction::ShowAgents => Ok(None),
         }
     }
 
@@ -975,7 +983,7 @@ impl Extensions {
         let Some(contrib) = rec.views().into_iter().find(|v| v.id == view_id) else {
             return Err(ExtensionError::InvalidManifest {
                 path: rec.manifest.manifest_path.clone(),
-                reason: format!("view '{view_id}' is not registered by '{extension_id}'"),
+                reason: format!("view '{view_id}' isn't registered by '{extension_id}'"),
             });
         };
         let mut view = ExtensionContributedView::new(
@@ -1052,7 +1060,7 @@ impl Extensions {
                 let err = ExtensionError::InvalidManifest {
                     path: entry.manifest.manifest_path.clone(),
                     reason: format!(
-                        "incompatible host ABI '{}' (expected '{CURRENT_HOST_ABI}')",
+                        "incompatible host ABI '{}', expected '{CURRENT_HOST_ABI}'",
                         module.host_abi
                     ),
                 };

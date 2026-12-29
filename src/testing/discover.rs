@@ -1,7 +1,8 @@
 //! Test discovery (C# `DotnetTests.Discover`, `HexTestExplorer.Python`, `.CTest`): the tests are
 //! found by reading the source, so nothing is built or run and it is cheap enough for a
 //! background thread. Rust (`#[test]`), .NET (`[Fact]`, `[Theory]`, `[Test]`, `[TestMethod]`),
-//! Python (`test_*` functions, `Test*` and `TestCase` classes) and HIDL (`test_*` functions of any script).
+//! Python (`test_*` functions, `Test*` and `TestCase` classes) and HIDL (`test_*` functions of any script). What
+//! belongs to JavaScript, Go, Java, C++ and D stands in their own modules.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -10,6 +11,7 @@ use std::path::{Path, PathBuf};
 use regex::Regex;
 
 use super::model::{TestCase, TestKind, TestProject};
+use super::{go, java, javascript, native};
 
 /// Folders no test is looked for in.
 const SKIPPED_DIRS: &[&str] = &[
@@ -55,6 +57,11 @@ pub fn discover_projects(roots: &[PathBuf]) -> Vec<TestProject> {
         if let Some(project) = hidl_project(root, &walk.hidl_files) {
             found.push(project);
         }
+        found.extend(javascript::projects(root, &walk.javascript_files, read_source));
+        found.extend(go::projects(root, &walk.go_files, read_source));
+        found.extend(java::projects(root, &walk.java_files, read_source));
+        found.extend(native::dub_projects(root, &walk.d_files, read_source));
+        found.extend(native::cmake_project(&walk.cmake_lists, &walk.cpp_files, read_source));
     }
     found.retain(|project| !project.tests.is_empty());
     found.sort_by(|a, b| {
@@ -73,6 +80,12 @@ struct Walk {
     csprojs: Vec<PathBuf>,
     python_files: Vec<PathBuf>,
     hidl_files: Vec<PathBuf>,
+    javascript_files: Vec<PathBuf>,
+    go_files: Vec<PathBuf>,
+    java_files: Vec<PathBuf>,
+    d_files: Vec<PathBuf>,
+    cpp_files: Vec<PathBuf>,
+    cmake_lists: Vec<PathBuf>,
     seen: usize,
 }
 
@@ -109,6 +122,18 @@ impl Walk {
                 self.python_files.push(path);
             } else if may_have_hidl_tests(&lower) {
                 self.hidl_files.push(path);
+            } else if lower == "cmakelists.txt" {
+                self.cmake_lists.push(path);
+            } else if lower.ends_with("_test.go") {
+                self.go_files.push(path);
+            } else if lower.ends_with(".d") {
+                self.d_files.push(path);
+            } else if [".cpp", ".cc", ".cxx", ".c"].iter().any(|ending| lower.ends_with(ending)) {
+                self.cpp_files.push(path);
+            } else if javascript::may_have_tests(&path) {
+                self.javascript_files.push(path);
+            } else if java::may_have_tests(&path) {
+                self.java_files.push(path);
             }
         }
         subdirs.sort();
@@ -691,17 +716,17 @@ mod tests {
         fs::create_dir_all(folder.join("scripts")).expect("a folder");
         for (path, text) in [
             ("project.hor", "project { name: \"Tests\" }\n"),
-            ("scripts/Points.hor", "namespace Tests.Points;\n\nfunc sum(a: int): int => a;\n\nfunc test_sum(): bool => sum(1) == 1;\n"),
-            ("scripts/More.test.hor", "func test_one(): bool => true;\nfunc test_two(): bool => true;\n"),
+            ("scripts/Points.hor", "namespace Tests.Points;\n\nfunc sum(a: int): int => a;\n\ntest \"a sum of one\" { assert sum(1) == 1; }\n"),
+            ("scripts/More.test.hor", "test \"one\" { assert true; }\ntest \"two\" { assert true; }\n"),
             ("scripts/None.hor", "func tested(): bool => true;\n"),
-            ("scripts/Main.scene.hor", "func test_scene(): bool => true;\n"),
+            ("scripts/Main.scene.hor", "test \"no script\" { assert true; }\n"),
         ] {
             fs::write(folder.join(path), text).expect("a file");
         }
         let found = discover_projects(std::slice::from_ref(&folder));
         let tests: Vec<_> = found.iter().flat_map(|project| &project.tests).map(|test| (test.name.as_str(), test.line)).collect();
         assert_eq!(found.len(), 1);
-        assert_eq!(tests, [("test_one", 1), ("test_two", 2), ("test_sum", 5)]);
+        assert_eq!(tests, [("one", 1), ("two", 2), ("a sum of one", 5)]);
         let _ = fs::remove_dir_all(folder);
     }
 

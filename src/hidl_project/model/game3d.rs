@@ -173,14 +173,14 @@ entity CoinHigh: prefabs.coin {
 const COIN_SCRIPT: &str = "\
 namespace {{namespace}};
 
-/// Turns, and is gone as soon as the player touches it.
-behaviour Coin(@range(0, 720) turn_speed: f32 = 120.0) for prefabs.coin {
+/// Spins, and disappears when the player touches it.
+behaviour Coin(turn_speed: f32 in 0 to 720 = 120) for prefabs.coin {
     on fixed_tick(dt) {
-        me.transform.rotation = me.transform.rotation + vec3(0.0, this.turn_speed * dt, 0.0);
+        me.transform.rotation.y += this.turn_speed * dt;
     }
 
-    func on_contact(contact: dynamic) {
-        if (contact.began && player in contact.entity.tags) destroy(me);
+    func on_contact(contact) {
+        if contact.began && player in contact.entity.tags { destroy(me); }
     }
 }
 ";
@@ -188,29 +188,40 @@ behaviour Coin(@range(0, 720) turn_speed: f32 = 120.0) for prefabs.coin {
 const GATE_SCRIPT: &str = "\
 namespace {{namespace}};
 
-/// Closed while there are coins left.
-behaviour Gate(@range(0.1, 10) speed: f32 = 1.5, depth: f32 = 2.7) {
-    var sunk: f32 = 0.0;
-
+/// Sinks into the ground when no coin is left.
+behaviour Gate(time: duration = 1.8s, depth: f32 = 2.7) {
     on fixed_tick(dt) {
-        var left: int = 0;
-        for (coin in world.query(pickup)) left += 1;
-        if (left == 0 && this.sunk < this.depth) {
-            this.sunk += this.speed * dt;
-            me.position = me.position - vec3(0.0, this.speed * dt, 0.0);
+        once world.query(pickup).length == 0 {
+            tween(me.position, to: me.position - vec3(0, this.depth, 0), time: this.time);
         }
     }
 }
 ";
 
+const TESTS: &str = "\
+namespace {{namespace}};
+
+// Run > Run All Tests plays these in the scene, without a window.
+@scene(scenes.Main)
+test \"the player takes the coin ahead\" {
+    let before = world.query(pickup).length;
+    input.press(move_y);
+    await 3s;
+    assert before - world.query(pickup).length == 1;
+}
+
+@scene(scenes.Main)
+test \"the last coin opens the gate\" {
+    for coin in world.query(pickup) { destroy(coin); }
+    await 3s;
+    assert scene.Gate.position.y < 0;
+}
+";
+
 fn project_source(name: &str, namespace: &str, typing: TypingMode) -> String {
-    let typing = match typing {
-        TypingMode::Loose => "loose",
-        TypingMode::Gradual => "checked",
-        TypingMode::Strict => "strict",
-    };
+    let typing = typing.as_str();
     format!(
-        "// HIDL v1 Project Manifest (managed by HexRS)\nproject {{\n    name: \"{name}\",\n    namespace: {namespace},\n    version: 0.1.0,\n    typing: {typing},\n{GAME_FIELDS}}}\n"
+        "project {{\n    name: \"{name}\",\n    namespace: {namespace},\n    version: 0.1.0,\n    typing: {typing},\n{GAME_FIELDS}}}\n"
     )
 }
 
@@ -227,12 +238,13 @@ pub(super) fn scaffold(
     put(root, "prefabs/player.prefab.hor", prefab)?;
     put(root, "scripts/PlayerController.hor", script)?;
     put(root, character::FIGURE_PLACE, character::FIGURE)?;
-    for (place, file) in character::CLIPS.into_iter().chain(character::STEPS) {
+    for (place, file) in character::BESIDE.into_iter().chain(character::STEPS) {
         put(root, place, file)?;
     }
     put(root, "prefabs/coin.prefab.hor", COIN_PREFAB)?;
     put(root, "scripts/Coin.hor", own(COIN_SCRIPT))?;
     put(root, "scripts/Gate.hor", own(GATE_SCRIPT))?;
+    put(root, "scripts/Tests.hor", own(TESTS))?;
     put(root, ENTRY_SCENE, MAIN_SCENE)?;
     // Where models and sounds of one's own go.
     for folder in ["models", "audio"] {

@@ -21,7 +21,6 @@ pub enum CommandSource {
     Extension,
     Settings,
     Terminal,
-    Link,
     Task,
     Custom,
 }
@@ -36,7 +35,6 @@ impl CommandSource {
             Self::Extension => "Extension",
             Self::Settings => "Settings",
             Self::Terminal => "Terminal",
-            Self::Link => "Link",
             Self::Task => "Task",
             Self::Custom => "Custom",
         }
@@ -50,7 +48,6 @@ impl CommandSource {
             Self::Extension => "Extensions",
             Self::Settings => "Preferences",
             Self::Terminal => "Terminal",
-            Self::Link => "Link",
             Self::Task => "Tasks",
         }
     }
@@ -63,7 +60,6 @@ impl CommandSource {
             Self::Extension => "extensions",
             Self::Settings => "settings_gear",
             Self::Terminal => "terminal",
-            Self::Link => "link",
             Self::Task => "play",
         }
     }
@@ -85,19 +81,19 @@ pub enum PaletteWhen {
 }
 
 impl PaletteWhen {
-    /// Short human-readable requirement text shown when a command is unavailable.
+    /// What a command that can't run now waits for, behind its name.
     #[must_use]
     pub const fn requirement_label(self) -> &'static str {
         match self {
             Self::Always => "",
-            Self::HasWorkspace => "Requires open workspace",
-            Self::HasActiveFile => "Requires open file",
-            Self::ActiveFileDirty => "No unsaved changes",
-            Self::HasOpenTabs => "Requires open tab",
-            Self::HasSelection => "Requires text selection",
-            Self::SidebarVisible => "Requires visible side bar",
-            Self::BottomVisible => "Requires visible panel",
-            Self::HasDiagnostics => "No diagnostics",
+            Self::HasWorkspace => "requires an open folder",
+            Self::HasActiveFile => "requires an open file",
+            Self::ActiveFileDirty => "no unsaved changes",
+            Self::HasOpenTabs => "requires an open file",
+            Self::HasSelection => "requires a selection",
+            Self::SidebarVisible => "requires the Side Bar",
+            Self::BottomVisible => "requires the Panel",
+            Self::HasDiagnostics => "no problems",
         }
     }
 }
@@ -441,9 +437,6 @@ pub fn infer_command_icon(id: &str, category: &str, source: CommandSource) -> &'
     if id.starts_with("settings.") {
         return "settings_gear";
     }
-    if id.starts_with("link.") {
-        return "link";
-    }
 
     match category.to_ascii_lowercase().as_str() {
         "file" => "files",
@@ -457,7 +450,6 @@ pub fn infer_command_icon(id: &str, category: &str, source: CommandSource) -> &'
         "language" => "file_code",
         "preferences" | "settings" => "settings_gear",
         "extensions" => "extensions",
-        "link" => "link",
         _ => source.default_icon(),
     }
 }

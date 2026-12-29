@@ -21,7 +21,7 @@ use crate::app::commands::{
 use crate::app::tools::sessions::CompletionSession;
 use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
-use crate::palette::CommandPaletteView;
+use crate::palette::find_commands;
 use crate::settings::{VISUAL_STUDIO_EXTRAS, VISUAL_STUDIO_LAYER};
 
 /// Several lines, so that a key which moves, indents or removes something shows it.
@@ -46,8 +46,8 @@ pub(super) fn with_a_file(name: &str) -> (Window, std::path::PathBuf) {
     // What the computer has for Rust is looked for in the background, and without it a line comes above the text whenever
     // the search ends, under the pointer of the test.
     app.guidance_found(Path::new("main.rs"), true);
-    window.frame();
-    window.frame();
+    // The side bar slides in, and what stands beside it is only then where a test finds it.
+    window.comes_to_rest();
     window.click(800.0, 300.0);
     (window, folder)
 }
@@ -85,6 +85,9 @@ pub(super) fn press(window: &mut Window, stroke: KeyStroke) {
 const TAKEN_ELSEWHERE: &[(&str, &str)] = &[
     ("edit.undo", "the text with the keyboard undoes itself"),
     ("edit.redo", "the text with the keyboard redoes itself"),
+    ("edit.cut", "the text with the keyboard cuts by itself"),
+    ("edit.copy", "the text with the keyboard copies by itself"),
+    ("edit.paste", "the text with the keyboard pastes by itself"),
     ("edit.collapse_carets", "the text closes its list first"),
     ("preview.toggle", "F7 is the preview only in Markdown"),
     ("dusk.toggle", "Dusk takes it before the terminal can"),
@@ -100,13 +103,12 @@ const IN_THE_EDITOR: CommandContext = CommandContext {
     popup_open: false,
     terminal_focused: false,
     find_bar_focused: false,
-    settings_focused: false,
-    designer_active: false,
     text_focused: false,
     is_debugging: false,
     game_running: false,
     engine_active: false,
     notebook_active: false,
+    designer_active: false,
     ai_editing: false,
     has_results: false,
     macro_ready: false,
@@ -114,7 +116,7 @@ const IN_THE_EDITOR: CommandContext = CommandContext {
 };
 
 /// The places the keyboard can be in, beside a file that is edited.
-fn elsewhere() -> [CommandContext; 7] {
+fn elsewhere() -> [CommandContext; 8] {
     let base = IN_THE_EDITOR;
     [
         CommandContext {
@@ -131,6 +133,10 @@ fn elsewhere() -> [CommandContext; 7] {
             ..base
         },
         CommandContext {
+            designer_active: true,
+            ..base
+        },
+        CommandContext {
             ai_editing: true,
             ..base
         },
@@ -143,7 +149,6 @@ fn elsewhere() -> [CommandContext; 7] {
             ..base
         },
         CommandContext {
-            designer_active: true,
             editor_focused: false,
             ..base
         },
@@ -161,6 +166,17 @@ fn started_in(app: &HexApp, ctx: CommandContext, chord: KeyChord) -> Option<AppA
             _ => None,
         }
     })
+}
+
+/// Waits until the list to choose from shows what was typed and has got every key. Enter waits for the list, and so does all that
+/// is typed after it. On a busy machine the next strokes would come with it otherwise, and go to the file that Enter has opened.
+pub(super) fn list_answers(window: &mut Window) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while app(window).nav_list_due() || !app(window).typed_ahead.is_empty() {
+        assert!(std::time::Instant::now() < end, "the list doesn't answer");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        window.frame();
+    }
 }
 
 /// The text and what is selected in it, with the caret in the middle of a word in the middle.
@@ -224,13 +240,48 @@ fn try_keys(window: &mut Window, written: &str, wanted: &AppAction) -> Result<()
     }
 }
 
+/// Keys as Hex writes them, from the way that a Mac's menu says them. All others stay as they are.
+fn as_written(shown: &str) -> String {
+    const HELD: [(char, &str); 4] = [('⌃', "RawCtrl+"), ('⌥', "Alt+"), ('⇧', "Shift+"), ('⌘', "Ctrl+")];
+    const NAMED: [(&str, &str); 13] = [
+        ("↩", "Enter"), ("⌫", "Backspace"), ("⌦", "Delete"), ("⎋", "Escape"), ("⇥", "Tab"), ("←", "Left"), ("→", "Right"),
+        ("↑", "Up"), ("↓", "Down"), ("⇞", "PageUp"), ("⇟", "PageDown"), ("↖", "Home"), ("↘", "End"),
+    ];
+    let stroke = |stroke: &str| {
+        let key = stroke.trim_start_matches(HELD.map(|(sign, _)| sign));
+        let held: String = HELD.iter().filter(|(sign, _)| stroke[..stroke.len() - key.len()].contains(*sign)).map(|(_, name)| *name).collect();
+        held + NAMED.iter().find(|(sign, _)| *sign == key).map_or(key, |(_, name)| name)
+    };
+    shown.split(' ').map(stroke).collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn the_keys_of_a_mac_are_read_as_they_were_written() {
+    let (mut window, folder) = with_a_file("mac-keys");
+    let mut keys = app(&mut window).keybindings.borrow_mut();
+    let mut seen = 0;
+    for is_layer_on in [false, true] {
+        keys.apply_layer(is_layer_on, true);
+        for written in keys.entries().iter().map(|entry| entry.shortcut.as_str()).filter(|written| !written.is_empty()) {
+            let shown = horizon_ui::display::shortcut_shown(written, true);
+            assert_eq!(parse_chord(&as_written(&shown)), parse_chord(written), "{written} is {shown}");
+            assert_eq!(parse_chord(&as_written(written)), parse_chord(written), "{written}");
+            seen += 1;
+        }
+    }
+    assert!(seen > 150, "{seen}");
+    drop(keys);
+    drop(window);
+    let _ = fs::remove_dir_all(&folder);
+}
+
 /// The entries with a shortcut in a menu and the ones below it.
 fn entries_of(menu: &MenuModel, out: &mut Vec<(String, String, u64)>) {
     for item in &menu.items {
         if let Some(below) = &item.submenu {
             entries_of(below, out);
         } else if let Some(id) = item.id.filter(|_| !item.shortcut.is_empty()) {
-            out.push((item.label.clone(), item.shortcut.clone(), id));
+            out.push((item.label.clone(), as_written(&item.shortcut), id));
         }
     }
 }
@@ -251,15 +302,15 @@ fn press_everything(window: &mut Window) -> Vec<String> {
     }
     let mut menus = Vec::new();
     let id = app.shell_state.menus.widget_id().expect("a menu bar");
-    let bar = app.ui.get_mut::<MenuBar>(id).expect("mounted");
-    let models: Vec<_> = (0..).map_while(|at| bar.menu_mut(at).cloned()).collect();
+    let bar = app.ui.get::<MenuBar>(id).expect("mounted");
+    let models = bar.menus().to_vec();
     for menu in &models {
         entries_of(menu, &mut menus);
     }
     for (label, shortcut, id) in menus {
         let widget = app.shell_state.menus.widget_id().expect("a menu bar");
         let action = Action::Command(id);
-        let Some(action) = app.shell_state.menus.handle_action(widget, &action) else {
+        let Some(action) = app.shell_state.menus.picked(widget, &action) else {
             continue;
         };
         let known = app
@@ -314,6 +365,22 @@ fn every_shortcut_like_in_visual_studio_starts_its_command() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Several commands have a key in places of their own, and then the one of the place is meant.
+#[test]
+fn the_keys_that_hex_comes_with_are_never_unclear() {
+    let (mut window, folder) = with_a_file("unclear");
+    for is_layer_on in [false, true] {
+        let hex = app(&mut window);
+        hex.keybindings.borrow_mut().apply_layer(is_layer_on, true);
+        let keys = hex.keybindings.borrow();
+        let mut unclear: Vec<_> = keys.conflicts().into_iter().map(|id| (keys.shortcut_of(id).unwrap_or_default(), id)).collect();
+        unclear.sort_unstable();
+        assert!(unclear.is_empty(), "with the keys of Visual Studio {is_layer_on}: {unclear:?}");
+    }
+    drop(window);
+    let _ = fs::remove_dir_all(&folder);
+}
+
 /// Commands that start programs, ask the network or end the app.
 pub(super) const LEAVE_ALONE: &[&str] = &[
     "agent",
@@ -327,7 +394,6 @@ pub(super) const LEAVE_ALONE: &[&str] = &[
     "file.reveal",
     "help.",
     "hidl.build",
-    "link.",
     "lsp.set_up",
     "modules.",
     "preferences.import",
@@ -368,7 +434,7 @@ fn every_command_is_known_to_somebody() {
         let app = app(&mut window);
         app.dispatch(command.action.clone());
         let said = app.status.message.clone();
-        if said.starts_with("Unknown command") || said.contains("has nothing to work on here") {
+        if said.starts_with("Unknown command") || said.contains("not available here") {
             nobody.push(command.id);
         }
         app.set_status("", false);
@@ -603,18 +669,13 @@ fn caret_keys_go_as_far_as_on_other_programs_of_this_system() {
         );
     }
 
-    // Quick open, whose box is drawn by Hex itself.
+    // The list for everything has a line of its own.
     app(&mut window).dispatch(AppAction::OpenQuickOpen);
     window.frame();
     window.frame();
     window.types("one two");
     press(&mut window, word(Key::Backspace, false));
-    let query = |window: &mut Window| {
-        let app = app(window);
-        let picker = app.ui.focused().expect("the box has the keyboard");
-        let card = app.ui.get::<CommandPaletteView>(picker);
-        card.expect("quick open").query().trim_end().to_owned()
-    };
+    let query = |window: &mut Window| app(window).nav_picker_query().expect("a list").trim_end().to_owned();
     assert_eq!(query(&mut window), "one");
     if mac {
         press(&mut window, stroke(Key::Backspace, true, false, false));
@@ -724,11 +785,10 @@ fn the_shell_keeps_its_keys_and_the_rest_works_from_the_terminal() {
 fn the_palette_has_what_the_menus_offer() {
     let (mut window, folder) = with_a_file("palette-of-menus");
     let app = app(&mut window);
-    app.shell_open_command_palette("");
-    let rows = app.shell_state.palette.all_commands();
+    let (rows, _) = app.shell_all_commands();
     let state = app.shell_menu_state();
-    let offered = app.shell_state.menus.palette_commands(&state);
-    assert!(offered.len() > 90, "{}", offered.len());
+    let offered = crate::menus::palette_commands(&state, &app.shell_menu_keys());
+    assert!(offered.len() > 150, "{}", offered.len());
     for entry in &offered {
         let is_it = |row: &crate::palette::PaletteCommand| {
             let known = app.commands.iter().find(|known| known.id == row.id);
@@ -736,8 +796,11 @@ fn the_palette_has_what_the_menus_offer() {
         };
         assert!(rows.iter().any(is_it), "{} > {} isn't in the palette", entry.category, entry.label);
     }
+    for id in crate::menus::tests::ONLY_IN_THE_PALETTE {
+        assert!(rows.iter().any(|row| row.id == *id), "{id} has left the menus and isn't in the palette");
+    }
     let keyboard = rows.iter().find(|row| row.label.starts_with("Keyboard Shortcuts")).expect("the shortcuts");
-    assert!(keyboard.enabled && keyboard.shortcut == "Ctrl+K Ctrl+S", "{keyboard:?}");
+    assert!(keyboard.enabled && keyboard.shortcut == crate::settings::keys_shown("Ctrl+K Ctrl+S"), "{keyboard:?}");
     // None of them stands there twice.
     let mut names: Vec<_> = rows.iter().map(|row| (row.category.as_str(), row.label.trim_end_matches('.'))).collect();
     names.sort_unstable();
@@ -791,17 +854,17 @@ fn a_column_counts_letters_in_the_status_bar_and_in_go_to_line() {
 fn a_command_is_found_by_its_earlier_name() {
     let (mut window, folder) = with_a_file("earlier-names");
     let app = app(&mut window);
-    app.shell_open_command_palette("");
-    let palette = &app.shell_state.palette;
-    let commands = palette.all_commands();
-    let found = |query: &str| crate::palette::filter_and_rank(&commands, &Default::default(), query, &Default::default(), true).rows;
+    // The commands of the excerpts are only in the list while there are some.
+    app.multibuffer_open_search("main", &[(folder.join("project/main.rs"), 0)]);
+    let (commands, _) = app.shell_all_commands();
+    let found = |query: &str| find_commands(&commands, &Default::default(), &[], query, &[]);
     for (id, name) in crate::palette::OLD_NAMES {
         let command = commands.iter().find(|command| command.id == *id).unwrap_or_else(|| panic!("{id} isn't in the palette"));
         assert_ne!(command.label.trim_end_matches('.'), *name, "{id} is still called so");
-        assert!(found(name).iter().take(5).any(|row| commands[row.command_index].id == *id), "{name} doesn't find {id}");
+        assert!(found(name).iter().take(5).any(|found| commands[found.at].id == *id), "{name} doesn't find {id}");
     }
     // What is called so now comes first.
-    let first = &commands[found("Toggle Maximized Pane")[0].command_index];
+    let first = &commands[found("Toggle Maximized Pane")[0].at];
     assert_eq!(first.id, "terminal.toggle_zoom");
     drop(window);
     let _ = fs::remove_dir_all(folder);
@@ -812,12 +875,11 @@ fn a_command_is_found_by_its_earlier_name() {
 fn the_engine_window_is_found_by_what_people_call_it() {
     let (mut window, folder) = with_a_file("other-words");
     let app = app(&mut window);
-    app.shell_open_command_palette("");
-    let commands = app.shell_state.palette.all_commands();
+    let (commands, _) = app.shell_all_commands();
     for query in ["dock", "undock", "pop out", "detach", "window", "own window", "display", "monitor", "second window"] {
-        let found = crate::palette::filter_and_rank(&commands, &Default::default(), query, &Default::default(), true).rows;
-        let names: Vec<&str> = found.iter().take(8).map(|row| commands[row.command_index].label.as_str()).collect();
-        assert!(found.iter().take(8).any(|row| commands[row.command_index].id == "engine.pop_out"), "{query} finds {names:?}");
+        let found = find_commands(&commands, &Default::default(), &[], query, &[]);
+        let names: Vec<&str> = found.iter().take(8).map(|found| commands[found.at].label.as_str()).collect();
+        assert!(found.iter().take(8).any(|found| commands[found.at].id == "engine.pop_out"), "{query} finds {names:?}");
     }
     drop(window);
     let _ = fs::remove_dir_all(folder);
@@ -832,11 +894,11 @@ fn the_palette_runs_the_commands_of_the_terminal() {
         window.frame();
     };
     run(&mut window, "terminal.clear");
-    assert_eq!(app(&mut window).status.message, "No terminal is open");
+    assert_eq!(app(&mut window).status.message, "No terminal open");
     assert!(!app(&mut window).bottom_visible, "and none is opened for it");
 
     run(&mut window, "terminal.find");
-    assert_eq!(app(&mut window).terminal_with(|terminal| terminal.find_open()), Some(true));
+    assert_eq!(app(&mut window).terminal_with(|terminal| terminal.is_finding()), Some(true));
     let panes = |window: &mut Window| {
         app(window).terminal_with(|terminal| terminal.active_tab().map_or(0, |tab| tab.splits.panes().len()))
     };
@@ -851,7 +913,7 @@ fn the_palette_runs_the_commands_of_the_terminal() {
         window.frame();
     }
     run(&mut window, "terminal.next_tab");
-    assert_eq!(app(&mut window).status.message, "There is only this one terminal");
+    assert_eq!(app(&mut window).status.message, "No other terminal");
     run(&mut window, "terminal.close_tab");
     assert_eq!(app(&mut window).terminal_with(|terminal| terminal.tab_count()), Some(0));
     drop(window);
@@ -871,7 +933,7 @@ fn the_selected_text_is_run_in_the_terminal_and_the_keyboard_stays_in_the_code()
         window.frame();
     };
     run(&mut window, "\necho no\n");
-    assert_eq!(app(&mut window).status.message, "There is nothing to run here");
+    assert_eq!(app(&mut window).status.message, "Nothing to run");
     assert!(!app(&mut window).bottom_visible, "and no terminal is opened for it");
 
     run(&mut window, "echo of-the-code\necho no\n");
@@ -923,7 +985,7 @@ fn quick_open_works_from_the_terminal_and_gives_it_back() {
     // Its search has the key of every search, the one in all files comes from there too.
     press(&mut window, stroke("Ctrl+F"));
     let searches = |window: &mut Window| {
-        let search = app(window).terminal_with(|terminal| terminal.find_open());
+        let search = app(window).terminal_with(|terminal| terminal.is_finding());
         search == Some(true)
     };
     assert!(searches(&mut window));
@@ -935,7 +997,7 @@ fn quick_open_works_from_the_terminal_and_gives_it_back() {
     assert_eq!(app(&mut window).sidebar_view, crate::SidebarView::Search);
     to_the_terminal(&mut window);
     press(&mut window, stroke("Ctrl+Shift+P"));
-    assert!(app(&mut window).shell_command_palette_open());
+    assert!(app(&mut window).nav_picker_open());
     press(&mut window, stroke("Escape"));
     to_the_terminal(&mut window);
 

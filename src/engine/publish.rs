@@ -1,4 +1,5 @@
-//! `Publish Game...`: cooks a project into a `.hpak` and packages it with the lean player.
+//! `Publish...`: cooks a game into a `.hpak` and packages it with the lean player. [`program`] makes one file of a HIDL program that
+//! isn't a game.
 //!
 //! Six stages run on a worker thread: strict check, bake, reachability strip (D16), cook, bundle
 //! player, platform package. The IDE binary is never part of a package: the player is the
@@ -10,13 +11,13 @@
 //! the very program it runs.
 
 mod cook3d;
-pub(crate) mod dialog;
 mod package;
+pub(crate) mod program;
 mod reach;
 mod readiness;
+pub(crate) mod run;
 mod serve;
 
-pub(crate) use dialog::{CLOSE, PublishDialog};
 pub(crate) use reach::Manifest;
 pub(crate) use readiness::Readiness;
 
@@ -30,9 +31,11 @@ use std::time::Instant;
 
 use horizon::assets3d::CACHE_DIRECTORY;
 use package::{Entries, Files, META};
+use program::Program;
 use reach::{Inventory, Kind};
 
-use crate::script_runs::file::nameless;
+use crate::hidl_project::values::file::nameless;
+use crate::new_project::word_in;
 
 /// A game for a browser with a pack this large is refused, because the page holds all of it in memory.
 const MOST_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -44,18 +47,17 @@ const HNI_MAGIC: &[u8; 8] = b"HZNI0001";
 const MOST_DIAGNOSTICS: usize = 40;
 
 pub(crate) const STAGES: [&str; 6] = [
-    "Check the scripts",
-    "Read the scenes",
+    "Check scripts",
+    "Validate scenes",
     "Strip unused files",
-    "Cook models and textures",
-    "Add the player",
-    "Package the game",
+    "Cook assets",
+    "Add player",
+    "Package",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
     MacApp,
-    Standalone,
     PackOnly,
     Windows,
     Linux,
@@ -63,50 +65,74 @@ pub(crate) enum Target {
 }
 
 impl Target {
-    pub const ALL: [Self; 6] = [
-        Self::MacApp,
-        Self::Standalone,
-        Self::PackOnly,
-        Self::Windows,
-        Self::Linux,
-        Self::Web,
-    ];
+    /// All of them in the order of the window, the one of this computer first.
+    pub fn places() -> Vec<Self> {
+        let mut all = vec![Self::Windows, Self::Web, Self::MacApp, Self::Linux, Self::PackOnly];
+        all.sort_by_key(|target| !target.is_host());
+        all
+    }
 
-    /// What a game is by default here: an `.app` on macOS, a program folder elsewhere.
-    pub fn host_default() -> Self {
+    /// This computer.
+    pub const fn host() -> Self {
         if cfg!(target_os = "macos") {
             Self::MacApp
+        } else if cfg!(windows) {
+            Self::Windows
         } else {
-            Self::Standalone
+            Self::Linux
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub const fn id(self) -> &'static str {
         match self {
-            Self::MacApp => "macOS Application (.app)",
-            Self::Standalone => "This computer",
-            Self::PackOnly => "Only the content (.hpak)",
-            Self::Windows => "Windows (.exe)",
+            Self::MacApp => "mac",
+            Self::PackOnly => "content",
+            Self::Windows => "windows",
+            Self::Linux => "linux",
+            Self::Web => "browser",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::MacApp => "macOS",
+            Self::PackOnly => "Content Only",
+            Self::Windows => "Windows",
             Self::Linux => "Linux",
             Self::Web => "Browser",
         }
     }
 
-    pub fn detail(self) -> &'static str {
+    /// What it is published for, such as `for Windows`.
+    pub const fn purpose(self) -> &'static str {
         match self {
-            Self::MacApp => "Game.app with the player, the pack and the baked project",
-            Self::Standalone => "A folder with the game's program and its pack",
-            Self::PackOnly => "Only game.hpak, for a player you already have",
-            Self::Windows => "Needs a Windows horizon-player.exe in targets/windows-x64",
-            Self::Linux => "Needs a Linux horizon-player in targets/linux-x64",
-            Self::Web => "A folder for a web server. Needs the page of the engine in targets/web",
+            Self::MacApp => "for macOS",
+            Self::PackOnly => "Content",
+            Self::Windows => "for Windows",
+            Self::Linux => "for Linux",
+            Self::Web => "for Browser",
         }
     }
 
-    fn is_host(self) -> bool {
+    /// What comes out of it for a game with this name.
+    pub fn detail(self, name: &str) -> String {
+        match self {
+            Self::MacApp => format!("{name}.app, Apple silicon"),
+            Self::PackOnly => format!("{name}.hpak, requires an existing player"),
+            Self::Windows => format!("Folder with {name}.exe, x64"),
+            Self::Linux => format!("Folder with {name}, x86-64"),
+            Self::Web => "HTML page, requires a web server".to_owned(),
+        }
+    }
+
+    /// Machine code is made here, for the system and the processor of this computer.
+    pub const fn takes_machine_code(self) -> bool {
+        matches!(self, Self::PackOnly) || self.is_host()
+    }
+
+    const fn is_host(self) -> bool {
         match self {
             Self::MacApp => cfg!(target_os = "macos"),
-            Self::Standalone => true,
             Self::PackOnly => false,
             Self::Windows => cfg!(windows),
             Self::Linux => cfg!(target_os = "linux"),
@@ -115,7 +141,7 @@ impl Target {
     }
 
     fn windows(self) -> bool {
-        self == Self::Windows || (self == Self::Standalone && cfg!(windows))
+        self == Self::Windows
     }
 
     /// The folder of a player built for this target beside the IDE, and the `hidl build` target.
@@ -125,7 +151,7 @@ impl Target {
             Self::Windows => Some("windows-x64"),
             Self::Linux => Some("linux-x64"),
             Self::Web => Some("web"),
-            Self::Standalone | Self::PackOnly => None,
+            Self::PackOnly => None,
         }
     }
 
@@ -136,15 +162,6 @@ impl Target {
             Self::Windows => "-windows",
             Self::Linux => "-linux",
             Self::Web => "-web",
-            Self::Standalone => {
-                if cfg!(windows) {
-                    "-windows"
-                } else if cfg!(target_os = "macos") {
-                    "-macos"
-                } else {
-                    "-linux"
-                }
-            }
         }
     }
 }
@@ -203,12 +220,16 @@ fn pack_manifest(options: &Options, tier: Tier, cooked: &Manifest) -> serde_json
 pub(crate) struct Options {
     pub root: PathBuf,
     pub name: String,
+    /// The word that its code begins with, for files if its name isn't one itself.
+    pub namespace: Option<String>,
     pub version: String,
     pub target: Target,
     pub tier: Tier,
     pub output: PathBuf,
     /// The entry scene when `project.hor` names none.
     pub scene: Option<String>,
+    /// What is published if it isn't a game.
+    pub program: Option<Program>,
     /// The player to ship; found beside the IDE when not given.
     pub player: Option<PathBuf>,
     /// An executable that answers `hidl check` and `hidl build` (the IDE itself).
@@ -230,11 +251,13 @@ impl Options {
         Self {
             root: root.to_owned(),
             name: reach::project_value(&source, "name").unwrap_or(folder),
+            namespace: reach::project_value(&source, "namespace"),
             version: reach::project_value(&source, "version").unwrap_or_else(|| "0.1.0".into()),
-            target: Target::host_default(),
+            target: Target::host(),
             tier: Tier::Bytecode,
             output: root.join("dist"),
             scene: None,
+            program: None,
             player: None,
             hidl: crate::modules::resolve_module_binary(crate::modules::ModuleId::Hidl, "hidl"),
             light: true,
@@ -243,33 +266,34 @@ impl Options {
         }
     }
 
-    /// The name used for files: no separators or anything a shell would read.
-    fn file_name(&self) -> String {
-        let clean: String = self
-            .name
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || matches!(c, '-' | '_') {
-                    c
-                } else if c == ' ' {
-                    '_'
-                } else {
-                    '-'
-                }
-            })
-            .collect();
-        let clean = clean.trim_matches(['-', '_']);
-        if clean.is_empty() {
-            "Game".into()
-        } else {
-            clean.to_owned()
+    /// What to publish if it isn't a game. A script without a project is called as its file is.
+    pub fn for_program(program: Program) -> Self {
+        let mut options = Self::for_project(program.folder());
+        if program.folder() != program.source {
+            options.name = program.source.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         }
+        Self { program: Some(program), ..options }
     }
 
-    /// Where the game ends up.
+    /// What is done one after the other.
+    pub const fn steps(&self) -> &'static [&'static str] {
+        if self.program.is_some() { &program::STEPS } else { &STAGES }
+    }
+
+    /// The name used for files. That is the name itself where it is a plain word, or else the word that New Project has made from
+    /// it, or that somebody wrote there, which is the namespace.
+    fn file_name(&self) -> String {
+        let word = word_in(&self.name);
+        let space = self.namespace.as_deref().and_then(|space| word_in(space.rsplit('.').next()?));
+        let is_name = word.as_deref() == Some(self.name.trim());
+        let other = || if self.program.is_some() { "Program" } else { "Game" }.to_owned();
+        if is_name { word } else { space.or(word) }.unwrap_or_else(other)
+    }
+
+    /// Where the game or the program ends up.
     pub fn product(&self) -> PathBuf {
-        self.output
-            .join(format!("{}{}", self.file_name(), self.target.suffix()))
+        let end = if self.program.is_some() { std::env::consts::EXE_SUFFIX } else { self.target.suffix() };
+        self.output.join(format!("{}{end}", self.file_name()))
     }
 }
 
@@ -286,8 +310,6 @@ pub(crate) struct Report {
     pub output: PathBuf,
     pub bytes: u64,
     pub millis: u64,
-    pub manifest: Manifest,
-    pub entries: usize,
 }
 
 pub(crate) enum Event {
@@ -298,17 +320,25 @@ pub(crate) enum Event {
     Done(Result<Report, String>),
 }
 
-/// What publishing `root` would ship, without writing anything.
-pub(crate) fn preview(root: &Path, scene: Option<&str>) -> Result<Manifest, String> {
+/// What `options` would ship, without writing anything.
+pub(crate) fn preview(options: &Options) -> Result<Manifest, String> {
+    if let Some(program) = &options.program {
+        return program::preview(program, &options.output);
+    }
+    let root = &options.root;
     let inventory = Inventory::scan(root, &[root.join("dist")]).map_err(|e| e.to_string())?;
-    reach::plan(root, &inventory, scene).map(|plan| plan.manifest)
+    reach::plan(root, &inventory, options.scene.as_deref()).map(|plan| plan.manifest)
 }
 
+/// Has the window draw a frame, since nothing else does while a thread works.
+pub(crate) type Wake = Option<Arc<dyn Fn() + Send + Sync>>;
+
 /// Runs `options` on a thread, reporting through `events`.
-pub(crate) fn spawn(options: Options, events: Sender<Event>) {
+pub(crate) fn spawn(options: Options, events: Sender<Event>, wake: Wake) {
     std::thread::spawn(move || {
         let mut emit = |event| {
             let _ = events.send(event);
+            wake.iter().for_each(|wake| wake());
         };
         let result = publish(&options, &mut emit);
         emit(Event::Done(result));
@@ -348,7 +378,7 @@ fn step<T>(
         .as_ref()
         .is_some_and(|cancel| cancel.load(Ordering::Relaxed))
     {
-        return Err("Cancelled".into());
+        return Err("Canceled".into());
     }
     emit(Event::Stage(index, Stage::Running));
     let started = Instant::now();
@@ -363,7 +393,7 @@ fn step<T>(
         }
         Err(error) => {
             emit(Event::Stage(index, Stage::Failed));
-            Err(format!("{}: {error}", STAGES[index]))
+            Err(format!("{}: {error}", options.steps()[index]))
         }
     }
 }
@@ -399,7 +429,16 @@ struct Run {
 /// Runs `<exe> <args>` (standalone `hidl.exe`) or `<exe> hidl <args>` (IDE self-reexec), reading
 /// both streams to the end.
 fn run_hidl(exe: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<Run, String> {
-    let mut command = Command::new(exe);
+    let mut command = hidl_command(exe, args);
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    run(command)
+}
+
+/// `exe` is HIDL itself or this program, which has it built in.
+fn hidl_command(exe: &Path, args: &[&str]) -> Command {
+    let mut command = horizon_tooling::process::hidden(exe);
     let is_standalone_hidl = exe
         .file_stem()
         .is_some_and(|s| s.eq_ignore_ascii_case("hidl"));
@@ -407,10 +446,7 @@ fn run_hidl(exe: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<Run, Str
         command.arg("hidl");
     }
     command.args(args);
-    for (key, value) in env {
-        command.env(key, value);
-    }
-    run(command)
+    command
 }
 
 /// Runs `command` without a window or input, reading both streams to the end.
@@ -490,10 +526,14 @@ struct Checked {
     other: Vec<String>,
 }
 
-fn check_modules(exe: &Path, stage: &Path) -> Result<Checked, String> {
-    let folder = stage.to_string_lossy();
-    // The copy has none of the images, sounds and models, which are looked for when the pack is made.
-    let run = run_hidl(exe, &["check", "--message-format=json", "--perf-report", "--sources-only", &folder], &[])?;
+/// A copy for [`check_modules`] has none of the images, sounds and models, which are looked for when the pack is made.
+const OF_A_COPY: &[&str] = &["--sources-only"];
+
+/// Checks `source`, a folder or a script. The places in what it says are written from the folder `stage`.
+fn check_modules(exe: &Path, stage: &Path, source: &Path, options: &[&str]) -> Result<Checked, String> {
+    let source = source.to_string_lossy();
+    let args: Vec<_> = ["check", "--message-format=json", "--perf-report"].iter().chain(options).copied().chain([&*source]).collect();
+    let run = run_hidl(exe, &args, &[])?;
     let output = format!("{}\n{}", run.out, run.err);
     let diagnostics = readiness::diagnostics(&output, stage);
     let mut readiness = Readiness::of(&diagnostics, &run.out, stage);
@@ -522,13 +562,42 @@ fn check_modules(exe: &Path, stage: &Path) -> Result<Checked, String> {
     })
 }
 
-/// The readiness of `root` before anything is published; `None` when it has no modules or they
-/// cannot be checked.
-pub(crate) fn analyse(root: &Path, hidl: &Path) -> Option<Readiness> {
+/// Writes what a check found. The scripts can go along if there is no error.
+fn tell_checked(checked: Checked, emit: &mut dyn FnMut(Event)) -> Result<(), String> {
+    for diagnostic in checked.diagnostics.iter().take(MOST_DIAGNOSTICS) {
+        emit(Event::Log(readiness::describe(diagnostic)));
+        if let Some(help) = &diagnostic.help {
+            emit(Event::Log(format!("  help: {help}")));
+        }
+    }
+    let unshown = checked.diagnostics.len().saturating_sub(MOST_DIAGNOSTICS);
+    if unshown > 0 {
+        emit(Event::Log(format!("... and {unshown} more diagnostic(s)")));
+    }
+    for line in checked.other.iter().take(MOST_DIAGNOSTICS) {
+        emit(Event::Log(line.clone()));
+    }
+    let readiness = checked.readiness;
+    emit(Event::Readiness(Box::new(readiness.clone())));
+    if let Some(failure) = &readiness.failure {
+        return Err(failure.clone());
+    }
+    emit(Event::Log(format!("hidl check passed: {}", readiness.coverage())));
+    emit(Event::Log(readiness.summary()));
+    Ok(())
+}
+
+/// The readiness of what `options` name before anything is published; `None` when there are no
+/// modules or they cannot be checked.
+pub(crate) fn analyse(options: &Options) -> Option<Readiness> {
+    let (root, hidl) = (options.root.as_path(), options.hidl.as_deref()?);
+    if let Some(program) = &options.program {
+        return program::analyse(program, hidl);
+    }
     let work = Work::new().ok()?;
     let inventory = Inventory::scan(root, &[root.join("dist")]).ok()?;
     let stage = stage_modules(&work, root, &inventory).ok()??;
-    check_modules(hidl, &stage).ok().map(|c| c.readiness)
+    check_modules(hidl, &stage, &stage, OF_A_COPY).ok().map(|c| c.readiness)
 }
 
 /// Has the player compile the scripts of the `baked` documents to a NativeAOT image for this
@@ -611,6 +680,8 @@ pub(crate) fn player_candidates(exe: &Path, target: Target) -> Vec<PathBuf> {
             folders.push(folder.join("targets").join(triple));
             folders.push(folder.join("bin").join("targets").join(triple));
             folders.push(folder.join("..").join("targets").join(triple));
+            // In the app on macOS only programs are beside Hex.
+            folders.push(folder.join("..").join("Resources").join("targets").join(triple));
         }
         _ => {
             folders.push(folder.to_owned());
@@ -716,8 +787,11 @@ fn dir_size(path: &Path) -> u64 {
     }
 }
 
-/// Cooks and packages `options.root`.
+/// Cooks and packages the game in `options.root`, or builds its program.
 pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<Report, String> {
+    if let Some(program) = &options.program {
+        return program::publish(options, program, emit);
+    }
     let started = Instant::now();
     let root = options.root.as_path();
     if let Some(why) = fs::read_to_string(root.join("project.hor")).ok().as_deref().and_then(nameless) {
@@ -749,8 +823,7 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
         )));
         // An image holds machine code for the OS and CPU that compiled it
         if options.tier == Tier::AotImage
-            && options.target != Target::PackOnly
-            && !options.target.is_host()
+            && !options.target.takes_machine_code()
         {
             return Err(format!(
                 "NativeAOT images are compiled for this computer; publish {} as bytecode",
@@ -759,30 +832,7 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
         }
         let staged = stage_modules(&work, root, &inventory)?;
         if let (Some(exe), Some(stage)) = (&options.hidl, &staged) {
-            let checked = check_modules(exe, stage)?;
-            for diagnostic in checked.diagnostics.iter().take(MOST_DIAGNOSTICS) {
-                emit(Event::Log(readiness::describe(diagnostic)));
-                if let Some(help) = &diagnostic.help {
-                    emit(Event::Log(format!("  help: {help}")));
-                }
-            }
-            let unshown = checked.diagnostics.len().saturating_sub(MOST_DIAGNOSTICS);
-            if unshown > 0 {
-                emit(Event::Log(format!("... and {unshown} more diagnostic(s)")));
-            }
-            for line in checked.other.iter().take(MOST_DIAGNOSTICS) {
-                emit(Event::Log(line.clone()));
-            }
-            let readiness = checked.readiness;
-            emit(Event::Readiness(Box::new(readiness.clone())));
-            if let Some(failure) = &readiness.failure {
-                return Err(failure.clone());
-            }
-            emit(Event::Log(format!(
-                "hidl check passed: {}",
-                readiness.coverage()
-            )));
-            emit(Event::Log(readiness.summary()));
+            tell_checked(check_modules(exe, stage, stage, OF_A_COPY)?, emit)?;
         } else if staged.is_none() {
             emit(Event::Log("hidl check skipped (no project.hor)".into()));
         } else {
@@ -855,7 +905,7 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
     // 4. Cook the pack: baked documents, reachable assets, program bytecode, a manifest.
     let pack_path = work.0.join("game.hpak");
     let (mut beside, mut files_beside) = (Entries::new(), Files::new());
-    let (entries, is_3d) = step(options, emit, 3, |emit| {
+    let is_3d = step(options, emit, 3, |emit| {
         let mut tier = options.tier;
         let (mut entries, mut files) = (baked.clone(), Files::new());
         let assets = inventory.files.iter().filter(|f| f.kind == Kind::Asset && plan.kept.contains(&f.path));
@@ -893,7 +943,7 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
                 // A pack alone names no player, and the image is for this computer in any case.
                 let image = match &options.player {
                     Some(player) => Ok(player.clone()),
-                    None => locate_player(Target::Standalone),
+                    None => locate_player(Target::host()),
                 }
                 .and_then(|player| build_image(&player, &baked, &work, emit));
                 match image {
@@ -917,7 +967,7 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
         }
         // Drawing the game here compiled its shaders. They make its first start on another computer seconds shorter.
         #[cfg(target_os = "windows")]
-        if matches!(options.target, Target::Windows | Target::Standalone | Target::PackOnly) && package::is_3d(&entries) {
+        if matches!(options.target, Target::Windows | Target::PackOnly) && package::is_3d(&entries) {
             use horizon::graphics::shader_store;
             let shaders = shader_store::recent();
             if !shaders.is_empty() {
@@ -949,7 +999,7 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
             reach::bytes(size),
             &sha256[..16]
         )));
-        Ok(Some((count, package::is_3d(&entries))))
+        Ok(Some(package::is_3d(&entries)))
     })?
     .ok_or("No pack")?;
 
@@ -1001,7 +1051,6 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
                     &name,
                     &options.version,
                     player,
-                    scene,
                     &pack_path,
                 )
                 .map_err(|e| e.to_string())?;
@@ -1029,6 +1078,23 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
             }
             (_, None) => return Err("No player to bundle".into()),
         }
+        let folder = match options.target {
+            Target::PackOnly => None,
+            Target::MacApp => Some(product.join("Contents/Resources")),
+            _ => Some(product.clone()),
+        };
+        if let Some(folder) = folder {
+            let licenses = package::add_licenses(&folder, root, &plan.kept).map_err(|e| e.to_string())?;
+            if licenses > 0 {
+                emit(Event::Log(format!("{licenses} license text(s) of its models go with it, in the folder licenses")));
+            }
+        }
+        if options.target == Target::MacApp && cfg!(target_os = "macos") {
+            emit(Event::Log(match package::sign_mac(&product) {
+                Ok(()) => "Signed ad hoc. Without a Developer ID from Apple, another Mac asks before the first start".into(),
+                Err(error) => format!("Can't sign the app: {error}"),
+            }));
+        }
         emit(Event::Log(format!("Wrote {}", product.display())));
         Ok(Some(product))
     })?
@@ -1038,8 +1104,6 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
         bytes: dir_size(&output),
         output,
         millis: started.elapsed().as_millis() as u64,
-        manifest: plan.manifest,
-        entries,
     })
 }
 
@@ -1103,7 +1167,7 @@ mod tests {
     #[test]
     fn reachability_keeps_referenced_and_transitive_assets_and_strips_the_rest() {
         let root = project();
-        let manifest = preview(&root, None).unwrap();
+        let manifest = preview(&options(&root, Target::host())).unwrap();
         assert_eq!(manifest.entry_scene, "scenes/Main.scene.hor");
         assert_eq!(
             (manifest.scenes, manifest.prefabs, manifest.assets),
@@ -1137,7 +1201,7 @@ mod tests {
         fs::write(&manifest, named.replace("name: \"Dash\", ", "")).unwrap();
         let options = options(&root, Target::PackOnly);
         let refused = publish(&options, &mut |_| panic!("nothing has begun")).unwrap_err();
-        assert!(refused.starts_with("project.hor: ") && refused.contains("no name"), "{refused}");
+        assert!(refused.starts_with("project.hor: ") && refused.contains("requires a name"), "{refused}");
         assert!(!options.output.exists());
         fs::write(&manifest, named).unwrap();
         publish(&options, &mut |_| {}).unwrap();
@@ -1360,7 +1424,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn the_mac_bundle_has_the_standard_layout_and_an_executable_launcher() {
+    fn the_mac_bundle_has_the_standard_layout_and_the_player_under_its_name() {
         use std::os::unix::fs::PermissionsExt;
         let root = project();
         let player = root.join("horizon-player");
@@ -1373,24 +1437,12 @@ mod tests {
         let plist = fs::read_to_string(app.join("Contents/Info.plist")).unwrap();
         assert!(plist.contains("<key>CFBundleExecutable</key><string>Dash</string>"));
         assert!(plist.contains("<string>1.2.3</string>"));
-        let launcher = app.join("Contents/MacOS/Dash");
-        assert_eq!(
-            fs::metadata(&launcher).unwrap().permissions().mode() & 0o777,
-            0o755
-        );
-        assert_eq!(
-            fs::metadata(app.join("Contents/MacOS/horizon-player"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o755
-        );
+        let program = app.join("Contents/MacOS/Dash");
+        assert_eq!(fs::metadata(&program).unwrap().permissions().mode() & 0o777, 0o755);
+        assert_eq!(fs::read_dir(app.join("Contents/MacOS")).unwrap().count(), 1, "one program");
         let pack = fs::read(app.join("Contents/Resources/game.hpak")).unwrap();
         assert!(package::read_pack(&pack).is_ok());
         assert!(!app.join("Contents/Resources/project").exists(), "everything is there once");
-        let launcher = fs::read_to_string(&launcher).unwrap();
-        assert!(launcher.contains("--pack \"$base/../Resources/game.hpak\" --scene 'scenes/Main.scene.hor'"), "{launcher}");
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1562,7 +1614,7 @@ mod tests {
     #[test]
     fn the_manifest_names_the_aot_image_or_the_bytecode() {
         let root = project();
-        let cooked = preview(&root, None).unwrap();
+        let cooked = preview(&options(&root, Target::host())).unwrap();
         let options = options(&root, Target::PackOnly);
         let cooked = Manifest {
             scripts: 1,
@@ -1703,7 +1755,7 @@ mod tests {
     fn a_published_game_goes_on_after_a_script_fails() {
         let root = solid_project();
         let feet = "namespace Dash;\n\nbehaviour Feet(reach: f32 = 2.0) {\n  var ticks: int = 0;\n\n  on fixed_tick(dt) {\n    \
-                    this.ticks += 1;\n    if (this.ticks == 60) print(\"still here \");\n    let steps = [1, 2, 3];\n    \
+                    this.ticks += 1;\n    if (this.ticks == 60) { print(\"still here \"); quit(); }\n    let steps = [1, 2, 3];\n    \
                     this.reach = steps[this.ticks] * 1.0;\n  }\n}\n";
         fs::write(root.join("scripts/Feet.hor"), feet).unwrap();
         let player = built("horizon-player");
@@ -1721,7 +1773,8 @@ mod tests {
             let report = report.unwrap_or_else(|e| panic!("{e}\n{}", log.join("\n")));
             let mut command = Command::new(&player);
             command.arg("--pack").arg(&report.output);
-            command.env("HORIZON_WINDOW", "background").env("HORIZON_QUIT_AFTER", "3");
+            // The script ends the game once it got that far, however long the start takes. The time is only for one that hangs.
+            command.env("HORIZON_WINDOW", "background").env("HORIZON_QUIT_AFTER", "25");
             let run = run(command).unwrap();
             let said = format!("{tier:?}\n{}{}", run.out, run.err);
             assert_eq!(run.code, Some(0), "{said}");
@@ -1762,7 +1815,7 @@ mod tests {
         let mut files: Vec<_> = fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name()).collect();
         files.sort();
         assert_eq!(files, ["Dash.exe", "game.hpak"]);
-        assert_eq!(fs::read(&player).unwrap(), program, "HexRS plays with this one");
+        assert_eq!(fs::read(&player).unwrap(), program, "Hex plays with this one");
         program[field] = 2;
         assert_eq!(fs::read(folder.join("Dash.exe")).unwrap(), program);
         // Something else than a player for Windows is refused before anything is written.
@@ -1794,15 +1847,35 @@ mod tests {
     }
 
     #[test]
+    fn the_license_of_a_model_goes_with_the_game() {
+        let folder = std::env::temp_dir().join(format!("hex-publish-license-{}", std::process::id()));
+        let (from, to) = (folder.join("from"), folder.join("to"));
+        fs::create_dir_all(from.join("models")).unwrap();
+        for (name, text) in [("figure", "MIT"), ("tree", "CC0")] {
+            fs::write(from.join(format!("models/{name}.license.txt")), text).unwrap();
+        }
+        let kept = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+        assert_eq!(package::add_licenses(&to, &from, &kept(&["models/chair.glb", "project.hor"])).unwrap(), 0);
+        assert!(!to.exists(), "no empty folder");
+        let has = kept(&["models/figure.clips.hor", "models/figure.glb", "models/figure.png"]);
+        assert_eq!(package::add_licenses(&to, &from, &has).unwrap(), 1);
+        assert_eq!(fs::read_to_string(to.join("licenses/models/figure.license.txt")).unwrap(), "MIT");
+        assert!(!to.join("licenses/models/tree.license.txt").exists(), "the game has no tree");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn the_ide_binary_is_never_a_player() {
         assert!(check_player(&std::env::current_exe().unwrap()).is_err());
         assert!(check_player(Path::new("/x/horizon-player")).is_ok());
-        let candidates = player_candidates(Path::new("/opt/hex/hex-ide"), Target::Standalone);
+        let candidates = player_candidates(Path::new("/opt/hex/hex-ide"), Target::host());
         assert!(candidates.contains(
             &Path::new("/opt/hex")
                 .join("bin")
-                .join(executable_name(Target::Standalone))
+                .join(executable_name(Target::host()))
         ));
+        let web = player_candidates(Path::new("/x/HexRS.app/Contents/MacOS/hex-ide"), Target::Web);
+        assert!(web.iter().any(|p| p.starts_with("/x/HexRS.app/Contents/MacOS/../Resources/targets")), "{web:?}");
         let windows = player_candidates(Path::new("/opt/hex/hex-ide"), Target::Windows);
         assert!(
             windows

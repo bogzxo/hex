@@ -37,13 +37,10 @@ pub struct LaunchOptions {
     pub view: Option<String>,
     /// `--face code|engine|agentic|terminal` (also `--face=engine`): the face asked for.
     pub face: Option<String>,
-    /// `--mcp`: the MCP server up for agents whatever the settings say.
+    /// `--mcp`: no window, but the tools of the Hex that runs, on stdin and stdout for the agent that started this.
     pub mcp: bool,
     /// `--no-ai`: this run without any of the agents.
     pub no_ai: bool,
-    /// `--link` / `--link-port <n>`: Hex Link on for this run, and the port it listens on.
-    pub link: bool,
-    pub link_port: Option<u16>,
     /// `--workspace <folder>`: where layouts go when nobody says otherwise (not a folder to open).
     pub layouts_folder: Option<PathBuf>,
     /// `--cwd <folder>`: the folder the first terminal starts in.
@@ -80,8 +77,6 @@ impl Default for LaunchOptions {
             face: None,
             mcp: false,
             no_ai: false,
-            link: false,
-            link_port: None,
             layouts_folder: None,
             terminal_cwd: None,
             exit_after: false,
@@ -92,46 +87,43 @@ impl Default for LaunchOptions {
 }
 
 pub const HELP_TEXT: &str = "\
-HexRS, a code editor and the editor of the Horizon engine
+Hex, code editor and editor of the Horizon engine
 
 USAGE:
   hex-ide [OPTIONS] [PATHS...]
 
-Any path on its own is a file to open or a folder to open as the workspace, from wherever
-HexRS was started. Dropping files or a folder on the exe is the same as naming them.
-
 PATHS:
-  file[:line[:col]]       Open file (optionally at 1-based line and column)
-  folder                  Open folder as workspace root (the first one named)
+  file[:line[:col]]       Open a file, optionally at a 1-based line and column
+  folder                  Open a folder as workspace root (the first folder)
+
+  Relative paths start at the current directory. Files and folders can also be dropped on the executable.
 
 OPTIONS:
-  --folder <DIR>          Open directory as workspace root
-  --open <FILE>           Open file on startup
-  -g, --goto <FILE:L:C>   Open file at line and column
+  --folder <DIR>          Open a folder as workspace root
+  --open <FILE>           Open a file
+  -g, --goto <FILE:L:C>   Open a file at a line and column
   --line <N>              Line for the files of --open
-  --diff <LEFT> <RIGHT>   Open a side-by-side comparison of two files
-  -n, --window            A window of its own rather than the HexRS that's running
-  --fresh                 Start clean: no workspace, tabs, backups or last file of before
-  --view <design|code|table>  Which view the first file comes up in
-  --face <code|engine|agentic|terminal>   Which workspace to start in
-  --cwd <DIR>             The folder the first terminal starts in
-  --workspace <DIR>       Where layouts go when nobody says otherwise
-  --size <WxH>            Window size (maximised otherwise)
-  --scale <FACTOR>        How big the UI is drawn, 1 as it comes
-  --no-ai                 This run without any of the agents
-  --mcp                   MCP server up for agents
-  --link                  HexRS Link on for this run
-  --link-port <N>         The port Link listens on for this run
+  --diff <LEFT> <RIGHT>   Compare two files side by side
+  -n, --window            Open a new window instead of using the running instance
+  --fresh                 Start without the last workspace, tabs, backups or file
+  --view <design|code|table>  View of the first file
+  --face <code|engine|agentic|terminal>   Workspace to start in
+  --cwd <DIR>             Working directory of the first terminal
+  --workspace <DIR>       Default folder for layouts
+  --size <WxH>            Window size (default: maximized)
+  --scale <FACTOR>        UI scale factor (default: 1)
+  --no-ai                 Disable all agents for this run
+  --mcp                   Give an agent the tools of the running Hex (MCP on stdin and stdout)
   --enable-module <ID[,...]>  Enable optional modules for this run
   --no-module <ID[,...]>  Disable optional modules for this run (alias: --disable-module)
-  --modules               List the optional modules and exit
+  --modules               List optional modules and exit
   -v, --version           Print version and exit
-  -h, --help              Print this help and exit
+  -h, --help              Print help and exit
 ";
 
 /// The optional modules of C# Hex (`HexModuleId`), for `--modules`.
-pub const MODULE_IDS: [&str; 8] = [
-    "link", "local_ai", "agentic", "notebooks", "designer", "photos", "horizon", "graphics",
+pub const MODULE_IDS: [&str; 7] = [
+    "local_ai", "agentic", "notebooks", "designer", "photos", "horizon", "graphics",
 ];
 
 // The options that take the one argument after them and nothing else of ours.
@@ -146,7 +138,6 @@ const WITH_VALUE: &[&str] = &[
     "--goto",
     "-g",
     "--cwd",
-    "--link-port",
     "--workspace-file",
     "--face",
     "--enable-module",
@@ -195,7 +186,6 @@ where
             "--fresh" => opts.fresh = true,
             "--mcp" => opts.mcp = true,
             "--no-ai" => opts.no_ai = true,
-            "--link" => opts.link = true,
             "--exit" => opts.exit_after = true,
             "--folder" => {
                 let value = take_value(&args, &mut i, arg)?;
@@ -237,25 +227,25 @@ where
                     .get(i)
                     .filter(|v| !v.starts_with('-'))
                     .cloned()
-                    .ok_or_else(|| "--diff needs two files: --diff <left> <right>".to_string())?;
+                    .ok_or_else(|| "--diff requires two files: --diff <left> <right>".to_string())?;
                 i += 1;
                 opts.diff = Some((resolve_path(cwd, &left), resolve_path(cwd, &right)));
             }
             "--size" => {
                 let value = take_value(&args, &mut i, arg)?;
                 let parsed = parse_size(&value)
-                    .ok_or_else(|| format!("invalid --size value (expected WxH): {value}"))?;
+                    .ok_or_else(|| format!("invalid value for --size (expected WxH): {value}"))?;
                 opts.window_size = Some(parsed);
             }
             "--scale" => {
                 let value = take_value(&args, &mut i, arg)?;
                 let scale: f32 = value
                     .parse()
-                    .map_err(|_| format!("invalid --scale value: {value}"))?;
+                    .map_err(|_| format!("invalid value for --scale: {value}"))?;
                 if scale.is_finite() && scale > 0.25 && scale <= 4.0 {
                     opts.ui_scale = Some(scale);
                 } else {
-                    return Err(format!("--scale out of range (0.25..=4.0): {value}"));
+                    return Err(format!("--scale must be between 0.25 and 4.0: {value}"));
                 }
             }
             "--view" => {
@@ -268,13 +258,6 @@ where
                 if let Some(value) = optional_value(&args, &mut i) {
                     opts.face = Some(value);
                 }
-            }
-            "--link-port" => {
-                let value = take_value(&args, &mut i, arg)?;
-                opts.link_port = value
-                    .parse::<u16>()
-                    .ok()
-                    .filter(|&port| port > 0);
             }
             "--enable-module" | "--no-module" | "--disable-module" => {
                 let enable = lower == "--enable-module";
@@ -341,7 +324,7 @@ fn take_value(args: &[String], at: &mut usize, name: &str) -> Result<String, Str
             *at += 1;
             Ok(value.clone())
         }
-        None => Err(format!("missing value after {name}")),
+        None => Err(format!("missing value for {name}")),
     }
 }
 
@@ -425,7 +408,7 @@ mod tests {
 
     #[test]
     fn option_values_are_not_files() {
-        let opts = parse(&["--view", "table", "--face", "engine", "--no-module", "link,photos", "a.rs"]);
+        let opts = parse(&["--view", "table", "--face", "engine", "--no-module", "notebooks,photos", "a.rs"]);
         assert_eq!(opts.files.len(), 1);
         assert_eq!(opts.view.as_deref(), Some("table"));
         assert_eq!(opts.face.as_deref(), Some("engine"));

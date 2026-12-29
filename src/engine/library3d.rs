@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 
 use horizon::assets3d::CookService;
 use horizon::core::threading::WorkScheduler;
+use horizon::graphics::OwnLayer;
 use horizon::scene::World;
+use horizon::scene_view::{SceneView, Steering};
 use horizon::scene3d::Meshes3D;
 
 use super::models::Models;
@@ -17,9 +19,32 @@ pub(super) struct Library3D {
     /// The folder of the project, which its files come from.
     pub root: PathBuf,
     cooks: Arc<Mutex<CookService>>,
-    /// What a [`Stage3D`](super::stage3d::Stage3D) draws its meshes from.
+    /// What a [`SceneView`](horizon::scene_view::SceneView) draws its meshes from.
     pub meshes: Meshes3D,
+    /// The layer of the scene in the viewport. All scenes of the project are drawn on this one, so that the one before is seen
+    /// until the next is there.
+    pub scene: OwnLayer,
     pub models: RefCell<Models>,
+}
+
+/// Holds the models of the open project for everything in one window that shows them. Empty until something does.
+#[derive(Clone, Default)]
+pub(crate) struct Shelf(Rc<RefCell<Option<Rc<Library3D>>>>);
+
+impl Shelf {
+    /// The models of the project in this folder. They are made when the first one asks, and those of another project go.
+    pub(super) fn library(&self, root: &Path) -> Rc<Library3D> {
+        let mut held = self.0.borrow_mut();
+        if let Some(library) = held.as_ref().filter(|library| library.root == root) {
+            return library.clone();
+        }
+        held.insert(Library3D::new(root)).clone()
+    }
+
+    /// Those that are there already.
+    pub(super) fn there(&self) -> Option<Rc<Library3D>> {
+        self.0.borrow().clone()
+    }
 }
 
 impl Library3D {
@@ -30,9 +55,15 @@ impl Library3D {
         Rc::new(Self {
             root: root.to_owned(),
             meshes: Meshes3D::shared(cooks.clone()),
+            scene: OwnLayer::new(),
             models: RefCell::new(Models::new(cooks.clone(), root)),
             cooks,
         })
+    }
+
+    /// The viewport of a scene that somebody edits.
+    pub fn viewport(&self) -> SceneView {
+        SceneView::on_layer(&self.meshes, self.scene.clone()).with_steering(Steering::EDIT)
     }
 
     /// Gives a world what it needs from the models that are cooked: shapes for its colliders, bones and clips for its

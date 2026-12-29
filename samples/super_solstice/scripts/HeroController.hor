@@ -1,0 +1,132 @@
+namespace SuperSolstice;
+
+/// What the hero has collected, shown in the HUD.
+component PlatformerStats {
+    coins: int in 0 to 99 = 0,
+    score: int = 0,
+    lives: int = 3,
+    fire_power: bool = false,
+}
+
+/// Walks, jumps, throws fireballs and hits blocks. A jump is still accepted for 6 ticks after leaving an edge
+/// (coyote time) and for 6 ticks before landing (jump buffer). Holding the key makes it higher.
+behaviour HeroController(
+    walk_speed: f32 in 160 to 520 = 290,
+    run_speed: f32 in 280 to 760 = 460,
+    jump_velocity: f32 in 240 to 620 = 420,
+) for prefabs.player {
+    expects { body: CharacterBody2D, sprite: Sprite2D, stats: PlatformerStats }
+
+    var coyote_ticks: int = 0;
+    var jump_buffer: int = 0;
+    var stomp_combo: int = 0;
+    var is_reloading: bool = false;
+
+    on ready { me.sprite.asset = "assets/sprites/hero_idle.png"; }
+
+    on fixed_tick(dt) {
+        this.move(dt);
+        if input.pressed(fire) && me.stats.fire_power && !this.is_reloading { this.throw_fireball(); }
+        this.take_coins();
+        if me.body.velocity.y > 0 { this.bump_blocks(); } else { this.stomp_enemies(); }
+        once this.is_at_flagpole() { me.stats.score += 2000; }
+    }
+
+    func move(dt: f32) {
+        var grounded = me.body.on_floor();
+        if grounded { this.stomp_combo = 0; }
+        this.coyote_ticks = grounded ? 6 : max(this.coyote_ticks - 1, 0);
+        this.jump_buffer = input.pressed(jump) ? 6 : max(this.jump_buffer - 1, 0);
+
+        let way = input.axis(move_x);
+        var velocity = me.body.velocity;
+        if abs(way) > 0.05 {
+            let is_skidding = velocity.x * way < -24;
+            let acceleration: f32 = is_skidding ? 3700 : grounded ? 2200 : 1440;
+            let top_speed = input.held(run) ? this.run_speed : this.walk_speed;
+            velocity.x = move_toward(velocity.x, way * top_speed, acceleration * dt);
+            me.sprite.flip_x = way < 0;
+        } else {
+            let friction: f32 = grounded ? 1960 : 360;
+            velocity.x = move_toward(velocity.x, 0, friction * dt);
+        }
+
+        if this.jump_buffer > 0 && this.coyote_ticks > 0 {
+            velocity.y = this.jump_velocity;
+            this.coyote_ticks = 0;
+            this.jump_buffer = 0;
+            grounded = false;
+        }
+        // Releasing the key early cuts the jump short.
+        if !grounded && velocity.y > 0 && !input.held(jump) { velocity.y *= 0.84; }
+        me.body.velocity = velocity;
+
+        me.sprite.asset = !grounded ? "assets/sprites/hero_jump.png"
+            : abs(velocity.x) > 40 ? "assets/sprites/hero_run.png"
+            : "assets/sprites/hero_idle.png";
+    }
+
+    func throw_fireball() {
+        this.is_reloading = true;
+        let muzzle = nodes.Muzzle.position;
+        let way: f32 = me.sprite.flip_x ? -1 : 1;
+        spawn(prefabs.fireball, at: me.position + vec2(way * muzzle.x, muzzle.y), direction: way);
+        await 14fr;
+        this.is_reloading = false;
+    }
+
+    func take_coins() {
+        for coin in world.query(coin) {
+            if coin.enabled && this.is_near(coin, vec2(20, 22)) {
+                coin.enabled = false;
+                this.collect_coin();
+            }
+        }
+    }
+
+    func stomp_enemies() {
+        for enemy in world.query(enemy) {
+            let gap = me.position - enemy.position;
+            if !enemy.ai.is_squashed && abs(gap.x) < 20 && gap.y > 6 && gap.y < 26 {
+                enemy.ai.squash();
+                this.bounce();
+            }
+        }
+    }
+
+    /// Bounces off an enemy. Each one that is hit before the hero lands again is worth more.
+    func bounce() {
+        let points = [100, 200, 400, 800];
+        me.stats.score += points[min(this.stomp_combo, points.length - 1)];
+        this.stomp_combo += 1;
+        me.body.velocity.y = this.jump_velocity * 0.72;
+    }
+
+    func bump_blocks() {
+        for block in world.query(question_block) {
+            let gap = block.position - me.position;
+            if abs(gap.x) < 24 && gap.y > 10 && gap.y < 34 {
+                block.block_logic.bump();
+                me.body.velocity.y = -40;
+            }
+        }
+    }
+
+    func is_at_flagpole(): bool => world.query(flagpole).any(pole => this.is_near(pole, vec2(22, 58)));
+
+    func is_near(other: Entity, reach: vec2): bool {
+        let gap = other.position - me.position;
+        abs(gap.x) < reach.x && abs(gap.y) < reach.y
+    }
+
+    func collect_coin() {
+        me.stats.score += 100;
+        me.stats.coins = (me.stats.coins + 1) % 100;
+        if me.stats.coins == 0 { me.stats.lives += 1; }
+    }
+
+    func grant_fire_power() {
+        me.stats.fire_power = true;
+        me.stats.score += 1000;
+    }
+}

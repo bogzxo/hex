@@ -8,13 +8,14 @@
 //! Defaults are cheap and side-effect-free. All filesystem mutations are
 //! explicitly user-triggered and reversible (trash + undo stack).
 
+pub(crate) mod disk;
 mod facts;
 mod filter;
 mod format;
 mod ops;
 mod panel;
 mod paths;
-mod quicklook;
+pub(crate) mod quicklook;
 mod solution;
 mod tags;
 mod tree;
@@ -25,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use horizon_hidl::Value;
 
@@ -36,10 +38,10 @@ pub use format::{DEFAULT_CONFIGURATION, RunTarget, RunTargetKind, WORKSPACE_EXTE
 pub use ops::{
     FileClipboard, TransferResult, TrashRecord, UndoEntry, guess_extension, is_leftover,
 };
-pub use panel::{ExplorerFolderRequest, ExplorerPanel};
-pub use quicklook::{
-    QUICKLOOK_HEIGHT, QUICKLOOK_WIDTH, QuickLookContent, QuickLookView, load_quicklook,
-};
+pub use panel::{Explorer, ExplorerFolderRequest, ExplorerPanel, MenuCommand, folder_at};
+#[cfg(test)]
+pub(crate) use panel::{is_at_its_top, place_of};
+pub use quicklook::{QUICKLOOK_HEIGHT, QUICKLOOK_WIDTH, QuickLookView};
 pub use solution::{
     CargoPackageInfo, SolutionFolder, SolutionPackage, SolutionProject, SolutionProjectFile,
     SolutionTree, build_target_in, is_sdk_project, only_solution_in, project_of, projects_in,
@@ -59,13 +61,27 @@ use ops::{
     restore_from_trash,
 };
 pub(crate) use ops::transfer_paths;
-pub(crate) use paths::{full_path, paths_same};
+pub(crate) use paths::{full_path, is_same_entry, paths_same};
 use paths::{
     file_name_str, file_stem_dotnet, folder_name, free_name, is_fs_root,
     is_hex_workspace_file, is_project_file, is_solution_file, is_under, name_problem, path_key,
     to_forward_slashes, trim_trailing_sep,
 };
 use tree::{TreeBuildContext, build_visible_rows};
+
+/// The rows that are selected and the one that a range begins at.
+#[derive(Debug, Clone, Default)]
+pub struct Selection {
+    keys: Arc<BTreeSet<String>>,
+    anchor: Option<String>,
+}
+
+impl Selection {
+    /// Whether a row is one of several.
+    pub fn has_with_others(&self, key: &str) -> bool {
+        self.keys.len() > 1 && self.keys.contains(key)
+    }
+}
 
 /// Complete workspace state, project/solution metadata, explorer tree, clipboard, and undo stack.
 #[derive(Debug, Clone)]
@@ -110,7 +126,7 @@ pub struct Workspace {
     file_tags: BTreeMap<String, (PathBuf, FinderTags)>,
 
     // Explorer UI/view state
-    selected: BTreeSet<String>,
+    selected: Arc<BTreeSet<String>>,
     selection_anchor: Option<String>,
     /// `files.exclude` globs plus optional extra names, shared with the watcher.
     entry_filter: EntryFilter,
@@ -119,7 +135,7 @@ pub struct Workspace {
     compact_folders: bool,
     file_nesting: bool,
     filter: String,
-    rows: Vec<TreeRow>,
+    rows: Arc<Vec<TreeRow>>,
     clipboard: FileClipboard,
     undo_stack: Vec<UndoEntry>,
     last_made_extension: Option<String>,
@@ -160,14 +176,14 @@ impl Workspace {
             face: None,
             launch_profiles: BTreeMap::new(),
             file_tags: BTreeMap::new(),
-            selected: BTreeSet::new(),
+            selected: Arc::default(),
             selection_anchor: None,
             entry_filter: EntryFilter::default(),
             files_exclude: None,
             compact_folders: true,
             file_nesting: true,
             filter: String::new(),
-            rows: Vec::new(),
+            rows: Arc::default(),
             clipboard: FileClipboard::new(),
             undo_stack: Vec::new(),
             last_made_extension: None,
@@ -184,7 +200,7 @@ impl Workspace {
         if !full.exists() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("workspace path does not exist: {}", full.display()),
+                format!("workspace not found: {}", full.display()),
             ));
         }
 
@@ -251,7 +267,7 @@ impl Workspace {
         Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!(
-                "unsupported workspace path '{}' (expected folder, .hex-workspace, .sln, .slnx, or .*proj)",
+                "unsupported workspace '{}'. Expected a folder, .hex-workspace, .sln, .slnx or .*proj",
                 full.display()
             ),
         ))
@@ -406,7 +422,7 @@ impl Workspace {
         let removed = self.folders.len() != before;
         if removed {
             self.expanded_paths.remove(&path_key(&full));
-            self.selected.remove(&path_key(&full));
+            Arc::make_mut(&mut self.selected).remove(&path_key(&full));
             self.dirty = true;
             self.detect_projects();
             self.pending_events.push(WorkspaceEvent::WorkspaceSwitched {
@@ -663,6 +679,25 @@ impl Workspace {
         &self.rows
     }
 
+    /// The same for somebody who keeps them. They are others as soon as one of them is.
+    pub fn shared_rows(&self) -> &Arc<Vec<TreeRow>> {
+        &self.rows
+    }
+
+    /// The keys of the rows that are selected.
+    pub fn selected(&self) -> &Arc<BTreeSet<String>> {
+        &self.selected
+    }
+
+    /// What is selected, to go back to it with [`Self::set_selection`].
+    pub fn selection(&self) -> Selection {
+        Selection { keys: Arc::clone(&self.selected), anchor: self.selection_anchor.clone() }
+    }
+
+    pub fn set_selection(&mut self, selection: Selection) {
+        (self.selected, self.selection_anchor) = (selection.keys, selection.anchor);
+    }
+
     /// Direct child rows of a folder on disk (convenience helper for lazy callers).
     pub fn children_of(&self, path: &Path) -> Vec<TreeRow> {
         let mut temp_expanded = BTreeMap::new();
@@ -674,7 +709,6 @@ impl Workspace {
             view_mode: ExplorerViewMode::Folders,
             expanded_paths: &temp_expanded,
             expanded_virtual: &self.expanded_virtual,
-            selected: &self.selected,
             file_tags: &self.file_tags,
             entries: Visibility {
                 filter: &self.entry_filter,
@@ -697,7 +731,6 @@ impl Workspace {
             view_mode: self.view_mode,
             expanded_paths: &self.expanded_paths,
             expanded_virtual: &self.expanded_virtual,
-            selected: &self.selected,
             file_tags: &self.file_tags,
             entries: Visibility {
                 filter: &self.entry_filter,
@@ -708,7 +741,7 @@ impl Workspace {
             filter: &self.filter,
             is_cut: &|p| self.clipboard.is_cut_path(p),
         };
-        self.rows = build_visible_rows(&ctx);
+        self.rows = Arc::new(build_visible_rows(&ctx));
     }
 
     /// Refresh both project/solution metadata and the explorer tree, preserving
@@ -847,6 +880,19 @@ impl Workspace {
             out.push(cargo.manifest_path.clone());
         }
         out
+    }
+
+    /// What the system is asked to watch for a window at rest, with the files that are open in it.
+    pub(crate) fn on_disk(&self, open: &[PathBuf]) -> disk::Shown {
+        let files = self.watched_manifests().into_iter().chain(self.file_path.clone()).chain(open.iter().cloned());
+        let mut folders = self.watched_dirs();
+        folders.truncate(MAX_WATCHED_DIRS);
+        disk::Shown { roots: self.folders.clone(), folders, files: files.collect() }
+    }
+
+    /// Whether [`take_events`](Self::take_events) has something to give.
+    pub fn has_events(&self) -> bool {
+        !self.pending_events.is_empty()
     }
 
     fn sync_watcher(&mut self) {
@@ -1057,10 +1103,8 @@ impl Workspace {
 
     /// Select a single row by key, clearing prior selection.
     pub fn select(&mut self, key: &str) {
-        self.selected.clear();
-        self.selected.insert(key.to_string());
+        self.selected = Arc::new(BTreeSet::from([key.to_string()]));
         self.selection_anchor = Some(key.to_string());
-        self.sync_row_selection();
     }
 
     /// Select a single row by filesystem path, clearing prior selection.
@@ -1070,11 +1114,11 @@ impl Workspace {
 
     /// Toggle a row's selection state without clearing other selected rows (Ctrl/Cmd-click).
     pub fn select_toggle(&mut self, key: &str) {
-        if !self.selected.remove(key) {
-            self.selected.insert(key.to_string());
+        let selected = Arc::make_mut(&mut self.selected);
+        if !selected.remove(key) {
+            selected.insert(key.to_string());
         }
         self.selection_anchor = Some(key.to_string());
-        self.sync_row_selection();
     }
 
     /// Select all currently visible rows between the anchor and `key` (Shift-click).
@@ -1088,20 +1132,15 @@ impl Workspace {
         match (start, end) {
             (Some(a), Some(b)) => {
                 let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-                self.selected.clear();
-                for row in &self.rows[lo..=hi] {
-                    self.selected.insert(row.key.clone());
-                }
-                self.sync_row_selection();
+                self.selected = Arc::new(self.rows[lo..=hi].iter().map(|row| row.key.clone()).collect());
             }
             _ => self.select(key),
         }
     }
 
     pub fn clear_selection(&mut self) {
-        self.selected.clear();
+        self.selected = Arc::default();
         self.selection_anchor = None;
-        self.sync_row_selection();
     }
 
     pub fn primary_selection(&self) -> Option<&Path> {
@@ -1154,21 +1193,13 @@ impl Workspace {
         }
 
         let target_key = path_key(&full);
-        self.selected.clear();
-        self.selected.insert(target_key.clone());
+        self.selected = Arc::new(BTreeSet::from([target_key.clone()]));
         self.selection_anchor = Some(target_key.clone());
         if let Some(row) = self.rows.iter().position(|r| r.key == target_key) {
-            self.sync_row_selection();
             return Some(row);
         }
         self.refresh_tree();
         self.rows.iter().position(|r| r.key == target_key)
-    }
-
-    fn sync_row_selection(&mut self) {
-        for row in &mut self.rows {
-            row.is_selected = self.selected.contains(&row.key);
-        }
     }
 
     // -------------------------------------------------------------------------
@@ -1224,7 +1255,7 @@ impl Workspace {
         if full.exists() {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                format!("'{}' already exists.", file_name_str(&full)),
+                format!("'{}' already exists", file_name_str(&full)),
             ));
         }
         if let Some(parent) = full.parent() {
@@ -1283,7 +1314,7 @@ impl Workspace {
         if full.exists() {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                format!("'{}' already exists.", file_name_str(&full)),
+                format!("'{}' already exists", file_name_str(&full)),
             ));
         }
         fs::create_dir_all(&full)?;
@@ -1324,7 +1355,7 @@ impl Workspace {
             return Ok(from);
         }
         let parent = from.parent().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "cannot rename filesystem root")
+            io::Error::new(io::ErrorKind::InvalidInput, "a root folder can't be renamed")
         })?;
         let mut to = parent.to_path_buf();
         for part in &parts {
@@ -1334,7 +1365,7 @@ impl Workspace {
         if parts.len() > 1 && !self.folders.iter().any(|root| is_under(&to, root)) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!("'{joined}' lands outside every workspace folder"),
+                format!("'{joined}' is outside the workspace folders"),
             ));
         }
         self.relocate_internal(&from, &to, true)
@@ -1354,7 +1385,7 @@ impl Workspace {
         if self.folders.iter().any(|root| paths_same(root, from)) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "cannot move or rename a workspace root folder",
+                "a workspace folder can't be moved or renamed",
             ));
         }
         move_on_disk(from, to)?;
@@ -1405,7 +1436,7 @@ impl Workspace {
     pub fn duplicate(&mut self, path: &Path) -> io::Result<PathBuf> {
         let full = full_path(path);
         let parent = full.parent().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "cannot duplicate root folder")
+            io::Error::new(io::ErrorKind::InvalidInput, "a workspace folder can't be duplicated")
         })?;
         let dest = free_name(parent, &file_name_str(&full));
         let made = self.copy_to(&full, &dest)?;
@@ -1558,19 +1589,19 @@ impl Workspace {
         if self.folders.iter().any(|root| paths_same(root, &full)) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "cannot delete a workspace root folder; remove it from the workspace instead",
+                "a workspace folder can't be deleted. Remove it from the workspace instead",
             ));
         }
         if is_fs_root(&full) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "cannot move a filesystem root to trash",
+                "a root folder can't be moved to the trash",
             ));
         }
         if fs::symlink_metadata(&full).is_err() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("there is no {}", full.display()),
+                format!("{} doesn't exist", full.display()),
             ));
         }
 
@@ -1586,7 +1617,7 @@ impl Workspace {
         } else {
             move_to_trash(&full)?
         };
-        self.selected.remove(&path_key(&full));
+        Arc::make_mut(&mut self.selected).remove(&path_key(&full));
         self.expanded_paths.remove(&path_key(&full));
         if !system {
             self.undo_stack.push(UndoEntry::Trashed(record.clone()));

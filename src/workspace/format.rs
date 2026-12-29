@@ -108,22 +108,20 @@ pub(crate) fn parse_workspace_hidl(
     let mut runtime = Runtime::new();
     runtime
         .run(code, |name, _| {
-            Err(format!(
-                "host call '{name}' is not allowed in a workspace file"
-            ))
+            Err(format!("call '{name}' isn't allowed in a workspace file"))
         })
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))?;
 
     let ws_val = runtime.get("workspace").ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            "a workspace file has to declare an object called workspace",
+            "a workspace file must declare an object named 'workspace'",
         )
     })?;
     if ws_val.as_object().is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "a workspace file has to declare an object called workspace",
+            "a workspace file must declare an object named 'workspace'",
         ));
     }
 
@@ -353,7 +351,7 @@ pub(crate) fn write_workspace_hidl(
     }
 
     HidlDocument::new()
-        .comment("A workspace of HexRS, the folders it has open. Open it with File, Open workspace.")
+        .comment("Hex workspace: the folders it contains. Open with File > Open Workspace.")
         .declare("workspace", obj, None)
         .write()
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))

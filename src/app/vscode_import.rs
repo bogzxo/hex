@@ -1,5 +1,4 @@
-//! Import VS Code settings (C# `DawnScene.SettingsImport`, the Welcome checklist's "Coming from
-//! VS Code?" line): the user's `settings.json` and `keybindings.json` read and put into Hex's own
+//! Import VS Code settings (C# `DawnScene.SettingsImport`): the user's `settings.json` and `keybindings.json` read and put into Hex's own
 //! settings and `dawn_keys.hor`. Command `preferences.import_vscode`.
 //!
 //! The files are JSON with comments and trailing commas, as VS Code writes and reads them. Each
@@ -7,8 +6,8 @@
 //! cannot take, is counted as left. Keybindings go through the commands Hex has under the same
 //! names ([`command_for`]).
 //!
-//! It also owns the Welcome checklist's steps (`welcome.step.<id>`): each one is marked done in
-//! `welcome_done` and then does its thing, and the switches flip the setting.
+//! It also owns the first steps of the start screen (`welcome.step.<id>`): each one is marked done in
+//! `welcome_done` and then does its thing.
 
 use std::path::PathBuf;
 
@@ -17,11 +16,9 @@ use serde_json::Value;
 
 use super::HexApp;
 use crate::bridge::AppAction;
-use crate::settings::{KEYS_FILE, Keybindings, Settings, save_to};
+use crate::settings::{KEYS_FILE, Keybindings, LINE_HEIGHTS, Settings, save_to};
+use crate::theme::CODE_PX;
 use crate::words::counted;
-
-/// Code's base editor font size: `editor.fontSize` over it is Hex's code zoom.
-const BASE_FONT_PX: f64 = 14.0;
 
 /// The text of a JSON-with-comments file as plain JSON: `//` and `/* */` comments and a comma
 /// before `}` or `]` taken out, strings left as they are.
@@ -242,7 +239,15 @@ fn apply_setting(s: &mut Settings, id: &str, value: &Value) -> Option<bool> {
             value
                 .as_f64()
                 .filter(|px| *px > 0.0)
-                .map(|px| (px / BASE_FONT_PX).clamp(0.5, 3.0) as f32)
+                .map(|px| (px as f32 / CODE_PX).clamp(0.5, 3.0))
+        ),
+        // Up to 8 it is taken times the size of the text there too, above that it is in px, and 0 leaves it to VS Code.
+        "editor.lineHeight" => set!(
+            s.line_height,
+            value.as_f64().map(|height| height as f32).filter(|height| *height >= 1.0).map(|height| {
+                let times = if height < 8.0 { height } else { height / (CODE_PX * s.code_zoom) };
+                times.clamp(LINE_HEIGHTS[0], LINE_HEIGHTS[1])
+            })
         ),
         "editor.fontFamily" => set!(
             s.code_font,
@@ -489,6 +494,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("editor.action.formatDocument", "lsp.format_document"),
     ("editor.action.formatSelection", "lsp.format_selection"),
     ("editor.action.showHover", "lsp.hover"),
+    ("workbench.action.showHover", "view.show_tip"),
     ("editor.action.triggerSuggest", "lsp.trigger_completion"),
     ("editor.action.marker.next", "dawn.next_problem"),
     ("editor.action.marker.nextInFiles", "dawn.next_problem"),
@@ -656,7 +662,7 @@ impl HexApp {
         let keys_file = vscode_file("keybindings.json");
         if settings_file.is_none() && keys_file.is_none() {
             self.set_status(
-                "No VS Code settings found (looked in Code, Code - Insiders and VSCodium)",
+                "No VS Code settings found (searched Code, Code - Insiders and VSCodium)",
                 true,
             );
             return;
@@ -671,7 +677,10 @@ impl HexApp {
             {
                 Ok(Value::Object(map)) => {
                     let mut s = self.settings.borrow_mut();
-                    for (id, value) in &map {
+                    // The size of the text comes before the height of its lines, which can be in px.
+                    let mut map: Vec<_> = map.iter().collect();
+                    map.sort_by_key(|(id, _)| *id);
+                    for (id, value) in map {
                         match apply_setting(&mut s, id, value) {
                             Some(true) => report.set += 1,
                             _ => report.left += 1,
@@ -679,11 +688,11 @@ impl HexApp {
                     }
                 }
                 Ok(_) => {
-                    self.set_status(format!("{} is not a settings object", path.display()), true);
+                    self.set_status(format!("{} isn't a settings object", path.display()), true);
                     return;
                 }
                 Err(e) => {
-                    self.set_status(format!("{} does not read: {e}", path.display()), true);
+                    self.set_status(format!("Can't read {}: {e}", path.display()), true);
                     return;
                 }
             }
@@ -708,7 +717,7 @@ impl HexApp {
             said.push_str(&format!(", {} of snippets", counted(snippets, "file")));
         }
         if report.left > 0 {
-            said.push_str(&format!(", {} left (HexRS has no match)", report.left));
+            said.push_str(&format!(", {} skipped (no equivalent in Hex)", report.left));
         }
         self.set_status(said, false);
     }
@@ -724,7 +733,7 @@ impl HexApp {
         };
         let saved = save_to(storage.as_ref(), &path, &self.settings.borrow());
         if let Err(err) = saved {
-            self.set_status(format!("Could not save settings: {err}"), true);
+            self.set_status(format!("Can't save the settings: {err}"), true);
             return;
         }
         if keys {
@@ -737,43 +746,23 @@ impl HexApp {
         }
     }
 
-    /// Writes the user's settings after a change made from the Welcome page.
-    fn welcome_save(&mut self) {
+    /// Writes the user's settings after a change made on the start screen.
+    pub(super) fn welcome_save(&mut self) {
         self.vscode_import_save(false);
         self.preferences_refresh();
     }
 
-    /// A step of the Getting started list pressed: it is ticked off, then it does its thing.
+    /// One of the first steps was pressed: it counts as done, then it does its thing.
     fn welcome_step(&mut self, step: &str) {
-        if step != "servers" {
-            self.welcome_mark_done(step);
-        }
+        self.welcome_mark_done(step);
         match step {
             "look" => self.subwindows_open_setting("theme_mode"),
-            "size" => self.subwindows_open_setting("interface_size"),
             "agents" => self.queue.push(AppAction::RunCommand("agents.new".to_owned())),
-            "vs_keys" => {
-                {
-                    let mut s = self.settings.borrow_mut();
-                    s.visual_studio_keys = !s.visual_studio_keys;
-                    s.visual_studio_keys_chosen = true;
-                }
-                self.welcome_save();
-            }
-            "persistent" => {
-                {
-                    let mut s = self.settings.borrow_mut();
-                    s.persistent_process = !s.persistent_process;
-                }
-                self.welcome_save();
-            }
-            "servers" => self.queue.push(AppAction::RevealSidebarView(
-                crate::bridge::SidebarView::Tools,
-            )),
-            "import_vscode" => self.vscode_import(),
+            "servers" => self.queue.push(AppAction::RevealSidebarView(crate::bridge::SidebarView::Tools)),
+            "lesson" => self.queue.push(AppAction::RunCommand("welcome.lesson.jump".to_owned())),
             _ => {}
         }
-        self.chrome_feed_welcome();
+        self.start_feed();
     }
 
     /// Adds `step` to the settings' `welcome_done` list (once) and saves.
@@ -852,6 +841,14 @@ mod tests {
         assert_eq!(s.tab_size, 2);
         assert_eq!(apply_setting(&mut s, "editor.wordWrap", &Value::from("sideways")), Some(false));
         assert_eq!(apply_setting(&mut s, "nope", &Value::from(1)), None);
+        // The same 14 px and the same 21 px from line to line as there.
+        assert_eq!(apply_setting(&mut s, "editor.fontSize", &Value::from(14)), Some(true));
+        assert_eq!((s.code_zoom * CODE_PX).round(), 14.0);
+        assert_eq!(apply_setting(&mut s, "editor.lineHeight", &Value::from(21)), Some(true));
+        assert!((s.line_height - 1.5).abs() < 0.001, "{}", s.line_height);
+        assert_eq!(apply_setting(&mut s, "editor.lineHeight", &Value::from(1.8)), Some(true));
+        assert!((s.line_height - 1.8).abs() < 0.001, "{}", s.line_height);
+        assert_eq!(apply_setting(&mut s, "editor.lineHeight", &Value::from(0)), Some(false), "VS Code decides itself then");
         assert_eq!(apply_setting(&mut s, "files.autoSave", &Value::from("onFocusChange")), Some(true));
         assert_eq!((s.auto_save, s.auto_save_on_focus_change), (false, true));
     }

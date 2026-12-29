@@ -272,11 +272,11 @@ impl LinkTarget {
             Self::Ignored | Self::Anchor(_) => None,
             Self::External(url) => Some(PreviewEvent::OpenExternal(url)),
             Self::File { path, line, column } => Some(PreviewEvent::OpenFile { path, line, column }),
-            Self::NotFound(url) => error(format!("Could not find link target '{url}'.")),
+            Self::NotFound(url) => error(format!("Link target not found: '{url}'")),
             Self::Blocked { url, reason } => error(match reason {
-                BlockedReason::UnsupportedScheme(scheme) => format!("Links of the kind '{scheme}:' are not opened."),
-                BlockedReason::OutsideScope => format!("'{url}' is outside the opened folders and was not opened."),
-                BlockedReason::ControlCharacters => "That link holds control characters and was not opened.".to_owned(),
+                BlockedReason::UnsupportedScheme(scheme) => format!("Can't open the link: scheme '{scheme}:' isn't supported"),
+                BlockedReason::OutsideScope => format!("Can't open '{url}': outside the workspace folders"),
+                BlockedReason::ControlCharacters => "Can't open the link: it contains control characters".to_owned(),
             }),
         }
     }
@@ -314,10 +314,10 @@ impl ImageSource {
     pub const fn fallback_note(&self) -> &'static str {
         match self {
             Self::Local(_) => "",
-            Self::Remote => "remote images are not fetched",
-            Self::Data => "inline images are not shown",
+            Self::Remote => "remote images aren't loaded",
+            Self::Data => "embedded images aren't supported",
             Self::Missing => "image not found",
-            Self::Blocked => "image is outside the opened folders",
+            Self::Blocked => "image is outside the workspace folders",
         }
     }
 }

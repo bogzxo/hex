@@ -16,9 +16,11 @@ use super::model::{CellKind, InFile, Notebook, NotebookCell, new_id, text_of};
 pub enum NotebookError {
     #[error("not valid JSON: {0}")]
     Json(String),
-    #[error("a notebook is a JSON object")]
+    #[error("a notebook must be a JSON object")]
     NotAnObject,
-    #[error("nbformat {0} is older than HexRS reads, open it in Jupyter once to bring it up to 4")]
+    #[error(
+        "nbformat {0} isn't supported. Open and save the notebook in Jupyter to convert it to nbformat 4"
+    )]
     TooOld(i64),
     #[error("its cells are not a list of cells")]
     NoCells,

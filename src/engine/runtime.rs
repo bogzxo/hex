@@ -3,18 +3,21 @@
 use glam::Vec2;
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::net::{Shutdown, TcpListener};
+use std::process::Command;
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
+use horizon::bridge::drive::Drive;
 use horizon::bridge::{
-    BridgeConnection, BridgeControlAction, BridgeMessage, HelloAck, MemoryLink, Metrics,
-    PROTOCOL_VERSION, PumpHandle, debug, spawn_pump,
+    BridgeControlAction, BridgeMessage, HelloAck, HelloMessage, MemoryLink, Metrics,
+    PROTOCOL_VERSION, PumpHandle, debug,
 };
+use horizon_bridge::editor::{Caller, GameDoor};
 use horizon_ui::LineHeat;
 use serde_json::{Value, json};
 
 use super::states::{GameState, parse_states};
-use crate::script_runs::Measured;
+use crate::hidl_project::values::Measured;
 
 /// One off-thread `thread func` or `par map` task span reported by the runtime profiler.
 #[derive(Clone, Debug, PartialEq)]
@@ -110,18 +113,18 @@ impl Trouble {
     /// A few words for the view of the game, and a sentence.
     pub fn says(&self) -> Option<(&'static str, &'static str)> {
         match self {
-            Self { refused: Some(_), .. } => Some(("Still runs the old scripts", "The game still runs the old scripts")),
-            Self { failed: Some(_), .. } => Some(("A new script failed", "The game runs the new scripts, but one failed")),
+            Self { refused: Some(_), .. } => Some(("Running old scripts", "The game still runs the old scripts")),
+            Self { failed: Some(_), .. } => Some(("Script update failed", "The game runs the new scripts. One of them failed.")),
             _ => None,
         }
     }
 
     fn refuse(&mut self, save: i64, why: Option<String>, scripts: Vec<String>) {
-        let why = why.unwrap_or_else(|| "The game doesn't say why".into());
+        let why = why.unwrap_or_else(|| "No reason reported by the game".into());
         self.refused = Some(Refusal { save, why, scripts, settled: Vec::new() });
     }
 
-    /// The game has `scripts` now, or their files are gone. Others that it refused before still wait.
+    /// The game has `scripts` now. Others that it refused before still wait.
     fn settle(&mut self, scripts: Vec<String>) {
         let Some(refused) = &mut self.refused else { return };
         refused.scripts.retain(|script| !scripts.contains(script));
@@ -140,7 +143,7 @@ pub(crate) struct Refusal {
     pub why: String,
     /// The scripts that the game doesn't have yet, as it calls them.
     pub scripts: Vec<String>,
-    /// Those that it has taken since, or whose files are gone. What `why` says of them is over.
+    /// Those that it has taken since. What `why` says of them is over.
     pub settled: Vec<String>,
 }
 
@@ -162,7 +165,15 @@ enum Ask {
     States,
     /// Scripts were sent. How they compiled comes in a message of its own.
     Scripts,
+    /// Asked by an agent, who waits for the answer.
+    Agent,
 }
+
+/// A script as the game calls it, and its text. An empty one says that the script is gone.
+pub(crate) type Script = (String, String);
+
+/// Where the answer to a question of an agent goes.
+type Reply = std::sync::mpsc::Sender<Result<Value, String>>;
 
 /// How often the states are asked for. Going back or another scene also changes which of them fit.
 const STATES_EVERY: Duration = Duration::from_secs(1);
@@ -197,7 +208,7 @@ const MOST_HEAT_LINES: usize = 100_000;
 const LIVE_EVERY: Duration = Duration::from_millis(100);
 
 pub(crate) struct Runtime {
-    listener: TcpListener,
+    door: GameDoor,
     connection: Option<(MemoryLink, PumpHandle)>,
     connected: bool,
     refresh: Instant,
@@ -238,22 +249,24 @@ pub(crate) struct Runtime {
     /// The game has a scene, so it can take scripts.
     is_ready: bool,
     /// Scripts that were saved before that, the newest text of each. The game may have read their files before.
-    waiting: Vec<(String, String)>,
-    /// Scripts that were sent, until the game says which number that save has.
-    sent: VecDeque<(String, String)>,
+    waiting: Vec<Script>,
+    /// Scripts that were sent, those of one save together, until the game says which number that save has.
+    sent: VecDeque<Vec<Script>>,
     /// Those that it has not taken yet, by the number of their save, the oldest first.
     numbered: Vec<(i64, String, String)>,
     /// The newest save of scripts that the game has told the end of.
     told: i64,
     trouble: Trouble,
+    /// Agents who play or look, by the number of their question, and those who asked for a time-travel message, the oldest
+    /// first. When the game is gone their ends are dropped, which tells them.
+    played: HashMap<i64, Reply>,
+    traveled: VecDeque<Reply>,
 }
 
 impl Runtime {
     pub fn listen() -> io::Result<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", 0))?;
-        listener.set_nonblocking(true)?;
         Ok(Self {
-            listener,
+            door: GameDoor::open()?,
             connection: None,
             connected: false,
             refresh: Instant::now(),
@@ -283,24 +296,63 @@ impl Runtime {
             numbered: Vec::new(),
             told: 0,
             trouble: Trouble::default(),
+            played: HashMap::new(),
+            traveled: VecDeque::new(),
         })
     }
 
-    pub fn endpoint(&self) -> io::Result<String> {
-        Ok(format!("tcp:{}", self.listener.local_addr()?))
+    /// Asks the game something for an agent, who waits for the answer elsewhere. `None` when there is no game that listens.
+    pub fn drive(&mut self, what: Drive) -> Option<Receiver<Result<Value, String>>> {
+        self.request += 1;
+        let request_id = self.request;
+        let (reply, answer) = channel();
+        if !self.connected || !self.send(&BridgeMessage::Drive { request_id, what }) {
+            return None;
+        }
+        self.played.insert(request_id, reply);
+        Some(answer)
     }
 
-    fn accept(&mut self) -> io::Result<()> {
-        let (stream, _) = self.listener.accept()?;
-        stream.set_nonblocking(false)?;
-        stream.set_nodelay(true)?;
-        let read = stream.try_clone()?;
-        let shutdown = stream.try_clone()?;
-        let connection = BridgeConnection::from_halves(read, stream).with_closer(move || {
-            let _ = shutdown.shutdown(Shutdown::Both);
-        });
-        self.connection = Some(spawn_pump(connection)?);
-        Ok(())
+    /// Sends a time-travel message for an agent, who waits for the answer elsewhere.
+    pub fn travel_for_agent(&mut self, op: &str, args: Value) -> Option<Receiver<Result<Value, String>>> {
+        let (reply, answer) = channel();
+        if !self.connected || !self.travel(op, args, Ask::Agent) {
+            return None;
+        }
+        self.traveled.push_back(reply);
+        Some(answer)
+    }
+
+    /// Where the game gets in touch.
+    pub fn endpoint(&self) -> &str {
+        self.door.endpoint()
+    }
+
+    /// Lets the program in that is about to start as the game. Nobody else is.
+    pub fn let_in(&self, program: &mut Command) {
+        self.door.let_in(program);
+    }
+
+    /// Takes a game that has said hello. One of another version hears that it isn't taken.
+    fn greet(&mut self, hello: &HelloMessage) {
+        let accepted = hello.protocol_version == PROTOCOL_VERSION;
+        self.connected = accepted
+            && self.send(&BridgeMessage::HelloAck(HelloAck {
+                protocol_version: PROTOCOL_VERSION,
+                accepted,
+                width: None,
+                height: None,
+                scale: None,
+                transport: None,
+                hdr: None,
+            }));
+        if self.connected {
+            // A game that starts anew was told nothing yet.
+            self.shows_drawings = true;
+            self.forget_sent();
+            (self.told, self.trouble) = (0, Trouble::default());
+            self.refresh = Instant::now() - Duration::from_secs(1);
+        }
     }
 
     pub fn send(&mut self, message: &BridgeMessage) -> bool {
@@ -357,8 +409,12 @@ impl Runtime {
             args,
         });
         if sent {
-            if self.asked.len() == 64 && self.asked.pop_front() == Some(Ask::Scripts) {
-                self.sent.pop_front();
+            if self.asked.len() == 64 {
+                match self.asked.pop_front() {
+                    Some(Ask::Scripts) => _ = self.sent.pop_front(),
+                    Some(Ask::Agent) => _ = self.traveled.pop_front(),
+                    _ => {}
+                }
             }
             self.asked.push_back(asked);
         }
@@ -429,20 +485,18 @@ impl Runtime {
         sent
     }
 
-    /// Swaps the script `name` of the running game for `text`, keeping what lives. A script
-    /// that does not compile is refused by the game, which keeps the one it runs, see
-    /// [`trouble`](Self::trouble). A game that is still starting gets it as soon as it can take it.
-    pub fn reload_script(&mut self, name: &str, text: &str) {
-        let script = (name.to_owned(), text.to_owned());
+    /// Swaps `scripts` of the running game for new ones, all at the same time, keeping what lives. Those that don't compile are
+    /// refused by the game, which keeps the ones it runs, see [`trouble`](Self::trouble). A game that is still starting gets them
+    /// as soon as it can take them.
+    pub fn reload_scripts(&mut self, scripts: Vec<Script>) {
         if !self.is_ready {
-            self.waiting.retain(|(waits, _)| waits != name);
-            self.waiting.push(script);
-        } else if self.travel(
-            "reload_scripts",
-            json!({ "sources": [{ "path": name, "text": text }] }),
-            Ask::Scripts,
-        ) {
-            self.sent.push_back(script);
+            self.waiting.retain(|(waits, _)| !scripts.iter().any(|(name, _)| name == waits));
+            self.waiting.extend(scripts);
+            return;
+        }
+        let sources: Vec<_> = scripts.iter().map(|(name, text)| json!({ "path": name, "text": text })).collect();
+        if self.travel("reload_scripts", json!({ "sources": sources }), Ask::Scripts) {
+            self.sent.push_back(scripts);
         }
     }
 
@@ -464,11 +518,6 @@ impl Runtime {
     /// What is wrong with the scripts that were sent, until the game takes newer ones or ends.
     pub fn trouble(&self) -> &Trouble {
         &self.trouble
-    }
-
-    /// The files of these scripts are gone, so the game will hear no more of them.
-    pub fn forget_scripts(&mut self, gone: Vec<String>) {
-        self.trouble.settle(gone);
     }
 
     /// Asks where `entity` (a scene path or a name) would have gone from `tick` with the script
@@ -559,10 +608,9 @@ impl Runtime {
     pub fn poll(&mut self) -> Sample {
         let mut sample = Sample::default();
         if self.connection.is_none() {
-            if let Err(error) = self.accept()
-                && error.kind() != io::ErrorKind::WouldBlock
-            {
-                sample.logs.push((format!("Engine bridge: {error}"), true));
+            if let Some(Caller { link, pump, hello }) = self.door.game() {
+                self.connection = Some((link, pump));
+                self.greet(&hello);
             }
             return sample;
         }
@@ -586,34 +634,21 @@ impl Runtime {
                 self.loading = None;
                 self.rewound = false;
                 self.asked.clear();
+                self.played.clear();
+                self.traveled.clear();
                 self.forget_sent();
                 (self.told, self.trouble) = (0, Trouble::default());
                 sample.rows = Some(Vec::new());
             }
         }
         for message in messages {
-            if !self.connected && !matches!(message, BridgeMessage::Hello(_)) {
+            if !self.connected {
                 continue;
             }
             match message {
-                BridgeMessage::Hello(hello) => {
-                    let accepted = hello.protocol_version == PROTOCOL_VERSION;
-                    self.connected = accepted
-                        && self.send(&BridgeMessage::HelloAck(HelloAck {
-                            protocol_version: PROTOCOL_VERSION,
-                            accepted,
-                            width: None,
-                            height: None,
-                            scale: None,
-                            transport: None,
-                            hdr: None,
-                        }));
-                    if self.connected {
-                        // A game that starts anew was told nothing yet.
-                        self.shows_drawings = true;
-                        self.forget_sent();
-                        (self.told, self.trouble) = (0, Trouble::default());
-                        self.refresh = Instant::now() - Duration::from_secs(1);
+                BridgeMessage::Driven(driven) => {
+                    if let Some(reply) = self.played.remove(&driven.request_id) {
+                        let _ = reply.send(driven.result);
                     }
                 }
                 message if debug::packet(&message).is_some() => {
@@ -634,6 +669,16 @@ impl Runtime {
                 BridgeMessage::TimeTravelState { ok, state, error } => {
                     let asked = self.asked.pop_front().unwrap_or(Ask::Quiet);
                     self.is_ready |= ok;
+                    if asked == Ask::Agent {
+                        if let Some(reply) = self.traveled.pop_front() {
+                            let refused = || error.clone().unwrap_or_else(|| "Rejected by the game".into());
+                            let _ = reply.send(if ok { Ok(state.clone()) } else { Err(refused()) });
+                        }
+                        // What an agent goes back to is where the person's timeline stands too.
+                        if ok && let Some(history) = parse_history(&state) {
+                            self.rewound |= history.tick < history.newest;
+                        }
+                    }
                     // An older game has no ribbon to tell of; nothing else is held up by it.
                     if asked == Ask::Ribbon && !ok {
                         self.ribbon_due = Instant::now() + HEAT_RETRY;
@@ -641,7 +686,7 @@ impl Runtime {
                     }
                     // An older game knows no states, which nobody has to hear.
                     if !ok && matches!(asked, Ask::State | Ask::Load | Ask::States) {
-                        let why = error.unwrap_or_else(|| "The game refused it".into());
+                        let why = error.unwrap_or_else(|| "Rejected by the game".into());
                         match self.loading.take_if(|_| asked == Ask::Load) {
                             Some(name) => sample.not_loaded = Some((name, why)),
                             None if asked != Ask::States => sample.told = Some((why, true)),
@@ -650,15 +695,15 @@ impl Runtime {
                         continue;
                     }
                     if asked == Ask::Scripts
-                        && let Some((name, text)) = self.sent.pop_front()
+                        && let Some(scripts) = self.sent.pop_front()
                     {
                         // It can't take any scripts while it runs, so there is no save to hear more of.
                         if !ok {
-                            self.trouble.refuse(self.told, error, vec![name]);
+                            self.trouble.refuse(self.told, error, scripts.into_iter().map(|(name, _)| name).collect());
                             continue;
                         }
                         if let Some(save) = state["save"].as_i64() {
-                            self.numbered.push((save, name, text));
+                            self.numbered.extend(scripts.into_iter().map(|(name, text)| (save, name, text)));
                         }
                     }
                     match asked {
@@ -696,7 +741,7 @@ impl Runtime {
                         self.heat_due = Instant::now() + HEAT_RETRY;
                         self.status_due = Instant::now() + HEAT_RETRY;
                         if asked == Ask::User {
-                            let why = error.unwrap_or_else(|| "The game could not rewind".into());
+                            let why = error.unwrap_or_else(|| "The game can't rewind".into());
                             sample.logs.push((why, true));
                         }
                     }
@@ -776,7 +821,7 @@ impl Runtime {
                     ok: false, error, ..
                 } => {
                     sample.logs.push((
-                        error.unwrap_or_else(|| "Could not restore the preview checkpoint".into()),
+                        error.unwrap_or_else(|| "Can't restore the preview checkpoint".into()),
                         true,
                     ));
                 }
@@ -790,10 +835,9 @@ impl Runtime {
             self.pending_step = None;
             self.control(BridgeControlAction::Step);
         }
-        if self.is_ready {
-            for (name, text) in std::mem::take(&mut self.waiting) {
-                self.reload_script(&name, &text);
-            }
+        if self.is_ready && !self.waiting.is_empty() {
+            let scripts = std::mem::take(&mut self.waiting);
+            self.reload_scripts(scripts);
         }
         if self.connected && self.refresh.elapsed() >= Duration::from_millis(500) {
             self.refresh = Instant::now();
@@ -1081,15 +1125,36 @@ fn parse_picked(state: &Value) -> Option<Picked> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use horizon::bridge::BridgeConnection;
+
     use super::*;
 
+    /// What the program of a game is told so that it can get in touch.
+    pub(crate) struct WayIn {
+        endpoint: String,
+        word: String,
+    }
+
+    impl WayIn {
+        pub(crate) fn of(runtime: &Runtime) -> Self {
+            let mut program = horizon_tooling::process::hidden("game");
+            runtime.let_in(&mut program);
+            let word = program.get_envs().find(|(name, _)| *name == horizon::bridge::WORD_VARIABLE).and_then(|(_, word)| word);
+            Self { endpoint: runtime.endpoint().to_owned(), word: word.expect("a word").to_string_lossy().into_owned() }
+        }
+
+        /// Connects and says hello, as a game does.
+        fn enter(&self) -> BridgeConnection {
+            let mut game = horizon::bridge::connect_endpoint(&self.endpoint).expect("the editor listens");
+            game.send_json(&json!({ "type": "hello", "protocolVersion": PROTOCOL_VERSION, "word": self.word })).expect("hello");
+            game
+        }
+    }
+
     /// A game at the other end of the bridge that answers each question about its recording.
-    pub(crate) fn fake_game(endpoint: String) -> std::thread::JoinHandle<Vec<Value>> {
+    pub(crate) fn fake_game(way: WayIn) -> std::thread::JoinHandle<Vec<Value>> {
         std::thread::spawn(move || {
-            let mut game =
-                horizon::bridge::connect_endpoint(&endpoint).expect("the editor listens");
-            game.send_json(&json!({ "type": "hello", "protocolVersion": PROTOCOL_VERSION }))
-                .expect("hello");
+            let mut game = way.enter();
             let mut status = json!({ "tick": 10, "paused": false, "range": [0, 10] });
             let mut asked = Vec::new();
             while let Ok(Some(message)) = game.read_message() {
@@ -1202,8 +1267,8 @@ pub(crate) mod tests {
     /// The game can't keep what is going on, so it loads nothing, until it is asked not to keep it.
     #[test]
     fn a_state_that_was_not_loaded_can_be_asked_for_again() {
-        let mut runtime = Runtime::listen().expect("a local port");
-        let game = fake_game(runtime.endpoint().expect("an address"));
+        let mut runtime = Runtime::listen().expect("a door");
+        let game = fake_game(WayIn::of(&runtime));
         let deadline = Instant::now() + Duration::from_secs(20);
         let until = |runtime: &mut Runtime, is_it: &dyn Fn(&Sample, &Runtime) -> bool| {
             while Instant::now() < deadline {
@@ -1229,8 +1294,8 @@ pub(crate) mod tests {
     /// It was asked for tick 5 and can only show the whole one before that.
     #[test]
     fn the_mark_goes_to_the_tick_the_game_really_shows() {
-        let mut runtime = Runtime::listen().expect("a local port");
-        let game = fake_game(runtime.endpoint().expect("an address"));
+        let mut runtime = Runtime::listen().expect("a door");
+        let game = fake_game(WayIn::of(&runtime));
         let (mut shown, mut asked) = (vec![], false);
         let deadline = Instant::now() + Duration::from_secs(20);
         while shown.last() != Some(&3) && Instant::now() < deadline {
@@ -1245,9 +1310,9 @@ pub(crate) mod tests {
 
     #[test]
     fn replay_pick_and_ribbon_go_to_the_game_and_back() {
-        let mut runtime = Runtime::listen().expect("a local port");
+        let mut runtime = Runtime::listen().expect("a door");
         runtime.set_pinned(["hp"].into_iter());
-        let game = fake_game(runtime.endpoint().expect("an address"));
+        let game = fake_game(WayIn::of(&runtime));
         let (mut picked, mut replay, mut ribbon) = (None, None, None);
         let mut asked = false;
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -1303,11 +1368,10 @@ pub(crate) mod tests {
     }
 
     /// It answers everything with a mistake until it has a scene, takes the first save, refuses the second and takes that
-    /// with the third.
-    fn starting_game(endpoint: String, scene: std::sync::mpsc::Receiver<()>) -> std::thread::JoinHandle<Vec<String>> {
+    /// with the third. What came with one save is one text.
+    fn starting_game(way: WayIn, scene: std::sync::mpsc::Receiver<()>) -> std::thread::JoinHandle<Vec<String>> {
         std::thread::spawn(move || {
-            let mut game = horizon::bridge::connect_endpoint(&endpoint).expect("the editor listens");
-            game.send_json(&json!({ "type": "hello", "protocolVersion": PROTOCOL_VERSION })).expect("hello");
+            let mut game = way.enter();
             let (mut has_scene, mut texts) = (false, Vec::new());
             while let Ok(Some(message)) = game.read_message() {
                 let BridgeMessage::TimeTravel { op, args } = message else { continue };
@@ -1315,12 +1379,16 @@ pub(crate) mod tests {
                 let mut state = json!({ "status": { "tick": 1, "paused": false, "range": [0, 1] } });
                 let mut done = None;
                 if op == "reload_scripts" {
-                    let source = &args["sources"][0];
-                    texts.push(format!("{} {}", source["path"].as_str().expect("a path"), source["text"].as_str().expect("a text")));
+                    let sources = args["sources"].as_array().expect("scripts");
+                    let text = |source: &Value, what: &str| source[what].as_str().expect("a text").to_owned();
+                    let said: Vec<_> = sources.iter().map(|source| format!("{} {}", text(source, "path"), text(source, "text"))).collect();
+                    texts.push(said.join(", "));
                     let save = texts.len();
                     state["save"] = json!(save);
-                    let paths = if save == 3 { json!(["B", "A"]) } else { source["path"].clone() };
-                    let paths = if paths.is_array() { paths } else { json!([paths]) };
+                    let mut paths: Vec<_> = sources.iter().map(|source| text(source, "path")).collect();
+                    if save == 3 {
+                        paths.push("A".to_owned());
+                    }
                     done = Some(json!({ "type": "reload_result", "requestId": save, "kind": "scripts", "paths": paths,
                         "ok": save != 2, "error": (save == 2).then_some("no") }));
                 }
@@ -1336,9 +1404,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_script_that_is_saved_while_the_game_starts_reaches_it() {
-        let mut runtime = Runtime::listen().expect("a local port");
+        let mut runtime = Runtime::listen().expect("a door");
         let (show, scene) = std::sync::mpsc::channel();
-        let game = starting_game(runtime.endpoint().expect("an address"), scene);
+        let game = starting_game(WayIn::of(&runtime), scene);
         let deadline = Instant::now() + Duration::from_secs(20);
         let until = |runtime: &mut Runtime, is_it: &dyn Fn(&Runtime, &[(String, String)]) -> bool| {
             let mut taken = Vec::new();
@@ -1351,9 +1419,9 @@ pub(crate) mod tests {
         };
         let script = |name: &str, text: &str| (name.to_owned(), text.to_owned());
         // Once before the game is there, and once before it has a scene. Only the newest text counts.
-        runtime.reload_script("A", "first");
+        runtime.reload_scripts(vec![script("A", "first")]);
         until(&mut runtime, &|runtime, _| runtime.connected());
-        runtime.reload_script("A", "second");
+        runtime.reload_scripts(vec![script("A", "second")]);
         for _ in 0..20 {
             assert!(runtime.poll().taken.is_empty());
             std::thread::sleep(Duration::from_millis(5));
@@ -1363,25 +1431,29 @@ pub(crate) mod tests {
         assert_eq!(until(&mut runtime, &|_, taken| !taken.is_empty()), [script("A", "second")]);
 
         // What the game refused it takes with another one that makes it right.
-        runtime.reload_script("A", "third");
+        runtime.reload_scripts(vec![script("A", "third")]);
         assert!(until(&mut runtime, &|runtime, _| runtime.trouble().refused.is_some()).is_empty());
-        runtime.reload_script("B", "helps");
+        runtime.reload_scripts(vec![script("B", "helps")]);
         let taken = until(&mut runtime, &|_, taken| !taken.is_empty());
         assert_eq!(taken, [script("B", "helps"), script("A", "third")]);
         assert_eq!(*runtime.trouble(), Trouble::default());
+
+        // One that got another name comes with the old one gone, in one save.
+        let renamed = vec![script("C", "third"), script("A", "")];
+        runtime.reload_scripts(renamed.clone());
+        assert_eq!(until(&mut runtime, &|_, taken| !taken.is_empty()), renamed);
         drop(runtime);
-        assert_eq!(game.join().expect("the game ends"), ["A second", "A third", "B helps"]);
+        assert_eq!(game.join().expect("the game ends"), ["A second", "A third", "B helps", "C third, A "]);
     }
 
     #[test]
     fn the_newest_save_says_whether_the_game_has_the_scripts() {
-        let mut runtime = Runtime::listen().expect("a local port");
-        let endpoint = runtime.endpoint().expect("an address");
+        let mut runtime = Runtime::listen().expect("a door");
+        let way = WayIn::of(&runtime);
         type Save = (i64, &'static [&'static str], Option<&'static str>);
         let (tell, told) = std::sync::mpsc::channel::<Vec<Save>>();
         let game = std::thread::spawn(move || {
-            let mut game = horizon::bridge::connect_endpoint(&endpoint).expect("the editor listens");
-            game.send_json(&json!({ "type": "hello", "protocolVersion": PROTOCOL_VERSION })).expect("hello");
+            let mut game = way.enter();
             for saves in told {
                 for (save, paths, error) in saves {
                     // One that failed when it came is taken all the same.
@@ -1412,14 +1484,14 @@ pub(crate) mod tests {
         assert_eq!(after(&mut runtime, &[(4, &["A"], Some("no"))]), refused("no", "A"));
         assert_ne!(*runtime.trouble(), before, "the same mistake was saved again");
         assert_eq!(after(&mut runtime, &[(4, &["A"], Some("still no"))]), refused("still no", "A"));
-        assert_eq!(runtime.trouble().says().map(|says| says.0), Some("Still runs the old scripts"));
+        assert_eq!(runtime.trouble().says().map(|says| says.0), Some("Running old scripts"));
         assert_eq!(after(&mut runtime, &[(5, &["A"], None), (4, &["A"], Some("late"))]), None);
         assert_eq!(runtime.trouble().says(), None);
         // It has taken these before one of them failed.
         let failed = "script failed: Hero.reload";
         assert_eq!(after(&mut runtime, &[(5, &["A"], Some(failed))]), None);
         assert_eq!(runtime.trouble().failed, Some((failed.to_owned(), vec!["A".to_owned()])));
-        assert_eq!(runtime.trouble().says().map(|says| says.0), Some("A new script failed"));
+        assert_eq!(runtime.trouble().says().map(|says| says.0), Some("Script update failed"));
 
         // The game takes others without the one that is refused, which it still doesn't have.
         assert_eq!(after(&mut runtime, &[(6, &["A"], Some("no"))]), refused("no", "A"));
@@ -1429,11 +1501,7 @@ pub(crate) mod tests {
         assert_eq!(after(&mut runtime, &[(8, &["A"], None)]), None);
         assert_eq!(after(&mut runtime, &[(9, &["C", "A"], Some("neither"))]), refused("neither", "C A"));
         assert_eq!(after(&mut runtime, &[(10, &["C"], None)]), refused("neither", "A"));
-        // Nobody will send one again whose file is gone.
-        runtime.forget_scripts(vec!["A".to_owned()]);
-        assert_eq!(*runtime.trouble(), Trouble::default());
-        // What the game was refused last goes with it.
-        assert_eq!(after(&mut runtime, &[(11, &["A"], Some("no"))]), refused("no", "A"));
+        // What the game refused last goes with it.
         drop(tell);
         game.join().expect("the game ends");
         let until = Instant::now() + Duration::from_secs(20);

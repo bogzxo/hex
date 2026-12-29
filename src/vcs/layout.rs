@@ -124,7 +124,7 @@ impl Layout {
                 return Err(not_followed(&entry.path));
             }
             if let Some(to) = to {
-                layout.parts.push(Part::new(format!("{name} leads to {to}"), b""));
+                layout.parts.push(Part::new(format!("{name} points to {to}"), b""));
             } else if OLD_REMOTES.contains(&small.as_str()) {
                 layout.old_remotes(&entry.path, name, 0)?;
             } else if OF_A_TREE.contains(&small.as_str()) {
@@ -142,13 +142,13 @@ impl Layout {
         while let Some((inner, goes_on)) = open.pop() {
             looked_at += 1;
             if looked_at > MOST_LOOKED_THROUGH {
-                layout.parts.push(Part::new("refs has too many folders to look at".to_owned(), b""));
+                layout.parts.push(Part::new("refs contains too many folders to check".to_owned(), b""));
                 break;
             }
             for entry in entries_in(&folder.join(&inner))? {
                 let name = format!("{inner}/{}", entry.name);
                 if let Some(to) = entry.leads_to(folder)? {
-                    layout.parts.push(Part::new(format!("{name} leads to {to}"), b""));
+                    layout.parts.push(Part::new(format!("{name} points to {to}"), b""));
                 } else if goes_on && entry.is_folder {
                     open.push((name, true));
                 }
@@ -164,7 +164,7 @@ impl Layout {
 
     fn old_remotes(&mut self, folder: &Path, name: &str, depth: usize) -> Result<(), String> {
         if depth > DEEPEST {
-            return Err(format!("{} goes too deep.", folder.display()));
+            return Err(format!("{} is nested too deeply.", folder.display()));
         }
         for entry in entries_in(folder)? {
             let name = format!("{name}/{}", entry.name);
@@ -197,7 +197,7 @@ pub(super) fn read_by_git(common: &Path) -> Result<Vec<(&'static str, Vec<u8>)>,
 }
 
 fn not_followed(link: &Path) -> String {
-    format!("{} is a link, which HexRS doesn't follow.", link.display())
+    format!("{} is a symbolic link. Hex doesn't follow links here.", link.display())
 }
 
 /// Every address that a remote in an old form could mean. In `remotes` each has `URL:` in front, in `branches` the
@@ -234,7 +234,7 @@ impl Entry {
             return Ok(None);
         }
         if is_link_elsewhere(from, &self.path) {
-            return Err(format!("{} leads to another computer.", self.path.display()));
+            return Err(format!("{} points to another computer.", self.path.display()));
         }
         let to = fs::read_link(&self.path).map_err(|error| format!("{}: {error}", self.path.display()))?;
         Ok(Some(to.display().to_string()))

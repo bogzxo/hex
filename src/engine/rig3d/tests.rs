@@ -9,7 +9,9 @@ use horizon::components3d::{Ragdoll3D, RagdollState3D};
 use horizon_input::{Event, InputEvent, MouseButton};
 use horizon_ui::{EventCtx, Paint, Theme};
 
-use super::super::camera3d::Eye;
+use horizon::scene_view::{CameraSight, ViewCamera};
+use horizon_ui::overlay::{Form, Shape, Shapes};
+use super::super::character::plain_figure;
 use super::super::file_editor::FileEditor;
 use super::super::library3d::Library3D;
 use super::super::{EngineWorkspaceView, Hit, SaveNews};
@@ -28,7 +30,7 @@ impl Folder {
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(folder.join("models")).unwrap();
         // Its joints are only read for the hash of the skeleton.
-        std::fs::write(folder.join(MODEL), include_bytes!("../character/figure.glb")).unwrap();
+        std::fs::write(folder.join(MODEL), plain_figure()).unwrap();
         Self(folder)
     }
 
@@ -176,9 +178,9 @@ fn a_model_whose_bones_have_names_needs_no_file() {
     let [mapped, review, missing, optional] = editor.counts();
     assert_eq!((review, missing), (0, 0), "{:?}", editor.rows());
     assert!(mapped >= 17 && optional == 2, "{mapped} and {optional}, only the collarbones aren't there");
-    assert_eq!(editor.status().0, "All humanoid bones are mapped. Select one to change it.");
+    assert_eq!(editor.status().0, "All humanoid bones are mapped. Select a bone to change its mapping.");
     assert!(plain(&mut editor, Key::Tab));
-    assert_eq!((editor.part, editor.status().0), (None, "No bone needs review.".into()));
+    assert_eq!((editor.part, editor.status().0), (None, "No bones need review".into()));
     assert!(!editor.is_changed());
     assert_eq!(editor.save(), Ok(vec![]));
     assert!(!folder.file().exists());
@@ -190,9 +192,9 @@ fn a_quadruped_is_told_that_there_is_nothing_to_map() {
     let folder = Folder::new("horse");
     let mut editor = open(&folder, &horse());
     assert!(editor.edit().unwrap().anatomy().four_legs);
-    assert_eq!(editor.status().0, "A generic rig has no bones to map. Ragdoll shows its colliders.");
+    assert_eq!(editor.status().0, "Generic rig, no bone mapping. The Ragdoll tab shows the colliders.");
     press(&mut editor, Press::Stage(Stage::Ragdoll));
-    assert_eq!(editor.status().0, "Select a collider to edit it.");
+    assert_eq!(editor.status().0, "Select a collider to edit it");
 }
 
 #[test]
@@ -236,7 +238,7 @@ fn bones_that_need_review_are_confirmed_one_after_the_other() {
     plain(&mut editor, Key::Tab);
     assert_eq!(editor.part, Some(Part::Role(FOREARMS[0])));
     assert!(plain(&mut editor, Key::Enter));
-    assert_eq!((editor.part, editor.status().0), (Some(Part::Role(FOREARMS[1])), "Left Forearm is confirmed.".into()));
+    assert_eq!((editor.part, editor.status().0), (Some(Part::Role(FOREARMS[1])), "Left Forearm confirmed".into()));
     click(&mut editor, Press::Confirm);
     assert_eq!((editor.part, editor.counts()[1]), (None, 0));
     assert!(editor.key(Key::Z, CTRL) && editor.key(Key::Z, CTRL));
@@ -244,7 +246,7 @@ fn bones_that_need_review_are_confirmed_one_after_the_other() {
 
     editor.select(None);
     click(&mut editor, Press::ConfirmAll);
-    assert_eq!((editor.counts()[1], editor.status().0), (0, "All bones are confirmed.".into()));
+    assert_eq!((editor.counts()[1], editor.status().0), (0, "All bones confirmed".into()));
     let files = editor.save().unwrap();
     assert_eq!(files, [folder.file(), folder.0.join(MODEL)]);
     let text = std::fs::read_to_string(folder.file()).unwrap();
@@ -276,17 +278,17 @@ fn a_bone_is_mapped_by_a_click_on_both_sides() {
     assert!(editor.maps_a_click());
     click(&mut editor, Press::Bone(None));
     assert_eq!(editor.counts()[2], 2, "both forearms are missing now");
-    assert!(editor.status().0.starts_with("Left Forearm is not mapped now. Next is Right Forearm"), "{}", editor.status().0);
+    assert!(editor.status().0.starts_with("Mapping of Left Forearm removed. Next: Right Forearm"), "{}", editor.status().0);
     editor.select(Some(Part::Role(FOREARMS[0])));
     editor.click(Some(joint("Lever")));
-    assert_eq!((editor.status().0, editor.counts()[1..3].to_vec()), ("Lever is mapped to Left Forearm.".into(), vec![0, 0]));
+    assert_eq!((editor.status().0, editor.counts()[1..3].to_vec()), ("Lever mapped to Left Forearm".into(), vec![0, 0]));
     let bones = &editor.edit().unwrap().file().bones;
     assert_eq!((&*bones[&FOREARMS[0]], &*bones[&FOREARMS[1]]), ("Lever", "Crank"));
 
     // One side alone, and a bone that is taken away from another one.
     click(&mut editor, Press::Mirror);
     editor.click(Some(joint("LeftUpLeg")));
-    assert!(editor.status().0.contains("which has lost its bone"), "{}", editor.status().0);
+    assert!(editor.status().0.contains("its bone was reassigned"), "{}", editor.status().0);
     assert_eq!(editor.part, Some(Part::Role(Role::UpperLeg(Side::Left))));
     editor.key(Key::Z, CTRL);
     click(&mut editor, Press::AutoMap);
@@ -521,7 +523,7 @@ impl EngineWorkspaceView {
     /// Opens the rig of a model that is put into this project, with a change that isn't saved. Gives back the file for it.
     pub(crate) fn open_changed_rig(&mut self, root: &Path) -> PathBuf {
         std::fs::create_dir_all(root.join("models")).unwrap();
-        std::fs::write(root.join(MODEL), include_bytes!("../character/figure.glb")).unwrap();
+        std::fs::write(root.join(MODEL), plain_figure()).unwrap();
         let mut tab = RigTab::new(Library3D::new(root), &root.join(MODEL)).unwrap();
         let mut editor = RigEditor::new(root, MODEL);
         wait(&mut editor, &person(&[("LeftForeArm", "Lever")]));
@@ -585,7 +587,7 @@ fn a_file_with_a_mistake_is_never_written_over() {
     let rig = person(&[]);
     let mut editor = open(&folder, &rig);
     let why = editor.wrong.clone().unwrap();
-    assert!(why.contains("giant.rig.hor") && why.contains("there is no humanoid bone tail"), "{why}");
+    assert!(why.contains("giant.rig.hor") && why.contains("unknown humanoid bone tail"), "{why}");
     press(&mut editor, Press::ConfirmAll);
     assert_eq!(editor.save(), Ok(vec![]));
     assert_eq!(std::fs::read_to_string(folder.file()).unwrap(), text);
@@ -692,12 +694,16 @@ fn place() -> Affine3A {
 }
 
 /// A camera at a place that is seen from the model, which looks at a point of it.
-fn eye(from: Vec3, to: Vec3) -> Eye {
-    Eye::towards(place().transform_point3(from), place().transform_point3(to))
+fn eye(from: Vec3, to: Vec3) -> CameraSight {
+    ViewCamera::towards(place().transform_point3(from), place().transform_point3(to)).sight(Rect::from_min_size(Vec2::ZERO, SIZE))
 }
 
-fn on_screen(eye: &Eye, at: Vec3) -> Vec2 {
-    eye.on_screen(place().transform_point3(at), SIZE).unwrap()
+fn on_screen(eye: &CameraSight, at: Vec3) -> Vec2 {
+    eye.on_screen(place().transform_point3(at)).unwrap()
+}
+
+fn under(forms: impl IntoIterator<Item = (u32, Form)>, eye: &CameraSight, point: Vec2) -> Vec<u32> {
+    forms.into_iter().map(|(joint, form)| Shape::new(form).of(joint)).collect::<Shapes>().under(eye, point)
 }
 
 const FROM_AHEAD: Vec3 = vec3(1.1, 1.6, -3.0);
@@ -708,10 +714,11 @@ fn every_bone_is_found_where_it_is_drawn() {
     let rig = person(&[]);
     let lines = bones::lines(&rig, Some(0));
     let eye = eye(FROM_AHEAD, MIDDLE);
+    let bones = || lines.iter().map(|line| (line.joint, line.form(&place())));
     for line in &lines {
         let name = &rig.joints[line.joint as usize].name;
         let middle = on_screen(&eye, (line.from + line.to) * 0.5);
-        let found = bones::under(&lines, &place(), &eye, SIZE, middle);
+        let found = under(bones(), &eye, middle);
         assert!(found.contains(&line.joint), "{name}: {found:?}");
         if ["Arm", "ForeArm", "UpLeg", "Leg", "Head"].iter().any(|end| name.trim_start_matches("Left").trim_start_matches("Right") == *end) {
             assert_eq!(found[0], line.joint, "{name}: {found:?}");
@@ -725,8 +732,8 @@ fn every_bone_is_found_where_it_is_drawn() {
     // At a knee the shin comes before the thigh that ends there.
     let knee = rig.joints.iter().position(|joint| joint.name == "LeftLeg").unwrap();
     let at = rig.joints_of(&rig.rest())[knee].translation.into();
-    assert_eq!(bones::under(&lines, &place(), &eye, SIZE, on_screen(&eye, at))[0], knee as u32);
-    assert!(bones::under(&lines, &place(), &eye, SIZE, Vec2::splat(5.0)).is_empty());
+    assert_eq!(under(bones(), &eye, on_screen(&eye, at))[0], knee as u32);
+    assert!(under(bones(), &eye, Vec2::splat(5.0)).is_empty());
 }
 
 #[test]
@@ -756,20 +763,20 @@ fn the_same_spot_again_goes_to_what_lies_behind() {
     let eye = eye(vec3(-4.0, 0.7, 0.0), vec3(0.0, 0.7, 0.0));
     let at = on_screen(&eye, vec3(-0.1, 0.7, 0.0));
     for wanted in [Side::Left, Side::Right, Side::Left] {
-        editor.click_at(at, SIZE, &eye, &place());
+        editor.click_at(at, &eye, &place());
         assert_eq!(editor.part, thigh(wanted));
     }
-    editor.click_at(at + Vec2::Y * 9.0, SIZE, &eye, &place());
+    editor.click_at(at + Vec2::Y * 9.0, &eye, &place());
     assert_eq!(editor.part, thigh(Side::Left), "that is another spot");
-    assert_eq!(editor.hint_at(at, SIZE, &eye, &place()).unwrap(), "LeftUpLeg, mapped to Left Thigh");
+    assert_eq!(editor.hint_at(at, &eye, &place()).unwrap(), "LeftUpLeg, mapped to Left Thigh");
     // The same with colliders, and beside the model there is nothing.
     press(&mut editor, Press::Stage(Stage::Ragdoll));
     editor.select(None);
     for wanted in [Side::Left, Side::Right] {
-        editor.click_at(at, SIZE, &eye, &place());
+        editor.click_at(at, &eye, &place());
         assert_eq!(editor.part, thigh(wanted));
     }
-    editor.click_at(Vec2::splat(3.0), SIZE, &eye, &place());
+    editor.click_at(Vec2::splat(3.0), &eye, &place());
     assert_eq!((editor.part, editor.is_changed()), (None, false));
 }
 
@@ -782,7 +789,7 @@ fn a_collider_is_drawn_as_large_as_it_is() {
     editor.select(Some(Part::Role(Role::LowerLeg(Side::Left))));
     let shape = *editor.shape().unwrap();
     let ahead = eye(vec3(-0.1, 0.3, -3.0), vec3(-0.1, 0.3, 0.0));
-    let is_under = |eye: &Eye, at: Vec3| colliders::under(&[shape], &place(), eye, SIZE, on_screen(eye, at)) == [shape.joint];
+    let is_under = |eye: &CameraSight, at: Vec3| under([(shape.joint, colliders::form(&shape, &place()))], eye, on_screen(eye, at)) == [shape.joint];
     let middle = (shape.ends[0] + shape.ends[1]) * 0.5;
     let cap = shape.ends[0] + Vec3::Y * shape.radius;
     for (at, way) in [(middle, Vec3::X), (cap, Vec3::Y)] {
@@ -825,15 +832,15 @@ fn both_stages_are_drawn_over_the_model() {
     let folder = Folder::new("drawn");
     let mut editor = open(&folder, &person(&[]));
     let view = layout(WINDOW).view;
-    let eye = eye(FROM_AHEAD, MIDDLE);
     // One of them is inside the model, with most of it behind the camera.
-    let inside = Eye::towards(place().transform_point3(MIDDLE), place().transform_point3(MIDDLE + Vec3::Y));
+    let inside = eye(MIDDLE, MIDDLE + Vec3::Y);
+    let eye = eye(FROM_AHEAD, MIDDLE);
     for stage in Stage::ALL {
         press(&mut editor, Press::Stage(stage));
         for part in [None, Some(Part::Role(FOREARMS[0])), Some(Part::Role(Role::Head))] {
             editor.select(part);
             for eye in [&eye, &inside] {
-                paint(view, |ctx| editor.paint_view(ctx, view, eye, &place(), Some(view.center())));
+                paint(view, |ctx| editor.paint_view(ctx, eye, &place(), Some(view.center())));
             }
         }
     }
@@ -889,18 +896,21 @@ fn a_model_is_seen_from_the_front_and_walks_in_the_corner() {
     let views = &frame.world3d.as_ref().unwrap().views;
     assert_ne!(views[0].layer, views[1].layer);
     let front = tab.editor.edit().unwrap().mapping().body.front(tab.editor.rig.as_ref().unwrap()).unwrap();
-    assert!(tab.stage.eye.ahead().dot(front) < -0.5, "it is seen from behind");
+    assert!(tab.stage.camera.ahead().dot(front) < -0.5, "it is seen from behind");
 
     // A click on the head selects it, and one on the preview only stops the walk.
     let view = layout(WINDOW).view;
-    let size = view.size();
     let head = tab.editor.edit().unwrap().mapping().body.get(Role::Head).unwrap() as u32;
     let line = tab.editor.lines().into_iter().find(|line| line.joint == head).unwrap();
-    let at = view.min() + tab.stage.eye.on_screen((line.from + line.to) * 0.5, size).unwrap();
-    for down in [true, false] {
+    let sight = tab.stage.sight(view);
+    let at = sight.on_screen((line.from + line.to) * 0.5).unwrap();
+    // The bones of the face are in front of it, and another click on the same spot goes on to what lies behind.
+    let bones = tab.editor.under(at, &sight, &Affine3A::IDENTITY);
+    let clicks = 1 + bones.iter().position(|bone| *bone == head).expect("the head is under the pointer");
+    for down in [true, false].repeat(clicks) {
         send(&mut tab, InputEvent::mouse(MouseButton::Left, down, at), at);
     }
-    assert_eq!(tab.editor.part, Some(Part::Role(Role::Head)));
+    assert_eq!(tab.editor.part, Some(Part::Role(Role::Head)), "after {clicks} clicks");
     let corner = tab.preview.area(view).expect("the preview").center();
     assert!(tab.preview.plays());
     for down in [true, false] {
@@ -911,7 +921,7 @@ fn a_model_is_seen_from_the_front_and_walks_in_the_corner() {
     // Whatever can be clicked in the panels says what it does, and the viewport has no tooltip.
     paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
     let save = tab.spots.iter().find(|spot| spot.press == Press::Save).expect("the button to save").area.center();
-    assert!(tab.tooltip_at(WINDOW, save).is_some_and(|help| help.starts_with("Writes")));
+    assert!(tab.tooltip_at(WINDOW, save).is_some_and(|help| help.starts_with("Save the differences")));
     assert_eq!(tab.tooltip_at(WINDOW, view.center()), None);
 
     // Without a foot nobody walks, and undo brings the walk back. Nothing is saved for that.

@@ -1,12 +1,12 @@
-"""Makes the files of the mark of HexRS in assets/mark from the numbers below.
+"""Makes the files of the mark of Hex in assets/mark from the numbers below.
 
     python packaging/mark.py [--font inter.ttf] [--look folder]
 
 The font is that of the name beside the mark, the engine's own if none is given. With a folder it also puts each size there as a
 file of its own, to look at. Needs the packages pillow, numpy and fonttools.
 
-    hexrs.ico       the program, its windows and its installer on Windows, and the mark inside HexRS
-    file.ico        the files that belong to HexRS, on Windows
+    hexrs.ico       the program, its windows and its installer on Windows, and the mark inside Hex
+    file.ico        the files that belong to Hex, on Windows
     hexrs.icns      the app on macOS
     mark.svg        the master for the website and for print
     mark_one.svg    the same in the color of the text around it
@@ -169,7 +169,7 @@ def drawn(size, one=None):
     return shrunk(image, times)
 
 
-# A page with the mark on it, for the files that belong to HexRS. In pixels: width and height of the page, the corner that is folded
+# A page with the mark on it, for the files that belong to Hex. In pixels: width and height of the page, the corner that is folded
 # over, and the size of the mark.
 PAGE = {16: (12, 16, 4, 0), 20: (16, 20, 5, 0), 24: (18, 24, 6, 0), 32: (26, 32, 8, 20), 40: (32, 40, 9, 24), 48: (38, 48, 11, 30)}
 

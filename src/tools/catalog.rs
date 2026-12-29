@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use horizon_tooling::dap_session::{CORECLR, LLDB_DAP, PYTHON};
-use horizon_tooling::{ClientOptions, ServerRegistration, ServerRegistry, extension_of};
+use horizon_tooling::dap_session::{CORECLR, DELVE, LLDB_DAP, NODE, PYTHON};
+use horizon_tooling::{ADAPTER_PORT, ClientOptions, ServerRegistration, ServerRegistry, extension_of};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -195,7 +195,7 @@ impl LanguageServerSpec {
             .map(|value| replace_root_token(value, &root));
         options.pull_diagnostics = self.pull_diagnostics;
         options.allow_resource_operations = true;
-        options.client_name = "HexRS".to_owned();
+        options.client_name = "Hex".to_owned();
         options.client_version = env!("CARGO_PKG_VERSION").to_owned();
         options
     }
@@ -274,6 +274,8 @@ pub struct ProjectSummary {
     pub tsconfigs: Vec<PathBuf>,
     pub python_configs: Vec<PathBuf>,
     pub go_modules: Vec<PathBuf>,
+    #[serde(default)]
+    pub node_packages: Vec<PathBuf>,
     pub dub_files: Vec<PathBuf>,
     pub hidl_files: Vec<PathBuf>,
     pub available_servers: Vec<ServerAvailability>,
@@ -310,8 +312,12 @@ impl ServerCatalog {
     /// Creates a catalog pre-populated with Hex's built-in language servers, tools, and adapters.
     /// Cheap, pure in-memory, zero I/O or process spawning.
     pub fn new() -> Self {
+        let mut servers = default_server_catalog();
+        for command in servers.iter_mut().flat_map(|server| [&mut server.install, &mut server.update]).flatten() {
+            *command = for_this_user(command);
+        }
         Self {
-            servers: default_server_catalog(),
+            servers,
             tools: default_tool_requirements(),
             adapters: default_debug_adapters(),
             command_overrides: HashMap::new(),
@@ -403,6 +409,13 @@ impl ServerCatalog {
         }
     }
 
+    /// Adds a tool, in place of the one with the same id.
+    #[cfg(test)]
+    pub fn register_tool(&mut self, tool: ToolRequirement) {
+        self.tools.retain(|known| known.id != tool.id);
+        self.tools.push(tool);
+    }
+
     /// Adds or replaces a server entry (preserving order when replacing).
     pub fn register_server(&mut self, spec: LanguageServerSpec) {
         if let Some(existing) = self
@@ -477,6 +490,10 @@ impl ServerCatalog {
             } else if lower == "tsconfig.json" || lower == "jsconfig.json" {
                 summary.tsconfigs.push(path.clone());
                 push_unique(&mut summary.project_kinds, ProjectKind::NodeTypeScript);
+            } else if lower == "package.json" {
+                // A project of plain JavaScript has nothing else.
+                push_unique(&mut summary.project_kinds, ProjectKind::NodeTypeScript);
+                summary.node_packages.push(path.clone());
             } else if lower == "pyproject.toml"
                 || lower == "setup.py"
                 || lower == "requirements.txt"
@@ -502,12 +519,13 @@ impl ServerCatalog {
         summary.tsconfigs.sort();
         summary.python_configs.sort();
         summary.go_modules.sort();
+        summary.node_packages.sort();
         summary.dub_files.sort();
         summary.hidl_files.sort();
         summary.selected_solution = pick_solution(root, &summary.solutions);
 
         // Build server availability report (PATH existence check only — no execution).
-        let mut listed = ListedDirs::default();
+        let (round, mut listed) = (super::places::begin(), ListedDirs::default());
         for spec in &self.servers {
             let cmd = self.command_for(spec);
             let located_path = listed.locate(cmd);
@@ -522,6 +540,9 @@ impl ServerCatalog {
                 install_hint: spec.install.clone().or_else(|| spec.releases_page()),
             });
         }
+        // The files that open next don't look for them again.
+        let found = summary.available_servers.iter().filter(|server| Path::new(&server.command).components().count() == 1);
+        super::places::remember(round, found.map(|server| (server.command.clone(), server.located_path.clone())));
 
         // Build debug target candidates.
         for csproj in &summary.dotnet_projects {
@@ -572,21 +593,76 @@ impl ServerCatalog {
                 program_hint: None,
             });
         }
-        for cmake in &summary.cmake_lists {
+        // A list below another one belongs to that project.
+        let is_root = |list: &&PathBuf| {
+            let above = list.parent().and_then(Path::parent);
+            above.is_none_or(|above| !above.ancestors().take_while(|folder| folder.starts_with(root)).any(|folder| summary.cmake_lists.contains(&folder.join("CMakeLists.txt"))))
+        };
+        for cmake in summary.cmake_lists.iter().filter(is_root) {
             let dir = cmake.parent().unwrap_or(root).to_path_buf();
             let name = dir
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or("native-app")
                 .to_owned();
-            summary.debug_targets.push(DiscoveredTarget {
-                name,
-                kind: ProjectKind::CMake,
-                adapter_id: Some("lldb-dap".to_owned()),
-                manifest_path: cmake.clone(),
-                working_directory: dir,
-                program_hint: None,
-            });
+            // After a build it is known which programs there are.
+            let mut programs: Vec<_> = super::built::cmake_programs(&dir).into_iter().map(|(name, path)| (name, Some(path))).collect();
+            if programs.is_empty() {
+                programs.push((name, None));
+            }
+            for (name, program_hint) in programs {
+                summary.debug_targets.push(DiscoveredTarget {
+                    name,
+                    kind: ProjectKind::CMake,
+                    adapter_id: Some("lldb-dap".to_owned()),
+                    manifest_path: cmake.clone(),
+                    working_directory: dir.clone(),
+                    program_hint,
+                });
+            }
+        }
+        for module in summary.go_modules.iter().filter(|path| path.file_name().is_some_and(|name| name == "go.mod")) {
+            let dir = module.parent().unwrap_or(root).to_path_buf();
+            for (name, program) in super::built::go_programs(&dir) {
+                summary.debug_targets.push(DiscoveredTarget {
+                    name,
+                    kind: ProjectKind::Go,
+                    adapter_id: Some("delve".to_owned()),
+                    manifest_path: module.clone(),
+                    working_directory: dir.clone(),
+                    program_hint: Some(program),
+                });
+            }
+        }
+        for dub in &summary.dub_files {
+            let dir = dub.parent().unwrap_or(root).to_path_buf();
+            if super::built::dub_program(dub).is_some() {
+                summary.debug_targets.push(DiscoveredTarget {
+                    name: dir.file_name().map_or_else(|| "d-app".to_owned(), |name| name.to_string_lossy().into_owned()),
+                    kind: ProjectKind::Dub,
+                    adapter_id: Some("lldb-dap".to_owned()),
+                    manifest_path: dub.clone(),
+                    working_directory: dir,
+                    program_hint: None,
+                });
+            }
+        }
+        // Beside programs of another language a package of Node is mostly a tool or the page of the project, and F5 would ask every
+        // time which one is meant.
+        if summary.debug_targets.is_empty() && !summary.hidl_files.iter().any(|path| path.file_name().is_some_and(|name| name.eq_ignore_ascii_case(crate::tools::hidl::HIDL_PROJECT_FILE))) {
+            for package in &summary.node_packages {
+                let dir = package.parent().unwrap_or(root).to_path_buf();
+                if super::built::node_start(&dir).is_some() {
+                    summary.debug_targets.push(DiscoveredTarget {
+                        name: dir.file_name().map_or_else(|| "node-app".to_owned(), |name| name.to_string_lossy().into_owned()),
+                        kind: ProjectKind::NodeTypeScript,
+                        adapter_id: Some("js-debug".to_owned()),
+                        manifest_path: package.clone(),
+                        working_directory: dir,
+                        program_hint: None,
+                    });
+                }
+            }
         }
 
         // A HIDL package is run and debugged through its `project.hor`.
@@ -803,9 +879,24 @@ fn list_toolchain_dirs() -> Vec<PathBuf> {
             dirs.push(home.join(".cargo").join("bin"));
             dirs.push(home.join(".dotnet").join("tools"));
             dirs.push(home.join(".local").join("bin"));
+            // Where go install and the installer of .NET put what they bring.
+            #[cfg(target_os = "linux")]
+            dirs.extend([home.join("go").join("bin"), home.join(".dotnet")]);
         }
+        #[cfg(target_os = "linux")]
+        dirs.extend(["/usr/local/go/bin", "/snap/bin"].map(PathBuf::from));
     }
     dirs
+}
+
+/// npm installs for everybody on the computer, and the npm of a distribution needs root for that. In `~/.local` it doesn't,
+/// and Hex looks there too.
+fn for_this_user(command: &str) -> String {
+    if cfg!(target_os = "linux") {
+        command.replacen("npm install -g ", "npm install -g --prefix \"$HOME/.local\" ", 1)
+    } else {
+        command.to_owned()
+    }
 }
 
 /// Reads the live system + user `PATH` (from the Windows Registry when on Windows) combined with
@@ -896,7 +987,7 @@ pub fn locate_in_dirs(command: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
 /// The files of the folders commands are looked for in, listed when first asked about. Asking the
 /// system for each command with each ending in each folder of `PATH` is ten thousands of files.
 #[derive(Default)]
-struct ListedDirs(HashMap<PathBuf, Listed>);
+pub(super) struct ListedDirs(HashMap<PathBuf, Listed>);
 
 enum Listed {
     Names(HashSet<String>),
@@ -906,7 +997,7 @@ enum Listed {
 
 impl ListedDirs {
     /// [`locate_on_path`] out of the lists.
-    fn locate(&mut self, command: &str) -> Option<PathBuf> {
+    pub(super) fn locate(&mut self, command: &str) -> Option<PathBuf> {
         let mut is_file = |dir: &Path, name: &str| {
             let listed = match self.0.get(dir) {
                 Some(listed) => listed,
@@ -1225,7 +1316,7 @@ pub fn default_tool_requirements() -> Vec<ToolRequirement> {
             args: s(&["--version"]),
             min_version: Some("18".into()),
             needs: vec![],
-            about: "Runs the servers that come from npm, and installs them.".into(),
+            about: "Runs and installs npm-based language servers".into(),
             install_command: platform_choice(
                 Some("winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements"),
                 Some("brew install node"),
@@ -1240,7 +1331,7 @@ pub fn default_tool_requirements() -> Vec<ToolRequirement> {
             args: s(&["--version"]),
             min_version: Some("8".into()),
             needs: vec![],
-            about: "Builds and restores .NET projects, which C# needs to know a project's types.".into(),
+            about: "Builds and restores .NET projects. C# IntelliSense requires it.".into(),
             install_command: platform_choice(
                 Some("winget install --id Microsoft.DotNet.SDK.10 -e --accept-source-agreements --accept-package-agreements"),
                 Some("brew install --cask dotnet-sdk"),
@@ -1255,7 +1346,7 @@ pub fn default_tool_requirements() -> Vec<ToolRequirement> {
             args: s(&["-version"]),
             min_version: Some("21".into()),
             needs: vec![],
-            about: "What jdtls runs on. A JDK 21 or later on the PATH.".into(),
+            about: "Runtime of jdtls. Requires JDK 21 or later on PATH.".into(),
             install_command: platform_choice(
                 Some("winget install --id Microsoft.OpenJDK.21 -e --accept-source-agreements --accept-package-agreements"),
                 Some("brew install openjdk@21"),
@@ -1270,7 +1361,7 @@ pub fn default_tool_requirements() -> Vec<ToolRequirement> {
             args: s(&["--version"]),
             min_version: Some("3.9".into()),
             needs: vec![],
-            about: "Runs Python code, and the environments a project's packages are in.".into(),
+            about: "Runs Python code and manages virtual environments".into(),
             install_command: platform_choice(
                 Some("winget install --id Python.Python.3.13 -e --accept-source-agreements --accept-package-agreements"),
                 Some("brew install python"),
@@ -1285,7 +1376,7 @@ pub fn default_tool_requirements() -> Vec<ToolRequirement> {
             args: s(&["version"]),
             min_version: Some("1.21".into()),
             needs: vec![],
-            about: "The Go toolchain, which gopls is installed with and reads modules through.".into(),
+            about: "Go toolchain. Installs gopls and resolves modules.".into(),
             install_command: platform_choice(
                 Some("winget install --id GoLang.Go -e --accept-source-agreements --accept-package-agreements"),
                 Some("brew install go"),
@@ -1300,11 +1391,12 @@ pub fn default_tool_requirements() -> Vec<ToolRequirement> {
             args: s(&["--version"]),
             min_version: None,
             needs: vec![],
-            about: "Rust's toolchain installer. rust-analyzer is one of its components.".into(),
+            about: "Rust toolchain installer. Includes the component rust-analyzer.".into(),
             install_command: platform_choice(
                 Some("winget install --id Rustlang.Rustup -e --accept-source-agreements --accept-package-agreements"),
                 Some("brew install rustup"),
-                None,
+                // A new Ubuntu has wget and no curl.
+                Some("(curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs || wget -qO- https://sh.rustup.rs) | sh -s -- -y"),
             ),
             download_url: Some("https://rustup.rs/".into()),
         },
@@ -1315,7 +1407,7 @@ pub fn default_tool_requirements() -> Vec<ToolRequirement> {
             args: s(&["--version"]),
             min_version: None,
             needs: s(&["rustup"]),
-            about: "Rust's build tool, which installs Taplo.".into(),
+            about: "Rust build tool. Installs Taplo.".into(),
             install_command: Some("rustup default stable".into()),
             download_url: Some("https://rustup.rs/".into()),
         },
@@ -1326,7 +1418,7 @@ pub fn default_tool_requirements() -> Vec<ToolRequirement> {
             args: s(&["--version"]),
             min_version: None,
             needs: vec![],
-            about: "serve-d finds D's standard library through it.".into(),
+            about: "Provides the D standard library to serve-d".into(),
             install_command: platform_choice(
                 Some("winget install --id DLang.DMD -e --accept-source-agreements --accept-package-agreements"),
                 Some("brew install ldc"),
@@ -1335,13 +1427,39 @@ pub fn default_tool_requirements() -> Vec<ToolRequirement> {
             download_url: Some("https://dlang.org/download.html".into()),
         },
         ToolRequirement {
+            id: "clang".into(),
+            name: "Clang".into(),
+            command: "clang".into(),
+            args: s(&["--version"]),
+            min_version: None,
+            needs: vec![],
+            about: "C and C++ compiler of LLVM. Includes clangd.".into(),
+            install_command: platform_choice(
+                Some("winget install --id LLVM.LLVM -e --accept-source-agreements --accept-package-agreements"),
+                Some("xcode-select --install"),
+                None,
+            ),
+            download_url: Some("https://releases.llvm.org/download.html".into()),
+        },
+        ToolRequirement {
+            id: "gcc".into(),
+            name: "GCC".into(),
+            command: "gcc".into(),
+            args: s(&["--version"]),
+            min_version: None,
+            needs: vec![],
+            about: "C and C++ compiler of GNU".into(),
+            install_command: None,
+            download_url: Some("https://gcc.gnu.org/install/binaries.html".into()),
+        },
+        ToolRequirement {
             id: "cmake".into(),
             name: "CMake".into(),
             command: "cmake".into(),
             args: s(&["--version"]),
             min_version: None,
             needs: vec![],
-            about: "Writes compile_commands.json for a CMake project, which is how clangd knows its flags.".into(),
+            about: "Generates compile_commands.json for CMake projects. clangd reads the compiler flags from it.".into(),
             install_command: platform_choice(
                 Some("winget install --id Kitware.CMake -e --accept-source-agreements --accept-package-agreements"),
                 Some("brew install cmake"),
@@ -1356,7 +1474,7 @@ pub fn default_tool_requirements() -> Vec<ToolRequirement> {
             args: s(&["--version"]),
             min_version: None,
             needs: vec![],
-            about: "Finds bugs in shell scripts. bash-language-server shows what it finds when it's there.".into(),
+            about: "Static analysis for shell scripts. Used by bash-language-server when installed.".into(),
             install_command: platform_choice(
                 Some("winget install --id koalaman.shellcheck -e --accept-source-agreements --accept-package-agreements"),
                 Some("brew install shellcheck"),
@@ -1393,7 +1511,7 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             language_id: "csharp".into(),
             extensions: s(&[".cs"]),
             language_ids: BTreeMap::new(),
-            about: "C#, on Roslyn. Needs a .NET SDK of the same major version as the runtime it runs on.".into(),
+            about: "C# language server based on Roslyn. Requires a .NET SDK of the same major version as its runtime.".into(),
             install: Some("dotnet tool install -g csharp-ls".into()),
             update: Some("dotnet tool update -g csharp-ls".into()),
             repo: Some("razzmatazz/csharp-language-server".into()),
@@ -1414,7 +1532,7 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             language_id: "python".into(),
             extensions: s(&[".py", ".pyi"]),
             language_ids: BTreeMap::new(),
-            about: "Python, Microsoft's type checker. Comes with pyright from npm or pip.".into(),
+            about: "Python type checker by Microsoft. Included in pyright from npm or pip.".into(),
             install: Some("npm install -g pyright".into()),
             update: Some("npm install -g pyright@latest".into()),
             repo: Some("microsoft/pyright".into()),
@@ -1435,7 +1553,7 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             language_id: "slang".into(),
             extensions: s(&[".slang"]),
             language_ids: BTreeMap::new(),
-            about: "Slang shaders. Comes with the Slang SDK.".into(),
+            about: "Slang shaders. Included in the Slang SDK.".into(),
             install: None,
             update: None,
             repo: Some("shader-slang/slang".into()),
@@ -1456,7 +1574,7 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             language_id: "cpp".into(),
             extensions: s(&[".c", ".h", ".cpp", ".hpp", ".cc", ".cxx", ".hh", ".hxx"]),
             language_ids: BTreeMap::new(),
-            about: "C and C++. Comes with LLVM or clangd's releases.".into(),
+            about: "C and C++. Included in LLVM and in the clangd releases.".into(),
             install: platform_choice(
                 Some("winget install --id LLVM.LLVM -e --accept-source-agreements --accept-package-agreements"),
                 Some("brew install llvm"),
@@ -1485,7 +1603,7 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             language_id: "typescript".into(),
             extensions: s(&[".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"]),
             language_ids: ts_langs,
-            about: "TypeScript and JavaScript, TypeScript 7's compiler as a language server.".into(),
+            about: "TypeScript and JavaScript. Language server of the TypeScript 7 compiler.".into(),
             install: Some("npm install -g typescript".into()),
             update: Some("npm install -g typescript@latest".into()),
             repo: Some("microsoft/typescript-go".into()),
@@ -1506,7 +1624,7 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             language_id: "html".into(),
             extensions: s(&[".html", ".htm", ".xhtml"]),
             language_ids: BTreeMap::new(),
-            about: "HTML, with embedded CSS and JavaScript support.".into(),
+            about: "HTML with embedded CSS and JavaScript".into(),
             install: Some("npm install -g vscode-langservers-extracted".into()),
             update: Some("npm install -g vscode-langservers-extracted@latest".into()),
             repo: Some("hrsh7th/vscode-langservers-extracted".into()),
@@ -1541,7 +1659,7 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             language_id: "css".into(),
             extensions: s(&[".css", ".scss", ".less"]),
             language_ids: css_langs,
-            about: "CSS, SCSS and Less language server.".into(),
+            about: "CSS, SCSS and Less".into(),
             install: Some("npm install -g vscode-langservers-extracted".into()),
             update: Some("npm install -g vscode-langservers-extracted@latest".into()),
             repo: Some("hrsh7th/vscode-langservers-extracted".into()),
@@ -1566,7 +1684,7 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             language_id: "json".into(),
             extensions: s(&[".json"]),
             language_ids: BTreeMap::new(),
-            about: "JSON language server with schema validation.".into(),
+            about: "JSON with schema validation".into(),
             install: Some("npm install -g vscode-langservers-extracted".into()),
             update: Some("npm install -g vscode-langservers-extracted@latest".into()),
             repo: Some("hrsh7th/vscode-langservers-extracted".into()),
@@ -1587,7 +1705,7 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             language_id: "markdown".into(),
             extensions: s(&[".md"]),
             language_ids: BTreeMap::new(),
-            about: "Markdown links and headings.".into(),
+            about: "Markdown links and headings".into(),
             install: None,
             update: None,
             repo: Some("artempyanykh/marksman".into()),
@@ -1608,7 +1726,7 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             language_id: "d".into(),
             extensions: s(&[".d", ".di"]),
             language_ids: BTreeMap::new(),
-            about: "D language server over DCD and D-Scanner.".into(),
+            about: "D language server based on DCD and D-Scanner".into(),
             install: platform_choice(
                 Some(
                     "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; $dir=Join-Path $env:LOCALAPPDATA 'HexRS\\toolchains\\serve-d'; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $rel=Invoke-RestMethod 'https://api.github.com/repos/Pure-D/serve-d/releases/latest'; $asset=$rel.assets | Where-Object { $_.name -match 'windows-x86_64.*\\.zip$' } | Select-Object -First 1; if (-not $asset) { throw 'No Windows x86_64 serve-d zip found' }; $zip=Join-Path $env:TEMP $asset.name; Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip; Expand-Archive -Path $zip -DestinationPath $dir -Force; Remove-Item $zip -Force; Write-Host ('Installed serve-d to ' + $dir)\"",
@@ -1641,7 +1759,7 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             language_id: "yaml".into(),
             extensions: s(&[".yaml", ".yml"]),
             language_ids: BTreeMap::new(),
-            about: "YAML language server with schemas.".into(),
+            about: "YAML with schema validation".into(),
             install: Some("npm install -g yaml-language-server".into()),
             update: Some("npm install -g yaml-language-server@latest".into()),
             repo: None,
@@ -1662,7 +1780,7 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             language_id: "go".into(),
             extensions: s(&[".go"]),
             language_ids: BTreeMap::new(),
-            about: "Go language server.".into(),
+            about: "Go language server".into(),
             install: Some("go install golang.org/x/tools/gopls@latest".into()),
             update: Some("go install golang.org/x/tools/gopls@latest".into()),
             repo: None,
@@ -1683,7 +1801,7 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             language_id: "java".into(),
             extensions: s(&[".java"]),
             language_ids: BTreeMap::new(),
-            about: "Eclipse JDT language server for Java (requires JDK 21+).".into(),
+            about: "Eclipse JDT language server for Java. Requires JDK 21 or later.".into(),
             install: platform_choice(None, Some("brew install jdtls"), None),
             update: platform_choice(None, Some("brew upgrade jdtls"), None),
             repo: Some("eclipse-jdtls/eclipse.jdt.ls".into()),
@@ -1704,7 +1822,7 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             language_id: "rust".into(),
             extensions: s(&[".rs"]),
             language_ids: BTreeMap::new(),
-            about: "Rust language server (rust-analyzer) via rustup.".into(),
+            about: "rust-analyzer, installed with rustup".into(),
             install: Some("rustup component add rust-analyzer".into()),
             update: Some("rustup update".into()),
             repo: None,
@@ -1725,7 +1843,7 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             language_id: "shellscript".into(),
             extensions: s(&[".sh", ".bash"]),
             language_ids: BTreeMap::new(),
-            about: "Bash and shell script language server (uses ShellCheck when available).".into(),
+            about: "Bash and shell scripts. Uses ShellCheck when installed.".into(),
             install: Some("npm install -g bash-language-server".into()),
             update: Some("npm install -g bash-language-server@latest".into()),
             repo: Some("bash-lsp/bash-language-server".into()),
@@ -1746,7 +1864,7 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             language_id: "toml".into(),
             extensions: s(&[".toml"]),
             language_ids: BTreeMap::new(),
-            about: "TOML language server (Cargo.toml, pyproject.toml, etc.).".into(),
+            about: "TOML files such as Cargo.toml and pyproject.toml".into(),
             install: Some("cargo install taplo-cli --locked --features lsp".into()),
             update: Some("cargo install taplo-cli --locked --features lsp --force".into()),
             repo: Some("tamasfe/taplo".into()),
@@ -1767,7 +1885,7 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             language_id: "dockerfile".into(),
             extensions: s(&[".dockerfile", ".containerfile"]),
             language_ids: BTreeMap::new(),
-            about: "Dockerfile and Containerfile language server.".into(),
+            about: "Dockerfile and Containerfile".into(),
             install: Some("npm install -g dockerfile-language-server-nodejs".into()),
             update: Some("npm install -g dockerfile-language-server-nodejs@latest".into()),
             repo: Some("rcjsuen/dockerfile-language-server-nodejs".into()),
@@ -1788,7 +1906,7 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             language_id: "svelte".into(),
             extensions: s(&[".svelte"]),
             language_ids: BTreeMap::new(),
-            about: "Svelte component language server.".into(),
+            about: "Svelte components".into(),
             install: Some("npm install -g svelte-language-server".into()),
             update: Some("npm install -g svelte-language-server@latest".into()),
             repo: None,
@@ -1815,7 +1933,7 @@ pub fn default_debug_adapters() -> Vec<DebugAdapterSpec> {
             command: "netcoredbg".into(),
             args: s(&["--interpreter=vscode"]),
             extensions: s(&[".cs", ".fs", ".csproj", ".fsproj", ".dll"]),
-            install_hint: "Install Samsung netcoredbg or set debugger_path in settings.".into(),
+            install_hint: "Install Samsung netcoredbg or set debugger_path in the settings.".into(),
         },
         DebugAdapterSpec {
             id: "debugpy".into(),
@@ -1833,7 +1951,26 @@ pub fn default_debug_adapters() -> Vec<DebugAdapterSpec> {
             command: "lldb-dap".into(),
             args: vec![],
             extensions: s(&[".rs", ".c", ".h", ".cpp", ".hpp", ".cc", ".cxx", ".d"]),
-            install_hint: "Install LLVM / lldb-dap and place it on PATH.".into(),
+            install_hint: "Install LLVM and add lldb-dap to PATH.".into(),
+        },
+        DebugAdapterSpec {
+            id: "js-debug".into(),
+            display_name: "JavaScript (js-debug)".into(),
+            dap_kind: NODE.into(),
+            // Its script is what `super::debuggers` looks for, and Node runs that.
+            command: "dapDebugServer.js".into(),
+            args: vec![],
+            extensions: s(&[".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx"]),
+            install_hint: "Requires Node.js and js-debug, the JavaScript debugger of VS Code.".into(),
+        },
+        DebugAdapterSpec {
+            id: "delve".into(),
+            display_name: "Go (Delve)".into(),
+            dap_kind: DELVE.into(),
+            command: "dlv".into(),
+            args: s(&["dap", &format!("--client-addr=127.0.0.1:{ADAPTER_PORT}")]),
+            extensions: s(&[".go"]),
+            install_hint: "Install Delve with `go install github.com/go-delve/delve/cmd/dlv@latest`.".into(),
         },
     ]
 }
@@ -1842,6 +1979,15 @@ pub fn default_debug_adapters() -> Vec<DebugAdapterSpec> {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn npm_installs_for_one_user_where_everybody_needs_root() {
+        let catalog = ServerCatalog::default();
+        let commands: Vec<&String> = catalog.servers.iter().flat_map(|server| [&server.install, &server.update]).flatten().collect();
+        let of_npm = commands.iter().filter(|command| command.starts_with("npm install"));
+        assert!(of_npm.clone().count() > 10);
+        assert!(of_npm.clone().all(|command| command.contains("--prefix \"$HOME/.local\"") == cfg!(target_os = "linux")));
+    }
 
     #[cfg(windows)]
     #[test]

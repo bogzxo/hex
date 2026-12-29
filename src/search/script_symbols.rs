@@ -308,8 +308,8 @@ component Stats {
     lives: int = 3,
 }
 @icon("a (b")
-behaviour Mario(
-    @range(160, 520) walk_speed: f32 = 290,
+behaviour Hero(
+    walk_speed: f32 in 160 to 520 = 290,
     jump: f32 = max(1, 2),
 ) for prefabs.player {
     expects {
@@ -344,15 +344,15 @@ let last = main();
                 "1 /Stats struct",
                 "2 Stats/coins field",
                 "3 Stats/lives field",
-                "6 /Mario class",
-                "7 Mario/walk_speed property",
-                "8 Mario/jump property",
-                "13 Mario/facing field",
-                "14 Mario/table field",
-                "15 Mario/on ready event",
-                "19 Mario/on input.pressed(jump) event",
-                "21 Mario/step method",
-                "25 Mario/twice method",
+                "6 /Hero class",
+                "7 Hero/walk_speed property",
+                "8 Hero/jump property",
+                "13 Hero/facing field",
+                "14 Hero/table field",
+                "15 Hero/on ready event",
+                "19 Hero/on input.pressed(jump) event",
+                "21 Hero/step method",
+                "25 Hero/twice method",
                 "29 /Mood enum",
                 "29 Mood/calm constant",
                 "29 Mood/angry constant",

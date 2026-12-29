@@ -19,7 +19,7 @@ pub(super) const FLOOR: f32 = 0.2;
 
 pub(super) const SEEDS: &[Seed] = &[
     Seed {
-        name: "Room of single walls",
+        name: "Room with Separate Walls",
         blocks: &[
             ("Floor", [0.0, -0.1, 0.0], 0.0, "box", [8.0, 0.2, 6.0], "material: \"slate\""),
             ("Back", [0.0, 1.5, -2.9], 0.0, "window_wall", [8.0, 3.0, 0.2], "opening: (0, 1, 2.5, 1.2)"),
@@ -40,7 +40,7 @@ pub(super) const SEEDS: &[Seed] = &[
         ],
     },
     Seed {
-        name: "Two floors with stairs",
+        name: "Two Floors with Stairs",
         blocks: &[
             ("Ground", [0.0, -0.1, 0.0], 0.0, "box", [10.0, 0.2, 8.0], "material: \"slate\""),
             ("Upper", [-2.5, 2.9, 0.0], 0.0, "box", [5.0, 0.2, 8.0], ""),
@@ -76,11 +76,11 @@ pub(super) const SHAPES: &[(&str, &str, [f32; 3], &str, f32)] = &[
     ("Capsule", "capsule", [1.0, 2.0, 1.0], "", 0.0),
     ("Sphere", "sphere", [1.0, 1.0, 1.0], "", 0.0),
     ("Stairs", "linear_stairs", [2.0, 2.0, 3.0], "steps: 12", 0.0),
-    ("Curved stairs", "curved_stairs", [1.5, 3.0, 1.5], "steps: 16\nangle: 180deg\nradius: 0.6", 0.0),
+    ("Curved Stairs", "curved_stairs", [1.5, 3.0, 1.5], "steps: 16\nangle: 180deg\nradius: 0.6", 0.0),
     ("Doorway", "doorway_wall", [4.0, 3.0, 0.2], "", 0.0),
     ("Window", "window_wall", [4.0, 3.0, 0.2], "opening: (0, 1, 1.6, 1.2)", 0.0),
     // A wall that lies on its back.
-    ("Floor with hole", "window_wall", [6.0, 6.0, 0.2], "opening: (0, 1.5, 3, 3)", 90.0),
+    ("Floor with Hole", "window_wall", [6.0, 6.0, 0.2], "opening: (0, 1.5, 3, 3)", 90.0),
     ("Arch", "archway", [3.0, 3.0, 0.4], "", 0.0),
     ("Pillar", "pillar", [0.6, 3.0, 0.6], "", 0.0),
     ("Room", "hollow_room", [6.0, 3.0, 5.0], "thickness: 0.2\nopening: (0, 0, 1.2, 2.2)", 0.0),

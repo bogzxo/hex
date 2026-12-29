@@ -1,27 +1,29 @@
 //! What stands below the tree of the Explorer: the outline of the file in front, and what the Time Machine has of it. Each is a line
 //! that says something while it is folded, and none is there without a file.
 
+mod time_machine;
+
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
 
 use horizon::prelude::*;
-use horizon_graphics::Font;
-use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_layout::{Direction, Fill, Layout, Style};
-use horizon_ui::{Action, Cursor, EventCtx, Paint, Ui, Widget, WidgetId};
+use horizon_ui::panels::{Collapsible, Panel};
+use horizon_ui::{Action, Ui, WidgetId};
 
-mod lines;
-
-pub(super) use self::lines::{Line, LineList};
 use super::HexApp;
-use super::dawn_extras::{Kept, ago, kept_of};
+use super::outline::OutlinePanel;
+use self::time_machine::TimeMachinePanel;
+use super::dawn_extras::{Kept, ago, kept_of, now_unix_ms};
+use super::waits::ago_turns_in;
+use crate::answers::{Teller, channel};
 use crate::bridge::SidebarView;
-use horizon_ui::look::parts;
-use horizon_ui::look::{corner, height, line, space};
-use horizon_ui::theme::Tone;
+use horizon_ui::look::{height, line};
+use horizon_ui::theme::SurfaceRole;
 use crate::vcs::diff::{diff_lines, split_diff_lines};
-use crate::workspace::{ExplorerPanel, Workspace};
+use crate::workspace::ExplorerPanel;
 
 /// The most of the side bar that the lines of a part take, so that the tree and the other part have room as well.
 const SHARE: f32 = 0.36;
@@ -58,15 +60,22 @@ pub(super) struct Widgets {
     heads: [WidgetId; 2],
     /// What is seen of each while it is open.
     bodies: [WidgetId; 2],
-    saves: WidgetId,
 }
 
-/// What the Time Machine has of a file, as it was read last.
+/// What a thread has read of the Time Machine.
 struct Saves {
     of: PathBuf,
     kept: Vec<Kept>,
     /// The lines that came and went with each, `None` for the first one. Empty while the part is folded, as nobody sees it.
     lines: Vec<Option<[usize; 2]>>,
+}
+
+#[derive(Clone, Copy)]
+struct Known {
+    /// When the last one was.
+    newest: Option<u64>,
+    /// The lines that came and went are counted.
+    is_counted: bool,
 }
 
 #[derive(Default)]
@@ -75,12 +84,13 @@ pub(super) struct Sections {
     open: [bool; 2],
     /// The file in front, also while its history is compared with it.
     file: Option<PathBuf>,
-    saves: Option<Saves>,
+    /// What is known of the saves of `file`. They themselves are in the panel.
+    known: Option<Known>,
     /// What the running thread reads, and whether it counts lines.
     reads: Option<(PathBuf, bool)>,
     /// Something was saved since it was read.
     is_old: bool,
-    answers: Option<(Sender<Saves>, Receiver<Saves>)>,
+    answers: Option<(Teller<Saves>, Receiver<Saves>)>,
 }
 
 impl Sections {
@@ -101,11 +111,11 @@ impl Sections {
     fn read(&mut self) {
         let Some(file) = self.file.clone() else { return };
         let counts = self.is_open(Part::TimeMachine);
-        let is_known = self.saves.as_ref().is_some_and(|saves| saves.of == file && (!counts || saves.lines.len() == saves.kept.len()));
+        let is_known = self.known.is_some_and(|known| !counts || known.is_counted);
         if self.reads.is_some() || is_known && !self.is_old {
             return;
         }
-        let answer = self.answers.get_or_insert_with(mpsc::channel).0.clone();
+        let answer = self.answers.get_or_insert_with(channel).0.clone();
         let of = file.clone();
         let read = move || {
             let kept = kept_of(&of);
@@ -118,16 +128,15 @@ impl Sections {
         }
     }
 
-    /// Takes what a thread has read. `true` when there is something new to show.
-    fn take(&mut self) -> bool {
-        let Some(saves) = self.answers.as_ref().and_then(|(_, answers)| answers.try_recv().ok()) else { return false };
+    /// Takes what a thread has read, when it is about the file in front.
+    fn take(&mut self) -> Option<Saves> {
+        let saves = self.answers.as_ref().and_then(|(_, answers)| answers.try_recv().ok())?;
         self.reads = None;
-        // The file in front may be another one by now.
-        let is_wanted = self.file.as_ref() == Some(&saves.of);
-        if is_wanted {
-            self.saves = Some(saves);
+        if self.file.as_ref() != Some(&saves.of) {
+            return None;
         }
-        is_wanted
+        self.known = Some(Known { newest: saves.kept.first().map(|kept| kept.when), is_counted: saves.lines.len() == saves.kept.len() });
+        Some(saves)
     }
 }
 
@@ -146,72 +155,6 @@ fn lines_of_each(kept: &[Kept]) -> Vec<Option<[usize; 2]>> {
     lines
 }
 
-/// What holds parts one below the other and is nothing to see itself.
-struct Page;
-
-impl Widget for Page {
-    fn hit_test_visible(&self) -> bool {
-        false
-    }
-
-    fn measure(&self, _font: &Font, _available: Vec2) -> Vec2 {
-        Vec2::ZERO
-    }
-
-    fn paint(&self, _ctx: &mut Paint<'_>) {}
-}
-
-/// The line with the name of a part, which folds it.
-struct Head {
-    part: Part,
-    says: String,
-    is_open: bool,
-}
-
-impl Widget for Head {
-    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
-        Vec2::new(available.x, height::HEAD + line::THIN)
-    }
-
-    fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
-        bounds.contains(point).then_some(Cursor::Pointer)
-    }
-
-    fn focusable(&self) -> bool {
-        true
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let (t, area) = (ctx.theme, ctx.bounds);
-        ctx.canvas.fill_rect(area, t.panel());
-        parts::rule(ctx.canvas, t, area.x, area.y, area.width);
-        let place = Rect::new(area.x + space::NEAR, area.y + line::THIN + space::TIGHT, area.width - space::NEAR * 2.0, area.height - line::THIN - space::TIGHT * 2.0);
-        if ctx.hovered {
-            parts::row(ctx.canvas, t, place, false, 1.0);
-        }
-        if ctx.focus_visible() {
-            parts::ring(ctx.canvas, t, place, corner::FIELD);
-        }
-        let words = Rect::new(area.x + space::EDGE, place.y, (area.width - space::EDGE * 2.0).max(0.0), place.height);
-        parts::part(ctx.canvas, ctx.font, t, words, self.part.name(), &self.says, self.is_open);
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        let is_pressed = match &event.event {
-            InputEvent::Pointer(pointer) => {
-                pointer.phase == Phase::Down && pointer.button == MouseButton::Left && ctx.bounds.contains(pointer.position)
-            }
-            InputEvent::Key { key: Key::Enter | Key::KeypadEnter | Key::Space, down: true, .. } => ctx.focused,
-            _ => false,
-        };
-        if is_pressed {
-            ctx.emit(Action::Pressed);
-            ctx.consume();
-            ctx.redraw();
-        }
-    }
-}
-
 /// One below the other, as wide as the page and `high`.
 fn below(high: f32) -> Style {
     Style { anchor: Origin::TopLeft, pivot: Some(Origin::TopLeft), fill: Fill::Horizontal, size: vec2(0.0, high), ..Style::default() }
@@ -222,24 +165,29 @@ impl HexApp {
     pub(super) fn sections_mount(&mut self) {
         let open = self.sections.open;
         let made = self.with_sidebar_ui(|ui| {
-            let page = ui.add(Page);
+            // Its color is that of the theme, also of the next one.
+            let mut ground = Panel::new();
+            (ground.surface, ground.outline) = (Some(SurfaceRole::Panel), Some(Color::TRANSPARENT));
+            let page = ui.add(ground);
             let stack = Layout::Stack { direction: Direction::Vertical, spacing: 0.0, stretch: true };
             ui.set_style(
                 page,
                 Style { anchor: Origin::TopLeft, pivot: Some(Origin::TopLeft), fill: Fill::Both, layout: stack, ..Style::default() },
             );
-            let tree = ui.add_child(page, ExplorerPanel::new(Workspace::default()));
+            let tree = ui.add_child(page, ExplorerPanel::default());
             // It has the room that the parts leave, however many files it shows.
             ui.set_style(tree, Style { grow: 1.0, ..below(1.0) });
             let part = |ui: &mut Ui, part: Part| {
-                let head = ui.add_child(page, Head { part, says: String::new(), is_open: open[part as usize] });
+                // The lines are a list of their own beside it, which scrolls, so it has nothing in it to fold.
+                let head = Collapsible::new(part.name()).with_rule().with_expanded(open[part as usize]);
+                let head = ui.add_child(page, head);
                 ui.set_style(head, below(height::HEAD + line::THIN));
                 head
             };
             let outline_head = part(ui, Part::Outline);
-            let outline = ui.add_child(page, super::outline::OutlineKeys);
+            let outline = ui.add_child(page, OutlinePanel::default());
             let saves_head = part(ui, Part::TimeMachine);
-            let saves = ui.add_child(page, LineList::new("It is kept from the next save on", Some("Put Back")));
+            let saves = ui.add_child(page, TimeMachinePanel::default());
             for body in [outline, saves] {
                 ui.set_style(body, below(1.0));
                 ui.set_visible(body, false);
@@ -247,13 +195,17 @@ impl HexApp {
             for head in [outline_head, saves_head] {
                 ui.set_visible(head, false);
             }
-            (tree, Widgets { page, heads: [outline_head, saves_head], bodies: [outline, saves], saves })
+            (tree, Widgets { page, heads: [outline_head, saves_head], bodies: [outline, saves] })
         });
         if let Some((tree, widgets)) = made {
             self.explorer_panel = Some(tree);
             self.sections.widgets = Some(widgets);
-            self.outline_build(widgets.bodies[Part::Outline as usize]);
+            self.outline_read_again();
         }
+    }
+
+    pub(super) fn sections_body(&self, part: Part) -> Option<WidgetId> {
+        self.sections.widgets.map(|widgets| widgets.bodies[part as usize])
     }
 
     pub(super) fn sections_page(&self) -> Option<WidgetId> {
@@ -275,6 +227,12 @@ impl HexApp {
         self.sections.is_old |= self.sections.file.as_deref() == Some(path);
     }
 
+    /// How long until the times of the saves in the Explorer read differently.
+    pub(super) fn sections_turn_in(&self) -> Option<Duration> {
+        let newest = self.sections.known.and_then(|known| known.newest).filter(|_| self.sidebar_shows(SidebarView::Explorer))?;
+        Some(ago_turns_in(now_unix_ms().saturating_sub(newest) / 1000))
+    }
+
     /// Keeps the parts in step with the file in front. Once a frame.
     pub(super) fn sections_tick(&mut self) {
         // What is compared with the history of a file is a page of its own, and the history stays.
@@ -282,53 +240,47 @@ impl HexApp {
             let file = self.editor.active_path().map(Path::to_path_buf);
             if self.sections.file != file {
                 self.sections.file = file;
-                self.sections.saves = None;
+                self.sections.known = None;
             }
         }
         let Some(widgets) = self.sections.widgets.filter(|_| self.sidebar_shows(SidebarView::Explorer)) else { return };
-        let Some(outline) = self.outline_list() else { return };
-        let lists = [outline, widgets.saves];
         self.sections.read();
-        let is_new = self.sections.take();
-        if self.sections.reads.is_some() {
-            self.ui.request_redraw();
-        }
+        let read = self.sections.take();
         let has_file = self.sections.file.is_some();
         let open = self.sections.open;
-        let saves = self.sections.saves.as_ref();
-        let newest = saves.and_then(|saves| saves.kept.first());
+        let newest = self.sections.known.and_then(|known| known.newest);
         let says = [
             if open[0] { String::new() } else { self.outline_says() },
-            newest.filter(|_| !open[1]).map_or_else(String::new, |newest| format!("saved {}", ago(newest.when))),
+            newest.filter(|_| !open[1]).map_or_else(String::new, |newest| format!("saved {}", ago(newest))),
         ];
-        let rows = saves.filter(|_| is_new).map(|saves| {
-            let lines = saves.lines.iter().copied().chain(std::iter::repeat(None));
-            saves.kept.iter().zip(lines).map(|(kept, lines)| save_line(kept, lines)).collect::<Vec<_>>()
-        });
         let is_seen = Part::ALL.map(|part| has_file && open[part as usize]);
         // What each body is high: all of its lines, as far as there is room.
         let high = |ui: &Ui, at: usize| {
-            let most = ui.bounds(widgets.page).map_or(0.0, |page| (page.height * SHARE).floor());
-            let list = ui.get::<LineList>(lists[at]).map_or(0.0, LineList::whole);
-            (list + if at == Part::Outline as usize { super::outline::FILTER_H } else { 0.0 }).min(most)
+            let page = ui.bounds(widgets.page).unwrap_or(Rect::ZERO);
+            let high = if at == Part::Outline as usize {
+                ui.get::<OutlinePanel>(widgets.bodies[at]).map(|outline| outline.height_with(page.width, usize::MAX))
+            } else {
+                ui.get::<TimeMachinePanel>(widgets.bodies[at]).map(|saves| saves.height_with(page.width, usize::MAX))
+            };
+            high.unwrap_or(0.0).min((page.height * SHARE).floor())
         };
         let stands = self.read_sidebar_ui(|ui| {
             (0..Part::ALL.len()).all(|at| {
                 ui.is_visible(widgets.heads[at]) == has_file
                     && ui.is_visible(widgets.bodies[at]) == is_seen[at]
                     && ui.style(widgets.bodies[at]).is_some_and(|style| style.size.y == high(ui, at))
-                    && ui.get::<Head>(widgets.heads[at]).is_some_and(|head| head.says == says[at] && head.is_open == open[at])
+                    && ui.get::<Collapsible>(widgets.heads[at]).is_some_and(|head| head.says == says[at] && head.is_expanded() == open[at])
             })
         });
         // A window whose widgets nobody touches isn't drawn again.
-        if rows.is_none() && stands == Some(true) {
+        if read.is_none() && stands == Some(true) {
             return;
         }
         self.with_sidebar_ui(|ui| {
-            if let Some(rows) = rows
-                && let Some(list) = ui.get_mut::<LineList>(widgets.saves)
+            if let Some(read) = read
+                && let Some(saves) = ui.get_mut::<TimeMachinePanel>(widgets.bodies[Part::TimeMachine as usize])
             {
-                list.set_lines(rows);
+                saves.set(read.kept, read.lines);
             }
             for at in 0..Part::ALL.len() {
                 let high = high(ui, at);
@@ -337,9 +289,9 @@ impl HexApp {
                 if let Some(style) = ui.style_mut(widgets.bodies[at]) {
                     style.size.y = high;
                 }
-                if let Some(head) = ui.get_mut::<Head>(widgets.heads[at]) {
+                if let Some(head) = ui.get_mut::<Collapsible>(widgets.heads[at]) {
                     head.says.clone_from(&says[at]);
-                    head.is_open = open[at];
+                    head.set_expanded(open[at]);
                 }
             }
         });
@@ -349,42 +301,29 @@ impl HexApp {
     pub(super) fn sections_handle_action(&mut self, widget: WidgetId, action: &Action) -> bool {
         let Some(widgets) = self.sections.widgets else { return false };
         if let Some(part) = Part::ALL.into_iter().find(|part| widgets.heads[*part as usize] == widget) {
-            if matches!(action, Action::Pressed) {
-                self.sections_open(part, !self.sections.is_open(part));
+            let head = widget;
+            let is_open = self.read_sidebar_ui(|ui| ui.get::<Collapsible>(head).map(Collapsible::is_expanded)).flatten();
+            if let Some(is_open) = is_open.filter(|_| matches!(action, Action::Changed)) {
+                self.sections_open(part, is_open);
             }
             return true;
         }
-        if widget != widgets.saves {
+        if widget != widgets.bodies[Part::TimeMachine as usize] {
             return false;
         }
-        let kept = |at: usize| Some(self.sections.saves.as_ref()?.kept.get(at)?.file.clone());
-        match action {
-            Action::Selected(at) => {
-                if let Some(file) = kept(*at) {
-                    self.dawn_history_compare(&file);
-                }
-            }
-            Action::Custom(at) => {
-                if let Some(file) = at.parse().ok().and_then(kept) {
-                    self.dawn_history_restore(&file);
-                }
-            }
-            _ => {}
+        let (at, puts_back) = match action {
+            Action::Selected(at) => (*at, false),
+            Action::Command(at) => (*at as usize, true),
+            _ => return true,
+        };
+        let file = self.read_sidebar_ui(|ui| ui.get::<TimeMachinePanel>(widget)?.file(at).map(Path::to_path_buf)).flatten();
+        match file {
+            Some(file) if puts_back => self.dawn_history_restore(&file),
+            Some(file) => self.dawn_history_compare(&file),
+            None => {}
         }
         true
     }
-}
-
-fn save_line(kept: &Kept, lines: Option<[usize; 2]>) -> Line {
-    let says = match lines {
-        Some([came, went]) => [(came, '+', Tone::Success), (went, '\u{2212}', Tone::Danger)]
-            .into_iter()
-            .filter(|(count, ..)| *count > 0)
-            .map(|(count, sign, tone)| (format!("{sign}{count}"), tone))
-            .collect(),
-        None => Vec::new(),
-    };
-    Line { sign: None, name: ago(kept.when), says, depth: 0 }
 }
 
 #[cfg(test)]

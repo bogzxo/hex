@@ -1,28 +1,17 @@
 //! The row at the top of the workspace: the files that are open, the game in the middle, and what belongs to the whole project.
 //!
-//! In the first window it lies below the title bar. In a window of its own it takes the place of that bar, with the mark at its left
-//! and the buttons of the window at its right, and what lies free in it moves the window.
+//! It lies below the title bar, in the first window and in one of its own.
 
 use glam::vec2;
 
 use super::*;
-use horizon_ui::look::parts::{self, Face, Variant};
-use horizon_ui::look::{Icon, State, control, corner, height, icon, space, text};
+use horizon_ui::look::parts::{self, Face, Joins, Variant};
+use horizon_ui::look::{Icon, State, control, corner, height, icon, line, space, text};
 
 /// How long the name of a file gets before it is cut.
 const LONGEST: f32 = 200.0;
 /// The cross at the end of a tab, or the dot in its place.
 const END: f32 = 20.0;
-
-/// What the row is told by its window.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct WindowBar {
-    pub(crate) height: f32,
-    /// Room at the left for the mark, and at the right for the buttons of the window.
-    pub(crate) left: f32,
-    pub(crate) right: f32,
-    pub(crate) project: String,
-}
 
 /// What Hex knows and the row says: the keys that do what it has, and where the debugger holds the game.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -32,8 +21,6 @@ pub(crate) struct Told {
     pub(crate) play: String,
     pub(crate) pause: String,
     pub(crate) save: String,
-    pub(crate) search: String,
-    pub(crate) dock: String,
 }
 
 /// A scene, a prefab or another file that is open here.
@@ -51,6 +38,13 @@ struct Piece<'a> {
     weight: Variant,
     hit: Hit,
     hint: String,
+}
+
+impl Piece<'_> {
+    /// The room behind it. The two halves of Play are one button.
+    fn gap(&self) -> f32 {
+        if self.face.joins == Joins::Right { line::THIN } else { space::TIGHT }
+    }
 }
 
 fn with_keys(text: &str, keys: &str) -> String {
@@ -92,17 +86,127 @@ fn fitting(widths: &[f32], shown: Option<usize>, room: f32) -> std::ops::Range<u
 }
 
 impl EngineWorkspaceView {
-    /// The workspace is in a window of its own from now on, or in the first one again. `true` when that is news.
-    pub(crate) fn set_own_window(&mut self, bar: Option<WindowBar>) -> bool {
-        let is_news = self.own_window != bar;
-        self.own_window = bar;
-        is_news
+    /// Does what a button of the bar, a tab or a plate is for. Gives back what is none.
+    pub(super) fn press_bar(&mut self, hit: Hit, bounds: Rect, ctx: &mut EventCtx) -> Option<Hit> {
+        match hit {
+            Hit::Toolbar(action) => match action {
+                // Shown disabled until a game runs.
+                "engine:pause" | "engine:step" | "engine:back" | "eject" if !self.running => {}
+                "save" => {
+                    self.save_aside();
+                }
+                "engine:save_state" => self.save_state(ctx),
+                "zoom" => self.viewport.reset(self.layout(bounds).view),
+                "overlays" => {
+                    self.popup = match self.popup {
+                        Some(Popup::Overlays) => None,
+                        _ => Some(Popup::Overlays),
+                    };
+                }
+                "grid" => self.viewport.grid = !self.viewport.grid,
+                "colliders" => self.viewport.colliders = !self.viewport.colliders,
+                "hitboxes" => self.viewport.hitboxes = !self.viewport.hitboxes,
+                "cameras" => self.viewport.cameras = !self.viewport.cameras,
+                "gizmos" => self.viewport.gizmos = !self.viewport.gizmos,
+                "drawings" => self.viewport.drawings = !self.viewport.drawings,
+                "snap" => {
+                    self.viewport.snap = match self.viewport.snap {
+                        Some(1.0) => Some(8.0),
+                        Some(8.0) => Some(16.0),
+                        Some(16.0) => Some(32.0),
+                        Some(_) => None,
+                        None => Some(1.0),
+                    }
+                }
+                "refused" => {
+                    let place = self.refused.as_ref().map(|(_, why)| (why.path.clone(), Some((why.line, why.column))));
+                    self.files_to_open.extend(place);
+                }
+                "eject" => {
+                    self.eject = !self.eject;
+                    ctx.emit(Action::Custom(
+                        if self.eject {
+                            "engine:eject"
+                        } else {
+                            "engine:return"
+                        }
+                        .into(),
+                    ));
+                }
+                "keep" => {
+                    let before = self.play_keep;
+                    self.play_keep = true;
+                    if !self.save_aside() {
+                        self.play_keep = before;
+                    }
+                }
+                _ => ctx.emit(Action::Custom(action.to_owned())),
+            },
+            Hit::SceneMenu => {
+                self.popup = match self.popup {
+                    Some(Popup::Scenes) => None,
+                    _ => Some(Popup::Scenes),
+                };
+            }
+            Hit::StatesMenu => {
+                self.popup = match self.popup {
+                    Some(Popup::States) => None,
+                    _ => Some(Popup::States),
+                };
+            }
+            Hit::State(at, what) => self.press_state(at, what, ctx),
+            Hit::PlayMenu => {
+                let is_open = matches!(self.popup, Some(Popup::Play | Popup::States));
+                self.popup = (!is_open).then_some(Popup::Play);
+            }
+            Hit::FileTab(path) => {
+                self.popup = None;
+                self.show_open_file(path);
+            }
+            Hit::CloseFile(path) => self.close_file(path),
+            Hit::CloseNow(path, save) => {
+                self.popup = None;
+                self.close_now(&path, save);
+            }
+            Hit::PipelineMenu => {
+                self.popup = match self.popup {
+                    Some(Popup::Pipeline) => None,
+                    _ => Some(Popup::Pipeline),
+                };
+            }
+            Hit::Preset(word) => {
+                self.set_preset(word);
+                self.popup = None;
+            }
+            Hit::OpenSample(slug) => {
+                self.popup = None;
+                ctx.emit(Action::Custom(format!("engine:open_sample:{slug}")));
+            }
+            Hit::Scene(i) => {
+                if let Some(path) = self.scenes.get(i).cloned() {
+                    if let Some(parent) = self.prefab_target.take() {
+                        self.spawn_asset(path, parent, Vec2::ZERO);
+                    } else {
+                        self.load(path);
+                    }
+                }
+                self.popup = None;
+            }
+            Hit::OpenAsText(path) => self.files_to_open.push((path, None)),
+            Hit::NewFile { prefab, solid } => {
+                self.create_document(prefab, solid);
+                self.popup = None;
+            }
+            other => return Some(other),
+        }
+        None
     }
 
     /// `true` when that is news.
     pub(crate) fn tell(&mut self, told: Told) -> bool {
         let is_news = self.told != told;
         self.told = told;
+        self.is_behind |= is_news;
         is_news
     }
 
@@ -110,20 +214,6 @@ impl EngineWorkspaceView {
     #[cfg(test)]
     pub(crate) fn stop_shown(&self) -> Option<&str> {
         self.told.stopped.as_deref()
-    }
-
-    /// Where the panes start.
-    pub(super) fn head(&self) -> f32 {
-        self.own_window.as_ref().map_or(height::BAR, |bar| bar.height)
-    }
-
-    /// What lies free in the row moves the window, so it isn't the workspace's.
-    pub(super) fn is_of_the_workspace(&self, bounds: Rect, point: Vec2) -> bool {
-        let Some(bar) = &self.own_window else { return true };
-        let below = point.y >= bounds.y + bar.height;
-        let of_the_window = point.x >= bounds.right() - bar.right;
-        let has_a_list = self.popup.is_some() || self.edit.is_some() || self.kind_dialog.is_some() || self.drag.is_some();
-        below || !of_the_window && (has_a_list || self.hit(point).is_some())
     }
 
     /// The files that are open, in the order in which they were opened.
@@ -158,36 +248,24 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn paint_bar(&self, ctx: &mut Paint<'_>, bounds: Rect, hits: &mut Vec<Region>) {
-        let own = self.own_window.as_ref();
-        let high = self.head();
-        if own.is_none() {
-            ctx.canvas.fill_rect(Rect::new(bounds.x, bounds.y, bounds.width, high), ctx.theme.bar());
-        }
+        let high = height::BAR;
+        ctx.canvas.fill_rect(Rect::new(bounds.x, bounds.y, bounds.width, high), ctx.theme.bar());
         let row = Rect::new(bounds.x, bounds.y + ((high - height::BUTTON) * 0.5).round(), bounds.width, height::BUTTON);
-        let left = row.x + own.map_or(space::GAP + space::HAIR, |bar| bar.left);
-        let mut right = row.right() - own.map_or(space::GAP + space::HAIR, |bar| bar.right + space::INNER);
+        let left = row.x + space::GAP + space::HAIR;
+        let mut right = row.right() - space::GAP - space::HAIR;
 
-        // From the right: back into the first window, and the game for others.
-        let mut at_the_right = |ctx: &mut Paint<'_>, face: Face<'_>, action: &'static str, hint: String, hits: &mut Vec<Region>| {
-            let wide = parts::button_width(ctx.font, face, Variant::Secondary);
-            let area = Rect::new(right - wide, row.y, wide, row.height);
-            parts::button(ctx.canvas, ctx.font, ctx.theme, area, face, Variant::Secondary, self.over(area));
-            hits.push(Region::new(area, Hit::Toolbar(action), hint));
-            right = area.x - space::NEAR;
-        };
-        if own.is_some() {
-            let hint = with_keys("Dock back into the first window", &self.told.dock);
-            at_the_right(ctx, Face::text("Dock").with_icon(Icon::DOCK), "engine:dock", hint, hits);
-        }
-        at_the_right(ctx, Face::text("Publish..."), "engine:publish_game", "Make a game of it that others can play".into(), hits);
+        // At the right the game for others.
+        let publish = Face::text("Publish...");
+        let wide = parts::button_width(ctx.font, publish, Variant::Secondary);
+        let area = Rect::new(right - wide, row.y, wide, row.height);
+        parts::button(ctx.canvas, ctx.font, ctx.theme, area, publish, Variant::Secondary, self.over(area));
+        hits.push(Region::new(area, Hit::Toolbar("engine:publish_game"), "Export a standalone build of the game"));
+        right = area.x - space::NEAR;
 
         let middle = self.paint_game(ctx, Rect::new(left, row.y, (right - left).max(0.0), row.height), bounds.center().x, hits);
         self.paint_files(ctx, Rect::new(left, row.y, (middle.x - space::GAP - left).max(0.0), row.height), hits);
         let from = middle.right() + space::GAP;
-        let mut rest = Rect::new(from, row.y, (right - space::NEAR - from).max(0.0), row.height);
-        if let Some(bar) = own {
-            rest.width -= self.paint_search(ctx, rest, bar, hits);
-        }
+        let rest = Rect::new(from, row.y, (right - space::NEAR - from).max(0.0), row.height);
         self.paint_saved(ctx, rest, hits);
     }
 
@@ -206,9 +284,9 @@ impl EngineWorkspaceView {
         let mut pieces = Vec::with_capacity(6);
         let mut says = None;
         if !self.running {
-            let play = Face { keys: &keys.play, ..Face::text("Play").with_icon(Icon::PLAY) };
-            pieces.push(Piece { face: play, weight: Variant::Go, hit: toolbar("engine:run"), hint: with_keys("Play the scene that is open", &keys.play) });
-            pieces.push(piece(Face::text("").that_opens(), Variant::Go, Hit::PlayMenu, "Other ways to play".into()));
+            let play = Face { keys: &keys.play, ..Face::text("Play").with_icon(Icon::PLAY) }.joined(Joins::Right);
+            pieces.push(Piece { face: play, weight: Variant::Go, hit: toolbar("engine:run"), hint: with_keys("Play the open scene", &keys.play) });
+            pieces.push(piece(Face::text("").that_opens().joined(Joins::Left), Variant::Go, Hit::PlayMenu, "More Play Options".into()));
         } else {
             let is_held = stopped.is_some() || self.paused;
             says = Some(match (stopped, is_held) {
@@ -219,10 +297,10 @@ impl EngineWorkspaceView {
             if is_held {
                 let (action, keys) = if stopped.is_some() { ("engine:continue", &keys.play) } else { ("engine:pause", &keys.pause) };
                 let face = Face { keys, ..Face::text("Continue").with_icon(Icon::CONTINUE) };
-                pieces.push(Piece { face, weight: Variant::Go, hit: toolbar(action), hint: with_keys("Let the game go on", keys) });
+                pieces.push(Piece { face, weight: Variant::Go, hit: toolbar(action), hint: with_keys("Resume the game", keys) });
                 if stopped.is_none() {
-                    pieces.push(piece(Face::icon(Icon::BACK), Variant::Secondary, toolbar("engine:back"), "One tick back (,)".into()));
-                    pieces.push(piece(Face::icon(Icon::STEP), Variant::Secondary, toolbar("engine:step"), "One tick on (.)".into()));
+                    pieces.push(piece(Face::icon(Icon::BACK), Variant::Secondary, toolbar("engine:back"), "Step Back One Tick (,)".into()));
+                    pieces.push(piece(Face::icon(Icon::STEP), Variant::Secondary, toolbar("engine:step"), "Step Forward One Tick (.)".into()));
                 }
             } else {
                 pieces.push(piece(Face::icon(Icon::PAUSE), Variant::Secondary, toolbar("engine:pause"), with_keys("Pause", &keys.pause)));
@@ -231,13 +309,13 @@ impl EngineWorkspaceView {
             // A 3D game doesn't take the editor's camera, so the button would do nothing there.
             if !self.is_3d() {
                 let weight = if self.eject { Variant::Chosen } else { Variant::Ghost };
-                let hint = if self.eject { "Back to the camera of the game" } else { "Leave the camera of the game and fly through the scene" };
-                pieces.push(piece(Face::text("Fly Around"), weight, toolbar("eject"), hint.into()));
+                let hint = if self.eject { "Return to the game camera" } else { "Detach from the game camera and fly through the scene" };
+                pieces.push(piece(Face::text("Free Camera"), weight, toolbar("eject"), hint.into()));
             }
-            pieces.push(piece(Face::icon(Icon::MORE), Variant::Ghost, Hit::PlayMenu, "Snapshots, and what stays of this run".into()));
+            pieces.push(piece(Face::icon(Icon::MORE), Variant::Ghost, Hit::PlayMenu, "Snapshots, keep changes of this run".into()));
         }
         let width = |piece: &Piece<'_>| parts::button_width(ctx.font, piece.face, piece.weight);
-        let total = |pieces: &[Piece<'_>]| pieces.iter().map(|piece| width(piece) + space::TIGHT).sum::<f32>() - space::TIGHT;
+        let total = |pieces: &[Piece<'_>]| pieces.iter().map(|piece| width(piece) + piece.gap()).sum::<f32>() - pieces.last().map_or(0.0, Piece::gap);
         let words = says.as_ref().map_or(0.0, |(said, _)| steady_width(ctx.font, said) + space::GAP);
         // The file that is open keeps some room, and what the game does now is worth more than how it is looked at.
         let least = LONGEST * 0.6;
@@ -253,18 +331,17 @@ impl EngineWorkspaceView {
             let area = Rect::new(x, room.y, words - space::GAP, room.height);
             parts::word_at_end(ctx.canvas, ctx.font, area, &said, text::NAME, ink);
             if stopped.is_some() {
-                hits.push(Region::new(area, toolbar("engine:show_stop"), "Show the line in the code"));
+                hits.push(Region::new(area, toolbar("engine:show_stop"), "Show line in the code"));
             }
             x += words;
         }
         for piece in pieces {
             let area = Rect::new(x, room.y, parts::button_width(ctx.font, piece.face, piece.weight), room.height);
-            // The two halves of Play belong together.
             let is_open = matches!(self.popup, Some(Popup::Play | Popup::States)) && piece.hit == Hit::PlayMenu;
             let weight = if is_open && piece.weight == Variant::Ghost { Variant::Chosen } else { piece.weight };
             parts::button(ctx.canvas, ctx.font, ctx.theme, area, piece.face, weight, self.over(area));
+            x = area.right() + piece.gap();
             hits.push(Region::new(area, piece.hit, piece.hint));
-            x = area.right() + space::TIGHT;
         }
         whole
     }
@@ -298,7 +375,7 @@ impl EngineWorkspaceView {
             parts::word(ctx.canvas, ctx.font, name, &file.name, text::NAME, ink);
             let mut hint = self.short_path(&file.path);
             if file.is_unsaved {
-                hint.push_str(", not saved");
+                hint.push_str(", unsaved");
             }
             hits.push(Region::new(area, Hit::FileTab(file.path.clone()), hint));
             if state == State::Over {
@@ -314,7 +391,7 @@ impl EngineWorkspaceView {
         if more.right() <= room.right() + space::GAP {
             let weight = if matches!(self.popup, Some(Popup::Scenes)) { Variant::Chosen } else { Variant::Ghost };
             parts::button(ctx.canvas, ctx.font, t, more, Face::icon(Icon::ADD), weight, self.over(more));
-            hits.push(Region::new(more, Hit::SceneMenu, "Open or make a scene or a prefab"));
+            hits.push(Region::new(more, Hit::SceneMenu, "Open or create a scene or prefab"));
         }
     }
 
@@ -328,7 +405,7 @@ impl EngineWorkspaceView {
             if wide <= room.width {
                 let area = Rect::new(room.right() - wide, room.y, wide, room.height);
                 parts::button(ctx.canvas, ctx.font, ctx.theme, area, face, Variant::Ghost, self.over(area));
-                hits.push(Region::new(area, Hit::Toolbar("save"), with_keys("Write it into its file", &self.told.save)));
+                hits.push(Region::new(area, Hit::Toolbar("save"), with_keys("Save to file", &self.told.save)));
             }
             return;
         }
@@ -337,30 +414,6 @@ impl EngineWorkspaceView {
         if ctx.font.measure(&said, text::NAME).x <= room.width {
             parts::word_at_end(ctx.canvas, ctx.font, room, &said, text::NAME, ctx.theme.quiet());
         }
-    }
-
-    /// The field that opens the search for a file, at the right end of the room there is. Answers with how much of it that took.
-    fn paint_search(&self, ctx: &mut Paint<'_>, room: Rect, bar: &WindowBar, hits: &mut Vec<Region>) -> f32 {
-        const LEAST: f32 = 130.0;
-        const MOST: f32 = 250.0;
-        if room.width < LEAST {
-            return 0.0;
-        }
-        let t = ctx.theme;
-        let area = Rect::new(room.right() - room.width.min(MOST), room.y, room.width.min(MOST), room.height);
-        parts::field(ctx.canvas, t, area, true, self.over(area));
-        let find = Rect::new(area.x + space::INNER, area.y, icon::USUAL, area.height);
-        parts::sign(ctx.canvas, find, Icon::SEARCH, icon::USUAL, t.quiet());
-        let mut said = Rect::new(find.right() + space::INNER, area.y, (area.right() - find.right() - space::INNER * 2.0).max(0.0), area.height);
-        let keys = ctx.font.measure(&self.told.search, text::SMALL).x;
-        if said.width - keys > LEAST * 0.6 {
-            parts::word_at_end(ctx.canvas, ctx.font, said, &self.told.search, text::SMALL, t.quiet());
-            said.width -= keys + space::INNER;
-        }
-        let says = if bar.project.is_empty() { "Search".to_owned() } else { format!("Search {}", bar.project) };
-        parts::word(ctx.canvas, ctx.font, said, &says, text::NAME, t.quiet());
-        hits.push(Region::new(area, Hit::Toolbar("engine:search"), with_keys("Search for a file or a scene", &self.told.search)));
-        area.width + space::GAP
     }
 
     /// The color of the line around the view while a game runs, so that nobody edits a running game by mistake.
@@ -379,11 +432,11 @@ impl EngineWorkspaceView {
         if self.running {
             menu.push(("Save Snapshot".into(), Hit::Toolbar("engine:save_state")));
             menu.push(("Load Snapshot...".into(), Hit::StatesMenu));
-            menu.push(("Keep the Changes of This Run".into(), Hit::Toolbar("keep")));
+            menu.push(("Keep Changes of This Run".into(), Hit::Toolbar("keep")));
         } else if let Some(first) = self.play_first_label() {
             menu.push((first, Hit::Toolbar("engine:run_game")));
         }
-        menu.push(("How Scripts Run...".into(), Hit::Toolbar("engine:script_runs")));
+        menu.push(("Script Execution Settings...".into(), Hit::Toolbar("engine:script_runs")));
         menu
     }
 
@@ -391,7 +444,7 @@ impl EngineWorkspaceView {
     pub(super) fn closing_menu(&self, path: &Path) -> Vec<(String, Hit)> {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         vec![
-            heading(&format!("{name} has changes that aren't saved")),
+            heading(&format!("{name} has unsaved changes")),
             ("Save and Close".into(), Hit::CloseNow(path.to_owned(), true)),
             ("Close without Saving".into(), Hit::CloseNow(path.to_owned(), false)),
         ]
@@ -400,7 +453,7 @@ impl EngineWorkspaceView {
     /// Shows a file that is open.
     pub(super) fn show_open_file(&mut self, path: PathBuf) {
         if self.editors.is_open(&path) {
-            self.open_editor(&path, |_| Err("It isn't open any more.".into()));
+            self.open_editor(&path, |_| Err("No longer open".into()));
         } else {
             self.load(path);
         }
@@ -419,7 +472,7 @@ impl EngineWorkspaceView {
     pub(super) fn close_now(&mut self, path: &Path, save: bool) {
         let is_shown = self.document.as_ref().is_some_and(|document| document.path == path);
         if self.running && is_shown {
-            self.push_console("Stop the game before closing the scene it runs.".into(), true);
+            self.push_console("Stop the game before closing its scene".into(), true);
             return;
         }
         if save && !self.save_open_file(path) {

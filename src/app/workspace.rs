@@ -10,21 +10,26 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use horizon::ui::file_browser::FileDialogRequest;
 use horizon::ui::panels::TitleBar;
-use horizon::ui::platform::PlatformDialogs;
+use horizon_core::Origin;
+use horizon_layout::Style;
 use horizon_tooling::FileChange;
 
 use crate::bridge::{AppAction, BottomTab, SidebarView};
-use crate::editor::ExternalChangeKind;
+use crate::editor::{Editor, ExternalChangeKind};
 use crate::search::{OpenText, SearchPanel, normalize_path_key};
-use crate::terminal::Terminal;
+use horizon_ui::Ui;
+use horizon_ui::terminal_tabs::TerminalTabs;
+use crate::workspace::disk::{DiskWatch, Shown};
 use crate::workspace::{
-    ExplorerFolderRequest, ExplorerPanel, QUICKLOOK_HEIGHT, QUICKLOOK_WIDTH, QuickLookView,
+    ExplorerFolderRequest, ExplorerPanel, QUICKLOOK_HEIGHT, QUICKLOOK_WIDTH, QuickLookView, TreeRow,
     WORKSPACE_EXTENSION, WorkspaceEvent,
 };
 use crate::words::counted;
+use crate::workspace::quicklook::{ABOVE, BELOW, CLOSE, OPEN};
 
 /// Per-instance host state for workspace integration.
 /// Add `workspace_state: WorkspaceState` to `HexApp` and initialize with `WorkspaceState::default()`.
@@ -44,14 +49,32 @@ pub(super) struct WorkspaceState {
     pub(super) conflicted_files: Vec<PathBuf>,
     /// Coalesced flag requesting an async re-scan in `SearchPanel` when an active query exists.
     pub(super) search_refresh_pending: bool,
-    /// When git's status was last handed to the explorer for its tints.
-    pub(super) git_pushed: Option<std::time::Instant>,
     /// Last `(repo_root, status_serial)` pushed to the explorer, so unchanged `GitStatus` maps are
     /// never cloned again on idle ticks.
     pub(super) last_git_serial: Option<(PathBuf, u64)>,
     /// Floating QuickLook preview modal widget (`Space` in Explorer).
     pub(super) quicklook_widget: Option<horizon::ui::WidgetId>,
+    /// What had the keyboard when it opened.
+    before_quicklook: Option<horizon::ui::WidgetId>,
     pub(super) quicklook_open: bool,
+    /// Wakes the window when another program changes what it shows, and what it was told to watch.
+    disk: Option<DiskWatch>,
+    watched_rows: Option<Arc<Vec<TreeRow>>>,
+    watched_files: Vec<PathBuf>,
+}
+
+/// Puts a card in the middle of the window, smaller than `size` where that has no room but never below `least`.
+pub(super) fn in_the_middle(ui: &mut horizon::ui::Ui, id: horizon::ui::WidgetId, window: horizon_core::Rect, size: glam::Vec2, least: glam::Vec2) {
+    let size = size.min((window.size() - glam::Vec2::splat(40.0)).max(least));
+    let place = Style {
+        anchor: Origin::TopLeft,
+        position: (window.min() + (window.size() - size) * 0.5).round(),
+        size,
+        ..Style::default()
+    };
+    if ui.style(id) != Some(&place) {
+        ui.set_style(id, place);
+    }
 }
 
 impl super::HexApp {
@@ -67,7 +90,7 @@ impl super::HexApp {
             .with_sidebar_ui(|pane_ui| {
                 exp_id
                     .and_then(|id| pane_ui.get::<ExplorerPanel>(id))
-                    .and_then(ExplorerPanel::selected_file_path)
+                    .and_then(|panel| panel.selected_file_path())
             })
             .flatten();
         let Some(path) = path else {
@@ -76,18 +99,24 @@ impl super::HexApp {
         let widget = match self.workspace_state.quicklook_widget {
             Some(id) => id,
             None => {
-                let id = self.ui.add(QuickLookView::new());
+                let id = self.ui.add(QuickLookView::default());
                 self.workspace_state.quicklook_widget = Some(id);
                 id
             }
         };
+        let code = self.theme.code_font_face();
         if let Some(view) = self.ui.get_mut::<QuickLookView>(widget) {
+            view.set_code_font(&code);
             view.show_path(path);
         }
         let z = self.popup_next_z();
         self.ui.set_z(widget, z);
         self.ui.set_visible(widget, true);
         self.workspace_state.quicklook_open = true;
+        // The keys are for it until it closes.
+        self.workspace_state.before_quicklook = self.ui.focused();
+        self.ui.set_modal(widget, true);
+        self.ui.set_keyboard_focus(Some(widget));
         self.layout_dirty = true;
         self.ui.request_redraw();
     }
@@ -105,15 +134,8 @@ impl super::HexApp {
         let Some(id) = self.workspace_state.quicklook_widget else {
             return;
         };
-        let w = QUICKLOOK_WIDTH.min((viewport.width - 40.0).max(240.0));
-        let h = QUICKLOOK_HEIGHT.min((viewport.height - 40.0).max(180.0));
-        if let Some(style) = self.ui.style_mut(id) {
-            style.position = glam::vec2(
-                viewport.x + (viewport.width - w) * 0.5,
-                viewport.y + (viewport.height - h) * 0.5,
-            );
-            style.size = glam::vec2(w, h);
-        }
+        let size = glam::vec2(QUICKLOOK_WIDTH, QUICKLOOK_HEIGHT);
+        in_the_middle(&mut self.ui, id, viewport, size, glam::vec2(240.0, 180.0));
     }
 
     #[allow(dead_code)]
@@ -121,6 +143,10 @@ impl super::HexApp {
         self.workspace_state.quicklook_open = false;
         if let Some(id) = self.workspace_state.quicklook_widget {
             self.ui.set_visible(id, false);
+            self.ui.set_modal(id, false);
+        }
+        if let Some(before) = self.workspace_state.before_quicklook.take() {
+            self.ui.set_keyboard_focus(Some(before));
         }
         self.ui.request_redraw();
     }
@@ -138,8 +164,8 @@ impl super::HexApp {
             return false;
         };
         match cmd.as_str() {
-            "quicklook:close" => self.workspace_quicklook_close(),
-            "quicklook:open" => {
+            CLOSE => self.workspace_quicklook_close(),
+            OPEN => {
                 let target = self
                     .ui
                     .get::<QuickLookView>(widget)
@@ -149,8 +175,8 @@ impl super::HexApp {
                     self.queue.push(AppAction::OpenFile(path));
                 }
             }
-            "quicklook:prev" | "quicklook:next" => {
-                let delta = if cmd == "quicklook:prev" { -1 } else { 1 };
+            ABOVE | BELOW => {
+                let delta = if cmd == ABOVE { -1 } else { 1 };
                 let exp_id = self.explorer_panel;
                 let next = self
                     .with_sidebar_ui(|pane_ui| {
@@ -187,7 +213,13 @@ impl super::HexApp {
                     .is_some_and(|panel| panel.is_current(&path))
             })
             .unwrap_or(false);
-        if current || !self.confirm_merge_choices_loss(false) {
+        let place = path.clone();
+        let again = move |app: &mut Self| {
+            if app.workspace_open_if_changed(place.clone()) {
+                app.reveal_explorer_sidebar();
+            }
+        };
+        if current || !self.from_the_beginning(again, |app| app.confirm_merge_choices_loss(false)) {
             return false;
         }
         let open_res = self.with_sidebar_ui(|pane_ui| {
@@ -210,7 +242,7 @@ impl super::HexApp {
                 true
             }
             Some((Err(err), _)) => {
-                self.set_status(format!("Cannot open {}: {err}", path.display()), true);
+                self.set_status(format!("Can't open {}: {err}", path.display()), true);
                 false
             }
             None => false,
@@ -224,7 +256,11 @@ impl super::HexApp {
     pub(super) fn workspace_open_path(&mut self, path: PathBuf) -> bool {
         // One way to write it, or the files in it seem to lie outside of it.
         let path = crate::workspace::full_path(&path);
-        if !self.confirm_merge_choices_loss(false) {
+        let place = path.clone();
+        let again = move |app: &mut Self| {
+            app.open_folder(place.clone());
+        };
+        if !self.from_the_beginning(again, |app| app.confirm_merge_choices_loss(false)) {
             return false;
         }
         // The panels of the side bar are built when first shown, and it may never have been.
@@ -248,7 +284,7 @@ impl super::HexApp {
                 true
             }
             Some((Err(err), _)) => {
-                self.set_status(format!("Cannot open {}: {err}", path.display()), true);
+                self.set_status(format!("Can't open {}: {err}", path.display()), true);
                 false
             }
             None => false,
@@ -287,51 +323,72 @@ impl super::HexApp {
         self.workspace_handle_events(events);
     }
 
-    /// Drain `ExplorerPanel` actions, open requests, and incremental `WorkspaceEvent`s,
-    /// keeping the unsaved-buffer guard in sync and refreshing dependent panes.
-    /// Can replace block `// 1. ExplorerPanel actions` in `HexApp::poll_background_modules`.
-    /// Hands git's status of the active repository to the explorer a little over once a second,
-    /// for the tints and dots of its rows.
-    fn workspace_push_git_status(&mut self) {
-        let due = self
-            .workspace_state
-            .git_pushed
-            .is_none_or(|at| at.elapsed() >= std::time::Duration::from_millis(1200));
-        if !due {
-            return;
-        }
-        self.workspace_state.git_pushed = Some(std::time::Instant::now());
-        let next = {
+    /// Hands git's status of the active repository to the explorer when there is another one, for the tints and dots of its rows.
+    /// True if it did, and then the explorer has to be painted once more.
+    pub(super) fn workspace_push_git_status(&mut self) -> bool {
+        let (key, status) = {
             let vcs = self.vcs.borrow();
             let active = vcs.active_repository();
             let repo = active
                 .and_then(|root| vcs.repositories().iter().find(|r| r.root == root))
                 .or_else(|| vcs.repositories().first());
-            match repo {
-                Some(r) => {
-                    let key = (r.root.clone(), r.status_serial);
-                    if self.workspace_state.last_git_serial.as_ref() == Some(&key) {
-                        return;
-                    }
-                    Some((Some(key), r.status.clone()))
-                }
-                None => {
-                    if self.workspace_state.last_git_serial.is_none() {
-                        return;
-                    }
-                    Some((None, None))
-                }
+            let last = self.workspace_state.last_git_serial.as_ref();
+            // Asked in every frame, so nothing is copied before it is known to be another one.
+            if repo.map(|r| (&r.root, r.status_serial)) == last.map(|(root, serial)| (root, *serial)) {
+                return false;
             }
+            (repo.map(|r| (r.root.clone(), r.status_serial)), repo.and_then(|r| r.status.clone()))
         };
-        if let Some((key, status)) = next {
-            self.workspace_state.last_git_serial = key;
-            let exp_id = self.explorer_panel;
-            self.with_sidebar_ui(|pane_ui| {
-                if let Some(panel) = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id)) {
-                    panel.set_git_status(status);
-                }
-            });
+        self.workspace_state.last_git_serial = key;
+        let exp_id = self.explorer_panel;
+        self.with_sidebar_ui(|pane_ui| {
+            if let Some(panel) = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id)) {
+                panel.set_git_status(status);
+            }
+        });
+        true
+    }
+
+    /// Looks at the files at once when the system says that another program changed one that is shown.
+    pub(super) fn workspace_take_disk_news(&mut self, is_in_front: bool) {
+        let Some(disk) = &self.workspace_state.disk else { return };
+        disk.set_in_front(is_in_front);
+        if disk.take_changed() {
+            self.workspace_on_window_focus();
+            self.external_poll = 1.5;
+            self.with_editor(Editor::poll_external_next);
+            self.vcs.borrow_mut().files_changed();
         }
+    }
+
+    /// Tells the thread that watches the disk which folders and files are open, when that is not what it knows.
+    pub(super) fn workspace_tell_disk(&mut self) {
+        let exp_id = self.explorer_panel;
+        let rows = |pane_ui: &Ui| Some(exp_id.and_then(|id| pane_ui.get::<ExplorerPanel>(id))?.workspace().shared_rows().clone());
+        let rows = self.read_sidebar_ui(rows).flatten();
+        let state = &self.workspace_state;
+        let is_known = match (&rows, &state.watched_rows) {
+            (Some(rows), Some(watched)) => Arc::ptr_eq(rows, watched),
+            (None, None) => true,
+            _ => false,
+        };
+        let files = || self.editor.tabs().iter().filter_map(|tab| tab.path());
+        if is_known && files().eq(state.watched_files.iter().map(PathBuf::as_path)) {
+            return;
+        }
+        let files: Vec<PathBuf> = files().map(Path::to_path_buf).collect();
+        if self.workspace_state.disk.is_none() {
+            // Tried again in the next frame, as the window gives its waker a little later.
+            let Some(wake) = self.tools.debug.waker() else { return };
+            self.workspace_state.disk = DiskWatch::start(move || wake());
+        }
+        let on_disk = |pane_ui: &Ui| Some(exp_id.and_then(|id| pane_ui.get::<ExplorerPanel>(id))?.workspace().on_disk(&files));
+        let shown = self.read_sidebar_ui(on_disk).flatten().unwrap_or_else(|| Shown { files: files.clone(), ..Shown::default() });
+        if let Some(disk) = &self.workspace_state.disk {
+            disk.show(shown);
+        }
+        self.workspace_state.watched_rows = rows;
+        self.workspace_state.watched_files = files;
     }
 
     /// Tells the Explorer which files have errors, when there is another list of problems.
@@ -352,23 +409,28 @@ impl super::HexApp {
         });
     }
 
+    /// Drain `ExplorerPanel` actions, open requests, and incremental `WorkspaceEvent`s,
+    /// keeping the unsaved-buffer guard in sync and refreshing dependent panes.
+    /// Can replace block `// 1. ExplorerPanel actions` in `HexApp::poll_background_modules`.
     pub(super) fn workspace_poll_tick(&mut self) {
         self.workspace_sync_unsaved_guard();
-        self.workspace_push_git_status();
 
         let exp_id = self.explorer_panel;
-        let drained = self.with_sidebar_ui(|pane_ui| {
-            let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
-            Some((
-                panel.take_actions(),
-                panel.take_events(),
-                panel.take_folder_requests(),
-            ))
-        });
-
-        let Some(Some((actions, events, folder_requests))) = drained else {
+        let news = |pane_ui: &Ui| exp_id.and_then(|id| pane_ui.get::<ExplorerPanel>(id)).map(|panel| panel.has_news());
+        let Some(has_news) = self.read_sidebar_ui(news).flatten() else {
             return;
         };
+        let drained = has_news.then(|| {
+            self.with_sidebar_ui(|pane_ui| {
+                let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
+                Some((
+                    panel.take_actions(),
+                    panel.take_events(),
+                    panel.take_folder_requests(),
+                ))
+            })
+        });
+        let (actions, events, folder_requests) = drained.flatten().flatten().unwrap_or_default();
 
         for request in folder_requests {
             self.workspace_handle_folder_request(request);
@@ -398,7 +460,7 @@ impl super::HexApp {
             ExplorerFolderRequest::AddFolderDialog => self.workspace_add_folder_dialog(),
             ExplorerFolderRequest::OpenWorkspaceDialog => self.workspace_open_workspace_dialog(),
             ExplorerFolderRequest::SaveWorkspace { save_as } => {
-                let _ = self.workspace_save(save_as);
+                self.workspace_save(save_as);
             }
             ExplorerFolderRequest::CloseWorkspace => {
                 self.workspace_close();
@@ -426,9 +488,9 @@ impl super::HexApp {
     pub(super) fn workspace_add_folder_dialog(&mut self) {
         let req =
             FileDialogRequest::folder("Add Folder to Workspace", self.workspace_dialog_start());
-        if let Some(picked) = PlatformDialogs::open_folder(&req) {
-            self.workspace_add_folder(PathBuf::from(picked));
-        }
+        self.pick(&req, |app, picked| {
+            app.workspace_add_folder(PathBuf::from(picked));
+        });
     }
 
     /// Adds a folder to the workspace (the Explorer says why when it cannot) and lets Tools,
@@ -458,16 +520,16 @@ impl super::HexApp {
     /// (unsaved merge choices are asked about first).
     pub(super) fn workspace_open_workspace_dialog(&mut self) {
         let req = FileDialogRequest::open("Open Workspace", self.workspace_dialog_start());
-        if let Some(picked) = PlatformDialogs::open_file(&req) {
-            if self.workspace_open_path(PathBuf::from(picked)) {
-                self.reveal_explorer_sidebar();
+        self.pick(&req, |app, picked| {
+            if app.workspace_open_path(PathBuf::from(picked)) {
+                app.reveal_explorer_sidebar();
             }
-        }
+        });
     }
 
     /// "Save Workspace" saves to the file the workspace has, "Save Workspace As..." (and a
     /// workspace without a file) asks for one. What is open in tabs is saved with it.
-    pub(super) fn workspace_save(&mut self, save_as: bool) -> Option<PathBuf> {
+    pub(super) fn workspace_save(&mut self, save_as: bool) {
         let open_files: Vec<PathBuf> = self
             .editor
             .tabs()
@@ -477,7 +539,7 @@ impl super::HexApp {
         let exp_id = self.explorer_panel;
         // Where it is saved already, and what a new file would be called, asked of the Explorer first
         // so the dialog (if any) runs with no UI borrowed.
-        let (has_file, default_name) = self
+        let known = self
             .with_sidebar_ui(|pane_ui| {
                 let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
                 if panel.workspace().is_empty() {
@@ -489,33 +551,45 @@ impl super::HexApp {
                     format!("{}{WORKSPACE_EXTENSION}", panel.workspace().name()),
                 ))
             })
-            .flatten()?;
-
-        let target = if !save_as && has_file {
-            None
-        } else {
-            let req = FileDialogRequest::save(
-                "Save Workspace As",
-                self.workspace_dialog_start(),
-                default_name,
-            );
-            Some(PathBuf::from(PlatformDialogs::save_file(&req)?))
+            .flatten();
+        let Some((has_file, default_name)) = known else {
+            return;
         };
+        if !save_as && has_file {
+            self.workspace_save_in(None);
+            return;
+        }
+        let req = FileDialogRequest::save(
+            "Save Workspace As",
+            self.workspace_dialog_start(),
+            default_name,
+        );
+        self.pick(&req, |app, picked| app.workspace_save_in(Some(Path::new(&picked))));
+    }
 
+    /// Saves the workspace in `target`, or in the file that it has. One without a folder isn't saved.
+    fn workspace_save_in(&mut self, target: Option<&Path>) {
+        let exp_id = self.explorer_panel;
         self.with_sidebar_ui(|pane_ui| {
             let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
-            panel.save_workspace(target.as_deref())
-        })
-        .flatten()
+            if panel.workspace().is_empty() {
+                return None;
+            }
+            panel.save_workspace(target)
+        });
     }
 
     /// "Close Folder" and "Close Workspace": no folders, the Explorer empty; asks about unsaved merge choices first.
     /// The files of the folders go with them, and those that aren't saved stay.
     pub(super) fn workspace_close(&mut self) -> bool {
         let before = self.workspace_folders();
-        if before.is_empty() || !self.confirm_merge_choices_loss(false) {
+        let again = |app: &mut Self| {
+            app.workspace_close();
+        };
+        if before.is_empty() || !self.from_the_beginning(again, |app| app.confirm_merge_choices_loss(false)) {
             return false;
         }
+        self.start_keep_note();
         let exp_id = self.explorer_panel;
         let closed = self
             .with_sidebar_ui(|pane_ui| {
@@ -545,15 +619,16 @@ impl super::HexApp {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| self.workspace_dialog_start());
         let req = FileDialogRequest::folder("Move To", start);
-        let Some(picked) = PlatformDialogs::open_folder(&req) else {
-            return;
-        };
-        let folder = PathBuf::from(picked);
+        let paths = paths.to_vec();
+        self.pick(&req, move |app, picked| app.workspace_move_to(&paths, &PathBuf::from(picked)));
+    }
+
+    fn workspace_move_to(&mut self, paths: &[PathBuf], folder: &Path) {
         let exp_id = self.explorer_panel;
         let events = self
             .with_sidebar_ui(|pane_ui| {
                 let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
-                panel.move_paths_to(paths, &folder);
+                panel.move_paths_to(paths, folder);
                 Some(panel.take_events())
             })
             .flatten();
@@ -564,7 +639,7 @@ impl super::HexApp {
 
     /// "Reveal in File Explorer" (Finder on macOS, the file manager elsewhere): the item selected
     /// in a window of the system's own file manager. Only ever started by that menu item.
-    fn workspace_reveal_in_system(&mut self, paths: &[PathBuf]) {
+    pub(super) fn workspace_reveal_in_system(&mut self, paths: &[PathBuf]) {
         let Some(first) = paths.first() else {
             return;
         };
@@ -575,7 +650,7 @@ impl super::HexApp {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| first.display().to_string());
-                self.set_status(format!("{name} couldn't be shown, {why}"), true);
+                self.set_status(format!("Can't show {name}: {why}"), true);
             }
         }
     }
@@ -590,7 +665,7 @@ impl super::HexApp {
         match started {
             Some(Ok(())) => {}
             Some(Err(message)) => self.set_status(message, true),
-            None => self.set_status("The terminal is not available yet.", true),
+            None => self.set_status("No terminal available", true),
         }
     }
 
@@ -617,7 +692,11 @@ impl super::HexApp {
     /// Workspace" request; Tools, VCS, Terminal and the title follow through the
     /// `WorkspaceSwitched` event it raises.
     pub(super) fn workspace_remove_folder(&mut self, path: &Path) -> bool {
-        if !self.confirm_merge_choices_loss(false) {
+        let folder = path.to_path_buf();
+        let again = move |app: &mut Self| {
+            app.workspace_remove_folder(&folder);
+        };
+        if !self.from_the_beginning(again, |app| app.confirm_merge_choices_loss(false)) {
             return false;
         }
         let exp_id = self.explorer_panel;
@@ -711,7 +790,6 @@ impl super::HexApp {
         self.workspace_state.conflicted_files.clear();
         self.workspace_state.search_refresh_pending = false;
         self.workspace_state.last_git_serial = None;
-        self.workspace_state.git_pushed = None;
 
         let (roots, solution_path) = self.workspace_roots_and_solution();
 
@@ -835,14 +913,14 @@ impl super::HexApp {
                 WorkspaceEvent::FileChanged {
                     path,
                     is_dir,
-                    unsaved,
+                    ..
                 } => {
                     if !is_dir {
                         let now_ms = self.now_ms();
                         self.tools
                             .on_files_changed(&[(path.clone(), FileChange::Changed)], now_ms);
                         self.workspace_state.search_refresh_pending = true;
-                        let (changed, msg) = self.workspace_handle_disk_change(&path, unsaved);
+                        let (changed, msg) = self.workspace_handle_disk_change(&path);
                         editor_changed |= changed;
                         if msg.is_some() {
                             notice = msg;
@@ -913,7 +991,7 @@ impl super::HexApp {
                 WorkspaceEvent::WorkspaceFileChanged { path } => {
                     notice = Some((
                         format!(
-                            "Workspace file changed externally: {}",
+                            "Workspace file changed on disk: {}",
                             path.file_name()
                                 .map(|n| n.to_string_lossy().into_owned())
                                 .unwrap_or_else(|| path.display().to_string())
@@ -936,11 +1014,8 @@ impl super::HexApp {
         }
     }
 
-    fn workspace_handle_disk_change(
-        &mut self,
-        path: &Path,
-        unsaved_hint: bool,
-    ) -> (bool, Option<(String, bool)>) {
+    /// The Explorer often sees a change before the look at the open files does. Both do the same with it.
+    pub(super) fn workspace_handle_disk_change(&mut self, path: &Path) -> (bool, Option<(String, bool)>) {
         let Some(index) = self
             .editor
             .tabs()
@@ -950,36 +1025,18 @@ impl super::HexApp {
             return (false, None);
         };
 
-        let (is_dirty, kind) = self.with_editor(|ed| {
-            let kind = ed.check_tab_external_change(index);
-            let dirty = ed.tabs().get(index).is_some_and(|t| t.is_dirty());
-            (dirty, kind)
-        });
-
+        let kind = self.with_editor(|ed| ed.check_tab_external_change(index));
         match kind {
             Some(ExternalChangeKind::Modified) => {
-                if unsaved_hint || is_dirty {
-                    remember_unique_path(&mut self.workspace_state.conflicted_files, path);
-                    if let Some(id) = self.editor.tab(index).map(|tab| tab.id()) {
-                        self.documents_ask_changed(super::documents::Changed::Tab(id));
-                    }
-                    (true, None)
-                } else {
-                    let reloaded = self.with_editor(|ed| ed.accept_external_change(index));
-                    match reloaded {
-                        Ok(()) => {
-                            remove_matching_path(&mut self.workspace_state.conflicted_files, path);
-                            (true, None)
-                        }
-                        Err(err) => (
-                            false,
-                            Some((
-                                format!("Could not reload '{}': {err}", display_name(path)),
-                                true,
-                            )),
-                        ),
-                    }
+                if let Some(id) = self.editor.tab(index).map(|tab| tab.id()) {
+                    self.documents_handle_external(vec![(id, ExternalChangeKind::Modified)]);
                 }
+                if self.editor.tab(index).is_some_and(|tab| tab.external_change().is_pending()) {
+                    remember_unique_path(&mut self.workspace_state.conflicted_files, path);
+                } else {
+                    remove_matching_path(&mut self.workspace_state.conflicted_files, path);
+                }
+                (true, None)
             }
             Some(ExternalChangeKind::Deleted) => {
                 remember_unique_path(&mut self.workspace_state.conflicted_files, path);
@@ -987,7 +1044,7 @@ impl super::HexApp {
                     true,
                     Some((
                         format!(
-                            "{} was deleted on disk. Save to bring it back.",
+                            "{} was deleted on disk. Save to restore it.",
                             display_name(path)
                         ),
                         true,
@@ -1062,9 +1119,9 @@ impl super::HexApp {
         let notice = if kept_dirty > 0 {
             Some((
                 match kept_dirty {
-                    1 => format!("{} was deleted. One file with unsaved changes stays open.", display_name(target)),
+                    1 => format!("Deleted {}. One file with unsaved changes stays open.", display_name(target)),
                     _ => format!(
-                        "{} was deleted. {kept_dirty} files with unsaved changes stay open.",
+                        "Deleted {}. {kept_dirty} files with unsaved changes stay open.",
                         display_name(target)
                     ),
                 },
@@ -1185,12 +1242,12 @@ impl super::HexApp {
         let notice = if let Some(warning) = backup_warnings.first() {
             Some((
                 format!(
-                    "Renamed, but {} kept at the old name: {warning}{}",
+                    "Renamed. Old name kept for {}: {warning}{}",
                     counted(backup_warnings.len(), "recovery backup"),
                     if collisions.is_empty() {
                         String::new()
                     } else {
-                        format!(" ({} could not be retargeted)", counted(collisions.len(), "tab"))
+                        format!(" ({} not updated)", counted(collisions.len(), "tab"))
                     }
                 ),
                 true,
@@ -1198,13 +1255,13 @@ impl super::HexApp {
         } else if !collisions.is_empty() {
             Some((
                 format!(
-                    "Could not retarget {} to {} ({}); open tabs kept at the old path{}",
+                    "Can't update {} to {} ({}). The open tabs keep the old path{}",
                     counted(collisions.len(), "tab"),
                     collisions.join(", "),
                     if kept_dirty > 0 {
-                        "unsaved edits preserved"
+                        "unsaved changes are kept"
                     } else {
-                        "destination already open"
+                        "the target is already open"
                     },
                     if moved > 0 {
                         format!(". {} moved", counted(moved, "other tab"))
@@ -1350,21 +1407,21 @@ fn strip_path_prefix(path: &Path, root: &Path) -> Option<PathBuf> {
 /// Starts a tab in `cwd` with the usual shell. A first terminal action discovers the machine's
 /// shells (no shell starts until one is asked for, as `terminal_show` does).
 #[cfg(not(target_arch = "wasm32"))]
-fn open_terminal_tab_in(term: &mut Terminal, cwd: &str) -> Result<(), String> {
+fn open_terminal_tab_in(term: &mut TerminalTabs, cwd: &str) -> Result<(), String> {
     if term.wants_profiles() {
         term.discover_machine_profiles(true);
     }
     let Some(profile) = term.usual_profile().cloned() else {
-        return Err("No shell profile is available".to_owned());
+        return Err("No shell profile available".to_owned());
     };
     let id = term.open_tab(Some(&profile), Some(cwd), false);
     term.start_shell_in_tab(id, &profile, Some(cwd))
-        .map_err(|err| format!("Cannot start {}: {err}", profile.name))
+        .map_err(|err| format!("Can't start {}: {err}", profile.name))
 }
 
 #[cfg(target_arch = "wasm32")]
-fn open_terminal_tab_in(_term: &mut Terminal, _cwd: &str) -> Result<(), String> {
-    Err("A native shell is not available in the browser".to_owned())
+fn open_terminal_tab_in(_term: &mut TerminalTabs, _cwd: &str) -> Result<(), String> {
+    Err("Native shells aren't available in the browser".to_owned())
 }
 
 /// Shows `path` in the system's file manager with it selected (Windows `explorer /select`,
@@ -1418,7 +1475,7 @@ fn reveal_in_system(path: &Path, all: &[PathBuf]) -> Result<(), String> {
 
 #[cfg(target_arch = "wasm32")]
 fn reveal_in_system(_path: &Path, _all: &[PathBuf]) -> Result<(), String> {
-    Err("the system file manager is not available in the browser".to_owned())
+    Err("the file manager isn't available in the browser".to_owned())
 }
 
 #[cfg(test)]
