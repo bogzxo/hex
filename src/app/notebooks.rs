@@ -92,6 +92,11 @@ struct Open {
 }
 
 impl HexApp {
+    /// The file of the notebook, while its tab is the one in front. The tab itself is one without a file.
+    pub(super) fn notebooks_file_in_front(&self) -> Option<&Path> {
+        self.notebooks_state.open.as_ref()?.path.as_deref().filter(|_| self.notebooks_is_active())
+    }
+
     /// The tab of the open notebook.
     pub(super) fn notebooks_tab(&self) -> Option<TabId> {
         self.notebooks_state.open.as_ref().map(|open| open.tab)
@@ -227,9 +232,11 @@ impl HexApp {
             .as_ref()
             .and_then(|p| p.file_name())
             .map_or_else(|| "Notebook".to_owned(), |n| n.to_string_lossy().into_owned());
+        let language = notebook.language().to_owned();
         let tab = self.with_editor(|ed| {
             let id = ed.new_file();
             if let Some(tab) = ed.tab_by_id_mut(id) {
+                tab.set_language(&language);
                 tab.document_mut().set_text(text.clone());
                 tab.set_display_name(tab_title.clone());
                 tab.text_is_saved();
@@ -841,6 +848,22 @@ mod tests {
         assert!(hex.tools_handle_command("debug.trust_workspace_and_run"));
         assert!(hex.tools.policy.trusts(&project) && hex.tools_state.after_trust.is_none());
         assert!(hex.notebooks_state.kernel.is_none());
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_notebook_has_the_colors_of_its_language_and_is_selected_in_explorer() {
+        let (mut window, folder) = with_a_file("shown-notebook");
+        let path = folder.join("project").join("shown.ipynb");
+        let cell = r#"{"cell_type": "code", "id": "a", "metadata": {}, "execution_count": null, "outputs": [], "source": ["import os"]}"#;
+        std::fs::write(&path, format!(r#"{{"cells": [{cell}], "metadata": {{}}, "nbformat": 4, "nbformat_minor": 5}}"#)).unwrap();
+        let hex = app(&mut window);
+        assert_eq!(hex.notebooks_file_in_front(), None);
+        hex.notebooks_open(&path);
+        assert_eq!(hex.editor.active_tab().expect("its tab").language_id(), "python");
+        assert_eq!(hex.notebooks_file_in_front(), Some(path.as_path()));
+        assert!(!hex.notebooks_unsaved(), "a language is no change");
         drop(window);
         let _ = std::fs::remove_dir_all(folder);
     }

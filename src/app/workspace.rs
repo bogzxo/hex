@@ -721,7 +721,7 @@ impl super::HexApp {
 
     /// Expand ancestors and select the currently active editor file in the Explorer tree.
     pub(super) fn workspace_reveal_active_file(&mut self) -> bool {
-        let Some(active) = self.editor.active_path().map(Path::to_path_buf) else {
+        let Some(active) = self.editor.active_path().or_else(|| self.notebooks_file_in_front()).map(Path::to_path_buf) else {
             return false;
         };
         self.workspace_reveal_path(&active)

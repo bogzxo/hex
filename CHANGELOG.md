@@ -48,6 +48,7 @@ Not yet released.
 
 - Saving changes only the cells that were edited or run. All other bytes of the file are kept, including indentation, key order, line endings and unknown fields. Before, the whole file was reformatted.
 - Output with a progress bar is no longer inserted into the code of its cell when the notebook is opened.
+- The code of a notebook is highlighted in the language of its kernel, and Explorer selects the open notebook.
 
 ### Language servers
 
