@@ -224,6 +224,18 @@
           "proven": "Created, built, 1 test passed. .NET SDK 11.0.100. Windows 11, 28 Dec 2026."
         },
         {
+          "id": "tests",
+          "name": "Test Project",
+          "about": "xUnit tests",
+          "says": "Test project for existing code",
+          "words": ["xunit", "unit"],
+          "tests": "3, xUnit",
+          "later": "The first build of the tests loads xUnit from nuget.org.",
+          "files": "csharp/tests",
+          "opens": "FirstTests.cs",
+          "proven": "Created, built, all tests passed. .NET SDK 11.0.100. Windows 11, 28 Dec 2026."
+        },
+        {
           "id": "web_api",
           "name": "Web API",
           "about": "HTTP server, JSON",
@@ -236,18 +248,6 @@
           "files": "csharp/web_api",
           "opens": "{{pascal}}/Program.cs",
           "proven": "Created, stopped at a breakpoint with F5 and served, 1 test passed. .NET SDK 11.0.100, netcoredbg 3.2.0. Windows 11, 28 Dec 2026."
-        },
-        {
-          "id": "tests",
-          "name": "Test Project",
-          "about": "xUnit tests",
-          "says": "Test project for existing code",
-          "words": ["xunit", "unit"],
-          "tests": "3, xUnit",
-          "later": "The first build of the tests loads xUnit from nuget.org.",
-          "files": "csharp/tests",
-          "opens": "FirstTests.cs",
-          "proven": "Created, built, all tests passed. .NET SDK 11.0.100. Windows 11, 28 Dec 2026."
         },
         {
           "id": "blazor",

@@ -80,7 +80,7 @@ const PROOFS: &[Proof] = &[
     Proof { of: ("cpp", "sdl3"), stack: "SDL3", stops: &[("src/main.cpp", "SDL_Window* window")], breaks: ("tests/ball_test.cpp", "ball.x != 95.0F", "ball.x != 96.0F"), says: "found 95", ..NOTHING },
     Proof { of: ("cpp", "vcpkg"), stack: "vcpkg", stops: &[("src/main.cpp", "std::cout <<")], breaks: breaks("tests/greeting_test.cpp", &NOTHING), ..NOTHING },
     Proof { of: ("cpp", "qt"), stack: "Qt", stops: &[("src/main.cpp", "QApplication app")], breaks: breaks("tests/counter_test.cpp", &CLICKS), ..CLICKS },
-    Proof { of: ("d", "vibe"), stack: "vibe.d", stops: &[("source/app.d", "response.writeJsonBody")], asks: "/greetings/Ada", breaks: ("source/app.d", "== \"Hello, Ada!\"", "== \"Hello, Eve!\""), says: "app.d", ..NOTHING },
+    Proof { of: ("d", "vibe"), stack: "vibe.d", stops: &[("source/app.d", "response.writeJsonBody")], asks: "/greetings/Ada", breaks: ("source/greetings.d", "== \"Hello, Ada!\"", "== \"Hello, Eve!\""), says: "greetings.d", ..NOTHING },
 ];
 
 /// Goes on frame by frame for as long as a first build takes.
@@ -249,8 +249,8 @@ fn prove(folder: &Path, proof: &Proof) {
 
 #[test]
 #[ignore = "loads packages of many languages from the network"]
-fn a_new_project_of_a_stack_stops_at_a_breakpoint_and_its_tests_pass() {
-    alone("stacks::a_new_project_of_a_stack_stops_at_a_breakpoint_and_its_tests_pass", &["hidl"], |folder| {
+fn a_stack_runs_and_is_tested() {
+    alone("stacks::a_stack_runs_and_is_tested", &["hidl"], |folder| {
         let wanted = std::env::var("HEX_TEST_STACKS").unwrap_or_default();
         let wanted: Vec<&str> = wanted.split(',').filter(|one| !one.is_empty()).collect();
         let mut tried = 0;

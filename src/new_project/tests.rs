@@ -56,6 +56,10 @@ fn the_table_is_whole() {
     let mut ids = HashSet::new();
     let setups: HashSet<_> = default_tool_requirements().into_iter().map(|tool| tool.id).chain(default_server_catalog().into_iter().map(|it| it.name)).collect();
     for language in &table().languages {
+        let parts: Vec<_> = language.types.chunk_by(|a, b| a.group == b.group).map(|part| part[0].group).collect();
+        if (1..parts.len()).any(|at| parts[..at].contains(&parts[at])) {
+            wrong.push(format!("{} shows the title of a group twice", language.id));
+        }
         if !ids.insert(language.id.clone()) {
             wrong.push(format!("duplicate file {}", language.id));
         }

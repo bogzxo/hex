@@ -187,16 +187,25 @@ pub fn dub_commands(project: &TestProject) -> Vec<PlannedCommand> {
 pub fn dub_results(output: &[String], exit: Option<i32>, known: &[TestCase]) -> Vec<ParsedResult> {
     // `core.exception.AssertError@source/app.d(10): 3 is not 4`, or without the kind of the error.
     static FAILED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:[\w.]+@)?(\S.*?\.di?)\((\d+)\):\s*(?:\[unittest\]\s*)?(.*)$").expect("a pattern of a failure"));
+    static MAIN_FILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"Excluding main source file (.+?) from test").expect("a pattern of the main file"));
     let result = |test: &TestCase, outcome| ParsedResult { name: test.full_name.clone(), result: TestResult::new(outcome) };
-    if exit == Some(0) {
-        return known.iter().map(|test| result(test, TestOutcome::Passed)).collect();
+    // dub builds the tests without the file that has `main`, and says so. Its blocks never run, also with exit code 0.
+    let left_out = output.iter().find_map(|line| MAIN_FILE.captures(line)).map(|found| found[1].replace('\\', "/"));
+    let is_left_out = |test: &&TestCase| left_out.as_ref().is_some_and(|file| *file == test.suite || file.ends_with(&format!("/{}", test.suite)));
+    let (never_ran, known): (Vec<&TestCase>, Vec<&TestCase>) = known.iter().partition(is_left_out);
+    let mut results: Vec<ParsedResult> = never_ran.into_iter().map(|test| result(test, TestOutcome::Skipped)).collect();
+    for skipped in &mut results {
+        skipped.result.message = "dub test leaves out the main source file. Move this test to another module.".to_owned();
     }
-    let mut results: Vec<ParsedResult> = Vec::new();
+    if exit == Some(0) {
+        results.extend(known.iter().copied().map(|test| result(test, TestOutcome::Passed)));
+        return results;
+    }
     let mut stopped: Vec<(&str, usize)> = Vec::new();
     for line in output {
         let Some(failed) = FAILED.captures(line.trim_end()) else { continue };
         let (file, at) = (failed[1].replace('\\', "/"), failed[2].parse::<usize>().unwrap_or(0));
-        let in_file = known.iter().filter(|test| file == test.suite || file.ends_with(&format!("/{}", test.suite)));
+        let in_file = known.iter().copied().filter(|test| file == test.suite || file.ends_with(&format!("/{}", test.suite)));
         let Some(test) = in_file.filter(|test| test.line <= at).last() else { continue };
         // The compiler says its errors in the same form, but then no test ran at all.
         if failed[3].starts_with("Error:") || stopped.iter().any(|(suite, _)| *suite == test.suite) {
@@ -210,7 +219,7 @@ pub fn dub_results(output: &[String], exit: Option<i32>, known: &[TestCase]) -> 
     }
     if !stopped.is_empty() {
         let ran = |test: &&TestCase| stopped.iter().all(|(suite, line)| *suite != test.suite || test.line < *line);
-        results.extend(known.iter().filter(ran).map(|test| result(test, TestOutcome::Passed)));
+        results.extend(known.iter().copied().filter(ran).map(|test| result(test, TestOutcome::Passed)));
     }
     results
 }
@@ -257,6 +266,8 @@ mod tests {
         let of = |name: &str| all.iter().find(|it| it.name.ends_with(name)).map(|it| it.result.outcome);
         assert_eq!((of("a cart adds"), of("unittest 1"), of("unittest 3")), (Some(TestOutcome::Failed), Some(TestOutcome::Passed), None));
         assert_eq!(dub_results(&[], Some(0), &tests).len(), 3);
+        let left_out = ["Excluding main source file source/app.d from test.".to_owned()];
+        assert!(dub_results(&left_out, Some(0), &tests).iter().all(|test| test.result.outcome == TestOutcome::Skipped));
         // It wasn't even built.
         assert!(dub_results(&["source/app.d(10): Error: undefined identifier `add`".to_owned()], Some(2), &tests).is_empty());
     }

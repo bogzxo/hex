@@ -1,3 +1,4 @@
+import greetings : greeting;
 import vibe.vibe;
 
 void main()
@@ -13,21 +14,11 @@ URLRouter routes()
 {
     auto router = new URLRouter;
     router.get("/", (scope request, scope response) { response.writeBody("Hello, world!"); });
-    router.get("/greetings/:name", &greeting);
+    router.get("/greetings/:name", &greet);
     return router;
 }
 
-void greeting(scope HTTPServerRequest request, scope HTTPServerResponse response)
+void greet(scope HTTPServerRequest request, scope HTTPServerResponse response)
 {
-    response.writeJsonBody(["text": textFor(request.params["name"])]);
-}
-
-string textFor(string name)
-{
-    return "Hello, " ~ name ~ "!";
-}
-
-unittest
-{
-    assert(textFor("Ada") == "Hello, Ada!");
+    response.writeJsonBody(["text": greeting(request.params["name"])]);
 }
