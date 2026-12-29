@@ -168,6 +168,11 @@ impl Masks {
         self.iter().filter(move |(path, mask)| !mask.is_saved() && source.contains(*path))
     }
 
+    /// When the last of the files that `source` names was written.
+    pub fn written(&self, source: &str) -> Option<SystemTime> {
+        self.iter().filter(|(path, _)| source.contains(*path)).filter_map(|(_, mask)| mask.written).max()
+    }
+
     pub fn newest(&self) -> u64 {
         self.0.values().map(|mask| mask.state.max(mask.saved)).max().unwrap_or_default()
     }
