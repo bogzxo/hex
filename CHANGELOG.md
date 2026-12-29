@@ -10,6 +10,8 @@ Changes in Hex, by version.
 - **Inspector:** `loading` sets whether an entity is loaded always or near the camera. For `auto`, the line below names the reason, for example the script that uses the entity. Select it to open that line.
 - **Areas:** the component `Area3D` adds another scene file to the open scene. The button Open Area in the Inspector opens that file on its own.
 - **Profiler:** the number of loaded and waiting cells and their memory.
+- **Fog in one place:** Add > Local Fog and Color has Ground Mist, Mist Over Water and Dust, made with the component `FogVolume3D`. The viewport shows the outline as a box or an ellipsoid. Shafts in the group Fog of the Environment tab sets the strength of light shafts.
+- **Shadows only:** Casts shadow of a `Mesh3D` is `on`, `off` or `only`. With `only`, the mesh is hidden and still casts a shadow, for example the body of a first-person player.
 - **Models are prepared ahead.** Models of a project are processed in the background as soon as they are added, so scenes open without waiting. The status bar shows how many are left.
 
 ## HexRS 5.0.1

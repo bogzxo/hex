@@ -26,6 +26,8 @@ use horizon_ui::look::{Icon, State, corner, height, icon, line, space, text};
 pub(super) const ENVIRONMENT: &str = "Environment3D";
 /// The component of a place with fog and colors of its own.
 pub(super) const VOLUME: &str = "EnvironmentVolume3D";
+/// The component of fog in one place, which has no preset.
+pub(super) const FOG: &str = "FogVolume3D";
 const SUN: &str = "DirectionalLight3D";
 const CAMERA: &str = "Camera3D";
 
@@ -171,6 +173,14 @@ pub(super) const WEATHERS: &[(&str, &[(&str, &str)])] = &[
 
 /// The heading of the volumes in the menu for new entities.
 pub(super) const VOLUME_MENU: &str = "Environment Volume";
+
+/// Fog to begin with: its name in the menu, its fields and how far above the ground its middle is.
+pub(super) const FOG_MENU: &str = "Fog Volume";
+pub(super) const FOGS: [(&str, &str, f32); 3] = [
+    ("Ground Mist", "size: (20, 2, 20)\ndensity: 0.12\nedge_fade: 0.8", 1.0),
+    ("Mist Over Water", "shape: sphere\nsize: (16, 2.5, 12)\ndensity: 0.15\nedge_fade: 0.9", 0.6),
+    ("Dust", "size: (8, 4, 8)\ndensity: 0.04\ncolor: 0xE8DCC4\nedge_fade: 0.4", 2.0),
+];
 
 /// A place with fog and colors of its own to begin with.
 pub(super) struct ReadyVolume {

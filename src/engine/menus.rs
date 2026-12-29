@@ -41,7 +41,7 @@ impl EngineWorkspaceView {
                 Some(("Particles", _)) => Icon::PARTICLES,
                 Some(("Water", _)) => Icon::WATER,
                 Some(("Terrain", _)) => Icon::TERRAIN,
-                Some((environment3d::WEATHER_MENU | environment3d::VOLUME_MENU, _)) => Icon::CLOUD,
+                Some((environment3d::WEATHER_MENU | environment3d::VOLUME_MENU | environment3d::FOG_MENU, _)) => Icon::CLOUD,
                 // No component has a space in its name, the player that comes with its script has.
                 _ if what.contains(' ') => Icon::PERSON,
                 _ => scene_tree::sign_of_kind(what).unwrap_or(Icon::ENTITY),
