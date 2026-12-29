@@ -42,6 +42,12 @@ Not yet released.
 ### Markdown
 
 - Code blocks marked `hidl` or `hor` are highlighted as in the HIDL editor: in Markdown files, the preview, chats, and hover cards.
+- **Formulas:** Markdown pages draw LaTeX between `$` or `$$` and in `math` code blocks. The rules for dollar signs are those of GitHub. The context menu copies the LaTeX source. An invalid formula shows its source, the error and a link to the line.
+
+### Notebooks
+
+- Saving changes only the cells that were edited or run. All other bytes of the file are kept, including indentation, key order, line endings and unknown fields. Before, the whole file was reformatted.
+- Output with a progress bar is no longer inserted into the code of its cell when the notebook is opened.
 
 ### Language servers
 

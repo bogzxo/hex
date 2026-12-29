@@ -16,7 +16,9 @@
 //! the outputs, run count and metadata of the cells that are still there; a marker without a known
 //! id is a new cell, and a cell without a marker is deleted.
 
-use super::model::{CellKind, Notebook, NotebookCell, new_id};
+use std::collections::HashSet;
+
+use super::model::{CellKind, Notebook, NotebookCell};
 
 /// The start of a cell.
 pub const MARKER: &str = "# %%";
@@ -41,43 +43,59 @@ impl Rendered {
     }
 }
 
-/// The notebook as text, with the outputs of the code cells when `outputs` is set.
+/// The notebook as text, with the outputs of the code cells when `outputs` is set. A line ends with `\n` in it, as in
+/// the editor, whatever the notebook has.
 #[must_use]
 pub fn render(notebook: &Notebook, outputs: bool) -> Rendered {
     let mut lines: Vec<String> = Vec::new();
     let mut starts = Vec::with_capacity(notebook.cells.len());
     for cell in &notebook.cells {
         starts.push(lines.len());
-        lines.push(marker_line(cell));
-        for line in cell.source.split('\n') {
-            lines.push(match cell.kind {
-                CellKind::Code => line.to_owned(),
-                CellKind::Markdown | CellKind::Raw if line.is_empty() => "#".to_owned(),
-                CellKind::Markdown | CellKind::Raw => format!("# {line}"),
-            });
-        }
-        if outputs && cell.kind == CellKind::Code && !cell.outputs_hidden() {
-            let text = cell.output_text();
-            let shown: Vec<&str> = text.trim_end().split('\n').collect();
-            if !text.trim().is_empty() {
-                for line in shown.iter().take(MAX_OUTPUT_LINES) {
-                    lines.push(format!("{OUTPUT_MARK}{}", line.trim_end_matches('\r')));
-                }
-                if shown.len() > MAX_OUTPUT_LINES {
-                    lines.push(format!(
-                        "{OUTPUT_MARK}... {} more lines",
-                        shown.len() - MAX_OUTPUT_LINES
-                    ));
-                }
-            }
-        }
-        lines.push(String::new());
+        render_cell(cell, outputs, &mut lines);
     }
+    Rendered { text: text_of_lines(&lines), starts }
+}
+
+fn text_of_lines(lines: &[String]) -> String {
     let mut text = lines.join("\n");
     if !lines.is_empty() {
         text.push('\n');
     }
-    Rendered { text, starts }
+    text
+}
+
+fn render_cell(cell: &NotebookCell, outputs: bool, lines: &mut Vec<String>) {
+    lines.push(marker_line(cell));
+    let source = cell.source.replace("\r\n", "\n").replace('\r', "\n");
+    lines.extend(source.split('\n').map(|line| match cell.kind {
+        CellKind::Code => line.to_owned(),
+        CellKind::Markdown | CellKind::Raw if line.is_empty() => "#".to_owned(),
+        CellKind::Markdown | CellKind::Raw => format!("# {line}"),
+    }));
+    if outputs {
+        lines.extend(output_lines(cell));
+    }
+    lines.push(String::new());
+}
+
+/// The lines below the source of a cell that show its outputs.
+fn output_lines(cell: &NotebookCell) -> Vec<String> {
+    if cell.kind != CellKind::Code || cell.outputs_hidden() {
+        return Vec::new();
+    }
+    let text = cell.output_text();
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    let all: Vec<&str> = text.trim_end().split('\n').collect();
+    // What was written over itself, such as a progress bar, stands as it was at the end.
+    let at_the_end = |line: &&str| line.trim_end_matches('\r').rsplit('\r').next().unwrap_or_default().to_owned();
+    let mut lines: Vec<String> =
+        all.iter().take(MAX_OUTPUT_LINES).map(at_the_end).map(|line| format!("{OUTPUT_MARK}{line}")).collect();
+    if all.len() > MAX_OUTPUT_LINES {
+        lines.push(format!("{OUTPUT_MARK}... {} more lines", all.len() - MAX_OUTPUT_LINES));
+    }
+    lines
 }
 
 fn marker_line(cell: &NotebookCell) -> String {
@@ -89,12 +107,12 @@ fn marker_line(cell: &NotebookCell) -> String {
     format!("{MARKER}{kind} {}", cell.id)
 }
 
-/// One cell as the text has it.
+/// What the text has from one marker to the next.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Parsed {
+struct Block<'a> {
     kind: CellKind,
     id: String,
-    source: String,
+    lines: Vec<&'a str>,
 }
 
 fn parse_marker(line: &str) -> Option<(CellKind, String)> {
@@ -117,88 +135,107 @@ fn parse_marker(line: &str) -> Option<(CellKind, String)> {
     Some((kind, id))
 }
 
-fn parse(text: &str) -> Vec<Parsed> {
-    let mut cells: Vec<(CellKind, String, Vec<&str>)> = Vec::new();
+fn blocks(text: &str) -> Vec<Block<'_>> {
+    let mut blocks: Vec<Block<'_>> = Vec::new();
     let mut preamble: Vec<&str> = Vec::new();
     for line in text.lines() {
         if let Some((kind, id)) = parse_marker(line) {
-            cells.push((kind, id, Vec::new()));
-        } else if let Some(last) = cells.last_mut() {
-            last.2.push(line);
+            blocks.push(Block { kind, id, lines: Vec::new() });
+        } else if let Some(last) = blocks.last_mut() {
+            last.lines.push(line);
         } else {
             preamble.push(line);
         }
     }
-    let mut out = Vec::new();
     if preamble.iter().any(|line| !line.trim().is_empty()) {
-        cells.insert(0, (CellKind::Code, String::new(), preamble));
+        blocks.insert(0, Block { kind: CellKind::Code, id: String::new(), lines: preamble });
     }
-    for (kind, id, mut lines) in cells {
-        lines.retain(|line| !line.starts_with(OUTPUT_MARK) && *line != "#>");
-        if lines.last().is_some_and(|line| line.is_empty()) {
-            lines.pop();
+    blocks
+}
+
+/// The source that `block` holds. `cell` is what its id belonged to so far.
+fn source_in(block: &Block<'_>, cell: Option<&NotebookCell>) -> String {
+    let is_output = |line: &str| line.starts_with(OUTPUT_MARK) || line == "#>";
+    let mut lines = block.lines.clone();
+    let shown = cell.map(output_lines).unwrap_or_default();
+    let place = (!shown.is_empty()).then(|| lines.windows(shown.len()).rposition(|lines| lines == shown)).flatten();
+    if let Some(place) = place {
+        lines.drain(place..place + shown.len());
+    } else {
+        // Somebody wrote in the outputs. Lines that look like them, but were in the source before, stay.
+        lines.retain(|line| !is_output(line) || cell.is_some_and(|cell| cell.source.lines().any(|had| had == *line)));
+    }
+    if lines.last().is_some_and(|line| line.is_empty()) {
+        lines.pop();
+    }
+    let source = match block.kind {
+        CellKind::Code => lines.join("\n"),
+        CellKind::Markdown | CellKind::Raw => {
+            let bare = |line: &&'_ str| line.strip_prefix("# ").or_else(|| line.strip_prefix('#')).unwrap_or(line).to_owned();
+            lines.iter().map(bare).collect::<Vec<_>>().join("\n")
         }
-        let source = match kind {
-            CellKind::Code => lines.join("\n"),
-            CellKind::Markdown | CellKind::Raw => lines
-                .iter()
-                .map(|line| {
-                    line.strip_prefix("# ")
-                        .or_else(|| line.strip_prefix('#'))
-                        .unwrap_or(line)
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
-        };
-        out.push(Parsed { kind, id, source });
-    }
-    out
+    };
+    // A source with the line ends of Windows keeps them.
+    let windows = cell.is_some_and(|cell| cell.source.contains("\r\n") && !cell.source.replace("\r\n", "").contains('\n'));
+    if windows { source.replace('\n', "\r\n") } else { source }
 }
 
 /// Puts the text back into `notebook`: cells keep what they had (outputs, run count, metadata)
 /// where their marker's id is found, with the new source and kind; the rest are new or gone.
+/// A cell whose lines are those that [`render`] made of it stays as it is, whatever they look like.
 /// Returns whether the notebook changed.
 pub fn apply(notebook: &mut Notebook, text: &str) -> bool {
-    let parsed = parse(text);
-    let mut old: Vec<Option<NotebookCell>> = std::mem::take(&mut notebook.cells)
-        .into_iter()
-        .map(Some)
-        .collect();
-    let before: Vec<NotebookCell> = old.iter().flatten().cloned().collect();
-    let mut used: Vec<String> = Vec::new();
-    let mut cells = Vec::with_capacity(parsed.len());
-    for item in parsed {
-        let found = if item.id.is_empty() || used.contains(&item.id) {
-            None
-        } else {
-            old.iter_mut()
-                .find(|cell| cell.as_ref().is_some_and(|cell| cell.id == item.id))
-                .and_then(Option::take)
-        };
-        let mut cell = found.unwrap_or_else(|| {
-            let mut cell = NotebookCell::new(item.kind);
-            if !item.id.is_empty() && !used.contains(&item.id) {
-                cell.id = item.id.clone();
+    let blocks = blocks(text);
+    let count = notebook.cells.len();
+    let mut old: Vec<Option<NotebookCell>> = std::mem::take(&mut notebook.cells).into_iter().map(Some).collect();
+    let mut used: HashSet<String> = HashSet::new();
+    let mut cells = Vec::with_capacity(blocks.len());
+    // Which of the old cells each one was.
+    let mut came_from = Vec::with_capacity(blocks.len());
+    let mut changed = false;
+    let mut at = 0;
+    while let Some(block) = blocks.get(at) {
+        at += 1;
+        let place = old.iter().position(|cell| cell.as_ref().is_some_and(|cell| !block.id.is_empty() && cell.id == block.id));
+        let cell = if let Some((place, mut cell)) = place.and_then(|place| Some((place, old[place].take()?))) {
+            came_from.push(place);
+            let mut own = Vec::new();
+            render_cell(&cell, true, &mut own);
+            let own = text_of_lines(&own);
+            let own = self::blocks(&own);
+            if blocks[at - 1..].starts_with(&own) {
+                // A line in it may look like a marker.
+                at += own.len() - 1;
+            } else {
+                // The one that its lines had, before somebody wrote in them.
+                let was = source_in(&own[0], Some(&cell));
+                let source = source_in(block, Some(&cell));
+                if own.len() > 1 || source != was {
+                    changed |= cell.source != source;
+                    cell.source = source;
+                }
+                if cell.kind != block.kind {
+                    changed = true;
+                    cell.kind = block.kind;
+                    if block.kind != CellKind::Code {
+                        cell.clear_outputs();
+                    }
+                }
             }
             cell
-        });
-        if cell.id.is_empty() || used.contains(&cell.id) {
-            cell.id = new_id();
-        }
-        if cell.kind != item.kind {
-            cell.kind = item.kind;
-            if item.kind != CellKind::Code {
-                cell.outputs.clear();
-                cell.execution_count = None;
+        } else {
+            changed = true;
+            let mut cell = NotebookCell::with_source(block.kind, source_in(block, None));
+            if !block.id.is_empty() && !used.contains(&block.id) {
+                cell.id.clone_from(&block.id);
             }
-        }
-        cell.source = item.source;
-        used.push(cell.id.clone());
+            cell
+        };
+        used.insert(cell.id.clone());
         cells.push(cell);
     }
-    let changed = cells != before;
     notebook.cells = cells;
-    changed
+    changed || came_from.len() != count || !came_from.is_sorted()
 }
 
 #[cfg(test)]
