@@ -22,6 +22,7 @@ pub enum ProjectTemplate {
     SampleSuperSolstice,
     SampleRadHorizonRacer,
     SampleSolsticeDungeon,
+    SampleForest,
 }
 
 impl ProjectTemplate {
@@ -35,10 +36,11 @@ impl ProjectTemplate {
     ];
 
     /// Sample games shown in the lower sample strip.
-    pub const SAMPLES: [Self; 3] = [
+    pub const SAMPLES: [Self; 4] = [
         Self::SampleSuperSolstice,
         Self::SampleRadHorizonRacer,
         Self::SampleSolsticeDungeon,
+        Self::SampleForest,
     ];
 
     #[must_use]
@@ -47,6 +49,7 @@ impl ProjectTemplate {
             Self::SampleSuperSolstice => Some("super_solstice"),
             Self::SampleRadHorizonRacer => Some("rad_horizon_racer"),
             Self::SampleSolsticeDungeon => Some("solstice_dungeon"),
+            Self::SampleForest => Some("forest"),
             _ => None,
         }
     }
@@ -62,6 +65,7 @@ impl ProjectTemplate {
             Self::SampleSuperSolstice => "Super Solstice",
             Self::SampleRadHorizonRacer => "Rad Horizon Racer",
             Self::SampleSolsticeDungeon => "Solstice Dungeon",
+            Self::SampleForest => "Forest",
         }
     }
 
@@ -76,6 +80,7 @@ impl ProjectTemplate {
             Self::SampleSuperSolstice => "Platformer",
             Self::SampleRadHorizonRacer => "Pseudo-3D",
             Self::SampleSolsticeDungeon => "Action RPG",
+            Self::SampleForest => "Landscape",
         }
     }
 
@@ -90,6 +95,7 @@ impl ProjectTemplate {
             Self::SampleSuperSolstice => "\u{2605}",
             Self::SampleRadHorizonRacer => "\u{2691}",
             Self::SampleSolsticeDungeon => "\u{2694}",
+            Self::SampleForest => "\u{25B2}",
         }
     }
 
@@ -116,6 +122,7 @@ impl ProjectTemplate {
                 "Race along the coast, over hills\nand past traffic, with turbo."
             }
             Self::SampleSolsticeDungeon => "Dash combat, torches, and enemies\nthat find their way to you.",
+            Self::SampleForest => "Walk through 14 km of hills, rivers\nand forest generated from a seed.",
         }
     }
 
@@ -129,6 +136,7 @@ impl ProjectTemplate {
             Self::SampleSuperSolstice => "scenes/Level1.scene.hor",
             Self::SampleRadHorizonRacer => "scenes/CoastHighway.scene.hor",
             Self::SampleSolsticeDungeon => "scenes/Dungeon1.scene.hor",
+            Self::SampleForest => "scenes/Forest.scene.hor",
         }
     }
 }
@@ -274,7 +282,8 @@ pub fn scaffold_project(
         | ProjectTemplate::Scene3d
         | ProjectTemplate::SampleSuperSolstice
         | ProjectTemplate::SampleRadHorizonRacer
-        | ProjectTemplate::SampleSolsticeDungeon => {}
+        | ProjectTemplate::SampleSolsticeDungeon
+        | ProjectTemplate::SampleForest => {}
         ProjectTemplate::CliScript => {
             let cli_src = format!(
                 r#"namespace {ns};
@@ -315,6 +324,12 @@ func add(a: int, b: int): int => a + b;\n"
     Ok((root, entry_path))
 }
 
+/// Those whose module is there. The forest isn't in the source tree.
+#[cfg(test)]
+fn installed_samples() -> impl Iterator<Item = ProjectTemplate> {
+    ProjectTemplate::SAMPLES.into_iter().filter(|sample| sample.sample_slug().is_some_and(samples::is_installed))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,7 +363,7 @@ mod tests {
         let _ = fs::remove_dir_all(&parent);
         fs::create_dir_all(&parent).expect("a temporary folder");
         let mut wrong = vec![];
-        for template in ProjectTemplate::ALL.into_iter().chain(ProjectTemplate::SAMPLES) {
+        for template in ProjectTemplate::ALL.into_iter().chain(installed_samples()) {
             for typing in TypingMode::ALL {
                 let name = format!("{template:?} {}", typing.as_str());
                 let (root, _) = scaffold_project(template, &parent.join(&name), &name, "Starter", typing).expect(&name);

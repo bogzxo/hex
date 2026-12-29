@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::hidl_project::TypingMode;
+use crate::hidl_project::samples::{find_sample, is_installed};
 use crate::tools::catalog::{default_server_catalog, default_tool_requirements};
 
 struct Folder(PathBuf);
@@ -47,7 +48,8 @@ fn inside(folder: &Path) -> Vec<(String, Vec<u8>)> {
 
 /// Each type with its language.
 fn every() -> impl Iterator<Item = (&'static Language, &'static ProjectType)> {
-    table().languages.iter().flat_map(|language| language.types.iter().map(move |one| (language, one)))
+    let is_there = |one: &&ProjectType| one.hidl.as_deref().and_then(find_sample).is_none_or(|sample| is_installed(sample.slug));
+    table().languages.iter().flat_map(move |language| language.types.iter().filter(is_there).map(move |one| (language, one)))
 }
 
 #[test]

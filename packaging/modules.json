@@ -70,6 +70,13 @@
       "about": "Super Solstice, Rad Horizon Racer and Solstice Dungeon with source",
       "needs": ["engine"],
       "files": [{ "from": "samples" }]
+    },
+    {
+      "id": "forest",
+      "name": "Forest Sample",
+      "about": "Streamed 3D landscape with trees, rivers and a first-person player",
+      "needs": ["engine"],
+      "files": [{ "from": "forest_sample", "to": "samples/forest" }]
     }
   ]
 }

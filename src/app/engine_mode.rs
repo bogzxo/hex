@@ -502,6 +502,7 @@ impl super::HexApp {
                 "Sample: Open Solstice Dungeon (Top-Down 2D)",
                 "",
             ),
+            command("sample.open_forest", "Sample: Open Forest (Streamed 3D Landscape)", ""),
         ]
     }
 
@@ -1422,7 +1423,7 @@ impl super::HexApp {
         true
     }
 
-    /// Open one of the three sample games in Hex by cloning it into a writable user
+    /// Open one of the sample games in Hex by cloning it into a writable user
     /// workspace (`%LOCALAPPDATA%\HexRS\sample_workspaces\<slug>`) so saving scenes,
     /// `.hex/settings.hor`, and publishing never dirty the module they come from.
     pub(super) fn engine_open_sample(&mut self, slug: &str) {
@@ -1430,6 +1431,14 @@ impl super::HexApp {
             self.set_status(format!("Unknown sample game '{slug}'."), true);
             return;
         };
+        if sample.is_large {
+            if crate::hidl_project::samples::is_installed(slug) {
+                self.new_project_open(Some(("hidl", slug)));
+            } else {
+                self.set_status(sample.missing(), true);
+            }
+            return;
+        }
         // Beside the rest of what this Hex keeps, so a run with its own data folder stays in it.
         let base = super::session::rust_hex_data_dir().unwrap_or_else(|| std::env::temp_dir().join("HexRS"));
         let dir = base.join("sample_workspaces").join(slug);

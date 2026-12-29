@@ -190,6 +190,7 @@ fn template_of(hidl: &str) -> Option<ProjectTemplate> {
         "super_solstice" => ProjectTemplate::SampleSuperSolstice,
         "rad_horizon_racer" => ProjectTemplate::SampleRadHorizonRacer,
         "solstice_dungeon" => ProjectTemplate::SampleSolsticeDungeon,
+        "forest" => ProjectTemplate::SampleForest,
         _ => return None,
     })
 }

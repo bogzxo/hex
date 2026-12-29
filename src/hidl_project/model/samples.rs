@@ -1,5 +1,5 @@
-//! The three sample games. They are a module of their own and lie beside the program when it is installed, because their art
-//! isn't free to use for others, and everything in the program itself is.
+//! The sample projects. The three games are a module of their own and lie beside the program when it is installed, because their
+//! art isn't free to use for others, and everything in the program itself is. The forest is another module because of its size.
 
 use std::fs;
 use std::io;
@@ -8,8 +8,6 @@ use std::path::{Path, PathBuf};
 use horizon::desktop::PlatformPaths;
 use sha2::{Digest, Sha256};
 
-/// What somebody reads who opens one without the module.
-pub const MISSING: &str = "Module not installed: Sample Games. Install it from Help > Modules and Updates.";
 /// What playing, publishing or a build leaves in the folder of a game.
 const LEFT: [&str; 5] = [".hex", "bin", "obj", "target", "dist"];
 /// In a copy of a sample: what Hex has written there, a line with checksum and path for each file.
@@ -27,10 +25,24 @@ pub struct SampleProject {
     pub default_name: &'static str,
     pub default_namespace: &'static str,
     pub entry_scene: &'static str,
+    /// The name of the module it comes with.
+    pub module: &'static str,
+    /// So large that Hex keeps no copy of its own. Opening it asks where the new project goes.
+    pub is_large: bool,
 }
 
-/// The three sample games.
-pub const SAMPLES: [SampleProject; 3] = [
+impl SampleProject {
+    /// What somebody reads who opens it without its module.
+    #[must_use]
+    pub fn missing(&self) -> String {
+        format!("Module not installed: {}. Install it from Help > Modules and Updates.", self.module)
+    }
+}
+
+/// The module with the three games.
+const GAMES: &str = "Sample Games";
+
+pub const SAMPLES: [SampleProject; 4] = [
     SampleProject {
         slug: "super_solstice",
         title: "Super Solstice (2D Side-Scroller)",
@@ -41,6 +53,8 @@ pub const SAMPLES: [SampleProject; 3] = [
         default_name: "super_solstice",
         default_namespace: "SuperSolstice",
         entry_scene: "scenes/Level1.scene.hor",
+        module: GAMES,
+        is_large: false,
     },
     SampleProject {
         slug: "rad_horizon_racer",
@@ -52,6 +66,8 @@ pub const SAMPLES: [SampleProject; 3] = [
         default_name: "rad_horizon_racer",
         default_namespace: "RadHorizonRacer",
         entry_scene: "scenes/CoastHighway.scene.hor",
+        module: GAMES,
+        is_large: false,
     },
     SampleProject {
         slug: "solstice_dungeon",
@@ -63,6 +79,21 @@ pub const SAMPLES: [SampleProject; 3] = [
         default_name: "solstice_dungeon",
         default_namespace: "SolsticeDungeon",
         entry_scene: "scenes/Dungeon1.scene.hor",
+        module: GAMES,
+        is_large: false,
+    },
+    SampleProject {
+        slug: "forest",
+        title: "Forest (Streamed 3D Landscape)",
+        short_title: "Forest",
+        badge: "Landscape",
+        summary: "Walk through 14 km of hills, rivers\nand forest generated from a seed.",
+        command_id: "sample.open_forest",
+        default_name: "forest",
+        default_namespace: "Forest",
+        entry_scene: "scenes/Forest.scene.hor",
+        module: "Forest Sample",
+        is_large: true,
     },
 ];
 
@@ -108,14 +139,21 @@ fn is_in(folder: &Path, slug: &str) -> bool {
     folder.join(slug).join("project.hor").is_file()
 }
 
-/// The files of a sample with their paths in it, separated by `/`. The error is [`MISSING`] if the module isn't there.
+/// The files of a sample with their paths in it, separated by `/`. The error is [`SampleProject::missing`] if the module isn't there.
 pub fn files_of(slug: &str) -> io::Result<Vec<(String, Vec<u8>)>> {
-    files_in(&folder().join(slug))
+    files_in(&folder().join(slug), slug)
 }
 
-fn files_in(root: &Path) -> io::Result<Vec<(String, Vec<u8>)>> {
+fn files_in(root: &Path, slug: &str) -> io::Result<Vec<(String, Vec<u8>)>> {
+    let read = |path: String| fs::read(root.join(&path)).map(|bytes| (path, bytes));
+    paths_in(root, slug)?.into_iter().map(read).collect()
+}
+
+/// The files of the sample at `root`, without what a run has left there.
+fn paths_in(root: &Path, slug: &str) -> io::Result<Vec<String>> {
     if !root.join("project.hor").is_file() {
-        return Err(io::Error::new(io::ErrorKind::NotFound, MISSING));
+        let why = find_sample(slug).map_or_else(|| format!("Unknown sample '{slug}'."), SampleProject::missing);
+        return Err(io::Error::new(io::ErrorKind::NotFound, why));
     }
     let (mut files, mut folders) = (Vec::new(), vec![root.to_path_buf()]);
     while let Some(folder) = folders.pop() {
@@ -128,8 +166,7 @@ fn files_in(root: &Path) -> io::Result<Vec<(String, Vec<u8>)>> {
             if kind.is_dir() {
                 folders.push(path);
             } else if kind.is_file() {
-                let name = path.strip_prefix(root).expect("a file of the sample").to_string_lossy().replace('\\', "/");
-                files.push((name, fs::read(&path)?));
+                files.push(path.strip_prefix(root).expect("a file of the sample").to_string_lossy().replace('\\', "/"));
             }
         }
     }
@@ -208,8 +245,15 @@ pub fn clone_sample(
     if clean_name.is_empty() {
         return Err("The project name can't be empty.".to_owned());
     }
-    let files = files_of(slug).map_err(|e| e.to_string())?;
-    write_files(&files, dest).map_err(|e| format!("Failed to write {}: {e}", dest.display()))?;
+    let from = folder().join(slug);
+    let copy = |path: String| {
+        let to = dest.join(&path);
+        fs::create_dir_all(to.parent().expect("a folder"))?;
+        // A copy of a file keeps that it can't be written to, and somebody may have installed the module that way.
+        fs::write(to, fs::read(from.join(path))?)
+    };
+    let paths = paths_in(&from, slug).map_err(|e| e.to_string())?;
+    paths.into_iter().try_for_each(copy).map_err(|e| format!("Failed to write {}: {e}", dest.display()))?;
 
     // Rewrite manifest package name/namespace only when the user customized them.
     let manifest_path = dest.join("project.hor");
@@ -329,16 +373,22 @@ fn replace_manifest_field(source: &str, key: &str, value: &str) -> Option<String
 mod tests {
     use super::*;
 
+    /// Those that lie in the source tree.
+    fn games() -> impl Iterator<Item = &'static SampleProject> {
+        SAMPLES.iter().filter(|sample| sample.module == GAMES)
+    }
+
     #[test]
     fn a_game_is_only_there_with_its_module() {
-        assert!(SAMPLES.iter().all(|sample| is_installed(sample.slug)));
+        assert!(games().all(|sample| is_installed(sample.slug)));
         let empty = tempfile::tempdir().expect("a folder");
         assert!(SAMPLES.iter().all(|sample| !is_in(empty.path(), sample.slug)));
     }
 
     #[test]
-    fn registry_contains_all_three_samples() {
-        assert_eq!(SAMPLES.len(), 3);
+    fn registry_contains_all_samples() {
+        assert_eq!((SAMPLES.len(), games().count()), (4, 3));
+        assert!(find_sample("forest").is_some_and(|forest| forest.is_large && forest.missing().contains("Forest Sample")));
         assert!(find_sample("super_solstice").is_some());
         assert!(find_sample("rad_horizon_racer").is_some());
         assert!(find_sample("solstice_dungeon").is_some());
@@ -350,7 +400,7 @@ mod tests {
 
     #[test]
     fn the_module_has_all_three_games_and_nothing_a_run_has_left() {
-        for sample in SAMPLES {
+        for sample in games() {
             let files = files_of(sample.slug).unwrap();
             for file in ["project.hor", sample.entry_scene] {
                 assert!(files.iter().any(|(path, _)| path == file), "{}/{file} is missing", sample.slug);
@@ -367,7 +417,7 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, file).unwrap();
         }
-        let names: Vec<_> = files_in(game.path()).unwrap().into_iter().map(|(name, bytes)| (name.as_bytes() == bytes, name)).collect();
+        let names: Vec<_> = files_in(game.path(), "super_solstice").unwrap().into_iter().map(|(name, bytes)| (name.as_bytes() == bytes, name)).collect();
         assert_eq!(names, [(true, "project.hor".to_owned()), (true, "scripts/Game.hor".to_owned())]);
     }
 
@@ -375,9 +425,9 @@ mod tests {
     fn without_the_module_a_game_says_so_and_a_copy_from_before_still_opens() {
         let place = tempfile::tempdir().unwrap();
         let copy = place.path().join("super_solstice");
-        let gone = || files_in(&place.path().join("nowhere"));
+        let gone = || files_in(&place.path().join("nowhere"), "super_solstice");
         let error = put_copy_from(gone(), "super_solstice", &copy).unwrap_err();
-        assert_eq!((error.kind(), error.to_string().as_str()), (io::ErrorKind::NotFound, MISSING));
+        assert_eq!((error.kind(), error.to_string().as_str()), (io::ErrorKind::NotFound, &*SAMPLES[0].missing()));
         assert!(!copy.exists(), "nothing is left behind");
         fs::create_dir(&copy).unwrap();
         fs::write(copy.join("project.hor"), "mine").unwrap();

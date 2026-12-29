@@ -91,6 +91,20 @@
           "proven": "Created, loaded into Hex with F5, 1 test passed. Windows 11, 28 Dec 2026."
         },
         {
+          "id": "forest",
+          "name": "Forest",
+          "about": "Streamed 3D landscape",
+          "says": "14 km of hills, rivers and forest from a seed, with a first-person player",
+          "words": ["sample", "landscape", "terrain", "trees"],
+          "group": "games",
+          "starts": "F5 runs the game",
+          "hidl": "forest",
+          "opens": "scenes/Forest.scene.hor",
+          "options": ["namespace"],
+          "shows": "3D",
+          "proven": ""
+        },
+        {
           "id": "rad_horizon_racer",
           "name": "Rad Horizon Racer",
           "about": "2D racing game",
