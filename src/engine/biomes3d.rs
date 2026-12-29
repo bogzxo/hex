@@ -16,6 +16,7 @@ use super::EngineWorkspaceView;
 use super::document::{self, Document, block_text, quoted};
 use super::grass3d::{self, Canvas3D, GRASS, KIND, Paints, Tab};
 use super::ground3d::{self, GROUND};
+use super::nature_set::Offer;
 use super::sculpt3d::Lies;
 use super::world3d::DocumentWorld3D;
 
@@ -184,7 +185,9 @@ struct Ground {
     sets: &'static [(&'static str, &'static [(&'static str, &'static str)])],
     /// One of them is in the name of a picture of it.
     words: &'static [&'static str],
-    /// As long as the project has no picture of it.
+    /// The maps of another ground of a new terrain, as long as the project has no picture of it.
+    last: Option<(&'static str, &'static [(&'static str, &'static str)])>,
+    /// As long as the project has none of these.
     color: &'static str,
 }
 
@@ -196,12 +199,14 @@ const GROUNDS: [Ground; 2] = [
             ("forest_floor", &[("tile_size", "3"), ("variation", "0.5"), ("height", "1.5")]),
         ],
         words: &["needles", "forest", "forrest"],
+        last: None,
         color: "0x6f5d43",
     },
     Ground {
         name: "pebbles",
         sets: &[("river_pebbles", &[("tile_size", "2.2"), ("variation", "0.4"), ("height", "1.6")])],
         words: &["pebbles", "gravel", "rocks", "shore"],
+        last: Some(("earth_path", &[("tile_size", "3.2"), ("variation", "0.4"), ("height", "1.5")])),
         color: "0x958c7d",
     },
 ];
@@ -242,12 +247,14 @@ struct Plant {
     sapling: Option<&'static str>,
     /// What stands for it in a project with the nature set: the name of each component, its model, and what it alone has.
     set: &'static [(&'static str, &'static str, &'static str)],
+    /// The same for a set without any of these models, as the one of the forest sample.
+    other: &'static [(&'static str, &'static str, &'static str)],
     /// What all of those have.
     all: &'static str,
     keeps: Keeps,
 }
 
-const NONE: Plant = Plant { name: "", words: &[], fields: "", sapling: None, set: &[], all: "", keeps: Keeps::off(0.0, 0.0) };
+const NONE: Plant = Plant { name: "", words: &[], fields: "", sapling: None, set: &[], other: &[], all: "", keeps: Keeps::off(0.0, 0.0) };
 
 /// The numbers of the nature set are those that its scenes were made with.
 const PLANTS: [Plant; 38] = [
@@ -260,6 +267,12 @@ const PLANTS: [Plant; 38] = [
             ("fir_a", "fir_a.gltf", "weight: 0.34"),
             ("fir_b", "fir_b.gltf", "weight: 0.32, scale: 1.1"),
             ("fir_c", "fir_c.gltf", "weight: 0.26, scale: 1.05"),
+        ],
+        // Young firs of 6 to 9 m, as tall as old ones.
+        other: &[
+            ("fir_tall1", "fir_young.gltf#Young1", "weight: 0.34, scale: 1.9, ground_offset: -0.2"),
+            ("fir_tall2", "fir_young.gltf#Young2", "weight: 0.32, scale: 2, ground_offset: -0.2"),
+            ("fir_tall3", "fir_young.gltf#Young3", "weight: 0.26, scale: 2.2, ground_offset: -0.2"),
         ],
         all: "spacing: 6, scale_spread: 0.18, draw_distance: 900, wind: tree, slope_limit: 36deg, random_tilt: 2deg, ground_offset: -0.32",
         keeps: Keeps::off(2.0, 1.5),
@@ -718,12 +731,32 @@ fn first(root: &Path, not_there: &[&str], fits: impl Fn(&str) -> bool) -> Option
     None
 }
 
-/// The folder of a project with the plants of the nature set, with a `/` at its end. Two of its files have to be there, so that
-/// nobody's own fir is taken for it.
-fn nature_set(root: &Path) -> Option<String> {
-    let fir = first(root, &[], |name| name == "fir_a.gltf")?;
-    let folder = fir.strip_suffix("fir_a.gltf")?;
-    root.join(folder).join("undergrowth.gltf").is_file().then(|| folder.to_owned())
+/// A file that each nature set has. The first fir of the whole one is beside it, or the one of the forest sample.
+const IN_SET: &str = "undergrowth.gltf";
+const FIRS_IN_SET: [&str; 2] = ["fir_a.gltf", "fir_young.gltf"];
+
+/// Whether this folder has the plants of the nature set. Two of its files have to be there, so that nobody's own fir is taken for it.
+pub(super) fn is_nature_set(folder: &Path) -> bool {
+    folder.join(IN_SET).is_file() && FIRS_IN_SET.iter().any(|fir| folder.join(fir).is_file())
+}
+
+/// The folder of a project with the plants of the nature set, with a `/` at its end.
+pub(super) fn nature_set(root: &Path) -> Option<String> {
+    let found = first(root, &[], |name| name == IN_SET)?;
+    let folder = found.strip_suffix(IN_SET)?;
+    is_nature_set(&root.join(folder)).then(|| folder.to_owned())
+}
+
+/// The models of the nature set, some of them more than once.
+pub(super) fn files_of_set() -> impl Iterator<Item = &'static str> {
+    PLANTS.iter().flat_map(|plant| plant.set.iter().chain(plant.other)).map(|(_, file, _)| file.split('#').next().unwrap_or(file))
+}
+
+/// The maps of the grounds that a project has none of.
+pub(super) fn maps_not_in(root: &Path) -> impl Iterator<Item = String> {
+    let names = GROUNDS.iter().flat_map(|ground| ground.sets.iter().chain(&ground.last)).map(|(name, _)| *name);
+    let lacks = names.filter(|name| first(root, &[], |file| file.strip_suffix(MAPS[0].1) == Some(*name)).is_none());
+    lacks.flat_map(|name| MAPS.iter().flat_map(move |(_, ending)| [format!("{name}{ending}"), format!("{name}{}", ending.replace(".png", ".jpg"))]))
 }
 
 /// The text of a field of a component, without quotes.
@@ -758,13 +791,13 @@ fn lies_on(document: &Document, index: usize, ground: &Ground) -> Option<GroundP
 /// The components with a plant of the biomes: those with its names, or one with a model of it that somebody has added.
 fn stands_in(document: &Document, index: usize, plant: &Plant) -> Vec<usize> {
     let kinds = &document.entities[index].components;
-    let is_own = |name: &str| name == plant.name || plant.set.iter().any(|(own, ..)| *own == name);
+    let is_own = |name: &str| name == plant.name || plant.set.iter().chain(plant.other).any(|(own, ..)| *own == name);
     let named: Vec<_> = all_of(document, index, KIND).filter(|kind| is_own(&kinds[*kind].name)).collect();
     if !named.is_empty() || plant.words.is_empty() {
         return named;
     }
     // One of the set is another plant and stands for itself.
-    let is_of_set = |name: &str| PLANTS.iter().flat_map(|plant| plant.set).any(|(own, ..)| *own == name);
+    let is_of_set = |name: &str| PLANTS.iter().flat_map(|plant| plant.set.iter().chain(plant.other)).any(|(own, ..)| *own == name);
     let mut others = all_of(document, index, KIND).filter(|kind| !is_of_set(&kinds[*kind].name));
     let added = others.find(|kind| {
         let asset = text(document, (index, *kind), "asset").unwrap_or_default().to_ascii_lowercase();
@@ -778,7 +811,11 @@ fn stands_in(document: &Document, index: usize, plant: &Plant) -> Vec<usize> {
 fn looks_of(root: &Path, ground: &Ground) -> Vec<(&'static str, String)> {
     let [(field, color), others @ ..] = MAPS;
     let of_set = |(set, lies)| Some((first(root, &[], |name| name.strip_suffix(color) == Some(set))?, lies));
-    if let Some((path, lies)) = ground.sets.iter().copied().find_map(of_set) {
+    let picture = || find(root, ground.words, &["png", "jpg", "jpeg"]);
+    let maps = ground.sets.iter().copied().find_map(of_set);
+    let picture = if maps.is_some() { None } else { picture() };
+    let last = || ground.last.filter(|_| picture.is_none()).and_then(of_set);
+    if let Some((path, lies)) = maps.or_else(last) {
         let start = &path[..path.len() - color.len()];
         // Those that come with a new terrain are all JPEG.
         let map = |ending: &str| {
@@ -790,7 +827,7 @@ fn looks_of(root: &Path, ground: &Ground) -> Vec<(&'static str, String)> {
         let lies = lies.iter().map(|(field, value)| (*field, (*value).to_owned()));
         return lies.chain([(field, quoted(&path))]).chain(maps).collect();
     }
-    match find(root, ground.words, &["png", "jpg", "jpeg"]) {
+    match picture {
         Some(picture) => vec![("base_color_map", quoted(&picture)), ("tile_size", "3".into())],
         None => vec![("base_color", ground.color.into())],
     }
@@ -843,7 +880,10 @@ fn missing(document: &Document, index: usize, root: &Path, biome: &Biome, size: 
             continue;
         }
         let is_there = |file: &str| set.as_ref().is_some_and(|set| root.join(set).join(file.split('#').next().unwrap_or(file)).is_file());
-        let of_set: Vec<_> = plant.set.iter().filter(|(_, file, _)| is_there(file)).collect();
+        let mut of_set: Vec<_> = plant.set.iter().filter(|(_, file, _)| is_there(file)).collect();
+        if of_set.is_empty() {
+            of_set.extend(plant.other.iter().filter(|(_, file, _)| is_there(file)));
+        }
         for (name, file, own) in &of_set {
             // What one says about itself counts for it, and the rest is that of all.
             let name_of = |field: &str| field.split(':').next().unwrap_or_default().to_owned();
@@ -928,6 +968,9 @@ impl EngineWorkspaceView {
         let _slow = SlowRender::scope("a biome", "add what the terrain lacks for it");
         let (parts, lacks) = missing(document, index, &view.library.root, &BIOMES[which], size);
         view.brush.lacks.clone_from(&lacks);
+        if !matches!(view.brush.offer, Offer::Copies(_)) {
+            view.brush.offer = if lacks.is_empty() { Offer::Nothing } else { Offer::of(&view.library.root) };
+        }
         let result = if parts.is_empty() { Ok(()) } else { document.add_parts(index, &parts) };
         self.result(result);
         for lack in lacks.into_iter().filter(|_| says) {
@@ -1436,7 +1479,7 @@ mod tests {
     fn the_plants_of_a_biome_are_there_and_no_name_is_taken_twice() {
         let known: Vec<_> = PLANTS.iter().map(|plant| plant.name).collect();
         assert!(BIOMES.iter().flat_map(|biome| biome.plants).all(|(name, share, _)| known.contains(name) && *share > 0.0));
-        let mut names: Vec<_> = PLANTS.iter().flat_map(|plant| plant.set).map(|(name, ..)| *name).chain(known).collect();
+        let mut names: Vec<_> = PLANTS.iter().flat_map(|plant| plant.set.iter().chain(plant.other)).map(|(name, ..)| *name).chain(known).collect();
         let many = names.len();
         names.sort_unstable();
         names.dedup();
@@ -1471,6 +1514,34 @@ mod tests {
         let (parts, lacks) = missing(&document, 0, &root, &BIOMES[1], Vec3::splat(100.0));
         assert!(parts.iter().any(|part| part.contains("old_pine.glb")), "{parts:?}");
         assert!(lacks.len() == 1 && lacks[0].starts_with("Fir Forest: no models for shrubs or ferns in this project"), "{lacks:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The forest sample has no old firs, no stumps and no maps of pebbles, and each biome still has its plants.
+    #[test]
+    fn a_project_with_the_models_of_the_sample_has_tall_firs_from_young_ones() {
+        let root = std::env::temp_dir().join(format!("hex-biome-sample-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let files = ["models/forest/fir_young.gltf", "models/forest/undergrowth.gltf", "models/forest/trunk.gltf", "models/forest/reed.gltf"];
+        for file in files.into_iter().chain(["textures/grounds/earth_path_color.jpg"]) {
+            std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        let path = root.join("Wood.scene.hor");
+        std::fs::write(&path, "scene 3d\n\nentity Land {\n    Terrain3D ground { size: (64, 64) },\n}\n").unwrap();
+        let of = |which: usize| {
+            let mut document = Document::load(&path).unwrap();
+            let (parts, _) = missing(&document, 0, &root, &BIOMES[which], Vec3::splat(100.0));
+            document.add_parts(0, &parts).unwrap();
+            document
+        };
+        let wood = of(1);
+        assert_eq!(stands_in(&wood, 0, named("firs")).len(), 3);
+        assert_eq!(stands_in(&wood, 0, named("dead_wood")).len(), 1);
+        assert!(wood.source.contains("scale: 1.9") && !wood.source.contains("stump"), "{}", wood.source);
+        let shore = of(2);
+        assert_eq!(stands_in(&shore, 0, named("reeds")).len(), 5);
+        assert!(shore.source.contains("earth_path_color.jpg"), "{}", shore.source);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1524,7 +1595,7 @@ mod tests {
     /// A field of a component that somebody has misspelled here would be an error in the scene of everybody who paints.
     #[test]
     fn every_plant_has_fields_that_a_scene_knows() {
-        let texts = PLANTS.iter().flat_map(|plant| [plant.fields, plant.all].into_iter().chain(plant.set.iter().map(|(.., own)| *own)));
+        let texts = PLANTS.iter().flat_map(|plant| [plant.fields, plant.all].into_iter().chain(plant.set.iter().chain(plant.other).map(|(.., own)| *own)));
         let registry = horizon::assets2d::Registry::standard();
         for (kind, field) in texts.flat_map(each).map(|field| (KIND, field)).chain(each(MEADOW).map(|field| (GRASS, field))) {
             let (name, value) = field.split_once(':').unwrap_or_else(|| panic!("{field} has no value"));

@@ -12,6 +12,7 @@ use super::super::document::Document;
 use super::super::grass3d::{self, Canvas3D, Paints};
 use super::super::ground3d::{self, GROUND, Kept, free_path};
 use super::super::library3d::Library3D;
+use super::super::nature_set::{self, Offer};
 use super::super::sculpt3d::{self, Lies, Work};
 use super::super::viewport3d::Viewport3D;
 use super::super::ways::{self, FENCE, Paves, ROAD};
@@ -42,6 +43,7 @@ pub(crate) enum What {
     Stamp,
     HeightMap,
     Export,
+    AddModels,
 }
 
 /// A change of the land, as a call has it.
@@ -116,6 +118,9 @@ fn flat(at: Vec3) -> String {
 
 /// Changes the land of a document and answers with what was done. `folder` is that of the game.
 pub(crate) fn shape(folder: &Path, lent: &mut Lent, asked: &Shaping, goes_on: &dyn Fn() -> bool) -> Result<String, String> {
+    if asked.what == What::AddModels {
+        return nature_set::add(folder);
+    }
     if asked.points.is_empty() || asked.points.len() > MOST_POINTS {
         return Err(format!("Where? Give 1 to {MOST_POINTS} points, one centre or a line."));
     }
@@ -138,6 +143,7 @@ pub(crate) fn shape(folder: &Path, lent: &mut Lent, asked: &Shaping, goes_on: &d
         What::Stamp => land.stamp(asked, &spots),
         What::HeightMap => land.take_map(asked),
         What::Export => land.give_map(asked),
+        What::AddModels => unreachable!("it needs no land"),
     };
     if done.is_err() {
         // A field that was written for this goes too.
@@ -407,7 +413,8 @@ impl<'a> Land<'a> {
             _ => unreachable!("only layers and biomes are offered"),
         }
         let where_to = if line.len() > 1 { "along the line" } else { "around the point" };
-        let lacks: String = lacks.iter().map(|lack| format!(" {lack}")).collect();
+        let offer = if lacks.is_empty() { String::new() } else { Offer::of(&self.root).tells() };
+        let lacks: String = lacks.iter().map(|lack| format!(" {lack}")).chain([offer]).collect();
         Ok(format!("Painted {name} on {}, {} m {where_to}.{lacks}", self.name, metres(radius)))
     }
 
@@ -649,9 +656,12 @@ mod tests {
         let (folder, mut lent) = yard();
         let said = doing(folder.path(), &mut lent, json!({"do": "paint", "points": [[0, 0]], "with": "meadow", "radius": 8})).expect("a meadow");
         assert!(said.starts_with("Painted Meadow on Land, 8 m around the point. No models for Meadow in this project"), "{said}");
+        assert!(said.ends_with("Install it from Help > Modules and Updates."), "{said}");
         assert!(lent.text().contains("painted: "), "{}", lent.text());
         lent.document.undo();
         assert_eq!(lent.text(), YARD);
+        let why = doing(folder.path(), &mut lent, json!({"do": "add_models", "points": []})).expect_err("no sample here");
+        assert!(why.starts_with("The module Forest Sample"), "{why}");
     }
 
     #[test]

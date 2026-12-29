@@ -44,6 +44,7 @@ use super::gizmos::Tool;
 use super::library3d::Library3D;
 use super::markers3d::Sight;
 use super::models::News;
+use super::nature_set::Offer;
 use super::gizmos3d::{self, Grip, Pull, Stand};
 use super::grass3d::{self, Brush, MapAsked, Mode, Paints, Tab};
 use super::play::LivePoses;
@@ -138,6 +139,8 @@ pub(super) enum Chip {
     WholeLand,
     /// Asks for a height map to stamp, or writes the terrain into one.
     HeightMap(MapAsked),
+    /// Copies the models of the forest sample for the biomes.
+    CopyModels,
     /// Between the sliders, where a click is not meant for the scene.
     Panel,
     /// The panel of a clip that is tried on.
@@ -305,9 +308,14 @@ fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brus
     }
     let ends = if mode == Mode::Sculpt && rows.iter().flatten().any(|tab| matches!(tab.paints, Paints::Stamp(_))) { ends_of_sculpting(brush, active) } else { vec![] };
     high += TABS * ends.len() as f32;
-    let lacks = if mode == Mode::Biomes && matches!(active, Some(Paints::Biome(_))) { &*brush.lacks } else { &[] };
-    let lines: Vec<_> = lacks.iter().flat_map(|lack| parts::wrap(ctx.font, lack, text::SMALL, PANEL.x - NOTE * 2.0)).collect();
-    let note = if lines.is_empty() { 0.0 } else { lines.len() as f32 * NOTE_LINE + NOTE };
+    let is_biome = mode == Mode::Biomes && matches!(active, Some(Paints::Biome(_)));
+    let (lacks, offer) = if is_biome { (&*brush.lacks, brush.offer.says()) } else { (&[][..], None) };
+    let wrap = |ctx: &Paint<'_>, says: &str| parts::wrap(ctx.font, says, text::SMALL, PANEL.x - NOTE * 2.0);
+    let mut lines: Vec<_> = lacks.iter().flat_map(|lack| wrap(ctx, lack)).map(|line| (line, ctx.theme.warning())).collect();
+    lines.extend(offer.iter().flat_map(|says| wrap(ctx, says)).map(|line| (line, ctx.theme.quiet())));
+    let can_copy = is_biome && matches!(brush.offer, Offer::Copy(_));
+    let button = if can_copy { TABS } else { 0.0 };
+    let note = if lines.is_empty() { 0.0 } else { lines.len() as f32 * NOTE_LINE + NOTE } + button;
     let panel = brush_panel(below, top + high + note);
     paint_panel(ctx, panel, hits);
     if modes.len() > 1 {
@@ -351,9 +359,14 @@ fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brus
             label(ctx.canvas, ctx.font, &name, rect.x + middle.max(2.0), looks.bottom() + 5.0, ctx.theme.text);
             hits.push(Region::new(rect, Hit::View3D(Chip::Paints(tab.paints)), tab.says.clone()));
         }
-        for (at, line) in lines.iter().enumerate() {
+        if can_copy {
+            let rect = Rect::new(panel.x + NOTE, panel.bottom() - button, panel.width - NOTE * 2.0, 24.0);
+            paint_choice(ctx, rect, "Copy Models to Project", false);
+            hits.push(Region::new(rect, Hit::View3D(Chip::CopyModels), "Copy the models of the Forest Sample into this project for all biomes"));
+        }
+        for (at, (line, color)) in lines.iter().enumerate() {
             let row = Rect::new(panel.x + NOTE, panel.bottom() - note + at as f32 * NOTE_LINE, panel.width - NOTE * 2.0, NOTE_LINE);
-            parts::word(ctx.canvas, ctx.font, row, line, text::SMALL, ctx.theme.warning());
+            parts::word(ctx.canvas, ctx.font, row, line, text::SMALL, *color);
         }
         return;
     }
@@ -1565,6 +1578,7 @@ impl EngineWorkspaceView {
             Chip::Kinds(page) => view.brush.show_kinds(page),
             Chip::WholeLand => self.work_everywhere(),
             Chip::HeightMap(asked) => self.ask_for_map(asked),
+            Chip::CopyModels => self.bring_models(),
             Chip::Slide(_) | Chip::Brush(_) | Chip::Panel => {}
             Chip::Tool(part) => self.press_tool(part),
             Chip::Clip(press) => {

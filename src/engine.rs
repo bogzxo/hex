@@ -46,6 +46,7 @@ mod masks;
 mod menus;
 pub(crate) mod morph;
 pub(crate) mod moved;
+mod nature_set;
 mod nothing;
 mod particles3d;
 mod pipeline;

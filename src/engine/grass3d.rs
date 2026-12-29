@@ -23,6 +23,7 @@ use horizon_ui::overlay::{Form, Shape};
 use super::document::{self, Document};
 use super::gizmos::Tool;
 use super::ground3d::{self, GROUND};
+use super::nature_set::Offer;
 use super::sculpt3d::{self, Lies, Work};
 use super::world3d::DocumentWorld3D;
 use super::{EngineWorkspaceView, biomes3d};
@@ -155,6 +156,8 @@ pub(super) struct Brush {
     pub canvas: Canvas3D,
     /// What the project can't give the biome that was chosen last. The panel says so below the tiles.
     pub lacks: Vec<String>,
+    /// The models that it can have instead.
+    pub offer: Offer,
 }
 
 impl Default for Brush {
@@ -180,6 +183,7 @@ impl Default for Brush {
             stroke: None,
             canvas: Canvas3D::default(),
             lacks: vec![],
+            offer: Offer::default(),
         }
     }
 }
@@ -289,6 +293,11 @@ impl Brush {
         if page.is_none() && matches!(chosen, Some(Paints::Kind(_))) {
             *chosen = Some(Paints::Everything);
         }
+    }
+
+    /// The biome that was chosen last.
+    pub fn biome(&self) -> Option<usize> {
+        self.chosen[Mode::Biomes as usize].and_then(|paints| if let Paints::Biome(which) = paints { Some(which) } else { None })
     }
 
     /// The mode it is in for what there is to paint.
@@ -1106,6 +1115,27 @@ mod tests {
         let lacks = &shown.view().view3d.borrow().as_ref().unwrap().brush.lacks.clone();
         assert!(lacks.len() == 1 && lacks[0].starts_with("No models for Fir Forest"), "{lacks:?}");
         assert!(high(&shown) > without + 20.0);
+
+        // The forest sample has some, and one button copies them and gives them to the terrain.
+        let home = tempfile::tempdir().unwrap();
+        let sample = super::super::nature_set::tests::sample(home.path());
+        let held = shown.view_mut().view3d.get_mut().as_mut().unwrap();
+        held.brush.offer = Offer::from_sample(&sample, &held.library.root);
+        let root = held.library.root.clone();
+        shown.frame();
+        shown.click(shown.area(|hit| matches!(hit, Hit::View3D(Chip::CopyModels))).center());
+        let started = std::time::Instant::now();
+        while shown.view().is_taking_files() {
+            shown.view_mut().follow_incoming(Rect::new(0.0, 0.0, 1600.0, 900.0));
+            assert!(started.elapsed().as_secs() < 20, "they never came");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(root.join("models/forest/fir_young.bin").is_file());
+        assert!(shown.source().contains("asset: \"models/forest/fir_young.gltf#Young1\""), "{}", shown.source());
+        let held = shown.view();
+        let held = held.view3d.borrow();
+        let brush = &held.as_ref().unwrap().brush;
+        assert_eq!((&brush.offer, brush.lacks.len()), (&Offer::Nothing, 0));
     }
 
     /// What the brush paints is seen while it is down, without a word in the document. That gets the text once at the end, and then nothing
