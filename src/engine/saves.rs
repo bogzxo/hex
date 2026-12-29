@@ -712,11 +712,15 @@ impl EngineWorkspaceView {
         Ok(())
     }
 
-    /// An open document with all of its steps and strokes, to be changed outside of the window.
-    pub(crate) fn lend(&mut self, path: &Path) -> Option<Lent> {
-        // What was written into its file just now belongs to it.
+    /// What was written into the files of open documents just now belongs to them.
+    pub(super) fn reads_files_now(&mut self) {
         self.files_seen.0 = None;
         self.is_behind |= self.follow_files();
+    }
+
+    /// An open document with all of its steps and strokes, to be changed outside of the window.
+    pub(crate) fn lend(&mut self, path: &Path) -> Option<Lent> {
+        self.reads_files_now();
         let shown = if self.is_preview() { &self.play_document } else { &self.document };
         let mut open = shown.iter().chain(self.open_documents.values());
         open.find(|document| super::same_file(&document.path, path)).map(|document| Lent::of(document.clone()))

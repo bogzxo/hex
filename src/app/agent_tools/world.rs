@@ -2,6 +2,7 @@
 //! and what is wrong. Only reads.
 
 use std::path::Path;
+use std::time::Duration;
 
 use glam::Vec3;
 use horizon::bridge::drive::{Film as Frames, Look, Run};
@@ -145,7 +146,16 @@ impl Desk {
         let (before, after, since, ground) = match asked.since {
             Since::Commit => (committed(path)?, now, "the last commit", vec![]),
             Since::Request | Since::Person => {
-                let person = self.person_at(path)?.ok_or_else(|| format!("{shown} isn't open in the Engine workspace, which keeps its steps. Ask with since: commit."))?;
+                let mut person = self.person_at(path)?;
+                // A file that is saved from a tab right now reaches the workspace a moment later.
+                for _ in 0..10 {
+                    if cancel.is_stopped() || person.as_ref().is_none_or(|person| person.text.lines().eq(now.lines())) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                    person = self.person_at(path)?;
+                }
+                let person = person.ok_or_else(|| format!("{shown} isn't open in the Engine workspace, which keeps its steps. Ask with since: commit."))?;
                 match asked.since {
                     Since::Person => match person.last_step() {
                         Some((before, after, ground)) => (before.to_owned(), after.to_owned(), "the last step of the person", ground.to_vec()),

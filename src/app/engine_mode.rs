@@ -807,8 +807,8 @@ impl super::HexApp {
     }
 
     /// What the person has selected and changed there, and the scene before some requests of agents.
-    pub(super) fn engine_person_at(&self, requests: &[u64]) -> Option<crate::engine::PersonAt> {
-        workspace!(self)?.person_at(requests)
+    pub(super) fn engine_person_at(&mut self, requests: &[u64]) -> Option<crate::engine::PersonAt> {
+        workspace_mut!(self)?.person_at(requests)
     }
 
     /// Streams for the debugger that looks into the scripts of the running game.

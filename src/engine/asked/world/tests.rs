@@ -16,7 +16,7 @@ fn yard() -> String {
     let mut yard = "scene 3d\n".to_owned();
     yard += &block("Floor", [0.0, -0.5, 0.0], [40.0, 1.0, 40.0], "");
     yard += &block("Table", [5.0, 0.5, 0.0], [2.0, 1.0, 2.0], "");
-    yard += &block("Vase", [5.0, 1.2, 0.0], [0.2, 0.4, 0.2], "    tags: [\"loot\"],\n");
+    yard += &block("Vase", [5.0, 1.2, 0.0], [0.2, 0.4, 0.2], "    tags: [loot],\n");
     yard += &block("Cloud", [-5.0, 4.0, 0.0], [2.0, 1.0, 2.0], "");
     yard += &block("Post", [5.8, 1.0, 0.0], [0.3, 2.0, 0.3], "");
     yard += &block("Rock", [-10.0, 0.5, 10.0], [2.0, 1.0, 2.0], "");
@@ -84,17 +84,23 @@ fn a_selection_says_what_is_in_the_middle_of_the_viewport() {
 const YARD: &str = "scene 3d\nentity Floor {\n    position: (0, -0.5, 0),\n    PrototypeBlock3D block { size: (40, 1, 20) },\n}\n\
     entity Roof {\n    position: (0, 5, 0),\n    PrototypeBlock3D block { size: (4, 1, 4) },\n}\n";
 
-/// A flat land with a lake, a hut that has a door, and a box that is in the ground.
-const LAND: &str = "scene 3d\nentity Land {\n    Terrain3D ground { size: (80, 80) },\n}\n\
+/// A flat land with a lake that a brook flows into, a hut that has a door, and a box that is in the ground.
+const LAND: &str = "scene 3d\nentity Land {\n    Terrain3D ground { size: (80, 80), heights: \"terrain/Land\" },\n}\n\
     entity Lake {\n    position: (-20, 0.5, 0),\n    Water3D water { size: (16, 2, 16), shape: disc },\n}\n\
+    entity Brook {\n    position: (-20, 0, 30),\n    Path3D path { points: [(0, 0, 0), (0, 0, -26)], width: 3 },\n    River3D river { depth: 0.6 },\n}\n\
     entity Begin {\n    position: (4, 0, 2),\n    PlayerStart start {},\n}\n\
     entity Hut {\n    position: (14, 1.5, -20),\n    PrototypeBlock3D block { shape: hollow_room, size: (6, 3, 5), thickness: 0.2 },\n\
     entity Door {\n        position: (0, -0.4, 2.5),\n        PrototypeBlock3D block { size: (WIDE, 2.2, 1), csg: subtract },\n    }\n}\n\
     entity Crate {\n    position: (0, 0.5, -10),\n    PrototypeBlock3D block { size: (2, 2, 2) },\n}\n";
 
 fn on_land(door: &str, whole: Whole) -> String {
-    let (scene, folder) = (LAND.replace("WIDE", door), Path::new("."));
-    Measuring::default().world(folder, Path::new("Land.scene.hor"), scene, whole, &Cancel::default()).expect("a land").0
+    use horizon::terrain::{TILE, tile_name, write_tile};
+    let (scene, folder) = (LAND.replace("WIDE", door), tempfile::tempdir().expect("a folder"));
+    let land = folder.path().join("terrain/Land");
+    std::fs::create_dir_all(&land).expect("a folder");
+    let flat = write_tile(&vec![0.0; (TILE * TILE) as usize]).expect("a tile");
+    std::fs::write(land.join(tile_name(glam::IVec2::ZERO)), flat).expect("a file");
+    Measuring::default().world(folder.path(), Path::new("Land.scene.hor"), scene, whole, &Cancel::default()).expect("a land").0
 }
 
 #[test]
@@ -116,6 +122,7 @@ fn a_box_ends_where_its_walls_do_and_a_lake_at_its_edge() {
     let find = Wish { size: 6.0, near: Some(lake()), on_foot: true, count: Some(1), ..Wish::default() };
     let said = on_land("1.2", Whole::Find(Box::new(find)));
     assert_eq!(said.matches("from the edge of Lake").count(), 1, "{said}");
+    assert!(!said.contains(" 0 m from the edge"), "what is beside the lake isn't in it: {said}");
     // The whole lake is in the part around it, and nothing that is farther from its edge.
     let said = on_land("1.2", Whole::Area { at: lake(), radius: Some(5.0) });
     assert!(said.contains("Water: Lake itself, its surface at 0.5 m.") && said.contains("Stands there: nothing."), "{said}");
