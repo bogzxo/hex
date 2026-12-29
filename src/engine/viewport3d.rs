@@ -677,6 +677,8 @@ pub(super) struct Viewport3D {
     copied: Option<Vec3>,
     /// What there is to say about the size of the model that landed last.
     odd: Option<String>,
+    /// What the console has been told about strands of hair that can't be drawn.
+    hair_faults: Vec<String>,
     /// V is held, and what is dragged goes with one of its corners.
     by_corner: bool,
     /// Metres.
@@ -741,6 +743,7 @@ impl Viewport3D {
             row: ground::Row::default(),
             copied: None,
             odd: None,
+            hair_faults: vec![],
             by_corner: false,
             grid: Some(0.25),
             own_axes: false,
@@ -1865,6 +1868,13 @@ impl EngineWorkspaceView {
             ctx.redraw();
         }
         problems.extend(self.view3d.get_mut().as_mut().and_then(|view| view.odd.take()));
+        if let Some(view) = self.view3d.get_mut() {
+            let now = view.stage.extractor.hair_faults(&view.scene.world);
+            if now != view.hair_faults {
+                problems.extend(now.iter().filter(|fault| !view.hair_faults.contains(fault)).cloned());
+                view.hair_faults = now;
+            }
+        }
         if let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut())
             && let Some((index, clip)) = view.idle.take()
         {

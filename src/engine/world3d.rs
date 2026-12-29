@@ -1089,6 +1089,49 @@ mod tests {
         assert_eq!(world.touched, 2);
     }
 
+    /// Each value at both ends of its slider: in the viewport, after Undo and Redo, in a saved file that is opened again, and after Reset.
+    #[test]
+    fn every_value_of_hair_is_undone_reset_and_saved() {
+        use horizon::components3d::{Hair3D, field_measure};
+        let folder = std::env::temp_dir().join(format!("hex-hair-values-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("Salon.scene.hor");
+        let (mut world, mut document) = open("scene 3d\nentity Hero {\n    Hair3D hair { groom: \"models/figure.groom\" },\n}\n".into());
+        let hair = |world: &DocumentWorld3D| world.world.query::<Hair3D>().next().unwrap().1.clone();
+        let usual = hair(&world);
+        let fields = super::super::schema3d::fields("Hair3D").unwrap();
+        let mut ends = vec![("color", "0x102030".to_owned()), ("tip_color", "0xffeedd".to_owned())];
+        for field in fields.iter() {
+            if let Some((Some(both), _)) = field_measure("Hair3D", &field.name) {
+                ends.extend(both.map(|end| (&*field.name, end.to_string())));
+            }
+        }
+        assert_eq!(ends.len(), 2 + 2 * (9 + 5 * 2), "{ends:?}");
+        for (field, end) in ends {
+            let is_usual = fields.iter().any(|known| known.name == field && known.value.parse::<f32>() == end.parse::<f32>());
+            document.write_field(0, Some(0), field, end.clone()).unwrap();
+            world.read(&document);
+            let now = hair(&world);
+            assert_eq!(now == usual, is_usual, "{field}: {end}");
+            std::fs::write(&file, &document.source).unwrap();
+            let mut opened = DocumentWorld3D::new(&folder);
+            opened.read(&Document::parse(file.clone(), std::fs::read_to_string(&file).unwrap()).unwrap());
+            assert!(opened.problems.is_empty(), "{:?}", opened.problems);
+            assert_eq!(hair(&opened), now, "{field}: {end}");
+            document.undo();
+            world.read(&document);
+            assert_eq!(hair(&world), usual, "{field}: {end}");
+            document.redo();
+            world.read(&document);
+            assert_eq!(hair(&world), now, "{field}: {end}");
+            document.reset_field(0, Some(0), field).unwrap();
+            world.read(&document);
+            assert_eq!(hair(&world), usual, "{field}: {end}");
+        }
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(folder).unwrap();
+    }
+
     #[test]
     fn undo_brings_defaults_back() {
         let (mut world, mut document) = open(room(2));

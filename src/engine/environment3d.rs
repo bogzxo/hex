@@ -53,6 +53,11 @@ pub(super) fn title(group: &str) -> &str {
         "arms" => "Upper Arms",
         "cheeks" => "Cheeks",
         "neck" => "Neck (Animals)",
+        "fringe" => "Fringe",
+        "crown" => "Crown",
+        "sides" => "Sides",
+        "nape" => "Nape",
+        "tail" => "Ponytail",
         other => other,
     }
 }
