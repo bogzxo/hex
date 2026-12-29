@@ -53,6 +53,11 @@ const LONG: Duration = Duration::from_secs(if option_env!("HEX_TEST_SLOW").is_so
 
 /// Runs `body` in a process of its own, with a folder that is its whole world.
 fn alone(test: &str, programs: &[&str], body: fn(&Path)) {
+    alone_with(test, programs, &[], body);
+}
+
+/// The same with variables for the programs that it starts, each of which names a file in that folder.
+fn alone_with(test: &str, programs: &[&str], files: &[(&str, &str)], body: fn(&Path)) {
     if let Some(folder) = std::env::var_os(SANDBOX) {
         return body(Path::new(&folder));
     }
@@ -103,6 +108,7 @@ fn alone(test: &str, programs: &[&str], body: fn(&Path)) {
         .env("HEX_TEST_OPENED", folder.join(OPENED))
         .envs(homes)
         .envs(kept)
+        .envs(files.iter().map(|(name, file)| (name, folder.join(file))))
         .status()
         .expect("a process of its own");
     if !status.success() {

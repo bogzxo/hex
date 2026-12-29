@@ -669,6 +669,12 @@ pub(super) const UNCAUGHT: &str = "uncaught";
 /// Stopping at an error that a script catches.
 const CAUGHT: &str = "caught";
 
+/// The call that a stop shows. One of a library that is in no file has nothing to show, so it is whoever called that.
+fn shown_first(frames: &[DebugFrame]) -> usize {
+    let is_library = |frame: &DebugFrame| frame.file.is_none() && frame.source.is_some();
+    frames.iter().position(|frame| !is_library(frame)).unwrap_or(0)
+}
+
 impl DebugManager {
     pub fn new() -> Self {
         Self {
@@ -2554,7 +2560,7 @@ impl DebugManager {
                     }
                     DebugEventKind::Stopped => {
                         self.frames = ev.frames.clone();
-                        self.active_frame_index = 0;
+                        self.active_frame_index = shown_first(&self.frames);
                         self.active_thread_id = session.selected_thread();
                         self.clear_frame_values();
                         self.seen.stopped();
@@ -2667,8 +2673,8 @@ impl DebugManager {
                         DebugAnswer::ThreadSelected(Some(frames)),
                     ) if current_frame => {
                         self.frames = frames.clone();
-                        self.active_frame_index = 0;
-                        load_scopes = self.frames.first().map(|frame| frame.id);
+                        self.active_frame_index = shown_first(&self.frames);
+                        load_scopes = self.frames.get(self.active_frame_index).map(|frame| frame.id);
                     }
                     (DebugRequestKind::Scopes(_), DebugAnswer::Scopes(scopes)) if current_frame => {
                         self.scopes = scopes.clone();

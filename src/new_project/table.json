@@ -43,11 +43,12 @@
           "says": "GUI application with buttons and text, publishes as a single executable",
           "words": ["gui", "window", "ui"],
           "starts": "F5 opens the window",
+          "tests": "1 unit test",
           "hidl": "desktop_app",
           "opens": "scripts/Main.hor",
           "options": ["namespace", "typing"],
           "shows": "UI",
-          "proven": "Created, checked, run with F5. Windows 11, 28 Dec 2026."
+          "proven": "Created, checked, stopped at a breakpoint with F5, 1 test passed. Windows 11, 29 Dec 2026."
         },
         {
           "id": "terminal",

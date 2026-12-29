@@ -24,11 +24,10 @@ Changes in Hex, by version.
 
 ## HexRS 5.0.1
 
-Not yet released.
-
 ### Installation
 
 - **Update from Hex 4:** Hex 4 is removed after the first start of Hex 5. Before, it could stay until the second start.
+- **Installed apps:** Windows shows the new version there after an update. Before, it showed the previous one.
 - **Reinstallation:** the installer keeps its options, such as the desktop shortcut, next to the settings and uses them for the next installation.
 
 ### Documentation
