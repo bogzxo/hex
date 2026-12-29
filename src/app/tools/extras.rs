@@ -699,7 +699,7 @@ impl super::super::HexApp {
             self.tools_refresh_launch_summary();
             let detected = self.tools_detected_tasks();
             let Some(task) = task_for_run_command(cmd_id, &detected).cloned() else {
-                self.set_status("The task doesn't exist any more", true);
+                self.set_status("The task no longer exists", true);
                 return;
             };
             (detected, task)

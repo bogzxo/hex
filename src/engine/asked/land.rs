@@ -344,9 +344,7 @@ impl<'a> Land<'a> {
 
     /// A file of the project. A call reaches nothing outside of it.
     fn file(&self, name: &str) -> Result<PathBuf, String> {
-        let path = Path::new(name);
-        let is_inside = path.components().all(|part| matches!(part, std::path::Component::Normal(_)));
-        if is_inside { Ok(self.root.join(path)) } else { Err(format!("{name} isn't a path inside of the project, such as terrain/hills.png.")) }
+        if super::stays_inside(name) { Ok(self.root.join(name)) } else { Err(format!("{name} isn't a path inside of the project, such as terrain/hills.png.")) }
     }
 
     fn map_file(&self, asked: &Shaping) -> Result<(String, PathBuf), String> {

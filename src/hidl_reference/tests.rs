@@ -73,6 +73,9 @@ fn a_name_says_what_it_is_where_it_is_and_how_it_is_used() {
     assert!(all.find("text.trim", false).is_some(), "the short name of core.text.trim");
     assert!(all.find("on fixed_tick", false).is_some() && all.find("on change", false).is_some());
     assert!(all.find("hex.version", false).is_some() && all.find("hex.Position", false).is_some());
+    // Its fields stand in the section of another group.
+    let thighs = &all.entries[all.find("SoftMotion3D.thighs.stiffness", true).expect("a field of a group")];
+    assert_eq!(thighs.owner.as_deref(), Some("SoftMotion3D.thighs"));
     // What a document needn't say.
     let gravity = &all.entries[all.find("gravity", false).expect("a setting of a scene")];
     assert!(gravity.usual.contains("-980") && gravity.place().contains("2D, the settings of a scene"), "{gravity:?}");

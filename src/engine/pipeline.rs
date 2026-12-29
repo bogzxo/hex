@@ -192,15 +192,16 @@ pub(super) fn path(doc: &Document, id: usize) -> Vec<String> {
     names
 }
 
+/// The name of a field in a group, `fog.density`, is in quotes. The game refuses it without them.
 fn set(entity: &[String], component: &str, fields: &[(String, String)]) -> BridgeMessage {
+    let line = |(key, value): &(String, String)| match key.contains('.') {
+        true => format!("\"{key}\": {value}"),
+        false => format!("{key}: {value}"),
+    };
     BridgeMessage::SetComponent {
         entity: entity.to_vec(),
         component: component.to_owned(),
-        fields: fields
-            .iter()
-            .map(|(key, value)| format!("{key}: {value}"))
-            .collect::<Vec<_>>()
-            .join("\n"),
+        fields: fields.iter().map(line).collect::<Vec<_>>().join("\n"),
     }
 }
 
@@ -555,14 +556,19 @@ entity Hero: prefabs.Hero { position: (4, 0, 0) }
             assert!(scene.contains(from));
             told(&news(&doc(scene), &doc(&scene.replace(from, to))))
         };
-        assert_eq!(edits("{ density: 0.4 }", "{ density: 0.2, height: 3 }"), ["Sky Environment3D fog.density: 0.2, fog.height: 3"]);
-        assert_eq!(edits("density: 0.1", "density: 0.3"), ["Far environment fog.density: 0.3"]);
+        assert_eq!(edits("{ density: 0.4 }", "{ density: 0.2, height: 3 }"), [r#"Sky Environment3D "fog.density": 0.2, "fog.height": 3"#]);
+        assert_eq!(edits("density: 0.1", "density: 0.3"), [r#"Far environment "fog.density": 0.3"#]);
         assert_eq!(edits("density: 1", "density: 2"), ["Far/Lamp fog density: 2"]);
-        assert_eq!(edits("    environment.fog.density: 0.1,\n", "    Model.soft.chest.stiffness: 4,\n"), ["Far/Model soft chest.stiffness: 4"]);
-        assert_eq!(edits("strength: 2", "strength: 3"), ["Far/Room sky wind.strength: 3"]);
+        assert_eq!(edits("    environment.fog.density: 0.1,\n", "    Model.soft.chest.stiffness: 4,\n"), [r#"Far/Model soft "chest.stiffness": 4"#]);
+        assert_eq!(edits("strength: 2", "strength: 3"), [r#"Far/Room sky "wind.strength": 3"#]);
+        // The game reads what it is told, by the same names.
+        let two = news(&doc(scene), &doc(&scene.replace("{ density: 0.4 }", "{ density: 0.2, height: 3 }")));
+        let [BridgeMessage::SetComponent { fields, .. }] = &two[..] else { panic!("{two:?}") };
+        let read = horizon::assets2d::parse_fields(fields).expect("the game reads it");
+        assert_eq!(read.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["fog.density", "fog.height"]);
         // What is taken out is as it is by itself.
         let plain = edits("        fog: { density: 0.4 },\n", "");
-        assert!(plain.len() == 1 && plain[0].starts_with("Sky Environment3D fog.density: "), "{plain:?}");
+        assert!(plain.len() == 1 && plain[0].starts_with(r#"Sky Environment3D "fog.density": "#), "{plain:?}");
     }
 
     #[test]

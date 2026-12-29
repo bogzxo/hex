@@ -1296,6 +1296,11 @@ impl Document {
         self.lands.unsaved(&self.source)
     }
 
+    /// When the last of its masks and heights was written, which have files of their own.
+    pub(super) fn ground_written(&self) -> Option<SystemTime> {
+        self.masks.written(&self.source).max(self.lands.written(&self.source))
+    }
+
     /// The text its file has, as far as Hex knows.
     pub(super) fn saved(&self) -> &str {
         &self.saved
