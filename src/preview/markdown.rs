@@ -1613,7 +1613,7 @@ mod tests {
             let mut page = MarkdownPreview::new();
             page.mount(&mut ui, None, &theme);
             page.set_visible(&mut ui, true);
-            page.layout(&mut ui, Rect::new(0.0, 0.0, 1000.0, 800.0), &theme);
+            page.layout(&mut ui, Rect::new(0.0, 0.0, 1000.0, 800.0));
             page.set_source(&mut ui, &format!("# Doors\n\n```{fence}\n{code}\n```\n"), &theme);
             let runs = page.text_ids.iter().flat_map(|&id| ui.get::<RichText>(id).expect("a text").runs().to_vec());
             runs.filter_map(|run| Some((run.text.trim().to_owned(), run.syntax?))).filter(|(word, _)| !word.is_empty()).collect::<Vec<_>>()
@@ -1636,14 +1636,14 @@ mod tests {
         let mut page = MarkdownPreview::new();
         page.mount(&mut ui, None, &theme);
         page.set_visible(&mut ui, true);
-        page.layout(&mut ui, Rect::new(0.0, 0.0, 1000.0, 800.0), &theme);
+        page.layout(&mut ui, Rect::new(0.0, 0.0, 1000.0, 800.0));
         page.set_source(&mut ui, "One\n\n$$\\frac{a}{b}$$\n\nTwo\n\n$$\\foo$$\n", &theme);
         let of_line = |line: usize| *page.formulas.iter().find(|(_, at)| **at == line).expect("a formula").0;
         let (good, wrong) = (of_line(2), of_line(6));
         ui.update(&horizon_input::InputState::default(), Rect::new(0.0, 0.0, 1000.0, 800.0), 0.0);
         let height = |id: WidgetId| ui.bounds(id).expect("placed").height;
         assert!(height(good) > 30.0 && height(wrong) > 30.0, "{} {}", height(good), height(wrong));
-        let event = page.handle_action(&mut ui, wrong, &Action::Pressed, &theme);
+        let event = page.handle_action(&mut ui, wrong, &Action::Pressed);
         assert_eq!(event, Some(PreviewEvent::ShowSource { line: 6 }));
     }
 }
