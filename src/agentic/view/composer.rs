@@ -4,7 +4,7 @@ use horizon_ui::ContextMenuEntry;
 use horizon_ui::chat::{ChatButton, ChatComposer, ChatComposing, ChatLookUp};
 
 use super::ViewSnapshot;
-use crate::agentic::model::{PermissionMode, ProviderKind};
+use crate::agentic::model::PermissionMode;
 
 /// The ids of what the menu of the composer has of Hex.
 pub(super) const OPEN_FILE: &str = "open-file";
@@ -20,7 +20,7 @@ pub(super) fn offers() -> Vec<ContextMenuEntry> {
 }
 
 fn button(name: impl Into<String>, tip: impl Into<String>) -> ChatButton {
-    ChatButton { name: name.into(), tip: tip.into() }
+    ChatButton { name: name.into(), tip: tip.into(), ..ChatButton::default() }
 }
 
 /// A message goes into a turn that runs, or waits for its end. One to an agent goes to it or to its chat and never waits.
@@ -52,16 +52,12 @@ pub(super) fn composing(snap: &ViewSnapshot) -> ChatComposing {
     }
 }
 
-/// The three buttons at the left, in the order of [`super::menu::CHOICES`].
+/// The buttons at the left, in the order of [`super::menu::CHOICES`].
 fn choices(snap: &ViewSnapshot) -> Vec<ChatButton> {
-    // Without a chosen model it says at least whose it is.
-    let is_unnamed = snap.model_value.is_empty() && snap.provider != ProviderKind::Local;
-    let model = if is_unnamed { format!("{}, default model", snap.provider.title()) } else { snap.model_label.clone() };
-    let effort = if snap.effort_index == 0 { "Default effort".to_owned() } else { format!("{} effort", snap.effort_label) };
     let mode = snap.mode_value;
+    let beside = [snap.provider.title().to_owned(), snap.effort_label.clone()];
     vec![
-        button(model, "Select agent and model"),
-        button(effort, "Reasoning effort"),
+        ChatButton { beside, ..button(snap.model_label.clone(), "Select model and effort") },
         button(mode.label(), format!("{}, {}", mode.label(), mode.says())),
     ]
 }

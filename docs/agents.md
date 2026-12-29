@@ -127,7 +127,8 @@ External terminal agents can connect read-only to open folders when **Let Other 
 - **Chats & undo snapshots:** persisted continuously in Hex's data folder (~50 MB undo budget per chat; the latest turn is always retained even if larger).
 - **Crash replay log:** `.hex/cache/last_run` records game inputs (excluding password/masked fields), overwritten each run; leaves the machine only if you trigger **Repair**.
 - **Screenshots:** agent tool screenshots and post-edit scene previews above **Changes** (captured headlessly at tick 0 in trusted folders; toggle per project via **Follow Agent**; never sent to the agent) share a 200 MB total cap.
-- **Model cache:** last-seen provider model names for the chat picker.
+- **Model cache:** the models that each program listed last, with descriptions and effort levels.
+- **Model choices:** the models used last and the defaults for programs and projects (by folder path).
 
 ## Disabling AI
 

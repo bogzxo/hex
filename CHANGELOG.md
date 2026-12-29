@@ -32,6 +32,22 @@ Not yet released.
 - **Java:** programs and single tests with Gradle and Maven, including Spring Boot and JavaFX. The debugger and its language server are downloaded on a click (54 MB).
 - **Addresses:** the address of a running server is shown and opens with a click.
 
+### Agents
+
+- **Model and effort** are chosen from one searchable list: the models of all installed programs with their descriptions and effort levels, the ones used last on top, older ones behind Show Older. **Ctrl+Alt+M** opens it.
+- **Default models:** a model can be the default for its program or for the current project. New chats start with it.
+- A model that isn't in the list can be entered by name.
+- The effort level is kept with each chat. Before, it applied to all chats.
+
+### Markdown
+
+- Code blocks marked `hidl` or `hor` are highlighted as in the HIDL editor: in Markdown files, the preview, chats, and hover cards.
+
+### Language servers
+
+- **Vue, Angular and Tailwind CSS:** completion, hover, navigation and problems in components, templates and class names. Install the servers in Languages and Tools.
+- A file can have several language servers. Their completions, hovers and problems appear together.
+
 ## HexRS 5.0.1
 
 Not yet released.

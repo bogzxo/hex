@@ -130,7 +130,7 @@ impl Beside {
 }
 
 fn button(name: &str, tip: &str) -> ChatButton {
-    ChatButton { name: name.to_owned(), tip: tip.to_owned() }
+    ChatButton { name: name.to_owned(), tip: tip.to_owned(), ..ChatButton::default() }
 }
 
 /// The entities that differ in a scene or prefab. Other files have none.

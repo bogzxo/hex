@@ -216,6 +216,7 @@ PowerShell, Git Bash, and Command Prompt have automatic shell integration (no sh
 
 **Ctrl+Alt+A** opens the **Agentic** workspace (supports installed Claude Code, Codex, and Antigravity CLIs plus local `llama.cpp` models). Use `@` to reference files, symbols, or entities. Agents can edit files/scenes, run tests, launch headless games, debug, and step backward in time.
 
+- **Model and effort:** **Ctrl+Alt+M** or the button below the message input lists the models of all installed programs. **Left** and **Right** set the effort level. **Use as Default** applies to new chats of that program or in the current project. A model that isn't listed can be entered by name.
 - **Permissions:** **Ask First** (confirms edits and commands), **Ask Before Commands** (allows edits, confirms commands), **Plan Only** (read-only), plus **Approval by Model** and **Never Ask**. Prompts appear inline and as corner cards; **Ctrl+Alt+.** jumps to the next chat needing input.
 - **Changes** on the right shows line-by-line diffs with per-hunk, per-file, and per-turn revert (preserving your own edits). Subagents appear nested under their parent chat.
 - **Privacy and trust:** chat messages and everything an agent reads are sent to that agent's provider; only local models keep data on this machine. External agent CLIs never start in untrusted folders. See `docs/agents.md` in the Hex repository for exact data flow and limits.
