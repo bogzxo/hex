@@ -24,6 +24,7 @@ mod conflicts;
 pub mod commands;
 pub mod panels;
 
+mod database;
 mod dawn_extras;
 mod designer;
 mod documents;
@@ -311,6 +312,7 @@ pub struct HexApp {
     notebooks_state: notebooks::NotebooksState,
     /// The table file that is shown as a table in place of its text.
     table_tab: Option<table_tab::TableTab>,
+    database_state: database::DatabaseState,
     subwindows_state: subwindows::SubwindowsState,
     /// The order of the open floating windows.
     windows: horizon_ui::WindowStack,
@@ -445,6 +447,7 @@ fn all_commands(tools: &Tools, is_on: impl Fn(crate::modules::ModuleId) -> bool)
     all.extend(HexApp::new_project_commands());
     all.extend(HexApp::extensions_own_commands());
     all.extend(HexApp::multibuffer_commands());
+    all.extend(HexApp::database_commands());
     if is_on(ModuleId::Notebooks) {
         all.extend(HexApp::notebooks_commands());
         all.extend(HexApp::table_commands());
@@ -530,6 +533,7 @@ impl HexApp {
             multibuffer_state: Default::default(),
             notebooks_state: Default::default(),
             table_tab: None,
+            database_state: database::DatabaseState::default(),
             subwindows_state: Default::default(),
             windows: Default::default(),
             single_instance: None,
@@ -1101,6 +1105,7 @@ impl HexApp {
             .or_else(|| self.vcs_merge_focus_target())
             .or(self.previews_focus_target())
             .or(self.designer_focus_target())
+            .or(self.database_focus_target())
             .or(self.editor_slot);
         self.with_center_ui(|center_ui| {
             center_ui.set_keyboard_focus(slot_id);
@@ -1744,6 +1749,10 @@ impl HexApp {
         let path: PathBuf = path.components().collect();
         // Pictures open in the preview viewer, never as text.
         if self.previews_open_picture(&path) {
+            return;
+        }
+        // A database opens as its tables.
+        if self.database_open(&path) {
             return;
         }
         // A `.ipynb` opens as its cells in an ordinary tab.
@@ -2823,6 +2832,7 @@ impl HexApp {
             || self.multibuffer_run_command(cmd)
             || self.notebooks_run_command(cmd)
             || self.table_run_command(cmd)
+            || self.database_run_command(cmd)
         {
             return true;
         }
@@ -3572,6 +3582,7 @@ impl HexApp {
                         || self.guidance_handle_center_action(widget, &action)
                         || self.previews_handle_center_action(widget, &action)
                         || self.table_handle_center_action(widget, &action)
+                        || self.database_handle_center_action(widget, &action)
                         || self.vcs_handle_center_action(widget, &action);
                 }
             }
@@ -3828,6 +3839,7 @@ impl HexApp {
         }
         if !dusk_only {
             self.vcs_merge_tick();
+            timed("the databases", "follow", || self.database_tick());
         }
         if after_first_frame
             && !dusk_only

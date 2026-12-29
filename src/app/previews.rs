@@ -607,7 +607,7 @@ impl super::HexApp {
         let id = match self.previews_view() {
             View::Picture(id) => id,
             View::Pair(id) => return Some((self.previews_pair_info(id)?, "Image")),
-            _ => return None,
+            _ => return self.database_status(),
         };
         let p = self.previews_parts()?;
         let line = p.state.pictures.get(&id)?.preview.info_line(&*p.ui)?;
@@ -785,7 +785,7 @@ impl super::HexApp {
         }
     }
 
-    fn previews_after_open(&mut self, path: &Path, status: Option<String>) {
+    pub(super) fn previews_after_open(&mut self, path: &Path, status: Option<String>) {
         self.session_on_file_opened(path);
         self.refresh_welcome_recents();
         self.vcs.borrow_mut().set_open_file(None);

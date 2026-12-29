@@ -109,6 +109,8 @@ struct AppliedLayout {
     /// The height of what stands between two panes above each other, the tabs and breadcrumbs of the lower one.
     head: i32,
     active_left: bool,
+    /// How much of the lower end of both panes has the rows of a query.
+    below: [i32; 2],
 }
 
 /// Per-instance host state for document views inside `HexApp`.
@@ -515,8 +517,14 @@ impl super::HexApp {
         }
     }
 
-    /// The place of what a group shows, below the rows above it.
+    /// The place of what a group shows, below the rows above it and above the rows of a query.
     pub(super) fn documents_text_place(&self, group: usize) -> Rect {
+        let whole = self.documents_whole_text_place(group);
+        Rect::new(whole.x, whole.y, whole.width, whole.height - self.queries_height(group, whole))
+    }
+
+    /// The place of what a group shows together with the rows of a query below it.
+    pub(super) fn documents_whole_text_place(&self, group: usize) -> Rect {
         let place = self.documents_group_place(group);
         // The rows that belong to the program and not to a file are at the top only.
         let is_lower = group == 1 && self.editor.is_split_stacked();
@@ -526,7 +534,7 @@ impl super::HexApp {
 
     /// Whether something else is shown in place of the editor of a tab, a picture, a table or a merge.
     fn documents_is_covered(&self, tab: TabId) -> bool {
-        self.previews_has_picture(tab) || self.table_is_of(tab) || self.vcs_merge_is_of(tab)
+        self.previews_has_picture(tab) || self.table_is_of(tab) || self.database_is_of(tab) || self.vcs_merge_is_of(tab)
     }
 
     fn documents_layout(&mut self) {
@@ -540,6 +548,7 @@ impl super::HexApp {
         let covered = self.previews_covers_editor()
             || self.designer_covers_editor()
             || self.table_covers_editor()
+            || self.database_covers_editor()
             || self.vcs_merge_visible();
         let state = &self.documents_state;
         let diff_mounted = state.mounted_diff.is_some();
@@ -569,6 +578,7 @@ impl super::HexApp {
             first: first as i32,
             head: self.documents_lower_head().round() as i32,
             active_left: front == 0,
+            below: [0, 1].map(|group| self.queries_height(group, self.documents_whole_text_place(group)).round() as i32),
         };
 
         let slot = self.editor_slot;
@@ -618,6 +628,7 @@ impl super::HexApp {
             for id in [slot, diff].into_iter().flatten() {
                 let mut style = fill_both();
                 style.margin.top = top;
+                style.margin.bottom = wanted.below[0] as f32;
                 center.set_style(id, style);
             }
         }
@@ -742,7 +753,7 @@ impl super::HexApp {
         // A picture, a table or a merge has a widget of its own.
         let beside = self.documents_tab_beside();
         let cover = beside.and_then(|tab| {
-            self.previews_picture_widget(tab).or_else(|| self.table_widget(tab)).or_else(|| self.vcs_merge_widget(tab))
+            self.previews_picture_widget(tab).or_else(|| self.table_widget(tab)).or_else(|| self.database_widget(tab)).or_else(|| self.vcs_merge_widget(tab))
         });
         let slots = [self.documents_slot_beside(), cover];
         let Some(wb_id) = self.workbench_host else {
@@ -1759,8 +1770,8 @@ impl super::HexApp {
                     .and_then(|(index, tab)| tab.path().map(|p| (index, p.to_path_buf())));
                 if let Some((index, path)) = placeholder {
                     self.with_editor(|ed| ed.close_tab_force(index));
-                    if !self.previews_open_picture(&path) {
-                        // Not a picture the previews show: nothing to put on the placeholder.
+                    if !self.previews_open_picture(&path) && !self.database_open(&path) {
+                        // Neither a picture the previews show nor a database: nothing to put on the placeholder.
                         self.set_status(format!("Can't reopen '{}' here", path.display()), true);
                     }
                 }

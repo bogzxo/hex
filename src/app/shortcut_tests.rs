@@ -114,6 +114,7 @@ const IN_THE_EDITOR: CommandContext = CommandContext {
     game_running: false,
     engine_active: false,
     notebook_active: false,
+    sql_active: false,
     designer_active: false,
     ai_editing: false,
     has_results: false,

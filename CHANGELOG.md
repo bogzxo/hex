@@ -2,6 +2,17 @@
 
 Changes in Hex, by version.
 
+## HexRS 5.2
+
+Not yet released.
+
+### Databases
+
+- **SQLite files** (`.db`, `.sqlite`, `.sqlite3`, `.db3`) open as a list of tables and views with their rows. Hex only reads them here.
+- **SQL:** Ctrl+Enter in a `.sql` file runs the statement at the cursor, or the selected ones, in a SQLite database of the project. The rows appear below the editor, 500 at a time. Errors are marked at their place in the file.
+- **Allow Changes** is off for each new connection, and the file is then opened for reading only. With it on, Hex asks before `DELETE` or `UPDATE` without `WHERE` and before `DROP`.
+- **Agents** can read a database after you allow it for the chat. They can't change one.
+
 ## HexRS 5.1
 
 ### Updates

@@ -842,6 +842,8 @@ pub struct CommandContext {
     pub engine_active: bool,
     /// A notebook is the tab in front.
     pub notebook_active: bool,
+    /// A `.sql` file is the tab in front.
+    pub sql_active: bool,
     /// The layout designer is in front.
     pub designer_active: bool,
     /// An edit by the AI is asked for or waits for an answer.
@@ -1147,6 +1149,7 @@ fn belongs_to_a_mode(command_id: &str) -> bool {
             | "notebook.run_cell"
             | "notebook.run_and_next"
             | "notebook.run_and_insert"
+            | "sql.run"
             | "ai.accept"
             | "ai.retry"
             | "dawn.macro_replay"
@@ -1162,6 +1165,7 @@ pub enum KeyPlace {
     Engine,
     Designer,
     Notebook,
+    Sql,
     Preview,
     /// The workspace of the terminal.
     Terminal,
@@ -1184,6 +1188,7 @@ impl KeyPlace {
             Self::Engine => "in Engine",
             Self::Designer => "in the designer",
             Self::Notebook => "in a notebook",
+            Self::Sql => "in a SQL file",
             Self::Preview => "in a preview",
             Self::Terminal => "in the terminal",
             Self::Debugging => "while debugging",
@@ -1195,8 +1200,8 @@ impl KeyPlace {
 
     /// Only one of these is in front at a time.
     const fn is_in_front(self) -> bool {
-        use KeyPlace::{AiEdit, Code, Designer, Engine, Notebook, Preview, Terminal};
-        matches!(self, Code | Engine | Designer | Notebook | Preview | Terminal | AiEdit)
+        use KeyPlace::{AiEdit, Code, Designer, Engine, Notebook, Preview, Sql, Terminal};
+        matches!(self, Code | Engine | Designer | Notebook | Sql | Preview | Terminal | AiEdit)
     }
 
     /// Whether a key can mean something in both places at once.
@@ -1226,6 +1231,7 @@ pub fn key_place(command: &str) -> KeyPlace {
         _ if belongs_to_a_mode(id) => match group {
             "engine" => KeyPlace::Engine,
             "notebook" => KeyPlace::Notebook,
+            "sql" => KeyPlace::Sql,
             "dawn" => KeyPlace::Macro,
             _ => KeyPlace::AiEdit,
         },
@@ -1306,6 +1312,8 @@ pub fn is_command_available(ctx: CommandContext, command_id: &str) -> bool {
         id if belongs_to_a_mode(id) => match id.split('.').next() {
             Some("engine") => ctx.engine_active,
             Some("notebook") => ctx.notebook_active,
+            // An edit of the AI in the file is accepted with the same keys.
+            Some("sql") => ctx.sql_active && !ctx.ai_editing,
             Some("dawn") => ctx.macro_ready,
             _ => ctx.ai_editing,
         },

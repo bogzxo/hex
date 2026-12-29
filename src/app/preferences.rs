@@ -1070,6 +1070,7 @@ impl super::HexApp {
         self.shell_on_theme_changed();
         self.previews_apply_theme();
         self.table_apply_theme();
+        self.database_apply_theme();
         self.layout_dirty = true;
         self.tabs_dirty = true;
     }

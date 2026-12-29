@@ -121,6 +121,17 @@ Optional editor settings:
 - Tab-bar view modes (**F7** cycles): Markdown (**Text**, **Both**, **Preview**), CSV/TSV (**Text**, **Table**, edits save back to the file), and layouts (**Code**, **Both**, **Design**, synced live with Hierarchy and Inspector; narrow windows provide overlay buttons on the canvas bar).
 - The button beside the Search title opens all matches in a single editable buffer; saving writes back to every modified file.
 
+## Databases
+
+Hex opens SQLite databases without a separate program. Other databases aren't supported.
+
+- **Tables:** open a `.db`, `.sqlite`, `.sqlite3` or `.db3` file. Tables and views are on the left, the rows of the selected one on the right. Rows load 500 at a time while you scroll. Click a column name to sort. The view is read-only, and **Refresh** reads the file again.
+- **Statements:** in a `.sql` file, `Ctrl+Enter` runs the statement at the cursor, or the selected text. `SQL: Run All Statements` runs the file and stops at the first error. The rows of the last query appear below the editor.
+- **Database:** Hex uses the database in the open folder. If there are several, select one from the list. Click its name above the rows to select another one.
+- **Allow Changes:** off by default for each connection. Off, the file is opened for reading only, so SQLite rejects every change. On, Hex asks before `DELETE` or `UPDATE` without `WHERE` and before `DROP`, with the number of rows where it is known.
+- **Transactions:** after `BEGIN` the connection stays in the transaction until `COMMIT` or `ROLLBACK`. Closing the tab rolls it back.
+- **Agents** read a database with `read_file` after you allow it, once or for the chat. They can't change one.
+
 ## Split Editor
 
 **Ctrl+\\** toggles a side-by-side split; each pane maintains independent tabs and breadcrumbs. The same file can be open in both panes with live synced edits.

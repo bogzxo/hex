@@ -49,6 +49,9 @@ notify = "9"
 parry3d = { version = "=0.31.1", features = ["enhanced-determinism"] }
 roxmltree = "0.20"
 toml = "0.8"
+# Reads databases of SQLite, which is built in, and says where the statements of a `.sql` file begin and end.
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "hooks"] }
+sqlparser = { version = "0.64", default-features = false, features = ["std"] }
 # Whether a version of Python is one that a project allows.
 pep440_rs = { version = "0.7", default-features = false }
 regex = "1.13.2"
