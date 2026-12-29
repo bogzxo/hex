@@ -116,11 +116,11 @@ struct Programs {
 }
 
 impl Programs {
-    /// Of the installation that `own` belongs to, which lies in `versions/<version>` there.
-    fn around(own: &Path) -> Option<Self> {
+    /// Of the installation that `own` belongs to, which lies in `versions/<version>` there. Its programs end in `suffix`.
+    fn around(own: &Path, suffix: &str) -> Option<Self> {
         let versions = own.parent()?.parent()?;
         let root = versions.parent().filter(|_| versions.file_name().is_some_and(|name| name == "versions"))?;
-        let program = |name: &str| root.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        let program = |name: &str| root.join(format!("{name}{suffix}"));
         let found = Self { installer: program("HexRS-Setup"), hex: program("HexRS") };
         (found.installer.is_file() && found.hex.is_file()).then_some(found)
     }
@@ -175,11 +175,26 @@ fn answer(command: Command) -> Result<Status, String> {
     serde_json::from_str(line).map_err(|error| error.to_string())
 }
 
+/// The package that a test starts Hex from.
+#[cfg(test)]
+pub(super) struct Package {
+    /// The program of Hex in it.
+    pub(super) program: PathBuf,
+    /// What the programs of its installation end in.
+    pub(super) suffix: &'static str,
+    /// Changes how Hex looks without an installer, so that it needs no network.
+    looks: fn(Own) -> Own,
+}
+
 /// What Hex knows about its updates. [`Default`] does no I/O.
 #[derive(Default)]
 pub(super) struct Updates {
-    /// Looked for in the first frame.
+    /// Whether [`HexApp::updates_find_way`] has looked. The menus look for `programs` before that, so those don't tell.
+    has_looked: bool,
+    /// Looked for as soon as somebody wants to know.
     programs: Option<Option<Programs>>,
+    #[cfg(test)]
+    pub(super) package: Option<Package>,
     own: Option<Own>,
     /// The switches as the Settings window shows them, and as they were set last.
     pub(super) switches: SharedSwitches,
@@ -231,11 +246,27 @@ impl Updates {
     }
 
     fn programs(&mut self) -> Option<&Programs> {
-        self.programs
-            .get_or_insert_with(|| {
-                if HAS_INSTALLER { Programs::around(&std::env::current_exe().ok()?) } else { None }
-            })
-            .as_ref()
+        if self.programs.is_none() {
+            self.programs = Some(if HAS_INSTALLER { self.installation() } else { None });
+        }
+        self.programs.as_ref()?.as_ref()
+    }
+
+    fn installation(&self) -> Option<Programs> {
+        #[cfg(test)]
+        if let Some(package) = &self.package {
+            return Programs::around(&package.program, package.suffix);
+        }
+        Programs::around(&std::env::current_exe().ok()?, std::env::consts::EXE_SUFFIX)
+    }
+
+    /// What looks for updates where no installer does. It keeps the starts in the folder `settings`.
+    fn own_way(&self, settings: &Path) -> Option<Own> {
+        #[cfg(test)]
+        if let Some(package) = &self.package {
+            return Own::of(package.program.parent()?, settings).map(package.looks);
+        }
+        Own::of(&horizon::desktop::PlatformPaths::program().ok()?, settings)
     }
 
     /// What the item in the status bar says, and its tooltip.
@@ -295,16 +326,15 @@ impl HexApp {
         Some(Duration::from_millis(wait))
     }
 
-    /// Looks once for what can update this Hex.
+    /// Looks once for what can update this Hex, and whether somebody has started it.
     fn updates_find_way(&mut self) {
-        if self.updates.programs.is_some() {
+        if std::mem::replace(&mut self.updates.has_looked, true) {
             return;
         }
         self.updates.is_start = std::env::var_os(AGAIN).is_none() && !self.session_state.controller.is_beside();
         if self.updates.programs().is_none() {
-            let beside = horizon::desktop::PlatformPaths::program().ok();
-            let settings = self.session_state.controller.paths().and_then(|paths| Some(paths.settings_file.parent()?.to_path_buf()));
-            self.updates.own = beside.zip(settings).and_then(|(beside, settings)| Own::of(&beside, &settings));
+            let settings = self.session_state.controller.paths().and_then(|paths| paths.settings_file.parent());
+            self.updates.own = settings.and_then(|settings| self.updates.own_way(settings));
         }
     }
 
@@ -550,20 +580,65 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
-    use crate::app::shortcut_tests::{app, with_a_file};
+    use crate::app::shortcut_tests::{app, with_a_file, with_a_file_in};
     use crate::app::typing_tests::Window;
     use crate::start_screen::StartScreen;
 
-    /// A window of a Hex whose installer writes down what it is asked and answers with a file.
-    fn installed(name: &str, status: &str) -> (Window, PathBuf) {
-        let (mut window, folder) = with_a_file(name);
-        let programs = Programs { installer: folder.join("setup.cmd"), hex: folder.join("start.cmd") };
-        fs::write(&programs.installer, "@echo off\r\necho %*>>\"%~dp0asked.txt\"\r\ntype \"%~dp0answer.txt\"\r\n").expect("written");
+    /// Puts a Hex into `folder` whose installer writes down what it is asked and answers with a file. It is there before Hex starts, as
+    /// the first frame is already the one that looks for it.
+    fn installs(folder: &Path, status: &str) -> Package {
+        let program = folder.join("versions/5.1.0/hex-ide.exe");
+        fs::create_dir_all(program.parent().expect("a folder")).expect("a folder");
+        fs::write(folder.join("HexRS-Setup.cmd"), "@echo off\r\necho %*>>\"%~dp0asked.txt\"\r\ntype \"%~dp0answer.txt\"\r\n").expect("written");
         // The file comes first, because `echo 1>file` is an empty echo whose output number 1 goes into the file.
-        fs::write(&programs.hex, "@echo off\r\n>\"%~dp0started.new\" echo %HEXRS_RESTART%\r\nren \"%~dp0started.new\" started.txt\r\n").expect("written");
+        fs::write(folder.join("HexRS.cmd"), "@echo off\r\n>\"%~dp0started.new\" echo %HEXRS_RESTART%\r\nren \"%~dp0started.new\" started.txt\r\n").expect("written");
         fs::write(folder.join("answer.txt"), format!("browser is in place\r\n{status}\r\n")).expect("written");
-        app(&mut window).updates.programs = Some(Some(programs));
-        (window, folder)
+        Package { program, suffix: ".cmd", looks: |own| own }
+    }
+
+    /// A window of an installed Hex.
+    fn installed(name: &str, status: &str) -> (Window, PathBuf) {
+        with_a_file_in(name, |hex, folder| hex.updates.package = Some(installs(folder, status)))
+    }
+
+    /// The questions to the installer so far.
+    fn asked(folder: &Path) -> Vec<String> {
+        fs::read_to_string(folder.join("asked.txt")).map(|text| text.lines().map(|line| line.trim().to_owned()).collect()).unwrap_or_default()
+    }
+
+    /// Hex runs until its start is done.
+    fn runs(window: &mut Window) {
+        for clock in [100_000, 101_000, 101_010] {
+            app(window).test_clock = Some(clock);
+            window.frame();
+        }
+        until(window, "an answer", |hex| hex.updates.asked.is_none());
+    }
+
+    /// The installer counts what comes with `--started`. That it looks at every third one is in its own tests.
+    #[test]
+    fn every_start_of_hex_is_counted_and_a_second_window_isn_t() {
+        let folder = std::env::temp_dir().join(format!("hex-updates-starts-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let start = || {
+            let mut hex = HexApp::new(crate::app::args::LaunchOptions::default());
+            hex.test_data_dir = Some(folder.join("data"));
+            hex.updates.package = Some(installs(&folder, r#"{"version":"5.1.0"}"#));
+            let mut window = Window(horizon::GameEngine::new(Default::default()));
+            window.0.set_scene(hex);
+            window.frame();
+            window
+        };
+        for number in 1..=3 {
+            let mut window = start();
+            runs(&mut window);
+            assert_eq!(asked(&folder), vec!["--quiet --status --ran --started --third"; number]);
+        }
+        let first = start();
+        runs(&mut start());
+        assert_eq!(asked(&folder).last().map(String::as_str), Some("--quiet --status --ran --third"));
+        drop(first);
+        let _ = fs::remove_dir_all(folder);
     }
 
     fn until(window: &mut Window, what: &str, is_so: impl Fn(&mut HexApp) -> bool) {
@@ -611,12 +686,13 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("hex-updates-{}", std::process::id()));
         let own = folder.join("versions/5.0.0/hex-ide.exe");
         fs::create_dir_all(own.parent().expect("a folder")).expect("a folder");
-        assert_eq!(Programs::around(&own), None);
+        let around = |own: &Path| Programs::around(own, std::env::consts::EXE_SUFFIX);
+        assert_eq!(around(&own), None);
         for name in ["HexRS-Setup.exe", "HexRS.exe"] {
             fs::write(folder.join(name), "").expect("written");
         }
-        assert_eq!(Programs::around(&own).map(|programs| programs.hex), Some(folder.join("HexRS.exe")));
-        assert_eq!(Programs::around(&folder.join("target/debug/hex-ide.exe")), None);
+        assert_eq!(around(&own).map(|programs| programs.hex), Some(folder.join("HexRS.exe")));
+        assert_eq!(around(&folder.join("target/debug/hex-ide.exe")), None);
         let _ = fs::remove_dir_all(folder);
     }
 
@@ -694,16 +770,15 @@ mod tests {
     #[test]
     fn a_hex_that_stays_open_asks_again_after_a_day() {
         let (mut window, folder) = installed("updates-open", r#"{"version":"5.1.0"}"#);
-        window.frame();
+        // A frame that comes much too late still belongs to the start, so that one is done first.
+        runs(&mut window);
         let hour = 3_600_000;
-        for clock in [100_000, 23 * hour, 24 * hour + 200_000, 25 * hour, 31 * hour] {
+        for clock in [23 * hour, 24 * hour + 200_000, 25 * hour, 31 * hour] {
             app(&mut window).test_clock = Some(clock);
             window.frame();
             until(&mut window, "an answer", |hex| hex.updates.asked.is_none());
         }
-        let asked = fs::read_to_string(folder.join("asked.txt")).expect("asked");
-        let asked: Vec<_> = asked.lines().map(str::trim).collect();
-        assert_eq!(asked, ["--quiet --status --ran --started --third", "--quiet --status --daily", "--quiet --status --daily"]);
+        assert_eq!(asked(&folder), ["--quiet --status --ran --started --third", "--quiet --status --daily", "--quiet --status --daily"]);
         drop(window);
         let _ = fs::remove_dir_all(folder);
     }
