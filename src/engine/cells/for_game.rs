@@ -41,7 +41,7 @@ impl Saved {
 impl Planned {
     /// The cells that have other heights than before.
     pub(super) fn sculpted(&self, before: &Grids, now: &Grids) -> BTreeSet<Key> {
-        let grounds = units(&self.scene).filter(|(_, entity)| has(entity, GROUND));
+        let grounds = units(&self.scene, &self.plan).filter(|(_, entity)| has(entity, GROUND));
         let places = grounds.filter_map(|(at, entity)| sculpted(at.get(1).map(|_| &self.scene.entities[at[0]]), entity, before, now));
         places.flat_map(|place| self.cells.iter().filter(move |(_, cell)| cell.reach().intersects(place))).map(|(key, _)| *key).collect()
     }

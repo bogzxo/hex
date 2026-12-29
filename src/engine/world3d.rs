@@ -18,7 +18,7 @@ use horizon::scene3d::streaming::authored::show_sections;
 use horizon::terrain::Area;
 use horizon::scene::{Component, ComponentId, EntityId, Spatial, Transform3D, World};
 
-use super::cells::{AREA, GROUND, has};
+use super::cells::{AREA, GROUND, can_open, has};
 use super::document::Document;
 use crate::bridge::{DiagnosticItem, Severity};
 
@@ -655,7 +655,7 @@ impl Apply<'_> {
                 None => self.make(parent, spec),
             };
             self.entity(&mut node, spec);
-            let left_out = if parent.is_none() && !self.left_out.is_empty() && has(spec, AREA) { Some(self.left_out) } else { None };
+            let left_out = if parent.is_none() && !self.left_out.is_empty() && can_open(spec) { Some(self.left_out) } else { None };
             let is_in = |inner: &&EntitySpec| left_out.is_none_or(|names| !names.contains(&in_area(&spec.name, &inner.name)));
             self.level(Some(node.id), &mut node.children, &mut spec.children.iter().filter(is_in));
             debug_assert_eq!(nodes.len(), at);
@@ -785,7 +785,7 @@ fn is_large(entities: &[EntitySpec]) -> bool {
     let place = |entity: &EntitySpec| entity.transform3d?.position;
     let places = entities.iter().flat_map(|entity| {
         let at = place(entity);
-        let inner = entity.children.iter().filter(|_| has(entity, AREA)).filter_map(place);
+        let inner = entity.children.iter().filter(|_| can_open(entity)).filter_map(place);
         inner.map(move |inner| at.unwrap_or_default() + inner).chain(at)
     });
     let ends = places.fold([Vec3::INFINITY, Vec3::NEG_INFINITY], |[low, high], place| [low.min(place), high.max(place)]);
@@ -796,7 +796,7 @@ fn is_large(entities: &[EntitySpec]) -> bool {
 /// Whether an entity is about all of the scene and not about a place in it. A terrain and an area lie in many places, of which only
 /// some are loaded.
 fn is_wide(entity: &EntitySpec) -> bool {
-    if has(entity, GROUND) || has(entity, AREA) {
+    if has(entity, GROUND) || can_open(entity) {
         return false;
     }
     entity.transform3d.is_none() || ["DirectionalLight3D", "Environment3D", "Camera3D"].iter().any(|kind| has(entity, kind))
