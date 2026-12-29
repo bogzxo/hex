@@ -216,6 +216,16 @@ PowerShell, Git Bash, and Command Prompt have automatic shell integration (no sh
 
 In scenes, **Ctrl+click** toggles entity selection; drag on empty space (2D) or **Shift+drag** (3D) for marquee selection. In the scene tree, **Shift+click** selects a range and **Ctrl+A** selects siblings. Multi-selection transforms entities together and edits shared Inspector fields (differing values display `-`).
 
+## Building Worlds
+
+The Engine workspace has these tools for 3D scenes. Each change is one undo step, and agents have the same tools.
+
+- **Terrain:** select a `Terrain3D` to show the brush panel. Sculpt raises, lowers, flattens and smooths, and has landforms, ramps, terraces and erosion. Apply to Whole Terrain uses the tool everywhere. Import and export height maps as PNG or RAW files with 16 bits.
+- **Paint, Foliage and Biomes:** Paint covers with terrain layers, Foliage with grass and single plants. Biomes paint ground, grass and plants together. If the project has no models for a biome, the panel offers those of the module Forest Sample with their size and license.
+- **Scatter:** select a path, river, lake or object and choose Scatter in the context menu. Without a selection, paint an area. Select the group again to change it. Objects that you moved by hand stay. Update places the others again after the ground has changed.
+- **Roads and fences:** add `Road3D` or `Fence3D` to an entity with a `Path3D`. The ground and the fence follow when you move a point.
+- **Copies:** Arrange > Array in the context menu places copies in a line, in a circle or mirrored.
+
 ## Saving and Recovery
 
 - Hex snapshots unsaved edits (including scenes and prefabs) ~1 second after typing and restores them after a crash or power loss (a single undo reverts to disk).
