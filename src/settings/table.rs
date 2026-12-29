@@ -34,6 +34,64 @@ const ONCE_KEYS: &[&str] = &[
     // Hex ends when its last window closes.
     "persistent_process",
     "persistent_at_login",
+    // Settings carried over from earlier Hex versions that nothing reads.
+    "layers_height",
+    "noon_fleet_width",
+    "noon_context_width",
+    "whats_changed_on_update",
+    "macos_native_menu",
+    "backdrop_wrap",
+    "backdrop_terminal",
+    "terminal_backdrop_scale",
+    "terminal_backdrop_across",
+    "terminal_backdrop_up",
+    "terminal_backdrop_stretch",
+    "backdrop_wrap_margin",
+    "wrap_flow",
+    "spell_check",
+    "spell_check_language",
+    "visual_studio_keys_chosen",
+    "agents_list_folds",
+    "agents_resume_after_limit",
+    "agents_auto_settle_seconds",
+    "mcp_hint_quiet",
+    "render_scale_percent",
+    "render_upscaler",
+    "render_sharpness",
+    "render_composition",
+    "notify_task_finished",
+    "notify_agent_finished",
+    "agents_reveal_terminal",
+    "link_pair_biometrics",
+    "spelling_system",
+    "taskbar_progress",
+    "low_latency",
+    "edit_predictions_prompt_format",
+    "edit_predictions_kind",
+    "edit_predictions_share",
+    "edit_predictions_terminal",
+    "edit_predictions_renames",
+    "edit_predictions_far",
+    "edit_predictions_system_prompt",
+    "edit_predictions_link_chat",
+    "edit_predictions_notice_done",
+    "llamacpp_autostart",
+    "local_ai_favourites",
+    "discord_show_file",
+    "discord_show_workspace",
+    "discord_show_language_icon",
+    "discord_idle_minutes",
+    "discord_hide_globs",
+    "language_server_updates",
+    "language_servers_checked",
+    "backdrop_image",
+    "backdrop_scale",
+    "backdrop_across",
+    "backdrop_up",
+    "backdrop_stretch",
+    "backdrop_opacity",
+    "extension_updates",
+    "extensions_checked",
 ];
 /// Motions had a speed before they had a time.
 const OLD_MOTION_SPEED: &str = "ui_animation";
@@ -410,10 +468,7 @@ fn build_rows() -> Vec<SettingRow> {
         // ---- Layout & panels ----
         free_row!("left_width", left_width),
         free_row!("right_width", right_width),
-        free_row!("layers_height", layers_height),
         free_row!("panel_height", panel_height),
-        free_row!("noon_fleet_width", noon_fleet_width),
-        free_row!("noon_context_width", noon_context_width),
         flag_row!("side_bar_hidden", side_bar_hidden),
         flag_row!("panel_hidden", panel_hidden),
         flag_row!("properties_hidden", properties_hidden),
@@ -431,37 +486,10 @@ fn build_rows() -> Vec<SettingRow> {
         speed_row!("middle_scroll_speed", middle_scroll_speed),
         flag_row!("canvas_handles", canvas_handles),
         flag_row!("reopen_last", reopen_last),
-        flag_row!("whats_changed_on_update", whats_changed_on_update),
-        flag_row!("macos_native_menu", macos_native_menu),
         flag_row!("backdrop", backdrop_on),
-        flag_row!("backdrop_wrap", backdrop_wrap),
-        flag_row!("backdrop_terminal", backdrop_terminal),
-        number_row!(
-            "terminal_backdrop_scale",
-            terminal_backdrop_scale,
-            0.05,
-            1.5
-        ),
-        number_row!(
-            "terminal_backdrop_across",
-            terminal_backdrop_across,
-            -0.5,
-            1.0
-        ),
-        number_row!("terminal_backdrop_up", terminal_backdrop_up, -0.5, 1.0),
-        number_row!(
-            "terminal_backdrop_stretch",
-            terminal_backdrop_stretch,
-            LEAST_STRETCH,
-            MOST_STRETCH
-        ),
-        number_row!("backdrop_wrap_margin", backdrop_wrap_margin, 0.0, 80.0),
-        number_row!("wrap_flow", wrap_flow, 0.0, 60.0),
         flag_row!("wrap_code", wrap_code),
         flag_row!("git_blame", git_blame),
         flag_row!("minimap", minimap),
-        flag_row!("spell_check", spell_check),
-        text_trim_row!("spell_check_language", spell_check_language),
         flag_row!("inlay_hints", inlay_hints),
         flag_row!("code_lens_references", code_lens_references),
         flag_row!("mark_symbol", mark_symbol),
@@ -469,10 +497,8 @@ fn build_rows() -> Vec<SettingRow> {
         flag_row!("word_suggestions", word_suggestions),
         flag_row!("semantic_highlighting", semantic_highlighting),
         flag_row!("visual_studio_keys", visual_studio_keys),
-        flag_row!("visual_studio_keys_chosen", visual_studio_keys_chosen),
         text_row!("welcome_done", welcome_done),
         flag_row!("welcome_checklist_hidden", welcome_checklist_hidden),
-        text_row!("agents_list_folds", agents_list_folds),
         choice_row!(
             "csharp_colors",
             csharp_colors,
@@ -487,15 +513,7 @@ fn build_rows() -> Vec<SettingRow> {
         module_flag_row!("module_designer", "designer"),
         module_flag_row!("module_photos", "photos"),
         module_flag_row!("module_horizon", "horizon"),
-        flag_row!("agents_resume_after_limit", agents_resume_after_limit),
-        whole_row!(
-            "agents_auto_settle_seconds",
-            agents_auto_settle_seconds,
-            0.0,
-            3600.0
-        ),
         whole_row!("agents_at_once", agents_at_once, 1.0, 16.0),
-        flag_row!("mcp_hint_quiet", mcp_hint_quiet),
         // ---- Git ----
         flag_row!("git_enabled", git_enabled),
         flag_row!("git_autofetch", git_autofetch),
@@ -516,32 +534,14 @@ fn build_rows() -> Vec<SettingRow> {
         whole_row!("git_line_length", git_line_length, 40.0, 120.0),
         // ---- Rendering & native ----
         choice_row!("render_scale", render_scale, ["auto", "native", "manual"]),
-        number_row!("render_scale_percent", render_scale_percent, 25.0, 100.0),
-        choice_row!(
-            "render_upscaler",
-            render_upscaler,
-            ["cas", "fsr1", "gsr1", "bilinear", "nearest"]
-        ),
-        number_row!("render_sharpness", render_sharpness, 0.0, 1.0),
         choice_row!(
             "text_smoothing",
             text_smoothing,
             ["auto", "subpixel", "grayscale"]
         ),
-        choice_row!(
-            "render_composition",
-            render_composition,
-            ["native_ui", "whole_frame"]
-        ),
         choice_row!("haptics", haptics, HAPTICS_CHOICES),
         choice_row!("frame_rate", frame_rate, FRAME_RATES),
-        flag_row!("notify_task_finished", notify_task_finished),
-        flag_row!("notify_agent_finished", notify_agent_finished),
-        flag_row!("agents_reveal_terminal", agents_reveal_terminal),
-        flag_row!("link_pair_biometrics", link_pair_biometrics),
         flag_row!("macos_system_momentum", macos_system_momentum),
-        flag_row!("spelling_system", spelling_system),
-        flag_row!("taskbar_progress", taskbar_progress),
         // ---- Effects & glass ----
         flag_row!("effect_sparks", effect_sparks),
         flag_row!("effect_caret_glow", effect_caret_glow),
@@ -566,7 +566,6 @@ fn build_rows() -> Vec<SettingRow> {
             write: |s| Value::Number(f64::from(s.motion_time)),
         },
         number_row!("caret_glide", caret_glide, 0.0, 0.3),
-        flag_row!("low_latency", low_latency),
         // ---- Editor text ----
         whole_row!("tab_size", tab_size, 1.0, 16.0),
         flag_row!("insert_spaces", insert_spaces),
@@ -741,16 +740,6 @@ fn build_rows() -> Vec<SettingRow> {
             write: |s| Value::String(s.edit_predictions_api_key_masked().to_string()),
         },
         text_trim_row!("edit_predictions_model", edit_predictions_model),
-        choice_row!(
-            "edit_predictions_prompt_format",
-            edit_predictions_prompt_format,
-            PREDICTION_PROMPT_FORMATS
-        ),
-        choice_row!(
-            "edit_predictions_kind",
-            edit_predictions_kind,
-            PREDICTION_KINDS
-        ),
         whole_row!(
             "edit_predictions_max_tokens",
             edit_predictions_max_tokens,
@@ -769,14 +758,6 @@ fn build_rows() -> Vec<SettingRow> {
         ),
         patterns_row!(EDIT_PREDICTIONS_EXCLUDE, edit_predictions_exclude),
         flag_row!("edit_predictions_workspace", edit_predictions_workspace),
-        flag_row!("edit_predictions_share", edit_predictions_share),
-        flag_row!("edit_predictions_terminal", edit_predictions_terminal),
-        flag_row!("edit_predictions_renames", edit_predictions_renames),
-        flag_row!("edit_predictions_far", edit_predictions_far),
-        text_trim_row!(
-            "edit_predictions_system_prompt",
-            edit_predictions_system_prompt
-        ),
         number_row!(
             "edit_predictions_temperature",
             edit_predictions_temperature,
@@ -802,8 +783,6 @@ fn build_rows() -> Vec<SettingRow> {
             edit_predictions_thinking,
             THINKINGS
         ),
-        flag_row!("edit_predictions_link_chat", edit_predictions_link_chat),
-        flag_row!("edit_predictions_notice_done", edit_predictions_notice_done),
         // ---- llama.cpp ----
         on_disk_trim_row!("llamacpp_folder", llamacpp_folder),
         on_disk_trim_row!("llamacpp_models", llamacpp_models),
@@ -827,14 +806,12 @@ fn build_rows() -> Vec<SettingRow> {
         whole_row!("llamacpp_context", llamacpp_context, 2048.0, 262144.0),
         choice_row!("llamacpp_offload", llamacpp_offload, LLAMACPP_OFFLOADS),
         text_trim_row!("llamacpp_extra_args", llamacpp_extra_args),
-        flag_row!("llamacpp_autostart", llamacpp_autostart),
         // ---- Local AI ----
         text_trim_row!("local_ai_predict_model", local_ai_predict_model),
         text_trim_row!("local_ai_chat_model", local_ai_chat_model),
         choice_row!("local_ai_engine", local_ai_engine, LOCAL_AI_ENGINES),
         text_trim_row!("local_ai_model_folders", local_ai_model_folders),
         text_trim_row!("local_ai_presets", local_ai_presets),
-        text_trim_row!("local_ai_favourites", local_ai_favourites),
         choice_row!("local_ai_ui_mode", local_ai_ui_mode, LOCAL_AI_UI_MODES),
         text_trim_row!("local_ai_setup", local_ai_setup),
         // ---- AI Edit ----
@@ -856,11 +833,6 @@ fn build_rows() -> Vec<SettingRow> {
         whole_row!("ai_edit_max_tokens", ai_edit_max_tokens, 512.0, 16384.0),
         // ---- Discord ----
         flag_row!(DISCORD_PRESENCE, discord_presence),
-        flag_row!("discord_show_file", discord_show_file),
-        flag_row!("discord_show_workspace", discord_show_workspace),
-        flag_row!("discord_show_language_icon", discord_show_language_icon),
-        whole_row!("discord_idle_minutes", discord_idle_minutes, 0.0, 240.0),
-        patterns_row!("discord_hide_globs", discord_hide_globs),
         // ---- Files & search ----
         SettingRow {
             key: "files_associations",
@@ -968,8 +940,6 @@ fn build_rows() -> Vec<SettingRow> {
                 Value::Object(entries)
             },
         },
-        flag_row!("language_server_updates", server_updates),
-        text_row!("language_servers_checked", servers_checked),
         SettingRow {
             key: "language_server_latest",
             least: None,
@@ -991,17 +961,6 @@ fn build_rows() -> Vec<SettingRow> {
         text_row!("code_font", code_font),
         text_trim_row!("interface_font", interface_font),
         number_row!("line_height", line_height, LINE_HEIGHTS[0], LINE_HEIGHTS[1]),
-        on_disk_row!("backdrop_image", backdrop_image),
-        number_row!("backdrop_scale", backdrop_scale, 0.05, 1.5),
-        number_row!("backdrop_across", backdrop_across, -0.5, 1.0),
-        number_row!("backdrop_up", backdrop_up, -0.5, 1.0),
-        number_row!(
-            "backdrop_stretch",
-            backdrop_stretch,
-            LEAST_STRETCH,
-            MOST_STRETCH
-        ),
-        number_row!("backdrop_opacity", backdrop_opacity, 0.0, 1.0),
         on_disk_row!("last_workspace", last_workspace),
         SettingRow {
             key: "disabled_extensions",
@@ -1065,8 +1024,6 @@ fn build_rows() -> Vec<SettingRow> {
                 )
             },
         },
-        flag_row!("extension_updates", extension_updates),
-        text_row!("extensions_checked", extensions_checked),
         SettingRow {
             key: "catalog_extensions",
             least: None,

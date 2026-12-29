@@ -57,10 +57,7 @@ pub const DEFAULT_CATALOG: &str = "bogzxo/hex-extensions";
 pub const GRIDS: &[f32] = &[0.0, 2.0, 4.0, 8.0, 16.0];
 pub const LEAST_INTERFACE_SIZE: f32 = 0.75;
 pub const MOST_INTERFACE_SIZE: f32 = 2.0;
-pub const LEAST_STRETCH: f32 = 0.25;
-pub const MOST_STRETCH: f32 = 4.0;
 pub const DEFAULT_CARET_GLIDE: f32 = 0.08;
-pub const DEFAULT_WRAP_FLOW: f32 = 12.0;
 pub const GLASS_CLEAR_BLUR: f32 = 16.0;
 pub const GLASS_CLEAR_CLARITY: f32 = 0.85;
 pub const GLASS_CLEAR_BEND: f32 = 6.0;
@@ -88,40 +85,12 @@ pub const LOCAL_AI_ENGINES: &[&str] = &[LOCAL_AI_LLAMACPP, LOCAL_AI_OLLAMA];
 pub const LOCAL_AI_UI_MODES: &[&str] = &["auto", "simple", "advanced"];
 pub const HAPTICS_CHOICES: &[&str] = &["off", "snaps", "all"];
 pub const FRAME_RATES: &[&str] = &["display", "60", "30"];
-pub const PREDICTION_PROMPT_FORMATS: &[&str] = &[
-    "infer",
-    "zeta21",
-    "zeta2",
-    "qwen",
-    "code_llama",
-    "star_coder",
-    "deepseek_coder",
-    "code_gemma",
-    "codestral",
-];
-pub const PREDICTION_KINDS: &[&str] = &["auto", "edit_model", "fim", "instruct", "fim_instruct"];
 
 pub const NO_AI: &str = "no_ai";
 pub const DISCORD_PRESENCE: &str = "discord_presence";
-pub const DISCORD_FOLDER_KEYS: &[&str] = &[
-    "discord_show_file",
-    "discord_show_workspace",
-    "discord_show_language_icon",
-];
 pub const LANGUAGE_OVERRIDES: &str = "language_overrides";
 
 pub use crate::search::{USUAL_FILES_EXCLUDE, USUAL_SEARCH_EXCLUDE};
-
-pub const USUAL_DISCORD_HIDE_GLOBS: &[&str] = &[
-    "**/.env*",
-    "**/secrets/**",
-    "**/*.pem",
-    "**/*.key",
-    "**/*.pfx",
-    "**/*.p12",
-    "**/id_rsa*",
-    "**/id_ed25519*",
-];
 
 pub const USUAL_EDIT_PREDICTIONS_EXCLUDE: &[&str] = &[
     "**/.env",
@@ -681,9 +650,6 @@ pub struct HexSettings {
     // ---- Panel sizes and layout ----
     pub left_width: f32,
     pub right_width: f32,
-    pub noon_fleet_width: f32,
-    pub noon_context_width: f32,
-    pub layers_height: f32,
     pub panel_height: f32,
     pub side_bar_hidden: bool,
     pub panel_hidden: bool,
@@ -702,42 +668,16 @@ pub struct HexSettings {
 
     // ---- Startup & window ----
     pub reopen_last: bool,
-    pub whats_changed_on_update: bool,
-    pub macos_native_menu: bool,
 
     // ---- Backdrop ----
     pub backdrop_on: bool,
-    pub backdrop_wrap: bool,
-    pub backdrop_terminal: bool,
-    pub backdrop_image: String,
-    pub backdrop_scale: f32,
-    pub backdrop_across: f32,
-    pub backdrop_up: f32,
-    pub backdrop_stretch: f32,
-    pub backdrop_opacity: f32,
-    pub terminal_backdrop_scale: f32,
-    pub terminal_backdrop_across: f32,
-    pub terminal_backdrop_up: f32,
-    pub terminal_backdrop_stretch: f32,
-    pub backdrop_wrap_margin: f32,
-    pub wrap_flow: f32,
 
     // ---- Rendering & native ----
     pub render_scale: String,
-    pub render_scale_percent: f32,
-    pub render_upscaler: String,
-    pub render_sharpness: f32,
-    pub render_composition: String,
     pub text_smoothing: String,
     pub haptics: String,
     pub frame_rate: String,
-    pub notify_task_finished: bool,
-    pub notify_agent_finished: bool,
-    pub agents_reveal_terminal: bool,
-    pub link_pair_biometrics: bool,
     pub macos_system_momentum: bool,
-    pub spelling_system: bool,
-    pub taskbar_progress: bool,
 
     // ---- Effects & glass ----
     pub effect_sparks: bool,
@@ -749,7 +689,6 @@ pub struct HexSettings {
     pub glass_clarity: f32,
     pub glass_bend: f32,
     pub caret_glide: f32,
-    pub low_latency: bool,
 
     // ---- Editor & text ----
     pub tab_size: i32,
@@ -790,8 +729,6 @@ pub struct HexSettings {
     pub auto_save_on_focus_change: bool,
     pub wrap_code: bool,
     pub minimap: bool,
-    pub spell_check: bool,
-    pub spell_check_language: String,
     pub inlay_hints: bool,
     pub code_lens_references: bool,
     pub mark_symbol: bool,
@@ -807,20 +744,15 @@ pub struct HexSettings {
 
     // ---- Keyboard & onboarding ----
     pub visual_studio_keys: bool,
-    pub visual_studio_keys_chosen: bool,
     pub welcome_done: String,
     pub welcome_checklist_hidden: bool,
-    pub agents_list_folds: String,
 
     // ---- Agents and MCP ----
     /// Programs that Hex didn't start may use its tools, to read and look.
     pub tools_for_other_programs: bool,
     pub no_ai: bool,
-    pub agents_resume_after_limit: bool,
-    pub agents_auto_settle_seconds: i32,
     /// How many agents work for one chat at once.
     pub agents_at_once: i32,
-    pub mcp_hint_quiet: bool,
 
     // ---- Git ----
     pub git_enabled: bool,
@@ -862,8 +794,6 @@ pub struct HexSettings {
     /// The Explorer shows what `files_exclude` leaves out too.
     pub show_hidden_files: bool,
     pub added_servers: Vec<AddedServer>,
-    pub server_updates: bool,
-    pub servers_checked: String,
     pub server_latest: BTreeMap<String, String>,
     pub server_skipped: BTreeMap<String, String>,
     /// File-id -> language-id overrides (workspace scope only, never saved to user file).
@@ -878,26 +808,17 @@ pub struct HexSettings {
     pub edit_predictions_api_url: String,
     pub(crate) edit_predictions_api_key: ProtectedSecret,
     pub edit_predictions_model: String,
-    pub edit_predictions_prompt_format: String,
-    pub edit_predictions_kind: String,
     pub edit_predictions_max_tokens: i32,
     pub edit_predictions_debounce: i32,
     pub edit_predictions_disabled_languages: Vec<String>,
     pub edit_predictions_exclude: Vec<String>,
     pub edit_predictions_workspace: bool,
-    pub edit_predictions_share: bool,
-    pub edit_predictions_terminal: bool,
-    pub edit_predictions_renames: bool,
-    pub edit_predictions_far: bool,
-    pub edit_predictions_system_prompt: String,
     pub edit_predictions_temperature: f32,
     pub edit_predictions_top_p: f32,
     pub edit_predictions_top_k: i32,
     pub edit_predictions_context: i32,
     pub edit_predictions_repeat_penalty: f32,
     pub edit_predictions_thinking: String,
-    pub edit_predictions_link_chat: bool,
-    pub edit_predictions_notice_done: bool,
 
     // ---- llama.cpp ----
     pub llamacpp_folder: String,
@@ -909,14 +830,12 @@ pub struct HexSettings {
     pub llamacpp_context: i32,
     pub llamacpp_offload: String,
     pub llamacpp_extra_args: String,
-    pub llamacpp_autostart: bool,
 
     // ---- Local AI ----
     pub local_ai_predict_model: String,
     pub local_ai_chat_model: String,
     pub local_ai_engine: String,
     pub local_ai_model_folders: String,
-    pub local_ai_favourites: String,
     pub local_ai_presets: String,
     pub local_ai_ui_mode: String,
     pub local_ai_setup: String,
@@ -928,19 +847,12 @@ pub struct HexSettings {
 
     // ---- Discord ----
     pub discord_presence: bool,
-    pub discord_show_file: bool,
-    pub discord_show_workspace: bool,
-    pub discord_show_language_icon: bool,
-    pub discord_idle_minutes: i32,
-    pub discord_hide_globs: Vec<String>,
 
     // ---- Extensions & workspace tracking ----
     pub last_workspace: String,
     pub disabled_extensions: HashSet<String>,
     pub extension_catalog: String,
     pub extension_sources: Vec<String>,
-    pub extension_updates: bool,
-    pub extensions_checked: String,
     pub catalog_extensions: HashSet<String>,
     pub extension_settings: BTreeMap<String, BTreeMap<String, Value>>,
     /// The settings the enabled extensions declare, for the Settings window to show as rows
@@ -989,9 +901,6 @@ impl Default for HexSettings {
 
             left_width: 0.0,
             right_width: 0.0,
-            noon_fleet_width: 0.0,
-            noon_context_width: 0.0,
-            layers_height: 0.0,
             panel_height: 0.0,
             side_bar_hidden: false,
             panel_hidden: false,
@@ -1007,40 +916,14 @@ impl Default for HexSettings {
             canvas_handles: true,
 
             reopen_last: true,
-            whats_changed_on_update: true,
-            macos_native_menu: true,
 
             backdrop_on: false,
-            backdrop_wrap: true,
-            backdrop_terminal: false,
-            backdrop_image: String::new(),
-            backdrop_scale: 0.5,
-            backdrop_across: 0.0,
-            backdrop_up: 0.0,
-            backdrop_stretch: 1.0,
-            backdrop_opacity: 0.22,
-            terminal_backdrop_scale: 0.5,
-            terminal_backdrop_across: 0.0,
-            terminal_backdrop_up: 0.0,
-            terminal_backdrop_stretch: 1.0,
-            backdrop_wrap_margin: 8.0,
-            wrap_flow: DEFAULT_WRAP_FLOW,
 
             render_scale: "auto".to_string(),
-            render_scale_percent: 75.0,
-            render_upscaler: "cas".to_string(),
-            render_sharpness: 0.0,
-            render_composition: "native_ui".to_string(),
             text_smoothing: "auto".to_string(),
             haptics: "snaps".to_string(),
             frame_rate: "display".to_string(),
-            notify_task_finished: true,
-            notify_agent_finished: true,
-            agents_reveal_terminal: false,
-            link_pair_biometrics: true,
             macos_system_momentum: true,
-            spelling_system: true,
-            taskbar_progress: true,
 
             effect_sparks: false,
             effect_caret_glow: false,
@@ -1051,7 +934,6 @@ impl Default for HexSettings {
             glass_clarity: GLASS_CLEAR_CLARITY,
             glass_bend: GLASS_CLEAR_BEND,
             caret_glide: DEFAULT_CARET_GLIDE,
-            low_latency: false,
 
             tab_size: 4,
             insert_spaces: true,
@@ -1086,8 +968,6 @@ impl Default for HexSettings {
             auto_save_on_focus_change: false,
             wrap_code: false,
             minimap: true,
-            spell_check: false,
-            spell_check_language: String::new(),
             inlay_hints: true,
             code_lens_references: true,
             mark_symbol: true,
@@ -1100,17 +980,12 @@ impl Default for HexSettings {
             csharp_colors: "resharper".to_string(),
 
             visual_studio_keys: false,
-            visual_studio_keys_chosen: false,
             welcome_done: String::new(),
             welcome_checklist_hidden: false,
-            agents_list_folds: String::new(),
 
             tools_for_other_programs: false,
             no_ai: false,
-            agents_resume_after_limit: true,
-            agents_auto_settle_seconds: 30,
             agents_at_once: 8,
-            mcp_hint_quiet: false,
 
             git_enabled: true,
             git_blame: false,
@@ -1150,8 +1025,6 @@ impl Default for HexSettings {
             explorer_auto_reveal: true,
             show_hidden_files: false,
             added_servers: Vec::new(),
-            server_updates: true,
-            servers_checked: String::new(),
             server_latest: BTreeMap::new(),
             server_skipped: BTreeMap::new(),
             language_overrides: BTreeMap::new(),
@@ -1164,8 +1037,6 @@ impl Default for HexSettings {
             edit_predictions_api_url: OLLAMA_URL.to_string(),
             edit_predictions_api_key: ProtectedSecret::empty(),
             edit_predictions_model: String::new(),
-            edit_predictions_prompt_format: "infer".to_string(),
-            edit_predictions_kind: "auto".to_string(),
             edit_predictions_max_tokens: 256,
             edit_predictions_debounce: 100,
             edit_predictions_disabled_languages: USUAL_EDIT_PREDICTIONS_DISABLED_LANGUAGES
@@ -1177,19 +1048,12 @@ impl Default for HexSettings {
                 .map(|s| (*s).to_string())
                 .collect(),
             edit_predictions_workspace: true,
-            edit_predictions_share: false,
-            edit_predictions_terminal: false,
-            edit_predictions_renames: true,
-            edit_predictions_far: true,
-            edit_predictions_system_prompt: String::new(),
             edit_predictions_temperature: 0.0,
             edit_predictions_top_p: 0.0,
             edit_predictions_top_k: 0,
             edit_predictions_context: 0,
             edit_predictions_repeat_penalty: 0.0,
             edit_predictions_thinking: THINK_MODEL.to_string(),
-            edit_predictions_link_chat: false,
-            edit_predictions_notice_done: false,
 
             llamacpp_folder: String::new(),
             llamacpp_models: String::new(),
@@ -1200,13 +1064,11 @@ impl Default for HexSettings {
             llamacpp_context: DEFAULT_LLAMACPP_CONTEXT,
             llamacpp_offload: LLAMACPP_AUTO_OFFLOAD.to_string(),
             llamacpp_extra_args: String::new(),
-            llamacpp_autostart: true,
 
             local_ai_predict_model: String::new(),
             local_ai_chat_model: String::new(),
             local_ai_engine: LOCAL_AI_LLAMACPP.to_string(),
             local_ai_model_folders: String::new(),
-            local_ai_favourites: String::new(),
             local_ai_presets: String::new(),
             local_ai_ui_mode: "auto".to_string(),
             local_ai_setup: String::new(),
@@ -1216,21 +1078,11 @@ impl Default for HexSettings {
             ai_edit_max_tokens: USUAL_AI_EDIT_MAX_TOKENS,
 
             discord_presence: false,
-            discord_show_file: true,
-            discord_show_workspace: true,
-            discord_show_language_icon: true,
-            discord_idle_minutes: 10,
-            discord_hide_globs: USUAL_DISCORD_HIDE_GLOBS
-                .iter()
-                .map(|s| (*s).to_string())
-                .collect(),
 
             last_workspace: String::new(),
             disabled_extensions: HashSet::new(),
             extension_catalog: DEFAULT_CATALOG.to_string(),
             extension_sources: Vec::new(),
-            extension_updates: true,
-            extensions_checked: String::new(),
             catalog_extensions: HashSet::new(),
             extension_settings: BTreeMap::new(),
             extension_schema: Vec::new(),
@@ -1364,35 +1216,6 @@ impl HexSettings {
         .clamped()
     }
 
-    /// Returns whether the configured code model uses chat prompting rather than zeta2 FIM.
-    pub fn code_model_chats(&self) -> bool {
-        let mut format = self
-            .edit_predictions_prompt_format
-            .trim()
-            .to_ascii_lowercase();
-        if format.is_empty() || format == "infer" {
-            let source = if self.edit_predictions_provider == LLAMACPP {
-                std::path::Path::new(&self.llamacpp_model)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("")
-            } else {
-                self.edit_predictions_model.as_str()
-            };
-            let normalized: String = source
-                .to_ascii_lowercase()
-                .chars()
-                .filter(|c| !matches!(c, '-' | '_' | '.'))
-                .collect();
-            format = if normalized.contains("zeta2") {
-                "zeta2".to_string()
-            } else {
-                "other".to_string()
-            };
-        }
-        !matches!(format.as_str(), "zeta2" | "zeta21")
-    }
-
     /// Returns the effective Local AI UI mode (`"simple"` or `"advanced"`).
     pub fn local_ai_ui_mode_in_force(&self) -> &'static str {
         match self.local_ai_ui_mode.as_str() {
@@ -1500,11 +1323,6 @@ impl HexSettings {
     /// Whether a setting may only be changed by the user directly, never by an agent tool.
     pub fn agents_cannot_set(key: &str) -> bool {
         key == NO_AI || key == DISCORD_PRESENCE
-    }
-
-    /// Whether a folder's `.hex/settings.hor` may set a Discord key (privacy downgrade only: `false`).
-    pub fn discord_folder_may_set(key: &str, value: &Value) -> bool {
-        DISCORD_FOLDER_KEYS.contains(&key) && matches!(value, Value::Bool(false))
     }
 
     /// Migrates `llamacpp_model` into `local_ai_predict_model` when unset.
