@@ -9,15 +9,16 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use horizon_tooling::LaunchOptions;
+use horizon_tooling::{LanguageServer, LaunchOptions};
 use serde_json::Value;
 
 use super::model::{TestCase, TestKind, TestProject};
-use super::runners::{find_python, hidl_program};
-use super::{javascript, native};
+use super::runners::hidl_program;
+use super::{java, javascript, native};
 use crate::tools::catalog::locate_on_path;
 use crate::tools::hidl::{HIDL_ADAPTER_ID, HIDL_DAP_KIND};
 use crate::tools::programs::{self, Started};
+use crate::tools::python::Pythons;
 
 /// How long building the test may take.
 const TO_BUILD: Duration = Duration::from_secs(30 * 60);
@@ -30,22 +31,24 @@ pub enum Ready {
     Program { adapter: &'static str, options: LaunchOptions },
     /// A process that does nothing until a debugger looks into it, by its number. The other one has started it.
     Waits { adapter: &'static str, process: u32, runner: Started },
+    /// A program that waits for the debugger of Java, which listens at `port`.
+    Listens { port: u16, options: LaunchOptions, runner: Started },
     /// A test of HIDL that plays in a scene, by the scene's path in the project.
     Scene { root: PathBuf, scene: String, test: String },
 }
 
 /// Builds the test and says how a debugger runs it. With the `seed` that it failed with it gets the same values again. `stop` ends
-/// the build.
-pub fn ready(project: &TestProject, test: &TestCase, seed: Option<u64>, stop: &dyn Fn() -> bool) -> Result<Ready, String> {
+/// the build. `pythons` says which Python the folder has, and `java` is the server with the debugger of Java, where the test needs it.
+pub fn ready(project: &TestProject, test: &TestCase, seed: Option<u64>, pythons: &Pythons, java: Option<&LanguageServer>, stop: &dyn Fn() -> bool) -> Result<Ready, String> {
     match project.kind {
         TestKind::Hidl => hidl(project, test, seed, stop),
         TestKind::Rust => rust(project, test, stop),
-        TestKind::Python => python(project, test),
+        TestKind::Python => python(project, test, pythons),
         TestKind::Dotnet => dotnet(project, test, stop),
         TestKind::CTest => ctest(project, test, stop),
         TestKind::JavaScript => javascript::debugged(project, test).map(|options| Ready::Program { adapter: "js-debug", options }),
         TestKind::Go => go(project, test),
-        TestKind::Java => Err("Hex can't debug Java tests yet. Run them instead.".to_owned()),
+        TestKind::Java => java.map_or_else(|| Err("The Java language server isn't running.".to_owned()), |server| of_java(project, test, server, stop)),
         TestKind::D => Err("dub builds all tests of a package into one program, so a single test can't be debugged. Debug the program instead.".to_owned()),
     }
 }
@@ -155,8 +158,9 @@ fn dotted(node: &str) -> String {
     if rest.is_empty() { file } else { format!("{file}.{}", rest.replace("::", ".")) }
 }
 
-fn python(project: &TestProject, test: &TestCase) -> Result<Ready, String> {
-    let python = find_python().ok_or("Python is not installed.")?;
+fn python(project: &TestProject, test: &TestCase, pythons: &Pythons) -> Result<Ready, String> {
+    let python = pythons.for_place(&project.root);
+    let python = python.path().ok_or("Python is not installed.")?.to_string_lossy().into_owned();
     let has = |module: &str| {
         let look = format!("import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('{module}') else 3)");
         let mut command = horizon_tooling::process::hidden(&python);
@@ -165,6 +169,13 @@ fn python(project: &TestProject, test: &TestCase) -> Result<Ready, String> {
     };
     if !has("debugpy") {
         return Err(format!("debugpy is not installed for {python}. Run `{python} -m pip install debugpy`."));
+    }
+    if let Some(command) = super::runners::plan_of_stack(project, Some(std::slice::from_ref(&test.full_name)), &python) {
+        let mut args = command.args.into_iter();
+        let script = command.cwd.join(args.next().unwrap_or_default());
+        let mut options = options(script.to_string_lossy(), args.collect(), &command.cwd);
+        options.interpreter = Some(python);
+        return Ok(Ready::Program { adapter: "debugpy", options });
     }
     let (module, args) = if has("pytest") {
         ("pytest", vec!["-p".to_owned(), "no:cacheprovider".to_owned(), "--color=no".to_owned(), test.full_name.clone()])
@@ -191,32 +202,60 @@ fn dotnet(project: &TestProject, test: &TestCase, stop: &dyn Fn() -> bool) -> Re
     let name = std::slice::from_ref(&test.full_name);
     command.arg("test").arg(&project.manifest).args(["--nologo", "--filter", &super::runners::dotnet_filter(name)]);
     command.current_dir(&project.root).env("VSTEST_HOST_DEBUG", "1").env("DOTNET_CLI_UI_LANGUAGE", "en").env("DOTNET_NOLOGO", "1");
+    let (process, runner) = until_it_waits(command, |line| waiting_process(line?), "Only VSTest test hosts can wait for a debugger.", stop)?;
+    Ok(Ready::Waits { adapter: "netcoredbg", process, runner })
+}
+
+/// Starts what runs a test, and reads what it writes until `waits` finds in a line that it waits for a debugger. While nothing is
+/// written `waits` is asked without a line. `hint` is said where that never happens.
+fn until_it_waits<R>(mut command: Command, waits: impl Fn(Option<&str>) -> Option<R>, hint: &str, stop: &dyn Fn() -> bool) -> Result<(R, Started), String> {
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut runner = programs::start(command).map_err(|why| format!("Can't start dotnet: {why}"))?;
+    let name = Path::new(command.get_program()).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let mut runner = programs::start(command).map_err(|why| format!("Can't start {name}: {why}"))?;
     let (send, said) = mpsc::channel();
     lines_of(runner.child.stdout.take(), send.clone());
     lines_of(runner.child.stderr.take(), send);
     let end = Instant::now() + TO_BUILD;
     let mut all = String::new();
     loop {
-        match said.recv_timeout(Duration::from_millis(100)) {
+        let line = said.recv_timeout(Duration::from_millis(100));
+        if let Some(found) = (!matches!(line, Err(RecvTimeoutError::Disconnected))).then(|| waits(line.as_deref().ok())).flatten() {
+            // The rest is read on, or the runner would stand still once the pipe is full.
+            std::thread::spawn(move || said.into_iter().for_each(drop));
+            return Ok((found, runner));
+        }
+        match line {
             Ok(line) => {
-                if let Some(process) = waiting_process(&line) {
-                    // The rest is read on, or the runner would stand still once the pipe is full.
-                    std::thread::spawn(move || said.into_iter().for_each(drop));
-                    return Ok(Ready::Waits { adapter: "netcoredbg", process, runner });
-                }
                 all.push_str(&line);
                 all.push('\n');
             }
-            Err(RecvTimeoutError::Disconnected) => {
-                return Err(format!("The test host didn't start. Only VSTest test hosts can wait for a debugger.\n{}", end_of(&all)));
-            }
+            Err(RecvTimeoutError::Disconnected) => return Err(format!("{}\n{}", format!("{name} ended before a test waited for the debugger. {hint}").trim_end(), end_of(&all))),
             Err(RecvTimeoutError::Timeout) if stop() => return Err("Stopped".to_owned()),
-            Err(RecvTimeoutError::Timeout) if Instant::now() > end => return Err("The test host timed out on start.".to_owned()),
+            Err(RecvTimeoutError::Timeout) if Instant::now() > end => return Err(format!("{name} didn't start the test in time.")),
             Err(RecvTimeoutError::Timeout) => {}
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+
+fn of_java(project: &TestProject, test: &TestCase, server: &LanguageServer, stop: &dyn Fn() -> bool) -> Result<Ready, String> {
+    // The server may still be reading the project, and a test that waits meanwhile would only be in the way.
+    let port = crate::tools::java::port(server, stop)?;
+    let waits_at = crate::tools::launch::free_port().ok_or("No free port is available.")?;
+    let planned = java::commands(project, Some(std::slice::from_ref(&test.full_name)))?.pop().ok_or("Nothing runs this test.")?;
+    let script = std::env::temp_dir().join(format!("hex_debugs_{waits_at}.gradle"));
+    let planned = java::waiting(planned, waits_at, &script).map_err(|why| format!("Can't write {}: {why}", script.display()))?;
+    let program = locate_on_path(&planned.program).ok_or_else(|| format!("{} is not installed or not on the PATH.", planned.program))?;
+    let mut command: Command = horizon_tooling::process::hidden(program);
+    command.args(&planned.args).current_dir(&planned.cwd);
+    let waits = |line: Option<&str>| java::is_waiting(line, waits_at).then_some(());
+    let begun = until_it_waits(command, waits, "", stop);
+    let _ = std::fs::remove_file(&script);
+    let ((), runner) = begun?;
+    let mut options = options("", Vec::new(), &project.root);
+    options.more = crate::tools::java::attach(waits_at);
+    Ok(Ready::Listens { port, options, runner })
 }
 
 fn lines_of(pipe: Option<impl Read + Send + 'static>, send: mpsc::Sender<String>) {
@@ -234,11 +273,14 @@ fn lines_of(pipe: Option<impl Read + Send + 'static>, send: mpsc::Sender<String>
 
 fn ctest(project: &TestProject, test: &TestCase, stop: &dyn Fn() -> bool) -> Result<Ready, String> {
     let root = project.root.as_path();
-    let into = native::cmake_folder(root);
-    let is_new = into.is_none();
-    let into = into.unwrap_or_else(|| root.join("build")).to_string_lossy().into_owned();
+    let made = native::cmake_folder(root);
+    let is_new = made.is_none();
+    let first = crate::tools::cmake::Preparation::of(root, false);
+    let into = made.as_ref().unwrap_or(&first.into).to_string_lossy().into_owned();
     if is_new {
-        let (ok, out, err) = said_by(root, "cmake", &["-S", ".", "-B", &into, "-DCMAKE_BUILD_TYPE=Debug"], TO_BUILD, stop)?;
+        let words = first.arguments(&into);
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let (ok, out, err) = said_by(root, "cmake", &words, TO_BUILD, stop)?;
         if !ok {
             return Err(format!("CMake configure failed.\n{}", end_of(&(out + &err))));
         }
@@ -320,7 +362,7 @@ mod tests {
         let root = Path::new("game");
         let test = crate::testing::hidl::tests_in("test \"it adds\" (a: int in 0 to 9) { assert a + 1 > a; }\n", &root.join("Sums.hor"), "Sums.hor").remove(0);
         let project = TestProject { id: String::new(), name: String::new(), kind: TestKind::Hidl, root: root.to_path_buf(), manifest: root.join("project.hor"), tests: Vec::new() };
-        let of = |seed| match ready(&project, &test, seed, &|| false) {
+        let of = |seed| match ready(&project, &test, seed, &Pythons::default(), None, &|| false) {
             Ok(Ready::Program { adapter, options }) => (adapter, options.program, options.more),
             _ => panic!("it is no program"),
         };

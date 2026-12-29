@@ -9,6 +9,7 @@ use regex::Regex;
 use super::model::{StackFrame, TestCase, TestKind, TestOutcome, TestProject, TestResult};
 use super::runners::{ParsedResult, PlannedCommand, Report, extract_frames};
 use crate::tools::catalog::locate_on_path;
+use crate::tools::cmake::Preparation;
 
 // ---------------------------------------------------------------------------------------------
 // C and C++
@@ -18,7 +19,8 @@ use crate::tools::catalog::locate_on_path;
 #[must_use]
 pub fn cmake_folder(folder: &Path) -> Option<PathBuf> {
     let below = |name: &str| std::fs::read_dir(folder.join(name)).into_iter().flatten().flatten().map(|entry| entry.path()).collect::<Vec<_>>();
-    let mut candidates = vec![folder.join("build")];
+    let mut candidates = crate::tools::cmake::folders(folder);
+    candidates.push(folder.join("build"));
     candidates.extend(below("build"));
     candidates.extend(below("out/build"));
     candidates.extend(below("").into_iter().filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("cmake-build"))));
@@ -83,11 +85,12 @@ pub fn ctest_commands(project: &TestProject, names: Option<&[String]>, reports: 
     }
     let root = project.root.as_path();
     let made = cmake_folder(root);
-    let into = made.clone().unwrap_or_else(|| root.join("build")).to_string_lossy().into_owned();
+    let first = Preparation::of(root, false);
+    let into = made.as_ref().unwrap_or(&first.into).to_string_lossy().into_owned();
     let words = |all: &[&str]| all.iter().map(|&word| word.to_owned()).collect::<Vec<_>>();
     let mut commands = Vec::new();
     if made.is_none() {
-        commands.push(PlannedCommand::new("cmake", words(&["-S", ".", "-B", &into, "-DCMAKE_BUILD_TYPE=Debug"]), root).needed());
+        commands.push(PlannedCommand::new("cmake", first.arguments(&into), root).needed());
     }
     commands.push(PlannedCommand::new("cmake", words(&["--build", &into, "--config", "Debug"]), root).needed());
     let report = reports.join(format!("ctest-{}.xml", std::process::id()));
@@ -184,16 +187,25 @@ pub fn dub_commands(project: &TestProject) -> Vec<PlannedCommand> {
 pub fn dub_results(output: &[String], exit: Option<i32>, known: &[TestCase]) -> Vec<ParsedResult> {
     // `core.exception.AssertError@source/app.d(10): 3 is not 4`, or without the kind of the error.
     static FAILED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:[\w.]+@)?(\S.*?\.di?)\((\d+)\):\s*(?:\[unittest\]\s*)?(.*)$").expect("a pattern of a failure"));
+    static MAIN_FILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"Excluding main source file (.+?) from test").expect("a pattern of the main file"));
     let result = |test: &TestCase, outcome| ParsedResult { name: test.full_name.clone(), result: TestResult::new(outcome) };
-    if exit == Some(0) {
-        return known.iter().map(|test| result(test, TestOutcome::Passed)).collect();
+    // dub builds the tests without the file that has `main`, and says so. Its blocks never run, also with exit code 0.
+    let left_out = output.iter().find_map(|line| MAIN_FILE.captures(line)).map(|found| found[1].replace('\\', "/"));
+    let is_left_out = |test: &&TestCase| left_out.as_ref().is_some_and(|file| *file == test.suite || file.ends_with(&format!("/{}", test.suite)));
+    let (never_ran, known): (Vec<&TestCase>, Vec<&TestCase>) = known.iter().partition(is_left_out);
+    let mut results: Vec<ParsedResult> = never_ran.into_iter().map(|test| result(test, TestOutcome::Skipped)).collect();
+    for skipped in &mut results {
+        skipped.result.message = "dub test leaves out the main source file. Move this test to another module.".to_owned();
     }
-    let mut results: Vec<ParsedResult> = Vec::new();
+    if exit == Some(0) {
+        results.extend(known.iter().copied().map(|test| result(test, TestOutcome::Passed)));
+        return results;
+    }
     let mut stopped: Vec<(&str, usize)> = Vec::new();
     for line in output {
         let Some(failed) = FAILED.captures(line.trim_end()) else { continue };
         let (file, at) = (failed[1].replace('\\', "/"), failed[2].parse::<usize>().unwrap_or(0));
-        let in_file = known.iter().filter(|test| file == test.suite || file.ends_with(&format!("/{}", test.suite)));
+        let in_file = known.iter().copied().filter(|test| file == test.suite || file.ends_with(&format!("/{}", test.suite)));
         let Some(test) = in_file.filter(|test| test.line <= at).last() else { continue };
         // The compiler says its errors in the same form, but then no test ran at all.
         if failed[3].starts_with("Error:") || stopped.iter().any(|(suite, _)| *suite == test.suite) {
@@ -207,7 +219,7 @@ pub fn dub_results(output: &[String], exit: Option<i32>, known: &[TestCase]) -> 
     }
     if !stopped.is_empty() {
         let ran = |test: &&TestCase| stopped.iter().all(|(suite, line)| *suite != test.suite || test.line < *line);
-        results.extend(known.iter().filter(ran).map(|test| result(test, TestOutcome::Passed)));
+        results.extend(known.iter().copied().filter(ran).map(|test| result(test, TestOutcome::Passed)));
     }
     results
 }
@@ -254,6 +266,8 @@ mod tests {
         let of = |name: &str| all.iter().find(|it| it.name.ends_with(name)).map(|it| it.result.outcome);
         assert_eq!((of("a cart adds"), of("unittest 1"), of("unittest 3")), (Some(TestOutcome::Failed), Some(TestOutcome::Passed), None));
         assert_eq!(dub_results(&[], Some(0), &tests).len(), 3);
+        let left_out = ["Excluding main source file source/app.d from test.".to_owned()];
+        assert!(dub_results(&left_out, Some(0), &tests).iter().all(|test| test.result.outcome == TestOutcome::Skipped));
         // It wasn't even built.
         assert!(dub_results(&["source/app.d(10): Error: undefined identifier `add`".to_owned()], Some(2), &tests).is_empty());
     }

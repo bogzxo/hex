@@ -27,7 +27,7 @@ horizon-syntax = { path = "../horizon/rust/crates/horizon-syntax" }
 horizon-terminal = { path = "../horizon/rust/crates/horizon-terminal", features = ["hidl"] }
 horizon-text = { path = "../horizon/rust/crates/horizon-text" }
 horizon-tooling = { path = "../horizon/rust/crates/horizon-tooling" }
-horizon-ui = { path = "../horizon/rust/crates/horizon-ui", features = ["terminal-hidl", "tool-controls"] }
+horizon-ui = { path = "../horizon/rust/crates/horizon-ui", features = ["formulas", "terminal-hidl", "tool-controls"] }
 
 # What a project's file means is decided in one place.
 hidl-runtime = { path = "../hidl/rust/crates/hidl-runtime", features = ["bindings"] }
@@ -48,9 +48,14 @@ notify = "9"
 # Whether things in a scene go through each other. The release that rapier3d brings.
 parry3d = { version = "=0.31.1", features = ["enhanced-determinism"] }
 roxmltree = "0.20"
+toml = "0.8"
+# Whether a version of Python is one that a project allows.
+pep440_rs = { version = "0.7", default-features = false }
 regex = "1.13.2"
-# Plays a game that was published for the browser.
+# Serves a page that somebody works on, and a game that was published for the browser.
 http-range-header = "0.4"
+mime_guess = { version = "2", default-features = false }
+percent-encoding = "2"
 tiny_http = { version = "0.12", default-features = false }
 # Reads the answers of the model on this computer as they come.
 chunked_transfer = "1.5"

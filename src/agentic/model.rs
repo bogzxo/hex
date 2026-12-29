@@ -373,6 +373,12 @@ pub struct Chat {
     pub title: String,
     pub provider: ProviderKind,
     pub model: String,
+    /// How much it is to think, in the word of its program. Empty leaves it to that.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub effort: String,
+    /// The model that answered last, as the program calls it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub uses: String,
     pub mode: PermissionMode,
     /// The chat that this one is a copy of.
     pub parent: Option<u64>,
@@ -457,6 +463,8 @@ impl Fleet {
             title: String::new(),
             provider,
             model: String::new(),
+            effort: String::new(),
+            uses: String::new(),
             mode: PermissionMode::Auto,
             parent: None,
             helper: None,

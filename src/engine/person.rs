@@ -13,19 +13,21 @@ pub(crate) struct PersonAt {
     /// The paths of what is selected, the one with the handles last.
     pub selected: Vec<String>,
     pub(in crate::engine) last: Option<OwnStep>,
-    /// The text before the request that somebody asked about.
+    /// The text before the requests that somebody asked about.
     pub before: Option<String>,
+    /// The ground that is different since then.
+    pub ground: Vec<String>,
 }
 
 impl PersonAt {
-    /// The texts before and after the last step of the person, and whether it was a stroke of a brush.
-    pub(crate) fn last_step(&self) -> Option<(&str, &str, bool)> {
-        self.last.as_ref().map(|step| (step.before.as_str(), step.after.as_str(), step.is_stroke))
+    /// The texts before and after the last step of the person, and the ground that it changed.
+    pub(crate) fn last_step(&self) -> Option<(&str, &str, &[String])> {
+        self.last.as_ref().map(|step| (step.before.as_str(), step.after.as_str(), step.ground.as_slice()))
     }
 }
 
 impl EngineWorkspaceView {
-    pub(crate) fn person_at(&self, request: Option<u64>) -> Option<PersonAt> {
+    pub(crate) fn person_at(&self, requests: &[u64]) -> Option<PersonAt> {
         let document = self.document.as_ref()?;
         let paths = pipeline::numbered_paths(document);
         Some(PersonAt {
@@ -33,7 +35,8 @@ impl EngineWorkspaceView {
             look: self.person_looks(),
             selected: self.chosen().into_iter().filter_map(|index| Some(paths.get(index)?.join("/"))).collect(),
             last: document.last_own_step(),
-            before: request.and_then(|request| document.before_request(request)).map(str::to_owned),
+            before: document.before_requests(requests).map(str::to_owned),
+            ground: document.ground_since(requests),
         })
     }
 }

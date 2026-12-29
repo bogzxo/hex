@@ -86,6 +86,7 @@ impl LookKey {
 struct ToolsKey {
     debugger_path: String,
     server_paths: BTreeMap<String, String>,
+    python_paths: BTreeMap<String, String>,
     server_settings: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
     file_associations: BTreeMap<String, String>,
     added_servers: Vec<AddedServer>,
@@ -123,6 +124,7 @@ impl ToolsKey {
         Self {
             debugger_path: s.debugger_path.trim().trim_matches('"').to_owned(),
             server_paths: s.server_paths.clone(),
+            python_paths: s.python_paths.clone(),
             server_settings: s.server_settings.clone(),
             file_associations: s.file_associations.clone(),
             added_servers: s.added_servers.clone(),
@@ -917,6 +919,10 @@ impl super::HexApp {
         self.tools
             .set_debug_adapter_path(DEBUGGER_ADAPTER, key.debugger_path.clone());
         self.tools.debug.set_just_my_code(key.just_my_code);
+        if self.tools.chosen_pythons != key.python_paths {
+            self.tools.chosen_pythons = key.python_paths.clone();
+            self.python_changed();
+        }
     }
 
     /// Keeps the folders that `tools` trusts in step with the user's settings (`workspace_trust`, the user file only, so

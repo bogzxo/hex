@@ -40,6 +40,17 @@ fn an_overview_names_what_is_there_and_what_is_odd() {
 }
 
 #[test]
+fn only_what_has_the_same_name_is_one_line() {
+    let mut scene = yard();
+    (1..=5).for_each(|number| scene += &block(&format!("Pole_{number}"), [number as f32, 1.0, -8.0], [0.2, 2.0, 0.2], ""));
+    let ask = |whole| Measuring::default().world(Path::new("."), Path::new("Yard.scene.hor"), scene.clone(), whole, &Cancel::default()).expect("a yard").0;
+    let said = ask(Whole::Overview);
+    assert!(said.contains("5 Pole, box, between (1, -8) and (5, -8)") && said.contains("Vase, box") && said.contains("Cloud, box"), "{said}");
+    let said = ask(Whole::Area { at: Spot::At(vec![3.0, -8.0]), radius: Some(4.0) });
+    assert!(said.contains("5 Pole, box, the nearest (3, -8)"), "{said}");
+}
+
+#[test]
 fn a_check_finds_what_is_wrong_and_nothing_else() {
     let (said, _) = asked(Whole::Check { at: None, radius: None }).expect("a yard");
     assert!(said.contains("Cloud at (-5, 0) floats 3.5 m over the ground"), "{said}");
@@ -73,6 +84,43 @@ fn a_selection_says_what_is_in_the_middle_of_the_viewport() {
 const YARD: &str = "scene 3d\nentity Floor {\n    position: (0, -0.5, 0),\n    PrototypeBlock3D block { size: (40, 1, 20) },\n}\n\
     entity Roof {\n    position: (0, 5, 0),\n    PrototypeBlock3D block { size: (4, 1, 4) },\n}\n";
 
+/// A flat land with a lake, a hut that has a door, and a box that is in the ground.
+const LAND: &str = "scene 3d\nentity Land {\n    Terrain3D ground { size: (80, 80) },\n}\n\
+    entity Lake {\n    position: (-20, 0.5, 0),\n    Water3D water { size: (16, 2, 16), shape: disc },\n}\n\
+    entity Begin {\n    position: (4, 0, 2),\n    PlayerStart start {},\n}\n\
+    entity Hut {\n    position: (14, 1.5, -20),\n    PrototypeBlock3D block { shape: hollow_room, size: (6, 3, 5), thickness: 0.2 },\n\
+    entity Door {\n        position: (0, -0.4, 2.5),\n        PrototypeBlock3D block { size: (WIDE, 2.2, 1), csg: subtract },\n    }\n}\n\
+    entity Crate {\n    position: (0, 0.5, -10),\n    PrototypeBlock3D block { size: (2, 2, 2) },\n}\n";
+
+fn on_land(door: &str, whole: Whole) -> String {
+    let (scene, folder) = (LAND.replace("WIDE", door), Path::new("."));
+    Measuring::default().world(folder, Path::new("Land.scene.hor"), scene, whole, &Cancel::default()).expect("a land").0
+}
+
+#[test]
+fn a_door_is_a_way_in_and_a_gap_is_none() {
+    let check = |door: &str| on_land(door, Whole::Check { at: None, radius: None });
+    let said = check("1.2");
+    assert!(said.contains("0 of 1 rooms, markers and tags not reached on foot"), "{said}");
+    assert!(said.contains("Crate at (0, -10) is 0.5 m in the ground, 25 % of its height") && !said.contains("through the floor"), "{said}");
+    let said = check("0.4");
+    assert!(said.contains("the inside of Hut at (14, -20) isn't reached on foot from Begin") && said.contains("On foot is somebody 0.6 m wide"), "{said}");
+}
+
+#[test]
+fn a_box_ends_where_its_walls_do_and_a_lake_at_its_edge() {
+    // The door that is cut out reaches 0.5 m farther than the wall.
+    let said = on_land("1.2", Whole::Selection { selected: vec!["Hut".to_owned()], look: None });
+    assert!(said.contains("(6, 3, 5) m large"), "{said}");
+    let lake = || Spot::Name("Lake".to_owned());
+    let find = Wish { size: 6.0, near: Some(lake()), on_foot: true, count: Some(1), ..Wish::default() };
+    let said = on_land("1.2", Whole::Find(Box::new(find)));
+    assert_eq!(said.matches("from the edge of Lake").count(), 1, "{said}");
+    // The whole lake is in the part around it, and nothing that is farther from its edge.
+    let said = on_land("1.2", Whole::Area { at: lake(), radius: Some(5.0) });
+    assert!(said.contains("Water: Lake itself, its surface at 0.5 m.") && said.contains("Stands there: nothing."), "{said}");
+}
+
 fn stand(scene: &str, stand: Stand) -> Result<(Look, String), String> {
     Measuring::default().stand(Path::new("."), Path::new("Yard.scene.hor"), scene.to_owned(), stand, &Cancel::default())
 }
@@ -86,15 +134,20 @@ fn all_of_a_scene_is_in_the_view_from_above() {
     assert!(look.height == Some(8.0) && said.contains("16 m from left to right"), "{said}");
 }
 
+/// Millimetres are as fine as it matters.
+fn rounded(place: &[f32]) -> Vec<f32> {
+    place.iter().map(|number| (number * 1000.0).round() / 1000.0).collect()
+}
+
 #[test]
 fn a_player_looks_from_the_ground_that_they_stand_on() {
-    let eyes = |scene: &str, from: Option<Vec<f32>>| stand(scene, Stand::Player { from, to: None }).map(|(look, _)| look.from.expect("a place"));
+    let eyes = |scene: &str, from: Option<Vec<f32>>| stand(scene, Stand::Player { from, to: None }).map(|(look, _)| rounded(&look.from.expect("a place")));
     assert_eq!(eyes(YARD, Some(vec![10.0, 0.0])), Ok(vec![10.0, 1.65, 0.0]));
     assert_eq!(eyes(YARD, Some(vec![0.0, 0.0, 0.0])), Ok(vec![0.0, 1.65, 0.0]), "below the roof");
     assert!(eyes(YARD, None).expect_err("nobody begins here").contains("no player start"));
     assert!(eyes(YARD, Some(vec![90.0, 0.0])).expect_err("beside the floor").contains("no ground"));
     let begins = format!("{YARD}entity Begin {{\n    position: (3, 0.2, 1),\n    rotation: (0, 90, 0),\n    PlayerStart start {{}},\n}}\n");
     let (look, _) = stand(&begins, Stand::Player { from: None, to: None }).expect("a start");
-    assert_eq!(look.from, Some(vec![3.0, 1.65, 1.0]));
+    assert_eq!(look.from.as_deref().map(rounded), Some(vec![3.0, 1.65, 1.0]));
     assert!(look.at.is_some_and(|at| (at[0] + 7.0).abs() < 1e-3), "turned to the left: {look:?}");
 }

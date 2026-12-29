@@ -92,6 +92,8 @@ struct Open {
     codes: HashMap<Option<u64>, Arc<Code>>,
     /// The request that each chat works on now, by a number that no other request has.
     requests: HashMap<u64, u64>,
+    /// Those of programs that aren't of Hex, one for each change.
+    others: Vec<u64>,
     /// The number of the newest request.
     newest: u64,
 }
@@ -224,13 +226,25 @@ impl Host {
         self.open().tickets.retain(|_, holder| *holder != Holder::Chat(chat));
     }
 
-    /// The number of the request that a chat works on. Programs that aren't of Hex don't say where a request of theirs ends.
-    pub(super) fn request_of(&self, chat: Option<u64>) -> Option<u64> {
+    /// The number of the request that a chat works on. Programs that aren't of Hex don't say where a request of theirs ends, so each
+    /// change of theirs is one.
+    pub(super) fn request_of(&self, chat: Option<u64>) -> u64 {
         let mut open = self.open();
         let next = open.newest + 1;
-        let request = *open.requests.entry(chat?).or_insert(next);
+        let request = match chat {
+            Some(chat) => *open.requests.entry(chat).or_insert(next),
+            None => {
+                open.others.push(next);
+                next
+            }
+        };
         open.newest = open.newest.max(request);
-        Some(request)
+        request
+    }
+
+    /// The request that a chat works on, or all that programs from outside have made since Hex began.
+    pub(super) fn requests_of(&self, chat: Option<u64>) -> Vec<u64> {
+        if chat.is_none() { self.open().others.clone() } else { vec![self.request_of(chat)] }
     }
 
     /// What the chat changes from here on belongs to its next request.
@@ -494,7 +508,10 @@ mod tests {
         assert_ne!(first, host.request_of(Some(8)));
         host.request_ended(7);
         assert!(host.request_of(Some(7)) > host.request_of(Some(8)));
-        assert_eq!(host.request_of(None), None);
+        assert!(host.requests_of(None).is_empty());
+        let others = [host.request_of(None), host.request_of(None)];
+        assert!(others[0] != others[1] && host.requests_of(None) == others);
+        assert_eq!(host.requests_of(Some(8)), [host.request_of(Some(8))]);
     }
 
     #[test]

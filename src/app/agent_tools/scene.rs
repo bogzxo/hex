@@ -148,14 +148,14 @@ impl Desk {
             }
             let is_saved = lent.is_saved();
             let request = self.host.request_of(self.chat);
-            lent.works_for(request);
+            lent.works_for(Some(request));
             let said = shape(&game, &mut lent, &asked, &|| !cancel.is_stopped())?;
             if cancel.is_stopped() {
                 return Err("Stopped. Nothing was changed.".to_owned());
             }
             match self.host.in_window(move |hex| hex.engine_take_lent(lent))? {
                 Ok(()) => {
-                    let whole = if request.is_some() { "all changes of this request" } else { "this" };
+                    let whole = if self.chat.is_some() { "all changes of this request" } else { "this" };
                     let rest = if is_saved { "" } else { " The scene had unsaved changes, so this isn't saved either." };
                     return Ok(format!("{shown}: {said} One Undo in the Engine workspace takes back {whole}.{rest}"));
                 }
