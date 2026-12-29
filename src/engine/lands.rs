@@ -30,6 +30,8 @@ pub(super) struct Land {
     folder: PathBuf,
     /// How its files were when they had `on_disk`.
     stamp: Stamp,
+    /// When Hex last found its files written, or one of them gone because its ground is flat now.
+    written: Option<SystemTime>,
     /// What the last changes were, each with the `state` before it.
     changes: VecDeque<(u64, Area)>,
 }
@@ -42,6 +44,11 @@ fn stamp(folder: &Path) -> Stamp {
     let tiles = files.filter(|file| file.file_name().to_str().and_then(tile_of_name).is_some());
     let times = tiles.map(|file| file.metadata().and_then(|about| about.modified()).ok());
     times.fold((0, None), |(count, newest), time| (count + 1, newest.max(time)))
+}
+
+/// When a folder with this `stamp` was last written. Its own time says when a file came or went.
+fn written(folder: &Path, stamp: Stamp) -> Option<SystemTime> {
+    stamp.1.max(super::modified(folder))
 }
 
 impl Land {
@@ -166,7 +173,8 @@ impl Lands {
     pub fn open(&mut self, path: &str, folder: PathBuf, on_disk: Heights, heights: Option<Heights>, state: u64) {
         let (stamp, saved) = (stamp(&folder), if heights.is_some() { 0 } else { state });
         let heights = heights.unwrap_or_else(|| on_disk.clone());
-        self.0.insert(path.to_owned(), Land { heights, state, saved, on_disk, folder, stamp, changes: VecDeque::new() });
+        let written = written(&folder, stamp);
+        self.0.insert(path.to_owned(), Land { heights, state, saved, on_disk, folder, stamp, written, changes: VecDeque::new() });
     }
 
     /// The metres from one height to the next, which are none of its files'.
@@ -217,6 +225,12 @@ impl Lands {
         all.filter(move |(path, land)| !land.is_saved() && source.contains(&format!("\"{path}\"")))
     }
 
+    /// When the last of the files of the terrains that `source` names was written.
+    pub fn written(&self, source: &str) -> Option<SystemTime> {
+        let named = self.0.iter().filter(|(path, _)| source.contains(&format!("\"{path}\"")));
+        named.filter_map(|(_, land)| land.written).max()
+    }
+
     pub fn newest(&self) -> u64 {
         self.0.values().map(|land| land.state.max(land.saved)).max().unwrap_or_default()
     }
@@ -231,6 +245,7 @@ impl Lands {
             }
             land.on_disk = written.what.now.clone();
             (land.saved, land.stamp) = (written.state, stamp(&land.folder));
+            land.written = self::written(&land.folder, land.stamp);
         }
     }
 
