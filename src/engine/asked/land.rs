@@ -656,7 +656,7 @@ mod tests {
         let (folder, mut lent) = yard();
         let said = doing(folder.path(), &mut lent, json!({"do": "paint", "points": [[0, 0]], "with": "meadow", "radius": 8})).expect("a meadow");
         assert!(said.starts_with("Painted Meadow on Land, 8 m around the point. No models for Meadow in this project"), "{said}");
-        assert!(said.ends_with("Install it from Help > Modules and Updates."), "{said}");
+        assert!(said.contains("The module Forest Sample contains models for all biomes."), "{said}");
         assert!(lent.text().contains("painted: "), "{}", lent.text());
         lent.document.undo();
         assert_eq!(lent.text(), YARD);
