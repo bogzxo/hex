@@ -6,7 +6,7 @@ Changes in Hex, by version.
 
 ### Engine workspace
 
-- **Large scenes:** scenes wider than 1,024 m are opened in cells. The tab Map in the dock shows them from above. Drag a rectangle to load that part for editing, select a cell to load or unload it, or choose Load Around Camera. Unloaded cells are displayed as simplified meshes, which are updated in the background after a change. Selecting an entity in the scene tree loads its cell.
+- **Large scenes:** scenes wider than 1,024 m are opened in cells. The tab Map in the dock shows them from above. Drag a rectangle to load that part for editing, select a cell to load or unload it, or choose Load Around Camera. Unloaded cells are displayed as simplified meshes, which are updated in the background after a change. Selecting an entity in the scene tree loads its cell. Saving a scene also prepares the simplified meshes of the changed cells for the game.
 - **Inspector:** `loading` sets whether an entity is loaded always or near the camera. For `auto`, the line below names the reason, for example the script that uses the entity. Select it to open that line.
 - **Areas:** the component `Area3D` adds another scene file to the open scene. The button Open Area in the Inspector opens that file on its own.
 - **Profiler:** the number of loaded and waiting cells and their memory.

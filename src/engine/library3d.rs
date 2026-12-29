@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use horizon::assets3d::CookService;
+use horizon::core::diagnostics::SlowRender;
 use horizon::core::threading::WorkScheduler;
 use horizon::graphics::OwnLayer;
 use horizon::scene::World;
@@ -80,6 +81,7 @@ impl Library3D {
     /// figures. What was cooked again is given again. Costs nothing while there is nothing new, so it can go before each
     /// tick of a world.
     pub fn provide(&self, world: &mut World) {
+        let _slow = SlowRender::scope("the models of a scene", "give to its world");
         if let Ok(mut cooks) = self.cooks.lock() {
             cooks.provide_collisions(world);
         }

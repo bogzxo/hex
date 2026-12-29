@@ -1,6 +1,6 @@
 //! What a game loads of the open scene near the camera and what always, and why. The engine decides it, for a game and here alike.
 //! That takes a while in a scene of many square kilometers, so a thread of its own does it, for the newest scene only.
-//! What of such a scene is loaded here is in [`parts`].
+//! What of such a scene is loaded here is in [`parts`], and what a save prepares for the game in [`for_game`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -16,13 +16,14 @@ use horizon::scene3d::streaming::authored::{CellInfo, Decision, Key, Plan, Why, 
 use self::parts::{Job, Part};
 use super::document::Document;
 
+mod for_game;
 pub(super) mod parts;
 
 /// So long nothing may change before the scene is looked at again, since somebody may be dragging something.
 const SETTLES: Duration = Duration::from_millis(300);
 /// A script that is longer says nothing here, as in the Inspector.
 const LONGEST: u64 = 512 * 1024;
-const GROUND: &str = "Terrain3D";
+pub(super) const GROUND: &str = "Terrain3D";
 pub(super) const AREA: &str = "Area3D";
 
 /// How the open scene is cut into cells, as far as that is known.
@@ -41,8 +42,12 @@ pub(super) struct Cells {
     /// What is loaded of the large scenes that were open.
     parts: HashMap<PathBuf, Part>,
     job: Option<Job>,
+    /// Cooks for the game what the last save changed.
+    game_job: Option<Job>,
     /// The roots that were chosen last, whose cells are loaded.
     chosen: Vec<String>,
+    /// Whether the files had what the scene has when that was asked last.
+    is_saved: bool,
     /// Something else is loaded than what the view and the map show.
     is_other_part: bool,
 }
@@ -71,9 +76,9 @@ pub(super) struct Planned {
 struct Cell {
     info: CellInfo,
     /// The entities that are in this cell only, each with everything below it, by their places at the root of the scene and in an area
-    /// there. A terrain isn't among them, since it is loaded as a whole here.
+    /// there. A terrain that [is split](is_split) isn't among them.
     roots: Vec<Box<[usize]>>,
-    /// Another one with each change of what is in the cell.
+    /// Another one with each change of what is in the cell, apart from the heights of a terrain.
     mark: u64,
 }
 
@@ -106,7 +111,7 @@ impl Cells {
         let mut news = false;
         if self.path != path || scene.is_none() {
             path.clone_into(&mut self.path);
-            (self.wanted, self.due, self.at_work, self.job) = (None, None, None, None);
+            (self.wanted, self.due, self.at_work, self.job, self.game_job) = (None, None, None, None, None);
             news = self.planned.take().is_some();
             self.is_other_part = true;
         }
@@ -230,6 +235,12 @@ fn units(scene: &SceneSpec) -> impl Iterator<Item = (Box<[usize]>, &EntitySpec)>
     })
 }
 
+/// Whether what is at this place is a terrain that is loaded section by section. One without a file of heights, or with something below
+/// it, is in one cell as a whole.
+fn is_split(plan: &Plan, at: &[usize]) -> bool {
+    plan.keys(at).iter().any(|key| plan.sections(at, *key).next().is_some())
+}
+
 fn cells(scene: &SceneSpec, plan: &Plan, root: &Path) -> BTreeMap<Key, Cell> {
     /// Takes what is written to it.
     #[derive(Clone)]
@@ -243,11 +254,19 @@ fn cells(scene: &SceneSpec, plan: &Plan, root: &Path) -> BTreeMap<Key, Cell> {
     let mut cells: BTreeMap<_, _> = plan.cells.iter().map(|info| (info.key, (info, Vec::new(), Mark(DefaultHasher::new())))).collect();
     let mut written = HashMap::new();
     for (at, entity) in units(scene) {
-        let [key] = plan.keys(&at) else { continue };
-        let Some((_, roots, mark)) = cells.get_mut(key).filter(|_| !has(entity, GROUND)) else { continue };
-        if let [area, _] = *at {
-            _ = std::fmt::Write::write_fmt(mark, format_args!("{:?}", scene.entities[area].transform3d));
+        let above = at.get(1).map(|_| &scene.entities[at[0]].transform3d);
+        if is_split(plan, &at) {
+            let ground = format!("{above:?}{entity:?}");
+            for key in plan.keys(&at) {
+                if let Some((.., mark)) = cells.get_mut(key) {
+                    ground.hash(&mut mark.0);
+                }
+            }
+            continue;
         }
+        let [key] = plan.keys(&at) else { continue };
+        let Some((_, roots, mark)) = cells.get_mut(key) else { continue };
+        _ = std::fmt::Write::write_fmt(mark, format_args!("{above:?}"));
         roots.push(at);
         _ = std::fmt::Write::write_fmt(mark, format_args!("{entity:?}"));
         models(entity, &mut |path| {

@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
 use horizon::components3d::{Animator3D, AssetPath, BoneAttachment3D, Collider3D, Environment3D, EnvironmentPreset3D, EnvironmentPresets3D, GroundPart3D, Plants3D, Terrain3D, TerrainHeights3D, attach_to_bone};
 use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, PrototypeBlock3D, Quality3D, Water3D, block_tree};
+use horizon::core::diagnostics::SlowRender;
+use horizon::scene3d::streaming::authored::height_grids;
 use horizon::graphics::{Card, Filter, Image};
 use horizon::Frame;
 use horizon::render3d::{Culled3D, CullingCounts, DebugView, PickAnswer, PickTicket, Settings3D, Stats3D};
@@ -1621,6 +1623,7 @@ impl EngineWorkspaceView {
 
     /// Goes on with what is loaded of a large scene, with the map of it and with what the Inspector says of that.
     fn tick_cells(&mut self, ctx: &mut EventCtx) {
+        let _slow = SlowRender::scope("the cells of a scene", "follow");
         let is_scene = self.document.as_ref().is_some_and(|document| !document.format.prefab());
         let path = self.document.as_ref().map(|document| document.path.clone()).unwrap_or_default();
         // Until the next frame the view has the document before this one.
@@ -1634,7 +1637,12 @@ impl EngineWorkspaceView {
         let chosen = self.chosen_roots();
         if let Some(view) = self.view3d.get_mut() {
             let eye = view.stage.camera.position.xz();
-            cells.tend(news, eye, chosen, view.library.cooks());
+            let heights = view.scene.world.resources.get::<TerrainHeights3D>();
+            let grids = |scene: &_| heights.map(|heights| height_grids(scene, heights)).unwrap_or_default();
+            let ground = (heights.map_or(0, TerrainHeights3D::version), !view.stage.extractor.waits_for_heights(), &grids as &dyn Fn(&_) -> _);
+            cells.tend(news, eye, chosen, ground, view.library.cooks());
+            let is_saved = shows_it && self.document.as_ref().is_some_and(|document| !document.dirty());
+            cells.keep_for_game(is_saved, eye, view.library.cooks());
             // A scene that wasn't read yet waits for what is said here.
             if cells.is_other_part() && shows_it && (spec.is_some() || !is_scene) {
                 let map = cells.show(&mut view.scene);

@@ -12,14 +12,15 @@ use std::time::Duration;
 use glam::{Vec2, Vec3Swizzles};
 use horizon::assets2d::{EntitySpec, SceneSpec};
 use horizon::assets3d::{AssetPath, CookService, MeshSource};
-use horizon::scene3d::streaming::authored::{Key, Proxies, cook_cells_with_models, show_proxies};
+use horizon::scene3d::streaming::authored::{Key, Proxies, cook_cells_with_grids, show_proxies};
 use horizon::scene3d::{MeshLibrary3D, MeshState3D, ReadyMesh3D};
 use horizon_core::Rect;
 use horizon_ui::region_map::Region;
 use horizon_ui::theme::Tone;
 
-use super::super::world3d::{DocumentWorld3D, in_area};
-use super::{AREA, Cell, Cells, GROUND, Planned, has, models};
+use super::super::world3d::{DocumentWorld3D, LoadedPart, in_area};
+use super::for_game::{Grids, Saved};
+use super::{Cell, Cells, Planned, has, is_split, models, units};
 use crate::words::counted;
 
 /// The side of the smallest cell in meters.
@@ -49,6 +50,14 @@ pub(super) struct Part {
     proxies: Proxies,
     /// The mark that each cell had when its proxy was cooked.
     cooked: HashMap<Key, u64>,
+    /// The heights as they were seen last, with the number that they had, and whether all files of them were read.
+    pub grids: Grids,
+    seen: Option<u64>,
+    pub is_ground_read: bool,
+    /// How often somebody sculpted in a cell.
+    sculpted: HashMap<Key, u64>,
+    /// The scene as its file has it, for the game.
+    pub saved: Option<Saved>,
 }
 
 /// The map as the dock shows it.
@@ -57,7 +66,6 @@ pub(in crate::engine) struct CellMap {
     pub regions: Rc<[Region]>,
     pub outline: Option<Rect>,
     pub loaded: usize,
-    /// Cells with anything in them that can be left out.
     pub all: usize,
     /// How many proxies are still to be cooked.
     pub left: usize,
@@ -65,9 +73,23 @@ pub(in crate::engine) struct CellMap {
 
 /// Proxies that a thread cooks. It stops when this goes.
 pub(super) struct Job {
-    told: Receiver<(Proxies, Vec<(Key, u64)>)>,
+    told: Receiver<(Proxies, Vec<Key>)>,
+    /// What the viewport is still waiting for, with the mark that each cell had.
     wanted: Vec<(Key, u64)>,
     stops: Arc<AtomicBool>,
+}
+
+impl Job {
+    /// What was cooked since the last time, and whether that was all.
+    pub fn news(&self) -> (Vec<(Proxies, Vec<Key>)>, bool) {
+        let mut cooked = vec![];
+        loop {
+            match self.told.try_recv() {
+                Ok(news) => cooked.push(news),
+                Err(why) => return (cooked, why == TryRecvError::Disconnected),
+            }
+        }
+    }
 }
 
 impl Drop for Job {
@@ -78,14 +100,24 @@ impl Drop for Job {
 
 impl Cell {
     fn area(&self) -> Rect {
-        let (key, side) = (self.info.key, self.info.grid as f32);
-        Rect::new(key.x as f32 * CELL, key.z as f32 * CELL, side, side)
+        area_of(self.info.key)
     }
 
-    /// Whether it has anything that can be left out.
-    fn is_open(&self) -> bool {
-        !self.roots.is_empty()
+    /// Where the things in it are, some of which reach out of it.
+    pub(super) fn reach(&self) -> Rect {
+        Rect::from_corners(self.info.min, self.info.max)
     }
+}
+
+pub(super) fn area_of(key: Key) -> Rect {
+    let side = CELL * (1 << key.level) as f32;
+    Rect::new(key.x as f32 * CELL, key.z as f32 * CELL, side, side)
+}
+
+/// The smallest cells in one.
+fn leaves(key: Key) -> impl Iterator<Item = Key> {
+    let side = 1 << key.level;
+    (0..side).flat_map(move |z| (0..side).map(move |x| Key { x: key.x + x, z: key.z + z, level: 0 }))
 }
 
 /// Whether an area is nearer to `at` than `distance`.
@@ -96,7 +128,7 @@ fn is_near(area: Rect, at: Vec2, distance: f32) -> bool {
 impl Planned {
     /// The cells that a game would load for somebody there.
     fn around(&self, at: Vec2) -> HashSet<Key> {
-        self.inside(|area| is_near(area, at, self.plan.distance))
+        self.cells.iter().filter(|(_, cell)| is_near(cell.reach(), at, self.plan.distance)).map(|(key, _)| *key).collect()
     }
 
     fn inside(&self, is_in: impl Fn(Rect) -> bool) -> HashSet<Key> {
@@ -119,25 +151,16 @@ impl Planned {
         self.cells.iter().filter(|(_, cell)| is_of(cell)).map(|(key, _)| *key).collect()
     }
 
-    /// The names of what is only in cells that aren't loaded, as [`DocumentWorld3D::leave_out`] takes them.
-    fn left_out(&self, loaded: &HashSet<Key>) -> HashSet<String> {
+    /// The scene without what is only in cells that aren't loaded.
+    fn part(&self, loaded: &HashSet<Key>) -> LoadedPart {
         let name = |at: &[usize]| {
             let root = &self.scene.entities[at[0]];
             at.get(1).map_or_else(|| root.name.clone(), |inner| in_area(&root.name, &root.children[*inner].name))
         };
         let open = self.cells.iter().filter(|(key, _)| !loaded.contains(key)).flat_map(|(_, cell)| &cell.roots);
-        open.map(|at| name(at)).collect()
-    }
-
-    /// The scene without the terrains, which are loaded as a whole and need no proxy.
-    fn without_ground(&self) -> SceneSpec {
-        let mut scene = (*self.scene).clone();
-        for entity in &mut scene.entities {
-            let inner = if has(entity, AREA) { &mut entity.children[..] } else { &mut [] };
-            inner.iter_mut().for_each(|inner| inner.components.retain(|component| component.type_name != GROUND));
-            entity.components.retain(|component| component.type_name != GROUND);
-        }
-        scene
+        let grounds = units(&self.scene).filter(|(at, _)| is_split(&self.plan, at));
+        let sections = |at: &[usize]| self.cells.keys().filter(|key| loaded.contains(key)).flat_map(|key| self.plan.sections(at, *key)).collect();
+        LoadedPart { left_out: open.map(|at| name(at)).collect(), grounds: grounds.map(|(at, _)| (name(&at), sections(&at))).collect() }
     }
 
     fn entity<'s>(scene: &'s SceneSpec, at: &[usize]) -> &'s EntitySpec {
@@ -148,34 +171,37 @@ impl Planned {
 impl Part {
     /// The cells whose proxies are missing or older than what is in them, without those that are loaded.
     fn stale(&self, planned: &Planned) -> Vec<(Key, u64)> {
-        let cells = planned.cells.iter().filter(|(key, cell)| cell.is_open() && !self.loaded.contains(key));
-        cells.filter(|(key, cell)| self.cooked.get(key) != Some(&cell.mark)).map(|(key, cell)| (*key, cell.mark)).collect()
+        let cells = planned.cells.iter().filter(|(key, _)| !self.loaded.contains(key)).map(|(key, cell)| (*key, self.mark(*key, cell)));
+        cells.filter(|(key, mark)| self.cooked.get(key) != Some(mark)).collect()
+    }
+
+    /// Another one with each change of what is in the cell, the heights of its terrain too.
+    fn mark(&self, key: Key, cell: &Cell) -> u64 {
+        cell.mark.wrapping_add(self.sculpted.get(&key).copied().unwrap_or_default())
     }
 
     fn map(&self, planned: &Planned) -> CellMap {
         let region = |(key, cell): (&Key, &Cell)| {
             let is_loaded = self.loaded.contains(key);
             let (tone, state) = match (is_loaded, self.cooked.get(key)) {
-                _ if !cell.is_open() => (Tone::Neutral, "terrain only"),
                 (true, _) => (Tone::Neutral, "loaded"),
                 (false, None) => (Tone::Info, "not loaded, no proxy yet"),
-                (false, Some(mark)) if *mark != cell.mark => (Tone::Warning, "not loaded, proxy out of date"),
+                (false, Some(mark)) if *mark != self.mark(*key, cell) => (Tone::Warning, "not loaded, proxy out of date"),
                 (false, Some(_)) => (Tone::Neutral, "not loaded, proxy shown"),
             };
             let count = counted(cell.info.count, "object");
             Region {
                 area: cell.area(),
-                is_on: is_loaded && cell.is_open(),
+                is_on: is_loaded,
                 tone,
                 says: format!("Cell {}, {}, {count}, {state}", key.x, key.z),
             }
         };
-        let open = planned.cells.iter().filter(|(_, cell)| cell.is_open());
         CellMap {
             regions: planned.cells.iter().map(region).collect(),
             outline: self.outline,
-            loaded: open.clone().filter(|(key, _)| self.loaded.contains(key)).count(),
-            all: open.count(),
+            loaded: planned.cells.keys().filter(|key| self.loaded.contains(key)).count(),
+            all: planned.cells.len(),
             left: self.stale(planned).len(),
         }
     }
@@ -210,8 +236,16 @@ impl Cells {
     }
 
     /// Goes on with what is loaded after [`tick`](Self::tick), which said whether there are `news`. `chosen` are the names of the
-    /// entities at the root of the scene that somebody works on, whose cells are loaded.
-    pub fn tend(&mut self, news: bool, eye: Vec2, chosen: Vec<String>, cooks: &Arc<Mutex<CookService>>) {
+    /// entities at the root of the scene that somebody works on, whose cells are loaded. The heights of the terrains come with a number
+    /// that is another one after each change, and with whether all of them are read.
+    pub fn tend(
+        &mut self,
+        news: bool,
+        eye: Vec2,
+        chosen: Vec<String>,
+        (version, is_ground_read, grids): (u64, bool, &dyn Fn(&SceneSpec) -> Grids),
+        cooks: &Arc<Mutex<CookService>>,
+    ) {
         let is_other_choice = self.chosen != chosen;
         self.chosen = chosen;
         let Some(planned) = self.planned.clone().filter(|planned| planned.plan.streamed) else {
@@ -225,22 +259,24 @@ impl Cells {
                 self.is_other_part |= part.loaded.insert(key);
             }
         }
+        part.is_ground_read = is_ground_read;
+        if news || part.seen != Some(version) {
+            let grids = grids(&planned.scene);
+            // Whoever sculpts sees what is done there.
+            for key in planned.sculpted(&part.grids, &grids) {
+                *part.sculpted.entry(key).or_default() += 1;
+                self.is_other_part |= part.loaded.insert(key);
+            }
+            (part.grids, part.seen) = (grids, Some(version));
+        }
         if let Some(job) = &mut self.job {
-            let mut is_over = false;
-            loop {
-                match job.told.try_recv() {
-                    Ok((proxies, cooked)) => {
-                        part.proxies.take(proxies);
-                        job.wanted.retain(|wanted| !cooked.contains(wanted));
-                        part.cooked.extend(cooked);
-                        self.is_other_part = true;
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        is_over = true;
-                        break;
-                    }
-                }
+            let (cooked, is_over) = job.news();
+            for (proxies, keys) in cooked {
+                part.proxies.take(proxies);
+                let (there, wanted) = std::mem::take(&mut job.wanted).into_iter().partition(|(key, _)| keys.contains(key));
+                job.wanted = wanted;
+                part.cooked.extend::<Vec<_>>(there);
+                self.is_other_part = true;
             }
             if is_over {
                 // One that can't be cooked isn't tried again until something in it changes.
@@ -249,12 +285,16 @@ impl Cells {
             }
         }
         // Nothing is cooked while somebody drags something.
-        if self.job.is_none() && self.due.is_none() && self.at_work.is_none() {
+        if is_ground_read && self.job.is_none() && self.due.is_none() && self.at_work.is_none() {
             let mut stale = part.stale(&planned);
             if !stale.is_empty() {
                 let far = |key: &Key| planned.cells[key].area().center().distance_squared(eye);
                 stale.sort_by(|(one, _), (other, _)| far(one).total_cmp(&far(other)));
-                self.job = begin(planned, stale, Arc::downgrade(cooks));
+                let keys = stale.iter().map(|(key, _)| *key).collect();
+                self.job = Order { planned, grids: part.grids.clone(), keys, cooks: Arc::downgrade(cooks) }.begin();
+                if let Some(job) = &mut self.job {
+                    job.wanted = stale;
+                }
             }
         }
     }
@@ -270,87 +310,90 @@ impl Cells {
         self.is_other_part = !is_known;
         let Some((planned, part)) = self.part() else {
             if is_known {
-                scene.leave_out(&Arc::default());
+                scene.load_part(LoadedPart::default());
                 show_proxies(&mut scene.world, &Proxies::default(), &[]);
             }
             return None;
         };
-        scene.leave_out(&Arc::new(planned.left_out(&part.loaded)));
-        let shown = planned.cells.iter().filter(|(key, cell)| cell.is_open() && !part.loaded.contains(key));
-        let shown: Vec<_> = shown.map(|(key, _)| *key).filter(|key| part.cooked.contains_key(key)).collect();
+        scene.load_part(planned.part(&part.loaded));
+        let shown: Vec<_> = planned.cells.keys().filter(|key| !part.loaded.contains(key) && part.cooked.contains_key(key)).copied().collect();
         show_proxies(&mut scene.world, &part.proxies, &shown);
         Some(part.map(planned))
     }
 }
 
-fn begin(planned: Arc<Planned>, wanted: Vec<(Key, u64)>, cooks: Weak<Mutex<CookService>>) -> Option<Job> {
-    let (tell, told) = channel();
-    let stops = Arc::new(AtomicBool::new(false));
-    let job = Job { told, wanted: wanted.clone(), stops: stops.clone() };
-    let work = move || {
-        cook(&planned, &wanted, &cooks, &|| !stops.load(Ordering::Relaxed), &tell);
-        drop(tell);
-        crate::answers::wake();
-    };
-    // Without a thread nothing stands where a cell isn't loaded.
-    std::thread::Builder::new().name("proxies of cells".into()).spawn(work).ok().map(|_| job)
+/// Proxies that somebody wants of a scene, in this order.
+pub(super) struct Order {
+    pub planned: Arc<Planned>,
+    pub grids: Grids,
+    pub keys: Vec<Key>,
+    pub cooks: Weak<Mutex<CookService>>,
 }
 
-fn cook(
-    planned: &Planned,
-    wanted: &[(Key, u64)],
-    cooks: &Weak<Mutex<CookService>>,
-    goes_on: &dyn Fn() -> bool,
-    tell: &Sender<(Proxies, Vec<(Key, u64)>)>,
-) {
-    let scene = planned.without_ground();
-    let mut ready: HashMap<String, ReadyMesh3D> = HashMap::new();
-    let mut failed = HashSet::new();
-    for wanted in wanted.chunks(AT_ONCE) {
-        let mut missing = BTreeMap::new();
-        for at in wanted.iter().flat_map(|(key, _)| &planned.cells[key].roots) {
-            models(Planned::entity(&scene, at), &mut |path| {
-                if !ready.contains_key(path) && !failed.contains(path) {
-                    missing.insert(path.to_owned(), None);
+impl Order {
+    /// Without a thread nothing stands where a cell isn't loaded, and a game cooks for itself.
+    pub fn begin(self) -> Option<Job> {
+        let (tell, told) = channel();
+        let stops = Arc::new(AtomicBool::new(false));
+        let job = Job { told, wanted: vec![], stops: stops.clone() };
+        let work = move || {
+            self.cook(&|| !stops.load(Ordering::Relaxed), &tell);
+            drop(tell);
+            crate::answers::wake();
+        };
+        std::thread::Builder::new().name("proxies of cells".into()).spawn(work).ok().map(|_| job)
+    }
+
+    fn cook(&self, goes_on: &dyn Fn() -> bool, tell: &Sender<(Proxies, Vec<Key>)>) {
+        let planned = &self.planned;
+        let mut ready: HashMap<String, ReadyMesh3D> = HashMap::new();
+        let mut failed = HashSet::new();
+        for keys in self.keys.chunks(AT_ONCE) {
+            let mut missing = BTreeMap::new();
+            for at in keys.iter().flat_map(|key| leaves(*key)).filter_map(|key| planned.cells.get(&key)).flat_map(|cell| &cell.roots) {
+                models(Planned::entity(&planned.scene, at), &mut |path| {
+                    if !ready.contains_key(path) && !failed.contains(path) {
+                        missing.insert(path.to_owned(), None);
+                    }
+                });
+            }
+            while !missing.is_empty() {
+                let Some(cooks) = self.cooks.upgrade() else { return };
+                let mut cooks = cooks.lock().unwrap_or_else(PoisonError::into_inner);
+                let library: &mut dyn MeshLibrary3D = &mut *cooks;
+                let stops = !goes_on();
+                missing.retain(|path, ticket| {
+                    let ticket = *ticket.get_or_insert_with(|| library.request(MeshSource::File(AssetPath::new(path)), None));
+                    match library.state(ticket) {
+                        MeshState3D::Waiting if !stops => return true,
+                        MeshState3D::Waiting => {}
+                        MeshState3D::Ready(mesh) => drop(ready.insert(path.clone(), mesh)),
+                        // The scene says that already where it is loaded. The proxy goes without it.
+                        MeshState3D::Failed(_) => drop(failed.insert(path.clone())),
+                    }
+                    library.release(ticket);
+                    false
+                });
+                drop(cooks);
+                if stops {
+                    return;
                 }
-            });
-        }
-        while !missing.is_empty() {
-            let Some(cooks) = cooks.upgrade() else { return };
-            let mut cooks = cooks.lock().unwrap_or_else(PoisonError::into_inner);
-            let library: &mut dyn MeshLibrary3D = &mut *cooks;
-            let stops = !goes_on();
-            missing.retain(|path, ticket| {
-                let ticket = *ticket.get_or_insert_with(|| library.request(MeshSource::File(AssetPath::new(path)), None));
-                match library.state(ticket) {
-                    MeshState3D::Waiting if !stops => return true,
-                    MeshState3D::Waiting => {}
-                    MeshState3D::Ready(mesh) => drop(ready.insert(path.clone(), mesh)),
-                    // The scene says that already where it is loaded. The proxy goes without it.
-                    MeshState3D::Failed(_) => drop(failed.insert(path.clone())),
+                if !missing.is_empty() {
+                    std::thread::sleep(LOOKS);
                 }
-                library.release(ticket);
-                false
-            });
-            drop(cooks);
-            if stops {
+            }
+            let proxies = cook_cells_with_grids(&planned.scene, &planned.plan, keys, &self.grids, goes_on, &ready);
+            if !goes_on() || tell.send((proxies, keys.to_vec())).is_err() {
                 return;
             }
-            if !missing.is_empty() {
-                std::thread::sleep(LOOKS);
-            }
+            crate::answers::wake();
         }
-        let keys: Vec<_> = wanted.iter().map(|(key, _)| *key).collect();
-        let proxies = cook_cells_with_models(&scene, &planned.plan, &keys, None, goes_on, &ready);
-        if !goes_on() || tell.send((proxies, wanted.to_vec())).is_err() {
-            return;
-        }
-        crate::answers::wake();
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
+    use std::path::PathBuf;
     use std::time::Instant;
 
     use horizon::core::threading::WorkScheduler;
@@ -359,6 +402,11 @@ mod tests {
     use super::super::tests::{SCENE, planned};
     use super::*;
 
+    /// A project without scripts.
+    pub fn nobody() -> (PathBuf, Vec<PathBuf>) {
+        (".".into(), vec![])
+    }
+
     fn names(names: &[&str]) -> HashSet<String> {
         names.iter().map(|name| (*name).to_owned()).collect()
     }
@@ -366,15 +414,46 @@ mod tests {
     #[test]
     fn only_what_is_in_cells_can_be_left_out() {
         let (planned, _) = planned(SCENE, "");
-        assert_eq!(planned.left_out(&HashSet::new()), names(&["Tower", "Rock"]));
+        assert_eq!(planned.part(&HashSet::new()).left_out, names(&["Tower", "Rock"]));
         let near = planned.around(Vec2::new(900.0, 0.0));
-        assert_eq!(planned.left_out(&near), names(&["Rock"]));
+        assert_eq!(planned.part(&near).left_out, names(&["Rock"]));
         assert_eq!(planned.cells_of(&["Rock".into(), "Crate".into()]).len(), 1);
         // What is in an area goes into cells by itself.
         let area = SCENE.replace("entity Tower {", "entity Harbor { position: (100, 0, 0), Area3D area {}, entity Tower {");
         let (area, _) = super::super::tests::planned(&area.replace("light {} } }", "light {} } } }"), "");
-        assert_eq!(area.left_out(&HashSet::new()), names(&["Harbor/Tower", "Rock"]));
-        assert_eq!(area.left_out(&area.around(Vec2::new(1000.0, 0.0))), names(&["Rock"]));
+        assert_eq!(area.part(&HashSet::new()).left_out, names(&["Harbor/Tower", "Rock"]));
+        assert_eq!(area.part(&area.around(Vec2::new(1000.0, 0.0))).left_out, names(&["Rock"]));
+    }
+
+    #[test]
+    fn a_terrain_is_drawn_in_the_loaded_cells() {
+        let source = format!("{SCENE}entity Land {{ Terrain3D ground {{ size: (2048, 2048), cell: 2, heights: \"terrain/Valley\" }} }}\n");
+        let (planned, _) = planned(&source, "");
+        let sections = |loaded: &HashSet<Key>| planned.part(loaded).grounds["Land"].clone();
+        let all: HashSet<Key> = planned.cells.keys().copied().collect();
+        let near = planned.around(Vec2::new(900.0, 0.0));
+        let (some, rest) = (sections(&near), sections(&all.difference(&near).copied().collect()));
+        assert!(!some.is_empty() && some.len() < rest.len());
+        assert!(some.iter().all(|area| !rest.contains(area)));
+        assert_eq!(some.len() + rest.len(), sections(&all).len());
+        // Its entity is there anyway, so that it can be chosen and sculpted.
+        assert_eq!(sections(&HashSet::new()), []);
+        assert!(!planned.part(&HashSet::new()).left_out.contains("Land"));
+        // Not before that is known, since all of it would be cooked.
+        let document = Document::parse("Valley.scene.hor".into(), source.replace(", heights: \"terrain/Valley\"", "")).unwrap();
+        let mut scene = DocumentWorld3D::new(Path::new("."));
+        scene.wait_for_part();
+        scene.read(&document);
+        let index = document.entities.iter().position(|entity| entity.name == "Land").unwrap();
+        assert!(scene.id_of(index).is_none());
+        scene.load_part(LoadedPart::default());
+        scene.read(&document);
+        assert!(scene.id_of(index).is_some());
+        // Without a file of heights it isn't split, so it comes and goes like everything else.
+        let (planned, _) = super::super::tests::planned(&document.source, "");
+        assert!(planned.part(&HashSet::new()).left_out.contains("Land"));
+        let whole = planned.part(&planned.cells.keys().copied().collect());
+        assert!(whole.left_out.is_empty() && whole.grounds.is_empty());
     }
 
     #[test]
@@ -409,8 +488,8 @@ mod tests {
         let until = |cells: &mut Cells, scene: &mut DocumentWorld3D, chosen: &[&str], is_it: &dyn Fn(&CellMap) -> bool| {
             let began = Instant::now();
             loop {
-                let (news, _) = cells.tick(&document.path, Some(&spec), || (".".into(), vec![]));
-                cells.tend(news, Vec2::ZERO, chosen.iter().map(|name| (*name).to_owned()).collect(), &cooks);
+                let (news, _) = cells.tick(&document.path, Some(&spec), nobody);
+                cells.tend(news, Vec2::ZERO, chosen.iter().map(|name| (*name).to_owned()).collect(), (0, true, &|_| Grids::new()), &cooks);
                 if cells.is_other_part() && cells.show(scene).is_some_and(|map| is_it(&map)) {
                     return scene.read(&document);
                 }

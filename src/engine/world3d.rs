@@ -14,9 +14,11 @@ use horizon::content::{ContentSource, ContentStore, DiskSource};
 use horizon::core::Color;
 use horizon::core::diagnostics::SlowRender;
 use horizon::nature::Weather;
+use horizon::scene3d::streaming::authored::show_sections;
+use horizon::terrain::Area;
 use horizon::scene::{Component, ComponentId, EntityId, Spatial, Transform3D, World};
 
-use super::cells::{AREA, has};
+use super::cells::{AREA, GROUND, has};
 use super::document::Document;
 use crate::bridge::{DiagnosticItem, Severity};
 
@@ -167,9 +169,7 @@ pub(super) struct DocumentWorld3D {
     pub world: World,
     /// What the document says, with its prefabs filled in, for who asks more of it than a world tells.
     pub spec: Option<Arc<SceneSpec>>,
-    /// The entities at the root of a large scene, and in its [areas](in_area), that aren't in the world, since somebody works on
-    /// another part of it.
-    left_out: Arc<HashSet<String>>,
+    part: Arc<LoadedPart>,
     /// A large scene is only begun until somebody says what of it is left out.
     waits_for_part: bool,
     /// Another part of the scene is wanted than the one that is in the world.
@@ -226,7 +226,7 @@ impl DocumentWorld3D {
             registry,
             world,
             spec: None,
-            left_out: Arc::default(),
+            part: Arc::default(),
             waits_for_part: false,
             is_other_part: false,
             nodes: vec![],
@@ -272,17 +272,16 @@ impl DocumentWorld3D {
         self.revision = 0;
     }
 
-    /// Leaves these entities at the root of the scene out of the world. Somebody chooses that for a large scene, see
-    /// [`Self::wait_for_part`].
-    pub fn leave_out(&mut self, names: &Arc<HashSet<String>>) {
+    /// Has only this part of the scene in the world. Somebody chooses that for a large scene, see [`Self::wait_for_part`].
+    pub fn load_part(&mut self, part: LoadedPart) {
         let was_waiting = std::mem::take(&mut self.waits_for_part);
-        if was_waiting || !Arc::ptr_eq(&self.left_out, names) && self.left_out != *names {
-            self.left_out = names.clone();
+        if was_waiting || *self.part != part {
+            self.part = Arc::new(part);
             self.is_other_part = true;
         }
     }
 
-    /// Somebody will say what of this scene is left out, and until then a large one has only its light, its ground and its cameras.
+    /// Somebody will say what of this scene is left out, and until then a large one has only its light and its cameras.
     pub fn wait_for_part(&mut self) {
         self.waits_for_part |= self.spec.is_none();
     }
@@ -336,18 +335,20 @@ impl DocumentWorld3D {
         self.is_other_part = false;
         self.paths = None;
         let is_in = |spec: &&EntitySpec| {
-            if self.waits_for_part { is_wide(spec) } else { !self.left_out.contains(&spec.name) }
+            if self.waits_for_part { is_wide(spec) } else { !self.part.left_out.contains(&spec.name) }
         };
         let mut edit = Apply {
             world: &mut self.world,
             registry: &self.registry,
             loose: std::mem::take(&mut self.loose),
-            left_out: &self.left_out,
+            left_out: &self.part.left_out,
             ctx: SpawnContext::new(None),
             report: SpawnReport::default(),
             touched: 0,
         };
         edit.level(None, &mut self.nodes, &mut spec.entities.iter().filter(is_in));
+        let part = self.part.clone();
+        cut_grounds(edit.world, &self.nodes, &part);
         #[cfg(test)]
         {
             self.touched = edit.touched;
@@ -750,7 +751,31 @@ impl Apply<'_> {
     }
 }
 
-/// How something in the area of an entity is called among what is left out.
+/// What of a large scene is in the world. Entities go by their names at the root of the scene, or [in an area](in_area).
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct LoadedPart {
+    /// The entities that aren't in the world, since somebody works on another part of the scene.
+    pub left_out: HashSet<String>,
+    /// What is drawn of each terrain. One that isn't here is drawn as a whole.
+    pub grounds: HashMap<String, Vec<Area>>,
+}
+
+/// Has only the loaded sections of every terrain drawn. Its entity and its heights are there as a whole, so that it can be sculpted.
+fn cut_grounds(world: &mut World, nodes: &[Node], part: &LoadedPart) {
+    let is = |node: &Node, kind: &str| node.components.iter().any(|(spec, _)| spec.type_name == kind);
+    for node in nodes {
+        if is(node, GROUND) {
+            show_sections(world, node.id, part.grounds.get(&node.name).cloned());
+        }
+        if is(node, AREA) {
+            for inner in node.children.iter().filter(|inner| is(inner, GROUND)) {
+                show_sections(world, inner.id, part.grounds.get(&in_area(&node.name, &inner.name)).cloned());
+            }
+        }
+    }
+}
+
+/// How something in the area of an entity is called in a [`LoadedPart`].
 pub(super) fn in_area(area: &str, name: &str) -> String {
     format!("{area}/{name}")
 }
@@ -768,12 +793,16 @@ fn is_large(entities: &[EntitySpec]) -> bool {
     size.x > LARGE || size.z > LARGE
 }
 
-/// Whether an entity is about all of the scene and not about a place in it.
+/// Whether an entity is about all of the scene and not about a place in it. A terrain and an area lie in many places, of which only
+/// some are loaded.
 fn is_wide(entity: &EntitySpec) -> bool {
-    entity.transform3d.is_none() || ["DirectionalLight3D", "Environment3D", "Camera3D", "Terrain3D"].iter().any(|kind| has(entity, kind))
+    if has(entity, GROUND) || has(entity, AREA) {
+        return false;
+    }
+    entity.transform3d.is_none() || ["DirectionalLight3D", "Environment3D", "Camera3D"].iter().any(|kind| has(entity, kind))
 }
 
-fn place(pose: &Transform3DSpec) -> Transform3D {
+pub(super) fn place(pose: &Transform3DSpec) -> Transform3D {
     Transform3D {
         position: pose.position.unwrap_or(Vec3::ZERO),
         rotation: Transform3D::rotation_from_euler(pose.rotation.unwrap_or(Vec3::ZERO)),
