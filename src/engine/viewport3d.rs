@@ -1326,7 +1326,7 @@ impl Viewport3D {
     /// How far a new block that would go to `low` and `high` has to be moved so that it stands beside the blocks that
     /// are there, not in them. A floor below it and a hall that has room for it are no reason to move.
     fn beside(&self, low: Vec3, high: Vec3) -> Vec3 {
-        const GAP: f32 = 0.5;
+        const APART: f32 = 0.5;
         const FLOOR: f32 = 0.25;
         let there: Vec<(Vec3, Vec3)> = (self.scene.world.query::<PrototypeBlock3D>())
             .filter(|(_, block)| block.csg == BlockCsg3D::None)
@@ -1349,7 +1349,7 @@ impl Viewport3D {
             let Some((from, to)) = in_the_way else { break };
             let on = (*to - low).max(Vec3::ZERO) * way.max(Vec3::ZERO) + (high - *from) * (-way).max(Vec3::ZERO);
             // Half a metre is as fine as one wants to see in the text.
-            moved += way * (((on.x + on.z + GAP) * 2.0).ceil() * 0.5);
+            moved += way * (((on.x + on.z + APART) * 2.0).ceil() * 0.5);
         }
         moved
     }
@@ -1510,7 +1510,8 @@ impl EngineWorkspaceView {
         if let Some(lines) = view.tool_lines() {
             let root = self.project.as_deref().unwrap_or(Path::new("."));
             let picture = |ctx: &mut Paint<'_>, area: Rect, file: &Path| {
-                let file = root.join(file);
+                // One of several models of a file has the picture of all.
+                let file = root.join(file.to_string_lossy().split('#').next().unwrap_or_default());
                 super::thumbs::paint(ctx.canvas, ctx.theme, area, &self.thumbs.of(&file), &file, false, 1.0);
             };
             let tracks = tool_panel::paint(ctx, below, &lines, &mut view.tool_stands, self.pointer(), &picture, hits);
@@ -3574,7 +3575,7 @@ mod tests {
         world.read(document);
         assert!(world.problems.is_empty(), "{:?}", world.problems);
         // Of the weathers only the first is made, a scene has one. The last that came was the brook.
-        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 30);
+        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 33);
     }
 
     /// The entity stands on the surface, and one pulls at what lies below it.

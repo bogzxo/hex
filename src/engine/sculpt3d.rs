@@ -51,7 +51,7 @@ pub(super) const MAP: usize = FORMS.len();
 fn stamp(which: usize) -> Tab {
     let (name, says) = match FORMS.get(which) {
         Some((_, name)) => (*name, "Click to place the landform, drag to move it. Ctrl: dig it out."),
-        None => ("Height Map", "Place a height map from a PNG or RAW file"),
+        None => ("File...", "Place a height map from a PNG or RAW file"),
     };
     Tab { paints: Paints::Stamp(which), name: name.into(), says: says.into() }
 }
@@ -153,9 +153,18 @@ impl Lies {
 
     pub fn over(&self, heights: &Heights, place: Vec3) -> Option<Vec3> {
         let own = self.place.inverse().transform_point3(place);
+        self.filled(heights, place).filter(|_| !heights.is_hole_at(Vec2::new(own.x, own.z)))
+    }
+
+    /// The same without the holes in it, for what makes one.
+    pub fn uncut(&self, world: &World, place: Vec3) -> Option<Vec3> {
+        self.filled(&self.heights(world)?, place)
+    }
+
+    fn filled(&self, heights: &Heights, place: Vec3) -> Option<Vec3> {
+        let own = self.place.inverse().transform_point3(place);
         let flat = Vec2::new(own.x, own.z);
-        let is_there = self.area.contains(heights.corner(flat));
-        (is_there && !heights.is_hole_at(flat)).then(|| self.place.transform_point3(Vec3::new(own.x, heights.height_at(flat), own.z)))
+        self.area.contains(heights.corner(flat)).then(|| self.place.transform_point3(Vec3::new(own.x, heights.height_at(flat), own.z)))
     }
 }
 

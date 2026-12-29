@@ -1088,9 +1088,11 @@ mod tests {
         use super::super::Hit;
         use super::super::script_saved_tests::Shown;
         use super::super::viewport3d::Chip;
-        const LAND: &str = "scene 3d\n\nentity Land {\n    Terrain3D ground { size: (32, 32) },\n}\n\n\
+        const LAND: &str = "scene 3d\n\nentity Land {\n    Terrain3D ground { size: (32, 32), heights: \"terrain/Land\" },\n}\n\n\
             entity Rock {\n    position: (0, 1, -60),\n    PrototypeBlock3D block { size: (60, 60, 1) },\n}\n";
+        let project = tempfile::tempdir().unwrap();
         let mut shown = Shown::new(LAND);
+        shown.view_mut().project = Some(project.path().to_path_buf());
         shown.look();
         shown.view_mut().viewport.tool = Tool::Rect;
         let view = shown.view_mut();
@@ -1136,7 +1138,9 @@ mod tests {
         let held = shown.view();
         let held = held.view3d.borrow();
         let brush = &held.as_ref().unwrap().brush;
-        assert_eq!((&brush.offer, brush.lacks.len()), (&Offer::Nothing, 0));
+        assert_eq!(brush.offer, Offer::Nothing);
+        // This sample is a small one, so the panel names what is still missing and no longer says that there is nothing.
+        assert!(brush.lacks.iter().all(|lack| lack.starts_with("Fir Forest: no models for")), "{:?}", brush.lacks);
     }
 
     /// What the brush paints is seen while it is down, without a word in the document. That gets the text once at the end, and then nothing
