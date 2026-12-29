@@ -1106,7 +1106,7 @@ mod tests {
                 ends.extend(both.map(|end| (&*field.name, end.to_string())));
             }
         }
-        assert_eq!(ends.len(), 2 + 2 * (9 + 5 * 2), "{ends:?}");
+        assert_eq!(ends.len(), 2 + 2 * (11 + 5 * 2), "{ends:?}");
         for (field, end) in ends {
             let is_usual = fields.iter().any(|known| known.name == field && known.value.parse::<f32>() == end.parse::<f32>());
             document.write_field(0, Some(0), field, end.clone()).unwrap();

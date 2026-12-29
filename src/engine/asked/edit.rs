@@ -972,7 +972,7 @@ mod tests {
         let set = json!({ "do": "set", "entity": "Ground", "component": "Hair3D", "fields": { "length": 0.8, "color": "0x102030", "fringe": { "density": 1.4, "length": 0.6 }, "tail": { "length": 0.5 } } });
         let (_, scene, _folder) = after(YARD, json!([attach.clone(), set]));
         let text: String = scene.text().split_whitespace().collect::<Vec<_>>().join(" ");
-        for wanted in ["wave: 0.4", "length: 0.8", "color: 0x102030", "density: 1.4", "tail: { length: 0.5 }"] {
+        for wanted in ["wave: 0.4", "length: 0.8", "color: 0x102030", "density: 1.4", "tail: { length: 0.5, }"] {
             assert!(text.contains(wanted), "{wanted} in {text}");
         }
         let why = refused(json!([attach, { "do": "set", "entity": "Ground", "component": "Hair3D", "fields": { "fringe": { "colour": 1 } } }]));
