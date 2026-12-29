@@ -22,6 +22,7 @@ use super::desk::Desk;
 use super::fallen::Fallen;
 use super::host::Host;
 use crate::app::engine_mode::{AskedOfGame, script_name};
+use crate::engine::asked::Scene;
 use crate::engine::publish::{Target, locate_player};
 use crate::tools::programs::{self, Started};
 
@@ -102,6 +103,10 @@ struct Own {
     /// Texts that aren't saved, and the frames that it draws.
     folder: tempfile::TempDir,
     stamp: Stamp,
+    /// The text of its scene that it has. Nothing for a prefab, which stands in a scene of its own.
+    has: Option<String>,
+    /// Why it didn't take something that it was told.
+    refused: Vec<String>,
     /// How scripts that were sent have compiled, by the number of their save.
     compiled: Vec<(i64, Result<(), String>)>,
     /// Takes the game's words to the debugger that looks into it.
@@ -187,7 +192,9 @@ impl Own {
         }
         let stamp = Stamp::of(root, &unsaved);
         let mut name = inside(root, scene).ok_or("The scene isn't in the folder of the game.")?;
+        let mut has = unsaved.get(scene).cloned().map_or_else(|| super::desk::read_disk(scene).ok(), Some);
         if name.ends_with(".prefab.hor") {
+            has = None;
             // A prefab is no scene, so one is made with a copy of it and a light.
             name = "shown-by-an-agent.scene.hor".to_owned();
             let source = desk.text(scene)?;
@@ -222,7 +229,7 @@ impl Own {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        let mut own = Self { process, link, _pump: pump, words, request: 0, folder, stamp, compiled: Vec::new(), debugger: None };
+        let mut own = Self { process, link, _pump: pump, words, request: 0, folder, stamp, has, refused: Vec::new(), compiled: Vec::new(), debugger: None };
         let accepted = hello.protocol_version == PROTOCOL_VERSION;
         let ack = HelloAck { protocol_version: PROTOCOL_VERSION, accepted, width: None, height: None, scale: None, transport: None, hdr: None };
         let _ = own.link.send(&BridgeMessage::HelloAck(ack));
@@ -236,6 +243,11 @@ impl Own {
         {
             let result = if done.ok { Ok(()) } else { Err(done.error.clone().unwrap_or_else(|| "the game refused them".to_owned())) };
             self.compiled.push((done.request_id.unwrap_or(i64::MAX), result));
+        }
+        match message {
+            BridgeMessage::Error { message, .. } => self.refused.push(message.clone()),
+            BridgeMessage::ReloadResult(done) if done.kind == "asset" && !done.ok => self.refused.push(done.error.clone().unwrap_or_default()),
+            _ => {}
         }
         if let (Some(packet), Some(inbox)) = (debug::packet(message), &self.debugger)
             && !inbox.push(packet)
@@ -315,6 +327,54 @@ impl Own {
             BridgeMessage::TimeTravelState { ok, state, error } => Some(if *ok { Ok(state.clone()) } else { Err(error.clone().unwrap_or_else(|| "the game refused it".to_owned())) }),
             _ => None,
         })?
+    }
+
+    /// Tells a game that still stands at its first tick what is new in its scene and in the files that it shows. `false` where it has to
+    /// begin anew for that.
+    fn catch_up(&mut self, desk: &Desk, root: &Path, scene: &Path, cancel: &Cancel) -> Result<bool, String> {
+        let unsaved = desk.unsaved_below(root)?;
+        let now = Stamp::of(root, &unsaved);
+        let mut news = Vec::new();
+        for path in now.changed(&self.stamp) {
+            let (is_there, was_there) = (now.0.contains_key(&path), self.stamp.0.contains_key(&path));
+            let name = path.to_string_lossy();
+            if path == scene {
+                let Some(had) = self.has.as_deref().filter(|_| is_there) else { return Ok(false) };
+                let text = unsaved.get(scene).cloned().map_or_else(|| super::desk::read_disk(scene), Ok)?;
+                let Some(edits) = Scene::read(root, scene, &text)?.edits_since(had) else { return Ok(false) };
+                // They may name files that are new too, which come first.
+                news.extend(edits);
+                self.has = Some(text);
+            } else if name.ends_with(".scene.hor") {
+                // It is in another one.
+            } else if !is_there || name.ends_with(".hor") && (was_there || !name.ends_with(".prefab.hor")) {
+                return Ok(false);
+            } else if let Some(path) = inside(root, &path) {
+                news.insert(0, BridgeMessage::ReloadAsset { path, request_id: None });
+            }
+            self.puts_beside(root, &path, unsaved.get(&path).map(String::as_str))?;
+        }
+        self.stamp = now;
+        self.refused.clear();
+        for message in &news {
+            self.link.send(message).map_err(|why| format!("The game is gone: {why}"))?;
+        }
+        if !news.is_empty() {
+            // Its answer comes after everything that it had to say to these.
+            self.drive(Drive::Run(Run::default()), cancel)?;
+        }
+        Ok(self.refused.is_empty())
+    }
+
+    /// Keeps the text of a file that isn't saved where the game looks first, or takes the one away that is there.
+    fn puts_beside(&self, root: &Path, path: &Path, text: Option<&str>) -> Result<(), String> {
+        let texts = self.folder.path().join("unsaved");
+        let to = texts.join(path.strip_prefix(root).unwrap_or(path));
+        match text {
+            Some(text) => std::fs::create_dir_all(to.parent().unwrap_or(&texts)).and_then(|()| std::fs::write(&to, text)).map_err(|why| why.to_string()),
+            None if to.is_file() => std::fs::remove_file(&to).map_err(|why| why.to_string()),
+            None => Ok(()),
+        }
     }
 
     /// Lets the game have scripts that were written since it has them, and says what else is different by now.
@@ -524,6 +584,15 @@ impl Game {
         match &self.way {
             Way::Own(own) => desk.unsaved_below(&self.root).is_ok_and(|unsaved| Stamp::of(&self.root, &unsaved) == own.stamp),
             Way::Persons(..) => true,
+        }
+    }
+
+    /// Whether the game shows its scene as the files have it now, before its first tick. It is told what is new where that is possible.
+    pub(super) fn catch_up(&mut self, desk: &Desk, cancel: &Cancel) -> bool {
+        let (root, scene) = (self.root.clone(), self.scene.clone());
+        match &mut self.way {
+            Way::Own(own) => own.catch_up(desk, &root, &scene, cancel).unwrap_or(false),
+            Way::Persons(..) => false,
         }
     }
 

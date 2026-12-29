@@ -1,6 +1,8 @@
 //! Answers about places of a 3D scene that needn't be on show: how high it is somewhere, what a ray meets, what is near.
 //! Nothing is drawn for it.
 
+mod survey;
+
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;

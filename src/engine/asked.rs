@@ -8,8 +8,10 @@ mod differs;
 pub(super) mod edit;
 mod flat;
 mod land;
+mod live;
 mod measure;
 mod values;
+mod world;
 
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
@@ -26,6 +28,7 @@ pub(crate) use assets::{Do as Assets, Wanted, find as find_assets, import as imp
 pub(crate) use edit::Step;
 pub(crate) use land::{Lent, Shaping, shape};
 pub(crate) use measure::{Ask, Measuring};
+pub(crate) use world::Stand;
 
 /// Of things beside each other that are the same but for their names, so many are shown one by one.
 const SAME: usize = 3;

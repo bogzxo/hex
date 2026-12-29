@@ -22,6 +22,7 @@ use super::desk::Desk;
 use super::fallen::Fallen;
 use super::game::{Game, Known, Line};
 use super::past::AFTER_A_REPAIR;
+use crate::engine::asked::Stand;
 
 /// A game that nobody asked anything for so long is ended.
 const IDLE: Duration = Duration::from_secs(300);
@@ -210,6 +211,8 @@ struct Shot {
     entity: Option<String>,
     view: Option<String>,
     running: bool,
+    complete: bool,
+    metres: Option<f32>,
     width: Option<u32>,
     height: Option<u32>,
 }
@@ -611,14 +614,14 @@ impl Desk {
         let root = self.hidl_game(Some(&path))?;
         let slot = self.slot();
         let mut slot = held(&slot);
-        let shows = |game: &mut Option<Game>| {
-            game.as_mut().is_some_and(|game| game.scene == path && game.known.tick == 0 && !game.known.running && game.is_there() && game.is_present(self))
-        };
+        let stands = |game: &mut Game| game.scene == path && game.known.tick == 0 && !game.known.running && game.is_there();
+        // The one that is played stays as it began.
+        let shows = |game: &mut Option<Game>| game.as_mut().is_some_and(|game| stands(game) && game.is_present(self));
         let Slot { played, still, .. } = &mut *slot;
         let game = if shows(played) {
             played
         } else {
-            if !shows(still) {
+            if !still.as_mut().is_some_and(|game| stands(game) && game.catch_up(self, cancel)) {
                 *still = None;
                 *still = Some(Game::start(self, &root, &path, None, None, cancel)?);
             }
@@ -631,24 +634,40 @@ impl Desk {
     pub(super) fn screenshot(&self, asked: Value, cancel: &Cancel) -> Answer {
         let answer = || -> Result<Answer, String> {
             let asked: Shot = code::arguments(asked)?;
-            let mut look = self.look(asked.camera.as_deref())?.unwrap_or_default();
-            look.entity = asked.entity.clone().or(look.entity);
-            if asked.from.is_some() {
-                (look.from, look.at) = (asked.from.clone(), asked.look_at);
-            } else if asked.look_at.is_some() {
-                look.at = asked.look_at;
-            }
-            let look = Some(look).filter(|look| *look != Look::default());
             let view = asked.view.clone().filter(|view| view != "lit");
             // With a height it is a window of that size, whose interface has no more room than that.
             let (size, as_window) = match (asked.width, asked.height) {
                 (width, None) => (wide(width.unwrap_or(960)), false),
                 (width, Some(height)) => ([width.unwrap_or(height * 16 / 9), height].map(|side| side.clamp(64, 3840) / 2 * 2), true),
             };
+            let wide = size[0] as f32 / size[1] as f32;
+            let stand = match asked.camera.as_deref().map(str::trim) {
+                Some("above") => Some(Stand::Above { on: asked.look_at, metres: asked.metres, wide }),
+                Some("player") => Some(Stand::Player { from: asked.from.clone(), to: asked.look_at }),
+                _ => None,
+            };
+            let (look, stands) = match stand {
+                Some(stand) => {
+                    let path = self.scene_path(asked.scene.as_deref())?;
+                    let (look, said) = self.host.measuring.stand(&self.game(Some(&path)), &path, self.text(&path)?, stand, cancel)?;
+                    (look, format!(", {said}"))
+                }
+                None => {
+                    let mut look = self.look(asked.camera.as_deref())?.unwrap_or_default();
+                    look.entity = asked.entity.clone().or(look.entity);
+                    if asked.from.is_some() {
+                        (look.from, look.at) = (asked.from.clone(), asked.look_at);
+                    } else if asked.look_at.is_some() {
+                        look.at = asked.look_at;
+                    }
+                    (look, String::new())
+                }
+            };
+            let look = Some(look).filter(|look| *look != Look::default());
             let shoot = |game: &mut Game| {
-                let (_, frames) = game.run(Run::default(), Some(Frames { size, look, view, as_window, ..Frames::default() }), cancel)?;
+                let (told, frames) = game.run(Run::default(), Some(Frames { size, look, view, as_window, quick: !asked.complete, ..Frames::default() }), cancel)?;
                 let frame = frames.into_iter().next().ok_or("No frame came.")?;
-                Ok((frame, moment(&game.known), complaints(&game.known)))
+                Ok((frame, moment(&game.known), missing(&told, asked.complete) + &complaints(&game.known)))
             };
             let ((frame, at, wrong), what) = if asked.running {
                 let ((frame, at, wrong), game) = self.with_game(Which::Any, cancel, shoot)?;
@@ -659,7 +678,7 @@ impl Desk {
             };
             let at = if asked.running { format!(" at {at}") } else { String::new() };
             let view = asked.view.filter(|view| view != "lit").map(|view| format!(", as {view}")).unwrap_or_default();
-            Ok(Answer::text(format!("{what}{at}{view}, {} by {} pixels.{wrong}", size[0], size[1])).with_image("image/png", &frame))
+            Ok(Answer::text(format!("{what}{at}{view}{stands}, {} by {} pixels.{wrong}", size[0], size[1])).with_image("image/png", &frame))
         };
         answer().unwrap_or_else(Answer::error)
     }
@@ -863,6 +882,13 @@ pub(super) fn new_lines(known: &mut Known) -> String {
 fn complaints(known: &Known) -> String {
     let wrong: Vec<String> = known.lines.iter().filter(|line| line.wrong).take(8).map(line_of).collect();
     if wrong.is_empty() { String::new() } else { format!("\nThe game complained:\n{}", wrong.join("\n")) }
+}
+
+/// What isn't in the frame that a game has drawn.
+fn missing(told: &Value, was_complete: bool) -> String {
+    let Some(missing) = told["frames"][0]["missing"].as_str() else { return String::new() };
+    let more = if was_complete { "" } else { " complete waits for it." };
+    format!("\nNot in this frame: {missing}.{more}")
 }
 
 fn lines_of(known: &Known, asked: &Log) -> String {
