@@ -376,6 +376,17 @@ impl<'a> Index<'a> {
         found
     }
 
+    /// The files directly in a folder that a text names, such as the `edits` of a landscape.
+    fn folder(&self, owner: &str, text: &str) -> Vec<&'a File> {
+        let name = text.trim_end_matches('/');
+        if name.is_empty() || name.len() > 512 {
+            return Vec::new();
+        }
+        let places: Vec<_> = script_files::places(owner, name).iter().map(|place| place.to_ascii_lowercase()).collect();
+        let is_in = |path: &str| path.rsplit_once('/').is_some_and(|(folder, _)| places.iter().any(|place| place == folder));
+        self.by_path.iter().filter(|(path, _)| is_in(path)).map(|(_, file)| *file).collect()
+    }
+
     /// The file that a model names. The engine looks for it from the folder of the model and nowhere else.
     fn beside(&self, model: &str, name: &str) -> Option<&'a File> {
         let place = script_files::places(model, name).into_iter().next()?;
@@ -387,6 +398,9 @@ impl<'a> Index<'a> {
 /// it is.
 const COOKED: [&str; 5] = ["Mesh3D", "Material3D", "ParticleEmitter3D", "TerrainLayer3D", "PlantKind3D"];
 const COOKED_FIELDS: [&str; 5] = ["asset", "base_color_map", "normal_map", "orm_map", "emissive_map"];
+
+/// The field that names a folder in place of a file: what was changed by hand about a `Landscape3D`.
+const FOLDER_FIELD: &str = "edits";
 
 /// How a document or a script names a file.
 #[derive(Clone, Debug, PartialEq)]
@@ -429,6 +443,13 @@ fn references<'a>(
             Token::Mark('}') => _ = open.pop(),
             Token::Name(name) => found.extend(index.dotted(name).map(|file| (file, Way::Other))),
             Token::Text(text) => {
+                if in_3d
+                    && let (Some(Token::Name(field)), Some(Token::Mark(':'))) = (before(2), before(1))
+                    && field.rsplit('.').next() == Some(FOLDER_FIELD)
+                {
+                    found.extend(index.folder(owner, text).into_iter().map(|file| (file, Way::Other)));
+                    continue;
+                }
                 let way = match (before(2), before(1)) {
                     (Some(Token::Name(field)), Some(Token::Mark(':'))) if in_3d => match field.rsplit_once('.') {
                         None if open.last() == Some(&true) && COOKED_FIELDS.contains(&&**field) => Way::Cooked,
@@ -835,6 +856,32 @@ mod tests {
         ]);
         let of: Vec<_> = kept.iter().filter(|path| !path.ends_with(".hor")).collect();
         assert_eq!(of, ["hero.png", "hit.wav", "maps/a.tmx", "maps/tiles.png"]);
+    }
+
+    #[test]
+    fn a_landscape_ships_with_what_was_changed_by_hand() {
+        let kept = kept("landscape", &[
+            ("project.hor", "project { entry_scene: \"scenes/Main.scene.hor\" }"),
+            (
+                "scenes/Main.scene.hor",
+                "scene 3d\nentity Land { Landscape3D land { biome: \"prefabs/forest.prefab.hor\", edits: \"landscape/Valley\" } }\n\
+                 entity Other : prefabs.hills { land.edits: \"landscape/Hills/\" }\n",
+            ),
+            ("prefabs/forest.prefab.hor", "prefab 3d\nentity Forest { GroundCover3D cover { kind: fern }, Mesh3D mesh { asset: \"models/fern.glb\" } }\n"),
+            ("prefabs/hills.prefab.hor", "prefab 3d\nentity Hills { Landscape3D land { biome: \"prefabs/forest.prefab.hor\" } }\n"),
+            ("models/fern.glb", ""),
+            ("landscape/Valley/-3_12.plants", ""),
+            ("landscape/Valley/-3_12.paint", ""),
+            ("landscape/Hills/0_0.paint", ""),
+            ("landscape/Valley2/0_0.paint", ""),
+            ("landscape/Old/0_0.paint", ""),
+        ]);
+        for path in ["landscape/Valley/-3_12.plants", "landscape/Valley/-3_12.paint", "landscape/Hills/0_0.paint", "models/fern.glb"] {
+            assert!(kept.contains(path), "{path} is missing in {kept:?}");
+        }
+        for path in ["landscape/Valley2/0_0.paint", "landscape/Old/0_0.paint"] {
+            assert!(!kept.contains(path), "nothing names {path}");
+        }
     }
 
     #[test]
