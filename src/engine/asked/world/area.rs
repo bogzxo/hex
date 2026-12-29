@@ -90,7 +90,12 @@ impl Part {
 
     /// Everything around a lake, the lake itself as well.
     fn around(shore: &Shore3D, path: &str, radius: f32) -> Self {
-        let edge: Vec<[Vec2; 2]> = shore.lines.iter().flat_map(|line| line.windows(2)).map(|pair| [flat(pair[0]), flat(pair[1])]).collect();
+        let mut edge: Vec<[Vec2; 2]> = shore.lines.iter().flat_map(|line| line.windows(2)).map(|pair| [flat(pair[0]), flat(pair[1])]).collect();
+        // Where a river flows in there is no edge. The lake ends there all the same, or what is beside it would be inside.
+        let ends = shore.lines.iter().filter_map(|line| Some([flat(*line.first()?), flat(*line.last()?)])).filter(|[first, last]| first != last);
+        let ends: Vec<[Vec2; 2]> = ends.collect();
+        let next = |last: Vec2| ends.iter().map(|[first, _]| *first).min_by(|a, b| a.distance(last).total_cmp(&b.distance(last)));
+        edge.extend(ends.iter().filter_map(|[_, last]| Some([*last, next(*last)?])));
         let [low, high] = edge.iter().flatten().fold([Vec2::INFINITY, Vec2::NEG_INFINITY], |[low, high], at| [low.min(*at), high.max(*at)]);
         Self { edge, ..Self::new(vec![], (low, high), radius, format!("Within {} m of {path}", m(radius)), edge_of(path)) }
     }
