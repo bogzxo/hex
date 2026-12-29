@@ -16,7 +16,7 @@ const GROUPS: [(&str, &[&str]); 9] = [
     ("Physics", &["Collider3D", "RigidBody3D", "Area3D", "Joint3D", "Ray3D", "Ragdoll3D"]),
     (
         "Characters",
-        &["CharacterBody3D", "Animator3D", "Locomotion3D", "FootPlacement3D", "Footsteps3D", "BoneAttachment3D", "NavMeshAgent3D", "NavMesh3D"],
+        &["CharacterBody3D", "Animator3D", "SoftMotion3D", "Locomotion3D", "FootPlacement3D", "Footsteps3D", "BoneAttachment3D", "NavMeshAgent3D", "NavMesh3D"],
     ),
     ("Camera", &["Camera3D", "SpringArm3D"]),
     ("Audio", &["AudioSource3D", "AudioListener3D", "FootstepSound3D"]),

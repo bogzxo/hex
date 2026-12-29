@@ -43,6 +43,14 @@ pub(super) fn title(group: &str) -> &str {
         "exposure" => "Exposure",
         "bloom" => "Bloom",
         "grading" => GRADING,
+        "chest" => "Chest",
+        "belly" => "Belly",
+        "buttocks" => "Buttocks",
+        "thighs" => "Thighs",
+        "calves" => "Calves",
+        "arms" => "Upper Arms",
+        "cheeks" => "Cheeks",
+        "neck" => "Neck (Animals)",
         other => other,
     }
 }

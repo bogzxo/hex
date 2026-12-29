@@ -203,6 +203,8 @@ enum Hit {
     AddComponent,
     Component(String),
     FoldComponent(usize),
+    /// A group of fields, by the kind of its component and its name.
+    FoldGroup(Rc<str>),
     RemoveComponent(usize),
     Property(Property),
     Choice(Property, String),

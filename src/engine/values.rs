@@ -62,6 +62,11 @@ impl EngineWorkspaceView {
                     self.inspector.collapsed.insert(i);
                 }
             }
+            Hit::FoldGroup(key) => {
+                if !self.inspector.flipped.remove(&key) {
+                    self.inspector.flipped.insert(key);
+                }
+            }
             Hit::RemoveComponent(i) => self.remove_everywhere(i),
             Hit::Property(property) => self.edit_property(property, point, bounds, double),
             Hit::Environment(press) => {
