@@ -250,6 +250,46 @@ impl Measurer {
         ways
     }
 
+    pub fn path_issues(&self, in_area: impl Fn(Vec3) -> bool) -> Vec<String> {
+        let world = self.world();
+        let mut issues = Vec::new();
+        self.view.scene.each(&mut |seen| {
+            let Some(line) = Path3D::line(world, seen.id).filter(|line| {
+                world.hierarchy_enabled(seen.id) && line.places().iter().copied().any(&in_area)
+            }) else { return };
+            let name = self.path_of(seen.id);
+            if horizon::components3d::tight_path_meshes(world, seen.id) {
+                issues.push(format!("{name} has a curve too tight for its inside path mesh offset"));
+            }
+            if horizon::components3d::shallow_road_junction(world, seen.id) {
+                issues.push(format!("{name} crosses a road at less than 20°"));
+            }
+            if world.get::<horizon::components3d::Road3D>(seen.id).is_none() {
+                return;
+            }
+            let road_half = line.cuts().iter().map(|cut| cut.half).fold(f32::INFINITY, f32::min);
+            let mut below = false;
+            for (id, terrain) in world.query::<Terrain3D>() {
+                let Some(place) = world.world_matrix(id).filter(|_| world.hierarchy_enabled(id)) else { continue };
+                let frame = terrain.frame(&place);
+                let half = terrain.size.abs() * 0.5;
+                if !line.cuts().iter().any(|cut| frame.place(cut.at).abs().cmple(half).all()) {
+                    continue;
+                }
+                below = true;
+                let scale = place.matrix3.x_axis.length().max(place.matrix3.z_axis.length());
+                let cell = terrain.cell * scale;
+                if cell > road_half {
+                    issues.push(format!("{name} is narrower than two {:.2} m terrain cells on {}", cell, self.path_of(id)));
+                }
+            }
+            if !below {
+                issues.push(format!("{name} has no terrain below it"));
+            }
+        });
+        issues
+    }
+
     pub fn fields(&self) -> Vec<Field> {
         let world = self.world();
         let growth = |usual: f32, painted: &str| {

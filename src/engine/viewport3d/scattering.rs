@@ -65,9 +65,11 @@ pub(in super::super) enum Offers {
     Things,
     Targets,
     Colliders,
-    /// The terrain layers that a road can be painted with, and the models of a fence.
+    /// The terrain layers that a road can be painted with.
     Layers,
     Fences,
+    WayMaterials(u8),
+    WayModels,
     /// The textures for the cracks of something that breaks.
     Interiors,
 }
@@ -638,13 +640,15 @@ impl EngineWorkspaceView {
             Offers::Colliders => COLLIDERS,
             Offers::Layers => wayside::LAYER,
             Offers::Fences => wayside::MODEL,
+            Offers::WayMaterials(row) => row,
+            Offers::WayModels => wayside::MODEL_LIST,
             Offers::Interiors => super::breaking::INTERIOR,
         })))
     }
 
     /// The models and prefabs of the project, or what a group can go along or around.
     fn to_offer(&self, offers: Offers) -> Vec<(String, String)> {
-        if matches!(offers, Offers::Layers | Offers::Fences) {
+        if matches!(offers, Offers::Layers | Offers::Fences | Offers::WayMaterials(_) | Offers::WayModels) {
             return self.offers_of_way(offers);
         }
         if offers == Offers::Interiors {
@@ -666,7 +670,7 @@ impl EngineWorkspaceView {
                 files.filter(|file| !is_in(file)).map(entry).collect()
             }
             Offers::Colliders => COLLISIONS.iter().map(|(_, name, _)| entry((*name).to_owned())).collect(),
-            Offers::Layers | Offers::Fences | Offers::Interiors => vec![],
+            Offers::Layers | Offers::Fences | Offers::WayMaterials(_) | Offers::WayModels | Offers::Interiors => vec![],
             Offers::Targets => {
                 let Some(document) = &self.document else { return vec![] };
                 let is_along = open.recipe.shape == ScatterShape3D::Along;
@@ -687,7 +691,7 @@ impl EngineWorkspaceView {
     /// An entry of these lists was chosen.
     pub(in super::super) fn take_offer(&mut self, offers: Offers, name: &str) {
         (self.popup, self.edit) = (None, None);
-        if matches!(offers, Offers::Layers | Offers::Fences) {
+        if matches!(offers, Offers::Layers | Offers::Fences | Offers::WayMaterials(_) | Offers::WayModels) {
             return self.take_offer_of_way(offers, name);
         }
         if offers == Offers::Interiors {
@@ -715,7 +719,7 @@ impl EngineWorkspaceView {
                 open.recipe.target = name.to_owned();
                 open.around = None;
             }
-            Offers::Layers | Offers::Fences | Offers::Interiors => return,
+            Offers::Layers | Offers::Fences | Offers::WayMaterials(_) | Offers::WayModels | Offers::Interiors => return,
         }
         self.strew_again();
     }

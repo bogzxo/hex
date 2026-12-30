@@ -388,11 +388,17 @@ impl Cells {
         let Some((planned, part)) = self.part() else {
             if is_known {
                 scene.load_part(LoadedPart::default());
+                horizon::components3d::limit_path_sections(&mut scene.world, None);
                 show_proxies(&mut scene.world, &Proxies::default(), &[]);
             }
             return None;
         };
         scene.load_part(planned.part(&part.loaded));
+        let areas = part.loaded.iter().map(|key| {
+            let area = area_of(*key);
+            [Vec2::new(area.x, area.y), Vec2::new(area.right(), area.bottom())]
+        }).collect();
+        horizon::components3d::limit_path_sections(&mut scene.world, (!planned.cells.is_empty()).then_some(areas));
         let shown = part.shown(planned);
         show_proxies(&mut scene.world, &part.proxies, &shown.iter().copied().collect::<Vec<_>>());
         // The others are read again when they are wanted.

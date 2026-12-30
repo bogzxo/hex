@@ -99,6 +99,10 @@ impl Known {
         found.add("through each other", self.overlaps(&bodies, &is_in));
         stopped()?;
         found.add("on a road", self.blocked(&bodies, ways, part));
+        let path_issues = measurer.path_issues(|at| part.is_none_or(|part| part.away(Vec2::new(at.x, at.z)) <= part.radius));
+        if !path_issues.is_empty() {
+            found.add("path issues", path_issues);
+        }
         found.add("in water", self.in_water(&bodies, shores, &is_in));
         Ok(found)
     }
@@ -193,7 +197,9 @@ impl Known {
     /// Things that leave too little of a road.
     fn blocked(&self, bodies: &[Body], ways: &[Way], part: Option<&Part>) -> Vec<String> {
         let mut all = Vec::new();
-        for way in ways.iter().filter(|way| way.width[1] >= 1.0 && !way.kinds.iter().any(|kind| kind == "River3D" || kind == "PathMesh3D")) {
+        for way in ways.iter().filter(|way| way.width[1] >= 1.0 && (
+            way.kinds.iter().any(|kind| kind == "Road3D") || !way.kinds.iter().any(|kind| matches!(kind.as_str(), "River3D" | "PathMesh3D" | "Tube3D"))
+        )) {
             let ground = |at: Vec3| self.measurer.levels(at, None).into_iter().map(|level| level.height).find(|height| *height <= at.y + ON_GROUND);
             // The way of a camera or a bird is none to walk on.
             let on_ground = way.line.iter().filter(|at| ground(**at).is_some_and(|height| at.y - height <= ON_GROUND)).count();

@@ -154,6 +154,10 @@ impl Path {
         self.path.width
     }
 
+    pub fn corners(&self) -> PathCorners3D {
+        self.path.corners
+    }
+
     /// Its points in the world.
     pub fn places(&self) -> impl Iterator<Item = Vec3> + '_ {
         self.path.points.iter().map(|point| self.place.transform_point3(*point))

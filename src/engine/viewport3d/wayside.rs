@@ -1,13 +1,12 @@
-//! The panel of a path: whether it is a road, and whether a fence goes along it. It is there while the path is chosen. Each press is a
-//! step of undo, and so is a slider from the press to the release.
+//! Road, model and tube controls for the selected path.
 
 use std::path::PathBuf;
 
-use horizon::components3d::{PathMesh3D, PathSide3D, Road3D, TerrainHeights3D};
+use horizon::components3d::{PathMesh3D, PathMeshFit3D, PathSide3D, Road3D, TerrainHeights3D, Tube3D};
 use horizon_ui::look::parts;
 
 use super::super::document::{Document, Write, stem_of};
-use super::super::ways::{self, FENCE, Paves, ROAD};
+use super::super::ways::{self, FENCE, Paves, ROAD, TUBE, TubePreset};
 use super::super::{Category, EngineWorkspaceView, path3d, pipeline};
 use super::Viewport3D;
 use super::scattering::Offers;
@@ -26,6 +25,30 @@ const SHAPES: u8 = 44;
 const FENCED: u8 = 45;
 pub(super) const MODEL: u8 = 46;
 const SIDE: u8 = 47;
+const TAB: u8 = 48;
+const CORNERS: u8 = 49;
+const FIT: u8 = 50;
+pub(super) const MODEL_LIST: u8 = 51;
+const REMOVE_MODEL: u8 = 52;
+const SURFACE: u8 = 53;
+const JUNCTION_SURFACE: u8 = 54;
+const TUBE_MATERIAL: u8 = 55;
+const CABLE: u8 = 56;
+const ROPE: u8 = 57;
+const PIPE: u8 = 58;
+const SURFACE_LENGTH: u8 = 59;
+const CORNER_RADIUS: u8 = 60;
+const EDGE_OFFSET: u8 = 61;
+const PATH_SPACING: u8 = 62;
+const PATH_COLLISION: u8 = 63;
+const TUBE_RADIUS: u8 = 64;
+const TUBE_SAG: u8 = 65;
+const TUBE_COUNT: u8 = 66;
+const TUBE_SPACING: u8 = 67;
+const TUBE_HEIGHT: u8 = 68;
+const TUBE_BEND: u8 = 69;
+const TUBE_COLLISION: u8 = 70;
+const REMOVE_TUBE: u8 = 71;
 /// What the list of layers has for a road that isn't painted.
 const UNPAINTED: &str = "None";
 
@@ -36,7 +59,13 @@ pub(super) struct Wayside {
     seen: (u64, u64),
     width: f32,
     road: Option<Road3D>,
-    fence: Option<PathMesh3D>,
+    models: Vec<(String, PathMesh3D)>,
+    model: String,
+    tube: Option<Tube3D>,
+    tab: usize,
+    sharp: bool,
+    tight: bool,
+    shallow_junction: bool,
     has_terrain: bool,
     layers: Vec<String>,
     waters: Vec<String>,
@@ -50,42 +79,129 @@ fn metres(value: f32) -> String {
 }
 
 impl Wayside {
+    fn model(&self) -> Option<&PathMesh3D> {
+        self.models.iter().find(|(name, _)| *name == self.model).map(|(_, mesh)| mesh)
+    }
+
     pub fn lines(&self) -> Vec<Line> {
         let said = format!("Width  {} m", metres(self.width));
-        let mut lines = vec![Line::Title("Path"), Line::Slide(WIDE, said, share_of(WIDTH, self.width.max(WIDTH.0)), "Width of the path")];
+        let mut lines = vec![
+            Line::Title("Path"),
+            Line::Pick(TAB, &["Road", "Along Path", "Cable"], self.tab, "Path tools"),
+            Line::Pick(CORNERS, &["Smooth", "Sharp"], usize::from(self.sharp), "Interpolation between control points"),
+        ];
+        match self.tab {
+            0 => {
+                lines.push(Line::Slide(WIDE, said, share_of(WIDTH, self.width.max(WIDTH.0)), "Width of the path"));
+                self.road_lines(&mut lines);
+            }
+            1 => self.model_lines(&mut lines),
+            _ => self.tube_lines(&mut lines),
+        }
+        lines
+    }
+
+    fn road_lines(&self, lines: &mut Vec<Line>) {
         lines.push(Line::Switch(PAVED, "Road", self.road.is_some(), "Levels and paints the terrain along the path"));
         if let Some(road) = &self.road {
             let share = (road.shoulder.max(0.0) / SHOULDER).sqrt();
             let said = format!("Shoulder  {} m", metres(road.shoulder));
             lines.push(Line::Slide(AWAY, said, share, "Width of the transition to the terrain"));
             let layer = if road.terrain_layer.is_empty() { UNPAINTED } else { &*road.terrain_layer };
-            lines.push(Line::Menu(LAYER, "Surface", layer.to_owned(), "Terrain layer that the road is painted with"));
-            lines.push(Line::Switch(SHAPES, "Shape Terrain", road.shapes_terrain, "Levels the terrain below the road. The sculpted terrain isn't changed."));
+            lines.push(Line::Menu(SURFACE, "Surface", asset_name(road.surface.as_str()), "Road surface material"));
+            knob(lines, SURFACE_LENGTH, road.surface_length, "Surface Repeat", "m");
+            lines.push(Line::Menu(LAYER, "Terrain Layer", layer.to_owned(), "Terrain layer beneath the road"));
+            lines.push(Line::Switch(SHAPES, "Shape Terrain", road.shapes_terrain, "Grades the terrain below the road"));
+            lines.push(Line::Menu(JUNCTION_SURFACE, "Junction", asset_name(road.junction_surface.as_str()), "Junction surface material"));
+            knob(lines, CORNER_RADIUS, road.corner_radius, "Corner Radius", "m");
             if !self.has_terrain {
-                lines.push(Line::Note("There is no terrain below this path.".into()));
+                lines.push(Line::Note("No terrain below the road.".into()));
+            }
+            if self.shallow_junction {
+                lines.push(Line::Note("A crossing angle below 20° leaves the roads separate.".into()));
             }
             if let Some(said) = ways::crosses(&self.waters) {
                 lines.push(Line::Said(PAVED, said, ""));
             }
         }
-        lines.push(Line::Switch(FENCED, "Fence", self.fence.is_some(), "Repeats a model along the path"));
-        if let Some(fence) = &self.fence {
-            let model = fence.model.as_str();
-            let name = if model.is_empty() { UNPAINTED } else { stem_of(model) };
-            lines.push(Line::Menu(MODEL, "Model", name.to_owned(), "Model of one section or post"));
-            let side = match fence.side {
+    }
+
+    fn model_lines(&self, lines: &mut Vec<Line>) {
+        if let Some(mesh) = self.model() {
+            lines.push(Line::Menu(MODEL_LIST, "Path Mesh", self.model.clone(), "Select a path mesh"));
+            let model = mesh.model.as_str();
+            lines.push(Line::Menu(MODEL, "Model", asset_name(model), "Model of one section or post"));
+            lines.push(Line::Pick(FIT, &["Repeat", "Bend"], usize::from(mesh.fit == PathMeshFit3D::Bend), "Fit along the path"));
+            let side = match mesh.side {
                 PathSide3D::Center => 0,
                 PathSide3D::Left => 1,
                 PathSide3D::Right => 2,
                 PathSide3D::Both => 3,
             };
             lines.push(Line::Pick(SIDE, &SIDES, side, "Position, in the direction of the points"));
-            if model.is_empty() {
-                lines.push(Line::Note("Select a model for the fence.".into()));
+            knob(lines, EDGE_OFFSET, mesh.edge_distance, "Edge Offset", "m");
+            if mesh.fit == PathMeshFit3D::Repeat {
+                knob(lines, PATH_SPACING, mesh.spacing, "Spacing", "m");
             }
+            lines.push(Line::Switch(PATH_COLLISION, "Collision", mesh.collision, "Enable collision for this model"));
+            lines.push(Line::Said(REMOVE_MODEL, "Remove Model".into(), "Remove the selected path mesh"));
         }
-        lines
+        lines.push(Line::Add(FENCED, "Add Model", "Add a path mesh"));
+        if self.tight {
+            lines.push(Line::Note("A tight turn clips the inside offset. Reduce the offset or widen the bend.".into()));
+        }
     }
+
+    fn tube_lines(&self, lines: &mut Vec<Line>) {
+        if let Some(tube) = &self.tube {
+            knob(lines, TUBE_RADIUS, tube.radius, "Radius", "m");
+            knob(lines, TUBE_SAG, tube.sag, "Sag", "%");
+            knob(lines, TUBE_COUNT, tube.count as f32, "Count", "");
+            knob(lines, TUBE_HEIGHT, tube.height, "Height", "m");
+            if tube.count > 1 {
+                knob(lines, TUBE_SPACING, tube.spacing, "Spacing", "m");
+            }
+            if self.sharp {
+                knob(lines, TUBE_BEND, tube.bend_radius, "Bend Radius", "m");
+            }
+            lines.push(Line::Menu(TUBE_MATERIAL, "Material", asset_name(tube.material.as_str()), "Tube material"));
+            lines.push(Line::Switch(TUBE_COLLISION, "Collision", tube.collision, "Enable triangle collision"));
+            lines.push(Line::Said(REMOVE_TUBE, "Remove Tube".into(), "Remove the tube component"));
+        } else {
+            lines.push(Line::Buttons(vec![
+                (CABLE, "Cable".into(), "Add a suspended cable"),
+                (ROPE, "Rope".into(), "Add a flexible rope"),
+                (PIPE, "Pipe".into(), "Add a pipe with rounded bends"),
+            ]));
+        }
+    }
+}
+
+fn asset_name(path: &str) -> String {
+    if path.is_empty() { UNPAINTED.into() } else { stem_of(path).into() }
+}
+
+fn range(which: u8) -> Option<(&'static str, (f32, f32))> {
+    Some(match which {
+        SURFACE_LENGTH => ("surface_length", (0.1, 20.0)),
+        CORNER_RADIUS => ("corner_radius", (0.0, 10.0)),
+        EDGE_OFFSET => ("edge_distance", (-5.0, 5.0)),
+        PATH_SPACING => ("spacing", (0.0, 30.0)),
+        TUBE_RADIUS => ("radius", (0.01, 0.5)),
+        TUBE_SAG => ("sag", (0.0, 0.3)),
+        TUBE_COUNT => ("count", (1.0, 32.0)),
+        TUBE_SPACING => ("spacing", (0.0, 5.0)),
+        TUBE_HEIGHT => ("height", (-5.0, 25.0)),
+        TUBE_BEND => ("bend_radius", (0.0, 5.0)),
+        _ => return None,
+    })
+}
+
+fn knob(lines: &mut Vec<Line>, which: u8, value: f32, label: &'static str, units: &str) {
+    let Some((_, (low, high))) = range(which) else { return };
+    let share = ((value - low) / (high - low)).clamp(0.0, 1.0);
+    let shown = if units == "%" { value * 100.0 } else { value };
+    lines.push(Line::Slide(which, format!("{label}  {} {units}", metres(shown)).trim_end().to_owned(), share, label));
 }
 
 /// The number of a component among those of an entity.
@@ -116,11 +232,15 @@ impl EngineWorkspaceView {
         if !view.scene.is_up_to_date(document) {
             view.scene.read(document);
         }
+        horizon::components3d::show_path_geometry(&mut view.scene.world);
         let old = view.wayside.take().filter(|old| old.of == of);
         let world = &view.scene.world;
         let id = view.scene.id_of(index);
         let road = id.and_then(|id| world.get::<Road3D>(id)).cloned();
-        let fence = id.and_then(|id| world.get::<PathMesh3D>(id)).cloned();
+        let tube = id.and_then(|id| world.get::<Tube3D>(id)).cloned();
+        let models: Vec<_> = document.entities[index].components.iter().zip(view.scene.components_of(document, index))
+            .filter_map(|(part, id)| Some((part.name.to_string(), world.component::<PathMesh3D>(id?)?.clone())))
+            .collect();
         let line = path.line().filter(|_| road.is_some());
         let below = line.as_ref().map_or(vec![], |line| ways::below(&view.scene, line));
         let mut layers: Vec<String> = vec![];
@@ -131,9 +251,16 @@ impl EngineWorkspaceView {
         }
         let waters = line.as_ref().map_or(vec![], |line| ways::waters(&view.scene, line));
         let waters = waters.into_iter().map(|water| document.entities[water].name.clone()).collect();
-        let (before, tracks) = old.map_or((None, vec![]), |old| (old.before, old.tracks));
+        let chosen = old.as_ref().map(|old| old.model.as_str()).unwrap_or_default();
+        let model = models.iter().find(|(name, _)| name == chosen).or_else(|| models.first())
+            .map(|(name, _)| name.clone()).unwrap_or_default();
+        let default_tab = if tube.is_some() && road.is_none() && models.is_empty() { 2 } else { 0 };
+        let (tab, before, tracks) = old.map_or((default_tab, None, vec![]), |old| (old.tab, old.before, old.tracks));
         let (width, has_terrain) = (path.width(), !below.is_empty());
-        view.wayside = Some(Wayside { of, seen, width, road, fence, has_terrain, layers, waters, before, tracks });
+        let sharp = path.corners() == horizon::nature::PathCorners3D::Sharp;
+        let tight = id.is_some_and(|id| horizon::components3d::tight_path_meshes(world, id));
+        let shallow_junction = id.is_some_and(|id| horizon::components3d::shallow_road_junction(world, id));
+        view.wayside = Some(Wayside { of, seen, width, road, models, model, tube, tab, sharp, tight, shallow_junction, has_terrain, layers, waters, before, tracks });
     }
 
     fn way_now(&mut self) -> Option<usize> {
@@ -169,9 +296,6 @@ impl EngineWorkspaceView {
             Part::Press(FENCED) => {
                 let Some(index) = self.way_now() else { return };
                 let Some(document) = &self.document else { return };
-                if part_of(document, index, FENCE).is_some() {
-                    return self.take_from_way(FENCE);
-                }
                 let model = self.project.as_deref().and_then(ways::a_fence);
                 let is_road = part_of(document, index, ROAD).is_some();
                 let has_model = model.is_some();
@@ -181,15 +305,52 @@ impl EngineWorkspaceView {
                     let fields: Vec<(&str, &str)> = model.iter().map(|model| ("model", &**model)).chain(side).collect();
                     document.bring_component(index, FENCE, &fields, false)
                 });
+                self.follow_way();
+                if let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.wayside.as_mut())
+                    && let Some((name, _)) = open.models.last()
+                {
+                    open.model.clone_from(name);
+                }
                 if !has_model {
-                    self.follow_way();
                     self.offer(Offers::Fences);
                 }
             }
+            Part::Press(CABLE | ROPE | PIPE) => {
+                let Part::Press(which) = part else { unreachable!() };
+                let preset = match which { CABLE => TubePreset::Cable, ROPE => TubePreset::Rope, _ => TubePreset::Pipe };
+                let fields = preset.fields();
+                let fields: Vec<_> = fields.iter().map(|(field, value)| (*field, value.as_str())).collect();
+                self.change_way(|document, _, index| {
+                    if which == PIPE {
+                        let path = part_of(document, index, path3d::PATH).ok_or("Can't find the path")?;
+                        document.preview_field(index, Some(path), "corners", "sharp".into())?;
+                    }
+                    document.bring_component(index, TUBE, &fields, false)
+                });
+            }
+            Part::Press(REMOVE_MODEL) => {
+                let name = self.selected_path_mesh();
+                self.change_way(|document, _, index| {
+                    let Some(component) = path_mesh_part(document, index, &name) else { return Ok(()) };
+                    document.write_all(vec![(index, Write::NoComponent(component))], false)
+                });
+            }
+            Part::Press(REMOVE_TUBE) => self.take_from_way(TUBE),
             Part::Press(LAYER) => self.offer(Offers::Layers),
             Part::Press(MODEL) => self.offer(Offers::Fences),
+            Part::Press(MODEL_LIST) => self.offer(Offers::WayModels),
+            Part::Press(row @ (SURFACE | JUNCTION_SURFACE | TUBE_MATERIAL)) => self.offer(Offers::WayMaterials(row)),
             Part::Press(SHAPES) => self.write_way(ROAD, "shapes_terrain", |way| (!way.road.as_ref()?.shapes_terrain).to_string().into()),
+            Part::Press(PATH_COLLISION) => self.write_way(FENCE, "collision", |way| Some((!way.model()?.collision).to_string())),
+            Part::Press(TUBE_COLLISION) => self.write_way(TUBE, "collision", |way| Some((!way.tube.as_ref()?.collision).to_string())),
             Part::Pick(SIDE, at) => self.write_way(FENCE, "side", |_| Some(SIDES[usize::from(at).min(3)].to_lowercase())),
+            Part::Pick(FIT, at) => self.write_way(FENCE, "fit", |_| Some(if at == 0 { "repeat" } else { "bend" }.into())),
+            Part::Pick(CORNERS, at) => self.write_way(path3d::PATH, "corners", |_| Some(if at == 0 { "smooth" } else { "sharp" }.into())),
+            Part::Pick(TAB, at) => {
+                if let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.wayside.as_mut()) {
+                    open.tab = usize::from(at).min(2);
+                }
+            }
             _ => {}
         }
     }
@@ -204,10 +365,16 @@ impl EngineWorkspaceView {
     fn write_way(&mut self, kind: &str, field: &str, value: impl FnOnce(&Wayside) -> Option<String>) {
         let value = self.view3d.get_mut().as_ref().and_then(|view| view.wayside.as_ref()).and_then(value);
         let Some(value) = value else { return };
+        let name = self.selected_path_mesh();
         self.change_way(|document, _, index| {
-            let component = part_of(document, index, kind).ok_or("Can't find the component")?;
+            let component = if kind == FENCE { path_mesh_part(document, index, &name) } else { part_of(document, index, kind) };
+            let component = component.ok_or("Can't find the component")?;
             document.preview_field(index, Some(component), field, value)
         });
+    }
+
+    fn selected_path_mesh(&mut self) -> String {
+        self.view3d.get_mut().as_ref().and_then(|view| view.wayside.as_ref()).map(|open| open.model.clone()).unwrap_or_default()
     }
 
     pub(super) fn slide_way(&mut self, which: u8, x: f32) {
@@ -223,7 +390,17 @@ impl EngineWorkspaceView {
                 Some(road) => document.preview_field(index, Some(road), "shoulder", metres(stepped(share * share * SHOULDER))),
                 None => Ok(()),
             },
-            _ => Ok(()),
+            _ => {
+                let Some((field, (low, high))) = range(which) else { return };
+                let component = match which {
+                    SURFACE_LENGTH | CORNER_RADIUS => part_of(document, index, ROAD),
+                    EDGE_OFFSET | PATH_SPACING => path_mesh_part(document, index, &open.model),
+                    _ => part_of(document, index, TUBE),
+                };
+                let value = low + share * (high - low);
+                let value = if which == TUBE_COUNT { value.round().to_string() } else { format!("{value:.3}") };
+                component.map_or(Ok(()), |component| document.preview_field(index, Some(component), field, value))
+            }
         };
         if result.is_err() {
             open.before = None;
@@ -252,8 +429,17 @@ impl EngineWorkspaceView {
             let is_model = |path: &&PathBuf| Category::path(path) == Some(Category::Models) && !dock.is_animation(path);
             return dock.files.iter().filter(is_model).map(|path| entry(self.reference(path))).collect();
         }
+        if matches!(offers, Offers::WayMaterials(_)) {
+            return std::iter::once((UNPAINTED.to_owned(), String::new()))
+                .chain(self.dock().files.iter().filter(|path| Category::path(path) == Some(Category::Materials))
+                    .map(|path| (stem_of(&self.reference(path)).into(), self.reference(path))))
+                .collect();
+        }
         let view = self.view3d.borrow();
         let Some(open) = view.as_ref().and_then(|view| view.wayside.as_ref()) else { return vec![] };
+        if offers == Offers::WayModels {
+            return open.models.iter().map(|(name, _)| entry(name.clone())).collect();
+        }
         open.layers.iter().cloned().map(entry).chain([(UNPAINTED.to_owned(), String::new())]).collect()
     }
 
@@ -261,6 +447,20 @@ impl EngineWorkspaceView {
         let value = super::super::document::quoted(name);
         if offers == Offers::Fences {
             return self.write_way(FENCE, "model", |_| Some(value));
+        }
+        if offers == Offers::WayModels {
+            if let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.wayside.as_mut()) {
+                open.model = name.to_owned();
+            }
+            return;
+        }
+        if let Offers::WayMaterials(row) = offers {
+            let (kind, field) = match row {
+                SURFACE => (ROAD, "surface"),
+                JUNCTION_SURFACE => (ROAD, "junction_surface"),
+                _ => (TUBE, "material"),
+            };
+            return self.write_way(kind, field, |_| Some(value));
         }
         let name = name.to_owned();
         self.change_way(move |document, view, index| {
@@ -281,6 +481,10 @@ impl EngineWorkspaceView {
         let result = pave(document, view, index, false);
         self.result(result);
     }
+}
+
+fn path_mesh_part(document: &Document, index: usize, selected: &str) -> Option<usize> {
+    document.entities[index].components.iter().position(|part| part.kind == FENCE && part.name == selected)
 }
 
 /// Makes a road of a path, with a surface that the terrain below it has or gets.
@@ -348,6 +552,7 @@ mod tests {
     #[test]
     fn a_fence_needs_no_road_and_goes_along_one_on_both_sides() {
         let (_folder, mut shown) = way();
+        press(&mut shown, Part::Pick(TAB, 1));
         press(&mut shown, Part::Press(FENCED));
         assert!(shown.source().contains(FENCE) && !shown.source().contains(ROAD), "{}", shown.source());
         if matches!(shown.view().popup, Some(Popup::Scatter(Offers::Fences, _))) {
