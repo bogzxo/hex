@@ -35,6 +35,7 @@ use super::desk::is_plain;
 use super::page::{Look, PageModel, Side};
 
 const TOOL: &str = "tool";
+const HISTORY: &str = "history";
 const TIP: &str = "tip";
 const PAGE: &str = "brush";
 
@@ -288,6 +289,8 @@ impl HairPage {
     fn adjust_region(&mut self, length: Option<f32>, density: Option<f32>) {
         self.let_go(true);
         if let Some((open, region)) = self.open.as_mut().zip(self.region) {
+            let field = if length.is_some() { "Length" } else { "Density" };
+            open.edit.begin_named_stroke(format!("{field} in {}", REGION_NAMES[region as usize]));
             let changed = open.edit.set_region(region, length, density);
             open.edit.end_stroke();
             self.revision += u64::from(changed);
@@ -546,6 +549,12 @@ impl PageModel for HairPage {
                 }).collect();
                 let selected = TOOLS.iter().position(|(tool, ..)| *tool == self.tool);
                 parts.list(TOOL, Rows::new(Rc::new(lines)).chosen(selected));
+                if let Some(open) = &self.open {
+                    parts.head(HISTORY, "History", vec![]);
+                    let lines: Vec<_> = std::iter::once("Start of history").chain(open.edit.history_names())
+                        .map(|name| ListLine { name: name.to_owned(), ..ListLine::default() }).collect();
+                    parts.list(HISTORY, Rows::new(Rc::new(lines)).chosen(Some(open.edit.history_position())));
+                }
             }
             Side::Cards => {}
             Side::Right => {
@@ -576,6 +585,15 @@ impl PageModel for HairPage {
         match said {
             Said::Chose(Some(index)) if part == TOOL => {
                 self.choose_tool(index);
+            }
+            Said::Chose(Some(step)) if part == HISTORY => {
+                self.let_go(false);
+                if self.open.as_mut().is_some_and(|open| open.edit.go_to_history(step)) {
+                    self.shows_saved = false;
+                    self.over = None;
+                    self.said = None;
+                    self.revision += 1;
+                }
             }
             Said::Chose(Some(index)) if part == REGIONS => {
                 if let Some(&region) = HairRegion::ALL.get(index) {
@@ -789,6 +807,9 @@ impl PageModel for HairPage {
             let Some(hit) = look.strand else { return false };
             let Some(region) = self.open.as_ref().and_then(|open| open.edit.strand_region(hit.at.number)) else { return false };
             self.choose_region(region);
+            if let Some(open) = &mut self.open {
+                open.edit.begin_named_stroke(format!("Length in {}", REGION_NAMES[region as usize]));
+            }
             self.over = None;
             self.region_drag = Some(RegionDrag { region, plane: hit.position, ahead: look.ahead, last: hit.position.y });
             return true;
@@ -796,7 +817,13 @@ impl PageModel for HairPage {
         self.see(Some(look));
         let Some(Over { place: last, ahead, pose }) = self.over else { return false };
         self.said = None;
-        self.held = Some(Held { tool: if held.shift { HairTool::Smooth } else { self.tool }, last, ahead, pose });
+        let tool = if held.shift { HairTool::Smooth } else { self.tool };
+        if let Some(open) = &mut self.open {
+            let name = look.strand.and_then(|hit| open.edit.strand_region(hit.at.number))
+                .map(|region| format!("{} {}", tool.name(), REGION_NAMES[region as usize]));
+            open.edit.begin_named_stroke(name.unwrap_or_else(|| tool.name().into()));
+        }
+        self.held = Some(Held { tool, last, ahead, pose });
         // Combing needs a way to go, and the others begin at once.
         self.go_to(last);
         true
@@ -1001,6 +1028,20 @@ mod tests {
         let ring = page.over.unwrap().pose.transform_point3(got);
         assert_eq!(got, guide.place);
         assert!(ring.distance(position) < 1.0e-6);
+    }
+
+    #[test]
+    fn selecting_a_history_row_jumps_to_its_groom() {
+        let (_, mut page, ..) = page("history");
+        let high = page.open.as_ref().unwrap().edit.groom().high.y - 0.08;
+        let original = page.style().unwrap().places.clone();
+        comb(&mut page, high);
+        let changed = page.style().unwrap().places.clone();
+        page.heard(Side::Left, HISTORY, Said::Chose(Some(0)));
+        assert_eq!(page.style().unwrap().places, original);
+        page.heard(Side::Left, HISTORY, Said::Chose(Some(1)));
+        assert_eq!(page.style().unwrap().places, changed);
+        assert_eq!(page.steps(), [true, false]);
     }
 
     #[test]
