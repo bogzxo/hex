@@ -796,8 +796,7 @@ impl PageModel for Outfit {
         let does = if self.is_worn(garment) {
             vec!["Already worn".to_owned()]
         } else {
-            let slot_of = |own: &Garment3D| self.now.files.get(&own.garment).map(|file| file.slot);
-            let replaced = self.now.worn.iter().filter(|own| slot_of(own).is_some_and(|other| file.slot.replaces(other)));
+            let replaced = self.now.worn.iter().filter(|own| self.now.files.get(&own.garment).is_some_and(|other| file.replaces(other)));
             let replaced = replaced.map(|own| spoken(&own.garment)).collect::<Vec<_>>().join(" and ");
             let wears = format!("Drop to wear as {}", file.slot.name());
             if replaced.is_empty() { vec![wears] } else { vec![wears, format!("Replaces {replaced}")] }
@@ -1736,6 +1735,21 @@ mod tests {
         assert!(own.is_worn(&path("hat")) && own.title() == "hat.garment.hor");
         own.heard(Side::Cards, SLOTS, Said::Pressed(ALL.into()));
         assert_eq!(cards(&own).len(), 4);
+    }
+
+    #[test]
+    fn a_coat_on_another_layer_can_be_worn_over_the_current_coat() {
+        let mut own = outfit(&[("jacket", "outer"), ("coat", "outer")]);
+        let coat = path("coat");
+        own.change(&coat, details::LAYER, |file| file.layer = Some(8));
+        own.toggle(&path("jacket"));
+        let source = own.shelf().place(&coat).unwrap();
+        own.heard(Side::Cards, CARDS, Said::Lifted(source));
+        assert_eq!(own.held().unwrap().does, ["Drop to wear as outer"]);
+        own.dropped(true);
+        assert_eq!(own.layers(), [&coat, &path("jacket")]);
+        let pairs = own.cover_models(None);
+        assert_eq!(pairs[1].under, [own.now.files[&path("jacket")].model.clone()]);
     }
 
     #[test]
