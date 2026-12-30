@@ -331,7 +331,28 @@ mod tests {
     use super::super::super::script_saved_tests::Shown;
     use super::*;
 
-    const SCENE: &str = "scene 3d\n\nentity Floor {\n    position: (0, -0.5, 0),\n\n    component PrototypeBlock3D {\n        size: (30, 1, 30),\n    }\n}\n\nentity Low {\n    position: (0, 2, 0),\n    rotation: (20, 30, 0),\n\n    component PrototypeBlock3D {}\n}\n\nentity High {\n    position: (0, 6, 0),\n\n    component PrototypeBlock3D {}\n\n    entity Lamp {\n        position: (0, 1, 0),\n\n        component OmniLight3D {}\n    }\n}\n";
+    const SCENE: &str = "scene 3d
+
+entity Floor {
+    position: (0, -0.5, 0),
+    PrototypeBlock3D block { size: (30, 1, 30) },
+}
+
+entity Low {
+    position: (0, 2, 0),
+    rotation: (20, 30, 0),
+    PrototypeBlock3D block {},
+}
+
+entity High {
+    position: (0, 6, 0),
+    PrototypeBlock3D block {},
+    entity Lamp {
+        position: (0, 1, 0),
+        OmniLight3D light {},
+    }
+}
+";
 
     fn place(shown: &Shown, name: &str) -> Place3 {
         let document = shown.view().document.as_ref().expect("a document");

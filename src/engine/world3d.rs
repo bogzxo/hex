@@ -1058,7 +1058,7 @@ mod tests {
         let root = std::env::temp_dir();
         let document = Document::parse(root.join("hex-3d-test.scene.hor"), text).unwrap();
         let mut world = DocumentWorld3D::new(&root);
-        assert!(world.read(&document));
+        assert!(world.read(&document), "{:?}", world.problems);
         assert!(world.problems.is_empty(), "{:?}", world.problems);
         (world, document)
     }
@@ -1093,13 +1093,13 @@ mod tests {
     #[test]
     fn isolate_keeps_scene_lighting_terrain_and_the_selected_sibling() {
         let text = "scene 3d\n\
-            entity Block { PrototypeBlock3D box {} }\n\
-            entity Block { PrototypeBlock3D box {} }\n\
-            entity Other { PrototypeBlock3D box {} }\n\
+            entity HiddenBlock { PrototypeBlock3D block {} }\n\
+            entity SelectedBlock { PrototypeBlock3D block {} }\n\
+            entity Other { PrototypeBlock3D block {} }\n\
             entity Sun { DirectionalLight3D light {} }\n\
             entity Sky { Environment3D sky {} }\n\
             entity Camera { Camera3D camera {} }\n\
-            entity Land { Terrain3D ground { size: (32, 32) } }\n";
+            entity Land { Terrain3D ground { size: (32, 32) }, PrototypeBlock3D floor { size: (32, 1, 32) } }\n";
         let (mut world, mut document) = open(text.to_owned());
         let paths = super::super::pipeline::numbered_paths(&document);
         world.isolate(&document, vec![paths[1].clone(), paths[2].clone()]);

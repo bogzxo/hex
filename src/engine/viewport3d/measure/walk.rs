@@ -118,7 +118,9 @@ impl OnFoot {
         if way.is_empty() {
             return Some((vec![from.place], false));
         }
-        Some((finder.corners(&way), way.is_whole()))
+        // Finder gives the turns and destination. A drawn route needs the first point too.
+        let route = std::iter::once(from.place).chain(finder.corners(&way)).collect();
+        Some((route, way.is_whole()))
     }
 
     /// How somebody gets from one place to another.
@@ -185,7 +187,8 @@ mod tests {
         };
         assert!(width(&wide) > 2.0 && width(&wide) + 0.25 < width(&narrow));
         let (path, whole) = wide.route(-Vec3::X * 3.0, Vec3::X * 3.0).unwrap();
-        assert!(whole && path.len() >= 2);
+        assert!(whole && path.len() >= 2, "{path:?}");
+        assert!((path[0].x + 3.0).abs() < 0.1 && (path.last().unwrap().x - 3.0).abs() < 0.1, "{path:?}");
     }
 
     #[test]
