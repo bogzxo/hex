@@ -541,6 +541,7 @@ impl Outfit {
                 if let Some(garment) = users.get(user).map(|(path, _)| (*path).clone()) {
                     self.chosen = Some(garment);
                     self.edits = None;
+                    self.bench.reset_sample();
                     self.changed();
                 } else if matches!(taken, Taken::Twice | Taken::Entered) {
                     self.open_source = self.scene_users().get(user.saturating_sub(users.len())).cloned();
@@ -693,6 +694,7 @@ impl PageModel for Outfit {
 
     fn go_back(&mut self) {
         if let Some(garment) = self.edits.take() {
+            self.bench.reset_sample();
             self.chosen = Some(garment);
             self.about = None;
             self.changed();
@@ -1008,7 +1010,10 @@ impl PageModel for Outfit {
             if self.bench.chosen().is_none() {
                 match self.edits.as_ref().and_then(|garment| self.now.files.get(garment)).filter(|file| self.now.materials.contains_key(&file.fabric)) {
                     Some(file) => self.bench.choose(file.fabric.clone()),
-                    None => self.edits = None,
+                    None => {
+                        self.edits = None;
+                        self.bench.reset_sample();
+                    }
                 }
             }
         }
@@ -1605,8 +1610,11 @@ mod tests {
 
         own.set_preview_on(PreviewOn::Object);
         assert_eq!(own.preview_object().unwrap().roughness, 0.8);
+        own.heard(Side::Cards, "material samples", Said::Took(1, Taken::Pressed));
+        assert_eq!(own.take_preview_rain(), Some(true));
         own.go_back();
         own.show(&mut world, figure, true);
+        assert_eq!(own.take_preview_rain(), Some(false));
         assert!(own.preview_object().is_none());
         assert!(own.shown.is_empty());
         assert_eq!(own.chosen, Some(path("shirt")));

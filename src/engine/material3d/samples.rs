@@ -99,6 +99,12 @@ impl Bench {
         self.preview_rain.take()
     }
 
+    pub fn reset_sample(&mut self) {
+        if std::mem::take(&mut self.sample) == Sample::Rain {
+            self.preview_rain = Some(false);
+        }
+    }
+
     pub fn sampled_material(&self, saved: bool) -> Option<Material3D> {
         let mut material = (**self.materials(saved).get(self.chosen.as_ref()?)?).clone();
         if let Some(amount) = self.sample.wear() {
