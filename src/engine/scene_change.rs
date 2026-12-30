@@ -93,14 +93,14 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn shape_saving_path(&self) -> Option<PathBuf> {
-        self.saves.shape_save.as_ref().filter(|save| !save.discarded).map(|save| save.path.clone())
+        self.saves.shape_save.as_ref().filter(|save| !save.discarded || save.save_scene).map(|save| save.path.clone())
     }
 
     pub(super) fn take_shape_change(&mut self, until: Option<Instant>) -> Option<(PathBuf, bool, Result<(), String>)> {
         let result = self.saves.shape_save.as_mut()?.task.finish(until)?;
         let save = self.saves.shape_save.take().unwrap();
         if save.discarded {
-            return None;
+            return save.save_scene.then_some((save.path, true, Ok(())));
         }
         let shown = self.document.as_ref().is_some_and(|doc| doc.path == save.path);
         let document = if shown { self.document.as_mut() } else { self.open_documents.get_mut(&save.path) };
@@ -129,10 +129,23 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn discard_shape_change(&mut self, path: &Path) {
+        self.stop_scene_change(path, false);
+    }
+
+    pub(super) fn stop_cut(&mut self) -> bool {
+        if !self.cut_saving() {
+            return false;
+        }
+        let path = self.document.as_ref().unwrap().path.clone();
+        self.stop_scene_change(&path, true);
+        true
+    }
+
+    fn stop_scene_change(&mut self, path: &Path, keep_save: bool) {
         if let Some(save) = self.saves.shape_save.as_mut().filter(|save| save.path == path) {
             save.cancel.stop();
             save.discarded = true;
-            save.save_scene = false;
+            save.save_scene &= keep_save;
             if let Some(view) = self.view3d.get_mut().as_mut().filter(|view| view.scene_path() == path) {
                 save.change.discarded(view);
             }

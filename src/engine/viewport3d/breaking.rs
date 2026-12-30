@@ -316,6 +316,10 @@ impl Breaking {
     }
 
     /// What is anchored, the center of the cuts and where it is hit, for an entity that stands at `place`.
+    pub(super) fn places_region(&self) -> bool {
+        self.region.wants_placement()
+    }
+
     pub fn shapes(&self, place: Affine3A, theme: &Theme) -> Vec<Shape> {
         if self.region.active {
             return self.region.shapes(place, theme);
@@ -471,11 +475,13 @@ impl EngineWorkspaceView {
             open.stop();
             open.region.read(document, index, &view.scene);
         }
+        open.region.active |= breaks.is_none();
         open.region.writing = cut_saving;
         if open.region.active {
+            let check = open.region.follow_bake(&view.library.root, &view.scene, id);
             view.breaking = Some(open);
             Pieces3D::look_at(&mut view.scene.world, None);
-            return waits.into_iter().chain(cut_saving.then_some(LOADING)).reduce(f32::min);
+            return [waits, check, cut_saving.then_some(LOADING)].into_iter().flatten().reduce(f32::min);
         }
         open.is_baking = view.baking.is_some();
         let baked = open.breaks.baked.clone();
@@ -864,6 +870,91 @@ mod tests {
         assert_eq!(shown.source(), before);
         let ruins = folder.path().join("ruins");
         assert!(!ruins.is_dir() || std::fs::read_dir(ruins).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn escape_keeps_a_queued_save_after_cancelling_the_cut() {
+        for save_all in [false, true] {
+            let (folder, mut shown) = shown(WALL);
+            let path = folder.path().join("Wall.scene.hor");
+            std::fs::write(&path, WALL).unwrap();
+            shown.view_mut().document = Some(Document::parse(path.clone(), WALL.to_owned()).unwrap());
+            shown.look();
+            shown.view_mut().choose(vec![0]);
+            shown.view_mut().document.as_mut().unwrap().write_field(1, None, "position", "(1, 0, 0)".into()).unwrap();
+            let changed = shown.source();
+
+            shown.view_mut().begin_region();
+            shown.frame();
+            region::test_cut(open(&mut shown));
+            shown.view_mut().press_break(Part::Press(region::ADD));
+            if save_all {
+                assert_eq!(shown.view_mut().save_all_aside(), Some((0, 1)));
+            } else {
+                assert!(shown.view_mut().save_aside());
+            }
+            assert!(shown.view_mut().cancel_region());
+            shown.view_mut().finish_saves().unwrap();
+            let on_disk = std::fs::read_to_string(&path).unwrap();
+            assert!(on_disk.lines().eq(changed.lines()));
+            assert_eq!(shown.source(), changed);
+        }
+    }
+
+    #[test]
+    fn a_selected_region_follows_inspector_edits_and_undo() {
+        let (_folder, mut shown) = shown(WALL);
+        shown.view_mut().begin_region();
+        shown.frame();
+        region::test_cut(open(&mut shown));
+        shown.view_mut().press_break(Part::Press(region::ADD));
+        shown.view_mut().finish_saves().unwrap();
+        until(&mut shown, "cut is up to date", |open| region::bake_state(open) == Some(BakeState::UpToDate));
+        shown.view_mut().press_break(Part::Press(region::SAVED_FIRST));
+        let original = region::selected_seed(open(&mut shown));
+        let changed = original.wrapping_add(7);
+        let write_seed = |shown: &mut Shown| {
+            let document = shown.view_mut().document.as_mut().unwrap();
+            let cut = document.entities[0].components.iter().position(|component| component.kind == "Cut3D").unwrap();
+            document.write_field(0, Some(cut), "seed", changed.to_string()).unwrap();
+        };
+        write_seed(&mut shown);
+        until(&mut shown, "cut is outdated", |open| region::bake_state(open) == Some(BakeState::Outdated));
+        assert_eq!(region::selected_seed(open(&mut shown)), changed);
+
+        shown.view_mut().document.as_mut().unwrap().undo();
+        shown.frame();
+        assert_eq!(region::selected_seed(open(&mut shown)), original);
+        write_seed(&mut shown);
+        shown.view_mut().press_break(Part::Press(region::ADD));
+        shown.view_mut().finish_saves().unwrap();
+        assert!(shown.source().contains(&format!("seed: {changed}")));
+        until(&mut shown, "cut is up to date again", |open| region::bake_state(open) == Some(BakeState::UpToDate));
+
+        write_seed(&mut shown);
+        let document = shown.view_mut().document.as_mut().unwrap();
+        let cut = document.entities[0].components.iter().position(|component| component.kind == "Cut3D").unwrap();
+        document.write_field(0, Some(cut), "enabled", "false".to_owned()).unwrap();
+        until(&mut shown, "a disabled cut is outdated", |open| region::bake_state(open) == Some(BakeState::Outdated));
+        shown.view_mut().press_break(Part::Press(region::APPLY_ALL));
+        shown.view_mut().finish_saves().unwrap();
+        assert!(!shown.source().contains("Mesh3D cut_mesh"));
+        assert!(shown.source().contains("Cut3D "));
+    }
+
+    #[test]
+    fn a_changed_scene_keeps_its_newer_text_and_discards_the_cut_file() {
+        let (folder, mut shown) = shown(WALL);
+        shown.view_mut().begin_region();
+        shown.frame();
+        region::test_cut(open(&mut shown));
+        shown.view_mut().press_break(Part::Press(region::ADD));
+        shown.view_mut().document.as_mut().unwrap().write_field(1, None, "position", "(1, 0, 0)".into()).unwrap();
+        let changed = shown.source();
+        let why = shown.view_mut().finish_saves().unwrap_err();
+        assert!(why.contains("The scene changed"), "{why}");
+        assert_eq!(shown.source(), changed);
+        assert_eq!(std::fs::read_dir(folder.path().join("ruins")).unwrap().count(), 0);
     }
 
     #[test]

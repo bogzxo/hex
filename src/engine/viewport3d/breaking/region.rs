@@ -1,9 +1,15 @@
 //! Regional cuts share the Break panel with the whole-model tool.
 
+use std::cell::OnceCell;
+use std::path::Path;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::Instant;
+
 use glam::{Affine3A, Vec2, Vec3};
-use horizon::assets3d::AssetPath;
+use horizon::assets3d::{AssetPath, BakeState, cut_state};
 use horizon::blockout3d::pieces::RegionShape;
-use horizon::components3d::{Breakable3D, Cut3D, CutRemoved3D};
+use horizon::components3d::{Breakable3D, Cut3D, CutRemoved3D, Mesh3D, cuts_of};
+use horizon::scene::EntityId;
 use horizon_core::Rect;
 use horizon_ui::Theme;
 use horizon_ui::overlay::{Form, Shape};
@@ -15,7 +21,7 @@ use super::super::super::scene_change::{SceneChange, SceneFiles};
 use super::super::super::world3d::DocumentWorld3D;
 use super::super::ground::meets;
 use super::super::measure::Measurer;
-use super::{Breaking, COUNT, EngineWorkspaceView, INTERIOR, Line, NOTHING, Part, THICK, grown, number, pipeline, share_of, stem_of};
+use super::{Breaking, COUNT, EngineWorkspaceView, INTERIOR, LOADING, Line, NOTHING, Part, THICK, grown, number, pipeline, share_of, stem_of};
 
 const AREA: u8 = 80;
 const SHAPE: u8 = 81;
@@ -37,7 +43,15 @@ const STATUS: u8 = 96;
 pub(super) const SAVED_FIRST: u8 = 97;
 const SAVED_ROWS: usize = 3;
 const SUPPORT_WIDTH: u8 = 100;
-const MAX_SUPPORT_WIDTH: f32 = 1.0;
+pub(super) const APPLY_ALL: u8 = 101;
+
+#[derive(Clone, Copy)]
+enum Edit {
+    Draft,
+    Remove,
+    ApplyAll,
+}
+const MOST_SUPPORT: f32 = 1.0;
 const SIZE: (f32, f32) = (0.05, 30.0);
 const SHAPES: [RegionShape; 3] = [RegionShape::Sphere, RegionShape::Box, RegionShape::Stroke];
 const SHAPE_NAMES: [&str; 3] = ["Sphere", "Box", "Stroke"];
@@ -50,12 +64,16 @@ pub(super) struct Regions {
     draft: Cut3D,
     placed: bool,
     picking: bool,
+    stroke_started: bool,
     triangles: Vec<[Vec3; 3]>,
     saved: Vec<(String, Cut3D)>,
     selected: Option<String>,
     page: usize,
     pub(super) writing: bool,
     error: Option<String>,
+    bake: Option<BakeState>,
+    checking: Option<Receiver<BakeState>>,
+    changed: Option<Instant>,
 }
 
 pub(super) fn area(region: bool) -> Line {
@@ -65,7 +83,13 @@ pub(super) fn area(region: bool) -> Line {
 impl Regions {
     pub(super) fn read(&mut self, document: &Document, index: usize, scene: &DocumentWorld3D) {
         self.triangles.clear();
+        self.bake = None;
+        self.checking = None;
+        self.changed = Some(Instant::now());
         let components = scene.components_of(document, index);
+        let previous = self.selected.as_ref().and_then(|name| {
+            self.saved.iter().find(|(known, _)| name == known).map(|(_, cut)| cut.clone())
+        });
         self.saved = document.entities[index]
             .components
             .iter()
@@ -73,13 +97,62 @@ impl Regions {
             .filter_map(|(part, id)| Some((part.name.clone(), scene.world.component::<Cut3D>(id?)?.clone())))
             .collect();
         self.page = self.page.min(self.saved.len().saturating_sub(1) / SAVED_ROWS);
-        if self
-            .selected
-            .as_ref()
-            .is_some_and(|name| !self.saved.iter().any(|(known, _)| name == known))
-        {
-            self.fresh();
+        if let Some(name) = &self.selected {
+            match self.saved.iter().find(|(known, _)| name == known) {
+                Some((_, cut)) if previous.as_ref() != Some(cut) => {
+                    self.draft = cut.clone();
+                    self.placed = true;
+                    self.picking = false;
+                }
+                Some(_) => {}
+                None => self.fresh(),
+            }
         }
+    }
+
+    pub(super) fn follow_bake(&mut self, root: &Path, scene: &DocumentWorld3D, id: EntityId) -> Option<f32> {
+        if let Some(checking) = &self.checking {
+            self.bake = Some(match checking.try_recv() {
+                Ok(bake) => bake,
+                Err(TryRecvError::Empty) => return Some(LOADING),
+                Err(TryRecvError::Disconnected) => BakeState::Missing,
+            });
+            self.checking = None;
+            return Some(0.0);
+        }
+        if self.saved.is_empty() || self.writing || self.bake.is_some() {
+            return None;
+        }
+        if self.changed.is_some_and(|since| since.elapsed() < super::REST) {
+            return Some(LOADING);
+        }
+        let entity = scene.world.entity(id)?;
+        let mesh = entity.enabled_components::<Mesh3D>().next().map(|mesh| &mesh.asset);
+        let cut = entity.enabled_components::<Cut3D>().next();
+        let Some(cut) = cut else {
+            let still_baked = mesh.is_some_and(|mesh| self.saved.iter().any(|(_, cut)| cut.baked == *mesh));
+            self.bake = Some(if still_baked { BakeState::Outdated } else { BakeState::UpToDate });
+            return Some(0.0);
+        };
+        let Some(recipe) = cuts_of(&scene.world, id).filter(|_| mesh == Some(&cut.baked) && !cut.baked.is_empty()) else {
+            self.bake = Some(if cut.baked.is_empty() { BakeState::Missing } else { BakeState::Outdated });
+            return Some(0.0);
+        };
+        let (tell, answer) = channel();
+        let root = root.to_owned();
+        let baked = cut.baked.clone();
+        let work = move || { _ = tell.send(cut_state(&root, &recipe, &baked)); };
+        if std::thread::Builder::new().name("hex-cut-bake-check".into()).spawn(work).is_ok() {
+            self.checking = Some(answer);
+            Some(LOADING)
+        } else {
+            self.bake = Some(BakeState::Missing);
+            Some(0.0)
+        }
+    }
+
+    pub(super) fn wants_placement(&self) -> bool {
+        self.active && self.picking && !self.writing
     }
 
     fn fresh(&mut self) {
@@ -110,7 +183,7 @@ impl Regions {
             lines.push(Line::Note(why.clone()));
         }
         if self.writing {
-            lines.push(Line::Said(STATUS, "Applying cuts…".to_owned(), ""));
+            lines.push(Line::Said(STATUS, "Applying cuts… Press Esc to stop.".to_owned(), ""));
             return lines;
         }
         let cut = &self.draft;
@@ -165,7 +238,7 @@ impl Regions {
         lines.push(Line::Slide(
             SUPPORT_WIDTH,
             format!("Support  {} m", number(cut.support_width)),
-            (cut.support_width / MAX_SUPPORT_WIDTH).clamp(0.0, 1.0),
+            (cut.support_width / MOST_SUPPORT).clamp(0.0, 1.0),
             "Narrow supports break away. Wider supports can fail under load.",
         ));
         let rubble = cut.removed == CutRemoved3D::Rubble;
@@ -210,6 +283,18 @@ impl Regions {
         if !buttons.is_empty() {
             lines.push(Line::Buttons(buttons));
         }
+        let status = match self.bake {
+            Some(BakeState::UpToDate) => Some("Up to date"),
+            Some(BakeState::Outdated) => Some("Outdated. The model or the cuts have changed."),
+            Some(BakeState::Missing) => Some("The file is missing or can't be read."),
+            None => None,
+        };
+        if let Some(status) = status {
+            lines.push(Line::Note(status.to_owned()));
+        }
+        if matches!(self.bake, Some(BakeState::Outdated | BakeState::Missing)) {
+            lines.push(Line::Buttons(vec![(APPLY_ALL, "Apply Cuts".to_owned(), "Bake all enabled cuts")]));
+        }
         lines
     }
 
@@ -223,7 +308,7 @@ impl Regions {
             SIZE_Z => cut.size.z = size,
             JAGGED => cut.jaggedness = (share * 100.0).round() / 100.0,
             THICKNESS => cut.thickness = grown(THICK, share),
-            SUPPORT_WIDTH => cut.support_width = (share.clamp(0.0, 1.0) * MAX_SUPPORT_WIDTH * 100.0).round() / 100.0,
+            SUPPORT_WIDTH => cut.support_width = (share.clamp(0.0, 1.0) * MOST_SUPPORT * 100.0).round() / 100.0,
             CHUNKS => cut.chunks = grown(COUNT, share).round() as u32,
             _ => {}
         }
@@ -290,6 +375,9 @@ impl EngineWorkspaceView {
         open.stop();
         open.picks = None;
         open.region.active = true;
+        if !open.region.placed && document.entities[index].component(CUT).is_none() {
+            open.region.picking = true;
+        }
     }
 
     pub(super) fn press_region(&mut self, part: Part) -> bool {
@@ -297,20 +385,13 @@ impl EngineWorkspaceView {
             return false;
         };
         let state = &mut open.region;
-        if state.writing {
+        if state.active && state.writing {
             return true;
         }
-        let whole_tab = match part {
-            Part::Pick(super::TAB, tab @ 1..=2) => Some(tab),
-            _ => None,
-        };
-        if state.active && (part == Part::Pick(AREA, 0) || whole_tab.is_some()) {
+        if state.active && part == Part::Pick(AREA, 0) {
             state.active = false;
             state.picking = false;
             self.begin_break();
-            if let Some(tab) = whole_tab {
-                self.press_break(Part::Pick(super::TAB, tab));
-            }
             return true;
         }
         if part == Part::Pick(AREA, 1) {
@@ -328,6 +409,9 @@ impl EngineWorkspaceView {
                 } else {
                     state.draft.points.clear();
                 }
+                if !state.placed {
+                    state.picking = true;
+                }
             }
             Part::Pick(REMOVED, at) => state.draft.removed = if at == 0 { CutRemoved3D::Vanish } else { CutRemoved3D::Rubble },
             Part::Press(PLACE) => {
@@ -341,9 +425,13 @@ impl EngineWorkspaceView {
             Part::Press(row) if (SAVED_FIRST..SAVED_FIRST + SAVED_ROWS as u8).contains(&row) => {
                 state.select(state.page * SAVED_ROWS + usize::from(row - SAVED_FIRST))
             }
-            Part::Press(NEW) => state.fresh(),
-            Part::Press(ADD) if state.placed => self.apply_region(false),
-            Part::Press(REMOVE) if state.selected.is_some() => self.apply_region(true),
+            Part::Press(NEW) => {
+                state.fresh();
+                state.picking = true;
+            }
+            Part::Press(ADD) if state.placed => self.apply_region(Edit::Draft),
+            Part::Press(REMOVE) if state.selected.is_some() => self.apply_region(Edit::Remove),
+            Part::Press(APPLY_ALL) => self.apply_region(Edit::ApplyAll),
             _ => {}
         }
         true
@@ -391,6 +479,10 @@ impl EngineWorkspaceView {
         };
         let at = place.inverse().transform_point3(from + along * away);
         if state.draft.shape == RegionShape::Stroke {
+            if !state.stroke_started {
+                state.draft.points.clear();
+                state.stroke_started = true;
+            }
             if state
                 .draft
                 .points
@@ -409,21 +501,22 @@ impl EngineWorkspaceView {
 
     pub(in crate::engine::viewport3d) fn begin_region_drag(&mut self) {
         if let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.breaking.as_mut()) {
-            if open.region.draft.shape == RegionShape::Stroke {
-                open.region.draft.points.clear();
-                open.region.placed = false;
-            }
+            open.region.stroke_started = false;
         }
     }
 
     pub(in crate::engine::viewport3d) fn end_region_drag(&mut self) {
         if let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.breaking.as_mut()) {
             open.region.picking = false;
-            open.region.triangles.clear();
         }
     }
 
-    fn apply_region(&mut self, remove: bool) {
+    fn apply_region(&mut self, edit: Edit) {
+        let newer = self.document.as_ref().zip(self.view3d.get_mut().as_ref())
+            .is_some_and(|(document, view)| view.breaking.as_ref().is_some_and(|open| open.seen != document.revision()));
+        if newer {
+            self.follow_break(0.0);
+        }
         let index = self.break_now();
         let (Some(index), Some(view)) = (index, self.view3d.get_mut()) else {
             return;
@@ -441,26 +534,34 @@ impl EngineWorkspaceView {
                     .iter()
                     .position(|part| part.name == name && part.kind == CUT)
             });
-            let bake = if remove {
-                cutting::remove(document, index, part.ok_or("The selected region is gone.")?)?
-            } else {
-                let fields = cutting::fields(&draft);
-                if let Some(part) = part {
-                    for (key, value) in fields {
-                        document.preview_field(index, Some(part), key, value)?;
+            let bake = match edit {
+                Edit::Remove => cutting::remove(document, index, part.ok_or("The selected cut is gone.")?)?,
+                Edit::Draft => {
+                    let fields = cutting::fields(&draft);
+                    if let Some(part) = part {
+                        for (key, value) in fields {
+                            document.preview_field(index, Some(part), key, value)?;
+                        }
+                    } else {
+                        let fields: Vec<_> = fields.iter().map(|(key, value)| (*key, value.as_str())).collect();
+                        cutting::add(document, index, &fields)?;
                     }
-                } else {
-                    let fields: Vec<_> = fields.iter().map(|(key, value)| (*key, value.as_str())).collect();
-                    cutting::add(document, index, &fields)?;
+                    cutting::has_enabled_cut(document, index)
                 }
-                true
+                Edit::ApplyAll => cutting::has_enabled_cut(document, index),
             };
             if !bake {
+                cutting::restore(document, index)?;
                 return Ok(SceneFiles::default());
             }
             let goes_on = || !cancel.is_stopped();
-            let mut measurer = Measurer::new(Library3D::new(root), document, &goes_on);
-            let applied = measurer.apply_cuts(document, index, &goes_on)?;
+            let mut scene = DocumentWorld3D::new(root);
+            scene.read(document);
+            let ground = OnceCell::new();
+            let height = |document: &Document, x, y, z| {
+                ground.get_or_init(|| Measurer::new(Library3D::new(root), document, &goes_on)).cut_height(index, x, y, z)
+            };
+            let applied = cutting::apply(root, &scene, document, index, height, &goes_on)?;
             Ok(SceneFiles {
                 note: Some(applied.note.clone()),
                 keep: Some(Box::new(move || applied.keep())),
@@ -472,9 +573,7 @@ impl EngineWorkspaceView {
     }
 
     pub(in crate::engine) fn cancel_region(&mut self) -> bool {
-        if self.cut_saving() {
-            let path = self.document.as_ref().unwrap().path.clone();
-            self.discard_shape_change(&path);
+        if self.stop_cut() {
             return true;
         }
         let Some(state) = self.view3d.get_mut().as_mut()
@@ -502,7 +601,6 @@ impl super::Viewport3D {
     pub(in crate::engine) fn cut_write_discarded(&mut self, of: &[String]) {
         if let Some(open) = self.breaking.as_mut().filter(|open| open.of.as_slice() == of) {
             open.region.writing = false;
-            open.region.fresh();
         }
     }
 }
@@ -526,4 +624,15 @@ pub(super) fn test_cut(open: &mut Breaking) {
 #[cfg(test)]
 pub(super) fn is_pending(open: &Breaking) -> bool {
     open.region.writing
+}
+
+#[cfg(test)]
+pub(super) fn selected_seed(open: &Breaking) -> u32 {
+    assert!(open.region.selected.is_some());
+    open.region.draft.seed
+}
+
+#[cfg(test)]
+pub(super) fn bake_state(open: &Breaking) -> Option<BakeState> {
+    open.region.bake
 }

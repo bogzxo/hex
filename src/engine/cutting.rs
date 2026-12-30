@@ -99,9 +99,26 @@ pub(super) fn remove(document: &mut Document, index: usize, part: usize) -> Resu
         .iter()
         .enumerate()
         .any(|(at, component)| at != part && component.kind == CUT && enabled(document, index, at));
-    let mut gone = vec![part];
-    if !another
-        && let Some(mesh) = mesh_part(document, index)
+    let mut gone = if another { vec![] } else { original_model(document, index)? };
+    gone.push(part);
+    remove_parts(document, index, gone)?;
+    Ok(another)
+}
+
+/// Restore what the model showed before cuts when none of its saved cuts are enabled.
+pub(super) fn restore(document: &mut Document, index: usize) -> Result<(), String> {
+    let gone = original_model(document, index)?;
+    remove_parts(document, index, gone)
+}
+
+pub(super) fn has_enabled_cut(document: &Document, index: usize) -> bool {
+    document.entities[index].components.iter().enumerate().any(|(part, component)| component.kind == CUT && enabled(document, index, part))
+}
+
+fn original_model(document: &mut Document, index: usize) -> Result<Vec<usize>, String> {
+    let node = &document.entities[index];
+    let mut gone = Vec::new();
+    if let Some(mesh) = mesh_part(document, index)
         && let Some(cut) = node.components.iter().enumerate().find_map(|(at, component)| {
             (component.kind == CUT && cut_value(document, index, at, "baked") == cut_value(document, index, mesh, "asset")).then_some(at)
         })
@@ -120,11 +137,15 @@ pub(super) fn remove(document: &mut Document, index: usize, part: usize) -> Resu
             document.preview_field(index, Some(mesh), "asset", quoted(&model))?;
         }
     }
+    Ok(gone)
+}
+
+fn remove_parts(document: &mut Document, index: usize, mut gone: Vec<usize>) -> Result<(), String> {
     gone.sort_unstable_by(|a, b| b.cmp(a));
     for part in gone {
         document.write_all(vec![(index, Write::NoComponent(part))], false)?;
     }
-    Ok(another)
+    Ok(())
 }
 
 /// Creates one version per apply, so Undo can point to the previous file.
@@ -153,7 +174,7 @@ pub(super) fn apply(
     scene: &DocumentWorld3D,
     document: &mut Document,
     index: usize,
-    height: impl Fn(f32, f32, f32) -> Option<f32>,
+    height: impl Fn(&Document, f32, f32, f32) -> Option<f32>,
     goes_on: &dyn Fn() -> bool,
 ) -> Result<Applied, String> {
     let id = scene.id_of(index).ok_or("The entity could not be read.")?;
@@ -176,7 +197,7 @@ pub(super) fn apply(
         let first = positions.next().unwrap_or_else(|| place.translation.into());
         let [low, high] = positions.fold([first; 2], |[low, high], point| [low.min(point), high.max(point)]);
         let (low, high) = (low - Vec3::splat(2.0), high + Vec3::splat(2.0));
-        let ground = Ground3D::sampled(low, high, 0.5, |x, z| height(x, high.y, z));
+        let ground = Ground3D::sampled(low, high, 0.5, |x, z| height(document, x, high.y, z));
         let gravity = scene
             .world
             .resources
