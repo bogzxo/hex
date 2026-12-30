@@ -506,9 +506,11 @@ impl EngineWorkspaceView {
                 let b = sight.on_screen(place.transform_point3(Vec3::new(b.x, elevation, b.y)))?;
                 let t = ((point - a).dot(b - a) / a.distance_squared(b).max(1e-5)).clamp(0.0, 1.0);
                 let distance = point.distance_squared(a.lerp(b, t));
+                // The projection of a shared endpoint can differ slightly between its two walls.
+                let distance = if distance < 0.25 * 0.25 { 0.0 } else { distance };
                 (distance < 14.0 * 14.0).then_some((index as u32, distance))
             })
-            .min_by(|a, b| a.1.total_cmp(&b.1));
+            .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         let Some((wall, _)) = found else {
             return false;
         };
