@@ -331,7 +331,7 @@ fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brus
         paint_panel(ctx, panel, hits);
         for (at, line) in lines.iter().enumerate() {
             let row = Rect::new(panel.x + NOTE, panel.y + NOTE + at as f32 * NOTE_LINE, panel.width - NOTE * 2.0, NOTE_LINE);
-            parts::word(ctx.canvas, ctx.font, row, line, text::SMALL, ctx.theme.ink());
+            horizon_ui::look::tool_rows::progress_label(ctx, row, line);
         }
         let button = Rect::new(panel.x + NOTE, panel.bottom() - TABS, panel.width - NOTE * 2.0, 24.0);
         paint_choice(ctx, button, "Save", false);
