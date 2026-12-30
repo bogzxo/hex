@@ -10,7 +10,7 @@ use std::time::Instant;
 use glam::{Affine3A, Quat, Vec2, Vec3, vec2, vec3};
 use horizon::Frame;
 use horizon::assets3d::AssetPath;
-use horizon::components3d::{Anatomy, Animator3D, Collider3D, DirectionalLight3D, Environment3D, Mesh3D, PrototypeBlock3D, Quality3D, Ragdoll3D, RagdollState3D};
+use horizon::components3d::{Anatomy, Animator3D, Collider3D, DirectionalLight3D, Environment3D, Mesh3D, PrototypeBlock3D, Quality3D, Ragdoll3D, RagdollState3D, worn};
 use horizon::graphics::Card;
 use horizon::nature::Weather;
 use horizon::render3d::{Pick3D, PickAnswer, PickTicket, Stats3D};
@@ -548,6 +548,11 @@ impl RigTab {
         self.keys.go(ctx, None, &mut panes(&mut self.desk, &mut self.pages, self.page));
         if let Some((_, left)) = self.pages.iter_mut().find(|(page, _)| *page == self.page) {
             left.leave(&mut self.world, self.figure);
+        }
+        if self.page == Page::Hair && page != Page::Outfit
+            && let Some((_, outfit)) = self.pages.iter_mut().find(|(page, _)| *page == Page::Outfit)
+        {
+            outfit.leave(&mut self.world, self.figure);
         }
         let before = std::mem::replace(&mut self.page, page);
         self.frames_hair = page == Page::Hair;
@@ -1254,6 +1259,17 @@ impl FileEditor for RigTab {
         if self.pages.iter().fold(false, |waits, (_, paged)| paged.page.borrow_mut().poll() || waits) {
             ctx.redraw_after(LOADING);
         }
+        if self.page == Page::Hair {
+            if let Some((_, outfit)) = self.pages.iter_mut().find(|(page, _)| *page == Page::Outfit) {
+                outfit.show(ctx, &mut self.world, self.figure);
+            }
+            if let Some(hair) = self.seen_page() {
+                let clothing = self.world.entity(self.figure).into_iter()
+                    .flat_map(|entity| worn(&self.world, entity))
+                    .map(|(_, _, file)| file.clone()).collect();
+                hair.page.borrow_mut().hair_clothing(clothing);
+            }
+        }
         let room = self.room(self.area);
         match self.pages.iter_mut().find(|(page, _)| *page == self.page) {
             Some((_, paged)) => {
@@ -1355,7 +1371,11 @@ impl FileEditor for RigTab {
                     let at = pose.transform_point3(handle.place);
                     Shape::new(Form::Dot { at, size: if handle.selected { 9.0 } else { 5.0 } }).filled(ctx.theme.accent)
                 });
-                overlay.shapes = self.hair_region(&*page, ctx.theme, view).into_iter().chain(handles)
+                let hints = page.hint_places().into_iter().map(|(strand, place)| {
+                    let pose = strand.and_then(|strand| self.stage.extractor.strand_pose_of(self.figure, strand)).unwrap_or_else(|| self.place());
+                    Shape::new(Form::Dot { at: pose.transform_point3(place), size: 6.0 }).filled(ctx.theme.accent)
+                });
+                overlay.shapes = self.hair_region(&*page, ctx.theme, view).into_iter().chain(handles).chain(hints)
                     .chain(page.shapes(ctx.theme, &self.place())).collect();
             }
             let held = paged.held();

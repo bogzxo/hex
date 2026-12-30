@@ -5,9 +5,11 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use glam::{Affine3A, Vec2, Vec3};
+use horizon::components3d::GarmentFile;
 use horizon::graphics::Image;
 use horizon::scene::{ComponentId, EntityId, World};
 use horizon_core::Rect;
@@ -225,6 +227,8 @@ pub(super) trait PageModel {
     fn hair_view_stats(&mut self, _strands: u32, _gpu_ms: Option<f32>) {}
     /// Scalp points of the selected hair region, with their strands for the preview pose.
     fn region_roots(&self) -> Vec<(horizon::render3d::StrandAt, Vec3)> { vec![] }
+    fn hair_clothing(&mut self, _worn: Vec<Arc<GarmentFile>>) {}
+    fn hint_places(&self) -> Vec<(Option<horizon::render3d::StrandAt>, Vec3)> { vec![] }
     fn drop_reference(&mut self, _file: &Path) -> bool { false }
     fn reference(&self) -> Option<&Image> { None }
     /// What is drawn over the viewport.

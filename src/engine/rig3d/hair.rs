@@ -10,11 +10,11 @@ use std::time::Instant;
 
 use glam::{Affine3A, Vec3};
 use horizon::assets3d::AssetPath;
-use horizon::components3d::Hair3D;
+use horizon::components3d::{GarmentFile, Hair3D};
 use horizon::graphics::{Filter, Image};
-use horizon::hair3d::{HairEdit, HairTool};
+use horizon::hair3d::{HairEdit, HairHint, HairHintMark, HairTool};
 use horizon::render3d::StrandAt;
-use horizon::render3d::hair::{Brush, DENSE, HairRegion, HairStyle, LONGEST};
+use horizon::render3d::hair::{Brush, DENSE, HairRegion, HairStyle, HeadField, LONGEST};
 use horizon::render3d::nanite::mesh3d::import::{FolderFiles, ImportFiles};
 use horizon::scene::{ComponentId, EntityId, World};
 use horizon::scene3d::HairStyles3D;
@@ -48,6 +48,11 @@ const MIRROR: &str = "mirror";
 const KEEP_LENGTH: &str = "keep-length";
 const REGIONS: &str = "regions";
 const CLEAR_REFERENCE: &str = "clear-reference";
+const HINTS: [(HairHint, &str, &str); 3] = [
+    (HairHint::Skin, "show-skin", "fix-skin"),
+    (HairHint::Clothes, "show-clothes", "fix-clothes"),
+    (HairHint::Hairline, "show-hairline", "fix-hairline"),
+];
 const LENGTH: &str = "region-length";
 const DENSITY: &str = "region-density";
 const REGION_NAMES: [&str; 5] = ["Fringe", "Crown", "Sides", "Nape", "Tail"];
@@ -167,6 +172,13 @@ pub(super) struct HairPage {
     handle_index: Option<usize>,
     handle_drag: Option<HandleDrag>,
     view_stats: (u32, Option<u32>),
+    hint_style: Option<Arc<HairStyle>>,
+    hints: [Vec<HairHintMark>; 3],
+    shown_hint: Option<usize>,
+    worn: Vec<Arc<GarmentFile>>,
+    checked_clothing: bool,
+    clothing: Option<HeadField>,
+    checks_clothing: Option<Receiver<Result<HeadField, String>>>,
     reference: Option<(String, Image)>,
     reads_reference: Option<Receiver<Result<(String, Image), String>>>,
     /// Where the pointer is on the hair, and the way the camera looks there.
@@ -224,6 +236,9 @@ impl HairPage {
         (self.reads, self.is_read) = (Some(receive), true);
         (self.open, self.held, self.over, self.other, self.wrong) = (None, None, None, None, None);
         self.read_notice = None;
+        self.reset_clothing_check();
+        self.hints = Default::default();
+        self.shown_hint = None;
         self.region_drag = None;
         self.handle_drag = None;
         self.handle_strand = None;
@@ -292,6 +307,22 @@ impl HairPage {
             blocks.push(Block::Row(PageRow::value("Guides", open.edit.style().marks.len().to_string())));
             blocks.push(Block::Row(PageRow::value("Material", groom.slot.as_str())));
         }
+        if self.hints.iter().any(|marks| !marks.is_empty()) {
+            blocks.push(Block::section("Hints"));
+            for ((kind, show, fix), marks) in HINTS.into_iter().zip(&self.hints) {
+                if marks.is_empty() {
+                    continue;
+                }
+                let count = marks.len();
+                let name = match kind {
+                    HairHint::Skin => format!("{count} guides enter the skin"),
+                    HairHint::Clothes => format!("{count} guides enter worn clothing"),
+                    HairHint::Hairline => "Low density at the hairline".into(),
+                };
+                blocks.push(Block::Row(PageRow::value(name, "")));
+                blocks.push(Block::Tools(vec![Tool::new(show, "Show"), Tool::new(fix, "Fix")]));
+            }
+        }
         blocks.push(Block::section("Reference"));
         if self.reads_reference.is_some() {
             blocks.push(Block::Row(PageRow::value("Image", "Loading…")));
@@ -302,6 +333,84 @@ impl HairPage {
             blocks.push(Block::Row(PageRow::value("Image", "Drop a picture onto the viewport")));
         }
         horizon_ui::details::Page { blocks, is_small: true, ..horizon_ui::details::Page::new(self.file.as_str(), self.title(), self.file.as_str()) }
+    }
+
+    fn reset_clothing_check(&mut self) {
+        self.clothing = None;
+        self.checks_clothing = None;
+        self.checked_clothing = false;
+        self.hint_style = None;
+        self.hints[1].clear();
+        if self.shown_hint == Some(1) {
+            self.shown_hint = None;
+        }
+        self.revision += 1;
+    }
+
+    fn poll_hints(&mut self) {
+        if let Some(result) = self.checks_clothing.as_ref().map(Receiver::try_recv)
+            && !matches!(result, Err(TryRecvError::Empty))
+        {
+            self.checks_clothing = None;
+            self.hint_style = None;
+            match result {
+                Ok(Ok(clothes)) => self.clothing = Some(clothes),
+                Ok(Err(error)) => self.say(error, true),
+                Err(_) => self.say("The clothing check stopped before it finished", true),
+            }
+        }
+        if self.held.is_some() || self.region_drag.is_some() || self.handle_drag.is_some() {
+            return;
+        }
+        let Some(open) = &self.open else { return };
+        if !self.checked_clothing && !self.worn.is_empty() {
+            let (send, results) = channel();
+            let root = self.root.clone();
+            let groom = open.edit.groom().clone();
+            let worn: Vec<_> = self.worn.iter().map(|file| (**file).clone()).collect();
+            let worker = std::thread::Builder::new().name("hair and clothing".into()).spawn(move || {
+                let _ = send.send(HairEdit::clothing_field(&root, &groom, &worn));
+            });
+            self.checked_clothing = true;
+            match worker {
+                Ok(_) => self.checks_clothing = Some(results),
+                Err(error) => self.say(format!("Can't check hair against clothing: {error}"), true),
+            }
+            return;
+        }
+        let style = open.edit.style();
+        if self.hint_style.as_ref().is_some_and(|before| Arc::ptr_eq(before, style)) {
+            return;
+        }
+        self.hint_style = Some(style.clone());
+        self.hints = HINTS.map(|(hint, ..)| open.edit.hints(hint, self.clothing.as_ref()));
+        self.shown_hint = self.shown_hint.filter(|&index| !self.hints[index].is_empty());
+        self.revision += 1;
+    }
+
+    fn use_hint(&mut self, id: &str) {
+        let Some((index, (hint, show, _))) = HINTS.into_iter().enumerate()
+            .find(|(_, (_, show, fix))| id == *show || id == *fix)
+        else { return };
+        if self.hints[index].is_empty() {
+            return;
+        }
+        self.let_go(false);
+        self.shows_saved = false;
+        if id == show {
+            self.shown_hint = (self.shown_hint != Some(index)).then_some(index);
+            self.revision += 1;
+        } else if let Some(open) = &mut self.open {
+            let changed = open.edit.fix_hint(hint, self.clothing.as_ref());
+            if changed {
+                if self.is_back && !open.edit.can_redo() {
+                    (self.aside, self.is_back) = (None, false);
+                }
+                self.poll_hints();
+            } else {
+                self.say("These guides need to be moved by hand", false);
+            }
+        }
     }
 
     fn set(&mut self, id: &str, value: f64) {
@@ -702,6 +811,7 @@ impl PageModel for HairPage {
                 self.reads_reference = None;
                 self.revision += 1;
             }
+            Said::Details(DetailsEvent::Pressed(id)) => self.use_hint(&id),
             Said::Details(DetailsEvent::Number(id, value)) if id == LENGTH => self.adjust_region(Some(value as f32), None),
             Said::Details(DetailsEvent::Number(id, value)) if id == DENSITY => self.adjust_region(None, Some(value as f32)),
             Said::Details(DetailsEvent::Number(id, value)) => self.set(&id, value),
@@ -919,8 +1029,9 @@ impl PageModel for HairPage {
             self.revision += 1;
         }
         self.follow_wearer();
+        self.poll_hints();
         self.reads.is_some() || self.checking.is_some() || self.saving.is_some() || self.reads_reference.is_some()
-            || self.open.as_ref().is_some_and(|open| open.edit.is_shading())
+            || self.checks_clothing.is_some() || self.open.as_ref().is_some_and(|open| open.edit.is_shading())
     }
 
     fn hover(&mut self, look: Option<&Look>) {
@@ -1066,6 +1177,22 @@ impl PageModel for HairPage {
 
     fn region_roots(&self) -> Vec<(StrandAt, Vec3)> {
         self.open.as_ref().zip(self.region).map_or_else(Vec::new, |(open, region)| open.edit.region_roots(region))
+    }
+
+    fn hair_clothing(&mut self, worn: Vec<Arc<GarmentFile>>) {
+        if self.worn != worn {
+            self.worn = worn;
+            self.reset_clothing_check();
+        }
+    }
+
+    fn hint_places(&self) -> Vec<(Option<StrandAt>, Vec3)> {
+        if self.shows_saved {
+            return vec![];
+        }
+        let Some(index) = self.shown_hint else { return vec![] };
+        let marks = &self.hints[index];
+        marks.iter().step_by(marks.len().div_ceil(96).max(1)).map(|mark| (mark.strand, mark.place)).collect()
     }
 
     fn drop_reference(&mut self, file: &Path) -> bool {
@@ -1258,6 +1385,24 @@ mod tests {
         page.history(false);
         assert_eq!(page.style().unwrap().places, original);
         assert!(!page.is_changed());
+    }
+
+    #[test]
+    fn a_thinned_hairline_can_be_shown_fixed_and_undone() {
+        let (_, mut page, ..) = page("hints");
+        let edit = &mut page.open.as_mut().unwrap().edit;
+        edit.set_region(HairRegion::Fringe, None, Some(0.25));
+        edit.end_stroke();
+        page.poll_hints();
+        let hints = page.hints[2].len();
+        assert!(hints > 0);
+        page.heard(Side::Right, PAGE, Said::Details(DetailsEvent::Pressed("show-hairline".into())));
+        assert!(!page.hint_places().is_empty());
+        page.heard(Side::Right, PAGE, Said::Details(DetailsEvent::Pressed("fix-hairline".into())));
+        assert!(page.hints[2].is_empty());
+        page.history(false);
+        page.poll_hints();
+        assert_eq!(page.hints[2].len(), hints);
     }
 
     #[test]
