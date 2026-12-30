@@ -34,6 +34,10 @@ fn not_asked(address: &str) -> Result<Option<Vec<u8>>, String> {
     panic!("{address} was loaded")
 }
 
+fn not_fetched(address: &str, _: &Path, _: u64) -> Result<(), String> {
+    panic!("{address} was downloaded")
+}
+
 fn changed(address: &str) -> Result<Option<Vec<u8>>, String> {
     Ok(released(address)?.map(|bytes| String::from_utf8(bytes).expect("text").replace("5.1.1", "5.1.2").into()))
 }
@@ -48,7 +52,8 @@ fn of_another_system(address: &str) -> Result<Option<Vec<u8>>, String> {
 }
 
 fn hex(folder: &tempfile::TempDir, loads: Loads) -> Own {
-    Own { platform: "linux-x64", file: folder.path().join(FILE), keys: [KEY, ""], version: "5.1.0", loads }
+    let copy = folder.path().to_path_buf();
+    Own { platform: "linux-x64", file: folder.path().join(FILE), keys: [KEY, ""], version: "5.1.0", loads, fetches: not_fetched, copy }
 }
 
 fn found(status: &Status) -> Option<&str> {
@@ -157,8 +162,8 @@ mod started {
     use crate::bridge::AppAction;
 
     /// For each test how often Hex has looked, and whether it has no connection.
-    static LOOKS: [AtomicUsize; 5] = [const { AtomicUsize::new(0) }; 5];
-    static IS_OFFLINE: [AtomicBool; 5] = [const { AtomicBool::new(false) }; 5];
+    static LOOKS: [AtomicUsize; 6] = [const { AtomicUsize::new(0) }; 6];
+    static IS_OFFLINE: [AtomicBool; 6] = [const { AtomicBool::new(false) }; 6];
 
     fn counted<const TEST: usize>(address: &str) -> Result<Option<Vec<u8>>, String> {
         LOOKS[TEST].fetch_add(usize::from(!address.ends_with(".minisig")), Ordering::Relaxed);
@@ -171,13 +176,17 @@ mod started {
 
     /// Hex from a package, with its settings in this folder, after its first frame.
     fn starts<const TEST: usize>(folder: &TempDir) -> Window {
+        starts_with(folder, |own| Own { platform: "linux-x64", keys: [KEY, ""], version: "5.1.0", loads: counted::<TEST>, fetches: not_fetched, ..own })
+    }
+
+    fn starts_with(folder: &TempDir, looks: fn(Own) -> Own) -> Window {
         std::fs::write(folder.path().join("THIRD_PARTY.md"), "").expect("written");
         let mut hex = HexApp::new(LaunchOptions::default());
         hex.test_data_dir = Some(folder.path().join("data"));
         hex.updates.package = Some(Package {
             program: folder.path().join("hex-ide"),
             suffix: "",
-            looks: |own| Own { platform: "linux-x64", keys: [KEY, ""], version: "5.1.0", loads: counted::<TEST>, ..own },
+            looks,
         });
         let mut window = Window(horizon::GameEngine::new(Default::default()));
         window.0.set_scene(hex);
@@ -267,6 +276,52 @@ mod started {
             assert_eq!(looks::<3>(), so_far, "after {} hours", clock / hour);
         }
         assert_eq!(app(&mut window).updates.item().0, FOUND);
+    }
+
+    fn checks_now(window: &mut Window) -> String {
+        app(window).dispatch(AppAction::RunCommand("help.check_updates".to_owned()));
+        until(window, "an answer", |hex| hex.updates.asked.is_none());
+        app(window).asked().expect("a question")
+    }
+
+    #[test]
+    fn a_release_without_an_installer_leads_to_the_download_page() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut window = starts::<5>(&folder);
+        let asked = checks_now(&mut window);
+        assert!(asked.starts_with("Hex 5.1.1 is available\nThe new version is on the download page."), "{asked}");
+        assert_eq!(app(&mut window).updates.item(), (FOUND.to_owned(), "Click to open the download page"));
+        app(&mut window).answer("Not Now");
+    }
+
+    /// Nothing is downloaded before somebody has said so. Hex stays open while the installer is, and can open it once more after that.
+    #[test]
+    fn the_installer_of_a_release_is_opened_after_a_question() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut window = starts_with(&folder, |own| {
+            let copy = own.file.with_file_name("copy");
+            let (loads, fetches) = (installer_tests::released, installer_tests::fetched);
+            Own { platform: "linux-x64", keys: [installer_tests::KEY, ""], version: "5.1.1", loads, fetches, copy, ..own }
+        });
+        let asked = checks_now(&mut window);
+        for part in ["Hex 5.2.0 is available", "Settings and projects are kept.", "Installer: 1 MB", "Update: 174 MB", "Location: ~/"] {
+            assert!(asked.contains(part), "{part} isn't in {asked}");
+        }
+        let place = folder.path().join("data/installer");
+        app(&mut window).answer("Not Now");
+        window.frame();
+        assert!(app(&mut window).updates.opening.is_none() && !place.exists());
+        for _ in 0..2 {
+            assert_eq!(app(&mut window).updates.item(), ("Update 5.2.0 Available".to_owned(), "Click to update"));
+            app(&mut window).updates_press_item();
+            app(&mut window).answer("Download Installer...");
+            assert_eq!(app(&mut window).updates.item().0, "Downloading Installer...");
+            until(&mut window, "the end of the installer", |hex| hex.updates.opening.is_none());
+            let asked = std::fs::read_to_string(place.join("asked.txt")).expect("asked");
+            assert_eq!(asked.trim(), format!("--take-over {}", place.with_file_name("copy").display()));
+            assert!(!app(&mut window).status.message_is_error && !app(&mut window).should_quit);
+            std::fs::remove_file(place.join("asked.txt")).expect("removed");
+        }
     }
 
     /// Whoever closes Hex at once has started it, and whoever opens a second window hasn't.

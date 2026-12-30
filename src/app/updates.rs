@@ -1,7 +1,8 @@
 //! Updates of an installed Hex. The installer is a program of its own beside the versions. It alone loads, checks and changes
 //! something. Hex asks it how things stand, shows that, and starts it for everything else.
 //!
-//! macOS and Linux have no installer. There Hex looks itself, see [`own`], and leads to the download.
+//! A Hex on macOS and Linux has no installer beside it. There Hex looks itself, see [`own`], and leads to the download, or to the installer of the
+//! newer version if that has one.
 //!
 //! A Hex from a build finds neither an installer nor the files of a package beside it. Then nothing here does anything.
 
@@ -25,6 +26,7 @@ use crate::settings::{START_DONE_AFTER, SharedSwitches, UpdateSwitches};
 mod own;
 
 use own::Own;
+use own::installer::{Installer, PLACE};
 
 /// A Hex that stays open looks once a day.
 const A_DAY: u64 = 24 * 3_600_000;
@@ -86,6 +88,9 @@ struct Newer {
     version: String,
     /// Bytes to load.
     load: u64,
+    /// What installs it, for a Hex without an installer.
+    #[serde(skip)]
+    installer: Option<Installer>,
 }
 
 /// An update that didn't start, so the version before it is back.
@@ -205,6 +210,9 @@ pub(super) struct Updates {
     asked: Option<(Look, Receiver<Result<Status, String>>)>,
     /// What is asked after that.
     asks_then: Option<Look>,
+    /// The installer of the newer version is downloaded or open.
+    opening: Option<Receiver<Opening>>,
+    is_downloading: bool,
     has_told_that_it_runs: bool,
     /// Somebody has started this Hex. Otherwise it is a second one, or it has started again by itself.
     is_start: bool,
@@ -213,6 +221,12 @@ pub(super) struct Updates {
     restarts: bool,
     item: Option<usize>,
     shown: String,
+}
+
+/// How it goes with the installer that Hex downloads.
+enum Opening {
+    Started,
+    Ended(Result<(), String>),
 }
 
 impl Updates {
@@ -224,6 +238,12 @@ impl Updates {
     /// Whether something can tell of updates. It is known from the first frame on.
     fn has_way(&self) -> bool {
         self.own.is_some() || self.programs.as_ref().is_some_and(Option::is_some)
+    }
+
+    /// The newer version and its installer, for a Hex without one.
+    fn offered_installer(&self) -> Option<(String, Installer)> {
+        let newer = self.status.newer.clone().filter(|_| self.own.is_some())?;
+        Some((newer.version, newer.installer?))
     }
 
     /// The module with this name in the list, if the installer can add it.
@@ -271,12 +291,14 @@ impl Updates {
 
     /// What the item in the status bar says, and its tooltip.
     fn item(&self) -> (String, &'static str) {
-        if matches!(self.asked, Some((Look::Now, _))) || self.asks_then == Some(Look::Now) {
+        if self.is_downloading {
+            ("Downloading Installer...".to_owned(), "The installer opens after the download")
+        } else if matches!(self.asked, Some((Look::Now, _))) || self.asks_then == Some(Look::Now) {
             ("Checking for Updates...".to_owned(), "A new version is downloaded in the background")
         } else if let Some(version) = &self.status.ready {
             (format!("Update {version} Ready"), "Restart Hex to update")
         } else if let Some(newer) = &self.status.newer {
-            let tip = if self.own.is_some() { "Click to open the download page" } else { "Click to update" };
+            let tip = if self.own.is_some() && newer.installer.is_none() { "Click to open the download page" } else { "Click to update" };
             (format!("Update {} Available", newer.version), tip)
         } else {
             (String::new(), "")
@@ -309,6 +331,7 @@ impl HexApp {
             self.updates.restarts = false;
         }
         self.updates_take_answer();
+        self.updates_take_installer();
         self.updates_follow_switches();
         let now = self.now_ms();
         let due = match self.updates.next {
@@ -473,7 +496,7 @@ impl HexApp {
 
     /// What a click on the item in the status bar does.
     pub(super) fn updates_press_item(&mut self) {
-        if self.updates.own.is_some() {
+        if self.updates.own.is_some() && self.updates.offered_installer().is_none() {
             self.updates_open_page();
         } else {
             self.updates_ask_to_restart();
@@ -496,6 +519,22 @@ impl HexApp {
                 Some(2) => app.updates_open_installer("update"),
                 _ => {}
             });
+        } else if self.updates.opening.is_some() {
+            let text = if self.updates.is_downloading { "The installer is being downloaded" } else { "The installer is open" };
+            self.set_status(text, false);
+        } else if let Some((version, installer)) = self.updates.offered_installer() {
+            let megabytes = |bytes: u64| format!("{} MB", bytes.div_ceil(1_000_000));
+            let facts = [("Installer", megabytes(installer.size)), ("Update", megabytes(installer.load)), ("Location", PLACE.to_owned())];
+            let message = "Hex downloads the installer and opens it. The installer replaces this copy of Hex, updates it from then on, and \
+                           adds and removes modules. Settings and projects are kept.";
+            let answers = ["Download Installer...", "Open Download Page", "Not Now"].map(DialogChoice::new).to_vec();
+            let facts = facts.map(|(name, says)| (name.to_owned(), says)).to_vec();
+            let question = Question::of("updates.newer", format!("Hex {version} is available"), message, answers).with_facts(facts);
+            self.ask(question, |app, answer| match answer {
+                Some(0) => app.updates_fetch_installer(),
+                Some(1) => app.updates_open_page(),
+                _ => {}
+            });
         } else if let Some(newer) = self.updates.status.newer.clone().filter(|_| self.updates.own.is_some()) {
             let message = "The new version is on the download page. Settings and projects are kept.";
             let question = Question::new("updates.newer", format!("Hex {} is available", newer.version), message, ["Open Download Page", "Not Now"]);
@@ -504,6 +543,41 @@ impl HexApp {
             let message = format!("Download size: {} MB. You can keep working during the download.", newer.load.div_ceil(1_000_000));
             let question = Question::new("updates.newer", format!("Hex {} is available", newer.version), message, ["Update...", "Not Now"]);
             self.ask_if(question, |app| app.updates_open_installer("update"));
+        }
+    }
+
+    /// Downloads the installer in the background and opens it. Hex stays open.
+    fn updates_fetch_installer(&mut self) {
+        let Some(own) = self.updates.own.clone().filter(|_| self.updates.opening.is_none()) else { return };
+        let (teller, receiver) = answers::channel();
+        let thread = std::thread::Builder::new().name("hex-installer".to_owned()).spawn(move || {
+            let ended = own.open_installer().and_then(|mut installer| {
+                let _ = teller.send(Opening::Started);
+                let status = installer.wait().map_err(|error| error.to_string())?;
+                if status.success() { Ok(()) } else { Err(format!("the installer exited with {status}")) }
+            });
+            let _ = teller.send(Opening::Ended(ended));
+        });
+        if thread.is_ok() {
+            (self.updates.opening, self.updates.is_downloading) = (Some(receiver), true);
+        }
+    }
+
+    fn updates_take_installer(&mut self) {
+        while let Some(said) = self.updates.opening.as_ref().map(Receiver::try_recv) {
+            let ended = match said {
+                Err(TryRecvError::Empty) => return,
+                Ok(Opening::Started) => {
+                    self.updates.is_downloading = false;
+                    continue;
+                }
+                Ok(Opening::Ended(ended)) => ended,
+                Err(TryRecvError::Disconnected) => Err("the download was stopped".to_owned()),
+            };
+            (self.updates.opening, self.updates.is_downloading) = (None, false);
+            if let Err(why) = ended {
+                self.set_status(format!("Can't update with the installer: {why}. New versions are at {RELEASES_URL}"), true);
+            }
         }
     }
 
