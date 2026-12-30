@@ -1583,9 +1583,21 @@ impl Document {
 
     /// The same for several, for which the text is read only once.
     pub fn set_places(&mut self, places: &[(usize, Place3)], record: bool) -> Result<(), String> {
+        self.set_places_and_field(places, None, record)
+    }
+
+    pub(super) fn set_places_and_field(
+        &mut self,
+        places: &[(usize, Place3)],
+        field: Option<(usize, usize, &str, String)>,
+        record: bool,
+    ) -> Result<(), String> {
         let mut edits = Vec::new();
         for (index, value) in places {
             edits.extend(self.place_edits(*index, *value)?);
+        }
+        if let Some((index, component, key, value)) = field {
+            edits.extend(self.field_edits(self.fields_of(index, Some(component)), [(key, value)]));
         }
         self.patch(edits, record)
     }

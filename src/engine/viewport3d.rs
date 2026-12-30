@@ -3,6 +3,7 @@
 
 mod arrange;
 mod breaking;
+mod drag_edit;
 mod drop;
 mod ground;
 pub(super) mod measure;
@@ -69,6 +70,7 @@ use super::selection::{self, Along};
 use super::snap3d::{self, NEAR_CORNER, NEAR_SIDE, REACH};
 use super::world3d::{DocumentWorld3D, Light};
 use super::{Hit, Popup, Region, label, pill, plates};
+use self::drag_edit::{DragEdit, FieldPreview, FieldValue};
 pub(super) use arrange::{Arrange, shifted};
 pub(super) use over::says_of;
 pub(super) use scattering::Offers;
@@ -527,8 +529,7 @@ struct Dragged {
     block: Option<usize>,
     pull: Pull,
     along: Along,
-    /// The text before, which one undo brings back.
-    before: String,
+    edit: DragEdit,
     says: String,
     neighbours: Snap,
     /// What it could take hold of with one of its corners.
@@ -540,18 +541,10 @@ struct Dragged {
     copy: bool,
     /// A number that was typed meanwhile, which counts and not the pointer.
     typed: String,
-    /// The text is so long that only the end of the drag is written into it.
-    large: bool,
     /// Where all that moves is by now, as long as the text doesn't say so.
     ahead: Vec<(usize, Place3)>,
-    /// The text as the drag left it. If it is another one, somebody else has changed it, and the numbers of the entities
-    /// may be those of others.
-    revision: u64,
+    field: Option<FieldPreview>,
 }
-
-/// If writing a step of a drag into the text takes longer than this, only the last one is written. Reading it for the
-/// picture takes as long once more.
-const SLOW_STEP: Duration = Duration::from_millis(3);
 
 /// What a key writes into a number.
 fn figure(key: Key) -> Option<char> {
@@ -1053,7 +1046,11 @@ impl Viewport3D {
             self.navigation.lines(&mut guides, self.tool_warning);
         }
         tool_lines::present(&mut self.scene.world, guides);
+        let field = self.field_preview(document).and_then(|field| field.take(self, document));
         self.stage.draw(&self.scene.world, area, &[], card, frame);
+        if let Some(field) = field {
+            field.restore(&mut self.scene.world);
+        }
         if let Some(own) = own {
             self.scene.take_off(own);
         }
@@ -1205,9 +1202,13 @@ impl Viewport3D {
             Some(_) => (Vec3::NEG_Y, Water3D::default().size),
             None => (blockout::middle(shape), Vec3::ONE),
         };
+        let preview = self.field_preview(document).filter(|field| field.entity == index).map(|field| field.value);
         // Curved stairs have no box to pull at, their size is that of a step.
         let block = own_block.filter(|_| shape != "curved_stairs").or(water).map(|block| {
-            let size = document::field_value(&block.fields, &document.source, &["size"]).and_then(document::vector3);
+            let size = match preview {
+                Some(FieldValue::Size(size)) => Some(size),
+                _ => document::field_value(&block.fields, &document.source, &["size"]).and_then(document::vector3),
+            };
             let half = size.unwrap_or(usual) * 0.5;
             (world * glam::Affine3A::from_translation(middle * half), half)
         });
@@ -1218,7 +1219,10 @@ impl Viewport3D {
                 "window_wall" => true,
                 _ => return None,
             };
-            let opening = value("opening").map_or(Some(PrototypeBlock3D::default().opening), document::vector4)?;
+            let opening = match preview {
+                Some(FieldValue::Opening(opening)) => opening,
+                _ => value("opening").map_or(Some(PrototypeBlock3D::default().opening), document::vector4)?,
+            };
             Some(gizmos3d::Hole { opening, sill })
         });
         let axes = if self.own_axes { own } else { glam::Quat::IDENTITY };
@@ -1520,6 +1524,13 @@ impl Viewport3D {
         self.dragged.is_some() || self.bend.is_some() || self.range_drag.is_some()
     }
 
+    fn field_preview(&self, document: &Document) -> Option<FieldPreview> {
+        self.range_drag.as_ref().and_then(|range| range.preview(document)).or_else(|| {
+            let drag = self.dragged.as_ref().filter(|drag| drag.edit.matches(document))?;
+            drag.field
+        })
+    }
+
     /// Something other than the camera is held from here on.
     fn take_hold(&mut self, hold: Hold, at: Vec2) {
         self.hold = Some((hold, at));
@@ -1540,6 +1551,23 @@ fn middle_of(scene: &DocumentWorld3D, stage: &SceneView, index: Option<usize>) -
 }
 
 impl EngineWorkspaceView {
+    pub(super) fn viewport_drag_value(&self, document: &Document, index: usize, component: Option<usize>, field: &str) -> Option<String> {
+        let held = self.view3d.try_borrow().ok()?;
+        let view = held.as_ref()?;
+        if let Some(value) = view.field_preview(document).filter(|value| value.matches(index, component, field)) {
+            return Some(value.value.text());
+        }
+        let drag = view.dragged.as_ref().filter(|drag| component.is_none() && drag.edit.matches(document))?;
+        let place = drag.ahead.iter().find(|(entity, _)| *entity == index)?.1;
+        let value = match field {
+            "position" => place.position,
+            "rotation" => place.rotation,
+            "scale" => place.scale,
+            _ => return None,
+        };
+        Some(document::triple(value))
+    }
+
     /// About where an entity of a 3D document is in the view, as far as it is in sight.
     pub(super) fn place_3d(&self, view: Rect, document: &Document, index: usize) -> Option<Rect> {
         let held = self.view3d.borrow();
@@ -2577,7 +2605,7 @@ impl EngineWorkspaceView {
                 parent,
                 size: stand.block.map_or(Vec3::ONE, |(_, half)| half * 2.0),
             },
-            before,
+            edit: DragEdit::new(document, before),
             says: String::new(),
             neighbours,
             corners,
@@ -2585,9 +2613,8 @@ impl EngineWorkspaceView {
             corner: None,
             copy,
             typed: String::new(),
-            large: false,
             ahead: vec![],
-            revision: document.revision(),
+            field: None,
         });
         if copy {
             self.choose(chosen);
@@ -2600,7 +2627,7 @@ impl EngineWorkspaceView {
             return;
         }
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return };
-        if view.dragged.as_ref().is_some_and(|dragged| dragged.revision != document.revision()) {
+        if view.dragged.as_ref().is_some_and(|dragged| !dragged.edit.matches(document)) {
             view.forget_drag();
             return;
         }
@@ -2633,29 +2660,20 @@ impl EngineWorkspaceView {
         dragged.says = pulled.says;
         dragged.met = pulled.met;
         self.hover = Some(point);
-        // A running game hears of a drag through the text, and what a face changes is no place.
-        let only_places = !matches!(dragged.pull.grip, Grip::Face(..) | Grip::Hole(_)) && !self.running;
-        if dragged.large && only_places {
-            if !view.scene.is_up_to_date(document) {
-                view.scene.read(document);
-            }
-            let pose = |place: Place3| Transform3D { position: place.position, rotation: place.turn(), scale: place.scale };
-            view.scene.show_at(places.iter().map(|(index, place)| (*index, pose(*place))));
-            dragged.ahead = places;
-            return;
+        dragged.field = dragged.block.and_then(|component| {
+            let (field, value) = match dragged.pull.grip {
+                Grip::Face(..) => ("size", FieldValue::Size(pulled.size)),
+                Grip::Hole(_) => ("opening", FieldValue::Opening(pulled.opening?)),
+                _ => return None,
+            };
+            Some(FieldPreview { entity: dragged.index, component, field, value })
+        });
+        if !view.scene.is_up_to_date(document) {
+            view.scene.read(document);
         }
-        let began = Instant::now();
-        let mut result = document.set_places(&places, false);
-        dragged.large = began.elapsed() > SLOW_STEP;
-        if let (Grip::Face(..), Some(block)) = (dragged.pull.grip, dragged.block) {
-            let size = document::triple(pulled.size);
-            result = result.and(document.preview_field(dragged.index, Some(block), "size", size));
-        }
-        if let (Some(opening), Some(block)) = (pulled.opening, dragged.block) {
-            result = result.and(document.preview_field(dragged.index, Some(block), "opening", document::quadruple(opening)));
-        }
-        dragged.revision = document.revision();
-        self.result(result);
+        let pose = |place: Place3| Transform3D { position: place.position, rotation: place.turn(), scale: place.scale };
+        view.scene.show_at(places.iter().map(|(index, place)| (*index, pose(*place))));
+        dragged.ahead = places;
     }
 
     /// Puts everything that is chosen on what is below it, each one by itself. One step of undo.
@@ -2707,25 +2725,21 @@ impl EngineWorkspaceView {
         }
         let Some(view) = self.view3d.get_mut() else { return };
         if let (Some(dragged), Some(document)) = (&view.dragged, &self.document)
-            && dragged.revision != document.revision()
+            && !dragged.edit.matches(document)
         {
             return view.forget_drag();
         }
         if let (Some(dragged), Some(document)) = (view.dragged.take(), &mut self.document) {
-            let mut written = Ok(());
-            if !dragged.ahead.is_empty() {
-                if keep {
-                    written = document.set_places(&dragged.ahead, false);
-                }
+            let has_preview = !dragged.ahead.is_empty();
+            let written = dragged.edit.finish(document, keep, |doc| {
+                let field = dragged.field.map(|field| (field.entity, field.component, field.field, field.value.text()));
+                if has_preview { doc.set_places_and_field(&dragged.ahead, field, false) } else { Ok(()) }
+            });
+            if has_preview {
                 view.scene.read_again();
             }
-            if keep && dragged.copy && dragged.index < document.entities.len() {
+            if keep && written.is_ok() && dragged.copy && dragged.index < document.entities.len() {
                 view.copied = Some(Vec3::from(document.world3(dragged.index).translation) - dragged.pull.stand.origin);
-            }
-            if keep {
-                document.finish_edit(dragged.before);
-            } else {
-                document.cancel_edit(dragged.before);
             }
             self.result(written);
         }
@@ -3471,10 +3485,11 @@ mod tests {
         };
         let (from, to) = (on(&mut view, 0.8), on(&mut view, 2.8));
         let drag = |view: &mut EngineWorkspaceView| {
+            let before = view.document.as_ref().unwrap().revision();
             send(view, InputEvent::mouse(MouseButton::Left, true, from), from);
-            view.view3d.get_mut().as_mut().unwrap().dragged.as_mut().unwrap().large = true;
             let moved = horizon_input::Pointer::mouse(Phase::Move, to, MouseButton::Left);
             send(view, InputEvent::Pointer(moved), to);
+            assert_eq!(view.document.as_ref().unwrap().revision(), before);
         };
         let shown = |view: &mut EngineWorkspaceView| {
             let (document, held) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
