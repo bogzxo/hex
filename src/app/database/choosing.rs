@@ -5,12 +5,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use horizon::ui::dialogs::FileFilter;
 use horizon::ui::file_browser::FileDialogRequest;
 use horizon::ui::palette::{CommandPalette, PaletteRow, PaletteSecret, PaletteSide};
 use horizon::ui::{Action, WidgetId};
+use horizon_agent::Cancel;
 use horizon_ui::lists::LineSign;
 use horizon_ui::look::{Icon, Ink};
 use horizon_ui::theme::Tone;
@@ -56,7 +57,16 @@ struct Call {
     server: Server,
     password: Option<Secret>,
     keeps: bool,
-    said: Receiver<Result<(Option<Secret>, About, Option<String>), Trouble>>,
+    said: Receiver<Result<(Option<Secret>, About), Trouble>>,
+    _stop: StopCall,
+}
+
+struct StopCall(Cancel);
+
+impl Drop for StopCall {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
 }
 
 struct Open {
@@ -74,6 +84,7 @@ pub(super) struct Choosing {
     added: Option<Vec<Server>>,
     open: Option<Open>,
     call: Option<Call>,
+    saving: Vec<Receiver<(Server, Result<(), String>)>>,
     /// The server that couldn't be reached, and why.
     failed: Option<(String, String)>,
     /// The servers that asked for a password, or for another one than they got.
@@ -137,7 +148,7 @@ impl Choosing {
                 return PaletteSide {
                     title: "Add Server".to_owned(),
                     under: "PostgreSQL".to_owned(),
-                    says: "Type its address: postgres://user@host:5432/database. The password has a line of its own here.".to_owned(),
+                    says: "Type its address: postgres://user@host:5432/database. Enter the password in the field that appears here.".to_owned(),
                     ..PaletteSide::default()
                 };
             }
@@ -192,7 +203,7 @@ impl Choosing {
         let secret = (!has_password && !self.known.contains_key(&url)).then(|| PaletteSecret {
             id: url,
             title: "Password".to_owned(),
-            hint: "Empty if saved".to_owned(),
+            hint: "Leave empty if saved".to_owned(),
             keeps: format!("Save in {}", passwords::STORE),
         });
         PaletteSide { title: server.database.clone(), under: "PostgreSQL".to_owned(), facts, secret, says, buttons, ..PaletteSide::default() }
@@ -346,9 +357,28 @@ impl HexApp {
     /// Closes the list and gives the keyboard back to what had it.
     pub(in crate::app) fn databases_close(&mut self, restore_focus: bool) {
         let Some(open) = self.database_state.choosing.open.take() else { return };
+        self.databases_cancel_call();
         self.ui.dismiss(open.widget);
         if restore_focus {
             self.ui.set_keyboard_focus(open.previous_focus);
+        }
+    }
+
+    fn databases_cancel_call(&mut self) {
+        if let Some(call) = self.database_state.choosing.call.take() {
+            self.set_status(format!("Connection to {} canceled", call.server), false);
+        }
+    }
+
+    /// Moving to another row cancels the request before its reply can take focus or save a password.
+    fn databases_cancel_away(&mut self) {
+        let choosing = &self.database_state.choosing;
+        let Some((open, call)) = choosing.open.as_ref().zip(choosing.call.as_ref()) else { return };
+        let target = self.ui.get::<CommandPalette>(open.widget)
+            .and_then(|list| list.chosen())
+            .and_then(|row| open.targets.get(&row.id));
+        if !matches!(target, Some(Place::Server(server)) if server.is_same(&call.server)) {
+            self.databases_cancel_call();
         }
     }
 
@@ -390,9 +420,11 @@ impl HexApp {
         let row = match action {
             Action::Changed => {
                 self.databases_fill();
+                self.databases_cancel_away();
                 return true;
             }
             Action::Selected(_) => {
+                self.databases_cancel_away();
                 self.databases_went();
                 return true;
             }
@@ -405,7 +437,6 @@ impl HexApp {
                 return true;
             }
             Action::Custom(what) if what == "dismiss" => {
-                self.database_state.choosing.call = None;
                 self.databases_close(true);
                 return true;
             }
@@ -478,40 +509,47 @@ impl HexApp {
     fn databases_call(&mut self, server: Server, password: Option<Secret>, keeps: bool) {
         let (tell, said) = answers::channel();
         let (theirs, given) = (server.clone(), password.clone());
+        let stop = Cancel::default();
+        let cancel = stop.clone();
         std::thread::spawn(move || {
             let password = given.or_else(|| passwords::kept(&theirs));
-            let open = Database::open(&Place::Server(theirs.clone()), password.as_ref(), false, || false);
-            tell.send(open.map(|open| {
-                let kept = password.as_ref().filter(|_| keeps).and_then(|password| passwords::keep(&theirs, password).err());
-                (password, open.about(), kept)
-            }))
+            let open = Database::open(&Place::Server(theirs), password.as_ref(), false, move || cancel.is_stopped());
+            tell.send(open.map(|open| (password, open.about())))
         });
         self.set_status(format!("Connecting to {server}..."), false);
         let choosing = &mut self.database_state.choosing;
         choosing.failed = None;
-        choosing.call = Some(Call { server, password, keeps, said });
+        choosing.call = Some(Call { server, password, keeps, said, _stop: StopCall(stop) });
         self.databases_went();
     }
 
     fn databases_answered(&mut self) {
+        self.databases_cancel_away();
         let choosing = &mut self.database_state.choosing;
         let Some(said) = choosing.call.as_ref().and_then(|call| call.said.try_recv().ok()) else { return };
         let Some(Call { server, password, keeps, .. }) = choosing.call.take() else { return };
         match said {
-            Ok((used, about, not_kept)) => {
+            Ok((used, about)) => {
                 let url = server.url();
                 let is_new = choosing.named(&server).is_none() && choosing.added.iter().flatten().all(|added| !added.is_same(&server));
                 if is_new {
                     choosing.added.get_or_insert_default().push(Server { tls: server.usual_tls(), ..server.clone() });
                 }
+                // The connector cannot save anything. Only an accepted reply can start a write to the credential store.
+                if let Some(password) = used.as_ref().filter(|_| keeps).cloned() {
+                    let server = server.clone();
+                    let (tell, saved) = answers::channel();
+                    choosing.saving.push(saved);
+                    std::thread::spawn(move || {
+                        let result = passwords::keep(&server, &password);
+                        tell.send((server, result))
+                    });
+                }
                 choosing.known.insert(url, Known { server: server.clone(), password: used, about });
                 if is_new {
                     self.databases_keep();
                 }
-                match not_kept {
-                    Some(why) => self.set_status(format!("Connected to {server}. The password wasn't saved: {why}"), true),
-                    None => self.set_status(format!("Connected to {server}"), false),
-                }
+                self.set_status(format!("Connected to {server}"), false);
                 self.databases_close(true);
                 self.databases_take(Place::Server(server));
             }
@@ -564,6 +602,18 @@ impl HexApp {
     pub(super) fn databases_tick(&mut self) {
         self.databases_found();
         self.databases_answered();
+        let mut failed = None;
+        self.database_state.choosing.saving.retain(|saved| match saved.try_recv() {
+            Ok((server, Err(why))) => {
+                failed = Some(format!("Connected to {server}. The password wasn't saved: {why}"));
+                false
+            }
+            Ok(_) | Err(TryRecvError::Disconnected) => false,
+            Err(TryRecvError::Empty) => true,
+        });
+        if let Some(why) = failed {
+            self.set_status(why, true);
+        }
     }
 }
 

@@ -328,6 +328,57 @@ fn a_password_is_typed_beside_its_server_and_goes_to_no_other() {
     done(folder, window);
 }
 
+#[test]
+fn a_late_password_refusal_leaves_the_other_servers_password_field_alone() {
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    let (mut window, folder) = with_a_file("database-late-refusal");
+    let ports = [(); 2].map(|()| TcpListener::bind("127.0.0.1:0").expect("a port"));
+    let [shop, stock] = [("shop", &ports[0]), ("stock", &ports[1])].map(|(name, port)| {
+        format!("postgres://me@localhost:{}/{name}", port.local_addr().expect("its number").port())
+    });
+    ports[0].set_nonblocking(true).expect("a port that doesn't wait");
+    std::fs::write(folder.join("project/.env"), format!("SHOP_URL={shop}\nSTOCK_URL={stock}\n")).expect("settings");
+    command(&mut window, browse::OPEN);
+    until(&mut window, "the list", |hex| hex.databases_are_open());
+    let widget = app(&mut window).databases_widget().expect("the list");
+    takes(&mut window, "shop");
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut first = loop {
+        if let Ok((stream, _)) = ports[0].accept() {
+            break stream;
+        }
+        assert!(Instant::now() < end, "the first server wasn't called");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+
+    let second_row = goes_to(&mut window, "stock");
+    window.key(Key::Tab, None);
+    window.types("testing ");
+    // A PostgreSQL ErrorResponse with SQLSTATE 28P01, delivered after typing began beside the second server.
+    let error = b"SERROR\0C28P01\0Mpassword authentication failed\0\0";
+    let mut message = vec![b'E'];
+    message.extend(((error.len() + 4) as u32).to_be_bytes());
+    message.extend(error);
+    // The canceled connection may have closed already.
+    let _ = first.write_all(&message);
+    drop(first);
+    until(&mut window, "the first call finished", |hex| hex.databases_called().is_none());
+    let secret = |window: &mut Window| {
+        let hex = app(window);
+        assert_eq!(hex.ui.focused(), Some(widget));
+        let list = hex.ui.get::<CommandPalette>(widget).expect("the list stays open");
+        assert_eq!(list.chosen().map(|row| row.id.as_str()), Some(second_row.as_str()));
+        list.secret().map(|(of, text)| (of.to_owned(), text.to_owned()))
+    };
+    assert_eq!(secret(&mut window), Some((stock.clone(), "testing ".to_owned())));
+    window.types("the rest");
+    assert_eq!(secret(&mut window), Some((stock, "testing the rest".to_owned())));
+    assert!(results(app(&mut window)).is_none());
+    done(folder, window);
+}
+
 /// With `HEX_TEST_POSTGRES` as in the tests of the server itself.
 #[test]
 fn a_refused_password_is_typed_again_beside_the_server() {

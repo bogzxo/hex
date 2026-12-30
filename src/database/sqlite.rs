@@ -7,8 +7,8 @@ use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
 use rusqlite::{Error, ErrorCode, OpenFlags};
 
-use super::guards::{Guard, holds};
 use super::connection::{Field, Page, Table, Trouble, capital, shown};
+use super::guards::{Guard, holds};
 use crate::words::size_of;
 
 /// After so many steps of SQLite it looks whether somebody stopped it, which is many times in a millisecond.
