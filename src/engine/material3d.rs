@@ -428,7 +428,7 @@ impl Bench {
         let used = [counted(users.len() - scenes, "garment"), counted(scenes, "scene")];
         parts.head(USED, "Used By", vec![Tool::words(used.join(" · "))]);
         let line = |user: &User| ListLine {
-            sign: user.is_scene.then(|| LineSign::File(horizon_ui::look::files::kind_of(&user.says).0)),
+            sign: user.is_scene.then(|| LineSign::File(horizon_ui::look::files::kind_of(Path::new(&user.says)).0)),
             picture: user.shot.as_ref().map(|shot| shot.over(f32::MAX).clone()),
             is_pictured: true,
             name: user.name.clone(),
