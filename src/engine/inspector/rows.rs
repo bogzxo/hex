@@ -64,7 +64,7 @@ impl Item {
                 // They stand in the line above or below.
                 Spot::Name | Spot::Enabled | Spot::Layer => 0.0,
             },
-            Self::Buttons { .. } | Self::Rig(_) | Self::Area(_) | Self::Unpack(_) => height::BUTTON + space::GAP,
+            Self::Buttons { .. } | Self::Rig(_) | Self::Area(_) | Self::Unpack(_) | Self::Arrange(..) => height::BUTTON + space::GAP,
             Self::Section { is_open, .. } => {
                 let end = if before.is_some_and(Self::is_line) { space::INNER } else { 0.0 };
                 end + rows.part + if *is_open { space::TIGHT } else { space::INNER }
@@ -78,7 +78,7 @@ impl Item {
     fn is_line(&self) -> bool {
         match self {
             Self::Field { property, .. } => spot(property) == Spot::Line,
-            Self::Note { .. } | Self::Group { .. } | Self::Rig(_) | Self::Area(_) | Self::Unpack(_) | Self::Loads(_) => true,
+            Self::Note { .. } | Self::Group { .. } | Self::Rig(_) | Self::Area(_) | Self::Unpack(_) | Self::Arrange(..) | Self::Loads(_) => true,
             Self::Head { .. } | Self::Buttons { .. } | Self::Section { .. } | Self::Control(_) => false,
         }
     }
@@ -403,7 +403,7 @@ pub(in super::super) fn paint_items(
                         brush.hit(area, hit, format!("{hint}\n{base}"));
                     }
                 }
-                Item::Rig(_) | Item::Area(_) | Item::Unpack(_) => {
+                Item::Rig(_) | Item::Area(_) | Item::Unpack(_) | Item::Arrange(..) => {
                     let area = Rect::new(row.x, y + space::TIGHT, row.width, height::BUTTON);
                     let (face, hit, hint) = match item {
                         Item::Rig(path) => {
@@ -412,6 +412,7 @@ pub(in super::super) fn paint_items(
                         }
                         Item::Area(path) => (Face::text("Open Area"), Hit::OpenArea(path.to_string()), "Open the scene file of this area"),
                         Item::Unpack(index) => (Face::text("Unpack"), Hit::RemoveComponent(*index), "Keeps the objects and removes the Scatter3D"),
+                        Item::Arrange(action, name, icon) => (Face::text(name).with_icon(*icon), Hit::Arrange(*action), *name),
                         _ => continue,
                     };
                     parts::button(brush.canvas, font, t, area, face, Variant::Secondary, brush.over(area));

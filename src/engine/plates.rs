@@ -43,7 +43,7 @@ impl<'a> Item<'a> {
         Self::Button { face: Face::text(said).that_opens(), is_on, hit, hint }
     }
 
-    fn width(&self, font: &Font) -> f32 {
+    pub(super) fn width(&self, font: &Font) -> f32 {
         match self {
             Self::Button { face, .. } => parts::button_width(font, *face, Variant::Ghost),
             Self::Line => space::NEAR * 2.0 + line::THIN,
@@ -52,13 +52,13 @@ impl<'a> Item<'a> {
 }
 
 /// How many of the first items fit, without a line at the end.
-fn fitting(items: &[Item<'_>], font: &Font, room: f32) -> usize {
+pub(super) fn fitting(items: &[Item<'_>], font: &Font, room: f32) -> usize {
     let mut used = ROOM * 2.0;
     let fits = items.iter().take_while(|item| { used += item.width(font); used <= room }).count();
     items[..fits].iter().rposition(|item| !matches!(item, Item::Line)).map_or(0, |last| last + 1)
 }
 
-fn width(items: &[Item<'_>], font: &Font) -> f32 {
+pub(super) fn width(items: &[Item<'_>], font: &Font) -> f32 {
     ROOM * 2.0 + items.iter().map(|item| item.width(font)).sum::<f32>()
 }
 
@@ -199,6 +199,7 @@ impl EngineWorkspaceView {
     /// Whether an entry of a menu has a check, and room for one if it can have it.
     pub(super) fn is_ticked(&self, hit: &Hit) -> Option<bool> {
         match hit {
+            Hit::Tool(tool) => Some(self.viewport.tool == *tool),
             Hit::Toolbar(action) => self.overlays().iter().find(|(_, own, _)| own == action).map(|(.., is_shown)| *is_shown),
             Hit::Preset(word) => {
                 let chosen = self.document.as_ref().and_then(pipeline::label);

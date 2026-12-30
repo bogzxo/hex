@@ -49,6 +49,27 @@ fn the_filter_finds_an_entity_by_each_of_its_tags() {
 }
 
 #[test]
+fn the_filter_finds_assets_that_entities_use() {
+    let document = document(
+        "scene 3d\nentity Cargo {\n    tags: [props],\n    Mesh3D mesh { asset: \"models/Crate Box.glb\" },\n}\n\
+        entity Room: prefabs.hall {\n}\nentity Crate {\n}\n",
+    );
+    for (filter, wanted) in [
+        ("uses:crate", vec!["Cargo"]),
+        ("uses:models/crate tag:props", vec!["Cargo"]),
+        ("uses:\"models/Crate Box.glb\" tag:props", vec!["Cargo"]),
+        ("uses:prefabs/hall", vec!["Room"]),
+        ("Crate uses:crate", vec![]),
+    ] {
+        let mut tree = tree_of(&document);
+        tree.filter = filter.into();
+        tree.forget();
+        learn(&mut tree, &document, Some(0), &[]);
+        assert_eq!(names(&tree), wanted, "{filter}");
+    }
+}
+
+#[test]
 fn an_entity_shows_what_it_is() {
     let document = document(
         "scene 3d\nentity Yard {\n    entity Wall {\n        PrototypeBlock3D block {},\n    },\n}\n\

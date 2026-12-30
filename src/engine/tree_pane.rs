@@ -99,6 +99,7 @@ impl EngineWorkspaceView {
                 }
             }
             Wish::Add => self.toggle_create(),
+            Wish::SelectionSets => self.show_selection_sets(),
         }
     }
 
@@ -106,6 +107,11 @@ impl EngineWorkspaceView {
     pub(super) fn add_button(&self, tree: Rect) -> Option<Rect> {
         let view = self.children.tree.get();
         view.button_place(tree, SceneTree::HEAD, view.add_button())
+    }
+
+    pub(super) fn selection_sets_button(&self, tree: Rect) -> Option<Rect> {
+        let view = self.children.tree.get();
+        view.button_place(tree, SceneTree::HEAD, view.sets_button()?)
     }
 
     /// The entity whose menu a right press in the tree opens, and `None` where it is about the whole scene.

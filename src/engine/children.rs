@@ -165,9 +165,11 @@ impl EngineWorkspaceView {
         if begins && is_open && (is_in_tree || self.children.dock.covers(event.mouse)) {
             // As with a press anywhere else beside a list, what was typed counts and the list closes.
             self.leave_edit();
-            let is_opener = is_in_tree
-                && matches!(self.popup, Some(Popup::Create))
-                && self.add_button(layout.tree).is_some_and(|button| button.contains(event.mouse));
+            let is_opener = is_in_tree && match self.popup {
+                Some(Popup::Create) => self.add_button(layout.tree).is_some_and(|button| button.contains(event.mouse)),
+                Some(Popup::SelectionSets) => self.selection_sets_button(layout.tree).is_some_and(|button| button.contains(event.mouse)),
+                _ => false,
+            };
             if !is_opener {
                 (self.popup, self.edit) = (None, None);
             }

@@ -1,0 +1,281 @@
+//! Viewport outlines and single-step edits for local lights and spatial sounds.
+
+use std::f32::consts::TAU;
+
+use glam::{Affine3A, Vec2, Vec3};
+use horizon::components3d::{AudioArea3D, AudioSource3D, OmniLight3D, SpotLight3D};
+use horizon::scene_view::CameraSight;
+use horizon_core::{Color, Rect};
+use horizon_ui::overlay::{Form, Handle, HandleForm, Handles, Knob, Shape, plane_meets, stepped};
+use horizon_ui::Cursor;
+
+use super::{EngineWorkspaceView, Grasp, OverScene, Viewport3D};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::engine) struct Grip {
+    component: usize,
+    field: &'static str,
+    axis: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+enum Value {
+    Distance { least: f32, most: f32 },
+    Angle { reach: f32, least: f32 },
+    Size { size: Vec3, axis: usize, metres_per_unit: f32 },
+}
+
+impl Value {
+    fn read(self, amount: f32, grid: Option<f32>) -> Option<(String, String)> {
+        if !amount.is_finite() {
+            return None;
+        }
+        Some(match self {
+            Self::Distance { least, most } => {
+                let metres = stepped(amount, grid).clamp(least, most);
+                (format!("{metres:.2}"), format!("{metres:.2} m"))
+            }
+            Self::Angle { reach, least } => {
+                let angle = (amount / reach).clamp(0.0, 1.0).asin().to_degrees();
+                let angle = stepped(angle, grid.map(|_| 1.0)).clamp(least, 89.0);
+                (format!("{angle:.2}"), format!("{angle:.2}°"))
+            }
+            Self::Size { mut size, axis, metres_per_unit } => {
+                let metres = stepped(amount * 2.0, grid).max(0.01);
+                size[axis] = metres / metres_per_unit;
+                (super::document::triple(size), format!("{metres:.2} m"))
+            }
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Range {
+    grip: Option<Grip>,
+    label: &'static str,
+    at: Vec3,
+    along: Vec3,
+    value: f32,
+    edit: Value,
+    ink: Color,
+}
+
+impl Range {
+    fn end(&self) -> Vec3 {
+        self.at + self.along * self.value
+    }
+
+    fn handle<Id: Copy + PartialEq>(&self, sight: &CameraSight, into: &mut Handles<Id>, id: impl Fn(Grip) -> Id) {
+        let Some((grip, at)) = self.grip.zip(sight.on_screen(self.end())) else { return };
+        into.push(Handle {
+            id: id(grip),
+            name: self.label.into(),
+            form: HandleForm::Knob { at, knob: Knob::Round, size: 5.0 },
+            ink: self.ink,
+            cursor: Cursor::Grab,
+        });
+    }
+}
+
+pub(super) struct Drag {
+    index: usize,
+    range: Range,
+    before: String,
+    revision: u64,
+    offset: f32,
+    plane: Vec3,
+    pub(super) says: String,
+}
+
+fn circle(at: Vec3, across: Vec3, up: Vec3, radius: f32, ink: Color) -> Shape {
+    let places = (0..40).map(|step| {
+        let (sin, cos) = (step as f32 * TAU / 40.0).sin_cos();
+        at + (across * cos + up * sin) * radius
+    }).collect();
+    Shape::new(Form::Line { places, is_closed: true }).lined(1.5, ink)
+}
+
+fn cone(at: Vec3, ahead: Vec3, right: Vec3, up: Vec3, reach: f32, angle: f32, ink: Color, into: &mut Vec<Shape>) {
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let base = at + ahead * reach * cos;
+    let radius = reach * sin;
+    into.push(circle(base, right, up, radius, ink));
+    for side in [right, -right, up, -up] {
+        into.push(Shape::new(Form::Line { places: vec![at, base + side * radius], is_closed: false }).lined(1.5, ink));
+    }
+}
+
+impl EngineWorkspaceView {
+    fn ranges(&self, view: &Viewport3D, sight: &CameraSight, into: &mut Vec<Shape>) -> Vec<Range> {
+        let Some((document, index)) = self.document.as_ref().zip(self.selected()) else { return vec![] };
+        let Some(node) = document.entities.get(index) else { return vec![] };
+        let Some(entity) = view.scene.id_of(index) else { return vec![] };
+        let world = &view.scene.world;
+        let Some(place) = world.world_matrix(entity) else { return vec![] };
+        let (_, turn, at) = place.to_scale_rotation_translation();
+        let (ahead, right, up) = (turn * Vec3::NEG_Z, turn * Vec3::X, turn * Vec3::Y);
+        let (camera_right, camera_up) = (sight.camera().rotation() * Vec3::X, sight.camera().rotation() * Vec3::Y);
+        let bulb = Color::rgb8(255, 210, 122);
+        let sound = Color::rgb8(92, 207, 203);
+        let mut ranges = Vec::new();
+        let mut add = |kind: &str, field, label, at, along, value: f32, edit, ink| {
+            if !value.is_finite() {
+                return;
+            }
+            let axis = if let Value::Size { axis, .. } = edit { Some(axis) } else { None };
+            let component = node.components.iter().position(|component| component.kind == kind);
+            let grip = component.filter(|_| !node.locked(&document.source) && !self.running).map(|component| Grip { component, field, axis });
+            ranges.push(Range { grip, label, at, along, value, edit, ink });
+        };
+        let metres = |least, most| Value::Distance { least, most };
+        let outline = |reach, ink| Shape::new(Form::Ellipsoid { place: Affine3A::from_translation(at), half: Vec3::splat(reach) }).lined(1.5, ink);
+        if let Some(light) = world.get::<OmniLight3D>(entity).filter(|light| light.range.is_finite() && light.range > 0.0) {
+            into.push(outline(light.range, bulb));
+            add("OmniLight3D", "range", "Light Range", at, camera_right, light.range, metres(0.01, f32::MAX), bulb);
+        }
+        if let Some(light) = world.get::<SpotLight3D>(entity).filter(|light| light.range.is_finite() && light.range > 0.0) {
+            let outer = light.outer_angle.clamp(0.1, 89.0);
+            if outer.is_finite() {
+                cone(at, ahead, right, up, light.range, outer, bulb, into);
+                add("SpotLight3D", "range", "Light Range", at, ahead, light.range, metres(0.01, f32::MAX), bulb);
+                let base = at + ahead * light.range * outer.to_radians().cos();
+                let least = if light.inner_angle.is_finite() { light.inner_angle.clamp(0.1, 89.0) } else { 0.1 };
+                add("SpotLight3D", "outer_angle", "Outer Cone Angle", base, right, light.range * outer.to_radians().sin(),
+                    Value::Angle { reach: light.range, least }, bulb);
+            }
+        }
+        if let Some(source) = world.get::<AudioSource3D>(entity).filter(|source| source.spatialize) {
+            let near = source.min_distance.max(0.0);
+            let far = source.max_distance.max(near);
+            if far.is_finite() {
+                if source.cone_angle.is_finite() && source.cone_angle < 360.0 {
+                    let half = (source.cone_angle * 0.5).max(0.1);
+                    cone(at, ahead, right, up, far, half, sound, into);
+                    cone(at, ahead, right, up, near, half, sound.with_alpha(0.55), into);
+                    add("AudioSource3D", "max_distance", "Maximum Sound Distance", at, ahead, far, metres(near, f32::MAX), sound);
+                    add("AudioSource3D", "min_distance", "Full Volume Distance", at, ahead, near, metres(0.0, far), sound);
+                } else {
+                    into.push(outline(far, sound));
+                    if near > 0.0 {
+                        into.push(outline(near, sound.with_alpha(0.55)));
+                    }
+                    add("AudioSource3D", "max_distance", "Maximum Sound Distance", at, camera_up, far, metres(near, f32::MAX), sound);
+                    add("AudioSource3D", "min_distance", "Full Volume Distance", at, camera_right, near, metres(0.0, far), sound);
+                }
+            }
+        }
+        if let Some(area) = world.get::<AudioArea3D>(entity)
+            && let Some((pose, half)) = area.outline(place)
+        {
+            for (axis, direction) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
+                let along = pose.transform_vector3(direction);
+                let size = area.size.abs();
+                let edit = Value::Size { size, axis, metres_per_unit: half[axis] * 2.0 / size[axis] };
+                let label = ["Audio Area Width", "Audio Area Height", "Audio Area Depth"][axis];
+                add("AudioArea3D", "size", label, at, along, half[axis], edit, sound);
+            }
+            if area.fade > 0.0 {
+                add("AudioArea3D", "fade", "Audio Area Fade", at - right * half.x, -right, area.fade, metres(0.0, f32::MAX), sound);
+            }
+        }
+        ranges
+    }
+
+    pub(super) fn lay_ranges(&self, view: &Viewport3D, sight: &CameraSight, over: &mut OverScene) {
+        let mut shapes = Vec::new();
+        for range in self.ranges(view, sight, &mut shapes) {
+            range.handle(sight, &mut over.handles, Grasp::Range);
+        }
+        for shape in shapes {
+            over.shapes.push(shape);
+        }
+    }
+
+    pub(super) fn grab_range(&mut self, point: Vec2, area: Rect) -> bool {
+        let Some(index) = self.selected() else { return false };
+        let Some(document) = self.document.as_ref() else { return false };
+        let found = {
+            let view = self.view3d.borrow();
+            view.as_ref().and_then(|view| {
+                let sight = view.stage.sight(area);
+                let ranges = self.ranges(view, &sight, &mut Vec::new());
+                let mut handles = Handles::default();
+                for range in &ranges {
+                    range.handle(&sight, &mut handles, |id| id);
+                }
+                let handle = handles.at(point)?;
+                let range = ranges.into_iter().find(|range| range.grip == Some(handle.id))?;
+                Some((range, sight.ray(point)))
+            })
+        };
+        let Some((range, ray)) = found else { return false };
+        let Some(plane) = (ray.1 - range.along * ray.1.dot(range.along)).try_normalize() else { return false };
+        let Some(start) = plane_meets(ray, range.end(), plane) else { return false };
+        let (revision, before) = (document.revision(), document.source.clone());
+        let offset = (start - range.end()).dot(range.along);
+        if let Some(view) = self.view3d.get_mut() {
+            view.range_drag = Some(Drag { index, range, before, revision, offset, plane, says: String::new() });
+        }
+        true
+    }
+
+    pub(super) fn pull_range(&mut self, point: Vec2, area: Rect, free: bool) -> bool {
+        let Some((document, view)) = self.document.as_mut().zip(self.view3d.get_mut().as_mut()) else { return false };
+        let Some(drag) = &mut view.range_drag else { return false };
+        if document.revision() != drag.revision {
+            view.range_drag = None;
+            return true;
+        }
+        let range = drag.range;
+        let Some(grip) = range.grip else { return true };
+        let Some(to) = plane_meets(view.stage.ray(point, area), range.end(), drag.plane) else { return true };
+        let value = (to - range.at).dot(range.along) - drag.offset;
+        let Some((value, says)) = range.edit.read(value, view.grid.filter(|_| !free)) else { return true };
+        let result = document.preview_field(drag.index, Some(grip.component), grip.field, value);
+        (drag.revision, drag.says) = (document.revision(), says);
+        self.hover = Some(point);
+        self.result(result);
+        true
+    }
+
+    pub(super) fn end_range(&mut self, keep: bool) -> bool {
+        let Some(drag) = self.view3d.get_mut().as_mut().and_then(|view| view.range_drag.take()) else { return false };
+        if let Some(document) = self.document.as_mut().filter(|document| document.revision() == drag.revision) {
+            if keep {
+                document.finish_edit(drag.before);
+            } else {
+                document.cancel_edit(drag.before);
+            }
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::script_saved_tests::Shown;
+    use super::*;
+
+    #[test]
+    fn dragging_a_light_range_is_one_step_of_undo() {
+        let source = "scene 3d\nentity Lamp {\n    OmniLight3D lamp { range: 8 },\n}\n";
+        let mut shown = Shown::new(source);
+        shown.look();
+        let area = Shown::BOUNDS;
+        let (from, to) = {
+            let editor = shown.view();
+            let view = editor.view3d.borrow();
+            let view = view.as_ref().unwrap();
+            let sight = view.stage.sight(area);
+            let ranges = editor.ranges(view, &sight, &mut Vec::new());
+            let range = ranges.iter().find(|range| range.label == "Light Range").unwrap();
+            (sight.on_screen(range.end()).unwrap(), sight.on_screen(range.end() + range.along * 3.0).unwrap())
+        };
+        assert!(shown.view_mut().grab_range(from, area));
+        assert!(shown.view_mut().pull_range(to, area, true));
+        assert!(shown.view_mut().end_range(true));
+        assert!(shown.source().contains("range: 11.00"), "{}", shown.source());
+        shown.view_mut().document.as_mut().unwrap().undo();
+        assert_eq!(shown.source(), source);
+    }
+}

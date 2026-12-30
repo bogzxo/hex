@@ -2,6 +2,7 @@
 //! as how much is drawn, the axes, the icons and the handles.
 
 use glam::Affine3A;
+use horizon_graphics::Font;
 use horizon_ui::Theme;
 use horizon_ui::look::Icon;
 use horizon_ui::look::parts::Face;
@@ -27,6 +28,48 @@ const SIDES: [((usize, bool), &str, &str); 6] = [
     ((0, false), "Left", ""),
     ((1, true), "Top", "Num 7"),
     ((1, false), "Bottom", ""),
+];
+
+struct ToolbarTool {
+    name: &'static str,
+    group: &'static str,
+    hit: Hit,
+    hint: &'static str,
+    face: for<'a> fn(&Viewport3D, &'a str) -> Face<'a>,
+    shown: fn(&EngineWorkspaceView, &Viewport3D) -> Option<bool>,
+}
+
+const TOOLS: &[ToolbarTool] = &[
+    ToolbarTool {
+        name: "Place Markers", group: "Tools", hit: Hit::PlaceMarks,
+        hint: "Place markers (M). Press M again to select the type.",
+        face: |_, _| Face::icon(Icon::MARKER), shown: |editor, _| Some(editor.places_marks()),
+    },
+    ToolbarTool {
+        name: "Grid Snap", group: "Arrange", hit: Hit::View3D(Chip::Grid), hint: STEPS_HINT,
+        face: |_, snap| Face::text(snap).with_icon(Icon::SNAP), shown: |_, view| Some(view.grid.is_some()),
+    },
+    ToolbarTool {
+        name: "Local Gizmo Axes", group: "Arrange", hit: Hit::View3D(Chip::Axes),
+        hint: "Gizmo space: local or world (X)",
+        face: |view, _| Face::text(if view.own_axes { "Local" } else { "World" }), shown: |_, view| Some(view.own_axes),
+    },
+    ToolbarTool {
+        name: "Arrange", group: "Arrange", hit: Hit::Arrange(Arrange::Menu),
+        hint: "Align, distribute or group what is selected",
+        face: |_, _| Face::text("Arrange").that_opens(), shown: |editor, _| (editor.chosen().len() > 1).then_some(false),
+    },
+    ToolbarTool {
+        name: "Ruler", group: "Measure", hit: Hit::View3D(Chip::Ruler), hint: "Ruler: measure between points",
+        face: |_, _| Face::icon(Icon::MEASURE), shown: |_, view| Some(view.ruler.active),
+    },
+    ToolbarTool {
+        name: "Isolate", group: "View", hit: Hit::Arrange(Arrange::Isolate), hint: "Isolate selection (Shift+H)",
+        face: |_, _| Face::icon(Icon::EYE),
+        shown: |editor, view| {
+            (!editor.running && (editor.selected().is_some() || view.scene.isolation_counts().is_some())).then_some(view.scene.isolation_counts().is_some())
+        },
+    },
 ];
 
 fn name_of(quality: Quality3D) -> &'static str {
@@ -98,21 +141,55 @@ fn notice(view: &Viewport3D) -> Option<Notice> {
 
 impl EngineWorkspaceView {
     /// What one works with. `snap` is what the step of the grid says.
-    pub(super) fn tools_3d<'a>(&self, view: &Viewport3D, snap: &'a str) -> Vec<Item<'a>> {
+    pub(super) fn tools_3d<'a>(&self, view: &Viewport3D, snap: &'a str, font: &Font, wide: f32) -> (Vec<Item<'a>>, Vec<(String, Hit)>) {
         let works = if self.paintable().is_some() || view.has_area() { Works::Painted } else { Works::Solid };
-        let mut items: Vec<_> = Tool::ALL.into_iter().map(|(tool, ..)| tool_item(tool, self.viewport.tool, works)).collect();
-        let marks = "Place markers (M). Press M again to select the type.";
-        items.push(Item::sign(Icon::MARKER, self.places_marks(), Hit::PlaceMarks, marks));
-        items.push(Item::Line);
-        let face = Face::text(snap).with_icon(Icon::SNAP);
-        items.push(Item::Button { face, is_on: view.grid.is_some(), hit: Hit::View3D(Chip::Grid), hint: STEPS_HINT });
-        let axes = if view.own_axes { "Local" } else { "World" };
-        items.push(Item::word(axes, view.own_axes, Hit::View3D(Chip::Axes), "Gizmo space: local or world (X)"));
-        if self.chosen().len() > 1 {
-            let hint = "Align, distribute or group what is selected";
-            items.push(Item::menu("Arrange", false, Hit::Arrange(Arrange::Menu), hint));
+        let transforms = Tool::ALL.into_iter().map(|(tool, _, name)| -> (&'static str, &'static str, Item<'a>) {
+            let name = if tool == Tool::Rect { "Paint and Block Faces" } else { name };
+            ("Tools", name, tool_item(tool, self.viewport.tool, works))
+        });
+        let actions = TOOLS.iter().filter_map(|tool| {
+            let is_on = (tool.shown)(self, view)?;
+            let item = Item::Button { face: (tool.face)(view, snap), is_on, hit: tool.hit.clone(), hint: tool.hint };
+            Some((tool.group, tool.name, item))
+        });
+        let (mut items, mut names, mut group) = (Vec::new(), Vec::new(), None);
+        for (next, name, item) in transforms.chain(actions) {
+            if group.is_some_and(|before| before != next) {
+                items.push(Item::Line);
+                names.push(None);
+            }
+            group = Some(next);
+            items.push(item);
+            names.push(Some((next, name)));
         }
-        items
+        let room = wide - plates::AWAY * 2.0;
+        if plates::width(&items, font) <= room {
+            return (items, vec![]);
+        }
+        let more = Item::Button {
+            face: Face::icon(Icon::MORE).that_opens(), is_on: false, hit: Hit::View3D(Chip::MoreTools), hint: "More tools",
+        };
+        let fit = plates::fitting(&items, font, room - more.width(font));
+        let (mut menu, mut group) = (Vec::new(), None);
+        for (item, name) in items[fit..].iter().zip(&names[fit..]) {
+            let (Item::Button { hit, .. }, Some((next, name))) = (item, name) else { continue };
+            if group != Some(*next) {
+                menu.push(heading(*next));
+                group = Some(*next);
+            }
+            menu.push(((*name).to_owned(), hit.clone()));
+        }
+        items.truncate(fit);
+        items.push(more);
+        (items, menu)
+    }
+
+    pub(in crate::engine) fn more_tools_3d(&self) -> Vec<(String, Hit)> {
+        self.view3d.borrow().as_ref().map_or_else(Vec::new, |view| view.more_tools.clone())
+    }
+
+    pub(in crate::engine) fn is_hidden_tool_3d(&self, hit: &Hit) -> bool {
+        self.view3d.borrow().as_ref().is_some_and(|view| view.more_tools.iter().any(|(_, tool)| tool == hit))
     }
 
     /// How the scene is looked at.
@@ -152,7 +229,14 @@ impl EngineWorkspaceView {
         let views = VIEWS.iter().map(|(shown, name)| entry(name, Chip::View(*shown)));
         let culls = CULLS.iter().enumerate().map(|(which, name)| entry(name, Chip::Culls(which)));
         let culls = [heading("Culling"), entry("Freeze Culling", Chip::Freeze)].into_iter().chain(culls);
-        views.chain(culls).chain([heading("Motion"), entry("Realtime", Chip::Wind)]).collect()
+        let mut entries: Vec<_> = views.chain(culls).chain([heading("Motion"), entry("Realtime", Chip::Wind)]).collect();
+        if !self.running {
+            entries.extend([heading("Show"), entry("Navigation Mesh", Chip::Navigation)]);
+            if self.view3d.borrow().as_ref().is_some_and(|view| view.navigation.shows) {
+                entries.push(entry("Test Navigation Path", Chip::NavigationPath));
+            }
+        }
+        entries
     }
 
     pub(in crate::engine) fn quality_menu(&self) -> Vec<(String, Hit)> {
@@ -174,6 +258,9 @@ impl EngineWorkspaceView {
             entries.push(("Align View to Selection".to_owned(), Hit::Arrange(Arrange::FromView)));
             entries.push(("Align with View".to_owned(), Hit::Arrange(Arrange::ToView)));
         }
+        if !self.running && let Some(view) = self.view3d.borrow().as_ref() {
+            entries.extend(view.saved_view_menu());
+        }
         entries.push(heading("View"));
         entries.extend(SIDES.map(|((axis, is_ahead), name, _)| entry(name, Chip::Look(axis, is_ahead))));
         entries.push(heading("Projection"));
@@ -188,6 +275,8 @@ impl EngineWorkspaceView {
             Chip::Frame(true) => "Shift+F",
             Chip::Flat => "Num 5",
             Chip::Look(axis, is_ahead) => SIDES.iter().find(|(side, ..)| *side == (axis, is_ahead)).map_or("", |(.., key)| key),
+            Chip::SavedView(slot) => saved_views::NUMBERS.get(slot).copied().unwrap_or(""),
+            Chip::SaveView(slot) => saved_views::SAVE_KEYS.get(slot).copied().unwrap_or(""),
             Chip::AsTheScene => self.view3d.borrow().as_ref().map_or("", |view| name_of(view.quality(Quality3D::Auto))),
             _ => "",
         }
@@ -206,6 +295,11 @@ impl EngineWorkspaceView {
             Chip::AsTheScene => Some(stage.quality == Quality3D::Auto && !view.own_detail),
             Chip::Quality(quality) => Some(stage.quality == quality),
             Chip::Detail => Some(view.sliders),
+            Chip::Grid => Some(view.grid.is_some()),
+            Chip::Axes => Some(view.own_axes),
+            Chip::Ruler => Some(view.ruler.active),
+            Chip::Navigation => Some(view.navigation.shows),
+            Chip::NavigationPath => Some(view.navigation.tests_path),
             Chip::Light(light) => Some(view.scene.light() == light),
             Chip::Flat => Some(stage.camera.is_orthographic),
             _ => None,
@@ -225,6 +319,13 @@ impl EngineWorkspaceView {
     ) {
         over.clear();
         over.plates.extend([numbers(view), legend(view.stage.debug, &view.stats)]);
+        view.ruler.draw(over, theme);
+        if !self.running {
+            view.navigation.draw(over, sight);
+        }
+        if let Some((shown, total)) = view.scene.isolation_counts() {
+            over.plates.push(Plate::new(PlateCorner::BottomLeft).line(format!("Isolated {shown} of {total} entities. Shift+H to exit.")));
+        }
         over.axes = Some(view.stage.camera.rotation());
         self.lay_marks(over, sight, &view.sight(), pointer);
         over.spot = view.carried.as_ref().and_then(|carried| carried.spot);
@@ -291,8 +392,12 @@ impl EngineWorkspaceView {
             path.handles(sight, theme, &mut over.handles, Grasp::Path);
         }
         let (dragged, bend) = (view.dragged.as_ref(), view.bend.as_ref());
+        if dragged.is_none() && bend.is_none() && !view.ruler.active {
+            self.lay_ranges(view, sight, over);
+        }
         over.held = dragged.map(|dragged| Grasp::Tool(dragged.pull.grip)).or(bend.map(|bend| Grasp::Path(bend.held)));
-        let says = dragged.map(|dragged| &dragged.says).or(bend.map(|bend| &bend.says));
+        let says = dragged.map(|dragged| &dragged.says).or(bend.map(|bend| &bend.says))
+            .or(view.range_drag.as_ref().map(|drag| &drag.says));
         over.note = self.hover.zip(says.cloned());
     }
 
@@ -540,15 +645,32 @@ mod tests {
         let view = shown.view();
         let held = view.view3d.borrow();
         let held = held.as_ref().unwrap();
-        let (tools, looks) = (view.tools_3d(held, "0.25 m"), view.looks_3d(held));
+        let (font, looks) = (Font::ui(), view.looks_3d(held));
         for (wide, rows) in [(1200.0, 1.0), (460.0, 2.0)] {
             let area = Rect::new(250.0, 90.0, wide, 600.0);
-            let below = Plates::new(&horizon_graphics::Font::ui(), area, &tools, &looks).below;
+            let (tools, _) = view.tools_3d(held, "0.25 m", &font, wide);
+            let below = Plates::new(&font, area, &tools, &looks).below;
             assert!(below > area.y + 36.0 * rows && below < area.y + 60.0 * rows, "{wide}: {below}");
         }
         let looks = shown.area(|hit| *hit == Hit::View3D(Chip::Views));
         let panel = panel(held.under_the_plates(view.view_area.get()));
         assert!(panel.y >= looks.bottom() && panel.y < looks.bottom() + 24.0, "{panel:?} below {looks:?}");
+    }
+
+    #[test]
+    fn tools_that_do_not_fit_go_into_one_menu() {
+        let shown = shown();
+        let editor = shown.view();
+        let view = editor.view3d.borrow();
+        let view = view.as_ref().unwrap();
+        let font = Font::ui();
+        let (_, wide) = editor.tools_3d(view, "0.25 m", &font, 1200.0);
+        assert!(wide.is_empty());
+        let (shown, hidden) = editor.tools_3d(view, "0.25 m", &font, 145.0);
+        let hits: Vec<_> = shown.iter().filter_map(|item| match item { Item::Button { hit, .. } => Some(hit), Item::Line => None }).collect();
+        assert_eq!(hits.last().copied(), Some(&Hit::View3D(Chip::MoreTools)));
+        assert!(hidden.iter().any(|(name, hit)| name == "Grid Snap" && *hit == Hit::View3D(Chip::Grid)));
+        assert!(hidden.iter().all(|(_, hit)| !hits.contains(&hit)));
     }
 
     #[test]

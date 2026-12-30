@@ -44,6 +44,7 @@ pub(crate) enum Do {
     Environment,
     Scatter,
     Break,
+    Drop,
 }
 
 /// One change, as a call has it.
@@ -136,6 +137,8 @@ pub(crate) struct Edited {
     pub scattered: Vec<String>,
     /// What is to break, by its path, which takes the models as well.
     pub broken: Vec<(String, super::super::breaking::Order)>,
+    /// One group per step, so that the things in each group fall together.
+    pub dropped: Vec<Vec<String>>,
 }
 
 fn three(numbers: &[f32], what: &str) -> Result<Vec3, String> {
@@ -177,7 +180,9 @@ impl Scene {
                     if matches!(step.what, Do::Add | Do::Marker | Do::Move | Do::Copy | Do::Scatter) {
                         edited.placed.extend(stands.iter().cloned());
                     }
-                    if let (Do::Scatter, [group, rest @ ..]) = (step.what, stands.as_slice()) {
+                    if step.what == Do::Drop {
+                        edited.dropped.push(stands);
+                    } else if let (Do::Scatter, [group, rest @ ..]) = (step.what, stands.as_slice()) {
                         edited.strews(group.clone(), !rest.is_empty());
                     } else if step.on_ground != Stands::AsItIs {
                         let on = if let Stands::On(names) = &step.on_ground { names.clone() } else { vec![] };
@@ -354,6 +359,13 @@ impl Scene {
                 (format!("wrote the recipe of {path}"), vec![path; 1 + usize::from(is_low)])
             }
             Do::Break => return Err("A break is a step of its own.".to_owned()),
+            Do::Drop => {
+                if !self.is_3d() {
+                    return Err("Only things in 3D scenes can be dropped.".to_owned());
+                }
+                let paths: Vec<_> = all(self)?.into_iter().map(|id| self.path_of(id)).collect();
+                (format!("drop: {}", paths.join(", ")), paths)
+            }
             Do::Environment => {
                 self.environment(step)?;
                 let path = environment3d::entity(&self.document).map(|id| self.path_of(id)).unwrap_or_default();

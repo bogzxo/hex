@@ -14,8 +14,9 @@ use horizon_ui::look::{Icon, Ink};
 use horizon_ui::theme::Tone;
 use horizon_ui::view::{Asks, Field, Parts, Rows, Said, Spot, ViewModel};
 
-use super::document::{Document, Entity, is_place};
-use super::tags;
+use super::document::{Document, Entity, is_place, unquote};
+use super::inspector::{Kind, Property};
+use super::{schema3d, tags};
 use super::thumbs::{Thumb, ThumbCache};
 
 /// Siblings whose names differ only in a trailing number fold into one row from this many.
@@ -24,6 +25,26 @@ const GROUP: usize = 4;
 const SMALL_IMAGE: f32 = 32.0;
 /// How much of the height of a line at its upper and its lower edge is for what goes beside it.
 const QUARTER: f32 = 0.25;
+
+fn uses(doc: &Document, node: &Entity, asked: &str) -> bool {
+    let matches = |path: &str| {
+        let path = unquote(path);
+        !path.is_empty() && path.to_lowercase().replace('\\', "/").contains(asked)
+    };
+    if node.base.as_deref().is_some_and(|base| matches(base) || matches(&base.replace('.', "/"))) {
+        return true;
+    }
+    let reference = |at, kind: Option<&str>, field: &super::document::Field| {
+        let raw = &doc.source[field.value.clone()];
+        matches(raw)
+            && kind.and_then(|kind| schema3d::field(kind, &field.name, |field| schema3d::editor(field.kind)))
+                .unwrap_or_else(|| Property::new(at, &field.name, raw).kind) == Kind::Reference
+    };
+    node.fields.iter().any(|field| reference(None, None, field))
+        || node.components.iter().enumerate().any(|(at, component)| {
+            component.fields.iter().any(|field| reference(Some(at), Some(&component.kind), field))
+        })
+}
 
 /// What an entity is, by the first of these components it has. A lamp in its case is a lamp, and a player with a hull a
 /// player.
@@ -57,6 +78,7 @@ const SIGNS: &[(&str, Icon)] = &[
     ("Tilemap2D", Icon::LAYOUT),
     ("CanvasLayer", Icon::LAYERS),
     ("AudioSource3D", Icon::SOUND),
+    ("AudioArea3D", Icon::SOUND),
     ("AudioSource2D", Icon::SOUND),
     ("AudioListener3D", Icon::SOUND),
     ("Footsteps3D", Icon::SOUND),
@@ -143,6 +165,7 @@ pub(super) enum Wish {
     },
     /// The list with what can be added.
     Add,
+    SelectionSets,
 }
 
 /// What the workspace knows that the tree shows.
@@ -285,6 +308,7 @@ const NOTHING: &str = "nothing";
 /// The buttons in the head.
 const ADD: &str = "add";
 const FIND: &str = "find";
+const SETS: &str = "sets";
 const REMOTE: &str = "remote";
 const LOCAL: &str = "local";
 
@@ -298,6 +322,7 @@ pub(super) struct SceneTree {
     /// Whether it shows the entities of the running game.
     is_remote: bool,
     is_running: bool,
+    is_3d: bool,
     remote_rows: Vec<(usize, String, bool)>,
     listed: Option<Listed>,
     rows: Rc<[Row]>,
@@ -329,6 +354,7 @@ impl SceneTree {
             expanded: HashSet::new(),
             is_remote: false,
             is_running: false,
+            is_3d: false,
             remote_rows: Vec::new(),
             listed: None,
             rows,
@@ -390,6 +416,7 @@ impl SceneTree {
     /// Takes what the workspace knows by now.
     pub fn learn(&mut self, now: &Now<'_>) {
         self.is_running = now.running;
+        self.is_3d = now.doc.is_some_and(Document::is_3d);
         self.is_remote &= now.running;
         let is_other = self.listed != now.listed();
         if is_other {
@@ -527,17 +554,18 @@ impl SceneTree {
         self.rows.iter().position(|row| row.at() == Some(wanted))
     }
 
-    fn matching(&self, doc: &Document, id: usize) -> bool {
+    fn matching(doc: &Document, id: usize, words: &[String]) -> bool {
         let node = &doc.entities[id];
-        self.filter.split_whitespace().all(|word| {
-            let word = word.to_lowercase();
+        words.iter().all(|word| {
             if let Some(kind) = word.strip_prefix("t:") {
                 let mut kinds = node.components.iter().map(|part| &*part.kind).chain(node.base.as_deref());
                 kinds.any(|own| own.to_lowercase().contains(kind))
             } else if let Some(tag) = word.strip_prefix("tag:") {
                 tags::of(node, &doc.source).any(|one| one.to_lowercase() == tag)
+            } else if let Some(asset) = word.strip_prefix("uses:") {
+                uses(doc, node, &asset.trim_matches('"').replace('\\', "/"))
             } else {
-                node.name.to_lowercase().contains(&word)
+                node.name.to_lowercase().contains(word.trim_matches('"'))
             }
         })
     }
@@ -560,9 +588,16 @@ impl SceneTree {
         let listing = Listing { doc, pictures: now.pictures, children };
         // A search lists every match by itself, so that none hides in a group.
         if !self.filter.trim().is_empty() {
+            let mut quoted = false;
+            let words: Vec<_> = self.filter.split(|ch: char| {
+                if ch == '"' {
+                    quoted = !quoted;
+                }
+                ch.is_whitespace() && !quoted
+            }).filter(|word| !word.is_empty()).map(str::to_lowercase).collect();
             let mut shown = vec![false; doc.entities.len()];
             for id in (0..doc.entities.len()).rev() {
-                if shown[id] || self.matching(doc, id) {
+                if shown[id] || Self::matching(doc, id, &words) {
                     shown[id] = true;
                     if let Some(parent) = doc.entities[id].parent {
                         shown[parent] = true;
@@ -702,6 +737,10 @@ impl SceneTree {
         if self.is_running { 3 } else { 1 }
     }
 
+    pub fn sets_button(&self) -> Option<usize> {
+        (self.is_3d && !self.is_running).then(|| self.add_button() + 1)
+    }
+
     fn head_tools(&self) -> Vec<Tool> {
         let icon = |id, icon, tip| Tool::new(id, "").with_icon(Some(icon)).with_tip(tip);
         let mut tools = Vec::new();
@@ -709,9 +748,12 @@ impl SceneTree {
             tools.push(Tool::choice(REMOTE, "Remote", self.is_remote).with_tip("Entities of the running game"));
             tools.push(Tool::choice(LOCAL, "Local", !self.is_remote).with_tip("Entities of the scene file"));
         }
-        tools.push(icon(FIND, Icon::SEARCH, "Search by name, t:Component or tag:value"));
+        tools.push(icon(FIND, Icon::SEARCH, "Search by name, t:Component, tag:value or uses:asset"));
         tools.push(icon(ADD, Icon::ADD, "Add an entity"));
         debug_assert_eq!(tools.iter().position(|tool| tool.id == ADD), Some(self.add_button()));
+        if self.sets_button().is_some() {
+            tools.push(icon(SETS, Icon::LIST, "Selection Sets"));
+        }
         tools
     }
 }
@@ -754,7 +796,7 @@ impl ViewModel for SceneTree {
     fn build(&self, parts: &mut Parts) {
         parts.head(HEAD, "Scene Tree", self.head_tools());
         if self.is_searching || !self.filter.is_empty() {
-            parts.field(SEARCH, Field { hint: "Name, t:Component or tag:value", is_search: true, ..Field::new(&self.filter) });
+            parts.field(SEARCH, Field { hint: "Name, type, tag or asset use", is_search: true, ..Field::new(&self.filter) });
         }
         let is_empty = self.rows.is_empty();
         if is_empty && self.filter.is_empty() && !self.is_remote && self.listed.is_some() {
@@ -781,6 +823,7 @@ impl ViewModel for SceneTree {
         match (part, said) {
             (HEAD, Said::Pressed(id)) => match id.as_str() {
                 ADD => self.wish(Wish::Add),
+                SETS => self.wish(Wish::SelectionSets),
                 FIND if self.is_searching => self.end_search(),
                 FIND => self.begin_search(),
                 id => {

@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use super::{Block, Document, Parts, base_label, block_text, joined, quoted};
-use crate::engine::{pipeline, prefabs, schema3d};
+use crate::engine::{prefabs, schema3d};
 
 /// What takes the place of an entity, by its path in the project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

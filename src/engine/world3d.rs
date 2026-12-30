@@ -171,12 +171,20 @@ fn name_layers(registry: &mut Registry, root: &Path) {
     }
 }
 
+struct Isolation {
+    paths: Vec<Vec<String>>,
+    entities: Vec<EntityId>,
+    components: Vec<ComponentId>,
+    counts: (usize, usize),
+}
+
 pub(super) struct DocumentWorld3D {
     root: PathBuf,
     source: Arc<Open>,
     assets: Assets2D,
     registry: Registry,
     pub world: World,
+    isolation: Option<Isolation>,
     /// When to look whether the scene has another landscape now.
     land_due: Option<Instant>,
     /// The sun and the sky have the daylight of a landscape.
@@ -239,6 +247,7 @@ impl DocumentWorld3D {
             assets,
             registry,
             world,
+            isolation: None,
             land_due: None,
             has_daylight: false,
             spec: None,
@@ -351,6 +360,15 @@ impl DocumentWorld3D {
 
     /// Brings the world to what was read last, without what is left out.
     fn show_part(&mut self, document: &Document) -> bool {
+        let paths = self.clear_isolation();
+        let shown = self.show_world_part(document);
+        if let Some(paths) = paths {
+            self.isolate(document, paths);
+        }
+        shown
+    }
+
+    fn show_world_part(&mut self, document: &Document) -> bool {
         let Some(spec) = self.spec.clone() else { return false };
         self.is_other_part = false;
         self.paths = None;
@@ -585,6 +603,71 @@ impl DocumentWorld3D {
             at += 1;
         }
         family
+    }
+
+    /// Leaves only these entities and their children active in the editor's world.
+    pub fn isolate(&mut self, document: &Document, paths: Vec<Vec<String>>) {
+        self.clear_isolation();
+        let Some(indices) = paths.iter().map(|path| document.at_path(path)).collect::<Option<Vec<_>>>() else { return };
+        let kept: HashSet<_> = indices.iter().flat_map(|&index| self.family(index)).collect();
+        if kept.is_empty() {
+            return;
+        }
+        let mut parents = HashSet::new();
+        for id in &kept {
+            let mut above = self.world.parent_of(*id).flatten();
+            while let Some(id) = above.filter(|id| !kept.contains(id) && parents.insert(*id)) {
+                above = self.world.parent_of(id).flatten();
+            }
+        }
+        let mut ids = Vec::new();
+        self.each(&mut |node| ids.push(node.id));
+        let mut entities = Vec::new();
+        let mut components = Vec::new();
+        for id in ids.into_iter().filter(|id| !kept.contains(id)) {
+            if parents.contains(&id) {
+                if let Some(entity) = self.world.entity(id) {
+                    components.extend(entity.component_infos().filter(|info| info.enabled).map(|info| info.id));
+                }
+            } else if self.world.parent_of(id).flatten().is_none_or(|parent| kept.contains(&parent) || parents.contains(&parent))
+                && self.world.entity(id).is_some_and(|entity| entity.enabled)
+            {
+                // Switching off the root of an excluded subtree hides its children too.
+                entities.push(id);
+            }
+        }
+        for &id in &components {
+            self.world.set_enabled(id, false);
+        }
+        for &id in &entities {
+            self.world.set_entity_enabled(id, false);
+        }
+        if landscape::wanted(&self.world).is_none() {
+            self.land_due = None;
+            if landscape::is_started(&self.world) {
+                landscape::stop(&mut self.world);
+            }
+        }
+        let counts = (kept.iter().filter(|id| self.indices.contains_key(*id)).count(), document.entities.len());
+        self.isolation = Some(Isolation { paths, entities, components, counts });
+    }
+
+    pub fn isolation_counts(&self) -> Option<(usize, usize)> {
+        self.isolation.as_ref().map(|isolation| isolation.counts)
+    }
+
+    pub fn clear_isolation(&mut self) -> Option<Vec<Vec<String>>> {
+        let isolation = self.isolation.take()?;
+        for id in isolation.components {
+            self.world.set_enabled(id, true);
+        }
+        for id in isolation.entities {
+            self.world.set_entity_enabled(id, true);
+        }
+        if !landscape::is_started(&self.world) && landscape::wanted(&self.world).is_some() {
+            self.land_due = Some(Instant::now());
+        }
+        Some(isolation.paths)
     }
 
     pub fn light(&self) -> Light {
@@ -949,6 +1032,29 @@ mod tests {
 
     fn block(world: &DocumentWorld3D, index: usize) -> &PrototypeBlock3D {
         world.world.get(world.id_of(index).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn isolating_a_child_keeps_its_pose_and_ends_when_it_is_deleted() {
+        let text = "scene 3d\nentity Parent {\n    position: (3, 2, 1),\n    PrototypeBlock3D block {},\n    entity Child {\n        PrototypeBlock3D block {},\n    }\n}\nentity Other {\n    PrototypeBlock3D block {},\n}\n";
+        let (mut world, mut document) = open(text.to_owned());
+        let parent = world.id_of(0).unwrap();
+        let child = world.id_of(1).unwrap();
+        let other = world.id_of(2).unwrap();
+        let pose = world.world.world_matrix(child).unwrap();
+        let shown = |world: &DocumentWorld3D| world.world.entity(parent).unwrap().enabled_components::<PrototypeBlock3D>().count();
+        world.isolate(&document, vec![vec!["Parent".to_owned(), "Child".to_owned()]]);
+        assert_eq!(world.isolation_counts(), Some((1, 3)));
+        assert_eq!(shown(&world), 0);
+        assert_eq!(world.world.world_matrix(child), Some(pose));
+        assert!(world.world.hierarchy_enabled(child) && !world.world.hierarchy_enabled(other));
+        assert_eq!(document.source, text);
+
+        document.delete_all(&[1]).unwrap();
+        assert!(world.read(&document));
+        assert_eq!(world.isolation_counts(), None);
+        assert_eq!(shown(&world), 1);
+        assert!(world.world.hierarchy_enabled(other));
     }
 
     /// Without them a road isn't painted, since it says which layer by its name.

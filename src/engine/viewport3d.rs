@@ -3,10 +3,15 @@
 
 mod arrange;
 mod breaking;
+mod drop;
 mod ground;
 pub(super) mod measure;
 mod over;
 mod repeat;
+mod navigation;
+mod ranges;
+mod ruler;
+mod saved_views;
 pub(super) mod scatter;
 mod scattering;
 mod wayside;
@@ -112,6 +117,13 @@ pub(super) enum Chip {
     Quality(Quality3D),
     /// The menu of where the view looks from.
     Cameras,
+    /// The tools that don't fit on the toolbar.
+    MoreTools,
+    Ruler,
+    Navigation,
+    NavigationPath,
+    SavedView(usize),
+    SaveView(usize),
     /// Goes to where what is selected fills the view, or everything.
     Frame(bool),
     /// Looks from an end of an axis: which one, and whether it is the end that the axis points to.
@@ -489,6 +501,7 @@ enum Hold {
 pub(super) enum Grasp {
     Tool(Grip),
     Path(path3d::Held),
+    Range(ranges::Grip),
 }
 
 /// What lies over a 3D scene, but for the plates with buttons and the panels.
@@ -642,6 +655,11 @@ pub(super) struct Viewport3D {
     scattering: Option<scattering::Scattering>,
     wayside: Option<wayside::Wayside>,
     breaking: Option<breaking::Breaking>,
+    falling: Option<drop::Falling>,
+    ruler: ruler::Ruler,
+    navigation: navigation::Navigation,
+    range_drag: Option<ranges::Drag>,
+    saved_views: saved_views::SavedViews,
     /// Chunks or rubble that are being written.
     baking: Option<breaking::Baking>,
     /// Where the panel of these two is.
@@ -702,6 +720,7 @@ pub(super) struct Viewport3D {
     own_detail: bool,
     /// How far down the plates reach, whose menus and panels are below them.
     top: f32,
+    more_tools: Vec<(String, Hit)>,
     /// Where the panels were in the last frame. The brush paints nothing below them.
     panels: Vec<Rect>,
     /// Whether the sliders are open, and whether the counts are shown.
@@ -725,6 +744,7 @@ const MOST_KEPT: usize = 4;
 
 impl Viewport3D {
     pub(super) fn new(library: Rc<Library3D>, path: &Path) -> Self {
+        let saved_views = saved_views::SavedViews::read(&library.root);
         Self {
             path: path.to_owned(),
             scene: DocumentWorld3D::new(&library.root),
@@ -760,6 +780,7 @@ impl Viewport3D {
             detail: Detail::default(),
             own_detail: false,
             top: plates::BELOW,
+            more_tools: Vec::new(),
             panels: Vec::new(),
             sliders: false,
             counts: false,
@@ -773,6 +794,11 @@ impl Viewport3D {
             scattering: None,
             wayside: None,
             breaking: None,
+            falling: None,
+            ruler: ruler::Ruler::default(),
+            navigation: navigation::Navigation::default(),
+            range_drag: None,
+            saved_views,
             baking: None,
             tool_stands: tool_panel::Stands::default(),
         }
@@ -903,6 +929,12 @@ impl Viewport3D {
             return;
         }
         self.leave_chunks();
+        self.forget_fall();
+        self.scene.clear_isolation();
+        self.more_tools.clear();
+        self.ruler = ruler::Ruler::default();
+        self.navigation = navigation::Navigation::default();
+        self.range_drag = None;
         (self.presets, self.looks) = (None, None);
         // The game may be over by the time somebody comes back.
         self.followed = None;
@@ -1128,13 +1160,13 @@ impl Viewport3D {
     /// Where the handles of an entity stand.
     fn stand(&self, document: &Document, index: usize) -> Stand {
         let ahead = self.dragged.iter().flat_map(|dragged| &dragged.ahead).find(|(other, _)| *other == index);
-        let world = match ahead {
+        let world = self.falling.as_ref().and_then(|falling| falling.world_of(index)).unwrap_or_else(|| match ahead {
             Some((_, place)) => {
                 let parent = document.entities[index].parent;
                 parent.map_or(glam::Affine3A::IDENTITY, |parent| document.world3(parent)) * place.matrix()
             }
             None => document.world3(index),
-        };
+        });
         let (_, own, _) = world.to_scale_rotation_translation();
         let own_block = document.entities[index].component(BLOCK);
         let shape = own_block.and_then(|block| document::field_value(&block.fields, &document.source, &["shape"]));
@@ -1457,7 +1489,7 @@ impl Viewport3D {
 
     /// Whether a handle is held.
     const fn drags(&self) -> bool {
-        self.dragged.is_some() || self.bend.is_some()
+        self.dragged.is_some() || self.bend.is_some() || self.range_drag.is_some()
     }
 
     /// Something other than the camera is held from here on.
@@ -1531,7 +1563,9 @@ impl EngineWorkspaceView {
             return;
         }
         let snap = view.grid.map_or("No snap".to_owned(), |step| format!("{step} m"));
-        let (tools, looks) = (self.tools_3d(view, &snap), self.looks_3d(view));
+        let (tools, more_tools) = self.tools_3d(view, &snap, ctx.font, area.width);
+        view.more_tools = more_tools;
+        let looks = self.looks_3d(view);
         let plates = Plates::new(ctx.font, area, &tools, &looks);
         plates.cover(hits);
         view.top = plates.below - area.y;
@@ -1547,6 +1581,7 @@ impl EngineWorkspaceView {
             over.lay(ctx.font, area);
             self.foot.set(area.bottom() - over.foot(PlateCorner::BottomLeft));
             over.paint(ctx, &sight, pointer.filter(|_| !view.stage.is_held()));
+            view.ruler.paint_labels(ctx, &sight, view.under_the_plates(area));
         }
         // Over the handles, which would lie across the buttons.
         self.paint_plates(ctx, &plates, hits);
@@ -1589,13 +1624,40 @@ impl EngineWorkspaceView {
             Chip::Qualities => return self.turn_menu(Popup::Qualities),
             Chip::Lights => return self.turn_menu(Popup::Lights),
             Chip::Cameras => return self.turn_menu(Popup::Cameras),
+            Chip::MoreTools => return self.turn_menu(Popup::MoreTools),
             // An entry of an open menu closes it, and for the others there is none.
             _ => self.popup = None,
         }
         let selected = self.selected();
         let Some(view) = self.view3d.get_mut() else { return };
         match chip {
-            Chip::Views | Chip::Qualities | Chip::Lights | Chip::Cameras => {}
+            Chip::Views | Chip::Qualities | Chip::Lights | Chip::Cameras | Chip::MoreTools => {}
+            Chip::Ruler => {
+                view.ruler.active = !view.ruler.active;
+                view.ruler.clear();
+                if view.ruler.active {
+                    view.navigation.tests_path = false;
+                    view.navigation.clear_path();
+                }
+            }
+            Chip::Navigation if !self.running => view.navigation.toggle(),
+            Chip::NavigationPath if !self.running && view.navigation.shows => {
+                view.navigation.tests_path = !view.navigation.tests_path;
+                view.navigation.clear_path();
+                if view.navigation.tests_path {
+                    view.ruler.active = false;
+                    view.ruler.clear();
+                }
+            }
+            Chip::Navigation | Chip::NavigationPath => {}
+            Chip::SavedView(slot) if !self.running => view.recall_saved_view(slot),
+            Chip::SaveView(slot) if !self.running => {
+                let name = selected.and_then(|index| self.document.as_ref()?.entities.get(index)).map(|entity| entity.name.as_str());
+                if let Err(why) = view.save_view(slot, name) {
+                    self.result(Err(why));
+                }
+            }
+            Chip::SavedView(_) | Chip::SaveView(_) => {}
             Chip::Light(light) => view.scene.set_light(light),
             Chip::View(shown) => view.stage.debug = shown,
             Chip::Freeze => view.stage.frozen = !view.stage.frozen,
@@ -1818,6 +1880,7 @@ impl EngineWorkspaceView {
     pub(super) fn tick_3d(&mut self, ctx: &mut EventCtx, dt: f32) {
         self.tick_marks(ctx);
         self.tick_cells(ctx);
+        let selected = self.selected();
         let Some(view) = self.view3d.get_mut() else { return };
         let mut problems = std::mem::take(&mut view.scene.problems);
         problems.extend(self.tick_models(ctx));
@@ -1837,6 +1900,15 @@ impl EngineWorkspaceView {
             ctx.redraw();
             ctx.request_smooth();
         }
+        if view.read_ruler() {
+            ctx.redraw();
+        }
+        if !self.running
+            && let Some(document) = &self.document
+            && let Some(changed) = view.follow_navigation(document, selected)
+        {
+            if changed { ctx.redraw(); } else { ctx.redraw_after(LOADING); }
+        }
         self.follow_way();
         match self.follow_break(dt) {
             Some(0.0) => {
@@ -1845,6 +1917,10 @@ impl EngineWorkspaceView {
             }
             Some(again) => ctx.redraw_after(again),
             None => {}
+        }
+        if self.follow_fall(dt) {
+            ctx.redraw();
+            ctx.request_smooth();
         }
         if self.tend_scatter() {
             ctx.redraw_after(LOADING);
@@ -2321,7 +2397,7 @@ impl EngineWorkspaceView {
     /// Takes hold of a handle of the selection, if one is under the pointer. With `copy` a copy goes with it and
     /// the entity stays.
     fn grab_3d(&mut self, point: Vec2, area: Rect, copy: bool) -> bool {
-        if !copy && self.grab_path(point, area) {
+        if !copy && (self.grab_range(point, area) || self.grab_path(point, area)) {
             return true;
         }
         let Some(mut index) = self.selected() else { return false };
@@ -2408,7 +2484,7 @@ impl EngineWorkspaceView {
     }
 
     fn pull_3d(&mut self, point: Vec2, area: Rect, free: bool, both: bool) {
-        if self.bend_path(point, area, free, both) {
+        if self.pull_range(point, area, free) || self.bend_path(point, area, free, both) {
             return;
         }
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return };
@@ -2514,7 +2590,7 @@ impl EngineWorkspaceView {
     pub(super) fn release_3d(&mut self, keep: bool) {
         let Some(view) = self.view3d.get_mut() else { return };
         view.let_go();
-        if self.end_area() || self.end_stroke(keep) || self.end_bend(keep) {
+        if self.end_area() || self.end_stroke(keep) || self.end_range(keep) || self.end_bend(keep) {
             return;
         }
         let Some(view) = self.view3d.get_mut() else { return };
@@ -2644,6 +2720,17 @@ impl EngineWorkspaceView {
                 // Alt goes round what is chosen, whatever is under the pointer. After F that is a handle more often
                 // than not.
                 let Modifiers { alt, shift, .. } = event.modifiers;
+                if bare && free && !alt && !self.space && p.button == MouseButton::Left
+                    && self.view3d.get_mut().as_mut().is_some_and(|view| {
+                        view.ask_ruler(p.position, area, shift) || !self.running && view.ask_route(p.position, area)
+                    })
+                {
+                    self.popover = None;
+                    ctx.focus();
+                    ctx.consume();
+                    ctx.redraw();
+                    return true;
+                }
                 if bare && free && !alt && !self.space && p.button == MouseButton::Left && self.picks_of_break(p.position, area) {
                     self.popover = None;
                     ctx.focus();
@@ -2845,6 +2932,33 @@ impl EngineWorkspaceView {
                     && (matches!(key, Key::Delete | Key::F2) || event.modifiers.primary() && !matches!(key, Key::S))
                 {
                     // Whatever makes entities, takes them away or chooses others waits until the handle is let go.
+                    true
+                } else if *down && !open && !self.running && !view.drags() && !view.stage.is_held()
+                    && !event.modifiers.primary() && !event.modifiers.alt
+                    && let Some(slot) = saved_views::slot(*key)
+                    && (event.modifiers.shift || view.has_saved_view(slot))
+                {
+                    let chip = if event.modifiers.shift { Chip::SaveView(slot) } else { Chip::SavedView(slot) };
+                    self.press_3d(chip);
+                    ctx.redraw();
+                    true
+                } else if *key == Key::H && *down && !open && !self.running && !view.drags()
+                    && event.modifiers.shift && !event.modifiers.primary() && !event.modifiers.alt
+                {
+                    self.arrange(Arrange::Isolate);
+                    ctx.redraw();
+                    true
+                } else if *key == Key::Escape && *down && !open && view.is_falling() {
+                    view.forget_fall();
+                    ctx.redraw();
+                    true
+                } else if *key == Key::Escape && *down && !open && view.ruler.active {
+                    view.ruler.clear();
+                    ctx.redraw();
+                    true
+                } else if *key == Key::Escape && *down && !open && view.navigation.tests_path {
+                    view.navigation.clear_path();
+                    ctx.redraw();
                     true
                 } else if *key == Key::Escape && *down && !open && view.trial.is_some() {
                     view.trial = None;

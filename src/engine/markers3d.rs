@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use glam::{Affine3A, Quat, Vec2, Vec3};
-use horizon::components3d::{Collider3D, EnvironmentVolume3D, FogShape3D, FogVolume3D};
+use horizon::components3d::{AudioArea3D, AudioAreaShape3D, Collider3D, EnvironmentVolume3D, FogShape3D, FogVolume3D};
 use horizon::render3d::{PickAnswer, PickTicket};
 use horizon::scene::EntityId;
 use horizon::scene3d::Extractor3D;
@@ -54,6 +54,7 @@ const OF_ENGINE: &[(&str, &str, u32)] = &[
     ("OmniLight3D", "light", 0xE9D35B),
     ("SpotLight3D", "light", 0xE9D35B),
     ("AudioSource3D", "sound", 0x5CCFCB),
+    ("AudioArea3D", "sound", 0x5CCFCB),
     ("AudioListener3D", "radio", 0x5CCFCB),
     (VOLUME, CLOUD, 0x5CCFCB),
     (FOG, CLOUD, 0xC9C4DA),
@@ -200,7 +201,7 @@ fn collect(scene: &DocumentWorld3D, document: &Document, index: &Index) -> Vec<M
             let marker = &kind.kind.marker;
             (Some(kind.kind.name.clone()), Some(marker.icon), marker.color, marker.shape)
         } else if let Some((kind, icon, color)) = OF_ENGINE.iter().find(|(kind, ..)| node.kinds().any(|one| one == *kind)) {
-            (None, Some(*icon), *color, if [VOLUME, FOG].contains(kind) { Shape::Volume } else { Shape::Point })
+            (None, Some(*icon), *color, if [VOLUME, FOG, "AudioArea3D"].contains(kind) { Shape::Volume } else { Shape::Point })
         } else if is_own && node.kinds().next().is_none() && node.is_leaf() && document.entities[at].base.is_none() {
             (None, None, 0xC9C4DA, Shape::Point)
         } else {
@@ -327,6 +328,9 @@ impl Marks {
                     volume(scene, mark, place, color, is_marked).for_each(|shape| over.shapes.push(shape));
                     let fog = scene.world.get::<FogVolume3D>(mark.id).into_iter();
                     fog.flat_map(|fog| fog_shapes(fog, place, color, is_marked)).for_each(|shape| over.shapes.push(shape));
+                    if let Some(area) = scene.world.get::<AudioArea3D>(mark.id) {
+                        audio_area_shapes(area, place, color, is_marked).for_each(|shape| over.shapes.push(shape));
+                    }
                 }
                 Shape::Figure => over.shapes.push(figure(place, color)),
                 Shape::Point => {}
@@ -389,6 +393,22 @@ fn fog_shapes(fog: &FogVolume3D, place: Affine3A, color: Color, is_marked: bool)
     let full = 1.0 - fog.edge_fade.clamp(0.0, 1.0);
     let inner = (is_marked && full > 0.0 && full < 1.0).then(|| overlay::Shape::new(form(half * full)).lined(1.0, color.with_alpha(color.a * 0.4)));
     [whole].into_iter().chain(inner)
+}
+
+fn audio_area_shapes(area: &AudioArea3D, place: Affine3A, color: Color, is_marked: bool) -> impl Iterator<Item = overlay::Shape> + use<> {
+    let shapes = area.outline(place.into()).map(|(pose, half)| {
+        let place = Affine3A::from(pose);
+        let form = |half| match area.shape {
+            AudioAreaShape3D::Box => Form::Box { place, half },
+            AudioAreaShape3D::Sphere => Form::Ellipsoid { place, half },
+        };
+        let inner = overlay::Shape::new(form(half)).lined(if is_marked { 1.8 } else { 1.0 }, color);
+        let outer = (is_marked && area.fade.is_finite() && area.fade > 0.0).then(|| {
+            overlay::Shape::new(form(half + Vec3::splat(area.fade))).lined(1.0, color.with_alpha(color.a * 0.55))
+        });
+        [Some(inner), outer]
+    });
+    shapes.into_iter().flatten().flatten()
 }
 
 /// Half of the box around a collider.
