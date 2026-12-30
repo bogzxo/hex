@@ -268,6 +268,10 @@ The Engine workspace has these tools for 3D scenes. Each change is one undo step
 - **Building Kit:** Open the palette to place project prefabs that have a `KitPiece3D` on their root. Press **R** to turn a piece. Matching connections snap together. Use **Row** or **Area** to place several at once.
 - **Copies:** Arrange > Array in the context menu places copies in a line, in a circle or mirrored.
 
+## Garment layers
+
+The Outfit page lists the outermost garment first. In the garment inspector, choose **Layer** to set its order from 0 to 9. **Default** follows the slot. For example, set a tucked top to layer 3 so it sits below trousers at layer 4. The Outfit page warns when two garments on the same layer cover a common measured skin zone. Choose **Detect Covers** after changing the layers.
+
 ## Saved outfits
 
 An `.outfit.hor` file stores the worn garments with their tint, denier and wear. In the Character Editor, choose **Outfit > Save as Outfit…** to save the current combination. Choose a saved outfit in the list to wear it again.
