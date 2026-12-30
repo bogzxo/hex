@@ -29,3 +29,11 @@ test(/^assets3d::tests::(large_arrays_change_one_after_the_other|bumps_go_into_t
 | test(/^the_games_of_the_skill_can_be_played/)
 """
 slow-timeout = { period = "60s", terminate-after = 5 }
+
+# These two install again and again, with a little more room on the disk each time. Beside two builds they take about a minute.
+[[profile.default.overrides]]
+filter = """
+test(=a_disk_that_gets_full_while_installing_is_empty_again)
+| test(=a_disk_that_gets_full_while_updating_has_the_old_version_and_its_room_back)
+"""
+slow-timeout = { period = "60s", terminate-after = 3 }
