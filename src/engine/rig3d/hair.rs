@@ -5,8 +5,7 @@ use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, channel, sync_channel};
-use std::thread::JoinHandle;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Instant;
 
 use glam::{Affine3A, Vec3};
@@ -28,7 +27,7 @@ use horizon_ui::units::Unit;
 use horizon_ui::view::{Parts, Rows, Said};
 
 use super::super::document::{number, unquote};
-use super::super::file_editor::{ProjectSave, save_project_copy, save_project_file};
+use super::super::file_editor::{ProjectSave, ProjectTask, save_confirmed_project_copy, save_project_file};
 use super::super::prefabs::parse_tint;
 use super::Wearer;
 use super::desk::is_plain;
@@ -98,17 +97,8 @@ enum Written {
 }
 
 struct Saving {
-    answer: Receiver<(Open, Result<Written, String>)>,
-    thread: Option<JoinHandle<()>>,
+    task: ProjectTask<(Open, Result<Written, String>)>,
     style: Arc<HairStyle>,
-}
-
-impl Drop for Saving {
-    fn drop(&mut self) {
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
 }
 
 #[derive(Default)]
@@ -319,15 +309,13 @@ impl HairPage {
         if self.saving.is_some() {
             return Ok(());
         }
-        let Some(open) = &self.open else {
+        let Some(open) = self.open.take() else {
             return Err("There is no groom to save".into());
         };
         let style = open.edit.style().clone();
-        let (give, take) = sync_channel::<Open>(1);
-        let (tell, answer) = channel();
         let (root, file) = (self.root.clone(), self.file.clone());
-        let thread = std::thread::Builder::new().name("hair-save".into()).spawn(move || {
-            let Ok(mut open) = take.recv() else { return };
+        let mut task = ProjectTask::default();
+        let started = task.start_with(open, move |mut open| {
             let bytes = open.edit.file();
             let result = match action {
                 Write::Here { disk, other } => save_project_file(&root, Path::new(&file), &bytes, |source| {
@@ -337,33 +325,27 @@ impl HairPage {
                     ProjectSave::Written => Written::Here(of_bytes(&bytes)),
                     ProjectSave::Changed(source) => Written::Changed(source.as_deref().map(of_bytes)),
                 }),
-                Write::Copy(target) => save_project_copy(&root, &target, &bytes).map(|()| Written::Copy(target)),
+                Write::Copy(target) => save_confirmed_project_copy(&root, &target, &bytes).map(|()| Written::Copy(target)),
             };
-            drop(tell.send((open, result)));
-        }).map_err(|error| format!("Can't start saving {}: {error}", self.file))?;
-        if let Err(error) = give.send(self.open.take().unwrap()) {
-            self.open = Some(error.0);
-            return Err(format!("Can't start saving {}", self.file));
+            (open, result)
+        });
+        if let Err((open, why)) = started {
+            self.open = Some(open);
+            return Err(why);
         }
         self.check_again |= self.checking.take().is_some();
-        self.saving = Some(Saving { answer, thread: Some(thread), style });
+        self.saving = Some(Saving { task, style });
         self.shows_saved = false;
         self.say(format!("Saving {}?", self.title()), false);
         Ok(())
     }
 
     fn finish_write(&mut self, until: Option<Instant>) -> Option<Result<PathBuf, String>> {
-        let saving = self.saving.as_ref()?;
-        let result = match until {
-            Some(until) => saving.answer.recv_timeout(until.saturating_duration_since(Instant::now())),
-            None => saving.answer.recv().map_err(|_| RecvTimeoutError::Disconnected),
-        };
+        let result = self.saving.as_mut()?.task.finish(until)?;
         let (open, result) = match result {
             Ok(result) => result,
-            Err(RecvTimeoutError::Timeout) => return None,
-            Err(RecvTimeoutError::Disconnected) => {
+            Err(why) => {
                 self.saving = None;
-                let why = format!("Saving {} was interrupted", self.file);
                 self.say(why.clone(), true);
                 return Some(Err(why));
             }
