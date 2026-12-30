@@ -475,12 +475,13 @@ impl<'a> Reads<'a> {
             let is_shared = |entry: &&Entry| entry.owner.as_deref().is_some_and(|owner| link_to(owner) == link)
                 && (alias.worlds.is_empty() || entry.worlds.is_empty() || entry.worlds.iter().any(|world| alias.worlds.contains(world)));
             let fields: Vec<_> = self.all.entries.iter().filter(is_shared).cloned().collect();
-            let (name, worlds) = (alias.name.clone(), alias.worlds.clone());
+            let (name, worlds, group) = (alias.name.clone(), alias.worlds.clone(), alias.group.clone());
             self.all.add(alias);
             for mut field in fields {
                 if !worlds.is_empty() {
                     field.worlds.clone_from(&worlds);
                 }
+                field.group.clone_from(&group);
                 self.all.add(Entry { name: format!("{name}.{}", field.last()), owner: Some(name.clone()), ..field });
             }
         }

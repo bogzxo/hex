@@ -59,16 +59,17 @@ fn every_name_of_the_engine_and_the_library_can_be_looked_up() {
 fn a_components_list_has_the_fields_of_its_items() {
     let mut reference = Reference::default();
     reference.read(0, ENGINE, "# Reference
-## 2D: components
+## 2D: names in a script
+### `Stripe`
+| | Type | |
+| --- | --- | --- |
+| `width` | float | How wide a stripe is. |
+## 3D: names in a script
 ### `Stripe`
 | | Type | |
 | --- | --- | --- |
 | `width` | float | How wide a stripe is. |
 ## 3D: components
-### `Stripe`
-| | Type | |
-| --- | --- | --- |
-| `width` | float | How wide a stripe is. |
 ### `Panel`
 | | Type | |
 | --- | --- | --- |
@@ -80,6 +81,7 @@ fn a_components_list_has_the_fields_of_its_items() {
     assert_eq!(parts[0].name, "Panel.stripes.width");
     assert_eq!(parts[0].says, "How wide a stripe is.");
     assert_eq!(parts[0].worlds, ["3D"]);
+    assert_eq!(parts[0].place(), "3D, components");
 }
 
 #[test]
