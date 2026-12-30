@@ -15,7 +15,7 @@ use horizon::components3d::{GarmentFile, Hair3D};
 use horizon::graphics::{Filter, Image};
 use horizon::hair3d::{HairEdit, HairHint, HairHintMark, HairRegionPoint, HairTool};
 use horizon::render3d::StrandAt;
-use horizon::render3d::hair::{Brush, DENSE, HairRegion, HairRing, HairStyle, HeadField, LONGEST, MOST_PARTINGS, MOST_RINGS};
+use horizon::render3d::hair::{Brush, DENSE, GuideMap, HairRegion, HairRing, HairStyle, HeadField, LONGEST, MOST_PARTINGS, MOST_RINGS};
 use horizon::render3d::nanite::mesh3d::import::{FolderFiles, ImportFiles};
 use horizon::scene::{ComponentId, EntityId, World};
 use horizon::scene3d::HairStyles3D;
@@ -56,6 +56,7 @@ const HINTS: [(HairHint, &str, &str); 3] = [
 ];
 const LENGTH: &str = "region-length";
 const DENSITY: &str = "region-density";
+const REGION_MAPS: [(&str, &str, GuideMap); 3] = [("region-clump", "Clumping", GuideMap::Clump), ("region-wave", "Wave", GuideMap::Wave), ("region-frizz", "Frizz", GuideMap::Frizz)];
 const REGION_NAMES: [&str; 5] = ["Fringe", "Crown", "Sides", "Nape", "Tail"];
 
 fn grouped(number: usize) -> String {
@@ -216,7 +217,7 @@ pub(super) struct HairPage {
     held: Option<Held>,
     region: Option<HairRegion>,
     region_drag: Option<RegionDrag>,
-    region_number: Option<(HairRegion, bool)>,
+    region_number: Option<(HairRegion, &'static str)>,
     control: Option<ControlTool>,
     parting_drag: Option<PartingDrag>,
     selected_parting: Option<usize>,
@@ -366,18 +367,24 @@ impl HairPage {
                 let values = amounts.map_or_else(|| "—".into(), |(length, density)| format!("{length:.1}×   {density:.1}×"));
                 blocks.push(Block::Tools(vec![pick, Tool::words(values).at_end()]));
             }
-            if let Some((length, density)) = self.region.and_then(|region| open.edit.region_amounts(region)) {
-                let field = |id, name, value, high| Block::Row(PageRow::new(id, name, Holds::Number {
+            if let Some((region, (length, density))) = self.region.and_then(|region| Some((region, open.edit.region_amounts(region)?))) {
+                let field = |id, name, value, high, unit| Block::Row(PageRow::new(id, name, Holds::Number {
                     value: f64::from(value),
                     range: [0.0, high],
                     step: 0.05,
-                    unit: Unit::times("×", 1.0),
+                    unit,
                     has_slider: true,
                     is_whole: false,
                 }));
-                blocks.push(Block::section(REGION_NAMES[self.region.unwrap() as usize]));
-                blocks.push(field(LENGTH, "Length", length, f64::from(LONGEST)));
-                blocks.push(field(DENSITY, "Density", density, f64::from(u8::MAX) / f64::from(DENSE)));
+                blocks.push(Block::section(region.name()));
+                let multiple = Unit::times("×", 1.0);
+                blocks.push(field(LENGTH, "Length", length, f64::from(LONGEST), multiple));
+                blocks.push(field(DENSITY, "Density", density, f64::from(u8::MAX) / f64::from(DENSE), multiple));
+                for (id, name, map) in REGION_MAPS {
+                    if let Some(value) = open.edit.region_map(region, map) {
+                        blocks.push(field(id, name, value, 1.0, Unit::times("", 1.0)));
+                    }
+                }
             }
         }
         if self.hints.iter().any(|marks| !marks.is_empty()) {
@@ -517,16 +524,22 @@ impl HairPage {
         }
     }
 
-    fn adjust_region(&mut self, length: Option<f32>, density: Option<f32>) {
-        let Some(region) = self.region else { return };
-        let number = (region, length.is_some());
+    fn begin_region_number(&mut self, id: &'static str, name: &str) -> Option<HairRegion> {
+        let region = self.region?;
+        let number = (region, id);
         if self.region_number != Some(number) {
             self.let_go(true);
             self.region_number = Some(number);
         }
         if let Some(open) = &mut self.open {
-            let field = if length.is_some() { "Length" } else { "Density" };
-            open.edit.begin_named_stroke(format!("{field} in {}", REGION_NAMES[region as usize]));
+            open.edit.begin_named_stroke(format!("{name} in {}", region.name()));
+        }
+        Some(region)
+    }
+
+    fn adjust_region(&mut self, length: Option<f32>, density: Option<f32>) {
+        let (id, name) = if length.is_some() { (LENGTH, "Length") } else { (DENSITY, "Density") };
+        if let Some(region) = self.begin_region_number(id, name) && let Some(open) = &mut self.open {
             self.revision += u64::from(open.edit.set_region(region, length, density));
         }
     }
@@ -1014,10 +1027,18 @@ impl PageModel for HairPage {
                     self.use_hint(&id);
                 }
             }
-            Said::Details(DetailsEvent::Entered(id) | DetailsEvent::Left(id)) if id == LENGTH || id == DENSITY => self.finish_number(true),
+            Said::Details(DetailsEvent::Entered(id) | DetailsEvent::Left(id)) if id == LENGTH || id == DENSITY || REGION_MAPS.iter().any(|(known, ..)| *known == id) => self.finish_number(true),
             Said::Details(DetailsEvent::Number(id, value)) if id == LENGTH => self.adjust_region(Some(value as f32), None),
             Said::Details(DetailsEvent::Number(id, value)) if id == DENSITY => self.adjust_region(None, Some(value as f32)),
-            Said::Details(DetailsEvent::Number(id, value)) => self.set(&id, value),
+            Said::Details(DetailsEvent::Number(id, value)) => {
+                if let Some((id, name, map)) = REGION_MAPS.into_iter().find(|(known, ..)| *known == id) {
+                    if let Some(region) = self.begin_region_number(id, name) && let Some(open) = &mut self.open {
+                        self.revision += u64::from(open.edit.set_region_map(region, map, value as f32));
+                    }
+                } else {
+                    self.set(&id, value);
+                }
+            }
             Said::Details(DetailsEvent::Switched(id, is_on)) if id == KEEP_LENGTH => {
                 self.brush.keeps_length = is_on;
                 self.revision += 1;
