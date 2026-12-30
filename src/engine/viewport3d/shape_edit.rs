@@ -748,12 +748,12 @@ impl Viewport3D {
         if let Some(edit) = &self.shape_edit {
             let mut lines = edit.lines();
             if self.shape_writing && let Some(footer) = lines.last_mut() {
-                *footer = Line::Said(CLOSE, "Saving shape?".into(), "");
+                *footer = Line::Said(CLOSE, "Saving shape…".into(), "");
             }
             return Some(lines);
         }
         if self.shape_writing {
-            return Some(vec![Line::Title("Edit Shape"), Line::Note("Saving shape?".into())]);
+            return Some(vec![Line::Title("Edit Shape"), Line::Note("Saving shape…".into())]);
         }
         let target = self.shape_target.as_ref()?;
         let note = target.unreadable.as_ref().map_or("Reading shape…", |(_, why)| why);
@@ -1003,6 +1003,8 @@ entity Block { BlockMesh3D shape { mesh: "old.block.json" } }
         doc.now_on_disk(&before);
         view.view3d.get_mut().as_mut().unwrap().shape_edit.as_mut().unwrap().selection = Some(Selection::Face(0));
         view.press_shape(Part::Press(EXTRUDE));
+        let lines = view.view3d.get_mut().as_ref().unwrap().shape_lines().unwrap();
+        assert!(matches!(lines.last(), Some(Line::Said(_, label, _)) if label == "Saving shape\u{2026}"));
         assert_eq!(view.unsaved_documents(), ["Block.scene.hor"]);
         assert!(view.save());
         let doc = view.document.as_ref().unwrap();
