@@ -13,10 +13,11 @@ use horizon_input::Key;
 use horizon_ui::Theme;
 use horizon_ui::overlay::{Form, Shape};
 
-use super::super::document::{self, Document, Stroke as Step, next_revision};
-use super::super::file_editor::{project_file, save_project_file};
+use super::super::document::{self, Document, FileChange, Stroke as Step, next_revision};
+use super::super::file_editor::{ProjectSave, project_file, remove_project_file, save_project_file};
 use super::super::ground3d::{Kept, free_path};
 use super::super::growth_paint::{self, GrownStroke, GrowthPaints, painted_name};
+use super::super::scene_change::{SceneChange, SceneFiles};
 use super::super::EngineWorkspaceView;
 use super::tool_panel::{Line, Part, Tracks, grown, share_of};
 use super::{LOADING, Viewport3D, wake};
@@ -202,7 +203,7 @@ impl Growing {
     }
 
     pub(super) fn hint(&self) -> &'static str {
-        if self.ready { "[ and ] change size. Ctrl erases." }
+        if self.ready { "Drag to paint. Ctrl erases, Shift smooths. [ and ] change the size." }
         else if self.coat().is_some() { "Waiting for the model surface." }
         else { "Choose a kind and press Grow to prepare it for painting." }
     }
@@ -236,6 +237,22 @@ struct Stroke {
     patch: Patch,
     brush: Brush,
     last: Vec2,
+}
+
+/// A newly written preset stays only if the scene accepts the associated edit.
+struct NewMaterial {
+    root: PathBuf,
+    relative: String,
+    text: String,
+    keep: bool,
+}
+
+impl Drop for NewMaterial {
+    fn drop(&mut self) {
+        if !self.keep {
+            _ = remove_project_file(&self.root, Path::new(&self.relative), |disk| disk == Some(self.text.as_bytes()));
+        }
+    }
 }
 
 fn source_paint(root: &Path, document: &Document, world: &World, name: &str, size: f32) -> Result<(PathBuf, Arc<GrowthFile3D>), String> {
@@ -416,7 +433,6 @@ impl EngineWorkspaceView {
 
         let kind = open.preset().ok_or("Choose a kind of growth.")?;
         let name = KINDS[kind];
-        let root = &view.library.root;
         if document.part_name_taken(index, name) {
             return Err(format!("There is already a part named {name} on this model."));
         }
@@ -425,17 +441,38 @@ impl EngineWorkspaceView {
         let surface = if kind == 2 { "stone" } else { "grass" };
         let color = COLORS[kind];
         let text = format!("material {name} {{ base_color: 0x{color:06x}, roughness: 0.97, surface: {surface} }}\n");
-        let path = Path::new(&file);
-        if !project_file(root, path)?.exists() {
-            save_project_file(root, path, text.as_bytes(), |old| old.is_none())?;
-        }
         let mut fields: Vec<_> = fields.into_iter().map(|(key, value)| format!("{key}: {value}")).collect();
         fields.push(format!("material: {}", document::quoted(&file)));
         if kind == 1 {
             fields.push("climbs: true".into());
         }
-        document.add_parts(index, &[format!("Growth3D {name} {{ {} }}", fields.join(", "))])?;
-        self.names.forget();
+        let growth = format!("Growth3D {name} {{ {} }}", fields.join(", "));
+        if !self.start_scene_change(SceneChange::Growth, move |root, draft, cancel| {
+            draft.add_parts(index, &[growth])?;
+            let relative = Path::new(&file);
+            let path = project_file(root, relative)?;
+            if path.exists() {
+                return Ok(SceneFiles::default());
+            }
+            if cancel.is_stopped() {
+                return Err("Growth preset cancelled.".into());
+            }
+            match save_project_file(root, relative, text.as_bytes(), |old| old.is_none())? {
+                ProjectSave::Written => {
+                    let change = FileChange { path, before: String::new(), after: text.clone() };
+                    let material = NewMaterial { root: root.to_owned(), relative: file, text, keep: false };
+                    // Capture the whole guard, so unwinding, cancellation and a stale scene roll the new file back.
+                    let keep = move || {
+                        let mut material = material;
+                        material.keep = true;
+                    };
+                    Ok(SceneFiles { keep: Some(Box::new(keep)), changes: vec![change], ..SceneFiles::default() })
+                }
+                ProjectSave::Changed(_) => Err("The growth preset changed while it was being created. Try again.".into()),
+            }
+        }) {
+            return Err("Another scene edit is still being saved.".into());
+        }
         Ok(())
     }
 
@@ -559,5 +596,41 @@ impl EngineWorkspaceView {
             self.result(place);
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grow_creates_the_material_and_undo_takes_it_back_with_the_component() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let source = "scene 3d\nentity Wall { Mesh3D mesh { asset: \"wall.gltf\" } }\n";
+        let scene = root.join("House.scene.hor");
+        std::fs::write(&scene, source).unwrap();
+        let mut view = EngineWorkspaceView::new();
+        view.document = Some(Document::parse(scene.clone(), source.into()).unwrap());
+        view.project = Some(root.to_owned());
+        let library = view.library_3d(root);
+        *view.view3d.get_mut() = Some(Box::new(Viewport3D::new(library, &scene)));
+        view.select(Some(0));
+        view.open_growth();
+
+        view.grow_model().unwrap();
+        assert!(view.growth_preset_saving());
+        view.finish_saves().unwrap();
+        let material = root.join("growth/materials/moss.material.hor");
+        assert!(material.is_file());
+        assert!(view.document.as_ref().unwrap().source.contains("Growth3D moss"));
+        assert_eq!(view.document.as_ref().unwrap().steps(), [true, false]);
+
+        view.history(false);
+        assert!(!material.exists());
+        assert_eq!(view.document.as_ref().unwrap().source, source);
+        view.history(true);
+        assert!(material.is_file());
+        assert!(view.document.as_ref().unwrap().source.contains("Growth3D moss"));
     }
 }

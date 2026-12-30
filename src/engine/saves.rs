@@ -275,6 +275,7 @@ impl EngineWorkspaceView {
             for document in current.chain(self.open_documents.values_mut()) {
                 document.growth.now_on_disk(&written);
             }
+            self.growth_files_changed(std::slice::from_ref(&written.file));
         }
         (any, errors)
     }
@@ -546,6 +547,7 @@ impl EngineWorkspaceView {
         for written in self.saves.growth.ended(true) {
             written.result.as_ref().map_err(String::clone)?;
             document.growth.now_on_disk(&written);
+            self.growth_files_changed(std::slice::from_ref(&written.file));
         }
         while let Some((_, answer)) = self.saves.waiting.next(None) {
             answer.map_err(|error| why_not_saved(&target, &error))?;

@@ -6,13 +6,14 @@ use std::time::Instant;
 use horizon_agent::Cancel;
 
 use super::EngineWorkspaceView;
-use super::document::Document;
+use super::document::{Document, FileChange};
 use super::file_editor::ProjectTask;
 use super::viewport3d::Viewport3D;
 
 pub(super) enum SceneChange {
     Shape(Option<Vec<String>>),
     Cut(Vec<String>),
+    Growth,
 }
 
 impl SceneChange {
@@ -20,6 +21,7 @@ impl SceneChange {
         match self {
             Self::Shape(open) => view.shape_write_finished(open, result),
             Self::Cut(of) => view.cut_write_finished(&of, result),
+            Self::Growth => {}
         }
     }
 
@@ -27,6 +29,7 @@ impl SceneChange {
         match self {
             Self::Shape(_) => view.shape_write_discarded(),
             Self::Cut(of) => view.cut_write_discarded(of),
+            Self::Growth => {}
         }
     }
 }
@@ -36,6 +39,7 @@ impl SceneChange {
 pub(super) struct SceneFiles {
     pub(super) keep: Option<Box<dyn FnOnce() + Send>>,
     pub(super) note: Option<String>,
+    pub(super) changes: Vec<FileChange>,
 }
 
 pub(super) struct ShapeSave {
@@ -96,6 +100,10 @@ impl EngineWorkspaceView {
         self.saves.shape_save.as_ref().filter(|save| !save.discarded || save.save_scene).map(|save| save.path.clone())
     }
 
+    pub(super) fn growth_preset_saving(&self) -> bool {
+        self.saves.shape_save.as_ref().is_some_and(|save| matches!(save.change, SceneChange::Growth))
+    }
+
     pub(super) fn take_shape_change(&mut self, until: Option<Instant>) -> Option<(PathBuf, bool, Result<(), String>)> {
         let result = self.saves.shape_save.as_mut()?.task.finish(until)?;
         let save = self.saves.shape_save.take().unwrap();
@@ -109,10 +117,18 @@ impl EngineWorkspaceView {
             let changed = match save.change {
                 SceneChange::Shape(_) => "The scene changed while the shape was saving. Apply the edit again.",
                 SceneChange::Cut(_) => "The scene changed while the cut was being applied. Try again.",
+                SceneChange::Growth => "The scene changed while the growth preset was being saved. Try again.",
             };
             let document = document.filter(|doc| (!shown || !self.running) && doc.revision() == save.revision)
                 .ok_or(changed)?;
-            document.change_text(source)?;
+            if files.changes.is_empty() {
+                document.change_text(source)?;
+            } else {
+                let before = document.source.clone();
+                document.change_text(source)?;
+                document.add_file_changes(&before, files.changes);
+                self.names.forget();
+            }
             if let Some(keep) = files.keep {
                 keep();
             }

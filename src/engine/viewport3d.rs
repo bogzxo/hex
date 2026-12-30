@@ -2023,7 +2023,7 @@ impl EngineWorkspaceView {
         if self.follow_shape() {
             ctx.redraw();
         }
-        if self.view3d.get_mut().as_ref().is_some_and(|view| view.shape_busy()) {
+        if self.view3d.get_mut().as_ref().is_some_and(|view| view.shape_busy()) || self.growth_preset_saving() {
             ctx.redraw_after(LOADING);
         }
         self.follow_plan();
@@ -4508,7 +4508,16 @@ mod tests {
 
     #[test]
     fn the_view_draws_and_paints_growth_on_an_imported_model() {
-        use horizon::components3d::GrowthFile3D;
+        save_growth_strokes(true);
+    }
+
+    #[test]
+    fn a_new_growth_file_keeps_both_strokes_and_recovers_unsaved_paint() {
+        save_growth_strokes(false);
+    }
+
+    fn save_growth_strokes(existing: bool) {
+        use horizon::components3d::{GrowthFile3D, LookFiles3D};
         use horizon::surface::{Brush as SurfaceBrush, Cells, Paint as SurfacePaint, Patch};
 
         let folder = tempfile::tempdir().unwrap();
@@ -4529,7 +4538,10 @@ mod tests {
         let brush = SurfaceBrush { radius: 0.6, strength: 1.0, ..SurfaceBrush::default() };
         assert!(moss.dab(&cells.reach(at, Vec3::Z, brush.radius), &brush, &mut Patch::default()));
         let paint = GrowthFile3D { size: cells.size(), kinds: BTreeMap::from([("moss".into(), Arc::new(moss))]) };
-        std::fs::write(root.join("wall.growth"), paint.bytes()).unwrap();
+        let sidecar = root.join("wall.growth");
+        if existing {
+            std::fs::write(&sidecar, paint.bytes()).unwrap();
+        }
 
         let source = r#"scene 3d
 entity Wall {
@@ -4565,26 +4577,29 @@ entity Wall {
                 std::thread::sleep(Duration::from_millis(5));
             }
         };
-        wait_for(&view, at, true);
+        wait_for(&view, at, existing);
 
-        let front = Vec3::new(-0.75, 1.0, 0.2);
+        let front = Vec3::new(-0.85, 1.0, 0.2);
         let back = Vec3::new(front.x, front.y, -0.2);
+        let other = Vec3::new(0.95, 1.0, 0.2);
         view.select(Some(0));
         view.press_3d(Chip::Growth);
-        let held = view.view3d.get_mut().as_mut().unwrap();
-        held.stage.camera = ViewCamera::towards(front + Vec3::Z * 4.0, front);
         let point = BOUNDS.center();
-        let until = Instant::now() + Duration::from_secs(20);
-        loop {
-            draw(&view);
-            if view.begin_growth(point, BOUNDS, false, false) {
-                break;
+        let begin = |view: &mut EngineWorkspaceView, hit: Vec3| {
+            view.view3d.get_mut().as_mut().unwrap().stage.camera = ViewCamera::towards(hit + Vec3::Z * 4.0, hit);
+            let until = Instant::now() + Duration::from_secs(20);
+            loop {
+                draw(view);
+                if view.begin_growth(point, BOUNDS, false, false) {
+                    break;
+                }
+                assert!(Instant::now() < until, "the brush never came to the model");
+                std::thread::sleep(Duration::from_millis(5));
             }
-            assert!(Instant::now() < until, "the brush never came to the model");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+            view.paint_growth(point + Vec2::X * 12.0, BOUNDS);
+        };
 
-        view.paint_growth(point + Vec2::X * 12.0, BOUNDS);
+        begin(&mut view, front);
         assert_eq!(view.document.as_ref().unwrap().steps(), [false, false]);
         assert!(view.end_growth(true));
         wait_for(&view, front, true);
@@ -4600,10 +4615,66 @@ entity Wall {
 
         assert!(view.save_unsaved_documents().is_ok());
         assert!(!view.document.as_ref().unwrap().dirty());
-        let bytes = std::fs::read(root.join("wall.growth")).unwrap();
-        let reopened = GrowthFile3D::read(&bytes).unwrap();
-        assert_ne!(reopened, paint);
+        let after_first = GrowthFile3D::read(&std::fs::read(&sidecar).unwrap()).unwrap();
+        assert_ne!(after_first, paint);
+        assert!(cover(&draw(&view), front) > 0.3, "the first stroke shows immediately after save");
+
+        if !existing {
+            begin(&mut view, other);
+            view.view3d.get_mut().as_mut().unwrap().take_hold(Hold::Growth, point);
+            send(&mut view, InputEvent::key(Key::Escape, true), point);
+            assert!(!view.drags_3d());
+            assert!(!view.document.as_ref().unwrap().dirty());
+            wait_for(&view, other, false);
+        }
+
+        begin(&mut view, other);
+        assert!(view.end_growth(true));
+        wait_for(&view, other, true);
+        assert!(cover(&draw(&view), front) > 0.3);
+
+        if !existing {
+            // A new Hex recovers the second, unsaved stroke together with the one already on disk.
+            let until = Instant::now() + Duration::from_secs(20);
+            while view.copy_strokes() {
+                assert!(Instant::now() < until, "the recovery copy never arrived");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let (scene, _, copy) = view.unsaved_texts().next().map(|(path, state, text)| (path.to_owned(), state, text.into_owned())).unwrap();
+            let mut next = view_for_growth_recovery(root);
+            assert_eq!(next.take_back(&scene, &copy), Ok(true));
+            wait_for(&next, other, true);
+            assert!(cover(&draw(&next), front) > 0.3);
+            assert!(next.document.as_ref().unwrap().dirty());
+        }
+
+        assert!(view.save_unsaved_documents().is_ok());
+        let reopened = GrowthFile3D::read(&std::fs::read(&sidecar).unwrap()).unwrap();
+        let value = |file: &GrowthFile3D, at: Vec3| {
+            file.kinds["moss"].more((at.with_z(at.z - 0.001) / file.size).floor().as_ivec3())
+        };
+        assert!(value(&reopened, front) > 0.3 && value(&reopened, other) > 0.3);
+        assert!(cover(&draw(&view), front) > 0.3 && cover(&draw(&view), other) > 0.3);
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            draw(&view);
+            let shown = view.view3d.borrow();
+            let look = shown.as_ref().unwrap().scene.world.resources.get::<LookFiles3D>();
+            if look.and_then(|files| files.growth(&AssetPath::new("wall.growth"))).is_some_and(|loaded| **loaded == reopened) {
+                break;
+            }
+            assert!(Instant::now() < until, "the library did not reload the saved growth file");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(std::fs::read(root.join("wall.bin")).unwrap(), mesh);
+    }
+
+    fn view_for_growth_recovery(root: &Path) -> EngineWorkspaceView {
+        let mut next = view();
+        next.project = Some(root.to_owned());
+        open_3d(&mut next, root);
+        next.view_area.set(BOUNDS);
+        next
     }
 
     /// A landscape has no collider until somebody gives it one. Things stand on it and snap to it all the same. Grass

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use horizon::Frame;
 use horizon::assets3d::CookService;
-use horizon::components3d::{Growths3D, LookFiles3D};
+use horizon::components3d::{AssetPath, Growths3D, LookFiles3D};
 use horizon::core::diagnostics::SlowRender;
 use horizon::core::threading::WorkScheduler;
 use horizon::graphics::OwnLayer;
@@ -89,6 +89,20 @@ impl Library3D {
     /// What cooks the models of the project.
     pub fn cooks(&self) -> &Arc<Mutex<CookService>> {
         &self.cooks
+    }
+
+    /// Invalidates the looked-up paint without putting the scene's models back into a waiting state.
+    pub fn growth_files_changed(&self, files: &[PathBuf]) {
+        if let Ok(mut cooks) = self.cooks.lock() {
+            let resolved = self.root.canonicalize().ok();
+            for file in files {
+                let relative = file.strip_prefix(&self.root).ok()
+                    .or_else(|| file.strip_prefix(resolved.as_ref()?).ok());
+                if let Some(path) = relative.and_then(Path::to_str) {
+                    cooks.changed(&AssetPath::new(&path.replace('\\', "/")));
+                }
+            }
+        }
     }
 
     /// The viewport of a scene that somebody edits.

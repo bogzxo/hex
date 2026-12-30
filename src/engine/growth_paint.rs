@@ -5,6 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use horizon::components3d::{GrowthFile3D, Growths3D, painted_parts};
 use horizon::scene::World;
@@ -12,13 +13,22 @@ use horizon::surface::Patch;
 
 use super::beside::{Beside, Written, write_whole};
 use super::file_editor::project_file;
+use super::{modified, same_file};
 
 #[derive(Clone)]
 pub(super) struct GrowthPaint {
     pub paint: Arc<GrowthFile3D>,
     state: u64,
     saved: u64,
+    written: Option<SystemTime>,
+    outdated: bool,
     file: PathBuf,
+}
+
+impl GrowthPaint {
+    fn is_current(&self) -> bool {
+        self.state != self.saved || !self.outdated
+    }
 }
 
 impl Beside for GrowthPaint {
@@ -65,12 +75,12 @@ pub(super) struct GrownStroke {
 
 impl GrowthPaints {
     pub fn get(&self, path: &str) -> Option<&Arc<GrowthFile3D>> {
-        self.0.get(path).filter(|file| file.state != file.saved).map(|file| &file.paint)
+        self.0.get(path).filter(|file| file.is_current()).map(|file| &file.paint)
     }
 
     pub fn change(&mut self, name: &str, file: PathBuf, paint: Arc<GrowthFile3D>, state: u64) {
-        let saved = self.0.get(name).map_or(0, |known| known.saved);
-        self.0.insert(name.to_owned(), GrowthPaint { paint, state, saved, file });
+        let (saved, written, outdated) = self.0.get(name).map_or((0, None, false), |known| (known.saved, known.written, known.outdated));
+        self.0.insert(name.to_owned(), GrowthPaint { paint, state, saved, written, outdated, file });
     }
 
     pub fn step(&mut self, stroke: &mut GrownStroke, state: u64) {
@@ -96,6 +106,20 @@ impl GrowthPaints {
                 file.state = written.state;
             }
             file.saved = written.state;
+            file.written = modified(&file.file);
+            file.outdated = false;
+        }
+    }
+
+    pub fn files_changed(&mut self, files: &[PathBuf]) {
+        for file in self.0.values_mut() {
+            let names_file = |changed: &PathBuf| {
+                changed == &file.file || (changed.file_name() == file.file.file_name()
+                    && changed.parent().zip(file.file.parent()).is_some_and(|(from, to)| same_file(from, to)))
+            };
+            if files.iter().any(names_file) {
+                file.outdated = modified(&file.file) != file.written;
+            }
         }
     }
 
@@ -123,7 +147,9 @@ impl GrowthPaints {
             }
             remains
         });
-        for (path, file) in self.0.iter().filter(|(_, file)| file.state != file.saved) {
+        // The document's saved copy is authoritative until a different version is written externally. The
+        // reader behind LookFiles3D can still hold the preceding paint, including while it reloads.
+        for (path, file) in self.0.iter().filter(|(_, file)| file.is_current()) {
             for (kind, paint) in &file.paint.kinds {
                 let name = painted_name(path, kind);
                 if Some(name.as_str()) == held || shown.0.get(&name) == Some(&file.state) {
@@ -154,12 +180,15 @@ pub(super) fn painted_name(path: &str, kind: &str) -> String {
     if kind.is_empty() { path.to_owned() } else { format!("{path}#{kind}") }
 }
 
+pub(super) fn is_growth_file(file: &Path) -> bool {
+    file.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("growth"))
+}
+
 /// Resolves a growth sidecar and rejects aliases to models or other project files.
 pub(super) fn paint_file(root: &Path, name: &str) -> Result<PathBuf, String> {
     let relative = Path::new(name);
-    let growth = |file: &Path| file.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("growth"));
     let file = project_file(root, relative)?;
-    if !growth(relative) || !growth(&file) {
+    if !is_growth_file(relative) || !is_growth_file(&file) {
         return Err("Choose a .growth file for painted growth.".into());
     }
     Ok(file)

@@ -849,6 +849,7 @@ impl EngineWorkspaceView {
             Ok(SceneFiles {
                 note: Some(applied.note.clone()),
                 keep: Some(Box::new(move || applied.keep())),
+                ..SceneFiles::default()
             })
         });
         if let Some(open) = self.view3d.get_mut().as_mut().and_then(|view| view.breaking.as_mut()) {
