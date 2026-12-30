@@ -1107,7 +1107,11 @@ mod tests {
         let wear = json!({ "wear": { "amount": 0.5, "effects": [{ "effect": "scratches", "preset": "old" }, { "effect": "dust", "amount": 0.3 }] } });
         scene.change(&steps(json!([{ "do": "material", "entity": "Ground", "fields": wear }]))).expect("worn");
         let text = scene.text();
-        assert!(text.contains("wear.amount: 0.5") && text.contains("[{ effect: scratches, preset: old }, { effect: dust, amount: 0.3 }]"), "{text}");
+        assert!(
+            text.contains("wear: {") && text.contains("amount: 0.5,")
+                && text.contains("[{ effect: scratches, preset: old }, { effect: dust, amount: 0.3 }]"),
+            "{text}"
+        );
         // What was set on a copy goes back to what the prefab says.
         scene.change(&steps(json!([{ "do": "set", "entity": "Lamps/Lamp", "fields": { "intensity": null } }]))).expect("taken away");
         assert_eq!(scene.text().matches("bulb.intensity: 500").count(), 1);
