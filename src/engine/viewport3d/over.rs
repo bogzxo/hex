@@ -8,12 +8,12 @@ use horizon_ui::look::parts::Face;
 use horizon_ui::overlay::{Form, OnScene, Shape};
 use horizon_ui::view_axes;
 
-use super::super::plates::{self, Item, Works, tool_item};
+use super::super::plates::{Item, Works, tool_item};
 use super::super::{DETAIL_HINT, Popup, heading};
 use super::*;
 
 const LIGHTS: [(Light, &str); 3] = [(Light::Scene, "Scene Lighting"), (Light::Day, "Day"), (Light::Evening, "Evening")];
-const QUALITIES: [(Quality3D, &str); 4] = [
+pub(in crate::engine) const QUALITIES: [(Quality3D, &str); 4] = [
     (Quality3D::Performance, "Performance"),
     (Quality3D::Balanced, "Balanced"),
     (Quality3D::Quality, "Quality"),
@@ -29,7 +29,7 @@ const SIDES: [((usize, bool), &str, &str); 6] = [
     ((1, false), "Bottom", ""),
 ];
 
-fn name_of(quality: Quality3D) -> &'static str {
+pub(in crate::engine) fn quality_name(quality: Quality3D) -> &'static str {
     QUALITIES.iter().find(|(own, _)| *own == quality).map_or("Auto", |(_, name)| name)
 }
 
@@ -130,7 +130,7 @@ impl EngineWorkspaceView {
                 "View mode",
             ),
             Item::menu(
-                name_of(view.quality(stage.quality)),
+                quality_name(view.quality(stage.quality)),
                 is_own,
                 button(Chip::Qualities),
                 "Quality of this viewport. The game uses the quality of the scene",
@@ -188,7 +188,7 @@ impl EngineWorkspaceView {
             Chip::Frame(true) => "Shift+F",
             Chip::Flat => "Num 5",
             Chip::Look(axis, is_ahead) => SIDES.iter().find(|(side, ..)| *side == (axis, is_ahead)).map_or("", |(.., key)| key),
-            Chip::AsTheScene => self.view3d.borrow().as_ref().map_or("", |view| name_of(view.quality(Quality3D::Auto))),
+            Chip::AsTheScene => self.view3d.borrow().as_ref().map_or("", |view| quality_name(view.quality(Quality3D::Auto))),
             _ => "",
         }
     }

@@ -53,6 +53,7 @@ impl Written3D {
             garment: AssetPath::new(&unquote(self.field("garment")?)),
             tint: self.field("tint").and_then(parse_tint).unwrap_or(usual.tint),
             denier: self.field("denier").and_then(super::super::document::number).unwrap_or(usual.denier),
+            wear: self.field("wear").and_then(super::super::document::number).unwrap_or(usual.wear),
         })
     }
 }
@@ -97,6 +98,9 @@ impl Wearer {
             }
             if own.denier != usual.denier {
                 fields.push(("denier", own.denier.to_string()));
+            }
+            if own.wear != usual.wear {
+                fields.push(("wear", own.wear.to_string()));
             }
             let is_free = |name: &str| !taken.contains(&name);
             let name = (2..).map(|count| format!("{name}_{count}")).find(|other| is_free(other)).filter(|_| !is_free(name)).unwrap_or_else(|| name.to_owned());

@@ -67,6 +67,10 @@ pub(super) trait FileEditor {
     fn wants_tab(&self) -> bool {
         false
     }
+    /// Whether it needs the height that the files of the project have below it.
+    fn hides_dock(&self) -> bool {
+        false
+    }
     fn cursor(&self) -> Option<Cursor> {
         None
     }
@@ -99,6 +103,11 @@ pub(super) struct FileEditors {
 }
 
 impl FileEditors {
+    /// Whether the one in front needs the room of the dock.
+    pub fn hide_dock(&self) -> bool {
+        self.front.borrow().as_ref().is_some_and(|front| front.hides_dock())
+    }
+
     pub fn is_in_front(&self) -> bool {
         self.front.borrow().is_some()
     }
