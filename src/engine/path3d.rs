@@ -74,6 +74,7 @@ struct How {
     ray: (Vec3, Vec3),
     ground: Option<Vec3>,
     grid: Option<f32>,
+    plan: bool,
     /// Up and down, or all of it wider and not only this place.
     other: bool,
 }
@@ -203,6 +204,13 @@ impl Path {
         Self { place: world.into(), ..self }
     }
 
+    pub fn on_plan_edge(mut self, height: f32) -> Self {
+        self.place.translation = self.place.transform_point3(Vec3::Y * height);
+        self.path.points.iter_mut().for_each(|point| point.y = 0.0);
+        self.wide = false;
+        self
+    }
+
     /// Where the handles of its entity stand: in the middle of its way, and neither on a point nor halfway between two, because
     /// these have handles of their own.
     pub fn grip(&self) -> Option<Vec3> {
@@ -269,7 +277,11 @@ impl Path {
             let wide = half * 2.0;
             return Some((after, format!("{wide:.2} m wide")));
         };
-        let to = if how.other {
+        let to = if how.plan {
+            let normal = self.place.matrix3.z_axis.cross(self.place.matrix3.x_axis).try_normalize()?;
+            let at = self.place.inverse().transform_point3(plane_meets(how.ray, from, normal)?);
+            self.place.transform_point3(Vec3::new(stepped(at.x, how.grid), 0.0, stepped(at.z, how.grid)))
+        } else if how.other {
             // Along a line that stands upright on the point, as it is seen from here.
             let faces = (from - how.ray.0).with_y(0.0).try_normalize()?;
             from.with_y(stepped(plane_meets(how.ray, from, faces)?.y, how.grid))
@@ -366,20 +378,20 @@ impl EngineWorkspaceView {
 
     /// Takes hold of a handle of the path that is chosen, if one is under the pointer.
     pub(super) fn grab_path(&mut self, point: Vec2, area: Rect) -> bool {
-        let plan = self.view3d.get_mut().as_ref().and_then(|view| view.plan.as_ref()).is_some_and(|panel| panel.handles());
-        let chosen = if plan {
-            self.document.as_ref().zip(self.selected()).and_then(|(document, index)| {
-                Some((index, Path::of(document, index)?))
-            })
-        } else {
-            self.chosen_path()
+        let plan = self.view3d.get_mut().as_ref().and_then(|view| view.plan.as_ref()).map(|panel| panel.corner_height());
+        let chosen = match plan {
+            Some(Some(height)) => self.document.as_ref().zip(self.selected()).and_then(|(document, index)| {
+                Some((index, Path::of(document, index)?.on_plan_edge(height)))
+            }),
+            Some(None) => None,
+            None => self.chosen_path(),
         };
         let Some((index, path)) = chosen else { return false };
         let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return false };
         let Some(held) = path.pick(&view.stage.sight(area), point) else { return false };
         let (before, revision) = (document.source.clone(), document.revision());
         view.bend = Some(Bend { index, held, from: path, before, revision, says: String::new() });
-        if plan {
+        if plan.is_some() {
             preview_plan_corner(view, index);
         }
         true
@@ -397,11 +409,13 @@ impl EngineWorkspaceView {
         }
         let sight = view.stage.sight(area);
         let ray = sight.ray(point);
-        let physics = view.scene.world.resources.get::<Physics3D>();
-        let ground = physics.and_then(|physics| physics.raycast(ray.0, ray.1, FAR, Filter::default())).map(|hit| hit.point);
         let floor_plan = document.entities[bend.index].component(super::floor_plan::PLAN).is_some();
+        let ground = if floor_plan { None } else {
+            view.scene.world.resources.get::<Physics3D>()
+                .and_then(|physics| physics.raycast(ray.0, ray.1, FAR, Filter::default())).map(|hit| hit.point)
+        };
         let how = How {
-            ray, ground: ground.filter(|_| !floor_plan), grid: view.grid.filter(|_| !free), other: other && !floor_plan,
+            ray, ground, grid: view.grid.filter(|_| !free), plan: floor_plan, other,
         };
         let Some((mut path, says)) = bend.from.pulled(bend.held, how, &sight) else { return true };
         if floor_plan {
@@ -540,7 +554,7 @@ mod tests {
         let on = eye.on_screen(at).expect("in sight");
         assert_eq!(path.pick(&eye, on + Vec2::new(3.0, 0.0)), Some(held));
         let ray = eye.ray(eye.on_screen(to).expect("in sight"));
-        let how = How { ray, ground: None, grid, other };
+        let how = How { ray, ground: None, grid, plan: false, other };
         let (after, says) = path.pulled(held, how, &eye).expect("it can be pulled there");
         after.write(&path, document, 0).unwrap();
         says
@@ -640,8 +654,11 @@ mod tests {
         let eye = ViewCamera::towards(Vec3::new(-4.0, 14.0, -12.0), Vec3::new(3.0, 0.0, 2.0));
         let sight = eye.sight(AREA);
         viewport.stage.camera = eye;
-        let from = sight.on_screen(Vec3::ZERO).unwrap();
-        let to = sight.on_screen(Vec3::NEG_Z).unwrap();
+        let ground = sight.on_screen(Vec3::ZERO).unwrap();
+        assert!(!view.grab_path(ground, AREA));
+        let top = Vec3::Y * 3.0;
+        let from = sight.on_screen(top).unwrap();
+        let to = sight.on_screen(top + Vec3::NEG_Z).unwrap();
         assert!(view.grab_path(from, AREA));
         assert!(view.bend_path(to, AREA, true, false));
         let viewport = view.view3d.get_mut().as_mut().unwrap();

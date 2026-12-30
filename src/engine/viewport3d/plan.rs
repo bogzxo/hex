@@ -9,14 +9,14 @@ use horizon_core::Rect;
 use horizon_ui::{
     Theme,
     look::parts,
-    overlay::{Form, Shape},
+    overlay::{Form, Plate, PlateCorner, SceneLabel, Shape},
 };
 
 use super::super::document::Document;
 use super::super::floor_plan::{self, PLAN, component};
 use super::super::{EngineWorkspaceView, pipeline};
 use super::tool_panel::{Line, Part, Tracks, share_of};
-use super::{Hold, Viewport3D, plane_meets};
+use super::{Hold, OverScene, Viewport3D, plane_meets};
 
 const TAB: u8 = 80;
 const MODE: u8 = 81;
@@ -89,8 +89,16 @@ impl PlanPanel {
         }
     }
 
-    pub fn handles(&self) -> bool {
-        self.tab == 0 && self.mode == 1
+    pub fn corner_height(&self) -> Option<f32> {
+        (self.tab == 0 && self.mode == 1).then(|| self.edge_height())
+    }
+
+    fn edge_height(&self) -> f32 {
+        self.plan.height * (self.floor + 1) as f32
+    }
+
+    fn shown_plan(&self) -> &FloorPlan {
+        self.drag.as_ref().and_then(|drag| drag.next.as_ref()).unwrap_or(&self.plan)
     }
 
     pub fn lines(&self) -> Vec<Line> {
@@ -125,20 +133,16 @@ impl PlanPanel {
                 self.slider(&mut lines, HEIGHT, self.plan.height);
                 self.slider(&mut lines, THICKNESS, self.plan.thickness);
                 self.slider(&mut lines, FLOORS, self.plan.floors as f32);
-                if let Some(wall) = self.wall.and_then(|wall| self.plan.wall(wall)) {
-                    lines.push(Line::Note(format!(
-                        "Selected wall  {:.2} m",
-                        wall[0].distance(wall[1])
-                    )));
-                    lines.push(Line::Said(DELETE, "Delete Wall".into(), "Remove the wall and flag its openings"));
+                if let Some([a, b]) = self.wall.and_then(|wall| self.shown_plan().wall(wall)) {
+                    lines.push(Line::Readout("Selected Wall".into(), format!("{:.2} m", a.distance(b))));
+                    lines.push(Line::Actions(vec![(DELETE, "Delete Wall".into(), "Remove the wall and flag its openings")], None));
                 }
                 if let Some(fault) = self.drag.as_ref().and_then(|drag| drag.fault.as_ref()) {
                     lines.push(Line::Note(fault.clone()));
                 }
-                lines.push(Line::Said(
-                    EDIT_SHAPE,
-                    "Edit Shape".into(),
-                    "Turn this floor plan into an editable solid",
+                lines.push(Line::Actions(
+                    vec![(EDIT_SHAPE, "Edit Shape".into(), "Turn this floor plan into an editable solid")],
+                    None,
                 ));
                 lines.push(Line::Switch(
                     COLLISION,
@@ -152,7 +156,7 @@ impl PlanPanel {
                     .filter(|room| room.floor == self.floor)
                     .take(4)
                 {
-                    lines.push(Line::Note(format!("{}  {:.1} m²", room.name, room.area)));
+                    lines.push(Line::Readout(room.name.clone(), format!("{:.1} m²", room.area)));
                 }
             }
             1 => {
@@ -463,7 +467,7 @@ impl EngineWorkspaceView {
         if drawing != before_path_handles {
             return false;
         }
-        let elevation = if drawing { 0.0 } else { (panel.floor + 1) as f32 * panel.plan.height };
+        let elevation = if drawing { 0.0 } else { panel.edge_height() };
         let Some(at) = local_point(place, sight.ray(point), elevation) else {
             return false;
         };
@@ -702,23 +706,29 @@ impl Viewport3D {
         })
     }
 
-    pub(super) fn plan_shapes(
+    pub(super) fn draw_plan(
         &self,
+        over: &mut OverScene,
         document: &Document,
         index: usize,
         theme: &Theme,
-    ) -> Vec<Shape> {
+    ) {
         let Some(panel) = &self.plan else {
-            return Vec::new();
+            return;
         };
         let place: Affine3 = document.world3(index).into();
-        let plan = panel.drag.as_ref().and_then(|drag| drag.next.as_ref()).unwrap_or(&panel.plan);
-        let top = plan.height * (panel.floor + 1) as f32;
+        let plan = panel.shown_plan();
+        let top = panel.edge_height();
         let point = |at: Vec2, top| place.transform_point3(Vec3::new(at.x, top, at.y));
-        let mut shapes = Vec::new();
+        let editing = panel.tab == 0 && panel.mode == 1;
+        if editing && panel.drag.is_none() && self.bend.is_none() {
+            over.plates.push(Plate::new(PlateCorner::BottomLeft)
+                .line("Drag a corner or a wall. Doors and windows move with it.")
+                .line("Type a number for an exact length."));
+        }
         if panel.tab == 0 && panel.mode == 0 {
             for pair in panel.draft.outline.windows(2) {
-                shapes.push(
+                over.shapes.push(
                     Shape::new(Form::Line {
                         places: vec![point(pair[0], 0.0), point(pair[1], 0.0)],
                         is_closed: false,
@@ -727,7 +737,7 @@ impl Viewport3D {
                 );
             }
             for &at in &panel.draft.outline {
-                shapes.push(
+                over.shapes.push(
                     Shape::new(Form::Dot {
                         at: point(at, 0.0),
                         size: 5.0,
@@ -735,7 +745,7 @@ impl Viewport3D {
                     .filled(theme.accent),
                 );
             }
-            return shapes;
+            return;
         }
         for (i, [a, b]) in floor_plan::walls(&plan.outline)
             .chain(plan.inner_walls.iter().copied())
@@ -747,16 +757,23 @@ impl Viewport3D {
             } else {
                 theme.muted
             };
-            shapes.push(
+            over.shapes.push(
                 Shape::new(Form::Line {
                     places: vec![point(a, top), point(b, top)],
                     is_closed: false,
                 })
                 .lined(if selected { 2.5 } else { 1.0 }, ink),
             );
+            if editing && (i < plan.outline.len() || selected) {
+                over.labels.push(SceneLabel {
+                    at: point(a.lerp(b, 0.5), top),
+                    offset: Vec2::new(0.0, -14.0),
+                    text: format!("{:.2} m", a.distance(b)),
+                });
+            }
         }
         if let Some(at) = panel.draft.inner_start {
-            shapes.push(
+            over.shapes.push(
                 Shape::new(Form::Dot {
                     at: point(at, 0.0),
                     size: 5.0,
@@ -764,7 +781,6 @@ impl Viewport3D {
                 .filled(theme.accent),
             );
         }
-        shapes
     }
 }
 
@@ -791,6 +807,36 @@ entity House {
         shown.view_mut().choose(vec![0]);
         shown.frame();
         (root, shown)
+    }
+
+    #[test]
+    fn floor_plan_measurements_follow_the_floor_and_the_wall_draft() {
+        let (_root, mut shown) = house();
+        let view = shown.view_mut();
+        let document = view.document.as_ref().unwrap();
+        let viewport = view.view3d.get_mut().as_mut().unwrap();
+        let panel = viewport.plan.as_mut().unwrap();
+        panel.plan.floors = 2;
+        panel.floor = 1;
+        panel.wall = Some(0);
+        assert!(panel.lines().iter().any(|line| matches!(line, Line::Actions(actions, None) if actions.iter().any(|(action, _, _)| *action == EDIT_SHAPE))));
+        assert_eq!(panel.corner_height(), Some(6.0));
+        let mut over = OverScene::default();
+        viewport.draw_plan(&mut over, document, 0, &Theme::default());
+        assert_eq!(over.labels.len(), 4);
+        assert!(over.labels.iter().all(|label| label.at.y == 6.0));
+        assert!(over.labels.iter().any(|label| label.text == "8.00 m" && label.at.z == -3.0));
+
+        let panel = viewport.plan.as_mut().unwrap();
+        let mut next = panel.plan.clone();
+        next.outline[1].x += 1.0;
+        panel.drag = Some(Drag {
+            revision: document.revision(), from: Vec2::ZERO, plan: panel.plan.clone(), wall: 0,
+            elevation: 6.0, distance: 1.0, typed: String::new(), next: Some(next), fault: None,
+        });
+        over.clear();
+        viewport.draw_plan(&mut over, document, 0, &Theme::default());
+        assert!(over.labels.iter().any(|label| label.text == "9.00 m" && label.at.z == -3.0));
     }
 
     #[test]
