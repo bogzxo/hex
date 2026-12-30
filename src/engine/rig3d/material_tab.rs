@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Instant;
 
 use glam::{Quat, Vec2, Vec3};
 use horizon::Frame;
@@ -21,7 +22,7 @@ use horizon_ui::view::{Parts, Said};
 use horizon_ui::{Action, Cursor, EventCtx, Paint};
 
 use super::super::EngineWorkspaceView;
-use super::super::file_editor::{FileEditor, save_project_copy};
+use super::super::file_editor::{FileEditor, TextSaveResult, TextSaves};
 use super::super::library3d::Library3D;
 use super::super::material3d::file::{ENDING, Texts, name_of};
 use super::super::material3d::shots::Shots;
@@ -63,6 +64,7 @@ struct MaterialPage {
     looks: Option<Looks>,
     garments: BTreeMap<AssetPath, GarmentFile>,
     shots: Rc<Shots>,
+    writes: TextSaves,
     shows_saved: bool,
     said: Option<(String, bool)>,
     /// The file that it was opened for, until the files of the project are known.
@@ -86,6 +88,7 @@ impl MaterialPage {
             looks: None,
             garments: BTreeMap::new(),
             shots,
+            writes: TextSaves::default(),
             shows_saved: false,
             said: None,
             opens: Some(material),
@@ -273,13 +276,37 @@ impl PageModel for MaterialPage {
     }
 
     fn save(&mut self) -> Result<(), String> {
-        let count = self.bench.save(&self.now)?;
-        if count > 0 {
-            self.changed();
-            self.about = None;
-            self.said = Some((format!("Saved {}", counted(count, "file")), false));
+        self.writes.writes(self.root.clone(), self.bench.save_plans(&self.now))
+    }
+
+    fn saves_pending(&self) -> bool {
+        self.writes.is_pending()
+    }
+
+    fn finished_saves(&mut self, until: Option<Instant>) -> Vec<Result<PathBuf, String>> {
+        let Some(answer) = self.writes.finish(until) else { return vec![] };
+        match answer {
+            Ok(TextSaveResult::Update(writes)) => {
+                let results: Vec<_> = writes.into_iter().filter_map(|write| self.bench.finish_write(write).transpose()).collect();
+                let count = results.iter().filter(|result| result.is_ok()).count();
+                if count > 0 {
+                    self.changed();
+                    self.about = None;
+                    self.said = Some((format!("Saved {}", counted(count, "file")), false));
+                }
+                results
+            }
+            Ok(TextSaveResult::Copy { source, target, text, result }) => {
+                let done = result.and_then(|()| {
+                    if self.material_in(&source).ok().is_some_and(|material| &*self.now[&material] == text.as_str()) {
+                        self.take_other(&source)?;
+                    }
+                    Ok(target)
+                });
+                vec![done]
+            }
+            Err(why) => vec![Err(why)],
         }
-        Ok(())
     }
 
     fn asks(&mut self) -> Vec<PathBuf> {
@@ -288,8 +315,7 @@ impl PageModel for MaterialPage {
 
     fn keep_mine(&mut self, file: &Path) -> Result<(), String> {
         let material = self.material_in(file)?;
-        self.changed();
-        self.bench.keep_mine(&self.now, &material)
+        self.writes.writes(self.root.clone(), vec![self.bench.plan(&self.now, &material, true)])
     }
 
     fn take_other(&mut self, file: &Path) -> Result<(), String> {
@@ -301,8 +327,7 @@ impl PageModel for MaterialPage {
 
     fn save_as(&mut self, file: &Path, target: &Path) -> Result<(), String> {
         let material = self.material_in(file)?;
-        save_project_copy(&self.root, target, self.now[&material].as_bytes())?;
-        self.take_other(file)
+        self.writes.copy(self.root.clone(), file.to_owned(), target.to_owned(), self.now[&material].to_string())
     }
 
     fn files_changed(&mut self, files: &[PathBuf]) {
@@ -578,6 +603,14 @@ impl FileEditor for MaterialTab {
         self.page.page.borrow_mut().save()
     }
 
+    fn saves_pending(&self) -> bool {
+        self.page.page.borrow().saves_pending()
+    }
+
+    fn finished_saves(&mut self, until: Option<Instant>) -> Vec<Result<PathBuf, String>> {
+        self.page.page.borrow_mut().finished_saves(until)
+    }
+
     fn asks(&mut self) -> Vec<PathBuf> {
         self.page.page.borrow_mut().asks()
     }
@@ -708,6 +741,54 @@ impl EngineWorkspaceView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undo_restores_a_material_after_accepting_its_deletion() {
+        let root = tempfile::tempdir().unwrap();
+        let material = AssetPath::new("brick.material.hor");
+        let file = root.path().join(material.as_str());
+        let mut page = MaterialPage::new(root.path().to_owned(), material.clone());
+        page.bench.learn(Texts::from([(material.clone(), "material Brick {}".into())]), &mut page.now);
+        page.bench.choose(material.clone());
+        page.now.insert(material.clone(), "material Brick { roughness: 0.4 }".into());
+        page.save().unwrap();
+        assert!(page.finished_saves(None).is_empty());
+        assert_eq!(page.asks(), [file.clone()]);
+        page.take_other(&file).unwrap();
+        assert!(!page.now.contains_key(&material));
+        page.history(false);
+        page.save().unwrap();
+        assert_eq!(page.finished_saves(None), [Ok(file.clone())]);
+        assert!(std::fs::read_to_string(file).unwrap().contains("roughness: 0.4"));
+    }
+
+    #[test]
+    fn save_as_from_the_material_editor_writes_a_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let material = AssetPath::new("brick.material.hor");
+        let file = root.path().join(material.as_str());
+        let original = "material Brick { roughness: 0.8 }";
+        let changed = "material Brick { roughness: 0.4 }";
+        std::fs::write(&file, original).unwrap();
+
+        let mut view = EngineWorkspaceView::new();
+        view.project = Some(root.path().to_owned());
+        view.open_editor(&file, |library| {
+            let mut tab = MaterialTab::new(library, &file)?;
+            let mut page = MaterialPage::new(root.path().to_owned(), material.clone());
+            page.bench.learn(Texts::from([(material.clone(), original.into())]), &mut page.now);
+            page.bench.choose(material.clone());
+            page.now.insert(material, changed.into());
+            tab.page = Paged::new(Rc::new(RefCell::new(page)));
+            Ok(Box::new(tab))
+        });
+
+        let copy = root.path().join("brick_copy.material.hor");
+        assert!(view.is_unsaved(&file) && view.save_as(&file, &copy));
+        view.finish_saves();
+        assert_eq!(std::fs::read_to_string(file).unwrap(), original);
+        assert_eq!(std::fs::read_to_string(copy).unwrap(), changed);
+    }
 
     #[test]
     fn only_activating_a_used_by_row_opens_the_garment_as_text() {

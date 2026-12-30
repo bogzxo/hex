@@ -156,6 +156,9 @@ pub(super) trait PageModel {
     fn save(&mut self) -> Result<(), String>;
     fn saves_pending(&self) -> bool { false }
     fn finished_save(&mut self, _until: Option<Instant>) -> Option<Result<PathBuf, String>> { None }
+    fn finished_saves(&mut self, until: Option<Instant>) -> Vec<Result<PathBuf, String>> {
+        self.finished_save(until).into_iter().collect()
+    }
     /// The files that another program changed as well, so that somebody has to decide which one counts. It is said once, and again by
     /// each try to save.
     fn asks(&mut self) -> Vec<PathBuf> {

@@ -8,6 +8,7 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::Instant;
 
 use horizon::components3d::RagdollShape;
 use horizon::motion::{ByHand, MappingState, Role};
@@ -20,7 +21,7 @@ use horizon_input::{Key, Modifiers};
 use horizon_ui::overlay::Clicks;
 
 use super::clips::{rig_of_text, rig_text};
-use super::file_editor::{ProjectSave, project_file, save_project_copy, save_project_file};
+use super::file_editor::{ProjectSave, ProjectTask, project_file, same_project_text, save_confirmed_project_copy, save_project_file};
 pub(super) use wearer::{Swap, Wearer};
 
 mod bones;
@@ -139,6 +140,9 @@ pub(super) struct RigEditor {
     edit: Option<RigEdit>,
     /// The text of the file as it was read or written here last. `None` if there was none.
     disk: Option<String>,
+    /// A snapshot saved in the background while newer edits were made.
+    saved_async: Option<RigFile>,
+    writes: ProjectTask<RigSaveResult>,
     /// The bones that the file on the disk maps by hand, which the model is cooked with.
     cooked: ByHand,
     /// The text that another program left there since then, while there are changes here that it doesn't have. Neither is
@@ -168,6 +172,36 @@ pub(super) struct RigEditor {
     wrong: Option<String>,
     /// The model came without a skeleton. It may get one while Hex is open.
     boneless: bool,
+}
+
+enum RigSaveResult {
+    File { rig: RigFile, text: Option<String>, result: Result<ProjectSave, String> },
+    Copy { rig: RigFile, target: PathBuf, result: Result<(), String> },
+}
+
+fn write_rig(
+    root: &Path,
+    relative: &Path,
+    text: Option<&str>,
+    accepts: impl FnOnce(Option<&[u8]>) -> bool,
+) -> Result<ProjectSave, String> {
+    if let Some(text) = text {
+        return save_project_file(root, relative, text.as_bytes(), accepts);
+    }
+    let target = project_file(root, relative)?;
+    let file = relative.display();
+    let on_disk = match std::fs::read(&target) {
+        Ok(bytes) => Some(bytes),
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => None,
+        Err(why) => return Err(format!("Can't read {file}: {why}")),
+    };
+    if !accepts(on_disk.as_deref()) {
+        return Ok(ProjectSave::Changed(on_disk));
+    }
+    match std::fs::remove_file(&target) {
+        Err(why) if why.kind() != std::io::ErrorKind::NotFound => Err(format!("Can't delete {file}: {why}")),
+        _ => Ok(ProjectSave::Written),
+    }
 }
 
 /// The name of a humanoid bone as a heading.
@@ -209,6 +243,8 @@ impl RigEditor {
             disk: None,
             cooked: ByHand::new(),
             other: None,
+            saved_async: None,
+            writes: ProjectTask::default(),
             asks: false,
             stage: Stage::default(),
             part: None,
@@ -290,7 +326,7 @@ impl RigEditor {
     }
 
     pub fn is_changed(&self) -> bool {
-        self.edit.as_ref().is_some_and(RigEdit::is_changed)
+        self.edit.as_ref().is_some_and(|edit| self.saved_async.as_ref().map_or_else(|| edit.is_changed(), |saved| edit.file() != saved))
     }
 
     // ---- What there is
@@ -431,7 +467,7 @@ impl RigEditor {
             }
             (Stage::Ragdoll, _) if self.simulates => "Simulating the ragdoll with the current colliders. Esc resets the pose.",
             (Stage::Ragdoll, None) => "Select a collider to edit it",
-            (Stage::Ragdoll, Some(_)) if edit.is_changed() => "The next simulation uses these colliders. Ctrl+S saves them next to the model.",
+            (Stage::Ragdoll, Some(_)) if self.is_changed() => "The next simulation uses these colliders. Ctrl+S saves them next to the model.",
             (Stage::Ragdoll, Some(_)) => "Drag a slider. Reset restores the values fitted to the skin weights.",
         };
         (says.into(), false)
@@ -677,55 +713,77 @@ impl RigEditor {
 
     // ---- The file
 
-    /// Writes the file beside the model, or takes it away if nothing is different from what the engine finds. Gives back the
-    /// files that are others now. The model is one of them, since its retargeted clips are made anew. If another program changed
-    /// the file meanwhile, nothing is written, and it [`asks`](Self::asks).
-    pub fn save(&mut self) -> Result<Vec<PathBuf>, String> {
+    pub fn save_in_background(&mut self, confirmed: bool) -> Result<(), String> {
         self.let_go();
-        if !self.is_changed() {
-            return Ok(vec![]);
+        if !confirmed && !self.is_changed() {
+            return Ok(());
         }
-        // News of other programs comes every second or two, and only while the engine is on show.
-        let now = rig_text(&self.root.join(&self.model))?;
-        if is_same(&now, &self.disk) {
-            return self.write(now);
-        }
-        self.ask(now).map(|()| vec![])
+        let Some(edit) = &self.edit else { return Ok(()) };
+        let text = edit.text()?;
+        let rig = edit.file().clone();
+        let root = self.root.clone();
+        let relative = PathBuf::from(self.file());
+        let original = self.disk.clone();
+        let other = self.other.clone().filter(|_| confirmed);
+        self.writes.start(move || {
+            let result = write_rig(&root, &relative, text.as_deref(), |on_disk| {
+                same_project_text(on_disk, original.as_deref().map(str::as_bytes))
+                    || other.as_ref().is_some_and(|text| same_project_text(on_disk, text.as_deref().map(str::as_bytes)))
+            });
+            RigSaveResult::File { rig, text, result }
+        })
     }
 
-    fn write(&mut self, expected: Option<String>) -> Result<Vec<PathBuf>, String> {
-        let file = self.file();
-        let Some(edit) = &mut self.edit else { return Ok(vec![]) };
-        let relative = Path::new(&file);
-        let path = self.root.join(relative);
-        let text = edit.text()?;
-        match &text {
-            Some(text) => {
-                let before = expected.as_deref().map(str::as_bytes);
-                let written = save_project_file(&self.root, relative, text.as_bytes(), |disk| disk == before)?;
-                if let ProjectSave::Changed(disk) = written {
-                    let now = disk.map(String::from_utf8).transpose().map_err(|why| format!("Can't read {file}: {why}"))?;
-                    return self.ask(now).map(|()| vec![]);
+    pub fn save_copy_in_background(&mut self, target: &Path) -> Result<(), String> {
+        self.let_go();
+        let Some(edit) = &self.edit else { return Ok(()) };
+        let rig = edit.file().clone();
+        let text = rig.write()?;
+        let (root, target) = (self.root.clone(), target.to_owned());
+        self.writes.start(move || {
+            let result = save_confirmed_project_copy(&root, &target, text.as_bytes());
+            RigSaveResult::Copy { rig, target, result }
+        })
+    }
+
+    pub fn saves_pending(&self) -> bool { self.writes.is_pending() }
+
+    pub fn finished_save(&mut self, until: Option<Instant>) -> Option<Result<Vec<PathBuf>, String>> {
+        let answer = self.writes.finish(until)?;
+        Some(answer.and_then(|answer| match answer {
+            RigSaveResult::File { rig, text, result } => self.finish_write(rig, text, result?),
+            RigSaveResult::Copy { rig, target, result } => {
+                result?;
+                if self.edit.as_ref().is_some_and(|edit| edit.file() == &rig) {
+                    self.take_other()?;
                 }
+                Ok(vec![target])
             }
-            None => {
-                let target = project_file(&self.root, relative)?;
-                let now = match std::fs::read_to_string(&target) {
-                    Ok(text) => Some(text),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                    Err(error) => return Err(format!("Can't read {file}: {error}")),
-                };
-                if now != expected {
-                    return self.ask(now).map(|()| vec![]);
-                }
-                match std::fs::remove_file(&target) {
-                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(format!("Can't delete {file}: {error}")),
-                    _ => {}
-                }
-            }
+        }))
+    }
+
+    #[cfg(test)]
+    pub fn save(&mut self) -> Result<Vec<PathBuf>, String> {
+        self.save_in_background(false)?;
+        self.finished_save(None).unwrap_or(Ok(vec![]))
+    }
+
+    fn finish_write(&mut self, rig: RigFile, text: Option<String>, result: ProjectSave) -> Result<Vec<PathBuf>, String> {
+        if let ProjectSave::Changed(disk) = result {
+            let file = self.file();
+            let now = disk.map(String::from_utf8).transpose().map_err(|why| format!("Can't read {file}: {why}"))?;
+            return self.ask(now).map(|()| vec![]);
         }
-        edit.was_saved();
-        self.cooked.clone_from(&edit.file().bones);
+        let path = self.path();
+        if let Some(edit) = &mut self.edit {
+            self.saved_async = if edit.file() == &rig {
+                edit.was_saved();
+                None
+            } else {
+                Some(rig.clone())
+            };
+        }
+        self.cooked.clone_from(&rig.bones);
         let says = if text.is_none() { "No changes left, rig file removed" } else { "Saved next to the model" };
         (self.disk, self.other, self.asks) = (text, None, false);
         self.say(Ok(says.into()));
@@ -752,14 +810,10 @@ impl RigEditor {
         std::mem::take(&mut self.asks)
     }
 
-    /// Writes what is here over what another program left in the file. If that is another text again by now, it asks once more.
+    #[cfg(test)]
     pub fn keep_mine(&mut self) -> Result<Vec<PathBuf>, String> {
-        self.let_go();
-        let now = rig_text(&self.root.join(&self.model))?;
-        if self.other.as_ref().is_some_and(|other| is_same(other, &now)) || is_same(&now, &self.disk) {
-            return self.write(now);
-        }
-        self.ask(now).map(|()| vec![])
+        self.save_in_background(true)?;
+        self.finished_save(None).unwrap_or(Ok(vec![]))
     }
 
     /// Goes on with what is in the file now, as one step that can be undone.
@@ -772,19 +826,11 @@ impl RigEditor {
         let is_news = file != *edit.file();
         self.cooked.clone_from(&file.bones);
         edit.take(file);
-        (self.disk, self.other, self.asks) = (now, None, false);
+        (self.disk, self.other, self.asks, self.saved_async) = (now, None, false, None);
         if is_news {
             self.say(Ok(format!("Reloaded {}, changed by another program. Undo restores your version.", self.file())));
         }
         Ok(())
-    }
-
-    /// Writes what is here into another file, and goes on with what its own has now.
-    pub fn save_as(&mut self, target: &Path) -> Result<(), String> {
-        self.let_go();
-        let Some(edit) = &self.edit else { return Ok(()) };
-        save_project_copy(&self.root, target, edit.file().write()?.as_bytes())?;
-        self.take_other()
     }
 
     /// These files of the project are others now, or any of them if there are none.

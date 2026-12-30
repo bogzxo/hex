@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use horizon::assets3d::{AssetPath, CookService};
 use horizon::components3d::{Garment3D, GarmentFile, GarmentSlot, Garments3D, Material3D, Materials3D};
@@ -26,7 +27,7 @@ use horizon_ui::menus::MenuEntries;
 use horizon_ui::theme::Tone;
 use horizon_ui::view::{Cards, Field, Parts, Rows, Said};
 
-use super::super::file_editor::{ProjectSave, project_file, save_project_copy, save_project_file};
+use super::super::file_editor::{ProjectSave, TextSaveResult, TextSaves, TextWrite, TextWritten, project_file};
 use super::super::material3d::file::{ENDING as MATERIALS, Texts, name_of};
 use super::super::material3d::shots::{Shots, Shown};
 use super::super::material3d::{Bench, Done, User};
@@ -90,6 +91,7 @@ pub(super) struct Outfit {
     chosen: Option<AssetPath>,
     asks: Vec<AssetPath>,
     conflicts: BTreeMap<AssetPath, Option<Vec<u8>>>,
+    writes: TextSaves,
     /// The entity of the scene, and what it wears there. The last one stays known while another one is selected.
     wearer: Option<(Wearer, Vec<Garment3D>)>,
     is_selected: bool,
@@ -195,26 +197,41 @@ impl Outfit {
         self.now.files.iter().filter(|(path, file)| self.saved.get(*path) != Some(*file)).map(|(path, _)| path)
     }
 
-    fn write(&mut self, garment: &AssetPath, confirmed: bool) -> Result<bool, String> {
-        let file = self.now.files[garment].clone();
-        let text = file.write()?;
-        let original = self.saved_texts.get(garment).map(|text| text.as_bytes());
-        let other = self.conflicts.get(garment).filter(|_| confirmed);
-        let written = save_project_file(&self.root, Path::new(garment.as_str()), text.as_bytes(), |disk| {
-            disk == original || other.is_some_and(|version| disk == version.as_deref())
-        })?;
-        if let ProjectSave::Changed(disk) = written {
-            self.conflicts.insert(garment.clone(), disk);
-            if !self.asks.contains(garment) {
-                self.asks.push(garment.clone());
-            }
-            return Ok(false);
+    fn garment_plan(&self, garment: &AssetPath, confirmed: bool) -> Result<TextWrite, String> {
+        Ok(TextWrite {
+            path: PathBuf::from(garment.as_str()),
+            text: self.now.files[garment].write()?,
+            original: self.saved_texts.get(garment).map(|text| text.as_bytes().to_vec()),
+            confirmed: self.conflicts.get(garment).filter(|_| confirmed).cloned(),
+        })
+    }
+
+    fn finish_write(&mut self, saved: TextWritten) -> Result<Option<PathBuf>, String> {
+        if saved.path.to_string_lossy().ends_with(MATERIALS) {
+            return self.bench.finish_write(saved);
         }
-        self.conflicts.remove(garment);
-        self.asks.retain(|path| path != garment);
-        self.saved.insert(garment.clone(), file);
-        self.saved_texts.insert(garment.clone(), text.into());
-        Ok(true)
+        let TextWritten { path, text, result } = saved;
+        let garment = AssetPath::new(&path.to_string_lossy());
+        if let ProjectSave::Changed(disk) = result? {
+            self.conflicts.insert(garment.clone(), disk);
+            if !self.asks.contains(&garment) {
+                self.asks.push(garment);
+            }
+            return Ok(None);
+        }
+        let file = GarmentFile::read(&text).map_err(|why| format!("Can't read saved garment {}: {why}", garment.as_str()))?;
+        self.conflicts.remove(&garment);
+        self.asks.retain(|path| path != &garment);
+        self.saved.insert(garment.clone(), Rc::new(file));
+        self.saved_texts.insert(garment, text.into());
+        Ok(Some(self.root.join(path)))
+    }
+
+    fn copy_text(&self, file: &Path) -> Result<String, String> {
+        match self.bench.material_in(&self.now.materials, file) {
+            Some(material) => Ok(self.now.materials[&material].to_string()),
+            None => self.now.files[&self.garment_in(file)?].write(),
+        }
     }
 
     fn garment_in(&self, file: &Path) -> Result<AssetPath, String> {
@@ -744,7 +761,12 @@ impl PageModel for Outfit {
         if !is_known {
             self.bench.learn(materials, &mut self.now.materials);
         }
-        if is_known && files == self.saved && saved_texts == self.saved_texts {
+        if is_known && files == self.saved {
+            for (path, text) in saved_texts {
+                if self.now.files.get(&path) == self.saved.get(&path) {
+                    self.saved_texts.insert(path, text);
+                }
+            }
             return;
         }
         // What was changed here and isn't saved stays, and is still known by what the file had before. If that is something else now, it
@@ -890,19 +912,40 @@ impl PageModel for Outfit {
     }
 
     fn save(&mut self) -> Result<(), String> {
-        let changes: Vec<_> = self.changes().cloned().collect();
-        let mut count = 0;
+        let mut writes = self.changes().map(|path| self.garment_plan(path, false)).collect::<Result<Vec<_>, _>>()?;
         self.asks.clear();
-        for path in &changes {
-            count += usize::from(self.write(path, false)?);
+        writes.extend(self.bench.save_plans(&self.now.materials));
+        self.writes.writes(self.root.clone(), writes)
+    }
+
+    fn saves_pending(&self) -> bool {
+        self.writes.is_pending()
+    }
+
+    fn finished_saves(&mut self, until: Option<Instant>) -> Vec<Result<PathBuf, String>> {
+        let Some(answer) = self.writes.finish(until) else { return vec![] };
+        match answer {
+            Ok(TextSaveResult::Update(writes)) => {
+                let results: Vec<_> = writes.into_iter().filter_map(|write| self.finish_write(write).transpose()).collect();
+                let count = results.iter().filter(|result| result.is_ok()).count();
+                if count > 0 {
+                    self.changed();
+                    self.about = None;
+                    self.said = Some((format!("Saved {}", counted(count, "file")), false));
+                }
+                results
+            }
+            Ok(TextSaveResult::Copy { source, target, text, result }) => {
+                let done = result.and_then(|()| {
+                    if self.copy_text(&source).is_ok_and(|current| current == text) {
+                        self.take_other(&source)?;
+                    }
+                    Ok(target)
+                });
+                vec![done]
+            }
+            Err(why) => vec![Err(why)],
         }
-        count += self.bench.save(&self.now.materials)?;
-        if count > 0 {
-            self.changed();
-            self.about = None;
-            self.said = Some((format!("Saved {}", counted(count, "file")), false));
-        }
-        Ok(())
     }
 
     fn asks(&mut self) -> Vec<PathBuf> {
@@ -911,15 +954,11 @@ impl PageModel for Outfit {
     }
 
     fn keep_mine(&mut self, file: &Path) -> Result<(), String> {
-        if let Some(material) = self.bench.material_in(&self.now.materials, file) {
-            self.changed();
-            return self.bench.keep_mine(&self.now.materials, &material);
-        }
-        let path = self.garment_in(file)?;
-        if self.write(&path, true)? {
-            self.changed();
-        }
-        Ok(())
+        let write = match self.bench.material_in(&self.now.materials, file) {
+            Some(material) => self.bench.plan(&self.now.materials, &material, true),
+            None => self.garment_plan(&self.garment_in(file)?, true)?,
+        };
+        self.writes.writes(self.root.clone(), vec![write])
     }
 
     fn take_other(&mut self, file: &Path) -> Result<(), String> {
@@ -951,12 +990,8 @@ impl PageModel for Outfit {
     }
 
     fn save_as(&mut self, file: &Path, target: &Path) -> Result<(), String> {
-        let text = match self.bench.material_in(&self.now.materials, file) {
-            Some(material) => self.now.materials[&material].to_string(),
-            None => self.now.files[&self.garment_in(file)?].write()?,
-        };
-        save_project_copy(&self.root, target, text.as_bytes())?;
-        self.take_other(file)
+        let text = self.copy_text(file)?;
+        self.writes.copy(self.root.clone(), file.to_owned(), target.to_owned(), text)
     }
 }
 
@@ -995,17 +1030,40 @@ mod tests {
         let other = format!("// Added outside Hex\n{original}");
         std::fs::write(&target, &other).unwrap();
         own.save().unwrap();
+        assert!(own.finished_saves(None).iter().all(Result::is_ok));
         assert_eq!(own.asks(), [target.clone()]);
         assert_eq!(std::fs::read_to_string(&target).unwrap(), other);
 
         let third = format!("// Another edit\n{original}");
         std::fs::write(&target, &third).unwrap();
         own.keep_mine(&target).unwrap();
+        assert!(own.finished_saves(None).iter().all(Result::is_ok));
         assert_eq!(own.asks(), [target.clone()]);
         assert_eq!(std::fs::read_to_string(&target).unwrap(), third);
         own.keep_mine(&target).unwrap();
+        assert!(own.finished_saves(None).iter().all(Result::is_ok));
         assert!(own.asks().is_empty());
         assert!(std::fs::read_to_string(&target).unwrap().contains("another.glb"));
+    }
+
+    #[test]
+    fn undo_restores_a_garment_after_accepting_its_deletion() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut own = outfit(&[("coat", "outer")]);
+        own.root = folder.path().to_owned();
+        let garment = path("coat");
+        let target = own.root.join(garment.as_str());
+        own.saved_texts.insert(garment.clone(), own.saved[&garment].write().unwrap().into());
+        own.change(&garment, "support arms", |file| file.support.arms = 0.5);
+        own.save().unwrap();
+        assert!(own.finished_saves(None).is_empty());
+        assert_eq!(own.asks(), [target.clone()]);
+        own.take_other(&target).unwrap();
+        assert!(!own.now.files.contains_key(&garment));
+        own.history(false);
+        own.save().unwrap();
+        assert_eq!(own.finished_saves(None), [Ok(target.clone())]);
+        assert_eq!(GarmentFile::read(&std::fs::read_to_string(target).unwrap()).unwrap().support.arms, 0.5);
     }
 
     fn worn(own: &Outfit) -> Vec<&str> {
@@ -1089,7 +1147,9 @@ mod tests {
         own.root = root.clone();
         let [shirt, coat] = ["shirt", "coat"].map(|name| root.join(path(name).as_str()));
         for (name, file) in [("shirt", &shirt), ("coat", &coat)] {
-            std::fs::write(file, own.now.files[&path(name)].write().unwrap()).unwrap();
+            let text = own.now.files[&path(name)].write().unwrap();
+            std::fs::write(file, &text).unwrap();
+            own.saved_texts.insert(path(name), text.into());
         }
         for name in ["shirt", "coat"] {
             own.change(&path(name), "support arms", |file| file.support.arms = 0.5);
@@ -1098,6 +1158,7 @@ mod tests {
         let theirs = "let garment = { slot: \"top\", model: \"clothes/other.glb\" };";
         std::fs::write(&shirt, theirs).unwrap();
         own.save().unwrap();
+        assert!(own.finished_saves(None).iter().all(Result::is_ok));
         assert_eq!((own.asks(), own.asks()), (vec![shirt.clone()], vec![]));
         assert_eq!(own.unsaved(), [shirt.clone()], "the other one is written");
         assert_eq!(std::fs::read_to_string(&shirt).unwrap(), theirs);
@@ -1106,6 +1167,7 @@ mod tests {
         own.history(false);
         assert_eq!(own.unsaved(), [shirt.clone()], "a step back brings it again");
         own.keep_mine(&shirt).unwrap();
+        assert!(own.finished_saves(None).iter().all(Result::is_ok));
         assert!(!own.is_changed() && std::fs::read_to_string(&shirt).unwrap().contains("arms: 0.5"));
         _ = std::fs::remove_dir_all(root);
     }

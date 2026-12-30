@@ -23,7 +23,7 @@ use horizon_ui::look::parts::Variant;
 use horizon_ui::theme::Tone;
 use horizon_ui::view::{Field, Parts, Rows, Said};
 
-use super::file_editor::{ProjectSave, project_file, save_project_file};
+use super::file_editor::{ProjectSave, TextWrite, TextWritten, project_file};
 use super::schema3d;
 use super::thumbs::Shot;
 use crate::words::counted;
@@ -263,34 +263,43 @@ impl Bench {
         now.keys().find(|path| self.root.join(path.as_str()) == file).cloned()
     }
 
-    fn write(&mut self, now: &Texts, material: &AssetPath, confirmed: bool) -> Result<bool, String> {
-        let relative = Path::new(material.as_str());
-        let original = self.saved.get(material).map(|text| text.as_bytes());
-        let other = self.conflicts.get(material).filter(|_| confirmed);
-        let saved = save_project_file(&self.root, relative, now[material].as_bytes(), |disk| {
-            disk == original || other.is_some_and(|version| disk == version.as_deref())
-        })?;
-        if let ProjectSave::Changed(disk) = saved {
-            self.conflicts.insert(material.clone(), disk);
-            if !self.asks.contains(material) {
-                self.asks.push(material.clone());
-            }
-            return Ok(false);
+    pub fn plan(&self, now: &Texts, material: &AssetPath, confirmed: bool) -> TextWrite {
+        TextWrite {
+            path: PathBuf::from(material.as_str()),
+            text: now[material].to_string(),
+            original: self.saved.get(material).map(|text| text.as_bytes().to_vec()),
+            confirmed: self.conflicts.get(material).filter(|_| confirmed).cloned(),
         }
-        self.conflicts.remove(material);
-        self.asks.retain(|path| path != material);
-        self.saved.insert(material.clone(), now[material].clone());
-        self.read_saved = read(&self.saved).0;
-        Ok(true)
     }
 
-    /// Writes changed files and queues a question for each external edit encountered.
-    pub fn save(&mut self, now: &Texts) -> Result<usize, String> {
-        let changes: Vec<_> = self.changes(now).cloned().collect();
-        let mut count = 0;
+    pub fn save_plans(&mut self, now: &Texts) -> Vec<TextWrite> {
         self.asks.clear();
-        for path in &changes {
-            count += usize::from(self.write(now, path, false)?);
+        self.changes(now).map(|path| self.plan(now, path, false)).collect()
+    }
+
+    pub fn finish_write(&mut self, saved: TextWritten) -> Result<Option<PathBuf>, String> {
+        let TextWritten { path, text, result } = saved;
+        let material = AssetPath::new(&path.to_string_lossy());
+        if let ProjectSave::Changed(disk) = result? {
+            self.conflicts.insert(material.clone(), disk);
+            if !self.asks.contains(&material) {
+                self.asks.push(material);
+            }
+            return Ok(None);
+        }
+        self.conflicts.remove(&material);
+        self.asks.retain(|path| path != &material);
+        self.saved.insert(material, text.into());
+        self.read_saved = read(&self.saved).0;
+        Ok(Some(self.root.join(path)))
+    }
+
+    #[cfg(test)]
+    pub fn save(&mut self, now: &Texts) -> Result<usize, String> {
+        let mut count = 0;
+        for plan in self.save_plans(now) {
+            let written = plan.run(&self.root);
+            count += usize::from(self.finish_write(written)?.is_some());
         }
         Ok(count)
     }
@@ -299,8 +308,10 @@ impl Bench {
         std::mem::take(&mut self.asks).iter().map(|path| self.root.join(path.as_str())).collect()
     }
 
+    #[cfg(test)]
     pub fn keep_mine(&mut self, now: &Texts, material: &AssetPath) -> Result<(), String> {
-        self.write(now, material, true).map(drop)
+        let written = self.plan(now, material, true).run(&self.root);
+        self.finish_write(written).map(drop)
     }
 
     pub fn take_other(&mut self, now: &mut Texts, material: &AssetPath) -> Result<(), String> {
@@ -323,7 +334,6 @@ impl Bench {
         self.read_again(now);
         Ok(())
     }
-
 }
 
 /// The left panel: the family of the material, and who has it.
