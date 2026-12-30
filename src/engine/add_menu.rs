@@ -282,12 +282,30 @@ mod tests {
     }
 
     #[test]
+    fn kit_opens_placement_in_3d_without_changing_the_scene() {
+        use super::super::viewport3d::{KIT_ENTRY, Offers};
+
+        let entry = format!("{CREATE}{KIT_ENTRY}");
+        let has_kit = |shown: &Shown| ids(&shown.view().entity_menu(None)).contains(&entry);
+        let flat = Shown::new("scene 2d\nentity Existing {}\n");
+        assert!(!has_kit(&flat));
+
+        let source = "scene 3d\nentity Existing {}\n";
+        let mut shown = Shown::new(source);
+        shown.look();
+        assert!(has_kit(&shown));
+        assert!(shown.view_mut().context_action(&entry));
+        assert!(matches!(shown.view().popup, Some(Popup::Scatter(Offers::Kit, _))));
+        assert_eq!(shown.source(), source);
+    }
+
+    #[test]
     fn every_create_entry_selects_what_it_adds() {
         for source in ["scene 3d\nentity Existing {}\n", "scene 2d\nentity Existing {}\n"] {
             let first = Shown::new(source);
             let entries: Vec<_> = first.view().all_to_add().filter_map(|(label, hit)| match hit {
                 Hit::Create(None) => Some((label, "empty".to_owned())),
-                Hit::Create(Some(kind)) => Some((label, format!("{CREATE}{kind}"))),
+                Hit::Create(Some(kind)) if kind != super::super::viewport3d::KIT_ENTRY => Some((label, format!("{CREATE}{kind}"))),
                 _ => None,
             }).collect();
             for (label, id) in entries {

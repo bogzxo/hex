@@ -670,6 +670,7 @@ pub(super) const ABOVE_GROUND: f32 = 0.2;
 const LAMP: f32 = 2.5;
 /// The entry of the menu for new entities that makes a player.
 const PLAYER: &str = "Player with Own Script";
+pub(super) const KIT_ENTRY: &str = "Building: Kit";
 const WIND_HINT: &str = "Realtime preview: animation of the selected character, particles, wind. Wind requires an Environment3D with wind.strength above 0.";
 const STEPS_HINT: &str = if cfg!(target_os = "macos") {
     "Grid snapping (G). Objects also snap to the sides of adjacent objects. Hold Cmd to disable."
@@ -2476,9 +2477,10 @@ impl EngineWorkspaceView {
         let effects = blocks.chain([super::heading("Fire and Smoke")]).chain(effects);
         let everywhere = effects.chain([super::heading("Weather and Water")]).chain(weathers).chain(waters);
         let tubes = super::ways::TubePreset::ALL.into_iter().map(|preset| makes("Tube", preset.name()));
+        let kit = ("Kit".to_owned(), Hit::Create(Some(KIT_ENTRY.to_owned())));
         everywhere.chain([super::heading("Local Fog and Color")]).chain(fogs).chain(volumes)
             .chain([super::heading("Path Tubes")]).chain(tubes)
-            .chain([super::heading("Buildings"), makes("Building", "Floor Plan"), makes("Building", "Kit")]).collect()
+            .chain([super::heading("Buildings"), makes("Building", "Floor Plan"), kit]).collect()
     }
 
     /// Makes what an entry of [`block_menu`](Self::block_menu) stands for. `false` when it is none.
@@ -2487,8 +2489,8 @@ impl EngineWorkspaceView {
             self.add_character();
             return true;
         }
+        if entry == KIT_ENTRY { self.begin_kit(); return true; }
         let Some((what, name)) = entry.split_once(": ") else { return false };
-        if what == "Building" && name == "Kit" { self.begin_kit(); return true; }
         if what == "Building" && name == "Floor Plan" {
             let at = self.new_spot(false).at;
             let Some(document) = &mut self.document else { return true };
