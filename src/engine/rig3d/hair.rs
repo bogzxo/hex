@@ -54,11 +54,12 @@ const FALLOFFS: [f64; 2] = [0.0, 1.0];
 /// How much one press of a bracket changes the radius.
 const LARGER: f32 = 1.2;
 
-const TOOLS: [(HairTool, &str, &str, Icon); 5] = [
+const TOOLS: [(HairTool, &str, &str, Icon); 6] = [
     (HairTool::Comb, "Comb", "Turns hair along the drag and preserves guide length.", Icon::BRUSH),
     (HairTool::Cut, "Cut", "Shortens the guides that cross the brush.", Icon::SPLIT),
     (HairTool::Grow, "Grow", "Lengthens the hair under the brush along its guide.", Icon::ADD),
     (HairTool::Thicken, "Thicken", "Increases the density of hair at the roots. Hold Ctrl to thin it.", Icon::LAYERS),
+    (HairTool::ThinOut, "Thin Out", "Reduces density at the roots. Hold Ctrl to thicken it.", Icon::DASH),
     (HairTool::Smooth, "Smooth", "Smooths guide bends. Hold Shift to smooth with any brush.", Icon::PATH),
 ];
 
@@ -361,7 +362,7 @@ impl HairPage {
         let open = self.open.as_ref()?;
         let (place, pose) = if look.pick_strands {
             let hit = look.strand?;
-            let place = if tool == HairTool::Thicken {
+            let place = if matches!(tool, HairTool::Thicken | HairTool::ThinOut) {
                 open.edit.strand_root(hit.at.number)?
             } else {
                 open.edit.guide_at_strand(hit.at.number, hit.at.along)?.place
@@ -594,7 +595,7 @@ impl PageModel for HairPage {
                 let mut lines: Vec<_> = TOOLS.iter().enumerate().map(|(index, (_, name, _, icon))| ListLine {
                     sign: Some(LineSign::Icon(*icon, Ink::Tone(Tone::Neutral))),
                     name: (*name).to_owned(),
-                    says: (index < 4).then(|| ((index + 1).to_string(), Tone::Neutral)).into_iter().collect(),
+                    says: (index < 5).then(|| ((index + 1).to_string(), Tone::Neutral)).into_iter().collect(),
                     is_quiet: self.open.is_none(),
                     ..ListLine::default()
                 }).collect();
@@ -747,6 +748,7 @@ impl PageModel for HairPage {
             (.., HairTool::Cut) => "Drag across the hair to cut it. [ and ] change the radius.",
             (.., HairTool::Grow) => "Drag over the hair to grow it. [ and ] change the radius.",
             (.., HairTool::Thicken) => "Drag across the roots to thicken them. Ctrl thins them.",
+            (.., HairTool::ThinOut) => "Drag across the roots to thin them. Ctrl thickens them.",
         };
         (says.into(), false)
     }
@@ -957,7 +959,7 @@ impl PageModel for HairPage {
             if key == Key::H {
                 return self.choose_tool(TOOLS.len());
             }
-            let keys = [Key::Number1, Key::Number2, Key::Number3, Key::Number4];
+            let keys = [Key::Number1, Key::Number2, Key::Number3, Key::Number4, Key::Number5];
             if let Some(index) = keys.iter().position(|&tool| tool == key) {
                 return self.choose_tool(index);
             }
