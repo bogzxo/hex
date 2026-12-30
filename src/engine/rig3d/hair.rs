@@ -43,6 +43,7 @@ const RADIUS: &str = "radius";
 const STRENGTH: &str = "strength";
 const FALLOFF: &str = "falloff";
 const MIRROR: &str = "mirror";
+const KEEP_LENGTH: &str = "keep-length";
 const REGIONS: &str = "regions";
 const LENGTH: &str = "region-length";
 const DENSITY: &str = "region-density";
@@ -262,6 +263,9 @@ impl HairPage {
             row(FALLOFF, "Falloff", self.brush.falloff, usual.falloff, FALLOFFS, 0.05, Unit::PERCENT),
             Block::Row(mirror.changed(self.brush.is_mirrored != usual.is_mirrored)),
         ];
+        if !self.uses_handles && matches!(self.tool, HairTool::Comb | HairTool::Smooth) {
+            blocks.push(Block::Row(PageRow::new(KEEP_LENGTH, "Keep length", Holds::Switch(self.brush.keeps_length))));
+        }
         if let Some(open) = &self.open {
             if let Some((length, density)) = self.region.and_then(|region| open.edit.region_amounts(region)) {
                 let field = |id, name, value, high| Block::Row(PageRow::new(id, name, Holds::Number {
@@ -668,6 +672,10 @@ impl PageModel for HairPage {
             Said::Details(DetailsEvent::Number(id, value)) if id == LENGTH => self.adjust_region(Some(value as f32), None),
             Said::Details(DetailsEvent::Number(id, value)) if id == DENSITY => self.adjust_region(None, Some(value as f32)),
             Said::Details(DetailsEvent::Number(id, value)) => self.set(&id, value),
+            Said::Details(DetailsEvent::Switched(id, is_on)) if id == KEEP_LENGTH => {
+                self.brush.keeps_length = is_on;
+                self.revision += 1;
+            }
             Said::Details(DetailsEvent::Switched(id, is_on)) if id == MIRROR => {
                 self.brush.is_mirrored = is_on;
                 self.revision += 1;
