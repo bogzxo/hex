@@ -203,6 +203,7 @@ pub(super) struct DocumentWorld3D {
     isolation: Option<Isolation>,
     /// When to look whether the scene has another landscape now.
     land_due: Option<Instant>,
+    pub(super) landscape_edits: Option<horizon::scene3d::streaming::edits::Edits>,
     /// The sun and the sky have the daylight of a landscape.
     has_daylight: bool,
     /// What the document says, with its prefabs filled in, for who asks more of it than a world tells.
@@ -265,6 +266,7 @@ impl DocumentWorld3D {
             world,
             isolation: None,
             land_due: None,
+            landscape_edits: None,
             has_daylight: false,
             spec: None,
             part: Arc::default(),
@@ -443,6 +445,7 @@ impl DocumentWorld3D {
             self.land_due = Some(Instant::now() + if had_landscape { LAND_RESTS } else { Duration::ZERO });
         } else {
             self.land_due = None;
+            self.landscape_edits = None;
             landscape::stop(&mut self.world);
             // Its daylight goes with it.
             if std::mem::take(&mut self.has_daylight) {
@@ -457,19 +460,40 @@ impl DocumentWorld3D {
 
     /// Shows the landscape of the scene as the engine does, and goes on with one that is loading. Call it before the world is
     /// drawn. The answer is in how many seconds that has to be again.
-    pub fn show_landscape(&mut self, meshes: &Meshes3D) -> Option<f32> {
+    pub fn show_landscape(&mut self, meshes: &Meshes3D, document: &Document) -> Option<f32> {
+        self.load_landscape(meshes, document, true)
+    }
+
+    /// Reads the same landscape for an agent without changing renderer settings in the editor.
+    pub(super) fn load_landscape(&mut self, meshes: &Meshes3D, document: &Document, draws: bool) -> Option<f32> {
         let now = Instant::now();
         if self.land_due.is_some_and(|due| due <= now) {
             self.land_due = None;
             let path = self.source.text.lock().unwrap_or_else(PoisonError::into_inner).0.clone();
             let scope = SceneAssets::new(&self.assets, &path);
-            match landscape::start(&mut self.world, &self.registry, &scope) {
+            let edits = landscape::wanted(&self.world).filter(|landscape| !landscape.edits.is_empty()).map(|landscape| {
+                let path = landscape.edits.as_str();
+                document.landscapes.get(path).cloned().map_or_else(|| {
+                    horizon::scene3d::streaming::edits::Edits::open_shared(scope.assets().store(), path)
+                        .map_err(|why| format!("Can't read landscape edits in {path}: {why}"))
+                }, Ok)
+            }).transpose();
+            self.landscape_edits = edits.as_ref().ok().cloned().flatten();
+            match edits.and_then(|edits| landscape::start_with_edits(&mut self.world, &self.registry, &scope, edits.as_ref())) {
                 Ok(_) => self.light_landscape(),
-                Err(why) => self.problems.push(why),
+                Err(why) => {
+                    landscape::stop(&mut self.world);
+                    self.problems.push(why);
+                }
+            }
+            if let Some(warning) = landscape::take_warning(&mut self.world) {
+                self.problems.push(warning);
             }
         }
         // The models of a landscape are cooked for it, so this comes before anybody asks for them.
-        trial::landscape(landscape::is_started(&self.world));
+        if draws {
+            trial::landscape(landscape::is_started(&self.world));
+        }
         landscape::provide(&mut self.world, meshes);
         let loads = landscape::waits(&self.world).then_some(LOADING);
         loads.or(self.land_due.map(|due| due.saturating_duration_since(now).as_secs_f32()))
@@ -1280,8 +1304,10 @@ entity House {
         let tree = "Mesh3D mesh { asset: \"models/tree.glb\" }";
         let forest = format!("prefab 3d\nentity Forest {{\n    entity Ground {{ Terrain3D ground {{}} }},\n    entity Wood {{ TreeStand3D stand {{}}, entity Tree {{ {tree} }} }},\n}}\n");
         std::fs::write(root.join("prefabs/forest.prefab.hor"), forest).unwrap();
+        std::fs::create_dir_all(root.join("landscape/Valley")).unwrap();
+        std::fs::write(root.join("landscape/Valley/0_0.paint"), b"old files are never opened").unwrap();
         let sky = "entity Sky { Environment3D sky {}, DirectionalLight3D sun {} }\n";
-        let land = |seed: u32| format!("entity Land {{ Landscape3D land {{ biome: \"prefabs/forest.prefab.hor\", size: 256, seed: {seed} }} }}\n");
+        let land = |seed: u32| format!("entity Land {{ Landscape3D land {{ biome: \"prefabs/forest.prefab.hor\", size: 256, seed: {seed}, edits: \"landscape/Valley\" }} }}\n");
         let path = root.join("Valley.scene.hor");
         let document = |text: String| Document::parse(path.clone(), format!("scene 3d\n{sky}{text}")).unwrap();
         let cooks = horizon::assets3d::CookService::new(&root, horizon::core::threading::WorkScheduler::new(1));
@@ -1293,7 +1319,8 @@ entity House {
         assert!(world.read(&document(land(1))));
         assert!(world.waits_for_landscape());
         assert!(world.show_landscape(&meshes).is_some());
-        assert_eq!((templates(&world).len(), &world.problems), (3, &vec![]), "a tree, the canopy and the ground");
+        assert_eq!(templates(&world).len(), 3, "a tree, the canopy and the ground");
+        assert_eq!(world.problems, ["Landscape edits in landscape/Valley/0_0.paint use an older format and are not loaded."]);
         assert_ne!(daylight(&world), DirectionalLight3D::default());
 
         // Another seed is waited for, as somebody may still be at the slider.

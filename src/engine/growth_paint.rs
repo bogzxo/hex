@@ -184,6 +184,13 @@ impl GrowthPaints {
         self.0.extract_if(.., |_, file| file.outside.is_some()).map(|(name, _)| name).collect()
     }
 
+    pub fn take_reloaded(&mut self, mut ready: impl FnMut(&str, &Path) -> bool) -> Vec<String> {
+        self.0.extract_if(.., |name, file| {
+            file.state == file.saved && file.outside.is_some()
+                && ready(name, &file.file) && file.outside == Some(disk_stamp(&file.file))
+        }).map(|(name, _)| name).collect()
+    }
+
     pub fn conflicts(&self, source: &str) -> Vec<&str> {
         self.unsaved(source).filter(|(_, file)| file.outside.is_some()).map(|(path, _)| path).collect()
     }

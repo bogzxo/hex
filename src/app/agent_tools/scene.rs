@@ -1,6 +1,7 @@
 //! `scene_read`, `scene_measure` and `scene_edit`: a scene as a tree of names, its ground and sizes, and changes by the names.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use horizon_agent::answer::Lines;
 use horizon_agent::{Answer, Cancel, NewText, Project as _, code};
@@ -8,13 +9,26 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::desk::Desk;
-use crate::engine::CHANGED_MEANWHILE;
+use crate::engine::{CHANGED_MEANWHILE, LANDSCAPE_PAINTING};
 use crate::engine::asked::{Ask, Assets, Lent, Scene, Shaping, Step, Wanted, find_assets, import_asset, scenes, shape, show_asset};
 
 /// The most steps of one call that are repeated in its answer.
 const MOST_DONE: usize = 40;
 /// How many other scenes are named.
 const MOST_SCENES: usize = 8;
+const PAINT_WAIT: Duration = Duration::from_secs(10);
+
+fn wait_for_brush(until: &mut Option<Instant>, cancel: &Cancel) -> Result<(), String> {
+    if cancel.is_stopped() {
+        return Err("Stopped. Nothing was changed.".into());
+    }
+    let left = until.get_or_insert_with(|| Instant::now() + PAINT_WAIT).saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(LANDSCAPE_PAINTING.into());
+    }
+    std::thread::sleep(left.min(Duration::from_millis(25)));
+    Ok(())
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -145,9 +159,21 @@ impl Desk {
         let game = self.game(Some(&path));
         let shown = folders.show(&path);
         let mut again = true;
+        let mut paint_wait = None;
         loop {
+            if cancel.is_stopped() {
+                return Err("Stopped. Nothing was changed.".into());
+            }
             let at = path.clone();
-            let lent = self.host.in_window(move |hex| hex.engine_lend(&at))?;
+            let paints = asked.paints();
+            let lent = match self.host.in_window(move |hex| hex.engine_lend(&at, paints))? {
+                Ok(lent) => lent,
+                Err(why) if why == LANDSCAPE_PAINTING => {
+                    wait_for_brush(&mut paint_wait, cancel)?;
+                    continue;
+                }
+                Err(why) => return Err(why),
+            };
             let mut lent = lent.map_or_else(|| Lent::from_file(&path), Ok)?;
             if lent.is_saved() && self.text(&path)? != lent.text() {
                 return Err(format!("{shown} has changes in its tab that aren't saved. Terrain is changed in the Engine workspace, so save the tab first."));
@@ -155,18 +181,57 @@ impl Desk {
             let is_saved = lent.is_saved();
             let request = self.host.request_of(self.chat);
             lent.works_for(Some(request));
-            let said = shape(&game, &mut lent, &asked, &|| !cancel.is_stopped())?;
+            let said = match shape(&game, &mut lent, &asked, &|| !cancel.is_stopped()) {
+                Ok(said) => said,
+                Err(why) if why == LANDSCAPE_PAINTING => {
+                    wait_for_brush(&mut paint_wait, cancel)?;
+                    continue;
+                }
+                Err(why) => return Err(why),
+            };
             if cancel.is_stopped() {
                 return Err("Stopped. Nothing was changed.".to_owned());
             }
-            match self.host.in_window(move |hex| hex.engine_take_lent(lent))? {
-                Ok(()) => {
-                    let whole = if self.chat.is_some() { "all changes of this request" } else { "this" };
+            let whole = if lent.has_landscape_stroke() {
+                "this stroke"
+            } else if self.chat.is_some() {
+                "all changes of this request"
+            } else {
+                "this"
+            };
+            let cancel_on_return: Cancel = cancel.clone();
+            match self.host.in_window(move |hex| {
+                if cancel_on_return.is_stopped() {
+                    return Err("Stopped. Nothing was changed.".into());
+                }
+                hex.engine_take_lent(lent)
+            })? {
+                Ok(save) => {
+                    if let Some(save) = save {
+                        loop {
+                            match save.recv_timeout(Duration::from_millis(100)) {
+                                Ok(answer) => {
+                                    answer.map_err(|why| format!("{shown}: It was painted, but saving failed. {why}"))?;
+                                    break;
+                                }
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                    if cancel.is_stopped() {
+                                        return Ok(format!("{shown}: {said} Saving is still in progress."));
+                                    }
+                                    self.host.in_window(|hex| hex.engine_saves_tick())?;
+                                }
+                                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                                    return Err(format!("{shown}: It was painted, but the save did not finish."));
+                                }
+                            }
+                        }
+                    }
                     let rest = if is_saved { "" } else { " The scene had unsaved changes, so this isn't saved either." };
                     return Ok(format!("{shown}: {said} One Undo in the Engine workspace takes back {whole}.{rest}"));
                 }
                 // The person did something in the same second.
                 Err(why) if again && why == CHANGED_MEANWHILE => again = false,
+                Err(why) if why == LANDSCAPE_PAINTING => wait_for_brush(&mut paint_wait, cancel)?,
                 Err(why) => return Err(format!("{shown}: {why}")),
             }
         }

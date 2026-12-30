@@ -56,6 +56,35 @@ fn every_name_of_the_engine_and_the_library_can_be_looked_up() {
 }
 
 #[test]
+fn a_components_list_has_the_fields_of_its_items() {
+    let mut reference = Reference::default();
+    reference.read(0, ENGINE, "# Reference
+## 2D: names in a script
+### `Stripe`
+| | Type | |
+| --- | --- | --- |
+| `width` | float | How wide a stripe is. |
+## 3D: names in a script
+### `Stripe`
+| | Type | |
+| --- | --- | --- |
+| `width` | float | How wide a stripe is. |
+## 3D: components
+### `Panel`
+| | Type | |
+| --- | --- | --- |
+| `stripes` | list<Stripe> | The patterns on the panel. |
+");
+    let stripes = &reference.entries[reference.find("Panel.stripes", true).unwrap()];
+    let parts: Vec<_> = reference.parts_of(stripes).map(|(_, part)| part).collect();
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].name, "Panel.stripes.width");
+    assert_eq!(parts[0].says, "How wide a stripe is.");
+    assert_eq!(parts[0].worlds, ["3D"]);
+    assert_eq!(parts[0].place(), "3D, components");
+}
+
+#[test]
 fn a_name_says_what_it_is_where_it_is_and_how_it_is_used() {
     let all = Reference::get();
     let query = &all.entries[all.find("world.query", true).expect("world.query")];

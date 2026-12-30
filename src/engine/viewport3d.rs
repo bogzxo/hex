@@ -164,6 +164,7 @@ pub(super) enum Chip {
     /// One of the three sliders of the brush, and what it paints.
     Brush(usize),
     Paints(Paints),
+    SaveLandscapeOwner,
     /// A mode of the brush, and a page of the single plants that it can paint. `None` closes them.
     Mode(Mode),
     Kinds(Option<usize>),
@@ -319,9 +320,24 @@ fn paint_choice(ctx: &mut Paint<'_>, rect: Rect, name: &str, active: bool) {
 }
 
 /// The panel of the brush: its modes, the sliders for what it paints, and what else there is in this mode.
-fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brush, hits: &mut Vec<Region>) {
+fn paint_brush(ctx: &mut Paint<'_>, below: Rect, rows: &[Vec<Tab>], brush: &Brush, owner: Option<&Path>, hits: &mut Vec<Region>) {
     let Some(mode) = brush.mode(rows) else { return };
     let active = brush.active(rows);
+    if let Some(owner) = owner && matches!(active, Some(Paints::Streamed(_))) {
+        let name = owner.file_name().unwrap_or_default().to_string_lossy();
+        let hint = format!("This landscape has unsaved edits in {name}. Save or discard them there first.");
+        let lines = parts::wrap(ctx.font, &hint, text::SMALL, PANEL.x - NOTE * 2.0);
+        let panel = brush_panel(below, lines.len() as f32 * NOTE_LINE + 2.0 * NOTE + TABS);
+        paint_panel(ctx, panel, hits);
+        for (at, line) in lines.iter().enumerate() {
+            let row = Rect::new(panel.x + NOTE, panel.y + NOTE + at as f32 * NOTE_LINE, panel.width - NOTE * 2.0, NOTE_LINE);
+            parts::word(ctx.canvas, ctx.font, row, line, text::SMALL, ctx.theme.ink());
+        }
+        let button = Rect::new(panel.x + NOTE, panel.bottom() - TABS, panel.width - NOTE * 2.0, 24.0);
+        paint_choice(ctx, button, "Save", false);
+        hits.push(Region::new(button, Hit::View3D(Chip::SaveLandscapeOwner), "Save the landscape edits in the other scene"));
+        return;
+    }
     let is_in = |row: &[Tab], mode: Mode| row.iter().any(|tab| tab.paints.mode() == mode);
     let modes: Vec<_> = Mode::ALL.into_iter().filter(|(mode, ..)| rows.iter().any(|row| is_in(row, *mode))).collect();
     let top = if modes.len() > 1 { MODES } else { 0.0 };
@@ -801,6 +817,10 @@ pub(super) struct Viewport3D {
 const MOST_KEPT: usize = 4;
 
 impl Viewport3D {
+    pub(super) fn landscape_owner(&self, document: &Document) -> Option<PathBuf> {
+        self.scene.landscape_edits.as_ref()?.owner().filter(|owner| owner != &document.path)
+    }
+
     pub(super) fn scene_path(&self) -> &Path {
         &self.path
     }
@@ -1114,7 +1134,7 @@ impl Viewport3D {
         self.stage.detail = self.own_detail.then(|| self.detail.chosen());
         let own = tried.and_then(|(index, preset)| self.scene.put_on(index, preset));
         self.get_used_to_the_light(Instant::now());
-        if let Some(again) = self.scene.show_landscape(&self.library.meshes) {
+        if let Some(again) = self.scene.show_landscape(&self.library.meshes, document) {
             wake(frame, again);
         }
         // Nothing ticks here, so somebody has to say when path models follow their paths and the ground.
@@ -1863,7 +1883,8 @@ impl EngineWorkspaceView {
             let tracks = tool_panel::paint(ctx, below, &lines, &mut view.tool_stands, self.pointer(), busy, &picture, hits);
             view.keep_tracks(tracks);
         } else if brush_panel(below, 0.0).right() < area.right() {
-            paint_brush(ctx, below, &rows, &view.brush, hits);
+            let owner = self.document.as_ref().and_then(|document| view.landscape_owner(document));
+            paint_brush(ctx, below, &rows, &view.brush, owner.as_deref(), hits);
         }
         if let Some(trial) = &view.trial {
             clips::paint(ctx, below, trial, hits);
@@ -1907,6 +1928,12 @@ impl EngineWorkspaceView {
             Chip::DeleteView(slot) => {
                 self.popup = None;
                 return self.delete_view(slot);
+            }
+            Chip::SaveLandscapeOwner => {
+                let owner = self.document.as_ref().zip(self.view3d.get_mut().as_ref())
+                    .and_then(|(document, view)| view.landscape_owner(document));
+                if let Some(owner) = owner { self.save_landscape_owner(&owner); }
+                return;
             }
             // An entry of an open menu closes it, and for the others there is none.
             _ => self.popup = None,
@@ -1978,7 +2005,7 @@ impl EngineWorkspaceView {
             Chip::WholeLand => self.work_everywhere(),
             Chip::HeightMap(asked) => self.ask_for_map(asked),
             Chip::CopyModels => self.bring_models(),
-            Chip::Slide(_) | Chip::Brush(_) | Chip::Panel => {}
+            Chip::Slide(_) | Chip::Brush(_) | Chip::Panel | Chip::SaveLandscapeOwner => {}
             Chip::Tool(part) => self.press_tool(part),
             Chip::Clip(press) => {
                 if let Some(trial) = &mut view.trial
@@ -2475,8 +2502,8 @@ impl EngineWorkspaceView {
         let lands = sculpt3d::LANDS.iter().map(|(name, _)| makes("Terrain", name));
         let volumes = environment3d::VOLUMES.iter().map(|ready| makes(environment3d::VOLUME_MENU, ready.name));
         let fogs = environment3d::FOGS.iter().map(|(name, ..)| makes(environment3d::FOG_MENU, name));
-        let player = (PLAYER.to_owned(), Hit::Create(Some(PLAYER.to_owned())));
-        let blocks = [player, super::heading("Terrain")].into_iter().chain(lands);
+        let blocks = [super::heading("Player Templates")].into_iter()
+            .chain(Self::character_choices()).chain([super::heading("Terrain")]).chain(lands);
         let blocks = blocks.chain([super::heading("Block")]).chain(shapes);
         let blocks = blocks.chain([super::heading("Block Presets")]).chain(seeds);
         let effects = blocks.chain([super::heading("Fire and Smoke")]).chain(effects);
@@ -2489,10 +2516,6 @@ impl EngineWorkspaceView {
 
     /// Makes what an entry of [`block_menu`](Self::block_menu) stands for. `false` when it is none.
     pub(super) fn create_blocks(&mut self, entry: &str) -> bool {
-        if entry == PLAYER {
-            self.add_character();
-            return true;
-        }
         let Some((what, name)) = entry.split_once(": ") else { return false };
         if what == "Building" && name == "Kit" { self.begin_kit(); return true; }
         if what == "Building" && name == "Floor Plan" {
@@ -2691,8 +2714,59 @@ impl EngineWorkspaceView {
         true
     }
 
-    /// Copies the default character into the project and puts it into the open 3D scene, or into a new one.
-    pub(crate) fn add_character(&mut self) {
+    pub(super) fn character_choices() -> [(String, Hit); 2] {
+        let entry = |label: &str, id: &str| (label.to_owned(), Hit::Create(Some(id.to_owned())));
+        let woman = super::character::woman::ENTRY;
+        [entry("Player", PLAYER), entry(woman, woman)]
+    }
+
+    pub(crate) fn choose_character(&mut self) {
+        self.leave_edit();
+        self.woman_installed_for_menu.set(None);
+        self.popup = Some(super::Popup::Characters);
+        self.menu_at.set(Some(0));
+    }
+
+    pub(crate) fn take_character_install_request(&mut self) -> bool {
+        std::mem::take(&mut self.install_characters)
+    }
+
+    fn woman_is_installed(&self) -> bool {
+        self.woman_module.as_deref().is_some_and(super::character::woman::installed)
+    }
+
+    pub(super) fn woman_is_installed_for_menu(&self) -> bool {
+        self.woman_installed_for_menu.get().unwrap_or_else(|| {
+            let installed = self.woman_is_installed();
+            self.woman_installed_for_menu.set(Some(installed));
+            installed
+        })
+    }
+
+    pub(super) fn create_character(&mut self, entry: &str) -> bool {
+        match entry {
+            PLAYER => self.add_character(),
+            super::character::woman::ENTRY => self.add_woman(),
+            _ => return false,
+        }
+        true
+    }
+
+    pub(super) fn add_character(&mut self) {
+        self.add_character_from(None);
+    }
+
+    fn add_woman(&mut self) {
+        let module = self.woman_module.clone().filter(|folder| super::character::woman::installed(folder));
+        if let Some(module) = module {
+            self.add_character_from(Some(&module));
+        } else {
+            self.install_characters = true;
+        }
+    }
+
+    /// Copies the chosen character and puts it in the open 3D scene, or in a new one.
+    fn add_character_from(&mut self, woman: Option<&Path>) {
         self.is_behind = true;
         if self.running {
             self.push_console("Stop the preview before adding a player".into(), true);
@@ -2702,7 +2776,11 @@ impl EngineWorkspaceView {
             self.push_console("Open a project first".into(), true);
             return;
         };
-        let made = match super::character::duplicate(&root) {
+        let made = match woman {
+            Some(module) => super::character::duplicate_woman(&root, module),
+            None => super::character::duplicate(&root),
+        };
+        let made = match made {
             Ok(made) => made,
             Err(error) => return self.push_console(error, true),
         };
@@ -4464,7 +4542,7 @@ mod tests {
             if name.starts_with("Tube: ") {
                 view.select(None);
             }
-            assert!(name == PLAYER || view.create_blocks(&name), "{name}");
+            assert!(matches!(name.as_str(), PLAYER | super::super::character::woman::ENTRY) || view.create_blocks(&name), "{name}");
         }
         let document = view.document.as_ref().unwrap();
         let mut world = DocumentWorld3D::new(Path::new("."));
@@ -4939,6 +5017,12 @@ entity Wall {
         std::fs::write(&scene, source).unwrap();
         view.set_workspace_data(Some(root.to_owned()), None);
         view.document = Some(Document::parse(scene.clone(), source.into()).unwrap());
+        if existing {
+            let document = view.document.as_mut().unwrap();
+            document.preview_field(0, None, "position", "(0, 0, 0)".into()).unwrap();
+            assert!(document.source.contains("position:"));
+            document.finish_edit(source.into());
+        }
         open_3d(&mut view, root);
         view.view_area.set(BOUNDS);
         let draw = |view: &EngineWorkspaceView| {
@@ -4985,7 +5069,7 @@ entity Wall {
         };
 
         begin(&mut view, front);
-        assert_eq!(view.document.as_ref().unwrap().steps(), [false, false]);
+        assert_eq!(view.document.as_ref().unwrap().steps(), [existing, false]);
         assert!(view.end_growth(true));
         wait_for(&view, front, true);
         assert_eq!(cover(&draw(&view), back), 0.0, "the back of the wall stays bare");
@@ -4997,7 +5081,7 @@ entity Wall {
 
         let document = view.document.as_mut().unwrap();
         document.undo();
-        assert_eq!(document.steps(), [false, true]);
+        assert_eq!(document.steps(), [existing, true]);
         wait_for(&view, front, false);
         view.document.as_mut().unwrap().redo();
         wait_for(&view, front, true);
@@ -5113,14 +5197,22 @@ entity Wall {
             wait_for(&view, at, true);
             wait_for(&view, front, false);
             wait_for(&view, other, false);
-            let steps = view.document.as_ref().unwrap().steps();
-            view.history(false);
-            assert_eq!(view.document.as_ref().unwrap().steps(), steps);
             assert!(!view.document.as_ref().unwrap().dirty());
+            let said = |news: Vec<super::super::saves::SaveNews>| news.into_iter()
+                .filter(|item| matches!(item, super::super::saves::SaveNews::GrowthReloaded(message) if message.contains("wall.growth")))
+                .count();
+            assert_eq!(said(view.saves_tick().0), 1);
+            assert_eq!(said(view.saves_tick().0), 0);
+            assert_eq!(view.document.as_ref().unwrap().steps(), [true, false]);
+            view.history(false);
+            assert_eq!(view.document.as_ref().unwrap().source, source);
+            assert_eq!(view.document.as_ref().unwrap().steps(), [false, true]);
             assert!(view.save_unsaved_documents().is_ok());
             assert_eq!(std::fs::read(&sidecar).unwrap(), external);
             assert!(view.follow_folder().assets.is_empty());
 
+            view.select(Some(0));
+            view.press_3d(Chip::Growth);
             begin(&mut view, other);
             assert!(view.end_growth(true));
             wait_for(&view, other, true);

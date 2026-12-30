@@ -56,14 +56,18 @@ fi
 
 # One test of Horizon builds its crates for the browser.
 if [ "$what" = horizon ]; then rustup target add wasm32-unknown-unknown; fi
-# A red test in the first folder doesn't keep the tests of the next from running. With ONLY a folder can be without a test, nextest ends with
-# 4 then, and that is a fault only if no folder has one.
+# A red test in the first folder doesn't keep the tests of the next from running. nextest ends with 4 if a
+# folder has no test. With ONLY that is a fault only if no folder has one, without it always.
 failed=0 empty=0
 for folder in "${folders[@]}"; do
   cd "$folder"
   code=0
   cargo nextest run --locked --workspace ${more[@]+"${more[@]}"} --no-fail-fast --tool-config-file "limits:$S/hex/packaging/test_limits.toml" -E "$filter" || code=$?
-  case $code in 0) ;; 4) empty=$((empty + 1)) ;; *) failed=$code ;; esac
+  case $code in
+    0) ;;
+    4) if [ -n "${ONLY:-}" ]; then empty=$((empty + 1)); else failed=4; fi ;;
+    *) failed=$code ;;
+  esac
 done
 [ "$empty" -lt "${#folders[@]}" ] || failed=4
 exit "$failed"

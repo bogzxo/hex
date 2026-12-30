@@ -490,6 +490,7 @@ impl EngineWorkspaceView {
     }
 
     fn clear_growth(&mut self) -> Result<(), String> {
+        self.refresh_growth_history();
         let (document, view) = self.document.as_mut().zip(self.view3d.get_mut().as_mut()).ok_or("Select a model.")?;
         let Some(coat) = view.growing.as_ref().and_then(Growing::coat).filter(|coat| !coat.look.painted.is_empty()) else { return Ok(()) };
         let (path, kind) = painted_parts(&coat.look.painted);
@@ -505,6 +506,7 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn begin_growth(&mut self, point: Vec2, area: Rect, erase: bool, smooth: bool) -> bool {
+        self.refresh_growth_history();
         let Some((document, view)) = self.document.as_ref().zip(self.view3d.get_mut().as_mut()) else { return false };
         let Some(open) = &mut view.growing else { return false };
         if !open.ready || open.stroke.is_some() {

@@ -36,12 +36,13 @@ impl Document {
 
     /// A line for every terrain or growth file that some steps have sculpted or painted.
     fn ground_in(&self, steps: Range<usize>) -> Vec<String> {
-        let (mut sculpted, mut painted, mut growth) = (Vec::<&str>::new(), Vec::<&str>::new(), Vec::<&str>::new());
+        let [mut sculpted, mut painted, mut landscapes, mut growth]: [Vec<&str>; 4] = Default::default();
         for step in &self.undo[steps.clone()] {
             let (known, path) = match &step.stroke {
                 Some(Stroke::Sculpted(stroke)) => (&mut sculpted, stroke.path.as_str()),
                 Some(Stroke::Painted(stroke)) => (&mut painted, stroke.path.as_str()),
                 Some(Stroke::Grown(stroke)) => (&mut growth, stroke.path.as_str()),
+                Some(Stroke::Landscape(stroke)) => (&mut landscapes, stroke.path.as_str()),
                 None => continue,
             };
             if !known.contains(&path) {
@@ -50,6 +51,7 @@ impl Document {
         }
         let mut lines: Vec<String> = sculpted.into_iter().filter_map(|path| self.sculpted_in(path, &steps)).collect();
         lines.extend(painted.into_iter().filter_map(|path| self.painted_in(path, &steps)));
+        lines.extend(landscapes.into_iter().map(|path| format!("changed: {path}, landscape paint or plants")));
         lines.extend(growth.into_iter().map(|path| {
             let names = |index: usize| self.entities[index].components.iter().any(|component| {
                 component.kind == "Growth3D" && field_value(&component.fields, &self.source, &["painted"])

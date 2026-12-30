@@ -208,26 +208,3 @@ Scratches, rust, cracks and other wear.
 | `amount` | float | `1` | How worn the material is, from 0 (new) to 1. Doesn't rebuild any texture when a script changes it. |
 | `tile_size` | float | `0.5` | Size of one repeat of the wear textures in meters. |
 | `effects` | list<WearEffect3D> | `[]` | The effects, bottom first. All of them cost as much as one. |
-
-## `WearEffect3D`
-
-One effect in `wear.effects` of a `Material3D`.
-
-| | Type | Without it | |
-| --- | --- | --- | --- |
-| `effect` | scratches, scuffs, worn_edges, creases, cracks, stains, dust, rust, peeling_paint | `scratches` | Kind of wear. |
-| `preset` | light, used, old | `used` | Strength of the effect. Sets every field that isn't written. |
-| `enabled` | bool | `true` | Whether the effect is visible. |
-| `place` | everywhere, edges, joints, low, high, paint | `null` | Where the effect is: `edges` on convex edges, `joints` between two bones, `low` near the bottom of the object, `high` on surfaces that face up, `paint` only where wear is painted. By default, depends on `effect`. |
-| `amount` | float? | `null` | Coverage at full wear, from 0 to 1. |
-| `size` | float? | `null` | Width of a scratch, or distance between two cracks, creases or spots, in meters. |
-| `length` | float? | `null` | Length of scratches and creases in meters. |
-| `direction` | angle? | `null` | Direction of scratches and creases from the U direction of the UVs. |
-| `spread` | float? | `null` | Random deviation from `direction`, from 0 to 1 (any direction). |
-| `depth` | float? | `null` | Depth in meters. |
-| `color` | color? | `null` | Color of the exposed surface. By default, depends on `effect` and the `surface` of the material. |
-| `roughness` | float? | `null` | Roughness of the exposed surface, from 0 to 1. |
-| `metallic` | float? | `null` | 1 if the exposed surface is metal, otherwise 0. By default, 1 for materials with `surface: metal`. |
-| `opacity` | float? | `null` | Opacity, from 0 to 1. Metal is always opaque. |
-| `seed` | int | `0` | Selects another random pattern. |
-| `mask` | asset | `""` | Grayscale texture that covers one repeat. The effect is only visible where it is white. |

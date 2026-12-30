@@ -29,6 +29,7 @@ mod gizmos;
 mod gizmos3d;
 mod grass3d;
 mod ground3d;
+mod landscape_brush;
 mod growth_paint;
 mod hair3d;
 mod grounds3d;
@@ -63,7 +64,7 @@ mod plates;
 mod play;
 pub(crate) use person::PersonAt;
 pub(crate) use play::movement_override;
-pub(crate) use saves::{CHANGED_MEANWHILE, SaveNews};
+pub(crate) use saves::{CHANGED_MEANWHILE, LANDSCAPE_PAINTING, SaveAnswer, SaveNews};
 mod prefabs;
 mod presets3d;
 mod project_names;
@@ -535,6 +536,7 @@ enum Popup {
     /// What becomes of the changes of a file that is to be closed.
     Closing(PathBuf),
     Create,
+    Characters,
     Components,
     Options(Property, Vec<(String, String)>),
     Prefabs,
@@ -615,7 +617,7 @@ impl Popup {
             Self::Options(property, _) | Self::Tags(property, _) => Some(Hit::Property(property.clone())),
             Self::Kinds => Some(Hit::PlaceMarks),
             Self::Scatter(offers, _) => Some(EngineWorkspaceView::opener(*offers)),
-            Self::Prefabs => None,
+            Self::Prefabs | Self::Characters => None,
         }
     }
 }
@@ -728,6 +730,9 @@ pub(crate) struct EngineWorkspaceView {
     space: bool,
     eject: bool,
     pub(crate) running: bool,
+    install_characters: bool,
+    woman_module: Option<PathBuf>,
+    woman_installed_for_menu: Cell<Option<bool>>,
     pub(crate) paused: bool,
     pub(crate) frame_ms: f32,
     /// What is wrong with the scripts that the running game was sent last, with a few words on what it runs now.
@@ -859,6 +864,9 @@ impl EngineWorkspaceView {
             space: false,
             eject: false,
             running: false,
+            install_characters: false,
+            woman_module: character::woman::folder(),
+            woman_installed_for_menu: Cell::new(None),
             paused: false,
             frame_ms: 0.0,
             refused: None,
@@ -1119,7 +1127,7 @@ impl EngineWorkspaceView {
         let shown = self.document.iter_mut().chain(&mut self.play_document).chain(&mut self.live);
         for document in shown.chain(self.open_documents.values_mut()) {
             if let Some(new) = names.of(&root, &document.path) {
-                document.path = new;
+                document.rename_scene(new);
             }
             for (old, new) in names.paths() {
                 document.rename_kept(old, new, &root);
@@ -1779,8 +1787,9 @@ impl EngineWorkspaceView {
         if self.editors.history(redo) {
             return;
         }
-        if let Some(path) = self.document.as_ref().and_then(|document| document.changed_growth_for_step(redo)) {
-            self.result(Err(format!("{path} changed outside Hex. Reload the scene to leave its new paint in place.")));
+        self.refresh_growth_history();
+        if let Some(why) = self.document.as_ref().and_then(|document| document.growth_history_problem(redo)) {
+            self.result(Err(why));
             return;
         }
         self.remember_choice();
@@ -1791,12 +1800,8 @@ impl EngineWorkspaceView {
             Ok(said) => said,
             Err(why) => return self.result(Err(why)),
         };
-        if let Some(doc) = &mut self.document {
-            if redo {
-                doc.redo();
-            } else {
-                doc.undo();
-            }
+        if let Some(doc) = &mut self.document && let Err(why) = doc.move_history(redo) {
+            return self.result(Err(why));
         }
         self.follow_scatter_history();
         if goes_along {
@@ -1988,6 +1993,7 @@ impl EngineWorkspaceView {
                 // The headings say nothing over the few that are left.
                 best_first(self.all_to_add().filter(|(_, hit)| filter.is_empty() || *hit != Hit::Note), &filter)
             }
+            Popup::Characters => Self::character_choices().into(),
             Popup::Components => {
                 let filter = self
                     .edit
@@ -2233,6 +2239,9 @@ impl EngineWorkspaceView {
 
     /// The plus button and entity menu add beside the selection in 2D. In 3D, utility entities stand alone and a layer goes to the ground it paints.
     fn create_beside(&mut self, kind: Option<&str>) {
+        if kind.is_some_and(|entry| self.create_character(entry)) {
+            return;
+        }
         if !self.is_3d() {
             let parent = self.selected().and_then(|id| self.document.as_ref()?.entities.get(id)?.parent);
             self.create(parent, kind, Vec2::ZERO, None);
@@ -2347,6 +2356,7 @@ impl EngineWorkspaceView {
         if matches!(self.popup, Some(Popup::Create)) {
             (self.popup, self.edit) = (None, None);
         } else {
+            self.woman_installed_for_menu.set(None);
             self.popup = Some(Popup::Create);
             self.begin_edit(Edit::New, String::new());
         }

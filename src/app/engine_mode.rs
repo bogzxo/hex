@@ -14,6 +14,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 
 use glam::{Vec2, vec2};
+use horizon::scene3d::streaming::edits::SaveConflict;
+use horizon::ui::dialogs::DialogChoice;
 use horizon::ui::editor::CodeEditor;
 use horizon::ui::editor_services::apply_lsp_edits;
 use horizon_core::{Origin, Rect};
@@ -485,7 +487,7 @@ impl super::HexApp {
             command("engine.edit_curve", "Engine: Edit Curve (F9)", ""),
             command(
                 "engine.duplicate_character",
-                "Engine: Add 3D Player with Script",
+                "Engine: Add 3D Player...",
                 "",
             ),
             command(
@@ -857,7 +859,13 @@ impl super::HexApp {
         };
         match self.answer_to(question) {
             Some(ask::SAVE) => {}
-            answer => return answer == Some(ask::DONT_SAVE),
+            Some(ask::DONT_SAVE) => {
+                if let Some(view) = workspace_mut!(self) {
+                    view.discard_all_landscapes();
+                }
+                return true;
+            }
+            _ => return false,
         }
         let Some(view) = workspace_mut!(self) else { return true };
         let saved = view.save_unsaved_documents();
@@ -905,6 +913,8 @@ impl super::HexApp {
                 SaveNews::Failed(why) | SaveNews::Unread(why) => self.set_status(why, true),
                 SaveNews::Settled(said) => self.shell_take_back(&said),
                 SaveNews::Changed(path) => self.documents_ask_changed(Changed::Scene(path)),
+                SaveNews::LandscapeChanged(path, conflict, finish_save) => self.engine_ask_landscape_changed(path, conflict, finish_save),
+                SaveNews::LandscapeRecovered(said) | SaveNews::GrowthReloaded(said) => self.set_status(said, false),
                 SaveNews::Gone(path) => {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
                     self.set_status(format!("{name} was deleted on disk. It stays open, Ctrl+S restores it."), true);
@@ -936,6 +946,31 @@ impl super::HexApp {
         let snapshot = workspace!(self).and_then(EngineWorkspaceView::cut_files_check)?;
         let Some(code) = self.documents_cut_refs(snapshot) else { return Some(0.1) };
         workspace_mut!(self).and_then(|view| view.follow_unused_cut_files(code))
+    }
+
+    pub(super) fn engine_landscape_folders(&self) -> Vec<PathBuf> {
+        workspace!(self).map_or_else(Vec::new, EngineWorkspaceView::landscape_folders)
+    }
+
+    pub(super) fn engine_look_at_landscape_files(&mut self) {
+        if let Some(view) = workspace_mut!(self) {
+            view.look_at_landscape_files();
+        }
+    }
+
+    fn engine_ask_landscape_changed(&mut self, path: PathBuf, conflict: SaveConflict, finish_save: bool) {
+        let directory = &conflict.directory;
+        let question = Question::of(
+            format!("changed landscape {} {directory}", path.display()),
+            "Landscape tiles changed on disk",
+            format!("{directory} has unsaved edits and a newer version on disk. Reload takes the disk's version of the conflicting tiles. Overwrite saves your edits to those tiles."),
+            vec![DialogChoice::new("Reload").risky(true), DialogChoice::new("Overwrite").risky(true)],
+        ).that_can_be_left();
+        self.ask(question, move |app, answer| {
+            if let Some(answer) = answer && let Some(view) = workspace_mut!(app) {
+                view.answer_landscape_changed(&path, conflict, answer == 1, finish_save);
+            }
+        });
     }
 
     /// Whether a scene or prefab has changes that aren't in its file.
@@ -1460,7 +1495,8 @@ impl super::HexApp {
                 self.engine_enter();
                 if let Some(view) = workspace_mut!(self)
                 {
-                    view.add_character();
+                    view.choose_character();
+                    engine_ui!(self).request_redraw();
                 }
             }
             // Somebody may have keys of their own for the names from before both were one window.
@@ -1594,8 +1630,12 @@ impl super::HexApp {
     }
 
     /// A copy of a scene that the workspace has open, with its steps of undo and what was sculpted in it.
-    pub(super) fn engine_lend(&mut self, path: &Path) -> Option<Lent> {
-        workspace_mut!(self)?.lend(path)
+    pub(super) fn engine_lend(&mut self, path: &Path, paints: bool) -> Result<Option<Lent>, String> {
+        let Some(view) = workspace_mut!(self) else { return Ok(None) };
+        if paints && view.is_brush_painting() {
+            return Err(crate::engine::LANDSCAPE_PAINTING.into());
+        }
+        Ok(view.lend(path))
     }
 
     /// An agent is about to give a scene this text for a request.
@@ -1606,7 +1646,7 @@ impl super::HexApp {
     }
 
     /// Puts such a copy, or a scene that wasn't open, in its place with what was changed in it. The workspace needn't be on show.
-    pub(super) fn engine_take_lent(&mut self, lent: Lent) -> Result<(), String> {
+    pub(super) fn engine_take_lent(&mut self, lent: Lent) -> Result<Option<crate::engine::SaveAnswer>, String> {
         if !self.module_enabled(crate::modules::ModuleId::Engine) {
             return Err("the Engine workspace is disabled in the settings.".into());
         }
@@ -2640,6 +2680,7 @@ impl super::HexApp {
         }
         let (mut open, mut asked_map) = (Vec::new(), None);
         let mut editor_dialog = None;
+        let mut install_characters = false;
         let (mut rewritten, mut renamed) = (Vec::new(), Vec::new());
         let bounds = self.engine_workspace_bounds();
         // A name that changes in every file leaves those alone.
@@ -2686,6 +2727,7 @@ impl super::HexApp {
             open = view.drain_open();
             asked_map = view.take_asked_map();
             editor_dialog = view.take_editor_file_dialog();
+            install_characters = view.take_character_install_request();
             if let Some(runtime) = &mut self.engine_state.runtime
                 && runtime.connected()
             {
@@ -2723,6 +2765,9 @@ impl super::HexApp {
         self.engine_send_camera();
         if let Some(asked) = asked_map {
             self.engine_ask_for_map(asked);
+        }
+        if install_characters {
+            self.updates_run_command("help.modules");
         }
         if let Some(dialog) = editor_dialog {
             let picked = dialog.picked;
