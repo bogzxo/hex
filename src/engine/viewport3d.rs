@@ -8,6 +8,7 @@ mod ground;
 pub(super) mod kit;
 pub(super) mod measure;
 mod over;
+pub(super) use over::{QUALITIES, quality_name};
 mod plan;
 mod repeat;
 pub(super) mod scatter;
@@ -87,7 +88,7 @@ const NOTE: f32 = 12.0;
 const NOTE_LINE: f32 = 16.0;
 
 /// What the view can show, as its menu has it.
-const VIEWS: &[(DebugView, &str)] = &[
+pub(super) const VIEWS: &[(DebugView, &str)] = &[
     (DebugView::Lit, "Lit"),
     (DebugView::Triangles, "Wireframe"),
     (DebugView::Clusters, "Clusters"),

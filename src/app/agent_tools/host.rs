@@ -20,6 +20,7 @@ use super::{Said, Show, databases};
 use crate::agentic::lasting::{MOST_OF_PROJECT, about_tmp};
 use crate::agentic::steps::{self, Step};
 use crate::app::HexApp;
+use crate::database::guards::{Guard, holds};
 use crate::engine::asked::Measuring;
 use crate::skills;
 
@@ -324,7 +325,10 @@ impl Host {
     /// Lets a chat read a database if the person allows it, once, or for the chat and its agents if `for_chat` says that this one may
     /// be allowed for longer. `texts` are what it wants and what the person has to know about it.
     pub(super) fn may_read_database(&self, chat: u64, call: u64, database: &str, texts: [String; 2], for_chat: bool, cancel: &Cancel) -> Result<(), String> {
-        let is_allowed = for_chat && {
+        if !holds(Guard::AgentAsks) {
+            return Ok(());
+        }
+        let is_allowed = (for_chat || !holds(Guard::AgentOnce)) && {
             let open = self.open();
             let above = open.above.get(&chat).into_iter().flatten();
             above.chain([&chat]).any(|chat| open.databases.contains(&(*chat, database.to_owned())))

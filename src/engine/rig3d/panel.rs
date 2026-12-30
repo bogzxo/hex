@@ -1,22 +1,29 @@
-//! The panels of the Rig Editor: the bar at the top, the humanoid with the list below it, and the inspector.
+//! Where everything stands in the Character Editor, and the panels of its page for the rig: the humanoid with the list below it, and the
+//! inspector.
 
 use glam::Vec2;
 use horizon::motion::{MappedBy, MappingState, Role};
 use horizon::physics3d::Bend3D;
 use horizon_core::{Color, Rect};
+use horizon_ui::containers::SplitAxis;
+use horizon_ui::dialogs::wrap_lines as wrap;
+use horizon_ui::look::parts::{self, fit};
+use horizon_ui::look::{card, height, line, space};
 use horizon_ui::{Paint, Theme};
 
-use horizon_ui::dialogs::wrap_lines as wrap;
-use super::super::{Button, icon, label, pill, tool_button};
+use super::super::{Button, icon, label, tool_button};
 use super::humanoid::{self, Shape};
-use super::page::{Page, PageModel};
 use super::{Part, Press, RigEditor, Row, Slider, Spot, Stage, title};
-use horizon_ui::look::parts::fit;
 
-const BAR: f32 = 38.0;
-const FOOT: f32 = 26.0;
+const BAR: f32 = height::BAR;
 /// The panel on the left and the one on the right.
 const SIDES: [f32; 2] = [268.0, 288.0];
+/// The right one beside cards, where it has less of the viewport to share with.
+const WIDE: f32 = 330.0;
+/// How much of the room between them the cards have at most, how wide one is with the gap after it, and what is at both ends.
+const SHARE: f32 = 0.48;
+const CARD_STEP: f32 = card::WIDTH + space::GAP;
+const CARD_EDGES: f32 = space::EDGE * 2.0;
 /// The least that is left for the viewport.
 const LEAST: f32 = 240.0;
 const FIGURE: f32 = 236.0;
@@ -31,26 +38,68 @@ const STEP: f32 = 9.0;
 const DEEPEST: usize = 9;
 const PAD: f32 = 12.0;
 
-pub(in super::super) struct Layout {
+/// What a page needs room for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Needs {
+    /// A panel at each side and a line at the foot, as the page of the rig has.
+    Panels,
+    /// The same with a bar for the motion below the viewport.
+    Motion,
+    /// That with cards beside the viewport.
+    Cards,
+}
+
+pub(super) struct Layout {
     pub bar: Rect,
     pub left: Rect,
     /// What is left for the viewport.
     pub view: Rect,
+    /// Below it, for the motion and the light.
+    pub motion: Rect,
+    pub cards: Rect,
     pub right: Rect,
     pub foot: Rect,
 }
 
-pub(in super::super) fn layout(area: Rect) -> Layout {
-    let height = (area.height - BAR - FOOT).max(0.0);
-    let share = ((area.width - LEAST) / (SIDES[0] + SIDES[1])).clamp(0.0, 1.0);
-    let [left, right] = SIDES.map(|width| width * share);
-    let top = area.y + BAR;
+/// The width of the cards: as many as stand beside each other in less than half of the room for them and the viewport.
+fn cards_wide(room: f32) -> f32 {
+    let columns = ((room * SHARE - CARD_EDGES) / CARD_STEP).floor().clamp(2.0, 6.0);
+    columns * CARD_STEP + CARD_EDGES
+}
+
+pub(super) fn layout(area: Rect, needs: Needs) -> Layout {
+    let bar = BAR.min(area.height);
+    let foot = if needs == Needs::Panels { height::STATUS } else { 0.0 };
+    let high = (area.height - bar - foot).max(0.0);
+    let wide = if needs == Needs::Cards { WIDE } else { SIDES[1] };
+    let least = LEAST + if needs == Needs::Cards { cards_wide(0.0) } else { 0.0 };
+    let share = ((area.width - least) / (SIDES[0] + wide)).clamp(0.0, 1.0);
+    let [left, right] = [SIDES[0], wide].map(|width| (width * share).round());
+    let top = area.y + bar;
+    let between = (area.width - left - right).max(0.0);
+    let cards = if needs == Needs::Cards { cards_wide(between).min(between) } else { 0.0 };
+    let motion = if needs == Needs::Panels { 0.0 } else { BAR.min(high) };
+    let x = area.x + left;
     Layout {
-        bar: Rect::new(area.x, area.y, area.width, BAR.min(area.height)),
-        left: Rect::new(area.x, top, left, height),
-        view: Rect::new(area.x + left, top, area.width - left - right, height),
-        right: Rect::new(area.right() - right, top, right, height),
-        foot: Rect::new(area.x, top + height, area.width, FOOT.min((area.height - BAR).max(0.0))),
+        bar: Rect::new(area.x, area.y, area.width, bar),
+        left: Rect::new(area.x, top, left, high),
+        view: Rect::new(x, top, between - cards, high - motion),
+        motion: Rect::new(x, top + high - motion, between, motion),
+        cards: Rect::new(x + between - cards, top, cards, high - motion),
+        right: Rect::new(area.right() - right, top, right, high),
+        foot: Rect::new(area.x, top + high, area.width, foot.min(area.height - bar)),
+    }
+}
+
+/// The lines between the panels.
+pub(super) fn paint_lines(ctx: &mut Paint<'_>, room: &Layout) {
+    let below = [(room.bar, room.bar.bottom() - line::THIN), (room.motion, room.motion.y)].into_iter();
+    for (bar, y) in below.filter(|(bar, _)| bar.height > 0.0) {
+        parts::rule(ctx.canvas, ctx.theme, bar.x, y, bar.width);
+    }
+    let beside = [(room.left, room.left.right() - line::THIN), (room.cards, room.cards.x), (room.right, room.right.x)].into_iter();
+    for (panel, x) in beside.filter(|(panel, _)| panel.width > 0.0) {
+        parts::split_line(ctx.canvas, ctx.theme, Rect::new(x, panel.y, line::THIN, panel.height), SplitAxis::Horizontal, false);
     }
 }
 
@@ -88,87 +137,6 @@ fn foot(ctx: &mut Paint<'_>, area: Rect, (says, is_bad): (String, bool)) {
     ctx.canvas.fill_rect(area, ctx.theme.surface);
     let says = fit(ctx.font, &says, 13.0, area.width - PAD * 2.0);
     label(ctx.canvas, ctx.font, &says, area.x + PAD, area.y + 5.0, ink);
-}
-
-/// Paints everything beside the viewport and the panels of a page, and notes what can be clicked.
-pub(super) fn paint_page(ctx: &mut Paint<'_>, area: Rect, page: Page, model: &dyn PageModel, spots: &mut Vec<Spot>) {
-    let parts = layout(area);
-    for side in [parts.left, parts.right] {
-        ctx.canvas.fill_rect(side, ctx.theme.surface);
-    }
-    foot(ctx, parts.foot, model.status());
-    let mut bar = Bar::new(ctx, spots, parts.bar, page);
-    let [undo, redo] = model.steps();
-    if bar.tool("Undo", look(undo), Press::Undo, "Ctrl+Z") && bar.tool("Redo", look(redo), Press::Redo, "Ctrl+Y") {
-        bar.save(&model.title(), model.is_changed(), "Save the changed files (Ctrl+S)".into());
-    }
-}
-
-fn look(can: bool) -> Button {
-    if can { Button::Plain } else { Button::Off }
-}
-
-/// Paints one button beside the other, from the left.
-struct Bar<'a, 'b, 'c> {
-    ctx: &'a mut Paint<'b>,
-    spots: &'c mut Vec<Spot>,
-    area: Rect,
-    x: f32,
-}
-
-impl<'a, 'b, 'c> Bar<'a, 'b, 'c> {
-    /// Begins with the pages of the editor.
-    fn new(ctx: &'a mut Paint<'b>, spots: &'c mut Vec<Spot>, area: Rect, page: Page) -> Self {
-        ctx.canvas.fill_rect(area, ctx.theme.surface);
-        let mut bar = Self { ctx, spots, area, x: area.x + PAD };
-        for own in Page::ALL {
-            bar.pill(own.name(), own == page, Press::Page(own), own.hint());
-        }
-        bar.ctx.canvas.fill_rect(Rect::new(bar.x + 4.0, area.y + 11.0, 1.0, area.height - 22.0), bar.ctx.theme.line());
-        bar.x += 13.0;
-        bar
-    }
-
-    fn place(&mut self, text: &str) -> Rect {
-        let rect = Rect::new(self.x, self.area.y + 6.0, self.ctx.font.measure(text, 13.0).x + 20.0, BUTTON);
-        self.x += rect.width + 4.0;
-        rect
-    }
-
-    fn pill(&mut self, text: &str, is_chosen: bool, press: Press, hint: &str) {
-        let rect = self.place(text);
-        if is_chosen {
-            pill(self.ctx, rect, text, true);
-        } else {
-            tool_button(self.ctx, rect, text, Button::Plain, false);
-        }
-        self.spots.push(Spot { area: rect, press, hint: hint.into() });
-    }
-
-    /// Whether there was room for it.
-    fn tool(&mut self, text: &str, look: Button, press: Press, hint: &str) -> bool {
-        let rect = self.place(text);
-        if rect.right() > self.area.right() - PAD {
-            return false;
-        }
-        tool_button(self.ctx, rect, text, look, false);
-        self.spots.push(Spot { area: rect, press, hint: hint.into() });
-        true
-    }
-
-    /// The button at the right, with the name of the file before it.
-    fn save(&mut self, file: &str, is_changed: bool, hint: String) {
-        let save = Rect::new(self.area.right() - PAD - 60.0, self.area.y + 6.0, 60.0, BUTTON);
-        if save.x < self.x {
-            return;
-        }
-        let Paint { font, theme, .. } = *self.ctx;
-        tool_button(self.ctx, save, "Save", look(is_changed), false);
-        self.spots.push(Spot { area: save, press: Press::Save, hint });
-        let name = fit(font, file.rsplit('/').next().unwrap_or(file), 13.0, (save.x - self.x - 16.0).max(0.0));
-        let wide = font.measure(&name, 13.0).x;
-        label(self.ctx.canvas, font, &name, save.x - wide - 8.0, self.area.y + 11.0, theme.quiet());
-    }
 }
 
 /// Paints one thing below the other.
@@ -239,10 +207,9 @@ impl Column<'_, '_, '_> {
 }
 
 impl RigEditor {
-    /// Paints everything beside the viewport, and notes what can be clicked. Later spots lie above earlier ones.
+    /// Paints everything beside the viewport but the bar, and notes what can be clicked. Later spots lie above earlier ones.
     pub fn paint(&self, ctx: &mut Paint<'_>, area: Rect, spots: &mut Vec<Spot>) {
-        let parts = layout(area);
-        self.paint_bar(ctx, parts.bar, spots);
+        let parts = layout(area, Needs::Panels);
         for side in [parts.left, parts.right] {
             ctx.canvas.fill_rect(side, ctx.theme.surface);
         }
@@ -252,26 +219,6 @@ impl RigEditor {
         }
         self.paint_left(ctx, parts.left, spots);
         self.paint_right(ctx, parts.right, spots);
-    }
-
-    fn paint_bar(&self, ctx: &mut Paint<'_>, bar: Rect, spots: &mut Vec<Spot>) {
-        let mut bar = Bar::new(ctx, spots, bar, Page::Rig);
-        for stage in Stage::ALL {
-            bar.pill(stage.name(), self.stage == stage, Press::Stage(stage), stage.hint());
-        }
-        let Some(edit) = &self.edit else { return };
-        for (text, button, press, hint) in [
-            ("Undo", look(edit.can_undo()), Press::Undo, "Ctrl+Z"),
-            ("Redo", look(edit.can_redo()), Press::Redo, "Ctrl+Y"),
-            ("Mirror", if self.mirror { Button::On } else { Button::Plain }, Press::Mirror, "Applies each edit to the opposite side as well"),
-            ("Auto-Map", look(!edit.file().bones.is_empty()), Press::AutoMap, "Discards manual mappings and maps all bones again"),
-        ] {
-            if !bar.tool(text, button, press, hint) {
-                return;
-            }
-        }
-        let file = self.file();
-        bar.save(&file, edit.is_changed(), format!("Save the differences from auto-mapping to {file} (Ctrl+S)"));
     }
 
     fn is_generic(&self) -> bool {
@@ -402,7 +349,7 @@ impl RigEditor {
 
     /// The wheel turned over one of the lists. Whether there is one.
     pub fn wheel(&self, area: Rect, at: Vec2, pixels: f32) -> bool {
-        let parts = layout(area);
+        let parts = layout(area, Needs::Panels);
         let Some(which) = [parts.left, parts.right].iter().position(|side| side.contains(at)) else { return false };
         // How far it can go is known when it is painted.
         self.scrolled[which].set((self.scrolled[which].get() + pixels).max(0.0));

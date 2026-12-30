@@ -127,7 +127,7 @@ Hex reads SQLite files and PostgreSQL servers without a separate program. Other 
 
 - **Tables:** open a `.db`, `.sqlite`, `.sqlite3` or `.db3` file. Tables and views are on the left, the rows of the selected one on the right. Rows load 500 at a time while you scroll. Click a column name to sort. The view is read-only, and **Refresh** reads the database again.
 - **Servers:** `Database: Connect...` lists the SQLite files and PostgreSQL servers of the open folder. Servers are read from `.env`, `appsettings.json`, `application.properties`, `application.yml` and `compose.yaml`. **Add Server...** takes an address such as `postgres://user@host:5432/database`. Hex never connects before you select **Connect**, and doesn't reconnect when it starts.
-- **Passwords:** a password from a project file is used only for the server named there. Otherwise Hex asks for it. **Connect and Save Password** stores it in Windows Credential Manager, the macOS Keychain or the Secret Service on Linux, for this server, port, user and database only.
+- **Passwords:** a password from a project file is used only for the server named there. Otherwise type it beside the server. The checkbox below it saves it in Windows Credential Manager, the macOS Keychain or the Secret Service on Linux, for this server, port, user and database only.
 - **Encryption:** connections to other computers use TLS, and the certificate must be valid for the host. If it isn't, or if the server doesn't support TLS, Hex asks each time before it connects anyway. Connections to this computer aren't encrypted.
 - **Statements:** in a `.sql` file, `Ctrl+Enter` runs the statement at the cursor, or the selected text. `SQL: Run All Statements` runs the file and stops at the first error. The rows of the last query appear below the editor.
 - **Completion:** tables and columns of the connected database are offered in `.sql` files. Type `.` after a table or its alias for its columns.
@@ -253,6 +253,15 @@ The Engine workspace has these tools for 3D scenes. Each change is one undo step
 - **Replace with Art.** Choose a project model or prefab fitted to the selected blocks. Use **Restore Blocks** to bring back the original shapes.
 - **Building Kit.** Open the palette to place project prefabs that have a `KitPiece3D` on their root. Press **R** to turn a piece. Matching connections snap together. Use **Row** or **Area** to place several at once.
 - **Copies:** Arrange > Array in the context menu places copies in a line, in a circle or mirrored.
+
+## Material Editor
+
+Double-click a `*.material.hor` file in Assets or its reference in the Inspector. In the Character Editor, use **Outfit > Fabric > Edit Material** to edit the selected garment's material.
+
+- **Variants** lists related materials. **Create Variant** makes a new material that inherits the selected material.
+- **Wear** controls the wear amount and the order, placement, and settings of effects such as scratches or dust. **Add Wear** adds an effect to the material.
+- **Used By** lists garments that use the selected material. Double-click a garment in the standalone Material Editor to open its source.
+- If a material fails to load, select **Open as Text** to edit its source.
 
 ## Saving and Recovery
 
